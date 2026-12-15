@@ -580,6 +580,35 @@ describe('executeCodexFileRestorePlan', () => {
     expect(await head()).toBe(currentHead);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it('leaves tracked external attributes and the conversation unchanged when restoration is rejected', async () => {
+    const attributesFile = 'config/working tree attributes';
+    await writeFile(attributesFile, '# baseline attributes\n');
+    const currentHead = await commitAll('seed attributes');
+    const baselineCommit = await shadowSavepoint('turn-start');
+    await writeFile(attributesFile, '# edited attributes\n');
+    const afterEdit = await shadowSavepoint('after-edit', { baselineCommit });
+    await gitExec(['config', 'core.attributesFile', attributesFile], repoPath);
+    await gitExec(['config', 'filter.fixture.required', 'true'], repoPath);
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = vi.fn();
+    const restoreCalls: string[][] = [];
+    const observeGitExec = (...args: Parameters<typeof isolatedGitExec>) => {
+      if (args[0][0] === 'restore') restoreCalls.push([...args[0]]);
+      return isolatedGitExec(...args);
+    };
+
+    await expect(executeCodexFileRestorePlanWithThreadRollback(
+      buildPlan([{ commit: afterEdit, baselineCommit }], currentHead), SESSION,
+      { commitThreadRollback }, { gitExec: observeGitExec },
+    )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining(attributesFile) });
+
+    expect(restoreCalls).toEqual([]);
+    expect(commitThreadRollback).not.toHaveBeenCalled();
+    expect(await readFile(attributesFile)).toBe('# edited attributes\n');
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await head()).toBe(currentHead);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('rejects scoped attribute changes before restoring with an active filter', async () => {
     await writeFile('.gitattributes', '*.dat filter=fixture\n');
     await writeFile('nested/.gitattributes', '*.dat -filter\n');
@@ -763,5 +792,34 @@ describe('executeCodexFileRestorePlan', () => {
     } finally {
       await fs.rm(probeDir, { recursive: true, force: true });
     }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('batches fallback active-operation git-path checks into a single rev-parse call', async () => {
+    const { plan } = await seedTurnFixture();
+    const mergeHeadPath = await gitInternalPath('MERGE_HEAD');
+    await fs.writeFile(mergeHeadPath, `${await head()}\n`, 'utf8');
+
+    const revParseCalls: string[][] = [];
+    const trackingGitExec = async (args: readonly string[], cwd?: string) => {
+      if (args[0] === 'rev-parse') revParseCalls.push([...args]);
+      return gitExec(args, cwd);
+    };
+
+    await expect(
+      executeCodexFileRestorePlan(plan, {
+        createRollbackId: () => 'rb-batched-blocked',
+        gitExec: trackingGitExec,
+      }),
+    ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+
+    expect(revParseCalls).toHaveLength(1);
+    expect(revParseCalls[0]).toEqual([
+      'rev-parse',
+      '--git-path', 'MERGE_HEAD',
+      '--git-path', 'rebase-merge',
+      '--git-path', 'rebase-apply',
+      '--git-path', 'CHERRY_PICK_HEAD',
+      '--git-path', 'REVERT_HEAD',
+    ]);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 });

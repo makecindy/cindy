@@ -41,6 +41,18 @@ describe('SilentStopAutoResumeGuard', () => {
     expect(g.guard.onSilentStop(SID, doneAt)).toEqual({ action: 'exhausted', cause: 'budget' });
   });
 
+  it('grants one sleep-interrupted continuation without recharging or consuming the normal budget', () => {
+    const g = createGuard();
+    g.guard.noteUserSend(SID);
+    for (let i = 0; i < SILENT_STOP_RESUME_BUDGET; i++) {
+      expect(g.guard.onSilentStop(SID, runSilentStopTurn(g)).action).toBe('resume');
+    }
+    const doneAt = runSilentStopTurn(g);
+    expect(g.guard.onSilentStop(SID, doneAt, true)).toEqual({ action: 'resume' });
+    expect(g.guard.onSilentStop(SID, doneAt, true)).toEqual({ action: 'skip', why: 'pending' });
+    expect(g.guard.onSilentStop(SID, runSilentStopTurn(g))).toEqual({ action: 'exhausted', cause: 'budget' });
+  });
+
   it('auto-resume does NOT recharge the budget (the anti-loop hard guarantee)', () => {
     const g = createGuard();
     g.guard.noteUserSend(SID);

@@ -15,3 +15,13 @@ export class InvalidRecycleRecordError extends Error {
 export function hasRecordedRecovery(record: WorktreeRecycleRecord | null | undefined): record is WorktreeRecycleRecord {
   return Boolean(record?.snapshot && (record.archive || record.snapshot.untracked));
 }
+
+export function isPendingExplicitHibernationRecord(
+  record: WorktreeRecycleRecord | null | undefined,
+  sessionId: string,
+): record is WorktreeRecycleRecord {
+  if (!record || record.meta.sessionId !== sessionId) return false;
+  if (record.losslessVerify?.preserveBranch !== true) return false;
+  if (record.phase !== 'removed' && record.phase !== 'removing' && record.phase !== 'restoring') return false;
+  return hasRecordedRecovery(record);
+}

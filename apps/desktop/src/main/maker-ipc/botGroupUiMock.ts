@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import { z } from 'zod';
-import { isOwnBotGroupFailure, latestRelevantBotGroupFailureAt, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
+import { GROUP_MENTION_GEOMETRY_STAGES, GROUP_MENTION_QA_IDS, groupMentionQaFixture, type GroupMentionQaId } from '@cindy/maker-shared/fixtures';
+import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import { getActiveAppSession, LOCAL_DATA_OWNER_ID } from '../appSessionState.js';
 import { isUiMockDataEnabled } from '../localDb/uiMockSeed.js';
 import type { BotGroupDetail, BotGroupMessageView, ChatServerApi } from '../../shared/botGroupChat.js';
@@ -18,9 +19,13 @@ const input = z.object({ status: z.enum(['waiting', 'stopped']), newFailure: z.b
 type Input = z.infer<typeof input>;
 const at = Date.parse('2026-10-03T00:00:00Z');
 
+function canUseUiMock() {
+  return !app.isPackaged && isUiMockDataEnabled() && process.env.XDT_ISOLATED === '1'
+    && getActiveAppSession().dataOwnerId === LOCAL_DATA_OWNER_ID;
+}
+
 function read() {
-  if (app.isPackaged || !isUiMockDataEnabled() || process.env.XDT_ISOLATED !== '1'
-    || getActiveAppSession().dataOwnerId !== LOCAL_DATA_OWNER_ID) return undefined;
+  if (!canUseUiMock()) return undefined;
   const file = path.join(app.getPath('userData'), 'ui-mock', 'group-alert.json');
   try {
     const raw = fs.readFileSync(file, 'utf8');
@@ -30,27 +35,20 @@ function read() {
 
 function mockFailureData(data: Input) {
   const plans = [{ id: planId, status: data.status, creator_id: selfActorId }];
-  const executions = [{ status: 'failed', plan_id: planId, bot_id: 'ui-mock-member', requester_id: selfActorId, updated_at: new Date(at + 1000).toISOString() },
-    ...(data.newFailure ? [{ status: 'failed', bot_id: 'ui-mock-member', requester_id: selfActorId, updated_at: new Date(at + 2000).toISOString() }] : []),
-    ...(data.peerFailure ? [{ status: 'failed', bot_id: 'ui-mock-peer-member', requester_id: peerActorId, updated_at: new Date(at + 3000).toISOString() }] : []),
+  const executions = [{ id: 'plan-run', epoch: 1, status: 'failed', plan_id: planId, bot_id: 'ui-mock-member', requester_id: selfActorId, updated_at: new Date(at + 1000).toISOString() },
+    ...(data.newFailure ? [{ id: 'new-run', epoch: 1, status: 'failed', bot_id: 'ui-mock-member', requester_id: selfActorId, updated_at: new Date(at + 2000).toISOString() }] : []),
+    ...(data.peerFailure ? [{ id: 'peer-run', epoch: 1, status: 'failed', bot_id: 'ui-mock-peer-member', requester_id: peerActorId, updated_at: new Date(at + 3000).toISOString() }] : []),
     ...(data.pending ? [{ status: 'needs_input', bot_id: 'ui-mock-member', requester_id: selfActorId }] : [])];
-  const isOwnFailure = ({ botId, requesterId, maskOwnerId }: { botId?: string; requesterId?: string; maskOwnerId?: string }) =>
-    isOwnBotGroupFailure(
-      botId === 'ui-mock-member' ? { assistant: false, isOwned: true }
-        : botId === 'ui-mock-peer-member' ? { assistant: false, isOwned: false } : undefined,
-      { isSelfRequested: requesterId === selfActorId, maskOwnerId, selfId: selfActorId },
-    );
-  return { plans, executions, isOwnFailure };
+  return { plans, executions };
 }
 
-function detail(data: Input, errorReadAt = 0): BotGroupDetail {
+function detail(data: Input): BotGroupDetail {
   const steps = [{ position: 0, botId: 'ui-mock-member', botName: 'Nova', task: '整理检查结果', status: 'failed' as const },
     { position: 1, botId: 'ui-mock-member', botName: 'Nova', task: '复核结果', status: 'pending' as const }];
   const plans = [{ id: planId, status: data.status, organizerBotId: 'ui-mock-member', organizerName: 'Nova',
     steps, currentStep: 0, workDir: null, branch: null, kind: 'work' as const, canManage: true, canAdd: false,
     createdAt: at, updatedAt: at + 1000 }];
-  const { executions, plans: activityPlans, isOwnFailure } = mockFailureData(data);
-  const latestFailureAt = latestRelevantBotGroupFailureAt({ executions, plans: activityPlans, lastMessageAt: at, isOwnFailure });
+  const { executions, plans: activityPlans } = mockFailureData(data);
   const members = [
     { botId: 'ui-mock-member', name: 'Nova', avatar: '🧭', avatarColor: 'violet', status: 'active' as const, isOwned: true },
     ...(data.peerFailure ? [{ botId: 'ui-mock-peer-member', name: 'Echo', avatar: '🛰️', avatarColor: 'blue', status: 'active' as const, isOwned: false }] : []),
@@ -59,8 +57,12 @@ function detail(data: Input, errorReadAt = 0): BotGroupDetail {
     replyMode: 'all', speakingMode: 'auto', organizerBotId: 'ui-mock-member', projectDir: null,
     members,
     serverUnread: { count: 0, mentioned: false },
-    teammateActivity: teammateChatActivity({ executions, plans: activityPlans, lastMessageAt: at, lastReadAt: errorReadAt, isOwnFailure }),
-    ...(latestFailureAt > errorReadAt ? { latestFailureAt } : {}),
+    teammateActivity: teammateChatActivity({ executions, plans: activityPlans, lastMessageAt: at }),
+    executionFailures: executions.flatMap(row => row.status === 'failed' && row.id && row.epoch !== undefined ? [{
+      executionId: row.id, epoch: row.epoch, sourceMessageId: 'ui-mock-plan-card', botId: row.bot_id,
+      botName: row.bot_id === 'ui-mock-member' ? 'Nova' : 'Echo', code: 'RUNTIME_ERROR', planId: row.plan_id ?? null,
+      updatedAt: Date.parse(row.updated_at!),
+    }] : []),
     lastMessage: { authorKind: 'bot', authorName: 'Nova', preview: '检查步骤失败，等待处理。', createdAt: at },
     lastReplyAt: at, speakingBotIds: [], planningBotId: null,
     openPlan: data.status === 'waiting' ? { id: planId, status: 'waiting', kind: 'work', currentStep: 0,
@@ -73,13 +75,77 @@ function detail(data: Input, errorReadAt = 0): BotGroupDetail {
   };
 }
 
-export function withBotGroupUiMock(service: BotGroupChatService, deps: BotGroupChatServiceDeps): BotGroupChatService {
+const mentionInput = z.object({ stage: z.number().int().min(0).max(3), geometry: z.number().int().min(0).max(GROUP_MENTION_GEOMETRY_STAGES).default(0) });
+function readMentionStage() {
+  if (!canUseUiMock()) return undefined;
+  try { return mentionInput.parse(JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'ui-mock', 'group-mentions.json'), 'utf8'))); }
+  catch { return undefined; }
+}
+
+const isMentionQaGroup = (id: string): id is GroupMentionQaId => (GROUP_MENTION_QA_IDS as readonly string[]).includes(id);
+
+function withPersonalMentionUiMock(service: BotGroupChatService, deps: BotGroupChatServiceDeps): BotGroupChatService {
+  const readIds = new Map<string, Set<string>>();
+  const watched = readMentionStage();
+  if (watched !== undefined) {
+    const directory = path.join(app.getPath('userData'), 'ui-mock');
+    const watcher = fs.watch(directory, { persistent: false }, (_event, file) => {
+      if (file !== 'group-mentions.json') return;
+      const stage = readMentionStage();
+      if (stage === undefined) return;
+      if (stage.stage === 0) {
+        readIds.delete('qa-mention-room');
+        readIds.delete('qa-mention-single');
+      }
+      if (stage.geometry === 0) readIds.delete('qa-mention-geometry');
+      for (const id of GROUP_MENTION_QA_IDS) deps.onChanged?.({ groupId: id, change: 'messages' }, deps.captureOwnerScope?.());
+    });
+    watcher.on('error', () => watcher.close());
+    app.once('will-quit', () => watcher.close());
+  }
+  const get = (id: unknown) => {
+    const stage = readMentionStage();
+    return stage === undefined || typeof id !== 'string' || !isMentionQaGroup(id) ? undefined : groupMentionQaFixture(id, id === 'qa-mention-geometry' ? stage.geometry : stage.stage);
+  };
+  return {
+    ...service,
+    get chatServer(): ChatServerApi | undefined {
+      const chat = service.chatServer;
+      if (!chat) return chat;
+      return {
+        ...chat,
+        status: async () => readMentionStage() !== undefined ? { enabled: true, connected: true, personalMask: true } : chat.status(),
+        manage: async request => get(request.groupId) && request.action.type === 'read' ? { ok: true as const } : chat.manage(request),
+        mentions: async request => {
+          const fixture = get(request.groupId);
+          if (!fixture) return chat.mentions?.(request) ?? { ok: false as const, errorCode: 'NOT_FOUND' };
+          const seen = readIds.get(request.groupId) ?? new Set<string>();
+          if (request.readIds) {
+            for (const id of request.readIds) if (fixture.mentions.some(entry => entry.messageId === id)) seen.add(id);
+            readIds.set(request.groupId, seen);
+          }
+          return { ok: true as const, mentions: request.history ? fixture.mentions : fixture.mentions.filter(entry => !seen.has(entry.messageId)), hasMore: false };
+        },
+      };
+    },
+    get agentTools() { return service.agentTools; },
+    listGroups: async () => {
+      const stage = readMentionStage();
+      return stage === undefined ? service.listGroups() : { ok: true as const, groups: GROUP_MENTION_QA_IDS.map(id => groupMentionQaFixture(id, id === 'qa-mention-geometry' ? stage.geometry : stage.stage).group) };
+    },
+    getGroup: async (id, options) => {
+      const fixture = get(id);
+      return fixture ? { ok: true as const, group: fixture.group } : service.getGroup(id, options);
+    },
+  };
+}
+
+export function withBotGroupUiMock(base: BotGroupChatService, deps: BotGroupChatServiceDeps): BotGroupChatService {
+  const service = withPersonalMentionUiMock(base, deps);
   const changed = () => deps.onChanged?.({ groupId, change: 'plan' }, deps.captureOwnerScope?.());
   const sent = new Map<string, BotGroupMessageView>();
-  let readState: { raw: string; errorReadAt: number } | null = null;
-  const currentErrorReadAt = (raw: string) => (readState?.raw === raw ? readState.errorReadAt : 0);
-  const project = (fixture: { raw: string; data: Input }): BotGroupDetail => {
-    const base = detail(fixture.data, currentErrorReadAt(fixture.raw));
+  const project = (fixture: { data: Input }): BotGroupDetail => {
+    const base = detail(fixture.data);
     return { ...base, messages: [
       ...base.messages, ...[...sent.values()].filter(message => !message.threadRootId),
     ] };
@@ -109,15 +175,7 @@ export function withBotGroupUiMock(service: BotGroupChatService, deps: BotGroupC
       const chat = service.chatServer;
       return chat && { ...chat, manage: async request => {
         const fixture = request.groupId === groupId ? read() : undefined;
-        if (fixture && request.action.type === 'read') {
-          const { executions, plans: activityPlans, isOwnFailure } = mockFailureData(fixture.data);
-          const failureAt = latestRelevantBotGroupFailureAt({ executions, plans: activityPlans, lastMessageAt: at, isOwnFailure });
-          const prev = currentErrorReadAt(fixture.raw);
-          const next = Math.max(prev, Math.min(request.action.failureReadAt ?? 0, failureAt));
-          readState = { raw: fixture.raw, errorReadAt: next };
-          if (next > prev) changed();
-          return { ok: true as const };
-        }
+        if (fixture && request.action.type === 'read') return { ok: true as const };
         return chat.manage(request);
       }, thread: async request => {
         if (request.groupId !== groupId || !read()?.data.composer) return chat.thread(request);

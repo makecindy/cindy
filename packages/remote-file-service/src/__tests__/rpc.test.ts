@@ -474,3 +474,51 @@ describe('remote-file-service statAbs & readFileChunkAbs (outside-workdir read-o
     ).rejects.toMatchObject({ code: 'OPERATION_FAILED' });
   });
 });
+
+describe('remote-file-service client write failures', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('cleans pending requests and timers when stream.write throws', async () => {
+    vi.useFakeTimers();
+    const closed = new Error('closed');
+    const writes: number[] = [];
+    let stdout: ((chunk: string) => void) | undefined;
+    const stream: FileServiceStream = {
+      write: (data) => {
+        const frame = JSON.parse(String(data)) as { id: number };
+        writes.push(frame.id);
+        if (frame.id === 1) throw closed;
+        stdout?.(`${JSON.stringify({
+          id: frame.id,
+          ok: true,
+          result: { relPath: 'b.txt', type: 'file', size: 1, mtimeMs: 0 },
+        })}\n`);
+      },
+      onStdout: (callback) => {
+        stdout = callback;
+        return () => { stdout = undefined; };
+      },
+      onStderr: () => () => {},
+      onClose: () => () => {},
+      onError: () => () => {},
+      kill: () => {},
+    };
+    const client = new FileServiceClient({ stream, requestTimeoutMs: 1000 });
+    try {
+      await expect(client.request('stat', { workdir: '/w', relPath: 'a.txt' })).rejects.toBe(closed);
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(client.request('stat', { workdir: '/w', relPath: 'b.txt' })).resolves.toEqual({
+        relPath: 'b.txt',
+        type: 'file',
+        size: 1,
+        mtimeMs: 0,
+      });
+      expect(writes).toEqual([1, 2]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      client.dispose();
+    }
+  });
+});

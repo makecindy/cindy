@@ -118,6 +118,8 @@ export function parsePiSubagentProgress(partialResult: unknown): PiSubagentProgr
       ...(title ? { title } : {}),
       ...(description ? { description } : {}),
       ...(summary ? { summary } : {}),
+      ...(raw.observedThinking === null || typeof raw.observedThinking === 'string'
+        ? { observedThinking: raw.observedThinking } : {}),
       ...(model ? { model } : {}),
       ...(usage ? { usage } : {}),
     },

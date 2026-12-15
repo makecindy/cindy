@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createIpcError } from '../../../../shared/ipc-errors';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -113,10 +115,11 @@ import {
   hydrateGroupThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
 import { ThreadPanel } from '@/features/bots/ThreadPanel';
-import { preloadBotGroupDetail } from '@/features/bots/botGroupDetailCache';
+import { beginBotGroupDetailRead, clearBotGroupDetails, preloadBotGroupDetail } from '@/features/bots/botGroupDetailCache';
 import { __resetTabHostingForTest } from '../lib/tabHosting';
 import {
   __testing as dataOwnerTesting,
+  getDataOwnerGeneration,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { DmThreadTabBody } from '../plugins/dm-thread/DmThreadTabBody';
@@ -167,6 +170,21 @@ afterEach(() => {
 });
 
 describe('RightSidebar topic tabs (group & companion DM)', () => {
+  it('explains an unavailable topic in a detached sidebar without offering retry', async () => {
+    mocks.inSidebarWindow = true;
+    mocks.inSidebarTabWindow = true;
+    const ensure = vi.fn().mockRejectedValue(createIpcError('UNSUPPORTED_CAPABILITY', 'open topic'));
+    Object.assign(window.electronAPI.localDb, { bots: { dmThread: { ensure } } });
+    render(<DmThreadTabBody
+      state={{ botId: 'companion', rootSessionId: 'dm', rootClientId: 'root' }}
+      ctx={{ sessionId: 'dm', tabId: 'topic-tab', workdir: '', remoteHostId: null,
+        patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {} }}
+    />);
+    await screen.findByText('bots.dmThread.clientUnavailable');
+    expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+    expect(ensure).toHaveBeenCalledTimes(1);
+  });
+
   it('shows the companion topic reply box in a detached sidebar window', () => {
     mocks.inSidebarWindow = true;
     mocks.inSidebarTabWindow = true;
@@ -213,7 +231,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     const tabId = await openGroupThreadTab({ groupId: 'g-stale', rootId: 'root-stale', focusMessageId: 'reply' });
     expect(mocks.focusTabWindow).toHaveBeenCalledWith(tabId, {
       userInitiated: true,
-      statePatch: { focusMessageId: 'reply', focusNonce: expect.any(Number) },
+      statePatch: { focusMessageId: 'reply', focusNonce: expect.any(Number), focusReadingIntent: expect.any(Number) },
     });
   });
 
@@ -236,7 +254,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       <GroupThreadTabBody state={{ groupId, rootId: 'alpha' }} ctx={{ ...ctx, tabId: 'alpha' }} />
       <GroupThreadTabBody state={{ groupId, rootId: 'bravo' }} ctx={{ ...ctx, tabId: 'bravo' }} />
       <GroupThreadTabBody active={false} state={{ groupId, rootId: 'charlie' }} ctx={{ ...ctx, tabId: 'charlie' }} />
-    </>);
+    </>, { wrapper: ConfirmDialogProvider });
     expect(getBotGroup).toHaveBeenCalledTimes(1);
     expect(onBotGroupChanged).toHaveBeenCalledTimes(1);
     const notify = onBotGroupChanged.mock.calls[0]![0];
@@ -534,6 +552,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
           setCloseInterceptor: () => () => {},
         }}
       />,
+      { wrapper: ConfirmDialogProvider },
     );
 
     await waitFor(() => expect(getBotGroup).toHaveBeenCalledTimes(1));
@@ -613,5 +632,63 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
         topicKey: groupThreadTopicKey(groupId, 'root-main'),
       }),
     );
+  });
+
+  it('reuses a live cached group detail in GroupThreadTabBody without an immediate getBotGroup reload', async () => {
+    clearBotGroupDetails();
+    setDataOwnerGeneration('user-cached', 1);
+    const getBotGroup = vi.fn(async () => ({ ok: true, group: { id: 'g-cached', members: [], messages: [], round: { status: 'idle', speakers: [] } } }));
+    let onChanged: ((payload: { groupId?: string; change?: string }, stamp?: unknown) => void) | undefined;
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      ...(window as unknown as { electronAPI: Record<string, unknown> }).electronAPI,
+      maker: {
+        listBotGroups: vi.fn(async () => ({ ok: true, groups: [] })),
+        getBotGroup,
+        onBotGroupChanged: vi.fn((cb) => {
+          onChanged = cb;
+          return () => {};
+        }),
+        chatServer: {
+          mask: vi.fn(async () => ({ ok: true, masked: false })),
+          mentions: vi.fn(async () => ({ ok: true, mentions: [] })),
+        },
+      },
+    };
+    const commit = beginBotGroupDetailRead(getDataOwnerGeneration(), 'g-cached', false);
+    commit({
+      id: 'g-cached',
+      name: 'Cached Group',
+      serverBacked: true,
+      members: [],
+      messages: [],
+      round: { status: 'idle', speakers: [] },
+    } as never);
+
+    render(
+      <GroupThreadTabBody
+        state={{ groupId: 'g-cached', rootId: 'root-cached', title: 'Topic' }}
+        ctx={{
+          tabId: 't-cached',
+          sessionId: botGroupSidebarSessionId('g-cached'),
+          workdir: '',
+          remoteHostId: null,
+          patchState: vi.fn(),
+          onVisibilityChange: () => () => {},
+          setCloseInterceptor: () => () => {},
+        }}
+      />,
+      { wrapper: ConfirmDialogProvider },
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-chat-thread-panel').textContent).toBe('g-cached:root-cached');
+    });
+    expect(getBotGroup).not.toHaveBeenCalled();
+
+    act(() => {
+      onChanged?.({ groupId: 'g-cached', change: 'messages' }, { dataOwnerId: 'user-cached', generation: 1 });
+    });
+    expect(getBotGroup).not.toHaveBeenCalled();
+    clearBotGroupDetails();
   });
 });

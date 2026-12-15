@@ -1,8 +1,12 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 
-import { hashMigrationFile } from './migrationRunner.js';
+import {
+  getReusableMigrationDirectorySnapshot,
+  hashMigrationFile,
+  MIGRATION_SQL_FILE_RE,
+  type MigrationDirectorySnapshot,
+} from './migrationRunner.js';
 
 export interface DriftEntry {
   seq: number;
@@ -33,6 +37,7 @@ export function detectSchemaDriftInDir(
   db: Database.Database,
   drizzleDir: string,
   onWarning?: (warning: SchemaDriftWarning) => void,
+  precomputedSnapshot?: MigrationDirectorySnapshot,
 ): DriftReport {
   if (!tableExists(db, 'migration_history')) {
     return { status: 'unknown', entries: [] };
@@ -48,24 +53,50 @@ export function detectSchemaDriftInDir(
     return { status: 'unknown', entries: [] };
   }
 
+  const snapshot = precomputedSnapshot ?? getReusableMigrationDirectorySnapshot(drizzleDir);
   const entries: DriftEntry[] = [];
   let incomplete = false;
   for (const row of rows) {
-    const filePath = path.join(drizzleDir, row.file_name);
-    if (!fs.existsSync(filePath)) {
-      entries.push({
-        seq: row.seq,
-        fileName: row.file_name,
-        recordedHash: row.content_hash,
-        currentHash: null,
-        kind: 'missing',
-      });
-      continue;
+    if (snapshot) {
+      if (Object.prototype.hasOwnProperty.call(snapshot.sqlHashesByFileName, row.file_name)) {
+        const currentHash = snapshot.sqlHashesByFileName[row.file_name];
+        if (currentHash !== row.content_hash) {
+          entries.push({
+            seq: row.seq,
+            fileName: row.file_name,
+            recordedHash: row.content_hash,
+            currentHash,
+            kind: 'drifted',
+          });
+        }
+        continue;
+      }
+      if (MIGRATION_SQL_FILE_RE.test(row.file_name)) {
+        entries.push({
+          seq: row.seq,
+          fileName: row.file_name,
+          recordedHash: row.content_hash,
+          currentHash: null,
+          kind: 'missing',
+        });
+        continue;
+      }
     }
+    const filePath = path.join(drizzleDir, row.file_name);
     let currentHash: string;
     try {
       currentHash = hashMigrationFile(filePath);
     } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        entries.push({
+          seq: row.seq,
+          fileName: row.file_name,
+          recordedHash: row.content_hash,
+          currentHash: null,
+          kind: 'missing',
+        });
+        continue;
+      }
       onWarning?.({ kind: 'hashFailed', fileName: row.file_name, error: err });
       incomplete = true;
       continue;

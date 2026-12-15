@@ -103,6 +103,35 @@ const devices = [
   { deviceId: 'dev-b', deviceName: 'Laptop', connected: false },
 ];
 
+it.each(['indexed', 'offline', 'legacy'] as const)('finds archived Worker history through %s remote search', async (mode) => {
+  const cached = [
+    session({ id: 'archived-worker', title: 'needle', status: 'archived', orcaRole: 'worker' }),
+    session({ id: 'live-worker', title: 'needle', status: 'active', orcaRole: 'worker' }),
+    session({ id: 'ordinary', title: 'needle', status: 'archived' }),
+  ];
+  const archivedHit = {
+    ...result('archived-worker', 10, { title: 'needle', status: 'archived', orcaRole: 'worker' }),
+    matchKind: 'content' as const,
+  };
+  const invokeRemote = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'local-db:conversations:search') {
+      if (mode === 'legacy') throw new Error('CHANNEL_NOT_ALLOWED');
+      return response([archivedHit, result('live-worker', 9, { orcaRole: 'worker' }), result('ordinary', 8, { status: 'archived' })]);
+    }
+    return cached;
+  });
+  const page = await searchConversationsAcrossOrigins({ query: 'needle', filters: { status: 'all' } }, {
+    origins: [{ kind: 'remote', deviceId: 'dev-a', deviceName: 'Studio', connected: mode !== 'offline', sessionIds: null }],
+    searchLocal: vi.fn(), invokeRemote, listCachedRemoteSessions: () => cached,
+  });
+  expect(page.results.map(item => item.session.id).sort()).toEqual(['archived-worker', 'ordinary']);
+  const worker = page.results.find(item => item.session.id === 'archived-worker');
+  expect(worker?.session.deviceLinkDeviceId).toBe('dev-a');
+  expect(worker?.matchKind).toBe(mode === 'indexed' ? 'content' : 'title');
+  if (mode === 'offline') expect(invokeRemote).not.toHaveBeenCalled();
+  if (mode === 'legacy') expect(invokeRemote).toHaveBeenCalledWith('dev-a', 'local-db:sessions:list', expect.any(Array));
+});
+
 it('applies pinned project membership before limiting offline mirror results', async () => {
   const cached = [
     session({ id: 'dialogue', title: 'needle', workspaceKind: 'dialogue' }),
@@ -353,6 +382,41 @@ describe('merge and stamp', () => {
 });
 
 describe('searchCachedSessionsByTitle', () => {
+  it('summarizes only the requested page after ranking and before applying the display order', () => {
+    const projected: string[] = [];
+    const rows = Array.from({ length: 60 }, (_, i) => {
+      const row = session({
+        id: String(i),
+        title: i === 59 ? 'unrelated needle' : 'needle',
+        updatedAt: new Date(Date.UTC(2026, 8, i + 1)).toISOString(),
+      });
+      Object.defineProperty(row, 'tags', { get: () => { projected.push(row.id); return []; } });
+      return row;
+    });
+    const page = searchCachedSessionsByTitle(rows, { query: 'needle', limit: 2, sortBy: 'activityAsc' });
+    expect(page.results.map(item => item.session.id)).toEqual(['57', '58']);
+    expect(page.results[0]?.rankScore).toBeLessThan(page.results[1]!.rankScore);
+    expect(projected.sort()).toEqual(['57', '58']);
+  });
+
+  it('reuses activity dates within a search but refreshes them when the same rows change', () => {
+    const rows = Array.from({ length: 60 }, (_, i) => session({
+      id: String(i),
+      title: 'needle',
+      updatedAt: new Date(Date.UTC(2026, 8, (i * 7) % 60 + 1)).toISOString(),
+    }));
+    const parse = vi.spyOn(Date, 'parse');
+    try {
+      const page = searchCachedSessionsByTitle(rows, { query: '"needle"', limit: 1 });
+      expect(page.results[0]?.session.id).toBe('17');
+      expect(parse.mock.calls.length).toBeLessThanOrEqual(rows.length * 2);
+    } finally {
+      parse.mockRestore();
+    }
+    rows[0]!.userSendAt = '2027-01-01T00:00:00.000Z';
+    expect(searchCachedSessionsByTitle(rows, { query: '"needle"', limit: 1 }).results[0]?.session.id).toBe('0');
+  });
+
   it('excludes both Make sources from cached titles even if explicitly requested', () => {
     const rows = [
       session({ id: 'make', title: 'needle', source: 'cindy-make' }),
@@ -867,4 +931,23 @@ it('keeps task labels in cached title search results', () => {
   const tags = [{ id: 'red', name: 'Important', color: 'red' as const, favoriteOrder: null, revision: 1 }];
   const page = searchCachedSessionsByTitle([session({ id: 'tagged', title: 'needle', tags })], { query: 'needle' });
   expect(page.results[0]?.session.tags).toEqual(tags);
+});
+
+it('keeps archived Orca workers searchable while excluding active Orca workers', () => {
+  const activeWorker = session({ id: 'worker-active', title: 'needle worker', orcaRole: 'worker', status: 'active' });
+  const archivedWorker = session({ id: 'worker-archived', title: 'needle worker', orcaRole: 'worker', status: 'archived' });
+  const lead = session({ id: 'lead-1', title: 'needle lead', orcaRole: 'lead', status: 'active' });
+
+  const cachedPage = searchCachedSessionsByTitle([activeWorker, archivedWorker, lead], { query: 'needle' });
+  expect(cachedPage.results.map((item) => item.session.id).sort()).toEqual(['lead-1', 'worker-archived']);
+
+  const filteredPage = filterResultsByRequestFilters(
+    response([
+      result('worker-active', 10, { orcaRole: 'worker', status: 'active' }),
+      result('worker-archived', 9, { orcaRole: 'worker', status: 'archived' }),
+      result('lead-1', 8, { orcaRole: 'lead', status: 'active' }),
+    ]),
+    { filters: { status: 'all' } },
+  );
+  expect(filteredPage.results.map((item) => item.session.id)).toEqual(['worker-archived', 'lead-1']);
 });

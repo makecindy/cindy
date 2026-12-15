@@ -25,7 +25,13 @@ vi.mock('node:util', () => ({ promisify: () => mocks.exec }));
 const platform = process.platform;
 const arch = process.arch;
 const root = path.join(os.tmpdir(), 'taskbar-in-memory-fixture');
-const addon = { setOverlayIcon() {}, taskbarButtonCreatedMessage: () => 0xc123 };
+const addon = {
+  setOverlayIcon() {},
+  taskbarButtonCreatedMessage: () => 0xc123,
+  getSystemOutputMuted: vi.fn(() => false),
+  setSystemOutputMuted: vi.fn(),
+  muteSystemOutputAndReadPrevious: vi.fn(() => false),
+};
 
 beforeEach(() => {
   vi.resetModules();
@@ -39,6 +45,8 @@ beforeEach(() => {
   mocks.fs.access.mockRejectedValue(new Error('missing'));
   mocks.fs.mkdtemp.mockResolvedValue(path.join(root, 'build'));
   mocks.fs.rename.mockResolvedValue(undefined);
+  addon.getSystemOutputMuted.mockReturnValue(false);
+  addon.muteSystemOutputAndReadPrevious.mockReturnValue(false);
   mocks.require.mockReturnValue(addon);
 });
 afterEach(() => {
@@ -127,5 +135,44 @@ describe('Windows taskbar native loading', () => {
     await expect(loadWindowsTaskbarNative()).rejects.toThrow('Windows-only');
     expect(mocks.exec).not.toHaveBeenCalled();
     expect(mocks.require).not.toHaveBeenCalled();
+  });
+
+  it('includes audio_mute.rs and Cargo.toml in dev build hash inputs and delegates audio wrappers', async () => {
+    mocks.fs.access.mockResolvedValue(undefined);
+    addon.getSystemOutputMuted.mockReturnValueOnce(true);
+    addon.muteSystemOutputAndReadPrevious.mockReturnValueOnce(false);
+    const native = await import('../windowsTaskbarNative');
+    await expect(native.getSystemOutputMuted()).resolves.toBe(true);
+    await expect(native.muteSystemOutputAndReadPrevious()).resolves.toBe(false);
+    await native.setSystemOutputMuted(false);
+    expect(addon.getSystemOutputMuted).toHaveBeenCalledOnce();
+    expect(addon.muteSystemOutputAndReadPrevious).toHaveBeenCalledOnce();
+    expect(addon.setSystemOutputMuted).toHaveBeenCalledWith(false);
+    const hashedFiles = mocks.fs.readFile.mock.calls.map(([file]) => String(file));
+    expect(hashedFiles).toContain(path.join(root, 'app', 'native', 'windows-taskbar', 'Cargo.toml'));
+    expect(hashedFiles).toContain(
+      path.join(root, 'app', 'native', 'windows-taskbar', 'src', 'audio_mute.rs'),
+    );
+  });
+
+  it('maps cached native load failures to SYSTEM_AUDIO_UNAVAILABLE', async () => {
+    mocks.exec.mockRejectedValue(new Error('compiler unavailable'));
+    const native = await import('../windowsTaskbarNative');
+    await expect(native.muteSystemOutputAndReadPrevious()).rejects.toThrow(
+      'SYSTEM_AUDIO_UNAVAILABLE',
+    );
+    await expect(native.setSystemOutputMuted(false)).rejects.toThrow('SYSTEM_AUDIO_UNAVAILABLE');
+    expect(mocks.exec).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps addons missing audio exports to SYSTEM_AUDIO_UNAVAILABLE', async () => {
+    mocks.fs.access.mockResolvedValue(undefined);
+    mocks.require.mockReturnValue({ setOverlayIcon() {}, taskbarButtonCreatedMessage: () => 0xc123 });
+    const native = await import('../windowsTaskbarNative');
+    await expect(native.getSystemOutputMuted()).rejects.toThrow('SYSTEM_AUDIO_UNAVAILABLE');
+    await expect(native.setSystemOutputMuted(true)).rejects.toThrow('SYSTEM_AUDIO_UNAVAILABLE');
+    await expect(native.muteSystemOutputAndReadPrevious()).rejects.toThrow(
+      'SYSTEM_AUDIO_UNAVAILABLE',
+    );
   });
 });

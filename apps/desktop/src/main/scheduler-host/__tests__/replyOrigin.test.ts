@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../replyOrigin';
+import { ScheduleReplyOrigins, withoutScheduleReplyOrigin, withScheduleReplyOrigin } from '../replyOrigin';
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => { throw new Error('live owner access forbidden'); },
   isAppSessionBoundaryPending: () => false,
@@ -119,6 +119,31 @@ describe('scheduled reply provenance', () => {
     await (await h.store.prepare('schedule', 'A'))();
     expect(await h.store.read('schedule', 'A')).toBeNull();
   });
+  it('accepts only a committed explicit unbind for a verified standalone run', async () => {
+    const h = fixture();
+    const request = { sessionId: 'old', clientId: 'input' };
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request }, async () => {
+      await (await h.store.prepare('daily', 'old'))();
+    });
+    const read = () => h.store.read('daily', 'fresh', () => true);
+    await expect(read()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    const commit = await h.store.prepare('daily', undefined, true);
+    await expect(read()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    await commit();
+    await expect(h.store.read('daily', 'old')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    await expect(h.store.read('daily', 'fresh', () => false)).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    await expect(read()).resolves.toBeNull();
+    const record = JSON.parse(h.records.get('daily')!);
+    for (const patch of [{ version: 2 }, { state: 'pending' }, { revision: undefined }, { revision: 'bad' },
+      { targetSessionId: undefined }, { targetSessionId: 'other' }, { request: undefined }, { request }]) {
+      h.records.set('daily', JSON.stringify({ ...record, ...patch }));
+      await expect(read()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    }
+    h.records.set('daily', JSON.stringify(record));
+    h.revoke();
+    await expect(read()).rejects.toThrow('owner changed');
+  });
+
   it('persists sources across reconstruction and rejects redirected or revoked storage', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-schedule-origin-'));
     try {
@@ -219,5 +244,16 @@ describe('scheduled reply provenance', () => {
     expect(await h.store.read('schedule', 'task')).toBeNull();
     await (await h.store.prepare('unrelated', 'task'))();
     expect(h.records.has('unrelated')).toBe(false);
+  });
+  it('exits reply-origin context synchronously for detached work and restores it afterward', async () => {
+    const h = fixture();
+    await withScheduleReplyOrigin({ targetSessionId: 'task-A', request: { sessionId: 'task-A', clientId: 'client-A' } }, async () => {
+      const detached = withoutScheduleReplyOrigin(() => h.store.prepare('other-schedule', undefined, false));
+      await (await detached)();
+      await expect(h.store.prepare('other-schedule', undefined, false)).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      await expect(h.store.prepare('other-schedule', 'task-B')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      await (await h.store.prepare('schedule-A', 'task-A'))();
+    });
+    expect(await h.store.read('schedule-A', 'task-A')).toEqual({ sessionId: 'task-A', clientId: 'client-A' });
   });
 });

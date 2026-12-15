@@ -12,6 +12,12 @@ import {
   type NavigationGestureDirection,
 } from '../shared/navigationGestures';
 
+const MODIFIER_ONLY_KEYS = new Set(['Meta', 'Control', 'Alt', 'Shift']);
+
+function isInterruptingShortcut(event: KeyboardEvent): boolean {
+  return (event.ctrlKey || event.metaKey || event.altKey) && !MODIFIER_ONLY_KEYS.has(event.key);
+}
+
 export interface InstallGuestSwipeNavigationOptions {
   isDisabled?: () => boolean;
   platform?: string;
@@ -84,6 +90,9 @@ export function installGuestSwipeNavigation(
       gesture.onScrollBegin(parsed.exact);
     } else if (parsed.type === 'momentum-end') {
       gesture.onMomentumEnd();
+    } else if (parsed.type === 'interrupt') {
+      cancelPendingExactEnd();
+      gesture.interrupt();
     } else {
       cancelPendingExactEnd();
       if (parsed.exact && parsed.reason === 'end' && typeof requestAnimationFrame === 'function') {
@@ -115,6 +124,10 @@ export function installGuestSwipeNavigation(
   const onMouseDownOrAuxClick = (event: MouseEvent): void => {
     if (mouseButtonToNavigationDirection(event.button) !== null) {
       event.preventDefault();
+      return;
+    }
+    if (event.type === 'mousedown') {
+      gesture.interrupt();
     }
   };
 
@@ -128,13 +141,24 @@ export function installGuestSwipeNavigation(
   };
 
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented || options.isDisabled?.()) return;
-    const direction = hardwareKeyToNavigationDirection(event.key);
-    if (!direction) return;
-    event.preventDefault();
-    if (platform === 'darwin') {
-      post({ type: 'navigate', direction, source: 'keyboard' });
+    if (options.isDisabled?.()) return;
+    if (!navigatePopupHistory && !event.defaultPrevented) {
+      const direction = hardwareKeyToNavigationDirection(event.key);
+      if (direction) {
+        event.preventDefault();
+        if (platform === 'darwin') {
+          post({ type: 'navigate', direction, source: 'keyboard' });
+        }
+        return;
+      }
     }
+    if (isInterruptingShortcut(event)) {
+      gesture.interrupt();
+    }
+  };
+
+  const onInterrupt = (): void => {
+    gesture.interrupt();
   };
 
   const onBlur = (): void => {
@@ -143,11 +167,17 @@ export function installGuestSwipeNavigation(
 
   ipcRenderer.on(GUEST_SCROLL_LIFECYCLE_CHANNEL, onLifecycle);
   window.addEventListener('wheel', onWheel, { passive: true });
+  window.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('paste', onInterrupt, true);
+  window.addEventListener('cut', onInterrupt, true);
+  window.addEventListener('copy', onInterrupt, true);
+  window.addEventListener('compositionstart', onInterrupt, true);
   if (!navigatePopupHistory) {
     window.addEventListener('mousedown', onMouseDownOrAuxClick, true);
     window.addEventListener('auxclick', onMouseDownOrAuxClick, true);
     window.addEventListener('mouseup', onMouseUp, true);
-    window.addEventListener('keydown', onKeyDown, true);
+  } else {
+    window.addEventListener('mousedown', onInterrupt, true);
   }
   window.addEventListener('blur', onBlur);
 
@@ -158,10 +188,18 @@ export function installGuestSwipeNavigation(
       ipcRenderer.removeListener(GUEST_SCROLL_LIFECYCLE_CHANNEL, onLifecycle);
     }
     window.removeEventListener('wheel', onWheel);
-    window.removeEventListener('mousedown', onMouseDownOrAuxClick, true);
-    window.removeEventListener('auxclick', onMouseDownOrAuxClick, true);
-    window.removeEventListener('mouseup', onMouseUp, true);
     window.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener('paste', onInterrupt, true);
+    window.removeEventListener('cut', onInterrupt, true);
+    window.removeEventListener('copy', onInterrupt, true);
+    window.removeEventListener('compositionstart', onInterrupt, true);
+    if (!navigatePopupHistory) {
+      window.removeEventListener('mousedown', onMouseDownOrAuxClick, true);
+      window.removeEventListener('auxclick', onMouseDownOrAuxClick, true);
+      window.removeEventListener('mouseup', onMouseUp, true);
+    } else {
+      window.removeEventListener('mousedown', onInterrupt, true);
+    }
     window.removeEventListener('blur', onBlur);
   };
 }

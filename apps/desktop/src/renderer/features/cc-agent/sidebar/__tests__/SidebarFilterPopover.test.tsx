@@ -44,6 +44,7 @@ vi.mock('@/features/provider-share/providerShareStore', () => ({
 }));
 vi.mock('@/features/device-link/useMachineSwitcher', () => ({
   useEffectiveSelectedMachineId: () => 'all',
+  useMachineSwitcher: () => ({ devices: [], select: vi.fn() }),
 }));
 vi.mock('../../hooks/useRemoteHostProjectOrders', () => ({
   useLocalHostProjectOrder: () => ({ snapshot: undefined }),
@@ -186,7 +187,7 @@ describe('sidebar display settings menu', () => {
     expect(toggleProject).not.toHaveBeenCalled();
   });
 
-  it('changes status and row style in place, and keeps task and project sorting in one submenu', async () => {
+  it('changes status and row style from submenus, and keeps task and project sorting in one submenu', async () => {
     const setMainViewMode = vi.fn();
     mainView.setMode = setMainViewMode;
     const filter = makeFilter({ groupAutomation: true });
@@ -196,12 +197,15 @@ describe('sidebar display settings menu', () => {
     expect(rowLabels(rows)).toEqual(['任务模式', '分组', '排序', '任务状态', '筛选', '隐藏', '显示', '任务信息']);
     expect(within(rows[1]).getByLabelText('设备、项目、对话、自动化').querySelectorAll('svg')).toHaveLength(4);
 
-    fireEvent.click(within(root).getByRole('radio', { name: '已归档' }));
+    expect(within(root).queryAllByRole('radio').map((radio) => radio.textContent)).toEqual(['任务列表', '收件箱']);
+    expect(rows[3].textContent).toContain('活跃');
+    const status = await openSubmenu(/^任务状态/);
+    expect(rowLabels(within(status).getAllByRole('menuitem'))).toEqual(['活跃', '已归档', '全部']);
+    fireEvent.click(within(status).getByRole('menuitem', { name: '已归档' }));
     expect(filter.setStatus).toHaveBeenCalledWith('archived');
-    fireEvent.click(within(root).getByRole('radio', { name: '文字' }));
+    const display = await openSubmenu(/^显示/);
+    fireEvent.click(within(display).getByRole('menuitem', { name: '文字' }));
     expect(setMainViewMode).toHaveBeenCalledWith('text');
-    fireEvent.keyDown(screen.getByRole('menuitem', { name: /^任务状态/ }), { key: 'ArrowLeft' });
-    expect(filter.setStatus).toHaveBeenLastCalledWith('all');
 
     const submenu = await openSubmenu(/^排序/);
     expect(root.contains(submenu)).toBe(false);
@@ -238,7 +242,6 @@ describe('sidebar display settings menu', () => {
     expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('1 项生效');
     const submenu = await openSubmenu(/^筛选/);
     expect(within(submenu).queryByText('任务状态')).toBeNull();
-    expect(within(submenu).queryByRole('menuitemcheckbox')).toBeNull();
     const harness = await openSubmenu(/^Harness/);
     const checked = (name: string) =>
       within(harness).getByRole('menuitemcheckbox', { name }).getAttribute('aria-checked');
@@ -297,6 +300,22 @@ describe('sidebar display settings menu', () => {
     fireEvent.click(within(root).getByRole('menuitem', { name: '收件箱使用技巧' }));
     expect(await screen.findByRole('dialog', { name: '认识收件箱' })).not.toBeNull();
   });
+
+  it('shows the segmented focus ring for keyboard focus even while the pointer rests on the row', () => {
+    render(<Preview filter={makeFilter()} />);
+    const row = screen.getByRole('menuitem', { name: /^任务模式/ });
+    const ringShown = () => row.hasAttribute('data-keyboard-focus');
+    fireEvent.pointerMove(row);
+    fireEvent.focus(row);
+    expect(ringShown()).toBe(false);
+    fireEvent.keyDown(row, { key: 'ArrowRight' });
+    expect(ringShown()).toBe(true);
+    fireEvent.blur(row);
+    fireEvent.focus(row);
+    expect(ringShown()).toBe(true);
+    fireEvent.pointerMove(row);
+    expect(ringShown()).toBe(false);
+  });
   it('does not mark display settings for archived tasks, inbox filters or hidden kinds', () => {
     const dot = (filter: UseSidebarFilterReturn) => {
       const { unmount } = render(<SidebarFilterPopover filter={filter} allKnownProjects={[]} open={false} />);
@@ -340,13 +359,14 @@ it('keeps the creator submenu open for multiple selections and exposes an all re
   expect(within(submenu).queryByRole('menuitem', { name: '都不显示' })).toBeNull();
 });
 
-it('shows hidden teammates as a checked hide option that returns to all', async () => {
+it('shows teammate tasks by default without marking filters active, and unhides them from Hide when hidden', async () => {
   const filter = makeFilter({ creators: 'none' });
   render(<Preview filter={filter} />);
   expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('无');
+  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).querySelector('[aria-label="伙伴的任务"]')).toBeTruthy();
   const hidden = await openSubmenu(/^隐藏/);
-  const teammates = within(hidden).getByRole('menuitemcheckbox', { name: '伙伴的任务' });
-  expect(teammates.getAttribute('aria-checked')).toBe('true');
-  fireEvent.click(teammates);
+  const hideTeammates = within(hidden).getByRole('menuitemcheckbox', { name: '伙伴的任务' });
+  expect(hideTeammates.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(hideTeammates);
   expect(filter.setCreatorsAll).toHaveBeenCalledOnce();
 });

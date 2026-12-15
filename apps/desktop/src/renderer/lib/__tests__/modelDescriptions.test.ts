@@ -75,6 +75,13 @@ describe('local model descriptions', () => {
     expect(localizedModelDescription({ id: 'new-company/new-video', mode: 'video_generation' }, t)).toBe(cn.modelDescriptions.video);
   });
 
+  it('keeps the StepFun realtime and chat variants distinct without explicit mode metadata', () => {
+    const t = i18n.getFixedT('zh-CN');
+    expect(localizedModelDescription({ id: 'stepfun/stepaudio-2.5-realtime' }, t)).toBe(cn.modelDescriptions.realtime);
+    expect(localizedModelDescription({ id: 'stepaudio-2.5-chat' }, t)).toBe(cn.modelDescriptions.everydayWork);
+    expect(localizedModelDescription({ id: 'stepaudio-2.5-realtime', mode: 'evaluation' }, t)).toBeUndefined();
+  });
+
   it('does not leak raw English or manufacture a description for unknown models', () => {
     const model = Object.freeze({ id: 'new-company/new-model', description: 'Untranslated provider description' });
     for (const lng of Object.keys(locales)) expect(localizedModelDescription(model, i18n.getFixedT(lng))).toBeUndefined();

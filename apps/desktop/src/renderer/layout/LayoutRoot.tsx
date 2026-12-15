@@ -19,6 +19,7 @@ import {
   type LayoutNode,
   type PaneNode,
 } from '../../shared/layoutTree';
+import { RIGHT_SIDEBAR_MIN_WIDTH } from '../hooks/useRightSidebarResize';
 import { SidebarPresentationContext, useSidebarPresentation } from './sidebarPresentation';
 import { sidebarExpansionWidth } from './sidebarExpansion';
 import { installGhostDevTools } from '../cindy-brain/ghostDevTools';
@@ -45,6 +46,7 @@ const AVAILABLE_WIDTH_FALLBACK = 1200;
 const CHAT_MIN_PX = 400;
 const ROOT_WIDTH_SELF_HEAL_SETTLE_MS = 120;
 const NON_CHAT_FLOOR_PX = 120;
+export const RIGHT_TABS_AUTO_COLLAPSE_FLOOR_PX = RIGHT_SIDEBAR_MIN_WIDTH;
 const GRID_PANE_MIN_HEIGHT_PX = 120;
 
 function isPanelKindMounted(kind: string): boolean {
@@ -225,7 +227,7 @@ function computeRootWidths(
     const preferred = anchoredPixels === null
       ? savedPixels === undefined ? `${share * 100}cqw` : `${savedPixels}px`
       : node.type === 'pane' && node.panelKind === 'right-tabs'
-        ? `calc(100cqw - ${anchoredWidth! - anchoredPixels}px)`
+        ? `max(${anchoredPixels}px, calc(100cqw - ${anchoredWidth! - anchoredPixels}px))`
         : `${anchoredPixels}px`;
     const width = `clamp(${min}px, ${preferred}, calc(100cqw - ${CHAT_MIN_PX}px))`;
     if (node.type === 'pane') panelWidths[node.panelKind] = width;
@@ -844,6 +846,7 @@ interface LayoutRootProps {
   suppressNonChatPanels?: boolean;
   rightTabsCollapsed?: boolean;
   sidebarExpansionReady?: boolean;
+  onRightTabsAutoCollapse?: () => void;
 }
 
 export function LayoutRoot({
@@ -851,6 +854,7 @@ export function LayoutRoot({
   suppressNonChatPanels = false,
   rightTabsCollapsed = false,
   sidebarExpansionReady = true,
+  onRightTabsAutoCollapse,
 }: LayoutRootProps = {}): ReactNode {
   registerBuiltinPanels();
   ensureGhostPanelsRegistered();
@@ -882,6 +886,7 @@ export function LayoutRoot({
   const lastExpansionEntry = expansionEntries.at(-1);
   const expandsRight = lastExpansionEntry?.node.type === 'pane' &&
     lastExpansionEntry.node.panelKind === 'right-tabs';
+  const skipNextNativeCollapseRef = useRef(false);
   const sidebarPresentation = useSidebarPresentation(
     layoutRootRef,
     rightTabsCollapsed || suppressNonChatPanels,
@@ -892,6 +897,7 @@ export function LayoutRoot({
         sidebar: entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs',
         preferredWidth: entry.node.type === 'pane' ? entry.node.preferredWidth : undefined,
       }))),
+    skipNextNativeCollapseRef,
   );
   const rememberSidebarWidth = useRef<() => void>(() => undefined);
   rememberSidebarWidth.current = () => {
@@ -964,6 +970,58 @@ export function LayoutRoot({
   }, [ghostSyncVersion, layout, suppressNonChatPanels, sidebarPresentation.expandedWidth]);
 
   const [maximizedKind, setMaximizedKind] = useState<string | null>(null);
+
+  const autoCollapseCbRef = useRef(onRightTabsAutoCollapse);
+  autoCollapseCbRef.current = onRightTabsAutoCollapse;
+  useEffect(() => {
+    const root = layoutRootRef.current;
+    if (
+      !root ||
+      !onRightTabsAutoCollapse ||
+      rightTabsCollapsed ||
+      suppressNonChatPanels ||
+      maximizedKind !== null ||
+      sidebarPresentation.frozenWidth !== undefined
+    ) {
+      return;
+    }
+    const collapseFloor = Math.max(activeNonChatFloorPx, RIGHT_TABS_AUTO_COLLAPSE_FLOOR_PX);
+    const threshold = CHAT_MIN_PX + collapseFloor;
+    let prevWindowWidth = window.innerWidth;
+    let wasWideEnough = root.getBoundingClientRect().width >= threshold;
+    let collapsedTriggered = false;
+
+    const check = () => {
+      if (collapsedTriggered || document.body.classList.contains('resizing-pane')) return;
+      const winWidth = window.innerWidth;
+      const windowShrank = prevWindowWidth > 0 && winWidth < prevWindowWidth - 2;
+      prevWindowWidth = winWidth;
+      const available = root.getBoundingClientRect().width;
+      if (!(available > 0)) return;
+      if (available >= threshold) {
+        wasWideEnough = true;
+        return;
+      }
+      if (!windowShrank) return;
+      if (wasWideEnough || winWidth < threshold) {
+        collapsedTriggered = true;
+        skipNextNativeCollapseRef.current = true;
+        autoCollapseCbRef.current?.();
+      }
+    };
+
+    window.addEventListener('resize', check);
+    return () => {
+      window.removeEventListener('resize', check);
+    };
+  }, [
+    activeNonChatFloorPx,
+    maximizedKind,
+    onRightTabsAutoCollapse,
+    rightTabsCollapsed,
+    sidebarPresentation.frozenWidth,
+    suppressNonChatPanels,
+  ]);
   const maximizeCtx = useMemo<PanelMaximizeState>(
     () => ({
       maximizedKind,

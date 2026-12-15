@@ -6,6 +6,7 @@ import {
   PROVIDER_USE_HEADER_KEY,
   effectiveProviderUse,
   liveProviderEntryKeys,
+  parseProviderListIndex,
   providerDefinitionKey,
   providerDeviceStatusKey,
   providerSyncIntentKey,
@@ -16,121 +17,23 @@ import {
 import {
   AccountPreferenceError,
   createAccountPreferences,
-  type AccountPreferenceRequest,
 } from '../../account-preferences/accountPreferencesCore.js';
 import {
   PROVIDER_SYNC_CHANGE_DEBOUNCE_MS,
   PROVIDER_SYNC_MAX_QUEUED_CHANGES,
+  PROVIDER_SYNC_RESUME_BACKOFF_MS,
+  PROVIDER_SYNC_RESUME_MAX_BACKOFF_MS,
+  PROVIDER_SYNC_RETRY_MAX_BACKOFF_MS,
+  PROVIDER_SYNC_STATUS_DEBOUNCE_MS,
   createProviderSync,
-  type ProviderSyncStorage,
 } from '../providerSyncCore.js';
+import { chatServer, disk, type Session } from './providerSyncFixtures.js';
 
 const STUDIO = 'studio-1';
 const LAPTOP = 'laptop-2';
 const START = 1_800_000_000_000;
 const LIST = PROVIDER_LIST_INDEX_KEY;
 const HEADER = PROVIDER_USE_HEADER_KEY;
-
-interface Call { account: string; method: 'GET' | 'POST'; key: string }
-interface Session { account: string | null; online: boolean; deviceId: string | null }
-
-function label(key: string): string {
-  if (key === LIST) return 'list';
-  if (key === HEADER) return 'header';
-  return key.startsWith(`${HEADER}:`) ? `column:${key.slice(HEADER.length + 1)}` : key;
-}
-
-function chatServer() {
-  const accounts = new Map<string, Map<string, { value: unknown; revision: number }>>();
-  const log: string[] = [];
-  let hook: ((call: Call) => void | Promise<void>) | undefined;
-  let leaving: ((call: Omit<Call, 'account'>) => void) | undefined;
-  let replying: ((call: Call) => void | Promise<void>) | undefined;
-  let loseReply = false;
-  const wire = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-  const rows = (account = 'alice') => {
-    let found = accounts.get(account);
-    if (!found) accounts.set(account, (found = new Map()));
-    return found;
-  };
-  return {
-    log,
-    rows,
-    value: (key: string, account = 'alice'): unknown => rows(account).get(key)?.value,
-    put(key: string, value: unknown, account = 'alice') {
-      rows(account).set(key, { value: wire(value), revision: (rows(account).get(key)?.revision ?? 0) + 1 });
-    },
-    intercept(next: typeof hook) { hook = next; },
-    onLeaving(next: typeof leaving) { leaving = next; },
-    onReply(next: typeof replying) { replying = next; },
-    loseNextReply() { loseReply = true; },
-    client(session: Session): AccountPreferenceRequest {
-      return async (path, init) => {
-        const key = init.method === 'GET'
-          ? decodeURIComponent(path.slice(path.indexOf('key=') + 4))
-          : (init.body as { key: string }).key;
-        leaving?.({ method: init.method, key });
-        const account = session.account;
-        init.assertCurrent?.();
-        if (!account) throw new AccountPreferenceError('AUTH_REQUIRED');
-        log.push(`${init.method} ${label(key)}`);
-        await hook?.({ account, method: init.method, key });
-        if (!session.online) throw new TypeError('fetch failed');
-        const row = rows(account).get(key);
-        if (init.method === 'GET') {
-          const answer = wire(row ? [{ key, ...row }] : []);
-          await replying?.({ account, method: init.method, key });
-          return answer;
-        }
-        const body = init.body as { expectedRevision: number; value: unknown };
-        const revision = row?.revision ?? 0;
-        if (body.expectedRevision !== revision) throw new AccountPreferenceError('REVISION_CONFLICT', 409);
-        rows(account).set(key, { value: wire(body.value), revision: revision + 1 });
-        if (loseReply) {
-          loseReply = false;
-          throw new TypeError('fetch failed');
-        }
-        return { key, revision: revision + 1 };
-      };
-    },
-  };
-}
-
-function disk() {
-  const files = new Map<string, string>();
-  let touched = 0;
-  let writable = true;
-  return {
-    touched: () => touched,
-    breakWrites(broken = true) { writable = !broken; },
-    peek(account = 'alice'): { queue: unknown[]; [part: string]: unknown } {
-      const text = files.get(account);
-      return { queue: [], ...(text ? (JSON.parse(text) as Record<string, unknown>) : {}) };
-    },
-    seed(value: unknown, account = 'alice') { files.set(account, JSON.stringify(value)); },
-    open(session: Session): ProviderSyncStorage {
-      const check = (account: string) => {
-        touched += 1;
-        if (session.account !== account) throw new Error('account changed');
-      };
-      const read = (account: string): unknown => {
-        const text = files.get(account);
-        return text ? JSON.parse(text) : null;
-      };
-      return {
-        async load(account) {
-          check(account);
-          return read(account);
-        },
-        async update(account, change) {
-          check(account);
-          if (!writable) throw new Error('disk is not writable');
-          files.set(account, JSON.stringify(change(read(account))));
-        },
-      };
-    },
-  };
-}
 
 type Server = ReturnType<typeof chatServer>;
 
@@ -143,6 +46,7 @@ function device(server: Server, options: { id: string; disk?: ReturnType<typeof 
     storage: files.open(session),
     account: () => session.account,
     deviceId: () => session.deviceId,
+    appVersion: () => session.appVersion ?? '1.0.0',
     now: () => Date.now(),
     log: { info: () => undefined, warn: (message) => { warnings.push(message); } },
   });
@@ -169,6 +73,17 @@ const shownCell = (target: Device, entryKey: string, deviceId: string) => target
 const savedCells = (server: Server, deviceId: string) =>
   (server.value(providerUseColumnKey(deviceId)) as { cells?: Record<string, { mode?: string; updatedBy?: string }> } | undefined)?.cells ?? {};
 const posts = (server: Server) => server.log.filter((line) => line.startsWith('POST'));
+const parsedList = (server: Server) => {
+  const list = parseProviderListIndex(server.value(LIST));
+  if (list.status !== 'ok') throw new Error('the list on the server cannot be read');
+  return list.value;
+};
+
+const reordered = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(reordered);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).reverse().map(([key, part]) => [key, reordered(part)]));
+};
 
 function gate() {
   let open!: () => void;
@@ -222,6 +137,7 @@ describe('provider sync', () => {
       laptop.sync.notifyPreferenceChanged(LIST);
       await expect(laptop.sync.submit(register(LAPTOP))).resolves.toEqual(rejected('signed-out'));
       await laptop.sync.sync();
+      laptop.sync.resumed(true);
       await vi.advanceTimersByTimeAsync(60_000);
       expect({ requests: server.log.length, files: laptop.files.touched() }).toEqual(before);
     };
@@ -339,9 +255,9 @@ describe('provider sync', () => {
     expect(shownCell(second, 'api', LAPTOP)).toMatchObject({ mode: 'off' });
     expect(savedCells(server, LAPTOP)).toEqual({});
     second.session.online = true;
-    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
     expect(savedCells(server, LAPTOP)).toEqual({});
-    await second.sync.sync();
+    await vi.advanceTimersByTimeAsync(1);
     expect(second.sync.snapshot()).toMatchObject({ fresh: true, pending: 0 });
     expect(savedCells(server, LAPTOP).api).toMatchObject({ mode: 'off', updatedBy: LAPTOP, updatedAt: START });
     await settle();
@@ -692,6 +608,101 @@ describe('provider sync', () => {
     expect(liveKeys(second)).toEqual(['restored']);
     await expect(second.sync.submit(addApi('d'))).resolves.toEqual(SAVED);
     expect(server.rows().get(LIST)?.revision).toBe(2);
+  });
+
+  it('trusts the server over what it saved last time even when the record was started over and got just as far', async () => {
+    const server = chatServer();
+    const files = disk();
+    const first = device(server, { id: LAPTOP, disk: files });
+    first.sync.start();
+    for (const name of ['a', 'b', 'c']) await first.sync.submit(addApi(name));
+    await settle();
+    first.sync.stop();
+    const told = server.rows().get(LIST)!;
+    server.rows().set(LIST, { value: reordered(told.value), revision: told.revision });
+    expect(JSON.stringify(server.value(LIST))).not.toBe(JSON.stringify(told.value));
+    const kept = files.touched();
+    const unchanged = device(server, { id: LAPTOP, disk: files });
+    unchanged.sync.start();
+    await unchanged.sync.sync();
+    await settle();
+    expect(liveKeys(unchanged)).toEqual(['a', 'b', 'c']);
+    unchanged.sync.stop();
+    expect(files.touched() - kept).toBe(1);
+
+    expect(server.rows().get(LIST)?.revision).toBe(3);
+    server.rows().set(LIST, {
+      value: { v: 1, entries: { restored: { kind: 'api', name: 'restored', origin: { deviceId: STUDIO }, updatedAt: START } }, order: ['restored'] },
+      revision: 3,
+    });
+    const before = files.touched();
+    const second = device(server, { id: LAPTOP, disk: files });
+    second.sync.start();
+    await second.sync.sync();
+    await settle();
+    expect(liveKeys(second)).toEqual(['restored']);
+    expect(files.touched() - before).toBe(2);
+    await expect(second.sync.submit(addApi('d'))).resolves.toEqual(SAVED);
+    expect(liveProviderEntryKeys(parsedList(server))).toEqual(['restored', 'd']);
+    expect(server.rows().get(LIST)?.revision).toBe(4);
+  });
+
+  it('goes by how far the server has counted a record even where what the record holds is what it has', async () => {
+    const server = chatServer();
+    const files = disk();
+    const first = device(server, { id: LAPTOP, disk: files });
+    first.sync.start();
+    await first.sync.submit(addApi('a'));
+    await settle();
+    first.sync.stop();
+
+    server.put(LIST, server.value(LIST));
+    const again = device(server, { id: LAPTOP, disk: files });
+    again.sync.start();
+    await again.sync.sync();
+    await settle();
+    server.log.length = 0;
+    await expect(again.sync.submit(addApi('b'))).resolves.toEqual(SAVED);
+    expect(server.log).toEqual(['POST list']);
+
+    server.put(LIST, server.value(LIST));
+    server.log.length = 0;
+    await expect(again.sync.submit(addApi('c'))).resolves.toEqual(SAVED);
+    expect(server.log).toEqual(['POST list', 'GET list', 'POST list']);
+    expect(liveProviderEntryKeys(parsedList(server))).toEqual(['a', 'b', 'c']);
+  });
+
+  it('does not go back on what it wrote for an answer that was already on its way', async () => {
+    const { server, laptop } = await pair();
+    const held = gate();
+    let reads = 0;
+    server.onReply((call) => (call.key === LIST && (reads += 1) === 1 ? held.wait : undefined));
+    laptop.sync.notifyPreferenceChanged(LIST);
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_CHANGE_DEBOUNCE_MS);
+    expect(reads).toBe(1);
+    await expect(laptop.sync.submit(addApi('later'))).resolves.toEqual(SAVED);
+    expect(liveKeys(laptop)).toEqual(['api', 'later']);
+
+    held.open();
+    await settle();
+    expect(liveKeys(laptop)).toEqual(['api', 'later']);
+    server.log.length = 0;
+    await expect(laptop.sync.submit(addApi('last'))).resolves.toEqual(SAVED);
+    expect(server.log).toEqual(['POST list']);
+  });
+
+  it('says nothing and saves nothing when a record it reads again has not changed', async () => {
+    const { server, laptop } = await pair();
+    let told = 0;
+    laptop.sync.subscribe(() => { told += 1; });
+    const saved = laptop.files.touched();
+    laptop.sync.notifyPreferenceChanged(LIST);
+    laptop.sync.notifyPreferenceChanged(providerUseColumnKey(STUDIO));
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_CHANGE_DEBOUNCE_MS);
+    await settle();
+    expect([...server.log].sort()).toEqual([`GET column:${STUDIO}`, 'GET list']);
+    expect(told).toBe(0);
+    expect(laptop.files.touched()).toBe(saved);
   });
 
   it('does not lose the waiting changes of another process on the same computer', async () => {
@@ -1097,5 +1108,769 @@ describe('provider sync', () => {
     laptop.session.deviceId = null;
     await expect(laptop.sync.submit(setCell('api', LAPTOP, 'off'))).resolves.toEqual(rejected('signed-out'));
     expect(server.log).toEqual([]);
+  });
+});
+
+describe('provider sync when the connection to the server comes back', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const HOUR = 60 * 60 * 1000;
+  const EVERYTHING = ['GET list', 'GET header', `GET column:${STUDIO}`, `GET column:${LAPTOP}`];
+  const attempts = (server: Server) => server.log.filter((line) => line === 'GET list').length;
+  const answer = (server: Server, status: number | undefined, method?: 'GET' | 'POST') => server.intercept((call) => {
+    if (!method || call.method === method) throw new AccountPreferenceError('FAILED', status);
+  });
+  const waitsBetweenAttempts = async (server: Server, rounds: number, before?: () => void) => {
+    const waits: number[] = [];
+    for (let round = 0; round < rounds; round += 1) {
+      const seen = attempts(server);
+      before?.();
+      let waited = 0;
+      while (attempts(server) === seen && waited < HOUR) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        waited += 1_000;
+      }
+      waits.push(waited);
+    }
+    return waits;
+  };
+
+  it('asks the server for nothing when it has read everything and has nothing to send', async () => {
+    const { server, studio } = await pair();
+    studio.sync.resumed(false);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(server.log).toEqual([]);
+  });
+
+  it('reads everything again by itself after a change it was told about could not be read', async () => {
+    const { server, studio, laptop } = await pair();
+    await laptop.sync.submit(setCell('api', LAPTOP, 'off'));
+    await settle();
+    server.log.length = 0;
+    studio.session.online = false;
+    studio.sync.notifyPreferenceChanged(providerUseColumnKey(LAPTOP));
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_CHANGE_DEBOUNCE_MS);
+    expect(server.log).toEqual([`GET column:${LAPTOP}`]);
+    expect(shownCell(studio, 'api', LAPTOP)).toBeUndefined();
+    studio.session.online = true;
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(server.log).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(server.log.slice(1)).toEqual(EVERYTHING);
+    expect(shownCell(studio, 'api', LAPTOP)).toMatchObject({ mode: 'off' });
+    studio.sync.resumed(false);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(server.log).toHaveLength(1 + EVERYTHING.length);
+  });
+
+  it('reads everything again by itself after a full read that failed, once however many reads failed', async () => {
+    const { server, studio, laptop } = await pair();
+    await laptop.sync.submit(setCell('api', LAPTOP, 'off'));
+    await settle();
+    studio.session.online = false;
+    await studio.sync.sync();
+    await studio.sync.sync();
+    studio.session.online = true;
+    server.log.length = 0;
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(server.log).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(server.log).toEqual(EVERYTHING);
+    expect(shownCell(studio, 'api', LAPTOP)).toMatchObject({ mode: 'off' });
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(server.log).toHaveLength(EVERYTHING.length);
+  });
+
+  it('reads by itself what it could not read when it started', async () => {
+    const { server } = await pair();
+    const late = device(server, { id: LAPTOP });
+    late.session.online = false;
+    late.sync.start();
+    await settle();
+    expect(late.sync.snapshot().fresh).toBe(false);
+    late.session.online = true;
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(late.sync.snapshot().fresh).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(late.sync.snapshot()).toMatchObject({ phase: 'ready', fresh: true });
+    expect(liveKeys(late)).toEqual(['api']);
+  });
+
+  it('sends by itself the changes that were waiting', async () => {
+    const { server, studio } = await pair();
+    studio.session.online = false;
+    await expect(studio.sync.submit(setCell('api', STUDIO, 'off'))).resolves.toEqual(QUEUED);
+    studio.session.online = true;
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(savedCells(server, STUDIO)).toEqual({});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(savedCells(server, STUDIO).api).toMatchObject({ mode: 'off', updatedBy: STUDIO });
+    expect(studio.sync.snapshot().pending).toBe(0);
+  });
+
+  it('reads everything again when it is told that changes were missed while it was away', async () => {
+    const { server, studio, laptop } = await pair();
+    await laptop.sync.submit(setCell('api', LAPTOP, 'off'));
+    await settle();
+    server.log.length = 0;
+    studio.sync.resumed(true);
+    await settle();
+    expect(server.log).toEqual(EVERYTHING);
+    expect(shownCell(studio, 'api', LAPTOP)).toMatchObject({ mode: 'off' });
+  });
+
+  it('asks for the list and the header and sends one waiting change each time it tries, and no more', async () => {
+    const { server, studio } = await pair();
+    studio.session.online = false;
+    await expect(studio.sync.submit(setCell('api', STUDIO, 'off'))).resolves.toEqual(QUEUED);
+    for (const wait of [PROVIDER_SYNC_RESUME_BACKOFF_MS, 2 * PROVIDER_SYNC_RESUME_BACKOFF_MS]) {
+      server.log.length = 0;
+      await vi.advanceTimersByTimeAsync(wait);
+      expect(server.log).toEqual(['GET list', 'GET header', `POST column:${STUDIO}`]);
+    }
+  });
+
+  it('tries again by itself, further and further apart, while the server cannot be reached', async () => {
+    const { server, studio } = await pair();
+    studio.session.online = false;
+    studio.sync.resumed(true);
+    await settle();
+    expect(attempts(server)).toBe(1);
+    expect(await waitsBetweenAttempts(server, 11)).toEqual([
+      2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000, 512_000,
+      PROVIDER_SYNC_RETRY_MAX_BACKOFF_MS, PROVIDER_SYNC_RETRY_MAX_BACKOFF_MS,
+    ]);
+
+    studio.session.online = true;
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RETRY_MAX_BACKOFF_MS);
+    server.log.length = 0;
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(server.log).toEqual([]);
+    studio.session.online = false;
+    studio.sync.resumed(true);
+    await settle();
+    expect(attempts(server)).toBe(1);
+    expect(await waitsBetweenAttempts(server, 2)).toEqual([2_000, 4_000]);
+  });
+
+  it('tries sooner when it is asked, though never sooner than a minute at the most, and makes up once for a call that came too soon', async () => {
+    const { server, studio } = await pair();
+    studio.session.online = false;
+    studio.sync.resumed(true);
+    await settle();
+    expect(attempts(server)).toBe(1);
+
+    for (let i = 0; i < 5; i += 1) studio.sync.resumed(false);
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(attempts(server)).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts(server)).toBe(2);
+
+    expect(await waitsBetweenAttempts(server, 7, () => studio.sync.resumed(false))).toEqual([
+      4_000, 8_000, 16_000, 32_000,
+      PROVIDER_SYNC_RESUME_MAX_BACKOFF_MS, PROVIDER_SYNC_RESUME_MAX_BACKOFF_MS, PROVIDER_SYNC_RESUME_MAX_BACKOFF_MS,
+    ]);
+
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_MAX_BACKOFF_MS);
+    const before = attempts(server);
+    studio.sync.resumed(false);
+    await settle();
+    expect(attempts(server)).toBe(before + 1);
+    expect(await waitsBetweenAttempts(server, 1)).toEqual([PROVIDER_SYNC_RETRY_MAX_BACKOFF_MS]);
+  });
+
+  it('does not keep asking a server that turned it down, and asks again when it is told to', async () => {
+    const { server, studio } = await pair();
+    answer(server, 403);
+    studio.sync.resumed(true);
+    await settle();
+    expect(attempts(server)).toBe(1);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(attempts(server)).toBe(1);
+    studio.sync.resumed(false);
+    await settle();
+    expect(attempts(server)).toBe(2);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(attempts(server)).toBe(2);
+
+    const late = device(server, { id: LAPTOP });
+    late.sync.start();
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(attempts(server)).toBe(3);
+    await late.sync.sync();
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(attempts(server)).toBe(4);
+
+    server.intercept(undefined);
+    server.log.length = 0;
+    studio.sync.resumed(false);
+    await settle();
+    expect(server.log).toEqual(EVERYTHING);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(server.log).toHaveLength(EVERYTHING.length);
+  });
+
+  it('asks once more when it was told again while a server that turns it down was answering', async () => {
+    const { server, studio } = await pair();
+    const held = gate();
+    server.intercept(async (call) => {
+      if (call.method !== 'GET') return;
+      await held.wait;
+      throw new AccountPreferenceError('FAILED', 403);
+    });
+    studio.sync.resumed(true);
+    await settle();
+    studio.sync.resumed(false);
+    held.open();
+    await settle();
+    expect(attempts(server)).toBe(1);
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS);
+    expect(attempts(server)).toBe(2);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(attempts(server)).toBe(2);
+  });
+
+  it('tries again by itself after a failure that may pass, and not after a plain refusal', async () => {
+    const cases: Array<[number | undefined, boolean]> = [
+      [302, true], [400, false], [401, true], [403, false], [404, false], [408, true], [422, false], [429, true],
+      [499, false], [500, true], [503, true], [undefined, true],
+    ];
+    const seen: Array<[number | undefined, boolean]> = [];
+    for (const [status] of cases) {
+      const { server, studio } = await pair();
+      answer(server, status);
+      await studio.sync.sync();
+      server.intercept(undefined);
+      await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS);
+      seen.push([status, attempts(server) === 2]);
+      expect(attempts(server)).toBeLessThanOrEqual(2);
+    }
+    expect(seen).toEqual(cases);
+  });
+
+  it('does not try by itself to send a change the server turned down, and tries once it merely fails', async () => {
+    const { server, studio } = await pair();
+    answer(server, 403, 'POST');
+    await expect(studio.sync.submit(setCell('api', STUDIO, 'off'))).resolves.toEqual(QUEUED);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(posts(server)).toHaveLength(1);
+
+    let failing = true;
+    server.intercept((call) => {
+      if (call.method !== 'POST' || !failing) return;
+      failing = false;
+      throw new AccountPreferenceError('FAILED', 500);
+    });
+    studio.sync.notifyPreferenceChanged(LIST);
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_CHANGE_DEBOUNCE_MS);
+    expect(posts(server)).toHaveLength(2);
+    expect(studio.sync.snapshot().pending).toBe(1);
+    await vi.advanceTimersByTimeAsync(2 * PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(studio.sync.snapshot().pending).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(studio.sync.snapshot().pending).toBe(0);
+    expect(savedCells(server, STUDIO).api).toMatchObject({ mode: 'off', updatedBy: STUDIO });
+  });
+
+  it('tries again by itself after a change kept running into other writers, even if the server had turned it down before', async () => {
+    const { server, laptop } = await pair();
+    const column = providerUseColumnKey(LAPTOP);
+    answer(server, 403);
+    await laptop.sync.sync();
+    await vi.advanceTimersByTimeAsync(HOUR);
+    let writes = 0;
+    server.intercept((call) => {
+      if (call.method !== 'POST' || call.key !== column) return;
+      writes += 1;
+      if (writes <= 4) server.put(column, { v: 1, cells: { busy: { mode: 'off', updatedAt: START + writes, updatedBy: STUDIO } } });
+    });
+    await expect(laptop.sync.submit(setCell('api', LAPTOP, 'off'))).resolves.toEqual(QUEUED);
+    expect(laptop.warnings).toContain('provider sync send kept conflicting');
+    await vi.advanceTimersByTimeAsync(2 * PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(laptop.sync.snapshot().pending).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(laptop.sync.snapshot().pending).toBe(0);
+    expect(savedCells(server, LAPTOP)).toMatchObject({ api: { mode: 'off', updatedBy: LAPTOP }, busy: { mode: 'off', updatedBy: STUDIO } });
+  });
+
+  it('does not start counting from the beginning because something else went through while an attempt was on its way', async () => {
+    const { server, studio } = await pair();
+    studio.session.online = false;
+    studio.sync.resumed(true);
+    await settle();
+    expect(await waitsBetweenAttempts(server, 2)).toEqual([2_000, 4_000]);
+    studio.session.online = true;
+    const held = gate();
+    server.intercept((call) => (call.key === LIST ? held.wait : undefined));
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(attempts(server)).toBe(4);
+    studio.sync.notifyPreferenceChanged(providerUseColumnKey(LAPTOP));
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_CHANGE_DEBOUNCE_MS);
+    studio.session.online = false;
+    server.intercept(undefined);
+    held.open();
+    await settle();
+    await vi.advanceTimersByTimeAsync(16_000 - 1);
+    expect(attempts(server)).toBe(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts(server)).toBe(5);
+  });
+
+  it('says once that the server cannot be reached however often it tries, and again after it got through or the reason changed', async () => {
+    const { server, studio } = await pair();
+    const said = () => studio.warnings.filter((message) => message === 'provider sync read failed').length;
+    studio.session.online = false;
+    studio.sync.resumed(true);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(attempts(server)).toBeGreaterThan(5);
+    expect(said()).toBe(1);
+
+    studio.session.online = true;
+    answer(server, 500);
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RETRY_MAX_BACKOFF_MS);
+    expect(said()).toBe(2);
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RETRY_MAX_BACKOFF_MS);
+    expect(said()).toBe(2);
+
+    server.intercept(undefined);
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RETRY_MAX_BACKOFF_MS);
+    answer(server, 500);
+    studio.sync.resumed(true);
+    await settle();
+    expect(said()).toBe(3);
+  });
+
+  it('reads once more when it is told about missed changes while a read is already on its way', async () => {
+    const { server, studio, laptop } = await pair();
+    const held = gate();
+    server.onReply((call) => (call.key === LIST ? held.wait : undefined));
+    studio.sync.resumed(true);
+    await settle();
+    server.onReply(undefined);
+    await laptop.sync.submit(addApi('second'));
+    studio.sync.resumed(true);
+    held.open();
+    await settle();
+    expect(liveKeys(studio)).not.toContain('second');
+    expect(attempts(server)).toBe(1);
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(attempts(server)).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts(server)).toBe(2);
+    expect(liveKeys(studio)).toContain('second');
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(attempts(server)).toBe(2);
+  });
+
+  it('reads once more when it is told about missed changes while a read that someone else asked for is on its way', async () => {
+    const { server, studio, laptop } = await pair();
+    const held = gate();
+    server.onReply((call) => (call.key === LIST ? held.wait : undefined));
+    const asked = studio.sync.sync();
+    await settle();
+    server.onReply(undefined);
+    await laptop.sync.submit(addApi('second'));
+    studio.sync.resumed(true);
+    held.open();
+    await asked;
+    await settle();
+    expect(liveKeys(studio)).not.toContain('second');
+    expect(attempts(server)).toBe(1);
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(attempts(server)).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts(server)).toBe(2);
+    expect(liveKeys(studio)).toContain('second');
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(attempts(server)).toBe(2);
+  });
+
+  it('reads once more after missed changes even when the server had turned it down some time before', async () => {
+    const { server, studio, laptop } = await pair();
+    answer(server, 403);
+    await studio.sync.sync();
+    await vi.advanceTimersByTimeAsync(HOUR);
+    server.intercept(undefined);
+    const held = gate();
+    server.onReply((call) => (call.key === LIST ? held.wait : undefined));
+    const asked = studio.sync.sync();
+    await settle();
+    server.onReply(undefined);
+    await laptop.sync.submit(addApi('second'));
+    studio.sync.resumed(true);
+    held.open();
+    await asked;
+    await settle();
+    expect(liveKeys(studio)).not.toContain('second');
+    await vi.advanceTimersByTimeAsync(2 * PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(liveKeys(studio)).not.toContain('second');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(liveKeys(studio)).toContain('second');
+  });
+
+  it('keeps trying by itself when a read that someone else asked for fails', async () => {
+    const { server, studio } = await pair();
+    studio.session.online = false;
+    const held = gate();
+    server.intercept((call) => (call.method === 'GET' ? held.wait : undefined));
+    const asked = studio.sync.sync();
+    await settle();
+    studio.sync.resumed(true);
+    server.intercept(undefined);
+    held.open();
+    await asked;
+    await settle();
+    expect(attempts(server)).toBe(1);
+    expect(await waitsBetweenAttempts(server, 3)).toEqual([2_000, 4_000, 8_000]);
+  });
+
+  it('makes up only once for the calls that came while an attempt was on its way', async () => {
+    const { server, studio } = await pair();
+    studio.session.online = false;
+    const held = gate();
+    server.intercept((call) => (call.method === 'GET' ? held.wait : undefined));
+    studio.sync.resumed(true);
+    await settle();
+    for (let i = 0; i < 3; i += 1) studio.sync.resumed(true);
+    server.intercept(undefined);
+    held.open();
+    await settle();
+    expect(attempts(server)).toBe(1);
+    studio.session.online = true;
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(attempts(server)).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts(server)).toBe(2);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(attempts(server)).toBe(2);
+  });
+
+  it('does not let an attempt that was on its way under one account hold up the next account', async () => {
+    const { server, studio } = await pair();
+    const held = gate();
+    server.intercept((call) => (call.account === 'alice' && call.method === 'GET' ? held.wait : undefined));
+    studio.sync.resumed(true);
+    await settle();
+
+    studio.session.account = 'bob';
+    studio.session.online = false;
+    expect(studio.sync.snapshot().phase).toBe('waiting');
+    await settle();
+    studio.session.online = true;
+    server.log.length = 0;
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS);
+    expect(server.log).toEqual(['GET list', 'GET header', `GET column:${STUDIO}`]);
+    expect(studio.sync.snapshot().fresh).toBe(true);
+    held.open();
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(server.log).toHaveLength(3);
+    expect(liveKeys(studio)).toEqual([]);
+  });
+
+  it('does not let what was waiting or counted under one account carry over to the next account', async () => {
+    const { server, studio } = await pair();
+    studio.session.online = false;
+    studio.sync.resumed(true);
+    await settle();
+    expect(await waitsBetweenAttempts(server, 3)).toEqual([2_000, 4_000, 8_000]);
+
+    studio.session.account = 'bob';
+    server.log.length = 0;
+    expect(studio.sync.snapshot().phase).toBe('waiting');
+    await settle();
+    expect(server.log).toEqual(['GET list', 'GET header']);
+    expect(studio.warnings.filter((message) => message === 'provider sync read failed')).toHaveLength(2);
+    studio.session.online = true;
+    server.log.length = 0;
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS);
+    expect(server.log).toEqual(['GET list', 'GET header', `GET column:${STUDIO}`]);
+    expect(studio.sync.snapshot().fresh).toBe(true);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(server.log).toHaveLength(3);
+  });
+
+  it('is not slowed down under one account by a read that ended late under another', async () => {
+    const { server, studio } = await pair();
+    const held = gate();
+    server.intercept((call) => (call.account === 'alice' && call.method === 'GET' ? held.wait : undefined));
+    const asked = studio.sync.sync();
+    await settle();
+
+    studio.session.account = 'bob';
+    expect(studio.sync.snapshot().phase).toBe('waiting');
+    await settle();
+    answer(server, 403);
+    await studio.sync.sync();
+    held.open();
+    await asked;
+    await settle();
+    server.intercept(undefined);
+    server.log.length = 0;
+    studio.sync.resumed(false);
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(server.log).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(server.log).toEqual(['GET list', 'GET header', `GET column:${STUDIO}`]);
+  });
+
+});
+
+describe('provider definitions and the status of this computer', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const DEF = providerDefinitionKey('relay');
+  const STATUS = providerDeviceStatusKey(STUDIO);
+  const ONE = '1'.repeat(64);
+  const TWO = '2'.repeat(64);
+  const THREE = '3'.repeat(64);
+  const afterDebounce = () => vi.advanceTimersByTimeAsync(PROVIDER_SYNC_STATUS_DEBOUNCE_MS);
+
+  it('writes a definition straight to the server, and another computer reads it', async () => {
+    const { server, studio, laptop } = await pair();
+    await expect(laptop.sync.readDefinition('relay')).resolves.toEqual({ status: 'ok', definition: null });
+    await expect(studio.sync.writeDefinition('relay', { fingerprint: ONE, at: START })).resolves.toEqual({ status: 'saved', updatedAt: START });
+    expect(server.value(DEF)).toEqual({ v: 1, fingerprint: ONE, updatedAt: START, updatedBy: STUDIO });
+    await expect(laptop.sync.readDefinition('relay')).resolves.toEqual({
+      status: 'ok', definition: { v: 1, fingerprint: ONE, updatedAt: START, updatedBy: STUDIO },
+    });
+    await expect(laptop.sync.writeDefinition('relay', { fingerprint: ONE, at: START + 50 })).resolves.toEqual({ status: 'unchanged', updatedAt: START });
+    expect(posts(server)).toEqual([`POST ${DEF}`]);
+    expect(JSON.stringify(studio.files.peek())).not.toContain(ONE);
+    expect(studio.sync.snapshot().pending).toBe(0);
+  });
+
+  it('lets the later edit of a definition win, whichever computer sends it first', async () => {
+    const { studio, laptop } = await pair();
+    await studio.sync.writeDefinition('relay', { fingerprint: ONE, at: START + 100 });
+    await expect(laptop.sync.writeDefinition('relay', { fingerprint: TWO, at: START + 50 }))
+      .resolves.toEqual({ status: 'superseded', updatedAt: START + 100 });
+    await expect(laptop.sync.writeDefinition('relay', { fingerprint: TWO, at: START + 500, ifAbsent: true }))
+      .resolves.toEqual({ status: 'superseded', updatedAt: START + 100 });
+    await expect(laptop.sync.writeDefinition('relay', { fingerprint: TWO, at: START + 50, base: START + 100 }))
+      .resolves.toEqual({ status: 'saved', updatedAt: START + 101 });
+    await expect(studio.sync.readDefinition('relay')).resolves.toEqual({
+      status: 'ok', definition: { v: 1, fingerprint: TWO, updatedAt: START + 101, updatedBy: LAPTOP },
+    });
+  });
+
+  it('applies its edit again on top of what another computer wrote in between', async () => {
+    const { server, studio } = await pair();
+    await studio.sync.writeDefinition('relay', { fingerprint: ONE, at: START });
+    let raced = false;
+    server.intercept(({ method, key }) => {
+      if (method !== 'POST' || key !== DEF || raced) return;
+      raced = true;
+      server.put(DEF, { ...(server.value(DEF) as Record<string, unknown>), futureField: 'kept', updatedAt: START + 10 });
+    });
+    await expect(studio.sync.writeDefinition('relay', { fingerprint: TWO, at: START + 500 }))
+      .resolves.toEqual({ status: 'saved', updatedAt: START + 500 });
+    expect(server.value(DEF)).toEqual({ v: 1, futureField: 'kept', fingerprint: TWO, updatedAt: START + 500, updatedBy: STUDIO });
+    expect(posts(server)).toEqual([`POST ${DEF}`, `POST ${DEF}`, `POST ${DEF}`]);
+  });
+
+  it('gives up on a definition that keeps being written by others, and leaves it for the next time', async () => {
+    const { server, studio } = await pair();
+    let bumps = 0;
+    server.intercept(({ method, key }) => {
+      if (method !== 'POST' || key !== DEF) return;
+      bumps += 1;
+      server.put(DEF, { v: 1, fingerprint: bumps % 2 ? TWO : THREE, updatedAt: START + bumps, updatedBy: LAPTOP });
+    });
+    await expect(studio.sync.writeDefinition('relay', { fingerprint: ONE, at: START + 500 })).resolves.toEqual(rejected('unavailable'));
+    expect(bumps).toBe(4);
+    expect(studio.warnings).toContain('provider sync definition write kept conflicting');
+  });
+
+  it('says so when a definition could not be written, and does not keep it for later', async () => {
+    const { server, studio } = await pair();
+    studio.session.online = false;
+    await expect(studio.sync.writeDefinition('relay', { fingerprint: ONE, at: START })).resolves.toEqual(rejected('unavailable'));
+    await expect(studio.sync.readDefinition('relay')).resolves.toEqual({ status: 'unavailable' });
+    studio.session.online = true;
+    await studio.sync.sync();
+    expect(server.value(DEF)).toBeUndefined();
+    expect(studio.sync.snapshot().pending).toBe(0);
+
+    const full = { v: 1, futureField: 'x'.repeat(PROVIDER_SYNC_VALUE_MAX_BYTES) };
+    server.put(providerDefinitionKey('full'), full);
+    await expect(studio.sync.writeDefinition('full', { fingerprint: ONE, at: START })).resolves.toEqual(rejected('too-large'));
+    expect(server.value(providerDefinitionKey('full'))).toEqual(full);
+    await expect(studio.sync.writeDefinition('bad key', { fingerprint: ONE, at: START })).resolves.toEqual(rejected('invalid'));
+    await expect(studio.sync.writeDefinition('relay', { fingerprint: 'https://relay.example/v1', at: START })).resolves.toEqual(rejected('invalid'));
+    server.put(providerDefinitionKey('newer'), { v: 2, fingerprint: ONE, updatedAt: START });
+    await expect(studio.sync.writeDefinition('newer', { fingerprint: ONE, at: START + 1 })).resolves.toEqual(rejected('unsupported'));
+    await expect(studio.sync.readDefinition('newer')).resolves.toEqual({ status: 'unsupported' });
+    expect(posts(server)).toEqual([]);
+
+    server.put(providerDefinitionKey('full'), { ...full, fingerprint: ONE, updatedAt: START, updatedBy: LAPTOP });
+    await expect(studio.sync.writeDefinition('full', { fingerprint: TWO, at: START + 5 })).resolves.toEqual({ status: 'saved', updatedAt: START + 5 });
+    expect(server.value(providerDefinitionKey('full'))).toMatchObject({ fingerprint: TWO, futureField: full.futureField });
+
+    studio.session.account = null;
+    await expect(studio.sync.writeDefinition('relay', { fingerprint: ONE, at: START })).resolves.toEqual(rejected('signed-out'));
+    await expect(studio.sync.readDefinition('relay')).resolves.toEqual({ status: 'unavailable' });
+  });
+
+  it('never writes a definition under another account that signed in at the last moment', async () => {
+    const { server, studio } = await pair();
+    server.onLeaving(({ method, key }) => {
+      if (method === 'POST' && key === DEF) studio.session.account = 'bob';
+    });
+    await expect(studio.sync.writeDefinition('relay', { fingerprint: ONE, at: START })).resolves.toEqual(rejected('signed-out'));
+    await settle();
+    expect(server.value(DEF, 'alice')).toBeUndefined();
+    expect(server.value(DEF, 'bob')).toBeUndefined();
+  });
+
+  it('reports the status of this computer once after thirty seconds, and only when it changed', async () => {
+    const { server, studio } = await pair();
+    studio.sync.reportStatus({ api: 'needs-key' });
+    studio.sync.reportStatus({ api: 'ready', 'bad key': 'ready', other: 'made-up' as never });
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_STATUS_DEBOUNCE_MS - 1);
+    expect(server.log).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(server.log).toEqual([`GET ${STATUS}`, `POST ${STATUS}`]);
+    expect(server.value(STATUS)).toEqual({
+      v: 1, appVersion: '1.0.0', entries: { api: 'ready' }, updatedAt: START + PROVIDER_SYNC_STATUS_DEBOUNCE_MS,
+    });
+
+    server.log.length = 0;
+    studio.sync.reportStatus({ api: 'ready' });
+    await afterDebounce();
+    expect(server.log).toEqual([]);
+
+    studio.sync.reportStatus({ api: 'serving-closed' });
+    await afterDebounce();
+    expect(server.log).toEqual([`POST ${STATUS}`]);
+    studio.session.appVersion = '1.1.0';
+    studio.sync.reportStatus({ api: 'serving-closed' });
+    await afterDebounce();
+    expect(server.value(STATUS)).toMatchObject({ appVersion: '1.1.0', entries: { api: 'serving-closed' } });
+    studio.sync.reportStatus({});
+    await afterDebounce();
+    expect((server.value(STATUS) as { entries: unknown }).entries).toEqual({});
+  });
+
+  it('does not write a status record that would not fit', async () => {
+    const { server, studio } = await pair();
+    const many: Record<string, 'ready'> = {};
+    for (let i = 0; i < 700; i += 1) many[`provider-${String(i).padStart(4, '0')}-${'x'.repeat(100)}`] = 'ready';
+    studio.sync.reportStatus(many);
+    await afterDebounce();
+    expect(posts(server)).toEqual([]);
+    expect(studio.warnings).toContain('provider sync status too large');
+  });
+
+  it('asks what the server has before the first write of a run, and leaves a record from a newer version alone', async () => {
+    const { server, studio, laptop } = await pair();
+    server.put(STATUS, { v: 1, appVersion: '1.0.0', entries: { api: 'ready' }, updatedAt: START - 1000, futureField: 'kept' });
+    studio.sync.reportStatus({ api: 'ready' });
+    await afterDebounce();
+    expect(server.log).toEqual([`GET ${STATUS}`]);
+    studio.sync.reportStatus({ api: 'needs-login' });
+    await afterDebounce();
+    expect(server.value(STATUS)).toMatchObject({ entries: { api: 'needs-login' }, futureField: 'kept' });
+
+    const other = providerDeviceStatusKey(LAPTOP);
+    server.put(other, { v: 2, entries: { api: ['ready'] } });
+    server.log.length = 0;
+    laptop.sync.reportStatus({ api: 'ready' });
+    await afterDebounce();
+    expect(server.log).toEqual([`GET ${other}`]);
+  });
+
+  it('reads again and compares when its status record changed under it', async () => {
+    const { server, studio } = await pair();
+    let raced = false;
+    server.intercept(({ method, key }) => {
+      if (method !== 'POST' || key !== STATUS || raced) return;
+      raced = true;
+      server.put(STATUS, { v: 1, appVersion: '1.0.0', entries: { api: 'ready' }, updatedAt: START });
+    });
+    studio.sync.reportStatus({ api: 'ready' });
+    await afterDebounce();
+    expect(server.log).toEqual([`GET ${STATUS}`, `POST ${STATUS}`, `GET ${STATUS}`]);
+    expect(server.value(STATUS)).toMatchObject({ updatedAt: START });
+  });
+
+  it('writes the status that was reported last, one write at a time, when it changes while the earlier one is on its way', async () => {
+    const { server, studio } = await pair();
+    const held = gate();
+    let writes = 0;
+    server.intercept(async ({ method, key }) => {
+      if (method === 'POST' && key === STATUS && (writes += 1) === 1) await held.wait;
+    });
+    studio.sync.reportStatus({ api: 'ready' });
+    await afterDebounce();
+    studio.sync.reportStatus({ api: 'serving-closed' });
+    await afterDebounce();
+    expect(posts(server)).toEqual([`POST ${STATUS}`]);
+    held.open();
+    await settle();
+    expect(posts(server)).toEqual([`POST ${STATUS}`, `POST ${STATUS}`]);
+    expect(server.value(STATUS)).toMatchObject({ entries: { api: 'serving-closed' } });
+
+    const again = gate();
+    server.intercept(async ({ method, key }) => {
+      if (method === 'POST' && key === STATUS) await again.wait;
+    });
+    studio.sync.reportStatus({ api: 'ready' });
+    await afterDebounce();
+    studio.sync.reportStatus({ api: 'needs-key' });
+    server.intercept(undefined);
+    again.open();
+    await settle();
+    expect(server.value(STATUS)).toMatchObject({ entries: { api: 'ready' } });
+    await afterDebounce();
+    expect(server.value(STATUS)).toMatchObject({ entries: { api: 'needs-key' } });
+  });
+
+  it('does not try again on its own when the status could not be written, and writes it the next time it is reported', async () => {
+    const { server, studio } = await pair();
+    studio.session.online = false;
+    studio.sync.reportStatus({ api: 'ready' });
+    await afterDebounce();
+    studio.session.online = true;
+    await vi.advanceTimersByTimeAsync(10 * PROVIDER_SYNC_STATUS_DEBOUNCE_MS);
+    expect(server.value(STATUS)).toBeUndefined();
+    studio.sync.reportStatus({ api: 'ready' });
+    await afterDebounce();
+    expect(server.value(STATUS)).toMatchObject({ entries: { api: 'ready' } });
+  });
+
+  it('does not report the status of one account under another, or before it is started', async () => {
+    const { server, studio } = await pair();
+    studio.sync.reportStatus({ api: 'ready' });
+    studio.session.account = 'bob';
+    await afterDebounce();
+    expect(server.value(STATUS, 'alice')).toBeUndefined();
+    expect(server.value(STATUS, 'bob')).toBeUndefined();
+
+    const idle = device(server, { id: 'idle-3' });
+    idle.sync.reportStatus({ api: 'ready' });
+    await afterDebounce();
+    expect(server.value(providerDeviceStatusKey('idle-3'))).toBeUndefined();
+
+    const late = await pair();
+    late.server.onLeaving(({ method, key }) => {
+      if (method === 'POST' && key === STATUS) late.studio.session.account = 'bob';
+    });
+    late.studio.sync.reportStatus({ api: 'ready' });
+    await afterDebounce();
+    expect(posts(late.server)).toEqual([]);
+    expect(late.server.value(STATUS, 'alice')).toBeUndefined();
+    expect(late.server.value(STATUS, 'bob')).toBeUndefined();
   });
 });

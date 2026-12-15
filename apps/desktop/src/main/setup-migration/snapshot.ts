@@ -327,7 +327,7 @@ const PROVIDER_RUNTIME_URL_KEYS = ['baseUrl', 'modelsUrl', 'requestPath'] as con
 const PROVIDER_ROUTE_URL_KEYS = ['baseUrl', 'requestPath'] as const;
 const PROVIDER_OAUTH_URL_KEYS = ['deviceAuthorizationUrl', 'tokenUrl', 'authorizeUrl', 'modelsDiscoveryUrl'] as const;
 
-function projectProvider(config: SourceProviderFact): SetupSnapshotProvider {
+export function projectProvider(config: SourceProviderFact): SetupSnapshotProvider {
   const copy = JSON.parse(JSON.stringify(config)) as Record<string, unknown>;
   let urlSecretsRemoved = false;
   const clean = (target: unknown, keys: readonly string[]) => {

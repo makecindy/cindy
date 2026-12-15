@@ -368,3 +368,64 @@ export function composerDocumentContainsList(document: JSONContent): boolean {
     )
   );
 }
+
+function serializeInlineContent(nodes: readonly JSONContent[] | undefined): string {
+  if (!nodes || nodes.length === 0) return '';
+  let out = '';
+  for (const node of nodes) {
+    if (node.type === 'text') {
+      out += node.text ?? '';
+    } else if (node.type === 'hardBreak') {
+      out += '\n';
+    } else if (node.type === 'mentionChip') {
+      const attrs = node.attrs as { label?: unknown; raw?: unknown } | undefined;
+      if (typeof attrs?.raw === 'string' && attrs.raw.length > 0) out += attrs.raw;
+      else if (typeof attrs?.label === 'string' && attrs.label.length > 0) out += attrs.label;
+    } else if (node.type === 'pastedTextChip') {
+      const attrs = node.attrs as { content?: unknown; text?: unknown } | undefined;
+      if (typeof attrs?.content === 'string') out += attrs.content;
+      else if (typeof attrs?.text === 'string') out += attrs.text;
+    } else if (node.type === 'composerQuote') {
+      const attrs = node.attrs as { text?: unknown } | undefined;
+      if (typeof attrs?.text === 'string') out += attrs.text;
+    } else if (Array.isArray(node.content)) {
+      out += serializeInlineContent(node.content);
+    }
+  }
+  return out;
+}
+
+export function composerDocumentToPlainText(document: JSONContent | null | undefined): string {
+  if (!document || document.type !== 'doc' || !Array.isArray(document.content)) return '';
+  const lines: string[] = [];
+  for (const block of document.content) {
+    if (block.type === 'paragraph' || block.type === 'heading') {
+      lines.push(serializeInlineContent(block.content));
+    } else if (block.type === 'bulletList') {
+      const marker = typeof block.attrs?.marker === 'string' ? block.attrs.marker : '-';
+      const sep = typeof block.attrs?.separator === 'string' ? block.attrs.separator : ' ';
+      for (const item of block.content ?? []) {
+        const text = (item.content ?? [])
+          .map((child) => serializeInlineContent(child.content))
+          .join('\n');
+        lines.push(`${marker}${sep}${text}`);
+      }
+    } else if (block.type === 'orderedList') {
+      const start = typeof block.attrs?.start === 'number' ? block.attrs.start : 1;
+      const marker = typeof block.attrs?.marker === 'string' ? block.attrs.marker : '.';
+      const sep = typeof block.attrs?.separator === 'string' ? block.attrs.separator : ' ';
+      (block.content ?? []).forEach((item, index) => {
+        const text = (item.content ?? [])
+          .map((child) => serializeInlineContent(child.content))
+          .join('\n');
+        lines.push(`${start + index}${marker}${sep}${text}`);
+      });
+    } else if (block.type === 'codeBlock') {
+      lines.push(serializeInlineContent(block.content));
+    } else {
+      const text = serializeInlineContent(block.content);
+      if (text) lines.push(text);
+    }
+  }
+  return lines.join('\n');
+}

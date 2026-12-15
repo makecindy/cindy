@@ -48,7 +48,8 @@ export async function routeHostTerminal(input: {
     reply = { status: 200, body: await input.service.invoke(pathname, input.body) };
   } catch (error) {
     if (error instanceof TerminalJobLimitError) {
-      reply = { status: 409, body: { error: 'TERMINAL_JOB_LIMIT' } };
+      const code = 'TERMINAL_JOB_LIMIT';
+      reply = { status: 409, body: { error: code, message: code } };
     } else if (error instanceof TerminalNotFoundError) {
       reply = { status: 404, body: { error: 'TERMINAL_NOT_FOUND' } };
     } else {

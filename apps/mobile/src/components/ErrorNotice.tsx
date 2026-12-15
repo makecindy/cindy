@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, View, type ViewProps } from 'react-native';
-import { CircleAlert, X } from 'lucide-react-native';
+import { CircleAlert, Info, X } from 'lucide-react-native';
 import { mobileInteractionStyles } from './mobileInteractionStyles';
 import { Text } from '@/components/AppText';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -14,11 +14,14 @@ import {
   typeScale,
 } from '@/theme/tokens';
 
+export type ErrorNoticeTone = 'error' | 'warning' | 'neutral';
+
 export function ErrorNotice({
   message,
   messageTestID,
   description,
   actions,
+  tone = 'error',
   icon,
   onDismiss,
   dismissLabel,
@@ -34,6 +37,7 @@ export function ErrorNotice({
   messageTestID?: string;
   description?: string;
   actions?: ReactNode;
+  tone?: ErrorNoticeTone;
   icon?: ReactNode;
   onDismiss?: () => void;
   dismissLabel?: string;
@@ -45,6 +49,20 @@ export function ErrorNotice({
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
+  const defaultIcon =
+    tone === 'neutral' ? (
+      <Info
+        color={colors.textSecondary}
+        size={iconSize.sm}
+        strokeWidth={iconStroke.regular}
+      />
+    ) : (
+      <CircleAlert
+        color={tone === 'warning' ? colors.warningFg : colors.statusError}
+        size={iconSize.sm}
+        strokeWidth={iconStroke.regular}
+      />
+    );
   return (
     <View style={[styles.card, style]} {...props}>
       <View style={styles.header}>
@@ -53,13 +71,7 @@ export function ErrorNotice({
           importantForAccessibility="no-hide-descendants"
           style={styles.icon}
         >
-          {icon ?? (
-            <CircleAlert
-              color={colors.statusError}
-              size={iconSize.sm}
-              strokeWidth={iconStroke.regular}
-            />
-          )}
+          {icon ?? defaultIcon}
         </View>
         <View style={styles.heading}>
           <Text selectable style={styles.message} testID={messageTestID}>

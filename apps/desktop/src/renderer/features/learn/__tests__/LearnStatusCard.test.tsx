@@ -10,7 +10,10 @@ const api = vi.hoisted(() => ({
   getProposalDiff: vi.fn(), apply: vi.fn(), discard: vi.fn(),
 }));
 const learnApiForMock = vi.hoisted(() => vi.fn());
-vi.mock('../learnTransport', () => ({ learnApiFor: learnApiForMock }));
+vi.mock('../learnTransport', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../learnTransport')>(),
+  learnApiFor: learnApiForMock,
+}));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -55,10 +58,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+function mockLearnRun(run: LearnRunPublic): void {
+  useLearnRunMock.mockReturnValue([run, vi.fn()]);
+}
+
 describe('LearnStatusCard proposal review', () => {
   function renderReview() {
     learnApiForMock.mockReturnValue(api);
-    useLearnRunMock.mockReturnValue({ ...runWithError(undefined), status: 'awaiting-review', error: undefined });
+    mockLearnRun({ ...runWithError(undefined), status: 'awaiting-review', error: undefined });
     return render(
       <DiffPanelContainer data-testid="viewport">
         <div data-testid="messages" style={{ position: 'relative', height: 4000 }}>
@@ -131,7 +138,7 @@ function runWithError(toolLoop: unknown): LearnRunPublic {
 
 it('localizes a bridge closure in the failed learn card', () => {
   const raw = 'Claude Code stream ended during bridge turn. Turn ended — please resend.';
-  useLearnRunMock.mockReturnValue({ ...runWithError(undefined), error: raw, errorReason: 'bridge_stream_closed' });
+  mockLearnRun({ ...runWithError(undefined), error: raw, errorReason: 'bridge_stream_closed' });
   render(<LearnStatusCard data={{ runId: 'run-1' }} contextSessionId="session-1" />);
   expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
   expect(screen.queryByText(raw)).toBeNull();
@@ -139,7 +146,7 @@ it('localizes a bridge closure in the failed learn card', () => {
 
 describe('LearnStatusCard tool-loop error projection', () => {
   it('uses localized structured copy and hides the internal terminal message', () => {
-    useLearnRunMock.mockReturnValue(runWithError({ kind: 'contract', count: 3 }));
+    mockLearnRun(runWithError({ kind: 'contract', count: 3 }));
 
     render(<LearnStatusCard data={{ runId: 'run-1' }} contextSessionId="session-1" />);
 
@@ -148,7 +155,7 @@ describe('LearnStatusCard tool-loop error projection', () => {
   });
 
   it('fails closed to generic localized copy for malformed details', () => {
-    useLearnRunMock.mockReturnValue(runWithError({ kind: 'contract', count: '3' }));
+    mockLearnRun(runWithError({ kind: 'contract', count: '3' }));
 
     render(<LearnStatusCard data={{ runId: 'run-1' }} contextSessionId="session-1" />);
 

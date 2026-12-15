@@ -38,6 +38,7 @@ export const PLUGIN_TASK_OPERATIONS = [
   'cancel',
   'readMessages',
   'setHidden',
+  'open',
   'archive',
 ] as const;
 export type PluginTaskHandler = (pluginId: string, request: PluginTaskRequest) => Promise<unknown>;
@@ -79,7 +80,7 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
     get: ['taskId'],
     requestWriteAccess: ['taskId', 'mode'],
     startTeam: ['taskId', 'workerPermissionMode'],
-    getTeam: ['taskId'],
+    getTeam: ['taskId', 'includeArchived'],
     setTeamPlan: ['taskId', 'plan'],
     releaseWorker: ['taskId', 'workerId', 'completedAt'],
     send: ['taskId', 'requestKey', 'expectedRevision', 'text', 'context', 'attachments', 'contextAttachments', 'invocationId', 'relay', 'followUps'],
@@ -88,6 +89,7 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
     readMessages: ['taskId', 'after', 'limit', 'progressForRun'],
     cancel: ['runId', 'requestKey'],
     setHidden: ['taskId', 'hidden'],
+    open: ['taskId'],
     archive: ['taskId'],
   };
   if (typeof value.kind !== 'string' || !Object.hasOwn(allowed, value.kind)) return false;
@@ -96,6 +98,7 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
   if (Object.keys(value).some((key) => !['type', 'kind', 'mobilePageId', ...allowed[kind]].includes(key)))
     return false;
   if (kind === 'startTeam' && value.workerPermissionMode !== undefined && !isPluginTeamWorkerPermissionMode(value.workerPermissionMode)) return false;
+  if (kind === 'getTeam' && value.includeArchived !== undefined && typeof value.includeArchived !== 'boolean') return false;
   if (kind === 'requestWriteAccess' && value.mode !== undefined && value.mode !== 'acceptEdits' && !isPluginTeamWorkerPermissionMode(value.mode)) return false;
   const requires = (key: string) => text(value[key], 128);
   if (value.imProject !== undefined && (!text(value.imProject, 4096) || (value.imProject as string).includes('\0'))) return false;
@@ -121,7 +124,7 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
       !text(c.label, PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS) || hasControlChar(c.label as string)) return false;
   }
   if (['create', 'send', 'cancel'].includes(value.kind) && !requires('requestKey')) return false;
-  if (['get', 'setModel', 'send', 'listRuns', 'readMessages', 'requestWriteAccess', 'startTeam', 'getTeam', 'setTeamPlan', 'releaseWorker', 'setHidden', 'archive'].includes(value.kind) && !requires('taskId'))
+  if (['get', 'setModel', 'send', 'listRuns', 'readMessages', 'requestWriteAccess', 'startTeam', 'getTeam', 'setTeamPlan', 'releaseWorker', 'setHidden', 'open', 'archive'].includes(value.kind) && !requires('taskId'))
     return false;
   if (kind === 'createPage' && (!requires('requestKey') || !text(value.title, 100) ||
       typeof value.viewId !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(value.viewId))) return false;
@@ -258,6 +261,7 @@ export async function handlePluginTaskRequest(
         autoTitle: true,
         createPermissionMode: true,
         teamWorkerPermissions: true,
+        teamArchivedWorkers: true,
         fullAccessWriteRequest: true,
         runPreview: true,
         runProgress: true,

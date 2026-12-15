@@ -240,6 +240,21 @@ it('collaboration accepts only a team Worker permission on startTeam',()=>{
   expect(validPluginTaskRequest({type:'tasks-request',kind:'startTeam',taskId:'own',workerPermissionMode:mode})).toBe(false);
  expect(validPluginTaskRequest({type:'tasks-request',kind:'getTeam',taskId:'own',workerPermissionMode:'auto'})).toBe(false);
  expect(validPluginTaskRequest({type:'tasks-request',kind:'startTeam',taskId:'own',permissionMode:'bypassPermissions'})).toBe(false);
+ for(const includeArchived of [true,false])
+  expect(validPluginTaskRequest({type:'tasks-request',kind:'getTeam',taskId:'own',includeArchived})).toBe(true);
+ for(const includeArchived of ['true',1,null,{}])
+  expect(validPluginTaskRequest({type:'tasks-request',kind:'getTeam',taskId:'own',includeArchived})).toBe(false);
+});
+
+it('advertises teamArchivedWorkers capability on capabilities requests', async () => {
+ const ghost = { enabled: true, taskCapabilityApproved: true, approval: { state: 'approved', revision: 'r' },
+  manifest: { agent: { tasks: true } } } as InstalledGhost;
+ const caps = await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, {
+  getGhost: () => ghost,
+  handler: vi.fn(),
+  isCurrent: () => true,
+ });
+ expect(caps).toMatchObject({ ok: true, data: { teamArchivedWorkers: true } });
 });
 
 it('allows Auto and Full access requests, never plan or ask', () => {
@@ -293,6 +308,26 @@ describe('background tasks (agent.hiddenTasks)', () => {
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'setHidden', hidden: true })).toBe(false);
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'setHidden', taskId: 'own', hidden: true, sessionId: 'other' })).toBe(false);
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'get', taskId: 'own', hidden: true })).toBe(false);
+  });
+
+  it('validates the open operation shape, exposes it on the bridge, and advertises it to every tasks plugin', async () => {
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'open', taskId: 'own' })).toBe(true);
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'open', taskId: 'own', mobilePageId: '00000000-0000-0000-0000-000000000001' })).toBe(true);
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'open' })).toBe(false);
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'open', taskId: 'own', hidden: false })).toBe(false);
+    const handler = vi.fn(async () => ({ opened: true, taskId: 'own' }));
+    const deps = { getGhost: () => undeclared, handler, isCurrent: () => true };
+    expect(await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'open', taskId: 'own' }, deps))
+      .toEqual({ ok: true, data: { opened: true, taskId: 'own' } });
+    const caps = await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, deps);
+    expect((caps as { data: { operations: string[] } }).data.operations).toContain('open');
+    const sent: unknown[] = [];
+    const page = createGhostPageBridge({
+      ping: async () => ({ ok: true, id: 'p' }),
+      send: async (msg) => { sent.push(msg); return { ok: true, data: { opened: true, taskId: 'own' } }; },
+    });
+    expect(await page.api.tasks.open!({ taskId: 'own' })).toEqual({ opened: true, taskId: 'own' });
+    expect(sent).toEqual([{ type: 'tasks-request', kind: 'open', taskId: 'own' }]);
   });
 
   it('validates the archive operation shape and advertises it to every tasks plugin', async () => {

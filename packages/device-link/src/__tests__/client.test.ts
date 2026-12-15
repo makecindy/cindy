@@ -1,3 +1,4 @@
+import { diagnosticOperation } from '../stallDiagnostics.js';
 import { createHash } from 'node:crypto';
 import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-protocol';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -296,6 +297,15 @@ describe('outbound invoke admission', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it.each([
+    ['list', { collectionId: 'teammates' }, 'teammates'],
+    ['get', { ref: { collectionId: 'plugins' } }, 'plugins'],
+    ['get', { collectionId: 'plugins', ref: { collectionId: 'private@example.com' } }, 'other'],
+  ] as const)('projects resource %s to a static collection', (op, input, collection) => {
+    const channel = `maker:remote-resources:${op}`;
+    expect(diagnosticOperation({ channel, args: [input] })).toBe(`${channel}:${collection}`);
+  });
+
   it.each(['management:snapshot', 'management:ui-consent', 'PRIVATE_ACTION'])(
     'classifies parsed remote resource actionId %s in slow request diagnostics', async actionId => {
       vi.useFakeTimers();
@@ -318,7 +328,7 @@ describe('outbound invoke admission', () => {
         const records = info.mock.calls.filter(([s]) => s.startsWith('device-link diagnostic '))
           .map(([s]) => JSON.parse(s.slice('device-link diagnostic '.length)));
         expect(records).toContainEqual(expect.objectContaining({ stage: 'request', channel: 'maker:remote-resources:invoke',
-          operation: actionId === 'PRIVATE_ACTION' ? 'other-resource-action' : actionId }));
+          operation: `maker:remote-resources:invoke:plugins:${actionId === 'PRIVATE_ACTION' ? 'other' : actionId}` }));
         expect(JSON.stringify(info.mock.calls)).not.toContain('PRIVATE_');
       } finally { h.client.stop(); vi.useRealTimers(); }
     },
@@ -8475,12 +8485,13 @@ describe('DeviceLinkClient', () => {
 
   it('suspendConnectionsForSystemSleep 正常关闭 relay、保持期内不重连，唤醒或清醒满保持期后重连', async () => {
     vi.useFakeTimers();
+    const onSystemSuspendHoldExpired = vi.fn();
     const h = makeHarness({ timing: { reconnectBaseMs: 5, reconnectMaxMs: 10, pingIntervalMs: 600_000 } });
     try {
       h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
       expect(h.client.getStatus()).toBe('online');
       const asleep = h.current();
-      h.client.suspendConnectionsForSystemSleep('system-suspend');
+      h.client.suspendConnectionsForSystemSleep('system-suspend', onSystemSuspendHoldExpired);
       expect(asleep.closed).toEqual({ code: 1001, reason: 'system-suspend' });
       expect(h.client.getStatus()).toBe('connecting');
       const count = h.sockets.length;
@@ -8490,13 +8501,15 @@ describe('DeviceLinkClient', () => {
       h.client.restartConnections('system-resume');
       await vi.advanceTimersByTimeAsync(0);
       expect(h.sockets.length).toBe(count + 1);
+      expect(onSystemSuspendHoldExpired).not.toHaveBeenCalled();
       h.current().ack();
       expect(h.client.getStatus()).toBe('online');
 
-      h.client.suspendConnectionsForSystemSleep('system-suspend');
+      h.client.suspendConnectionsForSystemSleep('system-suspend', onSystemSuspendHoldExpired);
       const held = h.sockets.length;
       await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
       expect(h.sockets.length).toBe(held + 1);
+      expect(onSystemSuspendHoldExpired).toHaveBeenCalledOnce();
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
@@ -13364,6 +13377,188 @@ describe('link-open lost with a replaced connection', () => {
       expect(await slept).toMatchObject({ code: 'INVOKE_TIMEOUT' });
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
+
+  it('re-sends link-open on bounded backoff and presence recovery while enforcing preSend and toggle-off fast-fail', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 30_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack(['provider-share-v1']); await vi.advanceTimersByTimeAsync(1);
+
+      const retried = h.client.openLink('desktop', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const firstId = opens(h).at(-1)!;
+      expect(opens(h).filter(id => id === firstId)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(opens(h).filter(id => id === firstId)).toHaveLength(2);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: firstId, src: 'desktop', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(retried).resolves.toMatchObject({ appVersion: '1' });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(opens(h).filter(id => id === firstId)).toHaveLength(2);
+
+      let allowed = true;
+      const guarded = h.client.openLink('desktop-guarded', payload, 30_000, {
+        preSend: () => { if (!allowed) throw new Error('REVOKED_DURING_HANDSHAKE'); },
+      }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const guardedId = opens(h).at(-1)!;
+      allowed = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await guarded).toMatchObject({ message: 'REVOKED_DURING_HANDSHAKE' });
+      expect(opens(h).filter(id => id === guardedId)).toHaveLength(1);
+
+      const presenceRecovered = h.client.openLink('desktop-sleep', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const sleepId = opens(h).at(-1)!;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-sleep', online: false, remoteControlEnabled: true } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-sleep', online: true, remoteControlEnabled: true } });
+      expect(opens(h).filter(id => id === sleepId)).toHaveLength(2);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: sleepId, src: 'desktop-sleep', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(presenceRecovered).resolves.toMatchObject({ appVersion: '1' });
+
+      const stalePresenceDisabled = h.client.openLink('desktop-off-presence', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const stalePresenceId = opens(h).at(-1)!;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-off-presence', online: true, remoteControlEnabled: false } });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(opens(h).filter(id => id === stalePresenceId)).toHaveLength(1);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: stalePresenceId, src: 'desktop-off-presence', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(stalePresenceDisabled).resolves.toMatchObject({ appVersion: '1' });
+
+      const disabledByClose = h.client.openLink('desktop-off-close', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'desktop-off-close', payload: { reason: 'toggle-off' } });
+      expect(await disabledByClose).toMatchObject({ code: 'REMOTE_DISABLED' });
+
+      const exhausted = h.client.openLink('desktop-dead', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const deadId = opens(h).at(-1)!;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await exhausted).toMatchObject({ code: 'INVOKE_TIMEOUT', message: 'no link-accept within 30000ms after first socket write' });
+      expect(opens(h).filter(id => id === deadId)).toHaveLength(3);
+
+      const busyFlap = h.client.openLink('desktop-busy-flap', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const busyId = opens(h).at(-1)!;
+      await vi.advanceTimersByTimeAsync(2_000);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-busy-flap', online: true, remoteControlEnabled: true, busy: true } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-busy-flap', online: true, remoteControlEnabled: true, busy: false } });
+      expect(opens(h).filter(id => id === busyId)).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(13_000);
+      expect(opens(h).filter(id => id === busyId)).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(await busyFlap).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+
+      const doubleOffline = h.client.openLink('desktop-double-flap', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const flapId = opens(h).at(-1)!;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-double-flap', online: false, remoteControlEnabled: true } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-double-flap', online: true, remoteControlEnabled: true } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-double-flap', online: false, remoteControlEnabled: true } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-double-flap', online: true, remoteControlEnabled: true } });
+      expect(opens(h).filter(id => id === flapId)).toHaveLength(2);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: flapId, src: 'desktop-double-flap', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(doubleOffline).resolves.toMatchObject({ appVersion: '1' });
+
+      const scopedPeer = providerShareHostPeer('share-1', 'host-1');
+      const scopedClose = h.client.openLink(scopedPeer, payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const scopedCloseId = opens(h).at(-1)!;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: scopedPeer, online: false, remoteControlEnabled: false } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: scopedPeer, online: true, remoteControlEnabled: false } });
+      expect(opens(h).filter(id => id === scopedCloseId)).toHaveLength(2);
+      h.current().push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-close',
+        src: 'host-1',
+        dst: 'dev-self',
+        providerShare: { shareId: 'share-1', source: { role: 'host' }, target: { role: 'guest', memberId: 'member-1' } },
+        payload: { reason: 'toggle-off' },
+      });
+      expect(await scopedClose).toMatchObject({ code: 'LINK_NOT_OPEN' });
+
+      const notedDisabled = h.client.openLink('desktop-noted-off', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const notedId = opens(h).at(-1)!;
+      h.client.noteRemoteControlDisabled('desktop-noted-off');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(opens(h).filter(id => id === notedId)).toHaveLength(1);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: notedId, src: 'desktop-noted-off', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(notedDisabled).resolves.toMatchObject({ appVersion: '1' });
+      h.client.noteRemoteControlEnabled('desktop-noted-off');
+
+      let releaseAsyncGate = () => {};
+      let preSendAsyncCalls = 0;
+      const asyncGuarded = h.client.openLink('desktop-async-lock', payload, 30_000, {
+        preSendAsync: () => {
+          preSendAsyncCalls += 1;
+          if (preSendAsyncCalls === 1) return Promise.resolve();
+          return new Promise<void>((resolve) => { releaseAsyncGate = resolve; });
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      const asyncId = opens(h).at(-1)!;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(preSendAsyncCalls).toBe(2);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-async-lock', online: false, remoteControlEnabled: true } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-async-lock', online: true, remoteControlEnabled: true } });
+      expect(preSendAsyncCalls).toBe(2);
+      releaseAsyncGate();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(opens(h).filter(id => id === asyncId)).toHaveLength(2);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: asyncId, src: 'desktop-async-lock', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(asyncGuarded).resolves.toMatchObject({ appVersion: '1' });
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('rejects link-open resend when relay signing session rotates during preSendAsync and preserves outbound direct path on inbound closeLink', async () => {
+    vi.useFakeTimers();
+    let currentSession: object = { id: 1 };
+    let releaseGate = () => {};
+    let calls = 0;
+    const h = makeHarness({
+      timing: { pingIntervalMs: 600_000, requestTimeoutMs: 30_000 },
+      frameAuth: () => ({
+        sign: () => ({ signature: 'unit' }),
+        verify: () => true,
+        peerChallenge: {
+          session: currentSession,
+          state: () => 'ready' as const,
+        },
+      }),
+    });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack(['provider-share-v1']); await vi.advanceTimersByTimeAsync(1);
+      const opening = h.client.openLink('desktop-session', payload, 30_000, {
+        preSendAsync: () => {
+          calls += 1;
+          if (calls === 1) return Promise.resolve();
+          return new Promise<void>((resolve) => { releaseGate = resolve; });
+        },
+      }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      currentSession = { id: 2 };
+      releaseGate();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await opening).toMatchObject({ code: 'NOT_CONNECTED', message: 'relay signing identity changed' });
+
+      const activeOpen = h.client.openLink('desktop-bidir', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const bidirId = opens(h).at(-1)!;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: bidirId, src: 'desktop-bidir', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(activeOpen).resolves.toMatchObject({ appVersion: '1' });
+      expect(h.client.hasActiveOutboundLink('desktop-bidir')).toBe(true);
+      let directClosed = false;
+      h.client.attachDirectPath('desktop-bidir', {
+        send: () => {},
+        close: () => { directClosed = true; },
+      });
+      expect(h.client.getPeerPath('desktop-bidir')).toBe('direct');
+      h.client.closeLink('desktop-bidir', 'toggle-off', 'inbound');
+      expect(directClosed).toBe(false);
+      expect(h.client.getPeerPath('desktop-bidir')).toBe('direct');
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
 });
 
 describe('host-triggered recovery of previously reliable links', () => {
@@ -15188,6 +15383,38 @@ describe('bounded ordinary direct continuity', () => {
     } finally { owner.stop(); executor.stop(); vi.useRealTimers(); }
   });
 
+  it.each(['peer presence', 'relay disconnect'] as const)('notifies when a direct path becomes usable offline after %s', async loss => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const owner = makeRelayClient(relay, 'group-owner', timing, continuity);
+    const executor = makeRelayClient(relay, 'executor', timing, continuity);
+    const sockets = vi.spyOn(relay, 'makeWebSocket');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const directReadiness: boolean[] = [];
+    owner.onPeerPathChanged(({ deviceId, path }) => {
+      if (deviceId === 'executor' && path === 'direct') directReadiness.push(owner.hasOfflineDirectPath(deviceId));
+    });
+    executor.onFrame(env => {
+      if (env.kind === 'link-open') executor.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
+    });
+    try {
+      owner.start(); executor.start(); await pump();
+      const opening = owner.openLink('executor', { controllerName: 'Group owner', protocolVersion: 1, appVersion: '1' });
+      await pump(); await opening;
+      connectDirect({ id: 'group-owner', client: owner }, { id: 'executor', client: executor });
+      expect(directReadiness).toEqual([false]);
+      if (loss === 'peer presence') {
+        const socket = sockets.mock.results.find(result => result.value.ownerId === 'group-owner')!.value;
+        socket.push(presence('executor', false));
+        socket.push(presence('executor', false));
+      } else {
+        relay.disconnect('group-owner');
+        expect(owner.getStatus()).not.toBe('online');
+      }
+      expect(directReadiness).toEqual([false, true]);
+    } finally { owner.stop(); executor.stop(); vi.useRealTimers(); }
+  });
+
   it('keeps new outbound control available through an offline presence mask on a retained path', async () => {
     vi.useFakeTimers();
     const relay = new MemoryRelay(), owner = makeRelayClient(relay, 'group-owner', timing, continuity),
@@ -15224,6 +15451,10 @@ describe('bounded ordinary direct continuity', () => {
     const sockets = vi.spyOn(relay, 'makeWebSocket');
     const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
     const executions: string[] = [];
+    const directReadiness: boolean[] = [];
+    owner.onPeerPathChanged(({ deviceId, path }) => {
+      if (deviceId === 'executor' && path === 'direct') directReadiness.push(owner.hasOfflineDirectPath(deviceId));
+    });
     executor.onFrame(env => {
       if (env.kind === 'link-open') executor.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
       if (env.kind === 'invoke') {
@@ -15246,6 +15477,7 @@ describe('bounded ordinary direct continuity', () => {
       await rejected;
       expect(executions).toEqual([]);
       expect(direct.isOpen()).toBe(code === 'DEVICE_OFFLINE');
+      expect(directReadiness).toEqual(code === 'DEVICE_OFFLINE' ? [false, true] : [false]);
       if (code === 'DEVICE_OFFLINE') {
         expect(owner.hasOfflineDirectPath('executor')).toBe(true);
         const next = owner.invoke('executor', { channel: 'maker:remote-agent:v1', args: [{ op: 'poll' }] });
@@ -16079,6 +16311,84 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
         async () => ({ ok: true, result: {} }),
       );
       expect(scopedRun).toBeNull();
+
+      const resourceWireCalls: Array<{ channel: string; args?: unknown[]; resolve(res: InvokeResultPayload): void }> = [];
+      const runResource = (channel: string, args: unknown[]) =>
+        coalescer.run(
+          'scope',
+          'desktop',
+          { channel, args },
+          'background',
+          5_000,
+          undefined,
+          (_p, _b, exec) => exec(),
+          (ctx) => new Promise((resolve) => {
+            resourceWireCalls.push({ channel: ctx.payload.channel, args: ctx.payload.args, resolve });
+          }),
+        )!;
+      const composer1 = runResource('ghosts:composer-list', ['/repo-a', { iconRefs: 1, knownIcons: ['b', 'a'] }]);
+      const composer2 = runResource('ghosts:composer-list', ['/repo-a', { iconRefs: 1, knownIcons: ['a', 'b'] }]);
+      expect(resourceWireCalls).toHaveLength(1);
+      coalescer.onSourcePush('desktop', 'maker:remote-resources:changed');
+      const composerAfterPush = runResource('ghosts:composer-list', ['/repo-a', { iconRefs: 1, knownIcons: ['a', 'b'] }]);
+      expect(resourceWireCalls).toHaveLength(2);
+      resourceWireCalls[0]!.resolve({ ok: true, result: [{ id: 'old' }] });
+      resourceWireCalls[1]!.resolve({ ok: true, result: [{ id: 'new' }] });
+      expect(await composer1).toEqual({ ok: true, result: [{ id: 'old' }] });
+      expect(await composer2).toEqual({ ok: true, result: [{ id: 'old' }] });
+      expect(await composerAfterPush).toEqual({ ok: true, result: [{ id: 'new' }] });
+
+      for (const pushChannel of ['maker:plugin-engines:changed', 'maker:controlled-plugin-engines:changed'] as const) {
+        const before = resourceWireCalls.length;
+        const engineRead1 = runResource('maker:list-plugin-engines', []);
+        const engineRead2 = runResource('maker:list-plugin-engines', []);
+        expect(resourceWireCalls).toHaveLength(before + 1);
+        coalescer.onSourcePush('desktop', pushChannel);
+        const engineReadAfter = runResource('maker:list-plugin-engines', []);
+        expect(resourceWireCalls).toHaveLength(before + 2);
+        resourceWireCalls[before]!.resolve({ ok: true, result: [{ id: 'old-engine' }] });
+        resourceWireCalls[before + 1]!.resolve({ ok: true, result: [{ id: 'fresh-engine' }] });
+        expect(await engineRead1).toEqual({ ok: true, result: [{ id: 'old-engine' }] });
+        expect(await engineRead2).toEqual({ ok: true, result: [{ id: 'old-engine' }] });
+        expect(await engineReadAfter).toEqual({ ok: true, result: [{ id: 'fresh-engine' }] });
+      }
+
+      const skillGate: Array<() => void> = [];
+      const skillWireCalls: Array<{ args?: unknown[]; resolve(res: InvokeResultPayload): void }> = [];
+      const runSkills = (args: unknown[]) =>
+        coalescer.run(
+          'scope',
+          'desktop',
+          { channel: 'maker:list-agent-skills', args },
+          'foreground',
+          5_000,
+          undefined,
+          (_p, _b, exec) => new Promise((resolve, reject) => {
+            skillGate.push(() => void exec().then(resolve, reject));
+          }),
+          (ctx) => new Promise((resolve) => {
+            skillWireCalls.push({ args: ctx.payload.args, resolve });
+          }),
+        )!;
+      const skillQueued = runSkills(['claude-code', { workingDir: '/repo' }]);
+      const skillReloadQueued = runSkills(['claude-code', { workingDir: '/repo', forceReload: true }]);
+      expect(skillGate).toHaveLength(1);
+      skillGate.shift()!();
+      await Promise.resolve();
+      expect(skillWireCalls).toHaveLength(1);
+      expect(skillWireCalls[0]!.args).toEqual(['claude-code', { workingDir: '/repo', forceReload: true }]);
+      const skillReloadInFlight = runSkills(['claude-code', { workingDir: '/repo', forceReload: true }]);
+      skillWireCalls[0]!.resolve({ ok: true, result: { skills: ['v1'] } });
+      expect(await skillQueued).toEqual({ ok: true, result: { skills: ['v1'] } });
+      expect(await skillReloadQueued).toEqual({ ok: true, result: { skills: ['v1'] } });
+      await Promise.resolve();
+      expect(skillGate).toHaveLength(1);
+      skillGate.shift()!();
+      await Promise.resolve();
+      expect(skillWireCalls).toHaveLength(2);
+      expect(skillWireCalls[1]!.args).toEqual(['claude-code', { workingDir: '/repo', forceReload: true }]);
+      skillWireCalls[1]!.resolve({ ok: true, result: { skills: ['v2'] } });
+      expect(await skillReloadInFlight).toEqual({ ok: true, result: { skills: ['v2'] } });
     } finally {
       controller.stop();
       host.stop();
@@ -17753,6 +18063,525 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
     } finally {
       phone.stop();
       host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('serializes multi-chunk reliable messages in a single prepare pass and decodes once on receive', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const host = makeRelayClient(relay, 'host-sp');
+    const phone = makeRelayClient(relay, 'phone-sp');
+    const received: unknown[] = [];
+
+    host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, {
+          appVersion: '1.0.0',
+          allowlistHash: 'hash',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        });
+      }
+    });
+    phone.onFrame((env) => {
+      if (env.kind === 'push') received.push(env.payload);
+    });
+
+    try {
+      host.start();
+      phone.start();
+      await pump();
+      const opened = phone.openLink('host-sp', {
+        controllerName: 'Phone',
+        protocolVersion: 1,
+        appVersion: '1.0.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }, 2_000);
+      await pump();
+      await opened;
+
+      const bigPayload = { text: '可靠传输中文测试-'.repeat(16_000) };
+      const expectedChunks = Math.ceil(Buffer.byteLength(JSON.stringify({ channel: 'maker:event', payload: bigPayload }), 'utf8') / MAX_TRANSPORT_CHUNK_BYTES);
+      expect(expectedChunks).toBeGreaterThan(2);
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        host.sendPush('phone-sp', 'maker:event', bigPayload);
+        await pump();
+        expect(received).toHaveLength(1);
+        expect((received[0] as { payload: typeof bigPayload }).payload).toEqual(bigPayload);
+        const innerPayloadStringifies = stringifySpy.mock.calls.filter(
+          ([arg]) => arg && typeof arg === 'object' && (arg as { payload?: unknown }).payload === bigPayload,
+        );
+        expect(innerPayloadStringifies).toHaveLength(1);
+        const innerPayloadParses = parseSpy.mock.calls.filter(
+          ([arg]) => typeof arg === 'string' && arg.startsWith('{"channel":"maker:event"'),
+        );
+        expect(innerPayloadParses).toHaveLength(1);
+        const largeStringifies = stringifySpy.mock.results.filter(
+          (res) => res.type === 'return' && typeof res.value === 'string' && res.value.length > 2_000,
+        );
+        expect(largeStringifies.length).toBeLessThanOrEqual(expectedChunks * 2 + 1);
+      } finally {
+        stringifySpy.mockRestore();
+        parseSpy.mockRestore();
+      }
+    } finally {
+      phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('rolls back pendingBytes using replaced pending.bytes when sendGuard shrinks payload before frame 0 throws', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ reliablePeerTransport: () => true, timing: { pingIntervalMs: 60_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack();
+
+      h.current().push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-rollback',
+        src: 'peer-rollback',
+        payload: {
+          controllerName: 'Phone',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        },
+      });
+      h.client.sendLinkAccept('peer-rollback', 'open-rollback', {
+        appVersion: '1.0.0',
+        allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      });
+
+      const ws = h.current();
+      const origSend = ws.send.bind(ws);
+      let failOnce = true;
+      ws.send = (data: string) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('ws write boom');
+        }
+        origSend(data);
+      };
+
+      let authChecks = 0;
+      const revokedPayload: InvokeResultPayload = {
+        ok: false,
+        error: { code: 'ACCESS_REVOKED', message: 'revoked' },
+      };
+      expect(() =>
+        h.client.sendInvokeResult(
+          'peer-rollback',
+          'req-rollback',
+          { ok: true, result: { data: 'X'.repeat(8_000) } },
+          { isAuthorized: () => ++authChecks === 1, revokedPayload },
+        ),
+      ).toThrow('ws write boom');
+
+      const peerMap = (h.client as unknown as {
+        peerTransport: Map<string, { pending: Map<number, unknown>; pendingBytes: number }>;
+      }).peerTransport;
+      const peerState = peerMap.get('peer-rollback');
+      expect(authChecks).toBe(2);
+      expect(peerState?.pending.size).toBe(0);
+      expect(peerState?.pendingBytes).toBe(0);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('never reuses pre-serialized wire text when live scopeSupport differs from preSerialized scope and sameAsRaw is false', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ reliablePeerTransport: () => true, timing: { pingIntervalMs: 60_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
+
+      const ws = h.current();
+      const rawSent: string[] = [];
+      const origSend = ws.send.bind(ws);
+      ws.send = (data: string) => {
+        rawSent.push(data);
+        origSend(data);
+      };
+
+      const sendEnvelope = (h.client as unknown as {
+        sendEnvelope: (
+          env: Envelope,
+          allowAuthenticationQueue?: boolean,
+          sendGuard?: unknown,
+          preSerialized?: {
+            scope: { sharedTask: boolean; providerShare: boolean };
+            sameAsRaw: boolean;
+            text: string;
+            bytes: number;
+          },
+        ) => boolean;
+      }).sendEnvelope.bind(h.client);
+
+      sendEnvelope(
+        {
+          v: PROTOCOL_VERSION,
+          kind: 'push',
+          id: 'scope-guard-1',
+          dst: 'plain-peer',
+          payload: { channel: 'device-link:test', args: [] },
+        },
+        true,
+        undefined,
+        {
+          scope: { sharedTask: true, providerShare: true },
+          sameAsRaw: false,
+          text: '{"stale":"must-not-be-sent"}',
+          bytes: 29,
+        },
+      );
+
+      expect(rawSent).toHaveLength(1);
+      expect(rawSent[0]).not.toContain('must-not-be-sent');
+      expect(JSON.parse(rawSent[0]!)).toMatchObject({
+        kind: 'push',
+        id: 'scope-guard-1',
+        dst: 'plain-peer',
+      });
+
+      const sharedPeer = sharedTaskHostPeer('task-scope-live', 'host-1');
+      h.current().push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-shared-scope',
+        src: 'host-1',
+        sharedTask: { sharedTaskId: 'task-scope-live', source: { role: 'host' }, target: { role: 'guest', memberId: 'm1' } },
+        payload: {
+          controllerName: 'Host',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        },
+      });
+      h.client.sendLinkAccept(sharedPeer, 'open-shared-scope', {
+        appVersion: '1.0.0',
+        allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      });
+      rawSent.length = 0;
+      h.client.sendInvokeResult(sharedPeer, 'req-shared-live', { ok: true, result: { ok: 1 } });
+      expect(rawSent.length).toBeGreaterThanOrEqual(1);
+      expect(JSON.parse(rawSent[0]!)).toMatchObject({
+        dst: 'host-1',
+        sharedTask: { sharedTaskId: 'task-scope-live', target: { role: 'host' } },
+      });
+
+      const providerPeer = providerShareHostPeer('share-unsupported', 'host-1');
+      expect(() =>
+        sendEnvelope(
+          {
+            v: PROTOCOL_VERSION,
+            kind: 'push',
+            id: 'scope-guard-2',
+            dst: providerPeer,
+            payload: { channel: 'device-link:test', args: [] },
+          },
+          true,
+          undefined,
+          {
+            scope: { sharedTask: true, providerShare: true },
+            sameAsRaw: false,
+            text: '{"stale":"must-not-be-sent"}',
+            bytes: 29,
+          },
+        ),
+      ).toThrow(/provider share routing requires/);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('superseded inbound peer retirement and cancel logging', () => {
+  it('retireSupersededInboundPeer clears pending reliable pushes and retry timer without affecting other peers or outbound links', async () => {
+    vi.useFakeTimers();
+    const warns: string[] = [];
+    const h = makeHarness({
+      peerFailurePolicy: 'isolate-peer',
+      logger: { debug() {}, info() {}, warn: (msg) => warns.push(String(msg)), error() {} },
+      timing: {
+        pingIntervalMs: 60_000,
+        transportRetryIntervalMs: 20,
+        transportMaxRetryAttempts: 2,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(0);
+
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-a',
+        src: 'peer-a',
+        payload: {
+          controllerName: 'Phone A',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE],
+        },
+      });
+      h.client.sendLinkAccept('peer-a', 'open-a', {
+        appVersion: '1.0.0',
+        allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE],
+      });
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-b',
+        src: 'peer-b',
+        payload: {
+          controllerName: 'Phone B',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE],
+        },
+      });
+      h.client.sendLinkAccept('peer-b', 'open-b', {
+        appVersion: '1.0.0',
+        allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE],
+      });
+
+      const outboundOpen = h.client.openLink('outbound-peer', {
+        controllerName: 'Test Mac',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '1.0.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }, 2_000);
+      const openOutFrame = ws.sent.find((f) => f.kind === 'link-open' && f.dst === 'outbound-peer')!;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-accept',
+        id: openOutFrame.id,
+        src: 'outbound-peer',
+        payload: {
+          appVersion: '1.0.0',
+          allowlistHash: 'hash',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        },
+      });
+      await outboundOpen;
+      expect(h.client.isLinkReady('outbound-peer')).toBe(true);
+
+      h.client.sendPush('peer-a', 'maker:sessions:changed', { seq: 1 });
+      expect(h.client.getReliableSendQueueDepth('peer-a')).toBeGreaterThan(0);
+
+      h.client.retireSupersededInboundPeer('peer-a');
+      h.client.retireSupersededInboundPeer('outbound-peer');
+
+      expect(h.client.getReliableSendQueueDepth('peer-a')).toBe(0);
+      expect(h.client.isLinkReady('outbound-peer')).toBe(true);
+      expect(ws.closed).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(200);
+      expect(warns.filter((w) => w.includes('peer-a'))).toEqual([]);
+      expect(h.client.getStatus()).toBe('online');
+      expect(h.client.isLinkReady('peer-b')).toBe(true);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('completes deferred inbound peer retirement once an in-flight invoke to the same peer finishes', async () => {
+    vi.useFakeTimers();
+    const warns: string[] = [];
+    const h = makeHarness({
+      peerFailurePolicy: 'isolate-peer',
+      logger: { debug() {}, info() {}, warn: (msg) => warns.push(String(msg)), error() {} },
+      timing: {
+        pingIntervalMs: 60_000,
+        transportRetryIntervalMs: 20,
+        transportMaxRetryAttempts: 2,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(0);
+
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-busy',
+        src: 'peer-busy',
+        payload: {
+          controllerName: 'Phone Busy',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE],
+        },
+      });
+      h.client.sendLinkAccept('peer-busy', 'open-busy', {
+        appVersion: '1.0.0',
+        allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE],
+      });
+
+      h.client.sendPush('peer-busy', 'maker:sessions:changed', { seq: 1 });
+      const pendingInvoke = h.client.invoke('peer-busy', { channel: 'maker:ping', args: [] }, 5_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.client.hasPendingRequestsTo('peer-busy')).toBe(true);
+      expect(h.client.getReliableSendQueueDepth('peer-busy')).toBeGreaterThan(0);
+
+      h.client.retireSupersededInboundPeer('peer-busy');
+      expect(h.client.hasPendingRequestsTo('peer-busy')).toBe(true);
+
+      const invokeFrame = ws.sent.find((f) => f.kind === 'invoke' && f.dst === 'peer-busy')!;
+      expect(invokeFrame).toBeDefined();
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke-result',
+        id: invokeFrame.id,
+        src: 'peer-busy',
+        payload: { ok: true, result: 'pong' },
+      });
+      await expect(pendingInvoke).resolves.toEqual({ ok: true, result: 'pong' });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(h.client.getReliableSendQueueDepth('peer-busy')).toBe(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(warns.filter((w) => w.includes('peer-busy'))).toEqual([]);
+      expect(h.client.getStatus()).toBe('online');
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('retains deferred inbound peer retirement when an overlapping openLink fails before link-accept', async () => {
+    vi.useFakeTimers();
+    const warns: string[] = [];
+    const h = makeHarness({
+      peerFailurePolicy: 'isolate-peer',
+      logger: { debug() {}, info() {}, warn: (msg) => warns.push(String(msg)), error() {} },
+      timing: {
+        pingIntervalMs: 60_000,
+        transportRetryIntervalMs: 20,
+        transportMaxRetryAttempts: 2,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(0);
+
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-busy-2',
+        src: 'peer-busy-open',
+        payload: {
+          controllerName: 'Phone Busy Open',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE],
+        },
+      });
+      h.client.sendLinkAccept('peer-busy-open', 'open-busy-2', {
+        appVersion: '1.0.0',
+        allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE],
+      });
+
+      h.client.sendPush('peer-busy-open', 'maker:sessions:changed', { seq: 1 });
+      const pendingInvoke = h.client.invoke('peer-busy-open', { channel: 'maker:ping', args: [] }, 5_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.client.hasPendingRequestsTo('peer-busy-open')).toBe(true);
+      expect(h.client.getReliableSendQueueDepth('peer-busy-open')).toBeGreaterThan(0);
+
+      h.client.retireSupersededInboundPeer('peer-busy-open');
+
+      const pendingOpen = h.client.openLink('peer-busy-open', {
+        controllerName: 'Desktop',
+        protocolVersion: PROTOCOL_VERSION,
+      }, 5_000);
+      await vi.advanceTimersByTimeAsync(0);
+      const openFrame = ws.sent.find((f) => f.kind === 'link-open' && f.dst === 'peer-busy-open')!;
+      expect(openFrame).toBeDefined();
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'relay-error',
+        id: openFrame.id,
+        payload: { code: 'DEVICE_OFFLINE', message: 'offline', dst: 'peer-busy-open' },
+      });
+      await expect(pendingOpen).rejects.toThrow(/offline/i);
+
+      const invokeFrame = ws.sent.find((f) => f.kind === 'invoke' && f.dst === 'peer-busy-open')!;
+      expect(invokeFrame).toBeDefined();
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke-result',
+        id: invokeFrame.id,
+        src: 'peer-busy-open',
+        payload: { ok: true, result: 'pong' },
+      });
+      await expect(pendingInvoke).resolves.toEqual({ ok: true, result: 'pong' });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(h.client.getReliableSendQueueDepth('peer-busy-open')).toBe(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(warns.filter((w) => w.includes('peer-busy-open'))).toEqual([]);
+      expect(h.client.getStatus()).toBe('online');
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs debug cancellation instead of warn timeout when a request is cancelled on stop', async () => {
+    vi.useFakeTimers();
+    const debugs: string[] = [];
+    const warns: string[] = [];
+    const h = makeHarness({
+      logger: {
+        debug: (msg) => debugs.push(String(msg)),
+        info() {},
+        warn: (msg) => warns.push(String(msg)),
+        error() {},
+      },
+      timing: { pingIntervalMs: 60_000, requestTimeoutMs: 5_000 },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const pending = h.client.invoke('peer-x', { channel: 'maker:provider:list', args: [] }, 5_000).catch((err) => err);
+      await vi.advanceTimersByTimeAsync(0);
+      h.client.stop();
+      expect(await pending).toBeInstanceOf(DeviceLinkError);
+      expect(warns.filter((w) => w.includes('device-link request timeout'))).toEqual([]);
+      expect(debugs.some((d) => d.includes('device-link request cancelled'))).toBe(true);
+    } finally {
+      h.client.stop();
       vi.useRealTimers();
     }
   });

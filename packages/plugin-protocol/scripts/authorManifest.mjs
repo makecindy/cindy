@@ -4,10 +4,10 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.1.0';
+const revision = 'v3.11.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
-const publishedDeclaration = fileURLToPath(new URL('../author/v3.0.0/ghost.d.ts', import.meta.url));
+const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
 const program = ts.createProgram([
   ...['manifest.ts', 'recommendations.ts'].map(file => fileURLToPath(new URL(file, src))),
   publishedDeclaration,
@@ -105,6 +105,7 @@ subscription.fields.hooks.shape = { items: { type: 'string' } };
 subscription.index = { type: 'unknown' };
 manifest.fields.githubRelease.shape = { type: 'string' };
 manifest.fields.mcpApps.shape = reference('GhostMcpApps', declared('toolUi.ts', 'GhostMcpApps'));
+definitions.get('GhostUiResource').fields.browserFeatures.description = 'Local Desktop execution features enabled for this resource.';
 manifest.fields.recommendations.shape = { items: reference('GhostRecommendation', declared('recommendations.ts', 'GhostRecommendation')) };
 const cindy = definitions.get('GhostCindyNeeds');
 for (const field of Object.values(cindy.fields)) {
@@ -178,6 +179,9 @@ const windowsName = regexp('manifest.ts', 'WINDOWS_RESERVED_NAME_RE').slice(1, -
 const segment = regexp('internal/ghostPath.ts', 'GHOST_PATH_SEGMENT_RE').slice(1, -1);
 const path = { type: 'string', maxLength: 256, pattern: `^${segment}(?:/${segment})*$`, not: { pattern: `(?:^|/)${windowsName}(?:/|$)` } };
 const filename = extension => ({ ...path, allOf: [{ pattern: `\\.(?:${extension})$` }] });
+Object.assign(schema.definitions.GhostUiResource.properties.assetRoot, path, {
+  allOf: [{ not: { pattern: '\\.(?:/|$)' } }],
+});
 const maxSummary = number('manifest.ts', 'GHOST_MANIFEST_SUMMARY_MAX_CHARS');
 const semverPart = '(?:0|[1-9][0-9]*)';
 const prereleasePart = `(?:${semverPart}|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)`;
@@ -197,6 +201,17 @@ Object.assign(schema.properties, {
 });
 Object.assign(schema.properties.tools, { minItems: 1, maxItems: number('internal/toolsLimit.ts', 'GHOST_TOOLS_MAX') });
 Object.assign(schema.properties.subscribe, { minProperties: 1 });
+schema.definitions.GhostUiResource.properties.browserFeatures.uniqueItems = true;
+for (const dimension of ['width', 'height']) {
+  Object.assign(schema.definitions.GhostComposerPet.properties[dimension], { type: 'integer', minimum: 24, maximum: 96 });
+}
+const pet = schema.definitions.GhostComposerPet.properties;
+Object.assign(pet.overhang, { type: 'integer', minimum: 0, maximum: 24 });
+Object.assign(pet.hitArea, { minItems: 3, maxItems: 24 });
+for (const axis of ['x', 'y']) Object.assign(pet.hitArea.items.properties[axis], { type: 'integer', minimum: 0, maximum: 96 });
+Object.assign(pet.menu, { minItems: 1, maxItems: 8 });
+Object.assign(pet.menu.items.properties.title, nonblank(48), { not: { pattern: '[\r\n]' } });
+Object.assign(pet.menu.items.properties.id, { pattern: '^[a-z][a-z0-9_-]{0,63}$', not: { enum: ['constructor', 'prototype', '__proto__'] } });
 const eventNames = { minItems: 1, uniqueItems: true, items: { type: 'string', pattern: regexp('manifest.ts', 'GHOST_SLOT_NAME_RE') } };
 Object.assign(schema.definitions.GhostSubscribeNeeds.properties.topics, eventNames);
 Object.assign(schema.definitions.GhostSubscribeNeeds.properties.hooks, eventNames);
@@ -206,6 +221,7 @@ for (const field of Object.values(schema.definitions.GhostCindyNeeds.properties)
 for (const name of ['GhostPanelDecl', 'GhostMainViewDecl', 'GhostTaskViewDecl']) {
   Object.assign(schema.definitions[name].properties.html, path);
 }
+Object.assign(schema.definitions.GhostMainViewDecl.properties.navIcon, filename('[sS][vV][gG]'));
 schema.definitions.GhostHarnessDecl.properties.byokModelRelay.additionalProperties = false;
 const locales = schema.definitions.GhostManifestLocales;
 locales.additionalProperties = false;

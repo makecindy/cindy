@@ -21,7 +21,7 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 const PROJECT_ICON_FIELDS: readonly TaskInfoField[] = ['time', 'project'];
 
 describe('resolveSidebarRowIdentity', () => {
-  it('shows no left identity icon by default, so pinned / flat / grouped / inbox rows share one title column', () => {
+  it('shows no left identity icon by default in flat, grouped and inbox rows', () => {
     const contexts = [
       { inboxMode: false, sourceLabel: 'Cindy' },
       { inboxMode: false, sourceLabel: undefined },
@@ -57,6 +57,74 @@ describe('resolveSidebarRowIdentity', () => {
       remoteIconConnectionStatus: null,
     });
     expect(archivedInbox.hasLeftSlotIcon).toBe(false);
+  });
+
+  it('shows project or dialogue identity on direct pinned rows with default fields in both modes', () => {
+    for (const inboxMode of [false, true]) {
+      const input = {
+        taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+        inboxMode,
+        sourceLabel: 'Cindy',
+        remoteIconKind: null,
+        remoteIconConnectionStatus: null,
+      } as const;
+      const project = resolveSidebarRowIdentity({ ...input, session: makeSession(), pinnedRow: true });
+      expect(project.showLeftProjectIcon).toBe(true);
+      expect(project.hasLeftSlotIcon).toBe(true);
+
+      const groupedChild = resolveSidebarRowIdentity({ ...input, session: makeSession() });
+      expect(groupedChild.showLeftProjectIcon).toBe(false);
+      expect(groupedChild.hasLeftSlotIcon).toBe(false);
+
+      const dialogue = resolveSidebarRowIdentity({
+        ...input,
+        session: makeSession({ workspaceKind: 'dialogue', workingDir: '/tmp/dialogue' }),
+        sourceLabel: undefined,
+        pinnedRow: true,
+      });
+      expect(dialogue.showLeftDialogueIcon).toBe(true);
+      expect(dialogue.showLeftProjectIcon).toBe(false);
+
+      const harness = resolveSidebarRowIdentity({
+        ...input,
+        session: makeSession(),
+        taskInfoFields: ['time', 'harness'],
+        pinnedRow: true,
+      });
+      expect(harness.showLeftProjectIcon).toBe(false);
+      expect(harness.showInlineProjectIcon).toBe(true);
+      expect(harness.hasLeftSlotIcon).toBe(true);
+    }
+  });
+
+  it('respects special left slot occupants on direct pinned rows', () => {
+    for (const session of [
+      makeSession({ source: 'plugin-page' }),
+      makeSession({ status: 'archived' }),
+    ]) {
+      const result = resolveSidebarRowIdentity({
+        session,
+        taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+        pinnedRow: true,
+        inboxMode: false,
+        sourceLabel: 'Cindy',
+        remoteIconKind: null,
+        remoteIconConnectionStatus: null,
+      });
+      expect(result.showLeftProjectIcon).toBe(false);
+      expect(result.hasLeftSlotIcon).toBe(true);
+    }
+    const attached = resolveSidebarRowIdentity({
+      session: makeSession(),
+      taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+      pinnedRow: true,
+      inboxMode: true,
+      isAttached: true,
+      remoteIconKind: null,
+      remoteIconConnectionStatus: null,
+    });
+    expect(attached.showLeftProjectIcon).toBe(false);
+    expect(attached.hasLeftSlotIcon).toBe(true);
   });
 
   it('uses a single left project icon in pinned / flat list when project icon is enabled', () => {

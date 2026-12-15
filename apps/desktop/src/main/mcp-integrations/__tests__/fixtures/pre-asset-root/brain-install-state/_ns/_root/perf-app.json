@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 2,
+  "id": "perf-app",
+  "revision": "38d49ee8-0696-454e-8a7e-f31e74053eeb",
+  "manifest": {
+    "mcpApps": {
+      "ui": {
+        "resources": [
+          {
+            "uri": "ui://page",
+            "file": "page.html"
+          }
+        ],
+        "tools": {
+          "open": {
+            "resourceUri": "ui://page"
+          }
+        }
+      },
+      "host": {
+        "views": [
+          {
+            "id": "main",
+            "title": "Main",
+            "scope": "task",
+            "resourceUri": "ui://page"
+          }
+        ]
+      }
+    },
+    "schemaVersion": 3,
+    "id": "perf-app",
+    "name": "Perf App",
+    "version": "1.0.0",
+    "minCindyVersion": "0.1.122-beta",
+    "kind": "chip",
+    "description": "Perf App",
+    "entry": "main.js",
+    "tools": [
+      {
+        "name": "open",
+        "description": "Open"
+      }
+    ]
+  },
+  "localeResources": {},
+  "enabled": true,
+  "trust": {
+    "level": "unverified",
+    "publisherSigned": false,
+    "publisherVerified": false,
+    "reviewed": false
+  },
+  "skillContentSha256": {},
+  "uiCapabilityApproved": true,
+  "packageSha256": "ab078e547950207c192bc348dc2f5a098a3af3d201e6ce55e950e793573018fe",
+  "namespace": null
+}

@@ -16,13 +16,18 @@ import type { BotGroupAttachment } from '../../../shared/botGroupChat';
 import type { BotProfileSourceFailure } from '../../../shared/botProfileSources';
 import { CompanionCindyConflictAction, useCompanionCindyConflictAction } from './CompanionCindyConflictAction';
 import { BotAvatar } from './BotAvatar';
+import { BotDeleteDialog } from './BotDeleteDialog';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
+import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 import { BotSessionContentHeaderRegistration, type BotChatIdentity } from './BotSessionContentHeader';
 import { ensureBotProfilesLoaded } from './botStore';
 import { isCompanionOutcomeUnknown, companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 import { localCompanionNeedsRecovery } from './companionCloudPresentation';
 import { CompanionShadowBanner } from './CompanionShadowBanner';
 import { CompanionProfileRepairDialog } from './CompanionProfileRepairDialog';
+import { BotConfigSyncDialog } from './BotConfigSyncDialog';
+import { useRemoteControlConsent } from './useRemoteControlConsent';
+import { useRemoteBotsSnapshot } from './remoteBotsSnapshot';
 
 export interface CloudCompanionOfflineViewProps {
   botId: string;
@@ -56,8 +61,8 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   const devices = useDeviceLinkDeviceList();
   const recoveryHere = localCompanionNeedsRecovery(useCompanionCloud(), botId);
   const device = deviceName.trim() || t('bots.cloud.unknownDevice');
-  const identity = useMemo<BotChatIdentity>(() => ({ id: botId, deviceId, deviceName: device, name, avatar, avatarColor, sessionId: null }),
-    [botId, deviceId, device, name, avatar, avatarColor]);
+  const identity = useMemo<BotChatIdentity>(() => ({ id: botId, deviceId, deviceName: device, name, avatar, avatarColor, sessionId: null, canonicalChat: !recoveryHere }),
+    [botId, deviceId, device, name, avatar, avatarColor, recoveryHere]);
   const [messages, setMessages] = useState<CompanionTranscriptMessage[]>(() => transcriptPages.get(botId)?.messages ?? []);
   const [nextBefore, setNextBefore] = useState<string | undefined>(() => transcriptPages.get(botId)?.nextBefore);
   const [loading, setLoading] = useState(true);
@@ -65,6 +70,16 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   const [state, setState] = useState<TakeOverState>({ kind: 'idle' });
   const [repairOpen, setRepairOpen] = useState(false);
   const [missingProfileOpen, setMissingProfileOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [configSyncOpen, setConfigSyncOpen] = useState(false);
+  const remoteBots = useRemoteBotsSnapshot();
+  const canCopyConfigHere = botId !== 'cindy-default'
+    && !remoteBots.some((candidate) => candidate.id === botId && candidate.templateId === 'cindy')
+    && typeof companionCloudApi()?.getCompanionProfileSnapshot === 'function';
+  const consent = useRemoteControlConsent({
+    deviceId,
+    purpose: t('bots.cloud.requestRemoteControlPurpose', { name }),
+  });
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const stickToBottom = useRef(true);
@@ -171,6 +186,7 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
         : result.code === 'NOT_ENABLED' ? 'bots.cloud.notEnabled'
         : result.code === 'LOCAL_CINDY_CONFLICT' ? 'bots.cloud.localCindyConflict'
         : result.code === 'PROFILE_SNAPSHOT_MISSING' ? 'bots.cloud.missingProfileFailed'
+        : result.code === 'MODEL_UNAVAILABLE' ? 'bots.cloud.modelSetupHint'
         : result.code === 'REMOTE_RESULT_UNKNOWN' ? 'bots.cloud.operationResultUnknown'
         : 'bots.cloud.takeOverFailed' });
     } catch (error) {
@@ -180,10 +196,28 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   };
 
   const sourceFailure = state.kind === 'profile' ? state.failure : profileFailure;
+  const needsModelSetup = state.kind === 'error' && state.key === 'bots.cloud.modelSetupHint';
   return (
     <main className="flex h-full min-h-0 flex-col bg-[var(--surface)]" data-testid="cloud-companion-offline">
       <BotSessionContentHeaderRegistration bot={identity} />
       <CompanionProfileRepairDialog botId={botId} open={repairOpen} onOpenChange={setRepairOpen} />
+      <BotConfigSyncDialog
+        open={configSyncOpen}
+        onOpenChange={setConfigSyncOpen}
+        source={configSyncOpen ? {
+          kind: 'remote',
+          bot: {
+            id: botId,
+            name,
+            avatar,
+            avatarColor,
+            deviceId,
+            deviceName: device,
+            online: false,
+          },
+          cloudSynced: true,
+        } : null}
+      />
       <ConfirmDialog
         open={missingProfileOpen}
         onOpenChange={(open) => { if (!open && state.kind !== 'running') setMissingProfileOpen(false); }}
@@ -205,7 +239,8 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
         details={`INVALID_PARAMS: ${sourceFailure.field} > ${sourceFailure.maxLength}`}
         actions={<><CompanionCindyConflictAction action={conflict.action} />
           {typeof companionCloudApi()?.repairCompanionProfile === 'function' && <Button variant="primary" size="md" disabled={state.kind === 'running'} onClick={() => setRepairOpen(true)}>{t('bots.cloud.repair.action')}</Button>}
-          <Button variant="secondary" size="md" loading={state.kind === 'running'} disabled={state.kind === 'running'} onClick={() => void takeOver()}>{t('bots.retry')}</Button></>}
+          <Button variant="secondary" size="md" loading={state.kind === 'running'} disabled={state.kind === 'running'} onClick={() => void takeOver()}>{t('bots.retry')}</Button>
+          {typeof companionCloudApi()?.deleteCompanion === 'function' && <Button variant="secondary" tone="danger" size="md" disabled={state.kind === 'running'} onClick={() => setDeleteOpen(true)}>{t('bots.lifecycle.delete')}</Button>}</>}
       /> : recoveryHere ? <CompanionShadowBanner botId={botId} name={name} /> : <section
         role="status"
         className="mx-4 mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3"
@@ -220,17 +255,59 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
               {state.kind === 'running' ? t('bots.cloud.takingOver', { name })
                 : state.kind === 'conflict' ? t('bots.cloud.takeOverConflict', { name, device: state.device })
                   : state.kind === 'error' ? t(state.key, { name })
-                    : t('bots.cloud.takeOverHint', { name })}
+                    : controlOff && consent.feedbackKey ? t(consent.feedbackKey, { device })
+                      : t('bots.cloud.takeOverHint', { name })}
             </p>
           </div>
         </div>
         <CompanionCindyConflictAction action={conflict.action} />
+        {needsModelSetup ? (
+          <Button type="button" variant="primary" size="md"
+            onClick={() => navigate('/settings?tab=model-groups&section=buddies')}>
+            {t('bots.model.openSettings')}
+          </Button>
+        ) : null}
+        {typeof companionCloudApi()?.deleteCompanion === 'function' ? (
+          <Button
+            variant="secondary"
+            tone="danger"
+            size="md"
+            type="button"
+            disabled={state.kind === 'running' || consent.pending}
+            onClick={() => setDeleteOpen(true)}
+          >
+            {t('bots.lifecycle.delete')}
+          </Button>
+        ) : null}
+        {canCopyConfigHere ? (
+          <Button
+            variant="secondary"
+            size="md"
+            type="button"
+            disabled={state.kind === 'running' || consent.pending}
+            onClick={() => setConfigSyncOpen(true)}
+          >
+            {t('bots.configSync.copyHereShort')}
+          </Button>
+        ) : null}
+        {controlOff && consent.available ? (
+          <Button
+            variant={needsModelSetup ? 'secondary' : 'primary'}
+            size="md"
+            type="button"
+            loading={consent.pending}
+            disabled={state.kind === 'running' || consent.pending}
+            onClick={() => void consent.request()}
+          >
+            {t('bots.cloud.requestRemoteControl')}
+          </Button>
+        ) : null}
         <Button
-          variant="primary"
+          variant={needsModelSetup || (controlOff && consent.available) ? 'secondary' : 'primary'}
           size="md"
           type="button"
           loading={state.kind === 'running'}
-          disabled={state.kind === 'running'}
+          disabled={state.kind === 'running' || consent.pending}
           onClick={() => void takeOver()}
         >
           {t('bots.cloud.continueHere')}
@@ -283,6 +360,27 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
       <p className="border-t border-[var(--border-default)] px-6 py-3 text-center text-12 text-[var(--text-tertiary)]">
         {t('bots.cloud.readOnlyNote')}
       </p>
+      <BotDeleteDialog
+        bot={deleteOpen ? { id: botId, name } : null}
+        offline
+        deleteAction={async ({ keepLocalProject }) => {
+          const api = companionCloudApi();
+          if (!api || typeof api.deleteCompanion !== 'function') throw new Error('NOT_ENABLED');
+          const cleanWallpaper = prepareRemoteCompanionWallpaperCleanup(deviceId, botId);
+          const owner = getDataOwnerGeneration();
+          const result = await api.deleteCompanion(botId, { keepLocalProject });
+          if (!isDataOwnerGenerationCurrent(owner)) return;
+          if (!result.ok) throw new Error(result.code);
+          await cleanWallpaper();
+          transcriptPages.delete(botId);
+          refreshCompanionCloud();
+        }}
+        onOpenChange={setDeleteOpen}
+        onDeleted={() => {
+          toast.success(t('bots.lifecycle.deleted'));
+          navigate('/bots', { replace: true });
+        }}
+      />
     </main>
   );
 }

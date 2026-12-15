@@ -22,8 +22,13 @@ const drafts = {
 import { applyScreenshotComposeRequest } from '../screenshotTaskHandoff';
 import { registerComposerTarget } from '../composerScreenshot';
 import { resolveScreenshotTranslationLanguage } from '../../../../shared/screenshotTranslation';
-import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { takeComposerSubmitRequest } from '@/lib/composerActionsBus';
+import {
+  beginPendingCreatedTaskWorkspace,
+  endPendingCreatedTaskWorkspace,
+  resetPendingCreatedTaskWorkspacesForTests,
+} from '@/state/lastCreatedTaskWorkspace';
 
 const original: ComposerDraft = {
   text: {
@@ -224,7 +229,7 @@ describe('screenshot draft restoration', () => {
     expect(draft?.attachments.map((file) => file.url)).toEqual(['image:attach']);
     expect(takeComposerSubmitRequest(draftKey)).toBeNull();
     for (const [key] of composers) if (key !== draftKey) expect(getDraft(key)).toBeUndefined();
-    if (route) expect(navigate).toHaveBeenCalledWith(route);
+    if (route) expect(navigate).toHaveBeenCalledWith(route, { state: { workspacePrompt: 'generic' } });
     else expect(navigate).not.toHaveBeenCalled();
     clearDraft(draftKey);
   });
@@ -297,5 +302,28 @@ describe('screenshot draft restoration', () => {
     locked = false;
     await vi.advanceTimersByTimeAsync(1_000);
     expect(getDraft('task-a')?.attachments.map((file) => file.url)).toEqual(['image:unlock']);
+  });
+
+  it('writes to the remote new-task draft key and passes restore state when last created workspace is remote', () => {
+    const remoteKey = remoteNewMakerDraftKey('remote-dev-9');
+    const token = beginPendingCreatedTaskWorkspace('owner-a', {
+      deviceId: 'remote-dev-9',
+      deviceName: 'Remote Dev 9',
+      remoteHostId: null,
+      workingDir: '/srv/work',
+    });
+    const navigate = vi.fn();
+    try {
+      applyScreenshotComposeRequest(request('remote-shot', 'translate'), navigate, '/settings');
+      expect(getDraft(remoteKey)?.attachments.map((file) => file.url)).toEqual(['image:remote-shot']);
+      expect(takeComposerSubmitRequest(remoteKey)?.attachmentUrl).toBe('image:remote-shot');
+      expect(navigate).toHaveBeenCalledWith('/cc-agent/new', {
+        state: { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true },
+      });
+    } finally {
+      endPendingCreatedTaskWorkspace(token);
+      resetPendingCreatedTaskWorkspacesForTests();
+      clearDraft(remoteKey);
+    }
   });
 });

@@ -17,7 +17,7 @@ function fixture() {
   const isAccessRevokedByPeer = vi.fn((_id: string) => false);
   const retryShareDirectory = vi.fn<ControlledModelCatalogDeps['retryShareDirectory']>(async () => ({ receivedChangeSequence: 4 }));
   return { locations, invoke, assertOwner, assertCaller, isAccessRevokedByPeer, retryShareDirectory,
-    read: createControlledModelCatalogReader({ locations, invoke, retryShareDirectory, assertCaller, isAccessRevokedByPeer, captureOwner: () => assertOwner }) };
+    read: createControlledModelCatalogReader({ assertReceivedShareNotRemoved: null, locations, invoke, retryShareDirectory, assertCaller, isAccessRevokedByPeer, captureOwner: () => assertOwner }) };
 }
 const request = (agentDeviceId = 'device-a') => ({
   op: 'read', agentDeviceId, channel: 'maker:provider:list', args: [],
@@ -143,6 +143,15 @@ describe('controlled model catalogs', () => {
     await f.read({ ...request(), args });
     expect(f.invoke).toHaveBeenCalledWith('device-a', 'maker:provider:list', args, f.assertOwner);
   });
+  it('forwards a live catalog check only for an authorized shared source', async () => {
+    const f = fixture();
+    const args = [{ liveShareCatalog: true }];
+    await expect(f.read({ ...request(), args })).rejects.toThrow('INVALID_PARAMS');
+    await expect(f.read({ ...request('share:missing'), args })).rejects.toThrow('PRECONDITION_FAILED');
+    expect(f.invoke).not.toHaveBeenCalled();
+    await expect(f.read({ ...request('share:b-only'), args })).resolves.toEqual({ providers: [{ id: 'a-provider' }] });
+    expect(f.invoke).toHaveBeenCalledExactlyOnceWith('share:b-only', 'maker:provider:list', args, f.assertOwner);
+  });
   it('forwards anonymous group status only for an authorized share', async () => {
     const f = fixture();
     const args = [{ includeSharedGroupStatus: true }];
@@ -249,6 +258,7 @@ describe('controlled model catalogs', () => {
       const invoke = vi.fn<ControlledModelCatalogDeps['invoke']>(() =>
         new Promise((resolve) => setTimeout(() => resolve({ ok: true, result: { providers: [] } }), 100)));
       const read = createControlledModelCatalogReader({
+        assertReceivedShareNotRemoved: null,
         locations, invoke, retryShareDirectory: vi.fn(), assertCaller: vi.fn(), captureOwner: () => vi.fn(),
       });
       const timed = async (size: number) => {
@@ -283,6 +293,7 @@ describe('controlled model catalogs', () => {
       const invoke = vi.fn<ControlledModelCatalogDeps['invoke']>().mockResolvedValue({ ok: true, result: { providers: [] } });
       let account = 1;
       const read = createControlledModelCatalogReader({
+        assertReceivedShareNotRemoved: null,
         locations, invoke, assertCaller: vi.fn(),
         retryShareDirectory: vi.fn(async () => ({})),
         captureOwner: () => {

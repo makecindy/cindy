@@ -10,7 +10,7 @@ export function normalizeOpenCodeGoAdditionalTools(body: unknown, responseUrl: s
     return body;
   }
   if (destination.origin !== "https://opencode.ai"
-    || destination.pathname !== "/zen/go/v1/responses"
+    || !["/zen/go/v1/responses", "/inference/go/openai/v1/responses"].includes(destination.pathname)
     || destination.username || destination.password
     || destination.href.includes("?") || destination.href.includes("#")) return body;
   if (!isRecord(body) || !Array.isArray(body.input)) return body;

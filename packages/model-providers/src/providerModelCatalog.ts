@@ -266,6 +266,15 @@ export function providerCatalogForPi() {
   };
 }
 
+export function isRetiredPresetCandidate(row: ProviderModelRecord): boolean {
+  const upstream = normalize(row.upstream);
+  if (upstream === 'https://integrate.api.nvidia.com/v1') {
+    return row.id === 'deepseek-ai/deepseek-v4.1-flash';
+  }
+  return upstream === 'https://api.xiaomimimo.com/v1'
+    && (row.id === 'mimo-v2.5' || row.id === 'mimo-v2.5-pro');
+}
+
 export function providerModelsForRoute(
   upstream: string,
   protocol?: ProviderWireProtocol | PiModelApi,
@@ -273,7 +282,7 @@ export function providerModelsForRoute(
   const { generationRows } = getCatalogState();
   const catalogEndpoint = copilotCatalogEndpoint(normalize(upstream));
   const ids = new Set(generationRows
-    .filter(row => normalize(row.upstream) === catalogEndpoint)
+    .filter(row => normalize(row.upstream) === catalogEndpoint && !isRetiredPresetCandidate(row))
     .map(row => row.id));
   const models: ProviderModelRecord[] = [];
   for (const id of ids) {

@@ -35,19 +35,19 @@ function isSameOrDescendant(parent: string, child: string): boolean {
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-function splitIncludePath(filePath: string): { root: string; parts: string[] } {
+function splitGitInputPath(filePath: string): { root: string; parts: string[] } {
   const root = path.parse(filePath).root;
   const separators = process.platform === 'win32' ? /[\\/]/ : /\//;
   return { root, parts: filePath.slice(root.length).split(separators).filter(Boolean) };
 }
 
-async function findAffectedConfigPath(
-  includePath: string,
+async function findAffectedGitInputPath(
+  inputPath: string,
   repoRoot: string,
   paths: readonly string[],
 ): Promise<string | undefined> {
   const affected = paths.map((filePath) => ({ filePath, absolute: path.resolve(repoRoot, filePath) }));
-  let { root: current, parts } = splitIncludePath(includePath);
+  let { root: current, parts } = splitGitInputPath(inputPath);
   let links = 0;
   for (let i = 0; i < parts.length; i += 1) {
     const segment = parts[i];
@@ -64,8 +64,8 @@ async function findAffectedConfigPath(
       throw error;
     });
     if (stat?.isSymbolicLink()) {
-      if (++links > 40) throw new Error('无法确认 Git 配置包含文件的真实路径');
-      const target = splitIncludePath(await fs.readlink(next));
+      if (++links > 40) throw new Error('无法确认 Git 配置或属性文件的真实路径');
+      const target = splitGitInputPath(await fs.readlink(next));
       if (target.root) current = target.root;
       parts = [...target.parts, ...parts.slice(i + 1)];
       i = -1;
@@ -74,6 +74,10 @@ async function findAffectedConfigPath(
     }
   }
   return affected.find(({ absolute }) => isSameOrDescendant(current, absolute))?.filePath;
+}
+
+function isMissingGitConfig(error: unknown): boolean {
+  return error instanceof GitExecError && error.exitCode === 1 && !error.stderr && !error.stdout;
 }
 
 async function assertStableConfigIncludes(
@@ -88,7 +92,7 @@ async function assertStableConfigIncludes(
       'config', '--includes', '--null', '--show-origin', '--type=path', '--get-regexp', '^include(if\\..*)?\\.path$',
     ], repoRoot));
   } catch (error) {
-    if (error instanceof GitExecError && error.exitCode === 1 && !error.stderr && !error.stdout) return;
+    if (isMissingGitConfig(error)) return;
     throw error;
   }
   if (!stdout) return;
@@ -106,9 +110,39 @@ async function assertStableConfigIncludes(
     if (!path.isAbsolute(include) && !origin.startsWith('file:')) throw new Error('无法确认 Git 配置包含来源');
     const includePath = path.isAbsolute(include) ? include : `${path.dirname(origin.slice(5))}${path.sep}${include}`;
     const absoluteInclude = path.isAbsolute(includePath) ? includePath : `${repoRoot}${path.sep}${includePath}`;
-    const changed = await findAffectedConfigPath(absoluteInclude, realRoot, paths);
+    const changed = await findAffectedGitInputPath(absoluteInclude, realRoot, paths);
     if (changed) throw checkoutFenceError(changed, '本次操作会改变 Git 配置包含文件');
   }
+}
+
+async function assertStableFilterAttributes(
+  repoRoot: string,
+  paths: readonly string[],
+  gitExec: SnapshotCheckoutGitExec,
+): Promise<void> {
+  const reject = (filePath: string) => checkoutFenceError(filePath, '本次操作会改变活动 Git 过滤器的属性规则，无法确认恢复与补偿安全');
+  const worktreeAttributes = paths.find((filePath) => path.posix.basename(filePath).toLowerCase() === '.gitattributes');
+  if (worktreeAttributes) throw reject(worktreeAttributes);
+
+  let stdout: string;
+  try {
+    ({ stdout } = await gitExec([
+      'config', '--includes', '--null', '--type=path', '--get', 'core.attributesFile',
+    ], repoRoot));
+  } catch (error) {
+    if (isMissingGitConfig(error)) return;
+    throw error;
+  }
+  const attributesPath = stdout.slice(0, -1);
+  if (!stdout.endsWith('\0') || /[\0\uFFFD]/.test(attributesPath)) {
+    throw new Error('无法确认 core.attributesFile 配置的 Git 属性文件');
+  }
+  if (!attributesPath) return;
+
+  const realRoot = await fs.realpath(repoRoot);
+  const absolutePath = path.isAbsolute(attributesPath) ? attributesPath : realRoot + path.sep + attributesPath;
+  const changed = await findAffectedGitInputPath(absolutePath, realRoot, paths);
+  if (changed) throw reject(changed);
 }
 
 async function assertNoActiveFilterAttributes(
@@ -209,10 +243,7 @@ export async function assertSafeMaterializedCheckout(
       await withSnapshotTreeIndex(repoRoot, commit, (extraEnv) =>
         assertNoActiveFilterAttributes(repoRoot, filterPaths, activeFilters, gitExec, extraEnv));
     }
-    const attributesFile = filterPaths.find((filePath) => path.posix.basename(filePath).toLowerCase() === '.gitattributes');
-    if (attributesFile) {
-      throw checkoutFenceError(attributesFile, '本次操作会改变活动 Git 过滤器的属性规则，无法确认恢复与补偿安全');
-    }
+    await assertStableFilterAttributes(repoRoot, filterPaths, gitExec);
   }
 
   for (const [commit, commitPaths] of byCommit) {

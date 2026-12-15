@@ -401,7 +401,7 @@ export function createSetSessionEffort(ports: {
             assertOwnerCurrent();
             assertSharedTaskCurrent.admit();
             return sess.setEffort(
-              effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra',
+              effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent',
             );
           },
           terminateSession: async () => {

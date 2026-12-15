@@ -15,6 +15,7 @@ export const INVOKE_DELTA_CHANNELS: ReadonlySet<string> = new Set([
   'local-db:sessions:list',
   'maker:remote-resources:list',
   'maker:schedule:list-sidebar-index-runs',
+  'ghosts:composer-list',
 ]);
 
 export function isInvokeDeltaChannel(channel: string | undefined): boolean {

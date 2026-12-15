@@ -133,6 +133,34 @@ describe('provider group store', () => {
     },
   );
 
+  it('keeps a plugin task bound to its removed member until it can switch before sending', async () => {
+    const providerId = 'acp-plugin:removal-fixture:engine';
+    const sessionId = 'removed-plugin-member-task';
+    const initial = (await store.writeProviderGroup(providerId, {
+      autoSwitch: false,
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId }],
+    }))!;
+    const [local, remote] = initial.members;
+    const binding = { providerId, memberKey: remote.key };
+    await bindings.writeProviderGroupBinding(sessionId, binding, 1);
+
+    await store.writeProviderGroup(providerId, { ...initial, members: [local] });
+    expect(bindings.readProviderGroupBinding(sessionId)).toMatchObject(binding);
+    expect(bindings.isProviderGroupReleased(sessionId, { providerId })).toBe(false);
+
+    await bindings.pruneProviderGroupBindings(providerId, new Set([local.key]), 2);
+    const { createProviderGroupBindings } = await import('../bindings.js');
+    const reopened = createProviderGroupBindings(store);
+    expect(reopened.readProviderGroupBinding(sessionId)).toMatchObject(binding);
+    expect(reopened.listProviderGroupBindings()[sessionId]).toMatchObject(binding);
+    expect(reopened.isProviderGroupReleased(sessionId, { providerId })).toBe(false);
+
+    await store.writeProviderGroup(providerId, null);
+    await reopened.pruneProviderGroupBindings(providerId, null, 3);
+    expect(reopened.readProviderGroupBinding(sessionId)).toBeNull();
+    expect(reopened.isProviderGroupReleased(sessionId, { providerId })).toBe(true);
+  });
+
   it('drops invalid groups and empty groups when reading', () => {
     expect(store.__testing.normalize({
       groups: {
@@ -1033,4 +1061,24 @@ describe('provider group bindings', () => {
       },
     })).toEqual({ sessions: { r1: { providerId: 'anthropic', memberKey: 'local', groupDeviceId: 'mini', at: 1 } } });
   });
+});
+
+it('keeps plugin and ordinary groups in the same files, with local-only bindings and CAS cleanup', async () => {
+  const providerId = 'acp-plugin:example:engine';
+  const remoteId = 'acp-plugin:_root__example:engine';
+  const key = 'device:mini:' + remoteId;
+  const original = await store.writeProviderGroup('regular-plugin-test', { members: [{ kind: 'local' }] });
+  const group = (await store.writeProviderGroup(providerId, { members: [{ kind: 'local' },
+    { kind: 'device', agentDeviceId: 'mini', providerId: remoteId }] }))!;
+  expect(store.readProviderGroup('regular-plugin-test')).toEqual(original);
+  expect(store.readProviderGroup(providerId)).toEqual(group);
+  await bindings.writeProviderGroupBinding('plugin-group-task', { providerId, memberKey: key });
+  expect(bindings.readProviderGroupBinding('plugin-group-task')).toMatchObject({ providerId, memberKey: key });
+  await expect(bindings.writeProviderGroupBinding('plugin-remote-group-task', { providerId, memberKey: key, groupDeviceId: 'mini' })).rejects.toThrow('Invalid provider group binding');
+  await store.writeProviderGroup(providerId, { ...group, autoSwitch: false }, group);
+  await expect(store.writeProviderGroup(providerId, null, group)).rejects.toThrow('PROVIDER_GROUP_CHANGED');
+  await store.writeProviderGroup(providerId, null);
+  expect(bindings.readProviderGroupBinding('plugin-group-task')).toBeNull();
+  expect(bindings.isProviderGroupReleased('plugin-group-task', { providerId })).toBe(true);
+  expect(store.readProviderGroup('regular-plugin-test')).toEqual(original);
 });

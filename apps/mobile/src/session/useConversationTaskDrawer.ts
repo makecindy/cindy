@@ -21,7 +21,8 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
   const sessionListDrawerClosingRef = useRef(false);
   const sessionListDrawerShownRef = useRef(false);
   const showSessionListDrawer = useCallback((feedback: boolean): boolean => {
-    if (!focused || !enabled || persistent || presentation?.isExiting() || sessionListDrawerClosingRef.current || sessionListDrawerShownRef.current) return false;
+    if (!focused || !enabled || persistent || presentation?.isExiting() || pendingDrawerNavigationRef.current) return false;
+    if (sessionListDrawerShownRef.current && !sessionListDrawerClosingRef.current) return false;
     if (hasActiveNativeModal()) {
       mobileDebugLog('info', 'lifecycle', 'task drawer open blocked', {
         reason: 'native-modal-active',
@@ -31,6 +32,7 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
       return false;
     }
     if (feedback) playHaptic('commit');
+    sessionListDrawerClosingRef.current = false;
     sessionListDrawerShownRef.current = true;
     setSessionListDrawerOverlayMounted(true);
     setSessionListDrawerOpen(true);
@@ -75,7 +77,9 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
   }, []);
   const sessionListDrawerPullGesture = useSessionListDrawerOpenGesture({
     motion: sessionListDrawerMotion,
-    enabled: sessionListDrawerFloating && !nativeSwipeBack && !nativeModalActive && (!sessionListDrawerOverlayMounted || sessionListDrawerPulling) && focused,
+    enabled: sessionListDrawerFloating && !nativeSwipeBack && !nativeModalActive
+      && (!sessionListDrawerOverlayMounted || sessionListDrawerPulling
+        || (!sessionListDrawerOpen && !pendingDrawerNavigationRef.current && !presentation?.isExiting())) && focused,
     onSwipeBack: nativeSwipeBack ? undefined : onSwipeBack,
     width: sessionListDrawerWidthRef.current,
     onOpen: pullSessionListDrawer,
@@ -105,7 +109,20 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
     if (presentation?.navigate(action)) return;
     pendingDrawerNavigationRef.current = action;
   }, [persistent, sessionListDrawerOverlayMounted, presentation]);
+  const persistentRef = useRef(persistent);
+  persistentRef.current = persistent;
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   const handleSessionListDrawerClosed = useCallback(() => {
+    if (
+      focusedRef.current
+      && !persistentRef.current
+      && sessionListDrawerShownRef.current
+      && !sessionListDrawerClosingRef.current
+      && !pendingDrawerNavigationRef.current
+    ) {
+      return;
+    }
     const action = pendingDrawerNavigationRef.current;
     sessionListDrawerClosingRef.current = false;
     setSessionListDrawerOpen(false);

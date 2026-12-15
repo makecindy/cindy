@@ -4,11 +4,15 @@ import { enrollmentPayload } from '@cindy/agent-net-protocol';
 import { issueCertificate, publicBytes, verifySignature } from '@cindy/agent-net-relay';
 const state = vi.hoisted(() => ({
   subject: 'membership-a', scope: 'scope-a', base: 'https://agent-net.example.test', pending: false, unreadable: false,
+  secureStorage: true, renamed: [] as Array<{ from: string; to: string }>, invalidated: 0,
   root: null as any, secrets: new Map<string, any>(), writes: [] as any[], requests: 0, bodies: [] as any[],
   beforeIssue: null as null | (() => Promise<void>), relay: null as any,
   deviceId: 'unit-device', retired: [] as string[],
 }));
-vi.mock('node:fs/promises', () => ({ default: { mkdir: vi.fn(async () => undefined) } }));
+vi.mock('node:fs/promises', () => ({ default: {
+  mkdir: vi.fn(async () => undefined),
+  rename: vi.fn(async (from: string, to: string) => { state.renamed.push({ from, to }); state.unreadable = false; }),
+} }));
 vi.mock('node:fs', async (original) => ({ ...await original<any>(), existsSync: () => state.unreadable }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.scope, isAppSessionBoundaryPending: () => state.pending }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => state.subject, getActiveAuthRealm: () => 'global', getDeviceId: () => state.deviceId,
@@ -19,6 +23,8 @@ vi.mock('../selfHostedRelayConfig.js', () => ({
   readRelaySecrets: (id: string) => state.secrets.get(id) ?? null,
   writeRelaySecrets: (id: string, value: unknown) => { state.writes.push(value); state.secrets.set(id, value); },
   relayDataPath: (...parts: string[]) => '/unit-only-never-written/' + parts.join('/'),
+  secureStorageAvailable: () => state.secureStorage,
+  invalidateRelayConfigCache: () => { state.invalidated++; },
 }));
 vi.mock('../crossProcessLock.js', () => ({ withCrossProcessLock: async (_path: string, _options: unknown, action: any) => action({ held: true }) }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: vi.fn(), createOutboundHttpAgent: vi.fn() }));
@@ -31,9 +37,10 @@ vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: vi.fn(async
     identity: { deviceId: body.deviceId, signingKey: body.signingKey, transportKey: body.transportKey } });
   return { rootPublicKey: publicBytes(state.root), certificate };
 }) }));
-import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetSlot, outgoingOfficialAgentNetClient } from '../agentNetOfficial.js';
+import { backupUnreadableOfficialAgentNetIdentity, currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetSlot, outgoingOfficialAgentNetClient } from '../agentNetOfficial.js';
 beforeEach(() => {
   state.subject = 'membership-a'; state.scope = 'scope-a'; state.pending = false; state.unreadable = false;
+  state.secureStorage = true; state.renamed = []; state.invalidated = 0;
   state.base = 'https://agent-net.example.test'; state.root = generateKeyPairSync('ed25519').privateKey;
   state.secrets.clear(); state.writes = []; state.requests = 0; state.bodies = []; state.beforeIssue = null; state.relay = null;
   state.deviceId = 'unit-device'; state.retired = [];
@@ -150,4 +157,24 @@ it('uses the rejoined certificate for a connection arriving during rejoin', asyn
   expect(previous.certificate.signature).not.toBe(restored.certificate.signature);
   expect(currentOfficialAgentNetClient()?.certificate.signature).toBe(restored.certificate.signature);
   expect(state.requests).toBe(2);
+});
+
+it('backs up an unreadable official identity file by renaming it and never touches readable files or when secure storage is unavailable', async () => {
+  const slot = officialAgentNetSlot();
+  state.unreadable = true;
+  state.secureStorage = false;
+  await expect(backupUnreadableOfficialAgentNetIdentity()).resolves.toBe(false);
+  expect(state.renamed).toEqual([]);
+
+  state.secureStorage = true;
+  state.secrets.set(slot, { credential: 'agent-net-only', seed: 'valid-seed' });
+  await expect(backupUnreadableOfficialAgentNetIdentity()).resolves.toBe(false);
+  expect(state.renamed).toEqual([]);
+
+  state.secrets.clear();
+  await expect(backupUnreadableOfficialAgentNetIdentity()).resolves.toBe(true);
+  expect(state.renamed).toHaveLength(1);
+  expect(state.renamed[0].from).toBe('/unit-only-never-written/secrets/' + slot + '.enc');
+  expect(state.renamed[0].to).toMatch(new RegExp(`^/unit-only-never-written/secrets/${slot}\\.enc\\.unreadable-\\d+-[0-9a-f]{8}\\.bak$`));
+  expect(state.invalidated).toBe(1);
 });

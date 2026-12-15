@@ -37,6 +37,7 @@ export function createSelectSameAgentModel(ports: {
       ...(applyNow ? {} : { useStoredRoute: true }),
       modelChoiceCommit: intent.modelChoiceCommit ?? (applyNow && intent.persistedModelChoice
         ? { expected: intent.persistedModelChoice, binding: null } : undefined),
+      ...(applyNow && intent.rememberLocalSelection ? { requireStoredLocalModel: true as const } : {}),
       runtimeSource: intent.runtimeSource, configStaged: intent.configStaged === true,
       ...(intent.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
       ...(intent.modelGroupPickedKey ? { modelGroupPickedKey: intent.modelGroupPickedKey } : {}),

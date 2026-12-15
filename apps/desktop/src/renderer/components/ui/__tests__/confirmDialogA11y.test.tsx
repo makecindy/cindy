@@ -261,7 +261,7 @@ describe('archive target identity', () => {
     await vi.waitFor(() => expect(lastResult).toBe('discard'));
   });
 
-  it('shows honest status warnings without discard checkbox for timed-out/unknown and git-operation warning for active Git ops', async () => {
+  it('omits the worktree notice for a timed-out check, warns honestly for unknown, and warns about active Git ops', async () => {
     let lastResult: TaskArchiveConfirmation | undefined;
     function StateArchiveButtons() {
       const confirm = useConfirmTaskArchive();
@@ -277,8 +277,8 @@ describe('archive target identity', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Archive timed-out' }));
     let dialog = screen.getByRole('alertdialog');
-    expect(dialog.textContent).toContain('ccAgent.sidebar.confirmArchive.timedOutWorktreeWarning');
-    expect(dialog.textContent).not.toContain('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning');
+    expect(dialog.textContent).toContain('ccAgent.sidebar.confirmArchive.description');
+    expect(dialog.textContent).not.toMatch(/WorktreeWarning/);
     expect(within(dialog).queryByRole('checkbox')).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: 'ccAgent.sidebar.confirmArchive.cancel' }));
     await vi.waitFor(() => expect(lastResult).toBe(false));

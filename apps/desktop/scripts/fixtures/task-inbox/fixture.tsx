@@ -76,7 +76,10 @@ const priorityContext = {
 declare global {
   interface Window { __replyToReady?: () => void }
 }
-const replySessions = ctx.case === 'reply'
+const replySessions = ctx.case === 'bound-im'
+  ? [{ ...sessions[0], id: 'im-task', title: '飞书 · 本周项目进度', source: 'feishu' as const, imInboxBound: true,
+      lastActivityAt: new Date(now - 5000).toISOString(), inboxHandledAt: null }, ...sessions.slice(1)]
+  : ctx.case === 'reply'
   ? [...sessions, ...[1, 2, 3, 4, 5].map((n) => ({ ...sessions[0], id: `note-${n}`, title: `待看的结果 ${n}` }))]
   : ctx.case === 'cleared'
     ? sessions.filter((s) => s.id === 'ready' || s.id === 'done')
@@ -108,6 +111,11 @@ function Specimen() {
         onTogglePin={noop}
         onScheduleAction={noop}
         onAction={(id, action) => {
+          if (id === 'im-task' && (action === 'complete' || action === 'unarchive')) {
+            setItems(previous => previous.map(s => s.id === id
+              ? { ...s, inboxHandledAt: action === 'complete' ? new Date().toISOString() : null } : s));
+            return action === 'complete' ? 'marked-read' : 'handled';
+          }
           setItems((previous) =>
             previous.map((s) =>
               s.id === id
@@ -361,7 +369,7 @@ function PinnedInboxSpecimen() {
     </div>
   );
 }
-function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'worktree-missing' | 'automation-quota' }) {
+function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'worktree-missing' | 'worktree-locked' | 'automation-quota' }) {
   const { i18n } = useTranslation();
   const fixtureNow = 1_796_165_000_000;
   const initialAlerts: EnvironmentHealthAlert[] = mode === 'automation-quota'
@@ -401,7 +409,7 @@ function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'wor
           },
         ],
       })
-    : mode === 'worktree' || mode === 'worktree-missing'
+    : mode === 'worktree' || mode === 'worktree-missing' || mode === 'worktree-locked'
     ? buildEnvironmentHealthAlerts({
         worktreeRecycles: [
           {
@@ -410,8 +418,8 @@ function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'wor
             name: 'clever-turing',
             path: '/workspace/Cindy/.cindy-worktrees/clever-turing',
             state: 'paused',
-            failures: mode === 'worktree-missing' ? 3 : 1,
-            reason: mode === 'worktree-missing' ? 'missing' : 'conflict',
+            failures: mode === 'worktree-missing' || mode === 'worktree-locked' ? 3 : 1,
+            reason: mode === 'worktree-missing' ? 'missing' : mode === 'worktree-locked' ? 'locked' : 'conflict',
           },
         ],
       })
@@ -611,7 +619,7 @@ void mountPage({
           ? <StructureSpecimen />
           : ctx.case === 'offline'
             ? <OfflineSpecimen />
-            : ctx.case === 'pinned'
+            : ctx.case === 'pinned' || ctx.case === 'pinned-icons'
               ? <PinnedInboxSpecimen />
               : ctx.case === 'health-single'
                 ? <HealthSpecimen mode="single" />
@@ -621,9 +629,11 @@ void mountPage({
                     ? <HealthSpecimen mode="worktree" />
                     : ctx.case === 'health-worktree-missing'
                       ? <HealthSpecimen mode="worktree-missing" />
-                      : ctx.case === 'health-automation-quota'
-                        ? <HealthSpecimen mode="automation-quota" />
-                        : <Specimen />}
+                      : ctx.case === 'health-worktree-locked'
+                        ? <HealthSpecimen mode="worktree-locked" />
+                        : ctx.case === 'health-automation-quota'
+                          ? <HealthSpecimen mode="automation-quota" />
+                          : <Specimen />}
     </WorktreeProvider>
   ),
 });

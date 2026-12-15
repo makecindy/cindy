@@ -13,7 +13,7 @@ const mock = vi.hoisted(() => ({
   handlers: new Map<string, (request: Request) => Promise<Response>>(),
   sessions: new Map<string, ReturnType<typeof makeSession>>(),
   peerCurrent: true,
-  dialog: vi.fn(async () => ({ response: 1 })),
+  dialog: vi.fn(async () => false),
 }));
 function makeSession(partition: string) {
   return {
@@ -54,6 +54,7 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
   getSafeDataOwnerPushStamp: () => ({ dataOwnerId: 'owner' }),
 }));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
+vi.mock('../../mainConfirmation.js', () => ({ confirmInWindow: mock.dialog }));
 import {
   openRemotePluginSettings,
   closeRemotePluginSettings,
@@ -453,7 +454,7 @@ describe('original remote plugin settings', () => {
           return { status: 200, mime: 'application/json', base64: '' };
         },
       );
-      mock.dialog.mockResolvedValueOnce({ response: 0 });
+      mock.dialog.mockResolvedValueOnce(true);
       writing = fetch('/connections/account', { method: 'PUT', body: '{"label":"new"}' });
       await vi.waitFor(() => expect(f.settingsFetch).toHaveBeenCalledTimes(4));
       clock.mockReturnValue(now + 241_000);

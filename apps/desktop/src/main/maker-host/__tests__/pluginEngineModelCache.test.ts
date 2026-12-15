@@ -109,4 +109,26 @@ describe('plugin engine model list', () => {
     cache.rememberPluginHarnessModels(KEY, [{ ...flash, efforts: [] }, { ...pro, efforts: [], effortsUnknown: true }]);
     expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([flash, { ...pro, efforts: ['low', 'high'] }]);
   });
+
+  it('persists per-harness ACP resume support across restarts, isolates owners, and normalizes account/host-routed IDs', () => {
+    const provider = `acp-plugin:${KEY}`;
+    expect(cache.getPluginEngineResumeSupport(provider)).toBeNull();
+
+    cache.rememberPluginHarnessResumeSupport(KEY, false);
+    expect(cache.getPluginEngineResumeSupport(provider)).toBe(false);
+    expect(cache.getPluginEngineResumeSupport(`${provider}~00000001`)).toBe(false);
+    expect(cache.getPluginEngineResumeSupport(`${provider}@xd`)).toBe(false);
+
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getPluginEngineResumeSupport(provider)).toBe(false);
+
+    cache.rememberPluginHarnessResumeSupport(KEY, true);
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getPluginEngineResumeSupport(provider)).toBe(true);
+
+    h.owner = 'owner-b';
+    expect(cache.getPluginEngineResumeSupport(provider)).toBeNull();
+    h.owner = 'owner-a';
+    expect(cache.getPluginEngineResumeSupport(provider)).toBe(true);
+  });
 });

@@ -54,9 +54,8 @@ import {
 import { createBrowserBackendIpcHandlers } from './browser-backend/settings-ipc.js';
 import { readCdpBrowserCommandLine, terminateManagedChromePortOwner } from './browser-backend/proxy-auth.js';
 import {
-  inspectUserBrowserProcesses,
+  createUserBrowserLauncher,
   openExtensionStoreInUserBrowser,
-  startUserBrowser,
 } from './browser-backend/open-extension-store.js';
 import { ExternalLinkHandoff } from './browser-backend/external-link-handoff.js';
 import { resolveBrowserScreenshot } from './browserScreenshotResolver.js';
@@ -79,6 +78,7 @@ import type { createUserRecipeWriter, WriteUserRecipeResult } from '../browser-r
 
 export interface BrowserRuntimePorts {
   tempDir(): string;
+  deviceName(): string;
   managedLaunch?: Pick<ManagedBrowserConfigOptions, 'cdpPort' | 'executablePath' | 'headless' | 'useMockKeychain'>;
   settings: ReturnType<typeof createBrowserBackendSettingsStore>;
   recipes: ReturnType<typeof createUserRecipeLoader> & ReturnType<typeof createUserRecipeWriter>;
@@ -348,12 +348,9 @@ function clearUserBrowserMarksForSession(sessionId: string): void {
 function createUserBrowserBackend(): UserBrowserBackend {
   return (currentUserBrowserBackend = new UserBrowserBackend({
     getPageControl: () => userBrowserPageControlProvider(),
-    startBrowser: () => startUserBrowser({ resolveBrowser: () => resolveSourceBrowserFromOs() }),
-    inspectBrowserState: async () => {
-      const state = await inspectUserBrowserProcesses({ resolveBrowser: () => resolveSourceBrowserFromOs() });
-      return { running: state.normalRunning, hasWindow: state.hasWindow };
-    },
+    getLauncher: control => createUserBrowserLauncher(control.bridge),
     getUnavailableReason: () => userBrowserUnavailableReason?.() ?? 'plugin-missing',
+    getDeviceName: () => ports.deviceName(),
     resolveUploadRoots: async (sessionId) => [
       artifactSessionRoot(nodePath.join(app.getPath('temp'), 'cindy-browser-artifacts'), sessionId),
       ...(await resolveSessionUploadRoots(sessionId)),

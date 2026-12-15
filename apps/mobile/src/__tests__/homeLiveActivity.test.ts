@@ -422,6 +422,86 @@ describe('mobile Home live activity', () => {
       { scope: inboxScope, nowMs, inboxCompletePreviewIds: new Set([normalDone.id, normalErr.id]) },
     )?.state).toMatchObject({ status: 'running', title: 'Nightly run', count: 1 });
   });
+
+  it('keeps awaiting and errored task-created sessions in live activity when hideTaskCreated is enabled', () => {
+    const nowMs = Date.parse('2026-06-10T12:00:00.000Z');
+    const childOrigin = { kind: 'session' as const, sessionId: 'parent-1', title: 'Parent' };
+    const childWaiting = session('child-wait', {
+      deviceLinkDeviceId: 'mac-a',
+      title: 'Waiting child',
+      createdBySession: childOrigin,
+      updatedAt: '2026-06-10T11:59:00.000Z',
+    });
+    const childError = session('child-err', {
+      deviceLinkDeviceId: 'mac-a',
+      title: 'Errored child',
+      createdBySession: childOrigin,
+      updatedAt: '2026-06-10T11:58:00.000Z',
+    });
+    const childRunning = session('child-run', {
+      deviceLinkDeviceId: 'mac-a',
+      title: 'Running child',
+      createdBySession: childOrigin,
+      updatedAt: '2026-06-10T11:57:00.000Z',
+    });
+    const childDone = session('child-done', {
+      deviceLinkDeviceId: 'mac-a',
+      title: 'Done child',
+      createdBySession: childOrigin,
+      updatedAt: '2026-06-10T11:56:00.000Z',
+    });
+    const activities = new Map<string, RemoteSessionLiveActivity>([
+      [childWaiting.id, { sessionId: childWaiting.id, phase: 'needs-interaction', compactDetail: 'Approve', attention: true }],
+      [childError.id, { sessionId: childError.id, phase: 'error', compactDetail: 'Failed', attention: true }],
+      [childRunning.id, { sessionId: childRunning.id, phase: 'running', compactDetail: 'Working', attention: false }],
+      [childDone.id, { sessionId: childDone.id, phase: 'completed', compactDetail: 'Done', attention: true }],
+    ]);
+    const read = (row: RemoteSession) => activities.get(row.id) ?? null;
+    const labels = { attention: 'Awaiting', running: 'Working', completed: 'Done', error: 'Error' };
+    const url = (row: RemoteSession) => `cindy://sessions/${row.id}`;
+
+    for (const taskListMode of ['tasks', 'inbox'] as const) {
+      const scope = resolveMobileLiveActivityFilterScope({
+        ...defaultHomeViewPreferences(),
+        taskListMode,
+        hideTaskCreated: true,
+        inboxFilters: {
+          projectFilter: 'all',
+          teammateFilter: 'all',
+          vendorFilter: 'all',
+          lastActivityFilter: 'all',
+          hideTaskCreated: true,
+          viewMode: 'list',
+          taskInfoFields: ['time'],
+        },
+      });
+      expect(projectAgentActivity(
+        [childWaiting, childError, childRunning, childDone],
+        read, labels, url, 'Outdated',
+        { scope, nowMs },
+      )?.state).toMatchObject({
+        status: 'attention',
+        title: 'Waiting child',
+        count: 2,
+        attentionCount: 1,
+        runningCount: 0,
+      });
+      expect(projectAgentActivity(
+        [childError, childRunning, childDone],
+        read, labels, url, 'Outdated',
+        { scope, nowMs },
+      )?.state).toMatchObject({
+        status: 'error',
+        title: 'Errored child',
+        count: 1,
+      });
+      expect(projectAgentActivity(
+        [childRunning, childDone],
+        read, labels, url, 'Outdated',
+        { scope, nowMs },
+      )).toBeNull();
+    }
+  });
 });
 
 it('bounds expiry reads while offline and ignores a result from an earlier disconnect', async () => {

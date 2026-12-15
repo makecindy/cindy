@@ -28,21 +28,26 @@ describe('remote voice call device-link contract', () => {
     expect(bypassInvokeScheduling({ channel: DL_VOICE_CALL_CHANNEL, args: [{ op: 'audio' }] })).toBe(false);
   });
 
-  it('resolves mobile timeout budgets for voice call operations', () => {
-    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'start' }], 'mobile')).toBe(
+  it.each(['desktop', 'mobile'] as const)('resolves %s timeout budgets for voice call operations', (platform) => {
+    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'start' }], platform)).toBe(
       REMOTE_VOICE_CALL_START_TIMEOUT_MS,
     );
-    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'audio' }], 'mobile')).toBe(
+    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'audio' }], platform)).toBe(
       REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
     );
-    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'ping' }], 'mobile')).toBe(
+    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'ping' }], platform)).toBe(
       REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
     );
-    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'read-segment' }], 'mobile')).toBe(45_000);
-    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'probe' }], 'mobile')).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'read-segment' }], platform)).toBe(45_000);
+    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'probe' }], platform)).toBeUndefined();
   });
 
   it('validates and rejects malformed voice call requests', () => {
+    const retained = { op: 'submit-turn', callId: 'c1', inputId: 'i1', text: '继续任务' };
+    expect(parseRemoteVoiceCallRequest(retained)).toEqual(retained);
+    expect(parseRemoteVoiceCallRequest({ ...retained, text: '' })).toBeNull();
+    expect(parseRemoteVoiceCallRequest({ ...retained, text: 'x'.repeat(32_001) })).toBeNull();
+    expect(parseRemoteVoiceCallRequest({ ...retained, inputId: '' })).toBeNull();
     expect(parseRemoteVoiceCallRequest({ op: 'probe', botId: 'bot-1', sessionId: 'sess-1' })).toEqual({
       op: 'probe',
       botId: 'bot-1',

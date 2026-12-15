@@ -7,32 +7,25 @@ import { RECENT_WORKDIRS_CHANGED_CHANNEL } from '../agent/session-move.js';
 import type { HostAssemblyEvent, HostFamilyAssembly } from './context.ts';
 import { createHostNativeOwnerEvents, HOST_FAMILY_ASSEMBLY } from './manifest.ts';
 import { requiresNativeOwnerEvent } from './native-owner-events.ts';
+import { expectedNativeOwnerPush, familyExpectationProblems, readFamilyExpectationFiles } from '../test-support/family-expectations.ts';
 
-const GITHUB_CONNECTED = 'git-context:github-connected';
-
-const before = (event: HostAssemblyEvent) => (event.type === 'plugin_push' && event.channel === GITHUB_CONNECTED)
-  || (event.type === 'plugin_push' && event.channel === IM_BINDING_CHANGED);
-
-test('the composed predicate answers every event as the main.ts predicate before the move did', () => {
-  assert.deepEqual(HOST_FAMILY_ASSEMBLY.filter(entry => entry.nativeOwnerPushChannels)
-    .map(entry => [entry.family, entry.nativeOwnerPushChannels]),
-  [
-    ['git-github', [GITHUB_CONNECTED]],
-    ['im-bindings', [IM_BINDING_CHANGED]],
-    ['local-db-records', [{ channel: RECENT_WORKDIRS_CHANGED_CHANNEL, stampedOnly: true }]],
-  ]);
+test('the composed predicate admits exactly the push channels the family expectation files declare', () => {
+  const files = readFamilyExpectationFiles();
+  assert.deepEqual(familyExpectationProblems(files), []);
+  const expected = expectedNativeOwnerPush(files);
   const requiresNativeOwnerEvent = createHostNativeOwnerEvents();
   const channels = [
-    GITHUB_CONNECTED, IM_BINDING_CHANGED, 'maker:bot-group:outbox-changed', HOST_IM_STATUS_INVALIDATED,
+    ...expected.keys(), 'maker:bot-group:outbox-changed', HOST_IM_STATUS_INVALIDATED,
     ...Object.values(HOST_IPC_FAMILIES).flat().map(entry => entry.channel),
   ];
+  const ownerStamp = { dataOwnerId: 'native-owner', ownerGeneration: 1 };
   const events: HostAssemblyEvent[] = [{ type: 'plugin_push' }, { type: 'plugin_push', channel: 7 }];
   for (const channel of channels) {
-    for (const type of ['plugin_push', 'session_update', 'host_status']) events.push({ type, channel });
+    for (const type of ['plugin_push', 'session_update', 'host_status']) events.push({ type, channel }, { type, channel, ownerStamp });
   }
-  const admitted = events.filter(requiresNativeOwnerEvent);
-  assert.deepEqual(events.map(requiresNativeOwnerEvent), events.map(before));
-  assert.deepEqual(admitted.map(event => event.channel), [GITHUB_CONNECTED, IM_BINDING_CHANGED]);
+  const declared = (event: HostAssemblyEvent) => event.type === 'plugin_push' && typeof event.channel === 'string'
+    && expected.has(event.channel) && (!expected.get(event.channel) || event.ownerStamp !== undefined);
+  assert.deepEqual(events.map(requiresNativeOwnerEvent), events.map(declared));
 });
 
 test('the native event fence retains the old unstamped recent directory refresh', () => {

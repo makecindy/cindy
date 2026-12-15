@@ -54,6 +54,8 @@
     "reset": "恢复默认"
   },
   "appearance": {
+    "chatSnow": "对话飘雪",
+    "chatSnowSaveFailed": "未能保存对话飘雪设置，请稍后重试。",
     "title": "外观",
     "modeLabel": "显示模式",
     "options": {
@@ -191,7 +193,7 @@
     "checking": "检查中…",
     "checkingAccessibility": "正在检查更新",
     "testFlightCheckingAccessibility": "正在检查内容更新",
-    "testFlightUpdateManaged": "新测试版请在 TestFlight 中安装。",
+    "testFlightUpdateManaged": "新测试版请在 TestFlight 中安装；可在 TestFlight 开启「自动更新」后台静默升级。",
     "testFlightNoContentUpdate": "当前没有可用的内容更新。",
     "testFlightContentUpdateUnavailable": "当前构建无法检查内容更新。",
     "googlePlayUpdateManaged": "新版本请在 Google Play 中更新。",
@@ -243,7 +245,10 @@
     "liveActivityHint": "在锁屏和灵动岛上显示进行中的任务。它和消息通知分开设置，互不影响。",
     "liveActivitySystemOff": "iOS 设置里关闭了 {{appName}} 的「实时活动」，需要在系统设置中开启后才会显示。",
     "liveActivityOpenSystem": "打开系统设置",
-    "liveActivitySaveFailed": "设置已在本次使用中生效，但未能保存。"
+    "liveActivitySaveFailed": "设置已在本次使用中生效，但未能保存。",
+    "liveUpdates": "实时更新",
+    "liveUpdatesHint": "在锁屏和状态栏显示进行中的任务。它和消息通知分开设置，互不影响。",
+    "liveUpdatesSystemOff": "Android 设置里关闭了 {{appName}} 的「实时更新」，需要在系统设置中开启后才会显示。"
   },
   "about": {
     "sectionTitle": "关于这台手机",
@@ -632,7 +637,44 @@
     "unmuteNotifications": "允许消息通知",
     "muteNotificationsHint": "此项目下的任务默认静默：正常完成不发通知、不亮未读绿点，也不进入收件箱「待处理」；出错或需要你确认时仍会照常提醒。",
     "muteFailed": "无法更新项目免打扰状态，请重试。",
-    "mutedBadge": "已免打扰"
+    "mutedBadge": "已免打扰",
+    "startingClone": "正在启动克隆…",
+    "shallowClone": "浅克隆",
+    "shallowCloneHint": "仅拉取最新一次提交（--depth 1），大型仓库克隆更快。",
+    "importCompletedToast": "项目「{{name}}」已就绪",
+    "importStatus": {
+      "failed": "失败"
+    },
+    "importActions": {
+      "cancel": "取消克隆",
+      "cancelFailed": "无法取消克隆",
+      "retry": "重新克隆",
+      "dismiss": "移除"
+    },
+    "importProgress": {
+      "connecting": "正在连接…",
+      "cancelling": "正在取消…",
+      "phase": {
+        "enumerating": "枚举对象",
+        "counting": "统计对象",
+        "compressing": "压缩对象",
+        "receiving": "接收数据",
+        "resolving": "解析增量",
+        "checkout": "检出文件",
+        "filtering": "下载文件"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "克隆超过 5 分钟无进展，已自动中止。",
+      "timeout": "克隆超时。",
+      "authFailed": "Git 认证失败，请检查凭据或 SSH 密钥。",
+      "notFound": "仓库不存在或无权访问。",
+      "networkError": "克隆仓库时网络中断。",
+      "diskFull": "磁盘空间不足，无法完成克隆。",
+      "directoryNotEmpty": "目标文件夹已存在且不为空。",
+      "tooManyImports": "同时进行的克隆任务过多，请等待完成或取消其中一项。",
+      "unknown": "无法克隆仓库，请检查链接和 Git 访问权限。"
+    }
   },
   "navigation": {
     "unavailable": "无法打开目标电脑的设置。请确认电脑在线并已允许远程控制；旧版本请先更新 Cindy。"
@@ -690,5 +732,128 @@
   },
   "sharing": {
     "title": "分享与礼品卡"
+  },
+  "community": {
+    "sectionTitle": "社区",
+    "officialGroupLabel": "Cindy 反馈交流群",
+    "officialGroupHint": "在 Cindy 内加入官方群聊，与团队和其他用户交流体验、反馈问题。"
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "诊断与问题反馈",
+    "toggle": "自动发送崩溃与异常诊断",
+    "footer": "正式版默认关闭，TestFlight、Beta、Canary 等内测版本默认开启，可随时关闭。只发送脱敏后的错误类型、错误码和计数，不会上传对话内容、附件或手机上的详细调试日志。",
+    "unconfigured": "当前版本未配置诊断上传。",
+    "status": {
+      "idle": "暂无待发送的诊断",
+      "uploading": "正在发送…",
+      "pending": "{{n}} 条待发送",
+      "lastUpload": "最近上传 {{time}}",
+      "lastUploadCode": "最近上传 {{time}} · #{{code}}",
+      "waitingNetwork": "等待联网后自动补发"
+    },
+    "snapshot": "发送当前状态快照",
+    "upload": "上传诊断记录",
+    "sending": "发送中…",
+    "enabledFeedback": "已开启，出现崩溃或异常时会自动发送诊断。",
+    "disabledFeedback": "已关闭，手机上待发送的诊断已清空。",
+    "saveFailed": "设置未能保存，重启后可能恢复原值。",
+    "result": {
+      "uploaded": "已发送，反馈编号 #{{code}}",
+      "uploadedCopied": "已发送，反馈编号 #{{code}} 已复制",
+      "uploadedNoCode": "已发送",
+      "queuedOffline": "网络不可用，联网后会自动补发。",
+      "queuedRetry": "暂未发送成功，稍后会自动重试。",
+      "offline": "网络不可用，请联网后重试。",
+      "unconfigured": "当前版本未配置诊断上传。",
+      "consentRequired": "需先同意隐私政策才能上传诊断。",
+      "consentUnknown": "暂时无法确认隐私授权状态，请稍后重试。",
+      "authPending": "正在确认登录状态，请稍后重试。",
+      "busy": "正在发送，请稍候。",
+      "disabled": "请先开启自动发送崩溃与异常诊断。",
+      "failed": "发送失败，请稍后重试。"
+    }
+  },
+  "mcp": {
+    "title": "MCP 服务器",
+    "description": "远程管理在线 Cindy 桌面端电脑上的自定义 HTTP / SSE MCP 服务器。",
+    "refresh": "刷新",
+    "retry": "重试",
+    "loading": "正在加载 MCP 服务器…",
+    "deviceOffline": "该电脑当前离线。",
+    "emptyDevices": "暂无可管理的电脑。",
+    "emptyServers": "尚未配置自定义 MCP 服务器。",
+    "badges": {
+      "token": "已设令牌",
+      "headers": "{{count}} 个请求头"
+    },
+    "actions": {
+      "addServer": "添加自定义 MCP 服务器",
+      "add": "添加",
+      "save": "保存",
+      "edit": "编辑服务器",
+      "setToken": "设置 Bearer 令牌",
+      "replaceToken": "更换 Bearer 令牌",
+      "removeToken": "移除 Bearer 令牌",
+      "addHeader": "添加或更新请求头",
+      "removeHeader": "移除请求头",
+      "removeNamedHeader": "移除请求头：{{header}}",
+      "delete": "删除服务器"
+    },
+    "editor": {
+      "addTitle": "添加 MCP 服务器",
+      "editTitle": "编辑 MCP 服务器",
+      "tokenTitle": "Bearer 令牌",
+      "headerTitle": "自定义请求头"
+    },
+    "fields": {
+      "url": "服务器地址",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "名称",
+      "namePlaceholder": "我的 MCP 服务器",
+      "transport": "传输方式",
+      "token": "Bearer 令牌",
+      "tokenPlaceholder": "粘贴 Bearer 令牌",
+      "headerName": "请求头名称",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "请求头值",
+      "headerValuePlaceholder": "输入请求头值"
+    },
+    "confirm": {
+      "endpointChangeTitle": "确认更改服务器地址？",
+      "endpointChangeBody": "修改地址后，该 MCP 服务器将连接到新的端点。",
+      "removeTokenTitle": "移除 Bearer 令牌？",
+      "removeTokenBody": "确认移除「{{name}}」保存的 Bearer 令牌？",
+      "removeHeaderTitle": "移除请求头？",
+      "removeHeaderBody": "确认从「{{name}}」移除请求头「{{header}}」？",
+      "deleteTitle": "删除 MCP 服务器？",
+      "deleteBody": "确认从此电脑删除「{{name}}」？"
+    },
+    "feedback": {
+      "added": "已添加 MCP 服务器。",
+      "saved": "已更新 MCP 服务器。",
+      "tokenSaved": "已更新 Bearer 令牌。",
+      "tokenRemoved": "已移除 Bearer 令牌。",
+      "headerSaved": "已保存请求头。",
+      "headerRemoved": "已移除请求头。",
+      "deleted": "已删除 MCP 服务器。"
+    },
+    "errors": {
+      "loadDevicesFailed": "无法加载电脑列表。",
+      "hostUnsupported": "无头 Host 设备暂不支持远程管理自定义 MCP。",
+      "updateRequired": "请先更新该电脑上的 Cindy 以远程管理 MCP 服务器。",
+      "revoked": "该电脑未开启远程控制或已撤销授权。",
+      "unavailable": "暂时无法读取该电脑的 MCP 服务器。",
+      "changed": "该电脑上的 MCP 配置已变化，已刷新列表，请确认后重试。",
+      "expired": "当前快照已过期，已刷新列表，请重试。",
+      "clearCredentialsFirst": "更改服务器地址前，请先移除 Bearer 令牌和自定义请求头。",
+      "invalidInput": "配置无效，请检查填写内容后重试。",
+      "invalidUrl": "请输入有效的 http:// 或 https:// 地址（不含账号密码与 # 片段）。",
+      "nameRequired": "请输入服务器名称。",
+      "tokenRequired": "请输入 Bearer 令牌。",
+      "invalidHeaderName": "请输入有效的 HTTP 请求头名称。",
+      "headerValueRequired": "请输入请求头值。",
+      "unknownOutcome": "确认前连接中断，已刷新列表以核对最新状态。",
+      "actionFailed": "更新 MCP 服务器失败，请重试。"
+    }
   }
 }

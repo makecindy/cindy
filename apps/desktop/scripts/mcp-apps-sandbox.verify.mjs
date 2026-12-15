@@ -200,7 +200,7 @@ try {
           sendToGhost:(_id,payload)=>{if(payload.type==='tool-call')sdkDispatched.push(payload.args?.text);handler(payload);return true;}});
         runInNewContext(fixture.main,{setTimeout,cindy:{fetch:request=>networkSlot.handleFetchRequest(ghost.manifest.id,request),library:request=>{assert.ok(authorVault);assert.ok(['writeBegin','writeChunk','writeCommit','writeAbort'].includes(request.op));return authorVault[request.op](request);},onHostMessage:fn=>{handler=fn;},send:payload=>payload.type==='tool-progress'?dispatcher.handleToolProgress(ghost.manifest.id,payload):dispatcher.handleToolResult(ghost.manifest.id,payload)}});
         executePlugin=async(name,args,onProgress)=>{const reply=await dispatcher.callGhostTool({ghostId:ghost.manifest.id,tool:name,args,onProgress});assert.equal(reply.ok,true);if(authorMode==='loader'){loaderCalls.push({name,args});return loaderResultOverride??reply.result;}return reply.result;};
-        config={id:'example',url:'',transport:'in-process',plugin:{instance:ghost.manifest.id,revision:'fixture',packageSha256:'fixture',title:ghost.manifest.name,trust:'unverified',domains:independent||process.env.CINDY_MCP_APP_TEST_HOST_SDK==='1'?[allowed]:[],assertCurrent(){},
+        config={id:'example',url:'',transport:'in-process',plugin:{assetPage:()=>undefined,browserFeatures:()=>undefined,instance:ghost.manifest.id,revision:'fixture',packageSha256:'fixture',title:ghost.manifest.name,trust:'unverified',domains:independent||process.env.CINDY_MCP_APP_TEST_HOST_SDK==='1'?[allowed]:[],assertCurrent(){},
           createTransport:()=>createPluginAppTransport({instance:ghost.manifest.id,revision:'fixture',tools:ghost.manifest.tools,ui:ghost.manifest.mcpApps?.ui,hosts:ghost.manifest.network?.hosts,assertCurrent(){},readHtml:()=>fixture.html,
             call:(grant,args)=>executePlugin(grant.tool,args,grant.onProgress)})}};
       }
@@ -235,6 +235,7 @@ try {
       const composerDrag = process.env.CINDY_MCP_APP_TEST_COMPOSER_DRAG === '1';
       const dragAttachments = [], dragTray = new Map();
       host=new McpAppsHost({
+        localPluginEnvironment: () => undefined,
         composerDrag: composerDrag ? () => supportsComposerDrag(process.platform, process.versions.electron) : undefined,
         hasComposerAttachment: composerDrag ? async ({resourceKey}) => dragTray.has(resourceKey) : undefined,
         sendComposerAttachment: composerDrag ? async ({name,resourceKey,bytes}) => {

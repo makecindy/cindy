@@ -3,8 +3,9 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSchedule, RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
-import AutomationsScreen from '@/scheduler/AutomationsScreen';
+import AutomationsScreen, { SYNCING_NOTICE_DELAY_MS } from '@/scheduler/AutomationsScreen';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
+import { clearAutomationsMemoryCache } from '@/scheduler/useAutomationsData';
 
 const h = vi.hoisted(() => ({
   push: vi.fn(),
@@ -15,6 +16,10 @@ const h = vi.hoisted(() => ({
   unsubscribe: vi.fn(),
   focused: true,
   presenceVersion: 1,
+  devicesLoading: false,
+  devicesError: null as string | null,
+  accountGeneration: 1,
+  accountKey: 'u1',
   devices: [] as Array<{
     deviceId: string;
     name: string;
@@ -409,18 +414,23 @@ vi.mock('@/utils/backGuard', () => ({ goBackGuarded: vi.fn() }));
 vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => h.push }));
 vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: (e: unknown) => String(e) }));
 vi.mock('@/auth/AuthContext', () => ({
-  useAuth: () => ({ accountGeneration: 1, apiFetch: vi.fn() }),
+  useAuth: () => ({ accountGeneration: h.accountGeneration, apiFetch: vi.fn() }),
 }));
 vi.mock('@/auth/authOwnerGeneration', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/auth/authOwnerGeneration')>(),
-  getMobileAuthOwner: () => ({ accountId: 'u1', accountKey: 'u1', generation: 1 }),
-  isMobileAuthOwnerCurrent: () => true,
+  getMobileAuthOwner: () => ({
+    accountId: h.accountKey,
+    accountKey: h.accountKey,
+    generation: h.accountGeneration,
+  }),
+  isMobileAuthOwnerCurrent: (owner: { accountKey: string; generation: number }) =>
+    owner.accountKey === h.accountKey && owner.generation === h.accountGeneration,
 }));
 vi.mock('@/device-link/useDeviceManagement', () => ({
   useDeviceManagement: () => ({
     devices: h.devices,
-    loading: false,
-    error: null,
+    loading: h.devicesLoading,
+    error: h.devicesError,
     refresh: vi.fn(),
   }),
 }));
@@ -457,8 +467,13 @@ describe('AutomationsScreen', () => {
     h.unsubscribe.mockReset().mockResolvedValue(undefined);
     h.focused = true;
     h.presenceVersion = 1;
+    h.devicesLoading = false;
+    h.devicesError = null;
+    h.accountGeneration = 1;
+    h.accountKey = 'u1';
     h.presence.clear();
     remoteScheduleEventStore.clearAll();
+    clearAutomationsMemoryCache();
     h.devices = [
       { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
       { deviceId: 'win-2', name: 'Workstation', platform: 'win32', remoteControlEnabled: true, online: true },
@@ -472,6 +487,7 @@ describe('AutomationsScreen', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await act(async () => root.unmount());
     container.remove();
   });
@@ -716,7 +732,8 @@ describe('AutomationsScreen', () => {
     expect(container.querySelector('[data-testid="automations.detail.loadMoreRuns"]')).toBeNull();
   });
 
-  it('renders fast computer items immediately while a slow peer is still syncing, and retries only failed computers', async () => {
+  it('renders fast computer items immediately while a slow peer is still syncing, delays the syncing banner to prevent flicker, and retries only failed computers', async () => {
+    vi.useFakeTimers();
     let rejectSlowPeer!: (err: Error) => void;
     let slowPeerAttempt = 0;
 
@@ -756,6 +773,11 @@ describe('AutomationsScreen', () => {
     await flush();
 
     expect(container.querySelector('[data-testid="automations.row.fast-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="automations.syncingDevices"]')).toBeNull();
+
+    await act(async () => {
+      vi.advanceTimersByTime(SYNCING_NOTICE_DELAY_MS);
+    });
     const syncingNotice = container.querySelector('[data-testid="automations.syncingDevices"]');
     expect(syncingNotice).not.toBeNull();
     expect(syncingNotice?.textContent).toContain('Workstation');
@@ -1136,5 +1158,115 @@ describe('AutomationsScreen', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('hydrates cached schedules on re-entry without initial spinner flicker and isolates cache across accounts', async () => {
+    const cachedSchedule: RemoteSchedule = {
+      id: 'cached-1',
+      name: 'Cached Schedule',
+      status: 'active',
+      lastFiredAt: 10_000,
+      summaryOnly: true,
+    };
+    const refreshedSchedule: RemoteSchedule = {
+      id: 'refreshed-1',
+      name: 'Refreshed Schedule',
+      status: 'active',
+      lastFiredAt: 20_000,
+      summaryOnly: true,
+    };
+
+    h.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        return deviceId === 'mac-1' ? [cachedSchedule] : [];
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    expect(container.querySelector('[data-testid="automations.row.cached-1"]')).not.toBeNull();
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+
+    let resolveRefresh!: (items: RemoteSchedule[]) => void;
+    h.devices = [];
+    h.devicesLoading = true;
+    h.invoke.mockImplementation((deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list' && deviceId === 'mac-1') {
+        return new Promise<RemoteSchedule[]>((resolve) => {
+          resolveRefresh = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+
+    expect(container.querySelector('[data-testid="automations.row.cached-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="spinner"]')).toBeNull();
+
+    await act(async () => resolveRefresh([refreshedSchedule]));
+    await flush();
+    expect(container.querySelector('[data-testid="automations.row.refreshed-1"]')).not.toBeNull();
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    h.accountGeneration = 2;
+    h.accountKey = 'u2';
+    h.devices = [];
+    h.devicesLoading = true;
+    h.invoke.mockImplementation(() => new Promise(() => undefined));
+
+    await act(async () => root.render(<AutomationsScreen />));
+    expect(container.querySelector('[data-testid="automations.row.refreshed-1"]')).toBeNull();
+    expect(container.querySelector('[data-testid="automations.row.cached-1"]')).toBeNull();
+  });
+
+  it('keeps same-account cached schedules when device directory fetch fails, and clears on authoritative empty directory', async () => {
+    const cachedSchedule: RemoteSchedule = {
+      id: 'cached-err-1',
+      name: 'Survives Directory Failure',
+      status: 'active',
+      lastFiredAt: 10_000,
+      summaryOnly: true,
+    };
+
+    h.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        return deviceId === 'mac-1' ? [cachedSchedule] : [];
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    expect(container.querySelector('[data-testid="automations.row.cached-err-1"]')).not.toBeNull();
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    h.devices = [];
+    h.devicesLoading = true;
+    h.devicesError = null;
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    expect(container.querySelector('[data-testid="automations.row.cached-err-1"]')).not.toBeNull();
+
+    h.devices = [];
+    h.devicesLoading = false;
+    h.devicesError = 'directory unavailable';
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    expect(container.querySelector('[data-testid="automations.row.cached-err-1"]')).not.toBeNull();
+    expect(container.textContent).toContain('directory unavailable');
+
+    h.devices = [];
+    h.devicesLoading = false;
+    h.devicesError = null;
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    expect(container.querySelector('[data-testid="automations.row.cached-err-1"]')).toBeNull();
   });
 });

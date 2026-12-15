@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { once } from "node:events";
 import path from "node:path";
 
 import {
@@ -7,10 +8,12 @@ import {
   type DWClientDownStream,
 } from "dingtalk-stream";
 
+import { socketClosed, TransportDrain, type DrainableClient } from "../createIM.js";
 import { BaseIM } from "../BaseIM.js";
 import { ConnectionRetry } from "../connectionRetry.js";
+import { sendTextChunks } from "../sendTextChunks.js";
 import { splitMarkdownForCards } from "../feishu/cardSplit.js";
-import type { ChannelIM, ImFinalOutput } from "../channelIM.js";
+import type { ChannelIM, ImFinalOutput, RichChannelIM } from "../channelIM.js";
 import type {
   IMCardActionEvent,
   IMHost,
@@ -57,7 +60,7 @@ type MessageHandler = (event: IMMessageEvent) => void;
 type StatusHandler = (status: IMStatus) => void;
 type DingTalkConnectionErrorCode = (typeof CONNECTION_ERROR_CODES)[number];
 
-export interface DingTalkStreamClient {
+export interface DingTalkStreamClient extends DrainableClient {
   readonly connected: boolean;
   readonly registered: boolean;
   readonly config: { autoReconnect?: boolean };
@@ -66,11 +69,18 @@ export interface DingTalkStreamClient {
     callback: (message: DWClientDownStream) => void,
   ): DingTalkStreamClient;
   connect(): Promise<void>;
+  waitForRegistration?(): Promise<void>;
   disconnect(): void;
   socketCallBackResponse(messageId: string, result: unknown): void;
 }
 
+type DingTalkLease = {
+  signal: AbortSignal;
+  assertCurrent(): void;
+  reserveCredential?(identity: string | null): () => void;
+};
 export interface DingTalkIMOptions {
+  captureOwnership?(bot: string): DingTalkLease;
   secretKeyPrefix?: string;
   ipc?: boolean;
   fetcher?: DingTalkFetch;
@@ -103,12 +113,15 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   private readonly messageHandlers = new Set<MessageHandler>();
   private readonly statusHandlers = new Set<StatusHandler>();
   private readonly targetByUserId = new Map<string, DingTalkOutboundTarget>();
+  private readonly drain = new TransportDrain();
   private readonly laneQueues = new Map<string, Promise<void>>();
   private readonly seenMessageIds = new Map<string, number>();
   private readonly pendingReplies = new Map<string, PendingReply>();
 
   private status: IMStatus = { kind: "idle" };
   private client: DingTalkStreamClient | null = null;
+  private connectionOwnership?: { appKey: string; lease: DingTalkLease };
+  private releaseLeaseListener?: () => void;
   private api: DingTalkApiClient | null = null;
   private appKey = "";
   private ownerUserId = "";
@@ -123,25 +136,38 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     super("dingtalk", host);
   }
 
-  async init(): Promise<void> {
+  initStrict() { return this.init(true); }
+
+  async init(strict = false): Promise<void> {
+    this.drain.start(strict);
     const credentials = this.readCredentials();
     this.ownerUserId =
       this.host.secrets.read(this.key(OWNER_USER_ID_SECRET))?.trim() ?? "";
     if (!credentials) {
+      if (strict) await this.drain.waitForPrevious(this.client);
       this.setStatus({ kind: "idle" });
       return;
     }
     try {
-      await this.connect(credentials);
-    } catch {
+      await this.connect(credentials, false, undefined, strict);
+    } catch (error) {
+      if (strict) throw error;
     }
   }
 
-  async dispose(): Promise<void> {
+  async dispose(strict = false): Promise<void> {
+    if (strict) return this.drain.finish(() => this.stopTransport());
+    this.stopTransport();
+  }
+
+  private stopTransport() {
+    this.releaseLeaseListener?.();
+    this.releaseLeaseListener = undefined;
+    this.connectionOwnership = undefined;
     this.connectionRetry.reset();
     this.connectionVersion += 1;
     this.stopStatusMonitor();
-    this.client?.disconnect();
+    if (this.client) this.drain.retire(this.client);
     this.client = null;
     this.api?.close();
     this.api = null;
@@ -248,21 +274,28 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     };
   }
 
-  async sendText(userId: string, text: string): Promise<{ messageId: string }> {
+  async sendText(
+    userId: string,
+    text: string,
+    opts?: NonNullable<Parameters<RichChannelIM["sendText"]>[2]> & { assertCurrent?: () => void },
+  ): Promise<{ messageId: string }> {
     const api = this.requireApi();
     const target = this.resolveTarget(userId);
     const chunks = chunkText(text);
-    for (const chunk of chunks) {
-      await api.sendText(target, chunk);
-    }
+    const assertDelivery = () => {
+      opts?.assertCurrent?.();
+      if (this.api !== api) throw new Error("DINGTALK_NOT_CONNECTED");
+    };
+    await sendTextChunks(chunks, (chunk) => api.sendText(target, chunk, assertDelivery));
     return { messageId: `out:${Date.now().toString(36)}` };
   }
 
   sendMarkdownText(
     userId: string,
     markdown: string,
+    opts?: Parameters<DingTalkIM["sendText"]>[2],
   ): Promise<{ messageId: string }> {
-    return this.sendText(userId, markdown);
+    return this.sendText(userId, markdown, opts);
   }
 
   async sendFile(
@@ -434,12 +467,24 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       throw new Error("DINGTALK_SECURE_STORAGE_UNAVAILABLE");
     }
 
+    const lease = this.options.captureOwnership?.(credentials.appKey);
+    lease?.assertCurrent();
     const previous = this.readCredentials();
-    const previousOwner = this.host.secrets.read(this.key(OWNER_USER_ID_SECRET));
+    const previousLease = this.client && this.connectionOwnership?.appKey === previous?.appKey
+      ? this.connectionOwnership?.lease : undefined;
+    const accountScope = this.host.accountScope;
+    const accountToken = accountScope?.capture();
+    const isSameAccount = () => !accountScope || (accountToken !== null && accountScope.isCurrent(accountToken));
     const version = this.connectionVersion + 1;
+    const canRollback = () => version === this.connectionVersion && isSameAccount();
+    const assertSaveCurrent = () => {
+      lease?.assertCurrent();
+      if (!canRollback()) throw new Error("DINGTALK_CONNECTION_REPLACED");
+    };
     try {
-      await this.connect(credentials);
-      if (!this.writeCredentials(credentials)) {
+      await this.connect(credentials, false, lease);
+      assertSaveCurrent();
+      if (!this.writeCredentials(credentials, assertSaveCurrent, canRollback)) {
         throw new Error("DINGTALK_CREDENTIAL_SAVE_FAILED");
       }
       if (previous?.appKey !== credentials.appKey) {
@@ -449,17 +494,18 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       return this.getPublicState();
     } catch (error) {
       if (version !== this.connectionVersion) throw error;
-      this.restoreSecret(this.key(APP_KEY_SECRET), previous?.appKey ?? null);
-      this.restoreSecret(this.key(APP_SECRET_SECRET), previous?.appSecret ?? null);
-      this.restoreSecret(this.key(OWNER_USER_ID_SECRET), previousOwner);
-      this.ownerUserId = previousOwner?.trim() ?? "";
-      if (previous) {
+      if (previous && isSameAccount() && (!lease || previousLease)) {
         try {
-          await this.connect(previous);
+          previousLease?.assertCurrent();
+          await this.connect(previous, false, previousLease);
         } catch {
+          if (version === this.connectionVersion) {
+            void this.stopConnection();
+            this.setStatus({ kind: "idle" });
+          }
         }
       } else {
-        await this.stopConnection();
+        void this.stopConnection();
         this.setStatus({ kind: "idle" });
       }
       throw error;
@@ -467,9 +513,22 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   }
 
   private async clearAndDisconnect(): Promise<void> {
+    const lease = this.options.captureOwnership?.(this.appKey);
+    lease?.assertCurrent();
+    const confirmClosed = lease?.reserveCredential?.(null);
+    const version = this.connectionVersion + 1;
     await this.stopConnection();
+    if (confirmClosed) {
+      await this.drain.waitForPrevious();
+      if (version !== this.connectionVersion) throw new Error("DINGTALK_CONNECTION_REPLACED");
+      this.drain.start(true);
+      confirmClosed();
+    }
+    lease?.assertCurrent();
     this.host.secrets.remove(this.key(APP_KEY_SECRET));
+    lease?.assertCurrent();
     this.host.secrets.remove(this.key(APP_SECRET_SECRET));
+    lease?.assertCurrent();
     this.host.secrets.remove(this.key(OWNER_USER_ID_SECRET));
     this.ownerUserId = "";
     this.targetByUserId.clear();
@@ -478,35 +537,60 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     this.setStatus({ kind: "idle" });
   }
 
-  private async connect(credentials: Credentials, retrying = false): Promise<void> {
+  private async connect(credentials: Credentials, retrying = false, lease = this.options.captureOwnership?.(credentials.appKey), strictStartup = false): Promise<void> {
+    this.drain.assertActive();
+    lease?.assertCurrent();
+    const accountToken = this.host.accountScope?.capture();
+    const confirmClosed = lease?.reserveCredential?.(credentials.appKey);
     const version = this.connectionVersion + (retrying ? 0 : 1);
-    await this.stopConnection(!retrying);
-    if (version !== this.connectionVersion) throw new Error("DINGTALK_CONNECTION_REPLACED");
+    await this.stopConnection(retrying ? "retry" : "replace");
+    if (this.drain.strict || confirmClosed) await this.drain.waitForPrevious();
+    this.drain.assertActive();
+    if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) throw new Error("DINGTALK_CONNECTION_REPLACED");
+    confirmClosed?.();
+    let rejectRevocation: ((reason: unknown) => void) | undefined;
+    let didRevoke = false;
+    const revoke = () => {
+      if (version !== this.connectionVersion || didRevoke) return;
+      didRevoke = true;
+      void this.stopConnection("revoke");
+      this.setStatus({ kind: "idle" });
+      rejectRevocation?.(lease?.signal.reason);
+    };
+    lease?.signal.addEventListener("abort", revoke, { once: true });
+    this.releaseLeaseListener = () => lease?.signal.removeEventListener("abort", revoke);
     try {
-      await this.openConnection(credentials, version);
+      lease?.assertCurrent();
+      const revoked = lease && new Promise<never>((_resolve, reject) => { rejectRevocation = reject; });
+      const opening = this.drain.track(this.openConnection(credentials, version, accountToken, lease));
+      await (revoked ? Promise.race([opening, revoked]) : opening);
+      lease?.assertCurrent();
       if (version !== this.connectionVersion) throw new Error("DINGTALK_CONNECTION_REPLACED");
       this.connectionRetry.reset();
     } catch (error) {
-      if (version !== this.connectionVersion) throw error;
+      if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) throw error;
+      try { lease?.assertCurrent(); } catch (revoked) { revoke(); throw revoked; }
       const reason = safeConnectionError(error);
       this.setStatus({ kind: "error", reason });
       const saved = this.readCredentials();
-      if (reason !== "DINGTALK_AUTH_FAILED" && saved?.appKey === credentials.appKey
+      if (!strictStartup && reason !== "DINGTALK_AUTH_FAILED" && saved?.appKey === credentials.appKey
         && saved?.appSecret === credentials.appSecret) {
-        this.scheduleReconnect(credentials, version);
+        this.scheduleReconnect(credentials, version, accountToken, lease);
       }
       throw error;
+    } finally {
+      rejectRevocation = undefined;
     }
   }
 
-  private scheduleReconnect(credentials: Credentials, version: number): void {
+  private scheduleReconnect(credentials: Credentials, version: number, accountToken: unknown, lease?: DingTalkLease): void {
     this.connectionRetry.schedule(() => {
-      if (version !== this.connectionVersion) return;
-      void this.connect(credentials, true).catch(() => undefined);
+      if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) return;
+      void this.connect(credentials, true, lease).catch(() => undefined);
     });
   }
 
-  private async openConnection(credentials: Credentials, version: number): Promise<void> {
+  private async openConnection(credentials: Credentials, version: number, accountToken: unknown, lease?: DingTalkLease): Promise<void> {
     this.setStatus({ kind: "connecting" });
     const api = new DingTalkApiClient(
       credentials.appKey,
@@ -523,58 +607,77 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
           : "DINGTALK_NETWORK_FAILED",
       );
     }
-    if (version !== this.connectionVersion) {
+    if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) {
       api.close();
-      return;
+      throw new Error("DINGTALK_CONNECTION_REPLACED");
     }
-    const client = (this.options.clientFactory ?? defaultClientFactory)(
+    try { lease?.assertCurrent(); } catch (error) { api.close(); throw error; }
+    const client = (this.options.clientFactory ?? createDefaultDingTalkStreamClient)(
       credentials,
     );
     this.client = client;
+    this.api = api;
+    this.connectionOwnership = lease ? { appKey: credentials.appKey, lease } : undefined;
     const closeAttempt = () => {
-      if (this.client === client) this.client = null;
-      client.disconnect();
+      if (this.client === client) {
+        this.client = null;
+        this.connectionOwnership = undefined;
+      }
+      if (this.api === api) this.api = null;
+      this.drain.retire(client);
       api.close();
     };
     client.config.autoReconnect = false;
     client.registerCallbackListener(TOPIC_ROBOT, (message) => {
+      try { lease?.assertCurrent(); } catch { return; }
+      if (version !== this.connectionVersion || this.client !== client || !this.accountCurrent(accountToken)) return;
       this.ackDownstream(client, message);
-      if (version !== this.connectionVersion || this.client !== client) return;
-      const accountToken = this.host.accountScope?.capture();
-      if (this.host.accountScope && accountToken === null) return;
-      void this.acceptDownstream(message, version, accountToken);
+      void this.drain.track(this.acceptDownstream(message, version, accountToken));
     });
     try {
+      lease?.assertCurrent();
       await client.connect();
+      if (this.drain.strict && client.connected && !client.registered && version === this.connectionVersion) {
+        await client.waitForRegistration?.();
+        if (!client.registered) throw new Error("DINGTALK_STREAM_CONNECTION_FAILED");
+      }
     } catch {
-      closeAttempt();
+      if (this.client === client || client.connected) closeAttempt();
       throw createConnectionError("DINGTALK_STREAM_CONNECTION_FAILED");
     }
-    if (version !== this.connectionVersion) {
-      closeAttempt();
+    if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) {
+      const late = this.client !== client && client.connected;
+      if (this.client === client || late) closeAttempt();
+      if (late && client.connected) client.disconnect();
       throw new Error("DINGTALK_CONNECTION_REPLACED");
     }
+    try { lease?.assertCurrent(); } catch (error) {
+      if (this.client === client || client.connected) closeAttempt();
+      throw error;
+    }
     if (!client.connected) {
-      closeAttempt();
+      if (this.client === client) closeAttempt();
       throw createConnectionError("DINGTALK_STREAM_CONNECTION_FAILED");
     }
     this.client = client;
     this.appKey = credentials.appKey;
-    this.api = api;
     this.setStatus({ kind: "connected", appId: credentials.appKey });
-    this.startStatusMonitor(version, credentials);
+    this.startStatusMonitor(version, credentials, accountToken, lease);
   }
 
-  private async stopConnection(resetRetry = true): Promise<void> {
-    if (resetRetry) this.connectionRetry.reset();
-    if (resetRetry) this.connectionVersion += 1;
+  private async stopConnection(mode: "replace" | "retry" | "revoke" = "replace"): Promise<void> {
+    this.releaseLeaseListener?.();
+    this.releaseLeaseListener = undefined;
+    this.connectionOwnership = undefined;
+    if (mode !== "retry") this.connectionRetry.reset();
+    if (mode === "replace") this.connectionVersion += 1;
     this.stopStatusMonitor();
     const client = this.client;
     this.client = null;
     this.api?.close();
     this.api = null;
-    client?.disconnect();
-    if (resetRetry) {
+    if (client) this.drain.retire(client);
+    if (mode !== "retry") {
       this.targetByUserId.clear();
       this.laneQueues.clear();
       this.seenMessageIds.clear();
@@ -582,17 +685,22 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     }
   }
 
-  private startStatusMonitor(version: number, credentials: Credentials): void {
+  private startStatusMonitor(version: number, credentials: Credentials, accountToken: unknown, lease?: DingTalkLease): void {
     this.stopStatusMonitor();
     this.statusTimer = setInterval(() => {
       if (version !== this.connectionVersion || !this.client) return;
+      try { lease?.assertCurrent(); } catch {
+        void this.stopConnection();
+        this.setStatus({ kind: "idle" });
+        return;
+      }
       if (this.client.connected) {
         if (this.status.kind !== "connected") {
           this.setStatus({ kind: "connected", appId: this.appKey });
         }
       } else {
         if (this.status.kind === "connected") this.setStatus({ kind: "connecting" });
-        this.scheduleReconnect(credentials, version);
+        this.scheduleReconnect(credentials, version, accountToken, lease);
       }
     }, STATUS_POLL_MS);
   }
@@ -775,6 +883,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
 
   private claimOwner(senderId: string): boolean {
     if (!this.host.secrets.isAvailable()) return false;
+    this.connectionOwnership?.lease.assertCurrent();
     if (!this.host.secrets.write(this.key(OWNER_USER_ID_SECRET), senderId)) return false;
     this.ownerUserId = senderId;
     if (this.options.ipc !== false) {
@@ -853,19 +962,32 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     return appKey && appSecret ? { appKey, appSecret } : null;
   }
 
-  private writeCredentials(credentials: Credentials): boolean {
-    const previousKey = this.host.secrets.read(this.key(APP_KEY_SECRET));
-    const previousSecret = this.host.secrets.read(this.key(APP_SECRET_SECRET));
-    if (!this.host.secrets.write(this.key(APP_KEY_SECRET), credentials.appKey))
-      return false;
-    if (this.host.secrets.write(this.key(APP_SECRET_SECRET), credentials.appSecret))
-      return true;
-    this.restoreSecret(this.key(APP_KEY_SECRET), previousKey);
-    this.restoreSecret(this.key(APP_SECRET_SECRET), previousSecret);
-    return false;
+  private writeCredentials(credentials: Credentials, assertCurrent: () => void, canRollback: () => boolean): boolean {
+    const appKey = this.key(APP_KEY_SECRET);
+    const secretKey = this.key(APP_SECRET_SECRET);
+    const previousKey = this.host.secrets.read(appKey);
+    const previousSecret = this.host.secrets.read(secretKey);
+    let writingSecret = false;
+    let saved = false;
+    try {
+      const wroteKey = this.host.secrets.write(appKey, credentials.appKey);
+      assertCurrent();
+      if (!wroteKey) return false;
+      writingSecret = true;
+      const written = this.host.secrets.write(secretKey, credentials.appSecret);
+      assertCurrent();
+      saved = written;
+      return saved;
+    } finally {
+      if (!saved && canRollback()) {
+        this.restoreSecret(appKey, credentials.appKey, previousKey);
+        if (writingSecret && canRollback()) this.restoreSecret(secretKey, credentials.appSecret, previousSecret);
+      }
+    }
   }
 
-  private restoreSecret(key: string, value: string | null): void {
+  private restoreSecret(key: string, attempted: string, value: string | null): void {
+    if (attempted === value || this.host.secrets.read(key) !== attempted) return;
     if (value === null) this.host.secrets.remove(key);
     else this.host.secrets.write(key, value);
   }
@@ -881,6 +1003,11 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       pending.reject(new Error(code));
     }
     this.pendingReplies.clear();
+  }
+
+  private accountCurrent(token: unknown): boolean {
+    const scope = this.host.accountScope;
+    return !scope || (token !== null && scope.isCurrent(token));
   }
 
   private async runInAccountScope<T>(operation: () => Promise<T>): Promise<T> {
@@ -912,8 +1039,42 @@ export function createDingTalkIM(
   return new DingTalkIM(host, options);
 }
 
-function defaultClientFactory(credentials: Credentials): DingTalkStreamClient {
-  return new DWClient({
+class ClosingDWClient extends DWClient {
+  private readonly stopSignal = new AbortController();
+  private attemptedSocket = false;
+
+  override _connect(): Promise<void> {
+    if (this.stopSignal.signal.aborted) return Promise.reject(new Error("DINGTALK_CONNECTION_REPLACED"));
+    this.attemptedSocket = true;
+    return super._connect();
+  }
+
+  override onSystem(message: DWClientDownStream) {
+    super.onSystem(message);
+    if (this.registered) this.emit("registered-for-handover");
+  }
+
+  async waitForRegistration() {
+    if (!this.registered) await once(this, "registered-for-handover", {
+      signal: AbortSignal.any([this.stopSignal.signal, AbortSignal.timeout(15_000)]),
+    });
+  }
+
+  async disconnectAndWait() {
+    this.stopSignal.abort();
+    this.config.autoReconnect = false;
+    const socket = Reflect.get(this, "socket");
+    if (!socket) {
+      this.disconnect();
+      if (this.attemptedSocket) throw new Error("IM_TRANSPORT_CLOSE_UNCONFIRMED");
+      return;
+    }
+    await Promise.all([socketClosed(socket), (async () => this.disconnect())()]);
+  }
+}
+
+export function createDefaultDingTalkStreamClient(credentials: Credentials): DingTalkStreamClient {
+  return new ClosingDWClient({
     clientId: credentials.appKey,
     clientSecret: credentials.appSecret,
     keepAlive: true,

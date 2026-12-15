@@ -5,6 +5,7 @@ import type { FeishuIM } from '@cindy/im';
 
 import { showDesktopSessionEvent } from '../../notificationService';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../../device-link';
+import { buildSessionNotifyPayload } from '../../device-link/mobileNotify';
 import { DesktopNotifier } from '../notifier.desktop';
 import { getResolvedMainLocale, t } from '../../i18n.desktop';
 
@@ -31,6 +32,14 @@ const boundProject = { workingDir: '/worktree', projectDir: '/repo/bound' };
 const getSessionRowSnapshot = vi.fn(async (_sessionId: string) => boundProject);
 vi.mock('../../localDb/sessionDispatchSnapshot', () => ({
   getSessionRowSnapshot: (sessionId: string) => getSessionRowSnapshot(sessionId),
+}));
+
+const readScheduleNotificationTeammate = vi.fn(async (_target: unknown) => undefined as {
+  teammateBotId: string;
+  teammateAvatar?: { kind: 'preset' | 'symbol' | 'jpeg'; value: string };
+} | undefined);
+vi.mock('../../localDb/sessionNotificationPreview', () => ({
+  readScheduleNotificationTeammate: (target: unknown) => readScheduleNotificationTeammate(target),
 }));
 
 const schedule = {
@@ -89,6 +98,15 @@ describe('DesktopNotifier desktop status mapping', () => {
     vi.clearAllMocks();
     isSessionNotificationsMutedSync.mockReset().mockReturnValue(false);
     isSessionProjectMutedSync.mockReset().mockReturnValue(false);
+    readScheduleNotificationTeammate.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('announces pending delivery as a completed run and retains its output', async () => {
+    const { notifier } = createNotifier();
+    await notifier.notify(schedule, { ...run('success'), groupNeedsConfirmation: true, resultText: 'fixture output' });
+    const body = vi.mocked(showDesktopSessionEvent).mock.calls.at(-1)?.[1].body;
+    expect(body).toBeTruthy();
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'done', detail: body + '\n\nfixture output' }));
   });
 
   it.each([undefined, '/repo/old'])('绑定任务以当前项目判断免打扰，而非调度目录 %s', async (workingDir) => {
@@ -202,6 +220,7 @@ describe('DesktopNotifier desktop status mapping', () => {
       generation: 7,
       eventId: 'schedule-run:run-1',
       attentionExempt: true,
+      linkToTeammate: false,
     });
   });
 
@@ -447,4 +466,51 @@ it('names a plugin-engine refusal instead of a model outage in the desktop OS no
   expect(payload?.body).toBe(
     t('ccAgent.sidebar.inbox.health.automationPluginEngineDesc', getResolvedMainLocale()),
   );
+});
+
+it('forwards companion identity and avatar for companion-owned schedule runs and skips after logout', async () => {
+  vi.clearAllMocks();
+  readScheduleNotificationTeammate.mockResolvedValueOnce({
+    teammateBotId: 'bot-filo',
+    teammateAvatar: { kind: 'preset', value: 'cindy' },
+  });
+  const { notifier } = createNotifier();
+  await notifier.notify(
+    {
+      ...schedule,
+      targetSessionId: 'target-1',
+      workingDir: '/tmp/owners/o1/bots/bot-filo/workspace',
+      groupDelivery: { groupId: 'g-1', botId: 'bot-filo' } as Schedule['groupDelivery'],
+    },
+    { ...run('success'), resultText: '日报已生成' },
+  );
+  expect(readScheduleNotificationTeammate).toHaveBeenCalledWith({
+    sessionId: 'session-1',
+    targetSessionId: 'target-1',
+    workingDir: '/tmp/owners/o1/bots/bot-filo/workspace',
+    botId: 'bot-filo',
+  });
+  expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId: 'session-1',
+    teammateBotId: 'bot-filo',
+    teammateAvatar: { kind: 'preset', value: 'cindy' },
+  }));
+
+  const [push] = vi.mocked(sendMobileSessionNotify).mock.lastCall!;
+  expect(buildSessionNotifyPayload({
+    ...push,
+    selfDeviceId: 'desktop-1',
+    fallbackBody: '已完成',
+  })).toMatchObject({
+    deepLink: '/sessions/session-1?deviceId=desktop-1',
+    sender: {
+      avatar: { kind: 'preset', value: 'cindy' },
+    },
+  });
+
+  vi.clearAllMocks();
+  readScheduleNotificationTeammate.mockResolvedValueOnce({ teammateBotId: 'bot-filo' });
+  vi.mocked(getMobileNotifyGeneration).mockReturnValueOnce(7).mockReturnValueOnce(7).mockReturnValueOnce(8);
+  await notifier.notify(schedule, run('success'));
+  expect(sendMobileSessionNotify).not.toHaveBeenCalled();
 });

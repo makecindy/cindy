@@ -1,3 +1,4 @@
+import { AdmissionError } from '@cindy/maker-core/handover-error';
 import { isProfileReleaseFailure } from '../../desktop/src/shared/ipc-errors.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
 
@@ -9,8 +10,11 @@ export const STATUS_BY_CODE = Object.freeze({
   NOT_FOUND: 404,
   HOOK_ENDPOINT_UNAVAILABLE: 503,
   PRECONDITION_FAILED: 409,
+  WORKTREE_REFERENCES_UNVERIFIED: 409,
   CLOUD_COMPUTER_STATE_CHANGED: 409,
   OWNER_CHANGED: 409,
+  LEARN_BUSY: 409,
+  LEARN_INVALID_STATE: 409,
   UNSUPPORTED_CAPABILITY: 501,
   CREDENTIAL_SWITCH_BUSY: 409,
   MODEL_CONTEXT_USAGE_UNKNOWN: 409,
@@ -34,6 +38,9 @@ const CODED_ERROR = /^\[([A-Z][A-Z0-9_]*)\] ([\s\S]*)$/;
  * @returns {{ code: string, message: string, reason?: 'HOST_PROFILE_RELEASE_FAILED' } | null}
  */
 export function parseTypedError(error) {
+  if (error instanceof AdmissionError) {
+    return { code: 'PRECONDITION_FAILED', message: error.message };
+  }
   const code = typeof error?.code === 'string' ? error.code : null;
   const match = error instanceof Error ? CODED_ERROR.exec(error.message) : null;
   if (!code || !match || match[1] !== code) return null;

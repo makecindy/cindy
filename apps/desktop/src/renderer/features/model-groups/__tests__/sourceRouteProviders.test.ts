@@ -1089,4 +1089,27 @@ describe('modelGroupsClient refresh/save race', () => {
     expect(virtual?.subscriptionPool).toBeUndefined();
     expect(virtual?.subscriptionAccountPool).toBeUndefined();
   });
+
+  it('keeps custom automatic smart provider names intact without scrubbing suffixes', () => {
+    const p1 = { ...provider('openai', ['gpt-6-luna']), logoKind: 'openai' } as unknown as ProviderView;
+    const listed = withSourceRouteProviders([p1], {
+      sourceRoutes: [{
+        id: 'auto:openai',
+        name: '工作池 · OpenAI (2)',
+        strategy: 'expiring',
+        auto: true,
+        customName: true,
+        sources: [{ providerId: 'openai' }],
+      }],
+      routes: [{
+        id: 'src:luna',
+        name: 'GPT-6-LUNA',
+        strategy: 'expiring',
+        parent: { id: 'auto:openai', name: '工作池 · OpenAI (2)' },
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6-luna' }],
+      }],
+    });
+    expect(listed.shortName('sroute:auto:openai')).toBe('工作池 · OpenAI (2)');
+    expect(listed.providers.find((entry) => entry.id === 'sroute:auto:openai')?.name).toBe('工作池 · OpenAI (2)');
+  });
 });

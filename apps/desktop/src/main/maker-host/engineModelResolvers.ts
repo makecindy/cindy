@@ -5,6 +5,7 @@ import { readModelContextLimit, resolveModelCompactionPct } from './model-contex
 import {
   resolveModelDefaultContextWindow,
   resolveModelMaxOutputTokens,
+  resolveModelSupportsAudioInput,
   resolveVerifiedContextWindow,
 } from './catalog-to-descriptors.js';
 import { readCodexContextWindowInfo } from './codex-context-window.js';
@@ -68,6 +69,7 @@ export type CodexModelResolvers = Required<Pick<AgentDeps,
   | 'prepareCodexNativeRequestCatalog'
   | 'supportsCodexNativeRequestTier'
   | 'resolveCodexThreadContextWindow'
+  | 'resolveCodexModelSupportsAudioInput'
   | 'needsCodexFastCatalog'
 >>;
 
@@ -94,6 +96,11 @@ export function createCodexModelResolvers(ports: CodexModelResolverPorts): Codex
       const catalog = getCatalog();
       const source = resolveContextProviderId(catalog, 'codex', providerId, modelId);
       return needsOpenAiApiCodexFastDeclaration(catalog.providers.find(provider => provider.id === source), modelId);
+    },
+    resolveCodexModelSupportsAudioInput: (providerId, modelId) => {
+      const catalog = getCatalog();
+      const source = resolveContextProviderId(catalog, 'codex', providerId, modelId);
+      return resolveModelSupportsAudioInput(catalog, 'codex', source, modelId);
     },
     resolveCodexThreadContextWindow: (providerId, modelId) => {
       const source = resolveContextProviderId(getCatalog(), 'codex', providerId, modelId);

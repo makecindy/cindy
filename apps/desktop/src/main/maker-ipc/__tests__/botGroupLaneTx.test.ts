@@ -68,7 +68,10 @@ describe('Bot group lane transactions', () => {
         remote_host_id TEXT, agent_device_id TEXT, provider_id TEXT, source TEXT NOT NULL, created_at INTEGER,
         updated_at INTEGER NOT NULL
       );
-      CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE);
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+        client_id TEXT, role TEXT, content TEXT, agent_kind TEXT, agent_meta TEXT
+      );
       CREATE TABLE mcp_app_view_states (
         message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -271,6 +274,49 @@ describe('Bot group lane transactions', () => {
       .toEqual({ source, status });
   });
 
+  it.each([
+    { name: 'invitation opening', retained: false },
+    { name: 'opening with starter options', retained: false, extraMeta: { botStarterOptions: ['Start'] } },
+    { name: 'opening after a user send', retained: true, userSendAt: 5 },
+    { name: 'opening and real user row', retained: true, otherRole: 'user' },
+    { name: 'opening and assistant reply', retained: true, otherRole: 'assistant' },
+    { name: 'opening and tool history', retained: true, otherRole: 'tool_result' },
+    { name: 'legacy opening prefix alone', retained: true, meta: null },
+    { name: 'malformed metadata', retained: true, meta: '{broken' },
+    { name: 'unknown assistant', retained: true, clientId: 'assistant-1' },
+    { name: 'user with opening metadata', retained: true, role: 'user' },
+    { name: 'engine response with opening metadata', retained: true, agentKind: 'pi' },
+    { name: 'different bot provenance', retained: true, botId: 'abu' },
+    { name: 'different invitation provenance', retained: true, invitationId: 'other' },
+    { name: 'edited opening', retained: true, content: 'Changed by the user' },
+    { name: 'noncanonical conversation', retained: true, linkRole: 'thread' },
+  ])('preserves activity and excludes only proven unchanged greetings: $name', testCase => {
+    const text = 'Hi, I can help.';
+    const provenance = { botId: testCase.botId ?? 'mimi', invitationId: testCase.invitationId ?? 'inv-1', text };
+    const meta = 'meta' in testCase ? testCase.meta : JSON.stringify({ botOpening: provenance, ...testCase.extraMeta });
+    db.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_kind, agent_meta)
+      VALUES ('opening', 'mimi-main', ?, ?, ?, ?, ?)`).run(
+      testCase.clientId ?? 'bot-opening:inv-1', testCase.role ?? 'assistant', testCase.content ?? text,
+      testCase.agentKind ?? null, meta,
+    );
+    if (testCase.otherRole) {
+      db.prepare(`INSERT INTO messages (id, session_id, role, content)
+        VALUES ('real', 'mimi-main', ?, 'Real activity')`).run(testCase.otherRole);
+    }
+    if (testCase.userSendAt) db.prepare("UPDATE sessions SET user_send_at = ? WHERE id = 'mimi-main'").run(testCase.userSendAt);
+    if (testCase.linkRole) db.prepare("UPDATE bot_session_links SET role = ? WHERE session_id = 'mimi-main'").run(testCase.linkRole);
+    const before = db.prepare('SELECT * FROM messages ORDER BY id').all();
+    db.exec("UPDATE bot_profiles SET status = 'archived' WHERE id = 'mimi'");
+    const result = tx(db, {
+      name: 'bots.deleteProfile',
+      args: { botId: 'mimi', sessionIds: ['mimi-main'], keepTaskHistory: true, at: 50 },
+    });
+    const expected = { id: 'mimi-main', source: testCase.retained ? 'desktop' : 'bot', status: testCase.retained ? 'archived' : 'deleted' };
+    expect(result).toMatchObject({ sessionStates: [expected] });
+    expect(db.prepare("SELECT id, source, status FROM sessions WHERE id = 'mimi-main'").get()).toEqual(expected);
+    expect(db.prepare('SELECT * FROM messages ORDER BY id').all()).toEqual(before);
+  });
+
   it('deletes group lanes instead of keeping them as task history when a Bot is deleted', () => {
     tx(db, {
       name: 'bots.createGroupLane',
@@ -360,13 +406,16 @@ describe('Bot group lane transactions', () => {
       expect(db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE id LIKE 'im-%'").get()).toEqual({ n: 0 });
     });
 
-    it('starts a channel lane in the Bot Home workspace', async () => {
+    it.each([
+      { label: 'without write admission', assertWritable: undefined },
+      { label: 'with write admission', assertWritable: () => undefined },
+    ])('starts a channel lane in the Bot Home workspace $label', async ({ assertWritable }) => {
       tx(db, { name: 'bots.createChannelLane', args: { botId: 'mimi', routeKey: groupKey, session: laneSession('im-lane-1') } });
       const ensureWorkspaceDir = vi.fn(async () => '/bots/mimi/workspace');
       const opts: MakerSessionCreateOpts = { id: 'im-lane-1', agentKind: 'claude-code', model: 'model-a', workingDir: '/stale', workspaceKind: 'project', remoteHostId: 'stale-host' };
-      await prepareBotWorkspaceRuntime(opts, { ownerUserDataPath: () => ownerRoot, ensureWorkspaceDir, legacyUserDataPath: () => '/legacy' });
+      await prepareBotWorkspaceRuntime(opts, { ownerUserDataPath: () => ownerRoot, ensureWorkspaceDir, legacyUserDataPath: () => '/legacy', assertWritable });
       expect(opts).toMatchObject({ workingDir: '/bots/mimi/workspace', workspaceKind: 'dialogue', remoteHostId: undefined });
-      expect(ensureWorkspaceDir).toHaveBeenCalledWith(ownerRoot, 'mimi', '/legacy');
+      expect(ensureWorkspaceDir).toHaveBeenCalledWith(ownerRoot, 'mimi', '/legacy', assertWritable);
     });
 
     it('deletes channel lanes instead of keeping them as task history when a Bot is deleted', () => {

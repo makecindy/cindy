@@ -5,10 +5,31 @@ export function fromBase64Url(text: string): Uint8Array {
   return result;
 }
 export const toBase64Url = encodeBase64Url;
-export const utf8 = (text: string): Uint8Array =>
-  typeof TextEncoder === 'function' ? new TextEncoder().encode(text) : utf8Bytes(text);
+let cachedEncoderCtor: typeof TextEncoder | undefined;
+let cachedEncoder: TextEncoder | null = null;
+let cachedDecoderCtor: typeof TextDecoder | undefined;
+let cachedDecoder: TextDecoder | null = null;
+
+export const utf8 = (text: string): Uint8Array => {
+  const Ctor = globalThis.TextEncoder;
+  if (typeof Ctor === 'function') {
+    if (Ctor !== cachedEncoderCtor) {
+      cachedEncoderCtor = Ctor;
+      cachedEncoder = new Ctor();
+    }
+    return cachedEncoder!.encode(text);
+  }
+  return utf8Bytes(text);
+};
 export function decodeUtf8(bytes: Uint8Array): string {
-  if (typeof TextDecoder === 'function') return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  const Ctor = globalThis.TextDecoder;
+  if (typeof Ctor === 'function') {
+    if (Ctor !== cachedDecoderCtor) {
+      cachedDecoderCtor = Ctor;
+      cachedDecoder = new Ctor('utf-8', { fatal: true });
+    }
+    return cachedDecoder!.decode(bytes);
+  }
   const chunks: string[] = [], units: number[] = [];
   const continuation = (offset: number): number => {
     const value = bytes[offset];

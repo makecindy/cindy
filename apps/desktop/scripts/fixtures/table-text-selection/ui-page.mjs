@@ -10,12 +10,14 @@ export default {
   name: 'table-text-selection',
   entry: './fixture.tsx',
   viewport: { width: 640, height: 860 },
-  real: 'AssistantMessage, MarkdownRenderer, native mouse selection, table TSV range copy, chat clipboard handlers, MessageActionBar and SelectionQuoteButton',
+  real: 'Consecutive copies in MessageStream, AssistantMessage, MarkdownRenderer, native mouse selection, table TSV range copy, chat clipboard handlers, MessageActionBar and SelectionQuoteButton',
   notCovered: 'Full application and virtualized/offscreen history. Existing image-copy toolbar is blocked by host CSP. Hidden Electron checks native range copy; replay with --engine chromium verifies the message button through a secure localhost origin, actual browser clipboard read and paste. The headless Chrome run does not verify the host macOS clipboard. No clipboard values are mocked.',
   stubs: {
+    'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
     'src/renderer/components/chat/GhostToolCard': 'export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle"; export const GhostToolCard = () => null; export const MailCardEditor = () => null;',
   },
   cases: {
+    'consecutive-copy': { about: 'Copy two adjacent paragraphs near the top of the same conversation' },
     default: { about: 'One complete message: Chinese, spaces, paragraph breaks and a two-row three-column table', data: { content } },
     'multiple-messages': { about: 'Drag from the previous message through the table into the following message', data: { content } },
   },
@@ -34,11 +36,6 @@ export default {
   async check(page, ui) {
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
     const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
-    const wrappedLines = await page.getByText(longCell, { exact: true }).evaluate(node => {
-      const range = document.createRange(); range.selectNodeContents(node);
-      return new Set([...range.getClientRects()].filter(rect => rect.width).map(rect => rect.top)).size;
-    });
-    assert.ok(wrappedLines > 1, 'The fixture must exercise a cell that really wraps');
     const paste = page.getByRole('textbox', { name: 'Paste target' });
     const point = async (text, end) => page.getByText(text, { exact: true }).evaluate((node, end) => {
       const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT), leaves = [];
@@ -58,6 +55,23 @@ export default {
       return paste.inputValue();
     };
     const copyAndPaste = async () => { await page.keyboard.press(`${modifier}+c`); return pasteClipboard(); };
+    if (ui.case === 'consecutive-copy') {
+      assert.equal(await select('乙丙', '乙丙'), '乙丙');
+      await page.getByRole('button', { name: await ui.t('chat.quote.addToChat'), exact: true }).waitFor();
+      await page.keyboard.press(`${modifier}+c`);
+      const second = await select('夏秋', '夏秋');
+      await ui.capture('second-selection');
+      const pasted = await copyAndPaste();
+      await ui.capture('second-paste');
+      assert.equal(pasted, '夏秋');
+      assert.equal(second, '夏秋');
+      return;
+    }
+    const wrappedLines = await page.getByText(longCell, { exact: true }).evaluate(node => {
+      const range = document.createRange(); range.selectNodeContents(node);
+      return new Set([...range.getClientRects()].filter(rect => rect.width).map(rect => rect.top)).size;
+    });
+    assert.ok(wrappedLines > 1, 'The fixture must exercise a cell that really wraps');
     const from = ui.case === 'multiple-messages' ? '上一条消息正文：跨消息起点。' : '表格前正文：完整起点。';
     const to = ui.case === 'multiple-messages' ? '下一条消息正文：跨消息终点。' : '表格后第二段保留换行。';
     const selected = await select(from, to);

@@ -134,6 +134,94 @@ describe('worktreeStore', () => {
     expect(setWorktreePathInDbMock).not.toHaveBeenCalled();
   });
 
+  it.each(['set', 'del'] as const)('retains the registry when write admission is revoked while %s waits', async operation => {
+    const store = await import('../worktree/worktreeStore');
+    const meta: WorktreeMeta = {
+      sessionId: 'lock-wait', name: 'old', path: '/repo/.cindy-worktrees/old',
+      baseRepo: '/repo', branch: 'cindy/old', sourceBranch: 'main', createdAt: '2026-12-08T00:00:00Z',
+    };
+    await store.set(meta.sessionId, meta, undefined, { syncDb: false });
+    const before = store.get(meta.sessionId);
+    let writable = true;
+    const guard = () => { if (!writable) throw new Error('profile held'); };
+    lockGate.beforeAcquire = async () => { writable = false; };
+    const write = operation === 'set'
+      ? store.set(meta.sessionId, { ...meta, name: 'new' }, guard)
+      : store.del(meta.sessionId, undefined, guard);
+    await expect(write).rejects.toThrow('profile held');
+    expect(store.get(meta.sessionId)).toEqual(before);
+    expect(setWorktreePathInDbMock).not.toHaveBeenCalled();
+  });
+
+  describe('guarded publication order', () => {
+    const inactiveAccount = 'Worktree request belongs to an inactive account';
+    const generationChanged = 'Worktree registration changed before publication';
+    const registered = (): WorktreeMeta => ({
+      sessionId: 'guarded-order', name: 'old', path: '/repo/.cindy-worktrees/old',
+      baseRepo: '/repo', branch: 'cindy/old', sourceBranch: 'main',
+      createdAt: '2026-12-08T00:00:00Z', generation: 'g1',
+    });
+
+    it.each(['set', 'del'] as const)('writes in the same turn as a synchronous mutation guard (%s)', async (operation) => {
+      const store = await import('../worktree/worktreeStore');
+      const meta = registered();
+      await store.set(meta.sessionId, meta, undefined, { syncDb: false });
+      let activeOwner = 'owner-a';
+      const assertWriteAllowed = () => { if (activeOwner !== 'owner-a') throw new Error(inactiveAccount); };
+      const beforeMutation = () => { queueMicrotask(() => { activeOwner = 'owner-b'; }); };
+      const next = { ...meta, name: 'new' };
+
+      await (operation === 'set'
+        ? store.set(meta.sessionId, next, beforeMutation, { syncDb: false, assertWriteAllowed, expectedGeneration: 'g1' })
+        : store.del(meta.sessionId, meta, beforeMutation, assertWriteAllowed));
+
+      expect(activeOwner).toBe('owner-b');
+      expect(store.get(meta.sessionId)).toEqual(operation === 'set' ? next : null);
+    });
+
+    it.each([
+      ['set', 'account'], ['set', 'generation'], ['del', 'account'], ['del', 'generation'],
+    ] as const)('refuses %s when the %s changes while an async mutation guard waits', async (operation, change) => {
+      const store = await import('../worktree/worktreeStore');
+      const meta = registered();
+      const replaced = { ...meta, generation: 'g2' };
+      await store.set(meta.sessionId, meta, undefined, { syncDb: false });
+      let activeOwner = 'owner-a';
+      const assertWriteAllowed = () => { if (activeOwner !== 'owner-a') throw new Error(inactiveAccount); };
+      const beforeMutation = async () => {
+        await Promise.resolve();
+        if (change === 'account') activeOwner = 'owner-b';
+        else await store.set(meta.sessionId, replaced, undefined, { syncDb: false });
+      };
+
+      const write = operation === 'set'
+        ? store.set(meta.sessionId, { ...meta, name: 'new' }, beforeMutation, {
+          syncDb: false, assertWriteAllowed, expectedGeneration: 'g1',
+        })
+        : store.del(meta.sessionId, meta, beforeMutation, assertWriteAllowed);
+
+      if (operation === 'del' && change === 'generation') await expect(write).resolves.toBeUndefined();
+      else await expect(write).rejects.toThrow(change === 'account' ? inactiveAccount : generationChanged);
+      expect(store.get(meta.sessionId)).toEqual(change === 'account' ? meta : replaced);
+    });
+
+    it.each(['account', 'generation'] as const)('checks the %s before running the mutation guard', async (change) => {
+      const store = await import('../worktree/worktreeStore');
+      const meta = registered();
+      await store.set(meta.sessionId, meta, undefined, { syncDb: false });
+      const beforeMutation = vi.fn();
+
+      await expect(store.set(meta.sessionId, { ...meta, name: 'new' }, beforeMutation, {
+        syncDb: false,
+        assertWriteAllowed: () => { if (change === 'account') throw new Error(inactiveAccount); },
+        expectedGeneration: change === 'generation' ? 'g0' : 'g1',
+      })).rejects.toThrow(change === 'account' ? inactiveAccount : generationChanged);
+
+      expect(beforeMutation).not.toHaveBeenCalled();
+      expect(store.get(meta.sessionId)).toEqual(meta);
+    });
+  });
+
   it('replaces pooled generations atomically in the registry', async () => {
     const store = await import('../worktree/worktreeStore');
     const { commitVolatileAppSession } = await import('../appSessionState');

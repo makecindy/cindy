@@ -6,7 +6,7 @@ import { pluginTaskRequests, sessions } from '../localDb/schema.js';
 import type { PluginPageBinding, PluginTaskReceipt, PluginTaskStore } from './pluginTaskService.js';
 import { PluginTaskError } from './pluginTaskService.js';
 import { revokePluginTaskOwnership } from './pluginHiddenTasks.js';
-import { isValidGhostSourceStateArchiveId } from '../cindy-brain/ghostInstallReceipt.js';
+import { relocatePluginTaskOwnership } from './pluginTaskArchiveCore.js';
 import {
   pluginSessionActivityClearKeys,
   pluginSessionCustomGitCleanupScope,
@@ -84,18 +84,7 @@ export async function clearPluginPageActivity(db: DbClient, pluginId: string, so
   )).returning({ id: table.id });
 }
 
-export async function clearArchivedPluginPageActivity(db: DbClient, archivePluginId: string) {
-  if (!isValidGhostSourceStateArchiveId(archivePluginId)) return [];
-  const table = pluginTaskRequests;
-  return db.drizzle.update(table).set({ payload: sql`json_set(${table.payload}, '$.phase', 'idle')` }).where(and(
-    eq(table.pluginId, archivePluginId),
-    eq(table.operation, 'createPage'),
-    sql`CASE WHEN json_valid(${table.payload}) THEN
-      json_extract(${table.payload}, '$.phase') IN ('running', 'needs-interaction', 'completed', 'error') ELSE 0 END`,
-    sql`EXISTS (SELECT 1 FROM sessions s WHERE s.id = ${table.id}
-      AND s.source = 'plugin-page' AND s.status <> 'deleted')`,
-  )).returning({ id: table.id });
-}
+export { clearArchivedPluginPageActivity } from './pluginTaskArchiveCore.js';
 
 export function createPluginTaskStore(db: DbClient): PluginTaskStore {
   const table = pluginTaskRequests;
@@ -177,12 +166,7 @@ export function createPluginTaskStore(db: DbClient): PluginTaskStore {
         sql`NOT EXISTS (SELECT 1 FROM ${sessions} WHERE ${sessions.id} = ${row.id})`,
       ));
     },
-    relocatePlugin: async (from, to) => {
-      if (from === to) return;
-      await db.drizzle.update(table).set({
-        pluginId: to, revision: sql`${table.revision} + 1`,
-      }).where(eq(table.pluginId, from));
-    },
+    relocatePlugin: (from, to) => relocatePluginTaskOwnership(db, from, to),
     revokePlugin: pluginId => revokePluginTaskOwnership(db, pluginId),
     save: async (row) => {
       const result = await db.drizzle

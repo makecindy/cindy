@@ -311,6 +311,7 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     const deps = {
       LOCAL_DATA_OWNER_ID: 'local-v1',
       assertNotClientModeLocalAuthWrite: () => {},
+      assertLifecycleWriteCurrent: () => {},
       getActiveAppSession: () => ({ mode, dataOwnerId: null }),
       isPassiveSharedUserDataInstance: () => false,
       withGhostSkillProjectionOwnerCommit: async (hooks: {
@@ -371,6 +372,7 @@ describe('authentication does not wait for optional plugin provisioning', () => 
       app: { isPackaged: true },
       isCindyVersionLaunchPending: () => false,
       noteAuthColdStartState: vi.fn(),
+      noteStructuredDiagnosticsAuthSettled: vi.fn(),
     };
     new Function(...Object.keys(deps), compiled)(...Object.values(deps));
     try {
@@ -378,6 +380,7 @@ describe('authentication does not wait for optional plugin provisioning', () => 
       expect(deps.companyReporting.refresh).toHaveBeenCalledTimes(1);
       expect(run.task).toHaveBeenCalledTimes(1);
       expect(deps.noteAuthColdStartState).toHaveBeenCalledWith(run.state, null);
+      expect(deps.noteStructuredDiagnosticsAuthSettled).toHaveBeenCalledTimes(1);
     } finally {
       run.finish();
     }
