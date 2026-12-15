@@ -62,6 +62,7 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
 
 import { useBotDmThreadForMessage, useBotDmThreads } from '../botDmThreadsContext';
 import { ensureBotDmThread, hydrateRemoteDmThreadSession } from '../botDmThreads';
+import { BotDmThreadPanel } from '../BotDmThreadViews';
 import { RemoteBotSessionView } from '../RemoteBotSessionView';
 import { DmThreadTabBody } from '@/features/right-sidebar/plugins/dm-thread/DmThreadTabBody';
 
@@ -387,5 +388,83 @@ describe('remote companion DM threads', () => {
     expect(snapshot?.status).toBe('archived');
     const mirrored = remoteProjectsStore.getDeviceSessions('home-mac').find(row => row.id === 'remote-thread-archived');
     expect(mirrored?.status).toBe('archived');
+  });
+
+  it('classifies remote IPC NOT_FOUND root reads as missing without retrying while keeping transient errors retryable', async () => {
+    let aroundCalls = 0;
+    let mode: 'not-found' | 'transient' | 'recover' = 'not-found';
+    const baseInvoke = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) => {
+      if (channel === 'local-db:messages:around-client-id') {
+        aroundCalls += 1;
+        if (mode === 'not-found') {
+          throw new Error("Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] Message not found");
+        }
+        if (mode === 'transient') {
+          throw new Error('temporarily unavailable');
+        }
+        return [{ clientId: 'msg-transient', role: 'assistant', content: 'Recovered remote root', createdAt: '2026-12-01T00:00:00Z' }];
+      }
+      return baseInvoke(device, channel, args);
+    });
+
+    const notFoundView = render(
+      <BotDmThreadPanel
+        embedded
+        visible
+        bot={{ id: 'writer', name: 'Writer' }}
+        rootSessionId="remote-canonical"
+        rootClientId="msg-deleted"
+        deviceId="home-mac"
+        state={{ kind: 'ready', sessionId: 'remote-thread-existing' }}
+        mentions={[]}
+        lastAssistantAt={null}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText('bots.dmThread.rootNotLoaded')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+    expect(aroundCalls).toBe(1);
+    notFoundView.unmount();
+
+    aroundCalls = 0;
+    mode = 'transient';
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      render(
+        <BotDmThreadPanel
+          embedded
+          visible
+          bot={{ id: 'writer', name: 'Writer' }}
+          rootSessionId="remote-canonical"
+          rootClientId="msg-transient"
+          deviceId="home-mac"
+          state={{ kind: 'ready', sessionId: 'remote-thread-existing' }}
+          mentions={[]}
+          lastAssistantAt={null}
+          onRetry={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+        await Promise.resolve();
+      });
+      expect(aroundCalls).toBe(2);
+      const retryBtn = screen.getByRole('button', { name: 'bots.retry' });
+      mode = 'recover';
+      fireEvent.click(retryBtn);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByText('Recovered remote root')).toBeTruthy();
+      expect(aroundCalls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

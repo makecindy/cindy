@@ -8,6 +8,7 @@ import type { Message, Session } from '@/lib/ccAgent.types';
 import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 import { ApiError } from '@/lib/httpClient';
 import { aroundClientId } from '@/lib/messageService';
+import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
@@ -58,7 +59,11 @@ function useRootMessage(rootSessionId: string, rootClientId: string, visible: bo
         setResult(message ? { key, status: 'ready', message } : { key, status: 'missing' });
       } catch (error) {
         if (!isCurrent()) return;
-        if (error instanceof ApiError && error.code === 'NOT_FOUND') {
+        const errorCode = error instanceof ApiError ? error.code : extractIpcError(error)?.code;
+        if (
+          errorCode === 'NOT_FOUND'
+          || (normalizedDeviceId !== null && extractRemoteOptionalReadMiss(error, 'local-db:messages:around-client-id') !== null)
+        ) {
           setResult({ key, status: 'missing' });
         } else if (retry) {
           retryTimer = setTimeout(() => { if (isCurrent()) void read(false); }, 250);
