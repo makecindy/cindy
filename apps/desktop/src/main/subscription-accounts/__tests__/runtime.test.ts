@@ -58,7 +58,7 @@ const h = vi.hoisted(() => ({
   remote: vi.fn(),
   cooling: {} as Record<string, Record<string, Record<string, number>>>,
   writeCooling: vi.fn<(cooling: Record<string, Record<string, Record<string, number>>>) => Promise<undefined>>(async () => undefined),
-  clearCooling: vi.fn<(provider: string, accountId: string) => Promise<undefined>>(async () => undefined),
+  clearCooling: vi.fn<(provider: string, accountId: string, scopes?: readonly string[]) => Promise<undefined>>(async () => undefined),
   placement: {} as Record<string, string>,
   created: {} as Record<string, { kind: 'openai' | 'anthropic'; name: string; account: string }>,
   strategies: {} as Record<string, string>,
@@ -375,6 +375,7 @@ import {
   codexResetProviderIdForAccount,
   hasUnavailableSubscriptionPoolAccount,
   isSubscriptionPoolAccountCooling,
+  readSubscriptionPoolAccountCoolingScopes,
   isSubscriptionPoolReadUnreachable,
   needsSubscriptionAccountHandoff as probeSubscriptionAccountHandoff,
   readSubscriptionPool,
@@ -11539,5 +11540,443 @@ describe('subscription bindings at smart route source changes', () => {
     expect(startSession.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/other');
     expect(h.bindings.get('task:same-source-resume')?.accountId).toBe('other');
     await handle.close();
+  });
+
+  it('clears stale Claude model cooling after mid-window full reset while keeping low-headroom, persisted fallback, and account-wide locks', async () => {
+    vi.useFakeTimers();
+    const events: Array<[string, string | undefined, string | undefined]> = [];
+    const unsubscribe = onSubscriptionAccountsChanged((provider, resetAccountId, change) => {
+      events.push([provider, resetAccountId, change]);
+    });
+    try {
+      const now = Date.now();
+      const sevenDayResetSec = Math.floor((now + 2 * 86_400_000) / 1000);
+      const sevenDayResetMs = sevenDayResetSec * 1000;
+      const fiveHourResetSec = Math.floor((now + 31 * 60_000) / 1000);
+      const persistedFallbackUntil = now + 30 * 60_000;
+      h.pools.anthropic = { strategy: 'order', accounts: [account('default'), account('second')] };
+      h.cooling = {
+        anthropic: {
+          default: {
+            'claude:fable': sevenDayResetMs,
+            'claude:opus': sevenDayResetMs,
+            'claude:sonnet': sevenDayResetMs,
+            'claude:haiku': persistedFallbackUntil,
+            '': now + 120_000,
+          },
+        },
+      };
+      let defaultUpdatedAt = now - 5_000;
+      h.usage.mockImplementation(async (_provider: string, dir: string) => {
+        if (dir.endsWith('second')) {
+          return {
+            claudeUsage: {
+              updatedAt: Date.now(),
+              fiveHour: { utilization: 100, resetsAt: fiveHourResetSec },
+              sevenDay: { utilization: 100, resetsAt: sevenDayResetSec },
+              scoped: [],
+            },
+          };
+        }
+        return {
+          claudeUsage: {
+            updatedAt: defaultUpdatedAt,
+            fiveHour: { utilization: 10, resetsAt: fiveHourResetSec },
+            sevenDay: { utilization: 22, resetsAt: sevenDayResetSec },
+            scoped: [
+              { modelDisplayName: 'Fable', utilization: 3, resetsAt: sevenDayResetSec },
+              { modelDisplayName: 'Sonnet', utilization: 97, resetsAt: sevenDayResetSec },
+            ],
+          },
+        };
+      });
+
+      await refreshSubscriptionPool('anthropic', true);
+      expect(h.clearCooling).not.toHaveBeenCalled();
+
+      events.length = 0;
+      defaultUpdatedAt = Date.now();
+      await refreshSubscriptionPool('anthropic', true);
+      expect(h.clearCooling).toHaveBeenCalledWith('anthropic', 'default', ['claude:fable', 'claude:opus']);
+      expect(events).toEqual([['anthropic', undefined, 'usage']]);
+      expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toEqual({
+        'claude:sonnet': sevenDayResetMs,
+        'claude:haiku': persistedFallbackUntil,
+        '': now + 120_000,
+      });
+
+      vi.setSystemTime(now + 120_000);
+      const fableLease = await acquireSubscriptionAccount('anthropic', 'claude-fable-5-2', []);
+      expect(fableLease?.accountId).toBe('default');
+      fableLease?.release();
+      const opusLease = await acquireSubscriptionAccount('anthropic', 'claude-opus-5-5', []);
+      expect(opusLease?.accountId).toBe('default');
+      opusLease?.release();
+      await expect(acquireSubscriptionAccount('anthropic', 'claude-sonnet-5-5', [])).rejects.toThrow('[SUBSCRIPTION_POOL_MODEL_LIMITED]');
+      await expect(acquireSubscriptionAccount('anthropic', 'claude-haiku-4-5', [])).rejects.toThrow('[SUBSCRIPTION_POOL_MODEL_LIMITED]');
+    } finally {
+      unsubscribe();
+      vi.useRealTimers();
+    }
+  });
+
+  it('guards in-session Claude cooling reconciliation against in-flight/joined probes, partial windows, active short-window limits, mid-read overage/rejection, and unattributed fallbacks', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const sevenDayResetSec = Math.floor((now + 2 * 86_400_000) / 1000);
+      const sevenDayResetMs = sevenDayResetSec * 1000;
+      const fiveHourResetSec = Math.floor((now + 3 * 3_600_000) / 1000);
+      const twoHourResetMs = now + 2 * 3_600_000;
+      const fallbackAlignedResetSec = Math.floor((now + 30 * 60_000) / 1000);
+      h.pools.anthropic = { strategy: 'order', accounts: [account('default'), account('second')] };
+      let mode: 'healthy' | 'inflight' | 'joined-earlier-probe' | 'five-hour-only' | 'seven-day-only' | 'five-hour-full' | 'mid-read-overage' | 'mid-read-rejected' | 'reset-null' = 'healthy';
+      let failureAt = 0;
+      let releaseInflight!: () => void;
+      let inflightStarted!: () => void;
+      const inflightGate = new Promise<void>(resolve => { releaseInflight = resolve; });
+      const inflightReady = new Promise<void>(resolve => { inflightStarted = resolve; });
+      let leaseAccount: NonNullable<Awaited<ReturnType<typeof acquireSubscriptionAccount>>>['account'] | undefined;
+      h.usage.mockImplementation(async (_provider: string, dir: string) => {
+        if (dir.endsWith('second')) {
+          return {
+            claudeUsage: {
+              updatedAt: Date.now(),
+              fiveHour: { utilization: 100, resetsAt: fiveHourResetSec },
+              sevenDay: { utilization: 100, resetsAt: sevenDayResetSec },
+              scoped: [],
+            },
+          };
+        }
+        if (mode === 'inflight') {
+          inflightStarted();
+          await inflightGate;
+          return {
+            claudeUsage: {
+              updatedAt: Date.now(),
+              fiveHour: { utilization: 5, resetsAt: fiveHourResetSec },
+              sevenDay: { utilization: 10, resetsAt: sevenDayResetSec },
+              scoped: [{ modelDisplayName: 'Fable', utilization: 2, resetsAt: sevenDayResetSec }],
+            },
+          };
+        }
+        if (mode === 'joined-earlier-probe') {
+          return {
+            claudeUsage: {
+              updatedAt: Date.now(),
+              fiveHour: { utilization: 5, resetsAt: fiveHourResetSec },
+              sevenDay: { utilization: 10, resetsAt: sevenDayResetSec },
+              scoped: [{ modelDisplayName: 'Fable', utilization: 2, resetsAt: sevenDayResetSec }],
+            },
+            probeStartedAt: failureAt - 100,
+          };
+        }
+        if (mode === 'five-hour-only') {
+          return {
+            claudeUsage: {
+              updatedAt: Date.now(),
+              fiveHour: { utilization: 10, resetsAt: fallbackAlignedResetSec },
+              sevenDay: null,
+              scoped: [],
+            },
+          };
+        }
+        if (mode === 'seven-day-only') {
+          return {
+            claudeUsage: {
+              updatedAt: Date.now(),
+              fiveHour: null,
+              sevenDay: { utilization: 20, resetsAt: sevenDayResetSec },
+              scoped: [{ modelDisplayName: 'Fable', utilization: 3, resetsAt: sevenDayResetSec }],
+            },
+          };
+        }
+        if (mode === 'five-hour-full') {
+          return {
+            claudeUsage: {
+              updatedAt: Date.now(),
+              fiveHour: { utilization: 100, resetsAt: fiveHourResetSec },
+              sevenDay: { utilization: 22, resetsAt: sevenDayResetSec },
+              scoped: [{ modelDisplayName: 'Fable', utilization: 3, resetsAt: sevenDayResetSec }],
+            },
+          };
+        }
+        if (mode === 'mid-read-overage' || mode === 'mid-read-rejected') {
+          if (leaseAccount) {
+            observeSubscriptionAccountUsage(leaseAccount, mode === 'mid-read-overage'
+              ? { status: 'allowed', rateLimitType: 'five_hour', isUsingOverage: true }
+              : { status: 'rejected', rateLimitType: 'five_hour', resetsAt: fiveHourResetSec });
+          }
+          return {
+            claudeUsage: {
+              updatedAt: Date.now(),
+              fiveHour: { utilization: 10, resetsAt: fiveHourResetSec },
+              sevenDay: { utilization: 22, resetsAt: sevenDayResetSec },
+              scoped: [{ modelDisplayName: 'Fable', utilization: 3, resetsAt: sevenDayResetSec }],
+              source: 'oauth-endpoint',
+            },
+          };
+        }
+        if (mode === 'reset-null') {
+          return {
+            claudeUsage: {
+              updatedAt: Date.now(),
+              fiveHour: { utilization: 0, resetsAt: null },
+              sevenDay: { utilization: 0, resetsAt: null },
+              scoped: [],
+            },
+          };
+        }
+        return {
+          claudeUsage: {
+            updatedAt: Date.now(),
+            fiveHour: { utilization: 10, resetsAt: fiveHourResetSec },
+            sevenDay: { utilization: 20, resetsAt: sevenDayResetSec },
+            scoped: [{ modelDisplayName: 'Fable', utilization: 5, resetsAt: sevenDayResetSec }],
+          },
+        };
+      });
+
+      const lease = await acquireSubscriptionAccount('anthropic', 'claude-fable-5-2', []);
+      expect(lease?.accountId).toBe('default');
+      leaseAccount = lease!.account;
+      mode = 'inflight';
+      const inflightRefresh = refreshSubscriptionPool('anthropic', true);
+      await inflightReady;
+      vi.advanceTimersByTime(1_000);
+      failureAt = Date.now();
+      expect(lease!.observeFailure({ sdkError: 'rate_limit', usageResetAt: sevenDayResetMs }, 'claude-fable-5-2', 'run')).toBe(true);
+      expect(lease!.observeFailure({ sdkError: 'rate_limit' }, 'claude-fable-5-2', 'run')).toBe(true);
+      expect(lease!.observeFailure({ sdkError: 'rate_limit', usageResetAt: twoHourResetMs }, 'claude-opus-5-5', 'run')).toBe(true);
+      expect(lease!.observeFailure({ sdkError: 'rate_limit' }, 'claude-sonnet-5-5', 'run')).toBe(true);
+      expect(lease!.observeFailure({ sdkError: 'rate_limit', usageResetAt: failureAt + 60_000 }, 'claude-sonnet-5-5', 'run')).toBe(true);
+      vi.advanceTimersByTime(1_000);
+      releaseInflight();
+      await inflightRefresh;
+      expect(h.clearCooling).not.toHaveBeenCalled();
+
+      for (const blockedMode of ['joined-earlier-probe', 'five-hour-full', 'mid-read-overage', 'mid-read-rejected'] as const) {
+        mode = blockedMode;
+        vi.advanceTimersByTime(1_000);
+        await refreshSubscriptionPool('anthropic', true);
+        expect(h.clearCooling).not.toHaveBeenCalled();
+        expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toHaveProperty('claude:fable', sevenDayResetMs);
+        expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toHaveProperty('claude:opus', twoHourResetMs);
+        expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toHaveProperty('claude:sonnet');
+      }
+
+      mode = 'five-hour-only';
+      vi.advanceTimersByTime(1_000);
+      await refreshSubscriptionPool('anthropic', true);
+      expect(h.clearCooling).not.toHaveBeenCalled();
+      expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toHaveProperty('claude:fable', sevenDayResetMs);
+      expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toHaveProperty('claude:opus', twoHourResetMs);
+      expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toHaveProperty('claude:sonnet');
+
+      mode = 'seven-day-only';
+      vi.advanceTimersByTime(1_000);
+      await refreshSubscriptionPool('anthropic', true);
+      expect(h.clearCooling).toHaveBeenCalledWith('anthropic', 'default', ['claude:fable']);
+      expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toHaveProperty('claude:opus', twoHourResetMs);
+      expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toHaveProperty('claude:sonnet');
+
+      lease!.release();
+      h.clearCooling.mockClear();
+      mode = 'reset-null';
+      vi.advanceTimersByTime(1_000);
+      await refreshSubscriptionPool('anthropic', true);
+      expect(h.clearCooling).toHaveBeenCalledWith('anthropic', 'default', ['claude:opus']);
+      expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).not.toHaveProperty('claude:fable');
+      expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).not.toHaveProperty('claude:opus');
+      expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toHaveProperty('claude:sonnet');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reconciles Codex cooling across profile peers while isolating exhausted and repeatedly omitted model-specific buckets', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const weekResetSec = Math.floor((now + 3 * 86_400_000) / 1000);
+      const weekResetMs = weekResetSec * 1000;
+      const fiveHourResetSec = Math.floor((now + 4 * 3_600_000) / 1000);
+      h.pools.openai = { strategy: 'order', accounts: [account('default'), account('alias'), account('other')] };
+      h.read.mockImplementation(async (_provider: string, dir: string) => ({
+        authenticated: true,
+        identity: dir.endsWith('other') ? 'other@example.com' : 'same@example.com',
+        plan: 'pro',
+        planType: 'pro',
+      }));
+      h.tokens.mockImplementation(async (dir: string) => ({
+        accessToken: dir.endsWith('other') ? 'tok-other' : 'tok-same',
+        chatgptAccountId: dir.endsWith('other') ? 'acct-other' : 'acct-same',
+        canDispatch: () => true,
+      }));
+      h.cooling = {
+        openai: {
+          alias: {
+            'model:gpt-6-astra': weekResetMs,
+            'model:gpt-6-spark': weekResetMs,
+          },
+        },
+      };
+      let sparkState: 'exhausted' | 'omitted' | 'recovered' = 'exhausted';
+      h.usage.mockImplementation(async () => ({
+        codexUsage: {
+          appServerBuckets: {
+            codex: {
+              limitId: 'codex',
+              limitName: null,
+              updatedAt: Date.now(),
+              primary: { usedPercent: 15, windowMinutes: 300, resetsAt: fiveHourResetSec },
+              secondary: { usedPercent: 20, windowMinutes: 10080, resetsAt: weekResetSec },
+            },
+            ...(sparkState !== 'omitted' ? {
+              codex_spark: {
+                limitId: 'codex_spark',
+                limitName: 'gpt-6-spark',
+                updatedAt: Date.now(),
+                primary: { usedPercent: sparkState === 'exhausted' ? 100 : 10, windowMinutes: 300, resetsAt: fiveHourResetSec },
+                secondary: { usedPercent: 20, windowMinutes: 10080, resetsAt: weekResetSec },
+              },
+            } : {}),
+          },
+          webSnapshot: null,
+        },
+        codexCredits: { hasCredits: true, unlimited: false, balance: '100' },
+      }));
+
+      await refreshSubscriptionPool('openai', true);
+      expect(h.clearCooling).toHaveBeenCalledWith('openai', 'alias', ['model:gpt-6-astra']);
+      expect(readSubscriptionPoolAccountCoolingScopes('openai', 'default')).toEqual({
+        'model:gpt-6-spark': weekResetMs,
+      });
+      expect(readSubscriptionAccountBlocked('openai', 'default', 'gpt-6-astra')).toBe(false);
+      expect(readSubscriptionAccountBlocked('openai', 'default', 'gpt-6-spark')).toBe(true);
+
+      h.clearCooling.mockClear();
+      sparkState = 'omitted';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        vi.advanceTimersByTime(1_000);
+        await refreshSubscriptionPool('openai', true);
+        expect(h.clearCooling).not.toHaveBeenCalled();
+        expect(readSubscriptionPoolAccountCoolingScopes('openai', 'default')).toEqual({
+          'model:gpt-6-spark': weekResetMs,
+        });
+      }
+
+      sparkState = 'recovered';
+      vi.advanceTimersByTime(1_000);
+      await refreshSubscriptionPool('openai', true);
+      expect(h.clearCooling).toHaveBeenCalledWith('openai', 'alias', ['model:gpt-6-spark']);
+      expect(readSubscriptionPoolAccountCoolingScopes('openai', 'default')).toBeUndefined();
+      expect(readSubscriptionAccountBlocked('openai', 'default', 'gpt-6-spark')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retains Claude scoped-window and Codex dedicated-bucket provenance across cold starts and repeated omissions', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const weekResetSec = Math.floor((now + 4 * 86_400_000) / 1000);
+      const weekResetMs = weekResetSec * 1000;
+      const fiveHourResetSec = Math.floor((now + 3 * 3_600_000) / 1000);
+      h.pools.anthropic = { strategy: 'order', accounts: [account('default')] };
+      h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+      h.read.mockImplementation(async (provider: string) => ({
+        authenticated: true,
+        identity: provider === 'anthropic' ? 'claude-scoped@example.com' : 'codex-cold@example.com',
+        plan: provider === 'anthropic' ? 'max' : 'pro',
+        ...(provider === 'openai' ? { planType: 'pro' } : {}),
+      }));
+      h.tokens.mockResolvedValue({
+        accessToken: 'tok-cold',
+        chatgptAccountId: 'acct-cold',
+        canDispatch: () => true,
+      });
+
+      let claudeState: 'exhausted' | 'omitted' | 'recovered' = 'exhausted';
+      let codexState: 'exhausted' | 'omitted' | 'recovered' = 'exhausted';
+      h.usage.mockImplementation(async (provider: string) => {
+        if (provider === 'anthropic') {
+          return {
+            claudeUsage: {
+              updatedAt: Date.now(),
+              fiveHour: { utilization: 10, resetsAt: fiveHourResetSec },
+              sevenDay: { utilization: 20, resetsAt: weekResetSec },
+              scoped: claudeState === 'omitted'
+                ? []
+                : [{ modelDisplayName: 'Opus', utilization: claudeState === 'exhausted' ? 100 : 8, resetsAt: weekResetSec }],
+            },
+          };
+        }
+        return {
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex',
+                limitName: null,
+                updatedAt: Date.now(),
+                primary: { usedPercent: 12, windowMinutes: 300, resetsAt: fiveHourResetSec },
+                secondary: { usedPercent: 18, windowMinutes: 10080, resetsAt: weekResetSec },
+              },
+              ...(codexState !== 'omitted' ? {
+                codex_spark: {
+                  limitId: 'codex_spark',
+                  limitName: 'gpt-6-spark',
+                  updatedAt: Date.now(),
+                  primary: { usedPercent: codexState === 'exhausted' ? 100 : 10, windowMinutes: 300, resetsAt: fiveHourResetSec },
+                  secondary: { usedPercent: 15, windowMinutes: 10080, resetsAt: weekResetSec },
+                },
+              } : {}),
+            },
+            webSnapshot: null,
+          },
+          codexCredits: { hasCredits: true, unlimited: false, balance: '100' },
+        };
+      });
+
+      await refreshSubscriptionPool('anthropic', true);
+      await refreshSubscriptionPool('openai', true);
+      expect(h.storedUsage.has('anthropic:default')).toBe(true);
+      expect(h.storedUsage.has('openai:default')).toBe(true);
+
+      h.cooling = {
+        anthropic: { default: { 'claude:opus': weekResetMs } },
+        openai: { default: { 'model:gpt-6-spark': weekResetMs } },
+      };
+      h.owner = 'cold-start-provenance-owner';
+      h.clearCooling.mockClear();
+
+      claudeState = 'omitted';
+      codexState = 'omitted';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        vi.advanceTimersByTime(1_000);
+        await refreshSubscriptionPool('anthropic', true);
+        await refreshSubscriptionPool('openai', true);
+        expect(h.clearCooling).not.toHaveBeenCalled();
+        expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toEqual({
+          'claude:opus': weekResetMs,
+        });
+        expect(readSubscriptionPoolAccountCoolingScopes('openai', 'default')).toEqual({
+          'model:gpt-6-spark': weekResetMs,
+        });
+      }
+
+      claudeState = 'recovered';
+      codexState = 'recovered';
+      vi.advanceTimersByTime(1_000);
+      await refreshSubscriptionPool('anthropic', true);
+      await refreshSubscriptionPool('openai', true);
+      expect(h.clearCooling).toHaveBeenCalledWith('anthropic', 'default', ['claude:opus']);
+      expect(h.clearCooling).toHaveBeenCalledWith('openai', 'default', ['model:gpt-6-spark']);
+      expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toBeUndefined();
+      expect(readSubscriptionPoolAccountCoolingScopes('openai', 'default')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

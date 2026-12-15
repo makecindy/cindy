@@ -2492,6 +2492,22 @@
       "deviceUnavailable": "利用不可"
     },
     "appearance": {
+      "userBubble": {
+        "title": "自分のメッセージの吹き出しの色",
+        "presets": "カラー",
+        "default": "デフォルト",
+        "peach": "したがき",
+        "yellow": "あさひ",
+        "sage": "ひらめき",
+        "blue": "ゆめ",
+        "lavender": "よるねこ",
+        "red": "くびわ",
+        "custom": "カスタムカラー",
+        "preview": "メッセージのプレビュー",
+        "sampleUser": "今日のアイデアを整理して。",
+        "sampleAssistant": "一緒にアイデアを整理しましょう。",
+        "hint": "ライト／ダークモードに合わせて明るさを自動調整します。この端末にのみ保存されます。"
+      },
       "chatLayout": {
         "label": "チャットのレイアウト",
         "standard": "標準",
