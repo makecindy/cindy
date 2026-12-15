@@ -5,6 +5,9 @@ import { DESKTOP_MOTION, desktopFrameChange } from '../../../shared/remoteDeskto
 type NativeFrame = string | NativeCaptureFrame | NativeUnchangedFrame | null;
 
 const MOTION_SAMPLE_MS = 150;
+const STILL_UPDATE_MS = 80;
+const ENCODER_CHECK_MS = 34;
+const MAX_STILL_REPAINTS = 6;
 async function jpegMotionSample(bytes: Uint8Array<ArrayBuffer>, width: number, height: number) {
   const desiredWidth = Math.ceil(width / 8);
   const desiredHeight = Math.ceil(height / 8);
@@ -53,6 +56,7 @@ export async function nativeCaptureStream(
   cursor: (value: RemoteDesktopCursor | null) => void = () => {},
   fps = 15,
   onMotion?: (moving: boolean) => void,
+  encodedFrames?: (track: MediaStreamTrack) => Promise<number | undefined>,
 ): Promise<{
   stream: MediaStream;
   stop(): void;
@@ -108,11 +112,36 @@ export async function nativeCaptureStream(
   let lastFrame = performance.now();
   let needPicture = true;
   let held = false;
+  let track: CanvasCaptureMediaStreamTrack | undefined;
   let pushFrame: () => void = () => {};
+  let lastPicture = 0;
+  let pendingPicture: {
+    before: Promise<number | undefined>;
+    checkAt: number;
+    remaining: number;
+  } | null = null;
   const refresh = () => {
     if (!stopped && !paused && !held && !needPicture) {
       context.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
       pushFrame();
+    }
+  };
+  const checkStillPicture = async (now: number) => {
+    const picture = pendingPicture;
+    if (!picture || now < picture.checkAt || !encodedFrames || !track) return;
+    picture.checkAt = Infinity;
+    try {
+      const [before, after] = await Promise.all([picture.before, encodedFrames(track)]);
+      if (pendingPicture !== picture || stopped || !alive()) return;
+      if (before === undefined || after !== before || track.readyState === 'ended') {
+        pendingPicture = null;
+        return;
+      }
+      refresh();
+      if (--picture.remaining === 0) pendingPicture = null;
+      else picture.checkAt = performance.now() + ENCODER_CHECK_MS;
+    } catch {
+      if (pendingPicture === picture) pendingPicture = null;
     }
   };
   const draw = async () => {
@@ -124,11 +153,18 @@ export async function nativeCaptureStream(
       const now = performance.now();
       cursor(frame.cursor);
       report(now, false);
+      if (pendingPicture) void checkStillPicture(now);
       lastFrame = now;
       return true;
     }
     const jpeg = typeof frame === 'string' ? frame : frame.jpeg;
     if (!jpeg) return false;
+    pendingPicture = null;
+    const before =
+      mac && !needPicture && !held && encodedFrames && track &&
+      performance.now() - lastPicture >= STILL_UPDATE_MS
+        ? encodedFrames(track).catch(() => undefined)
+        : undefined;
     const bytes = decodeFrameBytes(jpeg);
     const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
     try {
@@ -146,6 +182,10 @@ export async function nativeCaptureStream(
       context.drawImage(bitmap, 0, 0);
       pushFrame();
       const now = performance.now();
+      lastPicture = now;
+      if (before && !held) {
+        pendingPicture = { before, checkAt: now + ENCODER_CHECK_MS, remaining: MAX_STILL_REPAINTS };
+      }
       const change = typeof frame === 'string' ? undefined : frame.change;
       if (typeof change === 'number') report(now, change > DESKTOP_MOTION.changedShare);
       else sample(bytes, bitmap, now);
@@ -159,13 +199,14 @@ export async function nativeCaptureStream(
   };
   if (!(await draw())) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
   const stream = canvas.captureStream(0);
-  const track = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined;
+  track = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined;
   if (typeof track?.requestFrame === 'function') {
-    pushFrame = () => track.requestFrame();
+    pushFrame = track.requestFrame.bind(track);
     pushFrame();
   }
   const stop = () => {
     stopped = true;
+    pendingPicture = null;
     lastThumb = null;
     if (timer) clearTimeout(timer);
     timer = null;
@@ -213,16 +254,19 @@ export async function nativeCaptureStream(
     },
     clear: () => {
       epoch++;
+      pendingPicture = null;
       lastThumb = null;
       needPicture = true;
       context.clearRect(0, 0, canvas.width, canvas.height);
     },
     hold: () => {
       held = true;
+      pendingPicture = null;
     },
     resume: () => {
       if (stopped || stream.getVideoTracks()[0]?.readyState !== 'live') return false;
       held = false;
+      pendingPicture = null;
       epoch++;
       lastThumb = null;
       needPicture = true;
@@ -233,6 +277,7 @@ export async function nativeCaptureStream(
       if (stopped || next === paused) return;
       paused = next;
       if (paused) {
+        pendingPicture = null;
         if (timer) clearTimeout(timer);
         timer = null;
         epoch++;

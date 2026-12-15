@@ -213,6 +213,95 @@ it('skips unchanged pictures, uses the reported change share and re-requests a c
   owner.stop();
 });
 
+async function isolatedPicture(fps: number, platform = 'MacIntel') {
+  const h = setup();
+  vi.stubGlobal('navigator', { platform, userAgent: '' });
+  let changed = true;
+  const encoded = vi.fn(async (): Promise<number | undefined> => 1);
+  const stream = await nativeCaptureStream(
+    async () => {
+      if (!changed) return { unchanged: true, cursor: null } as const;
+      changed = false;
+      return 'anBlZw==';
+    },
+    () => true,
+    vi.fn(),
+    undefined,
+    fps,
+    undefined,
+    encoded,
+  );
+  await vi.advanceTimersByTimeAsync(500);
+  expect(h.track.requestFrame).toHaveBeenCalledOnce();
+  expect(encoded).not.toHaveBeenCalled();
+  const change = () => { changed = true; };
+  return { ...h, stream, change, encoded };
+}
+
+it.each([30, 60])('recovers a lone Mac update at %i fps only while encoding stalls', async (fps) => {
+  const { stream, change, encoded, track } = await isolatedPicture(fps);
+  change();
+  await vi.advanceTimersByTimeAsync(125);
+  expect(encoded).toHaveBeenCalledWith(track);
+  expect(track.requestFrame.mock.calls.length).toBeGreaterThan(2);
+  encoded.mockResolvedValue(2);
+  const requests = track.requestFrame.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(track.requestFrame).toHaveBeenCalledTimes(requests);
+  expect(createImageBitmap).toHaveBeenCalledTimes(2);
+  stream.stop();
+});
+
+it('does not resend a Mac update that was encoded on its first attempt', async () => {
+  const { stream, change, encoded, track } = await isolatedPicture(60);
+  encoded.mockResolvedValueOnce(7).mockResolvedValue(8);
+  change();
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(encoded).toHaveBeenCalledTimes(2);
+  expect(track.requestFrame).toHaveBeenCalledTimes(2);
+  stream.stop();
+});
+
+it('bounds retries for a suppressed Mac update and leaves other platforms unchanged', async () => {
+  const mac = await isolatedPicture(60);
+  mac.change();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(mac.track.requestFrame).toHaveBeenCalledTimes(8);
+  mac.stream.stop();
+  const other = await isolatedPicture(60, 'Win32');
+  other.change();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(other.encoded).not.toHaveBeenCalled();
+  expect(other.track.requestFrame).toHaveBeenCalledTimes(2);
+  other.stream.stop();
+});
+
+it.each(['hold', 'clear', 'pause', 'stop', 'replace'] as const)(
+  'discards a pending Mac encoder check on %s',
+  async (action) => {
+    const { stream, change, encoded, track } = await isolatedPicture(60);
+    let finish!: (frames: number) => void;
+    encoded.mockResolvedValueOnce(1).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = resolve;
+    }));
+    change();
+    await vi.advanceTimersByTimeAsync(78);
+    expect(encoded).toHaveBeenCalledTimes(2);
+    if (action === 'pause') stream.setPaused(true);
+    else if (action === 'replace') {
+      encoded.mockResolvedValueOnce(1).mockResolvedValue(2);
+      change();
+      await vi.advanceTimersByTimeAsync(18);
+      expect(track.requestFrame).toHaveBeenCalledTimes(3);
+    } else stream[action]();
+    const requests = track.requestFrame.mock.calls.length;
+    finish(1);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(track.requestFrame).toHaveBeenCalledTimes(requests);
+    stream.stop();
+  },
+);
+
 it('only repaints a still canvas on transport feedback and requires a real first picture', async () => {
   const h = setup();
   const same = { unchanged: true, cursor: null } as const;

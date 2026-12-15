@@ -603,6 +603,21 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               ? fps
               : 15,
             command.settings ? onMotion : undefined,
+            async (track) => {
+              const rtc = peer;
+              if (current !== generation || rtc?.connectionState !== 'connected' || viewerHidden)
+                return undefined;
+              const sender = rtc.getSenders().find((item) => item.track === track);
+              if (!sender?.getStats) return undefined;
+              const stats = await sender.getStats();
+              if (current !== generation || rtc !== peer || sender.track !== track || viewerHidden ||
+                  rtc.connectionState !== 'connected') return undefined;
+              for (const stat of stats.values()) {
+                if (stat.type === 'outbound-rtp' && stat.kind === 'video' &&
+                    Number.isFinite(stat.framesEncoded)) return stat.framesEncoded as number;
+              }
+              return undefined;
+            },
           );
           if (current !== generation) {
             result.stop();
