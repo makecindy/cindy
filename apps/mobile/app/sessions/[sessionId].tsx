@@ -2511,6 +2511,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     remoteSessionStore.subscribe,
     () => remoteSessionStore.getSessionLiveActivity(sessionId)?.attention === true,
   );
+  const manualUnreadHeld = useSyncExternalStore(
+    remoteSessionStore.subscribe,
+    () => remoteSessionStore.isManualUnreadHeld?.(sessionId, deviceId) === true,
+  );
   const companionChat = useHostManagedSession(
     JSON.stringify([auth.accountGeneration, deviceId, sessionId]),
     companionResource?.ref.kind === 'bot' ? { source: 'bot' } : currentSession,
@@ -2577,8 +2581,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [appStateActive, completedRunId, deviceId, maker, remoteHistoryAvailable, sessionId]));
   useFocusEffect(
     useCallback(() => {
+      if (!deviceId || !sessionId) return undefined;
+      return remoteSessionStore.registerViewedSession?.(sessionId, deviceId);
+    }, [deviceId, sessionId]),
+  );
+  useFocusEffect(
+    useCallback(() => {
       if (!appStateActive || !deviceId || !sessionId || !hasRenderedMessages) return undefined;
       if (readAckSyncedKey !== `${sessionId}:${connectionEpoch}`) return undefined;
+      if (manualUnreadHeld || remoteSessionStore.isManualUnreadHeld?.(sessionId, deviceId)) return undefined;
       const ackKey = `${deviceId}:${sessionId}:${connectionEpoch}`;
       if (!liveAttention && lastAckKeyRef.current === ackKey) return undefined;
       const owner = getMobileAuthOwner();
@@ -2587,6 +2598,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (permanent?.key === ackKey && permanent.epoch === incomingEpoch && isMobileAuthOwnerCurrent(permanent.owner)) return undefined;
       const timer = setTimeout(() => {
         if (!isMobileAuthOwnerCurrent(owner)) return;
+        if (remoteSessionStore.isManualUnreadHeld?.(sessionId, deviceId)) return;
         const gateGenAtFire = readAckGateGenRef.current;
         lastAckKeyRef.current = ackKey;
         const liveActivityAtAck = remoteSessionStore.getSessionLiveActivity(sessionId, deviceId);
@@ -2633,7 +2645,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           });
       }, SESSION_READ_ACK_DWELL_MS);
       return () => clearTimeout(timer);
-    }, [appStateActive, connectionEpoch, deviceId, hasRenderedMessages, liveAttention, maker, readAckSyncedKey, sessionId]),
+    }, [appStateActive, connectionEpoch, deviceId, hasRenderedMessages, liveAttention, maker, manualUnreadHeld, readAckSyncedKey, sessionId]),
   );
   const activePendingInteraction = useMemo(() => {
     return selectPendingInteractionByRequestId(pending, pendingInteractionActiveRequestId);

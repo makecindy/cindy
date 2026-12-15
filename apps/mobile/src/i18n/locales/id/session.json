@@ -640,6 +640,8 @@
     "copyLinkAction": "Salin tautan tugas",
     "unpin": "Lepas sematan",
     "pin": "Sematkan",
+    "markAsUnread": "Tandai belum dibaca",
+    "markUnreadUnsupported": "Perbarui Cindy di komputer yang terhubung untuk menandai tugas belum dibaca.",
     "restore": "Batalkan arsip",
     "archive": "Arsipkan",
     "deleteAction": "Hapus tugas",

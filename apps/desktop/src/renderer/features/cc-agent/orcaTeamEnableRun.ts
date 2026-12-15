@@ -10,7 +10,8 @@ import { removeAppendedDraftMembers, workerTeamAppendDraftScope } from './worker
 import type { TFunction } from 'i18next';
 import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
-import { formatWorkerModelName } from './workerModelName';
+import { formatWorkerModelName, selectedWorkerModelId } from './workerModelName';
+import type { WorkerInfo } from './hooks/workerProjectionStore';
 
 export interface TeamEnableMember extends OrcaQueuedMember {
   readonly displayName: string;
@@ -19,7 +20,8 @@ export interface TeamEnableMember extends OrcaQueuedMember {
   readonly pluginEngineName?: string;
 }
 
-export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCreationQueueSnapshot, t: TFunction) {
+export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCreationQueueSnapshot, t: TFunction, workers: readonly WorkerInfo[]) {
+  const workersById = new Map(workers.map(worker => [worker.workerId, worker]));
   const createdWorkers = new Set<string>();
   const planned = run.members.map(({ id, form, botName }, index) => {
     const { label, progress } = snapshot.members[index];
@@ -42,10 +44,21 @@ export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCre
     ?? run.appendTeam?.occupiedLabels ?? [];
   const { names, existingNames } = planWorkerTeamNames(planned, existing, occupiedLabels, t);
   return {
-    members: run.members.map(({ form, modelLabel }, index) => ({
-      name: names[index],
-      model: formatWorkerModelName(form.model, modelLabel),
-    })),
+    members: run.members.map(({ form, modelLabel }, index) => {
+      const { progress } = snapshot.members[index];
+      const worker = form.modelGroup && progress.status === 'created' ? workersById.get(progress.workerId) : undefined;
+      const selectedModelId = selectedWorkerModelId(form.model, form.modelGroup);
+      const modelId = worker?.model || selectedModelId;
+      return {
+        name: names[index],
+        model: formatWorkerModelName({
+          modelId,
+          modelName: modelId === selectedModelId && selectedModelId ? modelLabel : undefined,
+          pluginModelName: form.agent === 'acp' ? form.model : undefined,
+          routeName: worker?.modelGroupRouteName ?? modelLabel,
+        }),
+      };
+    }),
     existingNames,
   };
 }

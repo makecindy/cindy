@@ -644,6 +644,8 @@
     "copyLinkAction": "Copiar ligação da tarefa",
     "unpin": "Desafixar",
     "pin": "Fixar",
+    "markAsUnread": "Marcar como não lida",
+    "markUnreadUnsupported": "Atualize o Cindy no computador ligado para marcar tarefas como não lidas.",
     "restore": "Desarquivar",
     "archive": "Arquivar",
     "deleteAction": "Eliminar tarefa",

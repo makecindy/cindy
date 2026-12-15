@@ -43,7 +43,6 @@ import {
 } from './multibox';
 import {
   applyWorktreeSparseProfile,
-  checkoutSparseWorktree,
   listWorktreeSparseProfiles,
   resolveWorktreeSparseProfile,
   type ResolvedWorktreeSparseProfile,
@@ -1870,7 +1869,14 @@ async function createWorktreeInner(
                   () => { snap.checkoutIncomplete = false; },
                 );
               } else if (sparse) {
-                await checkoutSparseWorktree(worktreePath, gitOptions, () => { snap.checkoutIncomplete = false; });
+                const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, gitOptions);
+                const head = stdout.trim();
+                await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, {
+                  ...gitOptions,
+                  enableLongPaths: true,
+                });
+                snap.checkoutIncomplete = false;
+                await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, gitOptions);
               } else {
                 await checkoutRemainingPaths(worktreePath, gitOptions);
                 snap.checkoutIncomplete = false;
