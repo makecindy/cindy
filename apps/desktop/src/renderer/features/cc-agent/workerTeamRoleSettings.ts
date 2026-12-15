@@ -1,7 +1,7 @@
 import { normalizeOrcaWorkerRole } from '@cindy/maker-shared/orca-team';
 import type { WorkerDraftValues } from './workerFormDraft';
 
-export type TeamRoleEdit = 'model' | 'effort' | 'fast' | 'permission' | 'task';
+export type TeamRoleEdit = 'model' | 'effort' | 'fast' | 'permission';
 type ModelSettings = Pick<WorkerDraftValues,
   'agent' | 'model' | 'effort' | 'fast' | 'providerSource' | 'agentDeviceId' |
   'pluginEngine' | 'pluginEngineOrigin' | 'modelGroup' | 'modelGroupOrigin' |
@@ -10,12 +10,9 @@ type ModelSettings = Pick<WorkerDraftValues,
 interface RoleSettings {
   models?: ReadonlyMap<string, Partial<ModelSettings>>;
   permission?: WorkerDraftValues['selectedWorkerPermissionMode'];
-  task?: string;
 }
 
 export type TeamRoleSettings = ReadonlyMap<string, RoleSettings>;
-
-const inheritTeamRoleTask = false;
 
 export function workerModelSnapshot({
   agent, model, effort, fast, providerSource, agentDeviceId, modelGroup, modelGroupOrigin,
@@ -31,13 +28,11 @@ export function rememberTeamRoleEdit(
   settings: TeamRoleSettings | undefined, draft: WorkerDraftValues, computer: string, edit: TeamRoleEdit,
 ): TeamRoleSettings | undefined {
   const role = !draft.selectedBotKey && normalizeOrcaWorkerRole(draft.selectedRole ?? draft.customRole);
-  if (!role || !role.ok || (edit === 'task' && (!inheritTeamRoleTask || !draft.initialTaskEdited))) return settings;
+  if (!role || !role.ok) return settings;
   const previous = settings?.get(role.value) ?? {};
   const next = new Map(settings);
   if (edit === 'permission') {
     next.set(role.value, { ...previous, permission: draft.permissionChosen ? draft.selectedWorkerPermissionMode : undefined });
-  } else if (edit === 'task') {
-    next.set(role.value, { ...previous, task: draft.initialTask });
   } else {
     const models = new Map(previous.models);
     const priorModel = models.get(computer);
@@ -68,6 +63,5 @@ export function teamRoleDraftDefaults(
     ...(permissionSupported && values?.permission !== undefined ? {
       permissionChosen: true, selectedWorkerPermissionMode: values.permission, restorePermissionDefault: false,
     } : {}),
-    ...(values?.task !== undefined ? { initialTask: values.task, initialTaskEdited: true } : {}),
   };
 }

@@ -2546,7 +2546,6 @@ function CreateWorkerPopoverForm({
         moreSettings={moreSettingsField}
         feedback={workerFeedback}
         companionLaunchContext={companionLaunchContext}
-        onTaskEdited={() => rememberRoleEdit('task')}
         suggestedTask={draft.selectedBotKey ? undefined : defaultTaskFor(activeRole, rolePrefs, true)}
       />
     )}

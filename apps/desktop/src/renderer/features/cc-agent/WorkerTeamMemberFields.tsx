@@ -26,18 +26,14 @@ interface WorkerTeamMemberFieldsProps extends WorkerTeamEditorProps {
   feedback?: WorkerFormFieldsProps['feedback'];
   companionLaunchContext?: NonNullable<WorkerFormFieldsProps['task']>['companionLaunchContext'];
   suggestedTask?: string;
-  onTaskEdited?: () => void;
 }
 
 export function WorkerTeamMemberFields({
-  member, onChange, voiceRef, settlingVoice, identity, permission, model, moreSettings, feedback, companionLaunchContext, suggestedTask, onTaskEdited,
+  member, onChange, voiceRef, settlingVoice, identity, permission, model, moreSettings, feedback, companionLaunchContext, suggestedTask,
 }: WorkerTeamMemberFieldsProps) {
   const { t } = useTranslation();
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
-  const onTaskChange = (initialTask: string) => {
-    onChange((current) => ({ ...current, initialTask, initialTaskEdited: true }));
-    onTaskEdited?.();
-  };
+  const onTaskChange = (initialTask: string) => onChange((current) => ({ ...current, initialTask, initialTaskEdited: true }));
   const taskVoice = useFieldVoiceInput({
     draftKey: member.id,
     inputRef: taskInputRef,
@@ -85,7 +81,6 @@ export function WorkerTeamMemberFields({
                   initialTaskEdited: true,
                 };
               });
-              onTaskEdited?.();
               taskInputRef.current?.focus();
             }}
           >

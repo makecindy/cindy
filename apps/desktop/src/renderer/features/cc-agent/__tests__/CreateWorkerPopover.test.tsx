@@ -1292,7 +1292,6 @@ describe('CreateWorkerPopover', () => {
     const scope = newTaskWorkerTeamDraftScope(getDataOwnerGeneration(), owner)!;
     const remembered = readWorkerTeamDraftMemory(scope).roleSettings?.get(role);
     expect(remembered?.models?.size).toBe(1);
-    expect(remembered?.task).toBeUndefined();
     expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory[role]).toBeUndefined();
     const send = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
     await waitFor(() => expect(send.disabled).toBe(false));
@@ -1301,6 +1300,7 @@ describe('CreateWorkerPopover', () => {
       pickedModel.id, pickedModel.id, localModel.id, remoteModel.id,
     ]);
     expect(submit.mock.calls[0][0].slice(0, 2).map(member => member.form.effort)).toEqual(['low', 'medium']);
+    expect(submit.mock.calls[0][0].slice(0, 2).map(member => member.form.initialTask)).toEqual(['First member only', '']);
     for (const member of submit.mock.calls[0][0]) expect(member.form).not.toHaveProperty('pendingModelMemoryEdits');
     expect(getProviderModelEffort('codex', 'xd', pickedModel.id)).toBeUndefined();
     await finish();
