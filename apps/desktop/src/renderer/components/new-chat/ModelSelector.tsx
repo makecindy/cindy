@@ -137,6 +137,7 @@ import {
   resolvePluginEngineEffort,
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
+import { parsePluginEngineProviderId } from '../../../shared/pluginEngineProviderId';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import { stopWheelPropagation } from '@/lib/stopWheelPropagation';
 import type { ProviderGroupUsageOf, ProviderUsageScope } from './useProviderWeeklyQuota';
@@ -4133,6 +4134,8 @@ export function ModelSelector({
   const openRef = useRef(false);
   const sshCodexRefresh = sshCodex?.refresh;
   const pluginEngineSessionActive = !!pluginEngineSession && !pluginEngines;
+  const localByokPluginSession = !pluginEngineSession?.agentDeviceId
+    && parsePluginEngineProviderId(pluginEngineSession?.providerId)?.hostProviderId?.startsWith('byok-') === true;
   const [keepOpenForAgentSwitch, setKeepOpenForAgentSwitch] = useState(false);
   const dismissGenerationRef = useRef(0);
   useProviderShareQuotaViewing(open || keepOpenForAgentSwitch);
@@ -4212,6 +4215,8 @@ export function ModelSelector({
         discovery.begin(() =>
           window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open'),
         );
+      } else if (nextOpen && !wasOpen && !deviceId && !providersOverride && localByokPluginSession) {
+        void window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open').catch(() => undefined);
       }
       if (!nextOpen) {
         discovery.reset();
@@ -4220,7 +4225,7 @@ export function ModelSelector({
       setOpen(nextOpen);
     },
     [deviceId, disabled, discovery, resetDiscoveryPresentation, providersOverride, providersOverrideState, sshCodexRefresh,
-      pluginEngineSessionActive],
+      pluginEngineSessionActive, localByokPluginSession],
   );
 
   const consumedOpenRequest = useRef(0);
