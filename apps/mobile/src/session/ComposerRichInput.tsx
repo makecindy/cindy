@@ -8,6 +8,7 @@ import * as Clipboard from 'expo-clipboard';
 import {
   normalizeComposerDocument,
   composerDocumentProjectedText,
+  composerDocumentsEqual,
   composerCaretPosition,
   composerSelectionOffset,
   parseStoredComposerDocument,
@@ -31,6 +32,7 @@ import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 
 export interface ComposerRichInputHandle {
   flushDocument?(isCurrent?: () => boolean): Promise<ComposerDocument>;
+  detachDraftForSend?(expected: ComposerDocument): Promise<boolean>;
   getSelection(draft: string): ComposerSelection;
   rememberSelection(draft: string, selection: { start: number; end: number }): void;
   applyDocumentAndSetSelectionToEnd(document: ComposerDocument): void;
@@ -124,6 +126,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       startedAt: number;
       documentId: number;
       isCurrent?: () => boolean;
+      detach?: boolean;
       resolve(document: ComposerDocument): void;
       reject(error: Error): void;
       timer: ReturnType<typeof setTimeout>;
@@ -223,16 +226,35 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
 
     useEffect(() => {
       if (!forwardedRef) return undefined;
+      const requestSnapshot = (
+        injectSnapshot: (requestId: number) => void,
+        isCurrent?: () => boolean,
+        detach?: boolean,
+      ): Promise<ComposerDocument> => {
+        if (!readyRef.current || disposedRef.current) return Promise.reject(new Error('COMPOSER_SNAPSHOT_UNAVAILABLE'));
+        rejectSnapshot();
+        return new Promise<ComposerDocument>((resolve, reject) => {
+          const requestId = ++snapshotSequenceRef.current;
+          pendingSnapshotRef.current = { requestId, startedAt: Date.now(), documentId: webDocumentRef.current.id, isCurrent,
+            detach, resolve, reject, timer: setTimeout(rejectSnapshot, 3000) };
+          injectSnapshot(requestId);
+        });
+      };
       const handle: ComposerRichInputHandle = {
-        flushDocument: (isCurrent) => {
-          if (!readyRef.current || disposedRef.current) return Promise.reject(new Error('COMPOSER_SNAPSHOT_UNAVAILABLE'));
-          rejectSnapshot();
-          return new Promise<ComposerDocument>((resolve, reject) => {
-            const requestId = ++snapshotSequenceRef.current;
-            pendingSnapshotRef.current = { requestId, startedAt: Date.now(), documentId: webDocumentRef.current.id, isCurrent,
-              resolve, reject, timer: setTimeout(rejectSnapshot, 3000) };
-            inject(`window.cindyComposer.snapshot(${requestId});`);
-          });
+        flushDocument: (isCurrent) => requestSnapshot(
+          requestId => inject(`window.cindyComposer.snapshot(${requestId});`), isCurrent,
+        ),
+        detachDraftForSend: async (expected) => {
+          if (!composerDocumentsEqual(expected, webDocumentRef.current.document)) return false;
+          try {
+            await requestSnapshot(
+              requestId => inject(`window.cindyComposer.detachDraftForSend(${requestId}, ${JSON.stringify(expected)});`),
+              undefined, true,
+            );
+            return true;
+          } catch {
+            return false;
+          }
         },
         getSelection: (draft) => {
           const saved = selectionRef.current;
@@ -427,7 +449,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         if (message.type !== 'change') {
           if (!pending) return;
           if (message.type === 'snapshot' && pending.requestId !== message.requestId) return;
-          if (message.type === 'hidden-snapshot' && (message.capturedAt < pending.startedAt
+          if (message.type === 'hidden-snapshot' && (pending.detach || message.capturedAt < pending.startedAt
             || message.documentId !== pending.documentId)) return;
           if (pending.isCurrent?.() === false) { rejectSnapshot(); return; }
           if (message.pendingPaste || message.documentId !== pending.documentId) { rejectSnapshot(); return; }

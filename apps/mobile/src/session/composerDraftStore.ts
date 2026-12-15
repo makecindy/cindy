@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { composerDocumentsEqual, parseStoredComposerDocument, composerDocumentProjectedText, type ComposerDocument } from '@/session/composerDocument';
+import { composerDocumentsEqual, parseStoredComposerDocument, composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, type ComposerDocument } from '@/session/composerDocument';
 
 const STORAGE_KEY_PREFIX = 'xdt.mobileComposerDraft.v1';
 const DOCUMENT_STORAGE_KEY_PREFIX = 'xdt.mobileComposerDocument.v1';
@@ -12,6 +12,37 @@ const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingDocumentPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingStorageOperations = new Map<string, Promise<void>>();
 const documentDrafts = new Map<string, ComposerDocument>();
+const draftSends = new Map<string, { clientId: string; before?: ComposerDocument }>();
+
+export function beginComposerDraftSend(sessionId: string, clientId: string, before: ComposerDocument): void {
+  const id = normalizeSessionId(sessionId);
+  if (id) draftSends.set(id, { clientId, before });
+}
+
+export function finishComposerDraftSend(sessionId: string, clientId: string): void {
+  const id = normalizeSessionId(sessionId);
+  if (draftSends.get(id)?.clientId !== clientId) return;
+  draftSends.set(id, { clientId });
+  saveComposerDocumentDraft(id, documentDrafts.get(id) ?? emptyComposerDocument());
+}
+
+function serializeDraftDocument(sessionId: string, document: ComposerDocument): string {
+  const pendingSend = draftSends.get(sessionId);
+  return JSON.stringify(pendingSend ? { ...document, pendingSend } : document);
+}
+
+function parseDraftDocument(raw: string): {
+  document: ComposerDocument;
+  pendingSend?: { clientId: string; before?: ComposerDocument };
+} | null {
+  const value = JSON.parse(raw);
+  const document = parseStoredComposerDocument(value);
+  if (!document) return null;
+  const pending = value.pendingSend;
+  if (typeof pending?.clientId !== 'string') return { document };
+  const before = parseStoredComposerDocument(pending.before);
+  return { document, pendingSend: { clientId: pending.clientId, ...(before ? { before } : {}) } };
+}
 
 function trimMapCache<K, V>(map: Map<K, V>, protectedKeys?: ReadonlyMap<K, unknown>): void {
   if (map.size <= MAX_CACHED_DRAFTS) return;
@@ -56,7 +87,7 @@ export function saveComposerDocumentDraft(sessionId: string, document: ComposerD
   const normalizedSessionId = normalizeSessionId(sessionId);
   if (!normalizedSessionId) return;
   const key = documentStorageKeyForSession(normalizedSessionId);
-  if (document.nodes.length === 0) {
+  if (document.nodes.length === 0 && !draftSends.has(normalizedSessionId)) {
     cancelPendingDocumentPersist(normalizedSessionId);
     documentDrafts.delete(normalizedSessionId);
     clearedDocumentDrafts.add(normalizedSessionId);
@@ -89,10 +120,19 @@ export async function readComposerDocumentDraft(sessionId: string): Promise<Comp
   if (clearedDocumentDrafts.has(normalizedSessionId)) return null;
   if (!stored) return null;
   try {
-    const parsed = parseStoredComposerDocument(JSON.parse(stored));
+    const parsed = parseDraftDocument(stored);
     if (!parsed) return null;
-    documentDrafts.set(normalizedSessionId, parsed);
-    return parsed;
+    const before = parsed.pendingSend?.before;
+    const document = before ? normalizeComposerDocument({
+      version: 1,
+      nodes: [
+        ...before.nodes,
+        ...(parsed.document.nodes.length ? [{ type: 'text' as const, text: '\n\n' }] : []),
+        ...parsed.document.nodes,
+      ],
+    }) : parsed.document;
+    documentDrafts.set(normalizedSessionId, document);
+    return document;
   } catch {
     return null;
   }
@@ -137,6 +177,7 @@ export function clearComposerDraft(sessionId: string): void {
   clearedDrafts.add(normalizedSessionId);
   documentDrafts.delete(normalizedSessionId);
   clearedDocumentDrafts.add(normalizedSessionId);
+  draftSends.delete(normalizedSessionId);
   enqueueStorageOperation(normalizedSessionId, () => AsyncStorage.multiRemove([
     storageKeyForSession(normalizedSessionId),
     documentStorageKeyForSession(normalizedSessionId),
@@ -148,6 +189,7 @@ export async function clearComposerDrafts(): Promise<void> {
   cancelAllPendingDocumentPersists();
   drafts.clear();
   documentDrafts.clear();
+  draftSends.clear();
   clearedDrafts.clear();
   clearedDocumentDrafts.clear();
   await drainPendingStorageOperations();
@@ -195,7 +237,7 @@ export async function flushComposerDraftWrites(sessionId?: string): Promise<void
         pendingSessionId,
         documentStorageKeyForSession(pendingSessionId),
         document,
-        JSON.stringify(document),
+        serializeDraftDocument(pendingSessionId, document),
       );
     }),
   ]);
@@ -206,6 +248,7 @@ export async function reconcileCommittedComposerDraft(
   sessionId: string,
   handoff: { before: ComposerDocument; after: ComposerDocument },
   guard: () => void,
+  clientId?: string,
 ): Promise<void> {
   const id = normalizeSessionId(sessionId);
   guard();
@@ -218,9 +261,24 @@ export async function reconcileCommittedComposerDraft(
     guard();
     const raw = persisted.get(documentKey);
     const text = persisted.get(textKey);
-    const stored = raw ? parseStoredComposerDocument(JSON.parse(raw)) : null;
-    if (raw && !stored) throw new Error('COMPOSER_DRAFT_INVALID');
+    const parsed = raw ? parseDraftDocument(raw) : null;
+    if (raw && !parsed) throw new Error('COMPOSER_DRAFT_INVALID');
+    const stored = parsed?.document;
     const memory = documentDrafts.get(id);
+    const pendingSend = draftSends.get(id) ?? parsed?.pendingSend;
+    if (pendingSend?.before && pendingSend.clientId !== clientId) return;
+    if (clientId && pendingSend) {
+      if (pendingSend.clientId !== clientId) return;
+      const next = memory ?? stored ?? handoff.after;
+      const done = { clientId };
+      draftSends.set(id, done);
+      await AsyncStorage.multiSet([
+        [documentKey, JSON.stringify({ ...next, pendingSend: done })],
+        [textKey, composerDocumentProjectedText(next)],
+      ]);
+      guard();
+      return;
+    }
     const next = memory && !composerDocumentsEqual(memory, handoff.before)
       ? memory : stored && !composerDocumentsEqual(stored, handoff.before)
         ? stored : handoff.after;
@@ -277,7 +335,7 @@ function scheduleDocumentPersist(
   const timer = setTimeout(() => {
     pendingDocumentPersistTimers.delete(normalizedSessionId);
     if (clearedDocumentDrafts.has(normalizedSessionId) || documentDrafts.get(normalizedSessionId) !== document) return;
-    void persistDocumentIfCurrent(normalizedSessionId, key, document, JSON.stringify(document));
+    void persistDocumentIfCurrent(normalizedSessionId, key, document, serializeDraftDocument(normalizedSessionId, document));
   }, PERSIST_DEBOUNCE_MS);
   pendingDocumentPersistTimers.set(normalizedSessionId, timer);
 }

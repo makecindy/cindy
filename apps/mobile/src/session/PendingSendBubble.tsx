@@ -288,6 +288,9 @@ export function PendingSendBubble({
   onOpenImage?: (payload: MessagePayload) => void;
 }) {
   const styles = usePendingReadingStyles();
+  useLayoutEffect(() => {
+    return () => cancelAnimationFrame(frame);
+  }, [item.clientId]);
   const { colors, mode } = useTheme();
   const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
   const { t } = useTranslation();
@@ -382,6 +385,7 @@ export function PendingSendBubble({
   const statusLabel = item.historyConfirmation
     ? `${bubbleLabel} · ${t('message.queue.deliveryUnconfirmed')}`
     : failed ? t('message.queue.sendFailedMessage', { text: bubbleLabel })
+    : item.phase === 'saving' ? `${bubbleLabel} · ${t('message.queue.savingLocally')}`
     : item.waitingFor === 'previous'
       ? `${bubbleLabel} · ${t('message.queue.waitingForPrevious')}`
     : waiting || item.waitingForRemoteAccount
@@ -644,6 +648,8 @@ export function PendingSendBubble({
               ? t('message.queue.withSource', { source: item.source.label, message: statusLabel })
               : statusLabel} />
           </CompanionFadeIn>
+        ) : item.phase === 'saving' ? (
+          <Text style={styles.statusText}>{t('message.queue.savingLocally')}</Text>
         ) : pendingText && statusShown ? (
           <CompanionFadeIn distance={0} duration={motionDuration.fast} play={statusShown === 'revealed'}>
           <View style={styles.statusActions}>

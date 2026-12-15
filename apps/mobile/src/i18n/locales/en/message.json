@@ -398,6 +398,7 @@
     "annotateImageUnavailable": "Annotate image (unavailable)"
   },
   "queue": {
+    "savingLocally": "Saving…",
     "continueSystemInstruction": "Continue the unfinished session (system instruction)",
     "systemInstruction": "System instruction",
     "withSource": "{{source}}: {{message}}",

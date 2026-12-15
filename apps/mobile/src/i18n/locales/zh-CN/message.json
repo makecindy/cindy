@@ -398,6 +398,7 @@
     "annotateImageUnavailable": "标注图片（暂不可用）"
   },
   "queue": {
+    "savingLocally": "正在保存…",
     "continueSystemInstruction": "继续未完成的任务（系统指令）",
     "systemInstruction": "系统指令",
     "withSource": "{{source}}：{{message}}",

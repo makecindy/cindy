@@ -219,6 +219,7 @@ describe('mobile composer rich input HTML', () => {
       const composer = (window as unknown as { cindyComposer: {
         applyDocument(value: unknown, focus: boolean, caret: unknown, id: number): void;
         snapshot(id: number): void;
+        detachDraftForSend(id: number, expected: unknown): void;
       } }).cindyComposer;
       const root = window.document.getElementById('editor')!;
       const draft = { version: 1, nodes: [
@@ -286,6 +287,15 @@ describe('mobile composer rich input HTML', () => {
       select(root.lastChild!, 1);
       expect(messages).toEqual([{ type: 'selection', documentId: 8,
         before: { textLength: 3, atomCount: 1 }, through: { textLength: 3, atomCount: 1 } }]);
+
+      const first = textComposerDocument('message A');
+      const replacement = textComposerDocument('message B');
+      composer.applyDocument(replacement, false, null, 9);
+      composer.detachDraftForSend(43, first);
+      expect(messages.at(-1)).toMatchObject({ requestId: 43, pendingPaste: true, document: replacement });
+      composer.detachDraftForSend(44, replacement);
+      expect(messages.at(-1)).toMatchObject({ requestId: 44, pendingPaste: false,
+        document: textComposerDocument('') });
     } finally {
       window.close();
       frame.remove();

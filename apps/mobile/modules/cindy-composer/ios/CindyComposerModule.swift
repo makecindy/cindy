@@ -7,6 +7,7 @@ public class CindyComposerModule: Module {
     Constant("available") { true }
     Constant("keyboardRecovery") { true }
     Constant("hardwareSubmit") { true }
+    Constant("detachDraftForSend") { true }
     View(CindyComposerView.self) {
       Events("onDocumentChange", "onSelectionChange", "onFocusChange", "onContentHeight", "onScrollEdge", "onPasteText", "onPasteImages")
       Prop("document") { (view: CindyComposerView, value: [String: Any]) in view.apply(value) }
@@ -31,6 +32,9 @@ public class CindyComposerModule: Module {
         view.revealCaret()
         if focus { view.focus() }
         view.emitSelection()
+      }
+      AsyncFunction("detachDraftForSend") { (view: CindyComposerView, value: [String: Any]) in
+        view.detachDraftForSend(value)
       }
       AsyncFunction("resolveLink") { (view: CindyComposerView, href: String, semantic: [String: Any]) in view.resolveLink(href, semantic: semantic) }
       AsyncFunction("insertNodes") { (view: CindyComposerView, nodes: [[String: Any]], revision: Int, start: Int, length: Int) in
@@ -412,6 +416,20 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     measure()
     if value["caret"] is Int { revealCaret() }
     return true
+  }
+  func detachDraftForSend(_ value: [String: Any]) -> Int? {
+    guard (value["ack"] as? Int) == revision,
+          let nodes = value["nodes"] as? [[String: Any]],
+          NSArray(array: documentNodes()).isEqual(to: nodes.compactMap { $0["node"] as? [String: Any] }) else { return nil }
+    deferred = nil
+    applying = true
+    editor.unmarkText()
+    applying = false
+    guard editor.markedTextRange == nil else { return nil }
+    revision += 1
+    guard apply(["ack": revision, "nodes": [[String: Any]](), "caret": 0]) else { return nil }
+    onDocumentChange(["document": ["version": 1, "nodes": documentNodes()], "revision": revision])
+    return revision
   }
   func resolveLink(_ href: String, semantic: [String: Any]) {
     guard editor.markedTextRange == nil else { return }

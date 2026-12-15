@@ -544,6 +544,8 @@ import { useComposerHoldToTalk, type ComposerHoldToTalkOptions } from '@/session
 import { useVoiceDraftTapToStop } from '@/session/voiceDraftTapToStop';
 import { composerBottomContentPadding, composerGeometry } from '@/session/composerGeometry';
 import {
+  beginComposerDraftSend,
+  finishComposerDraftSend,
   clearComposerDraft,
   flushComposerDraftWrites,
   readComposerDocumentDraft,
@@ -766,6 +768,7 @@ import {
   recoverOutboxItemsToComposerDraft,
   shouldHoldOutboxDispatchForConnection,
   type MobileOutboxConnectionState,
+  type MobileOutboxDisplayItem,
   type MobileOutboxItem,
   type MobileRecoverableDraftItem,
 } from '@/session/sessionOutbox';
@@ -1919,6 +1922,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const taskOutboxRecords = useMemo(() => durableOutboxRecords
     .filter((r) => r.deviceId === deviceId && r.item.sessionId === sessionId && r.accountId === getMobileAuthOwner().accountKey),
     [durableOutboxRecords, deviceId, sessionId]);
+  const localOutboxSaves = useSyncExternalStore(mobileDurableOutbox.subscribe, mobileDurableOutbox.getLocalSaves);
+  const taskLocalOutboxSaves = useMemo(() => localOutboxSaves.filter(({ record }) =>
+    record.accountId === outboxOwner.accountKey && record.deviceId === deviceId && record.item.sessionId === sessionId,
+  ), [localOutboxSaves, outboxOwner.accountKey, deviceId, sessionId]);
   const failedCreationRecord = useMemo(
     () => taskOutboxRecords.find((r) => r.state === 'failed' && hasUncreatedHostSession(r) && !isDurableCreationDraft(r)) ?? null,
     [taskOutboxRecords],
@@ -6402,24 +6409,47 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || getNewSessionCreationTask(sessionId) !== null
     );
   };
-  const { retryOutboxItem: retryStoredOutboxItem, removeOutboxItem, deleteConfirmedSession } = usePendingOutboxActions({
+  const { retryOutboxItem: retryStoredOutboxItem, removeOutboxItem: removeStoredOutboxItem, deleteConfirmedSession } = usePendingOutboxActions({
     deviceId, deviceName, sessionId, router, outboxSessionAliveRef,
     setError, setQueueSelectedClientId, t,
     onDeletedUncreatedSession: () => { if (navigation.isFocused()) deferredGoBackOneLevel(); },
   });
   const retryOutboxItem = useCallback((clientId: string) => {
+    const localSave = taskLocalOutboxSaves.find(({ record }) => record.item.clientId === clientId);
+    if (localSave) {
+      if (canUseComposer && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId
+        && localSave.record.accountId === getMobileAuthOwner().accountKey) {
+        setError(null);
+        void mobileDurableOutbox.retryLocalSave(localSave);
+      }
+      return;
+    }
     const task = getNewSessionCreationTask(sessionId);
     const maintenanceRefused = getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
       && record.item.sessionId === sessionId && record.item.clientId === clientId && isMaintenanceDraft(record));
     if (!maintenanceRefused && task?.enteredWithAttachments && task.deviceId === deviceId && task.firstMessageClientId === clientId) {
       retryNewSessionCreation(sessionId);
     } else retryStoredOutboxItem(clientId);
-  }, [sessionId, deviceId, retryStoredOutboxItem]);
+  }, [sessionId, deviceId, retryStoredOutboxItem, taskLocalOutboxSaves, canUseComposer]);
+  const removeOutboxItem = useCallback((clientId: string) => {
+    const localSave = taskLocalOutboxSaves.find(({ record }) => record.item.clientId === clientId);
+    if (!localSave) return removeStoredOutboxItem(clientId);
+    Alert.alert(t('session.outbox.deleteConfirmTitle'), t('session.outbox.deleteConfirmBody'), [
+      { text: t('session.common.cancel'), style: 'cancel' },
+      { text: t('session.common.delete'), style: 'destructive', onPress: () => {
+        if (mobileDurableOutbox.getLocalSaves().includes(localSave) && localSave.error !== null) {
+          finishComposerDraftSend(sessionId, localSave.record.item.clientId);
+          mobileDurableOutbox.dismissLocalSave(localSave.record);
+          setError(null);
+        }
+      } },
+    ]);
+  }, [removeStoredOutboxItem, sessionId, t, taskLocalOutboxSaves]);
   const outboxLeftVersion = useSyncExternalStore(subscribeOutboxLeftInBackground, getOutboxLeftInBackgroundVersion);
   const outboxDisplayItems = useMemo(() => {
     const head = taskOutboxRecords.findIndex((record) => !isDurableOutboxHandedOff(record));
     const entry = creationTask?.enteredWithAttachments && creationTask.deviceId === deviceId ? creationTask : null;
-    const items = taskOutboxRecords.map((record, index) => {
+    const items: MobileOutboxDisplayItem[] = taskOutboxRecords.map((record, index) => {
       const item = outboxItems[index]!;
       const maintenanceDraft = isMaintenanceDraft(record);
       const first = !maintenanceDraft && entry?.firstMessageClientId === item.clientId;
@@ -6449,8 +6479,24 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ...(entry.status === 'create-failed' ? { hideFailureNotice: true } : {}),
         canCancel: false });
     }
+    for (const { record, error } of taskLocalOutboxSaves) {
+      if (items.some((item) => item.clientId === record.item.clientId)) continue;
+      items.push({
+        ...outboxDisplayItem(durableOutboxDisplayItem(record)),
+        failed: error !== null,
+        errorText: error,
+        savingLocally: error === null,
+        canCancel: error !== null,
+        sentAt: record.createdAt,
+        timelineAnchor: record.timelineAnchor,
+        pendingDelivery: false,
+        deliveryAccepted: false,
+        historyConfirmation: undefined,
+        waitingForPrevious: false,
+      });
+    }
     return items;
-  }, [taskOutboxRecords, outboxItems, outboxLeftVersion, creationTask, deviceId]);
+  }, [taskOutboxRecords, outboxItems, outboxLeftVersion, creationTask, deviceId, taskLocalOutboxSaves]);
 
   const takeOutboxForSession = (
     targetSessionId: string, _uploads: 'release-to-tray' | 'cancel',
@@ -6988,6 +7034,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const resourceId = readRouteParam(params.resourceId);
     const resourceRefAtSend = readRouteParam(params.resourceKind) === 'bot' && resourceCollectionId && resourceId
       ? { collectionId: resourceCollectionId, kind: 'bot', id: resourceId } : undefined;
+    if (resourceRefAtSend?.collectionId === 'teammates' && Platform.OS === 'ios'
+      && mobileDurableOutbox.getLocalSaves().some(({ record }) => record.accountId === ownerAtSend.accountKey
+        && record.deviceId === deviceId && record.item.sessionId === sessionId)) {
+      setError(t('message.queue.waitingForPrevious'));
+      return;
+    }
     let visibleDocument: ComposerDocument | undefined;
     const inputAtSend = composerInputRef.current;
     if (!independent && options.documentOverride === undefined && options.draftOverride === undefined && !inputAtSend) {
@@ -7305,6 +7357,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       applyComposerDocument(recovery.document);
       if (voiceDictationAtSend) voiceDictationMarks.mark(voiceDictationScopeAtSend);
     };
+    let detachedTeammateDraft = false;
     let scopeExitDraftRecovered = false;
     const sendScopeStillAlive = () => outboxSessionAliveRef.current === sessionId
       && deviceIdRef.current === deviceId && !cancellationPending();
@@ -7433,6 +7486,32 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             record.uploads.push(await retainOutboxFile(record, item.slotByLocalId[localId]!, source));
           }
           if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
+          if (keepsTeammateComposerFocused) {
+            mobileDurableOutbox.showLocalSave(record);
+            requestMessageListFollowLatest();
+            if (inputAtSend?.detachDraftForSend && !queueEditAtSendStart) {
+              beginComposerDraftSend(sessionId, item.clientId, documentBeforeSend);
+              detachedTeammateDraft = await inputAtSend.detachDraftForSend(documentBeforeSend).catch(() => false);
+              if (!detachedTeammateDraft) {
+                if (isMobileAuthOwnerCurrent(ownerAtSend)) finishComposerDraftSend(sessionId, item.clientId);
+                mobileDurableOutbox.dismissLocalSave(record);
+                if (sendScopeStillAlive()) {
+                  keepScreenForFeedback = true;
+                  setError(t('session.screen.inputSyncFailed'));
+                }
+                return;
+              }
+              record.draftHandoff = {
+                before: documentBeforeSend, after: documentAfterOptimisticClear, detached: true,
+              };
+              if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) {
+                if (isMobileAuthOwnerCurrent(ownerAtSend)) {
+                  mobileDurableOutbox.noteLocalSaveFailure(record, t('session.screen.inputSyncFailed'));
+                }
+                return;
+              }
+            }
+          }
           noteLocalSend(record.item.clientId);
           const activeEarlyBackgroundSend = releaseEarlyBackgroundSend && hasOutboxBackgroundSend(record)
             ? releaseEarlyBackgroundSend : undefined;
@@ -7458,6 +7537,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }
           } catch (error) {
             finishBackgroundSend?.();
+            if (keepsTeammateComposerFocused) {
+              if (detachedTeammateDraft && sendScopeStillAlive() && isMobileAuthOwnerCurrent(ownerAtSend)
+                && composerDocumentsEqual(composerDocumentRef.current, documentAfterOptimisticClear)) {
+                applyComposerDocument(documentBeforeSend);
+                finishComposerDraftSend(sessionId, record.item.clientId);
+                mobileDurableOutbox.dismissLocalSave(record);
+              } else if (!detachedTeammateDraft
+                && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
+                mobileDurableOutbox.dismissLocalSave(record);
+              } else {
+                mobileDurableOutbox.noteLocalSaveFailure(record, formatRemoteError(error));
+              }
+            }
             throw error;
           }
           committed = true;
@@ -7469,14 +7561,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           if (!isMobileAuthOwnerCurrent(ownerAtSend)) return messageAccepted;
           if (!sendScopeStillAlive()) {
             const stored = readComposerDocumentDraftSync(sessionId);
-            if (!independent && stored && composerDocumentsEqual(stored, documentBeforeSend)) {
+            if (!independent && !detachedTeammateDraft && stored
+              && composerDocumentsEqual(stored, documentBeforeSend)) {
               saveComposerDraft(sessionId, '');
               saveComposerDocumentDraft(sessionId, emptyComposerDocument());
               clearQuotes(sessionId);
             }
             return messageAccepted;
           }
-          if (!independent && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
+          if (!independent && !detachedTeammateDraft
+            && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
             applyComposerDocument(documentAfterOptimisticClear);
           }
           rememberSentAttachmentPreviews(record.item.clientId, readyAttachments, (attachment) => {
@@ -7509,7 +7603,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           void maker.setPermissionMode(sessionId, restored).catch(() => undefined);
         }
         if (!independent) voiceDictionaryLearningTrackerRef.current?.flush();
-        requestMessageListFollowLatest();
+        if (!keepsTeammateComposerFocused) requestMessageListFollowLatest();
         } finally {
           handoff?.release(committed);
           if (!committed && record) await removeOutboxFiles(record).catch(() => undefined);

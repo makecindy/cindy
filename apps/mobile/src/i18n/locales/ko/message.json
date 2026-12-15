@@ -398,6 +398,7 @@
     "annotateImageUnavailable": "이미지에 주석 (현재 사용 불가)"
   },
   "queue": {
+    "savingLocally": "저장 중…",
     "continueSystemInstruction": "완료되지 않은 작업 계속(시스템 지시)",
     "systemInstruction": "시스템 지시",
     "withSource": "{{source}}: {{message}}",

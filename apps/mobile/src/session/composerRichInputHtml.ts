@@ -616,6 +616,13 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
       const pendingPaste = Array.from(pasteMarkers.values()).some(({ marker }) => root.contains(marker));
       post({ type: 'snapshot', requestId, documentId, document: readDocument(), pendingPaste });
     },
+    detachDraftForSend(requestId, expected) {
+      const document = readDocument();
+      const blocked = composing || Array.from(pasteMarkers.values()).some(({ marker }) => root.contains(marker))
+        || JSON.stringify(expected) !== JSON.stringify(document);
+      if (!blocked) render({ version: 1, nodes: [] }, false);
+      post({ type: 'snapshot', requestId, documentId, document: readDocument(), pendingPaste: blocked });
+    },
     applyDocument(value, focusAfter, caret, nextDocumentId) {
       if (Number.isSafeInteger(nextDocumentId)) documentId = nextDocumentId;
       render(value, focusAfter === true && !caret);

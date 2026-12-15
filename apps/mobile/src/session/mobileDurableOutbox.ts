@@ -29,7 +29,9 @@ export const mobileDurableOutbox = createDurableOutbox(outboxStorage, async (rec
       throw new Error('OUTBOX_OWNER_CHANGED');
     }
   };
-  await reconcileCommittedComposerDraft(record.item.sessionId, record.draftHandoff, check);
+  await reconcileCommittedComposerDraft(
+    record.item.sessionId, record.draftHandoff, check, record.draftHandoff.detached ? record.item.clientId : undefined,
+  );
 });
 
 export async function suspendCreationDraftForCleanup(record: { sessionId: string; deviceId: string }): Promise<void> {

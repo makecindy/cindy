@@ -52,6 +52,33 @@ describe('composerDraftStore', () => {
     await reconcileCommittedComposerDraft('s1', { before, after: emptyComposerDocument() }, () => {});
     expect(store.get(__testing.storageKeyForSession('s1'))).toBe('');
   });
+  it('keeps a second draft with identical text after reconciling the committed first send', async () => {
+    const { __testing, reconcileCommittedComposerDraft, readComposerDocumentDraft } = await import('@/session/composerDraftStore');
+    const { textComposerDocument, emptyComposerDocument } = await import('@/session/composerDocument');
+    const before = textComposerDocument('same message');
+    store.set(__testing.documentStorageKeyForSession('s1'), JSON.stringify({
+      ...before, pendingSend: { clientId: 'first-send', before },
+    }));
+
+    await reconcileCommittedComposerDraft('s1', { before, after: emptyComposerDocument() }, () => {}, 'first-send');
+    expect(await readComposerDocumentDraft('s1')).toEqual(before);
+    expect(JSON.parse(store.get(__testing.documentStorageKeyForSession('s1'))!)).toMatchObject({
+      pendingSend: { clientId: 'first-send' },
+    });
+    expect(JSON.parse(store.get(__testing.documentStorageKeyForSession('s1'))!).pendingSend.before).toBeUndefined();
+  });
+
+  it('recovers both texts from the draft when the process stopped before the first send reached the outbox', async () => {
+    const { __testing, readComposerDocumentDraft } = await import('@/session/composerDraftStore');
+    const { textComposerDocument } = await import('@/session/composerDocument');
+    store.set(__testing.documentStorageKeyForSession('s1'), JSON.stringify({
+      ...textComposerDocument('message B'),
+      pendingSend: { clientId: 'first-send', before: textComposerDocument('message A') },
+    }));
+
+    expect(await readComposerDocumentDraft('s1')).toEqual(textComposerDocument('message A\n\nmessage B'));
+  });
+
   beforeEach(async () => {
     vi.useRealTimers();
     vi.clearAllMocks();

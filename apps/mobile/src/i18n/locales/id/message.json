@@ -398,6 +398,7 @@
     "annotateImageUnavailable": "Anotasi gambar (belum tersedia)"
   },
   "queue": {
+    "savingLocally": "Menyimpan…",
     "continueSystemInstruction": "Lanjutkan tugas yang belum selesai (instruksi sistem)",
     "systemInstruction": "Instruksi sistem",
     "withSource": "{{source}}: {{message}}",

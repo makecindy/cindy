@@ -152,13 +152,20 @@ function existingHarness(args = 'target') {
     attachmentPreviews: {}, incomingShareSlotOrder, buildOutboxItem, createOutboxClientId: () => 'ordinary-message',
     status: 'online', holdBackgroundConnection: () => noop, beginBackgroundWork: noop,
     isPendingPlainText, hasOutboxBackgroundSend: () => true, beginOutboxBackgroundSend: vi.fn(() => noop), mobileDebugLog: noop,
-    mobileDurableOutbox: { add: vi.fn(async (_record: unknown) => {}) }, rememberSentAttachmentPreviews: noop,
+    beginComposerDraftSend: vi.fn(), finishComposerDraftSend: vi.fn(),
+    mobileDurableOutbox: { add: vi.fn(async (_record: unknown) => {}), showLocalSave: vi.fn(), dismissLocalSave: vi.fn(), noteLocalSaveFailure: vi.fn(), getLocalSaves: () => [] }, rememberSentAttachmentPreviews: noop,
     releaseUploadedSources: noop, setMediaAssetAttachments: noop, setAttachmentPreviews: noop,
     composerAnnotationsRef: { current: null }, setAttachments: noop, setAttachmentError: noop,
     voiceDictionaryLearningTrackerRef: { current: null }, formatRemoteError: String,
     pendingReplyScope: 'test-reply-scope',
     getPendingCompanionReplyQuote: () => null, clearSentCompanionReplyQuote: noop,
   };
+  Object.assign(bindings.composerInputRef.current, {
+    detachDraftForSend: vi.fn(async () => {
+      bindings.applyComposerDocument(emptyComposerDocument());
+      return true;
+    }),
+  });
   bindings.setSending = vi.fn((value: boolean) => { bindings.sending = value; });
   bindings.applyComposerDocument = vi.fn((doc: typeof initial) => { bindings.composerDocumentRef.current = doc; });
   return { bindings, release, run: () => new Function(...Object.keys(bindings), compiledExisting)(...Object.values(bindings))() as Promise<void> };
@@ -442,7 +449,23 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.Keyboard.dismiss).not.toHaveBeenCalled();
   });
 
-  it('follows the pending message after saving and preserves a newer teammate draft', async () => {
+  it('uses the normal post-save clear on iOS builds without draft detachment', async () => {
+    const h = existingHarness();
+    h.bindings.Platform.OS = 'ios';
+    h.bindings.params = { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' };
+    h.bindings.composerDocumentRef.current = textComposerDocument('older iOS build');
+    h.bindings.outboxDispatchBlockedNow = () => true;
+    Object.assign(h.bindings.composerInputRef.current, { detachDraftForSend: undefined });
+
+    await expect(h.run()).resolves.toBe(true);
+    expect(h.bindings.beginComposerDraftSend).not.toHaveBeenCalled();
+    expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: 'older iOS build' }),
+    }));
+    expect(h.bindings.composerDocumentRef.current).toEqual(emptyComposerDocument());
+  });
+
+  it('follows the saving message and preserves a newer teammate draft', async () => {
     const h = existingHarness();
     h.bindings.Platform.OS = 'ios';
     h.bindings.params = { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' };
@@ -455,10 +478,11 @@ describe('existing task /goal send boundary', () => {
     const send = h.run();
     const nextDraft = textComposerDocument('draft B');
     try {
-      expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      await vi.waitFor(() => expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         item: expect.objectContaining({ text: 'message A' }),
-      }));
-      expect(h.bindings.requestMessageListFollowLatest).not.toHaveBeenCalled();
+      })));
+
+      expect(h.bindings.requestMessageListFollowLatest).toHaveBeenCalledOnce();
       h.bindings.composerDocumentRef.current = nextDraft;
     } finally {
       completeSave();
@@ -467,6 +491,46 @@ describe('existing task /goal send boundary', () => {
     await expect(send).resolves.toBe(true);
     expect(h.bindings.requestMessageListFollowLatest).toHaveBeenCalledOnce();
     expect(h.bindings.composerDocumentRef.current).toEqual(nextDraft);
+  });
+
+  it('sends only the continuation typed while a teammate message is being saved', async () => {
+    const h = existingHarness();
+    h.bindings.Platform.OS = 'ios';
+    h.bindings.params = { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' };
+    h.bindings.composerDocumentRef.current = textComposerDocument('message A');
+    h.bindings.outboxDispatchBlockedNow = () => true;
+    let finish!: () => void;
+    h.bindings.mobileDurableOutbox.add.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    const sending = h.run();
+    await vi.waitFor(() => expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledOnce());
+    const current = composerDocumentProjectedText(h.bindings.composerDocumentRef.current);
+    h.bindings.composerDocumentRef.current = textComposerDocument(current + 'message B');
+    finish();
+    await expect(sending).resolves.toBe(true);
+    await expect(h.run()).resolves.toBe(true);
+    expect(h.bindings.mobileDurableOutbox.add.mock.calls.map(([record]) => (record as DurableOutboxRecord).item.text))
+      .toEqual(['message A', 'message B']);
+  });
+
+  it.each(['message B', 'message A'])('keeps a failed first message separate from the next draft (%s)', async (nextText) => {
+    const h = existingHarness();
+    h.bindings.Platform.OS = 'ios';
+    h.bindings.params = { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' };
+    h.bindings.composerDocumentRef.current = textComposerDocument('message A');
+    h.bindings.outboxDispatchBlockedNow = () => true;
+    Object.assign(h.bindings, { removeOutboxFiles: vi.fn(async () => {}) });
+    let fail!: (error: Error) => void;
+    h.bindings.mobileDurableOutbox.add.mockReturnValueOnce(new Promise<void>((_, reject) => { fail = reject; }));
+    const sending = h.run();
+    await vi.waitFor(() => expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledOnce());
+    const nextDraft = textComposerDocument(nextText);
+    h.bindings.composerDocumentRef.current = nextDraft;
+    fail(new Error('outbox write failed'));
+    await expect(sending).resolves.toBe(false);
+    expect(h.bindings.composerDocumentRef.current).toEqual(nextDraft);
+    expect(h.bindings.mobileDurableOutbox.noteLocalSaveFailure).toHaveBeenCalledWith(expect.objectContaining({
+      item: expect.objectContaining({ text: 'message A', clientId: 'ordinary-message' }),
+    }), expect.any(String));
   });
 
   it('holds the background connection before the native input read and saves the confirmed companion text before returning', async () => {

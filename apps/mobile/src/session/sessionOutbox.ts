@@ -129,6 +129,7 @@ export interface MobileOutboxThumb {
 }
 
 export interface MobileOutboxDisplayItem {
+  savingLocally?: boolean;
   maintenanceDraft?: import('./durableOutbox').DurableOutboxRecord;
   deliveryAccepted?: boolean;
   waitingForPrevious?: boolean;

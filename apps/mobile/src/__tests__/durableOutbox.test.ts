@@ -101,6 +101,26 @@ function message(
   };
 }
 
+it('keeps a local write failure out of dispatch and retries the original ID once', async () => {
+  const storage = disk();
+  const setItem = vi.fn(storage.setItem)
+    .mockRejectedValueOnce(new Error('disk busy'));
+  const store = createDurableOutbox({ ...storage, setItem });
+  await store.activate('alice');
+  const record = message();
+  store.showLocalSave(record);
+  expect(store.getSnapshot()).toEqual([]);
+  expect(store.getLocalSaves()).toEqual([{ record, error: null }]);
+  await expect(store.add(record)).rejects.toThrow('disk busy');
+  store.noteLocalSaveFailure(record, 'disk busy');
+  const failed = store.getLocalSaves()[0]!;
+  expect(failed.error).toBe('disk busy');
+  await Promise.all([store.retryLocalSave(failed), store.retryLocalSave(failed)]);
+  expect(store.getSnapshot().map(({ item }) => item.clientId)).toEqual([record.item.clientId]);
+  expect(store.getLocalSaves()).toEqual([]);
+  expect(setItem).toHaveBeenCalledTimes(2);
+});
+
 describe('cancelled worktree draft recovery across restarts', () => {
   it('retains one durable record and its attachments while successive retries rotate remote IDs', async () => {
     const storage = disk();
