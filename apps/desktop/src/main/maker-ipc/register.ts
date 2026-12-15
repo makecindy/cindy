@@ -3132,6 +3132,7 @@ export function notifyNetworkRecoveryConnectivityChange(
 
 export function notifyNetworkRecoveryRemoteDeviceOnline(agentDeviceId: string): void {
   networkRecoveryAutoResume.notifyRemoteDeviceOnline(agentDeviceId);
+  orcaRemoteWorkersForHost?.runtime.deviceOnline(agentDeviceId);
 }
 
 export function notifyNetworkRecoveryConnectivityConfirmed(): void {
