@@ -461,7 +461,6 @@ describe('Unified row-level effort long-press drag scrubbing', () => {
     expect(button.getAttribute('data-scrubbing')).toBeNull();
     expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
     fireEvent(row, createPointerEvent('pointerup', { clientX: 200, clientY: 124 }));
-    // Chromium targets the common ancestor when the pointer leaves the button.
     fireEvent.click(row, { detail: 1 });
     expect(onSelect).not.toHaveBeenCalled();
     expect(onPicked).not.toHaveBeenCalled();
