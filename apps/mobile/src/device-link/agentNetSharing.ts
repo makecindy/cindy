@@ -299,6 +299,8 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
     const sources: Array<{ route?: SharingSource; read(signal: AbortSignal): Promise<unknown> }> =
       [...origins.values()].map(route => ({ route, read: async signal => (await business(state, route)).request(path, { ...options, signal }) }));
     if (mobileAgentNetAllowsLegacy()) sources.push({ read: legacy });
+    const admission = (r: Route) => JSON.stringify([r.memberId ?? null, r.seedId ?? null, r.retired === true]);
+    const requestedAdmissions = new Map(state.book.routes.map(r => [routeKey(r), admission(r)]));
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12_000);
     const results: PromiseSettledResult<unknown>[] = new Array(sources.length); let cursor = 0;
     try {
@@ -356,14 +358,17 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
               '/api/device-link/shared-tasks/' + encodeURIComponent(rid), { method: 'GET', signal: AbortSignal.timeout(3000) });
             const member = detail.status === 'active' && detail.guests?.find(g => g.accountId === subject);
             if (!member || !id(member.memberId)) throw new Error('AGENT_NET_SHARING_ADMISSION_REQUIRED');
-            await remember(state, { ...route, v: route.v ?? 2, kind: 'shared-task', resourceId: rid, hostDeviceId: row.hostDeviceId,
-              memberId: member.memberId, seedId: toBase64Url(getRandomBytes(18)) }, toBase64Url(getRandomBytes(32)));
+            const admitted: Route = { ...route, v: route.v ?? 2, kind: 'shared-task', resourceId: rid, hostDeviceId: row.hostDeviceId,
+              memberId: member.memberId, seedId: toBase64Url(getRandomBytes(18)) };
+            await remember(state, admitted, toBase64Url(getRandomBytes(32)));
+            requestedAdmissions.set(routeKey(admitted), admission(admitted));
           } catch { unavailable.add(rid); rows.delete(rid); }
         }
       }
       if (route && !route.privateMember) {
         for (const existing of [...state.book.routes]) {
-          if (existing.kind !== 'shared-task' || existing.retired || originKey(existing) !== originKey(route)) continue;
+          if (existing.kind !== 'shared-task' || existing.retired || originKey(existing) !== originKey(route)
+            || requestedAdmissions.get(routeKey(existing)) !== admission(existing)) continue;
           const existingKey = routeKey(existing);
           const listed = originRows.get(existing.resourceId);
           if (listed === undefined && pageIncomplete) {

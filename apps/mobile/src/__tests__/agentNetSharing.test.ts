@@ -211,6 +211,61 @@ it('does not reuse a previous guest listing after departure and readmission to t
   await expect(list()).resolves.toMatchObject({ sharedTasks: [], unavailableSharedTaskIds: [receipt.resourceId] });
   expect(book().routes[0].retired).toBe(false);
 });
+it.each([
+  { late: 'the previous listing', lists: true },
+  { late: 'a listing without the task', lists: false },
+])('ignores $late that arrives after a quick departure and readmission to the same task', async ({ lists }) => {
+  const row = { sharedTaskId: receipt.resourceId, sessionId: 'previous-session', hostDeviceId: 'host', ownerAccountId: 'remote-owner', title: 'Previous', revision: 1 };
+  let page: Record<string, unknown> = { sharedTasks: [row] };
+  let held: PromiseWithResolvers<Response> | null = null;
+  const started = Promise.withResolvers<void>();
+  fake.http.mockImplementation(async (url: string, init: RequestInit) => {
+    if (url.endsWith('/join')) return admitted();
+    if (url.endsWith('/leave')) return Response.json({});
+    if (held && (init.method ?? 'GET') === 'GET' && url.endsWith('/sharing/shared-tasks')) {
+      const pending = held; held = null; started.resolve(); return pending.promise;
+    }
+    return Response.json(page);
+  });
+  const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn()) as
+    Promise<{ sharedTasks: unknown[]; unavailableSharedTaskIds: string[] }>;
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); },
+    getHello: () => ({ deviceName: 'Phone', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }) };
+  const primary = new RoutedDeviceLinkClient(options), stop = bindMobileAgentNetSharing(primary, options, context);
+  const peer = sharedTaskHostPeer(receipt.resourceId, 'host');
+  try {
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [row] });
+    const response = Promise.withResolvers<Response>();
+    held = response;
+    const late = list();
+    await started.promise;
+    await requestMobileAgentNetSharedTask('/api/device-link/shared-tasks/private-task/leave', { method: 'POST', body: {} }, context, vi.fn());
+    await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+    const readmitted = book().routes[0];
+    expect(readmitted).toMatchObject({ memberId: 'guest-member', retired: false });
+    await vi.waitFor(() => expect(primary.connectionFor(peer)).not.toBe(primary), { interval: 1 });
+    const halt = vi.spyOn(primary.connectionFor(peer), 'stop');
+    response.resolve(Response.json({ sharedTasks: lists ? [row] : [] }));
+    await late;
+    expect(halt).not.toHaveBeenCalled();
+    expect(book().routes[0]).toEqual(readmitted);
+
+    page = { sharedTasks: [], authorityIncomplete: true };
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [], unavailableSharedTaskIds: [receipt.resourceId] });
+    expect(halt).not.toHaveBeenCalled();
+
+    const current = { ...row, sessionId: 'current-session', title: 'Current' };
+    page = { sharedTasks: [current] };
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [current] });
+    page = { sharedTasks: [], authorityIncomplete: true };
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [current], unavailableSharedTaskIds: [receipt.resourceId] });
+    page = { sharedTasks: [] };
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [], unavailableSharedTaskIds: [] });
+    expect(halt).toHaveBeenCalled();
+  } finally { stop(); }
+});
 it('keeps a joined guest task listed as unavailable while its origin returns an incomplete list, and parks it once a complete list omits it', async () => {
   const row = { sharedTaskId: receipt.resourceId, sessionId: 'remote-session', hostDeviceId: 'host', ownerAccountId: 'remote-owner', title: 'Partial', revision: 1 };
   let page: Record<string, unknown> = { sharedTasks: [row] };
