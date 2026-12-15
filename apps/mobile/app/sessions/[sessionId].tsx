@@ -10395,7 +10395,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               return false;
             }
           }
-          const setResult = await maker.setModel(sessionId, selection.modelId, undefined, { effort, fastMode: false });
+          const setResult = await maker.setModel(sessionId, selection.modelId, selection.providerId, { effort, fastMode: false });
           if (isModelSetSuperseded(setResult)) {
             showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
             return false;
@@ -10929,7 +10929,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
           if (!resolvePluginEngineEffort(currentPluginEngine, model, next)) return false;
           return runControlAction(async () => {
-            const result = await maker.setModel(sessionId, model, undefined, { effort: next, fastMode: false, taskChoice: true });
+            const result = await maker.setModel(sessionId, model, currentSession.providerId ?? undefined, { effort: next, fastMode: false, taskChoice: true });
             if (isModelSetSuperseded(result)) {
               showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
               return false;
@@ -11092,7 +11092,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           if (currentSession) {
             const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
             return runControlAction(async () => {
-              const result = await maker.setModel(sessionId, model, undefined, { effort: valid, fastMode: false, taskChoice: true });
+              const result = await maker.setModel(sessionId, model, currentSession.providerId ?? undefined, { effort: valid, fastMode: false, taskChoice: true });
               if (isModelSetSuperseded(result)) {
                 showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
                 return false;
@@ -11535,7 +11535,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
         if (!resolvePluginEngineEffort(currentPluginEngine, model, effort)) return;
         void runControlAction(async () => {
-          const result = await maker.setModel(sessionId, model, undefined, { effort, fastMode: false, taskChoice: true });
+          const result = await maker.setModel(sessionId, model, currentSession.providerId ?? undefined, { effort, fastMode: false, taskChoice: true });
           if (isModelSetSuperseded(result)) {
             showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
             return false;

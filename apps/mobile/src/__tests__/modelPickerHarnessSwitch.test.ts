@@ -17,7 +17,8 @@ import {
   refreshAuthoritativeSessionModelState,
   SESSION_MODEL_SELECTION_FIELDS,
 } from '@/session/sessionModelSwitchControl';
-import { isSamePluginEngineChoice } from '@/session/pluginEngines';
+import { isBoundByokRoute, isSamePluginEngineChoice, resolvePluginEngineEffort } from '@/session/pluginEngines';
+import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { parseHostModelGroupSessionBinding } from '@/session/hostModelGroups';
 import type { RemoteSession } from '@/session/types';
 
@@ -32,6 +33,7 @@ const callbackNames = [
   'updatePendingRouteDeferredEffort', 'detachSessionModelGroup', 'refreshSessionGroupBinding',
   'writeSessionAgentSwitchIntent',
   'selectComposerPluginEngine',
+  'composerEffortShortcut', 'activeManagedRouteQuickEffort', 'changeComposerSelectedEffort',
 ];
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && callbackNames.includes(node.name.getText(source))) {
@@ -390,6 +392,86 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)?.model).toBe('model-c');
   } finally {
     unregister();
+    remoteSessionStore.clear();
+  }
+});
+
+it.each([
+  ['picker', false], ['picker', true],
+  ['shortcut', true], ['options', true], ['route', true],
+] as const)('keeps the original ACP source for %s (switched before delivery: %s)', async (entry, switched) => {
+  const sessionId = 'acp-selection';
+  const deviceId = 'desk';
+  const providerId = 'acp-plugin:_root__fixture-a:engine';
+  const currentSession = makeRemoteSession(sessionId, { agentKind: 'acp', providerId, model: 'm1', effort: 'low' });
+  const currentPluginEngine = { providerId, models: ['m1', 'm2'].map(id => ({ id, efforts: ['low', 'high'] })) };
+  const delivery = createDeferred<void>();
+  let saved = { ...currentSession };
+  const persist = vi.fn((model: string, effort: string) => { saved = { ...saved, model, effort }; });
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[] = []) => {
+    if (channel === 'local-db:sessions:get') return { ...saved };
+    if (channel === 'maker:get-session-agent-switch-intent') return null;
+    if (channel !== 'maker:set-model') throw new Error(channel);
+    await delivery.promise;
+    const [, model, source, , selection] = args;
+    if (source != null && source !== saved.providerId) throw new Error('PRECONDITION_FAILED');
+    persist(model as string, (selection as { effort: string }).effort);
+    return { superseded: false };
+  });
+  const maker = createMobileMakerTransport({ deviceId, invoke: invoke as RemoteInvoke });
+  const env = {
+    deviceId, sessionId, currentSession, maker, currentPluginEngine, isSamePluginEngineChoice,
+    isBoundByokRoute, resolvePluginEngineEffort, isModelSetSuperseded, pluginEngineTask: true,
+    canUseRemoteSessionControls: true, canConfigureSessionModel: true, currentPluginEngineIsRemote: false,
+    controlBusy: false, setControlBusy: vi.fn(), outboxConnectionDispatchBlocked: false, setError: vi.fn(),
+    remoteSessionStore, sessionPendingWrites, sessionMetaWriteGuard, recoverOptimisticControlPatch,
+    requestPostSettleModelSync: vi.fn(), formatRemoteError: String, t: (key: string) => key,
+    safetySwitchInFlightCountRef: { current: 0 }, setSafetySwitchSettledSeq: vi.fn(),
+    noteSafetyRefusalModelSwitched: vi.fn(), agentSwitchIntent: null, pluginEngineSwitchIntent: null,
+    composerPluginEngine: { engine: currentPluginEngine, modelId: 'm1', effort: 'low' },
+    composerSelectedSourceDisconnected: false, composerDisplaySession: null, pendingMergedSourceInfo: null,
+    modelSheetAgentKind: 'codex', composerPreparationIntent: null,
+    sessionHostModelGroups: null, sessionHostModelGroupsPayload: null,
+    activeSessionModelGroupBinding: entry === 'route' ? { selection: { id: 'group' } } : null,
+  };
+  const runControlAction = vi.fn(new Function(...Object.keys(env), runControlActionJs)(...Object.values(env)));
+  const callback = (name: string, extra = {}) => {
+    const deps = { ...env, runControlAction, ...extra };
+    return new Function(...Object.keys(deps), compileSingleCallback(name))(...Object.values(deps));
+  };
+  remoteSessionStore.clear();
+  remoteSessionStore.setDeviceSessions(deviceId, 'Desk', [currentSession]);
+  try {
+    const model = entry === 'picker' ? 'm2' : 'm1';
+    const actions = {
+      picker: () => callback('selectComposerPluginEngine')({ providerId, modelId: model, effort: 'high' }),
+      shortcut: () => callback('composerEffortShortcut', { activeManagedRouteQuickEffort: null })().onEffortChange('high'),
+      route: () => callback('activeManagedRouteQuickEffort')().onChange('high'),
+      options: () => {
+        callback('changeComposerSelectedEffort')('high');
+        return runControlAction.mock.results[0].value;
+      },
+    };
+    const pending = actions[entry]();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    if (switched) {
+      saved = { ...saved, providerId: 'acp-plugin:_root__fixture-b:engine' };
+      remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', { sessionId, patch: { providerId: saved.providerId } });
+    }
+    delivery.resolve();
+    expect(await pending).toBe(!switched);
+    expect(invoke).toHaveBeenCalledWith(deviceId, 'maker:set-model', [
+      sessionId, model, providerId, null, { effort: 'high', fastMode: false, ...(entry === 'picker' ? {} : { taskChoice: true }) },
+    ]);
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual([
+      'maker:set-model',
+      ...(switched ? ['local-db:sessions:get'] : []),
+      ...(switched && entry === 'picker' ? ['maker:get-session-agent-switch-intent'] : []),
+    ]);
+    expect(persist).toHaveBeenCalledTimes(switched ? 0 : 1);
+    expect(saved).toMatchObject({ model: switched ? 'm1' : 'm2', effort: switched ? 'low' : 'high' });
+    expect(remoteSessionStore.getSessions()[0]).toMatchObject({ providerId: saved.providerId, model: saved.model, effort: saved.effort });
+  } finally {
     remoteSessionStore.clear();
   }
 });
