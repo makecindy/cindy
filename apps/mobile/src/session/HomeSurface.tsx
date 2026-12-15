@@ -1459,7 +1459,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
               publishInitial: rows => {
                 assertCurrentScope();
                 if (remoteSessionStore.isDeviceSessionListMutationEpochCurrent(device.deviceId, epoch)) {
-                  remoteSessionStore.setDeviceSessions(device.deviceId, device.name, rows);
+                  remoteSessionStore.setDeviceSessions(device.deviceId, device.name, rows, requestedListFilter);
                 }
               },
               current: () => homeAccountGenerationRef.current === expectedAccountGeneration
@@ -1506,6 +1506,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           device.deviceId,
           device.name,
           nextSessions,
+          requestedListFilter,
         );
         if (activeSessions !== null) {
           remoteSessionStore.setActiveSessionSnapshots(
