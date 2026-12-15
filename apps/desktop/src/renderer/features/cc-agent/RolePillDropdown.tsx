@@ -26,7 +26,12 @@ import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
-import { SortableList } from '@/components/sidebar/SortableList';
+import {
+  cancelWorkerSort,
+  WORKER_MENU_SORT_SCOPE,
+  WORKER_TAB_SORT_SCOPE,
+  WorkerSortableList,
+} from './lib/WorkerSortableList';
 import { useWorkerTabOrder } from './lib/useWorkerTabOrder';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
@@ -501,6 +506,7 @@ function WorkerMenuRows({
   onEdit,
   onReorder,
   onSortStart,
+  sortScope,
 }: {
   compact: boolean;
   workers: WorkerInfo[];
@@ -513,6 +519,7 @@ function WorkerMenuRows({
   onEdit?: (workerId: string) => void;
   onReorder?: (ids: string[]) => void;
   onSortStart: () => void;
+  sortScope: string;
 }) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
@@ -537,16 +544,16 @@ function WorkerMenuRows({
     );
   };
 
-  if (!canReorder) return <div className={className}>{workers.map(renderRow)}</div>;
+  if (!onReorder) return <div className={className}>{workers.map(renderRow)}</div>;
 
   return (
-    <SortableList
+    <WorkerSortableList
       items={workers}
-      getId={(worker) => worker.workerId}
       onReorder={onReorder}
       onDragActiveChange={(active) => { if (active) onSortStart(); }}
       reducedMotion={reducedMotion}
-      sortScope="orca-worker-menu"
+      disabled={!canReorder}
+      sortScope={sortScope}
       handle="[data-worker-order-handle]"
       filter="button:not([data-worker-order-handle]), input, textarea, select, a"
       className={className}
@@ -554,22 +561,24 @@ function WorkerMenuRows({
       renderItem={(worker, index) => (
         <>
           {renderRow(worker)}
-          <ChromeIconButton
-            data-worker-order-handle=""
-            aria-label={t('orca.rolePill.reorderWorker', { name: getWorkerArchiveDisplayName(worker, workers, t) })}
-            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-            aria-description={t('orca.rolePill.reorderListHint')}
-            tooltip={t('orca.rolePill.reorderListHint')}
-            className="shrink-0 cursor-grab text-[var(--text-secondary)] active:cursor-grabbing"
-            onKeyDown={(event) => {
-              if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
-              event.preventDefault();
-              const next = moveWorker(workers, index, event.key === 'ArrowUp' ? -1 : 1);
-              if (next) onReorder(next);
-            }}
-          >
-            <Menu size={14} aria-hidden="true" />
-          </ChromeIconButton>
+          {canReorder && (
+            <ChromeIconButton
+              data-worker-order-handle=""
+              aria-label={t('orca.rolePill.reorderWorker', { name: getWorkerArchiveDisplayName(worker, workers, t) })}
+              aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+              aria-description={t('orca.rolePill.reorderListHint')}
+              tooltip={t('orca.rolePill.reorderListHint')}
+              className="shrink-0 cursor-grab text-[var(--text-secondary)] active:cursor-grabbing"
+              onKeyDown={(event) => {
+                if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+                event.preventDefault();
+                const next = moveWorker(workers, index, event.key === 'ArrowUp' ? -1 : 1);
+                if (next) onReorder(next);
+              }}
+            >
+              <Menu size={14} aria-hidden="true" />
+            </ChromeIconButton>
+          )}
         </>
       )}
     />
@@ -856,6 +865,7 @@ function WorkerLayoutMenu({
   clearAttentionWhenVisible?: boolean;
 }) {
   const { t } = useTranslation();
+  const sortScope = `${WORKER_MENU_SORT_SCOPE}-${useId()}`;
   const [openMode, setOpenMode] = useState<DropdownOpenMode>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const hoverOpenTimerRef = useRef<number | null>(null);
@@ -874,9 +884,10 @@ function WorkerLayoutMenu({
   }, []);
 
   const closeMenu = useCallback(() => {
+    cancelWorkerSort(sortScope);
     clearHoverTimers();
     setOpenMode(null);
-  }, [clearHoverTimers]);
+  }, [clearHoverTimers, sortScope]);
 
   const handleMouseEnter = useCallback(() => {
     if (openMode === 'pinned') return;
@@ -985,6 +996,7 @@ function WorkerLayoutMenu({
                 attention={attention}
                 taskAttention={taskAttention}
                 onReorder={onReorder}
+                sortScope={sortScope}
                 onSortStart={() => { clearHoverTimers(); setOpenMode('pinned'); }}
                 onSelect={(id) => { onSwitchFocus(id); closeMenu(); }}
                 onArchive={(target) => { closeMenu(); void requestArchiveWorker(target); }}
@@ -1503,9 +1515,9 @@ function WorkerTabsList({
         onScroll={updateScrollState}
         onWheel={handleWheel}
       >
-        <SortableList
+        <WorkerSortableList
           items={workers}
-          getId={(worker) => worker.workerId}
+          sortScope={WORKER_TAB_SORT_SCOPE}
           onReorder={onReorder}
           onDragActiveChange={(active) => {
             setDragging(active);
@@ -1764,6 +1776,7 @@ export function RolePillDropdown({
   className,
 }: RolePillDropdownProps & { onReorder?: (ids: string[]) => void }) {
   const { t } = useTranslation();
+  const sortScope = `${WORKER_MENU_SORT_SCOPE}-${useId()}`;
   const [openMode, setOpenMode] = useState<DropdownOpenMode>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -1791,9 +1804,10 @@ export function RolePillDropdown({
   }, []);
 
   const closeDropdown = useCallback(() => {
+    cancelWorkerSort(sortScope);
     clearHoverTimers();
     setOpenMode(null);
-  }, [clearHoverTimers]);
+  }, [clearHoverTimers, sortScope]);
 
   const handleMouseEnter = useCallback(() => {
     if (openMode === 'pinned') return;
@@ -1919,6 +1933,7 @@ export function RolePillDropdown({
             attention={attention}
             taskAttention={taskAttention}
             onReorder={onReorder}
+            sortScope={sortScope}
             onSortStart={() => { clearHoverTimers(); setOpenMode('pinned'); }}
             onSelect={(id) => { onSwitchFocus(id); closeDropdown(); }}
             onArchive={(target) => { closeDropdown(); void requestArchiveWorker(target); }}

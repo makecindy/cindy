@@ -47,6 +47,7 @@ function manyWorkers(count: number): WorkerInfo[] {
       sessionId: `session-${index}`,
       focused: index === 0,
       label: `w${index}`,
+      createdAt: new Date(index * 1000).toISOString(),
     }),
   );
 }
@@ -155,6 +156,36 @@ describe('WorkerTabsList overflow scrolling', () => {
     expect(order()).toEqual(['worker-1', 'worker-0', 'worker-2']);
   });
 
+  it('keeps consecutive arrivals in creation order after remounting a saved order', () => {
+    const workers = manyWorkers(4);
+    const props = {
+      leadSessionId: 'lead-remount',
+      worker: workers[0],
+      workers: workers.slice(0, 2),
+      selectedWorkerId: workers[0].workerId,
+      activeWorkerCount: 2,
+      softLimit: 5,
+      hardLimit: 8,
+      onSwitchFocus: vi.fn(),
+      onOpenCreate: vi.fn(),
+      onArchiveWorker: vi.fn(),
+    };
+    const order = () => [...screen.getByTestId('worker-tabs-scroller').querySelectorAll<HTMLElement>('[data-sortable-id]')]
+      .map((row) => row.dataset.sortableId);
+    const view = render(<WorkerListToolbar {...props} />);
+    fireEvent.keyDown(screen.getByTestId('worker-tabs-scroller').querySelector('[data-worker-tab]')!, { key: 'ArrowRight', altKey: true });
+    expect(order()).toEqual(['worker-1', 'worker-0']);
+    const write = vi.spyOn(Storage.prototype, 'setItem');
+    view.rerender(<WorkerListToolbar {...props} workers={[workers[2], ...props.workers]} />);
+    const newestFirst = [workers[3], workers[2], ...props.workers];
+    view.rerender(<WorkerListToolbar {...props} workers={newestFirst} />);
+    expect(order()).toEqual(['worker-1', 'worker-0', 'worker-2', 'worker-3']);
+    view.unmount();
+    render(<WorkerListToolbar {...props} workers={newestFirst} />);
+    expect(order()).toEqual(['worker-1', 'worker-0', 'worker-2', 'worker-3']);
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it('shares a dropdown drop with the tabs without selecting or archiving a Worker', () => {
     const workers = manyWorkers(4);
     const props = {
@@ -172,7 +203,7 @@ describe('WorkerTabsList overflow scrolling', () => {
     const createSortable = vi.spyOn(Sortable, 'create');
     const view = render(<WorkerListToolbar {...props} />);
     fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.layoutMenuLabel' }));
-    const list = view.container.querySelector<HTMLElement>('[data-sortable-scope="orca-worker-menu"]')!;
+    const list = view.container.querySelector<HTMLElement>('[data-sortable-scope^="orca-worker-menu-"]')!;
     const tabStrip = screen.getByTestId('worker-tabs-scroller');
     const ids = (container: HTMLElement) =>
       [...container.querySelectorAll<HTMLElement>('[data-sortable-id]')].map((row) => row.dataset.sortableId);
@@ -198,7 +229,7 @@ describe('WorkerTabsList overflow scrolling', () => {
     expect(ids(tabStrip)).toEqual(['worker-2', 'worker-3', 'worker-0']);
     fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.layoutDropdown' }));
     fireEvent.click(screen.getByRole('button', { name: /#w0$/ }));
-    expect(ids(view.container.querySelector<HTMLElement>('[data-sortable-scope="orca-worker-menu"]')!))
+    expect(ids(view.container.querySelector<HTMLElement>('[data-sortable-scope^="orca-worker-menu-"]')!))
       .toEqual(['worker-2', 'worker-3', 'worker-0']);
     expect(props.onSwitchFocus).not.toHaveBeenCalled();
     expect(props.onArchiveWorker).not.toHaveBeenCalled();

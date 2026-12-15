@@ -24,6 +24,12 @@ export function useWorkerTabOrder(workers: WorkerInfo[], leadSessionId?: string)
   const rememberedIds = order?.scope === scope ? order.ids : stored;
   const knownIds = new Set(rememberedIds);
   const newcomers = workers.filter((worker) => !knownIds.has(worker.workerId));
+  if (rememberedIds.length) {
+    newcomers.reverse().sort((left, right) =>
+      (left.createdAt ?? '').localeCompare(right.createdAt ?? '') ||
+      (left.createdAt && right.createdAt ? left.workerId.localeCompare(right.workerId) : 0),
+    );
+  }
   const ids = newcomers.length
     ? [...rememberedIds, ...newcomers.map((worker) => worker.workerId)]
     : rememberedIds;
