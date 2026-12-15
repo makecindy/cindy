@@ -142,6 +142,56 @@ describe('regular task input after an IM project query', () => {
     expect(read()).toMatchObject({ working_dir: '/project', project_dir: null, worktree_path: null });
   });
 
+  it.each(['failure', 'cancel'] as const)('keeps legacy isolation on a fresh send after a checkout %s', async reason => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
+    const h = fixture(true, '/project');
+    prepare.mockImplementationOnce(async () => {
+      if (reason === 'failure') return { ok: false, message: 'Failed' };
+      h.controller.abort(new Error('cancelled'));
+      return { ok: true, sessionId: 'a', meta: { path: to } };
+    });
+    await expect(h.run()).rejects.toThrow(reason === 'failure' ? 'Failed' : 'cancelled');
+    expect(h.close).toHaveBeenCalledOnce();
+    expect(h.activated).not.toHaveBeenCalled();
+    expect(h.pending.set).not.toHaveBeenCalled();
+    if (reason === 'cancel') expect(h.removed).toHaveBeenCalledWith(to);
+    expect(read()).toMatchObject({ working_dir: '/project', project_dir: null, worktree_path: null, sdk_session_id: 'old' });
+    const retry = fixture(false, '/project');
+    await expect(retry.run()).resolves.toBe(to);
+    expect(retry.close).not.toHaveBeenCalled();
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(retry.pending.set).toHaveBeenCalledWith('a', 'previous', 1);
+    expect(read()).toMatchObject({ working_dir: to, worktree_path: to, sdk_session_id: null });
+  });
+
+  it('requires the original route and a current binding when retrying a failed legacy checkout', async () => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
+    prepare.mockResolvedValueOnce({ ok: false, message: 'Failed' });
+    await expect(fixture(true, '/project').run()).rejects.toThrow('Failed');
+    allowed = false;
+    await expect(fixture(false, '/project').run()).rejects.toThrow('binding changed');
+    allowed = true;
+    await expect(fixture(false, '/other').run()).rejects.toThrow('binding changed');
+    sqlite.exec("UPDATE sessions SET im_bot_context_id = 'other'");
+    await expect(fixture(false, '/project').run()).rejects.toThrow('binding changed');
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(read()).toMatchObject({ working_dir: '/project', worktree_path: null, sdk_session_id: 'old' });
+  });
+
+  it('isolates legacy retries by database and clears the requirement after binding', async () => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
+    const first = owner;
+    prepare.mockResolvedValueOnce({ ok: false, message: 'Failed' });
+    await expect(fixture(true, '/project').run()).rejects.toThrow('Failed');
+    owner = { client: first!.client };
+    await expect(fixture(false, '/project').run()).resolves.toBeUndefined();
+    expect(prepare).toHaveBeenCalledOnce();
+    owner = first;
+    await expect(fixture(false, '/project', '').run()).resolves.toBe(to);
+    await expect(fixture(false, to).run()).resolves.toBeUndefined();
+    expect(prepare).toHaveBeenCalledTimes(2);
+  });
+
   it('does not bind the legacy query if its project root changes during preparation', async () => {
     sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
     prepare.mockImplementationOnce(async () => {
