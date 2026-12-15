@@ -83,7 +83,7 @@ it.each(['latest B', ''])('keeps a durably edited draft %j after startup reconci
   mocks.data.set(key, JSON.stringify({
     ...current, draftEditedAt: 3000, pendingSend: { clientId: send.item.clientId, recovery: send },
   }));
-  const pendingClear = { baseRevision: 5, clearedAt: 2000, reason: 'sent' as const, requiresAck: true };
+  const pendingClear = { baseRevision: 5, clearedAt: 2000, reason: 'sent' as const, requiresAck: true as const };
   writeSyncedComposerDraft(send.deviceId, sessionId, {
     deviceId: send.deviceId, sessionKey: sessionId, text: '', attachments: [], revision: 5, updatedAt: 2000, pendingClear,
   }, { immediate: true });
