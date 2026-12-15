@@ -633,6 +633,7 @@ type BatchTwoNative = {
   localRooms?: Rooms['local'];
   regional?: RegionalInputs;
   effects?: RecordEffects;
+  recordFinalization?: ReturnType<typeof import('./recordFinalization.js').createRecordFinalization>;
   recordRecycle?: ReturnType<typeof createHostWorktreeLifecycle>['captureRecordRecycle'];
   restoreWorkspace?: NonNullable<ReturnType<BatchTwoPorts['engine']>>['restoreWorkspace'];
 };
@@ -685,15 +686,16 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       signal: grant.signal, registerReplyCheck: check => req.registerReplyCheck!(check),
       sharedTask: false, assertAuthorized(name) { if (key !== name) retired(); grant.assertCurrent(); } };
     const captureRecycle = native.recordRecycle;
+    const lifecycle = key === 'local-db:sessions:patch-meta' || key === 'local-db:sessions:project-archive' ||
+      key === 'local-db:sessions:discard-unused';
     let capture = execute;
-    if (captureRecycle && (key === 'local-db:sessions:patch-meta' || key === 'local-db:sessions:project-archive' ||
-        key === 'local-db:sessions:discard-unused')) {
+    if (lifecycle && !native.recordFinalization && captureRecycle) {
       const recycle = captureRecycle(records, request, key);
       capture = createSessionRecordExecutionRuntime({ ...records, async recycle(id, resources, disposition, check) {
         await recycle.prepare(id, resources, check)?.request(disposition);
       } });
     }
-    const target = capture(key, request);
+    const target = lifecycle && native.recordFinalization ? native.recordFinalization(key, request) : capture(key, request);
     const actions = assembleAccountRecordOperations(source.current, () => ({
       records: { ...target.records, projectAccess: source.projectAccess,
         assertTopicWriter: retired, ensureTopic: retired, listTopics: retired, updateProfile: retired,
@@ -1343,7 +1345,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
           onClaudeModels: extra.onClaudeModels ?? models.onClaudeModels },
       };
       Object.assign(extraPorts, { regional: extra.regional, effects: extra.effects, recordRecycle: extra.recordRecycle,
-        restoreWorkspace: extra.restoreWorkspace, localRooms: extra.localRooms });
+        recordFinalization: extra.recordFinalization, restoreWorkspace: extra.restoreWorkspace, localRooms: extra.localRooms });
       binding = extra.binding;
       supplied = true;
     }
