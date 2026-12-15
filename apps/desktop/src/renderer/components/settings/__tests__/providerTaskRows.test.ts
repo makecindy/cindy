@@ -426,6 +426,58 @@ describe('provider tasks in use', () => {
     expect(attributeProviderTask(task('archived', { status: 'archived' }), index, routeKeys)).toBeNull();
   });
 
+  it.each([
+    { name: 'a completed retry', endedAt: 400, running: false, expected: 'idle' },
+    { name: 'a running retry', endedAt: 100, running: true, expected: 'running' },
+    { name: 'an unresolved precheck', endedAt: 100, running: true, preRunBlocked: true as const, expected: 'error' },
+    { name: 'an already-read credential failure', endedAt: 400, running: false, read: true, errorMsg: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] Sign in', expected: 'error' },
+  ])('uses current task status after $name without clearing unread failures', ({ endedAt, running, preRunBlocked, read, errorMsg, expected }) => {
+    const failure = {
+      hasUnreadFailedRun: !read, hasUnreadRun: !read,
+      latestFailedRun: { runId: 'old-failure', firedAt: 150, finishedAt: 200, preRunBlocked, errorMsg },
+    };
+    const rows = rankProviderTasks(
+      [task('retry', { activeTurnStartedAt: 300, lastTurnEndedAt: endedAt })],
+      new Set(running ? ['retry'] : []), new Map(), new Map(), new Map([['retry', failure]]),
+    );
+    expect(rows[0]?.status).toBe(expected);
+    expect(providerTaskSummary(rows).status).toBe(expected);
+    expect(failure.hasUnreadFailedRun).toBe(!read);
+  });
+
+  it('prefers live running work to historical attention and preserves current errors', () => {
+    const currentError = {
+      sessionId: 'current-error', phase: 'error' as const, compactDetail: '', attention: false,
+      startedAtMs: 300, lastActivityAtMs: 400, currentActionSummary: null, turnGeneration: null,
+      gracefulStopState: 'none' as const, source: 'live', workflow: null,
+    };
+    const rows = rankProviderTasks([task('retry'), task('current-error'), task('worktree-failed')],
+      new Set(['retry']), new Map([['current-error', currentError]]), new Map([['retry', 'error']]), new Map(),
+      new Map([['worktree-failed', { pendingIssueConfirm: false, worktreeStatus: 'failed' }]]));
+    expect(rows.map(row => [row.session.id, row.status])).toEqual([
+      ['retry', 'running'], ['current-error', 'error'], ['worktree-failed', 'error'],
+    ]);
+    expect(providerTaskSummary(rows).counts).toMatchObject({ running: 1, error: 2 });
+  });
+
+  it.each([
+    { workerAttention: 'error', expected: 'error' },
+    { workerAttention: 'awaiting', expected: 'awaiting' },
+    { workerAttention: undefined, expected: 'idle' },
+  ] as const)('shows $expected when a completed lead has worker attention $workerAttention', ({ workerAttention, expected }) => {
+    const completed = {
+      sessionId: 'lead', phase: 'completed' as const, compactDetail: '', attention: false,
+      startedAtMs: 300, lastActivityAtMs: 400, currentActionSummary: null, turnGeneration: null,
+      gracefulStopState: 'none' as const, source: 'live', workflow: null,
+    };
+    const rows = rankProviderTasks(
+      [task('lead')], new Set(), new Map([['lead', completed]]), new Map([['lead', 'error']]), new Map(),
+      undefined, new Map(workerAttention ? [['lead', workerAttention]] : []),
+    );
+    expect(rows[0]?.status).toBe(expected);
+    expect(providerTaskSummary(rows).status).toBe(expected);
+  });
+
   it('ranks active work before attention and idle using actual activity time within each tier', () => {
     const rows = rankProviderTasks([
       task('idle', { updatedAt: '2026-12-04T09:00:00Z' }),
