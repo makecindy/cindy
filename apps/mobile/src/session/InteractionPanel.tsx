@@ -6,6 +6,7 @@ import {
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   askAnswerError,
   askQuestionOptions,
+  interactionPriority,
   matchSpokenAskOptionIndices,
   parseRecommendedOptionLabel,
   type AskQuestionContextTarget,
@@ -334,8 +335,15 @@ function InteractionPanelContent({
     title: localizedKindText(item.kind, 'title'),
   });
   const selectedQueueIndex = queuePresentation.items.findIndex((item) => item.requestId === activeRequestIdForPresentation);
+  const activePriority = interactionPriority(activeInteraction);
+  const selectableRequestIds = new Set<string>();
+  for (const item of interactions) {
+    const id = readRequestId(item);
+    if (id && interactionPriority(item) === activePriority) selectableRequestIds.add(id);
+  }
   const activeQueuePresentation = {
     ...queuePresentation,
+    selectableRequestIds,
     active: selectedQueueItem
       ? localizeQueueItem(selectedQueueItem, selectedQueueIndex >= 0 ? selectedQueueIndex : 0)
       : selectedQueueItem,
@@ -533,7 +541,7 @@ function PendingTaskHeader({
   onCloseAllAsync?(): void;
   onCollapse?(): void;
   onSelectRequest(requestId: string | null): void;
-  presentation: ReturnType<typeof buildPendingInteractionQueuePresentation>;
+  presentation: ReturnType<typeof buildPendingInteractionQueuePresentation> & { selectableRequestIds: ReadonlySet<string> };
   touchLayout: InteractionTouchLayout;
 }) {
   const styles = useInteractionStyles();
@@ -542,9 +550,14 @@ function PendingTaskHeader({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const activeIndex = Math.max(0, presentation.items.findIndex((item) => item.active));
-  const nextItem = presentation.items.length > 1
-    ? presentation.items[(activeIndex + 1) % presentation.items.length]
-    : null;
+  let nextItem = null;
+  for (let offset = 1; offset < presentation.items.length; offset++) {
+    const candidate = presentation.items[(activeIndex + offset) % presentation.items.length];
+    if (candidate?.requestId && presentation.selectableRequestIds.has(candidate.requestId)) {
+      nextItem = candidate;
+      break;
+    }
+  }
   const summaryByRequestId = useMemo(() => {
     const map = new Map<string, string>();
     for (const raw of interactions ?? []) {
@@ -628,7 +641,7 @@ function PendingTaskHeader({
                 <InteractionTouchButton
                   key={queueItem.requestId ?? `${queueItem.kind}-${idx}`}
                   accessibilityLabel={chipText}
-                  disabled={!queueItem.requestId}
+                  disabled={!queueItem.requestId || !presentation.selectableRequestIds.has(queueItem.requestId)}
                   onPress={() => onSelectRequest(queueItem.requestId)}
                   selected={queueItem.active}
                   style={[styles.queueChip, queueItem.active && styles.queueChipActive]}
