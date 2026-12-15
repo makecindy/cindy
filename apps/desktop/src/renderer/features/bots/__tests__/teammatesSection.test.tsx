@@ -992,6 +992,36 @@ describe('TeammatesSection header', () => {
     }
   });
 
+  it('keeps the independent error and then the approval ahead of an aged result shortcut', async () => {
+    const at = new Date(Date.now() - 300_000).toISOString();
+    const createTask = (id: string, title: string) => ({ id, title, status: 'active', createdAt: at, updatedAt: at }) as Session;
+    const result = { ...createTask('result', 'Aged result'),
+      createdBySession: { kind: 'session', botId: 'mate', sessionId: 'mate-chat' } } as Session;
+    const error = createTask('error', 'Independent error');
+    const approval = createTask('approval', 'Approval');
+    const results = workspaceData.classifyBotWorkspaceTasks([result], new Set(), new Map([['result', 'done']]), new Map());
+    const errors = workspaceData.classifyBotWorkspaceTasks([error], new Set(), new Map([['error', 'error']]), new Map());
+    const approvals = workspaceData.classifyBotWorkspaceTasks([approval], new Set(), new Map([['approval', 'awaiting']]), new Map());
+    const map = (sidebarTasks: workspaceData.BotWorkspaceTaskItem[]) => new Map([['local:mate', { ...results, sidebarTasks }]]);
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(map([...results.sidebarTasks, ...errors.sidebarTasks]));
+    mocks.profiles = [{ ...bot({ id: 'mate', name: 'Writer' }), lastMessageRole: 'assistant' }];
+    mocks.unread = { mate: 1 };
+    try {
+      const view = await renderSidebar();
+      expect(screen.queryByRole('button', { name: /Aged result/ })).toBeNull();
+      expect(screen.getByRole('button', { name: 'bots.avatarStatus.error · Independent error' })).toBeDefined();
+      expect(view.container.querySelectorAll('[data-teammate-status="done"]')).toHaveLength(1);
+      tasks.mockReturnValue(map([...results.sidebarTasks, ...errors.sidebarTasks, ...approvals.sidebarTasks]));
+      mocks.unread = {};
+      view.rerender(<TeammatesSection />);
+      expect(screen.queryByRole('button', { name: /Independent error/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Aged result/ })).toBeNull();
+      expect(screen.getByRole('button', { name: 'bots.avatarStatus.awaiting · Approval' })).toBeDefined();
+    } finally {
+      tasks.mockRestore();
+    }
+  });
+
   it('keeps a pending decision ahead of an error like the shared resolver, even after read acknowledgement', async () => {
     mocks.profiles = [{ ...bot({ id: 'bot-1', name: 'Writer' }), needsAttention: true }];
     mocks.unread = { 'bot-1': 1 };

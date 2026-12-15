@@ -952,14 +952,15 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   };
   const renderPartnerTaskAction = (rowKey: string, base: ReturnType<typeof partnerRowStatus>) => {
     const alert = partnerTaskAlerts.get(rowKey);
-    if (!alert) return null;
+    if (!alert || (base === 'awaiting' && alert.status !== 'awaiting')) return null;
     const result = alert.status === 'result';
-    if (!result && alert.status !== partnerRowStatus(base, alert)) return null;
+    const showsChatStatus = (alert.status !== 'awaiting' && (base === 'done' || base === 'unread'))
+      || (result && base === 'error');
     const task = alert.item.session;
     const status = alert.status === 'result' ? alert.item.status === 'error' ? 'error' : 'done' : alert.status;
-    return (
+    const content = (
       <>
-        {result && <TeammateRowStatus status={base} inline />}
+        {showsChatStatus && <TeammateRowStatus status={base} inline />}
         <TeammateTaskStatusAction status={status} title={task.title} neutral={result} onOpen={async () => {
           const owner = getDataOwnerGeneration();
           if (task.deviceLinkDeviceId) {
@@ -972,6 +973,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         }} />
       </>
     );
+    return { content, showsChatStatus };
   };
   const renderNestedTasks = (
     rowKey: string,
@@ -1827,7 +1829,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   <Fragment key="cindy-devices">
                     <CindyDeviceRow current={currentCindy} options={cindyOptions}
                       status={partnerRowStatus(cindyOwnStatus, partnerTaskAlerts.get('cindy-devices'))}
-                      statusAction={renderPartnerTaskAction('cindy-devices', cindyOwnStatus)}
+                      statusAction={renderPartnerTaskAction('cindy-devices', cindyOwnStatus)?.content}
                       catState={cindyCatState}
                       selected={cindyRowActive} typing={Boolean(activity || remoteRunning || otherRunning)} subtitle={subtitleText}
                       timestamp={renderNestedWorkingBadge('cindy-devices', cindyTimestampNode)}
@@ -1979,14 +1981,14 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           </span>
                           <span className={cn('flex min-h-4 items-center justify-end gap-1', remoteHasNested && 'pr-5')}>
                             {remoteTaskAction
-                              ? <span className={partnerTaskAlerts.get(remoteKey)?.status === 'result' ? 'w-9' : 'w-4'} />
+                              ? <span className={remoteTaskAction.showsChatStatus ? 'w-9' : 'w-4'} />
                               : <TeammateRowStatus status={remoteAttention} inline />}
                           </span>
                         </span>
                       </button>
                       {remoteHasNested ? (
                         <span className="absolute right-2 bottom-2 z-10 flex items-center gap-1">
-                          {remoteTaskAction}{renderNestedToggle(remoteKey)}
+                          {remoteTaskAction?.content}{renderNestedToggle(remoteKey)}
                         </span>
                       ) : null}
                     </div>
@@ -2129,14 +2131,14 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           <Spinner size={12} role="status" aria-label={t('bots.list.duplicating')} className={mutedClass} />
                         ) : null}
                         {localTaskAction
-                          ? <span className={partnerTaskAlerts.get(localRowKey)?.status === 'result' ? 'w-9' : 'w-4'} />
+                          ? <span className={localTaskAction.showsChatStatus ? 'w-9' : 'w-4'} />
                           : <TeammateRowStatus status={localAttention} inline />}
                       </span>
                     </span>
                   </button>
                   {localHasNested ? (
                     <span className="absolute right-2 bottom-2 z-10 flex items-center gap-1">
-                      {localTaskAction}{renderNestedToggle(localRowKey)}
+                      {localTaskAction?.content}{renderNestedToggle(localRowKey)}
                     </span>
                   ) : null}
                   {renderBotContextMenu(bot, selected)}

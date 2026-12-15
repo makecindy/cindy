@@ -45,10 +45,16 @@ export function usePartnerRowTaskAlerts(
           alerts.set(rowKey, { item, status: 'awaiting' });
           break;
         }
-        if (alerts.has(rowKey) || item.isRunning || (item.status !== 'error' && !item.unreadDone)) continue;
+        const current = alerts.get(rowKey);
+        if (current?.status === 'error' || item.isRunning || (item.status !== 'error' && !item.unreadDone)) continue;
         const task = item.session;
         if (task.deviceLinkDeviceId && task.deviceLinkConnectionStatus !== 'connected') continue;
         const owned = isPartnerOwnedTask(item, bot, scope);
+        if (item.status === 'error' && !owned) {
+          alerts.set(rowKey, { item, status: 'error' });
+          continue;
+        }
+        if (current) continue;
         if (owned) {
           const deadline = (task.lastTurnEndedAt || item.activityAt) + PARTNER_RETURN_GRACE_MS;
           if (deadline > nowMs) {
@@ -56,7 +62,7 @@ export function usePartnerRowTaskAlerts(
             continue;
           }
         }
-        alerts.set(rowKey, { item, status: item.status === 'error' && !owned ? 'error' : 'result' });
+        alerts.set(rowKey, { item, status: 'result' });
       }
     }
     return { alerts, wakeAt };
