@@ -6,7 +6,7 @@ import type { ProviderPickerModel } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 
 import { connectionRecoverySyncRetryDelayMs, formatRemoteError, isAutoRecoveringRemoteError } from './remoteStatus';
-import { useDeviceLink } from './DeviceLinkContext';
+import { useDeviceLinkPeerRecovery } from './deviceLinkStateStore';
 import {
   fetchDeviceProviders,
   needsRetainedProviderModel,
@@ -63,8 +63,7 @@ export function useDeviceProviders(
 ): UseDeviceProvidersResult {
   const deviceId = enabled ? rawDeviceId : undefined;
   const maker = useMobileMakerTransport(deviceId ?? '');
-  const { connectionEpoch, status, recoveringDeviceIds } = useDeviceLink(deviceId);
-  const recovering = !!deviceId && recoveringDeviceIds.has(deviceId);
+  const { connectionEpoch, status, recovering } = useDeviceLinkPeerRecovery(deviceId);
   const canRereadOnEviction = useRef(true);
   canRereadOnEviction.current = status === 'online' && !recovering;
   const [payloadState, setPayloadState] = useState<{
@@ -137,6 +136,7 @@ export function useDeviceProviders(
       setReadyFor(null);
       if (reason === 'fresh-invalidate') {
         setStaleDeviceId(null);
+        setLoading(false);
         return;
       }
       if (reason === 'stale') {
@@ -276,7 +276,10 @@ export function useDeviceProviders(
       .finally(() => {
         if (!cancelled && getDeviceProvidersGen(deviceId) === requestGen) setLoading(false);
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      setLoading(false);
+    };
   }, [catalogGeneration, deviceId, maker, pickerOpen, recovering, staleDeviceId, status]);
 
   useEffect(() => {
@@ -318,8 +321,8 @@ export function useRetainedProviderModel(
   route: ProviderPickerModel | undefined, pickerOpen = false,
   projectProviders?: (providers: readonly ProviderView[]) => ProviderView[],
 ) {
-  const { status, recoveringDeviceIds } = useDeviceLink(deviceId);
-  const peerReady = !!deviceId && status === 'online' && !recoveringDeviceIds.has(deviceId);
+  const { status, recovering } = useDeviceLinkPeerRecovery(deviceId);
+  const peerReady = !!deviceId && status === 'online' && !recovering;
   const agent = route?.agent;
   const modelId = route?.modelId;
   const providerId = route?.providerId;

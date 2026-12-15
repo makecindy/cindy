@@ -77,6 +77,7 @@ export interface HostCoordinatorExecutor {
   send: Deps['sendToAgent'];
   steer: Deps['steerToAgent'];
   abort(sessionId: string, exclusiveReservation?: undefined, allowProfileHold?: false, assertAuthority?: () => void): Promise<void>;
+  closeRuntime(sessionId: string): Promise<unknown>;
   isRunning(sessionId: string): boolean;
   isSettling(sessionId: string): boolean;
   reconcileIdle: NonNullable<Deps['reconcileTurnIdle']>;
@@ -201,6 +202,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     supportsSameTurnSteer: id => deps.getMaker()?.getSession(id)?.capabilities?.sameTurnSteer?.supported ?? null,
     getTurnGeneration: id => deps.getMaker()?.getSession(id)?.getTurnGeneration?.() ?? null,
     getTurnSessionIdentity: id => (deps.getMaker()?.getSession(id) as object | undefined) ?? null,
+    closeSessionForRebuild: async id => { await executor.closeRuntime(id); },
     getObservedCurrentTurnTerminal: id => deps.getMaker()?.getSession(id)?.getObservedCurrentTurnTerminal?.(),
     reconcileTurnIdle: executor.reconcileIdle,
     getAgentKind: id => (makerKind(deps.getMaker()?.getSession(id)?.agentKind) ?? null) as ReturnType<Deps['getAgentKind']>,
@@ -396,12 +398,14 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       });
     },
     onUsageLimitedTurnError: undefined,
+    onAutoResumeDispatchFailed: undefined,
     shouldHoldTurnForSleep: () => false,
     onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,
     onScheduledStartupRejected: (id, item, message) => ctx.scheduleBridge().rejectStartup(id, item, message),
     scheduledModelFallbackAllowed: (id, item) => ctx.scheduleBridge().modelFallbackAllowed(id, item),
     onSchedulerQueueHeadRetryClaim: undefined,
+    bindSchedulerRetryDispatch: undefined,
     onUserAction: (id) => {
       ctx.turnNotificationRegistry?.onUserAction(id);
     },

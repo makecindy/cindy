@@ -108,6 +108,7 @@ export class WorkerThreadTransport implements DbTransport {
   private closed = false;
   private closing = false;
   private corruptionError: Error | null = null;
+  private readonly corruptionFlag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   private vecLoaded = false;
   private readonly pending = new Map<number, PendingRpc>();
   private readonly postedReplans = new Map<number, string>();
@@ -271,17 +272,11 @@ export class WorkerThreadTransport implements DbTransport {
     return true;
   }
 
-  private armQueuedTimeout(item: QueuedRpc): void {
-    const onTimeout = (): void => {
-      const index = this.queued.indexOf(item);
-      if (index < 0) return;
-      const verdict = evaluateRpcTimeout(item.budgetStartedAtMs, Date.now(), this.rpcTimeoutMs);
-      if (verdict.kind === 'rearm') {
-        item.budgetStartedAtMs = Date.now();
-        item.queueTimeout = setTimeout(onTimeout, this.rpcTimeoutMs);
-        return;
-      }
-      this.queued.splice(index, 1);
+  private handleQueueTimeout(item: QueuedRpc, now: number): RpcTimeoutVerdict['kind'] {
+    const verdict = evaluateRpcTimeout(item.budgetStartedAtMs, now, this.rpcTimeoutMs);
+    if (verdict.kind === 'rearm') {
+      item.budgetStartedAtMs = now;
+    } else {
       item.reject(
         createDbTransportError(
           DB_TRANSPORT_NOT_SENT,
@@ -289,19 +284,41 @@ export class WorkerThreadTransport implements DbTransport {
             ` exceeded ${this.rpcTimeoutMs / 1000}s total budget`,
         ),
       );
+    }
+    return verdict.kind;
+  }
+
+  private armQueuedTimeout(item: QueuedRpc): void {
+    const onTimeout = (): void => {
+      const index = this.queued.indexOf(item);
+      if (index < 0) return;
+      if (this.handleQueueTimeout(item, Date.now()) === 'rearm') {
+        item.queueTimeout = setTimeout(onTimeout, this.rpcTimeoutMs);
+        return;
+      }
+      this.queued.splice(index, 1);
     };
     item.queueTimeout = setTimeout(onTimeout, this.rpcTimeoutMs);
   }
 
+  private rejectIfQueueExpired(item: QueuedRpc): boolean {
+    const now = Date.now();
+    return now - item.budgetStartedAtMs >= this.rpcTimeoutMs && this.handleQueueTimeout(item, now) === 'reject';
+  }
+
   private dispatch(item: QueuedRpc): void {
     const { id, op } = item.req;
-    if (item.queueTimeout) clearTimeout(item.queueTimeout);
+    if (item.queueTimeout) {
+      clearTimeout(item.queueTimeout);
+      if (this.rejectIfQueueExpired(item)) return;
+    }
     try {
       item.preSend?.();
     } catch (error) {
       item.reject(toError(error));
       return;
     }
+    if (item.queueTimeout && item.preSend && this.rejectIfQueueExpired(item)) return;
     if (item.replan) {
       const { scheduleId, limit } = item.replan;
       const count = this.replanCounts.get(scheduleId) ?? 0;
@@ -465,7 +482,8 @@ export class WorkerThreadTransport implements DbTransport {
   }
 
   private createWorker(): Worker {
-    const { onCorruption: _onCorruption, ...workerData } = this.opts;
+    const { onCorruption: _onCorruption, ...options } = this.opts;
+    const workerData = { ...options, corruptionFlag: this.corruptionFlag };
     if (this.opts.workerScriptPath) {
       return new Worker(this.resolveWorkerScriptPath(), { workerData });
     }
@@ -500,8 +518,9 @@ export class WorkerThreadTransport implements DbTransport {
     else this.replanCounts.set(scheduleId, count);
   }
 
-  private recordCorruption(serialized: CorruptionEvent): void {
+  recordCorruption(serialized: CorruptionEvent): void {
     if (this.corruptionError || !isSqliteCorruption(serialized)) return;
+    Atomics.store(this.corruptionFlag, 0, 1);
     this.corruptionError = Object.assign(new Error(serialized.message), {
       code: serialized.code,
       ...(serialized.stack ? { stack: serialized.stack } : {}),

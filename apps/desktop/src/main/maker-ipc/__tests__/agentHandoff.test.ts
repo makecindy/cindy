@@ -93,6 +93,10 @@ describe('visible handoff decisions and inputs', () => {
 
     const replay = buildUserReplayHandoff(full, opts, 'u2');
     expect(replay?.userClientId).toBe('u2');
+    expect(buildUserReplayHandoff(full, opts, { sourceClientIds: ['u2'], retryClientId: 'u2-retry' })).toEqual({
+      userClientId: 'u2-retry',
+      text: replay?.text,
+    });
     expect(replay?.text).toContain('Run the existing suite first.');
     expect(replay?.text).toContain('The existing test suite passed.');
     expect(replay?.text).toContain('pnpm test --run');
@@ -2016,6 +2020,41 @@ describe('Handoff V2 unified policy, multi-engine ledger, and edge contracts', (
     expect(built.handoff).toContain('Auth module uses JWT sessions.');
     expect(built.handoff).toContain('git status');
     expect(built.handoff).not.toContain('Partial refused continuation.');
+  });
+
+  it.each(['full', 'delta', 'user-replay'] as const)('strips an orphan refused prefix before a switch without removing the next request (%s)', mode => {
+    const partial = msg('assistant', 'Suppressed truncated output.', 2);
+    const switchRow = msg('agent_switch', JSON.stringify({ refusedTurnClientId: 'omitted-user' }), 3);
+    const retry = { ...msg('user', 'Continue the original request.', 4), clientId: 'retry' };
+    const answer = msg('assistant', 'Completed response.', 5);
+    const history = [partial, switchRow, retry, answer];
+    const opts = { fromLabel: 'A', toLabel: 'B', workStateMessages: history };
+    const text = mode === 'user-replay'
+      ? buildUserReplayHandoff(history, opts, 'retry')?.text
+      : buildHandoffText(mode === 'delta' ? [partial, answer] : history,
+        { ...opts, mode: mode === 'delta' ? 'delta' : 'full', deltaWatermarkCreatedAt: -1 });
+    expect(text).not.toContain('Suppressed truncated output.');
+    expect(text).toContain('Completed response.');
+    expect(stripRefusedTurnFragments(history)).toEqual([switchRow, retry, answer]);
+  });
+
+  it.each([false, true])('cleans a repeated refused attempt after its original user left the window (sealed %s)', sealed => {
+    const first = msg('agent_switch', { refusedTurnClientId: 'missing' }, 2);
+    const partial = msg('assistant', 'Repeated orphan refusal.', 3);
+    const history = [first, partial, ...(sealed ? [msg('agent_switch', { refusedTurnClientId: 'missing' }, 4)] : [])];
+    const options = { fromLabel: 'A', toLabel: 'B', ...(sealed ? {} : { stripAfterRefusedUserClientId: 'missing' }) };
+    expect(buildHandoffText(history, options)).not.toContain('Repeated orphan refusal.');
+  });
+
+  it('retains ordinary prefixes and turns when a switch has no matching refused user', () => {
+    const partial = msg('assistant', 'Keep this partial progress.', 1);
+    const user = { ...msg('user', 'A normal new request.', 2), clientId: 'normal' };
+    const answer = msg('assistant', 'Keep this completed answer.', 3);
+    const unrelated = msg('agent_switch', { refusedTurnClientId: 'absent-older-user' }, 4);
+    const ordinary = msg('agent_switch', { fromAgentKind: 'cc', toAgentKind: 'codex' }, 2);
+    for (const history of [[partial, ordinary], [partial, user, answer, unrelated]]) {
+      expect(stripRefusedTurnFragments(history)).toEqual(history);
+    }
   });
 
   it('strips earlier suppressed refused hops recorded on agent_switch boundaries without touching completed turns', () => {

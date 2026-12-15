@@ -243,6 +243,8 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
       const ghost = current();
       await created.node.startResident(ghost);
       assert.equal(created.node.isRunningInstall(ghost), true);
+      assert.deepEqual(await created.node.handleRequest(id, { type: 'node-request', method: 'version' }),
+        { ok: true, result: ghost.manifest.version });
       return ghost;
     },
     request: (method: string) => created.node.handleRequest(id, { type: 'node-request', method }),
@@ -367,6 +369,7 @@ test('a busy worker stops at once when its plugin is disabled on disk', bounded,
 test('disabling a deferred plugin through Host stops it and ends the deferral', bounded, async t => {
   const f = await fixture(t);
   const v1 = await f.started();
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
   f.engineTurn();
   await f.update('2.0.0');
   await f.runtime.reconcile();

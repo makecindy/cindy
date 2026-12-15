@@ -318,6 +318,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   });
   const unsubscribe = () => () => {};
   vi.stubGlobal('electronAPI', {
+    remoteOutbox: { list: vi.fn(async () => []), upsert: vi.fn(async () => {}), remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) },
     platform: 'linux',
     remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: unsubscribe },
     worktreeListAll: async () => [],
@@ -448,7 +449,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   expect(editor.textContent).toBe(leadText);
   const openPlanner = async () => {
     const menu = await waitFor(() => {
-      const button = screen.getByRole<HTMLButtonElement>('button', { name: i18n.t('extraDirs.menuAria') });
+      const button = screen.getByRole<HTMLButtonElement>('button', { name: i18n.t('extraDirs.menuAria'), expanded: false });
       expect(button.disabled).toBe(false);
       return button;
     });
@@ -461,10 +462,12 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   const total = appendedTasks ? 3 : 2;
   const template = await screen.findByRole<HTMLButtonElement>('button', {
     name: i18n.t(appendedTasks ? 'orca.teamView.delivery' : 'orca.teamView.developmentReview'),
+    pressed: false,
   });
   await waitFor(() => expect(template.disabled).toBe(false));
   await user.click(template);
-  await user.click(await screen.findByRole('button', { name: name =>
+  const teamCanvas = () => within(screen.getByTestId('worker-team-canvas'));
+  await user.click(await teamCanvas().findByRole('button', { name: name =>
     name.split(' ')[0] === i18n.t('orca.createWorker.templates.developer.name') && !name.includes(' + '),
   }));
   const initialTasksByRole = { developer: 'Review the changes', tester: 'Run the tests', reviewer: 'Check the result' };
@@ -474,7 +477,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   if (remote || (goal && retry) || appendedTasks) await setInitialTask(initialTasksByRole.developer);
   const chooseWorkerProject = async (withWorktree: boolean) => {
     const projectField = await screen.findByRole('button', { name: i18n.t('orca.workerProject.label') });
-    expect(projectField.textContent).toBe(i18n.t('orca.teamView.followLeadProject'));
+    expect(projectField.textContent).toBe(i18n.t('orca.workerProject.current'));
     await user.click(projectField);
     await user.click(await screen.findByRole('button', { name: /worker-project/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: i18n.t('orca.workerProject.label') }).textContent).toBe('worker-project'));
@@ -486,7 +489,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   if (memberProjects) await chooseWorkerProject(true);
   if (appendedTasks) {
     for (const role of ['tester', 'reviewer'] as const) {
-      await user.click(await screen.findByRole('button', { name: name =>
+      await user.click(await teamCanvas().findByRole('button', { name: name =>
         name.split(' ')[0] === i18n.t(`orca.createWorker.templates.${role}.name`) && !name.includes(' + '),
       }));
       await setInitialTask(initialTasksByRole[role]);
@@ -497,8 +500,8 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     const unsentTask = 'An instruction for the unsent team';
     const draftKeyForHost = (hostDeviceId: string) =>
       recoveryRemoteDraft ? `remote-create-draft-${recoveryId}` : remoteNewMakerDraftKey(hostDeviceId);
-    const closePlanner = () => user.click(screen.getByRole('button', { name: i18n.t('orca.teamView.close') }));
-    const teamMember = (role: 'developer' | 'reviewer') => within(screen.getByTestId('worker-team-canvas'))
+    const closePlanner = () => user.click(within(screen.getByRole('dialog')).getByRole('button', { name: i18n.t('orca.teamView.close') }));
+    const teamMember = (role: 'developer' | 'reviewer') => teamCanvas()
       .queryByRole('button', { name: i18n.t(`orca.createWorker.templates.${role}.name`) });
     const expectRestoredTeam = async (initialTask: string) => {
       await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team'), checked: true });
@@ -533,7 +536,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       await user.click(await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team') }));
       expect(teamMember('developer')).toBeNull();
       expect(teamMember('reviewer')).toBeNull();
-      const secondTemplate = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.teamView.developmentReview') });
+      const secondTemplate = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.teamView.developmentReview'), pressed: false });
       await waitFor(() => expect(secondTemplate.disabled).toBe(false));
       await user.click(secondTemplate);
       await user.click(teamMember('developer')!);
@@ -582,7 +585,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     }
     return;
   }
-  const save = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });
+  const save = await screen.findByRole<HTMLButtonElement>('button', { name: '去写第一条消息' });
   await waitFor(() => expect(save.disabled).toBe(false));
   await user.click(save);
   if (memberProjects) {
@@ -600,7 +603,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     editor = await getLeadEditor();
   }
   await user.click(await screen.findByRole('button', { name: i18n.t('orca.newTaskTeam.teamCount', { count: total }) }));
-  const reopenSave = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });
+  const reopenSave = await screen.findByRole<HTMLButtonElement>('button', { name: '去写第一条消息' });
   await waitFor(() => expect(reopenSave.disabled).toBe(false));
   await user.click(reopenSave);
   expect(editor.textContent).toBe(leadText);

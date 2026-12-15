@@ -782,6 +782,27 @@ describe('repeat, filtering, links and annotations', () => {
   });
 });
 
+it.sequential.each([
+  ['.', ','],
+  ['\u00a0', ','],
+  ["'", '.'],
+])('uses the five-digit separator %j for ungrouped four-digit stats', (group, decimal) => {
+  const original = Number.prototype.toLocaleString;
+  Number.prototype.toLocaleString = function (this: number) {
+    return String(this).replace('.', decimal).replace(/^(\d{2})(\d{3})$/, `$1${group}$2`);
+  };
+  try {
+    const stat = (value: number) => richLabel({ id: 's', kind: 'stat', props: { value }, children: [] }, {});
+    expect(stat(1.234)).toBe(`1${decimal}234`);
+    expect(stat(1234)).toBe(`1${group}234`);
+    expect(stat(-1234.5678912)).toBe(`-1${group}234${decimal}567891`);
+    expect(stat(999.9999996)).toBe(`1${group}000`);
+    expect(stat(12345)).toBe(`12${group}345`);
+  } finally {
+    Number.prototype.toLocaleString = original;
+  }
+});
+
 it('groups digits in stat values even where toLocaleString does not', async () => {
   const { richLabel } = await import('../richAnswer');
   const stat = { id: 's', kind: 'stat' as const, props: { prefix: '¥', value: 1284500 }, children: [] };

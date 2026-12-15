@@ -7,9 +7,9 @@ import { ScheduleReplyOrigins } from './replyOrigin';
 import { hasFeishuOutputAssociation, readFeishuReplyInput } from '../im/feishu/notificationOrigin';
 import { ChannelReplyUnavailableError } from '../maker-ipc/channelTurnSignal';
 
-export async function scheduledReplyRequest(schedule: { id: string; targetSessionId?: string }) {
+export async function scheduledReplyRequest(schedule: { id: string; targetSessionId?: string }, isActiveStandaloneRun?: () => boolean) {
   if (!schedule.targetSessionId) return undefined;
-  const request = await scheduleReplyOrigins.read(schedule.id, schedule.targetSessionId);
+  const request = await scheduleReplyOrigins.read(schedule.id, schedule.targetSessionId, isActiveStandaloneRun);
   if (request) {
     let source;
     try { source = await readFeishuReplyInput(request.sessionId, request.clientId); }
