@@ -594,6 +594,7 @@ export interface SharedReconnectRecovery {
   offer?(): void;
   liveQuotaNativeId?: string;
   reopenQuotaNativeId?: string;
+  assertQuotaReopenOffer?(token: string | undefined): void;
   undispatchedClientIds?: ReadonlySet<string>;
   assertCurrent(): void;
 }
@@ -2756,7 +2757,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               schedulerRunSignal?.throwIfAborted();
               if (!reconnectInput.isCurrent() || !reconnect.isCurrent()) throw err;
             };
-            const offer = quotaReopen ? (canUseReopenOffer ? reopenRejection?.offer : undefined)
+            const reopenOffer = canUseReopenOffer ? reopenRejection?.offer : undefined;
+            const offer = quotaReopen ? reopenOffer?.publish
               : sendEvidence?.handedToTransport || reconnectInput.liveQuotaOnly ? undefined : reconnect.takeOffer(err);
             if (!offer && !liveQuota) {
               if (!quotaReopen) deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: 'no-credential' });
@@ -2787,14 +2789,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   ]);
                   const replacementOpts = guardReplacement ? { ...so, signal }
                     : schedulerRunSignal ? { ...so, signal: so.signal ? AbortSignal.any([so.signal, schedulerRunSignal]) : schedulerRunSignal } : so;
-                  if (liveQuota) replacementEvidence.captureLiveQuota = 'replacement';
+                  if (guardReplacement) replacementEvidence.captureLiveQuota = 'replacement';
                   const replacementResult = await dispatch(undefined, outgoingMessage, replacementOpts, sessionId, createOpts, dispatchProductTurn,
                     {
                       error: err, clientId: persistUserMessage.clientId, shareDeviceId,
                       signal,
                       runtimeContext, offer, assertCurrent,
                       ...(liveQuota ? { liveQuotaNativeId } : {}),
-                      ...(quotaReopen ? { reopenQuotaNativeId } : {}),
+                      ...(reopenOffer ? { reopenQuotaNativeId, assertQuotaReopenOffer: reopenOffer.assertBeforeOpen } : {}),
                       ...(guardReplacement ? { undispatchedClientIds: persistedBatchRows } : {}),
                       onReplacementSession: session => {
                         replacement = session;

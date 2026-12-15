@@ -1454,7 +1454,7 @@ describe('maker SEND transaction', () => {
           evidence.handedToTransport = reason === 'send-written-or-unconfirmed';
           evidence.reopenQuotaRejection = {
             error: reason === 'not-captured' ? new RemoteAgentRemoteError(quotaError.info, 'start') : quotaError,
-            ...(reason === 'no-credential' ? {} : { offer }),
+            ...(reason === 'no-credential' ? {} : { offer: { publish: offer, assertBeforeOpen: vi.fn() } }),
           };
         }
         if (reason === 'stop') stop.abort();

@@ -245,7 +245,7 @@ import { watchNetworkChanges } from '../device-link/networkChanges.js';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
-import { getControllerName, getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
+import { canGuardProviderShareInvoke, getControllerName, getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -11235,6 +11235,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       onMetadataCreated(created: Session) { insertedSession = created; },
     };
     let claimedReconnectToken: string | undefined;
+    const assertQuotaReopenOffer = reconnect?.assertQuotaReopenOffer;
     let reconnectHandoff: { commit(): Promise<void>; from: string; to?: string | null; published?: boolean } | undefined;
     const taskCreationSignal = o.id ? currentSessionCreationSignal(o.id) : undefined;
     const creationSignal = reconnect?.signal && taskCreationSignal
@@ -11453,6 +11454,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           signal: creationSignal,
           onOpened: nativeId => { handoff.to = nativeId; },
           assertCurrent: assertResumeRecoveryCurrent,
+          assertQuotaReopenOffer,
         }, open) : open());
         try { assertAccess?.(); assertTaskPromptCurrent(session.id); } catch (error) {
           const cancelledSession = session;
@@ -11514,6 +11516,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               const guestSwitch = getProviderGroupGuestSwitch();
               claimedReconnectToken = guestSwitch.takeForOpen(o.id);
               if ((reconnect.liveQuotaNativeId || reconnect.reopenQuotaNativeId) && !claimedReconnectToken) throw reconnect.error;
+              assertQuotaReopenOffer?.(claimedReconnectToken);
               if (claimedReconnectToken && guestRelocation.isCurrent()) {
                 assertAccess?.();
                 guestSwitch.takeNewRound(o.id);
@@ -14988,6 +14991,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ownerSignal: recovery.signal,
       isCurrent: () => {
         if (permissions?.signal.aborted) return false;
+        if (reopenQuota && !canGuardProviderShareInvoke(shareId)) {
+          logRecoveryFailure('unguarded-replacement-transport');
+          return false;
+        }
         if (!recovery.isCurrent()) { logRecoveryFailure('recovery-superseded'); return false; }
         if (!sessionRuntimeControlOwnerEpochMatches(owner)) { logRecoveryFailure('runtime-owner-changed'); return false; }
         if (getSessionRuntimeControlSnapshot(session.id).generation !== generation) { logRecoveryFailure('runtime-refreshed'); return false; }

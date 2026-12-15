@@ -285,7 +285,7 @@ import {
   createPeerRestartNoticeTracker,
   reconcileReceivedShareRestartState,
 } from './peerRestartNotice.js';
-import { crossRegionInvoke, isCrossRegionProviderShareTarget } from './providerShareCrossRegion.js';
+import { crossRegionInvoke, isCrossRegionProviderShareTarget, isCrossRegionShare } from './providerShareCrossRegion.js';
 import { sharedTaskApi } from './sharedTaskApi.js';
 import {
   MobileNotifyDeduper,
@@ -1106,6 +1106,10 @@ let onIncomingFrame: ((env: Envelope) => void) | null = null;
 
 function isDelegatedToLiveDaemon(): boolean {
   return delegatedToDaemon && isRemoteDesktopDelegatedToDaemon();
+}
+
+export function canGuardProviderShareInvoke(shareId: string): boolean {
+  return !isDelegatedToLiveDaemon() || isCrossRegionShare(shareId);
 }
 
 const sendProcessPush = createProcessPushSender({

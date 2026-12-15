@@ -71,6 +71,7 @@ import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcp
 import { CINDY_EXEC_MCP_SERVER, PROTOCOL_VERSIONS as EXEC_MCP_PROTOCOL_VERSIONS } from '../executor/ccMcp';
 import { remoteAgentStartupTiming } from '../startupTiming';
 import { RelaySwitchTrace, relaySwitchReason, type RelaySwitchLog } from '../relaySwitchLogging';
+import { PROVIDER_GROUP_SWITCH_OFFER_TTL_MS } from '../../provider-group/guestSwitch';
 import { isUnexpectedRelayClose, relayRunFailureOf } from '../host/groupRelay';
 import type {
   RemoteAgentOpenPayload,
@@ -138,7 +139,10 @@ interface SharedReconnectHandoff {
   signal?: AbortSignal;
   onOpened(nativeId: string | null): void;
   assertCurrent(): void;
+  assertQuotaReopenOffer?(token: string | undefined): void;
 }
+
+const QUOTA_REOPEN_OPEN_MARGIN_MS = 15_000;
 
 const reconnectHandoff = new AsyncLocalStorage<SharedReconnectHandoff & { sessionId: string }>();
 
@@ -884,6 +888,7 @@ async function prepareAndStartRemoteAgentSession(
     const quotaProbe = !reconnect && probeScope?.sessionId === opts.sessionId ? probeScope : undefined;
     const traceGroupSwitch = kind === 'claude-code' && payload.acceptsGroupSwitch && !payload.groupAssigned;
     let startupSwitchToken: string | undefined;
+    let reopenOfferReceivedAt: number | undefined;
     let offeredTrace: RelaySwitchTrace | undefined;
     const offerTrace = payload.groupSwitchToken ? deps.groupSwitch?.trace : undefined;
     const replacementTrace = offerTrace?.forOpen(runId);
@@ -936,8 +941,10 @@ async function prepareAndStartRemoteAgentSession(
             offeredTrace = new RelaySwitchTrace('visitor', runId, 'other', deps.relaySwitchLog);
             offeredTrace.record('credential', 'received');
           }
-          if (quotaProbe || ((captureReconnectOffer || reopenEvidence) && !opened)) startupSwitchToken = token;
-          else deps.groupSwitch?.offer(token, offeredTrace);
+          if (quotaProbe || ((captureReconnectOffer || reopenEvidence) && !opened)) {
+            if (reopenEvidence && startupSwitchToken !== token) reopenOfferReceivedAt = Date.now();
+            startupSwitchToken = token;
+          } else deps.groupSwitch?.offer(token, offeredTrace);
         });
         if (!remaining) return;
         let state = remaining;
@@ -1097,11 +1104,17 @@ async function prepareAndStartRemoteAgentSession(
     latestRunId = client.runId;
     let remoteStarted = false;
     try {
-      const raw = await client.open(kind, payload, reconnect ? undefined : requireOpen,
+      const handoff = reconnect ? undefined : reconnectHandoff.getStore();
+      const assertOffer = handoff?.sessionId === opts.sessionId ? handoff?.assertQuotaReopenOffer : undefined;
+      const requireOpenRequest = assertOffer ? () => {
+        requireOpen();
+        assertOffer(payload.groupSwitchToken);
+      } : requireOpen;
+      const raw = await client.open(kind, payload, reconnect ? undefined : requireOpenRequest,
         reconnect ? undefined : offerTrace && replacementTrace ? () => {
           deps.onStartupOpenRequest?.();
           offerTrace.handoffTo(replacementTrace);
-        } : deps.onStartupOpenRequest);
+        } : deps.onStartupOpenRequest, !!assertOffer);
       remoteStarted = true;
       if (!reconnect) requireOpen();
       if (quotaProbe) throw new Error('Shared quota probe opened without a switch offer');
@@ -1189,9 +1202,18 @@ async function prepareAndStartRemoteAgentSession(
       }
       if (reopenEvidence && accountStartupStopped && error instanceof RemoteAgentRemoteError
         && error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' && isCurrent()) {
+        const receivedAt = reopenOfferReceivedAt;
         reopenEvidence.reopenQuotaRejection = {
           error,
-          ...(token && deps.groupSwitch ? { offer: () => deps.groupSwitch?.offer(token, offeredTrace) } : {}),
+          ...(token && deps.groupSwitch && receivedAt !== undefined ? { offer: {
+            publish: () => deps.groupSwitch?.offer(token, offeredTrace),
+            assertBeforeOpen: (candidate: string | undefined) => {
+              const ageMs = Date.now() - receivedAt;
+              if (candidate !== token || ageMs < 0 || ageMs + QUOTA_REOPEN_OPEN_MARGIN_MS >= PROVIDER_GROUP_SWITCH_OFFER_TTL_MS) {
+                throw error;
+              }
+            },
+          } } : {}),
         };
       } else if (!quotaProbe && !remoteStarted && token && isCurrent()) {
         const pluginAccountStopped = startupStopped && pluginEngine && (

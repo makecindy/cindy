@@ -559,13 +559,16 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
 });
 
 
-it.each(['closed', 'ready'] as const)('only retries on an existing link (%s)', async state => {
+it.each(['closed', 'ready', 'delegated'] as const)('only retries on an existing embedded link (%s)', async state => {
   const wait = vi.fn();
   const open = vi.fn();
   const invoke = vi.fn(async () => ({ ok: true, result: 'sent' }));
+  const daemonInvoke = vi.fn();
   const run = loadBackgroundInvoke({
     ensureOnlineForRequest: wait, openRemoteLink: open,
-    client: { invoke, isLinkReady: () => state === 'ready', needsLinkRecovery: () => state === 'closed' },
+    isDelegatedToLiveDaemon: () => state === 'delegated',
+    invokeOutboundViaRemoteDaemon: daemonInvoke,
+    client: { invoke, isLinkReady: () => state !== 'closed', needsLinkRecovery: () => state === 'closed' },
   });
   const signal = new AbortController().signal;
   const result = run('host', 'maker:remote-agent:v1', [{ op: 'call', method: 'setModel' }], { cancelBeforeWrite: signal });
@@ -576,6 +579,7 @@ it.each(['closed', 'ready'] as const)('only retries on an existing link (%s)', a
     await expect(result).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
     expect(invoke).not.toHaveBeenCalled();
   }
+  expect(daemonInvoke).not.toHaveBeenCalled();
   expect(wait).not.toHaveBeenCalled();
   expect(open).not.toHaveBeenCalled();
 });
