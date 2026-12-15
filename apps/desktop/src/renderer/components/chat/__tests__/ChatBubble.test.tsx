@@ -3,21 +3,18 @@
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { cleanup, render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
+import type { QueuedMessage } from '@/lib/makerChatStore';
 import { LOCAL_FILE_ORIGIN, resolveSessionFileOrigin } from '@/lib/sessionFileOrigin';
 import { ChatBubble } from '../ChatBubble';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
+import { PendingQueueBubble } from '../PendingQueueBubble';
 import { UserMessage } from '../UserMessage';
 
-const authState = vi.hoisted(() => ({ user: null as { id: string } | null }));
-
-vi.mock('@/contexts/AuthContext', () => ({
-  useOptionalAuthUser: () => authState.user,
-}));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 vi.mock('@/components/chat/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/components/chat/ModelLightbox', () => ({ ModelLightbox: () => null }));
@@ -39,6 +36,7 @@ function renderUserMessage(
               workingDir=""
               sessionId="session-1"
               messageClientId="msg-1"
+              viewerAccountId="acct-self"
               {...props}
             />
           </ChatSessionFileProvider>
@@ -49,10 +47,6 @@ function renderUserMessage(
 }
 
 describe('ChatBubble and UserMessage own-bubble scoping', () => {
-  beforeEach(() => {
-    authState.user = { id: 'acct-self' };
-  });
-
   afterEach(() => {
     cleanup();
   });
@@ -77,6 +71,10 @@ describe('ChatBubble and UserMessage own-bubble scoping', () => {
     const own = renderUserMessage({ content: 'Own local message' });
     expect(own.container.querySelector('.chat-own-bubble')).not.toBeNull();
     own.unmount();
+
+    const subagentPrompt = renderUserMessage({ content: 'Parent agent prompt', ownBubble: false });
+    expect(subagentPrompt.container.querySelector('.chat-own-bubble')).toBeNull();
+    subagentPrompt.unmount();
 
     const guestMessageForHost = renderUserMessage({
       content: 'Guest question',
@@ -107,5 +105,89 @@ describe('ChatBubble and UserMessage own-bubble scoping', () => {
     });
     expect(pluginMessage.container.querySelector('.chat-own-bubble')).toBeNull();
     pluginMessage.unmount();
+  });
+
+  it('forwards entry.sharedTaskAuthor in PendingQueueBubble so host does not tint guest queued input', () => {
+    const sharedPeer = sharedTaskHostPeer('host-device-1', 'task-share-1');
+    const queuedGuestEntry = {
+      clientId: 'q-1',
+      text: 'Guest queued input',
+      createOpts: { workingDir: '' },
+      chatMessage: {
+        clientId: 'q-1',
+        role: 'user' as const,
+        content: 'Guest queued input',
+        createdAt: '2026-12-15T00:00:00Z',
+      },
+      sharedTaskAuthor: {
+        sharedTaskId: 'task-share-1',
+        sessionId: 'session-1',
+        memberId: 'mem-guest',
+        accountId: 'acct-guest',
+        displayName: 'Guest',
+      },
+    } as QueuedMessage;
+
+    const hostView = render(
+      <MemoryRouter>
+        <ConfirmDialogProvider>
+          <Tooltip.Provider>
+            <ChatSessionFileProvider value={{ sessionId: 'session-1', workingDir: '', origin: LOCAL_FILE_ORIGIN }}>
+              <PendingQueueBubble
+                pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+                entry={queuedGuestEntry}
+                sessionId="session-1"
+                viewerAccountId="acct-host"
+                index={0}
+                count={1}
+                editingClientId={null}
+                steeringClientIds={[]}
+                editLocks={[]}
+                interactionLocks={[]}
+                onEdit={vi.fn()}
+                onRemove={vi.fn()}
+                onMove={vi.fn()}
+              />
+            </ChatSessionFileProvider>
+          </Tooltip.Provider>
+        </ConfirmDialogProvider>
+      </MemoryRouter>,
+    );
+    expect(hostView.container.querySelector('.chat-own-bubble')).toBeNull();
+    hostView.unmount();
+
+    const guestView = render(
+      <MemoryRouter>
+        <ConfirmDialogProvider>
+          <Tooltip.Provider>
+            <ChatSessionFileProvider
+              value={{
+                sessionId: 'session-1',
+                workingDir: '',
+                origin: resolveSessionFileOrigin(sharedPeer, null, 'session-1'),
+              }}
+            >
+              <PendingQueueBubble
+                pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+                entry={queuedGuestEntry}
+                sessionId="session-1"
+                viewerAccountId="acct-guest"
+                index={0}
+                count={1}
+                editingClientId={null}
+                steeringClientIds={[]}
+                editLocks={[]}
+                interactionLocks={[]}
+                onEdit={vi.fn()}
+                onRemove={vi.fn()}
+                onMove={vi.fn()}
+              />
+            </ChatSessionFileProvider>
+          </Tooltip.Provider>
+        </ConfirmDialogProvider>
+      </MemoryRouter>,
+    );
+    expect(guestView.container.querySelector('.chat-own-bubble')).not.toBeNull();
+    guestView.unmount();
   });
 });

@@ -9,21 +9,22 @@ import { cn } from '@/lib/utils';
 
 import { appearanceSettings } from './AppearanceSection.settings-search';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
+import { useSettingDefinition } from './useSettingDefinition';
 
 export function UserBubbleSettings() {
   const { t } = useTranslation();
   const preference = useDesktopUserBubblePreference();
   const titleId = useId();
-  const setting = appearanceSettings.userBubble;
+  const setting = useSettingDefinition(appearanceSettings.userBubble);
   const isCustom = preference.startsWith('#');
   const customColor = userBubbleSeed(preference) ?? bubbleHueColor(210);
 
   return (
-    <SettingsSection id={appearanceSettings.userBubble.targetId} headingLevel={3} titleId={titleId} title={t(setting.titleKey)} aria-labelledby={titleId}>
+    <SettingsSection {...setting.anchorProps} headingLevel={3} titleId={titleId} title={setting.title} aria-labelledby={titleId}>
       <SettingsCard>
         <SettingsField
           title={t('settings.appearance.userBubble.presets')}
-          hint={t(setting.descriptionKey)}
+          hint={setting.description}
           action={
             <DefaultOverrideControls
               isCustomized={preference !== 'default'}
@@ -39,10 +40,11 @@ export function UserBubbleSettings() {
               {t('settings.appearance.userBubble.sampleAssistant')}
             </ChatBubble>
           </div>
-          <div role="radiogroup" aria-label={t('settings.appearance.userBubble.presets')} data-setting-id={setting.id} className="flex flex-wrap gap-2">
+          <div role="radiogroup" aria-label={t('settings.appearance.userBubble.presets')} className="flex flex-wrap gap-2">
             {USER_BUBBLE_PRESETS.map(preset => (
               <label key={preset} className="cursor-pointer">
                 <input
+                  {...setting.controlProps}
                   type="radio"
                   name={titleId}
                   className="peer sr-only"
@@ -68,6 +70,7 @@ export function UserBubbleSettings() {
             )}
           >
             <input
+              {...setting.controlProps}
               type="color"
               className="h-6 w-8 cursor-pointer rounded border border-[var(--border-default)] bg-transparent p-0.5 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               value={customColor}

@@ -23,6 +23,7 @@ export interface PendingQueueBubbleProps {
   pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates;
   entry: QueuedMessage;
   sessionId?: string;
+  viewerAccountId?: string | null;
   index: number;
   count: number;
   editingClientId: string | null;
@@ -100,6 +101,7 @@ export function PendingQueueBubble({
   pluginUi,
   entry,
   sessionId,
+  viewerAccountId,
   index,
   count,
   editingClientId,
@@ -340,6 +342,10 @@ export function PendingQueueBubble({
             }
           : {})}
         content={body}
+        sharedAuthorName={entry.chatMessage.sharedAuthorName ?? entry.sharedTaskAuthor?.displayName}
+        sharedAuthorMemberId={entry.chatMessage.sharedAuthorMemberId ?? entry.sharedTaskAuthor?.memberId}
+        sharedAuthorAccountId={entry.chatMessage.sharedAuthorAccountId ?? entry.sharedTaskAuthor?.accountId}
+        viewerAccountId={viewerAccountId}
         automationOrigin={letterOrigin ?? entry.chatMessage.automationOrigin}
         isSyntheticTrigger={presentation.isSyntheticTrigger || entry.chatMessage.isSyntheticTrigger}
         isLocalPending={Boolean(localSend || entry.remoteDelivery) && !presentation.isSyntheticTrigger && !presentation.isScheduler && !presentation.isSession && !presentation.isOrca && !presentation.isPlugin}

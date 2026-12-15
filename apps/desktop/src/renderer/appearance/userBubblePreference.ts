@@ -1,30 +1,59 @@
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { useSyncExternalStore } from 'react';
-import { parseUserBubblePreference, resolveUserBubbleColors, type UserBubblePreference } from '@cindy/maker-shared';
+import {
+  contrastRatio,
+  parseUserBubblePreference,
+  resolveUserBubbleColors,
+  type UserBubblePreference,
+} from '@cindy/maker-shared';
 
 import '@/themes/colors';
 import { colorRegistry } from '@/themes/color-registry';
+import { resolveThemeValue, themeService } from '@/themes/theme-service';
+import type { Theme } from '@/themes/types';
 
 const storageKey = 'appearance.userBubbleColor';
 const listeners = new Set<() => void>();
 let preference: UserBubblePreference | undefined;
 
-const BUBBLE_TEXT_ROLE_IDS = ['text-primary', 'text-secondary-mid'] as const;
+const BUBBLE_TEXT_ROLE_IDS = ['text-primary', 'text-secondary', 'text-secondary-mid'] as const;
+const MIN_ROLE_CONTRAST = 4.5;
 
-function desktopBubbleTextRoles(mode: 'light' | 'dark'): string[] {
-  const roles: string[] = [];
+function rgbToHex(channels: readonly number[]): string {
+  return `#${channels.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
+}
+
+function parseColorForMode(raw: string | null, mode: 'light' | 'dark'): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^#[\da-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
+  const match = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(trimmed);
+  if (!match) return null;
+  const base = mode === 'dark' ? 27 : 255;
+  const alpha = match[4] === undefined ? 1 : Math.max(0, Math.min(1, Number(match[4])));
+  return rgbToHex([Number(match[1]), Number(match[2]), Number(match[3])].map(v => v * alpha + base * (1 - alpha)));
+}
+
+function desktopBubbleTextRoles(mode: 'light' | 'dark', theme: Theme | null = themeService.getCurrentTheme()): string[] {
+  const baseChannel = mode === 'dark' ? 27 : 255;
+  const baseHex = rgbToHex([baseChannel, baseChannel, baseChannel]);
+  const roles = new Set<string>();
   for (const id of BUBBLE_TEXT_ROLE_IDS) {
-    const value = colorRegistry.resolveDefault(id, mode);
-    if (value && /^#[\da-f]{6}$/i.test(value)) roles.push(value);
+    const raw = theme && theme.type === mode
+      ? resolveThemeValue(theme, id)
+      : colorRegistry.resolveDefault(id, mode);
+    const hex = parseColorForMode(raw, mode);
+    if (hex && contrastRatio(baseHex, hex) >= MIN_ROLE_CONTRAST) roles.add(hex);
   }
-  return roles;
+  return [...roles];
 }
 
 export function resolveDesktopUserBubbleColors(
   value: UserBubblePreference,
   mode: 'light' | 'dark',
+  theme: Theme | null = themeService.getCurrentTheme(),
 ) {
-  return resolveUserBubbleColors(value, mode, desktopBubbleTextRoles(mode));
+  return resolveUserBubbleColors(value, mode, desktopBubbleTextRoles(mode, theme));
 }
 
 export function isDesktopOwnUserBubble(
@@ -98,8 +127,9 @@ export function mountDesktopUserBubbleAppearance() {
   preference = readPreference();
   const apply = () => {
     const current = getPreference();
+    const activeTheme = themeService.getCurrentTheme();
     for (const mode of ['light', 'dark'] as const) {
-      const colors = resolveDesktopUserBubbleColors(current, mode);
+      const colors = resolveDesktopUserBubbleColors(current, mode, activeTheme);
       for (const role of ['background', 'foreground', 'border'] as const) {
         const property = `--own-bubble-${mode}-${role}`;
         if (colors) root.style.setProperty(property, colors[role]);
@@ -112,10 +142,12 @@ export function mountDesktopUserBubbleAppearance() {
     if (event.key === storageKey || event.key === null) updatePreference(readPreference());
   };
   apply();
-  const unsubscribe = subscribe(apply);
+  const unsubscribePreference = subscribe(apply);
+  const unsubscribeTheme = themeService.onDidChangeTheme(apply);
   window.addEventListener('storage', onStorage);
   return () => {
-    unsubscribe();
+    unsubscribePreference();
+    unsubscribeTheme();
     window.removeEventListener('storage', onStorage);
   };
 }

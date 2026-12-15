@@ -10,7 +10,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/themes/colors';
+import { githubDark } from '@/themes/builtin/github-dark';
+import { defaultDark } from '@/themes/builtin/default-dark';
 import { colorRegistry } from '@/themes/color-registry';
+import { themeService } from '@/themes/theme-service';
 import {
   __resetDesktopUserBubblePreferenceForTest,
   isDesktopOwnUserBubble,
@@ -23,6 +26,7 @@ describe('desktop user bubble preference', () => {
   beforeEach(() => {
     window.localStorage.clear();
     __resetDesktopUserBubblePreferenceForTest();
+    themeService.applyTheme(defaultDark);
     document.documentElement.removeAttribute('data-own-bubble-color');
     for (const mode of ['light', 'dark'] as const) {
       for (const role of ['background', 'foreground', 'border'] as const) {
@@ -78,6 +82,21 @@ describe('desktop user bubble preference', () => {
     }
   });
 
+  it('recalculates bubble contrast when switching to a theme with dimmer secondary text', () => {
+    const unmount = mountDesktopUserBubbleAppearance();
+    try {
+      setDesktopUserBubblePreference('#ffffff');
+      const before = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
+      themeService.applyTheme(githubDark);
+      const after = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
+      expect(after).not.toBe(before);
+      expect(contrastRatio(after, githubDark.colors['text-secondary']!)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(after, githubDark.colors['text-primary']!)).toBeGreaterThanOrEqual(4.5);
+    } finally {
+      unmount();
+    }
+  });
+
   it('falls back safely when localStorage throws', () => {
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new Error('denied');
@@ -109,9 +128,9 @@ describe('desktop user bubble preference', () => {
         colorRegistry.resolveDefault('text-primary', mode)!,
         colorRegistry.resolveDefault('text-secondary-mid', mode)!,
       ];
-      expect(resolveDesktopUserBubbleColors('default', mode)).toBeNull();
+      expect(resolveDesktopUserBubbleColors('default', mode, null)).toBeNull();
       for (const value of [...USER_BUBBLE_PRESETS.slice(1), ...custom]) {
-        const colors = resolveDesktopUserBubbleColors(value, mode)!;
+        const colors = resolveDesktopUserBubbleColors(value, mode, null)!;
         expect(contrastRatio(colors.background, colors.foreground)).toBeGreaterThanOrEqual(7);
         for (const role of textRoles) {
           expect(contrastRatio(colors.background, role)).toBeGreaterThanOrEqual(4.5);

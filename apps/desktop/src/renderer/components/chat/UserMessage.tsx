@@ -14,7 +14,6 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { hasEmbeddedImPrompt } from './userMessageDisplayText';
 
 import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
-import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from './ChatBubble';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -154,6 +153,8 @@ interface UserMessageProps {
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
   sharedAuthorAccountId?: string;
+  viewerAccountId?: string | null;
+  ownBubble?: boolean;
   isSyntheticTrigger?: boolean;
   isLocalPending?: boolean;
   workingDir: string;
@@ -683,6 +684,8 @@ export function UserMessage({
   sharedAuthorName,
   sharedAuthorMemberId,
   sharedAuthorAccountId,
+  viewerAccountId,
+  ownBubble: ownBubbleProp,
   isSyntheticTrigger,
   isLocalPending,
   workingDir,
@@ -725,8 +728,7 @@ export function UserMessage({
   const sessionFileCtx = useChatSessionFile();
   const remoteDeviceId = originDeviceId(sessionFileCtx.origin);
   const sharedGuest = isSharedTaskPeer(remoteDeviceId ?? '');
-  const authUser = useOptionalAuthUser();
-  const ownBubble = isDesktopOwnUserBubble(
+  const ownBubble = ownBubbleProp ?? isDesktopOwnUserBubble(
     {
       sharedAuthorName,
       sharedAuthorAccountId,
@@ -736,7 +738,7 @@ export function UserMessage({
       isSyntheticTrigger,
       isLocalPending: Boolean(isLocalPending || isPendingPersist),
     },
-    { accountId: authUser?.id, remoteDeviceId: remoteDeviceId ?? undefined },
+    { accountId: viewerAccountId ?? null, remoteDeviceId: remoteDeviceId ?? undefined },
   );
   const remoteMediaOrigin = useMemo(
     () => toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir),
