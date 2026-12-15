@@ -3462,3 +3462,98 @@ it('filters unusable plugins from composer list and sorts by last used then late
   });
   expect(pluginIds()).toEqual(['alpha', 'gamma', 'delta', 'beta']);
 });
+
+it('displays clamped auto-route default effort on a new-task draft without overwriting model preference until explicitly overridden', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+  h.renderRealModelSelector = true;
+  const model = {
+    ...sshModel('gpt-6-astra'),
+    efforts: ['low', 'medium', 'high'] as ('low' | 'medium' | 'high')[],
+    defaultEffort: 'medium' as const,
+  };
+  h.localProviders = [sshNativeCodexProvider([model])];
+  h.deviceCapabilities = {
+    availableModels: [{
+      id: model.id,
+      displayName: model.name,
+      contextWindow: model.contextWindow,
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'medium',
+    }],
+  } as unknown as AgentCapabilities;
+  const routeConfig = (effort?: 'high' | 'max') => ({
+    routes: [{
+      id: 'src:codex-gpt-6-astra',
+      name: model.id,
+      strategy: 'expiring' as const,
+      ...(effort ? { effort } : {}),
+      parent: { id: 'auto:codex', name: 'OpenAI Auto' },
+      candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: model.id }],
+    }],
+  });
+  const onEffortDidChange = vi.fn();
+  const taskEffortOnChange = vi.fn();
+  const memoryBefore = providerMemory.getProviderModelEffort('codex', 'openai', model.id);
+
+  function DraftHarness({ routeEffort }: { routeEffort?: 'high' | 'max' }) {
+    const [effort, setEffort] = useState<'low' | 'medium' | 'high'>('medium');
+    const [taskEffort, setTaskEffort] = useState<string | null>(null);
+    return (
+      <ChatInput
+        {...props}
+        sessionId={undefined}
+        runtimeAgentKind={undefined}
+        deviceLinkDeviceId={null}
+        hideRuntimeControls={false}
+        initialModel={model.id}
+        initialProviderId="openai"
+        initialEffort={effort}
+        onEffortDidChange={(next) => {
+          onEffortDidChange(next);
+          setEffort(next as 'low' | 'medium' | 'high');
+        }}
+        modelGroups={{
+          config: routeConfig(routeEffort),
+          active: { type: 'route', id: 'src:codex-gpt-6-astra' },
+          onSelect: vi.fn(),
+          onAttach: vi.fn(),
+          taskEffort: {
+            value: taskEffort,
+            onChange: (next) => {
+              taskEffortOnChange(next);
+              setTaskEffort(next);
+            },
+          },
+        }}
+        onSend={vi.fn()}
+      />
+    );
+  }
+
+  try {
+    const view = render(<DraftHarness routeEffort="max" />);
+    const trigger = await waitFor(() => {
+      const el = view.container.querySelector<HTMLButtonElement>('[data-composer-effort-trigger]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(trigger.textContent).toContain('High');
+    expect(onEffortDidChange).not.toHaveBeenCalled();
+    expect(taskEffortOnChange).not.toHaveBeenCalled();
+    expect(providerMemory.getProviderModelEffort('codex', 'openai', model.id)).toBe(memoryBefore);
+
+    fireEvent.click(trigger);
+    const slider = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(document.querySelector('[data-effort-quick-value="high"]')?.textContent).toContain('modelGroups.picker.routeDefault');
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    await waitFor(() => expect(taskEffortOnChange).toHaveBeenCalledWith('medium'));
+    expect(trigger.textContent).toContain('Medium');
+  } finally {
+    cleanup();
+    h.renderRealModelSelector = false;
+  }
+});

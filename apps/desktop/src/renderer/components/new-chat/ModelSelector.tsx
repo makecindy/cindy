@@ -106,6 +106,7 @@ import {
   applyDraftRouteTaskEffort,
   applyDraftSourceRouteAttach,
   buildPanelModelGroups,
+  resolveDraftSourceRouteDisplayedEffort,
   resolveModelSelectorDeviceGroups,
   resolveModelSelectorRoutingMode,
   resolveModelSelectorTriggerRouting,
@@ -4552,6 +4553,7 @@ export function ModelSelector({
   const {
     effectiveTriggerModelGroup,
     activeSourceRouteName,
+    draftSourceRouteDefaultEffort,
     activeManagedRouteName,
     activeRouteBadgeName,
     shownModelGroupRow,
@@ -4631,13 +4633,15 @@ export function ModelSelector({
   const activeThinkingToggle =
     currentAgentKind === 'pi' &&
     triggerProviderModel?.thinkingToggle === true;
+  const draftSourceRouteEffort = resolveDraftSourceRouteDisplayedEffort(draftSourceRouteDefaultEffort, triggerProviderModel ? triggerProviderModel.efforts : efforts) as Effort | null;
+  const displayedEffort: Effort = !modelGroups?.taskEffort?.value && draftSourceRouteEffort && efforts.includes(draftSourceRouteEffort) ? draftSourceRouteEffort : effort;
   const showEffort =
     !followLabelShown &&
     efforts.length > 0 &&
-    efforts.includes(effort) &&
+    efforts.includes(displayedEffort) &&
     !activeThinkingToggle;
   const fullEffortLabel = showEffort
-    ? labelOf(effort)
+    ? labelOf(displayedEffort)
     : activeThinkingToggle && thinkingEnabled
       ? t('newChat.modelSelector.thinking')
       : null;
@@ -4646,8 +4650,8 @@ export function ModelSelector({
         resolvedTranslationLanguage(i18n),
         t,
         currentModel,
-        effort,
-        effortMeta.get(effort),
+        displayedEffort,
+        effortMeta.get(displayedEffort),
       )
     : null;
   const triggerActiveProvider = triggerProvider;
@@ -4846,7 +4850,7 @@ export function ModelSelector({
     : currentSelection && (agentIdentity?.state === 'pending' || selectionPreparation) && currentAgentKind
     ? t('newChat.modelSelector.trigger.currentAndNext', {
         current: describeSelection(currentSelection),
-        next: describeSelection({ agentKind: currentAgentKind, model: modelId, providerId: currentProviderId ?? null, effort: showEffort ? effort : null, fastMode: triggerFastOn }),
+        next: describeSelection({ agentKind: currentAgentKind, model: modelId, providerId: currentProviderId ?? null, effort: showEffort ? displayedEffort : null, fastMode: triggerFastOn }),
       })
     : null;
   const agentDeviceLabel = activeManagedRouteName
@@ -4903,6 +4907,9 @@ export function ModelSelector({
         const active = shownModelGroupRow ? null : pluginEngines?.active;
         if (!active) return null;
         const engine = findPluginEngineForDisplay(pluginEngines?.engines, active);
+        const engineRow = effortForBoundRoute(engine, active.providerId, active.modelId)
+          ?? (engine ? pluginEngineModelRows(engine, active.modelId, 'new-task').find((item) => item.id === active.modelId) : undefined);
+        const engineRouteDefault = engineRow ? resolveDraftSourceRouteDisplayedEffort(draftSourceRouteDefaultEffort, engineRow.efforts) : null;
         return {
           name: activeSourceRouteName
             ?? (engine
@@ -4912,7 +4919,7 @@ export function ModelSelector({
           providerId: active.providerId,
           modelId: active.modelId,
           effort: configurationEnabled === true
-            ? resolveTriggerEffort(engine, active.providerId, active.modelId, active.effort)
+            ? resolveTriggerEffort(engine, active.providerId, active.modelId, !modelGroups?.taskEffort?.value && engineRouteDefault ? engineRouteDefault : active.effort)
             : null,
         };
       })();
@@ -5005,7 +5012,7 @@ export function ModelSelector({
     showTriggerTail && !isFieldTrigger,
     composerRef,
     pillLabelRef,
-    `${dense}|${compactToolbar}|${ultraCompactToolbar}|${displayedEngineMarkVendor ?? ''}|${modelId}|${effort ?? ''}|${triggerFastOn}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}|${managedCustomCompactModelName ?? ''}|${shownModelGroupEffortLabel ?? ''}`,
+    `${dense}|${compactToolbar}|${ultraCompactToolbar}|${displayedEngineMarkVendor ?? ''}|${modelId}|${displayedEffort ?? ''}|${triggerFastOn}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}|${managedCustomCompactModelName ?? ''}|${shownModelGroupEffortLabel ?? ''}`,
   );
   const showTriggerTailContent = showTriggerTail && !collapseTriggerTail;
   const engineMarkLabel = engineIconOnly && engineMarkOption
@@ -5309,13 +5316,15 @@ export function ModelSelector({
       if (!row || row.efforts.length < (effortField ? 1 : 2) || !(session || adjust)) return null;
       const modelId = triggerEngine.modelId;
       const providerId = byokEffort ? triggerEngine.providerId : engine.providerId;
+      const engineShortcutRouteDefault = !session ? (resolveDraftSourceRouteDisplayedEffort(draftSourceRouteDefaultEffort, row.efforts) as Effort | null) : null;
       return {
         kind: 'engine' as const,
         label: triggerEngineEffortLabel,
         title: triggerEngineFullEffortLabel ?? triggerEngineEffortLabel,
         efforts: row.efforts,
         effort: triggerEngine.effort,
-        recommended: row.defaultEffort ?? null,
+        recommended: engineShortcutRouteDefault ?? row.defaultEffort ?? null,
+        ...(engineShortcutRouteDefault ? { recommendedLabel: t('modelGroups.picker.routeDefault') } : {}),
         labelOf: (value: Effort) => (isPluginEngineEffort(value) ? pluginEngineEffortLabel(value) : value),
         compactLabelOf: (value: Effort) => modelCompactEffortLabel(lang, t, null, value),
         onEffortChange: (value: Effort) => {
@@ -5375,15 +5384,17 @@ export function ModelSelector({
       };
     }
     if (modelGroups?.managedMeta?.pendingSwitch) return null;
-    if (!effortLabel || shortcutEfforts.length < (effortField ? 1 : 2) || !shortcutEfforts.some((level) => level === effort) ||
+    if (!effortLabel || shortcutEfforts.length < (effortField ? 1 : 2) || !shortcutEfforts.some((level) => level === displayedEffort) ||
       !triggerProvider?.connected) return null;
+    const draftShortcutRouteDefault = resolveDraftSourceRouteDisplayedEffort(draftSourceRouteDefaultEffort, shortcutEfforts) as Effort | null;
     return {
       kind: 'model' as const,
       label: effortLabel,
       title: fullEffortLabel ?? effortLabel,
       efforts: shortcutEfforts,
-      effort,
-      recommended: triggerProviderModel?.defaultEffort ?? null,
+      effort: displayedEffort,
+      recommended: draftShortcutRouteDefault ?? triggerProviderModel?.defaultEffort ?? null,
+      ...(draftShortcutRouteDefault ? { recommendedLabel: t('modelGroups.picker.routeDefault') } : {}),
       labelOf,
       compactLabelOf: (value: Effort) => modelCompactEffortLabel(lang, t, currentModel, value, effortMeta.get(value)),
       onEffortChange: (level: Effort) => onEffortChange(level),
@@ -6067,7 +6078,7 @@ export function ModelSelector({
       purpose={purpose}
       pickerOpen={open || keepOpenForAgentSwitch}
       modelId={modelId}
-      effort={effort}
+      effort={displayedEffort}
       onModelChange={onModelChange}
       onEffortChange={onEffortChange}
       fastMode={fastMode}
@@ -6109,7 +6120,7 @@ export function ModelSelector({
       pendingSelection={!!selectionPreparation || !!optimisticModelSelection || !!pluginEnginePending}
       activeRouteEffort={activeRouteEffort}
       readModelGroupDevices={readModelGroupDevices}
-      {...(pluginEngines ? { pluginEngines } : {})}
+      {...(pluginEngines ? { pluginEngines: pluginEngines.active && !pluginEngineSession && !pluginEnginePending && !modelGroups?.taskEffort?.value && draftSourceRouteDefaultEffort && triggerEngine?.effort ? { ...pluginEngines, active: { ...pluginEngines.active, effort: triggerEngine.effort } } : pluginEngines } : {})}
       reselectEmitsChange={reselectEmitsChange}
       pointerRevealRequiresIntent={morphEnabled}
       optionsPanelUsesLayoutPositioning={isCreateAgentVariant}

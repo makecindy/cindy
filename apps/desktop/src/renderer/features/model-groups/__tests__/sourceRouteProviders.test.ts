@@ -18,6 +18,7 @@ import {
 } from '../sourceRouteProviders';
 import {
   buildPanelModelGroups,
+  resolveDraftSourceRouteDisplayedEffort,
   resolveModelSelectorDeviceGroups,
   resolveModelSelectorRoutingMode,
   resolveModelSelectorTriggerRouting,
@@ -1014,6 +1015,73 @@ describe('modelSelectorSmartRouting', () => {
     });
     expect(customSelected.shownModelGroupRow?.name).toBe('专家');
     expect(customSelected.activeSourceRouteName).toBeNull();
+  });
+
+  it('exposes draftSourceRouteDefaultEffort only for draft source routes and clamps it to supported model efforts', () => {
+    const t = ((key: string) => key) as unknown as Parameters<typeof resolveModelSelectorTriggerRouting>[0]['t'];
+    const autoCfg: ModelGroupsConfig = {
+      routes: [
+        {
+          id: 'src:codex-gpt-5',
+          name: 'gpt-5',
+          strategy: 'expiring',
+          effort: 'max',
+          parent: { id: 'auto:codex', name: 'OpenAI Auto' },
+          candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5' }],
+        },
+        {
+          id: 'custom:1',
+          name: 'Custom',
+          strategy: 'order',
+          effort: 'high',
+          candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5' }],
+        },
+      ],
+    };
+    const baseInput = {
+      hasUnifiedSelect: true,
+      providersOverride: false,
+      sshCatalog: false,
+      checkSavedSource: false,
+      currentProviderId: 'openai',
+      activeSourceId: 'openai',
+      modelId: 'gpt-5',
+      agentDeviceId: null,
+      t,
+    };
+
+    const implicitDraft = resolveModelSelectorTriggerRouting({
+      ...baseInput,
+      modelGroups: { config: autoCfg, active: null, onSelect: vi.fn(), onAttach: vi.fn() },
+    });
+    expect(implicitDraft.draftSourceRouteDefaultEffort).toBe('max');
+    expect(resolveDraftSourceRouteDisplayedEffort(implicitDraft.draftSourceRouteDefaultEffort, ['low', 'medium', 'high'])).toBe('high');
+    expect(resolveDraftSourceRouteDisplayedEffort(implicitDraft.draftSourceRouteDefaultEffort, ['low', 'medium', 'high', 'max'])).toBe('max');
+    expect(resolveDraftSourceRouteDisplayedEffort(implicitDraft.draftSourceRouteDefaultEffort, [])).toBeNull();
+
+    const pinnedDraft = resolveModelSelectorTriggerRouting({
+      ...baseInput,
+      modelGroups: { config: autoCfg, active: null, memberPinned: true, onSelect: vi.fn(), onAttach: vi.fn() },
+    });
+    expect(pinnedDraft.draftSourceRouteDefaultEffort).toBeNull();
+
+    const customDraft = resolveModelSelectorTriggerRouting({
+      ...baseInput,
+      modelGroups: { config: autoCfg, active: { type: 'route', id: 'custom:1' }, onSelect: vi.fn(), onAttach: vi.fn() },
+    });
+    expect(customDraft.draftSourceRouteDefaultEffort).toBeNull();
+
+    const liveSession = resolveModelSelectorTriggerRouting({
+      ...baseInput,
+      modelGroups: {
+        config: autoCfg,
+        active: { type: 'route', id: 'src:codex-gpt-5' },
+        onSelect: vi.fn(),
+        onPickMerged: vi.fn(),
+        managedMeta: { selection: { type: 'route', id: 'src:codex-gpt-5' }, routeName: 'OpenAI Auto', isSourceRoute: true, autoSwitch: true },
+      },
+    });
+    expect(liveSession.draftSourceRouteDefaultEffort).toBeNull();
   });
 });
 

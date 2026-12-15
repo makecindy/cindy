@@ -20,6 +20,7 @@ import { isDeviceModelVisible } from '@/lib/providerModels';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import {
   MODEL_GROUPS_DEFAULTS,
+  resolveModelGroupCandidateEffort,
   type ModelGroupRoute,
   type ModelGroupSelection,
   type ModelGroupsConfig,
@@ -336,9 +337,18 @@ export interface ModelSelectorTriggerRoutingInput {
 export interface ModelSelectorTriggerRouting {
   effectiveTriggerModelGroup: ModelGroupSelection | null;
   activeSourceRouteName: string | null;
+  draftSourceRouteDefaultEffort: string | null;
   activeManagedRouteName: string | null;
   activeRouteBadgeName: string | null;
   shownModelGroupRow: ReturnType<typeof buildModelGroupPickerRows>[number] | null;
+}
+
+export function resolveDraftSourceRouteDisplayedEffort(
+  routeDefaultEffort: string | null | undefined,
+  supportedEfforts: readonly string[],
+): string | null {
+  if (!routeDefaultEffort || supportedEfforts.length === 0) return null;
+  return resolveModelGroupCandidateEffort({ effort: routeDefaultEffort, parent: { id: '', name: '' } }, {}, supportedEfforts) ?? null;
 }
 
 export function resolveModelSelectorTriggerRouting(
@@ -370,12 +380,13 @@ export function resolveModelSelectorTriggerRouting(
     checkSavedSource,
   });
 
-  const activeSourceRouteName =
+  const activeSourceRoute =
     (modelGroups?.onAttach || modelGroups?.onPickMerged) && mode.effectiveActive && !mode.effectiveActive.deviceId
-      ? modelGroups.config.routes.find(
-          (route) => route.id === mode.effectiveActive!.id && !route.hidden,
-        )?.parent?.name ?? null
+      ? modelGroups.config.routes.find((route) => route.id === mode.effectiveActive!.id && !route.hidden && !!route.parent) ?? null
       : null;
+  const activeSourceRouteName = activeSourceRoute?.parent?.name ?? null;
+  const draftSourceRouteDefaultEffort = !!modelGroups?.onAttach && !modelGroups?.managedMeta && activeSourceRoute?.effort
+    ? activeSourceRoute.effort : null;
 
   const pendingRoute = modelGroups?.managedMeta?.pendingSwitch === true;
   const supersededRoute = pendingRoute && input.pendingSelection;
@@ -423,6 +434,7 @@ export function resolveModelSelectorTriggerRouting(
   return {
     effectiveTriggerModelGroup: mode.effectiveActive,
     activeSourceRouteName,
+    draftSourceRouteDefaultEffort,
     activeManagedRouteName,
     activeRouteBadgeName,
     shownModelGroupRow,
