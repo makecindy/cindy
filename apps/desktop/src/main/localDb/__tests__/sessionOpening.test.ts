@@ -264,14 +264,15 @@ describe('visible provider defaults for new remote Workers', () => {
   const modelLessRequest = { ...implicitRequest, model: undefined };
   const localDraft = { agentKind: workerAgent, model: workerModel, providerId: null, effort: 'high', fastMode: true } as const;
   type OpenerDeps = Parameters<typeof createOrcaRemoteWorkerSessionOpener>[0];
+  type VisibleModelTuning = Partial<Pick<CatalogModel, 'efforts' | 'supportsFastMode'>>;
 
-  function setupRoutes(hidden = ['qa-a'], modelHiddenOn?: string) {
+  function setupRoutes(hidden = ['qa-a'], modelHiddenOn?: string, visibleTuning?: VisibleModelTuning) {
     const providers = ['qa-a', 'qa-b'];
     const seed = BUNDLED_CATALOG.providers.find(provider => provider.id === 'xd')!;
     const model = { ...seed.models[workerAgent]![0]!, id: workerModel, defaultEnabled: true,
       efforts: ['low', 'high'], defaultEffort: 'low', supportsFastMode: true } satisfies CatalogModel;
     const catalog = { ...BUNDLED_CATALOG, providers: providers.map(id => ({
-      ...seed, id, models: { [workerAgent]: [model] },
+      ...seed, id, models: { [workerAgent]: [id === 'qa-b' ? { ...model, ...visibleTuning } : model] },
     })) };
     const views = buildRegistry(catalog, { 'qa-a': true, 'qa-b': true });
     const admissionRouting = buildLocalProviderRoutingContext(views);
@@ -302,6 +303,10 @@ describe('visible provider defaults for new remote Workers', () => {
     const prepare = vi.fn<NonNullable<OpenerDeps['modelGroupStart']>['prepare']>().mockResolvedValue(null);
     const resolveAgentSelection = vi.fn<NonNullable<OpenerDeps['resolveAgentSelection']>>(async request =>
       ({ ...request, providerId: request.providerId ?? 'provider-on-other-computer' }));
+    const resolveBotWorkerSpec = vi.fn<NonNullable<OpenerDeps['resolveBotWorkerSpec']>>(async botId => ({
+      ok: true, botId, displayName: 'Test companion', agent: workerAgent, model: workerModel,
+    }));
+    const linkBotToCollabSession = vi.fn<NonNullable<OpenerDeps['linkBotToCollabSession']>>().mockResolvedValue(true);
     const admission = vi.fn<(selection: SessionOpenBody) => void>();
     const bootstrapSession = vi.fn<OpenerDeps['bootstrapSession']>();
     const storedRow = () => h.values.mock.calls.at(-1)?.[0] as OpenedSessionRow | undefined;
@@ -311,6 +316,7 @@ describe('visible provider defaults for new remote Workers', () => {
         return openSession(input, commit);
       },
       readVisibleLocalModels, readLocalDraftDefault, captureOwner, resolveAgentSelection, modelGroupStart: { prepare },
+      resolveBotWorkerSpec, linkBotToCollabSession,
       insertSession: async (row: OpenedSessionRow) => { await h.values(row).run(); },
       bootstrapSession, broadcastSessionCreated: vi.fn(),
     };
@@ -329,7 +335,8 @@ describe('visible provider defaults for new remote Workers', () => {
       withSessionLock: async (_id, task) => task(),
       now: () => 1_000,
     });
-    return { createHost, readVisibleLocalModels, readLocalDraftDefault, admission, bootstrapSession, prepare, resolveAgentSelection, storedRow };
+    return { createHost, readVisibleLocalModels, readLocalDraftDefault, admission, bootstrapSession, prepare, resolveAgentSelection,
+      linkBotToCollabSession, storedRow };
   }
 
   it.each(['remote-default', 'explicit'] as const)('persists and starts the visible route from %s Worker creation', async source => {
@@ -378,6 +385,68 @@ describe('visible provider defaults for new remote Workers', () => {
     const selected = { model: workerModel, providerId: 'qa-b', ...expected };
     expect(fixture.storedRow()).toMatchObject(selected);
     expect(fixture.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(selected), expect.any(Function));
+  });
+
+  it.each([
+    { options: {}, expectedFast: true },
+    { options: { fastMode: false, useCompanionModelDefaults: true }, expectedFast: false },
+  ] as const)('inherits matched tuning for a companion with a requested model ($options)', async ({ options, expectedFast }) => {
+    const fixture = setupRoutes();
+    fixture.readLocalDraftDefault.mockReturnValue({ ...localDraft, providerId: 'qa-b' });
+    const botId = 'bot_qa';
+    await fixture.createHost().open({ ...implicitRequest, botId, ...options });
+    const selected = { model: workerModel, providerId: 'qa-b', effort: 'high', fastMode: expectedFast };
+    expect(fixture.storedRow()).toMatchObject(selected);
+    expect(fixture.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(selected), expect.any(Function));
+    expect(fixture.linkBotToCollabSession).toHaveBeenCalledExactlyOnceWith(botId, implicitRequest.sessionId);
+  });
+
+  it('uses the companion model defaults when the request takes its model from the companion', async () => {
+    const fixture = setupRoutes();
+    fixture.readLocalDraftDefault.mockReturnValue({ ...localDraft, providerId: 'qa-b' });
+    await fixture.createHost().open({ ...modelLessRequest, botId: 'bot_qa', useCompanionModelDefaults: true });
+    const selected = { model: workerModel, providerId: 'qa-b', effort: 'low', fastMode: false };
+    expect(fixture.storedRow()).toMatchObject(selected);
+    expect(fixture.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(selected), expect.any(Function));
+    expect(fixture.readLocalDraftDefault).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    { missingCapability: 'high effort', tuning: { efforts: ['low'] } satisfies VisibleModelTuning,
+      draftOptions: { fastMode: false }, explicitOptions: { effort: 'high' },
+      compatibleOptions: { effort: 'low', fastMode: true }, message: 'effort "high" not supported' },
+    { missingCapability: 'Fast', tuning: { supportsFastMode: false },
+      draftOptions: { effort: 'low' }, explicitOptions: { fastMode: true },
+      compatibleOptions: { effort: 'high', fastMode: false }, message: 'fast mode is not supported' },
+  ] as const)('visible source without $missingCapability', ({ tuning, draftOptions, explicitOptions, compatibleOptions, message }) => {
+    it.each([implicitRequest, modelLessRequest])('uses provider defaults for the incompatible draft setting (model=$model)', async request => {
+      const fixture = setupRoutes(['qa-a'], undefined, tuning);
+      fixture.readLocalDraftDefault.mockReturnValue({ ...localDraft, providerId: request.model ? 'qa-a' : null, ...draftOptions });
+      await fixture.createHost().open(request);
+      const selected = { model: workerModel, providerId: 'qa-b', effort: 'low', fastMode: false };
+      expect(fixture.storedRow()).toMatchObject(selected);
+      expect(fixture.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(selected), expect.any(Function));
+      expect(fixture.readVisibleLocalModels).toHaveBeenCalledExactlyOnceWith(workerAgent);
+    });
+
+    it('inherits the compatible setting from the same draft', async () => {
+      const fixture = setupRoutes(['qa-a'], undefined, tuning);
+      fixture.readLocalDraftDefault.mockReturnValue({ ...localDraft, providerId: 'qa-a' });
+      await fixture.createHost().open(implicitRequest);
+      const selected = { model: workerModel, providerId: 'qa-b', ...compatibleOptions };
+      expect(fixture.storedRow()).toMatchObject(selected);
+      expect(fixture.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(selected), expect.any(Function));
+    });
+
+    it('rejects the same incompatible setting when explicitly requested', async () => {
+      const fixture = setupRoutes(['qa-a'], undefined, tuning);
+      fixture.readLocalDraftDefault.mockReturnValue({ ...localDraft, providerId: 'qa-a', ...draftOptions });
+      await expect(fixture.createHost().open({ ...implicitRequest, ...explicitOptions })).rejects.toMatchObject({
+        code: 'INVALID_ARGS', message: expect.stringContaining(message),
+      });
+      expect(h.values).not.toHaveBeenCalled();
+      expect(fixture.bootstrapSession).not.toHaveBeenCalled();
+    });
   });
 
   it.each([

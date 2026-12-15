@@ -14,7 +14,6 @@ import {
   type OrcaRemoteWorkerCompanionSummary,
   type OrcaRemoteWorkerOpenRequest,
   type OrcaRemoteWorkerOpenResult,
-  type OrcaRemoteWorkerModel,
   type OrcaRemoteWorkerModelsRequest,
   type OrcaRemoteWorkerModelsResult,
 } from '@cindy/device-link';
@@ -27,6 +26,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
+import type { localAvailableModels } from './orcaProviderRoutingContext.js';
 import type { SessionExecutionResolverDeps } from './sessionExecutionSelection.js';
 import type { OpenedSessionRow, openSession } from '../localDb/sessionOpening.js';
 
@@ -57,7 +57,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
   broadcastSessionCreated(sessionId: string): void;
   isSelfDeviceId?(deviceId: string): boolean;
   readLocalDraftDefault?: SessionExecutionResolverDeps['readDefault'];
-  readVisibleLocalModels?(agent: AgentKind): Promise<readonly OrcaRemoteWorkerModel[]>;
+  readVisibleLocalModels?(agent: AgentKind): Promise<Readonly<ReturnType<typeof localAvailableModels>>>;
   resolveAgentSelection?(request: OrcaRemoteWorkerOpenRequest): Promise<OrcaRemoteWorkerOpenRequest>;
   resolveBotWorkerSpec?(botId: string): Promise<RemoteCompanionWorkerSpecResult>;
   linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
@@ -76,6 +76,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     const assertOwner = deps.captureOwner?.() ?? (() => {});
     assertOwner();
     let companion: OrcaRemoteWorkerCompanionSummary | undefined;
+    let companionDefaultsApplied = false;
     if (request.botId) {
       if (!deps.resolveBotWorkerSpec || !deps.linkBotToCollabSession) {
         fail('UNSUPPORTED_CAPABILITY', 'companion Workers are unavailable on this computer');
@@ -98,6 +99,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         && !request.providerId
         && spec.agent
       ) {
+        companionDefaultsApplied = true;
         request = {
           ...request,
           agentKind: spec.agent,
@@ -150,23 +152,35 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     } else if (deps.readVisibleLocalModels && !modelGroup && request.agentDeviceId == null
       && request.providerId == null) {
       assertOwner();
-      const draft = companion ? undefined : deps.readLocalDraftDefault?.();
+      const draft = companionDefaultsApplied ? undefined : deps.readLocalDraftDefault?.();
       const model = request.model ?? draft?.model;
       if (model) {
         const matchingDraft = draft?.agentKind === request.agentKind && draft.model === model ? draft : undefined;
         let providerId = request.model === undefined ? matchingDraft?.providerId : undefined;
+        let rememberedEffort = matchingDraft?.effort;
+        let rememberedFastMode = matchingDraft?.fastMode;
         if (!providerId) {
           const models = await deps.readVisibleLocalModels(request.agentKind);
           assertOwner();
-          providerId = models.find(entry => entry.id === model)?.defaultProviderId;
-          if (!providerId) throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', 'Choose a visible Worker model');
+          const availableModel = models.find(entry => entry.id === model);
+          if (!availableModel?.defaultProviderId) throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', 'Choose a visible Worker model');
+          providerId = availableModel.defaultProviderId;
+          const tuning = availableModel.providers.find(provider => provider.id === providerId)?.modelDetails;
+          if (rememberedEffort && !tuning?.effortsUnknown && !tuning?.efforts.includes(rememberedEffort)) {
+            rememberedEffort = undefined;
+          }
+          const supportsFastMode = tuning?.supportsFastMode === true;
+          const supportsUltrafastMode = request.agentKind === 'codex' && tuning?.supportsUltrafastMode === true;
+          if (rememberedFastMode && (!supportsFastMode || (rememberedFastMode === 'ultrafast' && !supportsUltrafastMode))) {
+            rememberedFastMode = undefined;
+          }
         }
         request = {
           ...request,
           model,
           providerId,
-          effort: request.effort ?? matchingDraft?.effort,
-          fastMode: request.fastMode ?? matchingDraft?.fastMode,
+          effort: request.effort ?? rememberedEffort,
+          fastMode: request.fastMode ?? rememberedFastMode,
         };
       }
     }
