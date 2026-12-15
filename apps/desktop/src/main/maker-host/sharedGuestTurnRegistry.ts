@@ -47,12 +47,33 @@ function composeSend(outer: Partial<SessionSendOptions>, inner: Partial<SessionS
   return { ...outer, ...inner, afterTurnReserved: async () => { await first(); await second(); } };
 }
 
+export interface SharedGuestTurnEventRef {
+  sessionInstanceId?: string;
+  sessionTurnGeneration?: number;
+}
+
+const MAX_RECORDED_ENDED_GUEST_TURNS = 512;
+
 export function createSharedGuestTurnRegistry() {
   const turns = new Map<string, GuestTurn>();
   const endedTurns = new WeakMap<SharedGuestTurnSession, number>();
+  const recordedEndedTurns = new Map<string, { instanceId: string; generation: number }>();
+
+  function recordEndedTurn(entry: GuestTurn) {
+    endedTurns.set(entry.session, entry.generation);
+    recordedEndedTurns.delete(entry.session.id);
+    recordedEndedTurns.set(entry.session.id, {
+      instanceId: entry.session.instanceId,
+      generation: entry.generation,
+    });
+    if (recordedEndedTurns.size > MAX_RECORDED_ENDED_GUEST_TURNS) {
+      const oldest = recordedEndedTurns.keys().next().value;
+      if (oldest !== undefined) recordedEndedTurns.delete(oldest);
+    }
+  }
 
   function settle(entry: GuestTurn) {
-    if (currentGeneration(entry.session) === entry.generation) endedTurns.set(entry.session, entry.generation);
+    if (currentGeneration(entry.session) === entry.generation) recordEndedTurn(entry);
     entry.release();
   }
 
@@ -114,7 +135,7 @@ export function createSharedGuestTurnRegistry() {
     }
     if (typeof session.onStatusChange === 'function') {
       unsubscribeStatus = session.onStatusChange((status) => {
-        if (status === 'closed' || status === 'error') entry.release();
+        if (status === 'closed' || status === 'error') settle(entry);
       });
     }
     return hold(entry);
@@ -145,6 +166,22 @@ export function createSharedGuestTurnRegistry() {
     return ended !== undefined && (endedGeneration === undefined || ended === endedGeneration);
   }
 
+  function matchesRecordedTurn(
+    sessionId: string,
+    instanceId?: string,
+    generation?: number,
+  ): boolean {
+    if (typeof generation !== 'number') return false;
+    const active = turns.get(sessionId);
+    if (active && active.generation === generation && (!instanceId || active.session.instanceId === instanceId)) {
+      return true;
+    }
+    const recorded = recordedEndedTurns.get(sessionId);
+    return !!recorded
+      && recorded.generation === generation
+      && (!instanceId || recorded.instanceId === instanceId);
+  }
+
   function continuation(session: SharedGuestTurnSession, endedGeneration: number): (() => void) | undefined {
     if (!wasGuestTurn(session, endedGeneration)) return undefined;
     return () => {
@@ -152,7 +189,7 @@ export function createSharedGuestTurnRegistry() {
     };
   }
 
-  return { isActive, wasGuestTurn, mark, track, continuation };
+  return { isActive, wasGuestTurn, matchesRecordedTurn, mark, track, continuation };
 }
 
 const guestTurns = createSharedGuestTurnRegistry();
@@ -162,6 +199,19 @@ export function isSharedGuestTurnActive(sessionId: string | undefined): boolean 
   if (!sessionId) return false;
   if (sharedGuestInputSessions.getStore()?.has(sessionId)) return true;
   return guestTurns.isActive(sessionId);
+}
+
+export function isSharedGuestTurnEvent(
+  sessionId: string | undefined,
+  event?: SharedGuestTurnEventRef,
+): boolean {
+  if (!sessionId) return false;
+  if (isSharedGuestTurnActive(sessionId)) return true;
+  return guestTurns.matchesRecordedTurn(
+    sessionId,
+    event?.sessionInstanceId,
+    event?.sessionTurnGeneration,
+  );
 }
 
 export function withSharedGuestInput<T>(

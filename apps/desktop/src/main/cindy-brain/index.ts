@@ -1054,7 +1054,7 @@ import {
 } from '../mcp-integrations/hostToolCaller.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PendingGhostCallLookup, type PluginHostToolGhost, type PluginHostToolPorts } from './hostToolSlot.js';
-import { isSharedGuestTurnActive, withSharedGuestInput } from '../maker-host/sharedGuestTurnRegistry.js';
+import { isSharedGuestTurnActive, isSharedGuestTurnEvent, withSharedGuestInput } from '../maker-host/sharedGuestTurnRegistry.js';
 import { withPluginSchedulerApproval } from './pluginSchedulerApproval.js';
 import { getSharedGhCliTokenSource, invalidateSharedGhCliTokenSource } from '../git-context/ghCliTokenSource.js';
 import { openGithubSignIn, readLocalGithubToken } from '../git-context/githubSetupIpc.js';
@@ -3763,7 +3763,11 @@ type PendingActivityRequest = {
 };
 
 export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown'): {
-  handleEvent(ev: MinimalAgentEvent & { turnOrigin?: { kind?: string } }): void;
+  handleEvent(ev: MinimalAgentEvent & {
+    turnOrigin?: { kind?: string };
+    sessionInstanceId?: string;
+    sessionTurnGeneration?: number;
+  }): void;
   interactionObserver: {
     onStart(request: PendingActivityRequest, route?: { origin?: { kind?: string } }): void;
     onEnd(request: PendingActivityRequest, route?: { origin?: { kind?: string } }): void;
@@ -3822,8 +3826,9 @@ export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown
   };
 
   let turnWasSharedGuest = false;
+  let activeEventSharedGuest = false;
   const publish = (...event: Publication): void => {
-    const sharedGuest = event[3] === true || isSharedGuestTurnActive(sessionId) || turnWasSharedGuest;
+    const sharedGuest = event[3] === true || activeEventSharedGuest || isSharedGuestTurnActive(sessionId) || turnWasSharedGuest;
     const stamped: Publication = [event[0], event[1], event[2], sharedGuest];
     if (state === 'eligible') getGhostSubscriptionGateway().publish(...stamped);
     else if (!disposed && (state === 'unknown' || state === 'resolving')) pending.push(stamped);
@@ -3903,38 +3908,54 @@ export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown
   return {
     handleEvent(ev) {
       if (disposed) return;
+      const eventIsSharedGuest = isSharedGuestTurnEvent(sessionId, ev);
       if (isSharedGuestTurnActive(sessionId)) turnWasSharedGuest = true;
-      if (taskEventIndex.wantsToolEvent(ev.type)) {
-        const owner = getGhostOwnerPushStamp();
-        try { if (owner) taskEventIndex.publishTool(sessionId, ev, owner, getGhostSubscriptionGateway); }
-        catch { log.warn('tool observation projection failed'); }
+      const prevEventSharedGuest = activeEventSharedGuest;
+      activeEventSharedGuest = eventIsSharedGuest || turnWasSharedGuest;
+      try {
+        if (taskEventIndex.wantsToolEvent(ev.type)) {
+          const owner = getGhostOwnerPushStamp();
+          try {
+            if (owner) {
+              taskEventIndex.publishTool(
+                sessionId,
+                ev,
+                owner,
+                getGhostSubscriptionGateway,
+                activeEventSharedGuest,
+              );
+            }
+          } catch { log.warn('tool observation projection failed'); }
+        }
+        origin.noteEvent(ev);
+        const isChildReceipt = ev.type === 'account_usage' && isIndependentChildUsageReceipt(ev.data);
+        const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user' || isChildReceipt;
+        const isPrTurn = isPrPublishFallbackTurnOrigin(ev.turnOrigin?.kind);
+        if (!isUserTurn && !isPrTurn) return;
+        if (state === 'ineligible') return;
+        if (isUserTurn && state !== 'pr-fallback-only') {
+          activity.handleEvent(ev);
+          translator.handleEvent(ev);
+        }
+        if (state === 'eligible' || state === 'pr-fallback-only') {
+          if (isPrTurn) dispatchPrPublishEvent(ev);
+          return;
+        }
+        const snapshot: MinimalAgentEvent = {
+          type: ev.type,
+          data: ev.data,
+          source: ev.source,
+          ...(ev.turnContinuationId !== undefined
+            ? { turnContinuationId: ev.turnContinuationId }
+            : {}),
+        };
+        if (isPrTurn) {
+          pushPrPending(snapshot);
+        }
+        kickResolve();
+      } finally {
+        activeEventSharedGuest = prevEventSharedGuest;
       }
-      origin.noteEvent(ev);
-      const isChildReceipt = ev.type === 'account_usage' && isIndependentChildUsageReceipt(ev.data);
-      const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user' || isChildReceipt;
-      const isPrTurn = isPrPublishFallbackTurnOrigin(ev.turnOrigin?.kind);
-      if (!isUserTurn && !isPrTurn) return;
-      if (state === 'ineligible') return;
-      if (isUserTurn && state !== 'pr-fallback-only') {
-        activity.handleEvent(ev);
-        translator.handleEvent(ev);
-      }
-      if (state === 'eligible' || state === 'pr-fallback-only') {
-        if (isPrTurn) dispatchPrPublishEvent(ev);
-        return;
-      }
-      const snapshot: MinimalAgentEvent = {
-        type: ev.type,
-        data: ev.data,
-        source: ev.source,
-        ...(ev.turnContinuationId !== undefined
-          ? { turnContinuationId: ev.turnContinuationId }
-          : {}),
-      };
-      if (isPrTurn) {
-        pushPrPending(snapshot);
-      }
-      kickResolve();
     },
     interactionObserver: {
       onStart(request, route) {

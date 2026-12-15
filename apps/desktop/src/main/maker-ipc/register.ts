@@ -8513,7 +8513,14 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
       if (isFencedStaleSessionTerminal(session.id, event)) return;
       noteTurnDiffEvent(session.id, event, session.remoteHostId !== null);
       ghostSessionTap.handleEvent(
-        event as { type: string; data?: unknown; source?: string; turnOrigin?: { kind?: string } },
+        event as {
+          type: string;
+          data?: unknown;
+          source?: string;
+          turnOrigin?: { kind?: string };
+          sessionInstanceId?: string;
+          sessionTurnGeneration?: number;
+        },
       );
     }),
   );

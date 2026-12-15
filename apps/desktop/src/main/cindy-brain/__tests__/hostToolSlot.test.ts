@@ -1029,10 +1029,10 @@ it('preserves shared-guest provenance across pre-dispatch user hooks, pre-turn c
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
   f.ghost.manifest.subscribe = {
     hooks: ['will-user-message', 'will-assistant-message', 'will-start-turn', 'will-compose-context'],
-    topics: ['message', 'turn'],
+    topics: ['message', 'turn', 'tool-execution', 'task-state'],
   };
   f.ghost.approvedControlPoints = ['will-start-turn', 'will-compose-context'];
-  f.ghost.approvedTaskEvents = ['message'];
+  f.ghost.approvedTaskEvents = ['message', 'tool-execution', 'task-state'];
   f.ghost.manifest.node = { entry: 'worker.js', rpc: true };
   f.ghost.dir = tempDir('ghost-pre-dispatch-guest-');
   writeFileSync(join(f.ghost.dir, 'worker.js'), '', 'utf8');
@@ -1272,6 +1272,57 @@ it('preserves shared-guest provenance across pre-dispatch user hooks, pre-turn c
     gateway.onRuntimeState('dashboard', 'crashed');
     expect(payload(await sendGroup('after runtime exit'))).toMatchObject({ ok: true, group_id: ROOM_ID });
     expect(posted).toHaveLength(2);
+
+    let failedGen = 1;
+    let failedTerminal: { generation: number; kind: 'none' | 'error' } = { generation: 0, kind: 'none' };
+    const failedListeners = new Set<(event: unknown) => void>();
+    const failedGuestSession = {
+      id: 'first-event-error-guest',
+      instanceId: 'inst-first-error',
+      getStatus: () => 'active' as const,
+      getTurnGeneration: () => failedGen,
+      getObservedCurrentTurnTerminal: () => failedTerminal,
+      onEvent: (listener: (event: unknown) => void) => { failedListeners.add(listener); return () => failedListeners.delete(listener); },
+    };
+    await withSharedGuestTurn(failedGuestSession as never, async (opts) => {
+      await opts.afterTurnReserved?.();
+      return { accepted: true } as never;
+    })({});
+    failedTerminal = { generation: failedGen, kind: 'error' };
+    const terminalErrorEvent = {
+      type: 'error',
+      source: 'codex',
+      sessionInstanceId: 'inst-first-error',
+      sessionTurnGeneration: failedGen,
+      data: { message: 'boom', isTerminal: true },
+    };
+    for (const listener of [...failedListeners]) listener(terminalErrorEvent);
+    expect(isSharedGuestTurnActive('first-event-error-guest')).toBe(false);
+    eventIndex.publishTool('first-event-error-guest', terminalErrorEvent, ownerStamp, () => gateway);
+    expect(code(await sendGroup('from first-event terminal error tool notification'))).toBe('PERMISSION_DENIED');
+    gateway.onRuntimeState('dashboard', 'crashed');
+    expect(payload(await sendGroup('after terminal error runtime exit'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(3);
+
+    eventIndex.publish({
+      kind: 'state',
+      sessionId: 'first-event-error-guest',
+      state: { activity: { sessionId: 'first-event-error-guest', phase: 'idle', currentTurnActive: false, turnGeneration: failedGen } },
+    }, ownerStamp, () => gateway);
+    expect(code(await sendGroup('from terminal task-state guest notification'))).toBe('PERMISSION_DENIED');
+    gateway.onRuntimeState('dashboard', 'crashed');
+
+    failedGen = 2;
+    failedTerminal = { generation: 0, kind: 'none' };
+    eventIndex.publishTool('first-event-error-guest', {
+      type: 'error',
+      source: 'codex',
+      sessionInstanceId: 'inst-first-error',
+      sessionTurnGeneration: failedGen,
+      data: { message: 'owner error', isTerminal: true },
+    }, ownerStamp, () => gateway);
+    expect(payload(await sendGroup('from next owner generation tool notification'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(4);
   } finally {
     broker.destroyAll();
   }

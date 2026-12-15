@@ -3,6 +3,7 @@ import type { AgentEvent, Session, SessionStatus } from '@cindy/maker-core';
 
 import {
   isSharedGuestTurnActive,
+  isSharedGuestTurnEvent,
   markSharedGuestSteer,
   wasSharedGuestTurn,
   withSharedGuestInput,
@@ -241,5 +242,34 @@ describe('withSharedGuestInput and wasSharedGuestTurn', () => {
     expect(isSharedGuestTurnActive('ended-guest-turn')).toBe(false);
     expect(wasSharedGuestTurn(mock.session, 1)).toBe(true);
     expect(wasSharedGuestTurn(mock.session, 2)).toBe(false);
+  });
+
+  it('matches terminal events by sessionInstanceId and generation after fan-out settles active state', async () => {
+    const mock = createSession('terminal-error-guest');
+    await acceptedGuestSend(mock)({});
+    mock.finishTurn();
+    expect(isSharedGuestTurnActive('terminal-error-guest')).toBe(false);
+    expect(isSharedGuestTurnEvent('terminal-error-guest', {
+      sessionInstanceId: mock.session.instanceId,
+      sessionTurnGeneration: 1,
+    })).toBe(true);
+    expect(isSharedGuestTurnEvent('terminal-error-guest', {
+      sessionTurnGeneration: 1,
+    })).toBe(true);
+    expect(isSharedGuestTurnEvent('terminal-error-guest', {
+      sessionInstanceId: 'inst-other',
+      sessionTurnGeneration: 1,
+    })).toBe(false);
+    expect(isSharedGuestTurnEvent('terminal-error-guest', {
+      sessionInstanceId: mock.session.instanceId,
+      sessionTurnGeneration: 2,
+    })).toBe(false);
+
+    const withdrawn = createSession('withdrawn-steer-owner');
+    markSharedGuestSteer(withdrawn.session)();
+    expect(isSharedGuestTurnEvent('withdrawn-steer-owner', {
+      sessionInstanceId: withdrawn.session.instanceId,
+      sessionTurnGeneration: 1,
+    })).toBe(false);
   });
 });
