@@ -1458,6 +1458,7 @@ import {
   noteManualXdKeySaved,
   noteManualXdKeyRemoved,
   refreshXdGatewayModels,
+  requestByokPickerRefresh,
 } from './model-access/index.js';
 import { effectiveXdGatewayBaseUrl } from './model-access/effectiveEndpoint.js';
 import { installEvaluationRuntime } from './cindy-evaluate/runtime.js';
@@ -7858,6 +7859,7 @@ const registerIpcHandlers = () => {
           notifyUpdateAutoRelaunchBusyStateChanged();
         },
         refreshXdGatewayModels,
+        requestByokPickerRefresh,
         waitForAccountProviderModelsReady: waitForCurrentAccountProviderModelsReady,
         onProviderModelAutoRefreshConfigured: markMakerProviderRefreshConfigured,
       });
