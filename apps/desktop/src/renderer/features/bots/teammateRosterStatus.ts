@@ -101,12 +101,15 @@ function remoteActivityAtMs(bot: RemoteBot): number | null {
   return candidates.length > 0 ? Math.max(...candidates) : null;
 }
 
-export function localTeammateStatus(bot: BotProfile, activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean) {
+export function localTeammateStatus(bot: BotProfile, activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean, includeDelegations = true) {
   const canonical = activities.get(canonicalBotSessionId(bot) ?? '');
   return resolveTeammateStatus({ unread, failed: bot.needsAttention,
+    waiting: !includeDelegations && bot.hasPendingChoice,
     activities: [canonical ?? (bot.lastMessageRole === 'assistant' ? { phase: 'completed' } : undefined),
-      ...bot.sessions.filter(session => session.role === 'delegation' && session.status !== 'archived' && session.status !== 'deleted')
-        .map(session => activities.get(session.id))] });
+      ...(includeDelegations
+        ? bot.sessions.filter(session => session.role === 'delegation' && session.status !== 'archived' && session.status !== 'deleted')
+          .map(session => activities.get(session.id))
+        : [])] });
 }
 
 export function remoteTeammateStatus(bot: RemoteBot, unread: boolean, quietOffline = false) {

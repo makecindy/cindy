@@ -821,6 +821,65 @@ describe('TeammatesSection header', () => {
     expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
   });
 
+  it('shows one green dot for the partner delivery while all three child results stay unread', async () => {
+    const parent = 'mate-chat';
+    const at = new Date().toISOString();
+    const children = ['first', 'second', 'third'].map(id => ({
+      id, title: id, status: 'active', createdAt: at, updatedAt: at, userSendAt: at,
+      createdBySession: { kind: 'session', botId: 'mate', sessionId: parent },
+    }) as Session);
+    const completed = new Map(children.map(({ id }) => [id, 'done'] as const));
+    const summary = workspaceData.classifyBotWorkspaceTasks(children, new Set(), completed, new Map());
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([['local:mate', summary]]));
+    try {
+      mocks.profiles = [bot({ id: 'mate', name: 'Writer' })];
+      const view = await renderSidebar();
+      const delivery = () => view.container.querySelectorAll('[data-teammate-status="unread"], [data-teammate-status="done"]');
+      expect(delivery()).toHaveLength(0);
+      expect(screen.getByTestId('bot-nested-toggle').getAttribute('aria-expanded')).toBe('false');
+
+      mocks.profiles = [{ ...bot({ id: 'mate', name: 'Writer' }), lastMessageRole: 'assistant' }];
+      mocks.unread = { mate: 1 };
+      view.rerender(<TeammatesSection />);
+      expect(delivery()).toHaveLength(1);
+      fireEvent.click(screen.getByRole('button', { name: /Writer/ }));
+      expect(mocks.navigate).toHaveBeenCalledWith('/bots/mate');
+
+      mocks.unread = {};
+      view.rerender(<TeammatesSection />);
+      expect(delivery()).toHaveLength(0);
+      expect(summary.unreadDoneCount).toBe(3);
+      expect(screen.getByTestId('bot-nested-toggle').getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      tasks.mockRestore();
+    }
+  });
+
+  it('opens an unreturned result and keeps other returned results quiet', async () => {
+    mocks.profiles = [bot({ id: 'mate', name: 'Writer' })];
+    const at = new Date(Date.now() - 300_000).toISOString();
+    const children = ['returned', 'missing'].map(id => ({
+      id, title: id, status: 'active', createdAt: at, updatedAt: at,
+      createdBySession: { kind: 'session', botId: 'mate', sessionId: 'mate-chat' },
+    }) as Session);
+    const completed = new Map(children.map(({ id }) => [id, 'done'] as const));
+    const summary = workspaceData.classifyBotWorkspaceTasks(children, new Set(), completed, new Map());
+    mocks.groupMessages.set('mate-chat', [{
+      role: 'user', createdAt: new Date().toISOString(),
+      agentMeta: { origin: { kind: 'session', senderSessionId: 'returned' } },
+    }]);
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([['local:mate', summary]]));
+    try {
+      await renderSidebar();
+      expect(screen.queryByRole('button', { name: /returned/ })).toBeNull();
+      const fallback = await screen.findByRole('button', { name: 'bots.avatarStatus.done · missing' });
+      fireEvent.click(fallback);
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/missing'));
+    } finally {
+      tasks.mockRestore();
+    }
+  });
+
   it('keeps a pending decision ahead of an error like the shared resolver, even after read acknowledgement', async () => {
     mocks.profiles = [{ ...bot({ id: 'bot-1', name: 'Writer' }), needsAttention: true }];
     mocks.unread = { 'bot-1': 1 };
@@ -1022,18 +1081,17 @@ describe('TeammatesSection rows', () => {
     const toggle = await screen.findByTestId('bot-nested-toggle');
     expect(screen.queryByText('ccAgent.sidebar.inbox.inbox 1')).toBeNull();
     expect(screen.getByText(preview)).toBeTruthy();
-    const taskButton = { name: (name: string) => name.includes(task.title) };
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByRole('button', taskButton)).toBeNull();
+    expect(screen.queryByTestId('bot-nested-task-row')).toBeNull();
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByRole('button', taskButton)).toBeTruthy();
+    expect(screen.getByTestId('bot-nested-task-row').textContent).toContain(task.title);
     expect(screen.getByText(preview)).toBeTruthy();
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByRole('button', taskButton)).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId('bot-nested-task-row')).toBeNull());
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
