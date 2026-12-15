@@ -16,13 +16,23 @@ import {
 } from '@/session/hostModelGroups';
 import {
   clearPluginEngineCache,
+  CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY,
   normalizePluginEngines,
   setMobileAppForegroundForPluginEngines,
+  useControlledRemotePluginEngines,
   usePluginEngines,
   type MobilePluginEngine,
   type PluginEngineReader,
 } from '@/session/pluginEngines';
 import {
+  resetDeviceResponsivenessTracking,
+  unresponsiveDevicesStore,
+} from '@/device-link/unresponsiveDevicesStore';
+import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
+import {
+  getCachedHostCapabilitiesForDevice,
+  loadHostCapabilitiesWithFallback,
   shouldRefreshSessionCapabilities,
   useSessionCapabilitiesRefreshNonce,
   type SessionCapabilitiesRecoverySnapshot,
@@ -333,5 +343,214 @@ describe('catalog hooks reconnect recovery', () => {
     });
     expect(listModelGroups).toHaveBeenCalledTimes(3);
     expect(latestName).toBe('Updated');
+  });
+
+  it('tracks controlled remote plugin engine settled across non-empty locations, remount, and cache clear', async () => {
+    let resolveEngines!: (value: unknown) => void;
+    const invoke = vi.fn((_deviceId: string, channel: string) => {
+      if (channel === 'maker:controlled-model-catalog:list-locations') {
+        return Promise.resolve({
+          locations: [{ agentDeviceId: 'studio', name: 'Mac Studio' }],
+        });
+      }
+      return new Promise((resolve) => {
+        resolveEngines = resolve;
+      });
+    }) as unknown as RemoteInvoke;
+    const settledFrames: boolean[] = [];
+    function Probe() {
+      const state = useControlledRemotePluginEngines({
+        controlledDeviceId: 'dev-host',
+        enabled: true,
+        pushRefreshActive: true,
+        discoverAll: true,
+        invoke,
+        connectionEpoch: 1,
+      });
+      settledFrames.push(state.settled);
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(createElement(Probe));
+      await Promise.resolve();
+    });
+    expect(settledFrames.at(-1)).toBe(false);
+
+    await act(async () => {
+      resolveEngines({
+        agentDeviceId: 'studio',
+        deviceName: 'Mac Studio',
+        engines: [],
+      });
+      await Promise.resolve();
+    });
+    expect(settledFrames.at(-1)).toBe(true);
+
+    await act(async () => {
+      root!.unmount();
+    });
+    root = createRoot(container!);
+    settledFrames.length = 0;
+
+    await act(async () => {
+      root!.render(createElement(Probe));
+    });
+    expect(settledFrames[0]).toBe(true);
+
+    await act(async () => {
+      clearPluginEngineCache();
+    });
+    expect(settledFrames.at(-1)).toBe(false);
+  });
+
+  it('bounds concurrent controlled plugin-engine reads and prioritizes kept peers ahead of unresponsive peers', async () => {
+    resetDeviceResponsivenessTracking();
+    unresponsiveDevicesStore.markUnresponsive('dead-peer');
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const order: string[] = [];
+    const gates: Array<() => void> = [];
+    const invoke = vi.fn((_deviceId: string, channel: string, args: unknown[]) => {
+      const request = args[0] as { op?: string; agentDeviceId?: string } | undefined;
+      if (channel === 'maker:model-catalog:read' && request?.op === 'locations') {
+        return Promise.resolve({
+          locations: [
+            { agentDeviceId: 'dead-peer', name: 'Dead Mac' },
+            { agentDeviceId: 'peer-1', name: 'Peer 1' },
+            { agentDeviceId: 'peer-2', name: 'Peer 2' },
+            { agentDeviceId: 'peer-3', name: 'Peer 3' },
+            { agentDeviceId: 'kept-peer', name: 'Kept Mac' },
+          ],
+        });
+      }
+      const target = request?.agentDeviceId ?? 'unknown';
+      order.push(target);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise((resolve) => {
+        gates.push(() => {
+          inFlight -= 1;
+          resolve({
+            agentDeviceId: target,
+            deviceName: target,
+            engines: [],
+          });
+        });
+      });
+    }) as unknown as RemoteInvoke;
+
+    function Probe() {
+      useControlledRemotePluginEngines({
+        controlledDeviceId: 'dev-host-bounded',
+        enabled: true,
+        pushRefreshActive: true,
+        discoverAll: true,
+        keepDeviceIds: ['kept-peer'],
+        invoke,
+        connectionEpoch: 1,
+      });
+      return null;
+    }
+
+    try {
+      await act(async () => {
+        root!.render(createElement(Probe));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(maxInFlight).toBe(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
+      expect(order.slice(0, CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY)).toEqual(['kept-peer', 'peer-1']);
+
+      while (gates.length > 0) {
+        await act(async () => {
+          gates.shift()!();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      }
+      expect(maxInFlight).toBe(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
+      expect(order).toEqual(['kept-peer', 'peer-1', 'peer-2', 'peer-3', 'dead-peer']);
+    } finally {
+      resetDeviceResponsivenessTracking();
+    }
+  });
+});
+
+describe('host capabilities recovery for plugin engine sessions', () => {
+  it('reuses cached built-in agent capabilities on the same host for plugin engine sessions only', () => {
+    const generation = getAgentCapabilitiesGeneration('dev-acp');
+    const codexCaps = normalizeMobileAgentCapabilities({
+      availableModels: [{ id: 'gpt-5', label: 'GPT-5' }],
+      effortLevels: [],
+      permissionModes: [],
+      supportsSessionAgentSwitch: true,
+    });
+    expect(codexCaps).not.toBeNull();
+    commitAgentCapabilities('dev-acp', 'codex', generation, codexCaps!);
+
+    const pluginMatch = getCachedHostCapabilitiesForDevice('dev-acp', 'claude-code', true);
+    expect(pluginMatch).toMatchObject({
+      agentKind: 'codex',
+      fresh: true,
+      capabilities: { supportsSessionAgentSwitch: true },
+    });
+
+    expect(getCachedHostCapabilitiesForDevice('dev-acp', 'claude-code', false)).toBeNull();
+  });
+
+  it('falls back across built-in agents for plugin engine sessions without falling back for built-in sessions', async () => {
+    const probed: string[] = [];
+    const fallbackOutcome = await loadHostCapabilitiesWithFallback({
+      preferredAgentKind: 'claude-code',
+      pluginEngineTask: true,
+      fetchCapabilities: async (agentKind) => {
+        probed.push(agentKind);
+        if (agentKind === 'claude-code') throw new Error('claude-code unavailable');
+        return {
+          availableModels: [{ id: 'gpt-5', label: 'GPT-5' }],
+          effortLevels: [],
+          permissionModes: [],
+          supportsSessionAgentSwitch: true,
+        };
+      },
+      normalize: normalizeMobileAgentCapabilities,
+    });
+    expect(probed).toEqual(['claude-code', 'codex']);
+    expect(fallbackOutcome.result?.agentKind).toBe('codex');
+    expect(fallbackOutcome.result?.capabilities.supportsSessionAgentSwitch).toBe(true);
+    expect(fallbackOutcome.lastError).toBeNull();
+
+    const builtinProbed: string[] = [];
+    const builtinOutcome = await loadHostCapabilitiesWithFallback({
+      preferredAgentKind: 'claude-code',
+      pluginEngineTask: false,
+      fetchCapabilities: async (agentKind) => {
+        builtinProbed.push(agentKind);
+        throw new Error('claude-code unavailable');
+      },
+      normalize: normalizeMobileAgentCapabilities,
+    });
+    expect(builtinProbed).toEqual(['claude-code']);
+    expect(builtinOutcome.result).toBeNull();
+    expect(builtinOutcome.lastError).toBeInstanceOf(Error);
+  });
+
+  it('stops fallback probing immediately on transient link errors', async () => {
+    const probed: string[] = [];
+    const transientError = new Error('device-link not connected');
+    const outcome = await loadHostCapabilitiesWithFallback({
+      preferredAgentKind: 'claude-code',
+      pluginEngineTask: true,
+      fetchCapabilities: async (agentKind) => {
+        probed.push(agentKind);
+        throw transientError;
+      },
+      normalize: normalizeMobileAgentCapabilities,
+      shouldStopOnError: (error) => error === transientError,
+    });
+    expect(probed).toEqual(['claude-code']);
+    expect(outcome.result).toBeNull();
+    expect(outcome.lastError).toBe(transientError);
   });
 });

@@ -288,7 +288,7 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
           phase: 'progress',
           eventKind: e.kind,
         });
-      }, getInstallerProxySetup(host));
+      }, getInstallerProxySetup(host), { automaticClaudeInstall: !forceReinstall });
       if (!nodeInstall.ready) {
         throw new Error(`bundled node install failed: ${nodeInstall.error ?? 'unknown error'}`);
       }
@@ -334,18 +334,15 @@ export async function ensureCcManagerInstalledOrInstall(opts: {
         phase: 'failed',
         message: msg,
       });
-      throw err;
+      log.error('cc-mgr install: failed', { hostId, error: msg });
+      if (err instanceof Error && (err as { code?: string }).code) throw err;
+      throwIpcError('SSH_INSTALL_FAILED', msg);
     }
   })();
 
   inFlightCcManagerInstall.set(hostId, { promise, withForceReinstall: forceReinstall });
   try {
     await promise;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    log.error('cc-mgr install: failed', { hostId, error: msg });
-    if (err instanceof Error && (err as { code?: string }).code) throw err;
-    throwIpcError('SSH_INSTALL_FAILED', msg);
   } finally {
     if (inFlightCcManagerInstall.get(hostId)?.promise === promise) {
       inFlightCcManagerInstall.delete(hostId);

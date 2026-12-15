@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Effort } from '../../types/common.js';
 import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
 import {
   AgentStartupCleanupPendingError,
@@ -125,7 +126,7 @@ export interface AcpEndpointConnectOptions {
   guestWorkspace?: boolean;
   hostToolsOnly?: boolean;
   accountDir?: string;
-  hostModelRoute?: { providerId: string; model?: string };
+  hostModelRoute?: { providerId: string; model?: string; effort?: Effort };
   sessionId?: string;
 }
 
@@ -184,6 +185,7 @@ function trackClose(transport: AcpLineTransport): {
     stopped: () => stopped,
     whenStopped,
     transport: {
+      ...(transport.byokModelEffort ? { byokModelEffort: transport.byokModelEffort } : {}),
       write: (line) => transport.write(line),
       onLine: (listener) => transport.onLine(listener),
       onClose: (listener) => transport.onClose(listener),
@@ -366,6 +368,7 @@ export class AcpAgent extends BaseAgent {
       bridgeDisposed = true;
       disposeExtraBridge(extra);
     };
+    try {
     const initialMcpProviderFingerprints = !hosted && !reviewMode && !application
       ? collectAcpProviderFingerprints(liveVendorOptions)
       : undefined;
@@ -518,7 +521,11 @@ export class AcpAgent extends BaseAgent {
       ...(hosted?.guest ? { guestWorkspace: true } : {}),
       ...(application ? { hostToolsOnly: true } : {}),
       ...(accountDir ? { accountDir } : {}),
-      ...(hostProviderId ? { hostModelRoute: { providerId: hostProviderId, ...(opts.model ? { model: opts.model } : {}) } } : {}),
+      ...(hostProviderId ? { hostModelRoute: {
+        providerId: hostProviderId,
+        ...(opts.model ? { model: opts.model } : {}),
+        ...(hostProviderId.startsWith('byok-') && opts.effort ? { effort: opts.effort } : {}),
+      } } : {}),
       ...(!hosted && opts.sessionId ? { sessionId: opts.sessionId } : {}),
     };
     const personalSystemPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
@@ -659,7 +666,6 @@ export class AcpAgent extends BaseAgent {
       }
     };
 
-    try {
       const session = await open();
       if (observeDetails) session.observeReportedModelDetails(observeDetails);
       this.acpDeps.observeResumeSupport?.(harnessKey, session.canResumeAfterClose());

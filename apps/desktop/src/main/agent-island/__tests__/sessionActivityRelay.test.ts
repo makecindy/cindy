@@ -409,4 +409,42 @@ describe('SessionActivityRelay', () => {
       compactDetail: 'Editing README',
     }));
   });
+
+  it('forwards running lastActivityAtMs on same-summary progress and preserves it on replay', () => {
+    const emit = vi.fn();
+    const relay = new SessionActivityRelay(emit, { minIntervalMs: 1_500 });
+
+    relay.publish([activity('s1', 'Thinking', { workingPhase: 'thinking', lastActivityAtMs: 1_000 })]);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 's1',
+      phase: 'running',
+      compactDetail: 'Thinking',
+      workingPhase: 'thinking',
+      lastActivityAtMs: 1_000,
+    }));
+
+    vi.advanceTimersByTime(1_500);
+    relay.publish([activity('s1', 'Thinking', { workingPhase: 'thinking', lastActivityAtMs: 3_000 })]);
+    expect(emit).toHaveBeenCalledTimes(2);
+    expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 's1',
+      phase: 'running',
+      compactDetail: 'Thinking',
+      workingPhase: 'thinking',
+      lastActivityAtMs: 3_000,
+    }));
+
+    relay.publish([activity('s1', 'Thinking', { workingPhase: 'thinking', lastActivityAtMs: 3_000 })]);
+    expect(emit).toHaveBeenCalledTimes(2);
+
+    const replayEmit = vi.fn();
+    relay.replay([activity('s1', 'Thinking', { workingPhase: 'thinking', lastActivityAtMs: 3_000 })], replayEmit);
+    expect(replayEmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: 's1',
+      phase: 'running',
+      lastActivityAtMs: 3_000,
+    }));
+    relay.dispose();
+  });
 });

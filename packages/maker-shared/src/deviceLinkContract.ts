@@ -242,6 +242,7 @@ export interface MobileGoalStatusPayload {
   usageResetAt: number | null;
   startedAt: number;
   lastReason: string | null;
+  waitingSince?: number | null;
 }
 
 export interface MobileGoalStatusUpdate {
@@ -356,6 +357,9 @@ export interface CreateSessionAndEnqueueModelRoute {
 }
 
 export interface CreateSessionAndEnqueueWorktree {
+  onDemand?: boolean;
+  agentKind?: string;
+  sparseProfile?: string;
   workingDir: string;
   baseRepo?: string;
   sourceBranch?: string;
@@ -511,6 +515,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:schedule:mark-schedule-runs-read',
   'maker:schedule:delete-run',
   'notification:clear-session-attention',
+  'notification:mark-session-unread',
   'maker:project-automation:remove-schedule',
   'maker:input:get-projection',
   'maker:input:enqueue',
@@ -573,6 +578,7 @@ const DEFAULT_MAX_ATTEMPTS = 6;
 export interface RemoteRetryOptions {
   maxAttempts?: number;
   sleep?: (ms: number) => Promise<void>;
+  shouldRetry?: (error: unknown) => boolean;
 }
 
 export function isMobileRemoteInvokeChannel(channel: string): channel is MobileRemoteInvokeChannel {
@@ -767,7 +773,9 @@ export async function withTransientRemoteRetry<T>(
       return await operation();
     } catch (err) {
       lastError = err;
-      const canRetry = attempt < maxAttempts - 1 && isTransientRemoteError(err);
+      const canRetry = attempt < maxAttempts - 1
+        && isTransientRemoteError(err)
+        && (opts.shouldRetry ? opts.shouldRetry(err) : true);
       if (!canRetry) throw err;
       await sleep(backoffMs(attempt));
     }

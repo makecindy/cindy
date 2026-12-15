@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   archived: [] as string[],
   archiveCalls: [] as unknown[],
   sent: [] as Array<{ channel: string; payload: unknown }>,
+  untrustedSend: vi.fn(),
   ownerKey: 'owner-a',
   drainWechat: vi.fn(async (update: () => void, isCurrent: () => boolean) => { if (isCurrent()) update(); }),
   beforeTelegramSetConfig: null as (() => Promise<void> | void) | null,
@@ -28,7 +29,8 @@ vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn((name: string, handler: (event: unknown, payload: unknown) => unknown) => h.ipcHandlers.set(name, handler)) },
   BrowserWindow: {
     getAllWindows: () => [
-      { isDestroyed: () => false, webContents: { send: (channel: string, payload: unknown) => h.sent.push({ channel, payload }) } },
+      { trusted: true, isDestroyed: () => false, webContents: { send: (channel: string, payload: unknown) => h.sent.push({ channel, payload }) } },
+      { trusted: false, isDestroyed: () => false, webContents: { send: h.untrustedSend } },
     ],
   },
 }));
@@ -78,13 +80,17 @@ vi.mock('../../../localDb/ipc/bots', () => ({
     return h.archived;
   }),
 }));
-vi.mock('../../../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+vi.mock('../../../security/trustedAppRenderer', () => ({
+  assertTrustedAppRendererEvent: vi.fn(),
+  isTrustedAppRendererWindow: (win: { trusted: boolean }) => win.trusted,
+}));
 
 import {
   addBotImConnection,
   getBotIMessageConfig,
   updateBotIMessageConfig,
   buildBotImConnectionListPayload,
+  broadcastBotImConnectionsChanged,
   configureBotImConnectionRuntime,
   configureTeammateIMessageGroup,
   registerBotImConnectionIpc,
@@ -102,6 +108,8 @@ import {
   __testing,
 } from '../botImConnectionRuntime';
 import { addBotImConnectionRecord, listBotImConnections, secretKeyPrefixFor } from '../botImConnectionStore';
+import { createWecomRegistration } from '../botImWecomRegistrationCore';
+import { beginFeishuRegistration, cancelFeishuRegistration } from '../botImFeishuRegistrationCore';
 import * as connectionStore from '../botImConnectionStore';
 import { companionConnectionRouteKeyPrefix } from '../imBotBindingRoute';
 import { blueBubblesStateStorage } from '../../imessage/storage';
@@ -398,6 +406,7 @@ describe('bot im connection runtime', () => {
     h.archived = [];
     h.archiveCalls = [];
     h.sent = [];
+    h.untrustedSend.mockClear();
     h.ownerKey = 'owner-a';
     h.beforeTelegramSetConfig = null;
     created.length = 0;
@@ -407,7 +416,11 @@ describe('bot im connection runtime', () => {
     telegramSaveTimesOutOnce = false;
     adoptionTesting.reset();
     h.drainWechat.mockClear();
-    configureBotImConnectionRuntime({
+    installRuntime();
+  });
+
+  function installRuntime(configure = configureBotImConnectionRuntime) {
+    configure({
       removeWechatCompanionBinding: h.drainWechat,
       create: (record) => {
         const prefix = secretKeyPrefixFor(record.id);
@@ -435,6 +448,26 @@ describe('bot im connection runtime', () => {
       }),
       listKnownGroups: async () => [{ chatId: '-1001', chatName: 'Dev Group' }],
     });
+  }
+
+  it('includes unbound plugin pairing candidates alongside Feishu settings in trusted windows only', async () => {
+    const candidates = { relay: [{ label: 'Contact', senderId: 'external', routeKey: 'private' }] };
+    configureBotImConnectionRuntime({ removeWechatCompanionBinding: h.drainWechat, create: vi.fn(),
+      settingsIdentity: vi.fn(), listKnownGroups: vi.fn(), pluginConnections: {
+        list: () => [], pairingCandidates: () => candidates, bind: vi.fn(), has: vi.fn(), unbind: vi.fn(),
+        unbindForBot: vi.fn(), lanes: vi.fn(), manageLane: vi.fn(),
+      } });
+    registerBotImConnectionIpc();
+    await expect(h.ipcHandlers.get('botImConnection:set-feishu-reply-setting')!({}, {
+      id: 'personal', setting: 'progressCard', enabled: false,
+    })).resolves.toEqual({ enabled: false });
+    const payload = { connections: [], personalFeishuReply: { progressCard: false },
+      pluginConnections: [], pluginPairingCandidates: candidates, pluginGroupToolsSupported: false };
+    expect(buildBotImConnectionListPayload()).toEqual(payload);
+    expect(h.sent.at(-1)?.payload).toEqual(payload);
+    broadcastBotImConnectionsChanged();
+    expect(h.sent.at(-1)?.payload).toEqual(payload);
+    expect(h.untrustedSend).not.toHaveBeenCalled();
   });
 
   it('skips failed and ownerless Feishu connections without changing the resolved recipient', async () => {
@@ -581,6 +614,39 @@ describe('bot im connection runtime', () => {
     await handler({}, { id: record.id, chatId, mode: 'mention' });
     expect(connectionStore.readBotImConnection(record.id)?.groupActivation).toBeUndefined();
     expect(() => handler({}, { id: record.id, chatId: 'any;-;private', mode: 'always' })).toThrow(/INVALID_PARAMS/);
+  });
+
+  it.each(['reactions', 'progressCard'])('toggles Feishu %s through the settings IPC', async (setting) => {
+    const feishu = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'feishu' });
+    const telegram = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'telegram' });
+    registerBotImConnectionIpc();
+    const handler = h.ipcHandlers.get('botImConnection:set-feishu-reply-setting')!;
+    expect(await handler({}, { setting, id: feishu.id, enabled: false })).toEqual({ enabled: false });
+    expect(await handler({}, { setting, id: 'personal', enabled: false })).toEqual({ enabled: false });
+    expect(await h.ipcHandlers.get('botImConnection:list')!({}, undefined)).toMatchObject({ personalFeishuReply: { [setting]: false } });
+    await handler({}, { setting, id: 'personal', enabled: true });
+    expect(await h.ipcHandlers.get('botImConnection:list')!({}, undefined)).not.toHaveProperty('personalFeishuReply');
+    const on = await h.ipcHandlers.get('botImConnection:list')!({}, undefined) as { connections: Array<{ id: string; feishuReply?: Record<string, false> }> };
+    expect(connectionStore.readBotImConnection(feishu.id)?.feishuReply).toEqual({ [setting]: false });
+    expect(on.connections.find((view) => view.id === feishu.id)?.feishuReply).toEqual({ [setting]: false });
+    await handler({}, { setting, id: feishu.id, enabled: true });
+    expect(connectionStore.readBotImConnection(feishu.id)?.feishuReply).toBeUndefined();
+    expect(() => handler({}, { id: feishu.id, setting: 'invalid', enabled: false })).toThrow(/INVALID_PARAMS/);
+    await expect(handler({}, { setting, id: telegram.id, enabled: false })).rejects.toThrow(/NOT_FOUND/);
+    expect(() => handler({}, { setting, id: feishu.id, enabled: 'yes' })).toThrow(/INVALID_PARAMS/);
+  });
+
+  it.each(['reactions', 'progressCard'])('rejects Feishu %s while the Host manages IM in client mode', async (setting) => {
+    const feishu = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'feishu' });
+    registerBotImConnectionIpc();
+    const handler = h.ipcHandlers.get('botImConnection:set-feishu-reply-setting')!;
+    setHostClientMode(true);
+    try {
+      await expect(handler({}, { setting, id: feishu.id, enabled: false })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      expect(connectionStore.readBotImConnection(feishu.id)?.feishuReply).toBeUndefined();
+    } finally {
+      setHostClientMode(false);
+    }
   });
 
   afterEach(async () => {
@@ -1090,8 +1156,60 @@ describe('bot im connection runtime', () => {
     expect([...h.secrets.keys()]).toEqual([]);
   });
 
+  it.each(['wecom', 'feishu'] as const)('cleans a cancelled %s registration after credential publication', async channel => {
+    const saved = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const dispose = vi.fn(), onStatus = vi.fn();
+    configureBotImConnectionRuntime({
+      settingsIdentity: () => ({ telegramToken: null, feishuAppId: null, discordToken: null, wecomBotId: null, dingtalkAppKey: null }), listKnownGroups: async () => [],
+      removeWechatCompanionBinding: h.drainWechat,
+      create: record => {
+        const prefix = secretKeyPrefixFor(record.id);
+        const persist = async (key: string, secret: string) => {
+          h.secrets.set(prefix + key, 'bot');
+          h.secrets.set(prefix + secret, 'secret');
+          saved.resolve();
+          await resume.promise;
+        };
+        const im = {
+          dispose, onStatusChange: () => () => {}, getStatus: () => ({ kind: 'connected', appId: 'bot' }),
+          setConfig: async () => { await persist('wecom-bot-id', 'wecom-bot-secret'); return {}; },
+          saveCredentials: async () => { await persist('feishu_bot_app_id', 'feishu_bot_app_secret'); return { verdict: 'connected' }; },
+        };
+        return { kind: channel, im: im as never, orchestrator: fakeOrchestrator() as never };
+      },
+    });
+    const add = vi.fn(addBotImConnection);
+    const common = { readBotStatus: async () => 'active', isOwnerBoundaryPending: () => false,
+      addConnection: add, removeConnection: removeBotImConnection, log: { warn: vi.fn() } };
+    const qr = { verificationUrl: 'https://example.test/qr', interval: 1, expiresIn: 90 };
+    const wecom = createWecomRegistration({ ...common, ownerKey: () => h.ownerKey, assertWritable: () => {},
+      request: async () => ({ ...qr, scode: 's', qrPageUrl: qr.verificationUrl }),
+      poll: async () => ({ status: 'success', result: { botId: 'bot', secret: 'secret' } }),
+      onStatus: (_owner, status) => onStatus(status),
+    });
+    vi.useFakeTimers();
+    try {
+      const payload = { botId: 'bot-mia', service: 'feishu' };
+      const run = channel === 'wecom' ? await wecom.begin(payload) : await beginFeishuRegistration({
+        ...common, activeOwnerKey: () => h.ownerKey, onStatus,
+        request: async () => ({ ...qr, deviceCode: 'd', userCode: 'u' }),
+        poll: async () => ({ status: 'success', result: { clientId: 'bot', clientSecret: 'secret', ownerOpenId: null, tenantBrand: null } }),
+      }, payload);
+      await vi.advanceTimersByTimeAsync(1000);
+      await saved.promise;
+      expect(h.secrets.size).toBe(2);
+      (channel === 'wecom' ? wecom.cancel : cancelFeishuRegistration)({ runId: run.runId });
+      expect(onStatus).toHaveBeenCalledWith({ status: 'cancelled', runId: run.runId });
+      resume.resolve();
+      await expect(add.mock.results[0]!.value).rejects.toThrow(/CANCELLED/);
+      expect({ records: listBotImConnections().length, live: __testing.instances.size, secrets: h.secrets.size })
+        .toEqual({ records: 0, live: 0, secrets: 0 });
+      expect(dispose).toHaveBeenCalledOnce();
+    } finally { resume.resolve(); vi.useRealTimers(); }
+  });
+
   describe('moving the settings-page bot to a teammate', () => {
-    function personalTransports() {
+    function personalTransports(configure = configureBotImPersonalAdoption) {
       const make = (): PersonalBotTransport & Record<'stop' | 'start' | 'clear', ReturnType<typeof vi.fn>> => ({
         identity: () => '@mia_bot',
         stop: vi.fn(async () => undefined),
@@ -1099,13 +1217,81 @@ describe('bot im connection runtime', () => {
         clear: vi.fn(async () => undefined),
       });
       const personal = { telegram: make(), feishu: make(), wecom: make(), dingtalk: make(), discord: make() };
-      configureBotImPersonalAdoption({
+      configure({
         isReady: () => true,
         personal,
         telegramGroupActivation: () => ({ '-1001': 'always', '-1002': 'mention' }),
       });
       return personal;
     }
+
+    it('drains an admitted Telegram adoption through retirement before closing its single transport', async () => {
+      // reset-modules: 资料移交永久关闭该进程的 IM 准入，本用例使用独立实例。
+      vi.resetModules();
+      const runtime = await import('../botImConnectionRuntime');
+      const adoption = await import('../botImPersonalAdoption');
+      installRuntime(runtime.configureBotImConnectionRuntime);
+      const personal = personalTransports(adoption.configureBotImPersonalAdoption);
+      const token = '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+      h.secrets.set('telegram-bot-token', token);
+      h.secrets.set('telegram-owner-user-id', '42');
+      const configuring = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+      h.beforeTelegramSetConfig = () => { configuring.resolve(); return resume.promise; };
+      const moving = adoption.adoptPersonalBot({ botId: 'bot-mia', channel: 'telegram' });
+      await configuring.promise;
+      const closed = vi.fn();
+      const drain = runtime.beginBotImRetirement().then(closed);
+      const denied = expect(runtime.addBotImConnection({ botId: 'bot-other', channel: 'telegram', token, ownerUserId: '42' }))
+        .rejects.toThrow('IM_RETIRED');
+      const outcome = Promise.allSettled([moving, denied]);
+      await new Promise(resolve => setImmediate(resolve));
+      try { expect(closed).not.toHaveBeenCalled(); } finally { resume.resolve(); }
+      try {
+        await drain;
+        expect(h.secrets.has('telegram-bot-token')).toBe(false);
+        expect(personal.telegram.start).not.toHaveBeenCalled();
+        await runtime.stopBotImConnections(true);
+        expect(await outcome).toMatchObject([
+          { status: 'fulfilled', value: { connection: { botId: 'bot-mia' } } }, { status: 'fulfilled' },
+        ]);
+        const records = listBotImConnections();
+        expect(records).toHaveLength(1);
+        expect([...h.secrets.entries()].filter(([, value]) => value === token))
+          .toEqual([[secretKeyPrefixFor(records[0]!.id) + 'telegram-bot-token', token]]);
+        expect(personal.telegram.start).not.toHaveBeenCalled();
+        expect(personal.telegram.clear).toHaveBeenCalledOnce();
+        expect(created).toHaveLength(1);
+        expect(created[0]!.im.dispose).toHaveBeenCalledOnce();
+        expect(runtime.__testing.instances.size).toBe(0);
+      } finally { await runtime.stopBotImConnections(true); }
+    });
+
+    it('keeps the adoption winner when an add races its credential publication', async () => {
+      const personal = personalTransports();
+      const token = '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+      h.secrets.set('telegram-bot-token', token);
+      h.secrets.set('telegram-owner-user-id', '42');
+      const gate = Promise.withResolvers<void>(), published = Promise.withResolvers<void>();
+      const persist = connectionStore.addBotImConnectionRecord;
+      const spy = vi.spyOn(connectionStore, 'addBotImConnectionRecord').mockImplementationOnce(async (...args) => {
+        const record = await persist(...args);
+        published.resolve();
+        await gate.promise;
+        return record;
+      });
+      const winner = adoptPersonalBot({ botId: 'bot-mia', channel: 'telegram' });
+      await published.promise;
+      const loser = addBotImConnection({ botId: 'bot-other', channel: 'telegram', token, ownerUserId: '42' });
+      const denied = expect(loser).rejects.toThrow('TOKEN_IN_USE');
+      try { await startBotImConnections(); } finally { gate.resolve(); spy.mockRestore(); }
+      const result = await winner;
+      await denied;
+      expect(created).toHaveLength(1);
+      expect(personal.telegram.start).not.toHaveBeenCalled();
+      expect(listBotImConnections().map(row => row.id)).toEqual([result.connection.id]);
+      expect(__testing.instances.get(result.connection.id)?.transport.im).toBe(created[0]!.im);
+      expect(h.secrets.get(secretKeyPrefixFor(result.connection.id) + 'telegram-bot-token')).toBe(token);
+    });
 
     it('moves Telegram with its owner and group activation, then empties the personal bot', async () => {
       const personal = personalTransports();

@@ -1,3 +1,4 @@
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { WebContents } from 'electron';
@@ -10,16 +11,16 @@ function trackFileDocument(sender: WebContents, committed: boolean, onFirstCommi
   const tracked = { stamp: {}, committed };
   documents.set(sender, tracked);
   const invalidate = () => { tracked.stamp = {}; };
-  sender.on('did-start-navigation', (details, _url, inPlace, main) => {
+  onWebContentsEvent(sender, 'did-start-navigation', (details, _url, inPlace, main) => {
     if ((details.isMainFrame ?? main) && !(details.isSameDocument ?? inPlace)) invalidate();
   });
-  sender.on('did-navigate', (_event, url) => {
+  onWebContentsEvent(sender, 'did-navigate', (_event, url) => {
     invalidate();
     if (tracked.committed || url === 'about:blank') return;
     tracked.committed = true;
     onFirstCommit?.();
   });
-  sender.on('render-process-gone', invalidate);
+  onWebContentsEvent(sender, 'render-process-gone', invalidate);
   return tracked;
 }
 

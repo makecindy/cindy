@@ -22,6 +22,24 @@ function quota(): ProviderShareInsights {
 }
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
+it.each([false, true])('preserves original scope exclusions in cached shared windows after expiry (resolved=%s)', resolved => {
+  const now = Date.now();
+  const value = quota();
+  value.quota!.accounts[0]!.windows = [
+    { kind: 'session', label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: now - 1, windowMinutes: 300, models: resolved ? ['gemini-4-neon'] : [] },
+    { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 86_400_000, windowMinutes: 10080, models: [] },
+    { kind: 'week', label: 'Account · weekly', remainingPercent: 70, resetsAt: now + 86_400_000, windowMinutes: 10080 },
+  ];
+  const source = sharedSubscription({ ...share, providerId: 'acp-plugin:antigravity:agy' }, value, now);
+  expect(source?.windows.map(window => window.label)).toEqual(resolved
+    ? ['Account · weekly']
+    : ['Claude and GPT models · weekly', 'Account · weekly']);
+  if (resolved) {
+    value.quota!.accounts[0]!.windows.pop();
+    expect(sharedSubscription({ ...share, providerId: 'acp-plugin:antigravity:agy' }, value, now)).toBeNull();
+  }
+});
+
 it('maps authorized weekly allowance without leaking identities, balances or reset controls', () => {
   expect(sharedSubscription(share, quota(), Date.now())).toMatchObject({
     id: 'share:one', brand: 'Claude', account: null, credits: null,
@@ -428,12 +446,38 @@ function harness() {
   return { reader, read, publications, get sources() { return sources; },
     changeShares(value: ProviderShareReceived[]) { shares = value; changed(); },
     changeOwner() { owner = 'owner:2'; shares = []; changed(); },
+    changeScopeBeforeNotification() { owner = 'owner:2'; },
     refuseAccess(id = share.shareId, notify = true) {
       accessEpochs.set(id, (accessEpochs.get(id) ?? 0) + 1);
       if (notify) changed();
     },
   };
 }
+
+it('retains authorized shared balance and windows independently of weekly card eligibility', async () => {
+  const h = harness();
+  const value = quota();
+  value.quota!.accounts[0]!.balance = { remaining: 8, total: 10, currency: 'USD', resetsAt: null, pools: [] };
+  value.quota!.accounts.push({ state: 'ready', updatedAt: Date.now(), windows: [],
+    balance: { remaining: 13, total: null, currency: 'CNY', resetsAt: null, pools: [] } });
+  h.read.mockResolvedValue(value);
+  try {
+    h.reader.setOpen(true);
+    await h.reader.settled();
+    expect(h.sources).toEqual([]);
+    expect(h.reader.cachedQuota(share.shareId)).toEqual(value);
+    expect(h.read).toHaveBeenCalledTimes(1);
+    h.refuseAccess(share.shareId, false);
+    expect(h.reader.cachedQuota(share.shareId)).toBeNull();
+    h.reader.refresh();
+    await h.reader.settled();
+    expect(h.reader.cachedQuota(share.shareId)).toEqual(value);
+    h.changeScopeBeforeNotification();
+    expect(h.reader.cachedQuota(share.shareId)).toBeNull();
+  } finally {
+    h.reader.setOpen(false);
+  }
+});
 
 it('joins repeated same-identity refreshes to the pending batch and publishes its result', async () => {
   const h = harness();

@@ -5368,6 +5368,50 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     }
   });
 
+  it('official Telegram continuation removes a plan-only frame through the negotiated carrier', async () => {
+    vi.useFakeTimers();
+    try {
+      const { cr, sig, c, d, sessionId } = await failOneTask({
+        features: [...REOPEN_FEATURES, HOOK_FEATURE_MESSAGE_OPS, HOOK_FEATURE_TELEGRAM_PROGRESS_OPS],
+        dispatchOverrides: { externalKey: 'telegram:dm:bot:user:g0', source: { im: 'telegram' } },
+      });
+      sig.retry(sessionId);
+      await tick();
+      const { requestId } = c.last('turn.reopen')!.payload;
+      const watch = cr.latest();
+      const plan = {
+        title: '检查文件',
+        items: [{ content: '检查文件', status: 'in_progress' as const }],
+      };
+      const progressOps = () => c.ofType('msg.op').filter((op) =>
+        op.payload.requestId === requestId && op.payload.purpose === 'turn-progress',
+      );
+      watch.onProgress('检查文件', { textWithoutPlan: '', plan });
+      await vi.advanceTimersByTimeAsync(1_500);
+      const [first] = progressOps();
+      expect(first.payload.action).toMatchObject({ kind: 'send', text: '检查文件' });
+      d.onMessageOpResult({ opId: first.payload.opId, ok: true, messageId: '701' });
+      await tick();
+
+      watch.onProgress('', { textWithoutPlan: '', plan: null });
+      expect(c.last('turn.progress')?.payload).toEqual({ requestId, text: '' });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(progressOps()).toHaveLength(2);
+      const [, edit] = progressOps();
+      expect(edit.payload.action).toMatchObject({ kind: 'edit', messageId: '701', text: '…' });
+      d.onMessageOpResult({ opId: edit.payload.opId, ok: true, messageId: '701' });
+      await tick();
+      watch.onSettling?.();
+      watch.onProgress('迟到计划', { textWithoutPlan: '', plan });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(progressOps()).toHaveLength(2);
+      watch.onEnd({ status: 'ok', finalText: '', errorMessage: null, durationMs: 1 });
+      await tick();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('server 没宣告 turn-reopen 能力时完全不启用(不记账, 信号空转)', async () => {
     const { cr, sig, c, sessionId } = await failOneTask({ features: [] });
     sig.retry(sessionId);
@@ -7238,6 +7282,32 @@ describe('on-demand official project dispatch', () => {
       expect(fr.calls[0].projectAccess?.root).toBe(project);
       await expect(fr.calls[0].projectAccess!.prepare()).rejects.toThrow();
       expect(cleanup).toHaveBeenCalledTimes(1);
+    } finally {
+      if (fr.pendingCount()) fr.finish();
+      await d.deactivateAccount();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('logs the underlying failure reason when on-demand worktree preparation fails', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
+    mkdirSync(path.join(root, '.git'));
+    const warn = vi.fn();
+    const { dep } = dialogueDep();
+    const { d, fr } = makeDispatcher({
+      config: { ...CONFIG, workspaces: { xdmaker: root } },
+      dialogue: dep,
+      onDemandWorktree: true,
+      log: { info: () => {}, warn },
+      prepareWorktree: async () => ({ ok: false, message: 'Worktree creation timed out after 300000ms' }),
+    });
+    try {
+      await d.handleDispatch('conn-1', dispatch(), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      await expect(fr.calls[0].projectAccess!.prepare()).rejects.toThrow(
+        imText('imBot.text.hook.dispatch.worktreeRetry'),
+      );
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Worktree creation timed out after 300000ms'));
     } finally {
       if (fr.pendingCount()) fr.finish();
       await d.deactivateAccount();

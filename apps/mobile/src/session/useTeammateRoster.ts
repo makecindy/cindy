@@ -5,7 +5,8 @@ import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkAvailabilityState } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { toDeviceListItems } from '@/device-link/devices';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
@@ -25,16 +26,18 @@ export const TEAMMATE_COLLECTION_ID = 'teammates';
 export function useTeammateRoster(enabled = true) {
   const { user, accountGeneration } = useAuth();
   const { t, i18n } = useTranslation();
-  const { readDeviceList, invoke, openLink, connectionEpoch, status, presenceVersion, availabilityVersion } = useDeviceLink();
-  const discoveryPresenceVersion = availabilityVersion ?? presenceVersion;
+  const { readDeviceList, invoke, openLink, getDevicePresenceEpoch } = useDeviceLinkActions();
+  const { connectionEpoch, status, availabilityVersion: discoveryPresenceVersion } = useDeviceLinkAvailabilityState();
   const revoked = useRevokedDevices();
   const binding = `${user?.id ?? ''}:${accountGeneration}`;
-  const discoveryKey = JSON.stringify([binding, connectionEpoch, discoveryPresenceVersion, status, i18n.language, [...revoked]]);
+  const baseDiscoveryKey = JSON.stringify([binding, connectionEpoch, status, i18n.language, [...revoked]]);
+  const discoveryKey = JSON.stringify([baseDiscoveryKey, discoveryPresenceVersion]);
   const validatedDiscovery = useRef<string | null>(null);
   const validatedAt = useRef(0);
-  const validatedHosts = useRef<{ key: string; at: Map<string, number> }>({ key: '', at: new Map() });
+  const validatedHosts = useRef<{ key: string; at: Map<string, { at: number; epoch: number }> }>({ key: '', at: new Map() });
   useEffect(() => {
-    const app = AppState.addEventListener('change', () => {
+    const app = AppState.addEventListener('change', (next) => {
+      if (next !== 'background') return;
       validatedDiscovery.current = null;
       validatedHosts.current = { key: '', at: new Map() };
     });
@@ -98,9 +101,10 @@ export function useTeammateRoster(enabled = true) {
     const retryHosts = new Set(failedHosts.current);
     const retryOnly = run.reasons.every(reason => reason === 'retry') && retryHosts.size > 0;
     const isVisibleRefresh = run.reasons.includes('visible');
-    if (isVisibleRefresh || validatedHosts.current.key !== discoveryKey) {
-      validatedHosts.current = { key: discoveryKey, at: new Map() };
+    if (isVisibleRefresh || validatedHosts.current.key !== baseDiscoveryKey) {
+      validatedHosts.current = { key: baseDiscoveryKey, at: new Map() };
     }
+    const hostEpoch = (deviceId: string) => getDevicePresenceEpoch?.(deviceId) ?? discoveryPresenceVersion;
     const nowAtStart = Date.now();
     if (!retryOnly) failedHosts.current.clear();
     const previousGroupTargets = lastGroupTargets.current.binding === binding ? lastGroupTargets.current.targets : NO_TARGETS;
@@ -119,9 +123,9 @@ export function useTeammateRoster(enabled = true) {
       }));
       publish(collections);
       const reuseTarget = (deviceId: string) => {
-        const stamp = validatedHosts.current.at.get(deviceId);
+        const entry = validatedHosts.current.at.get(deviceId);
         return !isVisibleRefresh && (retryOnly ? !retryHosts.has(deviceId)
-          : stamp !== undefined && nowAtStart - stamp < REMOTE_DISPLAY_REUSE_MS);
+          : entry !== undefined && entry.epoch === hostEpoch(deviceId) && nowAtStart - entry.at < REMOTE_DISPLAY_REUSE_MS);
       };
       const previousCreateIds = new Set((lastCreateTargets.current.binding === binding ? lastCreateTargets.current.targets : NO_TARGETS)
         .map(host => host.deviceId));
@@ -166,7 +170,9 @@ export function useTeammateRoster(enabled = true) {
             || (!answered.has(host.deviceId) && previousCreateIds.has(host.deviceId))),
           groupTargets,
         });
-        if (validatedHosts.current.key === discoveryKey) validatedHosts.current.at.set(deviceId, Date.now());
+        if (validatedHosts.current.key === baseDiscoveryKey) {
+          validatedHosts.current.at.set(deviceId, { at: Date.now(), epoch: hostEpoch(deviceId) });
+        }
       });
       if (!current()) return;
       createTargets = targets.filter(host => creating.has(host.deviceId));
@@ -189,7 +195,7 @@ export function useTeammateRoster(enabled = true) {
       targets: old.binding === binding && JSON.stringify(old.targets) === JSON.stringify(filtered) ? old.targets : filtered,
       groupTargets: old.binding === binding && JSON.stringify(old.groupTargets) === JSON.stringify(groupTargets) ? old.groupTargets : groupTargets,
       error: error ?? (failures.length ? formatRemoteError(failures[0]) : null) }));
-  }, [binding, discoveryKey, i18n.language, invoke, openLink, readDeviceList, revoked, status, t, user?.id]);
+  }, [baseDiscoveryKey, binding, discoveryKey, discoveryPresenceVersion, getDevicePresenceEpoch, i18n.language, invoke, openLink, readDeviceList, revoked, status, t, user?.id]);
   useEffect(() => {
     if (!enabled || discovery.binding !== binding || !discovery.ready || discovery.settled
       || (status !== 'stopped' && status !== 'connecting')) return;

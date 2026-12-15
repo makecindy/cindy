@@ -1,6 +1,7 @@
 import path from 'node:path';
 
-import type { AgentKind } from '@cindy/maker-core';
+import type { AgentKind, Session } from '@cindy/maker-core';
+import { trackTurnEndSnapshot } from './turnEndSnapshot.js';
 import {
   currentOperationBudget,
   OperationBudget,
@@ -113,7 +114,7 @@ export interface TurnStartMetadata {
 const TURN_SNAPSHOT_BUDGET_MS = 8_000;
 const TURN_DISPATCH_INTENT_BUDGET_MS = 15_000;
 const TIMEOUT_BACKOFF_BASE_MS = 60_000;
-const TIMEOUT_BACKOFF_MAX_MS = 10 * 60_000;
+const TIMEOUT_BACKOFF_MAX_MS = 15 * 60_000;
 const MAX_TIMEOUT_BACKOFF_REPOS = 256;
 
 interface RepoTimeoutBackoff {
@@ -293,10 +294,15 @@ export class GitSnapshotCoordinator {
     }
   }
 
-  async onTurnEnd(sessionId: string): Promise<void> {
+  async onTurnEnd(sessionId: string, session?: Session, generation?: number): Promise<void> {
     const turnStart = this.shiftTurnStartRecord(sessionId);
-    await this.runOperation(sessionId, new OperationBudget(this.deps.snapshotTimeoutMs ?? TURN_SNAPSHOT_BUDGET_MS),
-      () => this.captureTurnEnd(sessionId, turnStart));
+    const budget = new OperationBudget(this.deps.snapshotTimeoutMs ?? TURN_SNAPSHOT_BUDGET_MS);
+    const release = session && trackTurnEndSnapshot(session, generation ?? session.getTurnGeneration(), budget.signal);
+    try {
+      await this.runOperation(sessionId, budget, () => this.captureTurnEnd(sessionId, turnStart));
+    } finally {
+      release?.();
+    }
   }
 
   private async captureTurnEnd(sessionId: string, turnStart: TurnStartRecord | undefined): Promise<void> {

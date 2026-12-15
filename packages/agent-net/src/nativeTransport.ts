@@ -4,7 +4,7 @@ import {
   SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
   formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress, isUsableIpv6Candidate,
   type PeerChannel, type PeerChannelResetItem, type PeerChannelSendGuard, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
-  type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason,
+  type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason, type NetworkChangedOptions,
 } from './types.js';
 import { selectRelayServerAddress } from './doh.js';
 import { PathRouter, type PathRouteEvent } from './pathRouter.js';
@@ -199,6 +199,7 @@ export class NativeTransport implements Transport {
       ? new AgentNetWebRtcOverlay({
           runtime: options.webrtcRuntime,
           role: options.webrtcRole ?? 'responder',
+          natProfile: () => this.diagnostics(),
           onLog: options.onLog,
         })
       : null;
@@ -459,9 +460,17 @@ export class NativeTransport implements Transport {
     if (!servers.length || !this.identity.udpPort || !this.supports('stun')) return;
     await this.call({ op: 'stun', servers }).catch(() => undefined);
   }
+  private canSyncRelayUdp(): boolean {
+    return Boolean(
+      this.relayUdpServer
+      && this.options.relay?.udpCredentials
+      && this.identity.udpPort
+      && this.supports('relay-udp-v2'),
+    );
+  }
   private async synchronizeRelayUdp(): Promise<void> {
-    const server = this.relayUdpServer, read = this.options.relay?.udpCredentials;
-    if (!server || !read || !this.identity.udpPort || !this.supports('relay-udp-v2')) return;
+    if (!this.canSyncRelayUdp()) return;
+    const server = this.relayUdpServer!, read = this.options.relay!.udpCredentials!;
     const credentials = read() ?? null;
     this.noteRelayCredentials(credentials);
     if (credentials === this.relayCredentials && server === this.relaySyncedServer) return;
@@ -499,18 +508,31 @@ export class NativeTransport implements Transport {
     this.links.set(deviceId, link); this.deviceForLink.set(link, deviceId);
     return link;
   }
+  private readonly admittedKeyCache = new Map<string, string>();
+  private encodedAdmittedKey(peerId: string): string {
+    const cached = this.admittedKeyCache.get(peerId);
+    if (cached) return cached;
+    const key = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) key[i] = parseInt(peerId.slice(i * 2, i * 2 + 2), 16);
+    const encoded = toBase64Url(key);
+    if (this.admittedKeyCache.size >= 512) {
+      const oldest = this.admittedKeyCache.keys().next().value;
+      if (oldest !== undefined) this.admittedKeyCache.delete(oldest);
+    }
+    this.admittedKeyCache.set(peerId, encoded);
+    return encoded;
+  }
   private async synchronizeAdmission(): Promise<void> {
     const version = this.options.admissionVersion?.();
     const rtcRev = this.webrtcRevision;
     const entries = this.options.admittedPeers!().map(peer => {
       if (!/^[a-f0-9]{64}$/.test(peer.id) || !this.options.admit(peer.id)) throw new Error('INVALID_NATIVE_PEER');
-      const key = Uint8Array.from(peer.id.match(/../g)!, part => parseInt(part, 16));
       const suppressOutboundRelayUdp =
         this.enhanced &&
         this.supports('relay-udp-outbound-control') &&
         this.webrtcOverlay?.isActive(peer.relayId) === true;
       return {
-        key: toBase64Url(key),
+        key: this.encodedAdmittedKey(peer.id),
         link: this.linkFor(peer.relayId),
         ...(this.enhanced ? { relayId: peer.relayId } : {}),
         ...(suppressOutboundRelayUdp ? { relayUdpSend: false } : {}),
@@ -555,9 +577,9 @@ export class NativeTransport implements Transport {
     void this.call({ op: 'relayStalled', ...(peerId ? { peer: peerId } : {}) }).catch(() => undefined);
     this.wake();
   }
-  networkChanged(): void {
+  networkChanged(options?: NetworkChangedOptions): void {
     if (this.closed || !this.enhanced) return;
-    this.webrtcOverlay?.networkChanged();
+    this.webrtcOverlay?.networkChanged({ resetBackoff: options?.resetWebRtcBackoff !== false });
     const genBeforeMigrate = this.lastRebindGen;
     const migrate = this.call<{ udpPort?: unknown; udpPortV6?: unknown; rebound?: unknown }>({ op: 'migrate' });
     if (this.supports('udp-rebind')) {
@@ -643,6 +665,30 @@ export class NativeTransport implements Transport {
     })();
   }
   private busy(): boolean { return this.waiting.size > 0 || [...this.channels.values()].some(channel => channel.moving); }
+  private hasQueuedWrites(): boolean {
+    if (this.relayed.length > 0) return true;
+    for (const channel of this.channels.values()) {
+      if (channel.hasQueuedWrites) return true;
+    }
+    return false;
+  }
+  private earliestDeadline(): number | null {
+    let earliest: number | null = null;
+    for (const waiting of this.waiting.values()) {
+      if (earliest === null || waiting.deadline < earliest) earliest = waiting.deadline;
+    }
+    for (const channel of this.channels.values()) {
+      const deadline = channel.earliestDeadline;
+      if (deadline > 0 && (earliest === null || deadline < earliest)) earliest = deadline;
+    }
+    return earliest;
+  }
+  private restWaitMs(): number {
+    if (this.hasQueuedWrites()) return FAST_POLL_MS;
+    const earliest = this.earliestDeadline();
+    if (earliest === null) return IDLE_WAIT_MS;
+    return Math.min(IDLE_WAIT_MS, Math.max(FAST_POLL_MS, Math.ceil(earliest - now())));
+  }
   private async io(input: Uint8Array, waitMs: number, kick: boolean): Promise<Uint8Array> {
     if (this.closed) throw new Error('NATIVE_TRANSPORT_CLOSED');
     this.engine.assertCurrent?.();
@@ -705,7 +751,7 @@ export class NativeTransport implements Transport {
     if (this.closed || this.resting) return;
     this.resting = true;
     const waitingAtPoll = new Map(this.waiting);
-    void this.io(encodeNativeIo({ poll: true }), this.busy() ? FAST_POLL_MS : IDLE_WAIT_MS, false).then((output) => {
+    void this.io(encodeNativeIo({ poll: true }), this.restWaitMs(), false).then((output) => {
       this.resting = false;
       if (this.closed) return;
       if (output.length) {
@@ -713,9 +759,18 @@ export class NativeTransport implements Transport {
         if (value.poll) { this.polledAt = now(); this.parked.push({ poll: readPoll(value.poll, payload), waitingAtPoll }); }
       }
       if (this.polling) { this.again = true; return; }
-      if (this.parked.length) this.drive();
-      else if (this.busy() || this.mirrorChanged() || now() - this.polledAt >= IDLE_FULL_POLL_MS) this.drive(true);
-      else this.restBinary();
+      if (this.parked.length) { this.drive(); return; }
+      const earliest = this.earliestDeadline();
+      if (
+        this.hasQueuedWrites()
+        || (earliest !== null && now() >= earliest)
+        || this.mirrorChanged()
+        || now() - this.polledAt >= IDLE_FULL_POLL_MS
+      ) {
+        this.drive(true);
+      } else {
+        this.restBinary();
+      }
     }).catch(() => {
       this.resting = false;
       if (!this.closed) void this.close();
@@ -736,12 +791,21 @@ export class NativeTransport implements Transport {
   private rest(): void {
     if (this.closed) return;
     const round = ++this.waitRound;
-    const busy = this.waiting.size > 0 || [...this.channels.values()].some(channel => channel.moving);
-    void this.engine.wait!(busy ? FAST_POLL_MS : IDLE_WAIT_MS).then((work) => {
+    void this.engine.wait!(this.restWaitMs()).then((work) => {
       if (this.closed) return;
       if (work) { this.drive(); return; }
       if (round !== this.waitRound) return;
-      if (busy || this.mirrorChanged() || now() - this.polledAt >= IDLE_FULL_POLL_MS) this.drive(); else this.rest();
+      const earliest = this.earliestDeadline();
+      if (
+        this.hasQueuedWrites()
+        || (earliest !== null && now() >= earliest)
+        || this.mirrorChanged()
+        || now() - this.polledAt >= IDLE_FULL_POLL_MS
+      ) {
+        this.drive();
+      } else {
+        this.rest();
+      }
     }, () => {
       if (this.closed || !this.waits) return;
       this.waits = false;
@@ -756,10 +820,13 @@ export class NativeTransport implements Transport {
     return hex;
   }
   private mirrorChanged(): boolean {
+    const relayUdpPending = this.canSyncRelayUdp() && (
+      (this.options.relay!.udpCredentials!() ?? null) !== (this.relayCredentials ?? null)
+      || this.relayUdpServer !== this.relaySyncedServer
+    );
     return this.options.admissionVersion?.() !== this.mirroredVersion
       || this.webrtcRevision !== this.mirroredWebRtcRevision
-      || (this.options.relay?.udpCredentials?.() ?? null) !== (this.relayCredentials ?? null)
-      || (this.relayUdpServer !== undefined && this.relayUdpServer !== this.relaySyncedServer);
+      || relayUdpPending;
   }
   private async poll(): Promise<void> {
     this.polledAt = now();
@@ -836,19 +903,27 @@ export class NativeTransport implements Transport {
         this.updateCandidates();
       }
     }
+    const addressesEqual = (a: readonly Address[] | null, b: readonly Address[] | null): boolean => {
+      if (a === b) return true;
+      if (!a || !b || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (a[i].address !== b[i].address || a[i].port !== b[i].port) return false;
+      }
+      return true;
+    };
     const readAddresses = (raw: Address[]): Address[] => raw.filter(value => value && typeof value.address === 'string'
       && value.address.length <= 128 && Number.isInteger(value.port) && value.port > 0 && value.port <= 65535).slice(0, MAX_STUN_SERVERS);
     let diagnosticsChanged = false;
     if (Array.isArray(result.stunObservations)) {
       const observations = readAddresses(result.stunObservations);
-      if (JSON.stringify(observations) !== JSON.stringify(this.stunObservations)) {
+      if (!addressesEqual(observations, this.stunObservations)) {
         this.stunObservations = observations;
         diagnosticsChanged = true;
       }
     }
     if (Array.isArray(result.mapped)) {
       const mapped = readAddresses(result.mapped);
-      if (JSON.stringify(mapped) !== JSON.stringify(this.mapped)) {
+      if (!addressesEqual(mapped, this.mapped)) {
         this.mapped = mapped;
         this.updateCandidates();
         diagnosticsChanged = false;
@@ -985,7 +1060,7 @@ class NativeChannel implements PeerChannel {
   private lanes: Record<SessionLaneName, Outgoing> | null = null;
   private bodies: Body[] = [];
   private streams = new Map<number, { kind: number | null; text: string; key?: number | null; head?: number[] }>();
-  private state: NativeState | null = null;
+  private state: Pick<NativeState, 'path' | 'rttUs' | 'sent' | 'received' | 'rotations'> | null = null;
   private candidates: Address[] = [];
   private candidateCursor = 0;
   private nextProbe = 0;
@@ -1106,6 +1181,11 @@ class NativeChannel implements PeerChannel {
     this.owner.wake();
   }
   onLocalNetworkChanged(): void { this.router?.onLocalNetworkChanged(); }
+  directStalled(): void {
+    if (this.events.closed || this.disposed) return;
+    this.router?.onDirectStalled();
+    if (this.webrtcDeviceId) this.owner.webrtcOverlay?.noteDirectStall(this.webrtcDeviceId);
+  }
   scrubPendingGuarded(): void {
     if (this.disposed || this.pendingGuarded.length === 0) return;
     let moved = false;
@@ -1220,10 +1300,20 @@ class NativeChannel implements PeerChannel {
     this.owner.wake();
   }
   get bufferedAmount(): number { return this.data.queued + this.guardedData.queued + this.pendingGuardedBytes + this.control.queued; }
-  get moving(): boolean {
-    return !this.disposed && (this.closeDeadline > 0 || this.peerDrainDeadline > 0 || this.data.queued > 0 || this.guardedData.queued > 0 || this.pendingGuardedBytes > 0 || this.control.queued > 0
+  get hasQueuedWrites(): boolean {
+    const revocablePendingGuarded = this.pendingGuardedBytes > 0
+      && this.pendingGuarded.some(entry => !entry.guard.isAuthorized());
+    return !this.disposed && (this.data.queued > 0 || this.guardedData.queued > 0 || revocablePendingGuarded || this.control.queued > 0
       || (this.lanes !== null && (this.lanes.control.queued > 0 || this.lanes.normal.queued > 0 || this.lanes.background.queued > 0))
       || this.bodies.some(body => body.queued > 0 || (body.closing && !body.ended)));
+  }
+  get earliestDeadline(): number {
+    if (this.disposed) return 0;
+    if (this.closeDeadline > 0 && this.peerDrainDeadline > 0) return Math.min(this.closeDeadline, this.peerDrainDeadline);
+    return this.closeDeadline || this.peerDrainDeadline;
+  }
+  get moving(): boolean {
+    return !this.disposed && (this.closeDeadline > 0 || this.peerDrainDeadline > 0 || this.hasQueuedWrites);
   }
   get sessionBodies(): boolean { return this.owner.bodies; }
   onDrain(handler: () => void): void { this.drainHandlers.push(handler); }
@@ -1536,7 +1626,13 @@ class NativeChannel implements PeerChannel {
     }
   }
   receive(state: NativeState): void {
-    this.state = state;
+    this.state = {
+      path: state.path,
+      rttUs: state.rttUs,
+      sent: state.sent,
+      received: state.received,
+      rotations: state.rotations,
+    };
     if (!this.events.closed && state.path) {
       const isLink = 'link' in state.path;
       const isDirectUdp = !isLink;
@@ -1604,6 +1700,10 @@ class NativeChannel implements PeerChannel {
       const stream = this.streams.get(event.stream);
       this.streams.delete(event.stream);
       if (stream?.kind === DATA) {
+        if (this.endedInboundData.size >= 512) {
+          const oldest = this.endedInboundData.values().next().value;
+          if (oldest !== undefined) this.endedInboundData.delete(oldest);
+        }
         this.endedInboundData.add(event.stream);
         if (!this.peerDataReset) { this.close(); return; }
         if (this.peerControlEnded && !this.hasPendingInboundData()) {
@@ -1648,7 +1748,7 @@ class NativeChannel implements PeerChannel {
     return false;
   }
   private onControl(line: string): void {
-    let value: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
+    let value: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; reevaluateAuto?: unknown; relayVia?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
     try { value = JSON.parse(line); } catch { return; }
     if (value?.dataReset === true) {
       this.flushPendingGuarded('supported');

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { readSqliteMemoryLimits } from './memoryLimits.js';
 import type Database from 'better-sqlite3';
 import { isSqliteCorruption } from '../client/sqliteCorruption.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
@@ -24,6 +25,9 @@ import { clearStatementCache } from './statementCache.js';
 export const WORKER_OPTIMIZE_STARTUP_MASK = 0x10002;
 export const WORKER_OPTIMIZE_INITIAL_DELAY_MS = 5_000;
 export const WORKER_OPTIMIZE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+export const WORKER_WAL_AUTOCHECKPOINT_PAGES = 4000;
+export const WORKER_WAL_CHECKPOINT_IDLE_DELAY_MS = 5_000;
+export const WORKER_SQLITE_ANALYSIS_LIMIT = 1000;
 
 export interface DbWorkerRuntimeOptions {
   userId?: string;
@@ -32,6 +36,7 @@ export interface DbWorkerRuntimeOptions {
   sqliteVecExtPath?: string;
   nativeBinding?: string;
   optimizeInitialDelayMs?: number;
+  walCheckpointIdleDelayMs?: number;
 }
 
 export type DatabaseConstructor = new (
@@ -136,6 +141,69 @@ export function createWorkerOptimizeController(
   return { start, stop, runBeforeClose };
 }
 
+export interface WorkerWalCheckpointControllerOptions {
+  idleDelayMs?: number;
+  isCorrupt?: () => boolean;
+  onCorruption?: (err: unknown) => void;
+}
+
+export interface WorkerWalCheckpointController {
+  notifyWrite(): void;
+  stop(): void;
+}
+
+export function createWorkerWalCheckpointController(
+  db: Database.Database,
+  events: Pick<DbWorkerRuntimeEvents, 'postLog'>,
+  options: WorkerWalCheckpointControllerOptions = {},
+): WorkerWalCheckpointController {
+  const idleDelayMs = options.idleDelayMs ?? WORKER_WAL_CHECKPOINT_IDLE_DELAY_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+
+  const stop = (): void => {
+    stopped = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const runPassiveCheckpoint = (): void => {
+    if (stopped || !db.open || db.inTransaction || options.isCorrupt?.()) return;
+    try {
+      db.pragma('wal_checkpoint(PASSIVE)');
+    } catch (err) {
+      events.postLog({
+        level: 'warn',
+        scope: 'db-worker',
+        payload: {
+          event: 'dbWorker.walCheckpoint.failed',
+          error: err instanceof Error ? err.message : String(err),
+        },
+      });
+      if (isSqliteCorruption(err)) {
+        stop();
+        options.onCorruption?.(err);
+      }
+    }
+  };
+
+  const notifyWrite = (): void => {
+    if (stopped || !db.open || options.isCorrupt?.()) return;
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      runPassiveCheckpoint();
+    }, idleDelayMs);
+    timer.unref?.();
+  };
+
+  return { notifyWrite, stop };
+}
+
 export function createWorkerDatabase(
   DatabaseCtor: DatabaseConstructor,
   opts: DbWorkerRuntimeOptions,
@@ -169,7 +237,7 @@ export function createWorkerDatabase(
     events.postLog({
       level: 'info',
       scope: 'db-worker',
-      payload: { event: 'dbWorker.init.ok', runtimeMode: 'file', userId: opts.userId, dbPath },
+      payload: { event: 'dbWorker.init.ok', runtimeMode: 'file', userId: opts.userId, dbPath, ...readSqliteMemoryLimits(db) },
     });
     return db;
   } catch (err) {
@@ -185,10 +253,13 @@ export function applyPragmas(db: Database.Database): void {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.pragma('synchronous = NORMAL');
-  db.pragma('temp_store = MEMORY');
+  db.pragma('temp_store = FILE');
+  db.pragma('journal_size_limit = 67108864');
+  db.pragma(`wal_autocheckpoint = ${WORKER_WAL_AUTOCHECKPOINT_PAGES}`);
   db.pragma('mmap_size = 268435456');
   db.pragma('cache_size = -65536');
   db.pragma('busy_timeout = 5000');
+  db.pragma(`analysis_limit = ${WORKER_SQLITE_ANALYSIS_LIMIT}`);
 }
 
 export function loadSqliteVecAtPath(

@@ -1045,6 +1045,7 @@ export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<
   }
   return new Set(runs.filter((run) => {
     if (!isFailedScheduleRun(run) || run.failureRecovered === true) return false;
+    if (run.status === 'failed' && (run.preRunTransientQuiet === true || run.preRunHookResult?.transientQuiet === true)) return false;
     const success = successes.get(run.scheduleId);
     const check = canRecoverByHealthyCheck(run) ? checks.get(run.scheduleId) : undefined;
     return ![success, check].some((recovered) => recovered
