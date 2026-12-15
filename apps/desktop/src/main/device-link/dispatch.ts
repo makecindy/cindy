@@ -1,3 +1,4 @@
+import type { admitMobileBoundByokSelection, projectMobileBoundByokCatalog } from '../maker-ipc/mobileBoundByok.js';
 import { captureTemplatePeer, templateCreateChannel } from '../maker-ipc/scheduleTemplateCreateCore.js';
 import { MCP_APPS_INVOKE, MCP_APP_VIEW_PACKAGE_CAPABILITY, isMcpAppPackageInvoke } from '@cindy/maker-shared/mcp-apps';
 import { viewPackageReplyGuard, viewPackagesEnabled } from '../mcp-apps/viewPackage.js';
@@ -109,6 +110,7 @@ import {
   DL_VOICE_DICTIONARY_LEARNING_CHANNEL,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1,
+  MOBILE_BOUND_BYOK_PICKER_CAPABILITY,
   type ProviderPickerModel,
   DL_VOICE_DICTIONARY_GET_CHANNEL,
   DL_VOICE_DICTIONARY_MUTATE_CHANNEL,
@@ -173,7 +175,7 @@ import type { app } from 'electron';
 import type { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
 import type { requestAiVirtualDisplay } from '../ai-virtual-display';
 import type { remoteCredentialHost } from '../remote-desktop/credentialHost';
-import { AI_VIRTUAL_DISPLAY_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
+import { AI_VIRTUAL_DISPLAY_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, REMOTE_DESKTOP_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
 import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinks } from '@cindy/agent-net';
 import { isDeferredHistoryPush, deferredToolBoundary, buildHistoryWorkPatch, thinkingDeltaUpdatesWorkLine } from './historyViewPush';
 import { clearHistoryViewDeltas, withoutHistoryViewDeltaToken } from './historyViewDelta';
@@ -450,6 +452,8 @@ export interface DaemonInboundBridge {
 }
 
 export interface InboundDispatchPorts {
+  mobileBoundByok?: { project: typeof projectMobileBoundByokCatalog; admit: typeof admitMobileBoundByokSelection };
+  supportsOwnedWorkerWorktree?: boolean;
   captureMemberNotification?: () => NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>['memberNotification'];
   captureMemberAccess?: (peer: string, write: boolean) => MemberAccess;
   sameAccountCapabilities?: () => string[];
@@ -818,6 +822,7 @@ const PATH_GUARDED_CHANNELS: ReadonlyMap<string, 'workingDir' | 'baseRepo'> = ne
   ['maker:create-session', 'workingDir'],
   ['maker:session:create-and-enqueue', 'workingDir'],
   [ORCA_REMOTE_WORKER_OPEN_CHANNEL, 'workingDir'],
+  [ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, 'workingDir'],
   ['worktree:create', 'baseRepo'],
   ['worktree:sync-branch', 'baseRepo'],
   ['worktree:checkout', 'baseRepo'],
@@ -1412,6 +1417,7 @@ const BACKGROUND_REMOTE_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
   'maker:get-capabilities',
   'maker:provider:list',
   'maker:git-safety:get',
+  'maker:schedule:list',
   'maker:schedule:list-sidebar-index-runs',
   'maker:usage:device-rows',
   'git-context:pr-refs:list-all',
@@ -1667,6 +1673,7 @@ function remoteInvokeEpoch(deviceId: string): string {
 const topicSubscriptionControllers = new Set<string>();
 const acceptedLinkControllers = new Map<string, {
   connection: PeerLinks;
+  inboundSession?: symbol;
   epoch: number;
   generation: number;
   background: boolean;
@@ -1719,7 +1726,7 @@ function captureInboundController(peer: string): () => boolean {
   return () => !!link && acceptedLinkControllers.get(peer) === link && !!activeClient &&
     connectionOf(activeClient, peer) === link.connection &&
     link.connection.getConnectionEpoch() === link.epoch &&
-    link.connection.getPeerLinkGeneration(peer) === link.generation;
+    (link.connection.getInboundSessionToken?.(peer) ?? link.connection.getPeerLinkGeneration(peer)) === (link.inboundSession ?? link.generation);
 }
 const controllerConnectionEpochByDevice = new Map<string, number>();
 const controllerLinkGenerationByDevice = new Map<string, number>();
@@ -1807,16 +1814,17 @@ function markControllerLinkActive(
   const catalogInvalidations = background && capabilities.includes(CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1);
   const githubPluginOrigin = capabilities.includes(GITHUB_PLUGIN_ORIGIN_CAPABILITY);
   const generation = connection.getPeerLinkGeneration?.(deviceId) ?? 0;
-  if (sameLink && previous?.connection === connection && previous.epoch === (epoch ?? 0)) {
+  const inboundSession = connection.getInboundSessionToken?.(deviceId);
+  if (sameLink && previous?.connection === connection && previous.epoch === (epoch ?? 0) && previous.inboundSession === inboundSession) {
     previous.generation = generation;
     return;
   }
   if (!previous || previous.connection !== connection || previous.epoch !== (epoch ?? 0) ||
-      previous.generation !== generation || previous.background !== background ||
+      previous.generation !== generation || previous.inboundSession !== inboundSession || previous.background !== background ||
       previous.catalogInvalidations !== catalogInvalidations || previous.githubPluginOrigin !== githubPluginOrigin) {
     previous?.pendingCatalog?.dispose();
     previous?.pendingPluginCatalog?.dispose();
-    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, background, catalogInvalidations, githubPluginOrigin });
+    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, inboundSession, background, catalogInvalidations, githubPluginOrigin });
   }
 }
 
@@ -4447,17 +4455,21 @@ async function handleInvoke(
     return;
   }
   if (payload && isSubscriptionChannel(payload.channel)) {
+    const postSubscribeTasks: Array<() => void> = [];
     const dispatch = dispatchSubscriptionInvoke(
       src,
       payload,
       () => (remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch,
       client,
+      (task) => {
+        postSubscribeTasks.push(task);
+      },
     );
     const result = dispatch instanceof Promise ? await dispatch : dispatch;
     if (!result) return;
     const isDirectAdmissionDenial =
       !result.ok && (result.error.code === 'REMOTE_DISABLED' || result.error.code === 'ACCESS_REVOKED');
-    const sent = isDirectAdmissionDenial
+    const sent = isDirectAdmissionDenial || !hasRemoteBotSessionLookup()
       ? sendInvokeResultSafe(
         client,
         src,
@@ -4478,6 +4490,9 @@ async function handleInvoke(
       );
     if (!sent) {
       throw new DeviceLinkError('BACKPRESSURE', 'subscription invoke-result could not be queued');
+    }
+    if ((remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch) {
+      for (const task of postSubscribeTasks) task();
     }
     return;
   }
@@ -6211,14 +6226,15 @@ function dispatchSubscriptionInvoke(
   payload: InvokePayload,
   isCurrent: () => boolean,
   client?: PeerLinks,
+  afterAck?: (fn: () => void) => void,
 ): InvokeResultPayload | null | Promise<InvokeResultPayload | null> {
   if (!isCurrent()) return null;
   const admitting = admitSharedTaskSubscription(src, payload);
-  if (!admitting) return handleSubscriptionFrame(src, payload, undefined, client);
+  if (!admitting) return handleSubscriptionFrame(src, payload, undefined, client, afterAck);
   return admitting.then((settle) => {
     if (!isCurrent()) return null;
     const admission = settle();
-    return handleSubscriptionFrame(src, admission.payload, admission.verifiedFsWatchTopics, client);
+    return handleSubscriptionFrame(src, admission.payload, admission.verifiedFsWatchTopics, client, afterAck);
   });
 }
 
@@ -6267,6 +6283,7 @@ function handleSubscriptionFrame(
   payload: InvokePayload,
   verifiedFsWatchTopics: ReadonlySet<string> = new Set(),
   client?: PeerLinks | null,
+  afterAck?: (fn: () => void) => void,
 ): InvokeResultPayload {
   if (isProviderSharePeer(src)) return PROVIDER_SHARE_ACCESS_FAILURE;
   if (isSharedTaskPeer(src)) {
@@ -6314,17 +6331,23 @@ function handleSubscriptionFrame(
     }
   }
   syncForwarding();
-  if (isSub && topics.includes('sessions')) {
-    notifySessionsSubscribed(src);
-  }
-  if (isSub && topics.length > 0) {
-    flushMakerEventBatchesFor(src);
-    drainOfflinePushQueueTo(src, topics);
-    if (isSharedTaskPeer(src)) {
-      for (const topic of topics) {
-        if (topic.startsWith('session:')) notifySessionsSubscribed(src, topic.slice('session:'.length));
+  const flushPostSubscribe = () => {
+    if (isSub && topics.includes('sessions')) {
+      notifySessionsSubscribed(src);
+    }
+    if (isSub && topics.length > 0) {
+      flushMakerEventBatchesFor(src);
+      drainOfflinePushQueueTo(src, topics);
+      if (isSharedTaskPeer(src)) {
+        for (const topic of topics) {
+          if (topic.startsWith('session:')) notifySessionsSubscribed(src, topic.slice('session:'.length));
+        }
       }
     }
+  };
+  if (afterAck) afterAck(flushPostSubscribe);
+  else flushPostSubscribe();
+  if (isSub && topics.length > 0) {
     if (subscriptions.controllerSupports(src, CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1)) {
       for (const topic of topics) {
         if (!topic.startsWith('session:')) continue;
@@ -7167,6 +7190,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: false, error: { code: 'IPC_ERROR', message: code } };
     }
   }
+  if (payload.channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL) {
+    if (!isSameAccountController(src)) return channelNotAllowed(payload.channel);
+    if (!ports.supportsOwnedWorkerWorktree) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] Worker worktrees are unavailable on this execution host' } };
+    }
+  }
   if (payload.channel === SESSION_DELETE_STATUS_CHANNEL) {
     if (!isSameAccountController(src)) return channelNotAllowed(payload.channel);
     if (parseSessionDeletionStatusRequest(payload.args) === undefined) {
@@ -7715,7 +7744,27 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       && acceptedLinkControllers.get(src)?.githubPluginOrigin ? captureInboundController(src) : undefined;
     const catalogLinkCurrent = payload.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL && canVerifyCatalog(src)
       ? captureInboundController(src) : undefined;
+    const ownedWorkerLink = payload.channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL
+      ? captureInboundController(src) : undefined;
+    const assertOwnedWorkerAccess = ownedWorkerLink ? () => {
+      if (!ownedWorkerLink() || !isSameAccountController(src) ||
+          !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||
+          !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src))
+        throw new Error('[PERMISSION_DENIED] Worker worktree access changed');
+    } : undefined;
+    assertOwnedWorkerAccess?.();
+    const assertOwnedWorkerProject = ownedWorkerLink ? async (directory: string) => {
+      const result = await workingDirGuard?.(directory, { channel: ORCA_REMOTE_WORKER_WORKTREE_CHANNEL });
+      assertOwnedWorkerAccess?.();
+      if (result !== true && (!result || !result.allowed || result.source !== 'filesystem')) {
+        throw new Error('[PERMISSION_DENIED] Worker project must be an allowed local directory');
+      }
+    } : undefined;
     const guardedField = PATH_GUARDED_CHANNELS.get(payload.channel);
+    if (ownedWorkerLink && typeof args[0] === 'object' && args[0] !== null &&
+        'action' in args[0] && args[0].action === 'open' && !workingDirGuard) {
+      return channelNotAllowed(payload.channel);
+    }
     if (guardedField && workingDirGuard) {
       const dir = extractGuardedPath(args, guardedField);
       const options = args[0] as Record<string, unknown> | undefined;
@@ -7745,6 +7794,9 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
           },
         };
       }
+      if (ownedWorkerLink && guardResult !== true && guardResult.allowed && guardResult.source !== 'filesystem') {
+        return channelNotAllowed(payload.channel);
+      }
       if (guardResult !== true && guardResult.allowed) {
         if (guardResult.source === 'ssh' && (payload.channel === 'maker:create-session' || payload.channel === 'maker:session:create-and-enqueue')) {
           args = [{ ...options, remoteHostId: guardResult.remoteHostId, workingDir: guardResult.workingDir }, ...args.slice(1)];
@@ -7770,6 +7822,17 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const listingCapabilities = payload.channel === 'maker:provider:list'
       ? invokeControllerCapabilities(payload)
       : [];
+    const mobileBoundByokWrite = payload.channel === 'maker:create-session'
+      || payload.channel === 'maker:session:create-and-enqueue'
+      || payload.channel === 'maker:set-model'
+      || payload.channel === MAKER_INVOKE.SWITCH_SESSION_AGENT;
+    const mobileBoundByokList = listingCapabilities.includes(MOBILE_BOUND_BYOK_PICKER_CAPABILITY);
+    const mobileBoundByokLinkCurrent = ports.mobileBoundByok && (mobileBoundByokWrite || mobileBoundByokList)
+      ? captureInboundController(src) : undefined;
+    const mobileBoundByokController = () => isSameAccountController(src) && !getDeviceLinkInvokeContext()?.sharedTask
+      && isMobilePlatform(getControllerPlatform(src)) && mobileBoundByokLinkCurrent?.() === true;
+    const supportsMobileBoundByok = () => subscriptions.controllerSupports(src, MOBILE_BOUND_BYOK_PICKER_CAPABILITY)
+      && mobileBoundByokController();
     const supportsUnsentInputs = controllerSupportsUnsentInputs(src);
     remoteCommandToken = remoteExecutionTracker.beginCommand(src, payload.channel, args);
     const result = await timing.measure('handler', () => runDeviceLinkInvokeContext(
@@ -7784,6 +7847,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         assertOrcaMemberAccess: getDeviceLinkInvokeContext()?.assertOrcaMemberAccess,
         prepareMemberReply: getDeviceLinkInvokeContext()?.prepareMemberReply,
         ...(assertMessageDeleteAccess ? { assertMessageDeleteAccess } : {}),
+        ...(assertOwnedWorkerAccess ? { assertOwnedWorkerAccess, assertOwnedWorkerProject } : {}),
         ...(workerPreferenceLink ? { assertWorkerPreferenceAccess: () => {
           if (!isSameAccountController(src) || !workerPreferenceLink() ||
               !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||
@@ -7797,6 +7861,13 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         } } : {}),
         controllerPlatform: getControllerPlatform(src),
         controllerName: resolveControllerName(src, undefined),
+        ...(ports.mobileBoundByok && mobileBoundByokWrite ? { admitMobileBoundByokSelection: ports.mobileBoundByok.admit } : {}),
+        ...(mobileBoundByokWrite && mobileBoundByokLinkCurrent && supportsMobileBoundByok() ? { assertMobileBoundByokSelection: () => {
+          if (!supportsMobileBoundByok() || !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)
+              || !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+            throw new Error('[ACCESS_REVOKED] Remote control is no longer allowed');
+          }
+        } } : {}),
         historyView,
         ...(supportsUnsentInputs ? { supportsUnsentInputs: true } : {}),
         ...(supportsUnsentInputs && payload.channel === MAKER_INVOKE.INPUT_REMOVE ? { assertInputDeliveryAccess: () => {
@@ -7805,26 +7876,29 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
             throw new Error('[PERMISSION_DENIED] Retained input access changed');
         } } : {}),
       },
-      () =>
-          isTurnChangeAction
-            ? (() => {
-                if (!remoteTurnChangeAction) throw new Error('[UNSUPPORTED_CAPABILITY] Turn restore is unavailable');
-                return remoteTurnChangeAction(args[0], args[1], args[2], async () => {
-                  await assertRemoteBotInvocationAllowed(args, payload.channel);
-                  if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) {
-                    throw new Error('[NOT_FOUND] Session does not exist');
-                  }
-                  if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
-                    throw new Error('[ACCESS_REVOKED] Remote control is no longer allowed');
-                  }
-                });
-              })()
-            : isTaskTagsAction
-            ? executeTaskTags(args[0] as TaskTagRequest)
-            : dispatchLocalInvoke(
-        payload.channel,
-        payload.channel === 'maker:provider:list' ? [] : args,
-      ),
+      () => {
+        if (payload.channel === 'maker:create-session' || payload.channel === 'maker:session:create-and-enqueue') {
+          const options = args[0] as Parameters<typeof admitMobileBoundByokSelection>[0] | undefined;
+          if (options && typeof options === 'object' && !Array.isArray(options)) {
+            const effort = ports.mobileBoundByok?.admit(options);
+            if (effort !== undefined) args = [{ ...options, effort }, ...args.slice(1)];
+          }
+        }
+        if (isTurnChangeAction) {
+          if (!remoteTurnChangeAction) throw new Error('[UNSUPPORTED_CAPABILITY] Turn restore is unavailable');
+          return remoteTurnChangeAction(args[0], args[1], args[2], async () => {
+            await assertRemoteBotInvocationAllowed(args, payload.channel);
+            if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) {
+              throw new Error('[NOT_FOUND] Session does not exist');
+            }
+            if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+              throw new Error('[ACCESS_REVOKED] Remote control is no longer allowed');
+            }
+          });
+        }
+        if (isTaskTagsAction) return executeTaskTags(args[0] as TaskTagRequest);
+        return dispatchLocalInvoke(payload.channel, payload.channel === 'maker:provider:list' ? [] : args);
+      },
     ));
     handlerCompleted = true;
     if (remoteCommandToken) {
@@ -7850,8 +7924,17 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       ));
     const ownList = payload.channel === 'maker:provider:list' && isSameAccountController(src);
     const decorated = ownList && providerGroupRemoteHandler
-      ? await providerGroupRemoteHandler.decorateProviderList(projected)
+      ? await timing.measure('decorate', () => Promise.resolve(providerGroupRemoteHandler!.decorateProviderList(projected)))
       : projected;
+    if (ports.mobileBoundByok && ownList && mobileBoundByokList
+        && mobileBoundByokController() && decorated && typeof decorated === 'object'
+        && 'providers' in decorated && Array.isArray(decorated.providers)
+        && readDeviceLinkSettings().remoteControlEnabled && !isControllerRevoked(src)
+        && broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) {
+      const providerIds = new Set<string>(decorated.providers.flatMap(provider =>
+        typeof provider?.id === 'string' ? [provider.id] : []));
+      return { ok: true, result: { ...decorated, mobileBoundByok: ports.mobileBoundByok.project(providerIds) } };
+    }
     if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) throw new Error('[NOT_FOUND] Session does not exist');
     if (catalogLinkCurrent?.() && activeClient && canUsePeerDataPath(activeClient, src)
       && isCatalogPeerAllowed(src, readDeviceLinkSettings()) && canVerifyCatalog(src) && decorated && typeof decorated === 'object'

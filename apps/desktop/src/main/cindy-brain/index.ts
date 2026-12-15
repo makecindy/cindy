@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { stopRuntimeForUpdate, trackUpdateRelease } from './pluginUpdateRecoveryCore.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from './pluginRetirement.js';
+import { clearPluginImPairingCandidates } from '../im/shared/pluginImPairingCandidates.js';
+import { relocatePluginImBindings, revokeUninstalledPluginImBindings } from '../im/shared/pluginImConnectionStoreCore.js';
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { notifyHostRosterChanged } from './hostRosterNotifications.js';
@@ -2123,6 +2125,12 @@ async function relocateIdleGhostUserData(
     await relocateGhostUserDataResources(fromPart, toPart, {
       userDataPath: ownerScopedUserDataPath,
       assertCurrent,
+      imBindings: (from, to) => {
+        const restore = isValidGhostSourceStateArchiveId(from);
+        const pluginId = restore ? to : from;
+        clearPluginImPairingCandidates(pluginId);
+        return relocatePluginImBindings(pluginId, restore ? from : to, restore, assertCurrent);
+      },
       tasks: (from, to) => {
         if (!pluginTaskRelocator) throw new Error('Plugin task storage is not ready for source archival');
         return pluginTaskRelocator(from, to);
@@ -2583,7 +2591,11 @@ export function getGhostManager(): GhostManager {
           assertCurrent();
           await relocateGhostAccountReuseReferences(fromPart, null);
           assertCurrent();
-          if (context.cleanupPrivateState) return await cleanupUninstalledGhostData(fromPart, assertCurrent);
+          const complete = !context.cleanupPrivateState || await cleanupUninstalledGhostData(fromPart, assertCurrent);
+          assertCurrent();
+          await revokeUninstalledPluginImBindings(fromPart, assertCurrent);
+          clearPluginImPairingCandidates(fromPart);
+          return complete;
         } finally { releaseMutation(); }
       },
       isTrustedBundledSource,
@@ -9444,6 +9456,7 @@ async function uninstallGhostAndCleanupLocked(
         getBotAuthorizationService()?.invalidatePlugin(storagePart);
         releaseSync = pluginDeviceSync.beginMutation(storagePart);
         releaseAdmission = pluginRetirement.holdAdmission(storagePart);
+        clearPluginImPairingCandidates(storagePart);
         runtime.stop(storagePart);
         await pluginRetirement.retire(storagePart);
         await stopPluginAppInstance(storagePart);
@@ -9631,6 +9644,7 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       },
       stop: async storagePart => {
         pluginDownloads.revokeConfirmations(storagePart);
+        clearPluginImPairingCandidates(storagePart);
         modelPickerSingleton?.cancel(storagePart);
         getGhostRuntime().stop(storagePart);
         getGhostNodeRuntimeBroker().stop(storagePart);

@@ -12,6 +12,7 @@ import { EventEmitter } from 'node:events';
 import * as interactionCore from '../pluginInteractionCommandsCore.js';
 import { confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, withCapturedLibraryLock } from '../pluginLibraryCommandsCore.js';
 import ts from 'typescript';
+import { createCardDelivery } from '../../../../../host/src/agent/wave4/plugin43/cardDelivery.js';
 import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
 import { setPluginEnabled } from '../pluginEnableService.js';
 import { createGhostExecutionPipe } from '../executionPipe.js';
@@ -138,6 +139,15 @@ function instanceLookupDeps(deps: Record<string, unknown>): Record<string, unkno
 
 const source = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
+
+export function hostCardDelivery(signal: () => AbortSignal = () => new AbortController().signal) {
+  const unused = (port: string) => () => { throw new Error('Card delivery port ' + port + ' is not configured for this test'); };
+  return createCardDelivery({
+    signal, current: () => true, paused: () => false, held: () => false, isCurrent: () => true, publish: () => {},
+    cards: new Proxy({}, { get: (_target, key) => unused('cards.' + String(key)) }) as Parameters<typeof createCardDelivery>[0]['cards'],
+    getGhostReadOnly: unused('getGhostReadOnly'), admit: unused('admit'), spawn: unused('spawn'), accept: unused('accept'),
+  });
+}
 
 export function createGhostProductionCallbacks<Result>(options: {
   source?: URL;

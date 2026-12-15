@@ -1162,11 +1162,19 @@ export async function performSessionAgentSwitch(
       normalizedProviderId = null;
     }
   }
+  const invokeContext = getDeviceLinkInvokeContext();
+  const admitBoundByok = () => !builtinTarget && invokeContext?.channel === MAKER_INVOKE.SWITCH_SESSION_AGENT
+    ? invokeContext.admitMobileBoundByokSelection?.({
+        providerId: normalizedProviderId, model, effort: params.effort,
+        agentDeviceId: row.agentDeviceId || pluginTargetDeviceId, remoteHostId: row.remoteHostId,
+      })
+    : undefined;
+  if (stayingOnRemotePluginEngine) admitBoundByok();
   const admitPluginTarget = async () => {
     const target = {
       providerId: normalizedProviderId as string,
       model,
-      effort: params.effort,
+      effort: admitBoundByok() ?? params.effort,
       permissionMode: permissionMode ?? row.permissionMode ?? null,
     };
     if (!pluginTargetDeviceId) {
@@ -1190,6 +1198,8 @@ export async function performSessionAgentSwitch(
   }
   if (params.beforeMutation) await params.beforeMutation();
   params.assertSelectionCurrent?.();
+  const currentBoundEffort = admitBoundByok();
+  if (pluginTarget && currentBoundEffort !== undefined) pluginTarget.effort = currentBoundEffort;
 
   const sameEngine = fromDbKind === toDbKind
     && (toDbKind !== 'acp' || (row.providerId ?? null) === (normalizedProviderId ?? null));

@@ -66,6 +66,8 @@ export interface WorkerTeamCanvas {
     name: string;
     model?: string;
     engineName?: string;
+    projectName?: string;
+    worktreeBranch?: string;
     followsCompanionModel: boolean;
     permission?: WorkerTeamMemberPermission;
     avatar?: BotAvatarProps['bot'];
@@ -111,11 +113,12 @@ export function workerTeamMemberDraft(
   seed: WorkerTeamMemberSeed,
   restore: (seed: WorkerTeamMemberSeed) => WorkerDraftValues,
 ): WorkerDraftValues {
-  const restored = { ...restore(seed), initialTask: '' };
+  const restored = restore(seed);
   if (seed.kind === 'companion') {
     const route = companionModelRoute(seed.companion);
     return {
       ...restored,
+      initialTask: '',
       selectedBotKey: seed.companion.key,
       executionDeviceId: seed.companion.deviceId,
       model: '',

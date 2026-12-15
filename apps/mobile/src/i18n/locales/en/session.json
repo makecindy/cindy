@@ -184,6 +184,8 @@
   },
   "common": {
     "modelHiddenReselect": "{{model}} is turned off. Choose an enabled model before sending.",
+    "boundByokReselect": "The selected model or thinking effort is no longer available. Choose a model again.",
+    "boundByokPluginSignIn": "On the computer running {{plugin}}, open its settings and sign in. Then try again.",
     "modelUnavailableReselect": "{{model}} is no longer available on this computer. Choose another model before sending.",
     "cancel": "Cancel",
     "stopRun": "Stop",

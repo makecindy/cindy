@@ -24,10 +24,18 @@ vi.mock('../discord/index.desktop', () => ({}));
 vi.mock('../telegram/index.desktop.js', () => ({}));
 vi.mock('../shared/runtimePorts.desktop.js', () => ({ bindDesktopImRuntime: vi.fn() }));
 vi.mock('../chatSourcesWiring', () => ({}));
+vi.mock('../../cindy-brain/index.js', () => ({ getGhostManager: vi.fn(), isGhostAvailableForActiveSession: vi.fn() }));
+vi.mock('../../cindy-brain/taskCapability.js', () => ({ hasPluginTargetApproval: vi.fn() }));
+vi.mock('../../cindy-brain/runtime/electronSandboxAdapter.js', () => ({ sendToCurrentGhostLogic: vi.fn() }));
 vi.mock('../shared/botImConnectionRuntime', () => ({
   startBotImConnections: async () => { h.events.push('companions'); },
   stopBotImConnections: h.stopBots,
   beginBotImRetirement: h.retireBots,
+}));
+vi.mock('../shared/pluginImLaneRuntime.js', () => ({
+  bindPluginImConnection: vi.fn(), configurePluginImLanes: vi.fn(), isActivePluginImConnection: vi.fn(),
+  listPluginImSettingsLanes: vi.fn(), managePluginImSettingsLane: vi.fn(), pluginImConnectionViews: vi.fn(),
+  pluginImPairingCandidateViews: vi.fn(), unbindPluginImConnection: vi.fn(), unbindPluginImConnectionsForBot: vi.fn(),
 }));
 vi.mock('../shared/botImPersonalAdoption', () => ({}));
 vi.mock('../shared/personalChannelIpc', () => ({}));
@@ -66,6 +74,7 @@ vi.mock('../connectionLifecycle', () => ({
 }));
 vi.mock('../accountBoundary', () => ({
   captureImAccountGeneration: () => null,
+  isImAccountGenerationCurrent: () => false,
   activateImAccountBoundary: () => { h.events.push('account-active'); },
   deactivateImAccountBoundary: vi.fn(),
 }));

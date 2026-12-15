@@ -89,6 +89,7 @@ it('updates the same local card in the background and retries only a definite fa
     .mockReturnValueOnce(lost.promise)
     .mockResolvedValueOnce(created(lead, 2, false));
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members, enableFirst, append,
     readActiveTeamState: async () => enableFirst.mock.calls.length ? activeTeam : noTeam,
     readRoster: async () => activeTeam,
@@ -150,6 +151,7 @@ it('replaces an unresolved route with the actual model after the final member is
   }]);
   Object.assign(window.electronAPI.localDb, { orcaWorkflows: { listWorkersByLead } });
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members: [member], enableFirst: () => receipt.promise,
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), { viewId })!;
@@ -178,6 +180,7 @@ it.each([
   const lead = `summary-device-${scenario}`;
   const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, leadDeviceId, members: members.slice(0, 2), enableFirst: () => receipt.promise,
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), { viewId, canvas: computer ? { lead: { name: lead, computer }, devices: [], members: {} } : undefined })!;
@@ -206,6 +209,7 @@ it.each([
       : { status: 'not-created', leadSessionId: lead, error: { code: 'OTHER', cause: new Error('Prepare failed') } };
   });
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members: members.slice(0, 2), expectedTeamId: activeTeam.teamId, append,
     readActiveTeamState: async () => activeTeam, readRoster: async () => activeTeam,
   }, draft, undefined, { viewId, appendTeam: { id: activeTeam.teamId, existingMembers: [] } })!;
@@ -230,6 +234,7 @@ it.each([false, true])('shows the submitted companion model choice in progress a
     form: { ...members[1].form, botId: 'writer', model: explicit ? members[1].form.model : '' },
   };
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members: [member], enableFirst: () => receipt.promise,
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), { viewId })!;
@@ -270,6 +275,7 @@ it('rebuilds the Lead timeline with the original card after eviction and leaves 
     },
   });
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members: members.slice(0, 1), enableFirst: async () => created(lead, 1, true),
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), { viewId })!;
@@ -314,6 +320,7 @@ it('distinguishes a queued first task, an unconfirmed delivery, and a member wit
   } as const;
   const enableFirst = vi.fn(async () => queued);
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead,
     members: [members[0], { ...members[1], form: { ...members[1].form, initialTask: 'Review the issue' } }, members[2]],
     enableFirst,
@@ -339,6 +346,7 @@ it.each([
   const dispatch = vi.fn(async () => ({ ok: true, wakeKind }));
   vi.stubGlobal('electronAPI', { maker: { send, dispatchOrcaUiAssignment: dispatch }, localDb: { messages: { create: persist } } });
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members: members.slice(0, 1), enableFirst: async () => created(lead, 1, false),
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), {})!;
@@ -367,6 +375,7 @@ it.each([false, true])('binds the card to the confirmed companion Lead and ignor
   const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
   const started = Promise.withResolvers<void>();
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: source, members: members.slice(0, 1),
     enableFirst: () => { started.resolve(); return receipt.promise; },
     append: vi.fn(), readActiveTeamState: async () => noTeam,
