@@ -7,7 +7,8 @@ import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
 
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc.js';
 import type { OrcaRemotePendingReport } from '../../../shared/orcaRemoteWorker.js';
-import { createOrcaTeamService, type OrcaTeamService, type OrcaTeamServiceDeps, type OrcaWorkerRecordSnapshot, type WorkerTerminalTurnCapture } from '../orcaTeamService.js';
+import { createOrcaTeamService, ORCA_AUTO_BRIDGE_FAILURE_HEADER, type OrcaTeamService, type OrcaTeamServiceDeps, type OrcaWorkerRecordSnapshot, type WorkerTerminalTurnCapture } from '../orcaTeamService.js';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { withSendToSessionLock } from '../sendToSessionLock.js';
 import { createOrcaRemoteWorkerHost, type OrcaRemoteWorkerExistingSession } from '../orcaRemoteWorkerHost.js';
 import { orcaModelDiscoveryFailure, throwOrcaServiceFailure } from '../orcaServiceFailure.js';
@@ -21,7 +22,7 @@ const store = vi.hoisted(() => ({
   getTeamById: vi.fn(async () => ({ id: 'team-1', leadSessionId: 'lead-1' })),
   readOwnedRemoteWorkerRegistration: vi.fn(async (_entry: LeadOwnedWorker) => 'missing' as 'missing' | 'attached' | 'archived' | 'changed'),
   settleOwnedRemoteWorkerRegistration: vi.fn(async () => undefined),
-  getRemoteWorkerByProxySession: vi.fn(async () => null),
+  getRemoteWorkerByProxySession: vi.fn(async (_sessionId: string) => null),
   listActiveRemoteWorkers: vi.fn(async () => []),
   listUnreleasedEndedRemoteWorkers: vi.fn(async () => []),
   markWorkerRemoteReleased: vi.fn(async () => undefined),
@@ -2021,6 +2022,100 @@ describe('remote open recovery', () => {
 });
 
 describe('remote Worker-owned worktrees', () => {
+  it.each([
+    { failure: 'remote reply lost', phase: 'archiving', archiveRequests: 2, firstError: 'DELIVERY_UNKNOWN' },
+    { failure: 'local finalization interrupted', phase: 'archived', archiveRequests: 1, firstError: 'local finalization interrupted' },
+  ])('finishes an attached Worker archive after $failure', async ({ failure, phase, archiveRequests, firstError }) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-archive-retry-'));
+    try {
+      const ledger = createOwnedWorkerLedger(path.join(root, 'ledger.json'), () => {});
+      const identity = { workerId: openInput.workerId, teamId: openInput.teamId, leadSessionId: openInput.leadSessionId,
+        sessionId: 'remote-1' };
+      const entry: LeadOwnedWorker = {
+        ...identity, label: openInput.label, deviceId: openInput.deviceId, proxySessionId: 'proxy-1',
+        signature: 'original', phase: 'attached',
+        ready: { ...identity, state: 'ready', branch: 'cindy/owned', generation: 'original',
+          worker: { sessionId: identity.sessionId, agentKind: 'codex', model: 'test-model', workingDir: '/checkout' } },
+      };
+      ledger.update(draft => { draft.lead[entry.sessionId] = entry; }, () => {});
+      let archived = false;
+      let lostReply = failure === 'remote reply lost';
+      const invoke: NonNullable<Parameters<typeof createOrcaRemoteWorkers>[0]['ownedWorktrees']>['invoke'] =
+        vi.fn(async (_device, request, preSend) => {
+          preSend();
+          if (lostReply) {
+            lostReply = false;
+            return fail('INVOKE_TIMEOUT', failure);
+          }
+          return ok({ ...request, state: 'archived' });
+        });
+      store.readOwnedRemoteWorkerRegistration.mockImplementation(async () => archived ? 'archived' : 'attached');
+      store.settleOwnedRemoteWorkerRegistration.mockImplementationOnce(async () => { archived = true; });
+      const row = { ...entry, remoteSessionId: entry.sessionId, worktreeBranch: entry.ready?.branch };
+      store.getRemoteWorkerByProxySession.mockReset().mockImplementation(async sessionId =>
+        sessionId === entry.proxySessionId ? row as never : null);
+
+      const notice = (clientId: string, senderSessionId: string, displayText: string) => ({
+        clientId, text: displayText, origin: { kind: 'orca', senderSessionId, displayText },
+      } as AgentInputQueuedMessage);
+      const queue = [
+        notice('own-failure', entry.proxySessionId, ORCA_AUTO_BRIDGE_FAILURE_HEADER),
+        notice('own-result', entry.proxySessionId, 'Task completed'),
+        notice('other-failure', 'proxy-2', ORCA_AUTO_BRIDGE_FAILURE_HEADER),
+      ];
+      let service!: OrcaTeamService;
+      const { workers } = setup({ getTeamService: () => service, ownedWorktrees: {
+        ledger: () => ledger, captureWrite: () => () => {}, withLeadLock: withSendToSessionLock, invoke,
+      } });
+      try {
+        const forgetWorkerSession = vi.fn();
+        service = createOrcaTeamService(workers.wrapTeamDeps({
+          ...baseDeps(),
+          listWorkersByLead: async () => archived ? [] : [{
+            id: entry.workerId, teamId: entry.teamId, leadSessionId: entry.leadSessionId, sessionId: entry.proxySessionId,
+            status: 'error', session: { ...proxySeed, agentKind: 'claude-code' },
+          } as OrcaWorkerRecordSnapshot],
+          clearManualInterrupt: vi.fn(),
+          forgetWorkerSession,
+          broadcastOrcaWorkerChanged: vi.fn(),
+          getSessionQueueSnapshot: async () => ({
+            pendingQueue: [...queue], consumingClientIds: [], steeringClientIds: [],
+            isWorking: true, willQueue: true, queuePaused: false,
+          }),
+          removeQueuedMessage: (leadSessionId, clientId, item) => {
+            expect(leadSessionId).toBe(entry.leadSessionId);
+            const index = queue.findIndex(row => row.clientId === clientId && row === item);
+            if (index < 0) return false;
+            queue.splice(index, 1);
+            return true;
+          },
+          log: { info: vi.fn(), warn: vi.fn() },
+        }));
+        const beforeArchive = async () => {
+          if (archived) throw new Error(failure);
+        };
+        await expect(workers.retryOwnedArchive(entry.leadSessionId, entry.workerId, beforeArchive)).resolves.toBeUndefined();
+        await expect(service.archiveWorker({ callerLeadSessionId: entry.leadSessionId, workerId: entry.workerId, beforeArchive }))
+          .rejects.toThrow(firstError);
+        expect(ledger.read().lead[entry.sessionId]?.phase).toBe(phase);
+        expect(queue.map(item => item.clientId)).toEqual(['own-failure', 'own-result', 'other-failure']);
+        expect(forgetWorkerSession).not.toHaveBeenCalled();
+
+        await expect(workers.retryOwnedArchive(entry.leadSessionId, entry.proxySessionId, async () => {}))
+          .resolves.toMatchObject({ ok: true, workerId: entry.workerId, withdrawnFailureNotices: 1 });
+        expect(queue.map(item => item.clientId)).toEqual(['own-result', 'other-failure']);
+        expect(forgetWorkerSession).toHaveBeenCalledExactlyOnceWith(entry.proxySessionId);
+        expect(invoke).toHaveBeenCalledTimes(archiveRequests);
+        expect(ledger.read().lead[entry.sessionId]?.phase).toBe('archived');
+      } finally {
+        workers.stop();
+      }
+    } finally {
+      store.getRemoteWorkerByProxySession.mockReset().mockResolvedValue(null);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('requires the versioned capability before sending or recording an open intent', async () => {
     const { workers, remoteInvoke } = setup();
     await expect(workers.openRemoteWorker({ ...openInput, workingDir: '/explicit-project', worktree: {} }))

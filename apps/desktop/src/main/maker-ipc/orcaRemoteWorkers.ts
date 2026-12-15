@@ -394,15 +394,23 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     }
   }
 
-  async function settleOwnedWorker(entry: LeadOwnedWorker, beforeMutation?: () => Promise<void>) {
+  async function settleOwnedWorker(
+    entry: LeadOwnedWorker,
+    beforeMutation?: () => Promise<void>,
+    finishRegisteredArchive?: (check: () => void) => Promise<number>,
+  ) {
     try {
-      return await withOpenLock(entry.sessionId, () => settleOwnedWorkerLocked(entry, beforeMutation));
+      return await withOpenLock(entry.sessionId, () => settleOwnedWorkerLocked(entry, beforeMutation, finishRegisteredArchive));
     } catch (error) {
       throw new OwnedWorkerArchiveError(error);
     }
   }
 
-  async function settleOwnedWorkerLocked(entry: LeadOwnedWorker, beforeMutation?: () => Promise<void>) {
+  async function settleOwnedWorkerLocked(
+    entry: LeadOwnedWorker,
+    beforeMutation?: () => Promise<void>,
+    finishRegisteredArchive?: (check: () => void) => Promise<number>,
+  ) {
     const ports = deps.ownedWorktrees;
     if (!ports) throw new Error('[UNSUPPORTED_CAPABILITY] Worker worktree cleanup is unavailable');
     const ledger = ports.ledger();
@@ -411,7 +419,22 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     if (!current || current.workerId !== entry.workerId || current.teamId !== entry.teamId ||
         current.proxySessionId !== entry.proxySessionId || current.deviceId !== entry.deviceId)
       throw new Error('[PRECONDITION_FAILED] Worker worktree registration changed');
-    if (current.phase === 'archived') return current.retainedWorktreePath;
+    if (current.phase === 'archived') {
+      let withdrawn = 0;
+      if (current.ready && finishRegisteredArchive) {
+        const local = await readOwnedRemoteWorkerRegistration(current);
+        if (local !== 'missing' && local !== 'archived') {
+          throw new Error('[PRECONDITION_FAILED] Local Worker registration changed');
+        }
+        if (local === 'archived') {
+          await beforeMutation?.();
+          check();
+          withdrawn = await finishRegisteredArchive(check);
+          check();
+        }
+      }
+      return { retainedWorktreePath: current.retainedWorktreePath, withdrawn };
+    }
     entry = current;
     await beforeMutation?.();
     check();
@@ -441,13 +464,20 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     const local = await readOwnedRemoteWorkerRegistration(entry);
     check();
     if (local === 'changed') throw new Error('[PRECONDITION_FAILED] Local Worker registration changed');
+    let withdrawn = 0;
     if (local !== 'missing') {
       await settleOwnedRemoteWorkerRegistration(entry, check);
       check();
+      if (finishRegisteredArchive) {
+        await beforeMutation?.();
+        check();
+        withdrawn = await finishRegisteredArchive(check);
+        check();
+      }
     }
     runtime.untrack(entry.proxySessionId);
     ledger.update(draft => { draft.lead[entry.sessionId] = { ...next, phase: 'archived', retainedWorktreePath }; }, check);
-    return retainedWorktreePath;
+    return { retainedWorktreePath, withdrawn };
   }
 
   async function retryPendingReleases(
@@ -613,11 +643,18 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     async retryOwnedArchive(leadSessionId: string, workerRef: string, beforeMutation: () => Promise<void>) {
       const entries = readOwnedRecordsForCleanup();
       const entry = entries && Object.values(entries).find(value => value.leadSessionId === leadSessionId
-        && (value.phase === 'opening' || value.phase === 'archiving' || (value.phase === 'archived' && !value.ready))
+        && (value.phase === 'opening' || value.phase === 'archiving' || value.phase === 'archived')
         && (value.workerId === workerRef || value.proxySessionId === workerRef));
       if (!entry) return undefined;
-      const retainedWorktreePath = await settleOwnedWorker(entry, beforeMutation);
-      return { ok: true as const, workerId: entry.workerId, retainedWorktreePath };
+      const { retainedWorktreePath, withdrawn } = await settleOwnedWorker(entry, beforeMutation, check => {
+        const service = deps.getTeamService();
+        if (!service) throw new Error('[PRECONDITION_FAILED] Worker team service is unavailable');
+        return service.completeSettledRemoteWorkerArchive({
+          leadSessionId, teamId: entry.teamId, workerId: entry.workerId, workerSessionId: entry.proxySessionId,
+        }, check);
+      });
+      return { ok: true as const, workerId: entry.workerId, retainedWorktreePath,
+        ...(withdrawn > 0 ? { withdrawnFailureNotices: withdrawn } : {}) };
     },
 
     async endTeamWithOwnedWorkers(teamId: string, ending: (check?: () => void) => Promise<void>, check?: () => void) {
