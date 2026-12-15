@@ -61,6 +61,8 @@ import {
   type ThemeColors,
 } from "@/theme";
 
+const DEFAULT_SCHEDULE_DRAFT = createMobileScheduleDraft();
+
 const SCHEDULE_REFUSAL_KEYS = {
   'agent-location': 'plugins.automationRemoteAgentLocationUnsupported',
   'desktop-notifications': 'plugins.automationDesktopNotificationUnsupported',
@@ -95,13 +97,13 @@ export function PluginScheduleDraft({
   const liveEpoch = useRef(link.connectionEpoch);
   liveEpoch.current = link.connectionEpoch;
   const [draft, setDraft] = useState(() => ({
-    ...createMobileScheduleDraft(),
+    ...DEFAULT_SCHEDULE_DRAFT,
     name: intent.name,
     prompt: intent.prompt,
     model: "",
     providerId: "",
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    ...(intent.intervalMs ? { sourceIntervalMs: intent.intervalMs } : {}),
+    sourceIntervalMs: intent.intervalMs ?? 3600000,
   }));
   const [frequency, setFrequency] = useState<
     "daily" | "weekdays" | "interval" | "custom"
@@ -109,17 +111,11 @@ export function PluginScheduleDraft({
   const [clock, setClock] = useState("09:00");
   const applyFrequency = (next: typeof frequency) => {
     setFrequency(next);
+    if (next !== "daily" && next !== "weekdays") return;
     const [hour, minute] = clock.split(":").map(Number);
     setDraft((d) => ({
       ...d,
-      intervalMinutes: "",
-      intervalMinutesTouched: next !== "interval",
-      sourceIntervalMs:
-        next === "interval" ? (intent.intervalMs ?? 3600000) : undefined,
-      cronExpr:
-        next === "daily" || next === "weekdays"
-          ? `${minute} ${hour} * * ${next === "weekdays" ? "1-5" : "*"}`
-          : d.cronExpr,
+      cronExpr: `${minute} ${hour} * * ${next === "weekdays" ? "1-5" : "*"}`,
     }));
   };
   const [checkEnabled, setCheckEnabled] = useState(true);
@@ -184,21 +180,23 @@ export function PluginScheduleDraft({
   const assertCurrent = () => {
     if (!isCurrent()) throw new Error("PLUGIN_DRAFT_CLOSED");
   };
+  const activeDraft = frequency === "interval"
+    ? { ...draft, cronExpr: DEFAULT_SCHEDULE_DRAFT.cronExpr }
+    : { ...draft, intervalMinutes: "", sourceIntervalMs: undefined };
+  const validation =
+    frequency === "interval" &&
+    draft.intervalMinutesTouched &&
+    !draft.intervalMinutes.trim()
+      ? { message: t("plugins.automationInvalid") }
+      : (frequency === "daily" || frequency === "weekdays") &&
+          !/^([01]\d|2[0-3]):[0-5]\d$/.test(clock)
+        ? { message: t("plugins.automationTimeInvalid") }
+        : validateMobileScheduleDraft(activeDraft, {
+            translate: (_key, _fallback, _values) =>
+              t("plugins.automationInvalid"),
+          });
   const save = async () => {
-    if (sent.current || capabilities === undefined || !draft.model || !draft.providerId) return;
-    const validation =
-      frequency === "interval" &&
-      draft.intervalMinutesTouched &&
-      !draft.intervalMinutes.trim()
-        ? { message: t("plugins.automationInvalid") }
-        : (frequency === "daily" || frequency === "weekdays") &&
-            !/^([01]\d|2[0-3]):[0-5]\d$/.test(clock)
-          ? { message: t("plugins.automationTimeInvalid") }
-          : validateMobileScheduleDraft(draft, {
-              translate: (_key, _fallback, _values) =>
-                t("plugins.automationInvalid"),
-            });
-    if (validation) return;
+    if (sent.current || capabilities === undefined || !draft.model || !draft.providerId || validation) return;
     try {
       assertCurrent();
     } catch {
@@ -212,7 +210,7 @@ export function PluginScheduleDraft({
         deviceId,
         "maker:schedule:create",
         [{ ...buildMobileScheduleInput({
-          ...draft,
+          ...activeDraft,
           notifyDesktop: draft.notifyDesktop && capabilities?.supportsScheduleDesktopNotification !== false,
         }),
           ...(checkEnabled && intent.preRunPlugin ? { preRunPlugin: intent.preRunPlugin } : {}),
@@ -240,18 +238,6 @@ export function PluginScheduleDraft({
       if (alive.current) setBusy(false);
     }
   };
-  const validation =
-    frequency === "interval" &&
-    draft.intervalMinutesTouched &&
-    !draft.intervalMinutes.trim()
-      ? { message: t("plugins.automationInvalid") }
-      : (frequency === "daily" || frequency === "weekdays") &&
-          !/^([01]\d|2[0-3]):[0-5]\d$/.test(clock)
-        ? { message: t("plugins.automationTimeInvalid") }
-        : validateMobileScheduleDraft(draft, {
-            translate: (_key, _fallback, _values) =>
-              t("plugins.automationInvalid"),
-          });
   const hostModelGroupsPayload = useHostModelGroupsPayload(
     deviceId,
     maker,
