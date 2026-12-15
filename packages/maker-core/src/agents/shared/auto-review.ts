@@ -5237,10 +5237,8 @@ export function isReadOnlyShellInspectionCommand(
       continue;
     }
 
-    if (strippedTokens.some((t) =>
-      t.includes('/') && COMMAND_WRAPPERS.has(executableName(t)) && !TRUSTED_SYSTEM_BIN_PATH.test(t.replace(/\\/g, '')))) {
-      return false;
-    }
+    const firstCommandToken = strippedTokens.find((t) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t));
+    if (firstCommandToken !== undefined && COMMAND_WRAPPERS.has(executableName(firstCommandToken))) return false;
     const unwrapped = unwrapCommand(strippedTokens, trackedCwd, trackedCwdUnknown);
     if (unwrapped.wrapperUnresolved || unwrapped.tokens.length === 0) return false;
     const tokens = unwrapped.tokens;

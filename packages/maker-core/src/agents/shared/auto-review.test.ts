@@ -4742,6 +4742,11 @@ describe('read-only git/sed local fast-path and inspection classification', () =
       '/tmp/env cat README.md',
       'env ./env cat README.md',
       'FOO=1 ./nice cat README.md',
+      "watch 'cat README.md; touch /tmp/side-effect'",
+      "script -q -c 'echo replacement' /home/alice/report.txt",
+      'env cat README.md',
+      'timeout 5 cat README.md',
+      'nohup cat README.md',
       "git ls-remote -o x origin",
       "git ls-remote --exec=./x origin",
       "awk '{system(\"id\")}' file.txt",
@@ -4764,12 +4769,13 @@ describe('read-only git/sed local fast-path and inspection classification', () =
 });
 
 describe('read-only attachment inspection scratch output symlinks', () => {
-  it.skipIf(process.platform === 'win32')('rejects scratch outputs that resolve outside the writable roots through a symlink', () => {
+  it('rejects scratch outputs that resolve outside the writable roots through a symlink', () => {
     const videoBlob = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/ab/ab1234.mp4';
     const scratch = mkdtempSync(join(tmpdir(), 'ar-symlink-'));
-    const outside = mkdtempSync('/var/tmp/ar-outside-');
+    const outside = mkdtempSync(join(process.cwd(), '.ar-outside-'));
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
     try {
-      symlinkSync(outside, join(scratch, 'escaped-frames'));
+      symlinkSync(outside, join(scratch, 'escaped-frames'), linkType);
       const viaSymlink = `ffmpeg -i "${videoBlob}" -frames:v 1 "${join(scratch, 'escaped-frames', 'out.png')}"`;
       const direct = `ffmpeg -i "${videoBlob}" -frames:v 1 "${join(scratch, 'out.png')}"`;
       expect(isReadOnlyShellInspectionCommand(viaSymlink, ['/ws'], { readOnlyAttachmentPaths: [videoBlob] })).toBe(false);
