@@ -8541,23 +8541,16 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     }
   });
 
-  it('applies refreshed fields to carried teammate tasks unless a live patch is newer', () => {
+  it('applies refreshed fields to carried teammate tasks when nothing changed during enrichment', () => {
     const teammate = { id: 'bot-1', name: 'Helper' };
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [
       session('s-carried', {
         title: 'Old title', source: 'bot', taskTeammate: teammate,
         createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:00:00Z',
       }),
-      session('s-patched', {
-        title: 'Old patched', source: 'bot', taskTeammate: teammate,
-        createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:00:00Z',
-      }),
     ]);
     const membershipEpoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch('dev-1');
-    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', {
-      sessionId: 's-patched',
-      patch: { title: 'Live title', updatedAt: '2026-12-15T00:09:00Z' },
-    });
+    const mutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
     const applied = remoteSessionStore.applyDeviceTeammateTaskEnrichment(
       'dev-1',
       'Mac Studio',
@@ -8566,19 +8559,45 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
           title: 'Fresh title', source: 'bot', taskTeammate: teammate,
           createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:05:00Z',
         }),
-        session('s-patched', {
-          title: 'Stale title', source: 'bot', taskTeammate: teammate,
-          createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:01:00Z',
-        }),
       ],
-      new Set(['s-carried', 's-patched']),
+      new Set(['s-carried']),
       membershipEpoch,
+      mutationEpoch,
     );
     expect(applied).toBe(true);
-    const rows = remoteSessionStore.getSessions();
-    expect(rows.find((row) => row.id === 's-carried')?.title).toBe('Fresh title');
-    expect(rows.find((row) => row.id === 's-carried')?.updatedAt).toBe('2026-12-15T00:05:00Z');
-    expect(rows.find((row) => row.id === 's-patched')?.title).toBe('Live title');
+    const row = remoteSessionStore.getSessions().find((item) => item.id === 's-carried');
+    expect(row?.title).toBe('Fresh title');
+    expect(row?.updatedAt).toBe('2026-12-15T00:05:00Z');
+  });
+
+  it('keeps live usage totals on carried teammate tasks when a timestamp-free patch lands during enrichment', () => {
+    const teammate = { id: 'bot-1', name: 'Helper' };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [
+      session('s-usage', {
+        title: 'Old title', source: 'bot', taskTeammate: teammate, totalTokenUsage: 10,
+        createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:00:00Z',
+      }),
+    ]);
+    const membershipEpoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch('dev-1');
+    const mutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
+    remoteSessionStore.applyRemotePush('dev-1', 'usage:session-tokens-changed', {
+      sessionId: 's-usage',
+      totalTokens: 999,
+    });
+    remoteSessionStore.applyDeviceTeammateTaskEnrichment(
+      'dev-1',
+      'Mac Studio',
+      [
+        session('s-usage', {
+          title: 'Fresh title', source: 'bot', taskTeammate: teammate, totalTokenUsage: 10,
+          createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:05:00Z',
+        }),
+      ],
+      new Set(['s-usage']),
+      membershipEpoch,
+      mutationEpoch,
+    );
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-usage')?.totalTokenUsage).toBe(999);
   });
 
   it('batches MAKER_EVENT_BATCH_CHANNEL notifications and merges teammate enrichment without clobbering live patches', () => {

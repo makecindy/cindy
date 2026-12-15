@@ -4317,6 +4317,7 @@ export const remoteSessionStore = {
     enrichedSessions: readonly RemoteSession[],
     carriedTeammateIds?: ReadonlySet<string>,
     membershipEpochAtStart?: number,
+    mutationEpochAtStart?: number,
   ): boolean {
     const existing = shards.get(deviceId);
     if (!existing) return false;
@@ -4324,6 +4325,8 @@ export const remoteSessionStore = {
     const enrichedById = new Map(enrichedSessions.map((session) => [session.id, session]));
     const membershipUnchanged = membershipEpochAtStart === undefined
       || readDeviceSessionListMembershipEpoch(deviceId) === membershipEpochAtStart;
+    const replaceCarried = mutationEpochAtStart !== undefined
+      && readDeviceSessionListMutationEpoch(deviceId) === mutationEpochAtStart;
     const existingIds = new Set<string>();
     const nextSessions: RemoteSession[] = [];
     for (const session of existing.sessions) {
@@ -4336,6 +4339,7 @@ export const remoteSessionStore = {
       }
       if (
         membershipUnchanged
+        && replaceCarried
         && carriedTeammateIds?.has(session.id)
         && sessionPendingWrites.pendingFields(session.id).length === 0
         && !(Date.parse(session.updatedAt) > Date.parse(matched.updatedAt))

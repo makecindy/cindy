@@ -1523,6 +1523,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         })();
       });
       const enrichmentMembershipEpoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch(device.deviceId);
+      const enrichmentMutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(device.deviceId);
       homeListFreshnessRef.current.markFresh(
         device.deviceId,
         freshnessToken,
@@ -1563,6 +1564,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         enriched,
         carriedTeammateIds,
         enrichmentMembershipEpoch,
+        enrichmentMutationEpoch,
       )) {
         scheduleHomeListSnapshotPersist(homeCacheUserId, () => remoteSessionStore.getSessions());
       }
