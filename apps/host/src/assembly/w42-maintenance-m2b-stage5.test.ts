@@ -50,10 +50,25 @@ const family = 'wave4-maintenance';
 const lifetime = 'internal:document-lifetime';
 const entries = HOST_IPC_FAMILIES[family];
 
+const transientRemovalCodes = ['EBUSY', 'EPERM', 'ENOTEMPTY'];
+const removalAttempts = 10;
+
+async function removeTemporaryRoot(root: string) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fs.rm(root, { recursive: true, force: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (attempt >= removalAttempts || !transientRemovalCodes.includes(code)) throw error;
+      await new Promise(resolve => setTimeout(resolve, attempt * 100));
+    }
+  }
+}
+
 async function fixture(context: TestContext) {
   const t = lifoCleanup(context);
   const root = disk.realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'maintenance-ipc-')));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.after(() => removeTemporaryRoot(root));
   const profile = path.join(root, 'CindyHost', resolveHostRegion());
   const source = path.join(root, 'source');
   await fs.mkdir(source);
