@@ -1366,9 +1366,54 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       expect(snapshot.items).toHaveLength(fails ? 20 : 40);
       expect(snapshot.hasMore).toBe(true);
       expect(snapshot.error ? String(snapshot.error) : null).toBe(fails ? 'Error: timeout' : null);
+      host.invoke.mockImplementation(invoke);
+      for (let visit = 0; visit < 3; visit++) {
+        leave();
+        leave = makerChatStore.enterView(s);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(getRemoteHistoryView(s)!.getSnapshot().items).toHaveLength(40);
+      }
+      const olderCalls = () => host.invoke.mock.calls.filter(([, channel, args]) =>
+        channel === 'local-db:messages:view' && (args[1] as { before?: string })?.before);
+      expect(olderCalls()).toHaveLength(fails ? 2 : 1);
+      await expect(makerChatStore.loadOlderMessages(s)).resolves.toBe(true);
+      expect(getRemoteHistoryView(s)!.getSnapshot().items).toHaveLength(60);
+      expect(olderCalls()).toHaveLength(fails ? 3 : 2);
     } finally {
       leave?.();
       makerChatStore.purgeSession(s);
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows one more idle lookup when the latest message changes across visits', async () => {
+    vi.useFakeTimers();
+    const sessionId = sid();
+    const row = (index: number) => dbMessage(sessionId, String(index), 'hello',
+      new Date(1_750_000_000_000 + index * 1000).toISOString(), 'user');
+    host.enableHistoryView();
+    host.seedSession(sessionId, {}, Array.from({ length: 100 }, (_, index) => row(index)));
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: sessionId } as Session]);
+    async function visit() {
+      const leave = makerChatStore.enterView(sessionId);
+      try {
+        makerChatStore.ensureInitialMessages(sessionId);
+        await vi.advanceTimersByTimeAsync(300);
+        return getRemoteHistoryView(sessionId)!.getSnapshot().items.length;
+      } finally {
+        leave();
+      }
+    }
+    try {
+      expect(await visit()).toBe(40);
+      expect(await visit()).toBe(40);
+      host.hostMessage(sessionId, row(100), { lossy: true });
+      expect(await visit()).toBe(61);
+      expect(await visit()).toBe(61);
+      makerChatStore.purgeSession(sessionId);
+      expect(await visit()).toBe(40);
+    } finally {
+      makerChatStore.purgeSession(sessionId);
       vi.useRealTimers();
     }
   });
