@@ -3,6 +3,7 @@ export interface ComposerSelectionPrefix { textLength: number; atomCount: number
 export type ComposerWebMessage =
   | { type: 'ready' | 'focus' | 'blur' }
   | { type: 'pong'; id: number }
+  | { type: 'hardware-submit'; documentId: number }
   | { type: 'height'; height: number }
   | { type: 'scroll-edge'; atTop: boolean; atBottom: boolean }
   | { type: 'change'; document: unknown; documentId?: number }
@@ -37,6 +38,9 @@ export function parseComposerWebMessage(raw: string): ComposerWebMessage | null 
     if (!value || typeof value !== 'object') return null;
     const message = value as Record<string, unknown>;
     if (message.type === 'pong') return isOffset(message.id) ? { type: 'pong', id: message.id } : null;
+    if (message.type === 'hardware-submit') {
+      return isOffset(message.documentId) ? { type: 'hardware-submit', documentId: message.documentId } : null;
+    }
     if (
       message.type === 'ready'
       || message.type === 'focus'

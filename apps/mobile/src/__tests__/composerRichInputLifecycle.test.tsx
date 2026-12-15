@@ -57,6 +57,7 @@ const bridge = vi.hoisted(() => ({
   state: 'active',
   listeners: new Set<(state: string) => void>(),
   mounts: 0,
+  screen: { width: 390, height: 844 },
   html: '',
   clipboard: vi.fn<() => Promise<string>>(),
   inject: vi.fn(),
@@ -66,6 +67,7 @@ const bridge = vi.hoisted(() => ({
 }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' }, StyleSheet: { create: (styles: unknown) => styles },
+  Dimensions: { get: () => bridge.screen },
   AppState: {
     get currentState() { return bridge.state; },
     addEventListener: (_: string, listener: (state: string) => void) => {
@@ -116,6 +118,7 @@ afterEach(() => {
   act(() => root?.unmount()); root = undefined; bridge.inject.mockReset();
   bridge.requestFocus.mockReset(); bridge.writeImage.mockReset(); bridge.deleteImage.mockReset(); bridge.state = 'active'; bridge.mounts = 0; bridge.clipboard.mockReset(); vi.useRealTimers();
   Platform.OS = 'ios';
+  bridge.screen = { width: 390, height: 844 };
   expect(bridge.listeners.size).toBe(0);
 });
 
@@ -123,7 +126,7 @@ function appState(state: string) {
   act(() => { bridge.state = state; bridge.listeners.forEach(listener => listener(state)); });
 }
 
-function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPasteImages' | 'onPasteImagesLoading'> = {}, editable = true) {
+function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPasteImages' | 'onPasteImagesLoading' | 'onHardwareSubmit'> = {}, editable = true) {
   const ref = createRef<ComposerRichInputHandle>();
   const onChangeDocument = vi.fn();
   const onHeightChange = vi.fn();
@@ -159,6 +162,55 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
   };
   return { ref, page, send, onChangeDocument, onHeightChange, onPasteImagesLoadFailed, renderDocument, renderPasteHandlers };
 }
+
+it('routes Android tablet hardware submit only to the current visible eligible document', () => {
+  Platform.OS = 'android';
+  bridge.screen = { width: 1200, height: 800 };
+  const onHardwareSubmit = vi.fn();
+  const { ref, page, send, renderPasteHandlers } = mount(false, { onHardwareSubmit });
+  const key = (documentId: number) => send({ type: 'hardware-submit', documentId });
+  key(page.id);
+  expect(onHardwareSubmit).not.toHaveBeenCalled();
+  send({ type: 'ready' });
+  expect(page.setConfig).toHaveBeenLastCalledWith(expect.objectContaining({ hardwareSubmit: true }));
+  key(page.id);
+  expect(onHardwareSubmit).toHaveBeenCalledOnce();
+
+  const oldDocumentId = page.id;
+  act(() => ref.current!.applyDocumentAndSetSelectionToEnd(textComposerDocument('second draft')));
+  key(oldDocumentId);
+  expect(onHardwareSubmit).toHaveBeenCalledOnce();
+  key(page.id);
+  expect(onHardwareSubmit).toHaveBeenCalledTimes(2);
+
+  const staleHandler = bridge.onMessage;
+  const staleDocumentId = page.id;
+  renderPasteHandlers({});
+  expect(page.setConfig).toHaveBeenLastCalledWith(expect.objectContaining({ hardwareSubmit: false }));
+  key(page.id);
+  act(() => staleHandler({ nativeEvent: { data: JSON.stringify({ type: 'hardware-submit', documentId: staleDocumentId }) } }));
+  expect(onHardwareSubmit).toHaveBeenCalledTimes(2);
+  renderPasteHandlers({ onHardwareSubmit });
+  const beforeRemount = bridge.onMessage;
+  act(() => bridge.onRenderProcessGone());
+  act(() => beforeRemount({ nativeEvent: { data: JSON.stringify({ type: 'hardware-submit', documentId: staleDocumentId }) } }));
+  expect(onHardwareSubmit).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  { name: 'Android phone', os: 'android', tablet: false, hidden: false, editable: true },
+  { name: 'iOS tablet', os: 'ios', tablet: true, hidden: false, editable: true },
+  { name: 'hidden tablet editor', os: 'android', tablet: true, hidden: true, editable: true },
+  { name: 'read-only tablet editor', os: 'android', tablet: true, hidden: false, editable: false },
+] as const)('does not dispatch the tablet keyboard bridge on $name', ({ os, tablet, hidden, editable }) => {
+  Platform.OS = os;
+  if (tablet) bridge.screen = { width: 800, height: 1200 };
+  const onHardwareSubmit = vi.fn();
+  const { page, send } = mount(hidden, { onHardwareSubmit }, editable);
+  send({ type: 'ready' });
+  send({ type: 'hardware-submit', documentId: page.id });
+  expect(onHardwareSubmit).not.toHaveBeenCalled();
+});
 
 it('reads the visible send snapshot and acknowledges it without replacing the editor', async () => {
   const { ref, page, send, onChangeDocument, renderDocument } = mount();

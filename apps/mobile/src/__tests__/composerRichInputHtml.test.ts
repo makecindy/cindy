@@ -292,6 +292,93 @@ describe('mobile composer rich input HTML', () => {
     }
   });
 
+  it.each([
+    { platform: 'android', enabled: true }, { platform: 'android', enabled: false }, { platform: 'ios', enabled: true },
+  ] as const)('handles Ctrl+Enter only for the Android tablet hardware route ($platform $enabled)', ({ platform, enabled }) => {
+    const html = buildComposerRichInputHtml({ ...config, platform, hardwareSubmit: enabled });
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const window = frame.contentWindow! as Window & typeof globalThis;
+    window.document.documentElement.innerHTML = html;
+    Object.defineProperty(window.document, 'hidden', { configurable: true, value: false });
+    const messages: Array<Record<string, unknown>> = [];
+    Object.assign(window, { ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) } });
+    try {
+      runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+        window, document: window.document, Node: window.Node, ResizeObserver: class { observe() {} },
+      });
+      const composer = (window as unknown as { cindyComposer: {
+        applyDocument(value: unknown, focus: boolean, caret: unknown, id: number): void;
+        commitPaste(requestId: string, nodes: unknown[]): void;
+        setConfig(value: unknown): void;
+      } }).cindyComposer;
+      const editor = window.document.getElementById('editor')!;
+      editor.tabIndex = 0;
+      editor.focus();
+      composer.applyDocument(textComposerDocument('初稿'), false, null, 7);
+      const key = (props: KeyboardEventInit = {}, ctrlKey = true, legacyIME = false) => {
+        const event = new window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey, cancelable: true, ...props });
+        if (legacyIME) Object.defineProperty(event, 'keyCode', { value: 229 });
+        editor.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      const submits = () => messages.filter((message) => message.type === 'hardware-submit');
+      expect(key({}, false)).toBe(false);
+      expect(key({ shiftKey: true })).toBe(false);
+      expect(key({ altKey: true })).toBe(false);
+      expect(key({ metaKey: true })).toBe(false);
+      expect(key({ isComposing: true })).toBe(false);
+      expect(key({}, true, true)).toBe(false);
+      editor.dispatchEvent(new window.CompositionEvent('compositionstart'));
+      expect(key()).toBe(false);
+      editor.dispatchEvent(new window.CompositionEvent('compositionend'));
+      expect(submits()).toHaveLength(0);
+      const active = platform === 'android' && enabled;
+      expect(key({ repeat: true })).toBe(active);
+      expect(submits()).toHaveLength(0);
+
+      if (active) editor.firstChild!.nodeValue = '最后一个字';
+      expect(key()).toBe(active);
+      if (active) {
+        const change = messages.findLastIndex((message) => message.type === 'change');
+        const submit = messages.findLastIndex((message) => message.type === 'hardware-submit');
+        expect(change).toBeGreaterThanOrEqual(0);
+        expect(change).toBeLessThan(submit);
+        expect(messages[change]).toMatchObject({ documentId: 7, document: textComposerDocument('最后一个字') });
+        expect(parseComposerWebMessage(JSON.stringify(messages[submit]))).toEqual({ type: 'hardware-submit', documentId: 7 });
+        expect(parseComposerWebMessage('{"type":"hardware-submit","documentId":-1}')).toBeNull();
+      }
+      expect(submits()).toHaveLength(active ? 1 : 0);
+
+      editor.blur();
+      expect(key()).toBe(false);
+      editor.focus();
+      Object.defineProperty(window.document, 'hidden', { configurable: true, value: true });
+      expect(key()).toBe(false);
+      Object.defineProperty(window.document, 'hidden', { configurable: true, value: false });
+
+      if (active) {
+        const paste = new window.Event('paste', { cancelable: true });
+        Object.defineProperty(paste, 'clipboardData', { value: { items: [], getData: () => '贴入内容' } });
+        editor.dispatchEvent(paste);
+        const requestId = messages.findLast((message) => message.type === 'paste-text-request')?.requestId as string;
+        expect(requestId).toEqual(expect.any(String));
+        expect(key()).toBe(true);
+        expect(submits()).toHaveLength(1);
+        composer.commitPaste(requestId, [{ type: 'text', text: '贴入内容' }]);
+        expect(key()).toBe(true);
+        expect(submits()).toHaveLength(2);
+      }
+
+      composer.setConfig({ hardwareSubmit: false });
+      expect(key()).toBe(false);
+      expect(submits()).toHaveLength(active ? 2 : 0);
+    } finally {
+      window.close();
+      frame.remove();
+    }
+  });
+
   it('initializes on the Android WebView 85 API baseline', () => {
     const legacyHtml = buildComposerRichInputHtml({
       accessibilityLabel: '输入消息',
