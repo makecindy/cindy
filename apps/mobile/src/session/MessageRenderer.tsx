@@ -651,6 +651,11 @@ export interface MobileMessageEditDraft extends MobileMessageDraft {
   attachments: readonly NormalizedAttachment[];
 }
 
+export interface MobileMessageRewindDraft extends MobileMessageDraft {
+  sessionId: string;
+  attachments: readonly NormalizedAttachment[];
+}
+
 export const COMPANION_AVATAR_SIZE = 28;
 const COMPANION_AVATAR_GAP = 10;
 
@@ -701,7 +706,7 @@ interface MessageActions {
   onOpenPayloadFromItem?: (payload: MessagePayload, sourceGroupKey: string) => void;
   onLoadToolInput?: (ref: MobileToolInputProjection) => Promise<MobileToolInputDetail>;
   onOpenSessionLink?: (url: string) => void;
-  onPreviewRewind?: (clientId: string, draft: MobileMessageDraft) => void;
+  onPreviewRewind?: (clientId: string, draft: MobileMessageRewindDraft) => void;
   onEditMessage?: (clientId: string, draft: MobileMessageEditDraft) => void;
   editingMessageClientId?: string | null;
   onEnterShareSelection?: (clientId: string) => void;
@@ -4600,6 +4605,8 @@ function MessageBubble({
     }
     if (id === 'rewind' && clientId) {
       actions.onPreviewRewind?.(clientId, {
+        sessionId: item.message.source.sessionId,
+        attachments: item.message.attachments ?? [],
         document: composerDraftDocument ?? composerDocumentFromSerializedMessage(draftBody),
         text: draftText,
         quotes: messageQuotes,
@@ -4642,6 +4649,7 @@ function MessageBubble({
     copyMessage,
     draftBody,
     item.message.attachments,
+    item.message.source.sessionId,
     item.message.kind,
     item.message.quotesEncoded,
     messageQuotes,

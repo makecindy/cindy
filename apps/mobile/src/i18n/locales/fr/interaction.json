@@ -217,6 +217,7 @@
     }
   },
   "rewind": {
+    "draftInUse": "Terminez de traiter le brouillon et les pièces jointes avant de revenir en arrière.",
     "readError": "Impossible de lire l'aperçu du retour en arrière. Resynchronisez et réessayez.",
     "noFilesNote": "Aucune modification des fichiers du projet n'a été détectée après ce message. Continuer supprimera la conversation qui suit.",
     "conversationOnlyNote": "Les fichiers du projet ne peuvent pas être restaurés, car aucun point de sauvegarde Git n'est disponible. Continuer supprimera la conversation après ce message ; les fichiers ne reviendront pas à leur état antérieur.",

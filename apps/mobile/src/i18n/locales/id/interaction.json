@@ -217,6 +217,7 @@
     }
   },
   "rewind": {
+    "draftInUse": "Selesaikan draf dan lampiran sebelum kembali ke pesan ini.",
     "readError": "Pratinjau pemunduran tidak dapat dibaca. Sinkronkan lagi lalu coba.",
     "noFilesNote": "Tidak ada perubahan berkas proyek yang terdeteksi setelah pesan ini. Melanjutkan akan menghapus obrolan berikutnya.",
     "conversationOnlyNote": "Berkas proyek tidak dapat dipulihkan karena tidak ada savepoint Git. Melanjutkan akan menghapus obrolan setelah pesan ini; berkas tidak akan kembali ke keadaan sebelumnya.",

@@ -217,6 +217,7 @@
     }
   },
   "rewind": {
+    "draftInUse": "Termina de gestionar el borrador y los archivos adjuntos antes de volver atrás.",
     "readError": "No se pudo leer la vista previa de rebobinado. Sincroniza nuevamente y vuelve a intentarlo.",
     "noFilesNote": "No se detectaron cambios en el archivo del proyecto después de este mensaje. Continuar eliminará el chat posterior.",
     "conversationOnlyNote": "Los archivos del proyecto no se pueden restaurar porque no hay ningún punto de guardado de Git disponible. Continuar eliminará el chat después de este mensaje; los archivos no volverán a su estado anterior.",

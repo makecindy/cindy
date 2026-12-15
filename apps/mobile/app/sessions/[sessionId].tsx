@@ -311,6 +311,7 @@ import {
   type CompanionQuoteOptions,
   type MobileMessageActionBusyKind,
   type MobileMessageDraft,
+  type MobileMessageRewindDraft,
   type MobileMessageEditDraft,
 } from '@/session/MessageRenderer';
 import {
@@ -1031,6 +1032,7 @@ import * as Clipboard from 'expo-clipboard';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
 import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
 import {
+  buildRewindDraftAttachments,
   buildRewindPreviewState,
   isCommitReadyRewindState,
   rewindCommitBindOpts,
@@ -1115,6 +1117,16 @@ const shareCharacterAsset = require('../../assets/share/cindy-share-character.jp
 const shareLogoLightAsset = require('../../assets/login/login-wordmark.png');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shareLogoDarkAsset = require('../../assets/login/login-wordmark-dark.png');
+
+type SessionRewindState = RewindPreviewState & {
+  target?: {
+    draft: MobileMessageRewindDraft;
+    request: number;
+    deviceId: string;
+    owner: ReturnType<typeof getMobileAuthOwner>;
+    previousDocument: ComposerDocument;
+  };
+};
 
 interface MessageEditingState {
   clientId: string;
@@ -2008,10 +2020,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [forkModelPickerOpen, setForkModelPickerOpen] = useState(false);
   const [pendingCreationModelPickerOpen, setPendingCreationModelPickerOpen] = useState(false);
   const modelCatalogOpen = modelSheetOpen || forkModelPickerOpen || pendingCreationModelPickerOpen;
-  const [rewindState, setRewindState] = useState<RewindPreviewState>({ kind: 'idle' });
-  const [prevRewindSessionId, setPrevRewindSessionId] = useState(sessionId);
-  if (prevRewindSessionId !== sessionId) {
-    setPrevRewindSessionId(sessionId);
+  const [rewindState, setRewindState] = useState<SessionRewindState>({ kind: 'idle' });
+  const rewindScope = JSON.stringify([outboxOwner.generation, deviceId, sessionId]);
+  const [previousRewindScope, setPreviousRewindScope] = useState(rewindScope);
+  if (previousRewindScope !== rewindScope) {
+    setPreviousRewindScope(rewindScope);
     setRewindState({ kind: 'idle' });
     setMessageActionBusy(null);
     setForkModelPickerOpen(false);
@@ -12206,13 +12219,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     patchSession: patchSessionFromList,
   });
 
-  const previewRewindAtMessage = useCallback(async (clientId: string, draft: MobileMessageDraft) => {
-    if (messageActionBusy) return;
+  const previewRewindAtMessage = useCallback(async (clientId: string, draft: MobileMessageRewindDraft) => {
+    if (messageActionBusy || !deviceId || draft.sessionId !== sessionId) return;
     const seq = ++rewindRequestSeqRef.current;
+    const target = {
+      draft, request: seq, deviceId, owner: getMobileAuthOwner(), previousDocument: composerDocumentRef.current,
+    };
     setMessageActionBusy({ clientId, kind: 'rewind' });
     setError(null);
     setRewindState({
       kind: 'loading',
+      target,
       clientId,
       draftText: draft.text,
       draftQuotes: draft.quotes,
@@ -12222,14 +12239,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     try {
       const preview = await maker.rewindPreview(sessionId, clientId);
       if (rewindRequestSeqRef.current !== seq) return;
-      setRewindState(buildRewindPreviewState(
-        clientId,
-        draft.text,
-        preview,
-        draft.quotes,
-        draft.orderedBody,
-        draft.document,
-      ));
+      setRewindState({
+        ...buildRewindPreviewState(clientId, draft.text, preview, draft.quotes, draft.orderedBody, draft.document),
+        target,
+      });
     } catch (err) {
       if (rewindRequestSeqRef.current !== seq) return;
       setRewindState({
@@ -12244,7 +12257,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       if (rewindRequestSeqRef.current === seq) setMessageActionBusy(null);
     }
-  }, [maker, messageActionBusy, sessionId]);
+  }, [deviceId, maker, messageActionBusy, sessionId]);
 
 
   const forkRecovery = useForkRecovery({
@@ -12840,9 +12853,31 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ]);
   }, [deviceId, maker, messageActionBusy, sessionId]);
 
+  const cancelRewind = useCallback(() => {
+    if (rewindState.target && rewindState.target.request !== rewindRequestSeqRef.current) return;
+    rewindRequestSeqRef.current += 1;
+    setRewindState({ kind: 'idle' });
+  }, [rewindState]);
+
   const confirmRewind = useCallback(async () => {
     if (!deviceId || messageActionBusy || !isCommitReadyRewindState(rewindState)) return;
     const state = rewindState;
+    const target = state.target;
+    const currentScope = () => !target || (
+      target.draft.sessionId === sessionId && outboxSessionAliveRef.current === sessionId
+      && target.deviceId === deviceId && deviceIdRef.current === deviceId && isMobileAuthOwnerCurrent(target.owner)
+    );
+    const composerChanged = () => target && (
+      hasAttachmentInput() || attachmentsRef.current.length > 0 || sendInFlightRef.current
+      || queueEditingRef.current || messageEditingRef.current
+      || !composerDocumentsEqual(composerDocumentRef.current, target.previousDocument)
+    );
+    if (!currentScope() || (target && target.request !== rewindRequestSeqRef.current)) return;
+    if (composerChanged()) {
+      cancelRewind();
+      setError(t('interaction.rewind.draftInUse'));
+      return;
+    }
     const seq = ++rewindRequestSeqRef.current;
     setMessageActionBusy({ clientId: state.clientId, kind: 'rewind' });
     setError(null);
@@ -12852,22 +12887,35 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         state.clientId,
         rewindCommitBindOpts(state),
       );
+      if (target && !isMobileAuthOwnerCurrent(target.owner)) return;
       remoteSessionStore.applySessionPatch(deviceId, sessionId, updated);
-      if (rewindRequestSeqRef.current !== seq) {
+      if (rewindRequestSeqRef.current !== seq || !currentScope()) {
         remoteSessionStore.invalidateSessionMessageWindow(sessionId, deviceId);
         return;
       }
-      voiceDictationMarks.clear(voiceDictationScope());
-      applyComposerDocument(state.draftDocument ?? migrateLegacyComposerDraft(
-        state.draftText,
-        state.draftQuotes,
-        state.draftOrderedBody,
-      ));
-      clearQuotes(sessionId);
+      const originals = target?.draft.attachments ?? [];
+      if (composerChanged()) {
+        if (originals.length) setAttachmentError(t('session.screen.attachmentsNotCarriedBack', { count: originals.length }));
+      } else {
+        voiceDictationMarks.clear(voiceDictationScope());
+        applyComposerDocument(state.draftDocument ?? migrateLegacyComposerDraft(
+          state.draftText,
+          state.draftQuotes,
+          state.draftOrderedBody,
+        ));
+        clearQuotes(sessionId);
+        if (originals.length) {
+          const files = buildRewindDraftAttachments(originals, sessionId, state.clientId);
+          attachmentsRef.current = files;
+          setAttachments(files);
+          const count = originals.length - files.length;
+          setAttachmentError(count ? t('session.screen.attachmentsNotCarriedBack', { count }) : null);
+        }
+      }
       setRewindState({ kind: 'idle' });
       await requestSync({ reason: 'rewind-commit', replaceMessages: true });
     } catch (err) {
-      if (rewindRequestSeqRef.current !== seq) return;
+      if (rewindRequestSeqRef.current !== seq || !currentScope()) return;
       setError(formatRemoteError(err));
       setRewindState({
         kind: 'error',
@@ -12882,7 +12930,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (rewindRequestSeqRef.current === seq) setMessageActionBusy(null);
     }
   }, [
-    applyComposerDocument, deviceId, maker, messageActionBusy, requestSync, rewindState, sessionId,
+    applyComposerDocument, cancelRewind, deviceId, hasAttachmentInput, maker, messageActionBusy, requestSync, rewindState, sessionId, t,
     voiceDictationMarks, voiceDictationScope,
   ]);
 
@@ -13984,7 +14032,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             <>
               <RewindPreviewPanel
                 committing={!!messageActionBusy && isCommitReadyRewindState(rewindState)}
-                onCancel={() => setRewindState({ kind: 'idle' })}
+                onCancel={cancelRewind}
                 onConfirm={() => void confirmRewind()}
                 state={rewindState}
                 bottomOverlayHeight={bottomOverlayHeight}

@@ -1,6 +1,38 @@
 import type { ChatQuote } from '@cindy/maker-shared/chat-quotes';
+import { isValidComposerDraftBlobUrl } from '@cindy/device-link';
+import { isCanonicalBase64 } from '@cindy/maker-shared';
+import { MOBILE_MAX_ATTACHMENTS } from '@/session/attachments';
+import { isAbsolutePathShape } from '@/session/chatPathCandidate';
+import { buildMessageEditAttachments } from '@/session/messageEdit';
+import type { NormalizedAttachment } from '@/session/messageNormalize';
 import { i18n } from '@/i18n';
 import type { ComposerDocument } from '@/session/composerDocument';
+
+export function buildRewindDraftAttachments(
+  attachments: readonly NormalizedAttachment[],
+  sessionId: string,
+  clientId: string,
+) {
+  const cachePrefix = `xdt-image://${sessionId}/`;
+  const reusable = attachments.filter(item => {
+    if (item.kind === 'file') {
+      const path = item.path;
+      if (!path) return false;
+      if (!isAbsolutePathShape(path)) return isValidComposerDraftBlobUrl(path);
+      return !path.startsWith('//') && !/[\0\r\n]/.test(path) && !path.split(/[\\/]/).includes('..');
+    }
+    const uri = item.uri;
+    if (!uri) return false;
+    if (uri.startsWith(cachePrefix)) {
+      const name = uri.slice(cachePrefix.length);
+      return name && !name.includes('..') && !/[/\\%?#\s\0]/.test(name);
+    }
+    return isValidComposerDraftBlobUrl(uri) || /^data:image\/(png|jpeg|gif|webp);base64,/.test(uri);
+  });
+  return buildMessageEditAttachments(reusable, `rewind:${clientId}`)
+    .filter(file => file.base64 === undefined || (file.base64 && isCanonicalBase64(file.base64)))
+    .slice(0, MOBILE_MAX_ATTACHMENTS);
+}
 
 export interface RewindPreviewPayload {
   canRewind: boolean;
