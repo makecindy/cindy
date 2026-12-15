@@ -512,7 +512,7 @@ describe('existing task /goal send boundary', () => {
       .toEqual(['message A', 'message B']);
   });
 
-  it.each(['message B', 'message A'])('keeps a failed first message separate from the next draft (%s)', async (nextText) => {
+  it.each(['message B', 'message A', ''])('keeps a failed first message separate from the next draft (%j)', async (nextText) => {
     const h = existingHarness();
     h.bindings.Platform.OS = 'ios';
     h.bindings.params = { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' };

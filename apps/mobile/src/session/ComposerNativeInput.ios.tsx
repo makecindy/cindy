@@ -11,7 +11,6 @@ import type {
 } from "./ComposerRichInput";
 import {
   composerDocumentProjectedText,
-  composerDocumentsEqual,
   emptyComposerDocument,
   parseStoredComposerDocument,
   type ComposerDocument,
@@ -32,7 +31,7 @@ type NativeHandle = {
   focus(): Promise<void>;
   blur(): Promise<void>;
   setDocument(document: Payload, offset: number, focus: boolean): Promise<void>;
-  detachDraftForSend(document: Payload): Promise<number | null>;
+  detachDraftForSend(text: string, expectedRevision: number): Promise<number | null>;
   insertNodes(
     nodes: Payload["nodes"],
     revision: number,
@@ -130,10 +129,11 @@ export const ComposerNativeInput = forwardRef<
   useImperativeHandle(ref, () => ({
     ...(nativeComposerModule?.detachDraftForSend === true ? {
       async detachDraftForSend(expected: ComposerDocument) {
-        if (!composerDocumentsEqual(current.current, expected)) return false;
-        const acknowledged = await native.current?.detachDraftForSend(payload(expected));
-        if (typeof acknowledged !== 'number' || !mounted.current) return false;
-        if (revision.current < acknowledged) {
+        const acknowledged = await native.current?.detachDraftForSend(
+          composerDocumentProjectedText(expected), revision.current,
+        );
+        if (typeof acknowledged !== 'number') return false;
+        if (mounted.current && revision.current < acknowledged) {
           const empty = emptyComposerDocument();
           revision.current = acknowledged;
           current.current = empty;

@@ -7538,12 +7538,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           } catch (error) {
             finishBackgroundSend?.();
             if (keepsTeammateComposerFocused) {
-              if (detachedTeammateDraft && sendScopeStillAlive() && isMobileAuthOwnerCurrent(ownerAtSend)
-                && composerDocumentsEqual(composerDocumentRef.current, documentAfterOptimisticClear)) {
-                applyComposerDocument(documentBeforeSend);
-                finishComposerDraftSend(sessionId, record.item.clientId);
-                mobileDurableOutbox.dismissLocalSave(record);
-              } else if (!detachedTeammateDraft
+              if (!detachedTeammateDraft
                 && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
                 mobileDurableOutbox.dismissLocalSave(record);
               } else {
