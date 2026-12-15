@@ -24716,6 +24716,8 @@
         "error": "Fehler"
       },
       "worker": "Worker",
+      "reorderWorker": "Reihenfolge von {{name}} ändern",
+      "reorderListHint": "Zum Sortieren ziehen.",
       "workersHeader": "Worker",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} aktiv",
       "workerCountSummary_other": "{{totalCount}} Worker · {{activeCount}} aktiv",
@@ -24729,6 +24731,7 @@
       "layoutMenuLabel": "Layout der Worker-Liste",
       "layoutTabs": "Tabs",
       "layoutDropdown": "Dropdown",
+      "reorderHint": "Zum Sortieren ziehen. Die Reihenfolge wird auf diesem Computer gespeichert.",
       "scrollWorkersLeft": "Zu früheren Workern scrollen",
       "scrollWorkersRight": "Zu weiteren Workern scrollen",
       "scrollWorkersLeftEdge": "Bereits beim ersten Worker",

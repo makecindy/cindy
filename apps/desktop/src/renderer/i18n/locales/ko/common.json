@@ -24574,6 +24574,8 @@
         "error": "오류"
       },
       "worker": "Worker",
+      "reorderWorker": "{{name}} 순서 변경",
+      "reorderListHint": "드래그하여 순서를 변경합니다.",
       "workersHeader": "Workers",
       "workerCountSummary_other": "전체 Worker {{totalCount}} · 실행 중 {{activeCount}}",
       "statusAria": "상태 {{status}}",
@@ -24586,6 +24588,7 @@
       "layoutMenuLabel": "Worker 목록 표시 방식",
       "layoutTabs": "탭",
       "layoutDropdown": "드롭다운",
+      "reorderHint": "드래그하여 순서를 변경합니다. 순서는 이 컴퓨터에 저장됩니다.",
       "scrollWorkersLeft": "이전 Worker 보기",
       "scrollWorkersRight": "다음 Worker 보기",
       "scrollWorkersLeftEdge": "이미 첫 Worker를 표시하고 있습니다",

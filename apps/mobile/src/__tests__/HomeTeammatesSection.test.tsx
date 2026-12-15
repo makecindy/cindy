@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const selection = createContext<'none' | 'custom'>('none');
 const h = vi.hoisted(() => ({ mode: 'dark' as 'dark' | 'light', selected: 'none' as 'none' | 'custom', cloudRefresh: vi.fn(async () => {}), cloudError: null as string | null, push: vi.fn(),
-  openTeammate: vi.fn(async (_row: unknown) => {}),
+  openTeammate: vi.fn(async (_row: unknown, options?: { onOpened?: () => void }) => { options?.onOpened?.(); }),
   setTeammatesCollapsed: vi.fn(async (_collapsed: boolean) => {}),
   press: vi.fn(), listHiddenGroups: vi.fn(), restoreHiddenGroup: vi.fn(),
   owner: 'owner', chatEnabled: true,
@@ -195,6 +195,7 @@ import { palettes } from '@/theme/tokens';
 import { HomeActiveSelectionContext } from '@/session/HomeActiveSelectionContext';
 import { HomeTeammatesSection } from '../session/HomeTeammatesSection';
 import { __testing as pinStoreTesting, botPinFallbackKey, setMobileBotGroupPinned, unpinMobileBotGroup } from '../session/teammatePinStore';
+import { resetMobilePartnerTaskDoneAckForTests } from '../session/partnerTaskDoneAckStore';
 import { getHomeViewSession } from '../session/homeViewSession';
 import { CONNECTION_NOTICE_DELAY_MS } from '../components/connectionNoticeDelay';
 
@@ -204,7 +205,9 @@ const roster = { items: [item], createTargets: [], groupTargets: [], loading: fa
   isOnline: () => true, connectionState: undefined, refresh: vi.fn(async () => {}) };
 const groups = { items: [] as any[], supported: true, refreshing: false, error: null, isOnline: () => true, refresh: vi.fn(async () => {}) };
 let root: Root; let node: HTMLDivElement;
-beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); vi.clearAllMocks(); h.disk.clear(); pinStoreTesting.reset(); h.cloudActor = null; vi.useFakeTimers(); roster.error = 'LIST_FAILED'; roster.isOnline = () => true; roster.items = [item]; h.selected = 'none'; h.collapsed = false; h.showAvatars = true; h.unread = false; groups.items = [];
+beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); vi.clearAllMocks(); h.disk.clear(); pinStoreTesting.reset(); resetMobilePartnerTaskDoneAckForTests(); h.cloudActor = null; vi.useFakeTimers(); roster.error = 'LIST_FAILED'; roster.isOnline = () => true; roster.items = [item]; h.selected = 'none'; h.collapsed = false; h.showAvatars = true; h.unread = false; groups.items = [];
+  h.openTeammate.mockReset().mockImplementation(async (_row, options) => { options?.onOpened?.(); });
+  h.push.mockReset().mockImplementation((_href: unknown, onAccepted?: () => void) => { onAccepted?.(); });
   h.owner = 'owner'; h.chatEnabled = true;
   h.invoke.mockResolvedValue({ effects: [], pinned: true, pinnedAt: 9_000 });
   h.cacheRevision = 0; h.unreadIds.clear(); h.stripRenders = []; h.avatarRenders = []; h.identityReads = 0;
@@ -494,7 +497,7 @@ it.each(['light', 'dark'] as const)('keeps group activity quiet while showing re
   groups.items = [group];
   const taskSummary = {
     inbox: [], working: [], snoozed: [], archived: [], allTasks: [], sidebarTasks: [],
-    inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 1,
+    inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 1, unreadDoneKeys: [],
   };
   const renderGroup = (overrides = {}) => render(0, {
     activeTasksByGroup: new Map([['group', { ...taskSummary, ...overrides }]]),
@@ -594,7 +597,7 @@ it('consistently claims visible teammate and group tasks even when collapsed or 
     activeTasksByTeammate: new Map([[JSON.stringify(['host', 'four']), {
       sidebarTasks: [{ session: { id: 'follow-up', status: 'active', deviceLinkDeviceId: 'host', title: 'Follow-up' }, status: 'running' }],
       inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
-      inboxCount: 0, workingCount: 1, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0,
+      inboxCount: 0, workingCount: 1, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0, unreadDoneKeys: [],
     }]]),
     activeTasksByGroup: new Map([['group-1', {
       sidebarTasks: [{ session: { id: 'group-task', status: 'active', deviceLinkDeviceId: 'host', title: 'Group Cindy task' }, status: 'pending' }],
@@ -606,7 +609,7 @@ it('consistently claims visible teammate and group tasks even when collapsed or 
         { session: { id: 'group-archived', status: 'archived', deviceLinkDeviceId: 'host', title: 'Group archived task' }, status: 'done' },
         { session: { id: 'group-pinned', status: 'active', pinnedAt: '2026-12-06T09:00:00Z', deviceLinkDeviceId: 'host', title: 'Group pinned task' }, status: 'pending' },
       ],
-      inboxCount: 1, workingCount: 0, snoozedCount: 1, archivedCount: 1, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0,
+      inboxCount: 1, workingCount: 0, snoozedCount: 1, archivedCount: 1, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0, unreadDoneKeys: [],
     }]]),
   } as unknown as Partial<Parameters<typeof HomeTeammatesSection>[0]>;
   await render(0, options);
@@ -620,6 +623,107 @@ it('consistently claims visible teammate and group tasks even when collapsed or 
   expect(byId('home.teammatesStripTask.follow-up')).toBeNull();
   await act(async () => collapsedTasksToggle!.click());
   expect(byId('home.teammatesStripTask.follow-up')).not.toBeNull();
+});
+
+it.each(['cloud', 'regular'] as const)('retains the %s partner dot until its navigation is accepted', async kind => {
+  let accept: (() => void) | undefined;
+  const summary = { sidebarTasks: [{ session: { id: 'guarded-task', status: 'active', deviceLinkDeviceId: 'host' }, status: 'pending', unreadDone: true }],
+    inbox: [], working: [], snoozed: [], archived: [], allTasks: [], inboxCount: 1, workingCount: 0,
+    snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 1, unreadDoneKeys: ['guarded-completion'] };
+  h.cloudActor = kind === 'cloud' ? { id: 'actor' } : null;
+  h.openTeammate.mockImplementationOnce(async (_row: unknown, options?: { onOpened?: () => void }) => { accept = options?.onOpened; });
+  await render(0, { viewMode: 'icons', push: (_href: unknown, onAccepted?: () => void) => { accept = onAccepted; },
+    activeTasksByTeammate: new Map([[JSON.stringify(['host', 'bot']), summary]]),
+  } as unknown as Partial<Parameters<typeof HomeTeammatesSection>[0]>);
+  const cell = () => byId('home.teammatesStrip.bot.host.bot')!;
+  expect(cell().getAttribute('aria-label')).toContain('avatarStatus.done');
+  await act(async () => cell().click());
+  expect(cell().getAttribute('aria-label')).toContain('avatarStatus.done');
+  expect(accept).toBeTypeOf('function');
+  await act(async () => accept!());
+  expect(cell().getAttribute('aria-label')).not.toContain('avatarStatus.done');
+});
+
+it('clears the mobile partner done dot and collapsed attention indicator on press without clearing nested unread state, then re-lights on newer completions', async () => {
+  const initialDoneAt = 2_000;
+  const makeSummary = (latestUnreadDoneAtMs: number) => ({
+    sidebarTasks: [{ session: { id: 'task-done-1', status: 'active', deviceLinkDeviceId: 'host', title: 'Done task' }, status: 'pending', unreadDone: true }],
+    inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
+    inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
+    unreadDoneCount: 1,
+    unreadDoneKeys: [JSON.stringify(['host', 'task-done-1', latestUnreadDoneAtMs])],
+  });
+  const renderWithSummary = (latestUnreadDoneAtMs: number, collapsed = false) => {
+    h.collapsed = collapsed;
+    h.showAvatars = !collapsed;
+    return render(0, {
+      viewMode: 'icons',
+      activeTasksByTeammate: new Map([[JSON.stringify(['host', 'bot']), makeSummary(latestUnreadDoneAtMs)]]),
+    } as unknown as Partial<Parameters<typeof HomeTeammatesSection>[0]>);
+  };
+
+  await renderWithSummary(initialDoneAt, false);
+  const botCell = byId('home.teammatesStrip.bot.host.bot')!;
+  expect(botCell.getAttribute('aria-label')).toContain('devices.companions.avatarStatus.done');
+
+  await act(async () => botCell.click());
+  expect(byId('home.teammatesStrip.bot.host.bot')!.getAttribute('aria-label')).not.toContain('devices.companions.avatarStatus.done');
+
+  await renderWithSummary(initialDoneAt, true);
+  expect(byId('home.teammatesAttention')).toBeNull();
+
+  await renderWithSummary(initialDoneAt - 500, false);
+  expect(byId('home.teammatesStrip.bot.host.bot')!.getAttribute('aria-label')).toContain('devices.companions.avatarStatus.done');
+});
+
+it('syncs multi-device Cindy task-done ack across strip cells and collapsed header, and ignores swipe-dismiss taps', async () => {
+  const cindyKey = JSON.stringify(['teammate', 'cindy']);
+  const cindyOne = {
+    ...item,
+    key: 'dev-1:cindy-default',
+    host: { deviceId: 'dev-1', deviceName: 'Mac 1' },
+    item: { ...item.item, ref: { collectionId: 'teammates', kind: 'bot', id: 'cindy-default' }, display: { title: 'Cindy' } },
+  };
+  const cindyTwo = {
+    ...item,
+    key: 'dev-2:cindy-default',
+    host: { deviceId: 'dev-2', deviceName: 'Mac 2' },
+    item: { ...item.item, ref: { collectionId: 'teammates', kind: 'bot', id: 'cindy-default' }, display: { title: 'Cindy' } },
+  };
+  const summary = {
+    sidebarTasks: [{ session: { id: 'cindy-task-1', status: 'active', deviceLinkDeviceId: 'dev-1', title: 'Done task' }, status: 'pending', unreadDone: true }],
+    inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
+    inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
+    unreadDoneCount: 1,
+    unreadDoneKeys: ['dev-1:cindy-task-1:5000'],
+  };
+  let closeResult = true;
+  const swipeRegistry = { closeOpenRow: vi.fn(() => closeResult) };
+  const renderMulti = (collapsed: boolean) => {
+    h.collapsed = collapsed;
+    h.showAvatars = !collapsed;
+    return render(0, {
+      viewMode: 'icons',
+      swipeRegistry: swipeRegistry as any,
+      context: { navigation: null, route: null, shared: { roster: { ...roster, items: [cindyOne, cindyTwo] }, groups } } as any,
+      activeTasksByTeammate: new Map([[cindyKey, summary]]),
+    } as unknown as Partial<Parameters<typeof HomeTeammatesSection>[0]>);
+  };
+
+  await renderMulti(false);
+  expect(byId('home.teammatesStrip.bot.dev-1.cindy-default')!.getAttribute('aria-label')).toContain('devices.companions.avatarStatus.done');
+  expect(byId('home.teammatesStrip.bot.dev-2.cindy-default')!.getAttribute('aria-label')).toContain('devices.companions.avatarStatus.done');
+
+  await act(async () => byId('home.teammatesStrip.bot.dev-1.cindy-default')!.click());
+  expect(byId('home.teammatesStrip.bot.dev-1.cindy-default')!.getAttribute('aria-label')).toContain('devices.companions.avatarStatus.done');
+
+  closeResult = false;
+  await act(async () => byId('home.teammatesStrip.bot.dev-1.cindy-default')!.click());
+  expect(byId('home.teammatesStrip.bot.dev-1.cindy-default')!.getAttribute('aria-label')).not.toContain('devices.companions.avatarStatus.done');
+  expect(byId('home.teammatesStrip.bot.dev-2.cindy-default')!.getAttribute('aria-label')).not.toContain('devices.companions.avatarStatus.done');
+
+  await renderMulti(true);
+  expect(byId('home.teammatesAttention')).toBeNull();
 });
 
 it('switches between list and avatar modes inside header options and gates collapsed avatars to list mode', async () => {

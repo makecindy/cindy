@@ -24674,6 +24674,9 @@
         "error": "Galat"
       },
       "worker": "Worker",
+      "reorderWorker": "Ubah urutan {{name}}",
+      "reorderListHint": "Seret untuk mengurutkan.",
+      "reorderHint": "Seret untuk mengurutkan. Urutan disimpan di komputer ini.",
       "workersHeader": "Worker",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} berjalan",
       "workerCountSummary_other": "{{totalCount}} Worker · {{activeCount}} berjalan",

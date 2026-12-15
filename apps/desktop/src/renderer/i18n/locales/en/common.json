@@ -24714,6 +24714,8 @@
         "error": "Error"
       },
       "worker": "Worker",
+      "reorderWorker": "Reorder {{name}}",
+      "reorderListHint": "Drag to reorder.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} worker · {{activeCount}} running",
       "workerCountSummary_other": "{{totalCount}} workers · {{activeCount}} running",
@@ -24727,6 +24729,7 @@
       "layoutMenuLabel": "Worker list layout",
       "layoutTabs": "Tabs",
       "layoutDropdown": "Dropdown",
+      "reorderHint": "Drag to reorder. Order is remembered on this computer.",
       "scrollWorkersLeft": "Scroll to earlier workers",
       "scrollWorkersRight": "Scroll to more workers",
       "scrollWorkersLeftEdge": "Already at the earliest worker",
