@@ -3445,7 +3445,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(imProjectQuery.requested).toBe(false);
 
       const [request, result] = await turn(false, anthropicToolUseBody('cindy_project_query', query));
-      expect(names(request)).toEqual([...readTools, 'cindy_project_query', 'cindy_request_worktree'].sort());
+      expect(names(request)).toEqual(['cindy_project_query', 'cindy_request_worktree'].sort());
       expect(snapshot.read).toHaveBeenCalledOnce();
       expect(snapshot.read).toHaveBeenCalledWith('snapshot_read', { path: 'README.md' });
       expect(JSON.stringify(result.messages)).toContain('pinned-readme');

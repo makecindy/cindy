@@ -2386,7 +2386,7 @@ export class PiAgent extends BaseAgent {
       ? opts.imProjectQuery : undefined;
     const imQueryTools = imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '';
     const readOnlyToolNames = [
-      'read', 'grep', 'find', 'ls',
+      ...(imQuery?.snapshot ? [] : ['read', 'grep', 'find', 'ls']),
       ...(imQuery ? ['cindy_request_worktree'] : []),
       ...(imQueryTools ? [PROJECT_QUERY_TOOL.name] : []),
     ];
