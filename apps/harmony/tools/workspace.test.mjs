@@ -4918,7 +4918,6 @@ test('Harmony inbox moves only the owning lead when remote worker follow-ups cha
 
 test('Harmony inbox removes an already-displayed remote lead from Working after its last worker schedule stops', async t => {
   const { app, hostA, inWorking, refreshWorkerSchedule } = await remoteWorkerInboxWorkspace(t, ['remote-worker']);
-  // A manual lead read shows that the following-worker index can already resolve this relationship.
   await app.home.load(hostA, true, false);
   await app.home.peers.get(hostA).activityFlight;
   assert.deepEqual(inWorking(), [hostA]);
