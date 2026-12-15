@@ -4413,6 +4413,7 @@ export const remoteSessionStore = {
       const remaining = shard.sessions.filter(row => !row.cacheSeeded || sessionPendingWrites.pendingFields(row.id).length > 0);
       if (remaining.length === shard.sessions.length) continue;
       shard.sessions = remaining;
+      bumpDeviceSessionListMembershipEpoch(shard.deviceId);
       changed = true;
     }
     if (changed) recomputeSessions();

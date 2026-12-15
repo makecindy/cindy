@@ -1000,6 +1000,48 @@ describe('Provider device roster reads', () => {
     }
   });
 
+  it.each([false, true])('retains a cached teammate task after offline enrichment only with roster access (denied: %s)', async denied => {
+    const { buildInitialTeammateTaskSessions, readTeammateTasks } = await import('../session/readTeammateTasks');
+    const now = new Date(1).toISOString();
+    const cached: RemoteSession = {
+      ...noticeSession('cached', now, now), source: 'bot', companion: { id: 'bot', role: 'routine' },
+    };
+    const deviceId = 'computer';
+    const snapshot = { displayOrder: null, devices: [{ deviceId, deviceName: 'Computer', sessions: [cached] }] };
+    const pending = Promise.withResolvers<void>();
+    try {
+      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', context.getRosterAccessEpoch?.())).toBe(true);
+      const previous = remoteSessionStore.getHomeSessions();
+      const input = { deviceId, sessions: [noticeSession('live', now, now)], previous, status: 'active' };
+      const initial = buildInitialTeammateTaskSessions(input);
+      expect(initial.carriedTeammateIds.has('cached')).toBe(true);
+      remoteSessionStore.setDeviceSessions(deviceId, 'Computer', initial.sessions);
+      const membership = remoteSessionStore.captureDeviceSessionListMembershipEpoch(deviceId);
+      const mutation = remoteSessionStore.captureDeviceSessionListMutationEpoch(deviceId);
+      const result = readTeammateTasks({
+        ...input, deviceName: 'Computer', scope: 'fixture', limit: 20, current: () => true,
+        invoke: async () => { await pending.promise; throw new Error('offline'); },
+      });
+      if (denied) {
+        auth.apiFetch.mockRejectedValueOnce(Object.assign(new Error('denied'), { statusCode: 403 }));
+        await act(async () => { await expect(context.readDeviceList({ fresh: true })).rejects.toThrow('denied'); });
+      }
+      const expected = denied ? ['live'] : ['cached', 'live'];
+      const ids = () => remoteSessionStore.getHomeSessions().map(row => row.id).sort();
+      expect(ids()).toEqual(expected);
+      pending.resolve();
+      const fallback = await result;
+      expect(fallback.map(row => row.id).sort()).toEqual(['cached', 'live']);
+      remoteSessionStore.applyDeviceTeammateTaskEnrichment(
+        deviceId, 'Computer', fallback, initial.carriedTeammateIds, membership, mutation,
+      );
+      expect(ids()).toEqual(expected);
+    } finally {
+      pending.resolve();
+      remoteSessionStore.clear();
+    }
+  });
+
   it('keeps directory control restrictions when presence goes offline during a late Home read', async () => {
     const pending = deferredRoster();
     auth.apiFetch.mockReturnValueOnce(pending.promise);
