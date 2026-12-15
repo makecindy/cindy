@@ -30,7 +30,10 @@ it('selects only opted-in main chats and skips automated activity, duplicates an
         ('s','plugin','user','push',4,NULL,'{"sourcePlugin":"x"}'),
         ('s','deleted','user','hidden',5,6,NULL),
         ('s','action','user','{"text":"[UI_ACTION_TRIGGER]"}',7,NULL,NULL),
-        ('s','tool','tool_result','large output',8,NULL,NULL);
+        ('s','tool','tool_result','large output',8,NULL,NULL),
+        ('s','command','user','/context',8,NULL,NULL),
+        ('s','structured','user','{"text":"  /compact keep notes"}',8,NULL,NULL),
+        ('s','quoted','user','"/context"',8,NULL,NULL);
     `);
     const read = (clientId = 'new', clear = 0) => db.prepare(dailyContextBoundarySql).get('s', clear, clientId)?.clientId;
     assert.equal(read(), undefined);
@@ -38,11 +41,26 @@ it('selects only opted-in main chats and skips automated activity, duplicates an
     assert.equal(read(), 'human');
     assert.equal(read('new', 1), undefined);
     assert.equal(read('human'), undefined);
+    db.exec("INSERT INTO messages VALUES ('s','normal','user','Explain /context',8,NULL,NULL)");
+    assert.equal(read(), 'normal');
+    db.exec(`INSERT INTO messages VALUES
+      ('s','switch','agent_switch','{}',8,NULL,NULL),
+      ('s','quiet','user','skip',8,NULL,'{"silentInput":true}'),
+      ('s','invalid','user','skip',8,NULL,'!'),
+      ('s','rewound','context_rebuild','{}',9,10,NULL)`);
+    assert.equal(read(), 'switch');
+    db.exec("UPDATE bot_profiles SET hidden_at = 1");
+    assert.equal(read(), undefined);
+    db.exec("UPDATE bot_profiles SET hidden_at = NULL, status = 'paused'");
+    assert.equal(read(), undefined);
+    db.exec("UPDATE bot_profiles SET status = 'active'");
     db.exec("INSERT INTO messages VALUES ('s','day','context_rebuild','{}',9,NULL,NULL)");
     assert.equal(read(), 'day');
     db.exec("UPDATE bot_session_links SET role = 'delegation'");
     assert.equal(read(), undefined);
     db.exec("UPDATE bot_session_links SET role = 'canonical', archived_at = 10");
+    assert.equal(read(), undefined);
+    db.exec("UPDATE bot_session_links SET archived_at = NULL; UPDATE bot_profile_versions SET capabilities_json = 'invalid'");
     assert.equal(read(), undefined);
   } finally {
     db.close();

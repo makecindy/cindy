@@ -260,7 +260,7 @@ interface ForkNativeSource {
   providerId: string | null;
   nextSwitch: MessagePosition | null;
   reuseVendorSession: boolean;
-  rebuildReason?: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap';
+  rebuildReason?: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap' | 'daily-fresh';
 }
 
 interface ForkTimelineMessage {
@@ -309,7 +309,8 @@ function buildForkRecoveryMarker(opts: {
   const label = opts.agentKind === 'codex' ? 'Codex' : opts.agentKind === 'pi' ? 'Pi'
     : opts.agentKind === 'acp' ? 'plugin' : 'Claude Code';
   const nativeCodexRecovery = !opts.chatHistoryOnly && opts.agentKind === 'codex' && opts.reason === 'native-session-recovery';
-  const handoffRows = opts.rows.filter((row) => nativeCodexRecovery
+  const boundary = opts.rows.findLastIndex(row => row.role === 'context_rebuild' && parseContextRebuildReason(row.content) === 'daily-fresh');
+  const handoffRows = opts.rows.slice(boundary + 1).filter((row) => nativeCodexRecovery
     || (row.role !== 'context_rebuild' && row.role !== 'agent_switch'));
   const replayRows = handoffRows.map((row) => ({
     clientId: row.clientId,
@@ -324,7 +325,7 @@ function buildForkRecoveryMarker(opts: {
     toLabel: label,
     targetContextWindow: opts.targetContextWindow,
     sessionId: opts.sessionId,
-    reason: opts.reason === 'idle-gap' ? 'native-session-recovery' : opts.reason,
+    reason: opts.reason === 'idle-gap' || opts.reason === 'daily-fresh' ? 'native-session-recovery' : opts.reason,
   });
   return {
     id: createId(),
@@ -346,7 +347,7 @@ function buildForkRecoveryMarker(opts: {
 }
 
 interface ParsedContextRebuildBoundary {
-  reason: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap';
+  reason: NonNullable<ForkNativeSource['rebuildReason']>;
   sourceAgentKind?: ForkEngineKind;
   sourceModel?: string | null;
   sourceProviderId?: string | null;
@@ -360,7 +361,7 @@ function parseContextRebuildBoundary(content: string): ParsedContextRebuildBound
       parsed.reason !== 'model-window-switch' &&
       parsed.reason !== 'pi-prompt-timeout' &&
       parsed.reason !== 'native-session-recovery' &&
-      parsed.reason !== 'idle-gap'
+      parsed.reason !== 'daily-fresh' && parsed.reason !== 'idle-gap'
     ) {
       return null;
     }
@@ -387,7 +388,7 @@ function parseContextRebuildBoundary(content: string): ParsedContextRebuildBound
 
 function parseContextRebuildReason(
   content: string,
-): 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap' | null {
+): ParsedContextRebuildBoundary['reason'] | null {
   return parseContextRebuildBoundary(content)?.reason ?? null;
 }
 

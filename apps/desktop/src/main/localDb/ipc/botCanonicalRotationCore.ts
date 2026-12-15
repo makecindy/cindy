@@ -145,12 +145,19 @@ export async function rotateOversizedBotCanonicalSessions(
   const policy = ports.policy ?? DEFAULT_BOT_CANONICAL_ROTATION_POLICY;
   ports.assertCurrent();
 
+  const boundaries = ports.client.drizzle.select({
+    sessionId: messages.sessionId,
+    at: sql<number>`max(${messages.createdAt})`.as('rebuilt_at'),
+  }).from(messages).where(and(
+    inArray(messages.role, ['context_rebuild', 'agent_switch']),
+    sql`${messages.rewindAt} is null`,
+  )).groupBy(messages.sessionId).as('boundaries');
   const rows = await ports.client.drizzle
     .select({
       botId: botProfiles.id,
       currentVersion: botProfiles.currentVersion,
       sessionId: sessions.id,
-      createdAt: sessions.createdAt,
+      createdAt: sql<number>`max(${sessions.createdAt}, coalesce(${boundaries.at}, 0))`,
       updatedAt: sessions.updatedAt,
       lastActivityAt: sessions.lastActivityAt,
       messageCount: sql<number>`count(${messages.id})`,
@@ -166,7 +173,10 @@ export async function rotateOversizedBotCanonicalSessions(
       ),
     )
     .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
-    .leftJoin(messages, eq(messages.sessionId, sessions.id))
+    .leftJoin(boundaries, eq(boundaries.sessionId, sessions.id))
+    .leftJoin(messages, and(eq(messages.sessionId, sessions.id),
+      sql`${messages.createdAt} > coalesce(${boundaries.at}, -1)`,
+      sql`${messages.rewindAt} is null`))
     .where(
       and(
         eq(botProfiles.status, 'active'),
@@ -179,6 +189,7 @@ export async function rotateOversizedBotCanonicalSessions(
       botProfiles.currentVersion,
       sessions.id,
       sessions.createdAt,
+      sql`${boundaries.at}`,
       sessions.updatedAt,
       sessions.lastActivityAt,
     );

@@ -553,11 +553,17 @@ describe('createContextOverflowRollover', () => {
     const rollover = createContextOverflowRollover({ ...deps, dailyContext });
     const first = rollover.prepareUnhealthySession('s1', 'first', {});
     const second = rollover.prepareUnhealthySession('s1', 'second', {});
+    let released = false;
+    void second.then(() => { released = true; });
+    await Promise.resolve();
+    expect(released).toBe(false);
     expect(await first).toBe(true);
     expect(await second).toBe(false);
+    expect(deps.drainPersistQueue).toHaveBeenCalled();
+    expect(deps.onRebuilt).toHaveBeenCalledWith('s1');
     expect(deps.commitRebuild).toHaveBeenCalledOnce();
     expect(deps.commitRebuild).toHaveBeenCalledWith('s1', '', expect.objectContaining({
-      reason: 'idle-gap', sourceUserClientId: 'yesterday', expectedSdkSessionId: 'old-native',
+      reason: 'daily-fresh', sourceUserClientId: 'yesterday', expectedSdkSessionId: 'old-native',
     }), expect.any(AbortSignal));
     expect(deps.listMessages).not.toHaveBeenCalled();
     expect(deps.setPendingHandoff).not.toHaveBeenCalled();

@@ -63,6 +63,7 @@ function createFixtureDb(): { sqlite: Database.Database; client: DbClient } {
       session_id TEXT NOT NULL,
       role TEXT NOT NULL,
       content TEXT NOT NULL,
+      rewind_at INTEGER,
       created_at INTEGER NOT NULL
     );
   `);
@@ -183,6 +184,19 @@ describe('rotateOversizedBotCanonicalSessions', () => {
     ageMinMessages: 2,
     idleMs: 1_000,
   };
+
+  it('counts only messages since a live rebuild and restarts the age window', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, { botId: 'b', sessionId: 's', createdAt: 1, lastActivityAt: 20_000, messageCount: 12 });
+      sqlite.exec("INSERT INTO messages(id,session_id,role,content,created_at) VALUES ('r','s','context_rebuild','{}',45000),('u','s','user','a',46000),('a','s','assistant','b',47000)");
+      const rotate = vi.fn();
+      await rotateOversizedBotCanonicalSessions({ client, policy, assertCurrent: () => {}, now: () => 50_000, rotate });
+      expect(rotate).not.toHaveBeenCalled();
+    } finally {
+      sqlite.close();
+    }
+  });
 
   it('rotates oversized idle companions while skipping small, paused, draft-holding, and running companions', async () => {
     const { sqlite, client } = createFixtureDb();

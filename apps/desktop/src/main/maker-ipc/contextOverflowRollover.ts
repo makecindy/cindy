@@ -572,6 +572,7 @@ type RecoveryTurnIdentity = { instanceId?: string; generation?: number; inputCli
 export type ClaimedOversizedInput = Required<RecoveryTurnIdentity>;
 
 export type ContextRebuildReason =
+  | 'daily-fresh'
   | 'context-overflow'
   | 'model-window-switch'
   | 'pi-prompt-timeout'
@@ -663,6 +664,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
   ): Promise<ModelWindowSwitchPreparationResult>;
 } {
   const inFlight = new Map<string, AbortController | undefined>();
+  const preparingDaily = new Map<string, Promise<boolean>>();
   const claimTurns = new WeakMap<AbortController, RecoveryTurnIdentity>();
   const continuedInputs = new Map<string, string>();
   const healedCompatTurns = new Map<string, { instanceId?: string; generation?: number }>();
@@ -1168,7 +1170,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           await deps.drainPersistQueue();
         },
         commit: clientId => deps.commitRebuild(sessionId, '', {
-          reason: 'idle-gap',
+          reason: 'daily-fresh',
           sourceUserClientId: clientId,
           expectedClearedAt: sessionRow.clearedAt,
           expectedSdkSessionId: nativeId,
@@ -1484,6 +1486,12 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     },
 
     async prepareUnhealthySession(sessionId, freshInputClientId, dailyInput): Promise<boolean> {
+      const daily = preparingDaily.get(sessionId);
+      if (daily) {
+        await daily;
+        dailyInput?.signal?.throwIfAborted();
+        return false;
+      }
       if (inFlight.has(sessionId)) {
         if (deps.needsSharedAccountIndexRebuild) {
           const row = await deps.getSessionRow(sessionId);
@@ -1496,7 +1504,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       const controller = new AbortController();
       inFlight.set(sessionId, controller);
       try {
-        return await deps.withCloseSuppressed(sessionId, () => runPrepare(sessionId, controller.signal, freshInputClientId, dailyInput));
+        const pending = deps.withCloseSuppressed(sessionId, () => runPrepare(sessionId, controller.signal, freshInputClientId, dailyInput));
+        if (dailyInput) preparingDaily.set(sessionId, pending);
+        return await pending;
       } catch (error) {
         deps.log.warn('unhealthy native session prepare failed', {
           sessionId,
@@ -1504,6 +1514,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         });
         throw error;
       } finally {
+        preparingDaily.delete(sessionId);
         inFlight.delete(sessionId);
       }
     },
