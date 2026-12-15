@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
+import { bindHookWorktree } from '../bindHookWorktree.js';
 import { promoteProjectQuery } from '../promoteProjectQuery.js';
 import { registerPersistedInboxBinding } from '../inboxBinding.js';
 
@@ -190,6 +191,27 @@ describe('regular task input after an IM project query', () => {
     await expect(fixture(false, '/project', '').run()).resolves.toBe(to);
     await expect(fixture(false, to).run()).resolves.toBeUndefined();
     expect(prepare).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears a failed desktop checkout only after IM binds the legacy query to a worktree', async () => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
+    prepare.mockResolvedValueOnce({ ok: false, message: 'Failed' });
+    await expect(fixture(true, '/project').run()).rejects.toThrow('Failed');
+
+    sqlite.exec("UPDATE sessions SET status = 'archived'");
+    await expect(bindHookWorktree('a', '/project', '/project', to, () => {})).rejects.toThrow('workspace changed');
+    sqlite.exec("UPDATE sessions SET status = 'active'");
+    allowed = false;
+    await expect(fixture(false, '/project').run()).rejects.toThrow('binding changed');
+    allowed = true;
+
+    await bindHookWorktree('a', '/project', '/project', to, () => {});
+    const cold = fixture(false, to);
+    await expect(cold.run()).resolves.toBeUndefined();
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(cold.pending.set).not.toHaveBeenCalled();
+    expect(cold.activated).not.toHaveBeenCalled();
+    expect(read()).toMatchObject({ working_dir: to, worktree_path: to, sdk_session_id: null });
   });
 
   it('does not bind the legacy query if its project root changes during preparation', async () => {

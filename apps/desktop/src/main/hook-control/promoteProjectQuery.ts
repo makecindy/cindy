@@ -4,14 +4,16 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Maker } from '@cindy/maker-core';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
-import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { buildHandoffText } from '../maker-ipc/agentHandoff.js';
 import type { createAgentHandoffPending } from '../maker-ipc/agentHandoffPending.js';
 import { prepareHandoffWorktree, type HandoffWorktreeDeps } from '../maker-ipc/handoffWorktree.js';
-import { bindHookWorktree } from './bindHookWorktree.js';
-import { hasInboxBinding, imRouteColumns, isInboxImSource } from './inboxBinding.js';
+import {
+  bindHookWorktree, pendingLegacyQuery, projectQueryRouteColumns as routeColumns, rememberLegacyQuery,
+} from './bindHookWorktree.js';
+import { hasInboxBinding, isInboxImSource } from './inboxBinding.js';
 import { queryRoot } from './projectAccess.js';
 
 interface OrdinarySendPorts {
@@ -25,13 +27,7 @@ interface OrdinarySendPorts {
   activated(patch: { workingDir: string; worktreePath: string; sdkSessionId: null }): void;
 }
 
-const routeColumns = {
-  ...imRouteColumns(sessions), source: sessions.source, workspaceKind: sessions.workspaceKind,
-  orcaRole: sessions.orcaRole, orcaRemoteLead: sessions.orcaRemoteLead,
-};
 const routeKeys = Object.keys(routeColumns) as (keyof typeof routeColumns)[];
-type LegacyQuery = Pick<typeof sessions.$inferSelect, keyof typeof routeColumns> & { workingDir: string };
-const pendingLegacyQueries = new WeakMap<CurrentDbClientSnapshot, Map<string, LegacyQuery>>();
 
 export async function promoteProjectQuery(
   id: string, signal: AbortSignal | undefined, ports: OrdinarySendPorts,
@@ -39,7 +35,7 @@ export async function promoteProjectQuery(
   const live = ports.maker.getSession(id);
   if (live?.workDir && getManagedWorktreeBasePath(live.workDir.replaceAll('\\', '/'))) return;
   const owner = getCurrentDbClientSnapshot();
-  const retry = owner && pendingLegacyQueries.get(owner)?.get(id);
+  const retry = owner && pendingLegacyQuery(owner, id);
   const requestedDir = ports.requestedDir || live?.workDir || retry?.workingDir;
   const scratch = (dir: string | undefined) => !!dir && path.basename(dir) === id
     && /^\d{4}-\d{2}-\d{2}$/.test(path.basename(path.dirname(dir)));
@@ -107,9 +103,7 @@ export async function promoteProjectQuery(
     const current = ports.maker.getSession(id);
     if (legacyLocation && owner) {
       if (current && current !== live) throw new Error('The project query restarted during checkout');
-      const pending = pendingLegacyQueries.get(owner) ?? new Map<string, LegacyQuery>();
-      pending.set(id, { ...row, workingDir: row.workingDir });
-      pendingLegacyQueries.set(owner, pending);
+      rememberLegacyQuery(owner, id, { ...row, workingDir: row.workingDir });
     }
     if (current && (current.workDir !== row.workingDir ||
       await ports.maker.closeSessionIfCurrent(current, 'runtime-refresh', { onlyIfIdle: true }) !== 'closed')) {
@@ -165,7 +159,6 @@ export async function promoteProjectQuery(
         legacyLocation ? isNull(sessions.projectDir) : undefined,
       );
       await bindHookWorktree(id, row.workingDir, root, destination, assertReady, sameRoute);
-      if (legacyLocation && owner) pendingLegacyQueries.get(owner)?.delete(id);
     } catch (error) {
       const canRemove = async () => {
         checkOwner();
