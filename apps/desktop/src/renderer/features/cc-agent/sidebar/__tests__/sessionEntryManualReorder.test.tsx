@@ -181,6 +181,34 @@ describe('project session manual reorder', () => {
     expect(onReorder).toHaveBeenCalledWith([':b', ':a'], [':a', ':b']);
   });
 
+  it('freezes the row baseline so a live reorder during the drag cannot move the wrong task', () => {
+    const onReorder = vi.fn();
+    const view = (order: Session[]) => (
+      <SessionEntryList
+        sessions={order}
+        collapsible={false}
+        manualReorder={onReorder}
+        {...sharedProps}
+      />
+    );
+    const { rerender } = render(view(sessions));
+    const instance = sortableMock.MockSortable.instances[0];
+    const list = instance.el;
+    const onStart = callback<() => void>(instance.options, 'onStart');
+    const onEnd = callback<(event: SortableEvent) => void>(instance.options, 'onEnd');
+    const moved = list.children[0] as HTMLElement;
+
+    sortableMock.MockSortable.active = instance;
+    onStart();
+    rerender(view([sessions[1], sessions[0], sessions[2]] as Session[]));
+    list.append(moved);
+    (list.children[0] as HTMLElement).dispatchEvent(new Event('drop', { bubbles: true }));
+
+    onEnd({ item: moved, from: list, oldIndex: 0, newIndex: 2 });
+
+    expect(onReorder).toHaveBeenCalledWith([':b', ':c', ':a'], [':b', ':a', ':c']);
+  });
+
   it('renders plain rows without a sortable container when manual reordering is off', () => {
     const { container } = render(
       <SessionEntryList sessions={sessions} collapsible={false} {...sharedProps} />,

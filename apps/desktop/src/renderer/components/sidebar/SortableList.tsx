@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type AriaRole, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type AriaRole, type ReactNode } from 'react';
 import Sortable, { type SortableEvent } from 'sortablejs';
 
 let externalAbortRequested = false;
@@ -108,6 +108,8 @@ export function SortableList<T>({
 
   const abortNextEndRef = useRef(false);
   const nativeDropDispositionRef = useRef<'internal' | 'external' | null>(null);
+  const dragStartItemsRef = useRef<readonly T[] | null>(null);
+  const [dragFrozen, setDragFrozen] = useState(false);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -136,6 +138,8 @@ export function SortableList<T>({
       },
       onStart: () => {
         nativeDropDispositionRef.current = null;
+        dragStartItemsRef.current = itemsRef.current;
+        setDragFrozen(true);
         document.body.classList.add(SORTING_BODY_CLASS);
         onDragActiveChangeRef.current?.(true);
       },
@@ -162,7 +166,9 @@ export function SortableList<T>({
         if (aborted || (!forceFallback && dropDisposition !== 'internal')) return;
         if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
 
-        const currentItems = itemsRef.current;
+        const currentItems = dragStartItemsRef.current ?? itemsRef.current;
+        dragStartItemsRef.current = null;
+        setDragFrozen(false);
         const idOf = getIdRef.current;
         if (oldIndex >= currentItems.length || newIndex >= currentItems.length) return;
 
@@ -207,6 +213,8 @@ export function SortableList<T>({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('drop', markDropDisposition, true);
       document.body.classList.remove(SORTING_BODY_CLASS);
+      dragStartItemsRef.current = null;
+      setDragFrozen(false);
       onDragActiveChangeRef.current?.(false);
       instance.destroy();
       sortableRef.current = null;
@@ -223,10 +231,11 @@ export function SortableList<T>({
     sortable.option('fallbackTolerance', fallbackTolerance);
   }, [disabled, reducedMotion, handle, filter, fallbackTolerance]);
 
+  const renderedItems = dragFrozen ? dragStartItemsRef.current ?? items : items;
   const children = useMemo(
     () => {
-      if (renderChildren) return renderChildren(items);
-      return items.map((item, index) => {
+      if (renderChildren) return renderChildren(renderedItems);
+      return renderedItems.map((item, index) => {
         const id = getId(item);
         return (
           <div
@@ -239,7 +248,7 @@ export function SortableList<T>({
         );
       });
     },
-    [items, getId, renderItem, renderChildren, rowClassName],
+    [renderedItems, getId, renderItem, renderChildren, rowClassName],
   );
 
   return (
