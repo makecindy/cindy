@@ -645,20 +645,6 @@ function LocalPluginCatalogSource({
   if (contributionView.current.key !== contributionViewKey)
     contributionView.current = { key: contributionViewKey, token: {} };
   const pluginCatalogVisible = marketDetail === null && selectedId === null && !searchParams.has('myPlugins') && !searchParams.has('share');
-  useEffect(() => {
-    const state = location.state as Record<string, unknown> | null;
-    if (state?.pluginCatalogTab !== 'installed') return;
-    setCatalogTab('installed');
-    setSelection(null);
-    setMarketDetail(null);
-    setMarketDetailError(null);
-    const nextState = { ...state };
-    delete nextState.pluginCatalogTab;
-    void navigate(
-      { pathname: location.pathname, search: location.search, hash: location.hash },
-      { replace: true, state: Object.keys(nextState).length > 0 ? nextState : null },
-    );
-  }, [location.hash, location.pathname, location.search, location.state, navigate, setCatalogTab]);
   useLayoutEffect(() => {
     setPluginInstalledTabVisible(active && catalogTab === 'installed' && pluginCatalogVisible);
     return () => setPluginInstalledTabVisible(false);
@@ -696,6 +682,24 @@ function LocalPluginCatalogSource({
   const marketRefreshRequestRef = useRef(0);
   const lastMarketRefreshAtRef = useRef(0);
   const marketDetailRequestRef = useRef(0);
+  useEffect(() => {
+    const state = location.state as Record<string, unknown> | null;
+    if (state?.pluginCatalogTab !== 'installed') return;
+    marketDetailRequestRef.current += 1;
+    marketDetailEntry.current = undefined;
+    relatedMarketTrail.current.items.length = 0;
+    setCatalogTab('installed');
+    setSelection(null);
+    setMarketDetail(null);
+    setMarketDetailError(null);
+    setMarketDetailRefreshing(false);
+    const nextState = { ...state };
+    delete nextState.pluginCatalogTab;
+    void navigate(
+      { pathname: location.pathname, search: location.search, hash: location.hash },
+      { replace: true, state: Object.keys(nextState).length > 0 ? nextState : null },
+    );
+  }, [location.hash, location.pathname, location.search, location.state, navigate, setCatalogTab]);
   const installedGhostMarketKeyRef = useRef(installedGhostMarketKey);
   const legacyRecoveryStatusRequestRef = useRef(0);
   const legacyRecoveryRetryRequestRef = useRef(0);

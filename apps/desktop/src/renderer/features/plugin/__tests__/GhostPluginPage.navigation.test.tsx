@@ -411,6 +411,42 @@ it('clears installed-tab visibility when embedded plugin page becomes inactive',
   await waitFor(() => expect(isPluginInstalledTabVisible()).toBe(true));
 });
 
+it('invalidates an in-flight market detail request when opening installed plugins from the banner', async () => {
+  let resolveDetail!: (value: PluginMarketDetail) => void;
+  const pendingDetail = new Promise<PluginMarketDetail>((resolve) => {
+    resolveDetail = resolve;
+  });
+  loadDetail.mockImplementationOnce(() => pendingDetail);
+  function BannerTrigger() {
+    const navigate = useNavigate();
+    return (
+      <button onClick={() => navigate('/plugins', { state: { pluginCatalogTab: 'installed' } })}>
+        View installed from banner
+      </button>
+    );
+  }
+  render(
+    <MemoryRouter initialEntries={['/plugins']}>
+      <BannerTrigger />
+      <GhostPluginPage />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+  const card = await screen.findByRole('button', { name: detail.name });
+  fireEvent.click(card);
+  await waitFor(() => expect(loadDetail).toHaveBeenCalledTimes(1));
+
+  fireEvent.click(screen.getByRole('button', { name: 'View installed from banner' }));
+  await waitFor(() => expect(isPluginInstalledTabVisible()).toBe(true));
+
+  await act(async () => {
+    resolveDetail(detail);
+    await pendingDetail;
+  });
+  expect(isPluginInstalledTabVisible()).toBe(true);
+  expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.backToList' })).toBeNull();
+});
+
 describe('installed recent usage', () => {
   function setupRecentUsage(ids: string[]) {
     const installed: InstalledGhost[] = ['alpha', 'beta'].map(id => ({

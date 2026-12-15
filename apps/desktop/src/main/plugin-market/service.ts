@@ -1134,12 +1134,14 @@ export class PluginMarketService {
   >();
   private readonly automaticUpgradeConsentHolds = new Map<
     string,
-    { releaseKey: string; contentKey: string; ownerGeneration: number }
+    { releaseKey: string; contentKey: string; ownerGeneration: number; runtimeId?: string }
   >();
   private consentHoldsChangedListener: (() => void) | null = null;
   private attentionAvailabilityOwnerKey: string | null = null;
   private unavailableCustomSourceNames = new Set<string>();
   private serverCatalogUnavailable = false;
+  private attentionBusyHoldKeys = new Set<string>();
+  private attentionBusyTimer: ReturnType<typeof setInterval> | null = null;
   private idleUpgradeCoordinator: PluginIdleUpgradeCoordinator<PendingIdleUpgradeEntry> | null = null;
   private readonly deferredManualUpgrades = new Map<string, DeferredManualUpgradeEntry>();
   private readonly deferredManualUpgradeInFlight = new Map<string, DeferredManualUpgradeEntry>();
@@ -1209,6 +1211,7 @@ export class PluginMarketService {
 
   notifyIdleGlobalBusyActivity(): void {
     this.idleUpgradeCoordinator?.notifyGlobalBusyActivity();
+    this.reconcileAttentionBusyState(true);
   }
 
   notifyIdleSystemResume(): void {
@@ -1226,6 +1229,7 @@ export class PluginMarketService {
     if (this.idleUpgradeCoordinator && this.idleUpgradeCoordinator.pendingCount() > 0) {
       void this.idleUpgradeCoordinator.tick();
     }
+    this.reconcileAttentionBusyState(true);
   }
 
   setConsentHoldsChangedListener(listener: (() => void) | null): void {
@@ -1250,6 +1254,7 @@ export class PluginMarketService {
     this.attentionAvailabilityOwnerKey = null;
     this.unavailableCustomSourceNames.clear();
     this.serverCatalogUnavailable = false;
+    this.syncAttentionBusyWatcher();
     if (removed) this.consentHoldsChangedListener?.();
   }
 
@@ -1270,6 +1275,8 @@ export class PluginMarketService {
     this.idleUpgradeCoordinator?.dispose();
     this.idleUpgradeCoordinator = null;
     this.clearAllDeferredManualUpgrades();
+    this.clearAttentionBusyTimer();
+    this.attentionBusyHoldKeys.clear();
   }
 
   private deferredManualUpgradeKey(owner: ActiveAppSession, pluginId: string): string {
@@ -1538,6 +1545,7 @@ export class PluginMarketService {
       && held.ownerGeneration === ownerGeneration
     ) return true;
     this.automaticUpgradeConsentHolds.delete(retryKey);
+    this.syncAttentionBusyWatcher();
     this.consentHoldsChangedListener?.();
     return false;
   }
@@ -1547,19 +1555,28 @@ export class PluginMarketService {
     releaseKey: string,
     contentKey: string,
     ownerGeneration: number,
+    runtimeId?: string,
   ): void {
     const held = this.automaticUpgradeConsentHolds.get(retryKey);
     if (
       held?.releaseKey === releaseKey
       && held.contentKey === contentKey
       && held.ownerGeneration === ownerGeneration
+      && held.runtimeId === runtimeId
     ) return;
-    this.automaticUpgradeConsentHolds.set(retryKey, { releaseKey, contentKey, ownerGeneration });
+    this.automaticUpgradeConsentHolds.set(retryKey, {
+      releaseKey,
+      contentKey,
+      ownerGeneration,
+      ...(runtimeId ? { runtimeId } : {}),
+    });
+    this.syncAttentionBusyWatcher();
     this.consentHoldsChangedListener?.();
   }
 
   private clearAutomaticUpgradeConsentHold(retryKey: string): void {
     if (this.automaticUpgradeConsentHolds.delete(retryKey)) {
+      this.syncAttentionBusyWatcher();
       this.consentHoldsChangedListener?.();
     }
   }
@@ -1582,7 +1599,10 @@ export class PluginMarketService {
         }
       }
     }
-    if (removed) this.consentHoldsChangedListener?.();
+    if (removed) {
+      this.syncAttentionBusyWatcher();
+      this.consentHoldsChangedListener?.();
+    }
   }
 
   private clearAutomaticUpgradeConsentHoldsForCustomSource(owner: ActiveAppSession, marketName: string): void {
@@ -1602,7 +1622,55 @@ export class PluginMarketService {
     ) {
       changed = true;
     }
-    if (changed) this.consentHoldsChangedListener?.();
+    if (changed) {
+      this.syncAttentionBusyWatcher();
+      this.consentHoldsChangedListener?.();
+    }
+  }
+
+  private isAttentionHoldBusy(held: { runtimeId?: string }): boolean {
+    return Boolean(
+      this.ports.desktopEffects
+      && held.runtimeId
+      && isGhostBusyByRuntimeId(this.ports, held.runtimeId),
+    );
+  }
+
+  private clearAttentionBusyTimer(): void {
+    if (this.attentionBusyTimer === null) return;
+    clearInterval(this.attentionBusyTimer);
+    this.attentionBusyTimer = null;
+  }
+
+  private syncAttentionBusyWatcher(): void {
+    if (!this.ports.desktopEffects || this.automaticUpgradeConsentHolds.size === 0) {
+      this.clearAttentionBusyTimer();
+      this.attentionBusyHoldKeys.clear();
+      return;
+    }
+    this.reconcileAttentionBusyState(false);
+    if (this.attentionBusyTimer !== null) return;
+    const timer = setInterval(() => {
+      this.reconcileAttentionBusyState(true);
+    }, DEFERRED_MANUAL_UPGRADE_POLL_MS);
+    timer.unref?.();
+    this.attentionBusyTimer = timer;
+  }
+
+  private reconcileAttentionBusyState(notify: boolean): void {
+    if (!this.ports.desktopEffects || this.automaticUpgradeConsentHolds.size === 0) {
+      this.clearAttentionBusyTimer();
+      this.attentionBusyHoldKeys.clear();
+      return;
+    }
+    const nextBusy = new Set<string>();
+    for (const [key, held] of this.automaticUpgradeConsentHolds) {
+      if (this.isAttentionHoldBusy(held)) nextBusy.add(key);
+    }
+    const changed = nextBusy.size !== this.attentionBusyHoldKeys.size
+      || [...nextBusy].some((key) => !this.attentionBusyHoldKeys.has(key));
+    this.attentionBusyHoldKeys = nextBusy;
+    if (notify && changed) this.consentHoldsChangedListener?.();
   }
 
   private attentionOwnerKey(owner: ActiveAppSession): string {
@@ -1696,6 +1764,11 @@ export class PluginMarketService {
       if (source !== 'server' && source !== 'custom') continue;
       const scheduled = this.deferredManualUpgrades.get(this.deferredManualUpgradeKey(owner, pluginId));
       if (scheduled?.releaseId === held.releaseKey) continue;
+      if (this.isAttentionHoldBusy(held)) {
+        this.attentionBusyHoldKeys.add(key);
+        continue;
+      }
+      this.attentionBusyHoldKeys.delete(key);
       holds.push({ source, pluginId, releaseKey: held.releaseKey, contentKey: held.contentKey });
     }
     const sameAvailabilityOwner = this.attentionAvailabilityOwnerKey === this.attentionOwnerKey(owner);
@@ -1788,6 +1861,7 @@ export class PluginMarketService {
         }
       }
     }
+    if (pruned) this.syncAttentionBusyWatcher();
     if (sameCustom && sameServer && !pruned) return;
     this.consentHoldsChangedListener?.();
   }
@@ -6048,7 +6122,7 @@ export class PluginMarketService {
         return 'rate-limited';
       }
       if (isGhostInstallConsentRequiredError(error)) {
-        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, releaseKey, owner.generation);
+        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, releaseKey, owner.generation, runtimeId);
         const record = serverInstallation(ledger, summary);
         if (record?.byokManaged && acceptsByokBinding(this.ports, owner, summary, record.byokBindingId)) {
           const directory = readByokPluginDirectory();
@@ -6176,7 +6250,7 @@ export class PluginMarketService {
       return 'updated';
     } catch (error) {
       if (error instanceof CustomSourceSwitchConsentRequiredError) {
-        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey, owner.generation);
+        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey, owner.generation, runtimeId);
         this.idleUpgradeCoordinator?.resolve(retryKey);
         log.info('automatic custom Plugin update awaits user confirmation of a source change', {
           pluginId: projected.pluginId,
@@ -6186,7 +6260,7 @@ export class PluginMarketService {
         return 'skipped';
       }
       if (isGhostInstallConsentRequiredError(error)) {
-        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey, owner.generation);
+        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey, owner.generation, runtimeId);
         this.idleUpgradeCoordinator?.resolve(retryKey);
         log.info('automatic custom Plugin update awaits user confirmation of new permissions', {
           pluginId: projected.pluginId,

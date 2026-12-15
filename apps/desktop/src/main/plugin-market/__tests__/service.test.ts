@@ -8640,6 +8640,36 @@ describe('PluginMarketService install consent', () => {
     expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
   });
 
+  it('suppresses attention holds while the held plugin is busy and notifies on busy and idle transitions', async () => {
+    vi.useFakeTimers();
+    const { item, h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+    try {
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+      onConsentHoldsChanged.mockClear();
+      runtime.pendingCalls = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+
+      onConsentHoldsChanged.mockClear();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onConsentHoldsChanged).not.toHaveBeenCalled();
+
+      runtime.pendingCalls = false;
+      h.service.notifyPluginEngineIdle(item.ghostId);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+    } finally {
+      runtime.pendingCalls = false;
+      h.service.disposeIdleUpgradeGate();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps silent background updates when permissions do not grow', async () => {
     const { h } = upgradeFixture({});
 
