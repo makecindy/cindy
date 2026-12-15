@@ -15,6 +15,12 @@ const contactOutcome = <T extends HostIpcSchema>(value: T) => ({ type: 'oneOf', 
   object({ success, value }), object({ success: failure, code: text, retryAt }),
 ] }) as const;
 
+const optionalTime = { ...text, optional: true } as const;
+const deletionStatus = object({
+  status: { ...text, enum: ['pending', 'processing', 'completed', 'cancelled'] },
+  requestedAt: text, deleteAfter: text, processingAt: optionalTime, completedAt: optionalTime, cancelledAt: optionalTime,
+});
+
 const localRead = {
   contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer',
   nativeOnly: true, documentScope: 'connection', params: [],
@@ -23,6 +29,10 @@ const localWrite = { ...localRead, access: 'write' } as const;
 const handoffId = { type: 'string', maxLength: 64 } as const;
 
 export const WAVE4_ACCOUNT_SAFETY_IPC = [
+  { ...localWrite, channel: 'auth:account-deletion:clear-receipt', result: { type: 'void' } },
+  { ...localWrite, channel: 'auth:account-deletion:confirm', timeoutMs: 180_000,
+    params: [object({ challengeId: { ...text, nonBlank: true, maxLength: 256 }, code: { ...text, nonBlank: true, maxLength: 6 } })],
+    result: outcome(deletionStatus) },
   { ...localRead, channel: 'auth:account-deletion:get-availability', result: { type: 'oneOf', variants: [
     { type: 'object', properties: { success: { type: 'boolean', literal: true }, value: { type: 'object', properties: {
       available: { type: 'boolean' }, manualAppleRevocationRequired: { type: 'boolean' },
@@ -30,6 +40,7 @@ export const WAVE4_ACCOUNT_SAFETY_IPC = [
     } } } },
     { type: 'object', properties: { success: { type: 'boolean', literal: false }, code: { type: 'string' } } },
   ] } },
+  { ...localRead, channel: 'auth:account-deletion:get-status', result: outcome({ ...deletionStatus, nullable: true }) },
   { ...localWrite, channel: 'auth:account-deletion:request-challenge',
     result: outcome(object({ challengeId: text, 'channel': sendChannel, maskedTarget: text, expiresAt: text })) },
   { ...localWrite, channel: 'auth:contact-change:cancel', result: { type: 'void' } },

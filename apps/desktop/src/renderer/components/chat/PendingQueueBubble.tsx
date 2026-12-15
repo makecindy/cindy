@@ -1,8 +1,10 @@
+import { isAsyncQuestionReplyClientId } from '@cindy/maker-shared/interaction';
 import { buildQueueRowPresentation } from '@cindy/maker-shared/queue';
 import { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, CircleAlert, ListEnd, Merge, Pause, Pencil, Play, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { QueuedMessage, RemoteQueueDelivery } from '@/lib/makerChatStore';
+import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
@@ -86,6 +88,14 @@ function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryDelivery
   );
 }
 
+function pendingTaskLetterOrigin({ origin, chatMessage, clientId, remoteDelivery }: QueuedMessage) {
+  if (origin?.kind !== 'session' || origin.groupRequest || origin.groupThread || origin.pluginReply) return;
+  if (chatMessage.sourcePlugin || chatMessage.sourceGroup || chatMessage.hookSource) return;
+  if (remoteDelivery || chatMessage.blockedByGhost || chatMessage.askUserStatus === 'pending') return;
+  if (isAsyncQuestionReplyClientId(clientId)) return;
+  return toMessageAutomationOrigin(origin);
+}
+
 export function PendingQueueBubble({
   pluginUi,
   entry,
@@ -153,6 +163,10 @@ export function PendingQueueBubble({
   useEffect(() => {
     if (menuDisabled) setOpen(false);
   }, [menuDisabled]);
+  const letterOrigin = simplifiedBotConversation && presentation.isSession
+    && !presentation.isSyntheticTrigger && !editing && !retainedUnsent
+    ? pendingTaskLetterOrigin(entry)
+    : undefined;
   const senderLabel =
     presentation.senderLabel ??
     (presentation.isSession
@@ -311,7 +325,7 @@ export function PendingQueueBubble({
           </Tip>
         </div>
       )}
-      {senderLabel && (
+      {senderLabel && !letterOrigin && (
         <div className="mb-1 text-right text-12 text-[var(--text-secondary)]">{senderLabel}</div>
       )}
       <UserMessage
@@ -326,6 +340,7 @@ export function PendingQueueBubble({
             }
           : {})}
         content={body}
+        automationOrigin={letterOrigin ?? entry.chatMessage.automationOrigin}
         sessionId={sessionId}
         workingDir={entry.createOpts.workingDir ?? ''}
         sourceDevice={entry.sourceDevice ?? entry.chatMessage.sourceDevice}

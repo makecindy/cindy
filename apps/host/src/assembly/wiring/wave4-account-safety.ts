@@ -1,4 +1,4 @@
-import { CindyAuthClient } from '@cindy/auth-client';
+import { AuthApiError, CindyAuthClient } from '@cindy/auth-client';
 import { lifecycleFailureCode } from '../../../../desktop/src/main/accountLifecycleMutationCore.js';
 import { contactChangeTypeForRealm, readLifecycleContactSession } from '../../../../desktop/src/main/accountLifecycleReadCore.js';
 import { AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, AUTH_ACCOUNT_VAULT_KEY } from '../../../../desktop/src/main/authCredentialKeys.js';
@@ -44,7 +44,15 @@ export function wireWave4AccountSafety(ports: Wave4AccountSafetyServices) {
   }
 
   function accountSafetyOperation(request: HostIpcHandlerContext, name: AccountSafetyOperation) {
-    return ports.captureWave4(request)?.operation('accountMarket', name) ?? retired();
+    const invoke = ports.captureWave4(request)?.operation('accountMarket', name) ?? retired();
+    if (name !== 'auth:account-deletion:request-challenge' && name !== 'auth:account-deletion:confirm') return invoke;
+    return async (args: readonly unknown[]) => {
+      try { return await invoke(args); }
+      catch (error) {
+        if (error instanceof AuthApiError && error.code === 'ACCOUNT_DELETION_BUSY') return { success: false, code: error.code };
+        throw error;
+      }
+    };
   }
 
   return { accountSafetyOperation, accountSafetyReads: {

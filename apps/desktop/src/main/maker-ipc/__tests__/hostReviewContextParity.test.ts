@@ -39,12 +39,12 @@ function leadReviewFixture(launcher: 'desktop' | 'host' = 'desktop') {
   const owner: CurrentDbClientSnapshot = {
     client: createDbClientForHandle({ db, drizzle: drizzle(db) }), userId: 'fixture-owner', clientEpoch: 1,
   };
-  const runtime = { owner, turn: 1, permission: 1, plan: 1, mode: 'auto' as 'auto' | 'default' };
+  const runtime = { owner, turn: 1, permission: 1, plan: 1, planEnabled: false, mode: 'auto' as 'auto' | 'default' };
   const session = {
     instanceId: 'fixture-worker', remoteHostId: null, agentDeviceId: null,
     isTurnRunning: () => true, getTurnGeneration: () => runtime.turn,
     get stablePermissionModeState() { return { mode: runtime.mode, generation: runtime.permission }; },
-    get stablePlanModeState() { return { enabled: false, generation: runtime.plan }; },
+    get stablePlanModeState() { return { enabled: runtime.planEnabled, generation: runtime.plan }; },
   };
   const drain = vi.fn(async (_leadId: string) => {});
   const reviewOrcaLead = createOrcaLeadReviewContext({
@@ -114,6 +114,21 @@ describe('local Orca Lead authorization', () => {
       expect(fixture.reviewer).toHaveBeenCalledTimes(1);
       expect(fixture.drain).toHaveBeenLastCalledWith('lead');
     }
+  });
+
+  it.each(['desktop', 'host'] as const)('keeps delegated auto-review active for a plan-mode %s Worker and rechecks plan changes', async launcher => {
+    const fixture = leadReviewFixture(launcher);
+    fixture.runtime.planEnabled = true;
+    expect((await fixture.review(fixture.request)).verdict).toBe('allow');
+    expect(fixture.reviewer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userIntent: fixture.intent }));
+    const initial = await fixture.prepare(fixture.request);
+    expect(initial.orcaLeadAuthorization).toBeDefined();
+    fixture.runtime.plan = 2;
+    const nextGeneration = await fixture.prepare(fixture.request);
+    expect(nextGeneration.orcaLeadAuthorization?.revision).not.toBe(initial.orcaLeadAuthorization?.revision);
+    fixture.runtime.planEnabled = false;
+    const planOff = await fixture.prepare(fixture.request);
+    expect(planOff.orcaLeadAuthorization?.revision).not.toBe(nextGeneration.orcaLeadAuthorization?.revision);
   });
 
   it('drains the Lead before the first verdict and does not revive a running Worker grant after rewind', async () => {

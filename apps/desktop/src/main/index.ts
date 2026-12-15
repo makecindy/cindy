@@ -21,9 +21,11 @@ import { configureProjectionBoundaryPassive } from './authBoundaryQuarantine.js'
 import { beginDesktopDevInstance, type DesktopDevMode } from './devStartupStatus.js';
 import { enterLegacyWriter, isHostProfileAdopted, AdmissionError } from '@cindy/maker-core/handover-gate';
 import { attachAdoptedDesktop, authenticatedClientSingleton } from './host-cutover-launch.js';
+import originalFs from 'original-fs';
+import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop } from './profileHandoverLauncher.js';
 import { recoveryMessage, resolveRestart } from './profileHandoverRecovery.js';
-import { linuxCutoverPaths, linuxDesktopTarget } from './linuxCutoverBinding.js';
+import { linuxDesktopLaunchPaths, linuxDesktopTarget, type LinuxPaths } from './linuxCutoverBinding.js';
 import { launchDesktop } from './desktopStartupLifecycle.js';
 import { createMainI18n } from './i18n.js';
 import { desktopRuntimeKind } from './hostDelegationEnv.js';
@@ -33,6 +35,7 @@ import { configureIsolatedDevDeviceName } from './device-link/deviceName.js';
 import { isUnusedProfileDir, seedNewProfileDeviceLinkSettings } from './device-link/newProfileDefaults.js';
 import { configureLinuxPasswordStore } from './linuxPasswordStore.js';
 import { configureGpuRenderingPolicy } from './gpuRenderingPolicy.js';
+import { registerGpuCompositingBroadcast } from './gpuCompositingBroadcast.js';
 import { recognizeLinuxDebDesktopName } from './linuxDesktopName.js';
 import { recognizeLinuxUserInstallation, linuxUserDesktopName } from './linuxInstallation.js';
 import { bufferCindyVersionOpenEvents, prepareCindyVersionStartup, dispatchCindyVersionStartup } from './cindy-make/versionStartup.js';
@@ -64,6 +67,7 @@ if (isPackagedNativeAbiSmoke()) {
 }
 
 async function startDesktop(): Promise<void> {
+  registerGpuCompositingBroadcast();
   const instanceConfig = initializeInstanceConfig();
   if (instanceConfig) {
     app.commandLine.appendSwitch('disable-dev-shm-usage');
@@ -111,21 +115,28 @@ async function startDesktop(): Promise<void> {
   });
   app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
   const source = app.getPath('userData');
-  const linuxPaths = app.isPackaged && !instanceConfig && process.platform === 'linux'
-    ? linuxCutoverPaths(app.getPath('appData'), CURRENT_CINDY_REGION) : undefined;
+  let linuxPaths: LinuxPaths | undefined;
   let earlyGpuPolicy: ReturnType<typeof configureGpu> | undefined;
   try {
     const resetId = process.argv.find(value => value.startsWith('--reset-host-handover='))?.slice('--reset-host-handover='.length);
     let managedAttach = false;
-    if (app.isPackaged && !instanceConfig && process.env.CINDY_MANAGED_HANDOVER === '1' &&
-        resetId === undefined && CURRENT_CINDY_REGION !== 'dev' && !process.env.CINDY_HOST_API) {
-      const result = process.argv.find(arg => arg.startsWith('--profile-handover-result='))?.slice('--profile-handover-result='.length);
-      if (result || !unusedProfileDirAtLaunch) {
-        const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
-          appData: app.getPath('appData'), platform: process.platform }, process.resourcesPath, result);
-        if (route === 'coordinate') exit(0);
-        managedAttach = route === 'attach';
-      }
+    const result = process.argv.find(arg => arg.startsWith('--profile-handover-result='))?.slice('--profile-handover-result='.length);
+    if (app.isPackaged && !instanceConfig && process.platform === 'linux') {
+      linuxPaths = linuxDesktopLaunchPaths(app.getPath('appData'), CURRENT_CINDY_REGION, {
+        resetId, result, handover: process.argv.includes('--handover-to-host'),
+      });
+    }
+    const pin = typeof __CINDY_MANAGED_RELEASE__ === 'undefined' ? null : __CINDY_MANAGED_RELEASE__;
+    const verify = coldStartVerifier(originalFs, pin, {
+      platform: process.platform, arch: process.arch, region: CURRENT_CINDY_REGION, version: app.getVersion(),
+      resources: process.resourcesPath, executable: process.execPath, packaged: app.isPackaged, custom: !!instanceConfig,
+      reset: resetId !== undefined, api: !!process.env.CINDY_HOST_API, unused: !!unusedProfileDirAtLaunch, result,
+    });
+    if (verify && CURRENT_CINDY_REGION !== 'dev') {
+      const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
+        appData: app.getPath('appData'), platform: process.platform }, process.resourcesPath, verify, result);
+      if (route === 'coordinate') exit(0);
+      managedAttach = route === 'attach';
     }
     const linuxTarget = linuxPaths && linuxDesktopTarget(linuxPaths, source, resetId);
     if (managedAttach && !isHostProfileAdopted(linuxTarget ?? source)) throw new AdmissionError('HANDOVER_UNVERIFIED');
