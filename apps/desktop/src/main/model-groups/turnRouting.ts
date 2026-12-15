@@ -383,7 +383,7 @@ export async function evaluateModelGroupBeforeSend(
   };
 
   const alignment = bindingActive ? storedBinding.alignment : undefined;
-  if (alignment && !turn.autoResume && !turn.forceCurrentUnavailable) {
+  if (alignment && !turn.autoResume && !turn.forceCurrentUnavailable && !nativeAccountMismatch) {
     const index = route.candidates.findIndex(candidate => modelGroupCandidateKey(candidate) === alignment.targetKey);
     const candidate = route.candidates[index];
     const fact = facts[index];
@@ -415,12 +415,12 @@ export async function evaluateModelGroupBeforeSend(
   const isEnabledLocalPeer = (candidate: ModelGroupCandidate) => !!mergedRow
     && candidate.via?.key === mergedRow && !candidate.off && !candidate.agentDeviceId;
   const closedMemberWithPeers = closedLocalSource && route.candidates.some(isEnabledLocalPeer);
-  if (closedLocalSource && !closedMemberWithPeers && !currentBelowReserve && !turn.forceCurrentUnavailable && !(turn.hasImages && currentFact?.acceptsImage === false)
+  if (closedLocalSource && !closedMemberWithPeers && !currentBelowReserve && !turn.forceCurrentUnavailable && !nativeAccountMismatch && !(turn.hasImages && currentFact?.acceptsImage === false)
     && currentFact && (modelGroupCandidateHasQuota({ ...currentCandidate, off: false }, currentFact, now)
       || (currentFact.available && currentCandidate.allowCredits && currentFact.credits))) {
     return { action: 'keep', reason: 'current-optimal' };
   }
-  if (disabledInAutoRoute || closedLocalSource) {
+  if (!nativeAccountMismatch && (disabledInAutoRoute || closedLocalSource)) {
     const eligibleFacts = facts.map((fact, idx): ModelGroupCandidateFacts => {
       const key = modelGroupCandidateKey(route.candidates[idx]);
       const eligible = key !== currentKey && !excludedCandidateKeys?.has(key);
@@ -482,14 +482,14 @@ export async function evaluateModelGroupBeforeSend(
       : 'cache-expired';
   let picked: ReturnType<typeof pickModelGroupCandidate> | null = null;
   if (cause !== 'cache-expired') {
-    const sameExhaustedSource = cause === 'preflight-unavailable' && isLimitedInTrace(currentTrace)
+    const sameExhaustedSource = cause === 'preflight-unavailable' && (isLimitedInTrace(currentTrace) || nativeAccountMismatch)
       ? (c: ModelGroupCandidate) => c.providerId === current.providerId
         && (c.agentDeviceId || undefined) === currentLocation
         && (!currentAccountId || !c.accountId || c.accountId === currentAccountId)
       : () => false;
     const eligible = makeFilteredRoute((c, idx) => {
       const key = modelGroupCandidateKey(c);
-      const hasCandidateQuota = currentBelowReserve && !turn.forceCurrentUnavailable
+      const hasCandidateQuota = currentBelowReserve && !turn.forceCurrentUnavailable && !nativeAccountMismatch
         && modelGroupHeadroom(facts[idx]?.windows ?? null, now) !== null;
       return key !== currentKey && !excludedCandidateKeys?.has(key) && (!sameExhaustedSource(c) || hasCandidateQuota)
         && (cause !== 'image-input' || facts[idx]?.acceptsImage === true);
