@@ -1,3 +1,10 @@
+import path from 'node:path';
+import { HOOK_CONTROL_EVENT } from '../../../../desktop/src/shared/hookControlIpc.js';
+import { isCompanionShadowed } from '../../../../desktop/src/main/companion-cloud/homes.js';
+import { getSessionRowSnapshot } from '../../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { getSessionProvider } from '../../../../desktop/src/main/maker-host/session-provider-store.js';
+import type { ImServices } from './im.js';
+import type { HostAuxiliaryModels } from '../../agent/auxiliary-models.js';
 import { homedir, tmpdir } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { loadCatalogWithSource } from '@cindy/model-providers';
@@ -20,7 +27,7 @@ import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import type { createHostDeviceLink } from '../../device-link.js';
 import type { createHostPluginGateway } from '../../plugins/gateway.js';
-import type { BatchOnePorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
+import type { BatchOnePorts, BatchTwoPorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
 import type { createHostConfirmations } from '../../host-confirmations.js';
@@ -526,5 +533,98 @@ export function batchOneSources(s: BatchSource, source: {
         };
       },
     } : undefined,
+  };
+}
+
+export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, source: {
+  current(): boolean;
+  credentials: BatchTwoPorts['credentials'];
+  config: NonNullable<ReturnType<BatchTwoPorts['scripts']['model']>>['providerConfig'];
+  plugins: BatchTwoPorts['plugins'];
+  appPath: string;
+  auxiliary: HostAuxiliaryModels;
+  members: BatchTwoPorts['members'];
+  listCompanionDevices: BatchTwoPorts['setup']['listCompanionDevices'];
+}): BatchTwoPorts {
+  const { agentGraph: graph, inputQueue: queue, telegram, currentDeviceId: device, plugins, profileDir } = s;
+  const check = () => {
+    if (!source.current() || s.agentGraph !== graph || s.inputQueue !== queue) missing();
+  };
+  const publish = (event: Record<string, unknown>) => {
+    check();
+    s.eventHub.publish({ ...event, ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
+  };
+  const getMaker = () => { check(); return graph?.maker ?? missing(); };
+  const model = graph && { userDataDir: profileDir, getMaker, providerConfig: source.config,
+    gateway: s.currentGateway(), auxiliary: source.auxiliary, logger: s.hostLog };
+  const busy = (id: string) => queue.isTurnRunning(id) || queue.hasPendingQueuedWork(id)
+    || !!getMaker().getSession(id)?.isTurnRunning();
+  const engine: ReturnType<BatchTwoPorts['engine']> = graph && {
+    getMaker,
+    assertWritable(session) {
+      check();
+      s.taskWriteAdmission.assertWritable();
+      if (busy(session.id) || getMaker().getSession(session.id) !== session) missing();
+    },
+    drain: () => queue.drainHistories(),
+    async publish(session, ids, deliver) {
+      deliver();
+      if (ids.length) publish({ type: 'message_deleted', sessionId: session.id, clientId: ids[0], clientIds: ids });
+    },
+  };
+  function original() {
+    check();
+    if (!telegram || s.telegram !== telegram) missing();
+    return telegram;
+  }
+  return {
+    device() { check(); return s.currentDeviceId === device ? device : null; },
+    captureDeviceAuthority: (peer, access, authorize) => s.captureDeviceAuthority(peer, access, authorize),
+    members: source.members,
+    records: { busy, publish: (sessionId, patch) => publish({ type: 'session_changed', sessionId, patch }) },
+    credentials: source.credentials, publish,
+    android: { getPath: name => name === 'temp' ? tmpdir() : homedir(), probe: null,
+      getAppPath: () => source.appPath,
+      resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
+      outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
+    setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
+    plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
+    engine: () => { check(); return engine; },
+    scripts: {
+      model: () => { check(); return model; },
+      resolveSessionWorkDir: async id => (await getSessionRowSnapshot(id))?.workingDir ?? undefined,
+      getSessionProvider, listProviders: async () => (await s.listProviders({ gateway: s.currentGateway(), ownerId: s.runtime.owner })).providers,
+      fallbackDir: () => path.join(profileDir, 'schedule-hooks'), pluginSkillProjection: () => s.pluginSkillProjection,
+    },
+    outbound: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize),
+    official: { isCompanionShadowed, publish: payload =>
+      publish({ type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED, payload }) },
+    assertImOwner: original, listAdoptable: () => original().listAdoptable(),
+    async personal(name, payload, grant) {
+      const runtime = original();
+      const scope = { nativeClient: true, assertWritable() { grant.assertBeforeCommit(); original(); },
+        assertDelivery() { grant.assertCurrent(); original(); } };
+      scope.assertWritable();
+      grant.signal.throwIfAborted();
+      const data = (payload ?? {}) as Record<string, unknown>;
+      const connect = { action: 'connect', token: data.token, ownerUserId: data.ownerUserId };
+      async function control() {
+        switch (name) {
+          case 'telegramBot:set-config': return runtime.control(connect, scope);
+          case 'telegramBot:set-online':
+            if (typeof data.online !== 'boolean') throwIpcError('INVALID_PARAMS', 'Online flag required');
+            return runtime.control({ action: data.online ? 'online' : 'offline' }, scope);
+          case 'telegramBot:disconnect': return runtime.control({ action: 'remove' }, scope);
+          case 'feishuBot:clear': return runtime.feishuControl({ action: 'remove' }, scope);
+          case 'discordBot:set-config': return runtime.discordControl(connect, scope);
+          case 'discordBot:disconnect': return runtime.discordControl({ action: 'remove' }, scope);
+          case 'discordBot:reconnect': return runtime.discordControl({ action: 'reconnect' }, scope);
+          default: return missing();
+        }
+      }
+      const result = await control();
+      scope.assertDelivery();
+      return result;
+    },
   };
 }

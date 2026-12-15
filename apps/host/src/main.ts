@@ -235,7 +235,8 @@ import { createMaintenanceServices, type ReceiverPorts } from './assembly/mainte
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
 import { createWave4RuntimeOwners } from './agent/wave4/runtimeOwners.js';
-import { batchAccount, batchOneSources, createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
+import { createWave4Wiring } from './assembly/wave4-wiring.js';
+import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
 import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
@@ -2423,10 +2424,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     && modelAccess === originalModelAccess;
   completeWave4Startup({
     current: wave4Current,
-    batch: batchOneSources(hostWiringServices, {
-      current: wave4Current, account: wave4Account(credentials), modelAccess: originalModelAccess, config: providerConfig,
+    ...wave4Wiring.startupSources({
+      current: wave4Current, credentials, modelAccess: originalModelAccess, config: providerConfig,
       modelGroups: hostModelGroups, fallback: runtimeSelection.maybeApplySessionRuntimeFallback,
       observeControl: runtimeSelection.broadcastBindingProjection, invalidateBot: publishCompanionProfileChanged,
+      auxiliary: hostAuxiliaryModels, members: { ...sessionDirectoryPorts, getOrca: () => orca },
+      drizzleDir: layout.drizzleDir, plugins: () => plugins, deviceLink: () => deviceLink,
     }),
     rotate(scope) {
       const assertBeforeCommit = () => {
@@ -3743,24 +3746,24 @@ const suspendDeletion: DeletionRetirement['suspend'] = original => {
     },
   };
 };
-function wave4Account(store: Awaited<ReturnType<typeof createCredentialStore>>) {
-  const inputs = batchAccount(hostWiringServices, store, () => currentDeviceId ?? getOrCreateHostDeviceId(profileDir), {
-    withRefreshFlight(_original, renew) {
-      if (!authRefreshFlight) authRefreshFlight = renew().finally(() => { authRefreshFlight = null; });
-      return authRefreshFlight;
-    },
-    publishAccessToken(_original, token) { currentSessionToken = token; },
-    profile: { dispatchProjection: () => hostProfile.dispatchProjection(),
-      publish: (original, me, sequence) => adoptAuthenticatedAccount({
-        ...mapMembershipToAuthUser(me.membership, me.passportId), orgSlug: accountUser?.orgSlug ?? null,
-      }, sequence, original.realm, 'auth') },
-  });
-  return { ...inputs, deletion: { store, suspend: suspendDeletion, busy: () => accountSwitcher.isBusy(),
-    handoff: () => withNativeSkillHandoff(() => {}) } };
-}
+const wave4Wiring = createWave4Wiring(() => hostWiringServices, {
+  currentDeviceId: () => currentDeviceId,
+  keyringApplication: () => process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+  withRefreshFlight(_original, renew) {
+    if (!authRefreshFlight) authRefreshFlight = renew().finally(() => { authRefreshFlight = null; });
+    return authRefreshFlight;
+  },
+  publishAccessToken(_original, token) { currentSessionToken = token; },
+  profile: {
+    dispatchProjection: () => hostProfile.dispatchProjection(),
+    publish: (original, me, sequence) => adoptAuthenticatedAccount({
+      ...mapMembershipToAuthUser(me.membership, me.passportId), orgSlug: accountUser?.orgSlug ?? null,
+    }, sequence, original.realm, 'auth'),
+  },
+  deletion: { suspend: suspendDeletion, busy: () => accountSwitcher.isBusy(), handoff: () => withNativeSkillHandoff(() => {}) },
+});
 const wave4 = createWave4RuntimeOwners({
-  signedOut: async () => wave4Account(await createCredentialStore({ userDataDir: profileDir,
-    keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined })),
+  signedOut: wave4Wiring.signedOut,
   ...taskWriteAdmission, profileDir, instanceId,
   admission: () => profileOccupancy.admission,
   heldReason: hostWriteRefusal,
