@@ -114,3 +114,14 @@ it('stops when the capture window is gone', async () => {
   expect(failed).toHaveBeenCalledTimes(1);
   expect(native.close).toHaveBeenCalledTimes(1);
 });
+
+it('closes a session opened after stop without reviving the capture loop', async () => {
+  const native = session([]);
+  const capture = new WindowsGpuCapture({ open: async () => native, deliver: vi.fn() });
+  const opening = capture.start(target(), { x: 0, y: 0 }, 0, vi.fn());
+  capture.stop();
+  await expect(opening).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
+  expect(native.close).toHaveBeenCalledOnce();
+  expect(native.next).not.toHaveBeenCalled();
+  expect(capture.active).toBe(false);
+});

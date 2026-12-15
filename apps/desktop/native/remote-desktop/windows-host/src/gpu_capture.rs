@@ -895,6 +895,28 @@ impl Session {
     }
 }
 
+fn read_session<T, R>(
+    session: &Mutex<Option<T>>,
+    closed: &AtomicBool,
+    read: impl FnOnce(&mut T) -> napi::Result<R>,
+) -> napi::Result<R> {
+    let mut guard = session.lock().map_err(|e| failure("lock", e))?;
+    if closed.load(Ordering::SeqCst) {
+        guard.take();
+        return Err(failure("closed", "closed"));
+    }
+    let result = read(guard.as_mut().ok_or_else(|| failure("closed", "closed"))?);
+    if result.is_err() {
+        guard.take();
+    }
+    drop(guard);
+    if closed.load(Ordering::SeqCst) {
+        session.lock().map_err(|e| failure("lock", e))?.take();
+        return Err(failure("closed", "closed"));
+    }
+    result
+}
+
 #[napi]
 pub struct GpuCapture {
     session: Arc<Mutex<Option<Session>>>,
@@ -932,16 +954,7 @@ impl GpuCapture {
         let closed = self.closed.clone();
         let (width, height) = (self.info.width, self.info.height);
         tokio::task::spawn_blocking(move || {
-            let mut guard = session.lock().map_err(|e| failure("lock", e))?;
-            if closed.load(Ordering::SeqCst) {
-                guard.take();
-                return Err(failure("closed", "closed"));
-            }
-            let session = guard.as_mut().ok_or_else(|| failure("closed", "closed"))?;
-            let result = session.next(timeout_ms, &busy);
-            if result.is_err() {
-                guard.take();
-            }
+            let result = read_session(&session, &closed, |active| active.next(timeout_ms, &busy));
             result.map(|frame| {
                 frame.map(|frame| GpuCaptureFrame {
                     width,
@@ -973,6 +986,19 @@ impl GpuCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_during_read_releases_session_without_another_poll() {
+        let session = Mutex::new(Some(42));
+        let closed = AtomicBool::new(false);
+        let result = read_session(&session, &closed, |_| {
+            closed.store(true, Ordering::SeqCst);
+            assert!(session.try_lock().is_err());
+            Ok(1)
+        });
+        assert!(result.is_err());
+        assert!(session.lock().unwrap().is_none());
+    }
 
     fn pointer(kind: u32, width: u32, height: u32, pitch: u32, shape: Vec<u8>) -> Pointer {
         Pointer {

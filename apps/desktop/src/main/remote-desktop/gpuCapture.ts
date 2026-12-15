@@ -54,6 +54,7 @@ async function deliverSharedTexture(
 
 export class WindowsGpuCapture {
   private run: GpuCaptureRun | null = null;
+  private generation = 0;
 
   constructor(
     private readonly dependencies: GpuCaptureDependencies = {
@@ -73,7 +74,12 @@ export class WindowsGpuCapture {
     failed: () => void,
   ): Promise<void> {
     this.stop();
+    const generation = this.generation;
     const session = await this.dependencies.open({ x: point.x, y: point.y, maxEdge });
+    if (generation !== this.generation) {
+      session.close();
+      throw new Error('DESKTOP_VIDEO_STOPPED');
+    }
     const run: GpuCaptureRun = { session, target, stopped: false };
     this.run = run;
     void this.pump(run).catch((error: unknown) => {
@@ -85,6 +91,7 @@ export class WindowsGpuCapture {
   }
 
   stop(): void {
+    this.generation++;
     const run = this.run;
     this.run = null;
     if (!run) return;
