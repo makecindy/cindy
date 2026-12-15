@@ -281,6 +281,55 @@ it("navigates a submenu, returns through its back row, dismisses and resets the 
   click("Open");
   expect(container.textContent).not.toContain("Nested");
 });
+it("returns to the surviving filter group when an open source submenu disappears", () => {
+  const choose = vi.fn();
+  const render = (includeSource: boolean) => act(() => root.render(
+    <AnchoredPullDownMenu onAction={choose} actions={[{
+      id: "filter", title: "Filters", subactions: [
+        ...(includeSource ? [{ id: "source", title: "Source", subactions: [
+          { id: "old", title: "Old source", state: "on" as const, keepPresented: true },
+        ] }] : []),
+        { id: "projects", title: "Projects", subactions: [{ id: "work", title: "Work" }] },
+      ],
+    }]}>
+      <span>Display</span>
+    </AnchoredPullDownMenu>,
+  ));
+  render(true);
+  click("Display");
+  click("Filters›");
+  click("Source›");
+  click("Old source✓");
+  render(false);
+  expect(container.textContent).toContain("‹ Filters");
+  render(true);
+  expect(container.textContent).not.toContain("Old source");
+  click("Projects›");
+  click("Work");
+  expect(choose.mock.calls).toEqual([["old"], ["work"]]);
+});
+
+it("allows new navigation when a sidebar refresh drops the entire active group", () => {
+  const choose = vi.fn();
+  const render = (inbox: boolean) => act(() => root.render(
+    <AnchoredPullDownMenu onAction={choose} actions={[
+      ...(inbox ? [] : [{ id: "sort", title: "Sort", subactions: [{ id: "time", title: "Time" }] }]),
+      { id: "view", title: "View", subactions: [{ id: "list", title: "List" }] },
+    ]}>
+      <span>Display</span>
+    </AnchoredPullDownMenu>,
+  ));
+  render(false);
+  click("Display");
+  click("Sort›");
+  render(false);
+  expect(container.textContent).toContain("‹ Sort");
+  render(true);
+  click("View›");
+  click("List");
+  expect(choose).toHaveBeenCalledExactlyOnceWith("list");
+});
+
 it.each(["light", "dark"])(
   "uses the %s app appearance for the popup",
   (mode) => {
