@@ -408,6 +408,7 @@ function createQueueHarness(opts: {
     },
     async acceptRaw(permissions = { permissionMode: 'ask', planMode: false }) {
       const request = enqueueCalls.at(-1);
+      request?.onQueuedPermissions?.(permissions);
       try { await request?.onPreparing?.(); }
       catch (error) { request?.onPreparationFailed?.(error); return; }
       await enqueueCalls.at(-1)?.onAccepted(permissions);
@@ -5765,6 +5766,191 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
 });
 
 describe('queued one-shot explicit cross-harness and cross-device model selection', () => {
+  it.each(['unchanged', 'target-replaced', 'target-replaced-during-read', 'target-permission-changed',
+    'permission-changed-during-switch', 'mapped', 'cold', 'cold-replaced'] as const)(
+    'dispatches the first queued ACP prompt only to the authorized target after a Pi plan turn: %s', async change => {
+      let running = false;
+      let armed = true;
+      let settle!: () => void;
+      const terminal = new Promise<void>(resolve => { settle = resolve; });
+      let finish!: () => void;
+      const closed = new Promise<void>(resolve => { finish = resolve; });
+      const pi = new RealSession({
+        id: SESSION_ID, agentKind: 'pi', workDir: '.', permissionMode: 'auto', turnStallMs: 0,
+        logger: { ...createLogger(), child() { return this; } } as never,
+        capabilities: { planMode: { supported: true } } as never,
+        handle: {
+          model: 'pi-model', setInteractionResolver() {}, getPlanMode: () => armed,
+          getExecutionPlanMode: () => true, isTurnRunning: () => running,
+          send: async () => { armed = false; running = true; },
+          async *events() {
+            yield { source: 'pi', type: 'plan_mode_changed', data: { enabled: false } };
+            await terminal;
+            running = false;
+            yield { source: 'pi', type: 'done', data: { status: 'completed' } };
+            await closed;
+          },
+          close: async () => finish(),
+        } as never,
+      });
+      let sent!: () => void;
+      const dispatch = new Promise<void>(resolve => { sent = resolve; });
+      const acp = createSessionHarness(async () => ({ accepted: true }));
+      Object.assign(acp.session, { agentKind: 'acp', model: 'e2e-fast', stablePermissionModeState: { mode: 'auto', generation: 0 } });
+      const saved = { permissionMode: 'auto', planModeEnabled: true };
+      pi.onEvent(event => {
+        if (event.type === 'plan_mode_changed') saved.planModeEnabled = pi.getPlanMode()!;
+      });
+      await pi.send('plan only', { planMode: true });
+      await vi.waitFor(() => expect(saved.planModeEnabled).toBe(false));
+      mocks.getSessionFsSnapshot.mockResolvedValue(saved);
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'pi', model: pi.model, ...saved });
+      const preparations = new Map<string, SchedulerQueuedPreparation>();
+      const watchers = new Map<string, SchedulerQueuedPromptObserver>();
+      const accepted = createQueuedAcceptedCallbacks();
+      const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
+        sendToAgent: async (id, text, _opts, sendOpts) => {
+          const clientId = sendOpts.persistUserMessage!.clientId;
+          await runSchedulerQueuedPreparation(clientId, preparations, () => watchers.delete(clientId));
+          if (change === 'cold' || change === 'cold-replaced') {
+            harness.replaceLiveSession(acp.session);
+            const current = change === 'cold' ? acp.session : { ...acp.session } as Session;
+            if (current !== acp.session) harness.replaceLiveSession(current);
+            vi.mocked(harness.maker.getSession).mockReturnValue(current);
+          }
+          if (change === 'target-replaced') harness.replaceLiveSession({ ...acp.session } as Session);
+          if (change === 'target-permission-changed') {
+            saved.permissionMode = 'bypassPermissions';
+            Object.assign(acp.session, { stablePermissionModeState: { mode: saved.permissionMode, generation: 1 } });
+          }
+          await sendOpts.persistUserMessage!.onPersisted?.();
+          const content = typeof text === 'string' ? text : text.content;
+          if (typeof content !== 'string') throw new Error('Expected a text-only schedule');
+          await harness.maker.getSession(id)!.send(content, { origin: sendOpts.origin });
+          const result = { kind: 'session-dispatch', source: 'test', dispatched: true } as const;
+          await accepted.settle(id, sendOpts, result);
+          return result;
+        },
+        onAcceptedQueuedMessage: async (id, item) => { await accepted.run(id, item); },
+        onDispatchedUserTurn: () => sent(),
+        steerToAgent: async () => {}, abortSession: async () => {}, isTurnRunning: () => pi.isTurnRunning(),
+        hasPendingInteraction: () => false, getAgentKind: () => 'pi',
+        getSdkSessionId: async () => 'sdk-1', emitProjection: () => {},
+      });
+      const bridge = createSchedulerQueueBridge({
+        coordinator, isSessionBusy: () => pi.isTurnRunning(), getSessionMeta: async () => ({ id: SESSION_ID }),
+        getSessionRowSnapshot: mocks.getSessionRowSnapshot, createId: () => 'pi-to-acp', preparations,
+        discardWatchers: watchers, discardAcceptedCallback: accepted.discard,
+        enqueue: async req => {
+          const permissions = { permissionMode: 'auto' as const, planMode: req.inheritTargetPlanMode && saved.planModeEnabled };
+          req.onQueuedPermissions?.(permissions);
+          accepted.register(req.clientId, () => req.onAccepted(permissions), req.onAcceptedRollback);
+          coordinator.enqueue(req.targetSessionId, {
+            clientId: req.clientId, text: req.message, persistedContent: req.persistedContent, origin: req.origin,
+            model: pi.model, effort: '', permissionMode: 'auto', workingDir: '.',
+            createOpts: { agentKind: 'pi', model: pi.model, workingDir: '.', ...permissions,
+              userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+            chatMessage: { clientId: req.clientId, role: 'user', content: req.persistedContent, createdAt: new Date().toISOString() },
+          });
+        },
+      });
+      const apply = vi.fn<NonNullable<MakerScheduleRunnerDeps['applyQueuedModelSelection']>>(async (_id, selection) => {
+        if (change === 'cold' || change === 'cold-replaced') vi.mocked(harness.maker.getSession).mockReturnValue(undefined);
+        else harness.replaceLiveSession(acp.session);
+        if (change === 'permission-changed-during-switch' || change === 'mapped') {
+          saved.permissionMode = change === 'mapped' ? 'ask' : 'bypassPermissions';
+          Object.assign(acp.session, { stablePermissionModeState: { mode: saved.permissionMode, generation: 1 } });
+        }
+        if (change === 'target-replaced-during-read') {
+          mocks.getSessionFsSnapshot.mockImplementationOnce(async () => {
+            harness.replaceLiveSession({ ...acp.session } as Session);
+            return saved;
+          });
+        }
+        mocks.getSessionProvider.mockReturnValue(selection.providerId);
+        mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', ...selection, ...saved });
+        return selection;
+      });
+      const harness = createRunnerHarness(pi, bridge, {
+        acquirePendingAgentSwitch: async () => { throw new ScheduledModelSelectionBusyError('busy'); },
+        applyQueuedModelSelection: apply,
+        admitPluginEngine: async () => ({ model: 'e2e-fast', effort: '', permissionMode: change === 'mapped' ? 'ask' : 'auto' }),
+      });
+      const ctx = createFireContext();
+      const fire = harness.runner.fire(heartbeatSchedule({ recurring: false, agentKind: 'acp', modelAgentKind: 'acp',
+        model: 'e2e-fast', providerId: 'plugin-engine:e2e-ready' }), ctx);
+      try {
+        await vi.waitFor(() => expect(bridge.hasQueuedPrompt(SESSION_ID, 'schedule-hb')).toBe(true));
+        expect(apply).not.toHaveBeenCalled();
+        settle();
+        await vi.waitFor(() => expect(pi.getObservedCurrentTurnTerminal().kind).toBe('done'));
+        expect(pi.stablePlanModeState?.enabled).toBe(true);
+        expect(pi.getPlanMode()).toBe(false);
+        coordinator.onTurnEvent(SESSION_ID, 'done');
+        const result = await Promise.race([fire, dispatch]);
+        expect(apply).toHaveBeenCalledTimes(1);
+        if (change !== 'unchanged' && change !== 'mapped' && change !== 'cold') {
+          expect(result).toMatchObject({ deferred: true, deferReason: 'routine-dispatch-invalidated' });
+          expect(acp.send).not.toHaveBeenCalled();
+          return;
+        }
+        expect(result).toBeUndefined();
+        acp.emit({ type: 'text', data: { text: 'acp-ok', isFinal: true } });
+        acp.emit({ type: 'done', data: {} });
+        coordinator.onTurnEvent(SESSION_ID, 'done');
+        await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, resultText: 'acp-ok' });
+        await vi.waitFor(() => expect(bridge.hasQueuedPrompt(SESSION_ID, 'schedule-hb')).toBe(false));
+        expect(acp.send).toHaveBeenCalledTimes(1);
+        expect(acp.send).toHaveBeenCalledWith(expect.stringContaining('heartbeat prompt'), { origin: SCHEDULER_TURN_ORIGIN });
+      } finally {
+        ctx.abortController.abort();
+        coordinator.clearSession(SESSION_ID);
+        settle();
+        finish();
+        await pi.close();
+        await fire.catch(() => {});
+      }
+    },
+  );
+
+  it.each(['running', 'unconfirmed', 'unknown-execution', 'unknown-selection', 'switching', 'rearmed', 'plan-drift',
+    'permission-drift', 'missing-row', 'replaced', 'missing-queue-snapshot'] as const)(
+    'does not switch Pi to ACP without stable matching authorization: %s', async change => {
+      const { session } = createSessionHarness(async () => ({ accepted: true }));
+      const mode = change === 'permission-drift' ? 'bypassPermissions' : 'ask';
+      const plan = change === 'plan-drift';
+      Object.assign(session, {
+        agentKind: 'pi', model: 'pi-model',
+        getPlanMode: () => change === 'unknown-selection' ? null : plan || change === 'rearmed',
+        isTurnRunning: () => change === 'running',
+        hasCompletedPiPlanTurn: change !== 'unconfirmed',
+        stablePlanModeState: change === 'unknown-execution' ? null : { enabled: true, generation: 1 },
+        stablePermissionModeState: change === 'switching' ? null : { mode, generation: 1 },
+      });
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'pi', model: session.model });
+      const queue = createQueueHarness({ busy: true });
+      const apply = vi.fn();
+      const harness = createRunnerHarness(session, queue.deps, {
+        acquirePendingAgentSwitch: async () => { throw new ScheduledModelSelectionBusyError('busy'); },
+        applyQueuedModelSelection: apply,
+      });
+      const fire = harness.runner.fire(heartbeatSchedule({ recurring: false, agentKind: 'acp', modelAgentKind: 'acp',
+        model: 'e2e-fast', providerId: 'plugin-engine:e2e-ready' }), createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      if (change === 'replaced') harness.replaceLiveSession({ ...session } as Session);
+      mocks.getSessionFsSnapshot.mockResolvedValue(change === 'missing-row' ? null : { permissionMode: mode, planModeEnabled: plan });
+      if (change === 'missing-queue-snapshot') {
+        const request = enqueueLast(queue);
+        await request.onPreparing!().catch(request.onPreparationFailed);
+      } else {
+        await queue.accept();
+      }
+      await expect(fire).resolves.toMatchObject({ deferred: true, deferReason: 'routine-dispatch-invalidated' });
+      expect(apply).not.toHaveBeenCalled();
+    },
+  );
+
   it('一次性跨引擎显式选择:目标 ACP 会话忙时排队并在出队准备期切到 Codex 执行', async () => {
     const acpSession = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(acpSession.session, { agentKind: 'acp', model: 'gemini-4-neon' });

@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -72,14 +73,13 @@ export function createSshRootSelectionCore<R extends Registration>(
   if (!valid(hostId) || !hostId.trim() || !document || typeof connection !== 'symbol' || !frameToken ||
       !dataOwnerId || !Number.isSafeInteger(ownerGeneration) || ownerGeneration < 0) deny();
   const lifetime = new AbortController();
+  let detachWindow: (() => void) | undefined;
   let unsubscribe: (() => void) | undefined;
 
   function retire() {
     if (lifetime.signal.aborted) return;
     lifetime.abort();
-    window.off('did-start-navigation', navigate);
-    window.off('destroyed', retire);
-    window.off('render-process-gone', retire);
+    detachWindow?.();
     signal.removeEventListener('abort', retire);
     unsubscribe?.();
   }
@@ -112,9 +112,11 @@ export function createSshRootSelectionCore<R extends Registration>(
 
   assertBound();
   try {
-    window.on('did-start-navigation', navigate);
-    window.on('destroyed', retire);
-    window.on('render-process-gone', retire);
+    detachWindow = subscribeWebContentsEvents(window,
+      ['did-start-navigation', navigate],
+      ['destroyed', retire],
+      ['render-process-gone', retire],
+    );
     signal.addEventListener('abort', retire, { once: true });
     unsubscribe = ports.onChange(refresh);
     if (lifetime.signal.aborted) unsubscribe();

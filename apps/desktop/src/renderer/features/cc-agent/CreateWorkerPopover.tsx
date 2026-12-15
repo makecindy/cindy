@@ -156,6 +156,7 @@ import { parkWorkerTeamDraft, workerTeamDraftSignature } from './workerTeamFavor
 import {
   buildWorkerRequest,
   canCreateWorker,
+  clearRemovedWorkerRole,
   createWorkerDraft,
   isAbsoluteRemoteDir,
   resolveWorkerDraftRole,
@@ -270,6 +271,8 @@ interface PreparedTeamMember {
 }
 
 interface TeamMemberPreparation {
+  projectName?: string;
+  worktreeBranch?: string;
   permission: WorkerTeamMemberPermission;
   prepared: PreparedTeamMember | null;
 }
@@ -486,6 +489,8 @@ function CreateWorkerPopoverForm({
       if (!next && !existing) return current;
       if (next && existing?.permission.mode === next.permission.mode
         && existing.permission.followingDefault === next.permission.followingDefault
+        && existing.projectName === next.projectName
+        && existing.worktreeBranch === next.worktreeBranch
         && existing.prepared?.values === next.prepared?.values
         && existing.prepared?.fingerprint === next.prepared?.fingerprint
         && existing.prepared?.modelLabel === next.prepared?.modelLabel
@@ -573,10 +578,8 @@ function CreateWorkerPopoverForm({
   }, []);
   const modelSelectionChosenRef = useRef(draft.modelSelectionChosen);
   const restoredModelSelectionRef = useRef(draft.restoredModelSelection);
-  if (teamMember) {
-    modelSelectionChosenRef.current = draft.modelSelectionChosen;
-    restoredModelSelectionRef.current = draft.restoredModelSelection;
-  }
+  modelSelectionChosenRef.current = draft.modelSelectionChosen;
+  restoredModelSelectionRef.current = draft.restoredModelSelection;
   const setModelSelectionStatus = useCallback((chosen: boolean, restored: boolean) => {
     modelSelectionChosenRef.current = chosen;
     restoredModelSelectionRef.current = restored;
@@ -1616,12 +1619,15 @@ function CreateWorkerPopoverForm({
     (choice: SelectableCompanion | null) => {
       interactedRef.current = true;
       if (!choice) {
-        if (draft.selectedBotKey && executionDeviceId && remoteWorkerModel) {
-          const restored = roleDraftForRef.current(selectedRole, executionDeviceId);
+        const previousRole = editingTeamMember ? resolveWorkerDraftRole(draft, null, builtinRoleName) : selectedRole;
+        const restoredRole = editingTeamMember && !previousRole ? listedRoles[0] : undefined;
+        const workerIdentity = { selectedBotKey: null, ...(restoredRole ? { selectedRole: restoredRole, customRole: '' } : {}) };
+        if (selectedBotKey && executionDeviceId && remoteWorkerModel) {
+          const restored = roleDraftForRef.current(restoredRole ?? (previousRole || null), executionDeviceId);
           setModelSelectionStatus(restored.values.modelSelectionChosen, restored.values.restoredModelSelection);
-          patchDraft({ selectedBotKey: null, ...restored.modelValues });
+          patchDraft({ ...workerIdentity, ...restored.modelValues });
         } else {
-          patchDraft({ selectedBotKey: null });
+          patchDraft(workerIdentity);
         }
         return;
       }
@@ -1687,7 +1693,8 @@ function CreateWorkerPopoverForm({
         });
       }
     },
-    [draft.selectedBotKey, executionDeviceId, patchDraft, remoteWorkerModel, selectExecutionDevice, selectedRole, setModelSelectionStatus],
+    [builtinRoleName, draft, editingTeamMember, executionDeviceId, listedRoles, patchDraft, remoteWorkerModel,
+      selectExecutionDevice, selectedBotKey, selectedRole, setModelSelectionStatus],
   );
   const roleDraftFor = (role: string | null, targetDeviceId: string | null) => {
     const useControllerPrefs = !!targetDeviceId || !leadDeviceId;
@@ -1723,7 +1730,7 @@ function CreateWorkerPopoverForm({
       setModelSelectionStatus(restored.values.modelSelectionChosen, restored.values.restoredModelSelection);
       patchDraft(restored.modelValues);
     }
-    if (!companionLaunchContext && !taskInteractedRef.current && (!editingTeamMember || editingAppendMember)) {
+    if (!editingTeamMember && !companionLaunchContext && !taskInteractedRef.current) {
       setDraft((current) => current.initialTaskEdited ? current : ({
         ...current,
         initialTask: taskAfterTemplateChange(
@@ -1733,7 +1740,7 @@ function CreateWorkerPopoverForm({
         ),
       }));
     }
-  }, [companionLaunchContext, defaultTaskFor, draft.awaitingRolePreferences, draft.modelSettingsEdited, editingAppendMember, editingTeamMember, executionDeviceId, leadDeviceId, open, remoteRoles,
+  }, [companionLaunchContext, defaultTaskFor, draft.awaitingRolePreferences, draft.modelSettingsEdited, editingTeamMember, executionDeviceId, leadDeviceId, open, remoteRoles,
     selectedBotKey, selectedRole, setDraft, setModelSelectionStatus, patchDraft]);
   const draftForRoleChange = (current: WorkerDraftValues, next: string | null, prefillTask: boolean): WorkerDraftValues => {
     const restored = roleDraftFor(next, current.executionDeviceId);
@@ -1799,43 +1806,70 @@ function CreateWorkerPopoverForm({
     patchDraft(values);
     focusCustomRoleRef.current = next === null;
   };
-  const removeRole = useCallback(
-    async (role: string) => {
-      const confirmed = await confirmDialog({
-        title: t('orca.createWorker.removePresetConfirm.title', {
-          role: BUILTIN_WORKER_ROLES.includes(role) ? builtinRoleName(role) : role,
-        }),
-        description: t('orca.createWorker.removePresetConfirm.description'),
-        confirmText: t('orca.createWorker.removePresetConfirm.confirm'),
-        cancelText: t('orca.createWorker.removePresetConfirm.cancel'),
+  const updateDraftsAfterRoleRemoval = (role: string, fromSingleEditor: boolean, remainingRoles: readonly string[]) => {
+    setTeamDraft((current) => {
+      const members = current.members.map((member) => {
+        const values = clearRemovedWorkerRole(member.values, role, builtinRoleName);
+        return values === member.values ? member : { ...member, values };
       });
-      if (!confirmed) return;
-      if (selectedRole === role) selectRole(listedRoles.find((item) => item !== role) ?? null);
-      if (leadDeviceId) {
-        setRemoteRoles((current) =>
-          current?.deviceId === leadDeviceId && current.prefs
-            ? {
-                ...current,
-                prefs: {
-                  ...current.prefs,
-                  recentRoles: current.prefs.recentRoles.filter((item) => item !== role),
-                  removedBuiltinRoles: [...current.prefs.removedBuiltinRoles, role],
-                },
-              }
-            : current,
-        );
-        const mutation: OrcaWorkerRolesMutation = { kind: 'forget', role };
-        void Promise.resolve()
-          .then(() => window.electronAPI.deviceLink.invoke(leadDeviceId, ORCA_WORKER_ROLES_APPLY, [mutation]))
-          .catch(() => setRemoteRolesRequest((value) => value + 1));
+      const customRoles = current.customRoles.filter((item) => item !== role);
+      return customRoles.length === current.customRoles.length && members.every((member, index) => member === current.members[index])
+        ? current : { ...current, members, customRoles };
+    });
+    const fallbackAllowed = fromSingleEditor && visibleSingle;
+    const nextRole = remainingRoles[0] ?? null;
+    if (fallbackAllowed && singleDraft.selectedRole === role) focusCustomRoleRef.current = nextRole === null;
+    setSingleDraft((current) => fallbackAllowed && current.selectedRole === role
+      ? draftForRoleChange(current, nextRole, true)
+      : clearRemovedWorkerRole(current, role, builtinRoleName));
+  };
+  const updateDraftsAfterRoleRemovalRef = useRef(updateDraftsAfterRoleRemoval);
+  updateDraftsAfterRoleRemovalRef.current = updateDraftsAfterRoleRemoval;
+  const removeRole = async (role: string, fromSingleEditor: boolean): Promise<void> => {
+    const confirmed = await confirmDialog({
+      title: t('orca.createWorker.removePresetConfirm.title', {
+        role: BUILTIN_WORKER_ROLES.includes(role) ? builtinRoleName(role) : role,
+      }),
+      description: t('orca.createWorker.removePresetConfirm.description'),
+      confirmText: t('orca.createWorker.removePresetConfirm.confirm'),
+      cancelText: t('orca.createWorker.removePresetConfirm.cancel'),
+    });
+    if (!confirmed || !isDataOwnerGenerationCurrent(owner)) return;
+    interactedRef.current = true;
+    let remainingRoles: readonly string[];
+    if (leadDeviceId) {
+      const mutation: OrcaWorkerRolesMutation = { kind: 'forget', role };
+      try {
+        const result = await window.electronAPI.deviceLink.invoke(leadDeviceId, ORCA_WORKER_ROLES_APPLY, [mutation]) as { ok?: boolean } | null;
+        if (result?.ok !== true || !isDataOwnerGenerationCurrent(owner)) return;
+      } catch {
+        if (isDataOwnerGenerationCurrent(owner)) setRemoteRolesRequest((value) => value + 1);
         return;
       }
-      const ownerId = getDataOwnerGeneration().dataOwnerId;
-      writeWorkerCreationPrefs(forgetWorkerRole(readWorkerCreationPrefs(), ownerId, role));
+      const current = remoteRolesRef.current;
+      const currentPrefs = current?.deviceId === leadDeviceId ? current.prefs : null;
+      if (currentPrefs && current) {
+        const nextPrefs = {
+          ...currentPrefs,
+          recentRoles: currentPrefs.recentRoles.filter((item) => item !== role),
+          removedBuiltinRoles: [...currentPrefs.removedBuiltinRoles, role],
+        };
+        const next = { ...current, prefs: nextPrefs };
+        remoteRolesRef.current = next;
+        setRemoteRoles(next);
+        remainingRoles = listedWorkerRoles(nextPrefs);
+      } else {
+        remainingRoles = listedRoles.filter((item) => item !== role);
+      }
+    } else {
+      const ownerId = owner.dataOwnerId;
+      const next = forgetWorkerRole(readWorkerCreationPrefs(), ownerId, role);
+      if (!writeWorkerCreationPrefs(next)) return;
       setPrefs((current) => forgetWorkerRole(current, ownerId, role));
-    },
-    [builtinRoleName, confirmDialog, leadDeviceId, listedRoles, selectRole, selectedRole, t],
-  );
+      remainingRoles = listedWorkerRoles(readWorkerRolePrefs(next, ownerId));
+    }
+    updateDraftsAfterRoleRemovalRef.current(role, fromSingleEditor, remainingRoles);
+  };
   const selectedAgentDeviceId = activePluginEngine
     ? (activePluginEngine.engine.deviceId ?? null)
     : agentDeviceId;
@@ -2063,6 +2097,9 @@ function CreateWorkerPopoverForm({
   useLayoutEffect(() => {
     if (!preparedMemberId || !reportTeamMember) return;
     reportTeamMember(preparedMemberId, {
+      projectName: projectEnabled && project.context && !project.dialogueSelected
+        ? workerProjectName(project.context) : undefined,
+      worktreeBranch: projectEnabled && project.fields.worktree ? project.sourceBranchLabel : undefined,
       permission: { mode: effectivePermission, followingDefault: followingPermission },
       prepared: canCreate ? {
         values: draft,
@@ -2379,12 +2416,12 @@ function CreateWorkerPopoverForm({
       ...createWorkerDraft(companionHasContext),
       ...restored.values,
       awaitingRolePreferences: rolePreferencesPending ? true : undefined,
-      initialTask: appendTeamId && seed.kind === 'worker' ? defaultTaskFor(seed.role, rolePrefs) : '',
+      initialTask: '',
       carrySourceContext: companionHasContext,
     };
   };
   const changeTeamMemberRole = (values: WorkerDraftValues, role: string): WorkerDraftValues =>
-    values.selectedRole === role ? values : draftForRoleChange(values, role, !!appendTeamId);
+    values.selectedRole === role ? values : draftForRoleChange(values, role, false);
   const preparedFor = (values: WorkerDraftValues, id: string) => {
     if (rolePreferencesPending || values.awaitingRolePreferences) return null;
     if (teamEnable?.newTask?.recheckPermissionDefaults && !permissionState && !values.permissionChosen) return null;
@@ -2477,11 +2514,18 @@ function CreateWorkerPopoverForm({
     {teamMember && !teamMember.inactive && (
       <WorkerTeamMemberFields
         {...teamMember}
+        identity={companionPickerEnabled ? {
+          eligibleCompanions: teamMember.companionChoices ?? [],
+          selectedCompanionKey: selectedBotKey,
+          selectCompanion,
+        } : null}
         permission={permissionField}
         model={modelField}
         moreSettings={moreSettingsField}
         feedback={workerFeedback}
         companionLaunchContext={companionLaunchContext}
+        taskPlaceholder={editingAppendMember && !draft.selectedBotKey && BUILTIN_WORKER_ROLES.includes(activeRole)
+          ? t(`orca.createWorker.templates.${activeRole}.example`) : undefined}
         suggestedTask={draft.selectedBotKey ? undefined : defaultTaskFor(activeRole, rolePrefs, true)}
       />
     )}
@@ -2552,7 +2596,7 @@ function CreateWorkerPopoverForm({
 
         <WorkerFormFields
           value={draft}
-          member={{ eligibleCompanions, selectedCompanion, selectCompanion }}
+          member={{ eligibleCompanions, selectedCompanionKey: selectedBotKey, selectCompanion }}
           role={{
             listedRoles,
             displayName: roleDisplayName,
@@ -2560,7 +2604,7 @@ function CreateWorkerPopoverForm({
             isSubmitting,
             roleInputRef,
             selectRole,
-            removeRole,
+            removeRole: (role) => removeRole(role, true),
             onCustomRoleChange: (customRole) => patchDraft({ customRole }),
           }}
           task={{
@@ -2613,6 +2657,7 @@ function CreateWorkerPopoverForm({
           devices={teamProgress?.canvas?.devices ?? teamDevices}
           devicesReady={teamProgress?.canvas !== undefined || !executionDevicesEnabled || executionOptions !== null}
           roles={listedRoles}
+          removeRole={rolesEditable ? (role) => removeRole(role, false) : undefined}
           companions={eligibleCompanions}
           progress={teamProgress}
           limits={appendTeamLimits === undefined ? teamLimits : appendTeamLimits}
@@ -2627,6 +2672,8 @@ function CreateWorkerPopoverForm({
           changeRole={changeTeamMemberRole}
           validateMember={(values, id) => Boolean(preparedFor(values, id))}
           modelLabel={(values, id) => preparedFor(values, id)?.modelLabel}
+          projectName={(id) => memberPreparations.get(id)?.projectName}
+          worktreeBranch={(id) => memberPreparations.get(id)?.worktreeBranch}
           memberNotice={id => teamEnable?.newTask?.recheckMembers?.has(id) ? t('orca.newTaskTeam.recheckMember') : undefined}
           memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}
           engineName={(id) => memberPreparations.get(id)?.prepared?.pluginEngineName}
@@ -2688,6 +2735,8 @@ function CreateWorkerPopoverForm({
                   name: displayNames[index],
                   engineName: entry?.pluginEngineName,
                   model: followsCompanionModel ? undefined : entry?.modelLabel,
+                  projectName: memberPreparations.get(id)?.projectName,
+                  worktreeBranch: memberPreparations.get(id)?.worktreeBranch,
                   followsCompanionModel,
                   permission: memberPreparations.get(id)?.permission,
                   avatar: companion ? {

@@ -31,6 +31,11 @@ export async function prepareQueuedPromptSnapshot(
     : snapshots?.onTurnStart(sessionId, effectiveSignal));
 }
 
+export interface QueuedRoutinePermissions {
+  permissionMode?: string;
+  planMode?: boolean;
+}
+
 export interface SchedulerQueuedPromptRequest {
   sessionId: string;
   explicitModelRoute?: boolean;
@@ -39,10 +44,11 @@ export interface SchedulerQueuedPromptRequest {
   persistedContent: string;
   origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string; replyRequest?: { sessionId: string; clientId: string } };
   signal?: AbortSignal;
+  onQueuedPermissions?: (permissions: QueuedRoutinePermissions) => void;
   onPreparing?: (reason?: 'model-switched') => Promise<void>;
   onPreparationFailed?: (error: unknown) => void;
   onPersistedFailure?: (message: string, recovering: boolean) => void;
-  onAccepted: (queuedPermissions?: { permissionMode?: string; planMode?: boolean; recovered?: boolean }) => void | Promise<void>;
+  onAccepted: (queuedPermissions?: QueuedRoutinePermissions & { recovered?: boolean }) => void | Promise<void>;
   onAcceptedRollback?: () => void | Promise<void>;
   onDiscarded?: () => void;
 }
@@ -79,6 +85,7 @@ interface SchedulerQueueBridgeDeps<Meta> {
   enqueue(req: {
     targetSessionId: string; message: string; persistedContent: string; clientId: string;
     inheritTargetPlanMode?: boolean; meta: NonNullable<Meta>; dbRow: SessionRowSnapshot;
+    onQueuedPermissions?: SchedulerQueuedPromptRequest['onQueuedPermissions'];
     onAccepted: SchedulerQueuedPromptRequest['onAccepted'];
     onAcceptedRollback?: SchedulerQueuedPromptRequest['onAcceptedRollback'];
     origin: SchedulerQueuedPromptRequest['origin'];
@@ -224,6 +231,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
           clientId,
           meta,
           dbRow,
+          onQueuedPermissions: req.onQueuedPermissions,
           onAccepted,
           onAcceptedRollback: req.onAcceptedRollback,
           origin: req.origin,

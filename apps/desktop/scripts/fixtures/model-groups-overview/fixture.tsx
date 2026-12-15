@@ -358,7 +358,12 @@ void mountPage({
     modelGroups: {
     get: async () => saved,
     set: async (next: ModelGroupsConfig) => {
-      saved = ctx.data.mergedSource ? { ...next, sourceRoutes: config.sourceRoutes, routes: [...next.routes.filter((item) => !item.parent), ...expanded] } : next;
+      if (ctx.data.remoteCredits) {
+        const route = remoteCreditsConfig.sourceRoutes![0]!;
+        saved = { ...next, sourceRoutes: [{ ...route, sources: next.autoSources?.[route.id] ?? route.sources }] };
+      } else {
+        saved = ctx.data.mergedSource ? { ...next, sourceRoutes: config.sourceRoutes, routes: [...next.routes.filter((item) => !item.parent), ...expanded] } : next;
+      }
       return saved;
     },
     decisions: async () => (ctx.data.empty === true ? [] : decisions),

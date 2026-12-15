@@ -168,4 +168,27 @@ describe('unknown topic receipt storage', () => {
     expect(() => new UnknownTopicReceipts(storage).remove(entry.key)).toThrow('storage revoked');
     expect(new UnknownTopicReceipts(storage).get(entry.key)).toEqual(entry);
   });
+  it('removes several reconciled keys in one durable write', () => {
+    const entries = [
+      { key: 'a'.repeat(64), digest: 'b'.repeat(64), messageId: 'om_old' },
+      { key: 'c'.repeat(64), digest: 'd'.repeat(64) },
+      { key: 'e'.repeat(64), digest: 'f'.repeat(64), messageId: 'om_keep' },
+    ];
+    let raw = JSON.stringify({ version: 1, entries });
+    const write = vi.fn((value: string) => { raw = value; });
+    const receipts = new UnknownTopicReceipts({ read: () => raw, write });
+    receipts.remove(entries[0].key, entries[1].key);
+    expect(write).toHaveBeenCalledOnce();
+    expect(JSON.parse(raw).entries).toEqual([entries[2]]);
+  });
+  it('keeps all receipts when a batched removal fails to persist', () => {
+    const entries = [
+      { key: 'a'.repeat(64), digest: 'b'.repeat(64), messageId: 'om_old' },
+      { key: 'c'.repeat(64), digest: 'd'.repeat(64) },
+    ];
+    const raw = JSON.stringify({ version: 1, entries });
+    const receipts = new UnknownTopicReceipts({ read: () => raw, write: () => { throw new Error('storage unavailable'); } });
+    expect(() => receipts.remove(entries[0].key, entries[1].key)).toThrow('storage unavailable');
+    expect(receipts.get(entries[0].key)).toEqual(entries[0]);
+  });
 });

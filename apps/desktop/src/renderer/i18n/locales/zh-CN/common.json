@@ -1445,7 +1445,8 @@
     "privacyScreen": "连接时打开隐私屏",
     "privacyScreenHint": "远程控制时遮住这台电脑的屏幕。有人在电脑前点按或按键时，会先询问是否断开连接。",
     "privacyActive": "隐私屏已打开。有人在电脑前点按或按键时，会先询问是否断开连接。",
-    "privacyFailed": "未能打开隐私屏，电脑屏幕可能仍可见。如果被控电脑是 Mac，请在那台电脑上检查正在运行的 Cindy 是否有控制权限。",
+    "privacyFailed": "未能打开隐私屏，电脑屏幕可能仍可见。",
+    "privacyPermissionRequired": "未能打开隐私屏，电脑屏幕可能仍可见。如果被控电脑是 Mac，请在那台电脑上检查正在运行的 Cindy 是否有控制权限。",
     "hostMute": "被控端静音",
     "hostMuteHint": "连接期间将被控电脑静音",
     "hostMuteFailed": "无法修改被控端静音状态",
@@ -15400,7 +15401,7 @@
       },
       "remove": "移除",
       "removeAria": "移除 {{platform}}",
-      "empty": "把你已有的机器人添加到平台，或在下方连接个人微信，{{name}} 就会在那里回复。",
+      "empty": "前往「设置 → IM 机器人」接入平台，并交给 {{name}} 回复。",
       "feishuReply": {
         "reactions": "表情回应",
         "reactionsHint": "收到消息时，自动用表情回应。",
@@ -15420,6 +15421,41 @@
         "mode": {
           "mention": "仅 @",
           "always": "全响应"
+        }
+      },
+      "plugin": {
+        "disabled": "插件已停用",
+        "uninstalled": "插件已卸载",
+        "settings": "插件设置",
+        "find": "查找插件",
+        "removeDescription": "这会断开插件与 {{name}} 的连接。已有对话记录会保留。",
+        "platforms": "插件平台",
+        "privateChatConfigured": "已开启私聊授权",
+        "privateChatUnconfigured": "未开启私聊授权",
+        "bind": {
+          "action": "连接",
+          "title": "将{{platform}}连接到 {{name}}？",
+          "description": "连接后，插件可把外部消息转给 {{name}}，并在原对话中回复。",
+          "privateAccess": "可选。只填写你自己的私聊，允许 {{name}} 在这段对话中使用个人记忆和本机功能。其他私聊和群聊仍受限。",
+          "senderLabel": "你的账号 ID",
+          "senderPlaceholder": "在插件设置页查看的个人账号 ID",
+          "routeLabel": "私聊标识",
+          "routePlaceholder": "从插件设置页复制的私聊标识",
+          "pairRequired": "请同时填写或同时清空这两项。",
+          "invalid": "请检查账号 ID 和私聊标识的格式。",
+          "failed": "无法连接{{platform}}。",
+          "unavailable": "此插件已无法连接。",
+          "openSettings": "打开插件设置",
+          "candidatesLabel": "选择要授权的私聊",
+          "noPrivateAccess": "暂不开启私聊授权",
+          "manualToggle": "手动填写",
+          "hideManualToggle": "收起手动填写"
+        },
+        "edit": {
+          "title": "编辑 {{platform}} 连接",
+          "description": "两项都留空即可取消私聊授权。",
+          "action": "保存",
+          "failed": "未能保存 {{platform}} 的设置。"
         }
       },
       "lanes": {
@@ -15580,7 +15616,13 @@
       "handedOver": "{{apps}} 在设置里交给了 {{name}} 回复。",
       "handedOverSeparator": "、",
       "manageInSettings": "去设置里管理",
-      "handedOverHint": "下方添加的是 {{name}} 单独使用的机器人，与设置里的机器人互不冲突。"
+      "handedOverHint": "下方添加的是 {{name}} 单独使用的机器人，与设置里的机器人互不冲突。",
+      "emptyTitle": "还没有接入消息平台",
+      "manageMoreInSettings": "前往「设置 → IM 机器人」管理或添加",
+      "remoteEmpty": "在 {{device}} 的「设置 → IM 机器人」中接入平台，并交给 {{name}} 回复。",
+      "remoteShared": {
+        "title": "{{device}} 上的其他平台"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -18746,6 +18788,7 @@
       "acpImagePromptTooLarge": "消息未发送。请减少本次发送的图片数量，或缩小图片后重试。",
       "piRetryHistoryTooLarge": "本次消息未发送。Pi 读取重试所需的历史记录时，有一帧数据超过本地 16 MiB 限制。你可以在新任务中继续。",
       "piRetryHistoryUnavailable": "本次消息未发送。Pi 读取发送所需的历史记录失败。你可以重试，或在新任务中继续。",
+      "claudeSessionLoginMismatch": "当前登录无法继续这个 Claude Code 任务。请切回创建任务时的账号或 API 密钥，或新建任务。",
       "requestBudgetExceeded": "本次请求超出可用预算。",
       "upstreamServerError": "模型供应商服务返回异常（server_error），本次回复未完成。",
       "upstreamStatusError": "模型供应商服务返回异常（HTTP {{status}}），本次回复未完成。",
@@ -18841,6 +18884,13 @@
       "providerSafetyRefusal": "模型供应商的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
       "switchModelAndRetry": "换模型重试",
       "switchModelAndRetryTitle": "选择其他模型并重试本轮",
+      "claudeSessionOwnerSwitchBack": "换回 {{computer}} 继续",
+      "claudeSessionOwnerSwitchBackLocal": "换回这台电脑继续",
+      "claudeSessionOwnerSwitchBackFailed": "没能换回原来的电脑。请确认它在线后重试。",
+      "claudeSessionOwnerContinueInCopy": "用当前账号在副本里继续",
+      "claudeSessionOwnerCopyConfirmTitle": "用当前 Claude 账号在副本里继续？",
+      "claudeSessionOwnerCopyConfirmDescription": "新副本会把这里之前的对话用当前登录的 Claude 账号发送给 Claude。原任务会保留。没送出的消息会放进副本的输入框，由你确认后发送。",
+      "claudeSessionOwnerCopyConfirm": "创建副本",
       "silentStopContinue": "继续",
       "silentStopContinueTitle": "继续当前任务",
       "piTransportClosed": "远端 Pi 连接已中断（SSH 通道关闭）。远端任务仍在运行，重新连接后可以继续。",
@@ -20573,7 +20623,8 @@
         "automations": "自动化任务",
         "taskCreated": "由其他任务创建的任务",
         "teammates": "伙伴的任务",
-        "im": "IM 任务"
+        "im": "IM 任务",
+        "emptyProjects": "空项目"
       },
       "filterCreatorsNone": "都不显示",
       "filterSelectedCreators": "已选 {{count}} 位",
@@ -24104,8 +24155,8 @@
       "silentStopExhausted": "检测到空响应，自动续跑已暂停。",
       "executionResultUnavailable": "未能取回执行结果，已停止自动续接。可以让助手检查已有的执行结果。",
       "unexecutedToolMarkup": "模型把工具调用写成了文本，无法确认执行结果，本轮未完成。",
-      "outputLimit": "模型已达到输出长度上限，本轮回复可能不完整。可以发送新消息继续；若反复触发，请降低推理强度或先压缩对话记录。",
-      "outputLimitReasoning": "思考已消耗本次输出的大部分预算，回复可能不完整。建议降低推理强度，或先压缩对话记录，再继续。",
+      "outputLimit": "模型已达到输出长度上限，回复可能不完整。可以发送“继续”，或让模型分段回答。",
+      "outputLimitReasoning": "模型把大部分输出额度用于思考，回复可能不完整。可以把任务拆成几步，让模型先完成第一步。",
       "outputLimitUsage": "本次模型请求已输出 {{outputTokens}} tokens，其中 {{reasoningTokens}} tokens 用于思考。",
       "outputLimitOutputUsage": "本次模型请求已输出 {{outputTokens}} tokens。",
       "permissionTightenInterruptFailed": "收紧权限时未能停止正在运行的任务，它可能会继续免确认执行直到结束；如有需要请手动停止。",
@@ -24304,6 +24355,7 @@
       "appendMembers_other": "添加 {{count}} 人",
       "localComputerDescription": "本机 · 这台电脑",
       "leadAssignsWork": "都由 Lead 派活",
+      "unassignedByLead": "未填任务的成员由 Lead 派活",
       "anotherComputerHint": "选择电脑添加成员",
       "onlyThisComputer": "只有一台电脑可用，成员都在同一台电脑上运行",
       "emptyTeam": "还没有成员",
@@ -24393,6 +24445,7 @@
       "submitDeviceOffline": "{{name}} 已离线",
       "submitDeviceNeedsUpdate": "{{name}} 需要更新",
       "lead": "Lead · {{name}}",
+      "chooseRole": "请选择角色",
       "changeRole": "更改 {{name}} 的角色",
       "start_one": "开启协同 · {{count}} 人",
       "start_other": "开启协同 · {{count}} 人",
@@ -24426,15 +24479,18 @@
       "templateLabel": "让 Worker 做什么",
       "templates": {
         "developer": {
-          "name": "开发"
+          "name": "开发",
+          "example": "例如：实现登录功能"
         },
         "reviewer": {
           "name": "审查",
-          "task": "看一下 Lead 的工作，给出一些建议。"
+          "task": "看一下 Lead 的工作，给出一些建议。",
+          "example": "例如：检查这次改动有没有遗漏"
         },
         "tester": {
           "name": "测试",
-          "task": "测试 Lead 目前的成果，报告没通过的地方和复现步骤。"
+          "task": "测试 Lead 目前的成果，报告没通过的地方和复现步骤。",
+          "example": "例如：为新功能补测试"
         }
       },
       "removePreset": "移除 {{role}}",
@@ -24445,6 +24501,7 @@
         "cancel": "取消"
       },
       "addRole": "添加角色",
+      "useCustomRole": "使用此角色",
       "moreSettings": "更多设置",
       "executionDeviceLabel": "运行电脑",
       "thisComputer": "本机",
@@ -24519,6 +24576,7 @@
       "deviceUnreachable": "暂时无法获取状态",
       "unknownDevice": "另一台电脑",
       "archiveRemoteWorkerConfirmDesc": "它会从这个协同里移除，并停止 {{device}} 上正在进行的这一轮。{{device}} 上的任务、记录和文件都会保留，标注「协同已结束」，可以在那台电脑上继续查看。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "它会从这个协同里移除，并停止 {{device}} 上正在进行的这一轮。worktree 中未提交的改动会先保存为快照，再回收目录。之后可以在 {{device}} 上将它作为普通任务恢复。",
       "editWorkerAria": "编辑 Worker {{name}}"
     },
     "split": {
@@ -25199,7 +25257,8 @@
     },
     "providers": {
       "alipay": "支付宝",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "微信支付"
     },
     "currentSubscription": {
       "title": "当前订阅",
@@ -26579,6 +26638,14 @@
     "fullscreen": "全屏"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "第 {{line}} 行",
+      "invalid": "{{field}} 无效",
+      "missing": "缺少 {{field}}",
+      "limit": "超出 {{field}} 限制",
+      "duplicate": "{{field}} 重复",
+      "more": "另有 {{count}} 行未能解析"
+    },
     "invalidImageReference": "图片引用无效，无法显示。",
     "requestImageAgain": "请助手重新显示",
     "requestImageAgainMessage": "请重新显示这张已有图片（{{name}}，引用：{{source}}）。请核对原工具结果或原文件并使用真实地址，不要重新生成；无法确认是哪张图片时先问我。",
@@ -27697,6 +27764,7 @@
       "poolCreditsNote": "账号组按组内规则使用 credits，这里无法单独设置",
       "useSource": "让这个路由使用 {{name}}",
       "sourceOffAlignmentHint": "关闭后，新任务不再用它。正在用它的任务保持不变，直到应用对齐；来源不可用时仍会自动换走。",
+      "sourceOffAlignmentManualHint": "关闭后，新任务不再用它。只要来源仍可用，正在用它的任务会继续使用，直到你应用对齐。",
       "sourceOffHint": "关掉后，新任务不再用它；正在用它的任务不会被打断，从下一条消息起自动换到别的来源。",
       "sourceOffHintNoAlternative": "现在没有别的来源能接替它。关掉后，正在用它的任务会先继续用它，等有别的来源可用了再自动换走；新任务会用你原来选的模型。",
       "try": {

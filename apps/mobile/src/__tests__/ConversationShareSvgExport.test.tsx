@@ -12,6 +12,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { buildConversationShareSvgLayout } from "@/session/conversationShareSvgLayout";
 import type { ConversationShareSvgHandle } from "@/session/ConversationShareSvg";
 import type { ConversationShareMessage } from "@/session/conversationShareWebViewHtml";
 import { lightColors, darkColors } from "@/theme/tokens";
@@ -28,6 +29,13 @@ const native = vi.hoisted(() => ({
   queryCache: vi.fn(),
   capture: vi.fn(),
 }));
+vi.mock("@/session/conversationShareSvgLayout", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/session/conversationShareSvgLayout")>();
+  return {
+    ...actual,
+    buildConversationShareSvgLayout: vi.fn(actual.buildConversationShareSvgLayout),
+  };
+});
 vi.mock("@/session/mermaidWebView", () => ({
   MermaidDiagramWebView: ({ onSnapshot }: { onSnapshot: typeof native.snapshot }) => {
     native.snapshot.mockImplementation(onSnapshot);
@@ -182,6 +190,7 @@ let ref: ReturnType<typeof createRef<ConversationShareSvgHandle>>;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.mocked(buildConversationShareSvgLayout).mockClear();
   native.os = "ios";
   native.density = 1;
   native.svgLoads.clear();
@@ -256,6 +265,27 @@ async function start() {
 }
 
 describe("SVG export lifecycle", () => {
+  it.each(["ios", "android"])("uses the discovery layout for the first %s render only while inputs match", async (os) => {
+    native.os = os;
+    const messages: readonly ConversationShareMessage[] = [
+      { clientId: "first", kind: "assistant", body: "first layout content" },
+    ];
+    await act(async () => render(390, false, messages));
+    const build = vi.mocked(buildConversationShareSvgLayout);
+    expect(build).toHaveBeenCalledTimes(2);
+    expect(host.textContent?.replaceAll("\u00a0", " ")).toContain("first layout content");
+    expect(host.querySelector<HTMLElement>('[data-svg="true"]')!.dataset.width).toBe("780");
+
+    build.mockClear();
+    await act(async () => render(320, true, [
+      { clientId: "second", kind: "assistant", body: "next layout content" },
+    ]));
+    expect(build).toHaveBeenCalledTimes(2);
+    expect(host.textContent?.replaceAll("\u00a0", " ")).toContain("next layout content");
+    expect(host.textContent?.replaceAll("\u00a0", " ")).not.toContain("first layout content");
+    expect(host.querySelector<HTMLElement>('[data-svg="true"]')!.dataset.width).toBe("640");
+  });
+
   it("waits for the selected diagram to decode and reuses it for repeated blocks", async () => {
     native.os = "android";
     const source = "graph LR\nA-->B";

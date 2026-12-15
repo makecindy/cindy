@@ -122,16 +122,38 @@ function emit(
     }
   });
 }
-it('uses UIKit window-local overlap when a Duo split window receives full-screen keyboard coordinates', () => {
+it.each([664, 700])('uses UIKit window-local overlap with screenY=%s in a Duo split window', (screenY) => {
   native.viewport = { width: 466, height: 678 };
   native.shown = true;
-  native.metrics = frame(278, 664, 942);
+  native.metrics = frame(278, screenY, 942);
   const geometry = { width: 466, height: 678, keyboardOverlap: 278 } as any;
   act(() => root.render(<Harness adaptive={geometry} />));
+  expect(result.value).toBe(278);
+  emit('keyboardDidShow', native.metrics);
   expect(result.value).toBe(278);
   act(() => root.render(<Harness adaptive={{ ...geometry, keyboardOverlap: 310 }} />));
   expect(result.value).toBe(310);
   emit('keyboardDidHide');
+  expect(result.value).toBe(0);
+});
+it.each([false, true])('retains split-window dock frames until native overlap arrives (isPad=%s)', (isPad) => {
+  native.platform.isPad = isPad;
+  native.viewport = { width: 466, height: 678 };
+  const geometry = { width: 466, height: 678, keyboardOverlap: 0 } as WindowGeometry;
+  const keyboardFrame = frame(278, 700, 942);
+  mount(geometry);
+  emit('keyboardWillShow', keyboardFrame);
+  emit('keyboardDidShow', keyboardFrame);
+  expect(result.value).toBe(0);
+  act(() => root.render(<Harness adaptive={{ ...geometry, keyboardOverlap: 278 }} />));
+  expect(result.value).toBe(278);
+  act(() => root.render(<Harness adaptive={geometry} />));
+  expect(result.value).toBe(0);
+  act(() => root.render(<Harness adaptive={{ ...geometry, keyboardOverlap: 310 }} />));
+  expect(result.value).toBe(310);
+  emit('keyboardWillHide');
+  emit('keyboardDidHide');
+  act(() => root.render(<Harness adaptive={{ ...geometry, keyboardOverlap: 278 }} />));
   expect(result.value).toBe(0);
 });
 beforeEach(() => {

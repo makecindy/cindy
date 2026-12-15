@@ -8,7 +8,6 @@ import {
   accountQuotaUnavailableReason,
   candidateStatus,
   quotaResetText,
-  remoteSourceQuotaStatus,
   sourceQuotaStatus,
   sourceQuotaForDisplay,
   quotaWindowsExhaustedReason,
@@ -416,6 +415,26 @@ describe('subscription quota in source rows', () => {
     });
   });
 
+  it.each([
+    { device: 'studio', allowCredits: true as const, data: 'ready', visible: true },
+    { device: 'studio', allowCredits: undefined, data: 'ready', visible: true },
+    { device: 'studio', allowCredits: true as const, data: 'missing', visible: false },
+    { device: 'share:demo', allowCredits: true as const, data: 'ready', visible: false },
+    { device: 'share:demo', allowCredits: true as const, data: 'missing', visible: false },
+  ])('shows credits only with readable quota from the same account ($device, $data, $allowCredits)', ({ device, allowCredits, data, visible }) => {
+    const source = { ...SOURCE, agentDeviceId: device, allowCredits };
+    const account = accountWithQuota(30, 100, credits);
+    if (data === 'missing') account.usage!.codex!.buckets = {};
+    const [base] = optionsFor(account, device);
+    const remote: SourceOption = {
+      ...base!, pool: undefined, remotePool: base!.pool,
+      provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' }, subscriptionPool: 'openai' } as SourceOption['provider'],
+    };
+    expect(sourceQuotaStatus([remote], source)).toEqual(visible
+      ? { left: 0, credits: { unlimited: false, balance: 29_000 }, blocked: !allowCredits, usingCredits: !!allowCredits }
+      : null);
+  });
+
   it.each(['studio', 'share:demo'])('shows the remote zero-balance reading only for the same account (%s)', agentDeviceId => {
     const source = { ...SOURCE, agentDeviceId };
     const [base] = optionsFor(accountWithQuota(86, 98, { ...credits, balance: '0' }), agentDeviceId);
@@ -425,8 +444,8 @@ describe('subscription quota in source rows', () => {
       remotePool: base!.pool,
       provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' }, subscriptionPool: 'openai' } as SourceOption['provider'],
     };
-    expect(remoteSourceQuotaStatus([remote], source)).toEqual(
-      agentDeviceId === 'studio' ? { left: 2, credits: null, usingCredits: false } : null,
+    expect(sourceQuotaStatus([remote], source)).toEqual(
+      agentDeviceId === 'studio' ? { left: 2, credits: null, blocked: false, usingCredits: false } : null,
     );
   });
 });

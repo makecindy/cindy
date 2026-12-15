@@ -81,7 +81,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
         team.transports?.reportDeliveryFailure, team.registration?.getJson, team.registration?.postForm,
         team.registration?.feishuStatus, team.registration?.wecomStatus].some(fn => typeof fn !== 'function'));
   if (!complete()) return;
-  let closed = false, paused = false, ready = false, active = false;
+  let closed = false, paused = false, ready = false, active = false, hostReleased = false;
   let startTeam: Parameters<NonNullable<RegionalInputs['bindStartup']>>[0] | undefined;
   let previous: RegionalReceipt | undefined, receipt: RegionalReceipt | undefined;
   let session: ReturnType<typeof launch> | undefined;
@@ -276,18 +276,28 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
   };
   async function pause() {
     paused = true;
+    hostReleased = false;
     if (active && !closed) {
       previous = receipt;
       session?.preserveReply();
     }
     await drain();
     host.releaseRetired();
+    if (!session && !stopping) hostReleased = true;
+  }
+  function resume() {
+    current();
+    if (!paused) return;
+    if (stopping || session || !hostReleased) deny();
+    host = handover();
+    paused = false;
+    hostReleased = false;
   }
   ports.register(owner, admission, { regional });
   return {
     endpoint, whenTeammatesReady: async () => (session ?? deny()).whenReady(),
     capture: () => session?.handles() ?? deny(),
-    pause, resume() { current(); if (paused && !stopping) { host = handover(); paused = false; } },
+    pause, resume,
     async close() { closed = true; await pause(); },
   };
 }

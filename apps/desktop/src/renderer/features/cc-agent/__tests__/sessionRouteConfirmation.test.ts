@@ -17,6 +17,7 @@ const offer = {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  owner.__testing.reset();
   coordinator.__resetAgentSwitchCoordinatorForTests();
 });
 
@@ -93,14 +94,20 @@ for (const device of [null, 'remote']) {
     },
   );
 
-  it.each(['ok', 'rejected', 'unconfirmed'])(
+  it.each(['ok', 'rejected', 'unconfirmed', 'changed task', 'changed owner'])(
     'keeps the route visible until detach succeeds on ' + (device ?? 'local') + ' (%s)',
     async (mode) => {
       const { ctx, unbind, detach } = setup(device);
       if (mode === 'rejected') unbind.mockRejectedValueOnce(new Error('disk'));
       if (mode === 'unconfirmed') unbind.mockResolvedValueOnce({ ok: true, unbound: false });
-      expect(await detach()).toBe(mode === 'ok');
+      const pending = detach();
+      if (mode === 'changed task') ctx.sessionNavigationVersionRef.current++;
+      if (mode === 'changed owner') owner.setDataOwnerGeneration('other-owner');
+      expect(await pending).toBe(mode === 'ok');
       expect(unbind).toHaveBeenCalledOnce();
+      expect(ctx.toast.success).toHaveBeenCalledTimes(Number(mode === 'ok'));
+      expect(ctx.toast.warning).toHaveBeenCalledTimes(Number(mode === 'rejected' || mode === 'unconfirmed'));
+      expect(coordinator.hasPendingAgentSwitchOperation('target')).toBe(false);
       expect(ctx.setDetachedBindingKey).toHaveBeenCalledTimes(Number(mode === 'ok'));
       expect(ctx.clearStagedSafetyRefusalModelSwitch).toHaveBeenCalledTimes(Number(mode === 'ok'));
     },

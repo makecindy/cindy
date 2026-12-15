@@ -1458,6 +1458,7 @@
     "privacyScreenHint": "Menutup layar komputer ini selama kontrol jarak jauh. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
     "privacyActive": "Penutup layar aktif. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
     "privacyFailed": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat.",
+    "privacyPermissionRequired": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat. Jika komputer yang dikendalikan adalah Mac, periksa izin kontrol untuk aplikasi Cindy yang sedang berjalan di Mac tersebut.",
     "hostMute": "Bisukan komputer yang dikendalikan",
     "hostMuteHint": "Bisukan komputer yang dikendalikan selama terhubung",
     "hostMuteFailed": "Status bisukan komputer yang dikendalikan tidak bisa diubah",
@@ -15453,7 +15454,7 @@
       },
       "remove": "Hapus",
       "removeAria": "Hapus {{platform}}",
-      "empty": "Tambahkan bot yang sudah kamu punya ke platform, atau sambungkan WeChat pribadi di bawah, dan {{name}} akan membalas di sana.",
+      "empty": "Sambungkan platform di Pengaturan → Bot IM lalu serahkan ke {{name}}.",
       "feishuReply": {
         "reactions": "Reaksi emoji",
         "reactionsHint": "Otomatis tanggapi pesan masuk dengan emoji.",
@@ -15473,6 +15474,41 @@
         "mode": {
           "mention": "Hanya @",
           "always": "Selalu"
+        }
+      },
+      "plugin": {
+        "disabled": "Plugin dinonaktifkan",
+        "uninstalled": "Plugin dicopot",
+        "settings": "Pengaturan plugin",
+        "find": "Cari plugin",
+        "removeDescription": "Ini akan memutus hubungan plugin dengan {{name}}. Riwayat percakapan tetap tersimpan.",
+        "platforms": "Platform plugin",
+        "privateChatConfigured": "Akses obrolan pribadi aktif",
+        "privateChatUnconfigured": "Akses obrolan pribadi nonaktif",
+        "bind": {
+          "action": "Hubungkan",
+          "title": "Hubungkan {{platform}} ke {{name}}?",
+          "description": "Setelah terhubung, plugin dapat meneruskan pesan ke {{name}} dan membalas di obrolan asal.",
+          "privateAccess": "Opsional. Isi hanya dengan data obrolan pribadi Anda sendiri. Dengan begitu, {{name}} dapat menggunakan ingatan pribadi dan fitur perangkat ini di obrolan tersebut. Obrolan pribadi lain dan obrolan grup tetap dibatasi.",
+          "senderLabel": "ID akun Anda",
+          "senderPlaceholder": "ID akun yang tertera di pengaturan plugin",
+          "routeLabel": "ID obrolan pribadi",
+          "routePlaceholder": "ID obrolan pribadi dari pengaturan plugin",
+          "pairRequired": "Isi kedua kolom atau kosongkan keduanya.",
+          "invalid": "Periksa format ID akun dan ID obrolan pribadi.",
+          "failed": "Tidak dapat menghubungkan {{platform}}.",
+          "unavailable": "Plugin ini tidak lagi tersedia untuk dihubungkan.",
+          "openSettings": "Buka pengaturan plugin",
+          "candidatesLabel": "Pilih obrolan langsung untuk diizinkan",
+          "noPrivateAccess": "Jangan izinkan obrolan pribadi",
+          "manualToggle": "Isi manual",
+          "hideManualToggle": "Sembunyikan kolom manual"
+        },
+        "edit": {
+          "title": "Edit koneksi {{platform}}",
+          "description": "Kosongkan kedua kolom untuk menonaktifkan akses obrolan pribadi.",
+          "action": "Simpan",
+          "failed": "Pengaturan {{platform}} tidak dapat disimpan."
         }
       },
       "lanes": {
@@ -15634,7 +15670,13 @@
       "handedOver": "{{apps}}: diserahkan ke {{name}} di Pengaturan.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Kelola di Pengaturan",
-      "handedOverHint": "Bot yang ditambahkan di bawah hanya milik {{name}} dan terpisah dari bot di Pengaturan."
+      "handedOverHint": "Bot yang ditambahkan di bawah hanya milik {{name}} dan terpisah dari bot di Pengaturan.",
+      "emptyTitle": "Belum ada platform pesan",
+      "manageMoreInSettings": "Kelola atau tambah platform di Pengaturan → Bot IM",
+      "remoteEmpty": "Sambungkan platform di Pengaturan → Bot IM di {{device}} lalu serahkan ke {{name}}.",
+      "remoteShared": {
+        "title": "Platform lain di {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -18830,6 +18872,7 @@
       "acpImagePromptTooLarge": "Pesan kamu tidak terkirim. Kirim lebih sedikit gambar sekaligus atau perkecil ukurannya, lalu coba lagi.",
       "piRetryHistoryTooLarge": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mencoba lagi setelah satu frame melewati batas lokal 16 MiB. Kamu bisa melanjutkan di tugas baru.",
       "piRetryHistoryUnavailable": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mengirimnya. Kamu bisa mencoba lagi, atau melanjutkan di tugas baru.",
+      "claudeSessionLoginMismatch": "Claude Code tidak dapat melanjutkan tugas ini dengan login saat ini. Gunakan akun atau kunci API semula, atau mulai tugas baru.",
       "requestBudgetExceeded": "Permintaan ini melebihi anggaran yang tersedia.",
       "upstreamServerError": "Layanan penyedia model mengembalikan galat (server_error). Balasan ini tidak selesai.",
       "upstreamStatusError": "Layanan penyedia model mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
@@ -18925,6 +18968,13 @@
       "providerSafetyRefusal": "Kebijakan keamanan penyedia model memblokir balasan ini. Sesuaikan permintaanmu, atau ganti ke model lain lalu coba lagi.",
       "switchModelAndRetry": "Ganti model & coba lagi",
       "switchModelAndRetryTitle": "Pilih model lain lalu coba lagi giliran ini",
+      "claudeSessionOwnerSwitchBack": "Kembali ke {{computer}}",
+      "claudeSessionOwnerSwitchBackLocal": "Kembali ke komputer ini",
+      "claudeSessionOwnerSwitchBackFailed": "Tidak dapat kembali ke komputer semula. Pastikan komputer itu online, lalu coba lagi.",
+      "claudeSessionOwnerContinueInCopy": "Lanjutkan di salinan dengan akun ini",
+      "claudeSessionOwnerCopyConfirmTitle": "Lanjutkan di salinan dengan akun Claude saat ini?",
+      "claudeSessionOwnerCopyConfirmDescription": "Salinan mengirim percakapan hingga titik ini ke Claude dengan akun yang sedang masuk. Tugas asli tetap disimpan. Pesan yang belum terkirim ditempatkan di kotak input salinan agar kamu bisa memeriksa lalu mengirimnya.",
+      "claudeSessionOwnerCopyConfirm": "Buat salinan",
       "silentStopContinue": "Lanjutkan",
       "silentStopContinueTitle": "Lanjutkan tugas saat ini",
       "piTransportClosed": "Koneksi Pi jarak jauh terputus (kanal SSH ditutup). Tugas jarak jauh masih berjalan; sambungkan ulang untuk melanjutkan.",
@@ -20666,7 +20716,8 @@
         "automations": "Tugas otomasi",
         "taskCreated": "Tugas dari tugas lain",
         "teammates": "Tugas rekan",
-        "im": "Tugas IM"
+        "im": "Tugas IM",
+        "emptyProjects": "Proyek kosong"
       },
       "filterCreatorsNone": "Sembunyikan semua",
       "filterSelectedCreators": "{{count}} dipilih",
@@ -24204,8 +24255,8 @@
       "executionResultUnavailable": "Hasil eksekusi tidak bisa diambil, jadi penyambungan otomatis dihentikan. Minta asisten memeriksa hasil eksekusi yang sudah ada.",
       "malformedToolMarkup": "Model mengembalikan panggilan alat yang formatnya salah, jadi tidak ada alat yang dijalankan pada giliran ini. Kirim ulang pesan Anda untuk mencoba lagi.",
       "unexecutedToolMarkup": "Model menulis panggilan tool sebagai teks; hasil eksekusinya tidak dapat dipastikan dan ronde ini belum selesai.",
-      "outputLimit": "Model sudah mencapai batas panjang output, jadi balasan giliran ini mungkin tidak lengkap. Kirim pesan baru untuk melanjutkan; kalau terus terjadi, turunkan tingkat penalaran atau padatkan dulu riwayat obrolan.",
-      "outputLimitReasoning": "Proses berpikir menghabiskan sebagian besar anggaran output, jadi balasannya mungkin tidak lengkap. Sebaiknya turunkan tingkat penalaran, atau padatkan dulu riwayat obrolan, lalu lanjutkan.",
+      "outputLimit": "Model mencapai batas keluaran sehingga jawaban mungkin belum lengkap. Kirim “Lanjutkan” atau minta jawaban dalam beberapa bagian.",
+      "outputLimitReasoning": "Penalaran menghabiskan sebagian besar kuota keluaran sehingga jawaban mungkin belum lengkap. Bagi tugas menjadi beberapa langkah dan minta model menyelesaikan langkah pertama saja.",
       "outputLimitUsage": "Permintaan model kali ini menghasilkan {{outputTokens}} token, {{reasoningTokens}} di antaranya dipakai untuk berpikir.",
       "outputLimitOutputUsage": "Permintaan model kali ini menghasilkan {{outputTokens}} token.",
       "permissionTightenInterruptFailed": "Gagal menghentikan tugas yang sedang berjalan saat memperketat izin; tugas itu mungkin terus berjalan tanpa konfirmasi sampai selesai. Hentikan secara manual jika perlu.",
@@ -24401,6 +24452,7 @@
       "appendMembers_other": "Tambahkan {{count}} anggota",
       "localComputerDescription": "Lokal · Komputer ini",
       "leadAssignsWork": "Lead menetapkan semua pekerjaan",
+      "unassignedByLead": "Lead membagikan pekerjaan kepada anggota yang belum punya tugas",
       "anotherComputerHint": "Pilih komputer untuk menambah anggota",
       "onlyThisComputer": "Hanya ada satu komputer yang tersedia. Semua anggota berjalan di komputer itu.",
       "emptyTeam": "Belum ada anggota",
@@ -24490,6 +24542,7 @@
       "submitDeviceOffline": "{{name}} sedang offline",
       "submitDeviceNeedsUpdate": "{{name}} perlu diperbarui",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Pilih peran",
       "changeRole": "Ubah peran {{name}}",
       "start_one": "Mulai Kolaborasi · {{count}} anggota",
       "start_other": "Mulai Kolaborasi · {{count}} anggota",
@@ -24523,15 +24576,18 @@
       "templateLabel": "Apa yang dilakukan Worker",
       "templates": {
         "developer": {
-          "name": "Kembangkan"
+          "name": "Kembangkan",
+          "example": "Misalnya, buat fitur masuk"
         },
         "reviewer": {
           "name": "Tinjau",
-          "task": "Tinjau pekerjaan Lead dan beri saran."
+          "task": "Tinjau pekerjaan Lead dan beri saran.",
+          "example": "Misalnya, periksa apakah ada yang terlewat dalam perubahan ini"
         },
         "tester": {
           "name": "Tes",
-          "task": "Uji hasil kerja Lead saat ini dan laporkan bagian yang gagal beserta langkah reproduksinya."
+          "task": "Uji hasil kerja Lead saat ini dan laporkan bagian yang gagal beserta langkah reproduksinya.",
+          "example": "Misalnya, tambahkan pengujian untuk fitur baru"
         }
       },
       "removePreset": "Hapus {{role}}",
@@ -24542,6 +24598,7 @@
         "cancel": "Batal"
       },
       "addRole": "Tambah peran",
+      "useCustomRole": "Gunakan peran",
       "moreSettings": "Pengaturan lainnya",
       "executionDeviceLabel": "Dijalankan di",
       "thisComputer": "Komputer ini",
@@ -24617,6 +24674,7 @@
       "deviceUnreachable": "Status sementara tidak tersedia",
       "unknownDevice": "komputer lain",
       "archiveRemoteWorkerConfirmDesc": "Menghapusnya dari kolaborasi ini dan menghentikan giliran yang sedang berjalan di {{device}}. Tugas, catatan, dan berkas di {{device}} tetap tersimpan dan ditandai “Kolaborasi berakhir”, jadi bisa terus dilihat di komputer itu.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Mengeluarkan Worker ini dari kolaborasi dan menghentikan giliran yang sedang berjalan di {{device}}. Perubahan yang belum di-commit di worktree disimpan sebagai snapshot sebelum direktorinya dihapus. Worker ini dapat dipulihkan sebagai tugas biasa di {{device}}.",
       "editWorkerAria": "Ubah Worker {{name}}"
     },
     "split": {
@@ -25299,7 +25357,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "Langganan saat ini",
@@ -26688,6 +26747,14 @@
     "fullscreen": "Layar penuh"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Baris {{line}}",
+      "invalid": "{{field}} tidak valid",
+      "missing": "{{field}} tidak ada",
+      "limit": "Batas {{field}} terlampaui",
+      "duplicate": "{{field}} duplikat",
+      "more": "Baris lain yang ditolak: {{count}}"
+    },
     "invalidImageReference": "Referensi gambar tidak valid, jadi tidak bisa ditampilkan.",
     "requestImageAgain": "Minta tampilkan gambar lagi",
     "requestImageAgainMessage": "Tampilkan lagi gambar yang sudah ada ini ({{name}}, referensi: {{source}}). Periksa hasil alat asli atau berkas aslinya dan pakai alamat yang benar, jangan membuat gambar baru; tanyakan dulu jika tidak yakin gambar mana yang dimaksud.",
@@ -27814,6 +27881,7 @@
       "poolCreditsNote": "Grup akun menggunakan credits sesuai aturan grup. Pengaturan ini tidak dapat diubah secara terpisah di sini.",
       "useSource": "Biarkan mode ini memakai {{name}}",
       "sourceOffAlignmentHint": "Tugas baru melewati sumber ini. Tugas yang sudah ada tetap menggunakannya sampai penyelarasan diterapkan, kecuali jika sumber tidak tersedia.",
+      "sourceOffAlignmentManualHint": "Tugas baru melewati sumber ini. Selama sumber masih tersedia, tugas yang sudah menggunakannya akan tetap memakainya hingga Anda menerapkan penyelarasan.",
       "sourceOffHint": "Jika dimatikan, tugas baru tidak lagi memakainya. Tugas yang sedang memakainya tidak terganggu dan otomatis berpindah ke sumber lain mulai pesan berikutnya.",
       "sourceOffHintNoAlternative": "Saat ini tidak ada sumber lain yang bisa menggantikannya. Jika dimatikan, tugas yang sedang memakainya tetap memakainya untuk sementara dan otomatis berpindah saat ada sumber lain yang tersedia; tugas baru memakai model yang kamu pilih semula.",
       "try": {

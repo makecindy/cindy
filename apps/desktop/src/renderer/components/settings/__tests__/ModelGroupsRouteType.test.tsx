@@ -169,6 +169,66 @@ function openSourceRoute(id: string) {
   fireEvent.click(row!);
 }
 
+describe('Model route source switches', () => {
+  const local = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5' } as const;
+
+  it.each(['weighted', 'rotate'] as const)('explains %s alignment on focus and saves a toggle once', async (strategy) => {
+    h.config = { routes: [{ id: 'r-1', name: 'Route', strategy, candidates: [local] }] };
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(await screen.findByTestId('model-group-route-detail'));
+    const source = detail.getByRole('switch', { name: 'modelGroups.settings.useSource' });
+    fireEvent.keyDown(document, { key: 'Tab' });
+    await act(async () => source.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('modelGroups.settings.sourceOffAlignmentHint');
+    expect(h.saveCalls).toBe(0);
+    await act(async () => { fireEvent.click(source); });
+    expect(h.saveCalls).toBe(1);
+    expect(h.config.routes[0].candidates).toEqual([{ ...local, off: true }]);
+    expect(source.getAttribute('aria-checked')).toBe('false');
+    expect(document.activeElement).toBe(source);
+
+    const autoSwitch = detail.getByRole('switch', { name: 'modelGroups.settings.autoSwitch.title' });
+    await act(async () => { autoSwitch.focus(); fireEvent.click(autoSwitch); });
+    await act(async () => source.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('modelGroups.settings.sourceOffAlignmentManualHint');
+  });
+
+  it.each([
+    ['order', undefined],
+    ['weighted', 'other-computer'],
+    ['rotate', 'share:team'],
+  ] as const)('omits local alignment guidance for %s on %s', async (strategy, agentDeviceId) => {
+    h.config = { routes: [{ id: 'r-1', name: 'Route', strategy, candidates: [{ ...local, agentDeviceId }] }] };
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(await screen.findByTestId('model-group-route-detail'));
+    const source = detail.getByRole('switch', { name: 'modelGroups.settings.useSource' });
+    fireEvent.keyDown(document, { key: 'Tab' });
+    await act(async () => source.focus());
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it.each([false, true])('checks the members of a merged model before showing local guidance (mixed: %s)', async (mixed) => {
+    const parent = { id: 'combined', name: 'Combined', model: local.model };
+    const peer = { ...local, providerId: 'other', ...(mixed ? { agentDeviceId: 'remote' } : {}) };
+    h.config = {
+      routes: [
+        { id: 'r-1', name: 'Route', strategy: 'rotate', candidates: [{ ...local, merged: { id: parent.id, model: local.model } }] },
+        { id: 'child', name: local.model, parent, strategy: 'order', candidates: [local, peer] },
+      ],
+      sourceRoutes: [{ id: parent.id, name: parent.name, strategy: 'order', sources: [local, peer] }],
+    };
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(await screen.findByTestId('model-group-route-detail'));
+    const source = detail.getByRole('switch', { name: 'modelGroups.settings.useSource' });
+    fireEvent.keyDown(document, { key: 'Tab' });
+    await act(async () => source.focus());
+    expect(screen.queryByRole('tooltip')?.textContent).toBe(mixed ? undefined : 'modelGroups.settings.sourceOffAlignmentHint');
+  });
+});
+
 describe('ModelGroupsSection route type selector', () => {
   it.each(['model', 'provider'] as const)('keeps the editor visible when a %s conversion publishes before save returns', async (from) => {
     const route = { id: 'r-1', name: 'New route', strategy: 'order' as const };

@@ -20,7 +20,8 @@ export async function commitContextRebuildWithPorts(
       | 'model-window-switch'
       | 'pi-prompt-timeout'
       | 'native-session-recovery'
-      | 'idle-gap';
+      | 'idle-gap'
+      | 'canonical-rotation';
     sourceUserClientId: string | null;
     handoffCoverage?: HandoffCoverage;
     accountReplay?: UserReplayHandoff;

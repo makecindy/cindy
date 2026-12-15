@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   classifyShellCommand,
+  findCatastrophicDeleteTarget,
   isProtectedSystemPath,
   isReadOnlyShellInspectionCommand,
   reviewAction,
@@ -4795,6 +4796,246 @@ describe('read-only attachment inspection scratch output symlinks', () => {
     } finally {
       rmSync(scratch, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('findCatastrophicDeleteTarget', () => {
+  it('flags catastrophic Windows recursive deletes across bash, cmd and PowerShell', () => {
+    const winOpts = { platform: 'win32' as const, cwd: 'C:\\dst-guide-tool', homeDir: 'C:\\Users\\yaobo' };
+    const winRoots = ['C:\\dst-guide-tool'];
+    const cases: Array<[string, string, string]> = [
+      ['rm -rf "C:/Users" && ls -lh', 'C:/Users', 'users-root'],
+      ['rm -rf /c/Users', 'C:/Users', 'users-root'],
+      ['rm -rf C:\\', 'C:/', 'filesystem-root'],
+      ['rm -rf C:/Users/*', 'C:/Users', 'users-root'],
+      ['rm -rf "C:\\Users\\yaobo"', 'C:/Users/yaobo', 'home-dir'],
+      ['rm -rf "C:\\Users\\yaobo\\Desktop"', 'C:/Users/yaobo/Desktop', 'home-critical-subdir'],
+      ['rm -rf "C:\\Users\\yaobo\\AppData\\Roaming"', 'C:/Users/yaobo/AppData/Roaming', 'home-critical-subdir'],
+      ['rm -rf C:/Windows', 'C:/Windows', 'system-path'],
+      ['rmdir /s /q C:\\Users', 'C:/Users', 'users-root'],
+      ['cmd /c "rd /s /q C:\\Users"', 'C:/Users', 'users-root'],
+      ['Remove-Item -Recurse -Force C:\\Users', 'C:/Users', 'users-root'],
+      ['Remove-Item -Recurse:$true C:/Users', 'C:/Users', 'users-root'],
+      ['rm -r:$true C:/Users', 'C:/Users', 'users-root'],
+      ['del -Recurse:$true C:/Users', 'C:/Users', 'users-root'],
+      ['erase -rec:true C:/Users', 'C:/Users', 'users-root'],
+      ['Remove-Item -Path C:\\dst-guide-tool\\tmp -Path C:\\Users -Recurse', 'C:/Users', 'users-root'],
+      ['Remove-Item -Path "$env:USERPROFILE\\Documents" -Recurse', 'C:/Users/yaobo/Documents', 'home-critical-subdir'],
+      ['cd .. && rm -rf Users', 'C:/Users', 'users-root'],
+      ['cd %USERPROFILE% && rmdir /s /q Desktop', 'C:/Users/yaobo/Desktop', 'home-critical-subdir'],
+      ['Set-Location $env:USERPROFILE; Remove-Item -Recurse:$true Documents', 'C:/Users/yaobo/Documents', 'home-critical-subdir'],
+      ['cmd /c "cd /d C:\\Users && rd /s /q yaobo"', 'C:/Users/yaobo', 'home-dir'],
+    ];
+    for (const [command, resolvedPath, reason] of cases) {
+      expect(findCatastrophicDeleteTarget(command, winRoots, winOpts), command).toMatchObject({
+        resolvedPath,
+        reason,
+      });
+    }
+
+    expect(
+      findCatastrophicDeleteTarget('cmd /c "cd && rd /s /q Users"', ['C:\\app'], {
+        platform: 'win32',
+        cwd: 'C:/',
+        homeDir: 'C:\\Users\\yaobo',
+      }),
+    ).toMatchObject({ resolvedPath: 'C:/Users', reason: 'users-root' });
+
+    expect(
+      findCatastrophicDeleteTarget('cmd /c "cd && rd /s /q Desktop"', ['C:\\app'], {
+        platform: 'win32',
+        cwd: 'C:\\scratch',
+        homeDir: 'C:\\Users\\yaobo',
+      }),
+    ).toBeNull();
+
+    expect(
+      findCatastrophicDeleteTarget('cd && rd /s /q Users', ['C:\\app'], {
+        platform: 'win32',
+        cwd: 'C:/',
+        homeDir: 'C:\\Users\\yaobo',
+        shell: 'cmd',
+      }),
+    ).toMatchObject({ resolvedPath: 'C:/Users', reason: 'users-root' });
+
+    expect(
+      findCatastrophicDeleteTarget('cd && rd /s /q Desktop', ['C:\\app'], {
+        platform: 'win32',
+        cwd: 'C:\\scratch',
+        homeDir: 'C:\\Users\\yaobo',
+        shell: 'cmd',
+      }),
+    ).toBeNull();
+
+    expect(
+      findCatastrophicDeleteTarget('cd && rd /s /q Desktop', ['C:\\app'], {
+        platform: 'win32',
+        cwd: 'C:\\scratch',
+        homeDir: 'C:\\Users\\yaobo',
+        shell: 'posix',
+      }),
+    ).toMatchObject({ resolvedPath: 'C:/Users/yaobo/Desktop', reason: 'home-critical-subdir' });
+
+    expect(
+      findCatastrophicDeleteTarget('rm -rf E:/github_code', ['E:\\github_code\\cindy'], {
+        platform: 'win32',
+        cwd: 'E:\\github_code\\cindy',
+        homeDir: 'C:\\Users\\yaobo',
+      }),
+    ).toMatchObject({ resolvedPath: 'E:/github_code', reason: 'workspace-ancestor' });
+  });
+
+  it('flags catastrophic POSIX recursive deletes across shells and find', () => {
+    const macOpts = { platform: 'darwin' as const, cwd: '/Users/yaobo/work/app', homeDir: '/Users/yaobo' };
+    const macRoots = ['/Users/yaobo/work/app'];
+    const cases: Array<[string, string, string]> = [
+      ['rm -rf /', '/', 'filesystem-root'],
+      ['rm -rf /*', '/', 'filesystem-root'],
+      ['rm -rf /Users', '/Users', 'users-root'],
+      ['rm -rf ~', '/Users/yaobo', 'home-dir'],
+      ['rm -rf ~/Desktop/*', '/Users/yaobo/Desktop', 'home-critical-subdir'],
+      ['rm -rf "$HOME/Library/Application Support"', '/Users/yaobo/Library/Application Support', 'home-critical-subdir'],
+      ['rm -rf /Users/yaobo/Library/Application\\ Support', '/Users/yaobo/Library/Application Support', 'home-critical-subdir'],
+      ['rm -rf ~/Library/Application\\ Support/', '/Users/yaobo/Library/Application Support', 'home-critical-subdir'],
+      ['cd /Users/yaobo/Library/Application\\ Support && rm -rf .', '/Users/yaobo/Library/Application Support', 'home-critical-subdir'],
+      ['rm -rf /Users/yaobo/\\Desktop', '/Users/yaobo/Desktop', 'home-critical-subdir'],
+      ['rm -rf /etc', '/etc', 'system-path'],
+      ['rm -rf /Users/yaobo/work', '/Users/yaobo/work', 'workspace-ancestor'],
+      ["bash -c 'rm -rf /Users/yaobo'", '/Users/yaobo', 'home-dir'],
+      ['find /Users/yaobo/Desktop -delete', '/Users/yaobo/Desktop', 'home-critical-subdir'],
+      ['find /Users/yaobo -maxdepth 0 -print0 | xargs -0 rm -rf', '/Users/yaobo', 'home-dir'],
+      ['find /Users/yaobo -maxdepth 0 -print0 | sort -z | xargs -0 rm -rf', '/Users/yaobo', 'home-dir'],
+      ["printf '%s\\0' /Users/yaobo/Desktop | xargs -0 rm -rf", '/Users/yaobo/Desktop', 'home-critical-subdir'],
+      ['echo /Users/yaobo/Library/Application\\ Support | xargs -I{} rm -rf {}', '/Users/yaobo/Library/Application Support', 'home-critical-subdir'],
+      ['find /Users/yaobo -maxdepth 0 | parallel rm -rf {}', '/Users/yaobo', 'home-dir'],
+      ['echo /Users/yaobo/work/app | xargs -I{} rm -rf "{}/../.."', '/Users/yaobo', 'home-dir'],
+      ['cd ~ && rm -rf Desktop', '/Users/yaobo/Desktop', 'home-critical-subdir'],
+      ['cd "$HOME" && rm -rf Desktop', '/Users/yaobo/Desktop', 'home-critical-subdir'],
+      ['cd && rm -rf Desktop', '/Users/yaobo/Desktop', 'home-critical-subdir'],
+      ['pushd ~ && cd .. && rm -rf yaobo', '/Users/yaobo', 'home-dir'],
+    ];
+    for (const [command, resolvedPath, reason] of cases) {
+      expect(findCatastrophicDeleteTarget(command, macRoots, macOpts), command).toMatchObject({
+        resolvedPath,
+        reason,
+      });
+    }
+
+    const linuxOpts = { platform: 'linux' as const, cwd: '/home/alice/project', homeDir: '/home/alice' };
+    const linuxRoots = ['/home/alice/project'];
+    for (const [command, resolvedPath, reason] of [
+      ['rm -rf ~/Documents', '/home/alice/Documents', 'home-critical-subdir'],
+      ['rm -rf ~/Desktop', '/home/alice/Desktop', 'home-critical-subdir'],
+      ['rm -rf ~/Downloads', '/home/alice/Downloads', 'home-critical-subdir'],
+      ['rm -rf /home/alice/Documents', '/home/alice/Documents', 'home-critical-subdir'],
+      ['find /home/alice -maxdepth 0 -print0 | xargs -0 rm -rf', '/home/alice', 'home-dir'],
+      ['sudo -n rm -rf /home/alice/Documents', '/home/alice/Documents', 'home-critical-subdir'],
+      ["sudo -u root -n bash -c 'rm -rf /home/alice'", '/home/alice', 'home-dir'],
+      ['doas -n rm -rf /home/alice/Desktop', '/home/alice/Desktop', 'home-critical-subdir'],
+      ['pkexec --user root rm -rf /etc', '/etc', 'system-path'],
+      ['output=$(rm -rf /home/alice/Documents 2>&1)', '/home/alice/Documents', 'home-critical-subdir'],
+      ['cd /home/alice && output=$(rm -rf Documents 2>&1)', '/home/alice/Documents', 'home-critical-subdir'],
+      ['output=`rm -rf /home/alice/Desktop`', '/home/alice/Desktop', 'home-critical-subdir'],
+      ['(cd /var/tmp); rm -rf ../Documents', '/home/alice/Documents', 'home-critical-subdir'],
+      ['(cd /home/alice && rm -rf Documents); rm -rf dist', '/home/alice/Documents', 'home-critical-subdir'],
+      ['rm -rf /home/alice/{Documents,Downloads}', '/home/alice/Documents', 'home-critical-subdir'],
+      ['rm -rf /home/alice/{scratch,Desktop}', '/home/alice/Desktop', 'home-critical-subdir'],
+    ] as const) {
+      expect(findCatastrophicDeleteTarget(command, linuxRoots, linuxOpts), command).toMatchObject({
+        resolvedPath,
+        reason,
+      });
+    }
+    expect(findCatastrophicDeleteTarget('sudo -n rm -rf /home/alice/project/dist', linuxRoots, linuxOpts)).toBeNull();
+    expect(findCatastrophicDeleteTarget('output=$(rm -rf /home/alice/project/dist 2>&1)', linuxRoots, linuxOpts)).toBeNull();
+    expect(findCatastrophicDeleteTarget("printf '%s\\n' '$(rm -rf /home/alice/Documents)'", linuxRoots, linuxOpts)).toBeNull();
+    expect(findCatastrophicDeleteTarget('echo "\\$(rm -rf /home/alice/Documents)"', linuxRoots, linuxOpts)).toBeNull();
+    expect(findCatastrophicDeleteTarget('rm -rf /home/alice/project/{dist,build}', linuxRoots, linuxOpts)).toBeNull();
+
+    const symlinkTempRoot = mkdtempSync(join(tmpdir(), 'cindy-catastrophic-link-'));
+    try {
+      const fakeHome = join(symlinkTempRoot, 'alice');
+      const cacheDir = join(fakeHome, 'cache');
+      const docsDir = join(fakeHome, 'Documents');
+      const projectDir = join(symlinkTempRoot, 'project');
+      mkdirSync(cacheDir, { recursive: true });
+      mkdirSync(docsDir, { recursive: true });
+      mkdirSync(projectDir, { recursive: true });
+      symlinkSync(cacheDir, join(projectDir, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+      expect(
+        findCatastrophicDeleteTarget('rm -rf link/../Documents', [projectDir], {
+          platform: process.platform,
+          cwd: projectDir,
+          homeDir: fakeHome,
+        }),
+      ).toMatchObject({ reason: 'home-critical-subdir' });
+      expect(
+        findCatastrophicDeleteTarget('rm -rf nonexistent/../Documents', [projectDir], {
+          platform: process.platform,
+          cwd: projectDir,
+          homeDir: fakeHome,
+        }),
+      ).toBeNull();
+    } finally {
+      rmSync(symlinkTempRoot, { recursive: true, force: true });
+    }
+
+    expect(
+      findCatastrophicDeleteTarget('Get-Item C:\\Users | Remove-Item -Recurse -Force', ['C:\\app'], {
+        platform: 'win32',
+        cwd: 'C:\\app',
+        homeDir: 'C:\\Users\\yaobo',
+        shell: 'powershell',
+      }),
+    ).toMatchObject({ resolvedPath: 'C:/Users', reason: 'users-root' });
+
+    expect(
+      findCatastrophicDeleteTarget('rm -rf ~/Desktop', ['/Users/yaobo'], {
+        platform: 'darwin',
+        cwd: '/Users/yaobo',
+        homeDir: '/Users/yaobo',
+      }),
+    ).toMatchObject({ resolvedPath: '/Users/yaobo/Desktop', reason: 'home-critical-subdir' });
+
+    expect(
+      findCatastrophicDeleteTarget('rm -rf /repo/packages', ['/repo', '/repo/packages/app'], {
+        platform: 'darwin',
+        cwd: '/repo',
+        homeDir: '/Users/yaobo',
+      }),
+    ).toMatchObject({ resolvedPath: '/repo/packages', reason: 'workspace-ancestor' });
+  });
+
+  it('allows normal workspace, temp and non-recursive delete commands without false positives', () => {
+    const winOpts = { platform: 'win32' as const, cwd: 'C:\\Users\\yaobo\\Desktop\\my-app', homeDir: 'C:\\Users\\yaobo' };
+    const winRoots = ['C:\\Users\\yaobo\\Desktop\\my-app'];
+    for (const command of [
+      'rm -rf node_modules',
+      'rm -rf dist/*',
+      'rm -rf *.tmp',
+      'rm -rf "C:\\Users\\yaobo\\Desktop\\my-app\\dist"',
+      'rm -rf "C:\\Users\\yaobo\\AppData\\Local\\Temp\\cindy-test-123"',
+      'rm -f "C:\\Users\\yaobo\\Desktop\\temp.txt"',
+      'Remove-Item -Force "C:\\Users\\yaobo\\Desktop\\temp.txt"',
+      'Remove-Item -Recurse:$false C:\\Users',
+      'rm -Recurse:$false C:/Users',
+      'rm -Force "C:\\Users\\yaobo\\Desktop\\temp.txt"',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, winRoots, winOpts), command).toBeNull();
+    }
+
+    const macOpts = { platform: 'darwin' as const, cwd: '/Users/yaobo/work/app', homeDir: '/Users/yaobo' };
+    for (const command of [
+      'rm -rf /tmp/scratch-dir',
+      'rm -rf /var/folders/kw/abc/T/tmp-build',
+      'rm -rf build',
+      'find /Users/yaobo/work/app/dist -print0 | xargs -0 rm -rf',
+      'find /Users/yaobo -maxdepth 0 -print0 | xargs -0 rm -f',
+      'echo /Users/yaobo | xargs -I{} rm -rf "{}/work/app/dist"',
+      'rm -f /Users/yaobo/Desktop/note.txt',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, ['/Users/yaobo/work/app'], macOpts), command).toBeNull();
     }
   });
 });

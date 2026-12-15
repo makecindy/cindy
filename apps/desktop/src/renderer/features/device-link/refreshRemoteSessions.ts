@@ -19,6 +19,12 @@ import { readSessionBatch, isSessionListRow as isRemoteSessionListSession } from
 import { remoteProjectsStore, type RemoteSessionStatus } from './remoteProjectsStore';
 import { reconcileRemoteLegacyErrorTurn, removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
 import { unresponsiveDevicesStore } from './unresponsiveDevicesStore';
+import {
+  isRemoteChannelBackedOff,
+  markRemoteChannelUnsupported,
+  recordRemoteSessionListRejection,
+  remoteSessionSyncResumeGeneration,
+} from './remoteChannelBackoff';
 import type { CachedDeviceSessionsSnapshot } from './mirrorCacheClient';
 
 const log = createLogger('device-link-refresh');
@@ -81,31 +87,6 @@ function isSlowTransientError(message: string): boolean {
 }
 
 const PERMANENT_MARKERS = ['REMOTE_DISABLED', 'CHANNEL_NOT_ALLOWED'] as const;
-
-const UNSUPPORTED_CHANNEL_BACKOFF_MS = 10 * 60_000;
-const unsupportedChannelsByDevice = new Map<string, { lifecycleEpoch: number; at: number }>();
-
-function unsupportedChannelKey(deviceId: string, channel: string): string {
-  return `${deviceId}\0${channel}`;
-}
-
-function isRemoteChannelBackedOff(deviceId: string, channel: string, lifecycleEpoch: number): boolean {
-  const key = unsupportedChannelKey(deviceId, channel);
-  const entry = unsupportedChannelsByDevice.get(key);
-  if (!entry) return false;
-  if (entry.lifecycleEpoch !== lifecycleEpoch || Date.now() - entry.at >= UNSUPPORTED_CHANNEL_BACKOFF_MS) {
-    unsupportedChannelsByDevice.delete(key);
-    return false;
-  }
-  return true;
-}
-
-function markRemoteChannelUnsupported(deviceId: string, channel: string, lifecycleEpoch: number): void {
-  unsupportedChannelsByDevice.set(unsupportedChannelKey(deviceId, channel), {
-    lifecycleEpoch,
-    at: Date.now(),
-  });
-}
 
 const ACCESS_REVOKED_MARKER = 'DEVICE_LINK_ACCESS_REVOKED';
 
@@ -600,11 +581,13 @@ async function runRefreshRemoteDeviceSessions(
   const listLimit = status === 'archived' ? ARCHIVED_LIST_LIMIT : LIST_LIMIT;
   const deviceName = name ?? remoteProjectsStore.getDeviceName(deviceId) ?? deviceId;
   const epoch = remoteProjectsStore.nextSnapshotEpoch(deviceId, status);
+  const resumeGeneration = remoteSessionSyncResumeGeneration(deviceId);
   let timeoutAttempts = 0;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
     if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
+    let listRejection: unknown;
     try {
       if (opts.scope !== 'schedule') {
         const value = await window.electronAPI.deviceLink.invoke(
@@ -619,7 +602,10 @@ async function runRefreshRemoteDeviceSessions(
             },
           ],
           { background: status === 'archived' || opts.coalescingMode === 'weak' },
-        );
+        ).catch((error: unknown) => {
+          listRejection = error;
+          throw error;
+        });
         if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status))
           return 'superseded';
         const ordinary = parseRemoteSessionList(value, status);
@@ -671,6 +657,9 @@ async function runRefreshRemoteDeviceSessions(
       if (message.includes(ACCESS_REVOKED_MARKER)) {
         log.debug(`refreshRemoteDeviceSessions access revoked for ${deviceId.slice(0, 8)}`);
         return 'revoked';
+      }
+      if (err === listRejection) {
+        recordRemoteSessionListRejection(deviceId, err, resumeGeneration);
       }
       if (isSlowTransientError(message)) timeoutAttempts++;
       const canRetry =
