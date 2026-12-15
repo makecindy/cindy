@@ -54,7 +54,11 @@ import {
   activeManagedProfileName,
 } from './browser-real-profile/index.js';
 import { createBrowserBackendIpcHandlers } from './browser-backend/settings-ipc.js';
-import { readCdpBrowserCommandLine, terminateManagedChromePortOwner } from './browser-backend/proxy-auth.js';
+import {
+  readCdpBrowserCommandLine,
+  terminateManagedChromePortOwner,
+  windowsChromeProcessControl,
+} from './browser-backend/proxy-auth.js';
 import {
   createUserBrowserLauncher,
   openExtensionStoreInUserBrowser,
@@ -284,6 +288,7 @@ function createManagedRuntime(route: BrowserProxyRoute): BrowserControlRuntime {
     createBrowserControlRuntime({
       config: buildManagedConfig(merged),
       logSink: browserRuntimeLogSink,
+      windowsChromeProcessControl,
     }),
   ) as BrowserControlRuntime;
 }
@@ -305,6 +310,7 @@ const directBrowserRuntime = createBrowserControlRuntime({
     ...(rememberedCopiedLoginsCdpPort ? { cdpPort: rememberedCopiedLoginsCdpPort } : {}),
   }),
   logSink: browserRuntimeLogSink,
+  windowsChromeProcessControl,
 });
 
 const externalChromeBackend = new ExternalChromeBackend(

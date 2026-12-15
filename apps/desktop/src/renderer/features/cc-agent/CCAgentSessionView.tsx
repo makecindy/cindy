@@ -7207,7 +7207,7 @@ function CCAgentSessionContent({
         ) : null}
 
         {creationPreview?.editAfterFailure && <div role="alert" className="flex items-center justify-center gap-2 text-13 text-muted-foreground">
-          {t('ccAgent.draft.createSessionFailed')}
+          {creationPreview.failureMessage ?? t('ccAgent.draft.createSessionFailed')}
           <Button variant="secondary" onClick={creationPreview.editAfterFailure}>{t('ccAgent.draft.directoryRecovery.edit')}</Button>
         </div>}
         {remoteLoading === 'loading' && <RemoteSessionLoading />}

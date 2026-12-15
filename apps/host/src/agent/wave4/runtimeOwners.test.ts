@@ -1,6 +1,12 @@
+import { bindImRuntimePorts } from '../../../../desktop/src/main/im/shared/runtimePorts.js';
+import { createHostFeishuCompanionRoutes } from '../../feishu-companion-routes.js';
+import { runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
+import { bindTaskRestoreRetention } from '../task-restore.js';
+import { subscribeHostComposerDraftChanges } from '../composer-drafts.js';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFile, writeFile, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -9,8 +15,8 @@ import { hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-
 import { serializeAuthSessionRecord } from '@cindy/auth-client';
 import { emptyAuthAccountVault, writeAuthAccountVaultToStore, writePassportSessionToVaultCore } from '../../../../desktop/src/main/authAccountVaultCore.js';
 import { writeResourceSessionToVault } from '../../../../desktop/src/main/authRefreshCommit.js';
-import { commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../../../desktop/src/main/appSessionState.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
+import { commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { configureSqliteVecExtPath } from '../../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { openOwnerDatabase } from '../../../../desktop/src/main/localDb/startupCore.js';
@@ -37,7 +43,7 @@ import { configureGhostSnapshotProcess } from '../../../../desktop/src/main/cind
 import { createHostGhostManager } from '../../plugins-installed.js';
 import { createSnapshotProcess } from '../../snapshot-process.mjs';
 import { createHostPluginRuntime } from '../../plugins/runtime.js';
-import { batchOneSources, batchAccount, createSessionControlAdmission } from '../../assembly/wiring/services.js';
+import { batchTwoSources, batchOneSources, batchAccount, createSessionControlAdmission } from '../../assembly/wiring/services.js';
 import { createWave4RuntimeOwners, type Wave4OwnerSources } from './runtimeOwners.js';
 
 const entry: HostIpcEntry = { channel: 'fixture:rotate', contractVersion: 1, documentScope: 'connection',
@@ -47,7 +53,7 @@ async function ownerFixture(context: TestContext) {
   const t = lifoCleanup(context);
   const delayTrace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] } | undefined;
   delayTrace?.first.splice(0);
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'host-runtime-owners-')));
+  const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-runtime-owners-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const prior = process.env.CINDY_HOST_APP_DATA_DIR;
   process.env.CINDY_HOST_APP_DATA_DIR = root;
@@ -137,7 +143,7 @@ async function ownerFixture(context: TestContext) {
     t.diagnostic('positive fs delay ms=' + Math.max(...trace.first));
   };
   checkDelays();
-  return { t, owners, input, config, state, confirmations, readOwner, root, profile, batch, disk, db: opened.db, calls, lease: occupancy.admission, release: occupancy.release };
+  return { t, owners, input, config, services, state, confirmations, readOwner, root, profile, batch, disk, db: opened.db, calls, lease: occupancy.admission, release: occupancy.release };
 }
 
 test('an authenticated stream rotates with its original writer and delivers a committed key across hold', async context => {
@@ -646,4 +652,348 @@ test('batch market uses the original plugin manager and enforces the local icon 
     unavailableCustomSourceNames: [], unavailableReason: null });
   await f.owners.retire();
   await assert.rejects(lookup([[]]));
+});
+
+const wave4Keys = {
+  im: [
+    'botImConnection:feishu-registration-begin', 'botImConnection:feishu-registration-cancel', 'botImConnection:list',
+    'botImConnection:remove', 'botImConnection:set-discord-channel-access', 'discordBot:disconnect',
+    'discordBot:reconnect', 'discordBot:set-config', 'feishuBot:clear',
+    'imPersonalChannel:get', 'imPersonalChannel:set-companion', 'imPersonalChannel:set-project',
+    'maker:hook-control:add-binding', 'maker:hook-control:add-project', 'maker:hook-control:get',
+    'maker:hook-control:provider-bind-revoke', 'maker:hook-control:rebind-team', 'maker:hook-control:revoke-team',
+    'maker:hook-control:set-enabled', 'maker:hook-control:set-provider-companion', 'maker:hook-control:set-provider-default-workspace',
+    'maker:hook-control:set-provider-enabled', 'telegramBot:disconnect', 'telegramBot:set-config',
+    'telegramBot:set-online', 'botImConnection:add', 'botImConnection:adopt',
+    'botImConnection:get-imessage-config', 'botImConnection:list-adoptable', 'botImConnection:list-discord-channels',
+    'botImConnection:list-groups', 'botImConnection:update-imessage-config', 'botImConnection:wecom-registration-begin',
+    'botImConnection:wecom-registration-cancel', 'discordBot:check-session-auth', 'feishuBot:registration-begin',
+    'feishuBot:registration-cancel', 'maker:hook-control:cancel-pending-bind', 'maker:hook-control:provider-bind-cancel',
+    'maker:hook-control:provider-bind-select', 'maker:hook-control:provider-bind-start', 'maker:hook-control:provider-open-action',
+    'maker:hook-control:telegram-groups-list', 'telegramBot:check-session-auth', 'telegramBot:list-groups',
+  ],
+  credentials: [
+    'maker:llamacpp:files',
+  ],
+  records: [
+    'maker:composer-draft:list', 'maker:composer-draft:mutate', 'local-db:history:query',
+    'local-db:messages:updateContent', 'local-db:sessions:discard-unused', 'local-db:sessions:patch-meta',
+    'local-db:sessions:project-archive', 'local-db:sessions:restore-if-archived',
+  ],
+  plugins: [
+    'ghosts:library-overview',
+  ],
+  workerLifecycle: [
+    'maker:set-extra-dirs', 'maker:session:disable-orca', 'maker:worker:dispatch-ui-assignment',
+    'maker:rewind:commit', 'maker:schedule:generate-pre-run-hook',
+  ],
+  deviceOps: [
+    'maker:android:prepare-adb', 'maker:android:set-adb-path', 'maker:android:set-default-device',
+    'maker:android:status', 'task-export-directory:reset', 'setup-migration:dismiss',
+    'setup-migration:sources',
+  ],
+} as const;
+
+async function secondFixture(t: TestContext) {
+  const f = await connected(t);
+  await mkdir(ownerScopedUserDataPath(), { recursive: true });
+  const trace: string[] = [];
+  const channel = {
+    beforeWrite: async () => {}, beforeReply: async () => {}, connected: true,
+    async control(data: { action: string }, guard: { assertWritable(): void; assertDelivery(): void }) {
+      trace.push('entered:' + data.action);
+      await channel.beforeWrite();
+      guard.assertWritable();
+      trace.push('committed:' + data.action);
+      await channel.beforeReply();
+      guard.assertDelivery();
+      return { action: data.action };
+    },
+    listAdoptable: async () => ({ bots: [] }),
+  };
+  const services = { ...f.services, currentDeviceId: 'self', telegram: channel,
+    currentGateway: () => null, inputQueue: { hasPendingQueuedWork: () => false, isTurnRunning: () => false },
+    agentGraph: { maker: { getSession: () => null } },
+  } as unknown as Parameters<typeof batchTwoSources>[0];
+  const deny = (): never => assert.fail('unexpected external operation');
+  const second = batchTwoSources(services, {
+    current: () => f.state.current, credentials: f.disk, config: f.config, appPath: f.profile, plugins: () => null,
+    auxiliary: { assertDispatchAllowed: deny } as unknown as Parameters<typeof batchTwoSources>[1]['auxiliary'],
+    members: { getMaker: () => null, getOrca: () => null, persistSessionFields: deny, profileHoldReason: () => null },
+    listCompanionDevices: async () => [],
+  });
+  second.android = { ...second.android, getPath: () => f.profile, outboundFetch: deny, async probe(_, args) {
+    const stdout = args[0] === 'version' ? 'Android Debug Bridge version 1.0.41' : 'List of devices attached\nphone device transport_id:5\n';
+    return { stdout, stdoutBuffer: Buffer.from(stdout), stderr: '', exitCode: 0 };
+  } };
+  second.captureDeviceAuthority = (id, access, authorize) => {
+    if (id !== 'peer' || access !== 'read') return null;
+    const check = () => { authorize(); assert.ok(channel.connected); };
+    return { check, assertDeliveryCurrent: check };
+  };
+  second.outbound = deny;
+  f.input.second = second;
+  await f.start();
+  const hold = () => { f.state.generation++; f.state.held = true; };
+  return { ...f, second, channel, trace, hold };
+}
+
+test('batch two binds only the 67 named operations and preserves the original batch', async t => {
+  const f = await secondFixture(t);
+  const window = f.page('bindings');
+  const access = window.captureWave4();
+  const keys = new Set<string>();
+  for (const area of Object.keys(wave4Keys) as Array<keyof typeof wave4Keys>) {
+    for (const name of wave4Keys[area]) {
+      assert.equal(typeof access.operation(area, name), 'function', name);
+      assert.ok(!access.operation('wallpaper', name));
+      keys.add(name);
+    }
+  }
+  assert.equal(keys.size, 67);
+  assert.ok(access.operation('accountMarket', 'auth:account-deletion:confirm'));
+  for (const key of ['wechatBot:authorize', 'discordBot:list-channels', 'constructor', 'telegramBot:start'])
+    assert.ok(!access.operation('im', key));
+  await assert.rejects(access.operation('im', 'botImConnection:adopt')!({}));
+  assert.deepEqual(await access.operation('im', 'botImConnection:list-adoptable')!([]), { bots: [] });
+  assert.deepEqual(await access.operation('deviceOps', 'setup-migration:sources')!([]), []);
+  assert.deepEqual(await access.operation('deviceOps', 'setup-migration:dismiss')!({ kind: 'checklist' }), { lastRun: null });
+  await assert.rejects(access.operation('workerLifecycle', 'maker:set-extra-dirs')!([null, []]), /directory list/);
+  await assert.rejects(access.operation('workerLifecycle', 'maker:session:disable-orca')!(['task']), /Orca unavailable/);
+  await assert.rejects(access.operation('workerLifecycle', 'maker:worker:dispatch-ui-assignment')!([]), /Orca unavailable/);
+  await assert.rejects(access.operation('workerLifecycle', 'maker:rewind:commit')!([]), /sessionId/);
+  await assert.rejects(access.operation('plugins', 'ghosts:library-overview')!(['missing']));
+  await assert.rejects(access.operation('credentials', 'maker:llamacpp:files')!(['../invalid']));
+  assert.partialDeepStrictEqual(await access.operation('workerLifecycle', 'maker:schedule:generate-pre-run-hook')!(
+    { description: 'local', modelAgentDeviceId: 'other' }), { ok: false, reason: 'no_candidate' });
+});
+
+test('batch two serializes two windows, checks a waiting writer and keeps a committed receipt across hold', async t => {
+  const f = await secondFixture(t);
+  const first = f.page('first'), second = f.page('second');
+  const sent = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  f.channel.beforeReply = async () => { sent.resolve(); await release.promise; };
+  const update = first.captureWave4().operation('im', 'telegramBot:set-online')!({ online: true });
+  await sent.promise;
+  const pending = assert.rejects(second.captureWave4().operation('im', 'telegramBot:disconnect')!([]));
+  await Promise.resolve();
+  f.hold();
+  release.resolve();
+  assert.deepEqual(await update, { action: 'online' });
+  await pending;
+  assert.deepEqual(f.trace, ['entered:online', 'committed:online']);
+  assert.equal(first.valid(), true);
+  first.retire();
+  assert.equal(first.valid(), false);
+});
+
+test('batch two revokes a retiring writer before draining and does not start another account early', async t => {
+  const f = await secondFixture(t);
+  const sent = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  f.channel.beforeWrite = async () => { sent.resolve(); await release.promise; };
+  const update = assert.rejects(f.page('writer').captureWave4().operation('im', 'telegramBot:disconnect')!([]));
+  await sent.promise;
+  const pending = assert.rejects(f.page('pending').captureWave4().operation('im', 'telegramBot:set-online')!({ online: true }));
+  let ready = false;
+  const starting = f.owners.beginStartup().then(start => { ready = true; start(f.input); });
+  await Promise.resolve();
+  assert.equal(ready, false);
+  release.resolve();
+  await Promise.all([update, pending, starting]);
+  assert.deepEqual(f.trace, ['entered:remove']);
+});
+
+test('batch two binds the ADB discovery to the original document and drafts to the account', async t => {
+  const f = await secondFixture(t);
+  const a = f.page('A'), b = f.page('B');
+  const file = path.join(f.profile, process.platform === 'win32' ? 'adb.exe' : 'adb');
+  await writeFile(file, 'controlled', { mode: 0o755 });
+  await a.captureWave4().operation('deviceOps', 'maker:android:set-adb-path')!({ adbPathOverride: file });
+  assert.partialDeepStrictEqual(await a.captureWave4().operation('deviceOps', 'maker:android:status')!([]),
+    { devices: [{ device_serial: 'phone' }] });
+  await assert.rejects(b.captureWave4().operation('deviceOps', 'maker:android:set-default-device')!({ defaultDeviceSerial: null }), /Refresh/);
+  await a.captureWave4().operation('deviceOps', 'maker:android:set-default-device')!({ defaultDeviceSerial: 'phone' });
+  const events: string[] = [];
+  f.t.after(subscribeHostComposerDraftChanges(e => events.push(e.op)));
+  const edit = { op: 'setText', sessionKey: 'sess-original', text: 'original', baseRevision: 0, updatedAt: Date.now() };
+  const change = () => a.captureWave4().operation('records', 'maker:composer-draft:mutate')!(edit);
+  await Promise.all([change(), change()]);
+  assert.deepEqual(events, ['setText']);
+  assert.match(JSON.stringify(await b.captureWave4().operation('records', 'maker:composer-draft:list')!([])), /original/);
+  const read = b.captureWave4().operation('records', 'maker:composer-draft:list')!;
+  commitVolatileAppSession('cloud', 'successor', true);
+  await assert.rejects(read([]));
+  assert.equal(b.valid(), false);
+});
+
+test('batch two permits only E1 device history and guards member transactions and recycle', async t => {
+  const f = await secondFixture(t);
+  f.t.after(bindTaskRestoreRetention());
+  const effects: string[] = [];
+  f.owners.registerOwnerPorts(f.readOwner(), f.lease, { effects: {
+    invalidateSubagents: id => effects.push('invalidate:' + id), linkedCleanup: () => undefined,
+    titleWritten: id => effects.push('title:' + id), async closeShared(id, check) { check(); effects.push('close:' + id); },
+    statusChanged(row, status, _preserve, check) { check(); effects.push(row.id + ':' + status); },
+    async finish(id, status, _summary, _children, check) { check(); effects.push('finish:' + id + ':' + status); },
+    async recycle(id, _resources, disposition, check) { check(); effects.push('recycle:' + id + ':' + disposition); },
+  } });
+  const insert = f.db.prepare("INSERT INTO sessions(id,title,working_dir,project_dir,status,source,workspace_kind,agent_kind,created_at,updated_at) VALUES(?,?,?,?,'active','desktop','project','cc',?,?)");
+  for (const id of ['s', 'unused', 'archive']) insert.run(id, id, f.root, f.root, Date.now(), Date.now());
+  f.db.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES('m','s','m','user',?,?,?)")
+    .run(JSON.stringify('needle'), '{"parentUuid":"p","autoReviewUserText":"private-marker"}', Date.now());
+  const local = f.page('local');
+  const query = 'local-db:history:query';
+  const input = { tool: 'search_chat_history', args: { query: 'needle', context_radius: 1 } };
+  await assert.rejects(local.captureWave4().operation('records', query)!(input));
+  const checks: (() => boolean)[] = [];
+  const req: HostIpcHandlerContext = { caller: 'local', owner: f.readOwner(), signal: new AbortController().signal,
+    assertCallerAuthorized: () => assert.ok(f.state.current), registerReplyCheck: check => checks.push(check), onReplyFinished: done => f.t.after(done) };
+  assert.equal(runDeviceLinkInvokeContext({ controllerDeviceId: 'other', channel: query }, () => f.owners.capture(req)), null);
+  await runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: query }, async () => {
+    const access = f.owners.capture(req)!;
+    assert.equal(access.operation('records', 'local-db:sessions:patch-meta'), null);
+    const result = await access.operation('records', query)!(input);
+    assert.match(JSON.stringify(result), /needle/);
+    assert.doesNotMatch(JSON.stringify(result), /private-marker/);
+  });
+  assert.ok(checks.length && checks.every(check => check()));
+  f.channel.connected = false;
+  assert.ok(checks.every(check => !check()));
+  const apply = (key: string, ...args: unknown[]) => local.captureWave4().operation('records', 'local-db:' + key)!(args);
+  await apply('messages:updateContent', 's', 'm', 'changed');
+  await apply('sessions:patch-meta', 's', { title: 'updated' });
+  await apply('sessions:discard-unused', 'unused');
+  assert.equal(await apply('sessions:project-archive', { directory: f.root, action: 'archiveOnRemoval', operation: 'apply', sessionId: 'archive' }), 'updated');
+  await apply('sessions:restore-if-archived', 'archive', { workingDir: f.root, workspaceKind: 'project', remoteHostId: null });
+  assert.equal(f.db.prepare("SELECT title FROM sessions WHERE id='s'").pluck().get(), 'updated');
+  assert.ok(effects.includes('recycle:archive:keep') && effects.includes('archive:active'));
+  assert.ok(effects.includes('invalidate:s'));
+  f.release();
+  assert.equal(local.valid(), false);
+});
+
+test('batch two shares one teammate transport across windows without starting personal messaging', async t => {
+  const f = await secondFixture(t);
+  const unexpected = (): never => assert.fail('no external IM access');
+  const routes = createHostFeishuCompanionRoutes({ root: ownerScopedUserDataPath(), captureHome: async () => null,
+    owner: getCurrentDbClientSnapshot()!, maker: f.services.agentGraph!.maker, created: unexpected, patch: unexpected,
+    cardHome: unexpected, canRun: unexpected, ensureCanonical: unexpected, primaryRoute: unexpected, check: unexpected });
+  t.after(bindImRuntimePorts({ companionRoutes: routes.personal, translate: (key: string) => key } as unknown as Parameters<typeof bindImRuntimePorts>[0]));
+  let built = 0;
+  f.owners.registerOwnerPorts(f.readOwner(), f.lease, { regional: {
+    runtime: {
+      archiveLanes: unexpected, directDeliveryDirectory: unexpected, clearDirectDeliveries: unexpected,
+      readWechatChannelSettings: unexpected, writeWechatBinding: unexpected, assertWritable: unexpected,
+      onConnectionsChanged: unexpected, onWechatSettingsChanged: unexpected, updateRoutingIdentity: unexpected,
+      log: { info: unexpected, warn: unexpected, error: unexpected },
+    },
+    get transports() {
+      built++;
+      return { media: unexpected, files: unexpected, reportDeliveryFailure: unexpected,
+        personalFeishuIm: unexpected, wechat: unexpected, fetch: unexpected, socket: unexpected, stream: unexpected };
+    },
+    registration: { postForm: unexpected, getJson: unexpected, feishuStatus: unexpected, wecomStatus: unexpected },
+    personal: { channel: { switchReplyTarget: unexpected, emitChanged: unexpected },
+      get authDeps(): never { return unexpected(); }, pluginEngineName: unexpected, telegramContextId: unexpected, feishuRegistration: unexpected },
+    adopt: unexpected,
+  } });
+  const a = f.page('team'), b = f.page('account');
+  const first = a.captureWave4().teammate()!, other = b.captureWave4().teammate()!;
+  assert.equal(built, 1);
+  assert.ok('start' in first && typeof first.start === 'function');
+  assert.ok('start' in other && typeof other.start === 'function');
+  await Promise.all([first.start(), other.start()]);
+  const gate = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+  const running = first.runChange(async write => { entered.resolve(); await gate.promise; write(); });
+  await entered.promise;
+  const pending = b.captureWave4().operation('im', 'telegramBot:set-online')!({ online: true });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(f.trace, []);
+  a.retire();
+  gate.resolve();
+  await assert.rejects(running);
+  assert.deepEqual(await pending, { action: 'online' });
+  assert.equal(built, 1);
+  assert.equal(b.valid(), true);
+});
+
+test('batch two restricts provider actions to the original registered screen and rejects stale delivery', async t => {
+  const f = await secondFixture(t);
+  const manager = {};
+  const settings = () => ({ manager });
+  const official = { officialSettings: settings } as unknown as NonNullable<ReturnType<typeof f.input.im.official>>;
+  f.input.im.official = () => official;
+  await f.start();
+  const a = f.page('opener'), b = f.page('other');
+  const calls: string[] = [];
+  f.owners.registerSessionWindow(a.captureWave4().scope.registration, {
+    role: 'main', async openProviderAction(check, provider, action) { check(); calls.push(provider + ':' + action); return true; },
+  });
+  const action = 'maker:hook-control:provider-open-action';
+  const payload = { provider: 'feishu', action: 'connect' };
+  await assert.rejects(b.captureWave4().operation('im', action)!(payload));
+  await assert.rejects(a.captureWave4().operation('im', action)!({ ...payload, action: 'raw' }));
+  assert.deepEqual(await a.captureWave4().operation('im', action)!(payload), { ok: true });
+  assert.deepEqual(calls, ['feishu:connect']);
+  const invoke = a.captureWave4().operation('im', action)!;
+  a.retire();
+  await assert.rejects(invoke(payload));
+  assert.equal(a.valid(), false);
+  assert.deepEqual(calls, ['feishu:connect']);
+});
+
+test('batch two enforces partial record effects gating and protects core current and busy ports', async t => {
+  const f = await secondFixture(t);
+  type RegisteredEffects = NonNullable<Parameters<typeof f.owners.registerOwnerPorts>[2]['effects']>;
+  const invalidated: string[] = [];
+  const partialEffects: RegisteredEffects = {
+    invalidateSubagents: id => { invalidated.push(id); },
+  };
+  f.owners.registerOwnerPorts(f.readOwner(), f.lease, {
+    effects: {
+      ...partialEffects,
+      current: () => null,
+      busy: () => assert.fail('runtime extra busy must not override input.records.busy'),
+    } as RegisteredEffects,
+  });
+  const now = Date.now();
+  f.db.prepare("INSERT INTO sessions(id,title,working_dir,project_dir,status,source,workspace_kind,agent_kind,created_at,updated_at) VALUES(?,?,?,?,'active','desktop','project','cc',?,?)")
+    .run('partial-s', 'partial-s', f.root, f.root, now, now);
+  f.db.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES('partial-m','partial-s','partial-m','user',?,'{\"parentUuid\":\"p\"}',?)")
+    .run(JSON.stringify('before'), now);
+  const local = f.page('partial');
+  const apply = (key: string, ...args: unknown[]) => local.captureWave4().operation('records', 'local-db:' + key)!(args);
+  await apply('messages:updateContent', 'partial-s', 'partial-m', 'after');
+  assert.deepEqual(invalidated, ['partial-s']);
+  await assert.rejects(apply('sessions:patch-meta', 'partial-s', { title: 'blocked' }), { code: 'UNSUPPORTED_CAPABILITY' });
+  await assert.rejects(apply('sessions:discard-unused', 'partial-s'), { code: 'UNSUPPORTED_CAPABILITY' });
+
+  let busyChecks = 0;
+  f.second.records = { ...f.second.records, busy(id) { busyChecks++; return id === 'busy-s'; } };
+  await f.start();
+  const fullEffects: RegisteredEffects = {
+    invalidateSubagents() {},
+    linkedCleanup: () => undefined,
+    titleWritten() {},
+    async closeShared(_id, check) { check(); },
+    statusChanged(_row, _status, _preserve, check) { check(); },
+    async finish(_id, _status, _summary, _children, check) { check(); },
+    async recycle(_id, _resources, _disposition, check) { check(); },
+  };
+  f.owners.registerOwnerPorts(f.readOwner(), f.lease, {
+    effects: {
+      ...fullEffects,
+      current: () => null,
+      busy: () => false,
+    } as RegisteredEffects,
+  });
+  f.db.prepare("INSERT INTO sessions(id,title,working_dir,project_dir,status,source,workspace_kind,agent_kind,created_at,updated_at) VALUES(?,?,?,?,'active','desktop','project','cc',?,?)")
+    .run('busy-s', 'busy-s', f.root, f.root, now, now);
+  const full = f.page('full');
+  const outcome = await full.captureWave4().operation('records', 'local-db:sessions:project-archive')!([
+    { directory: f.root, action: 'archiveOnRemoval', operation: 'apply', sessionId: 'busy-s' },
+  ]);
+  assert.ok(busyChecks > 0);
+  assert.notEqual(outcome, 'updated');
+  assert.equal(f.db.prepare("SELECT status FROM sessions WHERE id='busy-s'").pluck().get(), 'active');
 });

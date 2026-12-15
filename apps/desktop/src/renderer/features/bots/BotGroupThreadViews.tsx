@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from 'react';
-import { ChevronRight, CornerDownRight, MessageSquare } from 'lucide-react';
+import { ChevronRight, CornerDownRight, Lock, MessageSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { formatBotMessageGroupTime } from '@cindy/maker-shared/botTimeline';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
@@ -41,8 +41,8 @@ function ReplySummary({ reply }: { reply: BotGroupThreadPreviewReply }) {
   return <>{reply.attachments.length > 1 ? t(key('attachmentsSummary'), { label, name: first.name, count: reply.attachments.length }) : `${label} · ${first.name}`}</>;
 }
 
-export function BotGroupThreadPreview({ message, members, onOpen }: {
-  message: BotGroupMessageView; members: readonly BotGroupMemberView[]; onOpen: () => void;
+export function BotGroupThreadPreview({ message, members, onOpen, active = false }: {
+  message: BotGroupMessageView; members: readonly BotGroupMemberView[]; onOpen: () => void; active?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const linesId = useId();
@@ -55,8 +55,9 @@ export function BotGroupThreadPreview({ message, members, onOpen }: {
   const repliers = message.threadPreview?.responders ?? replies.filter((reply, index) =>
     replies.findIndex(other => (other.authorBotId ?? other.authorName) === (reply.authorBotId ?? reply.authorName)) === index).slice(-3);
   return (
-    <button type="button" data-thread-preview={message.id} {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+    <button type="button" data-thread-preview={message.id} data-thread-active={active ? 'true' : undefined} {...{ [SHARE_EXCLUDE_ATTR]: '' }}
       aria-label={t(key('open'), { count })}
+      aria-expanded={active ? true : undefined}
       aria-describedby={replies.length ? linesId : undefined}
       onClick={onOpen}
       className={cn('group/thread flex min-h-6 min-w-0 max-w-full flex-wrap self-stretch select-none items-center gap-2 rounded-full text-left text-13 leading-5', FOCUS)}>
@@ -64,7 +65,7 @@ export function BotGroupThreadPreview({ message, members, onOpen }: {
         <span aria-hidden className="flex shrink-0 items-center -space-x-1.5">
           {repliers.map(reply => {
             const member = memberFor(members, reply.authorBotId);
-            return <BotAvatar key={reply.id} size="xs" className="h-[18px] w-[18px] text-11 ring-2 ring-[var(--surface)]"
+            return <BotAvatar key={reply.id} size="xs" className={cn('h-[18px] w-[18px] text-11 ring-2', active ? 'ring-[color-mix(in_srgb,var(--surface)_91%,var(--focus-ring))]' : 'ring-[var(--surface)]')}
               bot={{ name: reply.authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }} />;
           })}
         </span>
@@ -86,8 +87,8 @@ export function BotGroupThreadPreview({ message, members, onOpen }: {
   );
 }
 
-export function BotGroupTopicCardFooter({ message, members, onOpen }: {
-  message: BotGroupMessageView; members: readonly BotGroupMemberView[]; onOpen: () => void;
+export function BotGroupTopicCardFooter({ message, members, onOpen, active = false }: {
+  message: BotGroupMessageView; members: readonly BotGroupMemberView[]; onOpen: () => void; active?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const linesId = useId();
@@ -106,12 +107,17 @@ export function BotGroupTopicCardFooter({ message, members, onOpen }: {
       type="button"
       data-testid="bot-group-topic-reply-bar"
       data-thread-preview={count > 0 ? message.id : undefined}
+      data-thread-active={active ? 'true' : undefined}
       {...{ [SHARE_EXCLUDE_ATTR]: '' }}
       aria-label={count > 0 ? t(key('open'), { count }) : t('bots.groupChat.topicCard.replyTopic')}
+      aria-expanded={active ? true : undefined}
       aria-describedby={replies.length ? linesId : undefined}
       onClick={onOpen}
       className={cn(
-        'group/topic-footer flex w-full min-w-0 select-none items-center justify-between gap-3 border-t border-[var(--border-default)] px-4 py-2.5 text-left text-12 leading-[1.667] transition-colors hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] sm:px-5',
+        'group/topic-footer flex w-full min-w-0 select-none items-center justify-between gap-3 border-t px-4 py-2.5 text-left text-12 leading-[1.667] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] sm:px-5',
+        active
+          ? 'border-[color-mix(in_srgb,var(--focus-ring)_24%,var(--border-default))] bg-[color-mix(in_srgb,var(--focus-ring)_8%,transparent)] hover:bg-[color-mix(in_srgb,var(--focus-ring)_12%,transparent)]'
+          : 'border-[var(--border-default)] hover:bg-[var(--surface-hover-soft)]',
       )}
     >
       <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -125,7 +131,12 @@ export function BotGroupTopicCardFooter({ message, members, onOpen }: {
                     <BotAvatar
                       key={reply.id}
                       size="xs"
-                      className="h-[18px] w-[18px] text-11 ring-2 ring-[var(--surface-elevated)]"
+                      className={cn(
+                        'h-[18px] w-[18px] text-11 ring-2',
+                        active
+                          ? 'ring-[color-mix(in_srgb,var(--surface-elevated)_86%,var(--focus-ring))]'
+                          : 'ring-[var(--surface-elevated)]',
+                      )}
                       bot={{ name: reply.authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }}
                     />
                   );
@@ -160,6 +171,13 @@ export function BotGroupTopicCardFooter({ message, members, onOpen }: {
               </time>
             ) : null}
           </>
+        ) : message.locked ? (
+          <>
+            <Lock size={13} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+            <span className="text-12 text-[var(--text-tertiary)]">
+              {t('bots.groupChat.topicCard.lockedBadge')}
+            </span>
+          </>
         ) : (
           <>
             <MessageSquare size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)] transition-colors group-hover/topic-footer:text-[var(--text-secondary)]" />
@@ -171,7 +189,7 @@ export function BotGroupTopicCardFooter({ message, members, onOpen }: {
       </span>
       {count > 0 ? (
         <span className="inline-flex shrink-0 items-center gap-0.5 text-12 text-[var(--text-tertiary)] transition-colors group-hover/topic-footer:text-[var(--text-secondary)]">
-          <span>{t('bots.groupChat.topicCard.replyTopic')}</span>
+          <span>{t(message.locked ? 'bots.groupChat.topicCard.viewTopic' : 'bots.groupChat.topicCard.replyTopic')}</span>
           <ChevronRight size={13} aria-hidden />
         </span>
       ) : null}

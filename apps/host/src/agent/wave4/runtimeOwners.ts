@@ -1,3 +1,25 @@
+import { dataOwnerStorageKey } from '../../../../desktop/src/main/dataOwnerPath.js';
+import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
+import { createOfficialBindingControl, type OfficialBindingManager } from '../../../../desktop/src/main/hook-control/officialBindingControlCore.js';
+import { listTelegramKnownGroupsForStableBinding } from '../../../../desktop/src/main/hook-control/groupWindow.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
+import { createHostTeammateRuntime } from '../im-teammate-runtime.js';
+import { createHostImSources } from '../im-host-sources.js';
+import { captureImOwnerDatabase } from '../im-personal-sources.js';
+import { createOfficialHookSettingsAdapter } from '../official-hook-settings.js';
+import { IM_OFFICIAL_CHANNELS } from '../../assembly/im-official.js';
+import { IM_PERSONAL_CHANNELS, IM_PERSONAL_RUNTIME_CHANNELS } from '../../assembly/im-personal.js';
+import { IM_TEAMMATE_STAGE5_CHANNELS, type ImTeammateAdoption } from '../../assembly/im-teammate-stage5.js';
+import { createImTeammateTransportBridge, type ImTeammateTransportPorts } from './imTeammateTransportBridge.js';
+import { createDeviceLocalRuntime } from './deviceLocalRuntime.js';
+import { createMemberControlRuntime } from './memberControlRuntime.js';
+import { createSessionRecordsRuntime, type LocalRuntimePorts } from './sessionRecordsRuntime.js';
+import { createAccountRecordSources } from '../account-record-sources.js';
+import { assembleAccountRecordOperations } from '../../assembly/account-record-operations-stage5.js';
+import { createSessionRecordExecutionRuntime, type SessionRecordRuntimePorts } from './sessionRecordExecutionRuntime.js';
+import type { ProviderAndPreferenceSources } from '../m7/providerAndPreferenceSources.js';
+import { createDeviceSetupSummary, createNodeHookGenerator, createNodeLibraryOverview,
+  createNodeRewindCommit, bindProviderAndPreferenceSources } from './nodeAdaptersRuntime.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createHostConfirmations } from '../../host-confirmations.js';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
@@ -39,7 +61,7 @@ export interface Wave4Scope extends RequestDocumentScope {
   assertBeforeCommit(): void;
 }
 
-type ExternalArea = 'records' | 'accountMarket' | 'chatRooms' | 'sessionTools' | 'plugins' | 'cloudSsh' | 'credentials' | 'models' | 'wallpaper';
+type ExternalArea = 'im' | 'deviceOps' | 'workerLifecycle' | 'records' | 'accountMarket' | 'chatRooms' | 'sessionTools' | 'plugins' | 'cloudSsh' | 'credentials' | 'models' | 'wallpaper';
 type RequestOperation = (payload: unknown) => Promise<unknown>;
 type CaptureOperation = (operation: string, request: Request, scope: Wave4Scope) => RequestOperation | null;
 
@@ -48,6 +70,7 @@ export interface Wave4OwnerSources {
   rotate(scope: Parameters<Rotate>[0]): ReturnType<Rotate>;
   im: ImOwnerPorts;
   batch?: BatchOnePorts;
+  second?: BatchTwoPorts;
   extensions?: Partial<Record<ExternalArea, CaptureOperation>>;
 }
 
@@ -67,6 +90,7 @@ type AccountInputs = Omit<AccountRuntimePorts, 'profileDir' | 'nativeInstance' |
 interface WindowBinding {
   role: 'main' | 'secondary';
   progress?: WallpaperRuntimePorts['progress'];
+  openProviderAction?(check: Check, ...args: Parameters<OfficialBindingManager['openProviderAction']>): Promise<boolean>;
 }
 type Requests = WeakMap<Request, Wave4Scope>;
 type Market = Parameters<typeof createHostMarketServiceOwner>[0];
@@ -87,7 +111,7 @@ export interface BatchOnePorts {
   sessions?: Pick<SessionWriteRuntimePorts, 'queue' | 'orca' | 'publish'>;
 }
 
-type NativeSources = {
+type NativeSources = BatchTwoNative & {
   icons?: NonNullable<BatchOnePorts['icons']>;
   commitSignedOut?: AccountInputs['commitSignedOut'];
   discovery?: Partial<Model['discovery']>;
@@ -420,6 +444,315 @@ function batchOne(input: BatchOnePorts, ports: OwnerPorts, lease: Lease, request
   return Object.assign(bind, { close() { for (const close of release.reverse()) close(); } });
 }
 
+type Params<F extends (...args: never[]) => unknown> = Parameters<F>[0];
+type Scripts = Params<typeof createNodeHookGenerator>;
+type RecordEffects = Omit<SessionRecordRuntimePorts, 'current' | 'publish' | 'busy'>;
+type Team = ReturnType<typeof createHostTeammateRuntime>;
+type Teammate = Parameters<typeof createHostTeammateRuntime>;
+type Personal = Parameters<typeof createHostImSources>[1];
+type IM = NonNullable<ReturnType<ImOwnerPorts['official']>>;
+type Setup = Params<typeof createDeviceSetupSummary>;
+type History = Parameters<ReturnType<typeof createSessionRecordExecutionRuntime>>[0];
+
+interface RegionalInputs {
+  runtime: Omit<Teammate[0], 'credentials' | 'captureWriter' | 'readBotProfileStatus' | 'activeOwnerScopeKey' | 'isAppSessionBoundaryPending'>;
+  transports: Omit<ImTeammateTransportPorts, 'profileDir' | 'credentials' | 'profileHoldGeneration' | 'signal' | 'lease'>;
+  registration: Teammate[2];
+  personal: Pick<Personal, 'channel' | 'authDeps' | 'pluginEngineName' | 'telegramContextId' | 'feishuRegistration'>;
+  adopt: ImTeammateAdoption['adopt'];
+}
+
+export interface BatchTwoPorts {
+  device(): string | null;
+  android: Params<typeof createDeviceLocalRuntime>['android'];
+  members: Pick<Params<typeof createMemberControlRuntime>, 'getMaker' | 'getOrca' | 'persistSessionFields' | 'profileHoldReason'>;
+  setup: Omit<Setup, 'current'>;
+  plugins: Params<typeof createNodeLibraryOverview>['plugins'];
+  engine: Params<typeof createNodeRewindCommit>['engine'];
+  scripts: Pick<Scripts, 'model' | 'resolveSessionWorkDir' | 'getSessionProvider' | 'listProviders' | 'fallbackDir' | 'pluginSkillProjection'>;
+  outbound: ProviderAndPreferenceSources['outbound'];
+  captureDeviceAuthority: DeviceOpsPorts['captureDeviceAuthority'];
+  records: Pick<SessionRecordRuntimePorts, 'publish' | 'busy'>;
+  publish(event: Record<string, unknown>): void;
+  credentials: ImTeammateTransportPorts['credentials'];
+  official: Pick<Params<typeof createOfficialHookSettingsAdapter>, 'publish' | 'isCompanionShadowed'>;
+  personal(name: string, payload: unknown, grant: Wave4Scope): Promise<unknown>;
+  listAdoptable(): Promise<unknown>;
+  assertImOwner(): void;
+}
+type BatchTwoNative = {
+  regional?: RegionalInputs;
+  effects?: RecordEffects;
+  restoreWorkspace?: NonNullable<ReturnType<BatchTwoPorts['engine']>>['restoreWorkspace'];
+};
+const personalControls = ['telegramBot:set-config', 'telegramBot:set-online', 'telegramBot:disconnect',
+  'discordBot:set-config', 'discordBot:reconnect', 'discordBot:disconnect', 'feishuBot:clear'];
+const imKeys = new Set<string>([...personalControls, ...IM_PERSONAL_CHANNELS.filter(key =>
+  !IM_PERSONAL_RUNTIME_CHANNELS.some(other => other === key)), ...IM_TEAMMATE_STAGE5_CHANNELS, ...IM_OFFICIAL_CHANNELS]);
+const historyChannel = 'local-db:history:query';
+const recordKeys: readonly History[] = [historyChannel, 'local-db:messages:updateContent', 'local-db:sessions:discard-unused',
+  'local-db:sessions:patch-meta', 'local-db:sessions:project-archive', 'local-db:sessions:restore-if-archived'];
+
+function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPorts, lease: Lease, requests: Requests,
+  verify: Check, lifetime: AbortSignal, connection: () => IM | null, windowFor: (scope: Wave4Scope) => WindowBinding | undefined) {
+  const profile = ports.profileDir;
+  const admission = () => { verify(); return lease; };
+  const holdGeneration = ports.profileHoldGeneration;
+  const local: LocalRuntimePorts = {
+    profile, admission, profileHoldGeneration: holdGeneration, assertWritable: ports.assertWritable,
+    captureDocument(ctx, readOwner, guard) {
+      const grant = requests.get(ctx);
+      if (!grant || !guard) return null;
+      const check = () => {
+        grant.assertCurrent();
+        const stamp = readOwner();
+        if (!stamp || stamp.dataOwnerId !== ctx.owner.dataOwnerId || stamp.ownerGeneration !== ctx.owner.ownerGeneration) retired();
+        guard.assertCurrent();
+      };
+      check();
+      ctx.registerReplyCheck!(() => { try { check(); return true; } catch { return false; } });
+      return { ...grant, assertCurrent: check };
+    },
+  };
+  let android: ReturnType<typeof createDeviceLocalRuntime> | undefined;
+  let team: ReturnType<typeof createMemberControlRuntime> | undefined;
+  let drafts: ReturnType<typeof createSessionRecordsRuntime> | undefined;
+  const device = () => android ??= createDeviceLocalRuntime({ ...local, selfDeviceId: input.device, android: input.android });
+  const members = () => team ??= createMemberControlRuntime({ ...local, ...input.members });
+  const composer = () => drafts ??= createSessionRecordsRuntime(local);
+  const files = bindProviderAndPreferenceSources(() => ({
+    sessionControl: { profile: lease.profile, current: admission }, readOwner: ports.readOwnerStamp,
+    holdGeneration, outbound: input.outbound,
+  }));
+  const source = createAccountRecordSources({ profileDir: profile, lease: admission,
+    profileHoldGeneration: holdGeneration, assertWritable: ports.assertWritable, publish: input.publish });
+  const effects = native.effects;
+  const execute = createSessionRecordExecutionRuntime({
+    ...input.records, ...effects, current: source.current, busy: input.records.busy,
+  });
+  function record(key: History, args: unknown[], req: Request, grant: Wave4Scope, remote: boolean) {
+    if ((key === historyChannel) !== remote || (!remote && !effects)) retired();
+    const target = execute(key, { document: grant.registration, origin: remote ? 'device' : 'document',
+      signal: grant.signal, registerReplyCheck: check => req.registerReplyCheck!(check),
+      sharedTask: false, assertAuthorized(name) { if (key !== name) retired(); grant.assertCurrent(); } });
+    const actions = assembleAccountRecordOperations(source.current, () => ({
+      records: { ...target.records, projectAccess: source.projectAccess,
+        assertTopicWriter: retired, ensureTopic: retired, listTopics: retired, updateProfile: retired,
+        approveAdditions: retired, generateDraft: retired, generateAvatar: retired },
+      shares: { prepareUnlock: retired, cancel: retired, commit: retired, observeCommitted: retired },
+      outbox: { now: Date.now, withMediaLock: retired, assertMediaAvailable: retired },
+    }));
+    return Reflect.apply(actions.attach(target.caller)[key], undefined, args);
+  }
+
+  const imScope = new AsyncLocalStorage<Wave4Scope>();
+  const active = () => imScope.getStore() ?? retired();
+  const writer = () => { verify(); ports.assertWritable(); lease.assertCurrent(); };
+  function officialSettings(grant: Wave4Scope) {
+    const original = connection() ?? retired();
+    const generation = holdGeneration();
+    return createOfficialHookSettingsAdapter({ ...input.official, profileDir: profile, admission,
+      profileHoldGeneration: holdGeneration, connection() {
+        grant.assertCurrent();
+        input.assertImOwner();
+        if (generation !== holdGeneration() || ports.heldReason()) return original;
+        return connection();
+      } });
+  }
+  function openAction(payload: unknown, grant: Wave4Scope) {
+    const open = windowFor(grant)?.openProviderAction ?? retired();
+    const original = connection() ?? retired();
+    const manager = original.officialSettings().manager;
+    const check = () => {
+      grant.assertBeforeCommit();
+      if (windowFor(grant)?.openProviderAction !== open || connection() !== original ||
+          original.officialSettings().manager !== manager) retired();
+    };
+    const target = { ...manager, openProviderAction(...args: Parameters<OfficialBindingManager['openProviderAction']>) {
+      check();
+      return open(check, ...args);
+    } };
+    return createOfficialBindingControl({ manager: () => target, captureAccount: () => check,
+      listKnownGroups: listTelegramKnownGroupsForStableBinding, userScreenOpener: true }).openAction(payload);
+  }
+  let teammate: Team | undefined;
+  function ensureTeam() {
+    writer();
+    if (teammate) return teammate;
+    const { transports, runtime, registration } = native.regional ?? retired();
+    const db = captureImOwnerDatabase();
+    const bridge = createImTeammateTransportBridge({ ...transports, credentials: input.credentials,
+      lease, profileDir: profile, profileHoldGeneration: holdGeneration, signal: lifetime });
+    const key = dataOwnerStorageKey(ports.readOwnerStamp().dataOwnerId ?? retired());
+    const check = () => { writer(); db.assertOwner(); };
+    const credentials = createOwnerScopedImSecretStore({
+      userDataDir: () => profile, ownerStorageKey: () => { check(); return key; },
+      isAvailable: () => { check(); return true; }, readOnlyRecovery: true,
+      encrypt(value) { check(); return input.credentials.encrypt(value); },
+      decrypt(value) { check(); return input.credentials.decrypt(value); },
+    });
+    teammate = createHostTeammateRuntime({ ...runtime, credentials: credentials.secrets, activeOwnerScopeKey, isAppSessionBoundaryPending,
+      captureWriter: () => check, readBotProfileStatus: db.readBotStatus }, bridge, registration);
+    return teammate;
+  }
+  function createIm() {
+    const original = ports.readOwnerStamp().dataOwnerId ?? retired();
+    const delivery = () => { verify(); active().assertCurrent(); };
+    const write = () => active().assertBeforeCommit();
+    const personal = () => (native.regional ?? retired()).personal;
+    return createHostImSources({ admission, holder: () => ({ ownerId: original, holdGeneration: holdGeneration() }) }, {
+      assertCurrent: write, assertDeliveryCurrent: delivery,
+      listAdoptable: input.listAdoptable, personal: (_provider, name, value) => input.personal(name, value, active()),
+      manager: () => (connection() ?? retired()).officialSettings().manager,
+      telegramContextId: () => personal().telegramContextId(),
+      feishuRegistration: () => personal().feishuRegistration(),
+      get authDeps() { return personal().authDeps; },
+      pluginEngineName: id => personal().pluginEngineName(id),
+      get channel() { return personal().channel; },
+      live: id => ensureTeam().live(id),
+      instantiate: (...args) => ensureTeam().instantiate(...args),
+      release: (...args) => ensureTeam().release(...args),
+      readSecret: key => ensureTeam().readSecret(key),
+      removeSecret: key => { write(); ensureTeam().removeSecret(key); },
+      broadcast: () => ensureTeam().broadcast(),
+      postForm: (...args) => ensureTeam().postForm(...args),
+      getJson: (...args) => ensureTeam().getJson(...args),
+      feishuStatus: status => ensureTeam().feishuStatus(status),
+      wecomStatus: (...args) => ensureTeam().wecomStatus(...args),
+    });
+  }
+  let im: ReturnType<typeof createIm> | undefined;
+  let queue = Promise.resolve();
+  function enqueue<T>(grant: Wave4Scope, run: () => Promise<T>) {
+    const work = queue.then(() => {
+      grant.assertBeforeCommit();
+      return imScope.run(grant, run);
+    });
+    queue = work.then(() => {}, () => {});
+    return work;
+  }
+  let started: Promise<void> | undefined;
+  function teammateView(grant: Wave4Scope) {
+    grant.assertBeforeCommit();
+    const instance = ensureTeam();
+    return {
+      start() {
+        return enqueue(grant, async () => {
+          started ??= instance.startBotImConnections().catch(error => { started = undefined; throw error; });
+          await started;
+          grant.assertCurrent();
+        });
+      },
+      runChange<T>(operation: (check: Check) => Promise<T>) {
+        return enqueue(grant, () => instance.runChange(async admit => {
+          const check = () => { grant.assertBeforeCommit(); admit(); };
+          check();
+          const result = await operation(check);
+          grant.assertCurrent();
+          return result;
+        }));
+      },
+      setWechatCompanionBinding(...[bot, apply, options]: Parameters<Team['setWechatCompanionBinding']>) {
+        return enqueue(grant, async () => {
+          const result = await instance.setWechatCompanionBinding(bot,
+            commit => apply(() => { grant.assertBeforeCommit(); commit(); }), options);
+          grant.assertCurrent();
+          return result;
+        });
+      },
+    };
+  }
+  function invokeIm(name: string, args: unknown[], ctx: Request, grant: Wave4Scope) {
+    return enqueue(grant, async () => {
+      if (personalControls.includes(name) || name === 'botImConnection:list-adoptable' || name.startsWith('maker:hook-control:')) {
+        input.assertImOwner();
+        ctx.registerReplyCheck!(() => { try { input.assertImOwner(); grant.assertCurrent(); return true; } catch { return false; } });
+      }
+      if (personalControls.includes(name)) return input.personal(name, args[0], grant);
+      const setting = IM_OFFICIAL_CHANNELS.find(key => key === name);
+      if (setting) return officialSettings(grant)[setting](args, ctx);
+      if (name === 'maker:hook-control:provider-open-action') return openAction(args[0], grant);
+      if (name === 'botImConnection:adopt') return (native.regional ?? retired()).adopt(args[0], grant.assertBeforeCommit, grant.assertCurrent);
+      im ??= createIm();
+      return im.bindings[name](args, ctx);
+    });
+  }
+  let number = 0;
+  const senders = new WeakMap<DocumentRegistration, number>();
+  function setup(grant: Wave4Scope, ctx: Request) {
+    const document = grant.registration;
+    const senderId = senders.get(document) ?? ++number;
+    senders.set(document, senderId);
+    const actions = createDeviceSetupSummary({ ...input.setup, current(id) {
+      grant.assertCurrent();
+      if (id !== senderId) return null;
+      return { document, profile, authorization: grant, boundaryPending: ports.isOwnerBoundaryPending(),
+        owner: ctx.owner.dataOwnerId ?? retired(), ownerGeneration: ctx.owner.ownerGeneration,
+        device: input.device() ?? retired(), lease, profileHoldGeneration: holdGeneration() };
+    } });
+    return { actions, caller: { senderId, document, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent,
+      registerReplyCheck: (check: () => boolean) => ctx.registerReplyCheck!(check) } };
+  }
+  function bind(area: ExternalArea, name: string, req: Request, grant: Wave4Scope, remote: boolean): RequestOperation | null {
+    const args = (value: unknown) => Array.isArray(value) ? value : value === undefined ? [] : [value];
+    if (area === 'records') {
+      const key = recordKeys.find(k => k === name);
+      if (key) return async value => record(key, args(value), req, grant, remote);
+      if (name === 'maker:composer-draft:list') return () => composer().list(req);
+      if (name === 'maker:composer-draft:mutate') return value => composer().mutate(req, args(value)[0]);
+    }
+    const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
+    const origin = { admission, holdGeneration, readOwner: ports.readOwnerStamp,
+      isDocumentCurrent(id: string) { grant.assertCurrent(); return id === grant.registration.document; } };
+    if (area === 'im' && imKeys.has(name)) return value => invokeIm(name, args(value), ctx, grant);
+    if (area === 'deviceOps') {
+      switch (name) {
+        case 'maker:android:status': return () => device().status(req);
+        case 'maker:android:prepare-adb': return () => device().prepareAdb(req);
+        case 'maker:android:set-adb-path': return value => device().setAdbPath(req, args(value)[0]);
+        case 'maker:android:set-default-device': return value => device().setDefaultDevice(req, args(value)[0]);
+        case 'task-export-directory:reset': return () => device().resetExportDirectory(req);
+        case 'setup-migration:sources': return () => {
+          const { actions, caller } = setup(grant, req);
+          return actions.sources(caller);
+        };
+        case 'setup-migration:dismiss': return value => {
+          const { actions, caller } = setup(grant, req);
+          return actions.dismiss(caller, args(value)[0]);
+        };
+      }
+    }
+    if (area === 'workerLifecycle') {
+      switch (name) {
+        case 'maker:set-extra-dirs': return value => members().setExtraDirs(req, args(value)[0], args(value)[1]);
+        case 'maker:session:disable-orca': return value => members().disableOrca(req, args(value)[0]);
+        case 'maker:worker:dispatch-ui-assignment': return value => {
+          const [lead, worker, task, snapshot, wait] = args(value);
+          return members().dispatchAssignment(req, lead, worker, task, snapshot, wait);
+        };
+        case 'maker:rewind:commit': return value => {
+          const original = input.engine();
+          const engine = original && { ...original, restoreWorkspace: original.restoreWorkspace ?? native.restoreWorkspace };
+          return createNodeRewindCommit({ ...origin, engine: () => input.engine() === original ? engine : null })(args(value), ctx);
+        };
+        case 'maker:schedule:generate-pre-run-hook': return value => createNodeHookGenerator({ ...input.scripts, ...origin })(args(value)[0], ctx);
+      }
+    }
+    if (area === 'plugins' && name === 'ghosts:library-overview')
+      return value => createNodeLibraryOverview({ ...origin, plugins: input.plugins })(args(value)[0], ctx);
+    if (area === 'credentials' && name === 'maker:llamacpp:files') return value => files[name](args(value), ctx);
+    return null;
+  }
+  return { bind, teammateView, async close() {
+    android?.retire();
+    team?.retire();
+    const drain = drafts?.retire();
+    try {
+      await Promise.all([queue, drain, teammate?.beginBotImRetirement()]);
+    } finally { await teammate?.stopBotImConnections(); }
+  } };
+}
+
 export function createWave4RuntimeOwners(ports: OwnerPorts) {
   const signedOut: Receipts = { committed: new WeakMap(), connections: new WeakMap() };
   let next = 0;
@@ -447,10 +780,16 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     const im = sources && createOfficialAndTeammateRuntime(sources.im, verify);
     let inputs = sources?.batch;
     let batch: ReturnType<typeof batchOne> | undefined;
+    let extraPorts: BatchTwoNative = {};
+    let second: ReturnType<typeof batchTwo> | undefined;
+    function mounted() {
+      if (!sources?.second) return;
+      return second ??= batchTwo(sources.second, extraPorts, ports, originalLease, requests, verify, life.signal, sources.im.official, grant => roles.get(grant.registration));
+    }
     let supplied = false;
     function registerOwnerPorts(owner: Owner, lease: Lease, extra: NativeSources) {
       verify();
-      if (!inputs || supplied || batch || lease !== originalLease ||
+      if (!inputs || supplied || batch || second || (extra.regional && sources?.im.teammateInputs) || lease !== originalLease ||
           owner.dataOwnerId !== originalOwner.dataOwnerId || owner.ownerGeneration !== originalOwner.ownerGeneration) retired();
       const { models, account } = inputs;
       const discovery = Object.fromEntries(Object.entries(extra.discovery ?? {}).filter(([, value]) => value !== undefined));
@@ -460,6 +799,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         models: models && { ...models, discovery: { ...models.discovery, ...discovery },
           onClaudeModels: extra.onClaudeModels ?? models.onClaudeModels },
       };
+      extraPorts = { regional: extra.regional, effects: extra.effects, restoreWorkspace: extra.restoreWorkspace };
       supplied = true;
     }
     let receipts: Promise<ReturnType<typeof accountOwner>> | undefined;
@@ -511,8 +851,40 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     }));
     const terminate = createAgentTerminationExecutor<Request>({ profileDir: ports.profileDir,
       admission: ports.admission, captureDocument: req => scope(req)?.assertBeforeCommit ?? null });
+    function remoteScope(req: Request, origin: NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>): Wave4Scope | null {
+      const peer = origin.controllerDeviceId;
+      if (!sources?.second || !peer || origin.sharedTask || origin.channel !== historyChannel ||
+          !req.registerReplyCheck || !req.assertCallerAuthorized || !req.onReplyFinished || req.caller !== 'local') return null;
+      const ended = new AbortController();
+      const signal = AbortSignal.any([life.signal, req.signal, ended.signal]);
+      const authorize = () => {
+        signal.throwIfAborted();
+        verify();
+        req.assertCallerAuthorized!();
+        if (origin.controllerDeviceId !== peer || origin.sharedTask || origin.channel !== historyChannel ||
+            req.owner.dataOwnerId !== originalOwner.dataOwnerId || req.owner.ownerGeneration !== originalOwner.ownerGeneration) retired();
+      };
+      authorize();
+      const authority = sources.second.captureDeviceAuthority(peer, 'read', authorize);
+      if (!authority) return null;
+      const check = () => { authorize(); authority.assertDeliveryCurrent(); };
+      const generation = ports.profileHoldGeneration();
+      const write = () => {
+        check();
+        if (generation !== ports.profileHoldGeneration() || getDeviceLinkInvokeContext() !== origin) retired();
+        authority.check();
+        ports.assertWritable();
+        originalLease.assertCurrent();
+      };
+      req.onReplyFinished(() => ended.abort());
+      req.registerReplyCheck(() => { try { check(); return true; } catch { return false; } });
+      const registration = { document: peer, connection: Symbol(), owner: originalOwner, signal };
+      return { signal, registration, assertCurrent: check, assertBeforeCommit: write,
+        document: { owner: originalOwner, identity: origin, documentId: peer, generation, signal, assertCurrent: check } };
+    }
     function capture(req: Request) {
-      const grant = scope(req);
+      const origin = getDeviceLinkInvokeContext();
+      const grant = origin ? remoteScope(req, origin) : scope(req);
       if (!grant) return null;
       const run = async <T>(operation: () => T | Promise<T>, confirm = false) => {
         grant.assertBeforeCommit();
@@ -532,7 +904,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         return deliver;
       };
       const worker = (name: 'archive' | 'acknowledgeDone', payload: unknown) => {
-        if (!sources) retired();
+        if (origin || !sources) retired();
         const orca = ports.orca(), maker = ports.maker();
         if (!orca || !maker || orca.workerRolesOwnerId !== originalOwner.dataOwnerId) retired();
         const deliver = serviceReceipt(() => ports.orca() === orca && ports.maker() === maker);
@@ -543,11 +915,12 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
           return result;
         });
       };
+      const local = () => { if (origin) retired(); return grant; };
       return {
         scope: grant,
-        rotate: () => run(() => sources ? sources.rotate({ signal: grant.signal, assertBeforeCommit: grant.assertBeforeCommit }) : retired()),
+        rotate: () => run(() => !origin && sources ? sources.rotate({ signal: grant.signal, assertBeforeCommit: grant.assertBeforeCommit }) : retired()),
         git: (channel: GitReviewSourceWrite, payload: unknown) => run(async () => {
-          if (!review || !worktree || !Object.hasOwn(review.handlers, channel)) retired();
+          if (origin || !review || !worktree || !Object.hasOwn(review.handlers, channel)) retired();
           const original = worktree.getWorktree(), maker = ports.maker();
           if (!maker || !original) retired();
           const deliver = serviceReceipt(() => ports.maker() === maker && worktree.getWorktree() === original);
@@ -555,14 +928,14 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
           deliver();
           return result;
         }),
-        terminate: (payload: unknown) => run(() => sources ? terminate(req, payload, grant.signal) : retired()),
+        terminate: (payload: unknown) => run(() => !origin && sources ? terminate(req, payload, grant.signal) : retired()),
         acknowledgeDone: (payload: unknown) => worker('acknowledgeDone', payload),
         archive: (payload: unknown) => worker('archive', payload),
-        official: () => im?.official(grant) ?? null,
-        teammate: () => im?.teammate(grant) ?? null,
+        official: () => im?.official(local()) ?? null,
+        teammate: () => extraPorts.regional ? mounted()?.teammateView(local()) ?? null : im?.teammate(local()) ?? null,
         captureMedia() {
           grant.assertCurrent();
-          if (!sources || !media) return null;
+          if (origin || !sources || !media) return null;
           media.enrollDocument(grant.document);
           return media.capture(req);
         },
@@ -581,6 +954,10 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
               return account.invoke(name, [], req);
             });
           }
+          if (origin && (area !== 'records' || name !== historyChannel)) return null;
+          const operation = mounted()?.bind(area, name, req, grant, !!origin);
+          if (operation) return (payload: unknown) => run(() => operation(payload));
+          if (origin) return null;
           if (inputs) {
             batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
             const invoke = batch(area, name, req, grant);
@@ -597,10 +974,10 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     }
     return { capture, registerOwnerPorts, async close() {
       life.abort();
-      const results = await Promise.allSettled([review?.drain(), im?.close(), ...calls]);
+      const results = await Promise.allSettled([review?.drain(), im?.close(), second?.close(), ...calls]);
       batch?.close();
       (await receipts?.catch(() => undefined))?.close();
-      for (const result of results.slice(0, 2)) if (result.status === 'rejected') throw result.reason;
+      for (const result of results.slice(0, 3)) if (result.status === 'rejected') throw result.reason;
     } };
   }
   function retire() {
