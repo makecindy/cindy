@@ -4145,6 +4145,7 @@ export function ModelSelector({
   const pluginEngineEffortLabel = usePluginEngineEffortLabel();
   const [open, setOpen] = useState(false);
   const openRef = useRef(false);
+  const openSessionRef = useRef(0);
   const sshCodexRefresh = sshCodex?.refresh;
   const pluginEngineSessionActive = !!pluginEngineSession && !pluginEngines;
   const localByokPluginSession = !pluginEngineSession?.agentDeviceId
@@ -4184,6 +4185,7 @@ export function ModelSelector({
   }, [discovery.pending, resetDiscoveryPresentation]);
   const setOpenWithoutAutoRefresh = useCallback(
     (next: boolean): void => {
+      if (next && !openRef.current) openSessionRef.current += 1;
       openRef.current = next;
       if (!next) {
         resetDiscovery();
@@ -4212,6 +4214,7 @@ export function ModelSelector({
     (next: boolean): void => {
       const nextOpen = disabled ? false : next;
       const wasOpen = openRef.current;
+      if (nextOpen && !wasOpen) openSessionRef.current += 1;
       openRef.current = nextOpen;
       if (nextOpen && !wasOpen && providersOverrideState) {
         providersOverrideState.refresh();
@@ -4310,6 +4313,21 @@ export function ModelSelector({
         switchEngine(args, true),
     };
   }, [sessionEngineFilter, setOpenWithoutAutoRefresh]);
+
+  const pickerModelGroups = useMemo(() => {
+    const detach = modelGroups?.onDetach;
+    if (!modelGroups || !detach) return modelGroups;
+    return {
+      ...modelGroups,
+      onDetach: async (): Promise<boolean> => {
+        const openSession = openSessionRef.current;
+        const applied = (await detach()) !== false;
+        const samePickerSession = openSessionRef.current === openSession;
+        if (applied && samePickerSession && openRef.current) setOpenWithoutAutoRefresh(false);
+        return applied && samePickerSession;
+      },
+    };
+  }, [modelGroups, setOpenWithoutAutoRefresh]);
 
   const agentKind = vendorKeyToAgentKind(agentIdentity?.vendorKey ?? vendorKey);
   const closedRemoteTrigger = !!deviceId && !open && !keepOpenForAgentSwitch;
@@ -6118,7 +6136,7 @@ export function ModelSelector({
       onSessionFavoriteAnchorChange={onSessionFavoriteAnchorChange}
       onUnifiedSelect={onUnifiedSelect}
       {...(pluginModels ? { pluginModels } : {})}
-      {...(modelGroups ? { modelGroups } : {})}
+      {...(pickerModelGroups ? { modelGroups: pickerModelGroups } : {})}
       pendingSelection={!!selectionPreparation || !!optimisticModelSelection || !!pluginEnginePending}
       activeRouteEffort={activeRouteEffort}
       readModelGroupDevices={readModelGroupDevices}

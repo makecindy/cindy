@@ -2848,6 +2848,112 @@ describe('saved user routes', () => {
       window.localStorage.clear();
     }
   });
+
+  describe('detaching from the managed banner', () => {
+    const selection = { type: 'route' as const, id: 'dashen' };
+    type DetachRun = (clearBinding: () => void) => Promise<boolean>;
+
+    function DetachHarness({ onDetach, onSelect }: { onDetach: DetachRun; onSelect: () => void }) {
+      const [managed, setManaged] = React.useState(true);
+      const detach = React.useCallback(() => onDetach(() => setManaged(false)), [onDetach]);
+      return (
+        <ModelSelector purpose="chat" remoteAgent={undefined} unifiedPanel quickConfig={{}} useMorphPopover
+          modelId="claude-opus-4-8" effort="high" vendorKey="cc" currentProviderId="anthropic"
+          onModelChange={vi.fn()} onEffortChange={vi.fn()} onProviderChange={vi.fn()}
+          modelGroups={{
+            config: routeConfig,
+            active: managed ? selection : null,
+            managedMeta: managed ? { selection, routeName: '大神', autoSwitch: true } : null,
+            ...(managed ? { onDetach: detach } : {}),
+            onSelect,
+          }} />
+      );
+    }
+
+    function gatedDetach() {
+      const gate = { clear: () => {}, settle: (_saved: boolean) => {} };
+      const onDetach = vi.fn<DetachRun>((clearBinding) => new Promise<boolean>((resolve) => {
+        gate.clear = clearBinding;
+        gate.settle = resolve;
+      }));
+      return { gate, onDetach };
+    }
+
+    const trigger = () => document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]')!;
+    const expanded = () => trigger().getAttribute('aria-expanded');
+    const detachButton = () => document.querySelector<HTMLElement>('[data-model-group-detach]');
+
+    async function openAndDetach(): Promise<void> {
+      await act(async () => fireEvent.click(trigger()));
+      const button = await waitFor(() => {
+        expect(detachButton()).toBeTruthy();
+        return detachButton()!;
+      });
+      await act(async () => fireEvent.click(button));
+    }
+
+    async function confirm(gate: ReturnType<typeof gatedDetach>['gate'], clearFirst: boolean, saved: boolean): Promise<void> {
+      if (clearFirst) {
+        await act(async () => gate.clear());
+        expect(detachButton()).toBeNull();
+        await act(async () => gate.settle(saved));
+        return;
+      }
+      await act(async () => {
+        if (saved) gate.clear();
+        gate.settle(saved);
+      });
+    }
+
+    it.each([
+      ['before', true],
+      ['together with', false],
+    ] as const)('closes the picker once the detach is confirmed when the binding clears %s the confirmation', async (_order, clearFirst) => {
+      const { gate, onDetach } = gatedDetach();
+      render(<DetachHarness onDetach={onDetach} onSelect={vi.fn()} />);
+      await openAndDetach();
+      expect(onDetach).toHaveBeenCalledOnce();
+      expect(expanded()).toBe('true');
+
+      await confirm(gate, clearFirst, true);
+
+      expect(expanded()).toBe('false');
+    });
+
+    it.each([
+      ['before', true],
+      ['together with', false],
+    ] as const)('leaves a picker reopened mid-detach open when the binding clears %s the confirmation', async (_order, clearFirst) => {
+      const { gate, onDetach } = gatedDetach();
+      render(<DetachHarness onDetach={onDetach} onSelect={vi.fn()} />);
+      await openAndDetach();
+      await act(async () => fireEvent.click(trigger()));
+      expect(expanded()).toBe('false');
+      await act(async () => fireEvent.click(trigger()));
+      expect(expanded()).toBe('true');
+
+      await confirm(gate, clearFirst, true);
+
+      expect(onDetach).toHaveBeenCalledOnce();
+      expect(expanded()).toBe('true');
+    });
+
+    it('keeps the picker open after an unconfirmed detach, then still closes on a normal route choice', async () => {
+      const { gate, onDetach } = gatedDetach();
+      const onSelect = vi.fn();
+      render(<DetachHarness onDetach={onDetach} onSelect={onSelect} />);
+      await openAndDetach();
+
+      await confirm(gate, false, false);
+
+      expect(expanded()).toBe('true');
+      expect(detachButton()).toBeTruthy();
+      const row = document.querySelector<HTMLElement>('[data-model-group="route:dashen"]')!;
+      await act(async () => fireEvent.click(row));
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith(selection);
+      expect(expanded()).toBe('false');
+    });
+  });
 });
 
 it('picks a standalone Claude Max source in the teammate field separately from its pool and aggregate', async () => {
