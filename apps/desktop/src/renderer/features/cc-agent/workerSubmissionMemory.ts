@@ -174,12 +174,13 @@ export function createTeamSubmissionRecorder(
 ) {
   let pending = Promise.resolve();
   return (form: CreateWorkerForm, values?: WorkerDraftValues) => {
-    if (form.botId || form.carrySourceContext !== undefined || !isDataOwnerGenerationCurrent(owner)) return;
-    const task = workerSubmittedTask(form.role, values?.initialTask ?? form.initialTask, translate, true);
-    const permission = form.followsWorkerPermissionDefault ? undefined : form.workerPermissionMode;
+    if (!isDataOwnerGenerationCurrent(owner)) return;
     const remember = () => {
       if (!isDataOwnerGenerationCurrent(owner)) return;
       if (values?.pendingModelMemoryEdits) writeWorkerModelMemoryEdits(values.pendingModelMemoryEdits);
+      if (form.botId || form.carrySourceContext !== undefined) return;
+      const task = workerSubmittedTask(form.role, values?.initialTask ?? form.initialTask, translate, true);
+      const permission = form.followsWorkerPermissionDefault ? undefined : form.workerPermissionMode;
       return rememberWorkerSubmission({
         owner, leadDeviceId, executionDeviceId: form.executionDeviceId, role: form.role, ...task,
         permission, route: teamModelRoute(form, values), memoryHome: 'none',

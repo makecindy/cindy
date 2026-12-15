@@ -96,6 +96,74 @@ it('leaves a remote Host task and engine intact for an empty team task', async (
   expect(invoke).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['companion', { botId: 'companion' }],
+  ['source context', { carrySourceContext: false }],
+] as const)('saves model edits for a confirmed %s without saving its role', async (kind, identity) => {
+  const owner = `confirmed-${kind}`;
+  const leadSessionId = `lead-${kind}`;
+  const device = `computer-${kind}`;
+  setDataOwnerGeneration(owner);
+  vi.stubEnv('DEV', true);
+  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+  const storage = new Map<string, string>();
+  vi.stubGlobal('window', {
+    electronAPI: { workerPrefsOwnerScopeKey: dataOwnerStorageKey },
+    dispatchEvent: vi.fn(),
+    localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) },
+  });
+  const members = [first, { ...second, ...identity }, { ...first, role: 'developer' }, { ...first, role: 'architect' }]
+    .map((form, index) => ({ id: String(index), form, displayName: form.role }));
+  const efforts = ['low', 'medium', 'high', 'max'] as const;
+  const key = ['codex', 'receipt-provider', first.model] as const;
+  const memory = workerModelMemoryFor(device);
+  const draft = {
+    pinnedDevices: [], customRoles: [],
+    members: members.map(({ id }, index) => ({
+      id, values: { ...createWorkerDraft(false), pendingModelMemoryEdits: [
+        { deviceId: device, kind: 'effort', args: [...key, efforts[index]] } satisfies WorkerModelMemoryEdit,
+      ] },
+    })),
+  };
+  const rejecting = Promise.withResolvers<void>();
+  const rejection = Promise.withResolvers<void>();
+  const observed: ReturnType<typeof memory.getEffort>[] = [];
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId, members, expectedTeamId: 'existing-team',
+    readActiveTeamState: async () => ({ teamId: 'existing-team', hardLimit: 5, workers: [] }),
+    append: async ({ form, label, shouldProceed }) => {
+      if (form.role === 'tester') await vi.waitFor(() => expect(memory.getEffort(...key)).toBe('low'));
+      if (form.role === 'architect') {
+        await rejection.promise;
+        expect(shouldProceed()).toBe(false);
+        return { status: 'not-created', leadSessionId, error: { code: 'CANCELLED', cause: new Error('Stopped before write') } };
+      }
+      observed.push(memory.getEffort(...key));
+      if (form.role === 'developer') {
+        rejecting.resolve();
+        await rejection.promise;
+        return { status: 'not-created', leadSessionId, error: { code: 'OTHER', cause: new Error('Worker rejected') } };
+      }
+      return {
+        status: 'created', leadSessionId, workerId: `worker-${label}`,
+        workerSessionId: `session-${label}`, label, dispatched: false,
+      };
+    },
+  }, draft, undefined, { appendTeam: { id: 'existing-team', existingMembers: [] } });
+  const running = run!.queue.start();
+  await rejecting.promise;
+  run!.queue.stop();
+  rejection.resolve();
+  const result = await running;
+  expect(result.members.map(member => member.progress.status)).toEqual(['created', 'created', 'not-created', 'not-started']);
+  expect(observed).toEqual([undefined, 'low', 'medium']);
+  expect(memory.getEffort(...key)).toBe('medium');
+  expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory).toEqual({
+    reviewer: expect.objectContaining({ permission: 'auto' }),
+  });
+});
+
 it('remembers a Worker once when the roster confirms a lost creation receipt', async () => {
   const owner = 'roster-confirmation-review';
   setDataOwnerGeneration(owner);
