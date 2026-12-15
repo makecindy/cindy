@@ -376,7 +376,11 @@ export function createDurableImInbox(options: {
       current(binding, generation);
       return ids.filter((_, index) => known.has(keys[index]!));
     },
-    restore() { wake.clear(); return drain().catch(retryDrain); },
+    restore() {
+      wake.clear();
+      for (const lane of activeLanes.keys()) rescanLanes.add(lane);
+      return drain().catch(retryDrain);
+    },
     async pendingGuests(event: IMMessageEvent): Promise<number> {
       const generation = captureImAccountGeneration(), binding = options.binding();
       if (generation === null || !binding || closed) return 0;

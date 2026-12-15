@@ -720,6 +720,67 @@ describe('persistent task inbox ingress', () => {
     } finally { ingress.close(); db.close(); }
   });
 
+  it('re-arms a deferred lane wakeup when restores overlap active work', async () => {
+    const db = connect(':memory:', true);
+    const source = 'im:telegram';
+    const binding = { contextId: 'bot', ownerId: 'owner', authority: 'binding' };
+    const realInbox = getTaskInboxIngress();
+    let holdFirstScan = true, releaseScan!: () => void;
+    const scanGate = new Promise<void>(resolve => { releaseScan = resolve; });
+    const guardedInbox = new Proxy(realInbox, {
+      get(target, property, receiver) {
+        if (property === 'pending') {
+          return async (rowSource: string, includeClaimed?: boolean) => {
+            if (holdFirstScan) { holdFirstScan = false; await scanGate; }
+            return target.pending(rowSource, includeClaimed);
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    let busy = true, resumeWake: (() => Promise<void>) | undefined;
+    const wakes: string[] = [], processed: string[] = [];
+    let releaseNotify!: () => void;
+    const notifyGate = new Promise<void>(resolve => { releaseNotify = resolve; });
+    let notifyStarted!: () => void;
+    const queued = new Promise<void>(resolve => { notifyStarted = resolve; });
+    const inbox = createDurableImInbox({ source, channel: 'telegram', binding: () => binding,
+      inbox: () => guardedInbox, isInteractionReply: () => false,
+      availability: resume => {
+        resumeWake = resume;
+        return { defer: event => { wakes.push(event.clientId); }, clear: () => { wakes.length = 0; } };
+      },
+      notifyQueued: async event => {
+        if (event.messageId === 'second') { notifyStarted(); await notifyGate; }
+        return null;
+      },
+      process: async event => {
+        if (busy) { event.delivery!.defer(); return; }
+        event.delivery!.accept();
+        processed.push(event.messageId);
+      },
+    });
+    const event = (messageId: string): IMMessageEvent => ({ channelName: 'telegram', contextId: 'bot', chatId: 'owner',
+      senderId: 'owner', messageId, text: messageId, attachments: [], unsupported: [] });
+    try {
+      const admitted = Promise.all([inbox.admit(event('first')), inbox.admit(event('second'))]);
+      releaseScan();
+      expect(await admitted).toEqual([true, true]);
+      await queued;
+      expect(wakes).toHaveLength(1);
+      const restores = [inbox.restore(), inbox.restore()];
+      expect(wakes).toEqual([]);
+      releaseNotify();
+      await Promise.all(restores);
+      await vi.waitFor(() => expect(wakes).toHaveLength(1));
+      busy = false;
+      await resumeWake!();
+      await vi.waitFor(() => expect(processed).toEqual(['first', 'second']));
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().pending(source)).toHaveLength(0));
+    } finally { releaseScan(); releaseNotify(); inbox.close(); db.close(); }
+  });
+
   it('starts another IM lane while an earlier lane is still starting', async () => {
     const db = connect(':memory:', true);
     const started: string[] = [];
