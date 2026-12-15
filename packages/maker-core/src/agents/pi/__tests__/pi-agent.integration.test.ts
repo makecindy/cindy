@@ -1522,7 +1522,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  it.each([true, false])('recovers saturated output-limit history through real Pi (compactable=%s)', { timeout: 60_000 }, async (compactable) => {
+  it.each(['retry', 'manual-compact', 'cancel-after-compact', 'no-history'])(
+    'recovers saturated output-limit history through real Pi (%s)', { timeout: 60_000 }, async (mode) => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-saturated-retry-'));
     const model = 'small-retry-model';
     const deps = buildDeps();
@@ -1545,7 +1546,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const assistant = entries.findLast(entry => entry.type === 'message' && entry.message?.role === 'assistant');
       appendFileSync(nativeFile, [
         { type: 'message', id: 'retry-user', parentId: entries.at(-1).id, timestamp: new Date().toISOString(),
-          message: { role: 'user', content: [{ type: 'text', text: 'RECENT_RETRY_CANARY ' + 'last message '.repeat(compactable ? 4_000 : 1) }], timestamp: Date.now() } },
+          message: { role: 'user', content: [{ type: 'text', text: 'RECENT_RETRY_CANARY ' + 'last message '.repeat(mode === 'no-history' ? 1 : 4_000) }], timestamp: Date.now() } },
         { ...assistant, id: 'retry-length', parentId: 'retry-user', message: { ...assistant.message,
           content: [{ type: 'text', text: 'partial' }], stopReason: 'length',
           usage: { ...assistant.message.usage, input: 32_516, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 32_517 } } },
@@ -1553,7 +1554,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       handle = await new PiAgent(deps).startSession({ sessionId: 'saturated-retry', workingDir,
         model, providerId: 'small-retry', permissionMode: 'bypassPermissions', resumeSessionId: nativeFile });
       const before = seenRequests.length;
-      if (!compactable) {
+      if (mode === 'no-history') {
         const tree = await handle.getSessionTree!();
         await expect(handle.send({ type: 'user', content: 'Continue the incomplete task' })).rejects.toThrow(/could not free enough context/);
         expect(seenRequests).toHaveLength(before);
@@ -1561,8 +1562,31 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         return;
       }
       scriptedResponses.push(chatCompletionsStreamBody('RETRY_SUMMARY_CANARY', model), chatCompletionsStreamBody('finished', model));
+      if (mode === 'manual-compact') {
+        const result = await handle.compactSession!();
+        expect(result.noop).not.toBe(true);
+        expect(result.estimatedTokensAfter).toBeLessThan(19_660);
+        const id = handle.id;
+        await handle.close();
+        handle = await new PiAgent(deps).startSession({ sessionId: 'saturated-retry', workingDir,
+          model, providerId: 'small-retry', permissionMode: 'bypassPermissions', resumeSessionId: id });
+      } else if (mode === 'cancel-after-compact') {
+        const controller = new AbortController();
+        const request = PiRpcProcess.prototype.request;
+        const spy = vi.spyOn(PiRpcProcess.prototype, 'request').mockImplementation(async function (this: PiRpcProcess, command, options) {
+          const result = await request.call(this, command, options);
+          if (command.type === 'compact') controller.abort();
+          return result;
+        });
+        try {
+          await expect(handle.send({ type: 'user', content: 'Cancelled retry' }, { signal: controller.signal })).rejects.toThrow();
+          expect(seenRequests.length - before).toBe(1);
+        } finally { spy.mockRestore(); }
+      }
       const events = await sendCompletedTurn(handle, 'Continue the incomplete task');
-      expect(events.some(event => event.type === 'compact_boundary' && (event.data as { trigger?: string }).trigger === 'manual')).toBe(true);
+      if (mode === 'retry') {
+        expect(events.some(event => event.type === 'compact_boundary' && (event.data as { trigger?: string }).trigger === 'manual')).toBe(true);
+      }
       const requests = seenRequests.slice(before).map(request => JSON.parse(request.body));
       expect(requests).toHaveLength(2);
       expect(JSON.stringify(requests[1].messages)).toContain('RETRY_SUMMARY_CANARY');
