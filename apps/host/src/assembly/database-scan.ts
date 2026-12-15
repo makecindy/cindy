@@ -16,13 +16,15 @@ export function createHostDatabaseScan(ports: Omit<Ports, 'scanDatabase' | 'capt
     canSchedule: () => process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1' && ports.canSchedule(),
     relaunch: id => ports.relaunch(id),
     captureDocument: (...args) => confirmations.captureDocument(...args),
-    confirm(registration, { active, backupEnabled }, scope) {
+    confirm(registration, { active, shortRetention, backupEnabled }, scope) {
       scope.assertCurrent();
       if (scope.registration !== registration) return Promise.resolve(false);
       const title = active ? t('settings.about.storage.dbSlimmingIncludeActiveConfirmTitle')
-        : t('settings.about.storage.dbSlimmingConfirmTitle');
+        : shortRetention ? t('settings.about.storage.dbSlimmingShortRetentionConfirmTitle')
+          : t('settings.about.storage.dbSlimmingConfirmTitle');
       const body = [
         active && t('settings.about.storage.dbSlimmingIncludeActiveConfirmDescription'),
+        shortRetention && t('settings.about.storage.dbSlimmingShortRetentionConfirmDescription'),
         !backupEnabled && t('settings.about.storage.dbSlimmingConfirmDescriptionWithoutBackup'),
       ].filter(Boolean).join('\n\n');
       return confirmations.confirmDocument(scope, {

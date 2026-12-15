@@ -5,8 +5,10 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DbClient } from '../../client/DbClient';
+import type { DbSlimmingScanRequest, ScanAggregateRow } from '../../dbSlimmingProcessProtocol';
 import { archiveCutoffForAge, createDbMaintenanceCommands } from '../maintenance';
 import {
+  dbSlimmingRequestPath,
   readDbSlimmingRequest,
   writeDbSlimmingRequest,
   writeDbSlimmingResult,
@@ -28,19 +30,30 @@ afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
+function scanRow(overrides: Partial<ScanAggregateRow> = {}): ScanAggregateRow {
+  return {
+    activeTaskCount: 0,
+    deletedTaskCount: 1,
+    archivedTaskCount: 2,
+    automationTaskCount: 1,
+    protectedCompanionTaskCount: 2,
+    messageCount: 3,
+    estimatedMessageBytes: 4_096,
+    projects: [{ workingDir: '/work/alpha', taskCount: 3, messageCount: 3 }],
+    ...overrides,
+  };
+}
+
 function createHarness() {
   let owner = { ownerId: 'owner-1', scopeKey: 'scope-1' };
   let dbClientOwnerId: string | null = owner.ownerId;
   let canSchedule = true;
-  const scanDatabase = vi.fn(async () => ({
-    activeTaskCount: 0,
-    deletedTaskCount: 1,
-    archivedTaskCount: 2,
-    messageCount: 3,
-    estimatedMessageBytes: 4_096,
-  }));
+  const scanDatabase = vi.fn<(input: DbSlimmingScanRequest) => Promise<ScanAggregateRow>>(
+    async () => scanRow(),
+  );
   const selectBackupDirectory = vi.fn(async () => path.join(tmpDir, 'backups'));
   const confirmActiveTaskCleanup = vi.fn(async () => true);
+  const confirmShortRetentionCleanup = vi.fn(async () => true);
   const confirmWithoutBackup = vi.fn(async () => true);
   const revealFile = vi.fn(async () => true);
   const relaunch = vi.fn();
@@ -60,6 +73,7 @@ function createHarness() {
     canSchedule: () => canSchedule,
     selectBackupDirectory,
     confirmActiveTaskCleanup,
+    confirmShortRetentionCleanup,
     confirmWithoutBackup,
     revealFile,
     relaunch,
@@ -68,6 +82,7 @@ function createHarness() {
     handlers,
     client,
     confirmActiveTaskCleanup,
+    confirmShortRetentionCleanup,
     confirmWithoutBackup,
     scanDatabase,
     revealFile,
@@ -85,30 +100,44 @@ function createHarness() {
 }
 
 describe('local database maintenance IPC', () => {
-  it('accepts only the fixed 7 day, 1 month, 3 month, and 6 month archive thresholds', async () => {
+  it('accepts only the fixed 1 day, 3 day, 7 day, 1 month, 3 month, and 6 month archive thresholds', async () => {
     const { handlers, scanDatabase } = createHarness();
 
-    for (const archiveAgeMonths of ['7-days', 1, 3, 6] as const) {
+    for (const archiveAgeMonths of ['1-day', '3-days', '7-days', 1, 3, 6] as const) {
       await expect(handlers.scan({ archiveAgeMonths })).resolves.toMatchObject({
         archiveAgeMonths,
       });
     }
-    for (const archiveAgeMonths of [0, 1.5, 2, 7, 12, '7-day']) {
+    for (const archiveAgeMonths of [0, 1.5, 2, 7, 12, '7-day', '1-days', '3-day', '2-days', 'day']) {
       await expect(
         handlers.scan({ archiveAgeMonths: archiveAgeMonths as never }),
       ).rejects.toThrow('[INVALID_PARAMS]');
     }
-    expect(scanDatabase).toHaveBeenCalledTimes(4);
+    expect(scanDatabase).toHaveBeenCalledTimes(6);
   });
 
-  it('defaults active-task cleanup off for legacy callers and rejects non-boolean values', async () => {
+  it('defaults every narrowing option for legacy callers and rejects non-boolean active-task values', async () => {
     const { handlers, scanDatabase } = createHarness();
 
     const scan = await handlers.scan({ archiveAgeMonths: 3 });
 
-    expect(scan).toMatchObject({ includeActiveTasks: false, activeTaskCount: 0 });
+    expect(scan).toMatchObject({
+      includeActiveTasks: false,
+      activeTaskCount: 0,
+      scope: 'all',
+      includeCompanionTasks: false,
+      workingDirs: [],
+      automationTaskCount: 1,
+      protectedCompanionTaskCount: 2,
+      projects: [{ workingDir: '/work/alpha', taskCount: 3, messageCount: 3 }],
+    });
     expect(scanDatabase).toHaveBeenLastCalledWith({
-      dbFilePath, archivedBeforeMs: scan.archivedBeforeMs, includeActiveTasks: false,
+      dbFilePath,
+      archivedBeforeMs: scan.archivedBeforeMs,
+      includeActiveTasks: false,
+      scope: 'all',
+      includeCompanionTasks: false,
+      workingDirs: [],
     }, expect.any(Function));
 
     for (const includeActiveTasks of [null, 0, 'true', {}]) {
@@ -121,13 +150,13 @@ describe('local database maintenance IPC', () => {
 
   it('applies the selected age cutoff to every task status and carries its scope into the marker', async () => {
     const harness = createHarness();
-    harness.scanDatabase.mockResolvedValueOnce({
+    harness.scanDatabase.mockResolvedValueOnce(scanRow({
       activeTaskCount: 4,
       deletedTaskCount: 1,
       archivedTaskCount: 2,
       messageCount: 7,
       estimatedMessageBytes: 8_192,
-    });
+    }));
 
     const scan = await harness.handlers.scan({
       archiveAgeMonths: '7-days',
@@ -136,7 +165,12 @@ describe('local database maintenance IPC', () => {
 
     expect(scan).toMatchObject({ includeActiveTasks: true, activeTaskCount: 4 });
     expect(harness.scanDatabase).toHaveBeenLastCalledWith({
-      dbFilePath, archivedBeforeMs: scan.archivedBeforeMs, includeActiveTasks: true,
+      dbFilePath,
+      archivedBeforeMs: scan.archivedBeforeMs,
+      includeActiveTasks: true,
+      scope: 'all',
+      includeCompanionTasks: false,
+      workingDirs: [],
     }, expect.any(Function));
 
     await expect(
@@ -144,9 +178,14 @@ describe('local database maintenance IPC', () => {
     ).resolves.toEqual({ scheduled: true });
     expect(harness.confirmActiveTaskCleanup).toHaveBeenCalledExactlyOnceWith({
       backupEnabled: true,
+      shortRetention: false,
     });
     expect(readDbSlimmingRequest(tmpDir)).toMatchObject({
+      version: 2,
       includeActiveTasks: true,
+      scope: 'all',
+      includeCompanionTasks: false,
+      workingDirs: [],
       activeTaskCount: 4,
       deletedTaskCount: 1,
       archivedTaskCount: 2,
@@ -154,10 +193,123 @@ describe('local database maintenance IPC', () => {
     });
   });
 
+  it('validates narrowing options and freezes them from scan to the restart marker', async () => {
+    const harness = createHarness();
+    const workingDirs = ['/work/alpha', 'D:\\work\\beta'];
+
+    const scan = await harness.handlers.scan({
+      archiveAgeMonths: 1,
+      scope: 'automation',
+      includeCompanionTasks: true,
+      workingDirs,
+    });
+    workingDirs.push('/work/added-after-scan');
+
+    expect(harness.scanDatabase).toHaveBeenLastCalledWith({
+      dbFilePath,
+      archivedBeforeMs: scan.archivedBeforeMs,
+      includeActiveTasks: false,
+      scope: 'automation',
+      includeCompanionTasks: true,
+      workingDirs: ['/work/alpha', 'D:\\work\\beta'],
+    }, expect.any(Function));
+    expect(scan).toMatchObject({
+      scope: 'automation',
+      includeCompanionTasks: true,
+      workingDirs: ['/work/alpha', 'D:\\work\\beta'],
+    });
+    scan.workingDirs.push('/work/mutated-result');
+
+    await expect(
+      harness.handlers.schedule({ scanId: scan.scanId, backupEnabled: true }),
+    ).resolves.toEqual({ scheduled: true });
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({
+      version: 2,
+      archivedBeforeMs: scan.archivedBeforeMs,
+      scope: 'automation',
+      includeCompanionTasks: true,
+      workingDirs: ['/work/alpha', 'D:\\work\\beta'],
+    });
+    expect(JSON.parse(fs.readFileSync(dbSlimmingRequestPath(tmpDir), 'utf8')).version).toBe(2);
+
+    for (const invalid of [
+      { scope: 'automations' },
+      { scope: null },
+      { includeCompanionTasks: 'true' },
+      { includeCompanionTasks: 0 },
+      { workingDirs: '/work/alpha' },
+      { workingDirs: [''] },
+      { workingDirs: ['/work/alpha', '/work/alpha'] },
+      { workingDirs: [1] },
+      { workingDirs: Array.from({ length: 51 }, (_, index) => `/work/${index}`) },
+    ]) {
+      await expect(
+        harness.handlers.scan({ archiveAgeMonths: 1, ...invalid } as never),
+      ).rejects.toThrow('[INVALID_PARAMS]');
+    }
+    expect(harness.scanDatabase).toHaveBeenCalledTimes(1);
+  });
+
   it('subtracts exactly seven days for the seven day archive threshold', () => {
     expect(archiveCutoffForAge(Date.UTC(2026, 2, 10, 12, 30), '7-days')).toBe(
       Date.UTC(2026, 2, 3, 12, 30),
     );
+  });
+
+  it('subtracts exactly 24 and 72 hours for the short archive thresholds', () => {
+    expect(archiveCutoffForAge(Date.UTC(2026, 2, 1, 0, 30), '1-day')).toBe(
+      Date.UTC(2026, 1, 28, 0, 30),
+    );
+    expect(archiveCutoffForAge(Date.UTC(2026, 2, 2, 12, 30), '3-days')).toBe(
+      Date.UTC(2026, 1, 27, 12, 30),
+    );
+  });
+
+  it.each(['1-day', '3-days'] as const)(
+    'requires a dedicated native confirmation before scheduling a %s cleanup',
+    async (archiveAgeMonths) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-08-26T00:00:00.000Z'));
+      const harness = createHarness();
+      harness.confirmShortRetentionCleanup.mockResolvedValueOnce(false);
+      const scan = await harness.handlers.scan({ archiveAgeMonths });
+      expect(scan.archivedBeforeMs).toBe(
+        Date.parse('2026-08-26T00:00:00.000Z') - (archiveAgeMonths === '1-day' ? 1 : 3) * 86_400_000,
+      );
+
+      await expect(
+        harness.handlers.schedule({ scanId: scan.scanId, backupEnabled: false }),
+      ).resolves.toEqual({ scheduled: false });
+      expect(harness.confirmShortRetentionCleanup).toHaveBeenCalledExactlyOnceWith({
+        backupEnabled: false,
+      });
+      expect(harness.confirmWithoutBackup).not.toHaveBeenCalled();
+      expect(harness.confirmActiveTaskCleanup).not.toHaveBeenCalled();
+      expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+      expect(harness.relaunch).not.toHaveBeenCalled();
+
+      await expect(
+        harness.handlers.schedule({ scanId: scan.scanId, backupEnabled: false }),
+      ).resolves.toEqual({ scheduled: true });
+      expect(harness.confirmShortRetentionCleanup).toHaveBeenCalledTimes(2);
+      expect(harness.confirmWithoutBackup).not.toHaveBeenCalled();
+      expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ version: 2, archiveAgeMonths });
+    },
+  );
+
+  it('adds the short retention warning to the active-task confirmation instead of asking twice', async () => {
+    const harness = createHarness();
+    const scan = await harness.handlers.scan({ archiveAgeMonths: '3-days', includeActiveTasks: true });
+
+    await expect(
+      harness.handlers.schedule({ scanId: scan.scanId, backupEnabled: true }),
+    ).resolves.toEqual({ scheduled: true });
+
+    expect(harness.confirmActiveTaskCleanup).toHaveBeenCalledExactlyOnceWith({
+      backupEnabled: true,
+      shortRetention: true,
+    });
+    expect(harness.confirmShortRetentionCleanup).not.toHaveBeenCalled();
   });
 
   it('subtracts natural months and clamps dates at the end of shorter months', () => {
@@ -285,6 +437,7 @@ describe('local database maintenance IPC', () => {
 
     expect(harness.confirmActiveTaskCleanup).toHaveBeenCalledExactlyOnceWith({
       backupEnabled: true,
+      shortRetention: false,
     });
     expect(harness.confirmWithoutBackup).not.toHaveBeenCalled();
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
@@ -304,6 +457,7 @@ describe('local database maintenance IPC', () => {
 
     expect(harness.confirmActiveTaskCleanup).toHaveBeenCalledExactlyOnceWith({
       backupEnabled: false,
+      shortRetention: false,
     });
     expect(harness.confirmWithoutBackup).not.toHaveBeenCalled();
   });
@@ -318,6 +472,7 @@ describe('local database maintenance IPC', () => {
 
     expect(harness.confirmWithoutBackup).not.toHaveBeenCalled();
     expect(harness.confirmActiveTaskCleanup).not.toHaveBeenCalled();
+    expect(harness.confirmShortRetentionCleanup).not.toHaveBeenCalled();
     expect(readDbSlimmingRequest(tmpDir)).toMatchObject({
       archiveAgeMonths: '7-days',
       backupEnabled: true,
@@ -327,14 +482,15 @@ describe('local database maintenance IPC', () => {
 
   it('does not restart or copy the database when the scan found nothing to clean', async () => {
     const harness = createHarness();
-    harness.scanDatabase.mockResolvedValueOnce({
-      activeTaskCount: 0,
+    harness.scanDatabase.mockResolvedValueOnce(scanRow({
       deletedTaskCount: 0,
       archivedTaskCount: 0,
+      automationTaskCount: 0,
       messageCount: 0,
       estimatedMessageBytes: 0,
-    });
-    const scan = await harness.handlers.scan({ archiveAgeMonths: '7-days' });
+      projects: [],
+    }));
+    const scan = await harness.handlers.scan({ archiveAgeMonths: '1-day' });
 
     await expect(
       harness.handlers.schedule({ scanId: scan.scanId, backupEnabled: false }),
@@ -342,6 +498,7 @@ describe('local database maintenance IPC', () => {
 
     expect(harness.confirmWithoutBackup).not.toHaveBeenCalled();
     expect(harness.confirmActiveTaskCleanup).not.toHaveBeenCalled();
+    expect(harness.confirmShortRetentionCleanup).not.toHaveBeenCalled();
     expect(harness.relaunch).not.toHaveBeenCalled();
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
   });

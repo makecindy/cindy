@@ -81,6 +81,16 @@ export const storageManagementCardSettings = defineSettings({
     titleKey: 'settings.about.storage.dbSlimmingLabel',
     descriptionKey: 'settings.about.storage.dbSlimmingDescription',
     sectionKey: 'settings.tabs.storage',
+    keywordKeys: [
+      'settings.about.storage.dbSlimmingScopeLabel',
+      'settings.about.storage.dbSlimmingScopeOptionAutomation',
+      'settings.about.storage.dbSlimmingProjectLabel',
+      'settings.about.storage.dbSlimmingProjectOptionDescription',
+      'settings.about.storage.dbSlimmingIncludeCompanionsLabel',
+      'settings.about.storage.dbSlimmingIncludeCompanionsDescription',
+      'settings.about.storage.dbSlimmingShortRetentionConfirmTitle',
+      'settings.about.storage.dbSlimmingShortRetentionConfirmDescription',
+    ],
   },
   aboutStorageDbSizeWarningThresholdLabel: {
     id: 'settings.about.storage.dbSizeWarningThresholdLabel',

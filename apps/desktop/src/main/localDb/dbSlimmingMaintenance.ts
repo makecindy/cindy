@@ -13,6 +13,7 @@ import {
   turnChangeSetSessionDirectory,
 } from '../turn-change-set/storagePaths';
 import { createBetterSqliteDatabase, restrictDbFilePermissions } from './betterSqliteFactory';
+import { dbSlimmingRequestTargetCriteria, dbSlimmingTargetFilter } from './dbSlimmingTargets';
 import {
   adoptDbSlimmingBackup,
   clearDbSlimmingRequest,
@@ -704,22 +705,13 @@ function compactWorkingCopy(
       }
     }
 
+    const targetFilter = dbSlimmingTargetFilter(dbSlimmingRequestTargetCriteria(request));
     db.exec('DROP TABLE IF EXISTS temp.db_slimming_targets');
     db.exec('CREATE TEMP TABLE db_slimming_targets (id TEXT PRIMARY KEY, status TEXT NOT NULL)');
     db.prepare(
       `INSERT INTO temp.db_slimming_targets (id, status)
-       SELECT id, status
-         FROM sessions
-        WHERE ((status = 'deleted' AND updated_at <= ?)
-           OR (status = 'archived' AND updated_at <= ?)
-           OR (? = 1 AND status = 'active' AND updated_at <= ?))
-          AND EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)`,
-    ).run(
-      request.archivedBeforeMs,
-      request.archivedBeforeMs,
-      request.includeActiveTasks === true ? 1 : 0,
-      request.archivedBeforeMs,
-    );
+       ${targetFilter.sql}`,
+    ).run(targetFilter.params);
 
     const counts = db
       .prepare(
@@ -761,11 +753,21 @@ function compactWorkingCopy(
         activeDb.prepare("PRAGMA table_info('sessions')").all() as Array<{ name: string }>
       ).map((column) => column.name),
     );
-    const listProjectionColumns = [
-      'list_preview',
-      'list_preview_role',
-      'list_message_count',
-    ].filter((column) => sessionColumns.has(column));
+    const listProjectionAssignments = (
+      [
+        ['list_preview', 'NULL'],
+        ['list_preview_role', 'NULL'],
+        [
+          'list_message_count',
+          `CASE
+             WHEN id IN (SELECT id FROM temp.db_slimming_targets WHERE status = 'archived') THEN 0
+             ELSE NULL
+           END`,
+        ],
+      ] as const
+    )
+      .filter(([column]) => sessionColumns.has(column))
+      .map(([column, value]) => `${column} = ${value}`);
     reportProgress(options, 'cleaning', 44, true);
     const cleanup = activeDb.transaction(() => {
       if (messagesFtsDeleteTriggerSql) {
@@ -826,10 +828,10 @@ function compactWorkingCopy(
         `DELETE FROM messages
           WHERE session_id IN (SELECT id FROM temp.db_slimming_targets)`,
       );
-      if (listProjectionColumns.length > 0) {
+      if (listProjectionAssignments.length > 0) {
         activeDb.exec(
           `UPDATE sessions
-              SET ${listProjectionColumns.map((column) => `${column} = NULL`).join(', ')}
+              SET ${listProjectionAssignments.join(', ')}
             WHERE id IN (SELECT id FROM temp.db_slimming_targets)`,
         );
       }

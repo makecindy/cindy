@@ -205,6 +205,82 @@ describe('runPendingDbSlimmingAtStartup', () => {
     });
   });
 
+  it.each([
+    { archiveAgeMonths: '1-day' as const, scope: 'automation' as const, includeCompanionTasks: false, workingDirs: ['/work/alpha'] },
+    { archiveAgeMonths: 6 as const, scope: 'all' as const, includeCompanionTasks: true, workingDirs: [] },
+  ])('hands a v2 request to maintenance with its narrowing criteria intact (%o)', async (criteria) => {
+    const pending = request({ version: 2, includeActiveTasks: true, activeTaskIds: ['session-a'], ...criteria });
+    writeDbSlimmingRequest(tmpDir, pending);
+    const runMaintenance = vi.fn(async () => ({
+      originalDatabaseReady: true,
+      result: {
+        id: pending.id,
+        ownerId: pending.ownerId,
+        status: 'failed' as const,
+        finishedAt: 3_000,
+        archiveAgeMonths: pending.archiveAgeMonths,
+        reason: 'cleanup-failed' as const,
+        originalDatabaseRestored: true,
+      },
+    }));
+
+    await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      loadVectorExtension: vi.fn(() => true),
+      log,
+      runMaintenance,
+    });
+
+    expect(runMaintenance).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ request: pending }));
+  });
+
+  it('keeps reading legacy v1 markers, including fields this version does not know', () => {
+    const legacy = { ...request({ includeActiveTasks: true, activeTaskIds: ['session-a'] }), futureField: 'kept' };
+    writeDbSlimmingRequest(tmpDir, legacy);
+
+    expect(readDbSlimmingRequest(tmpDir)).toEqual(legacy);
+  });
+
+  it.each([
+    ['a v1 marker carrying a narrowing scope', { scope: 'automation' }],
+    ['a v1 marker carrying companion inclusion', { includeCompanionTasks: false }],
+    ['a v1 marker carrying a project filter', { workingDirs: ['/work/alpha'] }],
+    ['a v1 marker with a short retention', { archiveAgeMonths: '1-day' }],
+    ['a v2 marker without its scope', { version: 2, includeActiveTasks: false, includeCompanionTasks: false, workingDirs: [] }],
+    ['a v2 marker without companion protection', { version: 2, includeActiveTasks: false, scope: 'all', workingDirs: [] }],
+    ['a v2 marker without its project filter', { version: 2, includeActiveTasks: false, scope: 'all', includeCompanionTasks: false }],
+    ['a v2 marker without the active-task flag', { version: 2, scope: 'all', includeCompanionTasks: false, workingDirs: [] }],
+    ['a v2 marker with an unknown scope', { version: 2, includeActiveTasks: false, scope: 'some', includeCompanionTasks: false, workingDirs: [] }],
+    ['a v2 marker with a non-boolean companion flag', { version: 2, includeActiveTasks: false, scope: 'all', includeCompanionTasks: 'false', workingDirs: [] }],
+    ['a v2 marker with an empty project path', { version: 2, includeActiveTasks: false, scope: 'all', includeCompanionTasks: false, workingDirs: [''] }],
+    ['a marker from a future version', { version: 3, includeActiveTasks: false, scope: 'all', includeCompanionTasks: false, workingDirs: [] }],
+  ])('discards %s without running maintenance', async (_label, override) => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'db-slimming-request.json'),
+      JSON.stringify({ ...request(), ...override }),
+      'utf8',
+    );
+    const runMaintenance = vi.fn();
+
+    await expect(
+      runPendingDbSlimmingAtStartup({
+        userDataDir: tmpDir,
+        dbFilePath,
+        ownerId: 'owner-1',
+        leaseKind: 'writer',
+        loadVectorExtension: vi.fn(() => true),
+        log,
+        runMaintenance,
+      }),
+    ).resolves.toEqual({ handled: false, originalDatabaseReady: true });
+
+    expect(runMaintenance).not.toHaveBeenCalled();
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+  });
+
   it('records database-in-use without running maintenance for a reader lease', async () => {
     writeDbSlimmingRequest(tmpDir, request());
     const runMaintenance = vi.fn();

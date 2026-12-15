@@ -2,11 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  DB_SLIMMING_ARCHIVE_AGE_OPTIONS,
   type DbSlimmingArchiveAge,
   DbSlimmingBackupLocation,
   DbSlimmingFailureReason,
   DbSlimmingResult,
+  type DbSlimmingScope,
+  isDbSlimmingArchiveAge,
+  isDbSlimmingScope,
+  isDbSlimmingWorkingDirList,
 } from '../../shared/localDbMaintenance';
 import { isSafeTurnChangeSetSessionId } from '../turn-change-set/storagePaths';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
@@ -15,6 +18,8 @@ const REQUEST_FILE_NAME = 'db-slimming-request.json';
 const RESULT_FILE_NAME = 'db-slimming-result.json';
 const BACKUP_INDEX_FILE_NAME = 'db-slimming-backups.json';
 const REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const DB_SLIMMING_REQUEST_VERSION = 2;
+const LEGACY_REQUEST_ARCHIVE_AGES: readonly DbSlimmingArchiveAge[] = ['7-days', 1, 3, 6];
 
 export type DbSlimmingRequestPhase =
   | 'scheduled'
@@ -24,7 +29,7 @@ export type DbSlimmingRequestPhase =
   | 'committed';
 
 export interface DbSlimmingRequestRecord {
-  version: 1;
+  version: 1 | typeof DB_SLIMMING_REQUEST_VERSION;
   id: string;
   ownerId: string;
   createdAt: number;
@@ -32,6 +37,9 @@ export interface DbSlimmingRequestRecord {
   archivedBeforeMs: number;
   archiveAgeMonths: DbSlimmingArchiveAge;
   includeActiveTasks?: boolean;
+  scope?: DbSlimmingScope;
+  includeCompanionTasks?: boolean;
+  workingDirs?: string[];
   activeTaskCount?: number;
   activeTaskIds?: string[];
   deletedTaskCount: number;
@@ -227,10 +235,30 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+function hasValidRequestTargetCriteria(value: Record<string, unknown>): boolean {
+  if (value.version === 1) {
+    return (
+      LEGACY_REQUEST_ARCHIVE_AGES.includes(value.archiveAgeMonths as DbSlimmingArchiveAge) &&
+      (value.includeActiveTasks === undefined || typeof value.includeActiveTasks === 'boolean') &&
+      value.scope === undefined &&
+      value.includeCompanionTasks === undefined &&
+      value.workingDirs === undefined
+    );
+  }
+  return (
+    value.version === DB_SLIMMING_REQUEST_VERSION &&
+    isDbSlimmingArchiveAge(value.archiveAgeMonths) &&
+    typeof value.includeActiveTasks === 'boolean' &&
+    isDbSlimmingScope(value.scope) &&
+    typeof value.includeCompanionTasks === 'boolean' &&
+    isDbSlimmingWorkingDirList(value.workingDirs)
+  );
+}
+
 function isDbSlimmingRequestRecord(value: unknown): value is DbSlimmingRequestRecord {
   if (!isRecord(value)) return false;
   if (
-    value.version !== 1 ||
+    !hasValidRequestTargetCriteria(value) ||
     typeof value.id !== 'string' ||
     !REQUEST_ID_PATTERN.test(value.id) ||
     typeof value.ownerId !== 'string' ||
@@ -238,8 +266,6 @@ function isDbSlimmingRequestRecord(value: unknown): value is DbSlimmingRequestRe
     !isFiniteNumber(value.createdAt) ||
     !isFiniteNumber(value.scannedAt) ||
     !isFiniteNumber(value.archivedBeforeMs) ||
-    !isArchiveAge(value.archiveAgeMonths) ||
-    (value.includeActiveTasks !== undefined && typeof value.includeActiveTasks !== 'boolean') ||
     (value.activeTaskCount !== undefined && !Number.isInteger(value.activeTaskCount)) ||
     (value.activeTaskIds !== undefined &&
       (!Array.isArray(value.activeTaskIds) ||
@@ -281,7 +307,7 @@ function isDbSlimmingResultRecord(value: unknown): value is DbSlimmingResultReco
     !REQUEST_ID_PATTERN.test(value.id) ||
     typeof value.ownerId !== 'string' ||
     !isFiniteNumber(value.finishedAt) ||
-    !isArchiveAge(value.archiveAgeMonths)
+    !isDbSlimmingArchiveAge(value.archiveAgeMonths)
   ) {
     return false;
   }
@@ -331,10 +357,6 @@ function isFailureReason(value: unknown): value is DbSlimmingFailureReason {
 
 function isBackupLocation(value: unknown): value is DbSlimmingBackupLocation {
   return value === 'database-directory' || value === 'custom-directory';
-}
-
-function isArchiveAge(value: unknown): value is DbSlimmingArchiveAge {
-  return DB_SLIMMING_ARCHIVE_AGE_OPTIONS.includes(value as DbSlimmingArchiveAge);
 }
 
 function pathsEqual(left: string, right: string): boolean {

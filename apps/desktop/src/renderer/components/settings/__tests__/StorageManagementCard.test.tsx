@@ -36,6 +36,10 @@ vi.mock('@/contexts/AuthContext', () => ({
 
 import { StorageManagementCard } from '../StorageManagementCard';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import type {
+  DbSlimmingScanInput,
+  DbSlimmingScanResult,
+} from '../../../../shared/localDbMaintenance';
 
 function render(ui: ReactElement) {
   return testingLibraryRender(
@@ -70,26 +74,41 @@ function storageApi() {
   };
 }
 
+function scanResult(overrides: Partial<DbSlimmingScanResult> = {}): DbSlimmingScanResult {
+  return {
+    scanId: 'scan-1',
+    archiveAgeMonths: '7-days',
+    includeActiveTasks: false,
+    scope: 'all',
+    includeCompanionTasks: false,
+    workingDirs: [],
+    scannedAt: 1_000,
+    archivedBeforeMs: 500,
+    activeTaskCount: 0,
+    deletedTaskCount: 1,
+    archivedTaskCount: 2,
+    automationTaskCount: 0,
+    protectedCompanionTaskCount: 0,
+    messageCount: 3,
+    estimatedMessageBytes: 100,
+    projects: [],
+    databaseBytes: 1_000,
+    temporaryBytesRequired: 2_000,
+    databaseVolumeFreeBytes: 10_000,
+    ...overrides,
+  };
+}
+
 function maintenanceApi() {
   return {
     getLastResult: vi.fn(async () => null),
-    scan: vi.fn(async (input: {
-      archiveAgeMonths: '7-days' | 1 | 3 | 6;
-      includeActiveTasks?: boolean;
-    }) => ({
-      scanId: 'scan-1',
+    scan: vi.fn(async (input: DbSlimmingScanInput) => scanResult({
       archiveAgeMonths: input.archiveAgeMonths,
       includeActiveTasks: input.includeActiveTasks === true,
-      scannedAt: 1_000,
-      archivedBeforeMs: 500,
+      scope: input.scope ?? 'all',
+      includeCompanionTasks: input.includeCompanionTasks === true,
+      workingDirs: input.workingDirs ?? [],
       activeTaskCount: input.includeActiveTasks ? 4 : 0,
-      deletedTaskCount: 1,
-      archivedTaskCount: 2,
-      messageCount: 3,
-      estimatedMessageBytes: 100,
-      databaseBytes: 1_000,
-      temporaryBytesRequired: 2_000,
-      databaseVolumeFreeBytes: 10_000,
     })),
     chooseBackupDirectory: vi.fn(async () => ({
       selected: true as const,
@@ -733,7 +752,7 @@ describe('StorageManagementCard database cleanup', () => {
     );
   });
 
-  it('offers only 7 days, 1 month, 3 months, and 6 months, defaulting to 7 days', async () => {
+  it('offers 1 day through 6 months, defaulting to 7 days', async () => {
     render(<StorageManagementCard />);
 
     await waitFor(() => expect(
@@ -746,12 +765,19 @@ describe('StorageManagementCard database cleanup', () => {
     fireEvent.click(threshold);
     const options = screen.getAllByRole('option');
     expect(options.map((option) => option.textContent)).toEqual([
+      'settings.about.storage.dbSlimmingArchiveAgeOption1Day',
+      'settings.about.storage.dbSlimmingArchiveAgeOption3Days',
       'settings.about.storage.dbSlimmingArchiveAgeOption7Days',
       'settings.about.storage.dbSlimmingArchiveAgeOption1',
       'settings.about.storage.dbSlimmingArchiveAgeOption3',
       'settings.about.storage.dbSlimmingArchiveAgeOption6',
     ]);
-    fireEvent.click(options[0]!);
+    fireEvent.click(options[2]!);
+    expect(
+      screen.queryByRole('alertdialog', {
+        name: 'settings.about.storage.dbSlimmingShortRetentionConfirmTitle',
+      }),
+    ).toBeNull();
     expect(
       (screen.getByRole('checkbox', {
         name: 'settings.about.storage.dbSlimmingBackupLabel',
@@ -773,6 +799,9 @@ describe('StorageManagementCard database cleanup', () => {
       expect(window.electronAPI.localDb.maintenance.scan).toHaveBeenCalledWith({
         archiveAgeMonths: '7-days',
         includeActiveTasks: false,
+        scope: 'all',
+        includeCompanionTasks: false,
+        workingDirs: [],
       });
     });
     await waitFor(() => expect(scanButton.getAttribute('aria-busy')).toBeNull());
@@ -839,6 +868,9 @@ describe('StorageManagementCard database cleanup', () => {
       expect(window.electronAPI.localDb.maintenance.scan).toHaveBeenCalledWith({
         archiveAgeMonths: '7-days',
         includeActiveTasks: true,
+        scope: 'all',
+        includeCompanionTasks: false,
+        workingDirs: [],
       });
     });
     expect(
@@ -892,21 +924,7 @@ describe('StorageManagementCard database cleanup', () => {
     expect(document.body.dataset.appInteractionLocked).toBe('1');
 
     await act(async () => {
-      resolveScan({
-        scanId: 'scan-busy',
-        archiveAgeMonths: '7-days',
-        includeActiveTasks: false,
-        scannedAt: 1_000,
-        archivedBeforeMs: 500,
-        activeTaskCount: 0,
-        deletedTaskCount: 1,
-        archivedTaskCount: 2,
-        messageCount: 3,
-        estimatedMessageBytes: 100,
-        databaseBytes: 1_000,
-        temporaryBytesRequired: 2_000,
-        databaseVolumeFreeBytes: 10_000,
-      });
+      resolveScan(scanResult({ scanId: 'scan-busy' }));
     });
     await waitFor(() => expect((scanButton as HTMLButtonElement).disabled).toBe(false));
     const report = await screen.findByText('settings.about.storage.dbSlimmingReportTasks');
@@ -999,6 +1017,162 @@ describe('StorageManagementCard database cleanup', () => {
       screen.getByRole('button', { name: 'settings.about.storage.cancelButton' }),
     );
     await waitFor(() => expect(document.body.dataset.appInteractionLocked).toBeUndefined());
+  });
+
+  it.each([
+    ['1-day', 0, 'settings.about.storage.dbSlimmingArchiveAgeOption1Day'],
+    ['3-days', 1, 'settings.about.storage.dbSlimmingArchiveAgeOption3Days'],
+  ] as const)('asks before switching to the short %s period and keeps the current period when declined', async (age, optionIndex, label) => {
+    translateMock.mockClear();
+    render(<StorageManagementCard />);
+    const period = screen.getByRole('combobox', { name: 'settings.about.storage.dbSlimmingArchiveAgeLabel' });
+
+    fireEvent.click(period);
+    fireEvent.click(screen.getAllByRole('option')[optionIndex]!);
+    const warning = await screen.findByRole('alertdialog', {
+      name: 'settings.about.storage.dbSlimmingShortRetentionConfirmTitle',
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingShortRetentionCancelButton' }),
+    );
+    await waitFor(() => expect(warning.getAttribute('data-state')).toBe('closed'));
+    expect(period.textContent).toContain('settings.about.storage.dbSlimmingArchiveAgeOption7Days');
+
+    fireEvent.click(period);
+    fireEvent.click(screen.getAllByRole('option')[optionIndex]!);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'settings.about.storage.dbSlimmingShortRetentionConfirmButton' }),
+    );
+    await waitFor(() => expect(period.textContent).toContain(label));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingScanButton' }),
+    );
+
+    await waitFor(() => {
+      expect(window.electronAPI.localDb.maintenance.scan).toHaveBeenCalledWith({
+        archiveAgeMonths: age,
+        includeActiveTasks: false,
+        scope: 'all',
+        includeCompanionTasks: false,
+        workingDirs: [],
+      });
+    });
+    expect(await screen.findByText('settings.about.storage.dbSlimmingReportShortRetention')).toBeTruthy();
+    expect(translateMock).toHaveBeenCalledWith('settings.about.storage.dbSlimmingReportShortRetention', {
+      age: label,
+    });
+  });
+
+  it('sends the scope, buddy conversation and project choices and never widens a chosen project', async () => {
+    translateMock.mockClear();
+    vi.mocked(window.electronAPI.localDb.maintenance.scan).mockImplementation(async (input) => scanResult({
+      archiveAgeMonths: input.archiveAgeMonths,
+      scope: input.scope ?? 'all',
+      includeCompanionTasks: input.includeCompanionTasks === true,
+      workingDirs: input.workingDirs ?? [],
+      projects: input.workingDirs?.length
+        ? []
+        : [
+            { workingDir: '/work/alpha/app', taskCount: 3, messageCount: 9 },
+            { workingDir: '/work/beta/app', taskCount: 1, messageCount: 2 },
+            { workingDir: '/work/tools', taskCount: 1, messageCount: 1 },
+          ],
+    }));
+    render(<StorageManagementCard />);
+    expect(
+      screen.queryByRole('combobox', { name: 'settings.about.storage.dbSlimmingProjectLabel' }),
+    ).toBeNull();
+
+    const scope = screen.getByRole('combobox', { name: 'settings.about.storage.dbSlimmingScopeLabel' });
+    expect(scope.textContent).toContain('settings.about.storage.dbSlimmingScopeOptionAll');
+    fireEvent.click(scope);
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'settings.about.storage.dbSlimmingScopeOptionAll',
+      'settings.about.storage.dbSlimmingScopeOptionAutomation',
+    ]);
+    fireEvent.click(screen.getAllByRole('option')[1]!);
+    const companions = screen.getByRole('switch', {
+      name: 'settings.about.storage.dbSlimmingIncludeCompanionsLabel',
+    });
+    expect(companions.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(companions);
+    expect(companions.getAttribute('aria-checked')).toBe('true');
+    const scanButton = screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingScanButton' });
+    fireEvent.click(scanButton);
+
+    await waitFor(() => {
+      expect(window.electronAPI.localDb.maintenance.scan).toHaveBeenLastCalledWith({
+        archiveAgeMonths: '7-days',
+        includeActiveTasks: false,
+        scope: 'automation',
+        includeCompanionTasks: true,
+        workingDirs: [],
+      });
+    });
+    await screen.findByRole('alertdialog', { name: 'settings.about.storage.dbSlimmingScanResultTitle' });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.about.storage.cancelButton' }));
+    await waitFor(() => expect(document.body.dataset.appInteractionLocked).toBeUndefined());
+
+    const project = screen.getByRole('combobox', { name: 'settings.about.storage.dbSlimmingProjectLabel' });
+    expect(project.textContent).toContain('settings.about.storage.dbSlimmingProjectOptionAll');
+    fireEvent.click(project);
+    expect(screen.getAllByRole('option')).toHaveLength(4);
+    expect(screen.getByRole('option', { name: 'beta/app' }).getAttribute('title')).toBe('/work/beta/app');
+    expect(screen.getByRole('option', { name: 'tools' }).getAttribute('title')).toBe('/work/tools');
+    expect(translateMock).toHaveBeenCalledWith('settings.about.storage.dbSlimmingProjectOptionDescription', {
+      tasks: 3,
+      messages: 9,
+    });
+    fireEvent.click(screen.getByRole('option', { name: 'alpha/app' }));
+    fireEvent.click(scanButton);
+
+    await waitFor(() => {
+      expect(window.electronAPI.localDb.maintenance.scan).toHaveBeenLastCalledWith({
+        archiveAgeMonths: '7-days',
+        includeActiveTasks: false,
+        scope: 'automation',
+        includeCompanionTasks: true,
+        workingDirs: ['/work/alpha/app'],
+      });
+    });
+    expect(await screen.findByText('settings.about.storage.dbSlimmingReportProjects')).toBeTruthy();
+    expect(translateMock).toHaveBeenCalledWith('settings.about.storage.dbSlimmingReportProjects', {
+      projects: 'app',
+    });
+    expect(project.textContent).toContain('app');
+    expect(project.textContent).not.toContain('settings.about.storage.dbSlimmingProjectOptionAll');
+  });
+
+  it('reports automation sessions and skipped buddy conversations from the scan', async () => {
+    translateMock.mockClear();
+    vi.mocked(window.electronAPI.localDb.maintenance.scan).mockResolvedValueOnce(
+      scanResult({ automationTaskCount: 2, protectedCompanionTaskCount: 5 }),
+    );
+    render(<StorageManagementCard />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingScanButton' }));
+
+    expect(await screen.findByText('settings.about.storage.dbSlimmingReportAutomation')).toBeTruthy();
+    expect(screen.getByText('settings.about.storage.dbSlimmingReportSkippedCompanions')).toBeTruthy();
+    expect(translateMock).toHaveBeenCalledWith('settings.about.storage.dbSlimmingReportAutomation', { count: 2 });
+    expect(translateMock).toHaveBeenCalledWith('settings.about.storage.dbSlimmingReportSkippedCompanions', {
+      count: 5,
+    });
+    expect(screen.queryByText('settings.about.storage.dbSlimmingReportProjects')).toBeNull();
+    expect(screen.queryByText('settings.about.storage.dbSlimmingReportShortRetention')).toBeNull();
+  });
+
+  it('omits the skipped line once buddy conversations are included and the automation line for automation-only scans', async () => {
+    vi.mocked(window.electronAPI.localDb.maintenance.scan).mockResolvedValueOnce(
+      scanResult({ scope: 'automation', includeCompanionTasks: true, automationTaskCount: 3 }),
+    );
+    render(<StorageManagementCard />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingScanButton' }));
+
+    expect(await screen.findByText('settings.about.storage.dbSlimmingReportTasks')).toBeTruthy();
+    expect(screen.queryByText('settings.about.storage.dbSlimmingReportAutomation')).toBeNull();
+    expect(screen.queryByText('settings.about.storage.dbSlimmingReportSkippedCompanions')).toBeNull();
   });
 
   it('renders proportional composition segments, inline cache sizes, and hides auto-archive reset at defaults', async () => {

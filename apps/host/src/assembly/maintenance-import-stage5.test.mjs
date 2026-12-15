@@ -25,7 +25,7 @@ async function fixture(t, change = () => {}) {
   await mkdir(root);
   const dbPath = path.join(root, 'db.sqlite');
   db = new DatabaseSync(dbPath);
-  db.exec("CREATE TABLE sessions(id TEXT, status TEXT, updated_at INTEGER); CREATE TABLE messages(id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT); INSERT INTO sessions VALUES ('s','archived',0); INSERT INTO messages(id, session_id, role, content) VALUES ('m','s','user','sample')");
+  db.exec("CREATE TABLE sessions(id TEXT, title TEXT NOT NULL DEFAULT '', status TEXT, updated_at INTEGER, source TEXT NOT NULL DEFAULT 'desktop', working_dir TEXT); CREATE TABLE bot_session_links(id TEXT, bot_id TEXT, session_id TEXT, role TEXT NOT NULL); CREATE TABLE messages(id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT); INSERT INTO sessions(id, status, updated_at) VALUES ('s','archived',0); INSERT INTO messages(id, session_id, role, content) VALUES ('m','s','user','sample')");
   const owner = { ownerId: 'one', scopeKey: 'one-1', ownerRoot: root };
   const effects = { restarts: [], bound: [], applied: [], reports: [] };
   let valid = true;
