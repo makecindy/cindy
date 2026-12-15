@@ -16,6 +16,7 @@ export interface InteractionTouchLayout {
   planPreviewFullMinHeight: number;
   rootGap: number;
   rootPaddingHorizontal: number;
+  screenWidth: number;
   stackInlineInputRows: boolean;
   taskCountPillMinHeight: number;
   taskHeaderGap: number;
@@ -52,6 +53,7 @@ export function buildInteractionTouchLayout(input: InteractionTouchLayoutInput):
     planPreviewFullMinHeight: compact ? 320 : 380,
     rootGap: compact ? COMPACT_GAP : STANDARD_GAP,
     rootPaddingHorizontal: compact ? COMPACT_PADDING : STANDARD_PADDING,
+    screenWidth,
     stackInlineInputRows,
     taskCountPillMinHeight: ACTION_TOUCH_HEIGHT,
     taskHeaderGap: compact ? COMPACT_GAP : STANDARD_GAP,
