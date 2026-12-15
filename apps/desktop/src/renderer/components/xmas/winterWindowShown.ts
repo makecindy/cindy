@@ -22,3 +22,17 @@ export function watchWinterWindowShown(onChange: () => void): WinterWindowWatch 
     },
   };
 }
+
+export function watchFocusedWinterWindow(onChange: () => void): WinterWindowWatch {
+  const view = watchWinterWindowShown(onChange);
+  window.addEventListener('blur', onChange);
+  window.addEventListener('focus', onChange);
+  return {
+    shown: () => view.shown() && document.hasFocus(),
+    dispose: () => {
+      window.removeEventListener('blur', onChange);
+      window.removeEventListener('focus', onChange);
+      view.dispose();
+    },
+  };
+}
