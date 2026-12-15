@@ -86,6 +86,10 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
   </Svg>;
 }
 
+function quotaColumnLimit(width: number) {
+  return Math.max(1, Math.min(8, Math.floor((width + spacing.sm) / (48 + spacing.sm))));
+}
+
 export function UsageQuotaColumns({ sources, strings, compact = false, stale = false, palette = 'widget', opening = false, locale = 'en-US' }: {
   sources: Source[]; strings: Strings; compact?: boolean; stale?: boolean; palette?: 'widget' | 'panel'; opening?: boolean; locale?: string;
 }) {
@@ -93,7 +97,7 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
   const { colors } = useTheme();
   const s = useThemedStyles(styles);
   const [now, setNow] = useState(Date.now);
-  const [availableWidth, setAvailableWidth] = useState(320);
+  const [measuredLimit, setMeasuredLimit] = useState(() => quotaColumnLimit(320));
   const ticking = sources.some(source => !source.stale && source.resetsAtMs != null);
   useEffect(() => {
     if (!ticking) return;
@@ -101,7 +105,7 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, [ticking]);
-  const maxColumns = compact ? 4 : Math.max(1, Math.min(8, Math.floor((availableWidth + spacing.sm) / (48 + spacing.sm))));
+  const maxColumns = compact ? 4 : measuredLimit;
   const rowCount = Math.ceil(sources.length / maxColumns);
   const columns = rowCount ? Math.ceil(sources.length / rowCount) : 1;
   const dense = !compact && columns >= 6;
@@ -112,7 +116,7 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
   for (let i = 0; i < sources.length; i += columns) {
     rows.push(sources.slice(i, i + columns));
   }
-  return <View style={[s.grid, compact && s.compactGrid]} onLayout={e => setAvailableWidth(e.nativeEvent.layout.width)}>
+  return <View style={[s.grid, compact && s.compactGrid]} onLayout={e => setMeasuredLimit(quotaColumnLimit(e.nativeEvent.layout.width))}>
     {rows.map((row, rowIndex) => (
       <View key={rowIndex} style={[s.row, (compact || dense) && s.tightRow]}>
         {row.map((source, colIndex) => {
