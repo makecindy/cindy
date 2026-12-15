@@ -1270,6 +1270,11 @@ export function PinnedSearchChip({ onRemove }: { onRemove: () => void }) {
   );
 }
 
+export function isSearchProjectOption(project: ProjectNodeData): boolean {
+  return !isTeammateProjectPath(project.workingDir) ||
+    project.sessions.some((session) => !!session.companion?.taskProjectDir);
+}
+
 export function SearchFilterMenu({
   matchAll = false,
   onMatchAllChange,
@@ -1327,7 +1332,7 @@ export function SearchFilterMenu({
           lockedProjectComparisonKey,
       ) ?? null
     : null;
-  const choosableProjects = allKnownProjects.filter((project) => !isTeammateProjectPath(project.workingDir) || project.sessions.some(session => !!session.companion?.taskProjectDir));
+  const choosableProjects = allKnownProjects.filter(isSearchProjectOption);
   const lockedProjectLabel = lockedProject
     ? projectDisplayLabelWithMachine(lockedProject)
     : lockedProjectName;
