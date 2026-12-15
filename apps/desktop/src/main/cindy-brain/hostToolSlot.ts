@@ -42,6 +42,7 @@ export interface PluginHostToolPorts {
   modelRegistry?(): ModelRegistry | null;
   modelPriceOverrides?: PluginModelPriceOverrideSource;
   providerInfo?(query: GhostProviderInfoRequest): Promise<ProviderInfoReading | null>;
+  isSharedGuestCaller?(pluginId: string, callId: string | undefined): boolean;
 }
 
 const fail = (errorCode: string, message?: string) => ({ isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode, ...(message ? { message } : {}) }) }] });
@@ -246,6 +247,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
       if (!installationCurrent(group)) throw new Error('PERMISSION_DENIED');
     };
     let pollControl: Awaited<ReturnType<NonNullable<PluginHostToolPorts['paceIdlePoll']>>> | undefined;
+    const initialSharedGuest = ports.isSharedGuestCaller?.(id, callId) === true;
     if (ports.paceIdlePoll) {
       pollControl = await ports.paceIdlePoll({ pluginId: id, server, tool: definition.name, argsJson, current: sleepCurrent });
       assertCurrent();
@@ -253,6 +255,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
     const result = await runPluginHostToolCall({
       caller, server, tool: definition.name, argsJson,
       ...(callId !== undefined ? { callId } : {}),
+      ...(initialSharedGuest ? { sharedGuest: true as const } : {}),
       assertCurrent, assertDeliveryCurrent,
     }, () => runtime.call(definition.name, args), { preVerified: true, skipPostCheck: true });
     closeStarted = true;

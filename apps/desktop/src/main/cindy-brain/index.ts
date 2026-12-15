@@ -358,6 +358,8 @@ async function requestCurrentPluginHostToolCall(id: string, payload: unknown, cu
   return handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
     getGhost: findGhostHostToolTargetForInstanceId, owner: getActiveDataOwnerPushStamp,
     modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
+    isSharedGuestCaller: (pluginId, callId) =>
+      isPluginHostToolSharedGuestCaller(pluginId, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
     ...desktopPluginHostToolReaders,
     createRuntime: (server, caller, revision) => {
       const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
@@ -10664,8 +10666,12 @@ export function registerGhostIpc(
     files: (id, payload, current) => getGhostFsSlot().handleFsRequest(id, payload, current),
     library: (id, payload) => getGhostLibrarySlot().handleLibraryRequest(id, payload),
     download: (id, payload, current) => pluginDownloads.handle(id, payload, current),
-    node: (id, payload, current) => pluginDownloads.withNodeDownloads(id, payload as Record<string, unknown>,
-      request => getGhostNodeRuntimeBroker().handleRequest(id, request), current),
+    node: (id, payload, current) => {
+      const broker = getGhostNodeRuntimeBroker();
+      return broker.trackNodeRequest(id, payload, sharedGuest =>
+        pluginDownloads.withNodeDownloads(id, payload as Record<string, unknown>,
+          request => broker.handleRequest(id, request, { sharedGuest }), current));
+    },
     hostTools: requestPluginHostToolCall,
     warn: (message, details) => log.warn(message, details),
   });

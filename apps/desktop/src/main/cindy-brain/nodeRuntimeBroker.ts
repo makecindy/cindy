@@ -594,6 +594,39 @@ export class GhostNodeRuntimeBroker {
     return false;
   }
 
+  async trackNodeRequest<T>(
+    ghostId: string,
+    payload: unknown,
+    run: (sharedGuest: boolean) => Promise<T>,
+  ): Promise<T> {
+    const ghost = this.deps.getGhost(ghostId);
+    const instanceId = ghost ? GhostNodeRuntimeBroker.instanceId(ghost) : ghostId;
+    const rawCallId = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>).callId
+      : undefined;
+    const requestCallId = typeof rawCallId === 'string' && rawCallId.length > 0 ? rawCallId : undefined;
+    const sharedGuest = this.deps.isSharedGuestCall?.(instanceId, requestCallId) === true;
+    let sharedGuestToken: { ownerScopeSnapshot: unknown } | null = null;
+    if (sharedGuest) {
+      try {
+        sharedGuestToken = { ownerScopeSnapshot: this.captureOwnerScope() };
+        const active = this.pendingSharedGuestRpcs.get(instanceId) ?? new Set();
+        active.add(sharedGuestToken);
+        this.pendingSharedGuestRpcs.set(instanceId, active);
+      } catch {
+      }
+    }
+    try {
+      return await run(sharedGuest);
+    } finally {
+      if (sharedGuestToken) {
+        const active = this.pendingSharedGuestRpcs.get(instanceId);
+        active?.delete(sharedGuestToken);
+        if (active?.size === 0) this.pendingSharedGuestRpcs.delete(instanceId);
+      }
+    }
+  }
+
   private hasDifferentWorkerInstall(ghostId: string, identity: string): boolean {
     return [...this.workers.values()].some(entry =>
       GhostNodeRuntimeBroker.instanceId(entry.ghost) === ghostId && entry.installIdentity !== identity);
@@ -633,7 +666,7 @@ export class GhostNodeRuntimeBroker {
   async handleRequest(
     ghostId: string,
     payload: unknown,
-    options?: { recordActivity?: boolean; usageFeedback?: UsageRpcFeedback },
+    options?: { recordActivity?: boolean; usageFeedback?: UsageRpcFeedback; sharedGuest?: boolean },
   ): Promise<GhostPipeNodeResult> {
     const recordActivity = options?.recordActivity !== false;
     const ghost = this.deps.getGhost(ghostId);
@@ -756,7 +789,7 @@ export class GhostNodeRuntimeBroker {
     }
 
     const requestCallId = typeof request.callId === 'string' && request.callId.length > 0 ? request.callId : undefined;
-    const sharedGuestToken = this.deps.isSharedGuestCall?.(instanceId, requestCallId) === true
+    const sharedGuestToken = (options?.sharedGuest === true || this.deps.isSharedGuestCall?.(instanceId, requestCallId) === true)
       ? { ownerScopeSnapshot }
       : null;
     if (sharedGuestToken) {

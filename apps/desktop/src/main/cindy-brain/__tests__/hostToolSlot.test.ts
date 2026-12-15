@@ -732,10 +732,19 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
     isSharedGuestCaller: () => {
       const plugin = getPluginHostToolCaller();
       if (!plugin) return false;
+      if (plugin.sharedGuest) return true;
       return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, lookup, isSharedGuestTurnActive);
     },
   });
-  const ports: PluginHostToolPorts = { ...f.ports, createRuntime: (_server, caller) => {
+  let paceGate: Promise<void> | null = null;
+  const ports: PluginHostToolPorts = { ...f.ports,
+    isSharedGuestCaller: (pluginId, callId) =>
+      isPluginHostToolSharedGuestCaller(pluginId, callId, lookup, isSharedGuestTurnActive),
+    paceIdlePoll: async () => {
+      if (paceGate) await paceGate;
+      return {};
+    },
+    createRuntime: (_server, caller) => {
     const server = createXdtHelperMcpServer({ groupChat, authorizeCall: authorizePluginHostToolCall },
       { agentKind: 'claude-code', workingDir: '', hostCaller: caller });
     return { ...server.hostTools, close: () => server.close() };
@@ -797,6 +806,52 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
     await expect(rpc2Promise).resolves.toMatchObject({ ok: true, result: { done: 2 } });
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(payload(await invokeWorkerHostTool('req-3', 'after all guest rpcs settle'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(2);
+
+    let finishDownload!: () => void;
+    const downloadGate = new Promise<void>(resolve => { finishDownload = resolve; });
+    const pageDownloadParent = dispatcher.callGhostTool({
+      ghostId: 'dashboard', tool: 'start_job', args: {}, sessionId: 'shared-page-download', sharedGuest: true,
+    });
+    await Promise.resolve();
+    const downloadCallId = sentCallIds[2]!;
+    const downloadRpcPromise = broker.trackNodeRequest(
+      'dashboard',
+      { type: 'node-request', method: 'run_with_download', params: {}, downloadTokens: { asset: 'tok-1' } },
+      async sharedGuest => {
+        await downloadGate;
+        return broker.handleRequest('dashboard', { type: 'node-request', method: 'run_with_download', params: { downloads: { asset: '/tmp/asset' } } }, { sharedGuest });
+      },
+    );
+    dispatcher.handleToolResult('dashboard', { callId: downloadCallId, ok: true, result: { jobId: 'job-dl' } });
+    await pageDownloadParent;
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    expect(code(await invokeWorkerHostTool('req-dl-wait', 'during download wait'))).toBe('PERMISSION_DENIED');
+    finishDownload();
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(4));
+    expect(code(await invokeWorkerHostTool('req-dl-run', 'after download resolved'))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(2);
+    replyRpc(rpcInbox[3]!.id, { done: 'dl' });
+    await expect(downloadRpcPromise).resolves.toMatchObject({ ok: true, result: { done: 'dl' } });
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+
+    let finishPace!: () => void;
+    paceGate = new Promise<void>(resolve => { finishPace = resolve; });
+    const pacedParent = dispatcher.callGhostTool({
+      ghostId: 'dashboard', tool: 'start_job', args: {}, sessionId: 'shared-page-pace', sharedGuest: true,
+    });
+    await Promise.resolve();
+    const pacedCallId = sentCallIds[3]!;
+    const pacedHostCall = handlePluginHostToolRequest('dashboard', {
+      type: 'host-tool-request', server: 'cindy_helper', tool: 'send_group_message', args: { group_id: ROOM_ID, text: 'after pace sleep' },
+    }, () => true, ports);
+    dispatcher.handleToolResult('dashboard', { callId: pacedCallId, ok: true, result: 'done' });
+    await pacedParent;
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    finishPace();
+    paceGate = null;
+    expect(code(await pacedHostCall)).toBe('PERMISSION_DENIED');
     expect(posted).toHaveLength(2);
   } finally {
     broker.destroyAll();

@@ -16,6 +16,7 @@ import { createCardDelivery } from '../../../../../host/src/agent/wave4/plugin43
 import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
 import { setPluginEnabled } from '../pluginEnableService.js';
 import { createGhostExecutionPipe } from '../executionPipe.js';
+import { isPluginHostToolSharedGuestCaller } from '../hostToolSlot.js';
 import { setTaskChangeListener } from '../../localDb/taskEvents.js';
 import { ghostInstallTargetContext, resolveForgeInstallTarget, resolveLegacyForgeUpdateTarget } from '../ghostInstallTarget.js';
 import { ghostInstallApprovalToken } from '../../../shared/ghost.js';
@@ -61,6 +62,9 @@ const productionIdentityDeps = {
   isReusableSavedSecret,
   withPluginSchedulerApproval,
   desktopPluginHostToolReaders: {},
+  isPluginHostToolSharedGuestCaller,
+  getPendingGhostCallLookup: () => null,
+  isSharedGuestTurnActive: () => false,
   requestPluginHostToolCall: async () => ({ isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"HOST_NOT_READY"}' }] }),
   createGhostExecutionPipe,
   setTaskChangeListener,

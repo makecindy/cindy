@@ -1450,6 +1450,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (callerSessionId) return isSharedGuestTurnActive(callerSessionId);
           const plugin = getPluginHostToolCaller();
           if (!plugin) return false;
+          if (plugin.sharedGuest) return true;
           return isPluginHostToolSharedGuestCaller(
             plugin.caller.pluginId,
             plugin.callId,

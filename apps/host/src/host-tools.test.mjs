@@ -875,6 +875,35 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
         assert.equal(body(await callFromWorker('host-req-2', 'after rpc settled')).ok, true);
         assert.equal(writes.length, 5);
+
+        let finishDownload;
+        const downloadGate = new Promise(resolve => { finishDownload = resolve; });
+        const downloadParent = dispatcher.callGhostTool({
+          ghostId: 'tavern', tool: 'page_action', args: {}, sessionId: 'host-page-dl', sharedGuest: true,
+        });
+        await Promise.resolve();
+        const downloadRpcPromise = nodeBroker.trackNodeRequest(
+          'tavern',
+          { type: 'node-request', method: 'bg_download_job', params: {}, downloadTokens: { asset: 'tok-1' } },
+          async sharedGuest => {
+            await downloadGate;
+            return nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'bg_download_job', params: { downloads: { asset: '/tmp/asset' } } }, { sharedGuest });
+          },
+        );
+        dispatcher.handleToolResult('tavern', { callId: liveCallIds[3], ok: true, result: { jobId: 'job-dl' } });
+        await downloadParent;
+        assert.equal(dispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        assert.equal(body(await callFromWorker('host-dl-wait', 'during download wait')).errorCode, 'PERMISSION_DENIED');
+        finishDownload();
+        while (rpcInbox.length < 2) await new Promise(resolve => setTimeout(resolve, 1));
+        assert.equal(body(await callFromWorker('host-dl-run', 'after download resolved')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 5);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[1].id, result: { done: 'dl' } })}\n`);
+        await downloadRpcPromise;
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(body(await callFromWorker('host-dl-done', 'after download rpc settled')).ok, true);
+        assert.equal(writes.length, 6);
       } finally {
         nodeBroker.destroyAll();
         composedService.close();

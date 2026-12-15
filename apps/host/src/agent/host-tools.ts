@@ -269,6 +269,7 @@ export function createHostToolService(options: Options) {
                   if (callerSessionId) return isSharedGuestTurnActive(callerSessionId);
                   const plugin = getPluginHostToolCaller();
                   if (!plugin) return false;
+                  if (plugin.sharedGuest) return true;
                   return isPluginHostToolSharedGuestCaller(
                     plugin.caller.pluginId,
                     plugin.callId,
@@ -362,6 +363,8 @@ export function createHostToolService(options: Options) {
       return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), {
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
+        isSharedGuestCaller: (pluginId, callId) =>
+          isPluginHostToolSharedGuestCaller(pluginId, callId, options.getPluginPendingCallLookup?.(), isSharedGuestTurnActive),
         createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
         unavailableRuntimeError: { errorCode: 'UNSUPPORTED_CAPABILITY',
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'

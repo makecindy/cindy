@@ -586,7 +586,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     network: (id, payload) => network.handleNetworkRequest(id, payload),
     library: (id, payload) => library.handleLibraryRequest(id, payload),
     download: (id, payload, check) => download.handle(id, payload, check),
-    node: (id, payload, check) => download.withNodeDownloads(id, payload as Record<string, unknown>, request => node.handleRequest(id, request), check),
+    node: (id, payload, check) => node.trackNodeRequest(id, payload, sharedGuest =>
+      download.withNodeDownloads(id, payload as Record<string, unknown>,
+        request => node.handleRequest(id, request, { sharedGuest }), check)),
     warn: (message, details) => log.warn(message, details),
   });
   const chromiumFailure = options.chromium?.available === false ? options.chromium : undefined;
