@@ -15,7 +15,6 @@ import {
 } from '@/themes/theme-service';
 import type { Theme } from '@/themes/types';
 import {
-  compositeOver,
   parseCssColorComposited,
   toHex,
   type Rgb,
@@ -31,7 +30,11 @@ const CSS_COLOR_LITERAL_RE = /^(?:#|(?:rgba?|hsla?)\()/i;
 const COLOR_SRGB_RE = /^color\(\s*srgb\s+([^/)]+?)(?:\s*\/\s*([^)]+))?\s*\)$/i;
 const NON_LITERAL_COLOR_KEYWORD_RE = /^(?:inherit|initial|unset|revert|revert-layer|currentcolor)$/i;
 
-function parseSrgbChannel(token: string): number | null {
+function clampUnit(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
+
+function parseSrgbComponent(token: string): number | null {
   const trimmed = token.trim().toLowerCase();
   if (!trimmed) return null;
   if (trimmed === 'none') return 0;
@@ -39,10 +42,10 @@ function parseSrgbChannel(token: string): number | null {
     const numStr = trimmed.slice(0, -1).trim();
     if (!numStr) return null;
     const num = Number(numStr);
-    return Number.isFinite(num) ? Math.min(1, Math.max(0, num / 100)) : null;
+    return Number.isFinite(num) ? num / 100 : null;
   }
   const num = Number(trimmed);
-  return Number.isFinite(num) ? Math.min(1, Math.max(0, num)) : null;
+  return Number.isFinite(num) ? num : null;
 }
 
 function parseColorSrgbComposited(raw: string, over: Rgb | null): Rgb | null {
@@ -50,18 +53,22 @@ function parseColorSrgbComposited(raw: string, over: Rgb | null): Rgb | null {
   if (!match) return null;
   const parts = match[1].trim().split(/\s+/);
   if (parts.length !== 3) return null;
-  const r = parseSrgbChannel(parts[0]);
-  const g = parseSrgbChannel(parts[1]);
-  const b = parseSrgbChannel(parts[2]);
+  const r = parseSrgbComponent(parts[0]);
+  const g = parseSrgbComponent(parts[1]);
+  const b = parseSrgbComponent(parts[2]);
   if (r === null || g === null || b === null) return null;
-  const alpha = match[2] === undefined ? 1 : parseSrgbChannel(match[2]);
-  if (alpha === null) return null;
-  const rgb: Rgb = {
-    r: Math.round(r * 255),
-    g: Math.round(g * 255),
-    b: Math.round(b * 255),
+  const rawAlpha = match[2] === undefined ? 1 : parseSrgbComponent(match[2]);
+  if (rawAlpha === null) return null;
+  const alpha = clampUnit(rawAlpha);
+  const compositeChannel = (fg: number, bg: number): number => {
+    const unit = alpha < 1 && over ? fg * alpha + (bg / 255) * (1 - alpha) : fg;
+    return Math.round(clampUnit(unit) * 255);
   };
-  return alpha < 1 && over ? compositeOver(rgb, alpha, over) : rgb;
+  return {
+    r: compositeChannel(r, over?.r ?? 0),
+    g: compositeChannel(g, over?.g ?? 0),
+    b: compositeChannel(b, over?.b ?? 0),
+  };
 }
 
 function parseDirectCssColor(raw: string, baseRgb: Rgb): Rgb | null {

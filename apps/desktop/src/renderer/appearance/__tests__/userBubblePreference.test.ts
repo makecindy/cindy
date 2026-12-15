@@ -224,6 +224,31 @@ describe('desktop user bubble preference', () => {
       expect(srgbBg).toBe(fullHexBg);
       expect(contrastRatio(srgbBg, '#999999')).toBeGreaterThanOrEqual(4.5);
 
+      const extendedAlphaSrgbTheme = {
+        ...githubDark,
+        id: 'custom-github-dark-extended-srgb-alpha',
+        colors: {
+          ...githubDark.colors,
+          'text-secondary': 'color(srgb 1.1 0.4 0.95 / 0.75)',
+          'text-secondary-mid': 'color(srgb 1.1 0.4 0.95 / 0.75)',
+        },
+      };
+      const equivalentCompositedHex = '#d953bc';
+      themeService.applyTheme(extendedAlphaSrgbTheme);
+      const extendedSrgbBg = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
+      expect(contrastRatio(extendedSrgbBg, equivalentCompositedHex)).toBeGreaterThanOrEqual(4.5);
+      const equivalentOpaqueTheme = {
+        ...githubDark,
+        id: 'custom-github-dark-extended-srgb-opaque-equivalent',
+        colors: {
+          ...githubDark.colors,
+          'text-secondary': equivalentCompositedHex,
+          'text-secondary-mid': equivalentCompositedHex,
+        },
+      };
+      themeService.applyTheme(equivalentOpaqueTheme);
+      expect(extendedSrgbBg).toBe(document.documentElement.style.getPropertyValue('--own-bubble-dark-background'));
+
       const colorMixTheme = {
         ...githubDark,
         id: 'custom-github-dark-color-mix',
