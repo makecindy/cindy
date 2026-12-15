@@ -193,6 +193,7 @@ test('preview returns only safe invitation failures and keeps service and transp
   assert.deepEqual((await preview()).body.result, { ok: false, errorCode: 'RATE_LIMITED', retryAt });
   f.hooks.preview = () => ({ name: 'private detail' });
   assert.deepEqual((await preview()).body.result, { ok: false, errorCode: 'CHAT_RESPONSE_INVALID' });
+  assert.deepEqual((await preview()).body.result, { ok: false, errorCode: 'CHAT_RESPONSE_INVALID' });
   f.hooks.preview = () => { throw new ServerApiError('NETWORK_ERROR', 0, 'private detail'); };
   assert.deepEqual((await preview()).body.result, { ok: false, errorCode: 'REQUEST_FAILED' });
   for (const [status, errorCode] of [[401, 'AUTH_REQUIRED'], [403, 'FORBIDDEN'], [503, 'REQUEST_FAILED']] as const) {
@@ -204,6 +205,7 @@ test('preview returns only safe invitation failures and keeps service and transp
   assert.equal(unexpected.status, 500);
   assert.equal(unexpected.body.error.code, 'INTERNAL');
   assert.doesNotMatch(JSON.stringify(unexpected.body), /private detail/);
+  assert.deepEqual(f.warnings, ['Chat invite preview failed during query: CHAT_RESPONSE_INVALID']);
 });
 
 for (const change of ['account', 'connection', 'window'] as const)

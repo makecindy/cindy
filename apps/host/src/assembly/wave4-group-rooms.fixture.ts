@@ -98,6 +98,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   t.after(() => { clearCurrentDbClient(client); opened.db.close(); });
   const readOwner = getActiveDataOwnerPushStamp;
   const calls: string[] = [];
+  const warnings: string[] = [];
   const events = createEventHub();
   const self = randomUUID(), groupId = randomUUID(), rootId = randomUUID();
   const person = { id: self, externalId: 'fixture', kind: 'human', name: 'Human' };
@@ -241,7 +242,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     profileDir: profile, runtime: { owner: ownerId }, account: { authenticated: true, realm: 'global' },
     currentSessionToken: token, accountUser: { id: ownerId }, admission: occupancy.admission,
     taskWriteAdmission: authority, assertHostIpcWritable: authority.assertWritable, eventHub: events,
-    captureWave4: owners.capture, serverApi, hostLog: { warn: (msg: string) => context.diagnostic(msg) },
+    captureWave4: owners.capture, serverApi, hostLog: { warn(msg: string) { warnings.push(msg); context.diagnostic(msg); } },
     inputQueue: { profileHoldGeneration: authority.profileHoldGeneration, isTurnRunning: deny, isTurnRecovering: deny },
     captureMaintenance: deny, hostWriteRefusal: () => state.held ? 'held' : null,
     generatedImages: {}, hostAutoTitle: {}, hostSessionStop: { ipc: {} }, hostAuxiliaryModels: {},
@@ -313,7 +314,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     };
   }
   calls.length = 0;
-  return { window, groupId, rootId, planId, plan, bots, members, hooks, writes, calls, profile, self, releaseLease: occupancy.release,
+  return { window, groupId, rootId, planId, plan, bots, members, hooks, writes, calls, warnings, profile, self, releaseLease: occupancy.release,
     stop: () => entry.stopExecution(),
     hold() { state.held = true; state.generation++; entry.stopExecution(); },
     revoke(demote = false) { ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '2',

@@ -1132,6 +1132,13 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     },
   });
   const receipts = new ChatOperationReceipts();
+  const previewWarnings = new Map<string, number>();
+  function warnPreview(code: string) {
+    const now = Date.now();
+    if ((previewWarnings.get(code) ?? 0) > now) return;
+    previewWarnings.set(code, now + 30_000);
+    input.reads.log?.(`Chat invite preview failed during query: ${code}`, code);
+  }
   async function readChat(method: typeof reads[number], ctx: Request, raw: unknown) {
     const grant = rooms();
     const request = z.object({ groupId: z.string().min(1).optional() }).passthrough().parse(raw);
@@ -1158,7 +1165,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     catch (error) {
       if (method !== 'previewInvite') throw error;
       check();
-      return invitePreviewFailure(error);
+      return invitePreviewFailure(error, warnPreview);
     }
     check();
     return { ok: true, ...result };

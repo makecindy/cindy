@@ -7,10 +7,10 @@ import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 
 const inviteErrors = ['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE'];
 const addressErrors = ['ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE'];
-const previewErrors = new Set([...inviteErrors, ...addressErrors, 'INVALID_INPUT', 'CHAT_RESPONSE_INVALID',
-  'REQUEST_FAILED', 'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED']);
+const previewErrors = [...inviteErrors, ...addressErrors, 'INVALID_INPUT', 'CHAT_RESPONSE_INVALID',
+  'REQUEST_FAILED', 'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED'];
 
-export function invitePreviewFailure(error: unknown): ChatServerResult<never> {
+export function invitePreviewFailure(error: unknown, warn: (code: string) => void): ChatServerResult<never> {
   const retryAt = rateLimitDeadline(error, 15_000);
   if (retryAt !== undefined) return { ok: false, errorCode: 'RATE_LIMITED', retryAt };
   if (error instanceof ServerApiError && error.statusCode === 0) return { ok: false, errorCode: 'REQUEST_FAILED' };
@@ -20,7 +20,11 @@ export function invitePreviewFailure(error: unknown): ChatServerResult<never> {
     if (error.status === 403) return { ok: false, errorCode: 'FORBIDDEN' };
     if (error.status >= 500) return { ok: false, errorCode: 'REQUEST_FAILED' };
   }
-  if (error instanceof Error && previewErrors.has(error.message)) return { ok: false, errorCode: error.message };
+  const errorCode = error instanceof Error && previewErrors.find(code => code === error.message);
+  if (errorCode) {
+    if (!(error instanceof ChatResponseError)) warn(errorCode);
+    return { ok: false, errorCode };
+  }
   if (error instanceof ChatResponseError) return { ok: false, errorCode: 'REQUEST_FAILED' };
   throw error;
 }
