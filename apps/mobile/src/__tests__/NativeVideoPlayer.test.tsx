@@ -138,6 +138,49 @@ describe('NativeVideoPlayer', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('cancels the hint delay when hidden and ignores loading events until visible', () => {
+    const player = render({ visible: true });
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    act(() => vi.advanceTimersByTime(399));
+    render({ visible: false });
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    act(() => vi.advanceTimersByTime(1000));
+    expect(hint()).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+    render({ visible: true });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops sampling offscreen and restarts a single sampler with fresh progress', () => {
+    const player = render({ visible: true });
+    const position = vi.fn(() => 25);
+    player.duration = 100;
+    Object.defineProperty(player, 'bufferedPosition', { get: position });
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    act(() => vi.advanceTimersByTime(400));
+    expect(hint()?.textContent).toBe('files.preview.videoBufferingPercent:25');
+    render({ visible: false });
+    position.mockReturnValue(75);
+    act(() => vi.advanceTimersByTime(5000));
+    expect(position).toHaveBeenCalledOnce();
+    expect(hint()).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+
+    render({ visible: true });
+    act(() => vi.advanceTimersByTime(399));
+    expect(hint()).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(hint()?.textContent).toBe('files.preview.videoBufferingPercent:75');
+    render({ visible: true });
+    act(() => vi.advanceTimersByTime(1000));
+    expect(position).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(player.play).not.toHaveBeenCalled();
+  });
+
   it('ignores brief loading blips and shows a plain hint before duration is known', () => {
     const player = render({ visible: true });
     act(() => player.emit('statusChange', { status: 'loading' }));

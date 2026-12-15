@@ -62,6 +62,9 @@ export function NativeVideoPlayer({
   const [buffering, setBuffering] = useState(false);
   const [bufferedPercent, setBufferedPercent] = useState<number | null>(null);
 
+  const loadingWhileVisible = visible && status === "loading";
+  const showBufferingHint = loadingWhileVisible && buffering;
+
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   useEffect(() => {
@@ -80,16 +83,17 @@ export function NativeVideoPlayer({
   }, [error, status]);
 
   useEffect(() => {
-    if (status !== "loading") {
+    if (!loadingWhileVisible) {
       setBuffering(false);
+      setBufferedPercent(null);
       return undefined;
     }
     const timer = setTimeout(() => setBuffering(true), BUFFERING_HINT_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [status]);
+  }, [loadingWhileVisible]);
 
   useEffect(() => {
-    if (!buffering) return undefined;
+    if (!showBufferingHint) return undefined;
     const sample = () => {
       const duration = player.duration;
       const loaded = player.bufferedPosition;
@@ -102,7 +106,7 @@ export function NativeVideoPlayer({
     sample();
     const timer = setInterval(sample, BUFFER_SAMPLE_MS);
     return () => clearInterval(timer);
-  }, [buffering, player]);
+  }, [showBufferingHint, player]);
 
   const lifecycleRef = useRef(createMediaPlayerWebViewLifecycle());
   useEffect(() => {
@@ -129,7 +133,7 @@ export function NativeVideoPlayer({
         player={player}
         style={StyleSheet.absoluteFill}
       />
-      {buffering ? (
+      {showBufferingHint ? (
         <View
           pointerEvents="none"
           style={styles.hintAnchor}
