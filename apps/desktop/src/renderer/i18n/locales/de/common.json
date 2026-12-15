@@ -432,6 +432,7 @@
     "joinedTab": "Meine Beitritte",
     "reconnecting": "Verbindung wird wiederhergestellt…",
     "ownedLoadFailed": "Laden nicht möglich",
+    "statusUnconfirmed": "Der Freigabestatus lässt sich gerade nicht bestätigen. Bitte erneut laden.",
     "loadingOwned": "Wird geladen…",
     "retryAction": "Neu laden",
     "invitationCopyFailed": "Einladungslink konnte nicht kopiert werden. Versuche es erneut.",
@@ -9927,7 +9928,6 @@
         "chatAria": "Mit {{name}} chatten",
         "manageAction": "Verwalten",
         "manageAria": "{{name}} verwalten",
-        "agentInvoked": "Vom Agent aufgerufen",
         "oauthAuthorizationExpired": "Autorisierung abgelaufen — erneute Verbindung erforderlich",
         "installAria": "{{name}} installieren"
       },
@@ -24355,6 +24355,8 @@
       "plannerTitle": "Neue Aufgabe · Team zusammenstellen",
       "lead": "Lead",
       "writeToLead": "Erste Nachricht schreiben",
+      "cancelTeam": "Team verwerfen und zur Nachricht zurückkehren",
+      "reviewChanges": "Bestätige die Teamänderungen vor dem Senden.",
       "createTogether": "Mit der ersten Nachricht werden Aufgabe und Team erstellt",
       "members": "Mitglieder im Team: {{names}}",
       "sendAndEnable": "Senden und Zusammenarbeit starten",
@@ -24480,6 +24482,7 @@
           "worktree": "Wähle einen verfügbaren Worktree-Branch."
         },
         "blank": "Leeres Team",
+        "restoreDraft": "Vorherigen Entwurf wiederherstellen",
         "modified": "Ungespeichert",
         "adjustedForThisRun": "Nur dieses Mal",
         "restore": "Gespeichertes Team wiederherstellen",
@@ -27934,9 +27937,12 @@
         "off": "Nicht in Verwendung",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} Credits",
+        "creditsAmount": "{{credits}} Credits",
         "creditsDisabled": "{{left}} % · {{credits}} credits nicht aktiviert",
+        "creditsAmountDisabled": "{{credits}} credits nicht aktiviert",
         "creditsDisabledHint": "Das intelligente Routing nutzt diese credits nicht. Du kannst sie in der Route aktivieren.",
-        "creditsUnlimited": "{{left}}% · Credits unbegrenzt"
+        "creditsUnlimited": "{{left}}% · Credits unbegrenzt",
+        "creditsAmountUnlimited": "Credits unbegrenzt"
       },
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",

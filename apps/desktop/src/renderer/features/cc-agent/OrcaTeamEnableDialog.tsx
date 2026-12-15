@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { JSONContent } from '@tiptap/core';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useCachedLocalWorkerHostCapabilities } from '@/hooks/useAgentCapabilities';
@@ -71,6 +72,7 @@ export function OrcaTeamEnableDialog({
   favoritesContext?: Omit<WorkerTeamFavoritesContext, 'capabilities'>;
   onFirstCreated: (result: Extract<OrcaMemberCreationResult, { status: 'created' }>, form: CreateWorkerForm) => void;
 }) {
+  const { t } = useTranslation();
   const { leadSessionId, open, onClose } = popover;
   const { run, blockingRun, viewing } = useOrcaTeamEnableRun(leadSessionId, viewId);
   const singleCardAllowed = eligible && isOrcaTeamModeEnabled() && !popover.companionLaunchContext;
@@ -129,6 +131,7 @@ export function OrcaTeamEnableDialog({
       onSingleSubmit={singleCardAllowed ? (member, draft) => {
         if (!singleScope || currentSingleScope.current !== singleScope) return false;
         const started = orcaTeamEnableRuns.start({
+          translate: t,
           leadSessionId: singleScope.leadSessionId,
           single: true,
           members: [member],
@@ -151,6 +154,7 @@ export function OrcaTeamEnableDialog({
             ? captureAdoptedDraft(companionDraftKey, task)
             : undefined;
           const started = orcaTeamEnableRuns.start({
+            translate: t,
             leadSessionId,
             members,
             enableFirst,

@@ -212,6 +212,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   prepareShareAvailability: 'unbound',
   readZhipuCodingPlanAccountUsage: 'unbound',
   isRemoteProviderInvocationAllowed: 'unbound',
+  mobileBoundByok: 'unbound',
   readKimiCodingAccountUsage: 'unbound',
   readOpenCodeGoAccountUsage: 'unbound',
   executeTaskTags: 'service-gate',
@@ -360,6 +361,7 @@ export interface HostDeviceLinkPorts {
     { readModels: NonNullable<OrcaRemoteWorkerHostDeps['readModels']> };
   mcpApps?: {
     invoke(caller: string, sessionId: string, input: unknown): Promise<unknown>;
+    deviceAnswer?: import('./agent/wave4/plugin43/deviceAnswer.js').DeviceAnswerPort;
     answerPluginCall?(caller: string, sessionId: string, raw: unknown): Promise<unknown>;
     releaseCaller(caller: string): Promise<void>;
   };
@@ -2170,6 +2172,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     composerPlugins: deps.composerPlugins,
     pluginList: deps.pluginList,
     answerPluginCall: deps.mcpApps?.answerPluginCall,
+    deviceAnswer: deps.mcpApps && 'deviceAnswer' in deps.mcpApps ? {
+      port: deps.mcpApps.deviceAnswer,
+      client: () => client,
+      captureLink: capturePluginLink,
+      onAccessChanged: access.onRemoteControlAccessChanged,
+      captureAccess: peer => captureSameAccountDeviceAccess(peer, true, true),
+    } : undefined,
     setRemoteSubscriptionUsageReaders: ({ claude, xai }) => {
       dispatch.setRemoteClaudeSubscriptionUsageReader(claude);
       dispatch.setRemoteXaiSubscriptionUsageReader(xai);

@@ -438,6 +438,7 @@
     "joinedTab": "Das quais participo",
     "reconnecting": "Reconectando…",
     "ownedLoadFailed": "Não foi possível carregar",
+    "statusUnconfirmed": "Não foi possível confirmar o status do compartilhamento. Recarregue.",
     "loadingOwned": "Carregando…",
     "retryAction": "Recarregar",
     "invitationCopyFailed": "Não foi possível copiar o link do convite. Tente novamente.",
@@ -10022,7 +10023,6 @@
         "chatAria": "Conversar com {{name}}",
         "manageAction": "Gerenciar",
         "manageAria": "Gerenciar {{name}}",
-        "agentInvoked": "Invocado pelo Agent",
         "oauthAuthorizationExpired": "Autorização expirada — é necessário reconectar",
         "installAria": "Instalar {{name}}"
       },
@@ -24630,6 +24630,8 @@
       "plannerTitle": "Nova tarefa · Configuração da equipe",
       "lead": "Lead",
       "writeToLead": "Escrever a primeira mensagem",
+      "cancelTeam": "Cancelar a equipe e voltar à mensagem",
+      "reviewChanges": "Confirme as alterações na equipe antes de enviar.",
       "createTogether": "Enviar a primeira mensagem cria a tarefa e a equipe",
       "members": "Membros da equipe: {{names}}",
       "sendAndEnable": "Enviar e iniciar colaboração",
@@ -24759,6 +24761,7 @@
           "worktree": "Escolha uma branch de worktree disponível."
         },
         "blank": "Equipe vazia",
+        "restoreDraft": "Restaurar o rascunho anterior",
         "modified": "Não salvo",
         "adjustedForThisRun": "Só desta vez",
         "restore": "Restaurar equipe salva",
@@ -28269,9 +28272,12 @@
         "off": "Fora de uso",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsAmount": "{{credits}} créditos",
         "creditsDisabled": "{{left}}% · {{credits}} credits desativados",
+        "creditsAmountDisabled": "{{credits}} credits desativados",
         "creditsDisabledHint": "O roteamento inteligente não vai usar estes credits. Você pode ativá-los nas configurações da rota.",
-        "creditsUnlimited": "{{left}}% · créditos ilimitados"
+        "creditsUnlimited": "{{left}}% · créditos ilimitados",
+        "creditsAmountUnlimited": "créditos ilimitados"
       },
       "recentTitle": "Escolhas recentes",
       "recentEmpty": "Nenhuma tarefa usou uma rota ainda.",

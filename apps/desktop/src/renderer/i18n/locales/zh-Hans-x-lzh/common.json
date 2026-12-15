@@ -432,6 +432,7 @@
     "joinedTab": "吾所入者",
     "reconnecting": "方重连…",
     "ownedLoadFailed": "暂不能取",
+    "statusUnconfirmed": "共享之状未明，请重载。",
     "loadingOwned": "方取…",
     "retryAction": "重载",
     "invitationCopyFailed": "不能录邀请链接，请再试",
@@ -9865,7 +9866,6 @@
         "chatAria": "与 {{name}} 言谈",
         "manageAction": "理",
         "manageAria": "理 {{name}}",
-        "agentInvoked": "Agent 自召",
         "oauthAuthorizationExpired": "授权已失效，须重新连接",
         "installAria": "纳 {{name}}"
       },
@@ -24217,6 +24217,8 @@
       "plannerTitle": "新立差事 · 团队编排",
       "lead": "Lead",
       "writeToLead": "撰首条消息",
+      "cancelTeam": "撤队，归撰消息",
+      "reviewChanges": "请先确认队员之变，方可发送。",
       "createTogether": "首言既发，差事与团队同建",
       "recheckTeam": "差事之机已更，先核团队成员之设。",
       "recheckMember": "请核此成员在差事之机上的设置。",
@@ -24338,6 +24340,7 @@
           "worktree": "请选择可用之 worktree 分支。"
         },
         "blank": "空白团队",
+        "restoreDraft": "复前稿",
         "modified": "有改未存",
         "adjustedForThisRun": "仅此番调整",
         "restore": "复所存团队之旧",
@@ -27766,9 +27769,12 @@
         "off": "未用",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsAmount": "{{credits}} credits",
         "creditsDisabled": "{{left}}% · {{credits}} credits 未启用",
+        "creditsAmountDisabled": "{{credits}} credits 未启用",
         "creditsDisabledHint": "智能择路不耗此 credits，可于路由中勾选启用",
-        "creditsUnlimited": "{{left}}% · credits 无限"
+        "creditsUnlimited": "{{left}}% · credits 无限",
+        "creditsAmountUnlimited": "credits 无限"
       },
       "recentTitle": "近日所择",
       "recentEmpty": "尚无差事用过路。",

@@ -1,4 +1,5 @@
 import {
+  codexSourceQuota,
   accountQuotaExhaustedResetMs,
   quotaResetText,
   quotaWindowsExhaustedResetMs,
@@ -125,6 +126,7 @@ export interface MapNode {
   sameAs?: string;
   credits?: CreditsBackup | null;
   remoteCredits?: CreditsBackup | null;
+  subscriptionQuota?: ReturnType<typeof codexSourceQuota>;
 }
 export type ResetSoonAccount = UsageCardExpiring;
 export interface StandaloneProvider {
@@ -871,12 +873,14 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const label = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
       const matchOptions = matchOptionsFor(isAntigravitySource({ providerId, ...(where ? { agentDeviceId: where.agentDeviceId } : {}) }, providerLabel));
       const left = accountLeftPercent(account, t, now, scopedModel, matchOptions);
+      const subscriptionQuota = !where || where.remoteCredits !== undefined ? codexSourceQuota(account, scopedModel?.id, now) : null;
       const key = verifiedQuotaMember(account, scopedModel, now, matchOptions);
       const memberId = `${where?.agentDeviceId ?? 'local'}\u0000${providerId}\u0000${account.id}`;
       return {
         name: label,
         ...(where?.location ? { detail: where.location } : {}),
         left,
+        ...(subscriptionQuota ? { subscriptionQuota } : {}),
         ...(key && left != null ? { quotaParts: new Map([[key, left]]) } : {}),
         poolMembers: [poolMemberForAccount(memberId, providerId, account, label, scopedModel, matchOptions)],
         usageCard: scopedAccountCard(account, { providerName: providerLabel, label, t, nowMs: now, locale, model: scopedModel }, matchOptions),
@@ -984,7 +988,10 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       if (shareId) return addShareAccounts(node.id, candidate, shareId, names.sourceName, names.location, scope);
       if (isSameAccountRemoteOpenAiSubscription(candidate.agentDeviceId, names.provider)) {
         const pool = remotePools.get(remoteAccountPoolKey({ deviceId: candidate.agentDeviceId, providerId: candidate.providerId }));
-        node.remoteCredits = creditsBackupOf(singleRemoteCreditsAccount(names.provider, pool));
+        const model = node.provider ? scopedModel?.id : candidate.model;
+        const quota = codexSourceQuota(singleRemoteCreditsAccount(names.provider, pool), model, now);
+        node.remoteCredits = quota?.credits ?? null;
+        node.subscriptionQuota = quota;
       }
       return addRemoteAccounts(
         node.id,
@@ -1446,7 +1453,16 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     };
     for (const node of [...sources.values(), ...members.values()]) {
       const candidate = node.candidate;
-      if (node.kind !== 'source' || !candidate || (below.get(node.id)?.length ?? 0) > 0) continue;
+      if (node.kind !== 'source' || !candidate) continue;
+      if ((below.get(node.id)?.length ?? 0) > 0) {
+        if (!candidate.agentDeviceId && (candidate.accountId || !providerGroups[candidate.providerId])) {
+          const accounts = pools.get(candidate.providerId)?.accounts;
+          const account = candidate.accountId ? accounts?.find(item => item.id === candidate.accountId)
+            : accounts?.length === 1 ? accounts[0] : undefined;
+          node.subscriptionQuota = codexSourceQuota(account, node.provider ? scopedModel?.id : candidate.model, now);
+        }
+        continue;
+      }
       if (candidate.agentDeviceId) {
         const shareId = providerShareIdOfAgentDeviceId(candidate.agentDeviceId);
         const view = shareId ? shareQuota.get(shareId) : undefined;
@@ -1511,6 +1527,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       node.usageCard = scopedAccountCard(only, { providerName: providerLabel, label: only.identity || providerLabel, t, nowMs: now, locale, model }, matchOptions);
       Object.assign(node, resetSoonOf(only, only.identity || providerLabel, model, matchOptions));
       node.credits = creditsBackupOf(only);
+      node.subscriptionQuota = codexSourceQuota(only, model?.id, now);
       if (!only.paused) {
         const quota = accountEdgeUnavailable(only, candidate.providerId, providerLabel, undefined, scopeForNode(node));
         if (quota.reason) markIncomingUnavailable(node.id, quota.reason, quota.resetAtMs);

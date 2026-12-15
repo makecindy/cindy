@@ -479,4 +479,66 @@ describe("local journal persistence", () => {
     await log.flushDiagnostics();
     expect(storage.setItem).toHaveBeenCalledTimes(2);
   });
+  it("throttles periodic AsyncStorage snapshot writes while continuing 2s debug file appends", async () => {
+    vi.useFakeTimers();
+    const log = await import("./localDiagnostics");
+    const { mobileDebugLog } = await import("./mobileDebugLog");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      await log.flushDiagnostics();
+      storage.setItem.mockClear();
+      files.append.mockClear();
+
+      for (let i = 0; i < 10; i += 1) {
+        mobileDebugLog("error", "device-link", "relay connection error");
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      expect(files.append.mock.calls.length).toBeGreaterThanOrEqual(10);
+      expect(storage.setItem).not.toHaveBeenCalled();
+      expect((await log.diagnosticSnapshot()).filter((event) => event.event === "relay connection error")).toHaveLength(10);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+      const saved = JSON.parse(storage.setItem.mock.calls[0]![1]);
+      expect(saved.events.filter((event: { event: string }) => event.event === "relay connection error")).toHaveLength(10);
+    } finally {
+      stop();
+    }
+  });
+  it("flushes throttled AsyncStorage snapshots immediately on backgrounding, preference change, or explicit flush", async () => {
+    vi.useFakeTimers();
+    const log = await import("./localDiagnostics");
+    const { mobileDebugLog } = await import("./mobileDebugLog");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      await log.flushDiagnostics();
+      storage.setItem.mockClear();
+      files.append.mockClear();
+
+      mobileDebugLog("error", "device-link", "relay connection error");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(files.append).toHaveBeenCalledTimes(1);
+      expect(storage.setItem).not.toHaveBeenCalled();
+
+      const change = lifecycle.listen.mock.calls[0]![1];
+      change("background");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(storage.setItem.mock.calls[0]![1]).events.some((event: { event: string }) => event.event === "relay connection error")).toBe(true);
+
+      storage.setItem.mockClear();
+      mobileDebugLog("error", "device-link", "relay connection error");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(storage.setItem).not.toHaveBeenCalled();
+
+      await log.setDiagnosticsEnabled(false);
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(storage.setItem.mock.calls[0]![1]).enabled).toBe(false);
+    } finally {
+      stop();
+    }
+  });
 });

@@ -31,7 +31,7 @@ export function WorkerTeamMemberFields({
 }: WorkerTeamMemberFieldsProps) {
   const { t } = useTranslation();
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
-  const onTaskChange = (initialTask: string) => onChange((current) => ({ ...current, initialTask }));
+  const onTaskChange = (initialTask: string) => onChange((current) => ({ ...current, initialTask, initialTaskEdited: true }));
   const taskVoice = useFieldVoiceInput({
     draftKey: member.id,
     inputRef: taskInputRef,
@@ -75,6 +75,7 @@ export function WorkerTeamMemberFields({
                 return {
                   ...current,
                   initialTask: task ? [current.initialTask, suggestedTask].join('\n') : suggestedTask,
+                  initialTaskEdited: true,
                 };
               });
               taskInputRef.current?.focus();

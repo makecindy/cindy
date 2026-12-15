@@ -432,6 +432,7 @@
     "joinedTab": "Yang kamu ikuti",
     "reconnecting": "Menyambung ulang…",
     "ownedLoadFailed": "Tidak bisa memuat",
+    "statusUnconfirmed": "Status berbagi belum dapat dikonfirmasi. Muat ulang.",
     "loadingOwned": "Sedang memuat…",
     "retryAction": "Muat ulang",
     "invitationCopyFailed": "Gagal menyalin tautan undangan. Coba lagi.",
@@ -9912,7 +9913,6 @@
         "chatAria": "Obrolan dengan {{name}}",
         "manageAction": "Kelola",
         "manageAria": "Kelola {{name}}",
-        "agentInvoked": "Dipanggil otomatis oleh Agent",
         "oauthAuthorizationExpired": "Otorisasi sudah tidak berlaku, perlu menghubungkan ulang",
         "installAria": "Pasang {{name}}"
       },
@@ -24317,6 +24317,8 @@
       "plannerTitle": "Tugas baru · Susun tim",
       "lead": "Lead",
       "writeToLead": "Tulis pesan pertama",
+      "cancelTeam": "Batalkan tim dan kembali ke pesan",
+      "reviewChanges": "Konfirmasi perubahan tim sebelum mengirim.",
       "createTogether": "Pesan pertama membuat tugas dan tim sekaligus",
       "recheckTeam": "Periksa pengaturan tim sebelum mengirim dari komputer baru.",
       "recheckMember": "Periksa pengaturan anggota ini untuk komputer baru.",
@@ -24438,6 +24440,7 @@
           "worktree": "Pilih cabang worktree yang tersedia."
         },
         "blank": "Tim kosong",
+        "restoreDraft": "Pulihkan draf sebelumnya",
         "modified": "Belum disimpan",
         "adjustedForThisRun": "Hanya kali ini",
         "restore": "Pulihkan tim tersimpan",
@@ -27885,9 +27888,12 @@
         "off": "Tidak dipakai",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} kredit",
+        "creditsAmount": "{{credits}} kredit",
         "creditsDisabled": "{{left}}% · {{credits}} credits belum diaktifkan",
+        "creditsAmountDisabled": "{{credits}} credits belum diaktifkan",
         "creditsDisabledHint": "Perutean pintar tidak akan menggunakan credits ini. Aktifkan di pengaturan rute.",
-        "creditsUnlimited": "{{left}}% · kredit tanpa batas"
+        "creditsUnlimited": "{{left}}% · kredit tanpa batas",
+        "creditsAmountUnlimited": "kredit tanpa batas"
       },
       "recentTitle": "Pilihan terakhir",
       "recentEmpty": "Belum ada tugas yang memakai mode.",

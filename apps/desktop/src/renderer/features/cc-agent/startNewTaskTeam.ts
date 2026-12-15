@@ -63,6 +63,7 @@ export async function startNewTaskTeam(
   }));
   const { names } = planWorkerTeamNames(planned, [], [], i18n.t);
   const run = orcaTeamEnableRuns.start({
+    translate: i18n.t,
     leadSessionId,
     leadDeviceId: deviceId,
     members: team.members.map((member, index) => ({

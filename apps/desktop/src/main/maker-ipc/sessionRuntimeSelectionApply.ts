@@ -2,7 +2,7 @@ import type { SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js'
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId, type AgentKind, type Maker, type Session, type SessionMeta } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { sessions } from '../localDb/schema.js';
-import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
 import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, setSessionProvider, hydrateSessionProvider, clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
@@ -482,6 +482,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
+        const invokeContext = getDeviceLinkInvokeContext();
+        const byokEffort = invokeContext?.channel === 'maker:set-model'
+          ? invokeContext.admitMobileBoundByokSelection?.({
+              providerId: runtimeStatus.providerId, model, effort: atomicSelection?.effort,
+              agentDeviceId: runtimeStatus.agentDeviceId, remoteHostId: runtimeStatus.remoteHostId,
+            })
+          : undefined;
         const target = engineElsewhere
           ? {
               model: model.trim() ? model : PLUGIN_ENGINE_DEFAULT_MODEL,
@@ -490,7 +497,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           : agentSwitchDeps.admitPluginEngineTarget!({
               providerId: runtimeStatus.providerId,
               model,
-              effort: atomicSelection?.effort,
+              effort: byokEffort ?? atomicSelection?.effort,
             });
         const effort = isPluginEngineEffort(target.effort) ? target.effort : undefined;
         const sameAcpModelOnly = atomicSelection?.taskChoice === true && target.model === runtimeStatus.model

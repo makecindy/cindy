@@ -432,6 +432,7 @@
     "joinedTab": "参加した共有",
     "reconnecting": "再接続中…",
     "ownedLoadFailed": "取得できません",
+    "statusUnconfirmed": "共有状態を確認できません。再読み込みしてください。",
     "loadingOwned": "取得中…",
     "retryAction": "再読み込み",
     "invitationCopyFailed": "招待リンクをコピーできませんでした。もう一度お試しください。",
@@ -9865,7 +9866,6 @@
         "chatAria": "{{name}} と会話",
         "manageAction": "管理",
         "manageAria": "{{name}} を管理",
-        "agentInvoked": "Agent が自動で呼び出し",
         "oauthAuthorizationExpired": "認証期限切れ・再接続が必要",
         "installAria": "{{name}} をインストール"
       },
@@ -24217,6 +24217,8 @@
       "plannerTitle": "新規タスク · チーム編成",
       "lead": "Lead",
       "writeToLead": "最初のメッセージを書く",
+      "cancelTeam": "チームを取り消してメッセージ作成に戻る",
+      "reviewChanges": "送信する前にチームの変更を確定してください。",
       "createTogether": "最初のメッセージを送信すると、タスクとチームが同時に作成されます",
       "recheckTeam": "別のコンピューターで送信する前に、チームの設定を確認してください。",
       "recheckMember": "新しいコンピューターでこのメンバーの設定を確認してください。",
@@ -24338,6 +24340,7 @@
           "worktree": "利用できるワークツリーのブランチを選択してください。"
         },
         "blank": "空のチーム",
+        "restoreDraft": "前回の下書きを復元",
         "modified": "未保存",
         "adjustedForThisRun": "今回のみ",
         "restore": "保存済みチームの内容に戻す",
@@ -27766,9 +27769,12 @@
         "off": "使用していません",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsAmount": "{{credits}} credits",
         "creditsDisabled": "{{left}}% · {{credits}} credits（無効）",
+        "creditsAmountDisabled": "{{credits}} credits（無効）",
         "creditsDisabledHint": "スマートルーティングではこの credits を使用しません。ルート設定で有効にできます。",
-        "creditsUnlimited": "{{left}}% · credits 無制限"
+        "creditsUnlimited": "{{left}}% · credits 無制限",
+        "creditsAmountUnlimited": "credits 無制限"
       },
       "recentTitle": "最近の選択",
       "recentEmpty": "ルートを使ったタスクはまだありません。",

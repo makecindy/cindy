@@ -432,6 +432,7 @@
     "joinedTab": "Joined by Me",
     "reconnecting": "Reconnecting…",
     "ownedLoadFailed": "Unable to load",
+    "statusUnconfirmed": "Unable to confirm the sharing status. Reload to try again.",
     "loadingOwned": "Loading…",
     "retryAction": "Reload",
     "invitationCopyFailed": "Could not copy the invitation link. Try again.",
@@ -9926,7 +9927,6 @@
         "chatAria": "Chat with {{name}}",
         "manageAction": "Manage",
         "manageAria": "Manage {{name}}",
-        "agentInvoked": "Invoked by Agent",
         "oauthAuthorizationExpired": "Authorization expired — reconnect required",
         "installAria": "Install {{name}}"
       },
@@ -24353,6 +24353,8 @@
       "plannerTitle": "New session · Team setup",
       "lead": "Lead",
       "writeToLead": "Write the first message",
+      "cancelTeam": "Cancel team and return to message",
+      "reviewChanges": "Confirm your team changes before sending.",
       "createTogether": "Sending the first message creates the session and team together",
       "members": "Team members: {{names}}",
       "sendAndEnable": "Send and start collaboration",
@@ -24478,6 +24480,7 @@
           "worktree": "Choose an available worktree branch."
         },
         "blank": "Blank team",
+        "restoreDraft": "Restore previous draft",
         "modified": "Unsaved",
         "adjustedForThisRun": "This time only",
         "restore": "Restore saved team",
@@ -27932,9 +27935,12 @@
         "off": "Not in use",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsAmount": "{{credits}} credits",
         "creditsDisabled": "{{left}}% · {{credits}} credits not enabled",
+        "creditsAmountDisabled": "{{credits}} credits not enabled",
         "creditsDisabledHint": "Smart routing won’t use these credits. Enable them in the route settings.",
-        "creditsUnlimited": "{{left}}% · unlimited credits"
+        "creditsUnlimited": "{{left}}% · unlimited credits",
+        "creditsAmountUnlimited": "unlimited credits"
       },
       "recentTitle": "Recent choices",
       "recentEmpty": "No session has used a route yet.",
