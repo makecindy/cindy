@@ -456,7 +456,6 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     ? (data.byDevice[deviceFilter]?.schedules.length ?? 0)
     : data.items.length;
 
-  // A preview chosen for the wide pane must not open a modal when Android narrows the window.
   const showCompactDetail = Boolean(selectedItem) && (Platform.OS !== 'android' || selection?.explicit === true);
   const activeModalItem = selectedItem ?? modalDetailItem;
   const activeModalDetailState = activeModalItem ? data.detailByKey[activeModalItem.key] : undefined;
