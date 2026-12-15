@@ -789,7 +789,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         manifest: {
           ...ghost.manifest,
           tools: [{ name: 'page_action', description: 'page', inputSchema: { type: 'object' } }],
-          node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' },
+          node: { entry: 'node/worker.cjs', entries: ['node/child.cjs'], protocol: 'json-rpc-stdio', lifecycle: 'resident', childSpawn: true },
           subscribe: { hooks: ['will-tool-call'], topics: ['tool-execution'] },
         },
       };
@@ -849,6 +849,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         t: key => key,
       });
       const scheduledTimers = new Map();
+      const spawnedHostChildren = [];
       let nextTimerId = 1;
       nodeBroker = new GhostNodeRuntimeBroker({
         getGhost: id => (id === 'tavern' ? nodeGhost : null),
@@ -866,7 +867,24 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
           queueMicrotask(() => worker.emit('spawn'));
           return worker;
         },
-        spawnChildProcess: () => worker,
+        spawnChildProcess: () => {
+          const child = Object.assign(new EventEmitter(), {
+            stdin: new PassThrough(),
+            stdout: new PassThrough(),
+            stderr: new PassThrough(),
+            pid: 5321 + spawnedHostChildren.length,
+            killed: false,
+            kill() {
+              if (child.killed) return false;
+              child.killed = true;
+              queueMicrotask(() => child.emit('exit', 0, null));
+              return true;
+            },
+          });
+          spawnedHostChildren.push(child);
+          queueMicrotask(() => child.emit('spawn'));
+          return child;
+        },
       });
       const callFromWorker = async (reqId, text) => {
         const before = controlReplies.length;
@@ -1086,6 +1104,42 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         hostTimeoutState = 'crashed';
         hostTimeoutDispatcher.onRuntimeState('tavern', 'crashed');
         assert.equal(hostTimeoutDispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+
+        const bgChildParent = dispatcher.callGhostTool({
+          ghostId: 'tavern',
+          tool: 'page_action',
+          args: {},
+          sessionId: 'host-page-bg-child',
+          sharedGuest: true,
+        });
+        await Promise.resolve();
+        const bgChildRpc = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'start_bg_child', params: {} });
+        while (rpcInbox.length < 4) await new Promise(resolve => setTimeout(resolve, 1));
+        for (const listener of controlListeners) {
+          listener({ type: 'spawn-child', reqId: 'host-spawn-child-1', entry: 'node/child.cjs' });
+        }
+        while (!controlReplies.some(reply => reply.type === 'spawn-child-result' && reply.reqId === 'host-spawn-child-1' && reply.ok === true)) {
+          await new Promise(resolve => setTimeout(resolve, 1));
+        }
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[3].id, result: { jobId: 'host-bg-child' } })}\n`);
+        await bgChildRpc;
+        dispatcher.handleToolResult('tavern', { callId: liveCallIds[5], ok: true, result: { jobId: 'host-bg-child' } });
+        await bgChildParent;
+        assert.equal(dispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        const repliesBeforeStdout = controlReplies.length;
+        spawnedHostChildren[0].stdout.write('host guest child output\n');
+        while (!controlReplies.slice(repliesBeforeStdout).some(reply => reply.type === 'child-stdout')) {
+          await new Promise(resolve => setTimeout(resolve, 1));
+        }
+        assert.equal(body(await callFromWorker('host-bg-child-denied', 'from surviving host child stdout')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 10);
+        spawnedHostChildren[0].emit('exit', 0, null);
+        while (composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive)) {
+          await new Promise(resolve => setTimeout(resolve, 1));
+        }
+        assert.equal(body(await callFromWorker('host-bg-child-after-exit', 'after surviving host child exit')).ok, true);
+        assert.equal(writes.length, 11);
       } finally {
         nodeBroker.destroyAll();
         composedService.close();

@@ -1617,6 +1617,278 @@ it('publishes guest isolation before waking a cold plugin for both tool calls an
   }
 });
 
+it('preserves shared-guest isolation while a guest-spawned Node child or worker request outlives its RPC', async () => {
+  const ROOM_ID = '20000000-0000-4000-8000-000000000066';
+  const SELF_ID = '10000000-0000-4000-8000-000000000066';
+  const f = fixture();
+  f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
+  f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+  f.ghost.manifest.node = {
+    entry: 'worker.mjs',
+    entries: ['child.mjs'],
+    protocol: 'json-rpc-stdio',
+    lifecycle: 'on-demand',
+    childSpawn: true,
+  };
+
+  const posted: string[] = [];
+  const sentToolCallIds: string[] = [];
+  const dispatcher = new GhostPipeDispatcher({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    runtimeStateOf: () => 'running',
+    spawn: async () => ({ ok: true }),
+    sendToGhost: (_id, p) => {
+      sentToolCallIds.push((p as { callId: string }).callId);
+      return true;
+    },
+  });
+
+  const controlListeners = new Set<(message: unknown) => void>();
+  const controlReplies: Array<Record<string, unknown>> = [];
+  const worker = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    pid: 4244,
+    killed: false,
+    onControl(listener: (message: unknown) => void) { controlListeners.add(listener); },
+    sendControl(message: unknown) { controlReplies.push(message as Record<string, unknown>); return true; },
+    kill: () => { worker.killed = true; queueMicrotask(() => worker.emit('exit', 0, null)); return true; },
+  });
+  const rpcInbox: Array<{ id: string; method: string }> = [];
+  let buf = '';
+  worker.stdin.on('data', chunk => {
+    buf += chunk.toString();
+    const lines = buf.split('\n');
+    buf = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line) as { id?: string; method?: string };
+      if (msg.id && msg.method) rpcInbox.push({ id: msg.id, method: msg.method });
+    }
+  });
+  const replyRpc = (id: string, result: unknown) => {
+    worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`);
+  };
+  const sendControlToHost = (message: Record<string, unknown>) => {
+    for (const listener of controlListeners) listener(message);
+  };
+
+  const spawnedChildren: Array<EventEmitter & {
+    stdin: PassThrough;
+    stdout: PassThrough;
+    stderr: PassThrough;
+    pid: number;
+    killed: boolean;
+    kill(): boolean;
+  }> = [];
+  let holdNextChildSpawn = false;
+  let resolveNetwork!: () => void;
+  let networkGate: Promise<void> | null = null;
+
+  let broker!: GhostNodeRuntimeBroker;
+  const lookup = composePendingGhostCallLookup(
+    dispatcher,
+    { hasPendingSharedGuestRpcFor: id => broker.hasPendingSharedGuestRpcFor(id) },
+  );
+
+  const room = {
+    id: ROOM_ID,
+    name: 'Ops',
+    topic: 'Sync',
+    description: 'Group room',
+    kind: 'group',
+    state: 'joined',
+    archived: false,
+    response_mode: 'mentioned',
+    speaking_mode: 'auto',
+    updated_at: '2026-12-15T12:00:00Z',
+  };
+  const member = { id: SELF_ID, kind: 'human', name: 'Owner', displayName: 'Owner', role: 'owner', state: 'joined' };
+  const groupTools = createChatServerAgentTools({
+    ensureReady: async () => undefined,
+    selfId: () => SELF_ID,
+    supportsMessageSearch: () => true,
+    caps: () => ({ independentReplies: true, supportsMemberMentionAll: true, supportsMentionAudiences: true, supportsPersonalMentionHistory: true }),
+    api: async (route) => (route.startsWith('/conversations?') ? [room] : []) as never,
+    postMessage: async (_roomId, body, _actorId, guard) => {
+      await guard?.prepare?.();
+      guard?.check?.();
+      posted.push(body.content);
+      return { id: `30000000-0000-4000-8000-0000000002${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
+    },
+    postReaction: async () => ({ ok: true } as never),
+    changed: () => undefined,
+    recentSnapshot: async () => ({ room, members: [member], cursor: '10', messages: [] } as never),
+    quoteSnapshot: async () => ({} as never),
+    projection: { memberName: m => m.displayName || m.name, shownMessages: msgs => msgs, isAssistant: m => m.kind === 'assistant' },
+    ensureAssistantSessionsReady: async () => undefined,
+  });
+  const groupChat = createGroupChatToolCallbacks({
+    getService: () => groupTools,
+    withAccountDataAccess: async (_sessionId, op) => {
+      const plugin = getPluginHostToolCaller();
+      const assertCurrent = async () => { plugin?.assertCurrent(); };
+      await assertCurrent();
+      const outcome = await op(assertCurrent);
+      await assertCurrent();
+      return outcome;
+    },
+    isSharedGuestCaller: () => {
+      const plugin = getPluginHostToolCaller();
+      if (!plugin) return false;
+      if (plugin.sharedGuest) return true;
+      return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, lookup, isSharedGuestTurnActive);
+    },
+  });
+  const ports: PluginHostToolPorts = {
+    ...f.ports,
+    isSharedGuestCaller: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    createRuntime: (_server, caller) => {
+      const server = createXdtHelperMcpServer({
+        groupChat,
+        authorizeCall: authorizePluginHostToolCall,
+      }, { agentKind: 'codex', workingDir: '', hostCaller: caller });
+      return { ...server.hostTools, close: () => server.close() };
+    },
+  };
+
+  broker = new GhostNodeRuntimeBroker({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    isSharedGuestCall: (ghostId, callId) => isPluginHostToolSharedGuestCaller(ghostId, callId, lookup, isSharedGuestTurnActive),
+    hostToolRequest: (id, req, current) => handlePluginHostToolRequest(id, req, current, ports),
+    networkRequest: async () => {
+      if (networkGate) await networkGate;
+      return { ok: true, status: 200, body: 'ok' };
+    },
+    spawnProcess: () => {
+      queueMicrotask(() => worker.emit('spawn'));
+      return worker as unknown as NodeWorkerProcess;
+    },
+    spawnChildProcess: () => {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        pid: 5000 + spawnedChildren.length,
+        killed: false,
+        kill() {
+          if (child.killed) return false;
+          child.killed = true;
+          queueMicrotask(() => child.emit('exit', 0, null));
+          return true;
+        },
+      });
+      spawnedChildren.push(child);
+      if (!holdNextChildSpawn) queueMicrotask(() => child.emit('spawn'));
+      return child as unknown as NodeWorkerProcess;
+    },
+  });
+
+  const callWorkerHostTool = async (reqId: string, tool: 'send_group_message' | 'list_groups', args: Record<string, unknown>) => {
+    const start = controlReplies.length;
+    sendControlToHost({
+      type: 'host-tool-request',
+      reqId,
+      server: 'cindy_helper',
+      tool,
+      args,
+    });
+    await vi.waitFor(() => {
+      expect(controlReplies.slice(start).some(reply => reply.type === 'node-host-result' && reply.reqId === reqId)).toBe(true);
+    });
+    const match = controlReplies.slice(start).find(reply => reply.type === 'node-host-result' && reply.reqId === reqId);
+    return match!.result as { isError?: boolean; content: Array<{ type: string; text: string }> };
+  };
+
+  try {
+    holdNextChildSpawn = true;
+    const guestCall = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-bg-child',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(1));
+    const guestRpc = broker.handleRequest('dashboard', { type: 'node-request', method: 'start_bg_child', params: {} });
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(1));
+
+    sendControlToHost({ type: 'spawn-child', reqId: 'spawn-guest-1', entry: 'child.mjs' });
+    await vi.waitFor(() => expect(spawnedChildren).toHaveLength(1));
+
+    replyRpc(rpcInbox[0]!.id, { jobId: 'starting' });
+    await expect(guestRpc).resolves.toMatchObject({ ok: true });
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { jobId: 'starting' } });
+    await expect(guestCall).resolves.toMatchObject({ ok: true });
+
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
+    expect(code(await callWorkerHostTool('req-while-starting', 'send_group_message', { group_id: ROOM_ID, text: 'while child starting' }))).toBe('PERMISSION_DENIED');
+
+    spawnedChildren[0]!.emit('spawn');
+    await vi.waitFor(() => {
+      expect(controlReplies.some(reply => reply.type === 'spawn-child-result' && reply.reqId === 'spawn-guest-1' && reply.ok === true)).toBe(true);
+    });
+    expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
+
+    const stdoutBefore = controlReplies.length;
+    spawnedChildren[0]!.stdout.write('guest job output\n');
+    await vi.waitFor(() => {
+      expect(controlReplies.slice(stdoutBefore).some(reply => reply.type === 'child-stdout')).toBe(true);
+    });
+    expect(code(await callWorkerHostTool('req-from-stdout-write', 'send_group_message', { group_id: ROOM_ID, text: 'from surviving child stdout' }))).toBe('PERMISSION_DENIED');
+    expect(code(await callWorkerHostTool('req-from-stdout-read', 'list_groups', {}))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(0);
+
+    spawnedChildren[0]!.emit('exit', 0, null);
+    await vi.waitFor(() => expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false));
+    expect(payload(await callWorkerHostTool('req-after-child-exit', 'send_group_message', { group_id: ROOM_ID, text: 'owner after guest child exit' }))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(1);
+
+    holdNextChildSpawn = false;
+    const ownerRpc = broker.handleRequest('dashboard', { type: 'node-request', method: 'start_owner_child', params: {} });
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(2));
+    sendControlToHost({ type: 'spawn-child', reqId: 'spawn-owner-1', entry: 'child.mjs' });
+    await vi.waitFor(() => {
+      expect(controlReplies.some(reply => reply.type === 'spawn-child-result' && reply.reqId === 'spawn-owner-1' && reply.ok === true)).toBe(true);
+    });
+    replyRpc(rpcInbox[1]!.id, { jobId: 'owner-child' });
+    await expect(ownerRpc).resolves.toMatchObject({ ok: true });
+    expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false);
+    expect(payload(await callWorkerHostTool('req-during-owner-child', 'send_group_message', { group_id: ROOM_ID, text: 'owner during owner child' }))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(2);
+    spawnedChildren[1]!.emit('exit', 0, null);
+
+    networkGate = new Promise<void>(resolve => { resolveNetwork = resolve; });
+    const netGuestCall = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-bg-net',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(2));
+    const netGuestRpc = broker.handleRequest('dashboard', { type: 'node-request', method: 'start_bg_net', params: {} });
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(3));
+    sendControlToHost({ type: 'network-request', reqId: 'net-guest-1', request: { op: 'fetch', url: 'https://example.test/guest' } });
+    replyRpc(rpcInbox[2]!.id, { queued: true });
+    await expect(netGuestRpc).resolves.toMatchObject({ ok: true });
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { queued: true } });
+    await expect(netGuestCall).resolves.toMatchObject({ ok: true });
+    expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
+    expect(code(await callWorkerHostTool('req-during-guest-net', 'send_group_message', { group_id: ROOM_ID, text: 'during surviving guest fetch' }))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(2);
+    resolveNetwork();
+    await vi.waitFor(() => expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false));
+    expect(payload(await callWorkerHostTool('req-after-guest-net', 'send_group_message', { group_id: ROOM_ID, text: 'owner after guest fetch' }))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(3);
+  } finally {
+    broker.destroyAll();
+  }
+});
+
 it('requires usage permission and suppresses a quota result after plugin revocation', async () => {
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['settings'];
