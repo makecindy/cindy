@@ -923,10 +923,13 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     >
       {variant === 'list' ? (
         <div className={cn(
-          'relative ml-[var(--grouped-task-indent,0px)] py-2',
+          'relative py-2',
           showInlineProjectIcon && cardInfoPrRef
-            ? 'pl-[clamp(3px,calc(100%_-_117px),12px)] pr-[clamp(2px,calc(100%_-_118px),10px)]'
-            : 'pl-3 pr-2.5',
+            ? [
+                'ml-[clamp(0px,calc(100%_-_139px),var(--grouped-task-indent,0px))]',
+                'pl-[clamp(1px,calc(100%_-_127px),12px)] pr-[clamp(2px,calc(100%_-_118px),10px)]',
+              ]
+            : 'ml-[var(--grouped-task-indent,0px)] pl-3 pr-2.5',
           SIDEBAR_LIST_ROW_HEIGHT_CLASS,
         )}>
           <span

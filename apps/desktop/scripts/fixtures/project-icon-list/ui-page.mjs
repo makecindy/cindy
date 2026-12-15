@@ -19,6 +19,9 @@ export default {
     'src/renderer/features/bots/botFollowScopes': {partial: `export const useSessionFollowers = session => session.id === 'demo-0-0' ? [{id:'test', name:'Cindy', avatar:'cindy://avatar/preset/cindy', avatarColor:'blue'}] : [];`},
     'src/renderer/contexts/AuthContext':{partial:'export const useAuth = () => ({dataOwnerId: "fixture", isAuthenticated: false});'}},
   cases: {
+    'minimum-grouped-list': {data:{avatarData,groupedList:true,indent:0},storage:narrowIdentifiers,viewport:{width:144,height:600},about:'Grouped task cards release their indent to fit the project icon and PR at minimum width'},
+    'narrow-grouped-list': {data:{avatarData,groupedList:true,indent:9},storage:narrowIdentifiers,viewport:{width:172,height:600},about:'Grouped task cards progressively restore the indent as the sidebar grows'},
+    'narrow-grouped-list-full': {data:{avatarData,groupedList:true,indent:16},storage:narrowIdentifiers,viewport:{width:180,height:600},about:'Grouped task cards keep the full indent when the project icon and PR fit'},
     'narrow-list': {data:{avatarData,flat:'list',narrow:true},storage:narrowIdentifiers,viewport:{width:172,height:420},about:'Project icon and pull request stay apart on narrow task cards'},
     'narrow-compact': {data:{avatarData,flat:'text',narrow:true},storage:narrowIdentifiers,viewport:{width:172,height:420},about:'Project icon and pull request stay apart on narrow compact task rows'},
     'minimum-list': {data:{avatarData,flat:'list'},storage:narrowIdentifiers,viewport:{width:144,height:420},about:'At minimum width the PR stays clear and the schedule action is reachable on task cards'},
@@ -58,6 +61,12 @@ export default {
           || iconBox.x + iconBox.width > prBox.x
           || iconBox.x + iconBox.width > sourceBox.x + sourceBox.width) {
         throw new Error('Project icon and PR must fit the row without overlapping: ' + JSON.stringify({sourceBox, iconBox, prBox, rowBox}));
+      }
+      if (ui.data.groupedList) {
+        const indent = await row.locator('p').evaluate((preview) => parseFloat(getComputedStyle(preview.parentElement).marginLeft));
+        if (indent !== ui.data.indent) {
+          throw new Error('Unexpected indent for grouped task with project icon and PR: ' + indent);
+        }
       }
       return;
     }
