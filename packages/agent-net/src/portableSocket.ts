@@ -223,6 +223,16 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         await relayDone;
         throw relayError ?? new Error('AGENT_NET_SOCKET_CLOSED');
       }
+      if (!options.scoped && options.bindings.createSingleHop) {
+        const control = await options.bindings.createSingleHop({
+          local: socket.deviceId, member: id => socket.controlMember(id), targetStatus: () => socket.controlStatus(),
+        });
+        if (socket.closed) {
+          control?.close();
+          throw relayError ?? new Error('AGENT_NET_SOCKET_CLOSED');
+        }
+        socket.singleHop = control;
+      }
       socket.uplink?.onDatagram((id, data) => socket.receive(id, data));
       const early = socket.early ?? []; socket.early = null;
       for (const { id, data } of early) socket.receiveDatagram?.(id, data);
@@ -368,7 +378,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     });
   }
   get deviceId(): string { return this.options.client.identity.deviceId; }
-  protected controlMember(id: string): ControlMember | undefined {
+  private controlMember(id: string): ControlMember | undefined {
     const { client, bindings } = this.options;
     if (this.closed || this.options.scoped || client.delegation || this.delegations.has(id) || id.startsWith('guest:')) return;
     try { this.options.assertCurrent?.(); } catch { return; }
@@ -383,7 +393,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (!certificate || (channel && (channel.remoteId !== keyHex(certificate.transportKey) || this.deviceForKey(channel.remoteId) !== id))) return;
     return { certificate, channel, automatic: !this.peerPathPreferences.has(id) };
   }
-  protected controlStatus(): boolean | null {
+  private controlStatus(): boolean | null {
     return this.ready && this.localHello?.remoteControlEnabled === true ? this.localHello.busy === true : null;
   }
   async refreshDirectory(): Promise<void> {
@@ -1515,8 +1525,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private closeWithCode(code: number | Promise<number>): void {
     if (this.closed) return;
     this.closed = true; this.generation++;
-    this.singleHop?.close();
     this.notificationAbort.abort(); this.notifyQueue = [];
+    this.singleHop?.close();
     for (const timer of this.redials.values()) clearTimeout(timer);
     this.redials.clear();
     this.lan?.close(); this.lan = null; this.lanCandidates.clear(); this.rememberedCandidates.clear(); this.openingRelay = null; this.connectingRelay = null;

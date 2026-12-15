@@ -1,7 +1,6 @@
 import { sealNotification, type AgentNetClient } from '@cindy/agent-net-relay/client';
 import { verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import { AgentNetSocket as PortableSocket } from './portableSocket.js';
-import { SingleHopControl, type SingleHopGrant } from './singleHopControl.js';
 import type { PortableSocketOptions } from './socketPorts.js';
 import { isUsableIpv6Candidate, type TransportOptions } from './types.js';
 import { createCoreTransport } from './transport.js';
@@ -13,6 +12,7 @@ import { NativeTransport } from './nativeTransport.js';
 import { NodeNativeEngine, loadNodeNativeBinding, type NodeNativeBinding } from './nodeNativeEngine.js';
 import { resolveUdpHost, resolveUdpHosts, splitHostPort } from './stun.js';
 import { createPortMapSession } from './portMap.js';
+import { SingleHopControl, type SingleHopGrant } from './singleHopControl.js';
 
 export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'client' | 'bindings'> {
   client: AgentNetClient;
@@ -33,13 +33,13 @@ export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'clie
   webrtcRole?: TransportOptions['webrtcRole'];
 }
 export class AgentNetSocket extends PortableSocket {
-  async measureSingleHopControl() { return this.singleHop ? this.singleHop.measure() : null; }
-  async readControlStatus() { return this.singleHop ? this.singleHop.read() : null; }
-
   static async open(options: AgentNetSocketOptions): Promise<AgentNetSocket> {
-    const socket = await this.openWithBindings({ ...options, bindings: {
+    return this.openWithBindings({ ...options, bindings: {
       verifyCertificate,
       verifyDelegation,
+      createSingleHop: options.singleHopControl
+        ? ports => SingleHopControl.create(options.singleHopControl!, ports, options.client.identity.transportPrivateKey, options.module)
+        : undefined,
       async notify(recipient, input, signal, activeClient) {
         const client = activeClient as AgentNetClient;
         options.assertCurrent?.();
@@ -81,14 +81,11 @@ export class AgentNetSocket extends PortableSocket {
           close() { lan.close(); bonjour.close(); },
         };
       },
-    } }) as AgentNetSocket;
-    if (options.singleHopControl) {
-      socket.singleHop = await SingleHopControl.create(options.singleHopControl, {
-        local: socket.deviceId, member: id => socket.controlMember(id), targetStatus: () => socket.controlStatus(),
-      }, options.client.identity.transportPrivateKey, options.module);
-    }
-    return socket;
+    } }) as Promise<AgentNetSocket>;
   }
+
+  async measureSingleHopControl() { return this.singleHop ? this.singleHop.measure() : null; }
+  async readControlStatus() { return this.singleHop ? this.singleHop.read() : null; }
 }
 
 async function interfaceAddresses(): Promise<string[]> {

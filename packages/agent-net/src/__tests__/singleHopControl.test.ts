@@ -8,7 +8,7 @@ import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
 import { AgentNetSocket } from '../socket.js';
 import { ChannelEvents, type PeerChannel, type TransportOptions } from '../types.js';
-import type { ControlFrame } from '../singleHopControl.js';
+import { SingleHopControl, type ControlFrame } from '../singleHopControl.js';
 import { CONTROL_BYTES, ControlExchange } from '../singleHopProbe.js';
 import * as transport from '../transport.js';
 
@@ -144,6 +144,43 @@ async function network(options: {
     read: () => advance(members.source.readControlStatus(), 1300),
   };
 }
+
+it('delivers open to the caller after asynchronous single-hop initialization', async () => {
+  const create = Endpoint.create.bind(Endpoint);
+  vi.spyOn(Endpoint, 'create').mockImplementationOnce(async options => {
+    await vi.advanceTimersByTimeAsync(1);
+    return create(options);
+  });
+  const n = await network();
+  const opened = vi.fn();
+  n.source.on('open', opened);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(await n.read()).toEqual({ path: 'original', busy: true });
+});
+
+it('does not initialize single-hop control on a scoped socket even with a grant', async () => {
+  const create = vi.spyOn(SingleHopControl, 'create');
+  const n = await network({ scoped: 'source' });
+  expect(create.mock.calls.map(([, ports]) => ports.local)).not.toContain('source');
+  expect(await n.read()).toBeNull();
+  expect(n.seen).toHaveLength(0);
+});
+
+it('cancels an in-flight probe and suppresses open when the socket closes', async () => {
+  const n = await network();
+  const opened = vi.fn();
+  n.source.on('open', opened);
+  const pending = n.source.measureSingleHopControl();
+  expect(n.seen.some(packet => packet.from === 'source')).toBe(true);
+  n.source.close();
+  await expect(pending).resolves.toBeNull();
+  n.seen.length = 0;
+  await vi.advanceTimersByTimeAsync(2600);
+  expect(opened).not.toHaveBeenCalled();
+  expect(await n.read()).toBeNull();
+  expect(n.seen).toHaveLength(0);
+});
 
 it('measures both directions over the admitted channels before using the encrypted status exchange', async () => {
   const n = await network();

@@ -20,7 +20,7 @@ export interface ControlMember {
   automatic: boolean;
 }
 
-type ControlPorts = {
+export type ControlPorts = {
   local: string;
   member(id: string): ControlMember | undefined;
   targetStatus(): boolean | null;
