@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { chatFileChipMenuRows, chatFileChipMenuTitle } from '@/session/chatFileChipMenuModel';
+import { composerDocumentProjectedText, mentionComposerNode, textComposerDocument } from '@/session/composerDocument';
+import { chatFileChipInsertion, chatFileChipMenuRows, chatFileChipMenuTitle } from '@/session/chatFileChipMenuModel';
 import type { ChatFilePathTarget } from '@/session/chatFilePathContext';
 
 const file: ChatFilePathTarget = { kind: 'file', relPath: 'src/App.tsx', absPath: '/w/src/App.tsx', line: 42 };
@@ -8,6 +9,29 @@ const dir: ChatFilePathTarget = { kind: 'directory', relPath: 'src/components', 
 const outsideFile: ChatFilePathTarget = { kind: 'file', relPath: null, absPath: '/tmp/cindy-web-hero.png' };
 
 describe('chatFileChipMenuModel', () => {
+  it.each([
+    [file, 'file', 'src/App.tsx'],
+    [dir, 'dir', 'src/components'],
+    [outsideFile, 'file', outsideFile.absPath],
+    [{ ...file, scope: { sessionId: 'child', workdir: '/w' } }, 'file', file.absPath],
+  ] as const)('inserts into the active edit without selecting the stored draft: %s', (target, type, relPath) => {
+    const quote = { type: 'quote' as const, quote: { text: 'keep' } };
+    const edit = { version: 1 as const, nodes: [quote, ...textComposerDocument('edited').nodes] };
+    expect(chatFileChipInsertion(target, null)).toEqual({ kind: 'draft', relPath, type });
+    const result = chatFileChipInsertion(target, edit);
+    if (result?.kind !== 'edit') throw new Error('selected the stored draft instead of the edit');
+    expect(result.document.nodes).toEqual([
+      quote, { type: 'text', text: 'edited ' }, mentionComposerNode({ type, relPath }), { type: 'text', text: ' ' },
+    ]);
+    expect(chatFileChipInsertion(target, result.document)).toBeNull();
+    expect(edit.nodes).toEqual([quote, { type: 'text', text: 'edited' }]);
+  });
+
+  it('does not confuse a longer path with a duplicate or add a space after a newline', () => {
+    const result = chatFileChipInsertion(file, textComposerDocument('@src/App.tsx.bak\n'));
+    expect(result?.kind === 'edit' && composerDocumentProjectedText(result.document)).toBe('@src/App.tsx.bak\n@src/App.tsx ');
+  });
+
   it('标题取 basename', () => {
     expect(chatFileChipMenuTitle(file)).toBe('App.tsx');
     expect(chatFileChipMenuTitle(dir)).toBe('components');
