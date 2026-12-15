@@ -34,6 +34,8 @@ const memoryCache = new Map<string, SyncedComposerDraftCacheEntry>();
 const presenceByOwnerSession = new Map<string, Set<string>>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const entryMutationEpochs = new Map<string, number>();
+let mutationCounter = 0;
+let mutationEpochFloor = 0;
 const ownerIndexEdits = new Map<string, Map<string, boolean>>();
 let storeResetEpoch = 0;
 
@@ -60,7 +62,12 @@ function trimMutationEpochs(protectedKey?: string): void {
     if (entryMutationEpochs.size <= MAX_MUTATION_EPOCH_ENTRIES) break;
     if (key === protectedKey || persistTimers.has(key) || memoryCache.has(key)) continue;
     entryMutationEpochs.delete(key);
+    mutationEpochFloor = ++mutationCounter;
   }
+}
+
+function readEntryMutationEpoch(cKey: string): number {
+  return entryMutationEpochs.get(cKey) ?? mutationEpochFloor;
 }
 
 function subscribeMobileAuthOwnerSafe(listener: () => void): () => void {
@@ -271,14 +278,14 @@ export async function readSyncedComposerDraft(
   const cached = memoryCache.get(cKey);
   if (cached) return cached;
   const resetEpochAtRead = storeResetEpoch;
-  const entryEpochAtRead = entryMutationEpochs.get(cKey) ?? 0;
+  const entryEpochAtRead = readEntryMutationEpoch(cKey);
   try {
     const raw = await AsyncStorage.getItem(makeStorageKey(accountKey, deviceId, sessionKey));
     if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
       return undefined;
     }
     const current = memoryCache.get(cKey);
-    if (current || (entryMutationEpochs.get(cKey) ?? 0) !== entryEpochAtRead) {
+    if (current || readEntryMutationEpoch(cKey) !== entryEpochAtRead) {
       return current;
     }
     const parsed = parseStoredEntry(raw);
@@ -302,9 +309,8 @@ export function writeSyncedComposerDraft(
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return;
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
-  const nextEpoch = (entryMutationEpochs.get(cKey) ?? 0) + 1;
   entryMutationEpochs.delete(cKey);
-  entryMutationEpochs.set(cKey, nextEpoch);
+  entryMutationEpochs.set(cKey, ++mutationCounter);
   trimMutationEpochs(cKey);
   const prevTimer = persistTimers.get(cKey);
   if (prevTimer) {
