@@ -3713,6 +3713,7 @@ function ExpandedView({
       {creatingProject && (
         <ProjectSettingsDialog
           create
+          navigate={navigate}
           project={{
             projectKey: 'local:',
             scope: 'local',
