@@ -89,13 +89,11 @@ export const remoteControlSettings = defineSettings({
   },
   aiVirtualDisplay: {
     id: 'remoteControl.aiVirtualDisplay',
-    isVisible: ({ mode }) => mode === 'cloud',
     tab: 'remote-control',
     targetId: 'settings-search-target-remote-ai-virtual-display',
-    fallbackTargetId: 'settings-search-target-remote-devices',
     titleKey: 'aiVirtualDisplay.title',
     descriptionKey: 'aiVirtualDisplay.description',
-    sectionKey: 'settings.remoteControl.sections.myDevices',
+    sectionKey: 'settings.sections.remoteControl',
     keywordKeys: ['aiVirtualDisplay.start', 'aiVirtualDisplay.stop', 'aiVirtualDisplay.routeBrowser'],
     aliases: [
       'AI virtual display',

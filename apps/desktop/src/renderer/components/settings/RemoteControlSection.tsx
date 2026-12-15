@@ -221,7 +221,6 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
                               selfSettings={
                                 <div className="flex flex-col gap-2">
                                   <RemoteDesktopSetting />
-                                  <AiVirtualDisplaySetting />
                                   <RemoteTerminalSetting />
                                   <RemotePowerControlSetting />
                                   <SshAccessSetting
@@ -274,6 +273,8 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
             <div className="h-px w-full bg-[var(--border-default)]" />
           </>
         ) : null}
+
+        <AiVirtualDisplaySetting />
 
         <CollapsibleSubSection
           id={remoteControlSettings.ssh.targetId}

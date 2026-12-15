@@ -49,6 +49,7 @@ export interface LinuxAiVirtualDisplayDeps {
   exists?: (filePath: string) => Promise<boolean>;
   mkdtemp?: (prefix: string) => Promise<string>;
   rm?: (target: string) => Promise<void>;
+  readFile?: (target: string) => Promise<string>;
   writeFile?: (target: string, data: string | Buffer, mode: number) => Promise<void>;
   spawnProcess?: (file: string, args: string[], options?: { env?: NodeJS.ProcessEnv }) => LinuxHelperProcess;
   spawnXvfbGuardian?: (params: XvfbParentDeathGuardianParams) => Promise<XvfbParentDeathGuardianHandle | null>;
@@ -213,6 +214,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
   private authFile: string | null = null;
   private peerCredPythonPath: string | null = null;
   private xvfbGuardian: XvfbParentDeathGuardianHandle | null = null;
+  private xvfbArtifacts: { pid: number; socketPath: string; lockPath: string } | null = null;
   private closing = false;
 
   constructor(deps: LinuxAiVirtualDisplayDeps = {}) {
@@ -246,6 +248,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         }),
       mkdtemp: deps.mkdtemp ?? ((prefix) => fs.mkdtemp(prefix)),
       rm: deps.rm ?? ((target) => fs.rm(target, { recursive: true, force: true })),
+      readFile: deps.readFile ?? ((target) => fs.readFile(target, 'utf8')),
       writeFile: deps.writeFile ?? ((target, data, mode) => fs.writeFile(target, data, { mode })),
       spawnProcess:
         deps.spawnProcess ??
@@ -638,6 +641,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       exitedEarly = true;
       const wasActive = this.child === child;
       const dirToClean = wasActive ? this.authDir : null;
+      const artifactsToClean = wasActive ? this.xvfbArtifacts : null;
       const guardianToDisarm = wasActive ? this.xvfbGuardian : null;
       if (wasActive) {
         this.child = null;
@@ -647,14 +651,19 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         this.authFile = null;
         this.peerCredPythonPath = null;
         this.xvfbGuardian = null;
+        this.xvfbArtifacts = null;
       }
-      if (dirToClean) {
-        void this.deps
-          .rm(dirToClean)
-          .catch(() => undefined)
-          .finally(() => {
-            guardianToDisarm?.disarm();
-          });
+      if (artifactsToClean || dirToClean) {
+        const cleanups: Promise<unknown>[] = [];
+        if (dirToClean) {
+          cleanups.push(this.deps.rm(dirToClean).catch(() => undefined));
+        }
+        if (artifactsToClean) {
+          cleanups.push(this.cleanupOwnedXvfbArtifacts(artifactsToClean));
+        }
+        void Promise.all(cleanups).finally(() => {
+          guardianToDisarm?.disarm();
+        });
       } else {
         guardianToDisarm?.disarm();
       }
@@ -671,6 +680,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
           `Xvfb failed to start with a valid process ID on ${displayStr}.`,
         );
       }
+      this.xvfbArtifacts = { pid: childPid, socketPath, lockPath };
 
       const guardian = await this.deps
         .spawnXvfbGuardian({
@@ -812,12 +822,27 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     );
   }
 
+  private async cleanupOwnedXvfbArtifacts(
+    artifacts: { pid: number; socketPath: string; lockPath: string } | null,
+  ): Promise<void> {
+    if (!artifacts) return;
+    try {
+      const raw = await this.deps.readFile(artifacts.lockPath);
+      const lockPid = raw.replace(/\D+/g, '');
+      if (lockPid !== String(artifacts.pid)) return;
+      await this.deps.rm(artifacts.lockPath).catch(() => undefined);
+      await this.deps.rm(artifacts.socketPath).catch(() => undefined);
+    } catch {
+    }
+  }
+
   async destroy(): Promise<void> {
     const child = this.child;
     const rpc = this.helperRpc;
     const mode = this.activeMode;
     const authDir = this.authDir;
     const guardian = this.xvfbGuardian;
+    const artifacts = this.xvfbArtifacts;
     this.closing = true;
     this.child = null;
     this.helperRpc = null;
@@ -827,20 +852,28 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     this.authFile = null;
     this.peerCredPythonPath = null;
     this.xvfbGuardian = null;
+    this.xvfbArtifacts = null;
     rpc?.dispose();
 
+    let childExited = !child;
     if (child) {
       await new Promise<void>((resolve) => {
         let doneFlag = false;
-        const done = () => {
+        const done = (exited: boolean) => {
           if (doneFlag) return;
           doneFlag = true;
+          if (exited) childExited = true;
           clearTimeout(killTimer);
           clearTimeout(exitTimer);
           resolve();
         };
-        child.once('exit', done);
-        child.once('error', done);
+        if (child.exitCode != null || child.signalCode != null) {
+          childExited = true;
+          resolve();
+          return;
+        }
+        child.once('exit', () => done(true));
+        child.once('error', () => done(true));
         try {
           if (mode === 'hyprland') {
             child.stdin.end();
@@ -848,20 +881,24 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
             child.kill('SIGTERM');
           }
         } catch {
-          done();
+          done(true);
           return;
         }
         const killTimer = setTimeout(() => {
           try {
             child.kill(mode === 'hyprland' ? 'SIGTERM' : 'SIGKILL');
           } catch {
-            done();
+            done(true);
           }
         }, 1500);
         killTimer.unref();
-        const exitTimer = setTimeout(done, 3000);
+        const exitTimer = setTimeout(() => done(false), 3000);
         exitTimer.unref();
       });
+    }
+
+    if (artifacts && childExited) {
+      await this.cleanupOwnedXvfbArtifacts(artifacts);
     }
 
     if (authDir) {

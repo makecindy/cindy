@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AiVirtualDisplayStatus } from '@cindy/device-link';
 import { AiVirtualDisplaySetting } from '../AiVirtualDisplaySetting';
+import { remoteControlSettings } from '../RemoteControlSection.settings-search';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 const toastSuccess = vi.fn();
@@ -233,5 +234,12 @@ describe('AiVirtualDisplaySetting', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     expect(status).toHaveBeenCalledTimes(3);
+  });
+
+  it('registers aiVirtualDisplay settings search outside cloud-only and myDevices opt-in gates', () => {
+    const entry = remoteControlSettings.aiVirtualDisplay;
+    expect(entry.sectionKey).toBe('settings.sections.remoteControl');
+    expect('isVisible' in entry).toBe(false);
+    expect('fallbackTargetId' in entry).toBe(false);
   });
 });

@@ -5516,6 +5516,123 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     expect(events).toEqual(['arm-guardian', 'kill-child', 'rm-auth-dir', 'disarm-guardian']);
   });
 
+  it('cleans up owned X11 lock and socket before disarming guardian when destroy falls back to SIGKILL and skips foreign lock owners', async () => {
+    const events: string[] = [];
+    const signals: string[] = [];
+    const child = Object.assign(new EventEmitter(), {
+      pid: 515151,
+      stdin: { end: vi.fn(), on: vi.fn() },
+      stdout: new EventEmitter(),
+      stderr: { resume: vi.fn() },
+      kill: vi.fn((signal?: NodeJS.Signals) => {
+        signals.push(String(signal ?? ''));
+        if (signal === 'SIGKILL') {
+          events.push('sigkill-child');
+          queueMicrotask(() => child.emit('exit', null, 'SIGKILL'));
+        }
+        return true;
+      }),
+    });
+    const disarm = vi.fn(() => {
+      events.push('disarm-guardian');
+    });
+    const lockContents = new Map<string, string>([
+      ['/tmp/test-locks/.X99-lock', '    515151\n'],
+      ['/tmp/test-locks/.X100-lock', '    999999\n'],
+    ]);
+
+    const backend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: {},
+      findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
+      exists: async (target) => target === '/tmp/test-sockets/X99' && events.includes('arm-guardian'),
+      mkdtemp: async () => '/tmp/cindy-xvfb-sigkill-unit',
+      readFile: async (target) => {
+        const value = lockContents.get(target);
+        if (value === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        return value;
+      },
+      writeFile: async () => undefined,
+      rm: async (target) => {
+        events.push(`rm:${target}`);
+      },
+      spawnProcess: () => child as never,
+      spawnXvfbGuardian: async () => {
+        events.push('arm-guardian');
+        return { disarm };
+      },
+      verifyXvfbSocketOwner: async () => true,
+      sleep: async () => undefined,
+      x11SocketDir: '/tmp/test-sockets',
+      x11LockDir: '/tmp/test-locks',
+    });
+
+    await backend.create({ width: 1280, height: 800, label: 'AI Canvas' }, vi.fn());
+    await backend.destroy();
+
+    expect(signals).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(events).toEqual([
+      'arm-guardian',
+      'sigkill-child',
+      'rm:/tmp/test-locks/.X99-lock',
+      'rm:/tmp/test-sockets/X99',
+      'rm:/tmp/cindy-xvfb-sigkill-unit',
+      'disarm-guardian',
+    ]);
+
+    const foreignEvents: string[] = [];
+    const foreignChild = Object.assign(new EventEmitter(), {
+      pid: 626262,
+      stdin: { end: vi.fn(), on: vi.fn() },
+      stdout: new EventEmitter(),
+      stderr: { resume: vi.fn() },
+      kill: vi.fn(() => {
+        foreignEvents.push('kill-child');
+        queueMicrotask(() => foreignChild.emit('exit', null, 'SIGTERM'));
+        return true;
+      }),
+    });
+    const foreignBackend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: {},
+      findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
+      exists: async (target) => target === '/tmp/test-sockets/X100' && foreignEvents.includes('arm-guardian'),
+      mkdtemp: async () => '/tmp/cindy-xvfb-foreign-unit',
+      readFile: async (target) => {
+        const value = lockContents.get(target);
+        if (value === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        return value;
+      },
+      writeFile: async () => undefined,
+      rm: async (target) => {
+        foreignEvents.push(`rm:${target}`);
+      },
+      spawnProcess: () => foreignChild as never,
+      spawnXvfbGuardian: async () => {
+        foreignEvents.push('arm-guardian');
+        return { disarm: () => foreignEvents.push('disarm-guardian') };
+      },
+      verifyXvfbSocketOwner: async () => true,
+      sleep: async () => undefined,
+      x11SocketDir: '/tmp/test-sockets',
+      x11LockDir: '/tmp/test-locks',
+    });
+    const allocateDisplaySpy = vi
+      .spyOn(foreignBackend as unknown as { allocateFreeX11DisplayNumber: () => Promise<number> }, 'allocateFreeX11DisplayNumber')
+      .mockResolvedValue(100);
+
+    await foreignBackend.create({ width: 1280, height: 800, label: 'AI Canvas' }, vi.fn());
+    allocateDisplaySpy.mockRestore();
+    await foreignBackend.destroy();
+
+    expect(foreignEvents).toEqual([
+      'arm-guardian',
+      'kill-child',
+      'rm:/tmp/cindy-xvfb-foreign-unit',
+      'disarm-guardian',
+    ]);
+  });
+
   it('cleans up Xvfb child, display socket/lock, and authDir when Linux host process dies with SIGKILL', async () => {
     if (process.platform !== 'linux') return;
 
