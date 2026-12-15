@@ -305,6 +305,23 @@ it('removes an unselected draft member with the keyboard', async () => {
   expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
 });
 
+it('keeps editing the selected member while removing another draft member', async () => {
+  const user = userEvent.setup();
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  const canvas = within(screen.getByTestId('worker-team-canvas'));
+  const developer = canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
+  await user.click(developer);
+  const reviewer = canvas.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name', pressed: false });
+  const remove = within(reviewer.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' });
+  await user.hover(reviewer);
+  await user.click(remove);
+  expect(canvas.queryByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeNull();
+  expect(developer.getAttribute('aria-pressed')).toBe('true');
+  const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+  expect(settings.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' })).toBeTruthy();
+});
+
 it('uses the project picker’s Dialogue label on draft member cards', async () => {
   const user = userEvent.setup();
   render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom}
