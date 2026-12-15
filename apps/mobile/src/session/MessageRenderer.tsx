@@ -868,12 +868,7 @@ export function MessageRenderer({
   syncingWhileEmpty?: boolean;
   testID?: string;
   devRecycleItems?: boolean;
-  onShareImage?: (
-    media: Extract<MessagePayload, { kind: 'media' }>['media'],
-    displayUri: string,
-    mimeType?: string,
-    sizeBytes?: number,
-  ) => void | Promise<void>;
+  onShareImage?: ComponentProps<typeof ImageLightbox>['onShareImage'];
   imageAnnotation?: ImageLightboxAnnotationConfig;
   onEnterShareSelection?: (clientId: string) => void;
   shareSelectionActive?: boolean;
@@ -3790,6 +3785,7 @@ export function MessageRenderer({
           onReleaseRemoteMedia={onReleaseRemoteMedia}
           onResolveRemoteMedia={onResolveRemoteMedia}
           onShareImage={onShareImage}
+          shareScope={onShareImage ? historyViewportKey : undefined}
         />
       ) : (
         <MessagePayloadModal
