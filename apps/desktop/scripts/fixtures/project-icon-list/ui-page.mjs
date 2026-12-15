@@ -8,7 +8,7 @@ export default {
   notCovered:'Full application shell, persisted project settings and device link transport. Example project names and tasks.',
   stubs:{
     'src/renderer/contexts/PrRefsContext': {partial: `
-      const refs = [{sessionId:'demo-3-0',owner:'example',repo:'desktop',prNumber:12345}];
+      const refs = [{sessionId:'demo-3-0',owner:'example',repo:'desktop',prNumber:window.__uiPage.ctx.data.groupedCompact ? 123456 : 12345}];
       export const usePrRefsForSession = id => id === 'demo-3-0' ? refs : [];
       export const usePrStatus = () => ({ok:true,status:'open',unresolvedCount:0});
     `},
@@ -19,6 +19,9 @@ export default {
     'src/renderer/features/bots/botFollowScopes': {partial: `export const useSessionFollowers = session => session.id === 'demo-0-0' ? [{id:'test', name:'Cindy', avatar:'cindy://avatar/preset/cindy', avatarColor:'blue'}] : [];`},
     'src/renderer/contexts/AuthContext':{partial:'export const useAuth = () => ({dataOwnerId: "fixture", isAuthenticated: false});'}},
   cases: {
+    'minimum-grouped-compact': {data:{avatarData,groupedCompact:true,paddingLeft:1},storage:narrowIdentifiers,viewport:{width:144,height:600},about:'Grouped compact rows fit the timer, project icon and six-digit PR at minimum width'},
+    'narrow-grouped-compact': {data:{avatarData,groupedCompact:true,paddingLeft:16},storage:narrowIdentifiers,viewport:{width:172,height:600},about:'Grouped compact rows reserve marker space before restoring indentation'},
+    'narrow-grouped-compact-full': {data:{avatarData,groupedCompact:true,paddingLeft:28},storage:narrowIdentifiers,viewport:{width:200,height:600},about:'Grouped compact rows restore the full indent when all markers fit'},
     'minimum-grouped-list': {data:{avatarData,groupedList:true,indent:0},storage:narrowIdentifiers,viewport:{width:144,height:600},about:'Grouped task cards release their indent to fit the project icon and PR at minimum width'},
     'narrow-grouped-list': {data:{avatarData,groupedList:true,indent:9},storage:narrowIdentifiers,viewport:{width:172,height:600},about:'Grouped task cards progressively restore the indent as the sidebar grows'},
     'narrow-grouped-list-full': {data:{avatarData,groupedList:true,indent:16},storage:narrowIdentifiers,viewport:{width:180,height:600},about:'Grouped task cards keep the full indent when the project icon and PR fit'},
@@ -38,7 +41,7 @@ export default {
       const row = page.locator('[data-session-id="demo-3-0"]');
       const source = row.locator('[data-project-source]');
       const projectIcon = source.locator('[data-project-monogram]');
-      const pr = row.getByText('#12345', {exact:true});
+      const pr = row.getByText(ui.data.groupedCompact ? '#123456' : '#12345', {exact:true});
       const schedule = row.getByRole('button', {name:await ui.t('ccAgent.sidebar.scheduleBinding.viewTask')});
       await projectIcon.waitFor();
       await pr.waitFor();
@@ -61,6 +64,12 @@ export default {
           || iconBox.x + iconBox.width > prBox.x
           || iconBox.x + iconBox.width > sourceBox.x + sourceBox.width) {
         throw new Error('Project icon and PR must fit the row without overlapping: ' + JSON.stringify({sourceBox, iconBox, prBox, rowBox}));
+      }
+      if (ui.data.groupedCompact) {
+        const paddingLeft = await row.evaluate(node => parseFloat(getComputedStyle(node).paddingLeft));
+        if (paddingLeft !== ui.data.paddingLeft) {
+          throw new Error('Unexpected left padding for grouped compact task with project icon and PR: ' + paddingLeft);
+        }
       }
       if (ui.data.groupedList) {
         const indent = await row.locator('p').evaluate((preview) => parseFloat(getComputedStyle(preview.parentElement).marginLeft));

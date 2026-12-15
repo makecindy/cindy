@@ -458,6 +458,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     ? getSessionArchivedActivityAt(session)
     : getSessionListActivityAt(session);
   const infoPrRef = taskInfoFields.includes('pr') ? prRefs[0] : undefined;
+  const reserveProjectMarkers = showInlineProjectIcon && infoPrRef != null;
   const infoWorktree = useTaskInfoWorktree(session, taskInfoFields.includes('worktree'));
   const infoPieces = buildSessionInfoPieces(
     session,
@@ -1064,8 +1065,12 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         'group relative flex h-8 w-full items-center rounded-full',
         !isEditing && hasAutomationMeta ? 'gap-1.5' : 'gap-2.5',
         'select-none',
-        showInlineProjectIcon && infoPrRef
-          ? 'pl-[clamp(3px,calc(100%_-_117px),calc(12px_+_var(--grouped-task-indent,0px)))] pr-[clamp(2px,calc(100%_-_118px),8px)]'
+        reserveProjectMarkers
+          ? [
+              'pl-[clamp(1px,calc(100%_-_132px),calc(12px_+_var(--grouped-task-indent,0px)))]',
+              'pr-[clamp(2px,calc(100%_-_124px),8px)]',
+              !isEditing && hasAutomationMeta && 'gap-[clamp(2px,calc(50%_-_56px),6px)]',
+            ]
           : 'pl-[calc(12px_+_var(--grouped-task-indent,0px))] pr-2',
         'text-left text-sm font-medium',
         !isEditing && 'cursor-pointer',
@@ -1133,8 +1138,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           draggable={splitDragHandleActive}
           className={cn(
             'min-w-0 flex flex-1 items-center overflow-x-clip',
-            showInlineProjectIcon && infoPrRef
-              ? 'gap-x-[clamp(1px,calc(25%_-_5px),6px)]'
+            reserveProjectMarkers
+              ? 'gap-x-[clamp(1px,calc(25%_-_6px),6px)]'
               : 'gap-1.5',
           )}
         >
