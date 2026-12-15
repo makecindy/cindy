@@ -332,6 +332,7 @@ test('Git discards selected file, hunk and remainder and refuses push without a 
   const git = (...args: string[]) => execFileSync('git', ['--no-optional-locks', '-c', 'user.email=fixture@example.invalid',
     '-c', 'user.name=Fixture', '-c', 'commit.gpgsign=false', ...args], { cwd: f.workDir, encoding: 'utf8' }).trim();
   git('init', '-q', '-b', 'local');
+  git('config', '--local', 'core.autocrlf', 'false');
   const guide = path.join(f.workDir, 'guide.md');
   const scratch = path.join(f.workDir, 'scratch.txt');
   fs.writeFileSync(guide, 'one\n' + 'line\n'.repeat(30));
