@@ -9,6 +9,7 @@ import {
   candidateStatus,
   quotaResetText,
   sourceQuotaStatus,
+  sourceQuotaForDisplay,
   quotaWindowsExhaustedReason,
   wholeSourceStatus,
 } from '../sourceAvailability';
@@ -77,6 +78,21 @@ describe('local subscription accounts that still have credits', () => {
   it('leaves accounts on another computer unchanged', () => {
     const options = optionsFor(spentAccount({ hasCredits: true, unlimited: false, balance: '500' }), 'mac-2');
     expect(wholeSourceStatus(options, { providerId: 'openai', agentDeviceId: 'mac-2' }, t, true)).toMatch(/^modelGroups\.settings\.quotaReset/);
+  });
+});
+
+describe('sourceQuotaForDisplay', () => {
+  const credits = { unlimited: false, balance: 250 };
+  const resetReason = quotaResetText(Date.now() + 3600_000, t);
+  it('omits only the percentage when the reset reason and credits coexist', () => {
+    expect(sourceQuotaForDisplay({ left: 0, credits }, resetReason, t)).toEqual({ left: null, credits });
+    expect(sourceQuotaForDisplay({ left: 0, credits: null }, resetReason, t)).toBeNull();
+  });
+
+  it('keeps zero when a different reason is shown, and keeps a positive percentage', () => {
+    expect(sourceQuotaForDisplay({ left: 0, credits }, undefined, t)).toEqual({ left: 0, credits });
+    expect(sourceQuotaForDisplay({ left: 0, credits }, 'paused', t)).toEqual({ left: 0, credits });
+    expect(sourceQuotaForDisplay({ left: 2, credits }, resetReason, t)).toEqual({ left: 2, credits });
   });
 });
 

@@ -40,7 +40,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({
     t: (key: string, args?: { count?: number; time?: string; target?: string }) => {
       if (args?.target) return `${key}:${args.target}`;
-      return args?.time ?? (args?.count !== undefined ? `${key}:${args.count}` : key);
+      return args?.time ? `${key}:${args.time}` : (args?.count !== undefined ? `${key}:${args.count}` : key);
     },
     i18n: { language: 'zh-CN' },
   }),
@@ -990,6 +990,8 @@ it('shows the quota reset until the subscription recovers', () => {
   expect(member().className).not.toContain('opacity-60');
   view.rerender(renderDetail('limited', 'unknown'));
   expect(screen.getByText(shown)).toBeTruthy();
+  expect(member().querySelector('[data-source-quota-percent]')).toBeNull();
+  expect(member().textContent?.trimEnd().endsWith('·')).toBe(false);
   expect(screen.queryByText('modelGroups.settings.temporarilyUnavailable')).toBeNull();
   view.rerender(renderDetail('limited', null, null));
   expect(member().className).not.toContain('opacity-60');

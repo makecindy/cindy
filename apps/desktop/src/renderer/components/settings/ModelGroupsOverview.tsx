@@ -15,6 +15,7 @@ import type { CreditsBackup } from '@/features/model-groups/creditsBackup';
 import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
 import { remainingQuotaLevel } from '@/lib/quotaHeadline';
 import { SourceQuotaBalance } from './ModelGroupRowControls';
+import { isQuotaResetReason } from '@/features/model-groups/sourceAvailability';
 import {
   type ShareQuotaView,
 } from '@/features/model-groups/providerAccountPools';
@@ -179,6 +180,8 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
   const full = node.detail ? `${node.name} · ${node.detail}` : node.name;
   const actionLabel = node.openLabel ?? full;
   const status = off ? reason ?? t('modelGroups.why.off') : undefined;
+  const resetReason = left === 0 && isQuotaResetReason(status, t) ? status : undefined;
+  const stackedBalance = showCredits || !!resetReason;
   const button = (
     <button
       ref={(element) => { cell.current = element; register(node.id, element); }}
@@ -197,7 +200,7 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
       className={cn(
         'animate-fade-in motion-reduce:animate-none',
         'peer relative z-[1] flex min-h-9 w-full min-w-0 items-center gap-2 rounded-lg border bg-[var(--settings-theme-card-bg)] px-2.5 text-left text-13 font-medium leading-[1.38] text-[var(--text-primary)] outline-none',
-        node.detail || showCredits ? 'py-1' : 'h-9',
+        node.detail || stackedBalance ? 'py-1' : 'h-9',
         'transition-[border-color,background-color] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
         'hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
         active ? 'border-[var(--text-secondary)]' : 'border-[var(--settings-theme-card-border)]',
@@ -207,13 +210,14 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
     >
       {icon}
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className={cn('flex min-w-0', showCredits ? 'flex-col items-start' : 'items-center gap-2')}>
-          <span className={cn('min-w-0 truncate', showCredits ? 'max-w-full' : 'flex-1')}>{node.name}</span>
-          {sourceBalance ? (
+        <span className={cn('flex min-w-0', stackedBalance ? 'flex-col items-start' : 'items-center gap-2')}>
+          <span className={cn('min-w-0 truncate', stackedBalance ? 'max-w-full' : 'flex-1')}>{node.name}</span>
+          {sourceBalance || resetReason ? (
             <span data-model-group-node-left data-model-group-node-credits={showCredits ? '' : undefined}
-              className={cn(balanceClassName, showCredits && 'max-w-full whitespace-normal [overflow-wrap:anywhere]')}>
-              <SourceQuotaBalance left={left ?? null} credits={backup ?? null} creditsDisabled={creditsDisabled}
-                usingCredits={showCredits && (node.subscriptionQuota?.exhausted ?? left === 0) && !off && !reason && !creditsDisabled} />
+              className={cn(balanceClassName, stackedBalance && 'max-w-full whitespace-normal [overflow-wrap:anywhere]')}>
+              {resetReason && <><span className="text-[var(--text-secondary)]">{resetReason}</span>{showCredits && ' · '}</>}
+              {(!resetReason || showCredits) && <SourceQuotaBalance left={resetReason ? null : left ?? null} credits={backup ?? null} creditsDisabled={creditsDisabled}
+                usingCredits={showCredits && (node.subscriptionQuota?.exhausted ?? left === 0) && !off && !reason && !creditsDisabled} />}
             </span>
           ) : left != null ? (
             <span data-model-group-node-left className={cn(balanceClassName,

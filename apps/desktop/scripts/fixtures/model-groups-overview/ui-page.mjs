@@ -54,12 +54,21 @@ export default {
         await page.locator('[data-model-group-node^="account:"]').filter({ hasText: name + '@example.com' })
           .locator('[data-model-group-node-credits]').waitFor();
       }
+      if (ui.role !== 'before') {
+        const balance = single.locator('[data-model-group-node-credits]');
+        assert.match(await balance.textContent(), /\d{2}:\d{2}.* · /);
+        assert.equal(await balance.locator('[data-source-quota-percent]').count(), 0);
+      }
       await ui.capture('remote-map');
       await page.getByRole('button', { name: await ui.t('modelGroups.overview.openRoute', { name: 'OpenAI' }), exact: true }).click();
       const singleRow = page.locator('[data-source-route-member="1"]');
       const poolRow = page.locator('[data-source-route-member="2"]');
       await singleRow.locator('[data-source-credits-balance]').waitFor();
       assert.equal(await poolRow.locator('[data-source-credits-balance]').count(), 0);
+      if (ui.role !== 'before') {
+        assert.match(await singleRow.textContent(), /\d{2}:\d{2}.* · /);
+        assert.equal(await singleRow.locator('[data-source-quota-percent]').count(), 0);
+      }
       const label = await ui.t('modelGroups.settings.allowCredits');
       const optIn = singleRow.getByRole('checkbox', { name: label });
       assert.equal(await poolRow.getByRole('checkbox', { name: label }).count(), 0);
@@ -199,14 +208,19 @@ export default {
         return;
       }
       const left = spent.locator('[data-model-group-node-left]');
-      assert.equal(await left.textContent(), '0%');
-      assert.match(await left.getAttribute('class'), /quota-bar-crit/);
+      if (ui.role === 'before') {
+        assert.equal(await left.textContent(), '0%');
+      } else {
+        assert.match(await left.textContent(), /\d{2}:\d{2}/);
+        assert.doesNotMatch(await left.textContent(), /0%/);
+      }
       assert.match(await spent.getAttribute('aria-label'), /\d{2}:\d{2}/);
       assert.equal(await spent.locator(':scope > span').last().evaluate(el => getComputedStyle(el).opacity), '0.6');
       await ui.capture('subscription-map');
       await page.locator(ui.data.codex ? '[data-model-group-node="route:auto:openai"]' : '[data-model-group-node="route:auto:demo-claude"]').click();
       const row = page.locator('[data-source-route-member="0"]');
       await row.getByText(/\d{2}:\d{2}/).waitFor();
+      if (ui.data.codex) assert.equal(await row.getByText('0%', { exact: true }).count(), ui.role === 'before' ? 1 : 0);
       assert.equal(await row.locator(':scope > span').first().evaluate(el => getComputedStyle(el).opacity), '0.6');
       assert.equal(await row.getByRole('switch').getAttribute('aria-checked'), 'true');
       await ui.capture('subscription-detail');
