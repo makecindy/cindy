@@ -13,6 +13,7 @@ import { tightestRemainingPercent } from '@/lib/quotaHeadline';
 import {
   accountRemainingPercent,
   accountResetSoon as sharedAccountResetSoon,
+  hasResolvedPluginWindowModels,
   labelHasModelScope,
   scopedLabelAppliesToModel,
   windowsRemainingPercent,
@@ -105,16 +106,30 @@ export function accountResetSoon(
   return sharedAccountResetSoon(account.usage, nowMs, model, undefined, options);
 }
 
-export function useProviderAccountPools(providerIds: readonly string[], refreshKey: unknown = null): ReadonlyMap<string, SubscriptionPoolView> {
+type AccountPoolSource = { api: Window['electronAPI']['subscriptionAccounts'] };
+
+const emptyAccountPools: ReadonlyMap<string, SubscriptionPoolView> = new Map();
+
+export function useProviderAccountPools(
+  providerIds: readonly string[],
+  refreshKey: unknown = null,
+  active = true,
+  source?: AccountPoolSource,
+): ReadonlyMap<string, SubscriptionPoolView> {
   const key = [...new Set(providerIds)].sort().join('\n');
   const ids = useMemo(() => (key ? key.split('\n') : []), [key]);
-  const [pools, setPools] = useState<ReadonlyMap<string, SubscriptionPoolView>>(() => new Map());
+  const [snapshot, setSnapshot] = useState<{ source?: AccountPoolSource; pools: ReadonlyMap<string, SubscriptionPoolView> }>();
+  const pools = snapshot?.source === source ? snapshot?.pools ?? emptyAccountPools : emptyAccountPools;
   useEffect(() => {
-    const api = window.electronAPI?.subscriptionAccounts;
+    const api = source ? source.api : window.electronAPI?.subscriptionAccounts;
+    const setPools = (update: (previous: ReadonlyMap<string, SubscriptionPoolView>) => ReadonlyMap<string, SubscriptionPoolView>) => {
+      setSnapshot(current => ({ source, pools: update(current?.source === source ? current?.pools ?? emptyAccountPools : emptyAccountPools) }));
+    };
     if (!api || ids.length === 0) {
-      setPools(new Map());
+      setPools(() => emptyAccountPools);
       return;
     }
+    if (!active) return undefined;
     let cancelled = false;
     const reading = new Map<string, { again: boolean }>();
     const read = async (providerId: string) => {
@@ -153,7 +168,7 @@ export function useProviderAccountPools(providerIds: readonly string[], refreshK
       cancelled = true;
       off();
     };
-  }, [ids, refreshKey]);
+  }, [ids, refreshKey, active, source]);
   return pools;
 }
 
@@ -174,13 +189,13 @@ export function resetSharedQuotaReadsForTest(): void {
   sharedShareQuotaReads.clear();
 }
 
-export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoolTarget[]): ReadonlyMap<string, SubscriptionPoolView> {
+export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoolTarget[], active = true): ReadonlyMap<string, SubscriptionPoolView> {
   const key = [...new Set(targets.map(remoteAccountPoolKey))].sort().slice(0, REMOTE_POOL_TARGET_LIMIT).join('\n');
   const list = useMemo((): RemoteAccountPoolTarget[] => (key ? key.split('\n').map((item) => {
     const [deviceId, providerId] = item.split('\u0000');
     return { deviceId: deviceId!, providerId: providerId! };
   }) : []), [key]);
-  const foreground = useLiveQuotaForeground(list.length > 0);
+  const foreground = useLiveQuotaForeground(active && list.length > 0);
   const [pools, setPools] = useState<ReadonlyMap<string, SubscriptionPoolView>>(() => new Map());
   useEffect(() => {
     const wanted = new Set(list.map(remoteAccountPoolKey));
@@ -188,7 +203,7 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
   }, [list]);
   useEffect(() => {
     const link = window.electronAPI?.deviceLink;
-    if (!link?.invoke || list.length === 0 || !foreground) return undefined;
+    if (!link?.invoke || list.length === 0 || !active || !foreground) return undefined;
     const owner = getDataOwnerGeneration();
     let cancelled = false;
     const state = new Map(list.map((target) => [remoteAccountPoolKey(target), { target, reading: false, again: false, timer: 0, online: null as boolean | null }]));
@@ -280,24 +295,24 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
       offPush?.();
       offPresence?.();
     };
-  }, [list, foreground]);
+  }, [list, active, foreground]);
   return pools;
 }
 
-export interface ShareQuotaView { group: boolean; accounts: ProviderShareQuotaAccount[] }
+export interface ShareQuotaView { group: boolean; partial?: boolean; accounts: ProviderShareQuotaAccount[] }
 const SHARE_QUOTA_LIMIT = 12;
 
-export function useShareQuotaAccounts(shareIds: readonly string[]): ReadonlyMap<string, ShareQuotaView> {
+export function useShareQuotaAccounts(shareIds: readonly string[], active = true): ReadonlyMap<string, ShareQuotaView> {
   const key = [...new Set(shareIds)].sort().slice(0, SHARE_QUOTA_LIMIT).join('\n');
   const ids = useMemo(() => (key ? key.split('\n') : []), [key]);
-  const foreground = useLiveQuotaForeground(ids.length > 0);
+  const foreground = useLiveQuotaForeground(active && ids.length > 0);
   const [quota, setQuota] = useState<ReadonlyMap<string, ShareQuotaView>>(() => new Map());
   useEffect(() => {
     setQuota((previous) => ([...previous.keys()].every((id) => ids.includes(id)) ? previous : new Map([...previous].filter(([id]) => ids.includes(id)))));
   }, [ids]);
   useEffect(() => {
     const api = window.electronAPI?.providerShare;
-    if (!api?.command || ids.length === 0 || !foreground) return undefined;
+    if (!api?.command || ids.length === 0 || !active || !foreground) return undefined;
     const owner = getDataOwnerGeneration();
     let cancelled = false;
     for (const shareId of ids) {
@@ -309,7 +324,7 @@ export function useShareQuotaAccounts(shareIds: readonly string[]): ReadonlyMap<
           dirty: false,
           flight: api.command({ action: 'insights', shareId, includeUsage: false })
             .then((view): ShareQuotaView | null => (view?.status?.quota === 'ready' && view.quota && Array.isArray(view.quota.accounts)
-              ? { group: view.quota.group === true, accounts: view.quota.accounts } : null)),
+              ? { group: view.quota.group === true, partial: view.quota.partial === true, accounts: view.quota.accounts } : null)),
         };
         rememberSharedRead(sharedShareQuotaReads, key, shared);
       }
@@ -329,7 +344,7 @@ export function useShareQuotaAccounts(shareIds: readonly string[]): ReadonlyMap<
         });
     }
     return () => { cancelled = true; };
-  }, [ids, foreground]);
+  }, [ids, active, foreground]);
   return quota;
 }
 
@@ -337,14 +352,18 @@ export function shareAccountQuotaWindows(
   account: ProviderShareQuotaAccount, nowMs: number, models: readonly PluginQuotaModelRef[] = [],
 ): ProviderShareQuotaAccount['windows'] {
   if (account.state !== 'ready') return [];
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(account.windows);
   return account.windows.filter((window) => Number.isFinite(window.remainingPercent)
     && (window.resetsAt === null || window.resetsAt > nowMs)
-    && !(Array.isArray(window.models) && window.models.length === 0)
-    && (models.length === 0
-      || (Array.isArray(window.models)
-        ? models.some((model) => Boolean(model.id && window.models!.includes(model.id)))
-        : (window.kind !== 'scoped' && !labelHasModelScope(window.label))
-          || models.some((model) => scopedLabelAppliesToModel(window.label, model)))));
+    && (!Array.isArray(window.models)
+      ? (models.length === 0
+        || (window.kind !== 'scoped' && !labelHasModelScope(window.label))
+        || models.some((model) => scopedLabelAppliesToModel(window.label, model)))
+      : (hasResolvedModelScopes || window.models.length > 0
+        ? window.models.length > 0 && (models.length === 0
+          || models.some((model) => Boolean(model.id && window.models!.includes(model.id))))
+        : labelHasModelScope(window.label)
+          && (models.length === 0 || models.some((model) => scopedLabelAppliesToModel(window.label, model))))));
 }
 
 export function shareAccountLeftPercent(

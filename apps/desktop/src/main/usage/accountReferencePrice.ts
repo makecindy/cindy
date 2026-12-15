@@ -5,13 +5,21 @@ import {
   providerEndpointBindings,
   providerWireProtocolForApi,
   type Catalog,
+  type CatalogModel,
   type AgentKind,
   type ModelRegistry,
   type Provider,
+  type ProviderPresetRuntime,
   type ProviderWireProtocol,
 } from '@cindy/model-providers';
-import { providerReferencePriceQuote } from '../../shared/modelPriceQuote.js';
+import { baseModelReferencePriceQuote, providerReferencePriceQuote } from '../../shared/modelPriceQuote.js';
+import type { ModelPriceQuote } from '../../shared/regionalMoney.js';
+import {
+  resolveSubscriptionPlanPreset,
+  type ResolvedSubscriptionPlanPreset,
+} from '../../shared/subscriptionPlanRoute.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { currentLedgerCurrency } from './ledgerCurrency.js';
 
 const DIRECT_API_PRESET_REGISTRY_IDS: ReadonlyMap<string, string> = new Map([
   ['openai-api', 'openai'],
@@ -67,6 +75,11 @@ function verifiedPresets(provider: Provider) {
   let index = providers.get(provider);
   if (index) return index;
   index = new Map();
+  const presetsById = new Map((catalog.presets ?? []).map(preset => [preset.id, preset]));
+  const declaredModelsByRuntime = new Map<
+    ProviderPresetRuntime,
+    Map<string, ProviderPresetRuntime['models'][number]>
+  >();
   for (const [engine, models] of Object.entries(provider.models)) {
     const agent = engine as AgentKind;
     const routing = provider.routing[agent];
@@ -74,8 +87,16 @@ function verifiedPresets(provider: Provider) {
     const defaultWire = agent === 'pi' ? 'openai-chat' : agent === 'codex' ? 'openai-responses' : 'anthropic-messages';
     for (const model of models) {
       const presetId = model.catalogPresetId ?? provider.id;
-      const runtime = catalog.presets?.find(p => p.id === presetId)?.runtimes[agent];
-      const declared = runtime?.models.find(m => m.id === model.id);
+      const runtime = presetsById.get(presetId)?.runtimes[agent];
+      let declaredById = runtime ? declaredModelsByRuntime.get(runtime) : undefined;
+      if (runtime && !declaredById) {
+        declaredById = new Map();
+        for (const candidate of runtime.models) {
+          if (!declaredById.has(candidate.id)) declaredById.set(candidate.id, candidate);
+        }
+        declaredModelsByRuntime.set(runtime, declaredById);
+      }
+      const declared = declaredById?.get(model.id);
       const actualUrl = model.route?.baseUrl ?? routing.upstream;
       const actualWire = model.route?.wireProtocol ?? providerWireProtocolForApi(model.api ?? model.piApi) ?? routing.wireProtocol ?? defaultWire;
       const actualPath = model.route ? model.route.requestPath : routing.requestPath;
@@ -180,21 +201,158 @@ export const accountReferencePriceQuote: typeof providerReferencePriceQuote = (
   return undefined;
 };
 
+function findCaseInsensitiveBaseModel(registry: ModelRegistry, identity: string) {
+  const exact = findBaseModel(registry, identity);
+  if (exact) return exact;
+  const lowered = identity.toLowerCase();
+  const matches =
+    registry.baseModels?.filter(
+      (item) =>
+        item.id.toLowerCase() === lowered ||
+        item.aliases.some((alias) => alias.toLowerCase() === lowered),
+    ) ?? [];
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function subscriptionPlanBaseModelPriceQuote(
+  provider: Provider,
+  modelId: string,
+  registry: ModelRegistry | null | undefined,
+  agent: AgentKind,
+  at?: string | Date,
+  resolvedPlan?: ResolvedSubscriptionPlanPreset | null,
+): ModelPriceQuote | undefined {
+  if (!registry) return undefined;
+  let plan: ResolvedSubscriptionPlanPreset | null | undefined = resolvedPlan;
+  if (plan === undefined) {
+    const model = provider.models[agent]?.find((item) => item.id === modelId);
+    if (!model) return undefined;
+    plan = resolveSubscriptionPlanPreset(provider, agent, model, getActiveCatalog());
+    if (plan === undefined) return undefined;
+  }
+  let baseModelId: string | undefined;
+  const matched = plan?.preset
+    ? findModelRegistryRoute(registry, plan.preset.id, modelId, undefined)
+    : undefined;
+  if (matched) {
+    baseModelId = matched.entry.modelRef;
+  } else {
+    const stripped = modelId.replace(/\[1m\]$/, '');
+    baseModelId = findCaseInsensitiveBaseModel(registry, stripped)?.id;
+  }
+  if (!baseModelId) return undefined;
+  const baseModel = findBaseModel(registry, baseModelId);
+  const hasGroup = (groupId: string) =>
+    baseModel?.referencePriceGroups?.some((group) => group.id === groupId) ?? false;
+  const regionHint = plan?.preset.regionHint;
+  const priceGroup =
+    regionHint === 'cn'
+      ? hasGroup('cn') ? 'cn' : undefined
+      : regionHint === 'global'
+        ? hasGroup('global') ? 'global' : undefined
+        : (() => {
+            const preferred = currentLedgerCurrency() === 'CNY' ? 'cn' : 'global';
+            if (hasGroup(preferred)) return preferred;
+            if (hasGroup('global')) return 'global';
+            return undefined;
+          })();
+  const quote = baseModelReferencePriceQuote(provider.id, modelId, baseModelId, registry, {
+    ...(priceGroup ? { priceGroup } : {}),
+    at,
+  });
+  return quote ? { ...quote, source: 'subscription-reference' } : undefined;
+}
+
+function hasRegistryTariffStartingAfter(
+  provider: Provider,
+  modelId: string,
+  registry: ModelRegistry | null | undefined,
+  at: string | Date | undefined,
+  agent: AgentKind,
+): boolean {
+  if (!registry || at === undefined) return false;
+  const day = calendarDate(at);
+  const registryAgent = agent === 'pi' ? undefined : agent;
+  for (const catalogId of candidateCatalogIds(provider, provider.id, modelId, registry, agent)) {
+    for (const candidateModelId of candidateRegistryModelIds(catalogId, modelId)) {
+      const matched = findModelRegistryRoute(registry, catalogId, candidateModelId, registryAgent);
+      if (!matched) continue;
+      const prices = matched.route.referencePrices
+        ?? (matched.route.referencePriceGroup && matched.entry.modelRef
+          ? findBaseModel(registry, matched.entry.modelRef)?.referencePriceGroups?.find(
+            group => group.id === matched.route.referencePriceGroup,
+          )?.prices
+          : undefined);
+      if (prices?.some(price => price.variant === 'standard' && day < price.effectiveFrom)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function blocksStaticModelCostFallback(
+  provider: Provider,
+  model: CatalogModel,
+  registry: ModelRegistry | null | undefined,
+  agent: AgentKind,
+  at?: string | Date,
+  isSubscriptionPlan?: boolean,
+): boolean {
+  if (provider.access?.kind === 'subscription') return true;
+  if (
+    isSubscriptionPlan ??
+    resolveSubscriptionPlanPreset(provider, agent, model, getActiveCatalog()) !== undefined
+  ) {
+    return true;
+  }
+  if (model.userModelConfig?.discoveredCost) return false;
+  if (candidateCatalogIds(provider, provider.id, model.id, registry, agent).length === 0) {
+    return false;
+  }
+  return !hasRegistryTariffStartingAfter(provider, model.id, registry, at, agent);
+}
+
 export function providerSnapshotReferencePriceQuote(
   provider: Provider,
   modelId: string,
   registry: ModelRegistry | null | undefined,
-  options?: Parameters<typeof providerReferencePriceQuote>[3],
+  options?: Parameters<typeof providerReferencePriceQuote>[3] & {
+    model?: CatalogModel;
+    subscriptionPlan?: ResolvedSubscriptionPlanPreset | null;
+    hasSubscriptionPlan?: boolean;
+  },
 ) {
-  for (const catalogId of candidateCatalogIds(provider, provider.id, modelId, registry, options?.agent)) {
+  const {
+    model: providedModel,
+    subscriptionPlan: providedSubscriptionPlan,
+    hasSubscriptionPlan,
+    ...quoteOptions
+  } = options ?? {};
+  const agent = quoteOptions.agent;
+  const model = providedModel ?? (agent ? provider.models[agent]?.find((item) => item.id === modelId) : undefined);
+  const subscriptionPlan = hasSubscriptionPlan
+    ? providedSubscriptionPlan
+    : model !== undefined && agent !== undefined
+      ? resolveSubscriptionPlanPreset(provider, agent, model, getActiveCatalog())
+      : undefined;
+  const isSubscriptionPlan = subscriptionPlan !== undefined;
+  for (const catalogId of candidateCatalogIds(provider, provider.id, modelId, registry, agent)) {
     for (const candidateModelId of candidateRegistryModelIds(catalogId, modelId)) {
-      const quote = providerReferencePriceQuote(catalogId, candidateModelId, registry, options);
+      const quote = providerReferencePriceQuote(catalogId, candidateModelId, registry, quoteOptions);
       if (quote) {
-        return catalogId !== provider.id || candidateModelId !== modelId
-          ? { ...quote, providerId: provider.id, modelId }
-          : quote;
+        const attributed =
+          catalogId !== provider.id || candidateModelId !== modelId
+            ? { ...quote, providerId: provider.id, modelId }
+            : quote;
+        return isSubscriptionPlan && attributed.source === 'provider-reference'
+          ? { ...attributed, source: 'subscription-reference' as const }
+          : attributed;
       }
     }
+  }
+  if (isSubscriptionPlan && agent) {
+    return subscriptionPlanBaseModelPriceQuote(provider, modelId, registry, agent, quoteOptions.at, subscriptionPlan);
   }
   return undefined;
 }

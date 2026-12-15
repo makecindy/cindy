@@ -3,7 +3,7 @@ import { mergeHistoryPrefetchRequest, type HistoryPrefetchRequest } from '@cindy
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
-import { prefetchRemoteHistories } from './remoteHistoryPrefetch';
+import { historyPrefetchInvoke, prefetchRemoteHistories } from './remoteHistoryPrefetch';
 import { remoteSessionStore } from './remoteSessionStore';
 
 const PREFETCH_DELAY_MS = 1500;
@@ -15,7 +15,8 @@ export function RemoteHistoryPrefetchBridge() {
   latest.current = { invoke, accountGeneration };
   useEffect(() => {
     const generation = accountGeneration;
-    const isCurrent = () => latest.current.accountGeneration === generation;
+    let active = true;
+    const isCurrent = () => active && latest.current.accountGeneration === generation;
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const pending = new Map<string, HistoryPrefetchRequest>();
     const unsubscribe = remoteSessionStore.onSessionHistoryPrefetchRequested((deviceId, sessionId) => {
@@ -26,11 +27,14 @@ export function RemoteHistoryPrefetchBridge() {
         const request = pending.get(deviceId)!;
         pending.delete(deviceId);
         if (!isCurrent()) return;
-        const reader = createMobileMakerTransport({ deviceId, invoke: latest.current.invoke, isCurrent });
+        const reader = createMobileMakerTransport({
+          deviceId, invoke: historyPrefetchInvoke(latest.current.invoke, isCurrent), isCurrent,
+        });
         void prefetchRemoteHistories(deviceId, reader, isCurrent, request.targets, request.recent);
       }, PREFETCH_DELAY_MS));
     });
     return () => {
+      active = false;
       unsubscribe();
       for (const timer of timers.values()) clearTimeout(timer);
     };

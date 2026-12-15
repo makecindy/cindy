@@ -1,9 +1,14 @@
+import { DeviceLinkError } from '@cindy/device-link';
+import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
+import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRosterNote.js';
+import { RESTRICTED_DIRECTORY_REFRESH } from '../../__tests__/fixtures/acpDirectoryGrants';
 import Database from 'better-sqlite3';
 import { createDbClient } from '../../localDb/client/DbClient.js';
 import { writeMessageRow } from '../../localDb/messageWrite.js';
 import { botProfiles, botRuntimeSnapshots, botSessionLinks } from '../../localDb/schema.js';
 import { hydrateQueuedAgentReferences } from '../agentInputReferences.js';
+import { runProviderGroupBeforeSend } from '../imSessionBootstrap.js';
 import { buildMakerUserMessage } from '../../../shared/agentInputQueue.js';
 import { buildBotReferenceHref } from '@cindy/maker-shared/agent-input-projection';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
@@ -32,7 +37,7 @@ import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
-import { createAgentHandoffPendingRegistry } from '../agentHandoff.js';
+import { buildHandoff, buildUserReplayHandoff, createAgentHandoffPendingRegistry } from '../agentHandoff.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
 import {
@@ -601,6 +606,7 @@ it.each(['pi', 'codex', 'claude-code', 'acp', 'unavailable', 'disabled', 'acp-di
   const accepted = vi.fn();
   const transaction = createMakerSendTransaction(deps);
   const queue = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (id, msg, opts, sendOpts) =>
       (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
     sendToSessionHint: () => started ? hint : undefined,
@@ -826,6 +832,7 @@ it('relays a late Feishu answer through the Desktop input queue and send transac
   const accepted = vi.fn();
   const transaction = createMakerSendTransaction(deps);
   const queue = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (id, msg, opts, sendOpts) =>
       (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
     isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
@@ -1541,6 +1548,56 @@ describe('maker SEND transaction', () => {
     },
   );
 
+  it.each(['bootstrap', 'rehydrate'] as const)('preserves a plugin account model mismatch during %s', async (stage) => {
+    const oldSession = createSession({ id: 'session-1', workDir: 'C:\\repo' });
+    const stopped = new AgentStartupStoppedError(new PluginEngineAccountModelUnavailableError());
+    const { deps } = createDeps({
+      getSession: () => stage === 'rehydrate' ? oldSession : undefined,
+      isOrcaMcpHydrated: () => false,
+      synthesizeOrcaVendorOptionsFromDb: async () => true,
+      withRehydrateCloseSuppressed: async () => { throw stopped; },
+      bootstrapSession: async () => { throw stopped; },
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'original', {
+      id: 'session-1', agentKind: 'acp', workingDir: 'C:\\repo', model: 'plugin-model',
+    })).resolves.toMatchObject({
+      accepted: false,
+      outcome: {
+        code: stage === 'rehydrate' ? 'REHYDRATE_FAILED' : 'LAZY_CREATE_FAILED',
+        message: '[MODEL_SELECTION_UNAVAILABLE] No subscription account is available',
+      },
+    });
+    expect(oldSession.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['INVOKE_TIMEOUT', 'no link-accept within 30000ms after first socket write', '[REMOTE_AGENT_TIMEOUT]', undefined],
+    ['REMOTE_DISABLED', 'remote control disabled on target device', '[REMOTE_AGENT_ACCESS_DENIED]', undefined],
+    ['NOT_CONNECTED', 'relay connection lost', '[NOT_CONNECTED]', '[REMOTE_AGENT_UNAVAILABLE]'],
+    ['PAYLOAD_TOO_LARGE', 'frame exceeds limit', '[PAYLOAD_TOO_LARGE]', '[REMOTE_AGENT_UNAVAILABLE]'],
+  ] as const)('formats raw DeviceLinkError %s during lazy create with accurate remote error code', async (code, rawMessage, expectedTag, forbiddenTag) => {
+    const err = new DeviceLinkError(code, rawMessage);
+    const { deps, session } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession: vi.fn(async () => { throw err; }),
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'hello', {
+      id: 'session-1', agentKind: 'codex', workingDir: 'C:\\repo', model: 'gpt-5',
+    });
+    expect(result).toMatchObject({
+      accepted: false,
+      outcome: {
+        kind: 'host-send',
+        code: 'LAZY_CREATE_FAILED',
+      },
+    });
+    const message = (result.outcome as { message?: string }).message ?? '';
+    expect(message).toContain(expectedTag);
+    expect(message).toContain(rawMessage);
+    if (forbiddenTag) expect(message).not.toContain(forbiddenTag);
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
   it('recognizes live shared native session ids across all engines and detects unavailable account errors', () => {
     for (const agentKind of ['claude-code', 'codex', 'pi', 'acp'] as const) {
       expect(liveSharedNativeId({
@@ -2219,6 +2276,7 @@ describe('maker SEND transaction', () => {
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {
     const { deps, session } = createDeps();
     session.agentKind = 'pi';
+    deps.prepareUnhealthySession = vi.fn(async () => false);
     const transaction = createMakerSendTransaction(deps);
 
     await transaction.sendToAgentAccepted(
@@ -2257,12 +2315,14 @@ describe('maker SEND transaction', () => {
     );
     expect(deps.linkPiUserEntry).toHaveBeenCalledTimes(2);
     expect(deps.linkPiUserEntry).toHaveBeenLastCalledWith('session-1', 'plain-client', 'pi-user-entry');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client');
     deps.readPiUserEntry = vi.fn(async () => 'pi-user-entry');
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'Plain text' }, undefined, {
       retryUserClientId: 'plain-client',
       persistUserMessage: { clientId: 'retry-client', content: 'Plain text' },
     });
     expect(deps.readPiUserEntry).toHaveBeenCalledWith('session-1', 'plain-client');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined);
     expect(vi.mocked(session.send).mock.lastCall?.[1]?.retryTranscriptUserEntryId).toBe('pi-user-entry');
   });
 
@@ -2477,6 +2537,7 @@ describe('maker SEND transaction', () => {
     registerMakerSessionSendHandler(ipc, transaction);
     const accepted = vi.fn();
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (id, message, opts, sendOpts) =>
         (await ipc.invoke(MAKER_INVOKE.SEND, id, message, { id, ...opts }, sendOpts) as DesktopMakerSendResult).outcome,
       isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
@@ -2585,6 +2646,7 @@ describe('maker SEND transaction', () => {
         },
       );
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent, steerToAgent: vi.fn(), abortSession: vi.fn(),
         isTurnRunning: () => false, hasPendingInteraction: () => false,
         getAgentKind: () => 'pi', getSdkSessionId: async () => row.sdkSessionId ?? undefined,
@@ -2674,6 +2736,7 @@ describe('maker SEND transaction', () => {
           applyPendingAgentSwitchIfIdle(switchDeps, id, opts) });
         const transaction = createMakerSendTransaction(deps);
         const coordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           sendToAgent: async (id, msg, createOpts, sendOpts) =>
             (await transaction.sendToAgentAccepted(id, msg, { id, ...createOpts }, sendOpts)).outcome,
           isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',
@@ -4436,6 +4499,40 @@ describe('maker SEND transaction', () => {
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
   });
 
+  it.each(['ready', 'gone'] as const)('checks a removed worktree after unarchiving and before dispatch: %s', async readiness => {
+    const h = createPreflightHarness();
+    const dir = '/repo/.cindy-worktrees/original';
+    const id = 'archived-local-task';
+    let status = 'archived';
+    h.deps.getManagedWorktreeBasePath = () => '/repo';
+    h.deps.getManagedWorktreeReadinessForSession = vi.fn(async () => {
+      expect(status).toBe('active');
+      return readiness;
+    });
+    h.io.stat.mockRejectedValue(filesystemError('ENOENT'));
+    const restored = createSession({ id, workDir: dir });
+    const { deps } = createDeps({
+      getSession: vi.fn(() => undefined),
+      restoreArchivedSessionForSend: vi.fn(async () => { status = 'active'; }),
+      checkWorkDirExists: createWorkingDirectoryPreflight(h.deps),
+      readSessionWorkingDirFromDb: vi.fn(async () => dir),
+      bootstrapSession: vi.fn(async () => ({ session: restored, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'continue', {
+      id, agentKind: 'codex', model: 'gpt-5.4', workingDir: dir,
+    });
+    expect(h.deps.getManagedWorktreeReadinessForSession).toHaveBeenCalledWith(id, dir);
+    expect(h.recover).not.toHaveBeenCalled();
+    if (readiness === 'ready') {
+      expect(result.accepted).toBe(true);
+      expect(restored.send).toHaveBeenCalledOnce();
+    } else {
+      expect(result.accepted).toBe(false);
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(restored.send).not.toHaveBeenCalled();
+    }
+  });
+
   it('does not resume or dispatch if restoring task status fails', async () => {
     const { deps, session } = createDeps({
       restoreArchivedSessionForSend: vi.fn(async () => { throw new Error('restore failed'); }),
@@ -4805,7 +4902,10 @@ describe('maker SEND transaction', () => {
       expect(calls.filter(call => call.method === 'session/new')).toHaveLength(1);
       expect(calls.find(call => call.method === 'session/resume')?.params.sessionId).toBe(nativeId);
       expect(history[0]).toEqual([{ type: 'text', text: 'original native transcript' }]);
-      expect(history[1]).toEqual([{ type: 'text', text: briefing }, { type: 'text', text: entry }]);
+      expect(history[1]).toEqual([
+        { type: 'text', text: `${briefing}\n\n${RESTRICTED_DIRECTORY_REFRESH}` },
+        { type: 'text', text: entry },
+      ]);
       const results = await Promise.all(toolResults);
       expect(results).toHaveLength(1);
       const resultText = (results[0]?.content as Array<{ text: string }>)[0]!.text;
@@ -6202,6 +6302,39 @@ describe('session-agent-switch handoff injection', () => {
     expect(consumePendingHandoff).toHaveBeenCalledWith('session-1');
   });
 
+  it('consumes an empty account replay only after the provider accepts the retry', async () => {
+    const history = [{ role: 'user', clientId: 'first', content: 'first request', createdAt: 1 }];
+    const options = { fromLabel: 'worker', toLabel: 'local' };
+    const { handoff } = buildHandoff(history, options);
+    const replay = buildUserReplayHandoff(history, options, { sourceClientIds: ['first'], retryClientId: 'failed' });
+    expect(handoff).toContain('first request');
+    expect(replay?.text).toBe('');
+    const consumed = vi.fn();
+    const pending = createAgentHandoffPendingRegistry(
+      async () => consumed.mock.calls.length ? null : { text: handoff, replay }, consumed,
+    );
+    pending.set('session-1', handoff, undefined, replay);
+    const { deps, session } = createDeps({ peekPendingHandoff: pending.peek, consumePendingHandoff: pending.consume });
+    const transaction = createMakerSendTransaction(deps);
+    const retry = (clientId: string) => transaction.sendToAgentAccepted('session-1', 'first request', undefined, {
+      persistUserMessage: { clientId, content: 'first request', handoffRetryClientId: 'failed' },
+    });
+    vi.mocked(session.send).mockRejectedValueOnce(new Error('provider offline'));
+    await expect(retry('offline')).rejects.toThrow('provider offline');
+    vi.mocked(session.send).mockResolvedValueOnce({ accepted: false, reason: 'cancelled-before-dispatch' });
+    await expect(retry('retry-1')).resolves.toMatchObject({ accepted: false });
+    expect(consumed).not.toHaveBeenCalled();
+    expect(await pending.peek('session-1')).toBe(handoff);
+    pending.clear('session-1');
+    await expect(retry('retry-2')).resolves.toMatchObject({ accepted: true });
+    expect(session.send).toHaveBeenLastCalledWith('first request', expect.anything());
+    expect(await pending.peek('session-1')).toBeNull();
+    pending.clear('session-1');
+    await transaction.sendToAgentAccepted('session-1', 'next request');
+    expect(session.send).toHaveBeenLastCalledWith('next request', expect.anything());
+    expect(consumed).toHaveBeenCalledExactlyOnceWith('session-1');
+  });
+
   it('dispatch 未 accepted 时不 consume(pending 保留下次重试)', async () => {
     const consumePendingHandoff = vi.fn();
     const session = createSession({
@@ -6629,6 +6762,7 @@ describe('session-agent-switch handoff injection', () => {
         parseOrcaRemoteLead,
         throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
         providerGroupService: { beforeSend }, agentInputCoordinatorHolder: null,
+        runProviderGroupBeforeSend,
         log: { warn: vi.fn() },
         replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => undefined),
         runDesktopModelGroupBeforeSend: vi.fn(async () => ({ switched: false })),
@@ -7446,6 +7580,20 @@ describe('repeatable environment notes are sent only when they change', () => {
     expect(sentAt(session, 0)).not.toContain('[UI language]');
     expect(sentAt(session, 0)).toContain('[客户端说明]');
     expect(sentAt(session, 1)).toBe('again');
+  });
+
+  it('matches the failed attempt on an automatic retry while rebuilding from its visible input', async () => {
+    const peekPendingHandoff = vi.fn(async () => 'earlier history');
+    const prepareUnhealthySession = vi.fn(async () => false);
+    const { transaction } = setup({ peekPendingHandoff, prepareUnhealthySession });
+    await transaction.sendToAgentAccepted('session-1', 'retry', undefined, {
+      persistUserMessage: {
+        clientId: 'next', content: 'retry', autoResume: true,
+        automaticReplaySourceClientId: 'visible', handoffRetryClientId: 'failed',
+      },
+    });
+    expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({ userClientId: 'visible' }), undefined);
+    expect(peekPendingHandoff).toHaveBeenCalledWith('session-1', 'failed');
   });
 
   it('resends just the device note when the controller changes, and the full set after a handoff', async () => {

@@ -1,8 +1,13 @@
 import {
   isDeterministicRemoteRefusalError,
+  isScopedPeer,
   isTransientPeerUnreachableError,
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
 } from '@cindy/device-link';
 import {
+  parsePrRefsChangedPayload,
+  parsePushedPrStatusResult,
   remotePrStatuses,
   prStatusQuery,
   redactSensitiveText,
@@ -37,7 +42,9 @@ import {
 } from '@/lib/prStatus';
 import { useAuth } from '@/contexts/AuthContext';
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { isRemoteDeviceMarkedDisconnected } from '@/features/device-link/remoteProjectsStore';
+import { createRemotePrReadGate, isGitPermissionDenied, REMOTE_PR_REFS_CHANNEL } from '@/lib/remotePrReadGate';
 import { createDeviceLanes } from '@/lib/deviceLane';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { getNativeWindowHidden, isWindowHidden } from '@/lib/hiddenAnimationGate';
@@ -46,7 +53,7 @@ import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow'
 import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 
 const log = createLogger('PrRefsContext');
-const REMOTE_PR_REFS_CHANNEL = 'git-context:pr-refs:list';
+const MAX_LOCAL_REF_READS = 8;
 const PR_REMOTE_FAILURE_BACKOFF_MAX_MS = 15 * 60_000;
 const MAX_REMOTE_BACKOFF_ENTRIES = 256;
 type RemotePeriodicOp = 'refs' | 'statuses';
@@ -139,7 +146,8 @@ interface PrCacheStore {
   getPushSeq: () => number;
   applyPushedStatus: (
     result: PrStatusResult,
-    isLocalSession: (sessionId: string) => boolean,
+    matchesSession: (sessionId: string) => boolean,
+    includeHover?: boolean,
   ) => void;
   hasRefreshError: (sessionId: string, channel?: 'refs' | 'statuses') => boolean;
   setRefreshError: (sessionId: string, channel: 'refs' | 'statuses', failed: boolean) => void;
@@ -153,6 +161,7 @@ function createPrCacheStore(): PrCacheStore {
   const successfulStatusSnapshots = new Map<string, ReadonlyMap<string, PrStatusResult>>();
   const refreshErrors = new Map<string, Set<'refs' | 'statuses'>>();
   const lastPushSeq = new Map<string, number>();
+  const lastPushObservedAt = new Map<string, number>();
   let pushSeq = 0;
   const listeners = new Set<() => void>();
   const notify = () => {
@@ -175,24 +184,36 @@ function createPrCacheStore(): PrCacheStore {
       const key = prStatusKey(result);
       const seqKey = `${sessionId}\0${key}`;
       const prev = map.get(key);
-      if (
-        prev?.ok &&
-        result.ok &&
-        typeof prev.observedAt === 'number' &&
-        typeof result.observedAt === 'number' &&
-        result.observedAt < prev.observedAt
-      ) {
-        continue;
-      }
       if (opts?.fromPush) {
+        const prevPushObservedAt = lastPushObservedAt.get(seqKey);
+        if (
+          result.ok &&
+          typeof result.observedAt === 'number' &&
+          prevPushObservedAt !== undefined &&
+          result.observedAt < prevPushObservedAt
+        ) {
+          continue;
+        }
         pushSeq += 1;
         lastPushSeq.set(seqKey, pushSeq);
+        if (result.ok && typeof result.observedAt === 'number') {
+          lastPushObservedAt.set(seqKey, result.observedAt);
+        }
       } else {
         const readSeq =
           typeof opts?.asOfPushSeq === 'number'
             ? opts.asOfPushSeq
             : opts?.asOfPushSeq?.[i];
         if (readSeq !== undefined && (lastPushSeq.get(seqKey) ?? 0) > readSeq) continue;
+        if (
+          prev?.ok &&
+          result.ok &&
+          typeof prev.observedAt === 'number' &&
+          typeof result.observedAt === 'number' &&
+          result.observedAt < prev.observedAt
+        ) {
+          continue;
+        }
       }
       if (sameStatus(prev, result)) continue;
       map.set(key, result);
@@ -305,15 +326,16 @@ function createPrCacheStore(): PrCacheStore {
     getPushSeq() {
       return pushSeq;
     },
-    applyPushedStatus(result, isLocalSession) {
+    applyPushedStatus(result, matchesSession, includeHover = true) {
       const key = prStatusKey(result);
       let anyChanged = false;
       for (const [sessionId, refs] of refsBySession) {
-        if (!isLocalSession(sessionId)) continue;
+        if (!matchesSession(sessionId)) continue;
         if (!refs.some((ref) => prStatusKey(ref) === key)) continue;
         if (applyToSession(sessionId, [result], { fromPush: true })) anyChanged = true;
       }
       if (
+        includeHover &&
         statusesBySession.get(CHAT_LINK_HOVER_SESSION_BUCKET)?.has(key) &&
         applyToSession(CHAT_LINK_HOVER_SESSION_BUCKET, [result], { fromPush: true })
       ) {
@@ -339,11 +361,13 @@ function createPrCacheStore(): PrCacheStore {
         refsBySession.size === 0 &&
         statusesBySession.size === 0 &&
         refreshErrors.size === 0 &&
-        lastPushSeq.size === 0
+        lastPushSeq.size === 0 &&
+        lastPushObservedAt.size === 0
       )
         return;
       refreshErrors.clear();
       lastPushSeq.clear();
+      lastPushObservedAt.clear();
       refsBySession.clear();
       statusesBySession.clear();
       statusSnapshots.clear();
@@ -357,6 +381,7 @@ const INERT_STORE = createPrCacheStore();
 const PrStoreContext = createContext<PrCacheStore>(INERT_STORE);
 
 interface PrActionsContextValue {
+  trackScopedSession: (sessionId: string) => () => void;
   registerPrConsumer: (sessionId: string, deviceId?: string) => () => void;
   fetchStatusesForSession: (sessionId: string) => void;
   ensurePrStatus: (sessionId: string, ref: PrIdentity, deviceId?: string) => () => void;
@@ -364,6 +389,7 @@ interface PrActionsContextValue {
 }
 
 const PrActionsContext = createContext<PrActionsContextValue>({
+  trackScopedSession: () => () => undefined,
   registerPrConsumer: () => () => undefined,
   fetchStatusesForSession: () => undefined,
   ensurePrStatus: () => () => undefined,
@@ -409,7 +435,8 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   const waitingForAssignmentRef = useRef(waitingForAssignment);
   waitingForAssignmentRef.current = waitingForAssignment;
   const nativeWindowHiddenRef = useRef<boolean | undefined>(getNativeWindowHidden());
-  const localRefsInFlight = useRef(new Map<string, number>());
+  const localRefsInFlight = useRef(new Set<string>());
+  const pendingLocalRefs = useRef(new Map<string, boolean>());
   const localRefsFetchedAt = useRef(new Map<string, number>());
   const hoverStatusInFlight = useRef(new Map<string, number>());
   const hoverStatusFetchedAt = useRef(new Map<string, number>());
@@ -417,13 +444,27 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   const remoteStatusesFetched = useRef(
     new Map<string, { gen: number; deviceId: string; startedAt: number; keys: ReadonlySet<string> }>(),
   );
+  const remotePushSeqRef = useRef(0);
+  const remotePushSeqByKeyRef = useRef(new Map<string, number>());
+  const remotePushObservedAtByKeyRef = useRef(new Map<string, number>());
   const remoteDeviceStatusCache = useRef(
     new Map<
       string,
-      Map<string, { gen: number; startedAt: number; sourceSessionId: string; result: PrStatusResult }>
+      Map<
+        string,
+        {
+          gen: number;
+          startedAt: number;
+          pushSeq: number;
+          storePushSeq: number;
+          sourceSessionId: string;
+          result: PrStatusResult;
+        }
+      >
     >(),
   );
   const remoteDeviceBySession = useRef(new Map<string, string>());
+  const [gate] = useState(createRemotePrReadGate);
   const [remoteLanes] = useState(createDeviceLanes);
   const prConsumers = useRef(new Map<string, { deviceId?: string; count: number }>());
 
@@ -492,6 +533,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
 
   const recordRemotePeriodicFailure = useRef(
     (deviceId: string, sessionId: string, op: RemotePeriodicOp, error: unknown) => {
+      if (isGitPermissionDenied(error)) return;
       const isDeviceFailure = isDeviceLevelRemoteFailure(error);
       const targetMap = isDeviceFailure
         ? remoteDevicePeriodicBackoff.current
@@ -527,16 +569,20 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     prevOwnerRef.current = dataOwnerId;
     if (prevOwner !== undefined && prevOwner !== dataOwnerId) {
       ownerGenRef.current += 1;
+      gate.clear();
       store.clearAll();
       remoteRefsFetchedAt.current.clear();
       remoteRefsInvalidated.current.clear();
       remoteDevicePeriodicBackoff.current.clear();
       remoteSessionPeriodicBackoff.current.clear();
       remotePeriodicProbeCursor.current.clear();
+      pendingLocalRefs.current.clear();
       localRefsFetchedAt.current.clear();
       hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
       remoteDeviceStatusCache.current.clear();
+      remotePushSeqByKeyRef.current.clear();
+      remotePushObservedAtByKeyRef.current.clear();
       remoteDeviceBySession.current.clear();
     }
     if (dataOwnerId === null || waitingForAssignment) return;
@@ -579,10 +625,11 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     void load();
 
     const unsubscribe = window.electronAPI.gitContext.onPrRefsChanged((data) => {
+      if (gate.isScoped(data.sessionId)) return;
       void (async () => {
         try {
           const refs = await window.electronAPI.gitContext.listPrRefs(data.sessionId);
-          if (cancelled) return;
+          if (cancelled || gate.isScoped(data.sessionId)) return;
           store.setSessionRefs(data.sessionId, refs);
           store.setRefreshError(data.sessionId, 'refs', false);
           if (refs.length > 0 && prConsumers.current.has(data.sessionId)) {
@@ -607,11 +654,90 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       },
     );
 
+    const unsubscribeRemotePush = window.electronAPI.deviceLink?.onRemotePush?.(
+      (push, localOwnerStamp) => {
+        if (cancelled || isScopedPeer(push.deviceId) || !isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) {
+          return;
+        }
+        if (push.channel === PR_STATUS_CHANGED_CHANNEL) {
+          const status = parsePushedPrStatusResult(push.payload);
+          if (!status) return;
+          const key = prStatusKey(status);
+          const remotePushKey = `${push.deviceId}\0${key}`;
+          const prevPushObservedAt = remotePushObservedAtByKeyRef.current.get(remotePushKey);
+          if (
+            status.ok &&
+            typeof status.observedAt === 'number' &&
+            prevPushObservedAt !== undefined &&
+            status.observedAt < prevPushObservedAt
+          ) {
+            return;
+          }
+          const now = Date.now();
+          let bucket = remoteDeviceStatusCache.current.get(push.deviceId);
+          if (!bucket) {
+            bucket = new Map();
+            remoteDeviceStatusCache.current.set(push.deviceId, bucket);
+          }
+          remotePushSeqRef.current += 1;
+          const nextRemotePushSeq = remotePushSeqRef.current;
+          remotePushSeqByKeyRef.current.delete(remotePushKey);
+          remotePushSeqByKeyRef.current.set(remotePushKey, nextRemotePushSeq);
+          while (remotePushSeqByKeyRef.current.size > MAX_REMOTE_DEVICE_STATUS_CACHE * 4) {
+            const oldest = remotePushSeqByKeyRef.current.keys().next().value;
+            if (oldest === undefined) break;
+            remotePushSeqByKeyRef.current.delete(oldest);
+          }
+          if (status.ok && typeof status.observedAt === 'number') {
+            remotePushObservedAtByKeyRef.current.delete(remotePushKey);
+            remotePushObservedAtByKeyRef.current.set(remotePushKey, status.observedAt);
+            while (remotePushObservedAtByKeyRef.current.size > MAX_REMOTE_DEVICE_STATUS_CACHE * 4) {
+              const oldest = remotePushObservedAtByKeyRef.current.keys().next().value;
+              if (oldest === undefined) break;
+              remotePushObservedAtByKeyRef.current.delete(oldest);
+            }
+          }
+          store.applyPushedStatus(
+            status,
+            (sessionId) =>
+              (remoteDeviceBySession.current.get(sessionId) ?? prConsumers.current.get(sessionId)?.deviceId) === push.deviceId,
+            false,
+          );
+          bucket.delete(key);
+          bucket.set(key, {
+            gen: ownerGenRef.current,
+            startedAt: now,
+            pushSeq: nextRemotePushSeq,
+            storePushSeq: store.getPushSeq(),
+            sourceSessionId: '',
+            result: status,
+          });
+          while (bucket.size > MAX_REMOTE_DEVICE_STATUS_CACHE) {
+            const oldest = bucket.keys().next().value;
+            if (oldest === undefined) break;
+            bucket.delete(oldest);
+          }
+          return;
+        }
+        if (push.channel === PR_REFS_CHANGED_CHANNEL) {
+          const parsed = parsePrRefsChangedPayload(push.payload);
+          if (!parsed) return;
+          const targetDeviceId =
+            remoteDeviceBySession.current.get(parsed.sessionId) ??
+            prConsumers.current.get(parsed.sessionId)?.deviceId;
+          if (targetDeviceId === push.deviceId) {
+            invalidateRemotePrRefs(parsed.sessionId);
+          }
+        }
+      },
+    );
+
     return () => {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
       unsubscribe();
       unsubscribeStatus?.();
+      unsubscribeRemotePush?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- store / fetchStatusesForRefs 均为稳定引用
   }, [dataOwnerId, waitingForAssignment]);
@@ -630,19 +756,52 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     const deviceId =
       remoteDeviceBySession.current.get(sessionId) ??
       prConsumers.current.get(sessionId)?.deviceId;
-    const requestedKeys = new Set(refs.map(prStatusKey));
-    const snapshotKeys = refs === snapshot ? requestedKeys : new Set(snapshot.map(prStatusKey));
+    if (gate.isScoped(sessionId, deviceId)) return;
+    const hasDeniedStatus = () =>
+      Boolean(deviceId && snapshot.some(ref => gate.statusDenied(deviceId, sessionId, ref)));
+    let refsToFetch = deviceId ? refs.filter(ref => !gate.statusDenied(deviceId, sessionId, ref)) : refs;
+    if (!refsToFetch.length) return;
+    const requestedKeys = new Set(refsToFetch.map(prStatusKey));
+    const snapshotKeys = refsToFetch.length === snapshot.length ? requestedKeys : new Set(snapshot.map(prStatusKey));
     const startedAt = Date.now();
-    const recordDeviceStatus = (targetDeviceId: string, result: PrStatusResult, observedAt: number) => {
+    const recordDeviceStatus = (
+      targetDeviceId: string,
+      result: PrStatusResult,
+      observedAt: number,
+      readPushSeq: number,
+      readStorePushSeq: number,
+    ) => {
       if (!result.ok && result.reason !== 'not-found') return;
+      const key = prStatusKey(result);
+      const lastKeyPushSeq = remotePushSeqByKeyRef.current.get(`${targetDeviceId}\0${key}`) ?? 0;
+      if (lastKeyPushSeq > readPushSeq) return;
       let bucket = remoteDeviceStatusCache.current.get(targetDeviceId);
       if (!bucket) {
         bucket = new Map();
         remoteDeviceStatusCache.current.set(targetDeviceId, bucket);
       }
-      const key = prStatusKey(result);
+      const existing = bucket.get(key);
+      if (
+        existing &&
+        existing.gen === gen &&
+        ((existing.result.ok &&
+          result.ok &&
+          typeof existing.result.observedAt === 'number' &&
+          typeof result.observedAt === 'number' &&
+          result.observedAt < existing.result.observedAt) ||
+          (existing.sourceSessionId === '' && existing.pushSeq > readPushSeq))
+      ) {
+        return;
+      }
       bucket.delete(key);
-      bucket.set(key, { gen, startedAt: observedAt, sourceSessionId: sessionId, result });
+      bucket.set(key, {
+        gen,
+        startedAt: observedAt,
+        pushSeq: readPushSeq,
+        storePushSeq: readStorePushSeq,
+        sourceSessionId: sessionId,
+        result,
+      });
       while (bucket.size > MAX_REMOTE_DEVICE_STATUS_CACHE) {
         const oldest = bucket.keys().next().value;
         if (oldest === undefined) break;
@@ -650,9 +809,10 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       }
     };
     const cachedRemoteResults: PrStatusResult[] = [];
+    const cachedRemoteStorePushSeqs: number[] = [];
+    const cachedRemotePushSeqs: number[] = [];
     const cachedRemoteKeys = new Set<string>();
     let oldestCachedAt = startedAt;
-    let refsToFetch = refs;
     if (deviceId) {
       const last = remoteStatusesFetched.current.get(sessionId);
       if (
@@ -666,7 +826,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       const deviceBucket = remoteDeviceStatusCache.current.get(deviceId);
       if (deviceBucket && deviceBucket.size > 0) {
         const remaining: SessionPrRef[] = [];
-        for (const ref of refs) {
+        for (const ref of refsToFetch) {
           const key = prStatusKey(ref);
           const hit = deviceBucket.get(key);
           if (
@@ -676,6 +836,8 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
             startedAt - hit.startedAt < PR_STATUS_REFRESH_INTERVAL_MS
           ) {
             cachedRemoteResults.push(hit.result);
+            cachedRemoteStorePushSeqs.push(hit.storePushSeq);
+            cachedRemotePushSeqs.push(hit.pushSeq);
             cachedRemoteKeys.add(key);
             if (hit.startedAt < oldestCachedAt) oldestCachedAt = hit.startedAt;
           } else {
@@ -686,14 +848,14 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       }
     }
     if (deviceId && refsToFetch.length === 0 && cachedRemoteResults.length > 0) {
-      store.applyStatuses(sessionId, cachedRemoteResults, store.getPushSeq());
+      store.applyStatuses(sessionId, cachedRemoteResults, cachedRemoteStorePushSeqs);
       for (const result of cachedRemoteResults) {
         if (result.ok && result.status === 'merged') {
           const current = store.getStatus(sessionId, prStatusKey(result));
           if (current) unverifiedMerges.current.delete(current);
         }
       }
-      store.setRefreshError(sessionId, 'statuses', false);
+      store.setRefreshError(sessionId, 'statuses', hasDeniedStatus());
       clearRemotePeriodicBackoffForOp(deviceId, sessionId, 'statuses');
       remoteStatusesFetched.current.set(sessionId, {
         gen,
@@ -717,16 +879,19 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           if (previous?.ok && previous.status === 'merged') unverifiedMerges.current.add(previous);
         }
         const results: PrStatusResult[] = [...cachedRemoteResults];
-        const resultReadSeqs: number[] = cachedRemoteResults.map(() => store.getPushSeq());
+        const resultReadSeqs: number[] = [...cachedRemoteStorePushSeqs];
+        const resultRemotePushSeqs: number[] = [...cachedRemotePushSeqs];
         let batchMrStatusFailure: unknown = null;
         for (let i = 0; i < queries.length; i += MAX_STATUS_BATCH) {
           const batch = queries.slice(i, i + MAX_STATUS_BATCH);
           const batchStartSeq = store.getPushSeq();
+          const batchRemotePushSeq = remotePushSeqRef.current;
           const part = deviceId
             ? await remoteLanes.run(deviceId, async () => {
                 if (
                   gen !== ownerGenRef.current ||
-                  !prConsumers.current.has(sessionId) ||
+                  prConsumers.current.get(sessionId)?.deviceId !== deviceId ||
+                  gate.isScoped(sessionId, deviceId) ||
                   !canRunRemoteRead(periodic) ||
                   isRemoteDeviceMarkedDisconnected(deviceId) ||
                   unresponsiveDevicesStore.has(deviceId) ||
@@ -736,7 +901,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
                 }
                 const laneNow = Date.now();
                 const laneBucket = remoteDeviceStatusCache.current.get(deviceId);
-                const laneHits: PrStatusResult[] = [];
+                const laneHits: Array<{ result: PrStatusResult; storePushSeq: number; remotePushSeq: number }> = [];
                 const laneMisses: typeof batch = [];
                 for (const query of batch) {
                   const key = prStatusKey(query);
@@ -747,23 +912,25 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
                     hit.sourceSessionId !== sessionId &&
                     laneNow - hit.startedAt < PR_STATUS_REFRESH_INTERVAL_MS
                   ) {
-                    laneHits.push(hit.result);
+                    laneHits.push({ result: hit.result, storePushSeq: hit.storePushSeq, remotePushSeq: hit.pushSeq });
                     cachedRemoteKeys.add(key);
                     if (hit.startedAt < oldestCachedAt) oldestCachedAt = hit.startedAt;
                   } else {
                     laneMisses.push(query);
                   }
                 }
-                if (laneMisses.length === 0) return laneHits;
+                const allowed = laneMisses.filter(ref => !gate.statusDenied(deviceId, sessionId, ref));
+                if (!allowed.length) return laneHits;
                 let laneAborted = false;
                 let mrStatusFailure: unknown = null;
                 const fetched = await remotePrStatuses(
-                  laneMisses,
+                  allowed,
                   sessionId,
                   (channel, args) => {
                     if (
                       gen !== ownerGenRef.current ||
-                      !prConsumers.current.has(sessionId) ||
+                      prConsumers.current.get(sessionId)?.deviceId !== deviceId ||
+                      gate.isScoped(sessionId, deviceId) ||
                       !canRunRemoteRead(periodic) ||
                       isRemoteDeviceMarkedDisconnected(deviceId) ||
                       unresponsiveDevicesStore.has(deviceId)
@@ -771,7 +938,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
                       laneAborted = true;
                       return Promise.resolve([]);
                     }
-                    return window.electronAPI.deviceLink.invoke(deviceId, channel, args);
+                    return gate.invoke(deviceId, sessionId, channel, args);
                   },
                   (error) => {
                     if (
@@ -787,18 +954,34 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
                 if (laneAborted) return undefined;
                 if (mrStatusFailure !== null) batchMrStatusFailure = mrStatusFailure;
                 if (gen === ownerGenRef.current && Array.isArray(fetched)) {
-                  for (const item of fetched) recordDeviceStatus(deviceId, item, laneNow);
+                  for (const item of fetched) {
+                    recordDeviceStatus(deviceId, item, laneNow, batchRemotePushSeq, batchStartSeq);
+                  }
                 }
-                return Array.isArray(fetched) ? [...laneHits, ...fetched] : laneHits;
+                return [
+                  ...laneHits,
+                  ...(Array.isArray(fetched)
+                    ? fetched.map((result) => ({
+                        result,
+                        storePushSeq: batchStartSeq,
+                        remotePushSeq: batchRemotePushSeq,
+                      }))
+                    : []),
+                ];
               })
-            : await window.electronAPI.gitContext.getPrStatuses(batch);
+            : (await window.electronAPI.gitContext.getPrStatuses(batch))?.map((result) => ({
+                result,
+                storePushSeq: batchStartSeq,
+                remotePushSeq: batchRemotePushSeq,
+              }));
           if (!Array.isArray(part)) return;
           for (const item of part) {
-            results.push(item);
-            resultReadSeqs.push(batchStartSeq);
+            results.push(item.result);
+            resultReadSeqs.push(item.storePushSeq);
+            resultRemotePushSeqs.push(item.remotePushSeq);
           }
         }
-        if (gen !== ownerGenRef.current) return;
+        if (gen !== ownerGenRef.current || gate.isScoped(sessionId)) return;
         store.applyStatuses(sessionId, results, resultReadSeqs);
         for (const result of results) {
           if (result.ok && result.status === 'merged') {
@@ -806,16 +989,23 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
             if (current) unverifiedMerges.current.delete(current);
           }
         }
-        store.setRefreshError(sessionId, 'statuses', false);
+        store.setRefreshError(sessionId, 'statuses', hasDeniedStatus());
         if (deviceId) {
           if (batchMrStatusFailure !== null) {
             recordRemotePeriodicFailure(deviceId, sessionId, 'statuses', batchMrStatusFailure);
           } else {
             clearRemotePeriodicBackoffForOp(deviceId, sessionId, 'statuses');
           }
-          for (const result of results) {
+          for (let i = 0; i < results.length; i += 1) {
+            const result = results[i];
             if (!cachedRemoteKeys.has(prStatusKey(result))) {
-              recordDeviceStatus(deviceId, result, startedAt);
+              recordDeviceStatus(
+                deviceId,
+                result,
+                startedAt,
+                resultRemotePushSeqs[i] ?? remotePushSeqRef.current,
+                resultReadSeqs[i] ?? store.getPushSeq(),
+              );
             }
           }
           const settled = new Set(
@@ -865,6 +1055,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
 
   const fetchRefsForRemoteSession = useRef((sessionId: string, deviceId: string, periodic = false) => {
     remoteDeviceBySession.current.set(sessionId, deviceId);
+    if (gate.blocksRefs(sessionId, deviceId)) return;
     if (!canRunRemoteRead(periodic)) return;
     if (isRemoteDeviceMarkedDisconnected(deviceId)) return;
     if (unresponsiveDevicesStore.has(deviceId)) return;
@@ -881,7 +1072,8 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         const refs = (await remoteLanes.run(deviceId, async () => {
           if (
             gen !== ownerGenRef.current ||
-            !prConsumers.current.has(sessionId) ||
+            prConsumers.current.get(sessionId)?.deviceId !== deviceId ||
+            gate.blocksRefs(sessionId, deviceId) ||
             !canRunRemoteRead(periodic) ||
             isRemoteDeviceMarkedDisconnected(deviceId) ||
             unresponsiveDevicesStore.has(deviceId) ||
@@ -889,11 +1081,9 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           ) {
             return;
           }
-          return window.electronAPI.deviceLink.invoke(deviceId, REMOTE_PR_REFS_CHANNEL, [
-            sessionId,
-          ]);
+          return gate.invoke(deviceId, sessionId, REMOTE_PR_REFS_CHANNEL, [sessionId]);
         })) as SessionPrRef[] | undefined;
-        if (!refs) return;
+        if (!refs || gate.isScoped(sessionId) || remoteDeviceBySession.current.get(sessionId) !== deviceId) return;
         if (gen !== ownerGenRef.current) return;
         if (remoteRefsInvalidated.current.has(sessionId)) return;
         clearRemotePeriodicBackoffForOp(deviceId, sessionId, 'refs');
@@ -932,9 +1122,10 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   }).current;
 
   const invalidateRemotePrRefs = useRef((sessionId: string) => {
+    const deviceId = prConsumers.current.get(sessionId)?.deviceId;
+    if (gate.blocksRefs(sessionId, deviceId)) return;
     remoteRefsFetchedAt.current.delete(sessionId);
     remoteSessionPeriodicBackoff.current.delete(remoteBackoffKey(sessionId, 'refs'));
-    const deviceId = prConsumers.current.get(sessionId)?.deviceId;
     if (!deviceId) {
       if (remoteRefsInFlight.current.get(sessionId) === ownerGenRef.current) {
         remoteRefsInvalidated.current.add(sessionId);
@@ -946,11 +1137,14 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     fetchRefsForRemoteSession(sessionId, deviceId);
   }).current;
 
-  const fetchRefsForLocalSession = useRef((sessionId: string, periodic = false) => {
+  const fetchRefsForLocalSession = useRef(function fetchLocalRefs(sessionId: string, periodic = false) {
+    if (gate.isScoped(sessionId)) return;
     const refsFailed = store.hasRefreshError(sessionId, 'refs');
     if (store.getRefs(sessionId).length > 0 && !refsFailed) return;
     const gen = ownerGenRef.current;
-    if (localRefsInFlight.current.get(sessionId) === gen) return;
+    const key = `${gen}\0${sessionId}`;
+    const active = localRefsInFlight.current;
+    if (active.has(key)) return;
     const fetchedAt = localRefsFetchedAt.current.get(sessionId);
     if (
       !refsFailed &&
@@ -959,11 +1153,16 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     ) {
       return;
     }
-    localRefsInFlight.current.set(sessionId, gen);
+    const pending = pendingLocalRefs.current;
+    if (active.size >= MAX_LOCAL_REF_READS) {
+      pending.set(sessionId, periodic && pending.get(sessionId) !== false);
+      return;
+    }
+    active.add(key);
     void (async () => {
       try {
         const refs = await window.electronAPI.gitContext.listPrRefs(sessionId);
-        if (gen !== ownerGenRef.current) return;
+        if (gen !== ownerGenRef.current || gate.isScoped(sessionId)) return;
         localRefsFetchedAt.current.set(sessionId, Date.now());
         store.setRefreshError(sessionId, 'refs', false);
         store.setSessionRefs(sessionId, refs);
@@ -973,15 +1172,26 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         if (gen === ownerGenRef.current) store.setRefreshError(sessionId, 'refs', true);
         log.warn('local pr refs fetch failed', String(err));
-      } finally {
-        if (localRefsInFlight.current.get(sessionId) === gen) {
-          localRefsInFlight.current.delete(sessionId);
-        }
       }
-    })();
+    })().finally(() => {
+      active.delete(key);
+      if (!isProviderMountedRef.current || waitingForAssignmentRef.current) {
+        pending.clear();
+        return;
+      }
+      for (const [nextId, nextPeriodic] of pending) {
+        if (active.size >= MAX_LOCAL_REF_READS) break;
+        pending.delete(nextId);
+        const consumer = prConsumers.current.get(nextId);
+        if (!consumer || consumer.deviceId) continue;
+        if (nextPeriodic && (isWindowCurrentlyHidden() || !document.hasFocus())) continue;
+        fetchLocalRefs(nextId, nextPeriodic);
+      }
+    });
   }).current;
 
   const refreshConsumer = useRef((sessionId: string, deviceId?: string, periodic = false) => {
+    if (gate.isScoped(sessionId, deviceId)) return;
     if (deviceId) fetchRefsForRemoteSession(sessionId, deviceId, periodic);
     else fetchRefsForLocalSession(sessionId, periodic);
     fetchStatusesForRefs(sessionId, store.getRefs(sessionId), periodic);
@@ -989,6 +1199,14 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
 
   const ensurePrStatus = useRef((sessionId: string, ref: PrIdentity, deviceId?: string) => {
     const key = prStatusKey(ref);
+    const targetDeviceId =
+      deviceId ??
+      remoteDeviceBySession.current.get(sessionId) ??
+      prConsumers.current.get(sessionId)?.deviceId;
+    const blocked = () =>
+      gate.isScoped(sessionId, targetDeviceId) ||
+      (targetDeviceId && gate.statusDenied(targetDeviceId, sessionId, ref));
+    if (blocked()) return () => undefined;
     const cacheKey = `${sessionId}\0${key}`;
     const watchers = hoverWatchers.current;
     watchers.set(cacheKey, (watchers.get(cacheKey) ?? 0) + 1);
@@ -1020,10 +1238,6 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     }
     const gen = ownerGenRef.current;
     if (hoverStatusInFlight.current.get(cacheKey) === gen) return release;
-    const targetDeviceId =
-      deviceId ??
-      remoteDeviceBySession.current.get(sessionId) ??
-      prConsumers.current.get(sessionId)?.deviceId;
     if (targetDeviceId) {
       if (sessionId === CHAT_LINK_HOVER_SESSION_BUCKET) return release;
       if (!canRunRemoteRead(false)) return release;
@@ -1035,7 +1249,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         : undefined;
       if (cached && cached.gen === gen && Date.now() - cached.startedAt < HOVER_STATUS_TTL_MS) {
         hoverStatusFetchedAt.current.set(cacheKey, cached.startedAt);
-        store.applyStatuses(sessionId, [cached.result], store.getPushSeq());
+        store.applyStatuses(sessionId, [cached.result], cached.storePushSeq);
         return release;
       }
     }
@@ -1049,6 +1263,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
               if (
                 gen !== ownerGenRef.current ||
                 !watchers.has(cacheKey) ||
+                blocked() ||
                 !canRunRemoteRead(false) ||
                 isRemoteDeviceMarkedDisconnected(targetDeviceId) ||
                 unresponsiveDevicesStore.has(targetDeviceId)
@@ -1070,7 +1285,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
                     laneAborted = true;
                     return Promise.resolve([]);
                   }
-                  return window.electronAPI.deviceLink.invoke(targetDeviceId, channel, args);
+                  return gate.invoke(targetDeviceId, sessionId, channel, args);
                 },
                 (error) =>
                   logRemoteReadFailure('remote hover MR status fetch failed', error, 'git-context:mr-status'),
@@ -1078,7 +1293,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
               return laneAborted ? undefined : fetched;
             })
           : await window.electronAPI.gitContext.getPrStatuses([query]);
-        if (gen !== ownerGenRef.current || !Array.isArray(results)) return;
+        if (gen !== ownerGenRef.current || gate.isScoped(sessionId) || !Array.isArray(results)) return;
         if (results.some((result) => result.ok || result.reason === 'not-found')) {
           hoverStatusFetchedAt.current.set(cacheKey, Date.now());
         } else {
@@ -1097,6 +1312,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   }).current;
 
   const registerPrConsumer = useRef((sessionId: string, deviceId?: string) => {
+    if (isScopedPeer(deviceId)) return gate.trackScopedSession(sessionId);
     const map = prConsumers.current;
     const entry = map.get(sessionId);
     if (entry) {
@@ -1112,6 +1328,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       if (cur.count <= 1) {
         const releasedDeviceId = cur.deviceId;
         map.delete(sessionId);
+        pendingLocalRefs.current.delete(sessionId);
         clearRemotePeriodicBackoffForSession(sessionId);
         if (releasedDeviceId) {
           let deviceStillUsed = false;
@@ -1143,9 +1360,12 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       !(nativeWindowHiddenRef.current ?? isWindowHidden());
     const unsubscribe = window.electronAPI.gitContext.onGithubConnected?.(() => {
       ownerGenRef.current += 1;
+      pendingLocalRefs.current.clear();
       hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
       remoteDeviceStatusCache.current.clear();
+      remotePushSeqByKeyRef.current.clear();
+      remotePushObservedAtByKeyRef.current.clear();
       remoteDevicePeriodicBackoff.current.clear();
       remoteSessionPeriodicBackoff.current.clear();
       remotePeriodicProbeCursor.current.clear();
@@ -1182,8 +1402,10 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         refreshConsumer(sessionId, entry.deviceId, false);
       }
     };
-    const recoverDevice = (deviceId?: string) => {
+    const recoverDevice = (deviceId?: string, linkReopened = false) => {
+      if (isScopedPeer(deviceId)) return;
       if (deviceId) {
+        const hadRefusal = linkReopened && gate.reopen(deviceId);
         const hadDeviceBackoff = clearRemotePeriodicBackoffForDevice(deviceId);
         let hadSessionBackoff = false;
         for (const [sessionId, entry] of prConsumers.current) {
@@ -1191,7 +1413,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
             hadSessionBackoff = true;
           }
         }
-        if (!hadDeviceBackoff && !hadSessionBackoff) return;
+        if (!hadRefusal && !hadDeviceBackoff && !hadSessionBackoff) return;
         if (!isForegroundVisible()) return;
         for (const [sessionId, entry] of prConsumers.current) {
           if (entry.deviceId === deviceId) refreshConsumer(sessionId, entry.deviceId);
@@ -1221,6 +1443,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     });
     const link = window.electronAPI?.deviceLink;
     const offPresence = link?.onPresenceChanged?.((snapshot) => {
+      if (isScopedPeer(snapshot.deviceId)) return;
       const online = snapshot.online && snapshot.remoteControlEnabled !== false;
       const wasOnline = presenceOnlineByDevice.get(snapshot.deviceId);
       setBoundedMapEntry(presenceOnlineByDevice, snapshot.deviceId, online);
@@ -1238,14 +1461,15 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       }
     });
     const offReopened = link?.onPeerLinkReopened?.((event) => {
-      recoverDevice(event.deviceId);
+      recoverDevice(event.deviceId, true);
     });
     const offReset = link?.onPeerLinkReset?.((event) => {
       if (event.offline !== true) {
-        recoverDevice(event.deviceId);
+        recoverDevice(event.deviceId, true);
       }
     });
     const offResponsiveness = link?.onResponsivenessChanged?.((event) => {
+      if (isScopedPeer(event.deviceId)) return;
       if (event.unresponsive) {
         unresponsiveByDevice.add(event.deviceId);
         return;
@@ -1272,11 +1496,17 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [refreshConsumer, waitingForAssignment]);
+  }, [gate, refreshConsumer, waitingForAssignment]);
 
   const actionsValue = useMemo(
-    () => ({ registerPrConsumer, fetchStatusesForSession, ensurePrStatus, invalidateRemotePrRefs }),
-    [registerPrConsumer, fetchStatusesForSession, ensurePrStatus, invalidateRemotePrRefs],
+    () => ({
+      trackScopedSession: gate.trackScopedSession,
+      registerPrConsumer,
+      fetchStatusesForSession,
+      ensurePrStatus,
+      invalidateRemotePrRefs,
+    }),
+    [gate, registerPrConsumer, fetchStatusesForSession, ensurePrStatus, invalidateRemotePrRefs],
   );
 
   return (

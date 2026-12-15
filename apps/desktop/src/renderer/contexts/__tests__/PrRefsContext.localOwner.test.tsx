@@ -2,7 +2,7 @@
 
 import { EventEmitter } from 'node:events';
 import { useEffect } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -22,6 +22,8 @@ vi.mock('@/lib/logger', () => ({
 
 import { PrRefsProvider, useLocalPrAuthAlerts, usePrRefsForSession, usePrActions, usePrStatus, usePrStatuses, useTaskPrArchiveEligibility } from '../PrRefsContext';
 import { __testing as dataOwnerGenerationTesting, setDataOwnerGeneration } from '../dataOwnerGeneration';
+import { __testing as remotePushFenceTesting } from '@/lib/remoteDataOwnerPushFence';
+import { PR_REFS_CHANGED_CHANNEL, PR_STATUS_CHANGED_CHANNEL, providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import {
@@ -229,6 +231,146 @@ describe('remote task association invalidation', () => {
       expect(invoke).toHaveBeenCalledWith('home', 'git-context:pr-status', [
         { sessionId: 'remote-child', queries: [{ owner: 'a', repo: 'b', prNumber: 1 }] },
       ]);
+    },
+  );
+});
+
+describe('remote PR read permissions', () => {
+  const pr = { owner: 'a', repo: 'b', prNumber: 1 };
+  const mr = { ...pr, provider: 'gitlab' as const, host: 'gitlab.example.com', prNumber: 2 };
+  const refsChannel = 'git-context:pr-refs:list';
+  const prChannel = 'git-context:pr-status';
+  const mrChannel = 'git-context:mr-status';
+
+  function setup(invoke: (device: string, channel: string, args: unknown[]) => Promise<unknown>) {
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const events = new EventEmitter();
+    const listen = (event: string) => (fn: () => void) => {
+      events.on(event, fn);
+      return () => events.off(event, fn);
+    };
+    const gitContext = {
+      listAllPrRefs: vi.fn().mockResolvedValue([]),
+      listPrRefs: vi.fn().mockResolvedValue([]),
+      onPrRefsChanged: listen('local'),
+      getPrStatuses: vi.fn().mockResolvedValue([]),
+    };
+    window.electronAPI = {
+      gitContext,
+      deviceLink: { invoke, onPeerLinkReopened: listen('open'), onPeerLinkReset: listen('reset') },
+    } as never;
+    const { result, unmount } = renderHook(
+      () => ({ ...usePrActions(), ...usePrStatuses('remote') }),
+      { wrapper: PrRefsProvider },
+    );
+    onTestFinished(() => {
+      unmount();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+    return { events, gitContext, result, ...result.current };
+  }
+
+  it.each([sharedTaskHostPeer('task', 'host'), providerShareHostPeer('share', 'host')])(
+    'blocks explicit and implicit scoped PR reads for %s',
+    async (peer) => {
+      const invoke = vi.fn().mockResolvedValue([]);
+      const api = setup(invoke);
+      const release = api.registerPrConsumer('guest', peer);
+      const stop = api.ensurePrStatus('guest', pr, peer);
+      const stopImplicit = api.ensurePrStatus('guest', mr);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+        api.invalidateRemotePrRefs('guest');
+        api.fetchStatusesForSession('guest');
+        api.events.emit('local', { sessionId: 'guest' });
+        api.events.emit('open', { deviceId: peer });
+        api.events.emit('reset', { deviceId: peer, offline: false });
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(2 * PR_STATUS_REFRESH_INTERVAL_MS);
+      });
+      stopImplicit();
+      stop();
+      release();
+      expect(invoke).not.toHaveBeenCalled();
+      expect(api.gitContext.listPrRefs).not.toHaveBeenCalled();
+      expect(api.gitContext.getPrStatuses).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not carry a late denial across link recovery or block sibling sessions', async () => {
+    let rejectOld!: (reason: Error) => void;
+    const old = new Promise<never>((_, reject) => { rejectOld = reject; });
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]) => {
+      if (args[0] === 'blocked') throw new Error('[PERMISSION_DENIED] denied');
+      return [];
+    }).mockImplementationOnce(() => old);
+    const api = setup(invoke);
+    const release = api.registerPrConsumer('late', 'home');
+    api.events.emit('open', { deviceId: 'home' });
+    const releaseBlocked = api.registerPrConsumer('blocked', 'home');
+    await act(async () => {
+      rejectOld(new Error('[PERMISSION_DENIED] old link'));
+      await vi.advanceTimersByTimeAsync(0);
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(invoke.mock.calls.map(([, , args]) => args[0])).toEqual(['late', 'blocked', 'late']);
+    releaseBlocked();
+    release();
+  });
+
+  it('keeps earlier PR results when a later batch only contains denied MRs', async () => {
+    const refs = [pr, ...Array.from({ length: 10 }, (_, index) => ({ ...mr, prNumber: index + 2 }))];
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === refsChannel) return refs;
+      if (channel === mrChannel) throw new Error('[PERMISSION_DENIED] denied');
+      return [{ ...pr, ok: true, status: 'open' }];
+    });
+    const api = setup(invoke);
+    const release = api.registerPrConsumer('remote', 'home');
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual([refsChannel, prChannel, mrChannel]);
+    expect(api.result.current.statuses.get('github:github.com/a/b#1')?.ok).toBe(true);
+    expect(api.result.current.refreshError).toBe(true);
+    release();
+  });
+
+  it.each([refsChannel, prChannel, mrChannel])(
+    'remembers PERMISSION_DENIED on %s across invalidation, hover, focus and timers until link recovery',
+    async (denied) => {
+      const invoke = vi.fn(async (_device: string, channel: string) => {
+        if (channel === denied) throw Object.assign(new Error('denied'), { code: 'PERMISSION_DENIED' });
+        return channel === refsChannel ? [pr, mr] : [];
+      });
+      const calls = (channel: string) => invoke.mock.calls.filter(([, name]) => name === channel).length;
+      const api = setup(invoke);
+      const release = api.registerPrConsumer('remote', 'home');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+        api.events.emit('open', { deviceId: 'other' });
+        api.events.emit('reset', { deviceId: 'home', offline: true });
+        api.invalidateRemotePrRefs('remote');
+        api.fetchStatusesForSession('remote');
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(16 * 60_000);
+      });
+      if (denied !== refsChannel) {
+        const stop = api.ensurePrStatus('remote', denied === prChannel ? pr : mr);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        stop();
+        expect(calls(denied === prChannel ? mrChannel : prChannel)).toBeGreaterThan(1);
+      }
+      expect(calls(denied)).toBe(1);
+      for (const event of ['open', 'reset']) {
+        await act(async () => {
+          api.events.emit(event, { deviceId: 'home', offline: false });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(calls(denied)).toBe(event === 'open' ? 2 : 3);
+      }
+      release();
     },
   );
 });
@@ -1905,5 +2047,440 @@ it('aborts queued remote pr-refs and pr-status lane callbacks when window hides 
     focus.mockRestore();
     hidden.mockRestore();
     vi.useRealTimers();
+  }
+});
+
+it('applies remote device-link PR status and refs pushes while rejecting stale or scoped pushes', async () => {
+  const clock = statusClock();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  remotePushFenceTesting.reset();
+  dataOwnerGenerationTesting.reset();
+  mocks.dataOwnerId = 'user-1';
+  setDataOwnerGeneration('user-1');
+  mocks.listAllPrRefs.mockResolvedValue([]);
+
+  let onRemotePush: ((push: { deviceId: string; channel: string; payload: unknown; ownerStamp?: unknown }, localOwnerStamp?: unknown) => void) | undefined;
+  let refReads = 0;
+  let resolveSlowPoll!: (value: unknown) => void;
+  let blockNextStatusPoll = false;
+  const makeRef = (sessionId: string, prNumber: number) => ({
+    id: `pr-${sessionId}-${prNumber}`,
+    sessionId,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber,
+    url: `https://github.com/makecindy/cindy/pull/${prNumber}`,
+    firstSeenAt: 1,
+    lastSeenAt: prNumber,
+  });
+  const baseStatus = {
+    ok: true as const,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber: 136,
+    status: 'open' as const,
+    title: 'PR 136',
+    htmlUrl: 'https://github.com/makecindy/cindy/pull/136',
+    branch: 'fix/136',
+    unresolvedCount: 1,
+    observedAt: 1000,
+  };
+  let activeRefs = [makeRef('sess-r1', 136)];
+
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+    if (channel === 'git-context:pr-refs:list') {
+      refReads += 1;
+      return activeRefs;
+    }
+    if (channel === 'git-context:pr-status') {
+      if (blockNextStatusPoll) {
+        blockNextStatusPoll = false;
+        return await new Promise((resolve) => { resolveSlowPoll = resolve; });
+      }
+      const req = args[0] as { queries: Array<{ prNumber: number }> };
+      return req.queries.map((q) => ({ ...baseStatus, prNumber: q.prNumber }));
+    }
+    return [];
+  });
+
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+    deviceLink: {
+      invoke,
+      onRemotePush: vi.fn((cb) => {
+        onRemotePush = cb;
+        return () => { onRemotePush = undefined; };
+      }),
+    },
+  } as unknown as typeof window.electronAPI;
+
+  function RemoteProbe() {
+    const { registerPrConsumer, fetchStatusesForSession } = usePrActions();
+    const refs = usePrRefsForSession('sess-r1');
+    const status = usePrStatus('sess-r1', 'makecindy/cindy#136');
+    useEffect(() => registerPrConsumer('sess-r1', 'mac-studio'), [registerPrConsumer]);
+    return (
+      <button onClick={() => fetchStatusesForSession('sess-r1')}>
+        refs:{refs.length}|status:{status?.ok ? status.status : 'none'}
+      </button>
+    );
+  }
+
+  const localStamp = { dataOwnerId: 'user-1', ownerGeneration: 1 };
+  const remoteStamp = { dataOwnerId: 'user-1', ownerGeneration: 1 };
+  const { unmount } = render(
+    <PrRefsProvider>
+      <RemoteProbe />
+    </PrRefsProvider>,
+  );
+  try {
+    await act(async () => {});
+    expect(screen.getByRole('button').textContent).toBe('refs:1|status:open');
+    expect(onRemotePush).toBeDefined();
+
+    blockNextStatusPoll = true;
+    clock.later();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button'));
+    });
+
+    await act(async () => {
+      onRemotePush?.(
+        {
+          deviceId: 'mac-studio',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: { ...baseStatus, status: 'merged', unresolvedCount: 0, observedAt: 2000 },
+          ownerStamp: remoteStamp,
+        },
+        localStamp,
+      );
+    });
+    expect(screen.getByRole('button').textContent).toBe('refs:1|status:merged');
+
+    await act(async () => {
+      resolveSlowPoll([{ ...baseStatus, status: 'open', observedAt: 3000 }]);
+    });
+    expect(screen.getByRole('button').textContent).toBe('refs:1|status:merged');
+
+    await act(async () => {
+      onRemotePush?.(
+        {
+          deviceId: 'mac-studio',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: { ...baseStatus, status: 'open', observedAt: 1500 },
+          ownerStamp: remoteStamp,
+        },
+        localStamp,
+      );
+      onRemotePush?.(
+        {
+          deviceId: 'st:shared:member:peer',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: { ...baseStatus, status: 'closed', observedAt: 9999 },
+          ownerStamp: remoteStamp,
+        },
+        localStamp,
+      );
+    });
+    expect(screen.getByRole('button').textContent).toBe('refs:1|status:merged');
+
+    activeRefs = [makeRef('sess-r1', 136), makeRef('sess-r1', 137)];
+    const readsBefore = refReads;
+    await act(async () => {
+      onRemotePush?.(
+        {
+          deviceId: 'mac-studio',
+          channel: PR_REFS_CHANGED_CHANNEL,
+          payload: { sessionId: 'sess-r1' },
+          ownerStamp: remoteStamp,
+        },
+        localStamp,
+      );
+    });
+    expect(refReads).toBe(readsBefore + 1);
+    expect(screen.getByRole('button').textContent).toBe('refs:2|status:merged');
+  } finally {
+    unmount();
+    focus.mockRestore();
+    clock.restore();
+    remotePushFenceTesting.reset();
+    dataOwnerGenerationTesting.reset();
+  }
+});
+
+it('does not let a queued lane poll with higher observedAt poison the remote device status cache for sibling sessions', async () => {
+  const clock = statusClock();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  remotePushFenceTesting.reset();
+  dataOwnerGenerationTesting.reset();
+  mocks.dataOwnerId = 'user-1';
+  setDataOwnerGeneration('user-1');
+  mocks.listAllPrRefs.mockResolvedValue([]);
+
+  let onRemotePush: ((push: { deviceId: string; channel: string; payload: unknown; ownerStamp?: unknown }, localOwnerStamp?: unknown) => void) | undefined;
+  let releaseLaneBlocker!: (value: unknown) => void;
+  let releaseQueuedPoll!: (value: unknown) => void;
+  let blockLaneOnce = true;
+  let blockQueuedPollOnce = true;
+  const makeRef = (sessionId: string, prNumber: number) => ({
+    id: `pr-${sessionId}-${prNumber}`,
+    sessionId,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber,
+    url: `https://github.com/makecindy/cindy/pull/${prNumber}`,
+    firstSeenAt: 1,
+    lastSeenAt: prNumber,
+  });
+  const baseStatus = {
+    ok: true as const,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber: 136,
+    status: 'open' as const,
+    title: 'PR 136',
+    htmlUrl: 'https://github.com/makecindy/cindy/pull/136',
+    branch: 'fix/136',
+    unresolvedCount: 1,
+    observedAt: 1000,
+  };
+
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+    if (channel === 'git-context:pr-refs:list') {
+      const sid = String(args[0]);
+      if (sid === 'sess-blocker' && blockLaneOnce) {
+        blockLaneOnce = false;
+        return await new Promise((resolve) => { releaseLaneBlocker = resolve; });
+      }
+      return [makeRef(sid, sid === 'sess-blocker' ? 99 : 136)];
+    }
+    if (channel === 'git-context:pr-status') {
+      const req = args[0] as { sessionId: string; queries: Array<{ prNumber: number }> };
+      if (req.sessionId === 'sess-a' && blockQueuedPollOnce) {
+        blockQueuedPollOnce = false;
+        return await new Promise((resolve) => { releaseQueuedPoll = resolve; });
+      }
+      return req.queries.map((q) => ({
+        ...baseStatus,
+        prNumber: q.prNumber,
+        status: q.prNumber === 136 ? 'merged' : 'open',
+        observedAt: 2000,
+      }));
+    }
+    return [];
+  });
+
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+    deviceLink: {
+      invoke,
+      onRemotePush: vi.fn((cb) => {
+        onRemotePush = cb;
+        return () => { onRemotePush = undefined; };
+      }),
+    },
+  } as unknown as typeof window.electronAPI;
+
+  function SessionProbe({ sessionId }: { sessionId: string }) {
+    const { registerPrConsumer, fetchStatusesForSession } = usePrActions();
+    const status = usePrStatus(sessionId, 'makecindy/cindy#136');
+    useEffect(() => registerPrConsumer(sessionId, 'mac-studio'), [registerPrConsumer, sessionId]);
+    return (
+      <button data-testid={`probe-${sessionId}`} onClick={() => fetchStatusesForSession(sessionId)}>
+        {status?.ok ? status.status : 'none'}
+      </button>
+    );
+  }
+
+  const localStamp = { dataOwnerId: 'user-1', ownerGeneration: 1 };
+  const remoteStamp = { dataOwnerId: 'user-1', ownerGeneration: 1 };
+  const tree = (showBlocker: boolean, showSibling: boolean) => (
+    <PrRefsProvider>
+      <SessionProbe sessionId="sess-a" />
+      {showBlocker ? <SessionProbe sessionId="sess-blocker" /> : null}
+      {showSibling ? <SessionProbe sessionId="sess-b" /> : null}
+    </PrRefsProvider>
+  );
+  const { rerender, unmount } = render(tree(false, false));
+  try {
+    await act(async () => {});
+    expect(screen.getByTestId('probe-sess-a').textContent).toBe('none');
+
+    await act(async () => {
+      releaseQueuedPoll([{ ...baseStatus, status: 'open', observedAt: 1000 }]);
+    });
+    expect(screen.getByTestId('probe-sess-a').textContent).toBe('open');
+
+    rerender(tree(true, false));
+    await act(async () => {});
+
+    blockQueuedPollOnce = true;
+    clock.later();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('probe-sess-a'));
+    });
+
+    await act(async () => {
+      onRemotePush?.(
+        {
+          deviceId: 'mac-studio',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: { ...baseStatus, status: 'merged', unresolvedCount: 0, observedAt: 2000 },
+          ownerStamp: remoteStamp,
+        },
+        localStamp,
+      );
+    });
+    expect(screen.getByTestId('probe-sess-a').textContent).toBe('merged');
+
+    clock.advance(PR_STATUS_REFRESH_INTERVAL_MS);
+    await act(async () => {
+      releaseLaneBlocker([makeRef('sess-blocker', 99)]);
+    });
+    await act(async () => {
+      releaseQueuedPoll([{ ...baseStatus, status: 'open', observedAt: 3500 }]);
+    });
+    expect(screen.getByTestId('probe-sess-a').textContent).toBe('merged');
+
+    rerender(tree(true, true));
+    await act(async () => {});
+    expect(screen.getByTestId('probe-sess-b').textContent).toBe('merged');
+  } finally {
+    unmount();
+    focus.mockRestore();
+    clock.restore();
+    remotePushFenceTesting.reset();
+    dataOwnerGenerationTesting.reset();
+  }
+});
+
+it('applies a remote push whose observedAt is older than a poll-cached status and fences in-flight polls while still dropping out-of-order pushes', async () => {
+  const clock = statusClock();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  remotePushFenceTesting.reset();
+  dataOwnerGenerationTesting.reset();
+  mocks.dataOwnerId = 'user-1';
+  setDataOwnerGeneration('user-1');
+  mocks.listAllPrRefs.mockResolvedValue([]);
+
+  let onRemotePush: ((push: { deviceId: string; channel: string; payload: unknown; ownerStamp?: unknown }, localOwnerStamp?: unknown) => void) | undefined;
+  let resolveSecondPoll!: (value: unknown) => void;
+  let statusPollCount = 0;
+  const makeRef = (sessionId: string) => ({
+    id: `pr-${sessionId}-136`,
+    sessionId,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber: 136,
+    url: 'https://github.com/makecindy/cindy/pull/136',
+    firstSeenAt: 1,
+    lastSeenAt: 136,
+  });
+  const baseStatus = {
+    ok: true as const,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber: 136,
+    status: 'open' as const,
+    title: 'PR 136',
+    htmlUrl: 'https://github.com/makecindy/cindy/pull/136',
+    branch: 'fix/136',
+    unresolvedCount: 1,
+    observedAt: 2000,
+  };
+
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+    if (channel === 'git-context:pr-refs:list') return [makeRef(String(args[0]))];
+    if (channel === 'git-context:pr-status') {
+      statusPollCount += 1;
+      if (statusPollCount === 1) return [baseStatus];
+      if (statusPollCount === 2) {
+        return await new Promise((resolve) => { resolveSecondPoll = resolve; });
+      }
+      return [{ ...baseStatus, status: 'merged', observedAt: 1800 }];
+    }
+    return [];
+  });
+
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+    deviceLink: {
+      invoke,
+      onRemotePush: vi.fn((cb) => {
+        onRemotePush = cb;
+        return () => { onRemotePush = undefined; };
+      }),
+    },
+  } as unknown as typeof window.electronAPI;
+
+  function SessionProbe({ sessionId }: { sessionId: string }) {
+    const { registerPrConsumer, fetchStatusesForSession } = usePrActions();
+    const status = usePrStatus(sessionId, 'makecindy/cindy#136');
+    useEffect(() => registerPrConsumer(sessionId, 'mac-studio'), [registerPrConsumer, sessionId]);
+    return (
+      <button data-testid={`obs-${sessionId}`} onClick={() => fetchStatusesForSession(sessionId)}>
+        {status?.ok ? status.status : 'none'}
+      </button>
+    );
+  }
+
+  const localStamp = { dataOwnerId: 'user-1', ownerGeneration: 1 };
+  const remoteStamp = { dataOwnerId: 'user-1', ownerGeneration: 1 };
+  const tree = (showSibling: boolean) => (
+    <PrRefsProvider>
+      <SessionProbe sessionId="sess-1" />
+      {showSibling ? <SessionProbe sessionId="sess-2" /> : null}
+    </PrRefsProvider>
+  );
+  const { rerender, unmount } = render(tree(false));
+  try {
+    await act(async () => {});
+    expect(screen.getByTestId('obs-sess-1').textContent).toBe('open');
+
+    clock.later();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('obs-sess-1'));
+    });
+
+    await act(async () => {
+      onRemotePush?.(
+        {
+          deviceId: 'mac-studio',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: { ...baseStatus, status: 'merged', unresolvedCount: 0, observedAt: 1800 },
+          ownerStamp: remoteStamp,
+        },
+        localStamp,
+      );
+    });
+    expect(screen.getByTestId('obs-sess-1').textContent).toBe('merged');
+
+    await act(async () => {
+      resolveSecondPoll([{ ...baseStatus, status: 'open', observedAt: 2500 }]);
+    });
+    expect(screen.getByTestId('obs-sess-1').textContent).toBe('merged');
+
+    await act(async () => {
+      onRemotePush?.(
+        {
+          deviceId: 'mac-studio',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: { ...baseStatus, status: 'open', observedAt: 1500 },
+          ownerStamp: remoteStamp,
+        },
+        localStamp,
+      );
+    });
+    expect(screen.getByTestId('obs-sess-1').textContent).toBe('merged');
+
+    rerender(tree(true));
+    await act(async () => {});
+    expect(screen.getByTestId('obs-sess-2').textContent).toBe('merged');
+  } finally {
+    unmount();
+    focus.mockRestore();
+    clock.restore();
+    remotePushFenceTesting.reset();
+    dataOwnerGenerationTesting.reset();
   }
 });

@@ -16,7 +16,9 @@ const h = vi.hoisted(() => ({
   tapWindowBroadcast: vi.fn(),
   notifyAgentIslandSessionPatch: vi.fn(),
   runtimeCleanup: vi.fn(),
-  compactSessionToolResultsBestEffort: vi.fn(async () => undefined),
+  compactSessionToolResultsBestEffort: vi.fn(
+    async (_options: { client: DbClient; sessionId: string; assertCurrent?: () => void }): Promise<void> => undefined,
+  ),
 }));
 
 vi.mock('electron', () => ({
@@ -108,6 +110,189 @@ describe('orcaTeamStore', () => {
     await expect(result).rejects.toThrow('Revoked');
     expect(await client.queryOne('SELECT status FROM sessions WHERE id = ?', ['worker-session-1'])).toEqual({ status: 'active' });
     expect(h.runtimeCleanup).not.toHaveBeenCalled();
+  });
+
+  it.each(['team', 'stranded'] as const)('still cleans up and broadcasts %s archived workers when lease revokes mid-tx under the same owner', async action => {
+    const store = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    await seedOrcaWorkers(client);
+    if (action === 'stranded') await client.exec('UPDATE orca_teams SET status = ?', ['completed']);
+    let allowed = true;
+    const events: string[] = [];
+    setSessionRuntimeCleanup(sessionId => {
+      h.runtimeCleanup(sessionId);
+      events.push(`cleanup:${sessionId}`);
+    });
+    setSessionRouteLockImplementation(async (sessionId, task) => {
+      events.push(`lock:${sessionId}:start`);
+      const out = await task();
+      events.push(`lock:${sessionId}:end`);
+      return out;
+    });
+    const originalTx = client.tx;
+    client.tx = (async (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) => {
+      preSend?.();
+      const ids = await originalTx(name, args, transferList);
+      allowed = false;
+      return ids;
+    }) as DbClient['tx'];
+    const check = () => { if (!allowed) throw new Error('Lease revoked mid-tx'); };
+    const result = action === 'team'
+      ? store.archiveWorkersByTeam('team-1', undefined, check)
+      : store.reconcileInactiveTeamWorkersForLead('lead-session-1', undefined, check);
+    await expect(result).rejects.toThrow('Lease revoked mid-tx');
+    expect(await client.query<{ id: string; status: string }>(
+      'SELECT id, status FROM sessions WHERE id IN (?, ?) ORDER BY id',
+      ['worker-session-1', 'worker-session-2'],
+    )).toEqual([
+      { id: 'worker-session-1', status: 'archived' },
+      { id: 'worker-session-2', status: 'archived' },
+    ]);
+    expect(events).toEqual([
+      'lock:worker-session-1:start',
+      'lock:worker-session-2:start',
+      'cleanup:worker-session-1',
+      'cleanup:worker-session-2',
+      'lock:worker-session-2:end',
+      'lock:worker-session-1:end',
+    ]);
+    expect(h.runtimeCleanup).toHaveBeenCalledTimes(2);
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'worker-session-1',
+      patch: { status: 'archived' },
+    });
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'worker-session-2',
+      patch: { status: 'archived' },
+    });
+    expect(h.notifyAgentIslandSessionPatch).toHaveBeenCalledTimes(2);
+    expect(h.compactSessionToolResultsBestEffort).not.toHaveBeenCalled();
+  });
+
+  it.each(['team', 'stranded'] as const)('keeps tool_result messages byte-for-byte intact in SQLite when %s archive loses lease mid-tx or during drainWrites', async action => {
+    const store = await import('../orcaTeamStore.js');
+    const { compactSessionToolResults } = await import('../toolResultCompactionCore.js');
+    for (const phase of ['mid-tx', 'during-drain', 'authorized'] as const) {
+      h.compactSessionToolResultsBestEffort.mockReset();
+      const client = createTestDbClient();
+      const db = rawDb!;
+      setCurrentDbClient(client, `owner-${action}-${phase}`);
+      await seedOrcaWorkers(client);
+      if (action === 'stranded') await client.exec('UPDATE orca_teams SET status = ?', ['completed']);
+      db.exec(`
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL
+        );
+        CREATE TABLE message_updates (n INTEGER PRIMARY KEY AUTOINCREMENT);
+        CREATE TRIGGER count_message_updates AFTER UPDATE ON messages BEGIN
+          INSERT INTO message_updates (n) VALUES (NULL);
+        END;
+      `);
+      await client.exec('INSERT INTO messages (id, session_id, role, content) VALUES (?, ?, ?, ?)', ['m1', 'worker-session-1', 'tool_result', 'ORIGINAL']);
+      await client.exec('INSERT INTO messages (id, session_id, role, content) VALUES (?, ?, ?, ?)', ['m2', 'worker-session-2', 'tool_result', 'ORIGINAL']);
+      let allowed = true;
+      let releaseDrain!: () => void;
+      const drainGate = new Promise<void>(done => { releaseDrain = done; });
+      let drainedCount = 0;
+      const compactions: Array<Promise<void>> = [];
+      const drainEntered = new Promise<void>(resolve => {
+        h.compactSessionToolResultsBestEffort.mockImplementation(opts => {
+          const run = compactSessionToolResults({
+            ...opts,
+            drainWrites: async () => {
+              if (phase === 'during-drain') {
+                drainedCount += 1;
+                if (drainedCount === 2) resolve();
+                await drainGate;
+              }
+            },
+          });
+          compactions.push(run);
+          return run;
+        });
+      });
+      const originalTx = client.tx;
+      client.tx = (async (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) => {
+        preSend?.();
+        const out = await originalTx(name, args, transferList);
+        if (phase === 'mid-tx' && (name === 'orca.archiveWorkersByTeam' || name === 'orca.reconcileInactiveTeamWorkersForLead')) {
+          allowed = false;
+        }
+        return out;
+      }) as DbClient['tx'];
+      const check = () => { if (!allowed) throw new Error(`Revoked:${phase}`); };
+      const call = action === 'team'
+        ? store.archiveWorkersByTeam('team-1', undefined, check)
+        : store.reconcileInactiveTeamWorkersForLead('lead-session-1', undefined, check);
+      try {
+        if (phase === 'mid-tx') {
+          await expect(call).rejects.toThrow('Revoked:mid-tx');
+          expect(h.compactSessionToolResultsBestEffort).not.toHaveBeenCalled();
+        } else {
+          await expect(call).resolves.toEqual(['worker-session-1', 'worker-session-2']);
+          if (phase === 'during-drain') {
+            await drainEntered;
+            allowed = false;
+            releaseDrain?.();
+          }
+          await Promise.all(compactions);
+        }
+        const rows = await client.query<{ id: string; content: string }>('SELECT id, content FROM messages ORDER BY id');
+        const [{ count }] = await client.query<{ count: number }>('SELECT COUNT(*) AS count FROM message_updates');
+        if (phase === 'authorized') {
+          expect(count).toBe(2);
+          expect(rows.every(row => JSON.parse(row.content).type === 'tool_result_compacted')).toBe(true);
+        } else {
+          expect(count).toBe(0);
+          expect(rows).toEqual([
+            { id: 'm1', content: 'ORIGINAL' },
+            { id: 'm2', content: 'ORIGINAL' },
+          ]);
+        }
+      } finally {
+        h.compactSessionToolResultsBestEffort.mockImplementation(async () => undefined);
+        clearCurrentDbClient(client);
+        currentClient = null;
+        db.close();
+        rawDb = null;
+      }
+    }
+  });
+
+  it.each(['team', 'stranded'] as const)('suppresses %s archive cleanup and broadcast when account owner switches mid-tx', async action => {
+    const store = await import('../orcaTeamStore.js');
+    const first = createTestDbClient();
+    setCurrentDbClient(first, 'owner-a');
+    await seedOrcaWorkers(first);
+    if (action === 'stranded') await first.exec('UPDATE orca_teams SET status = ?', ['completed']);
+    const firstRaw = rawDb!;
+    const second = createTestDbClient();
+    await seedOrcaWorkers(second);
+    const originalTx = first.tx;
+    first.tx = (async (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) => {
+      preSend?.();
+      const ids = await originalTx(name, args, transferList);
+      setCurrentDbClient(second, 'owner-b');
+      return ids;
+    }) as DbClient['tx'];
+    try {
+      const result = action === 'team'
+        ? store.archiveWorkersByTeam('team-1', undefined, () => {})
+        : store.reconcileInactiveTeamWorkersForLead('lead-session-1', undefined, () => {});
+      await expect(result).rejects.toThrow('Session owner changed');
+      expect(await first.queryOne('SELECT status FROM sessions WHERE id = ?', ['worker-session-1'])).toEqual({ status: 'archived' });
+      expect(await second.queryOne('SELECT status FROM sessions WHERE id = ?', ['worker-session-1'])).toEqual({ status: 'active' });
+      expect(h.runtimeCleanup).not.toHaveBeenCalled();
+      expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+      expect(h.notifyAgentIslandSessionPatch).not.toHaveBeenCalled();
+      expect(h.compactSessionToolResultsBestEffort).not.toHaveBeenCalled();
+    } finally {
+      firstRaw.close();
+    }
   });
 
   it('rolls back the original focus when a lead loses the target team', async () => {
@@ -555,6 +740,45 @@ describe('orcaTeamStore', () => {
       client,
       sessionId: 'worker-session-1',
     });
+  });
+
+  it('lists active and archived workers for a team while excluding deleted sessions and keeping listWorkersByLead active-only', async () => {
+    const { listWorkersByLead, listWorkersByTeamIncludingArchived } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+
+    await seedOrcaWorkers(client);
+    const now = Date.now();
+    await client.exec(
+      'INSERT INTO sessions (id, title, agent_kind, orca_role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ['worker-session-3', 'Worker 3', 'claude-code', 'worker', 'deleted', now, now],
+    );
+    await client.exec(
+      'INSERT INTO orca_workers (id, team_id, session_id, status, label, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ['worker-3', 'team-1', 'worker-session-3', 'done', 'eval-3', now, now],
+    );
+    await client.exec('UPDATE sessions SET status = ? WHERE id = ?', ['archived', 'worker-session-1']);
+    await client.exec('UPDATE orca_workers SET status = ?, label = ? WHERE id = ?', ['done', 'eval-1', 'worker-1']);
+    await client.exec('UPDATE orca_workers SET label = ? WHERE id = ?', ['eval-2', 'worker-2']);
+
+    const activeOnly = await listWorkersByLead('lead-session-1');
+    expect(activeOnly.map((w) => w.id)).toEqual(['worker-2']);
+    expect(activeOnly[0]?.archived).toBeUndefined();
+
+    const withArchived = await listWorkersByTeamIncludingArchived('team-1');
+    expect(withArchived.map((w) => ({ id: w.id, archived: w.archived ?? false }))).toEqual(
+      expect.arrayContaining([
+        { id: 'worker-1', archived: true },
+        { id: 'worker-2', archived: false },
+      ]),
+    );
+    expect(withArchived).toHaveLength(2);
+    expect(withArchived.some((w) => w.id === 'worker-3')).toBe(false);
+
+    await client.exec('UPDATE orca_teams SET status = ? WHERE id = ?', ['completed', 'team-1']);
+    expect(await listWorkersByLead('lead-session-1')).toEqual([]);
+    const endedTeamWorkers = await listWorkersByTeamIncludingArchived('team-1');
+    expect(endedTeamWorkers).toHaveLength(2);
   });
 
   it('cleans archived worker runtime state before releasing route locks and broadcasting', async () => {

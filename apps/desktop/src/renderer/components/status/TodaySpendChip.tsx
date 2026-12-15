@@ -178,6 +178,7 @@ import { computeWeightedQuotaPool, quotaPoolWindowsFromCodexBucket, type Weighte
 import { QUOTA_TEXT_COLOR_CLASSES } from './QuotaBar';
 import { MixedBalanceHeader, mixedBalanceSections, mixedBalanceSegments } from './MixedBalanceCard';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
+import { creditsBackupOf, creditsBackupText } from '@/features/model-groups/creditsBackup';
 import {
   sessionAccountCodexPayload,
   sessionAccountDisplay,
@@ -1088,6 +1089,11 @@ export function TodaySpendChip({
             : modelId,
         )
       : localAccountUsage;
+  const localCodexTaskAccount = isCodexOauth && !isAnyRemoteSession && sessionAccount?.state === 'bound'
+    && (sessionAccount.account.status === 'ready' || sessionAccount.account.status === 'limited')
+    ? sessionAccount.account : null;
+  const taskCredits = creditsBackupOf(localCodexTaskAccount);
+  const taskCreditsSnapshot = localCodexTaskAccount?.usage?.codex?.credits;
   const codexQuotaGroupKey = usesCodexQuotaForm ? codexScopedQuotaGroupKey([codexLimitBucketKey(accountUsage)]) : null;
   const {
     snapshot: codexRateLimits,
@@ -1610,6 +1616,8 @@ export function TodaySpendChip({
   const rollupB = useQuotaResetRollup(windowSlotB);
   const rollupC = useQuotaResetRollup(windowSlotC);
   const segmentElsRef = React.useRef<Record<string, HTMLSpanElement | null>>({});
+  const creditsWindow = taskCredits ? chipWindows.findIndex((window) => !window.resetPending && window.remainingPercent === 0) : -1;
+  const taskCreditsLabel = taskCredits && creditsWindow !== -1 ? creditsBackupText(taskCredits, 0, t, formatterLocale) : null;
   const windowSegments: React.ReactNode[] = chipWindows.map((window, index) => {
     if (window.resetPending) {
       return (
@@ -1638,7 +1646,9 @@ export function TodaySpendChip({
       >
         {interpolateRemaining(
           text,
-          window.level !== 'normal' ? <span className={QUOTA_TEXT_COLOR_CLASSES[window.level]}>{remaining}</span> : remaining,
+          taskCreditsLabel && window.remainingPercent === 0
+            ? <span className={QUOTA_TEXT_COLOR_CLASSES.warn}>{index === creditsWindow ? taskCreditsLabel : remaining}</span>
+            : window.level !== 'normal' ? <span className={QUOTA_TEXT_COLOR_CLASSES[window.level]}>{remaining}</span> : remaining,
         )}
       </span>
     );
@@ -1882,7 +1892,7 @@ export function TodaySpendChip({
         ? buildOpenCodeGoUsageCard(providerAccountSnapshot?.kind === 'opencode-go-quota' ? providerAccountSnapshot : null, t)
         : usesCodexQuotaForm
         ? buildCodexUsageCard(
-            accountUsage,
+            accountUsage && taskCreditsSnapshot ? { ...accountUsage, credits: taskCreditsSnapshot } : accountUsage,
             !isAnyRemoteSession && codexRateLimits?.rateLimitResetCredits ? null : codexResetSummary,
             t,
             windowLabelNowMs,
@@ -2019,7 +2029,14 @@ export function TodaySpendChip({
   }
 
   if (mixed) {
-    labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t, windowLabelNowMs), ...(sessionSegment ? [sessionSegment] : [])]);
+    const segments = mixedBalanceSegments(mixed, t, windowLabelNowMs);
+    if (taskCreditsLabel) {
+      const credits = <span key="current-credits" className={QUOTA_TEXT_COLOR_CLASSES.warn}>{taskCreditsLabel}</span>;
+      if (mixed.left === 0) segments[0] = credits;
+      else segments.push(credits);
+    }
+    if (sessionSegment) segments.push(sessionSegment);
+    labelNode = renderSegmentedLabel(segments);
     account = account.windows.length > 0 || account.identity
       ? { ...account, title: t('modelGroups.balance.current') }
       : { windows: [] };

@@ -1,6 +1,8 @@
 import type { Schedule, ScheduleRun, ScheduleClosureFailure, ListFilter } from '../types.js';
 import type { TransientPrecheckOutageState } from '../precheck-transient.js';
 
+export type InterruptedRunClaim = ScheduleRun & { standaloneSessionId?: string };
+
 export interface ScheduleStorage {
   withReplanRequestLimit?<T>(scheduleId: string, limit: number, work: () => Promise<T>): Promise<T>;
   list(filter?: ListFilter): Promise<Schedule[]>;
@@ -18,11 +20,7 @@ export interface ScheduleStorage {
   listRuns(scheduleId: string, limit?: number): Promise<ScheduleRun[]>;
   getRun(id: string): Promise<ScheduleRun | null>;
   markRunRead(runId: string): Promise<string | null>;
-  claimInterruptedRun?(
-    sessionId: string,
-    heartbeatAt: number,
-    expectedRunId?: string,
-  ): Promise<ScheduleRun | null>;
+  claimInterruptedRun?(sessionId: string, heartbeatAt: number, expectedRunId?: string): Promise<InterruptedRunClaim | null>;
   deleteRun(id: string, options?: { excludeBotSchedules?: boolean }): Promise<ScheduleRun | null>;
 
   markRunningAsInterrupted(

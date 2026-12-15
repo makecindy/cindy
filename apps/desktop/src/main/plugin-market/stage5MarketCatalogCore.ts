@@ -14,22 +14,25 @@ export interface MarketScope {
 export interface MarketAuthority {
   scope(): MarketScope;
   assertCurrent(): void;
+  assertReply?(): void;
   refresh?(check: () => void): Promise<boolean>;
 }
 
 export function captureMarketOperation(authority: MarketAuthority) {
   const original = { ...authority.scope() };
-  const check = () => {
-    authority.assertCurrent();
+  const verify = (delivery: boolean) => {
+    if (delivery && authority.assertReply) authority.assertReply();
+    else authority.assertCurrent();
     const now = authority.scope();
-    if (now.owner !== original.owner || now.holdGeneration !== original.holdGeneration ||
+    if (now.owner !== original.owner || (!delivery && now.holdGeneration !== original.holdGeneration) ||
         now.realm !== original.realm || now.serverRoot !== original.serverRoot ||
         now.document !== original.document || now.revision !== original.revision) {
       throwIpcError('PRECONDITION_FAILED', 'The Plugin market context changed');
     }
   };
+  const check = () => verify(false);
   check();
-  return { original, check, refresh: authority.refresh };
+  return { original, check, reply: authority.assertReply ? () => verify(true) : undefined, refresh: authority.refresh };
 }
 
 const operations = new AsyncLocalStorage<ReturnType<typeof captureMarketOperation>>();
@@ -39,7 +42,7 @@ export async function runMarketOperation<T>(authority: MarketAuthority, run: () 
   const operation = captureMarketOperation(authority);
   return operations.run(operation, async () => {
     try { return await run(); }
-    finally { operation.check(); }
+    finally { (operation.reply ?? operation.check)(); }
   });
 }
 
