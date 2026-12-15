@@ -6,6 +6,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import type { WorkerMemberDraft } from './workerFormDraft';
+import type { TeamRoleSettings } from './workerTeamRoleSettings';
 import type { WorkerTeamDraft } from './workerTeamDraft';
 
 export interface WorkerTeamDraftScope {
@@ -25,6 +26,8 @@ export interface ParkedFavoriteDraft extends FavoriteDraftBaseline {
 
 export interface WorkerTeamDraftMemory {
   draft?: WorkerTeamDraft;
+  roleSettings?: TeamRoleSettings;
+  roleSettingsLeadId?: string;
   confirmedDraft?: WorkerTeamDraft;
   unsavedDraft?: readonly WorkerMemberDraft[];
   favoriteDrafts?: ReadonlyMap<string, ParkedFavoriteDraft>;
@@ -91,6 +94,18 @@ export function readWorkerTeamDraftMemory(scope: WorkerTeamDraftScope): WorkerTe
 
 export function clearWorkerTeamDraftMemory(scope: WorkerTeamDraftScope | null): void {
   if (scope && isDataOwnerGenerationCurrent(scope.owner) && entries.delete(scope.key)) notify();
+}
+
+export function clearArchivedWorkerTeamDraftMemory(owner: DataOwnerGeneration, leadId: string): void {
+  if (!isDataOwnerGenerationCurrent(owner)) return;
+  const scope = workerTeamDraftScope(owner, leadId);
+  let changed = scope ? entries.delete(scope.key) : false;
+  for (const [key, memory] of entries) {
+    if (memory.roleSettingsLeadId !== leadId) continue;
+    entries.delete(key);
+    changed = true;
+  }
+  if (changed) notify();
 }
 
 function updateStoredDraft(scope: WorkerTeamDraftScope, action: (previous: WorkerTeamDraftMemory) => WorkerTeamDraftMemory): void {
