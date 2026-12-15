@@ -281,6 +281,9 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
   const maskAttribution = parseMaskAttribution(record.maskAttribution);
   const process = (authorKind === 'bot' || Boolean(maskAttribution)) && record.deleted !== true
     ? parseBotGroupProcessRef(record.process) : null;
+  const modeChange = kind === 'notice' && authorKind === 'system' && record.deleted !== true
+    && (record.threadRootId === undefined || record.threadRootId === null) ? recordOf(record.chatModeChange) : null;
+  const actorName = text(modeChange?.actorName, MAX_NAME)?.trim();
   const runtimeFailureReason = kind === 'notice' && authorKind === 'system'
     ? readBotGroupRuntimeFailureReason(record.runtimeFailureCode, record.runtimeFailureReason) : undefined;
   const runtimeFailureDiagnostic = kind === 'notice' && authorKind === 'system' && isBotGroupRuntimeFailureCode(record.runtimeFailureCode)
@@ -299,6 +302,8 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     authorBotId: optionalId(record.authorBotId),
     authorName: text(record.authorName, MAX_NAME) ?? '',
     ...(title ? { title } : {}),
+    ...(modeChange?.chatMode === 'standard' || modeChange?.chatMode === 'topic'
+      ? { chatModeChange: { chatMode: modeChange.chatMode, ...(actorName ? { actorName } : {}) } } : {}),
     ...(record.entryMode === 'standard' || record.entryMode === 'topic' ? { entryMode: record.entryMode } : {}),
     ...(record.locked === true ? { locked: true as const } : {}),
     ...(record.canLock === true ? { canLock: true as const } : {}),

@@ -3,7 +3,7 @@ import { groupExecutionVisualFixture } from '@/debug/groupExecutionVisualFixture
 import { getRemoteResource } from '@/device-link/remoteResources';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import { botGroupComposerPlanState, botGroupPlanStepState, chatGroupMembership, openBotGroupPlan } from '@cindy/maker-shared/botGroupPresentation';
-import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
+import { canStopBotGroupSpeaker, resolveBotGroupTimelineEntryModes } from '@cindy/maker-shared/botGroupChat';
 import {
   botGroupChatDataFromResource,
   botGroupErrorCode,
@@ -89,6 +89,38 @@ describe('parseBotGroupChatData', () => {
       kind: 'notice', authorKind: 'system', authorName: 'Bot', content: '', createdAt: 1,
       runtimeFailureCode: code, runtimeFailureReason: reason }] }))!;
     expect(parsed.messages[0].runtimeFailureReason).toBe(expected);
+  });
+
+  it.each([BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE])(
+    'keeps mode boundaries and the historical topic segment in %s', primitive => {
+      const notice = { kind: 'notice', authorKind: 'system', threadRootId: null, createdAt: 1, content: 'Fallback' };
+      const post = { kind: 'message', authorKind: 'user', createdAt: 2, content: 'Text' };
+      const data = chatData({ serverBacked: true, chatMode: 'standard', messages: [
+        { ...post, id: 'before', sequence: 1 },
+        { ...notice, id: 'open', sequence: 2, chatModeChange: { chatMode: 'topic', actorName: ' Ada ', extra: true } },
+        { ...post, id: 'during', sequence: 3 },
+        { ...post, id: 'explicit', sequence: 4, entryMode: 'standard' },
+        { ...notice, id: 'close', sequence: 5, chatModeChange: { chatMode: 'standard', actorName: ' ' } },
+        { ...post, id: 'after', sequence: 6 },
+      ] });
+      const parsed = botGroupChatDataFromResource({ blocks: [{ id: 'chat', primitive, fallbackMarkdown: '', data }] })!;
+      expect(parsed.messages[1].chatModeChange).toEqual({ chatMode: 'topic', actorName: 'Ada' });
+      expect(parsed.messages[4].chatModeChange).toEqual({ chatMode: 'standard' });
+      const modes = resolveBotGroupTimelineEntryModes(parsed.messages, { roomChatMode: parsed.chatMode });
+      expect(['before', 'during', 'explicit', 'after'].map(id => modes.get(id))).toEqual(['standard', 'topic', 'standard', 'standard']);
+    });
+
+  it('only accepts mode changes from live top-level system notices and bounds the name', () => {
+    const notice = { kind: 'notice', authorKind: 'system', content: 'Fallback', createdAt: 1, chatModeChange: { chatMode: 'topic' } };
+    const messages = [
+      { kind: 'message' }, { authorKind: 'user' }, { authorKind: 'bot' }, { deleted: true }, { threadRootId: 'root' },
+      { chatModeChange: [] }, { chatModeChange: { chatMode: 'other' } }, { chatModeChange: null },
+      { chatModeChange: { chatMode: 'topic', actorName: 'a'.repeat(513) } },
+    ].map((part, i) => ({ ...notice, ...part, id: String(i), sequence: i + 1 }));
+    const parsed = parseBotGroupChatData(chatData({ messages }))!;
+    expect(parsed.messages).toHaveLength(messages.length);
+    expect(parsed.messages.slice(0, -1).every(message => !message.chatModeChange)).toBe(true);
+    expect(parsed.messages.at(-1)?.chatModeChange).toEqual({ chatMode: 'topic' });
   });
 
   it('keeps the live task card a computer sends on a teammate message, and only there', () => {
