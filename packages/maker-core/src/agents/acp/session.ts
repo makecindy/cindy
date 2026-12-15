@@ -2608,6 +2608,14 @@ export class AcpSession {
         signals: acpCindyErrorSignals(classified),
       };
     }
+    if (error instanceof AcpRpcError && error.method === 'session/prompt'
+      && /\brequest inline media budget exceeded\b/i.test(error.peerMessage ?? '')) {
+      return {
+        error: error.message,
+        reason: 'acp-request-failed',
+        signals: { sdkError: 'invalid_request', usageLimit: false },
+      };
+    }
     return { error: error instanceof Error ? error.message : String(error), reason: 'acp-request-failed' };
   }
 
