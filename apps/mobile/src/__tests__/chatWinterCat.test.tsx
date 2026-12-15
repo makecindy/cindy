@@ -6,7 +6,13 @@ import type { ComponentProps } from 'react';
 import { ChatWinterCat, type ChatWinterCatHandle } from '@/session/ChatWinterCat';
 
 const mock = vi.hoisted(() => ({ animating: true }));
-vi.mock('react-native-reanimated', () => ({}));
+vi.mock('react-native-reanimated', () => ({
+  default: { View: ({ children }: { children: ReactNode }) => children },
+  useAnimatedStyle: () => ({}),
+  cancelAnimation: vi.fn(),
+  withTiming: (value: number) => value,
+  Easing: { bezier: vi.fn() },
+}));
 vi.mock('react-native-worklets', () => ({}));
 vi.mock('@/platform/gestureHandler', () => ({}));
 vi.mock('expo-router', () => ({ useIsFocused: () => true }));
@@ -63,7 +69,10 @@ it('lets head snow settle before back snow and wakes toward either side of the a
   const root = createRoot(container);
   const ref = createRef<ChatWinterCatHandle>();
   const anchor = createRef() as ComponentProps<typeof ChatWinterCat>['anchor'];
-  const render = () => act(() => root.render(createElement(ChatWinterCat, { ref, anchor })));
+  const pose = {
+    doze: { value: 0 }, carryX: { value: 0 }, carryY: { value: 0 }, carryTilt: { value: 0 },
+  } as ComponentProps<typeof ChatWinterCat>['pose'];
+  const render = () => act(() => root.render(createElement(ChatWinterCat, { ref, anchor, pose })));
   const status = () => container.querySelector('output')!.textContent!.split(' ');
 
   try {
@@ -84,7 +93,7 @@ it('lets head snow settle before back snow and wakes toward either side of the a
     act(() => ref.current!.lookAtCaret({ x: 290, y: 358 }, true));
     expect(Number(status()[1])).toBeGreaterThan(0);
 
-    act(() => ref.current!.pet({ x: 20, y: 22 }));
+    act(() => ref.current!.pet({ x: 37, y: 42 }));
     expect(status()[0]).toBe('smile');
 
     mock.animating = false;

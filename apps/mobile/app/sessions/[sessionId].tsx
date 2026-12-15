@@ -736,7 +736,7 @@ import {
   resolveMobileComposerVoiceButtonPlacement,
 } from '@/session/MobileComposerInputRow';
 import { ChatSnowcap, ChatSnowfall } from '@/session/ChatSnow';
-import { ChatWinterCat, useChatWinterCatTap, useChatWinterCatVisible, type ChatWinterCatHandle } from '@/session/ChatWinterCat';
+import { ChatWinterCat, useChatWinterCatGestures, useChatWinterCatVisible, type ChatWinterCatHandle } from '@/session/ChatWinterCat';
 import { ComposerFrame, nativeComposerFrameAvailable } from '@/session/ComposerFrame';
 import { VoiceRecordingPillContent, useMobileVoiceRecordingTimer } from '@/session/VoiceRecordingPill';
 import { VoicePillWidthFrame } from '@/session/voicePillWidthMotion';
@@ -2204,7 +2204,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerInputRef = useRef<ComposerRichInputHandle | null>(null);
   const winterCatRef = useRef<ChatWinterCatHandle>(null);
   const winterCatVisible = useChatWinterCatVisible();
-  const winterCatTap = useChatWinterCatTap(winterCatVisible, winterCatRef);
+  const winterCatGestures = useChatWinterCatGestures(winterCatVisible, winterCatRef);
   const voiceControllerSessionRef = useRef<MobileVoiceControllerSession | null>(null);
   const voiceDictionaryLearningTrackerRef = useRef<MobileVoiceDictionaryLearningTracker | null>(null);
   const sendLatestRef = useRef<
@@ -3368,8 +3368,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       && router.canGoBack() ? deferredGoBackOneLevel : undefined,
   });
   const sessionScreenGesture = useMemo(
-    () => Gesture.Simultaneous(sessionListDrawerPullGesture, winterCatTap.gesture),
-    [sessionListDrawerPullGesture, winterCatTap.gesture],
+    () => Gesture.Simultaneous(sessionListDrawerPullGesture, winterCatGestures.gesture),
+    [sessionListDrawerPullGesture, winterCatGestures.gesture],
   );
   const [answerGestureLock, setAnswerGestureLock] = useState(false);
   const stackGestureEnabled = drawerAllowsStackGesture && !answerGestureLock;
@@ -14603,7 +14603,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 sessionId={sessionId}
                 composerInputRef={composerInputRef}
                 winterCatRef={winterCatRef}
-                winterCatAnchor={winterCatTap.anchor}
+                winterCatGestures={winterCatGestures}
                 winterCatVisible={winterCatVisible}
                 canUseComposer={canUseComposer}
                 canStopComposer={canStopComposer}
@@ -15524,7 +15524,7 @@ interface SessionComposerInputProps {
   sessionId: string;
   composerInputRef: RefObject<ComposerRichInputHandle | null>;
   winterCatRef: RefObject<ChatWinterCatHandle | null>;
-  winterCatAnchor: React.ComponentProps<typeof ChatWinterCat>['anchor'];
+  winterCatGestures: ReturnType<typeof useChatWinterCatGestures>;
   winterCatVisible: boolean;
   canUseComposer: boolean;
   canStopComposer: boolean;
@@ -15573,7 +15573,7 @@ function SessionComposerInput({
   dictationBlockedByVoiceCall = false,
   promptRecommendation,
   onDismissPromptRecommendation,
-  source, sessionId, composerInputRef, winterCatRef, winterCatAnchor, winterCatVisible, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
+  source, sessionId, composerInputRef, winterCatRef, winterCatGestures, winterCatVisible, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
   onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkAction, onHoldToTalkActiveChange,
 }: SessionComposerInputProps) {
@@ -15977,7 +15977,8 @@ function SessionComposerInput({
                     ) : null}
                   </View>
                 ) : null}
-                {showWinterCat && <ChatWinterCat key={sessionId} ref={winterCatRef} anchor={winterCatAnchor} />}
+                {showWinterCat && <ChatWinterCat key={sessionId} ref={winterCatRef} anchor={winterCatGestures.anchor}
+                  pose={winterCatGestures.motion} listening={voiceIsListening} />}
                 <View style={split ? styles.composerSplitRow : styles.composerScrollFrame}>
                   {!composerCardActive && controls.detachedAttachment ? (
                     <ComposerFrame
@@ -16096,7 +16097,8 @@ function SessionComposerInput({
                       />
                     </View>
                   </ComposerFrame>
-                  <ChatSnowcap inset={split && !composerCardActive && controls.detachedAttachment ? composerDock.pillHeight + spacing.sm : 0} />
+                  <ChatSnowcap inset={split && !composerCardActive && controls.detachedAttachment ? composerDock.pillHeight + spacing.sm : 0}
+                    opacity={showWinterCat ? winterCatGestures.rimOpacity : undefined} />
                 </View>
               </Reanimated.View>
     </>

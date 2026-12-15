@@ -2,7 +2,10 @@ import { useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentRef, type Ref, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Animated, Easing, Platform, StyleSheet, View } from 'react-native';
-import { getRelativeCoords, useAnimatedRef, type AnimatedRef } from 'react-native-reanimated';
+import Reanimated, {
+  cancelAnimation, Easing as MotionEasing, getRelativeCoords, useAnimatedRef, useAnimatedStyle,
+  useSharedValue, withSpring, withTiming, type AnimatedRef, type SharedValue,
+} from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { Gesture } from '@/platform/gestureHandler';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
@@ -10,7 +13,9 @@ import { useTheme } from '@/theme';
 import { useChatSnowActive } from '@/theme/chatSnowPreference';
 import {
   ChatWinterCatArt,
+  hitsWinterCatChest,
   hitsWinterCatFace,
+  winterCatFacePoint,
   winterCatPerchHeight,
   winterCatSize,
   type WinterCatExpression,
@@ -21,6 +26,9 @@ type Point = { x: number; y: number };
 export type ChatWinterCatHandle = {
   lookAtCaret: (point: Point, typing: boolean) => void;
   pet: (face?: Point) => void;
+  brush: () => void;
+  wake: () => void;
+  listen: () => void;
 };
 
 const center: WinterCatGaze = { x: 0, y: 0, turn: 0 };
@@ -30,41 +38,143 @@ const time = (value: Animated.Value, toValue: number, duration: number, easing =
 export function useChatWinterCatVisible() {
   const snow = useChatSnowActive();
   const focused = useIsFocused();
-  return Platform.OS === 'ios' && !Platform.isPad && snow && focused;
+  return Platform.OS === 'ios' && snow && focused;
 }
 
 type WinterCatAnchor = AnimatedRef<ComponentRef<typeof View>>;
 
-export function useChatWinterCatTap(visible: boolean, ref: RefObject<ChatWinterCatHandle | null>) {
+type WinterCatMotion = {
+  doze: SharedValue<number>;
+  carryX: SharedValue<number>;
+  carryY: SharedValue<number>;
+  carryTilt: SharedValue<number>;
+};
+
+export function useChatWinterCatGestures(visible: boolean, ref: RefObject<ChatWinterCatHandle | null>) {
   const anchor = useAnimatedRef<ComponentRef<typeof View>>();
   const enabled = useLoopingAnimation(visible);
+  const doze = useSharedValue(0);
+  const carryX = useSharedValue(0);
+  const carryY = useSharedValue(0);
+  const carryTilt = useSharedValue(0);
+  const rimOpacity = useSharedValue(1);
+  const holding = useSharedValue(false);
+  const dragging = useSharedValue(false);
+  const sweeping = useSharedValue(false);
+  const resetRim = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pet = useCallback((face: Point) => ref.current?.pet(face), [ref]);
-  const gesture = useMemo(() => Gesture.Tap()
-    .enabled(enabled)
-    .maxDuration(420)
-    .maxDistance(6)
-    .cancelsTouchesInView(true)
-    .onTouchesDown(({ allTouches }, manager) => {
-      const [touch] = allTouches;
-      const face = touch && getRelativeCoords(anchor, touch.absoluteX, touch.absoluteY);
-      if (allTouches.length !== 1 || !face || !hitsWinterCatFace(face.x, face.y)) manager.fail();
-    })
-    .onEnd(({ absoluteX, absoluteY }, success) => {
-      if (!success) return;
-      const face = getRelativeCoords(anchor, absoluteX, absoluteY);
-      if (face) scheduleOnRN(pet, face);
-    }), [anchor, enabled, pet]);
-  return { anchor, gesture };
+  const wake = useCallback(() => ref.current?.wake(), [ref]);
+  const brush = useCallback(() => {
+    ref.current?.brush();
+    clearTimeout(resetRim.current);
+    resetRim.current = setTimeout(() => { rimOpacity.value = withTiming(1, { duration: 950 }); }, 2_000);
+  }, [ref, rimOpacity]);
+
+  useEffect(() => () => {
+    clearTimeout(resetRim.current);
+    rimOpacity.value = 1;
+    holding.value = dragging.value = sweeping.value = false;
+    carryX.value = carryY.value = carryTilt.value = 0;
+  }, [enabled, carryTilt, carryX, carryY, dragging, holding, rimOpacity, sweeping]);
+
+  const gesture = useMemo(() => {
+    const tap = Gesture.Tap().enabled(enabled).maxDuration(300).maxDistance(6).cancelsTouchesInView(true)
+      .onTouchesDown(({ allTouches }, manager) => {
+        const [touch] = allTouches;
+        const point = touch && getRelativeCoords(anchor, touch.absoluteX, touch.absoluteY);
+        if (allTouches.length !== 1 || !point || holding.value) {
+          manager.fail();
+          return;
+        }
+        const face = winterCatFacePoint(point.x - carryX.value, point.y - carryY.value, doze.value);
+        if (!hitsWinterCatFace(face.x, face.y)) manager.fail();
+      })
+      .onEnd(({ absoluteX, absoluteY }, success) => {
+        if (!success) return;
+        const p = getRelativeCoords(anchor, absoluteX, absoluteY);
+        if (p) scheduleOnRN(pet, winterCatFacePoint(p.x, p.y, doze.value));
+      });
+
+    const carry = Gesture.Pan().enabled(enabled).maxPointers(1).activateAfterLongPress(360)
+      .cancelsTouchesInView(true)
+      .onTouchesDown(({ allTouches }, manager) => {
+        const [touch] = allTouches;
+        const p = touch && getRelativeCoords(anchor, touch.absoluteX, touch.absoluteY);
+        if (allTouches.length !== 1 || !p || holding.value) {
+          manager.fail();
+          return;
+        }
+        const face = winterCatFacePoint(p.x - carryX.value, p.y - carryY.value, doze.value);
+        if (!hitsWinterCatFace(face.x, face.y) && !hitsWinterCatChest(p.x, p.y)) manager.fail();
+      })
+      .onStart(() => {
+        holding.value = dragging.value = true;
+        carryY.value = withTiming(-10, { duration: 150 });
+        scheduleOnRN(wake);
+      })
+      .onUpdate(({ translationX, translationY }) => {
+        carryX.value = Math.max(-124, Math.min(124, translationX));
+        carryY.value = Math.max(-166, Math.min(7, translationY - 10));
+        carryTilt.value = Math.max(-18, Math.min(18, translationX / 6));
+      })
+      .onEnd(({ velocityX, velocityY }) => {
+        const spring = { damping: 17, stiffness: 132, mass: 0.8, overshootClamping: true };
+        carryX.value = withSpring(0, { ...spring, velocity: Math.max(-280, Math.min(280, velocityX)) });
+        carryY.value = withSpring(0, { ...spring, velocity: Math.max(-380, Math.min(380, velocityY)) });
+        carryTilt.value = withSpring(0, spring, () => { holding.value = false; });
+      })
+      .onFinalize((_event, success) => {
+        if (!success && dragging.value) {
+          holding.value = false;
+          carryX.value = withTiming(0, { duration: 170 });
+          carryY.value = withTiming(0, { duration: 170 });
+          carryTilt.value = withTiming(0, { duration: 170 });
+        }
+        dragging.value = false;
+      });
+
+    const sweep = Gesture.Pan().enabled(enabled).maxPointers(1)
+      .activeOffsetX([-17, 17]).failOffsetY([-8, 8]).cancelsTouchesInView(true)
+      .onTouchesDown(({ allTouches }, manager) => {
+        const [touch] = allTouches;
+        const p = touch && getRelativeCoords(anchor, touch.absoluteX, touch.absoluteY);
+        if (allTouches.length !== 1 || !p || p.y < winterCatPerchHeight - 14 || p.y > winterCatPerchHeight - 1
+          || Math.abs(p.x - winterCatSize.width / 2) > 138 || p.x >= -7 && p.x <= winterCatSize.width + 7) {
+          manager.fail();
+        }
+      })
+      .onStart(() => { sweeping.value = true; })
+      .onUpdate(({ translationX }) => {
+        rimOpacity.value = Math.max(0, 1 - (Math.abs(translationX) - 17) / 48);
+      })
+      .onEnd(() => {
+        rimOpacity.value = withTiming(0, { duration: 140 });
+        scheduleOnRN(brush);
+      })
+      .onFinalize((_event, success) => {
+        if (!success && sweeping.value) rimOpacity.value = withTiming(1, { duration: 220 });
+        sweeping.value = false;
+      });
+
+    return Gesture.Race(tap, carry, sweep);
+  }, [anchor, brush, carryTilt, carryX, carryY, doze, dragging, enabled, holding, pet, rimOpacity, sweeping, wake]);
+  const motion = useMemo(() => ({ doze, carryX, carryY, carryTilt }), [doze, carryX, carryY, carryTilt]);
+  return { anchor, gesture, motion, rimOpacity };
 }
 
-export function ChatWinterCat({ ref, anchor }: { ref: Ref<ChatWinterCatHandle>; anchor: WinterCatAnchor }) {
+export function ChatWinterCat({ ref, anchor, pose, listening }: {
+  ref: Ref<ChatWinterCatHandle>; anchor: WinterCatAnchor; pose: WinterCatMotion; listening?: boolean;
+}) {
   const { t } = useTranslation();
   const { mode } = useTheme();
   const animating = useLoopingAnimation();
+  const { doze, carryX, carryY, carryTilt } = pose;
+  const carry = useAnimatedStyle(() => ({ transform: [
+    { translateX: carryX.value }, { translateY: carryY.value }, { rotate: `${carryTilt.value}deg` },
+  ] }));
   const [eyes, setEyes] = useState<WinterCatExpression>('open');
   const [gaze, setGaze] = useState(center);
   const [motion] = useState(() => ({
-    doze: new Animated.Value(0),
     headSnow: new Animated.Value(0),
     headSnowSize: new Animated.Value(0),
     backSnow: new Animated.Value(0),
@@ -82,6 +192,9 @@ export function ChatWinterCat({ ref, anchor }: { ref: Ref<ChatWinterCatHandle>; 
   useImperativeHandle(ref, () => ({
     lookAtCaret: (point, typing) => interaction.current?.lookAtCaret(point, typing),
     pet: (face) => interaction.current?.pet(face),
+    brush: () => interaction.current?.brush(),
+    wake: () => interaction.current?.wake(),
+    listen: () => interaction.current?.listen(),
   }), []);
 
   useEffect(() => {
@@ -118,7 +231,7 @@ export function ChatWinterCat({ ref, anchor }: { ref: Ref<ChatWinterCatHandle>; 
 
     function fallAsleep() {
       showEyes('asleep');
-      time(motion.doze, 1, 2_700, Easing.bezier(0.38, 0, 0.24, 1)).start();
+      doze.value = withTiming(1, { duration: 2_700, easing: MotionEasing.bezier(0.38, 0, 0.24, 1) });
       sleepingMotion = Animated.parallel([
         Animated.loop(Animated.sequence([time(motion.breath, 1, 1_800), time(motion.breath, 0, 1_800)])),
         Animated.loop(Animated.sequence([
@@ -152,7 +265,7 @@ export function ChatWinterCat({ ref, anchor }: { ref: Ref<ChatWinterCatHandle>; 
       if (resting === 'asleep') {
         sleepingMotion?.stop();
         time(motion.breath, 0, 260).start();
-        time(motion.doze, 0, 320).start();
+        doze.value = withTiming(0, { duration: 320 });
         motion.stretch.setValue(0);
         time(motion.stretch, 1, 1_120, Easing.bezier(0.2, 0.8, 0.3, 1)).start();
         Animated.sequence([time(motion.tailSway, 8, 440), time(motion.tailSway, -3, 350), time(motion.tailSway, 0, 330)]).start();
@@ -165,8 +278,7 @@ export function ChatWinterCat({ ref, anchor }: { ref: Ref<ChatWinterCatHandle>; 
           time(motion.headSnowSize, 0, 160),
           time(motion.backSnowSize, 0, 160),
         ]).start();
-        motion.powder.setValue(0);
-        time(motion.powder, 1, 970).start();
+        dust();
         Animated.sequence([
           time(motion.shake, -4, 65),
           time(motion.shake, 3, 95),
@@ -178,6 +290,11 @@ export function ChatWinterCat({ ref, anchor }: { ref: Ref<ChatWinterCatHandle>; 
       sleepAfterIdle();
     }
 
+    function dust() {
+      motion.powder.setValue(0);
+      time(motion.powder, 1, 970).start();
+    }
+
     function flick(ear: Animated.Value, direction: number) {
       Animated.sequence([time(ear, direction * 8, 198), time(ear, direction * -2, 211), time(ear, 0, 211)]).start();
     }
@@ -186,8 +303,8 @@ export function ChatWinterCat({ ref, anchor }: { ref: Ref<ChatWinterCatHandle>; 
       const wasAsleep = resting === 'asleep';
       wake();
       if (wasAsleep) return;
-      if (face && face.y < 13) {
-        if (face.x < winterCatSize.width * 0.43) flick(motion.leftEar, -1);
+      if (face && face.y < 25) {
+        if (face.x < 37) flick(motion.leftEar, -1);
         else flick(motion.rightEar, 1);
         return;
       }
@@ -220,11 +337,24 @@ export function ChatWinterCat({ ref, anchor }: { ref: Ref<ChatWinterCatHandle>; 
         });
       },
       pet,
+      wake,
+      brush() {
+        wake();
+        dust();
+        flick(motion.rightEar, 1);
+      },
+      listen() {
+        wake();
+        flick(motion.leftEar, -1);
+        flick(motion.rightEar, 1);
+      },
     };
 
     sleepAfterIdle();
     return () => {
       interaction.current = null;
+      cancelAnimation(doze);
+      doze.value = 0;
       lastPosition += 1;
       clearNap();
       clearTimeout(gazeTimer);
@@ -235,7 +365,11 @@ export function ChatWinterCat({ ref, anchor }: { ref: Ref<ChatWinterCatHandle>; 
         value.setValue(0);
       }
     };
-  }, [anchor, animating, motion]);
+  }, [anchor, animating, doze, motion]);
+
+  useEffect(() => {
+    if (listening && animating) interaction.current?.listen();
+  }, [animating, listening]);
 
   return (
     <View pointerEvents="none" style={styles.perch}>
@@ -250,7 +384,9 @@ export function ChatWinterCat({ ref, anchor }: { ref: Ref<ChatWinterCatHandle>; 
         style={styles.cat}
         testID="session.winterCat"
       >
-        <ChatWinterCatArt mode={mode} gaze={gaze} eyes={eyes} {...motion} />
+        <Reanimated.View style={[StyleSheet.absoluteFill, carry]}>
+          <ChatWinterCatArt mode={mode} gaze={gaze} eyes={eyes} doze={doze} {...motion} />
+        </Reanimated.View>
       </View>
     </View>
   );
