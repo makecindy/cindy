@@ -4235,15 +4235,19 @@ describe('DeviceLinkClient', () => {
           { isAuthorized: () => env.id !== 'dropped' });
       });
       const before = h.client.getReliableSendQueueDepth('dev-b');
+      const start = performance.now();
       const clock = vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow');
-      for (let i = 0; i <= MAX_TRANSPORT_PENDING_MESSAGES; i++) {
-        if (i === 32) await tick();
-        clock.mockReturnValue(1000 + i * 25);
-        subscribe('denied-' + i);
+      try {
+        for (let i = 0; i <= MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+          if (i % 32 === 0) await tick();
+          clock.mockReturnValue(start + (i + 1) * 25);
+          subscribe('denied-' + i);
+        }
+        subscribe('dropped');
+        subscribe('restored');
+      } finally {
+        clock.mockRestore();
       }
-      clock.mockRestore();
-      subscribe('dropped');
-      subscribe('restored');
       await tick();
       expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(before);
       const replies = h.current().sent.filter(env => env.kind === 'invoke-result');

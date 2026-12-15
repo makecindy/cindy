@@ -205,13 +205,6 @@ export type InvokeResultPayload =
       error: { code: DeviceLinkErrorCode | 'IPC_ERROR'; message: string };
     };
 
-export const DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING = '[NOT_CONNECTED] no current Device Link subscription route';
-
-export function isSessionsSubscriptionAccepted(result: unknown): boolean {
-  return result === null || (typeof result === 'object' && !Array.isArray(result)
-    && 'ok' in result && result.ok === true);
-}
-
 export interface PushOwnerStamp {
   dataOwnerId: string | null;
   ownerGeneration: number;

@@ -55,8 +55,6 @@ import {
   PROTOCOL_VERSION,
   MAX_FRAME_BYTES,
   SERVER_CAPABILITY_NOTIFY,
-  DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING,
-  isSessionsSubscriptionAccepted,
   DeviceLinkError,
   DeviceLinkUnsentInvokeError,
   isScopedPeer,
@@ -122,7 +120,7 @@ import { DL_REMOTE_TERMINAL_CHANNEL } from './remoteTerminal.js';
 import { RELAY_AUTH_CHANNEL, relayAuthHandshake } from './selfHostedRelayAuth.js';
 import { DIRECT_LINK_CAPABILITY, DIRECT_LINK_SIGNAL, PROVIDER_SHARE_DIRECT_CAPABILITY, DirectLinkNegotiator, parseDirectSignal,
   type DirectRuntime, type DirectDiagnostic, type DirectDiagnosticReason } from './directNegotiation.js';
-import { MAKER_EVENT_BATCH_CHANNEL } from './topics.js';
+import { DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING, isSessionsSubscriptionAccepted, MAKER_EVENT_BATCH_CHANNEL } from './topics.js';
 import {
   DIRECT_PATH_HIGH_WATER_BYTES,
   DIRECT_PATH_SIGNALING_GRACE_MS,
