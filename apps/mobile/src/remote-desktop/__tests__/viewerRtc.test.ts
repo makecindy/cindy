@@ -9,6 +9,7 @@ function viewer(
   frameCallback = true,
   network: object = net,
   desktop = false,
+  userAgent?: string,
 ) {
   let api: any;
   const messages: any[] = [];
@@ -72,7 +73,13 @@ function viewer(
     net: network,
     config: { desktop },
     iceServers: [],
-    window: { RTCPeerConnection: Peer },
+    window: { RTCPeerConnection: Peer, navigator: { userAgent } },
+    MediaStream: class {
+      tracks: object[] = [];
+      addTrack(track: object) {
+        this.tracks.push(track);
+      }
+    },
     RTCPeerConnection: Peer,
     video,
     image,
@@ -156,6 +163,68 @@ const candidate = {
 };
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+const sharedStreamAnswer = [
+  "v=0",
+  "a=msid-semantic: WMS shared",
+  "m=video 9 UDP/TLS/RTP/SAVPF 96",
+  "a=msid:shared screen",
+  "a=ssrc:22 msid:shared screen",
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+  "a=msid:shared sound",
+  "a=ssrc:33 msid:shared sound",
+  "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+  "a=ice-ufrag:shared",
+  "",
+].join("\r\n");
+
+it.each(["audio", "video"])("keeps both Android tracks when %s arrives first", async (first) => {
+  const h = viewer(true, true, true, net, false, "Mozilla/5.0 (Linux; Android 16)");
+  await h.api.start();
+  await h.answer(sharedStreamAnswer);
+  const peer = h.peers[0];
+  expect(peer.remoteDescription.sdp).toBe(
+    sharedStreamAnswer
+      .replace("WMS shared", "WMS shared cindy-a-shared")
+      .replaceAll("msid:shared sound", "msid:cindy-a-shared sound"),
+  );
+  const tracks = [{ kind: first }, { kind: first === "audio" ? "video" : "audio" }];
+  peer.ontrack({ track: tracks[0], streams: [{}] });
+  const playback = h.video.srcObject;
+  peer.ontrack({ track: tracks[1], streams: [{}] });
+  expect(h.video.srcObject).toBe(playback);
+  expect(playback).toMatchObject({ tracks });
+  h.api.stop();
+  expect(h.video.srcObject).toBeNull();
+});
+
+it("retries the original answer when an Android receiver rejects independent playout", async () => {
+  const h = viewer(true, true, true, net, false, "Android");
+  await h.api.start();
+  const peer = h.peers[0];
+  peer.setRemoteDescription.mockRejectedValueOnce(new Error("unsupported"));
+  await h.answer(sharedStreamAnswer);
+  expect(peer.setRemoteDescription).toHaveBeenCalledTimes(2);
+  expect(peer.remoteDescription.sdp).toBe(sharedStreamAnswer);
+  const original = {};
+  peer.ontrack({ track: { kind: "video" }, streams: [original] });
+  expect(h.video.srcObject).toBe(original);
+  h.api.stop();
+});
+
+it.each([
+  ["iPhone", sharedStreamAnswer],
+  ["Android", sharedStreamAnswer.replace("m=audio 9", "m=audio 0")],
+  ["Android", sharedStreamAnswer.replace("a=msid:shared sound", "a=msid:other sound")],
+  ["Android", sharedStreamAnswer.replace("a=msid:shared sound", "a=inactive")],
+  ["Android", sharedStreamAnswer.split("m=audio")[0]],
+])("preserves the original answer outside supported Android audio and video pairs (%s)", async (ua, sdp) => {
+  const h = viewer(true, true, true, net, false, ua);
+  await h.api.start();
+  await h.answer(sdp);
+  expect(h.peers[0].remoteDescription.sdp).toBe(sdp);
+  h.api.stop();
+});
 
 it("sends an early offer, then flushes candidates gathered after the answer", async () => {
   const h = viewer();

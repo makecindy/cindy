@@ -2263,12 +2263,51 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       if (g === generation) failRtc("candidates");
     }
   }
+  const androidPlayback = new WeakMap();
+  function androidPlayoutAnswer(sdp) {
+    if (
+      config.desktop || config.nativeMedia || typeof MediaStream !== "function" ||
+      !/\bAndroid\b/i.test(window.navigator?.userAgent || "") || typeof sdp !== "string"
+    ) return sdp;
+    const sections = sdp.split(/(?=^m=)/m);
+    const audio = sections.filter((part) => part.startsWith("m=audio "));
+    const picture = sections.filter((part) => part.startsWith("m=video "));
+    if (audio.length !== 1 || picture.length !== 1) return sdp;
+    const streamId = (section) => {
+      const ids = section.match(/^a=msid:.*$/gm);
+      return ids?.length === 1 && !/^m=\w+ 0 |^a=(inactive|recvonly)$/m.test(section)
+        ? /^a=msid:([a-z0-9-]{1,56}) \S+$/i.exec(ids[0])?.[1]
+        : null;
+    };
+    const id = streamId(audio[0]);
+    if (!id || id === "-" || id !== streamId(picture[0])) return sdp;
+    const separate = "cindy-a-" + id;
+    const audioSection = audio[0].replace(
+      /^(a=(?:ssrc:\d+ )?msid:)(\S+)(?= )/gm,
+      (line, prefix, stream) => stream === id ? prefix + separate : line,
+    );
+    sections[sections.indexOf(audio[0])] = audioSection;
+    sections[0] = sections[0].replace(
+      /^a=msid-semantic:[ \t]*WMS[ \t]+(\S+)$/gm,
+      (line, stream) => stream === id ? line + " " + separate : line,
+    );
+    return sections.join("");
+  }
   async function receiveAnswer(message) {
     if (!pc || message.attemptId !== attemptId) return;
     const rtc = pc,
       g = generation;
     try {
-      await rtc.setRemoteDescription({ type: "answer", sdp: message.sdp });
+      const sdp = androidPlayoutAnswer(message.sdp);
+      const split = sdp !== message.sdp;
+      try {
+        if (split) androidPlayback.set(rtc, new MediaStream());
+        await rtc.setRemoteDescription({ type: "answer", sdp });
+      } catch (error) {
+        if (!split || g !== generation || pc !== rtc) throw error;
+        androidPlayback.delete(rtc);
+        await rtc.setRemoteDescription({ type: "answer", sdp: message.sdp });
+      }
       if (g !== generation) return;
       clearTimeout(deadlineTimer);
       deadlineTimer = setTimeout(() => {
@@ -2473,7 +2512,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           resetStats();
           if (typeof startFastVideo === "function") startFastVideo(e.track);
         }
-        video.srcObject = e.streams[0] || new MediaStream([e.track]);
+        const playback = androidPlayback.get(rtc);
+        if (playback) {
+          playback.addTrack(e.track);
+          if (video.srcObject !== playback) video.srcObject = playback;
+        } else {
+          video.srcObject = e.streams[0] || new MediaStream([e.track]);
+        }
         if (
           e.track.kind === "video" &&
           typeof video.requestVideoFrameCallback === "function"
