@@ -305,7 +305,7 @@ import {
   organizationDefaultTakeoverEligibility,
   PluginMarketService,
   type PluginMarketInstallContext,
-} from '../service';
+} from '../service.desktop.js';
 
 const TEST_INSTALL_CONTEXT: PluginMarketInstallContext = {
   consent: { prompt: async () => true, initiator: 'user' },

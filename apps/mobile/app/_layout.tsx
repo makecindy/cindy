@@ -65,10 +65,9 @@ import {
   MobileLoginHandoffProvider,
   useLoginHandoff,
 } from '@/auth/MobileLoginHandoffContext';
-import {
-  DeviceLinkProvider,
-  useDeviceLink,
-} from '@/device-link/DeviceLinkContext';
+import { DeviceLinkProvider } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { PushNotificationsBridge } from '@/notifications/PushNotificationsBridge';
 import { NotificationActionBridge } from '@/notifications/NotificationActionBridge';
 import { useLockedLaunchGate } from '@/notifications/lockedLaunchGate';
@@ -386,12 +385,8 @@ function AuthHandoffBridge() {
 
 function PrecreatedWorktreeRecoveryBridge() {
   const auth = useAuth();
-  const {
-    status: deviceLinkStatus,
-    connectionEpoch,
-    openLink,
-    invoke,
-  } = useDeviceLink();
+  const { openLink, invoke } = useDeviceLinkActions();
+  const { status: deviceLinkStatus, connectionEpoch } = useDeviceLinkPeerConnection();
   const inFlightRef = useRef<{
     accountId: string;
     promise: Promise<void>;

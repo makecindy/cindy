@@ -489,6 +489,7 @@ export type ChannelFallbackRecoveryDecision =
       delayMs: number;
       forceContinuation: boolean;
       requireAccountSwitch?: boolean;
+      firstBeatCatalog?: true;
     }
   | {
       action: 'switch-model-group';
@@ -646,7 +647,7 @@ export function decideChannelFallbackRecovery(input: {
   if (
     !input.fromStartupFailure &&
     acpRebuildMaxAttempts !== undefined &&
-    hasRecoverableContext &&
+    (hasRecoverableContext || catalogRecovery) &&
     (isOverloadAutoRetryEnabled() || (catalogRecovery && input.modelGroupAutoSwitch === true))
   ) {
     const requestedMaxAttempts = input.maxSameSourceAttempts ?? acpRebuildMaxAttempts;
@@ -658,7 +659,8 @@ export function decideChannelFallbackRecovery(input: {
         attempt,
         maxAttempts: maxSameSource,
         delayMs: interruptedTurnResumeDelayMs(attempt, input.random),
-        forceContinuation: true,
+        forceContinuation: hasRecoverableContext,
+        ...(catalogRecovery && !hasRecoverableContext ? { firstBeatCatalog: true as const } : {}),
       };
     }
   }

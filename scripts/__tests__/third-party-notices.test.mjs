@@ -15,6 +15,7 @@ import {
   collectCargoClosure,
   collectClosure,
   discoverWorkspaceDirs,
+  formatWindowsUpdaterRuntimeNote,
   readAndroidPlatformToolsVersion,
   readWindowsUpdaterRuntimeManifest,
   resolveAndroidPlatformToolsDir,
@@ -115,10 +116,23 @@ test("generated artifact notices are platform-scoped and disclose restricted com
   assert.doesNotMatch(windowsRestricted, /Sustainable Use License/);
   assert.match(windowsRestricted, /Microsoft Visual C\+\+ Runtime/);
   const updaterRuntime = readWindowsUpdaterRuntimeManifest();
-  assert.equal(updaterRuntime.architecture, "x64");
+  assert.deepEqual(updaterRuntime.architectures, ["x64", "arm64"]);
+  assert.equal(updaterRuntime.architecture, "x64/arm64");
+  assert.deepEqual(updaterRuntime.manifestPaths, [
+    "apps/desktop/resources/cindy-updater-runtime/manifest.json",
+    "apps/desktop/native/cindy-updater-runtime/arm64/cindy-updater-runtime/manifest.json",
+  ]);
+  assert.ok(
+    windowsRestricted.includes(formatWindowsUpdaterRuntimeNote(updaterRuntime)),
+  );
+  assert.match(windowsRestricted, /Windows x64 and arm64 updaters/);
   assert.match(
     windowsRestricted,
-    new RegExp(`Windows ${updaterRuntime.architecture} updater`),
+    /apps\/desktop\/resources\/cindy-updater-runtime\/manifest\.json \(x64\)/,
+  );
+  assert.match(
+    windowsRestricted,
+    /apps\/desktop\/native\/cindy-updater-runtime\/arm64\/cindy-updater-runtime\/manifest\.json \(arm64\)/,
   );
   assert.doesNotMatch(windowsRestricted, /Windows \(x64\/arm64\) updater/);
   assert.match(windowsRestricted, /@anthropic-ai\/claude-agent-sdk-win32-x64@/);
@@ -291,6 +305,61 @@ test("Windows Cargo and Android Platform-Tools collection handles both x64 and a
   }
 });
 
+test("readWindowsUpdaterRuntimeManifest reads x64-only and multi-arch x64/arm64 manifests", () => {
+  const fixtureRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), "cindy-win-updater-runtime-"),
+  );
+  try {
+    const x64Dir = path.join(
+      fixtureRoot,
+      "apps",
+      "desktop",
+      "resources",
+      "cindy-updater-runtime",
+    );
+    fs.mkdirSync(x64Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(x64Dir, "manifest.json"),
+      JSON.stringify({ version: "14.44.35211.0", architecture: "x64" }),
+    );
+
+    const single = readWindowsUpdaterRuntimeManifest(fixtureRoot);
+    assert.equal(single.version, "14.44.35211.0");
+    assert.equal(single.architecture, "x64");
+    assert.deepEqual(single.architectures, ["x64"]);
+    assert.match(
+      formatWindowsUpdaterRuntimeNote(single),
+      /Windows x64 updater; .*apps\/desktop\/resources\/cindy-updater-runtime\/manifest\.json \(x64\)\./,
+    );
+
+    const arm64Dir = path.join(
+      fixtureRoot,
+      "apps",
+      "desktop",
+      "native",
+      "cindy-updater-runtime",
+      "arm64",
+      "cindy-updater-runtime",
+    );
+    fs.mkdirSync(arm64Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(arm64Dir, "manifest.json"),
+      JSON.stringify({ version: "14.45.35300.0", architecture: "arm64" }),
+    );
+
+    const multi = readWindowsUpdaterRuntimeManifest(fixtureRoot);
+    assert.equal(multi.version, "14.44.35211.0 / 14.45.35300.0");
+    assert.equal(multi.architecture, "x64/arm64");
+    assert.deepEqual(multi.architectures, ["x64", "arm64"]);
+    assert.match(
+      formatWindowsUpdaterRuntimeNote(multi),
+      /Windows x64 and arm64 updaters; .*apps\/desktop\/resources\/cindy-updater-runtime\/manifest\.json \(x64\) and apps\/desktop\/native\/cindy-updater-runtime\/arm64\/cindy-updater-runtime\/manifest\.json \(arm64\)\./,
+    );
+  } finally {
+    fs.rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
 test("mobile notices exclude build-time platform binaries but keep their JS packages", () => {
   for (const artifact of ["mobile-ios", "mobile-android"]) {
     const notices = read(`docs/legal/notices/${artifact}.txt`);
@@ -428,6 +497,9 @@ test("collectClosure throws when a locked optional dependency for a supported ta
 
     const lockfileIndex = buildLockfileIndex({
       importers: {
+        "apps/mobile": {
+          optionalDependencies: { "@scope/binding-win32-arm64": "1.0.0" },
+        },
         "apps/desktop": {
           dependencies: { "host-pkg": { specifier: "1.0.0", version: "1.0.0" } },
         },
@@ -466,9 +538,49 @@ test("collectClosure throws when a locked optional dependency for a supported ta
       ["@scope/binding-win32-x64@1.0.0", "host-pkg@1.0.0"],
     );
 
+    const arm64 = { os: "win32", cpu: "arm64" };
+    const missingArm64 =
+      /locked optional production dependency for win32\/arm64 is not installed: @scope\/binding-win32-arm64@1\.0\.0/;
+    assert.throws(() => collectClosure([appDir], arm64, opts), missingArm64);
+
+    const linkedRoot = path.join(outerRoot, "linked-repo");
+    fs.symlinkSync(fixtureRoot, linkedRoot, "junction");
+    const linkedApp = path.join(linkedRoot, "apps", "desktop");
     assert.throws(
-      () => collectClosure([appDir], { os: "win32", cpu: "arm64" }, opts),
-      /locked optional production dependency for win32\/arm64 is not installed: @scope\/binding-win32-arm64@1\.0\.0/,
+      () => collectClosure([linkedApp], arm64, { ...opts, repoRoot: linkedRoot }),
+      missingArm64,
+    );
+    assert.throws(
+      () => collectClosure([appDir], arm64, { ...opts, stopDir: linkedRoot }),
+      missingArm64,
+    );
+
+    const mobileSource = path.join(outerRoot, "mobile-source");
+    fs.mkdirSync(mobileSource);
+    fs.writeFileSync(
+      path.join(mobileSource, "package.json"),
+      JSON.stringify({
+        name: "fixture-mobile",
+        version: "1.0.0",
+        optionalDependencies: { "@scope/binding-win32-arm64": "1.0.0" },
+      }),
+    );
+    const mobileDir = path.join(fixtureRoot, "apps", "mobile");
+    fs.symlinkSync(mobileSource, mobileDir, "junction");
+    assert.throws(() => collectClosure([mobileDir], arm64, opts), missingArm64);
+    const mobileFromLink = path.join(linkedRoot, "apps", "mobile");
+    assert.throws(() => collectClosure([mobileFromLink], arm64, opts), missingArm64);
+    const aliasRoot = path.join(outerRoot, "Repo");
+    if (!fs.existsSync(aliasRoot)) fs.symlinkSync(fixtureRoot, aliasRoot, "junction");
+    const mobileFromAlias = path.join(aliasRoot, "apps", "mobile");
+    assert.throws(
+      () => collectClosure([mobileFromAlias], arm64, { ...opts, repoRoot: linkedRoot }),
+      missingArm64,
+    );
+    const mobileFromRealRoot = path.join(fs.realpathSync(fixtureRoot), "apps", "mobile");
+    assert.throws(
+      () => collectClosure([mobileFromRealRoot], arm64, { ...opts, repoRoot: linkedRoot }),
+      missingArm64,
     );
 
     const androidClosure = collectClosure(
@@ -508,7 +620,7 @@ test("project-owned iOS podspecs declare the repository Apache-2.0 license", () 
 });
 
 test("every SPDX document is structurally consistent and has valid license expressions", () => {
-  for (const artifact of artifactNames) {
+  for (const artifact of [...artifactNames, "mobile-harmony"]) {
     const file = path.join(noticesDir, "sbom", `${artifact}.spdx.json`);
     const document = JSON.parse(fs.readFileSync(file, "utf8"));
     assert.equal(document.spdxVersion, "SPDX-2.3");

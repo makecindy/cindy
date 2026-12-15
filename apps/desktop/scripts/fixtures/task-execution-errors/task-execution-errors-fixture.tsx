@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { useLocation } from 'react-router-dom';
+import type { PluginEngineView } from '../../../src/shared/pluginEngines';
 import { ErrorMessageCard } from '../../../src/renderer/components/chat/ErrorMessageCard';
 import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
 import { UnreadFailedScheduleBanner } from '../../../src/renderer/components/chat/UnreadFailedScheduleBanner';
@@ -13,6 +15,22 @@ const preRunError = 'pre-run hook failed with exit code 1: release not found (HT
 const timeoutError = '[REMOTE_AGENT_TIMEOUT] [INVOKE_TIMEOUT] no invoke-result within 30000ms after first socket write\nrequestedTarget=mock-peer; channel=maker:remote-agent';
 const safetyRefusalError = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you're doing authorized security work that requires more cyber permissive safeguards, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying.";
 
+const pluginInstance = 'example-worker';
+const boundEngine: PluginEngineView = {
+  key: 'example-worker:worker',
+  providerId: 'acp-plugin:example-worker:worker',
+  ghostId: pluginInstance,
+  harnessId: 'worker',
+  name: 'Example Worker',
+  availability: { state: 'available' },
+  models: [],
+  permissionModes: [],
+  defaultPermissionMode: 'ask',
+  byokModelRelay: true,
+  boundByokModels: { enterprise: ['example-model'] },
+};
+const pluginSignInError = 'LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session';
+
 function Fixture({ kind }: { kind: string }) {
   const [count, setCount] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
@@ -20,9 +38,11 @@ function Fixture({ kind }: { kind: string }) {
   const [switchModelCount, setSwitchModelCount] = useState(0);
   const onDiagnose = () => setCount((value) => value + 1);
   const embedded = kind === 'embedded-schedule';
+  const location = useLocation();
   return (
     <div
       className="p-4"
+      data-route={location.pathname + location.search}
       data-diagnosis-count={count}
       data-retry-count={retryCount}
       data-choose-count={chooseCount}
@@ -62,6 +82,9 @@ function Fixture({ kind }: { kind: string }) {
           : kind === 'review-history-narrow'
             ? <ErrorMessageCard message={reviewError} canConfigureAutoReview />
             : <ErrorBanner error={reviewError} />
+      ) : kind.startsWith('plugin-managed-sign-in') ? (
+        <ErrorBanner error={pluginSignInError} agentKind="acp" providerId={boundEngine.providerId + '@enterprise'}
+          onRetry={() => setRetryCount(value => value + 1)} />
       ) : kind.startsWith('plugin-sign-in') ? (
         <ErrorBanner error="The agent needs you to sign in again." errorReason="acp-auth-required"
           providerId="acp-plugin:fixture-antigravity:agy" retryText="Continue the task"
@@ -103,7 +126,13 @@ function Fixture({ kind }: { kind: string }) {
 void mountPage({
   route: '/tasks/fixture',
   host: {
+    ghosts: {
+      listSync: () => ({ ghosts: [{ manifest: { id: pluginInstance, settingsHtml: 'settings.html' } }] }),
+      onChanged: subscription('ghostsChanged'),
+    },
     maker: {
+      listPluginEngines: async () => [boundEngine],
+      onPluginEnginesChanged: subscription('pluginEnginesChanged'),
       codexRuntimeRouteGet: async () => ({ authInjection: 'env-key' }),
       onCodexRuntimeRouteChanged: subscription('codexRuntimeRouteChanged'),
       auth: {

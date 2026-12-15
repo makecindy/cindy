@@ -1,4 +1,5 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { createServer } from 'node:http';
 import { PassThrough } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ByokProvider, Provider } from '@cindy/model-providers';
@@ -125,6 +126,7 @@ import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { admitPluginEngineSession } from '../../maker-ipc/pluginEngineSessionAdmission.js';
 import { createByokRuntime } from '../../model-access/byokRuntime.js';
 import { openDesktopByokModelRelay } from '../byokModelRelay.desktop.js';
+import { openPluginHarnessModelProxy } from '../pluginHarnessModelProxy.js';
 
 const selectedModel: ByokProvider['models'][number] = {
   id: modelId, name: 'Sonnet', mode: 'chat', contextWindow: 128000, agents: ['claude-code'],
@@ -182,6 +184,159 @@ describe('Desktop BYOK relay authority and accounting', () => {
     state.installedInstanceId = 'fixture-plugin';
     state.organization = 'org-fixture';
     state.beforeWatch = undefined;
+  });
+
+  it.each([
+    { name: 'a legacy ACP engine on the bound BYOK route', bound: true, configured: true },
+    { name: 'a bound BYOK model without catalog levels', bound: true, configured: false },
+    { name: 'a non-BYOK ACP engine on the Cindy AI route', bound: false, configured: false },
+  ])('uses the correct effort contract for $name', async ({ bound, configured }) => {
+    const workingDir = String.raw`D:\fixture\workspace`;
+    const { sync } = await setupAuthority();
+    state.boundByokModels = { [providerId]: [modelId] };
+    const pluginEngine = { market: 'organization' as const, pluginId: 'c' + 'a'.repeat(24), ghostId: 'fixture-plugin', name: 'Droid' };
+    await sync({ ...initial, pluginEngine, models: [{
+      ...selectedModel, agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' },
+      efforts: configured ? ['low', 'high', 'max'] : [],
+      ...(configured ? { defaultEffort: 'high' as const } : {}),
+    }] });
+    const actual = await vi.importActual<typeof import('../byokModelRelay.js')>('../byokModelRelay.js');
+    state.opened.mockImplementationOnce(actual.openByokModelRelay);
+    const requests: Array<{ method: string; params: unknown }> = [];
+    const upstream: unknown[] = [];
+    const gateway = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(chunk));
+      req.on('end', () => {
+        upstream.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ content: [] }));
+      });
+    });
+    gateway.listen(0, '127.0.0.1');
+    await once(gateway, 'listening');
+    const address = gateway.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture gateway address');
+    const gatewayUrl = `http://127.0.0.1:${address.port}`;
+    state.send.mockImplementation(async (_url, init: RequestInit, beforeDispatch: () => void) => {
+      beforeDispatch();
+      return fetch(gatewayUrl + '/v1/messages', init);
+    });
+    const modelOption = {
+      id: 'model', name: 'Model', category: 'model', type: 'select',
+      currentValue: modelId, options: [{ value: modelId, name: 'Fixture model' }],
+    };
+    const reasoningOption = {
+      id: 'reasoning_effort', name: 'Reasoning', category: 'thought_level', type: 'select', currentValue: 'low',
+      options: [{ value: 'low', name: 'Low' }, { value: 'max', name: 'Maximum' }],
+    };
+    const child = new EventEmitter();
+    const stdout = new PassThrough();
+    const spawnHarness = vi.fn(async (_key, options) => Object.assign(child, {
+      stdout, stderr: new PassThrough(),
+      stdin: { write(encoded: string) {
+        const request = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+        requests.push(request);
+        void (async () => {
+          if (request.id == null) return;
+          let result: unknown;
+          if (request.method === 'initialize') {
+            result = { protocolVersion: 1, agentCapabilities: {}, authMethods: [] };
+          } else if (request.method === 'session/new') {
+            result = { sessionId: 'fixture-native', configOptions: bound ? [modelOption] : [modelOption, reasoningOption] };
+          } else if (request.method === 'session/set_config_option') {
+            result = { configOptions: [modelOption, { ...reasoningOption, currentValue: request.params.value }] };
+          } else {
+            const proxy = options.hostModelProxy;
+            const round = requests.filter(item => item.method === 'session/prompt').length;
+            const format = { type: 'fixture' };
+            const output_config = round === 2 ? { effort: 'low', format } : round === 3 ? { format } : undefined;
+            const response = await fetch(proxy.url + '/messages', {
+              method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': proxy.token },
+              body: JSON.stringify({ model: 'plugin/model', messages: [], output_config }),
+            });
+            const body = await response.text();
+            if (!response.ok) throw new Error(body);
+            result = { stopReason: 'end_turn' };
+          }
+          stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+        })().catch(error => {
+          stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message: String(error) } }) + '\n');
+        });
+        return true;
+      } },
+      sendControl() { child.emit('exit', 0, null); },
+    }) as unknown as NodeWorkerProcess);
+    const logger: Logger = { child: () => logger, trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} };
+    const agent = buildAcpAgentCore({
+      logger, appVersion: '0.0.0', preparePiExtraSpawnConfig: async () => ({}), supportsByokModelRelay: true,
+      openHostModelProxy: bound ? openDesktopByokModelRelay : () => openPluginHarnessModelProxy({
+        providerId: 'cindy', protocol: 'anthropic-messages', upstreamModelId: modelId,
+        upstreamBaseUrl: gatewayUrl, resolveUpstreamHeaders: async () => ({}),
+      }, { outboundFetch: fetch }),
+      spawnHarness,
+    });
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'fixture-effort-task', workingDir, model: modelId, effort: 'low',
+        providerId: pluginEngineHostRoutedProviderId(harnessKey, bound ? providerId : 'cindy'),
+      });
+      try {
+        const events = handle.events()[Symbol.asyncIterator]();
+        const prompt = async () => {
+          await handle.send({ type: 'user', content: [{ type: 'text', text: 'hello' }] });
+          for (;;) {
+            const event = await events.next();
+            if (event.done || event.value.type === 'done') break;
+            if (event.value.type === 'error') throw new Error(JSON.stringify(event.value.data));
+          }
+        };
+        await prompt();
+        if (configured) {
+          expect(upstream[0]).toEqual({ model: modelId, messages: [], output_config: { effort: 'low' } });
+          await handle.setModel!(modelId, { effort: 'max' });
+        }
+        if (!bound) await handle.setEffort!('max');
+        await prompt();
+        await prompt();
+        if (!configured) {
+          expect(handle.negotiatedCapabilities?.effortLevels.map(level => level.id)).toEqual(bound ? [] : ['low', 'max']);
+          expect(requests.find(item => item.method === 'session/new')?.params).toEqual({
+            cwd: 'D:/fixture/workspace', mcpServers: [],
+          });
+          const prompts = requests.filter(item => item.method === 'session/prompt');
+          expect(prompts).toHaveLength(3);
+          expect(prompts.every(item => !Object.hasOwn((item.params as { _meta?: object })._meta ?? {}, 'cindy'))).toBe(true);
+          expect(requests.filter(item => item.method === 'session/set_config_option')).toEqual(bound ? [] : [
+            expect.objectContaining({ params: { sessionId: 'fixture-native', configId: 'reasoning_effort', value: 'max' } }),
+          ]);
+          expect(upstream).toEqual([
+            { model: modelId, messages: [] },
+            { model: modelId, messages: [], output_config: { effort: 'low', format: { type: 'fixture' } } },
+            { model: modelId, messages: [], output_config: { format: { type: 'fixture' } } },
+          ]);
+          return;
+        }
+        expect(upstream).toEqual([
+          { model: modelId, messages: [], output_config: { effort: 'low' } },
+          { model: modelId, messages: [], output_config: { effort: 'low', format: { type: 'fixture' } } },
+          { model: modelId, messages: [], output_config: { effort: 'max', format: { type: 'fixture' } } },
+        ]);
+        expect(requests.find(item => item.method === 'session/new')?.params).toMatchObject({
+          _meta: { cindy: { byokModelEffort: { efforts: ['low', 'high', 'max'], effort: 'low' } } },
+        });
+        expect(requests.filter(item => item.method === 'session/prompt').at(-1)?.params).toMatchObject({
+          _meta: { cindy: { byokModelEffort: { efforts: ['low', 'high', 'max'], effort: 'max' } } },
+        });
+        expect(requests.some(item => item.method === 'session/set_config_option')).toBe(false);
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      state.send.mockReset();
+      gateway.closeAllConnections();
+      await new Promise<void>(resolve => gateway.close(() => resolve()));
+    }
   });
 
   it('opens a bound plugin-only Messages model without borrowing Claude Code and revokes a running binding even with member approval', async () => {
@@ -412,6 +567,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
     });
     const attempts: ReturnType<AgentInputCoordinatorDeps['sendToAgent']>[] = [];
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: (...args) => {
         const dispatched = transaction.sendToAgentAccepted(...args).then(result => result.outcome);
         attempts.push(dispatched);

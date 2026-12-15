@@ -43,7 +43,7 @@ import {
 
 import type { ImDefaultResolutionOptions } from '../im/shared/types.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
-import { isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
+import { isBelowReserveUnavailable, isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { resolveLenientRoute } from '../maker-host/model-route-guard.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../shared/interruptedTurn.js';
@@ -468,6 +468,9 @@ async function resolveNewSessionConfig(
         ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
       };
     }
+  }
+  if (options?.newTask && isBelowReserveUnavailable(resolvedModelGroup)) {
+    throw new Error(`${HOOK_ROUTE_UNAVAILABLE_PREFIX} ${imText('modelGroups.why.belowReserve')}${routeReselectHint()}`);
   }
   let defaults = imDefaults;
   const selectedAgent = mergedOverrides.agentKind;
@@ -2236,6 +2239,7 @@ export function createMakerHookSessionRunner(
         let totalOverloadAttempts = startupFallbackAttempts;
         let hadAnyOutput = false;
         let forceContinuation = false;
+        let firstBeatCatalogRecovery = false;
         while (true) {
           let err: unknown;
           let errData: unknown;
@@ -2300,8 +2304,8 @@ export function createMakerHookSessionRunner(
                 hasOutput: hadAnyOutput,
                 hasRecoverableSessionContext:
                   hadAnyOutput ||
-                  session.resumedFromNativeSession === true ||
-                  Boolean(createOpts.resumeSessionId),
+                  (!firstBeatCatalogRecovery &&
+                    (session.resumedFromNativeSession === true || Boolean(createOpts.resumeSessionId))),
                 providerId: createOpts.providerId ?? sessionProviderId,
                 hadInTurnOverloadRetry: observer.hadOverloadRetryNotice,
                 canSwitchAccount: canSwitch,
@@ -2373,6 +2377,7 @@ export function createMakerHookSessionRunner(
             }
           } else {
             sameSourceRetryAttempt = recovery.attempt;
+            if (recovery.firstBeatCatalog === true) firstBeatCatalogRecovery = true;
             totalOverloadAttempts += 1;
             recoveryMaxAttempts = recovery.maxAttempts;
             const delayMs = recovery.delayMs;

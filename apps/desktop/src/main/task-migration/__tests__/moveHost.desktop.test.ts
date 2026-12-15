@@ -54,6 +54,7 @@ function useGoal(initial: MovedGoal) {
     ...current,
     lastReason,
     usageResetAt: null,
+    waitingSince: null,
   });
   vi.mocked(getGoalController).mockReturnValue(
     { getStatus } as unknown as ReturnType<typeof getGoalController>,

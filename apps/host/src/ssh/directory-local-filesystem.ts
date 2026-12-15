@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createDarwinLocalFilesystemCheck } from '../darwin-local-filesystem.js';
 
 export interface LocalDirectoryIdentity {
   path: string;
@@ -38,9 +39,6 @@ interface WindowsVolumeApi {
   ) => number;
 }
 
-const DARWIN_HFS_TYPE = 25n;
-const DARWIN_APFS_TYPE = 26n;
-const DARWIN_LOCAL_FILESYSTEMS = new Set([DARWIN_HFS_TYPE, DARWIN_APFS_TYPE]);
 const LINUX_LOCAL_FILESYSTEMS = new Map([
   ['ext4', 0xef53n], ['xfs', 0x58465342n], ['btrfs', 0x9123683en], ['tmpfs', 0x01021994n],
 ]);
@@ -212,9 +210,10 @@ export async function prepareWindowsVolumeCheck(
 
 export function directoryChainsAreLocal(chains: DirectoryChains, platform: NodeJS.Platform): boolean {
   switch (platform) {
-    case 'darwin':
-      return chains.every(chain => chain.every(dir =>
-        DARWIN_LOCAL_FILESYSTEMS.has(fs.statfsSync(dir.path, { bigint: true }).type)));
+    case 'darwin': {
+      const isLocal = createDarwinLocalFilesystemCheck();
+      return chains.every(chain => chain.every(dir => isLocal(dir.path)));
+    }
     case 'linux':
       return linuxDirectoriesAreLocal(chains.flat());
     default:

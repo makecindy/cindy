@@ -510,3 +510,36 @@ it('reuses focused topic subscriptions across brief drawer close and reopen, the
   await act(async () => { h.app.currentState = 'background'; h.app.listeners.forEach(fn => fn('background')); });
   expect(h.link.unsubscribe).toHaveBeenCalledTimes(8);
 });
+
+it('skips host refresh attempts while link is connecting or stopped after roster is settled and refreshes once online', async () => {
+  h.list.mockImplementation(async (_invoke, host) => ({ items: [item(`${host.deviceId}-settled`)] }));
+  await render();
+  expect(result.items.map(row => row.item.ref.id)).toEqual(['mac-settled', 'pc-settled']);
+  const readsBefore = h.list.mock.calls.length;
+  const openBefore = h.link.openLink.mock.calls.length;
+
+  h.link.status = 'connecting';
+  await render();
+  h.app.currentState = 'background';
+  await act(async () => h.app.listeners.forEach(listener => listener('background')));
+  h.app.currentState = 'active';
+  await act(async () => h.app.listeners.forEach(listener => listener('active')));
+  await render();
+
+  expect(h.list).toHaveBeenCalledTimes(readsBefore);
+  expect(h.link.openLink).toHaveBeenCalledTimes(openBefore);
+  expect(result.error).toBeNull();
+  expect(result.items.map(row => row.item.ref.id)).toEqual(['mac-settled', 'pc-settled']);
+
+  h.link.status = 'stopped';
+  await render();
+  expect(h.list).toHaveBeenCalledTimes(readsBefore);
+  expect(result.error).toBeNull();
+
+  h.link.status = 'online';
+  h.link.connectionEpoch++;
+  h.list.mockImplementation(async (_invoke, host) => ({ items: [item(`${host.deviceId}-resumed`)] }));
+  await render();
+  expect(h.list.mock.calls.length).toBeGreaterThan(readsBefore);
+  expect(result.items.map(row => row.item.ref.id)).toEqual(['mac-resumed', 'pc-resumed']);
+});

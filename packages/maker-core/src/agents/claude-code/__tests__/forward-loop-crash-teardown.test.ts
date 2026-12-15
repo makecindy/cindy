@@ -9,6 +9,7 @@ import type { AgentDeps } from '../../base-agent.js';
 import type { AuthAdapter } from '../../../interfaces/auth-adapter.js';
 import type { AgentEvent } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
+import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../../shared/tool-lifecycle.js';
 
 const sdkMock = vi.hoisted(() => ({
   forkSession: vi.fn(),
@@ -483,6 +484,39 @@ describe('ClaudeCodeAgent forward loop crash teardown', () => {
           ],
         },
       });
+      const syntheticSegments = (doneEvents[0]?.data as {
+        usageSegments: Array<{ [MODEL_REQUEST_SOURCE]?: unknown; [MODEL_SUBAGENT_USAGE]?: unknown }>;
+      }).usageSegments;
+      expect(syntheticSegments[0]?.[MODEL_REQUEST_SOURCE]).toEqual({ agent: 'claude-code', messageId: 'msg_in_flight' });
+      expect(syntheticSegments[0]?.[MODEL_SUBAGENT_USAGE]).toBeUndefined();
     },
   );
+
+  it('clears continuation listeners and reuses a shared empty background-task snapshot on close', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'claude-close-hygiene-'));
+    tempDirs.push(dir);
+    const stream = createControlledStream();
+    sdkMock.query.mockReturnValue(stream);
+
+    const agent = new ClaudeCodeAgent(createDeps());
+    const handle = await agent.startSession({
+      sessionId: 'claude-close-hygiene',
+      workingDir: dir,
+      model: 'claude-opus-4-6',
+    });
+
+    const emptyA = handle.listBackgroundTasks?.();
+    const emptyB = handle.listBackgroundTasks?.();
+    expect(emptyA).toEqual([]);
+    expect(emptyA).toBe(emptyB);
+
+    const listener = vi.fn();
+    handle.onTurnContinuationChange?.(listener);
+
+    await handle.close();
+    stream.end();
+
+    expect(handle.listBackgroundTasks?.()).toBe(emptyA);
+    expect(listener).not.toHaveBeenCalled();
+  });
 });

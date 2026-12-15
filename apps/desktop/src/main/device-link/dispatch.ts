@@ -43,6 +43,8 @@ import {
   SETUP_TRANSFER_CHANNEL,
   SSH_ACCESS_CHANNEL,
   sshAccessErrorCode,
+  SSH_TUNNEL_CHANNEL,
+  sshTunnelErrorCode,
   TASK_MIGRATION_CHANNEL,
   encodeSessionTagCatalog,
   decodeSessionTagCatalog,
@@ -57,6 +59,7 @@ import {
   type RemoteAgentTeardownReason,
   PROVIDER_SHARE_GUEST_RUNNING_FIELD,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
+  PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   isListMessagePush,
   mapMessageBodies,
@@ -124,6 +127,8 @@ import {
   SESSION_ACTIVITY_CHANNEL,
   SESSION_SYNC_CHANNEL,
   RECENT_WORKDIRS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
@@ -499,12 +504,19 @@ export interface InboundDispatchPorts {
   projectInteractionRequestForRemote: typeof projectInteractionRequestForRemote;
   remoteWorkingDirRejectionToIpcError: typeof remoteWorkingDirRejectionToIpcError;
   sshAccessTarget?: () => SshAccessDispatchTarget | null;
+  sshTunnel?: () => SshTunnelDispatchTarget | null;
   remoteVoiceCall?: () => RemoteVoiceCallDispatchTarget | null;
   remoteTerminal?: () => RemoteTerminalDispatchTarget | null;
 }
 
 export interface SshAccessDispatchTarget {
   handleRemote(controller: string, raw: unknown): Promise<unknown>;
+}
+
+export interface SshTunnelDispatchTarget {
+  handle(controller: string, raw: unknown): Promise<unknown>;
+  controllerGone(controller: string): void;
+  closeAll(): void;
 }
 
 export interface RemoteVoiceCallDispatchTarget {
@@ -597,6 +609,7 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     projectInteractionRequestForRemote,
     remoteWorkingDirRejectionToIpcError,
     sshAccessTarget,
+    sshTunnel,
     remoteVoiceCall,
     remoteTerminal,
   } = ports;
@@ -1189,6 +1202,8 @@ function projectInvokeResultForTunnel(
         ...(workerModelIdentity ? { workerModelIdentity } : {}),
         ...(typeof row.activityPhase === 'string' && typeof row.activityAttention === 'boolean'
           ? { activityPhase: row.activityPhase, activityAttention: row.activityAttention } : {}),
+        ...(typeof row.activityCompletionToken === 'string' && row.activityCompletionToken.length > 0 && row.activityCompletionToken.length <= 128
+          ? { activityCompletionToken: row.activityCompletionToken } : {}),
         ...(typeof row.activityStartedAtMs === 'number' ? { activityStartedAtMs: row.activityStartedAtMs } : {}),
         ...(typeof row.activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs: row.activityLastActivityAtMs } : {}),
         ...(typeof row.activityCurrentActionSummary === 'string' && row.activityCurrentActionSummary.trim()
@@ -2892,7 +2907,25 @@ function forwardProviderGroupChange(
   }
 }
 
-function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): boolean | void {
+  if ((channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED)
+      && payload && typeof payload === 'object' && 'publisherConfirmation' in payload) {
+    const { publisherConfirmation, ...event } = payload as { publisherConfirmation: unknown; sessionId?: string };
+    const owner = broadcastTap.captureDataOwnerBroadcastScope();
+    if (!activeClient || publisherConfirmation !== true || !event.sessionId || !ownerStamp ||
+        !makerEventBatchOwnerStampEquals(ownerStamp, owner.ownerStamp) || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return;
+    const settings = readDeviceLinkSettings();
+    let forwarded = false;
+    for (const dst of acceptedLinkControllers.keys()) {
+      if (isCatalogPeerAllowed(dst, settings) && subscriptions.controllerHasTopic(dst, `session:${event.sessionId}`)
+          && subscriptions.controllerSupports(dst, PLUGIN_PUBLISH_CONFIRM_CAPABILITY)
+          && captureInboundController(dst)() && canUsePeerDataPath(activeClient, dst)) {
+        sendPushBestEffortAuthorized(dst, channel, event, ownerStamp);
+        forwarded = true;
+      }
+    }
+    return forwarded;
+  }
   if ((channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED)
       && payload && typeof payload === 'object' && 'phoneDiagnosticTarget' in payload) {
     const { phoneDiagnosticTarget: dst, ...outgoing } = payload as {
@@ -2923,7 +2956,8 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   const topic = topicForPush(channel, payload);
   if (!topic) return;
   const recentWorkdirsChanged = channel === RECENT_WORKDIRS_CHANGED_CHANNEL;
-  if (recentWorkdirsChanged) {
+  const prContextChanged = channel === PR_STATUS_CHANGED_CHANNEL || channel === PR_REFS_CHANGED_CHANNEL;
+  if (recentWorkdirsChanged || prContextChanged) {
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
     if (!ownerStamp?.dataOwnerId || !broadcastTap.isDataOwnerBroadcastScopeCurrent(scope)
       || ownerStamp.dataOwnerId !== scope.ownerStamp?.dataOwnerId
@@ -2984,7 +3018,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     const lookup = known ? subscriptions.getKnownControllersForTopic : subscriptions.getControllersForTopic;
     const ordinary = [...new Set([...lookup(topic), ...(listMessage
       ? lookup('sessions').filter(receivesListMessages) : [])])];
-    if (recentWorkdirsChanged) return ordinary.filter(dst => !isScopedPeer(dst) && captureInboundController(dst)());
+    if (recentWorkdirsChanged || prContextChanged) return ordinary.filter(dst => !isScopedPeer(dst) && captureInboundController(dst)());
     if (catalogSource !== undefined) {
       const sourceIndex = ordinary.indexOf(catalogSource);
       if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);
@@ -3366,6 +3400,7 @@ function dropAllControllers(
     reason === 'user' ? 'user-stop' : reason === 'shutdown' ? 'shutdown' : 'disabled',
   );
   remoteVoiceCall?.()?.endAll();
+  sshTunnel?.()?.closeAll();
   invalidateRemoteTerminalAuthorization();
   remoteTerminal?.()?.closeAll(
     reason === 'shutdown' ? 'host-shutdown' : reason === 'toggle-off' ? 'disabled' : 'closed',
@@ -3448,6 +3483,7 @@ function deactivateControllerState(
     remoteDesktop?.stop(deviceId, undefined, 'peer-closed');
     remoteVoiceCall?.()?.controllerGone(deviceId);
     remoteTerminal?.()?.controllerGone(deviceId);
+    sshTunnel?.()?.controllerGone(deviceId);
   }
   void remoteCredentialHost?.close(deviceId).catch(() => remoteCredentialHost?.dispose());
   changed = controllerConnectionEpochByDevice.delete(deviceId) || changed;
@@ -3495,6 +3531,7 @@ function deactivateAllControllers(
     ...subscriptions.getControllerIds(),
     ...topicSubscriptionControllers,
     ...acceptedLinkControllers.keys(),
+    ...linkAcceptRetryTimers.keys(),
     ...controllerConnectionEpochByDevice.keys(),
     ...controllerLinkGenerationByDevice.keys(),
     ...reportedControllerNameByDevice.keys(),
@@ -3532,6 +3569,7 @@ function purgeRevokedController(deviceId: string, preservePendingOpen = false): 
   remoteDesktop?.stop(deviceId, undefined, 'authorization-lost');
   remoteVoiceCall?.()?.controllerGone(deviceId);
   remoteTerminal?.()?.controllerGone(deviceId);
+  sshTunnel?.()?.controllerGone(deviceId);
   invalidateRemoteTerminalAuthorizationForDevice(deviceId);
   const changed = deactivateControllerState(deviceId, undefined, undefined, false, preservePendingOpen);
   topicSubscriptionControllers.delete(deviceId);
@@ -3616,6 +3654,8 @@ const linkAcceptRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingSharedTaskOpens = new Map<string, object>();
 const REVOKED_LINK_OPEN_REJECT_INTERVAL_MS = 30_000;
 const revokedLinkOpenRejectAt = new Map<string, number>();
+const DISABLED_LINK_OPEN_REJECT_INTERVAL_MS = 5_000;
+const disabledLinkOpenRejectAt = new Map<string, number>();
 
 function cancelLinkAcceptRetry(src: string, preservePendingOpen = false): void {
   if (!preservePendingOpen) pendingSharedTaskOpens.delete(src);
@@ -3644,9 +3684,12 @@ function scheduleLinkAcceptRetry(
     return;
   }
   cancelLinkAcceptRetry(src);
+  const scheduledEpoch = connectionOf(client, src).getConnectionEpoch();
   const timer = setTimeout(() => {
     linkAcceptRetryTimers.delete(src);
-    if (activeClient !== client || connectionOf(client, src).getStatus() !== 'online') return;
+    if (activeClient !== client) return;
+    const connection = connectionOf(client, src);
+    if (connection.getStatus() !== 'online' || connection.getConnectionEpoch() !== scheduledEpoch) return;
     handleLinkOpen(client, src, requestId, payload, failedAttempts);
   }, LINK_ACCEPT_RETRY_DELAYS_MS[failedAttempts - 1]);
   (timer as unknown as { unref?: () => void }).unref?.();
@@ -3672,10 +3715,13 @@ function handleLinkOpen(
         connection.getConnectionEpoch() === epoch && connection.getStatus() === 'online';
       void (providerShareAccess?.ensureKnown(src) ?? Promise.resolve()).then(() => {
         if (current()) handleLinkOpen(client, src, requestId, payload, acceptAttempt, true);
+        else if (pendingSharedTaskOpens.get(src) === attempt) pendingSharedTaskOpens.delete(src);
       }).catch(() => {
         if (current()) {
           pendingSharedTaskOpens.delete(src);
           client.closeLink(src, 'transport-timeout', 'inbound');
+        } else if (pendingSharedTaskOpens.get(src) === attempt) {
+          pendingSharedTaskOpens.delete(src);
         }
       });
       return;
@@ -3712,11 +3758,15 @@ function handleLinkOpen(
       void refreshSharedTaskPeer(src).then(() => {
         if (current()) {
           handleLinkOpen(client, src, requestId, payload, acceptAttempt, true);
+        } else if (pendingSharedTaskOpens.get(src) === attempt) {
+          pendingSharedTaskOpens.delete(src);
         }
       }).catch(() => {
         if (current()) {
           pendingSharedTaskOpens.delete(src);
           client.closeLink(src, 'transport-timeout', 'inbound');
+        } else if (pendingSharedTaskOpens.get(src) === attempt) {
+          pendingSharedTaskOpens.delete(src);
         }
       });
       return;
@@ -3749,9 +3799,26 @@ function handleLinkOpen(
   }
   if (!readDeviceLinkSettings().remoteControlEnabled) {
     syncRemoteControlAccessGeneration();
-    log.warn(`link-open from ${shortId(src)} rejected: remote control disabled locally`);
+    const hasOutboundLink = typeof client.hasActiveOutboundLink === 'function'
+      ? client.hasActiveOutboundLink(src)
+      : Boolean(client.isLinkReady?.(src) || client.needsLinkRecovery?.(src) || client.hasPendingRequestsTo?.(src));
+    const now = performance.now();
+    const last = disabledLinkOpenRejectAt.get(src);
+    if (last === undefined || now - last >= DISABLED_LINK_OPEN_REJECT_INTERVAL_MS) {
+      log.warn(`link-open from ${shortId(src)} rejected: remote control disabled locally`);
+      disabledLinkOpenRejectAt.delete(src);
+      if (disabledLinkOpenRejectAt.size >= 256) {
+        const oldest = disabledLinkOpenRejectAt.keys().next().value;
+        if (oldest !== undefined) disabledLinkOpenRejectAt.delete(oldest);
+      }
+      disabledLinkOpenRejectAt.set(src, now);
+      if (!hasOutboundLink) {
+        client.closeLink(src, 'toggle-off', 'inbound', requestId);
+      }
+    }
     return;
   }
+  disabledLinkOpenRejectAt.delete(src);
   if (isControllerRevoked(src)) {
     noteControllerAccessDenied(src);
     purgeRevokedController(src);
@@ -4712,6 +4779,7 @@ function sendInvokeResultSafe(
   if (
     fingerprint !== undefined
     && channel !== REMOTE_AGENT_CHANNEL
+    && channel !== SSH_TUNNEL_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
     && !isMcpAppPackageInvoke(channel, args)
     && !isFilePeerStreamTransfer({ channel, args })
@@ -6554,6 +6622,21 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] ssh access request failed` } };
     }
   }
+  if (payload.channel === SSH_TUNNEL_CHANNEL) {
+    if (!isSameAccountController(src) || isMobilePlatform(getControllerPlatform(src))) return channelNotAllowed(payload.channel);
+    const tunnels = sshTunnel?.() ?? null;
+    if (!tunnels) return { ok: false, error: { code: 'IPC_ERROR', message: '[SSH_TUNNEL_UNAVAILABLE] ssh tunnel is not available on this computer' } };
+    try {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId: src, channel: payload.channel },
+        () => tunnels.handle(src, payload.args?.[0]),
+      );
+      return { ok: true, result };
+    } catch (error) {
+      const code = sshTunnelErrorCode(error instanceof Error ? error.message : '') ?? 'SSH_TUNNEL_UNAVAILABLE';
+      return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] ssh tunnel request failed` } };
+    }
+  }
   if (payload.channel === PEER_APP_UPDATE_CHANNEL) {
     if (!isSameAccountController(src)) {
       return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
@@ -7280,6 +7363,7 @@ const __testing = {
     clearAllMakerEventBatchStages();
     cancelAllLinkAcceptRetries();
     revokedLinkOpenRejectAt.clear();
+    disabledLinkOpenRejectAt.clear();
     setBroadcastTapListener(null);
     presenceOfflineCheck = null;
     remoteReviewInputGuard = null;

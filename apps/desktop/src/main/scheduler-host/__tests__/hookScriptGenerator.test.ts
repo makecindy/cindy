@@ -826,8 +826,6 @@ describe('hook installation ownership and admission', () => {
     const deps = { maker: fakeMaker, fallbackDir, hasSystemNode: async () => true, requestText };
     const currentCommand = buildHookCommand(previous);
 
-    await expect(generateHookScript(deps, { workingDir, currentCommand, description: 'Edit previous script' }))
-      .rejects.toThrow('outside the approved directory');
     const result = await installHookScript(deps, { workingDir, currentCommand, script: 'process.exit(0)' });
 
     expect(result.filePath).toBe(path.join(workingDir, 'scripts', 'schedule-checks', 'check.mjs'));
@@ -862,6 +860,30 @@ describe('hook installation ownership and admission', () => {
     expect(readFileSync(result.filePath, 'utf8')).toBe('process.exit(0)\n');
     expect(readFileSync(previous, 'utf8')).toBe('process.exit(2)\n');
     expect(requestText).toHaveBeenCalledTimes(mode === 'model edit' ? 1 : 0);
+  });
+
+  it.each(['old project', 'fallback'])('regenerates a model-edited script inside the current project when the previous %s script is outside it', async previousLocation => {
+    const fallbackDir = path.join(root, 'fallback');
+    const previousDir = previousLocation === 'fallback' ? fallbackDir : path.join(root, 'old', 'scripts', 'schedule-checks');
+    const workingDir = path.join(root, 'new');
+    mkdirSync(previousDir, { recursive: true });
+    mkdirSync(workingDir);
+    const previous = path.join(previousDir, 'check.mjs');
+    writeFileSync(previous, 'process.exit(2)\n');
+    const requestText = vi.fn(async () => utilitySuccess('```js\nprocess.exit(0)\n```'));
+    const deps = { maker: fakeMaker, fallbackDir, hasSystemNode: async () => true, requestText };
+
+    const result = await generateHookScript(deps, {
+      workingDir,
+      currentCommand: buildHookCommand(previous),
+      description: 'Edit previous script',
+    });
+
+    expect(path.dirname(result.filePath)).toBe(path.join(workingDir, 'scripts', 'schedule-checks'));
+    expect(result.command).toBe(buildHookCommand(result.filePath));
+    expect(readFileSync(result.filePath, 'utf8')).toBe('process.exit(0)\n');
+    expect(readFileSync(previous, 'utf8')).toBe('process.exit(2)\n');
+    expect(requestText).toHaveBeenCalledTimes(1);
   });
 
   it('still edits a script in place inside the project hooks directory', async () => {
