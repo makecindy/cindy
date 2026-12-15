@@ -770,6 +770,54 @@ describe('worker roles kept on the task computer', () => {
     expect(latest!.form.botId).toBeUndefined();
   });
 
+  it.each([
+    { saved: 'bypassPermissions', choice: 'auto', model: route },
+    { saved: 'auto', choice: 'bypassPermissions', model: undefined },
+    { saved: 'bypassPermissions', choice: 'default', model: route },
+  ] as const)('keeps the $choice permission when switching back from a companion after changing roles', async ({ saved, choice, model }) => {
+    const { createOrcaWorker } = await import('@/session/orcaTeam');
+    const host = hostWithRoles([{ role: 'Docs' }, { role: 'Review', permission: saved, model }]);
+    const createWorker = vi.fn(async (_input: unknown) => ({ workerSessionId: 'worker' }));
+    const maker = {
+      ...host.maker,
+      getCapabilities: async () => ({ supportsOrcaWorkerPermissionMode: true }),
+      orca: {
+        ...host.maker.orca,
+        createWorker,
+        workerPermissionPreference: async (request?: { kind: 'reset' }) => ({
+          defaultMode: 'auto', override: request ? null : saved,
+        }),
+      },
+    } as unknown as MobileMakerTransport;
+    function Host() {
+      latest = useOrcaWorkerForm({
+        maker, prefsScope: 'user-1', active: true, leadPermissionMode: 'auto', setSheetOpen: () => undefined,
+      });
+      return null;
+    }
+    await act(async () => root.render(<Host />));
+    await act(async () => { latest!.reset(); await settle(); });
+    await act(async () => latest!.selectCompanion('buddy'));
+    await act(async () => latest!.selectRole('Review'));
+    expect(latest!.form.permissionMode).toBe(saved);
+    if (choice === 'default') {
+      await act(async () => { await latest!.restoreDefaultPermission(); });
+    } else {
+      await act(async () => latest!.changePermission(choice));
+    }
+    const permission = { permissionMode: choice === 'default' ? 'auto' : choice, followPermissionDefault: choice === 'default' };
+    expect(latest!.form).toMatchObject(permission);
+    await act(async () => latest!.selectCompanion('other'));
+    await act(async () => latest!.selectCompanion(undefined));
+    expect(latest!.form).toMatchObject({ role: 'Review', ...permission });
+    if (model) expect(latest!.submission.model?.id).toBe(model.model);
+    await createOrcaWorker(maker, 'lead', latest!.submission, []);
+    expect(createWorker).toHaveBeenCalledWith(expect.objectContaining(
+      choice === 'default' ? { followsWorkerPermissionDefault: true } : { workerPermissionMode: choice },
+    ));
+    expect(createWorker.mock.calls[0]?.[0]).not.toHaveProperty(choice === 'default' ? 'workerPermissionMode' : 'followsWorkerPermissionDefault');
+  });
+
   it('opens on the computer’s most recent role with the task, permission and model it remembered', async () => {
     const host = hostWithRoles([
       { role: 'Docs', task: 'Update the API reference', permission: 'auto', model: route },
