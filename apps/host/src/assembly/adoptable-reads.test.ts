@@ -167,18 +167,28 @@ function createTempHookDb(filePath: string) {
 
 async function createAdoptableFixture(t: TestContext) {
   const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'adoptable-reads-'));
+  const cleanup: Array<() => void | Promise<void>> = [];
+  t.after(async () => {
+    const errors: unknown[] = [];
+    for (const release of cleanup.reverse()) {
+      try {
+        await release();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, 'adoptable read fixture cleanup failed');
+  });
+  cleanup.push(() => fs.rm(root, { recursive: true, force: true }));
   const profile = path.join(root, 'profile');
   await fs.mkdir(profile, { recursive: true, mode: 0o700 });
   const realProfile = fsSync.realpathSync.native(profile);
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
 
   const dbPath = path.join(root, 'acct-a.sqlite');
   const tempDb = createTempHookDb(dbPath);
+  cleanup.push(() => tempDb.sqlite.close());
   setCurrentDbClient(tempDb.client, 'acct-a');
-  t.after(() => {
-    clearCurrentDbClient(tempDb.client);
-    tempDb.sqlite.close();
-  });
+  cleanup.push(() => clearCurrentDbClient(tempDb.client));
 
   const codec = createFakeCodec();
   const state = {
@@ -321,10 +331,10 @@ async function createAdoptableFixture(t: TestContext) {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as AddressInfo).port;
   const baseUrl = `http://127.0.0.1:${port}`;
-  t.after(() => {
+  cleanup.push(() => new Promise<void>((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
     server.closeAllConnections();
-    return new Promise<void>(resolve => server.close(() => resolve()));
-  });
+  }));
 
   const externalFetchUrls: string[] = [];
   const realFetch = globalThis.fetch;
@@ -336,7 +346,7 @@ async function createAdoptableFixture(t: TestContext) {
     }
     return realFetch(input, init);
   }) as typeof fetch;
-  t.after(() => {
+  cleanup.push(() => {
     globalThis.fetch = realFetch;
   });
 
@@ -360,7 +370,7 @@ async function createAdoptableFixture(t: TestContext) {
         if (next.status === 'connected') ready.resolve();
       },
     });
-    t.after(() => stream.stop());
+    cleanup.push(() => stream.stop());
     await ready.promise;
 
     const openRes = await fetch(`${baseUrl}/api/ipc/internal%3Adocument-lifetime`, {
