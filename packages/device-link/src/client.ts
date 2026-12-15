@@ -666,6 +666,7 @@ interface PeerTransportState {
   outboundLinkConfirmationAck: OutboundLinkConfirmationAck | null;
   explicitlyClosed: boolean;
   linkAcceptedInbound: boolean;
+  inboundSessionToken?: symbol;
   linkOpenedOutbound: boolean;
   supportsGithubRead?: boolean;
   supportsViewPackages?: boolean;
@@ -1412,6 +1413,11 @@ export class DeviceLinkClient {
 
   getPeerLinkGeneration(deviceId: string): number {
     return this.peerTransport.get(deviceId)?.linkGeneration ?? 0;
+  }
+
+  getInboundSessionToken(deviceId: string): symbol | undefined {
+    const peer = this.peerTransport.get(deviceId);
+    return peer?.linkAcceptedInbound ? peer.inboundSessionToken : undefined;
   }
 
   onPeerRouteStateChanged(
@@ -2361,6 +2367,7 @@ export class DeviceLinkClient {
     }
     this.supersededInboundPeers.delete(dst);
     peer.linkAcceptedInbound = true;
+    peer.inboundSessionToken = Symbol();
     peer.duplicateOpenRepair = null;
     peer.acceptedInboundLinkOpen = { requestId, envelope: accept };
     if (peerSupportsReliable) {

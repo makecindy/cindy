@@ -13339,6 +13339,59 @@ describe('repeated link-open on the controlled device', () => {
       expect(replayed).toEqual([false, true]);
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
+
+  it('keeps the accepted inbound session token across a reverse outbound accept and retires it on replacement, close and stop', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack();
+      h.client.onFrame(e => {
+        if (e.kind === 'link-open' && e.id && e.src) h.client.sendLinkAccept(e.src, e.id, { appVersion: '1', allowlistHash: 'hash' });
+      });
+      const open = async (id: string) => {
+        h.current().push({ v: PROTOCOL_VERSION, kind: 'link-open', id, src: 'phone', payload: {
+          ...payload, transportStreamId: 'phone-stream', transportBaseSeq: 1,
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM],
+        } });
+        await vi.advanceTimersByTimeAsync(1);
+      };
+      expect(h.client.getInboundSessionToken('phone')).toBeUndefined();
+      await open('open-1');
+      const firstAccept = h.current().sent.filter(e => e.kind === 'link-accept')[0]!;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'push', src: 'phone', payload: { channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+        payload: { streamId: (firstAccept.payload as { transportStreamId: string }).transportStreamId, ackSeq: 0, linkRequestId: 'open-1' } } });
+      const accepted = h.client.getInboundSessionToken('phone');
+      expect(typeof accepted).toBe('symbol');
+      const generation = h.client.getPeerLinkGeneration('phone');
+      const outbound = h.client.openLink('phone', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const outboundId = h.current().sent.filter(e => e.kind === 'link-open').at(-1)!.id;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: outboundId, src: 'phone', payload: { appVersion: '1', allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'phone-stream', transportBaseSeq: 1 } });
+      await outbound;
+      expect(h.client.getPeerLinkGeneration('phone')).toBeGreaterThan(generation);
+      expect(h.client.getInboundSessionToken('phone')).toBe(accepted);
+      await open('open-1');
+      expect(h.client.getInboundSessionToken('phone')).toBe(accepted);
+      await open('open-2');
+      const replacement = h.client.getInboundSessionToken('phone');
+      expect(typeof replacement).toBe('symbol');
+      expect(replacement).not.toBe(accepted);
+      h.client.closeLink('phone', 'user', 'inbound');
+      expect(h.client.getInboundSessionToken('phone')).toBeUndefined();
+      await open('open-3');
+      const reopened = h.client.getInboundSessionToken('phone');
+      expect(typeof reopened).toBe('symbol');
+      expect([accepted, replacement]).not.toContain(reopened);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'phone', payload: { reason: 'revoked' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.client.getInboundSessionToken('phone')).toBeUndefined();
+      await open('open-4');
+      expect(typeof h.client.getInboundSessionToken('phone')).toBe('symbol');
+      h.client.stop();
+      expect(h.client.getInboundSessionToken('phone')).toBeUndefined();
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
 });
 
 describe('link-open lost with a replaced connection', () => {
