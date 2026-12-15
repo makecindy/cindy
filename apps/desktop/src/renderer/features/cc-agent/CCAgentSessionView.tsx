@@ -104,6 +104,7 @@ import {
 } from '@cindy/maker-shared/agent-input-projection';
 import {
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+  isClaudeSessionOwnerRefusedError,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
 } from '@cindy/maker-shared/error-redaction';
@@ -201,6 +202,7 @@ import { openSideChatTab, sideChatUnavailableKey, watchSideChatTabs } from '@/fe
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { useClaudeSessionOwnerRecovery } from './hooks/useClaudeSessionOwnerRecovery';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
@@ -2996,6 +2998,19 @@ function CCAgentSessionContent({
       },
     };
   }, [modelGroupSwitchOffer, modelGroupSwitchLocationName, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, isSafetyRefusalOffer, session?.remoteHostId, t, updateSafetyRefusalEpisode]);
+  const claudeSessionOwnerRecovery = useClaudeSessionOwnerRecovery({
+    session,
+    refused: !readOnly && !hideRuntimeControls && !remoteWritesBlocked && !isStreaming && !agentStatus.isRunning
+      && (error
+        ? isClaudeSessionOwnerRefusedError(error, errorReason)
+        : !!errorTailMsg && isClaudeSessionOwnerRefusedError(errorTailText, errorTailMsg.errorReason)),
+    messages,
+    copySupported: canNavigateSession && !botChatIdentity && !isSharedTaskPeer(remoteDeviceId)
+      && realSessionCaps?.fork?.supported !== false,
+    taskDeviceId: remoteDeviceId ?? null,
+    locationName: modelGroupSwitchLocationName,
+    pick: sessionModelPickRef,
+  });
   const modelGroupsInTask = !hideRuntimeControls && !!sessionId && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId);
   const localTaskModelGroups = useModelGroups(modelGroupsInTask && viewVisible && !modelGroupsTaskDeviceId);
   const deviceTaskModelGroups = useDeviceModelGroups(
@@ -6615,7 +6630,8 @@ function CCAgentSessionContent({
                   onSwitchModelAndRetry={canSwitchModelForSafetyRefusal ? handleTailSwitchModelAndRetry : undefined}
                   modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                   onChooseComputer={sharedTaskRecovery.askAgain}
-                  modelGroupSwitch={isTailSafetyRefusalCandidate ? modelGroupSwitch : undefined}
+                  modelGroupSwitch={isTailSafetyRefusalCandidate ? modelGroupSwitch : claudeSessionOwnerRecovery.switchBack}
+                  onContinueInCopy={claudeSessionOwnerRecovery.continueInCopy}
                   providerGroupSwitch={providerGroupSwitch}
                   errorText={errorTailText}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
@@ -6717,7 +6733,8 @@ function CCAgentSessionContent({
                 networkRecoveryWait={networkRecoveryWait}
                 onCancelUsageLimitWait={cancelUsageLimitWait}
                 usageLimitRecovery={usageLimitRecovery}
-                modelGroupSwitch={modelGroupSwitch}
+                modelGroupSwitch={claudeSessionOwnerRecovery.switchBack ?? modelGroupSwitch}
+                onContinueInCopy={claudeSessionOwnerRecovery.continueInCopy}
                 providerGroupSwitch={providerGroupSwitch}
                 onCancel={handleDismissError}
                 agentKind={session?.agentKind}

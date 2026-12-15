@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { pluginViewControllerWindow } from './pluginWindowContext.desktop.js';
 import { MCP_APP_COMPOSER_ATTACHMENT_EVENT } from '../../shared/mcpApps.js';
 import { randomUUID } from 'node:crypto';
@@ -50,7 +51,7 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
       replies.delete(requestId);
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
-      contents.removeListener('destroyed', abort);
+      offDestroyed();
       if (observe && !window.isDestroyed() && !contents.isDestroyed()) {
         try { contents.send('plugin-ui:action', { kind: 'draft-unwatch', requestId, ownerStamp }); } catch { }
       }
@@ -68,7 +69,7 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
     timer.unref();
     replies.set(requestId, { caller: `renderer:${contents.id}`, finish });
     signal.addEventListener('abort', abort, { once: true });
-    contents.once('destroyed', abort);
+    const offDestroyed = onceWebContentsEvent(contents, 'destroyed', abort);
     try { contents.send(composerQuery ? MCP_APP_COMPOSER_ATTACHMENT_EVENT : 'plugin-ui:action', { ...input, requestId, ownerStamp }); }
     catch (failure) { cleanup(); reject(failure); }
   });

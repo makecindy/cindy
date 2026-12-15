@@ -2055,6 +2055,99 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     }
   });
 
+  it('preserves failure backoff across availability flaps and non-route network probes while staggering multi-peer offers', async () => {
+    vi.useFakeTimers();
+    try {
+      let available = true;
+      const listeners = new Set<(next: boolean) => void>();
+      const setAvailable = (next: boolean) => {
+        available = next;
+        for (const cb of [...listeners]) cb(next);
+      };
+      const offers: Array<{ peer: string; at: number }> = [];
+      let clock = 0;
+      const runtime: AgentNetRtcRuntime = {
+        isAvailable: () => available,
+        onAvailabilityChanged: (cb) => {
+          listeners.add(cb);
+          return () => { listeners.delete(cb); };
+        },
+        create(_id, _events) {
+          return {
+            async offer() {
+              offers.push({ peer: _id, at: clock });
+              return 'v=0\r\ns=offer\r\n';
+            },
+            async accept() { throw new Error('initiator only'); },
+            async answer() {},
+            send() { return false; },
+            close() {},
+          };
+        },
+      };
+      const initiator = new AgentNetWebRtcOverlay({
+        runtime,
+        role: 'initiator',
+        negotiationTimeoutMs: 1_000,
+        retryBaseMs: 5_000,
+        retryMaxMs: 300_000,
+        offerStaggerMs: 250,
+        natProfile: () => ({ natMapping: 'symmetric', portPreserving: false }),
+        now: () => clock,
+      });
+      const advance = async (ms: number) => {
+        clock += ms;
+        await vi.advanceTimersByTimeAsync(ms);
+      };
+      try {
+        for (const peerId of ['p1', 'p2', 'p3']) {
+          initiator.attachPeer(peerId, {
+            sendControl: () => {},
+            deliverDatagram: () => {},
+            relayRttMs: () => 200,
+          });
+          initiator.onControl(peerId, { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+        }
+        await advance(0);
+        expect(offers).toHaveLength(1);
+        await advance(250);
+        expect(offers).toHaveLength(2);
+        await advance(250);
+        expect(offers).toHaveLength(3);
+
+        await advance(1_100);
+        const afterFirstFail = offers.length;
+        expect(afterFirstFail).toBe(3);
+
+        setAvailable(false);
+        await advance(500);
+        setAvailable(true);
+        await advance(100);
+        expect(offers).toHaveLength(afterFirstFail);
+
+        initiator.networkChanged({ resetBackoff: false });
+        await advance(100);
+        expect(offers).toHaveLength(afterFirstFail);
+
+        await advance(5_500);
+        expect(offers.length).toBeGreaterThanOrEqual(afterFirstFail + 3);
+        const afterSecondAttempt = offers.length;
+
+        await advance(1_500);
+        await advance(20_000);
+        expect(offers).toHaveLength(afterSecondAttempt);
+
+        initiator.networkChanged();
+        await advance(0);
+        expect(offers.length).toBe(afterSecondAttempt + 1);
+      } finally {
+        initiator.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('buffers early bridge datagrams before open, preserves active route on repeat setDirectPreferred, and retries keepalive mid-window', async () => {
     const bridge = createAgentNetRtcBridge();
     const received: Uint8Array[] = [];

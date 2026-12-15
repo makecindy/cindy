@@ -41,8 +41,10 @@ function ReplySummary({ reply }: { reply: BotGroupThreadPreviewReply }) {
   return <>{reply.attachments.length > 1 ? t(key('attachmentsSummary'), { label, name: first.name, count: reply.attachments.length }) : `${label} · ${first.name}`}</>;
 }
 
-export function BotGroupThreadPreview({ message, members, onOpen, active = false }: {
+export function BotGroupThreadPreview({ message, members, onOpen, active = false, variant = 'default', tone = 'assistant' }: {
   message: BotGroupMessageView; members: readonly BotGroupMemberView[]; onOpen: () => void; active?: boolean;
+  variant?: 'default' | 'in-bubble';
+  tone?: 'assistant' | 'user';
 }) {
   const { t, i18n } = useTranslation();
   const linesId = useId();
@@ -54,29 +56,82 @@ export function BotGroupThreadPreview({ message, members, onOpen, active = false
   if (count <= 0) return null;
   const repliers = message.threadPreview?.responders ?? replies.filter((reply, index) =>
     replies.findIndex(other => (other.authorBotId ?? other.authorName) === (reply.authorBotId ?? reply.authorName)) === index).slice(-3);
+  const inBubble = variant === 'in-bubble';
+  const avatarRing = inBubble
+    ? (active
+      ? (tone === 'user'
+        ? 'ring-[color-mix(in_srgb,var(--msg-user-bg)_92%,var(--focus-ring))]'
+        : 'ring-[color-mix(in_srgb,var(--surface-elevated)_92%,var(--focus-ring))]')
+      : (tone === 'user' ? 'ring-[var(--msg-user-bg)]' : 'ring-[var(--surface-elevated)]'))
+    : (active ? 'ring-[color-mix(in_srgb,var(--surface)_91%,var(--focus-ring))]' : 'ring-[var(--surface)]');
   return (
-    <button type="button" data-thread-preview={message.id} data-thread-active={active ? 'true' : undefined} {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+    <button type="button" data-thread-preview={message.id} data-thread-variant={inBubble ? 'in-bubble' : undefined} data-thread-active={active ? 'true' : undefined} {...{ [SHARE_EXCLUDE_ATTR]: '' }}
       aria-label={t(key('open'), { count })}
       aria-expanded={active ? true : undefined}
       aria-describedby={replies.length ? linesId : undefined}
+      title={inBubble && lastReplyIso ? formatAbsolute(lastReplyIso) : undefined}
       onClick={onOpen}
-      className={cn('group/thread flex min-h-6 min-w-0 max-w-full flex-wrap self-stretch select-none items-center gap-2 rounded-full text-left text-13 leading-5', FOCUS)}>
+      className={cn(
+        'group/thread flex select-none items-center text-left',
+        inBubble
+          ? cn(
+            'bot-group-thread-in-bubble min-h-7 w-fit max-w-full gap-2 self-start rounded-lg text-13 leading-[1.54] transition-colors duration-[var(--motion-fast)]',
+            active
+              ? 'bg-[color-mix(in_srgb,var(--focus-ring)_12%,transparent)] hover:bg-[color-mix(in_srgb,var(--focus-ring)_16%,transparent)]'
+              : 'hover:bg-[var(--surface-hover-soft)]',
+          )
+          : 'min-h-6 min-w-0 max-w-full flex-wrap self-stretch gap-2 rounded-full text-13 leading-5',
+        FOCUS,
+      )}>
       {repliers.length ? (
         <span aria-hidden className="flex shrink-0 items-center -space-x-1.5">
           {repliers.map(reply => {
             const member = memberFor(members, reply.authorBotId);
-            return <BotAvatar key={reply.id} size="xs" className={cn('h-[18px] w-[18px] text-11 ring-2', active ? 'ring-[color-mix(in_srgb,var(--surface)_91%,var(--focus-ring))]' : 'ring-[var(--surface)]')}
+            return <BotAvatar key={reply.id} size="xs" className={cn(
+              inBubble ? 'h-[21px] w-[21px] text-11 ring-[1.5px]' : 'h-[18px] w-[18px] text-11 ring-2',
+              avatarRing,
+            )}
               bot={{ name: reply.authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }} />;
           })}
         </span>
-      ) : <MessageSquare size={13} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />}
-      <span className="shrink-0 font-medium text-[var(--text-primary)] underline-offset-[3px] group-hover/thread:underline group-focus-visible/thread:underline group-active/thread:underline">
+      ) : (
+        <MessageSquare
+          size={inBubble ? 14 : 13}
+          aria-hidden
+          className={cn(
+            'shrink-0 text-[var(--text-tertiary)]',
+            inBubble && cn('transition-colors duration-[var(--motion-fast)]', active ? 'text-[var(--text-secondary)]' : 'group-hover/thread:text-[var(--text-secondary)]'),
+          )}
+        />
+      )}
+      <span className={cn(
+        'shrink-0 font-medium',
+        inBubble
+          ? cn(
+            'transition-colors duration-[var(--motion-fast)]',
+            active ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)] group-hover/thread:text-[var(--text-primary)] group-focus-visible/thread:text-[var(--text-primary)]',
+          )
+          : 'text-[var(--text-primary)] underline-offset-[3px] group-hover/thread:underline group-focus-visible/thread:underline group-active/thread:underline',
+      )}>
         {t('bots.groupChat.server.replyCount', { count })}
       </span>
-      {lastReplyAt !== undefined ? (
+      {!inBubble && lastReplyAt !== undefined ? (
         <time className="min-w-0 truncate text-12 text-[var(--text-tertiary)]" dateTime={lastReplyIso} title={formatAbsolute(lastReplyIso)}>
           {formatBotMessageGroupTime(lastReplyAt, i18n.language)}
         </time>
+      ) : null}
+      {inBubble ? (
+        <ChevronRight
+          size={14}
+          strokeWidth={1.9}
+          aria-hidden
+          className={cn(
+            '-ml-1 shrink-0 transition-[color,transform] duration-[var(--motion-fast)]',
+            active
+              ? 'text-[var(--text-secondary)]'
+              : 'text-[var(--text-tertiary)] group-hover/thread:translate-x-0.5 group-hover/thread:text-[var(--text-secondary)] group-focus-visible/thread:text-[var(--text-secondary)]',
+          )}
+        />
       ) : null}
       {replies.length ? (
         <span id={linesId} className="sr-only">

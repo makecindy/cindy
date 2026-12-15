@@ -3624,3 +3624,69 @@ it('uses native capture on macOS when exclusions exist before offer or appear mi
     });
   }
 });
+
+it('pauses NATIVE_FRAME while macOS privacy screen prepares and logs structured failure codes', async () => {
+  const platform = process.platform;
+  const getSystemVersion = process.getSystemVersion;
+  const maskSetSpy = vi.spyOn(PrivacyScreen.prototype, 'set').mockResolvedValue(undefined);
+  const maskStopSpy = vi.spyOn(PrivacyScreen.prototype, 'stop').mockImplementation(() => {});
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  Object.defineProperty(process, 'getSystemVersion', {
+    value: () => '26.0',
+    configurable: true,
+  });
+  try {
+    h.nativeFrame.mockClear();
+    h.logWarn.mockClear();
+    const offer = h.deps.offer(
+      { lease: h.lease, display: { id: '1' } },
+      'sdp',
+      { fps: 30, quality: 'auto', audio: false },
+      true,
+      'privacy-frame-pause',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await vi.waitFor(() =>
+      expect(h.owner.send.mock.calls.some(([, cmd]: [unknown, { op?: string } | undefined]) => cmd?.op === 'offer')).toBe(true),
+    );
+    const offerCmd = h.owner.send.mock.calls.at(-1)[1];
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), offerCmd.id, 'answer');
+    await offer;
+
+    let releasePrepare!: () => void;
+    h.preparePrivacy.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releasePrepare = resolve;
+        }),
+    );
+    const toggling = h.deps.privacyScreen(true, () => true);
+    await vi.waitFor(() => expect(h.preparePrivacy).toHaveBeenCalledTimes(1));
+
+    await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease)).resolves.toBeNull();
+    expect(h.nativeFrame).not.toHaveBeenCalled();
+
+    releasePrepare();
+    await toggling;
+
+    await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease)).resolves.toBe('frame');
+    expect(h.nativeFrame).toHaveBeenCalledTimes(1);
+
+    h.preparePrivacy.mockRejectedValueOnce(new Error('DESKTOP_VIDEO_UNAVAILABLE'));
+    await expect(h.deps.privacyScreen(true, () => true)).rejects.toThrow('DESKTOP_VIDEO_UNAVAILABLE');
+    expect(h.logWarn).toHaveBeenCalledWith('Failed to toggle privacy screen', {
+      enabled: true,
+      code: 'DESKTOP_VIDEO_UNAVAILABLE',
+    });
+  } finally {
+    h.deps.stopPrivacyScreen();
+    h.deps.stopVideo();
+    maskSetSpy.mockRestore();
+    maskStopSpy.mockRestore();
+    Object.defineProperty(process, 'platform', { value: platform });
+    Object.defineProperty(process, 'getSystemVersion', {
+      value: getSystemVersion,
+      configurable: true,
+    });
+  }
+});

@@ -16,7 +16,7 @@ export function selectReleaseRegion(value) {
   throw new Error(`A Host release needs --region cn or --region global; received ${value === undefined ? 'none' : JSON.stringify(value)}`);
 }
 
-const WEB_REGION_MARKER = /VITE_CINDY_AUTH_REGION:(["'`])([a-z]+)\1/g;
+const WEB_REGION_MARKER = /\bVITE_CINDY_AUTH_REGION\s*:\s*(["'`])([a-z]+)\1/g;
 
 function scriptFiles(dir) {
   const files = [];
