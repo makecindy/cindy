@@ -210,6 +210,7 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
   if (!bound) return;
   if (bound.length > 0) return waitIfActive();
   if (await hasComposerDraft(sessionId) || !ok()) return;
+  if (await hasSyncedComposerDraft(sessionId, deviceId) || !ok()) return;
   if (!await worktreeConfirmedClean(invoke, deviceId, sessionId) || !ok()) return;
   const target = await activeTarget();
   if (!target || !ok()) return;
