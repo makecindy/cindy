@@ -264,6 +264,8 @@ async function freshUpdateService(platform: NodeJS.Platform, arch: string = orig
   return import('../updateService');
 }
 
+await import('../updateService');
+
 function resetUpdateServiceFixture() {
   if (TEST_ROOT) {
     fs.rmSync(TEST_ROOT, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
