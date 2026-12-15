@@ -66,8 +66,8 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
       } catch {
         if (valid()) Alert.alert(t('groupChat.thread.title'), t('groupChat.thread.openFailed'));
       } finally {
-        if (pending.current === scope) pending.current = null;
-        if (valid()) setBusyScope(null);
+        if (pending.current === scope && attempt.current === request) pending.current = null;
+        if (current.current === scope && attempt.current === request) setBusyScope(null);
       }
     })();
   }, [active, botId, controlsReady, deviceId, deviceName, focused, invoke, query.online, router, scope, sessionId, supported, t]);

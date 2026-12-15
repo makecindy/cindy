@@ -214,4 +214,18 @@ describe('AutomationModelPickerSheet', () => {
       targetSessionId: 'sess-1', modelGroup: 'route-daily',
     });
   });
+
+  it('does not pass claude-code capabilities when the active draft targets codex', async () => {
+    const draft = { ...createMobileScheduleDraft(), agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai' };
+    await act(async () => root.render(createElement(AutomationModelPickerSheet, {
+      visible: true,
+      deviceId: 'mac-codex',
+      deviceName: 'Studio Mac',
+      draft,
+      onChange: vi.fn(),
+      onClose: vi.fn(),
+    })));
+    expect(h.picker.agentKind).toBe('codex');
+    expect(h.picker.capabilities).toBeNull();
+  });
 });

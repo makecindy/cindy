@@ -501,8 +501,8 @@ export function useDeviceLinkRemoteProjects(
       cacheHydrationBlocked.add(deviceId);
       clearCachedDevice(deviceId);
       void clearOfflineInboxIntentsForDevice(deviceId);
-      evictDeviceCapabilities(deviceId);
-      evictDeviceProviders(deviceId);
+      evictDeviceCapabilities(deviceId, { keepIdle: true });
+      evictDeviceProviders(deviceId, { keepIdle: true });
       evictDeviceGitSafetySettings(deviceId);
       evictRemotePluginEngines(deviceId);
     };
@@ -748,8 +748,8 @@ export function useDeviceLinkRemoteProjects(
           clearCachedDevice(d.deviceId);
           void clearOfflineInboxIntentsForDevice(d.deviceId);
           evictRemotePluginEngines(d.deviceId);
-          evictDeviceCapabilities(d.deviceId);
-          evictDeviceProviders(d.deviceId);
+          evictDeviceCapabilities(d.deviceId, { keepIdle: true });
+          evictDeviceProviders(d.deviceId, { keepIdle: true });
         }
         evictDeviceGitSafetySettings(d.deviceId);
       }
@@ -1153,8 +1153,8 @@ export function useDeviceLinkRemoteProjects(
       if (routed) {
         if (!eligible.has(routed.taskDeviceId) || !isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
         if (readProviderMetadataContinuity(push.payload)?.remainingMs === 0) {
-          evictDeviceProviders(push.deviceId);
-          evictDeviceCapabilities(push.deviceId);
+          evictDeviceProviders(push.deviceId, { keepIdle: true });
+          evictDeviceCapabilities(push.deviceId, { keepIdle: true });
           evictRemotePluginEngines(push.deviceId);
         }
         return;
@@ -1418,8 +1418,8 @@ export function useDeviceLinkRemoteProjects(
       }
       removeRemoteSessionActivityForDevice(deviceId);
       evictTaskTagCatalog(deviceId);
-      evictDeviceCapabilities(deviceId);
-      evictDeviceProviders(deviceId);
+      evictDeviceCapabilities(deviceId, { keepIdle: true });
+      evictDeviceProviders(deviceId, { keepIdle: true });
       evictDeviceGitSafetySettings(deviceId);
       evictRemotePluginEngines(deviceId);
     });
