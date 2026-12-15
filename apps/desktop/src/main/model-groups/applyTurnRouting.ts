@@ -75,7 +75,7 @@ export interface RunModelGroupBeforeSendSessionRow {
 export interface RunModelGroupBeforeSendPorts {
   readSession(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
   readBotProfileModelGroup?(sessionId: string): Promise<ModelGroupSelection | null>;
-  readTaskAccount?(sessionId: string, providerId: string): string | undefined;
+  readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   evaluateTurnRouting(
     sessionId: string,
     current: ModelGroupTurnCurrentRoute,
@@ -357,7 +357,9 @@ export async function runModelGroupBeforeSend(
       const target = { ...resolved.route, agentDeviceId: resolved.route.agentDeviceId ?? null };
       const targetFastMode = deferred.options.fastMode === false ? false : target.fastMode;
       decisionId = resolved.decisionId;
-      const currentAccountId = current.providerId ? ports.readTaskAccount?.(sessionId, current.providerId) : undefined;
+      const currentAccountId = current.providerId
+        ? ports.readTaskAccount?.(sessionId, current.providerId, current.sdkSessionId)
+        : undefined;
       const pickedKey = modelGroupCandidateKey(resolved.route);
       const savedPermission = parseScheduledModelBaseline(row.scheduledModelBaseline)?.permissionMode;
       if (targetMatchesPickedKey(pickedKey, { ...current, accountId: currentAccountId }) &&
@@ -417,7 +419,7 @@ export async function runModelGroupBeforeSend(
         : (selectedFastMode ?? fallbackFastMode);
 
       const rowAccountId = recoveringScheduledBaseline && row.providerId
-        ? ports.readTaskAccount?.(sessionId, row.providerId)
+        ? ports.readTaskAccount?.(sessionId, row.providerId, row.sdkSessionId)
         : undefined;
       const effectiveCrossEngine = recoveringScheduledBaseline
         ? (switchDecision.target.agentKind !== agentKind

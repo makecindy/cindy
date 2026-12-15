@@ -317,6 +317,16 @@ export function isAcpPluginUpdateInterruption(message: string, reason?: unknown)
     && message === ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
 }
 
+const ACP_TRANSIENT_EXECUTOR_STEP_ERROR_RE =
+  /\bagent executor error:\s*expected tool step at index \d+,\s*got CORTEX_STEP_TYPE_UNSPECIFIED\b/;
+
+export function isAcpTransientExecutorStepErrorMessage(message: string, reason?: unknown): boolean {
+  if (typeof reason === 'string' && reason.length > 0 && reason !== 'acp-request-failed') {
+    return false;
+  }
+  return ACP_TRANSIENT_EXECUTOR_STEP_ERROR_RE.test(message);
+}
+
 export const ACP_SIGN_IN_REQUIRED_MESSAGE = 'The agent needs you to sign in before it can start a session';
 
 export const ACP_MODEL_NOT_OFFERED_MESSAGE = '[ACP_MODEL_NOT_OFFERED] The agent does not offer the selected model for this session.';
@@ -814,4 +824,40 @@ export function localizeSubscriptionAccountError(
     return translate('chat.subscriptionAccountError.legacy');
   if (isAcpSignInRequiredStartupError(message)) return translate('chat.subscriptionAccountError.loginRequired');
   return null;
+}
+
+const CODEX_TRAILER_PREFIXES = [
+  ', url: ',
+  ', cf-ray: ',
+  ', request id: ',
+  ', auth error: ',
+  ', auth error code: ',
+];
+
+export function stripCodexHttpDiagnosticTrailer(body: string): string {
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === '"') {
+      let j = i + 1;
+      let closed = false;
+      while (j < body.length) {
+        const c = body[j];
+        if (c === '\\') {
+          if (j + 1 >= body.length || body[j + 1] === '\n' || body[j + 1] === '\r') break;
+          j += 2;
+          continue;
+        }
+        if (c === '"') {
+          i = j;
+          closed = true;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) return body;
+    } else if (ch === ',' && CODEX_TRAILER_PREFIXES.some((prefix) => body.startsWith(prefix, i))) {
+      return body.slice(0, i);
+    }
+  }
+  return body;
 }

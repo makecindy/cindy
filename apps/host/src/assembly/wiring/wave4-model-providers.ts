@@ -12,7 +12,7 @@ import type { ProfileModelsServices } from './profile-models.js';
 import type { SharedWiringServices } from './services.js';
 
 export type Wave4ModelProvidersServices = Pick<SharedWiringServices,
-  'account' | 'admission' | 'eventHub' | 'sessionControlAdmission' | 'taskWriteAdmission'
+  'account' | 'admission' | 'captureWave4' | 'eventHub' | 'sessionControlAdmission' | 'taskWriteAdmission'
 > & Pick<ProfileModelsServices, 'providerConfig'>;
 
 function retired(): never {
@@ -75,6 +75,18 @@ function bindDocument(ports: Wave4ModelProvidersServices, life: AbortSignal, cal
 export function wireWave4ModelProviders(ports: Wave4ModelProvidersServices) {
   const documents = new WeakMap<AbortSignal, ReturnType<typeof bindDocument>>();
   return {
+    modelProviderCommand(caller: HostIpcHandlerContext, name: 'model-access:rotate' | 'model-groups:apply-switch-offer' |
+      'maker:provider:models-auto-refresh' | 'maker:provider:models-refresh' | 'maker:provider:models-rediscover', args: readonly unknown[]) {
+      const source = ports.captureWave4(caller);
+      if (!source || !caller.registerReplyCheck) return retired();
+      caller.registerReplyCheck(() => {
+        try { source.scope.assertCurrent(); return true; } catch { return false; }
+      });
+      if (name === 'model-access:rotate') return source.rotate();
+      const run = source.operation('models', name);
+      if (!run) throwIpcError('UNSUPPORTED_CAPABILITY', 'Model execution unavailable');
+      return run(args);
+    },
     providerDocument(caller: HostIpcHandlerContext) {
       if (caller.caller !== 'local' || isDeviceLinkInvoke() || !caller.callerDocument || !caller.registerReplyCheck ||
           !caller.assertCallerAuthorized) throwIpcError('PERMISSION_DENIED', 'Native provider document required');

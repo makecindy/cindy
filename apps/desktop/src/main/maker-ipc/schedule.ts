@@ -52,6 +52,7 @@ import { createWebhookManagementCore } from './webhookManagementCore.js';
 import { isTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
+import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
 import { createFromScheduleTemplate, createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
@@ -361,7 +362,6 @@ export function registerScheduleHandlers(
   const preRun = createSchedulePreRunCommands<Parameters<typeof isTrustedAppRendererEvent>[0]>({
     getMaker: () => getMaker?.(), resolveSessionWorkDir, getSessionProvider,
     async listProviders(event) {
-      const { getDesktopProviderService } = await import('../maker-host/createDesktopProviderService.js');
       const trustedCaller = isDeviceLinkInvoke() || isTrustedAppRendererEvent(event);
       return getDesktopProviderService().listProviders({
         allowSideEffects: trustedCaller,
@@ -371,6 +371,7 @@ export function registerScheduleHandlers(
     },
     fallbackDir: () => path.join(app.getPath('userData'), 'schedule-hooks'),
     logger: log, pluginSkillProjection: getActiveOwnerPluginSkillProjection, executePreRunHook,
+    requestText: async (...args) => (await import('../utility-model/oneShotCandidates.js')).requestUtilityText(...args),
   });
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_GENERATE_PRE_RUN_HOOK, preRun.generate);
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_TEST_PRE_RUN_HOOK, (_event, payload) => preRun.test(payload));

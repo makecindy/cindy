@@ -59,7 +59,7 @@ function remoteSessions(): Session[] {
 
 function props(groupDevice: boolean): ProjectsSectionProps {
   return {
-    unclassified: [], projects: [], dialogues: [], allKnownProjects: [], allProjectKeysForOrder: ['local:known-project'],
+    unclassified: [], projects: [], allProjectSessions: [], dialogues: [], allKnownProjects: [], allProjectKeysForOrder: ['local:known-project'],
     filter: {
       creators: 'all', creatorOptions: [], toggleCreator: vi.fn(), setCreatorsAll: vi.fn(), setCreatorsNone: vi.fn(),
       hideAutomations: false, setHideAutomations: vi.fn(),

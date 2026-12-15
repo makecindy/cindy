@@ -18,8 +18,8 @@ import {
 } from '@/lib/remoteProviderModelAutoRefresh';
 import type { ProviderView } from '@cindy/model-providers';
 import { defaultEffortForCapabilities } from '@cindy/model-providers';
-import { isTransientRemoteError, isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { cancelCatalogRecovery, trackCatalogRecovery } from '@/lib/catalogRecovery';
 import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 
 import { createLogger } from '@/lib/logger';
@@ -186,7 +186,13 @@ export function isDeviceProvidersUnsupportedError(error: unknown): boolean {
 }
 
 function notifyDeviceProviders(deviceId: string, event: DeviceProvidersEvent): void {
-  for (const listener of listeners.get(deviceId) ?? []) listener(event);
+  const bucket = listeners.get(deviceId);
+  if (bucket) {
+    const generation = getDeviceProvidersGeneration(deviceId);
+    trackCatalogRecovery(bucket, event, deviceId, () => getDeviceProvidersGeneration(deviceId) === generation,
+      () => fetchDeviceProviders(deviceId));
+    for (const listener of bucket) listener(event);
+  }
   for (const observer of observers.get(deviceId) ?? []) observer(event);
 }
 
@@ -201,7 +207,10 @@ export function subscribeDeviceProviders(
   subscriptions.set(deviceId, bucket);
   return () => {
     bucket.delete(listener);
-    if (bucket.size === 0) subscriptions.delete(deviceId);
+    if (bucket.size === 0) {
+      cancelCatalogRecovery(bucket);
+      subscriptions.delete(deviceId);
+    }
   };
 }
 
@@ -344,21 +353,9 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
       return;
     }
     let cancelled = false;
-    let retryOwner = getDataOwnerGeneration();
-    let retryGeneration: number | undefined;
-    const retryCurrent = () => !cancelled && isDataOwnerGenerationCurrent(retryOwner)
-      && retryGeneration !== undefined && retryGeneration === (deviceGen.get(deviceId) ?? 0);
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible' && retryCurrent()) {
-        void fetchDeviceProviders(deviceId).catch(() => undefined);
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
     const unsubscribe = subscribeDeviceProviders(deviceId, (event) => {
       if (cancelled) return;
       if (event.status === 'stale') {
-        retryOwner = getDataOwnerGeneration();
-        retryGeneration = deviceGen.get(deviceId) ?? 0;
         setOwnerDeviceId(deviceId);
         setLoading(false);
         setError(null);
@@ -366,7 +363,6 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
         return;
       }
       if (event.status === 'loading') {
-        retryGeneration = undefined;
         if (!event.retainDisplaySnapshot) setPayload(EMPTY_PAYLOAD);
         setOwnerDeviceId(deviceId);
         setLoading(true);
@@ -375,23 +371,13 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
         return;
       }
       if (event.status === 'error') {
-        retryOwner = getDataOwnerGeneration();
-        const errorCode = extractIpcError(new Error(event.error))?.code;
-        const recoverable = !event.unsupported && (
-          isTransientRemoteError(event.error) || isDeviceUnresponsiveRemoteError(event.error)
-          || errorCode === 'MODEL_VISIBILITY_NOT_READY'
-        );
-        retryGeneration = recoverable ? (deviceGen.get(deviceId) ?? 0) : undefined;
         setOwnerDeviceId(deviceId);
-        if (!recoverable || errorCode === 'MODEL_VISIBILITY_NOT_READY') {
-          setPayload(EMPTY_PAYLOAD);
-        }
+        if (event.unsupported || !isTemporaryCatalogFailure(event.error)) setPayload(EMPTY_PAYLOAD);
         setLoading(false);
         setError(event.error);
         setUnsupported(event.unsupported);
         return;
       }
-      retryGeneration = undefined;
       setOwnerDeviceId(deviceId);
       setPayload({
         providers: event.providers,
@@ -405,7 +391,6 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
     });
     const cleanup = () => {
       cancelled = true;
-      document.removeEventListener('visibilitychange', onVisibility);
       unsubscribe();
     };
     const cached = getCachedDeviceProviders(deviceId);

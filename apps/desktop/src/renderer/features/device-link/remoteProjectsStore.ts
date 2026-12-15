@@ -51,6 +51,7 @@ export type CreationPreview = {
   handedOff?: boolean;
   dispatching?: boolean;
   editAfterFailure?: () => void;
+  failureMessage?: string;
 };
 const creationPreviews = new Map<string, CreationPreview>();
 const shards = new Map<string, DeviceShard>();
@@ -1564,6 +1565,11 @@ const actions = {
 
   hasLocalCompanionSessionOrigin(sessionId: string): boolean {
     return pinnedOrigins.get(sessionId)?.deviceId === null;
+  },
+
+  hasRemoteCompanionSessionOrigin(sessionId: string, deviceId: string): boolean {
+    const origin = pinnedOrigins.get(sessionId);
+    return origin?.deviceId === deviceId && origin.companion;
   },
 
   canRebindCompanionSessionOrigin(sessionId: string, targetDeviceId: string | null): boolean {

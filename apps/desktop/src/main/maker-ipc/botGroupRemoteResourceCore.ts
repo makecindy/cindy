@@ -409,10 +409,45 @@ export type BotGroupRemoteService = Pick<BotGroupChatService,
     & Partial<Pick<NonNullable<BotGroupChatService['chatServer']>, 'readers' | 'mask' | 'mentions'>>;
 };
 
+export interface SingleFlightMap<K, V> {
+  run(key: K, load: () => Promise<V>): Promise<V>;
+  delete(key: K): void;
+  clear(): void;
+}
+
+export function createSingleFlightMap<K, V>(): SingleFlightMap<K, V> {
+  const inflight = new Map<K, Promise<V>>();
+  return {
+    run(key, load) {
+      const existing = inflight.get(key);
+      if (existing) return existing;
+      let pending: Promise<V>;
+      try {
+        pending = Promise.resolve(load());
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      inflight.set(key, pending);
+      const cleanup = () => {
+        if (inflight.get(key) === pending) inflight.delete(key);
+      };
+      pending.then(cleanup, cleanup);
+      return pending;
+    },
+    delete(key) {
+      inflight.delete(key);
+    },
+    clear() {
+      inflight.clear();
+    },
+  };
+}
+
 export function createBotGroupRemoteResourceProvider(
   service: () => BotGroupRemoteService | null,
   ports: BotGroupRemoteResourcePorts,
 ): RemoteResourceProvider {
+  const inflightList = createSingleFlightMap<BotGroupRemoteService, Awaited<ReturnType<BotGroupRemoteService['listGroups']>>>();
 
   const requireService = (): BotGroupRemoteService => {
     const current = service();
@@ -445,7 +480,9 @@ export function createBotGroupRemoteResourceProvider(
     async list(_context, request) {
       if (readOnlyUnsupported(request.client)) return { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, revision: 'read-only-unsupported', items: [] };
       const scopeCurrent = ports.captureScope();
-      const result = await requireService().listGroups();
+      const owner = requireService();
+      const result = await inflightList.run(owner, () => owner.listGroups());
+      if (!scopeCurrent()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
       if (!result.ok) refuse(result);
       const groups = await visibleGroups(result.groups.filter(group => !group.archived), ports.remoteVisibility);
       if (!scopeCurrent()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
@@ -457,7 +494,9 @@ export function createBotGroupRemoteResourceProvider(
       const items = matched.slice(0, request.limit ?? 200).map(group => botGroupRemoteItem(group, ports.readPosition));
       return {
         collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
-        revision: items.map((item) => item.revision).join('|'),
+        revision: items.length === 0
+          ? ''
+          : createHash('sha256').update(items.map((item) => item.revision).join('|')).digest('hex').slice(0, 32),
         items,
       };
     },
@@ -674,7 +713,7 @@ export function createBotGroupRemoteResourceProvider(
           break;
         case 'update': {
           const patch: Record<string, unknown> = { groupId };
-          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'botReplyInThread', 'chatMode', 'topicPostPermission'] as const) {
+          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'botReplyInThread', 'chatMode', 'topicPostPermission', 'slowmodeSeconds', 'topicPostSlowmodeSeconds'] as const) {
             if (input[key] !== undefined) patch[key] = input[key];
           }
           if (input.expectedRevision !== undefined) patch.expectedRevision = input.expectedRevision;
@@ -751,7 +790,11 @@ export function createBotGroupRemoteResourceProvider(
       if (!result.ok) refuse(result);
       return { effects: [{ kind: 'refresh-resource', ref: groupRef(groupId) }] };
       };
-      return ports.runWrite ? ports.runWrite(context, run) : run();
+      try {
+        return await (ports.runWrite ? ports.runWrite(context, run) : run());
+      } finally {
+        inflightList.clear();
+      }
     },
   };
 }

@@ -212,6 +212,9 @@ export function ErrorMessageCard({
     fallbackText = externalProviderName
       ? t('chat.errorBanner.upstreamServerErrorWithProvider', { provider: externalProviderName })
       : t('chat.errorBanner.upstreamServerError');
+  } else if (i18nKey === 'chat.errorBanner.acpExecutorStepInterrupted') {
+    showRetry = canOfferRetry;
+    fallbackText = t('chat.errorBanner.acpExecutorStepInterrupted');
   } else if (upstreamStatusError && !remoteGuidance && !localizedReasonError) {
     showRetry = canOfferRetry;
     fallbackText = externalProviderName

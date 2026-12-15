@@ -94,10 +94,23 @@ enum HoldToTalkLimit {
   }
 }
 
-@available(iOS 26.0, *)
+enum HoldToTalkExternalAction: String, Equatable, Sendable {
+  case send
+  case edit
+  case cancel
+  case interrupted
+  case limitReached
+
+  var payload: [String: Any] {
+    ["kind": rawValue]
+  }
+}
+
+@available(iOS 18.0, *)
 @MainActor @Observable
 final class HoldToTalkController {
-  let voice: HoldToTalkDictation
+  let voice: (any HoldToTalkVoiceBackend)?
+  let externalMode: Bool
   let tapMode: Bool
   let strings: HoldToTalkStrings
   let palette: HoldToTalkPalette
@@ -106,24 +119,73 @@ final class HoldToTalkController {
   private(set) var closing = false
   private(set) var held = false
   private(set) var heldText: String?
+  private(set) var externalSettled = ""
+  private(set) var externalPending = ""
+  private(set) var externalLevel: Float = 0
+  private(set) var externalPreparing = true
   @ObservationIgnored var cancelFrame: CGRect = .null
   @ObservationIgnored var editFrame: CGRect = .null
   @ObservationIgnored private var started = Date()
   @ObservationIgnored private var ticker: Task<Void, Never>?
   @ObservationIgnored private var heldTask: Task<String, Never>?
+  @ObservationIgnored private var externalSafetyDismiss: Task<Void, Never>?
   @ObservationIgnored private var interruptedWhileClosing = false
   @ObservationIgnored private var finished = false
   @ObservationIgnored private let limit: TimeInterval
-  @ObservationIgnored private let onOutcome: (HoldToTalkOutcome) -> Void
+  @ObservationIgnored private let onOutcome: ((HoldToTalkOutcome) -> Void)?
+  @ObservationIgnored private let onExternalAction: ((HoldToTalkExternalAction) -> Void)?
+  @ObservationIgnored private let onExternalTimeoutDismiss: (() -> Void)?
 
-  init(voice: HoldToTalkDictation, tapMode: Bool, strings: HoldToTalkStrings, palette: HoldToTalkPalette,
+  init(voice: any HoldToTalkVoiceBackend, tapMode: Bool, strings: HoldToTalkStrings, palette: HoldToTalkPalette,
        limit: TimeInterval = HoldToTalkLimit.configured, onOutcome: @escaping (HoldToTalkOutcome) -> Void) {
     self.voice = voice
+    self.externalMode = false
     self.tapMode = tapMode
     self.strings = strings
     self.palette = palette
     self.limit = limit
     self.onOutcome = onOutcome
+    self.onExternalAction = nil
+    self.onExternalTimeoutDismiss = nil
+  }
+
+  init(tapMode: Bool, strings: HoldToTalkStrings, palette: HoldToTalkPalette,
+       limit: TimeInterval = HoldToTalkLimit.configured,
+       onExternalAction: @escaping (HoldToTalkExternalAction) -> Void,
+       onExternalTimeoutDismiss: @escaping () -> Void) {
+    self.voice = nil
+    self.externalMode = true
+    self.tapMode = tapMode
+    self.strings = strings
+    self.palette = palette
+    self.limit = limit > 0 ? limit : HoldToTalkLimit.configured
+    self.onOutcome = nil
+    self.onExternalAction = onExternalAction
+    self.onExternalTimeoutDismiss = onExternalTimeoutDismiss
+  }
+
+  var displaySettled: String {
+    if let heldText { return heldText }
+    if let voice { return voice.transcript.settled }
+    return externalSettled
+  }
+
+  var displayPending: String {
+    if heldText != nil { return "" }
+    if let voice { return voice.transcript.pending }
+    return externalPending
+  }
+
+  var displayLevel: Float {
+    if held { return 0 }
+    if let voice { return voice.level }
+    return externalLevel
+  }
+
+  var displayPreparing: Bool {
+    if heldText != nil { return false }
+    if let voice { return voice.phase == .preparing }
+    return externalPreparing
   }
 
   var hint: String {
@@ -132,15 +194,30 @@ final class HoldToTalkController {
       : HoldToTalkLimit.hint(zone: zone, elapsed: elapsed, limit: limit, strings: strings)
   }
 
+  func updateExternal(settled: String, pending: String, level: Float, phase: String) {
+    guard externalMode, !finished else { return }
+    externalSettled = settled
+    externalPending = pending
+    externalLevel = min(1, max(0, level))
+    externalPreparing = phase == "preparing"
+    if held {
+      let combined = (settled + pending).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !combined.isEmpty { heldText = combined }
+    }
+  }
+
   func begin() {
     started = Date()
-    voice.begin()
+    voice?.begin()
     ticker = Task { @MainActor [weak self] in
       while !Task.isCancelled {
         try? await Task.sleep(for: .milliseconds(250))
         guard let self, !self.closing, !self.held else { return }
         self.elapsed = min(Date().timeIntervalSince(self.started), self.limit)
-        if case let .failed(failure) = self.voice.phase { self.finish(.failed(failure)); return }
+        if let voice = self.voice, case let .failed(failure) = voice.phase {
+          self.finish(.failed(failure))
+          return
+        }
         if self.elapsed >= self.limit {
           if self.tapMode { self.hold() } else { self.release() }
           return
@@ -153,8 +230,12 @@ final class HoldToTalkController {
     guard !closing, !held else { return }
     held = true
     ticker?.cancel()
+    guard let voice else {
+      heldText = (externalSettled + externalPending).trimmingCharacters(in: .whitespacesAndNewlines)
+      onExternalAction?(.limitReached)
+      return
+    }
     let heard = voice.phase != .preparing
-    let voice = voice
     let task = Task { @MainActor in await voice.finish().trimmingCharacters(in: .whitespacesAndNewlines) }
     heldTask = task
     Task { @MainActor in
@@ -168,6 +249,7 @@ final class HoldToTalkController {
 
   private func finalText() async -> String {
     if let heldTask { return await heldTask.value }
+    guard let voice else { return (externalSettled + externalPending).trimmingCharacters(in: .whitespacesAndNewlines) }
     return await voice.finish().trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
@@ -187,6 +269,18 @@ final class HoldToTalkController {
     self.zone = zone
     closing = true
     ticker?.cancel()
+    if externalMode {
+      switch zone {
+      case .cancel:
+        finishExternal(.cancel, immediateDismiss: true)
+      case .edit:
+        finishExternal(.edit, immediateDismiss: true)
+      case .send:
+        finishExternal(.send, immediateDismiss: false)
+      }
+      return
+    }
+    guard let voice else { return }
     switch zone {
     case .cancel:
       voice.cancel()
@@ -209,6 +303,17 @@ final class HoldToTalkController {
 
   func interrupt() {
     guard !finished else { return }
+    if externalMode {
+      if closing {
+        finished = true
+        externalSafetyDismiss?.cancel()
+        externalSafetyDismiss = nil
+        onExternalTimeoutDismiss?()
+        return
+      }
+      finishExternal(.interrupted, immediateDismiss: true)
+      return
+    }
     if closing {
       interruptedWhileClosing = true
       return
@@ -223,8 +328,35 @@ final class HoldToTalkController {
   }
 
   func fail(_ failure: HoldToTalkFailure) {
-    voice.cancel()
+    voice?.cancel()
     finish(.failed(failure))
+  }
+
+  func completeExternalDismiss() {
+    finished = true
+    closing = true
+    ticker?.cancel()
+    externalSafetyDismiss?.cancel()
+    externalSafetyDismiss = nil
+  }
+
+  private func finishExternal(_ action: HoldToTalkExternalAction, immediateDismiss: Bool) {
+    guard !finished else { return }
+    if immediateDismiss {
+      finished = true
+      externalSafetyDismiss?.cancel()
+      externalSafetyDismiss = nil
+      onExternalAction?(action)
+      return
+    }
+    onExternalAction?(action)
+    externalSafetyDismiss?.cancel()
+    externalSafetyDismiss = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .milliseconds(2_500))
+      guard let self, !self.finished else { return }
+      self.finished = true
+      self.onExternalTimeoutDismiss?()
+    }
   }
 
   private func finish(_ outcome: HoldToTalkOutcome) {
@@ -232,23 +364,25 @@ final class HoldToTalkController {
     finished = true
     closing = true
     ticker?.cancel()
-    onOutcome(outcome)
+    onOutcome?(outcome)
   }
 }
 
-@available(iOS 26.0, *)
+@available(iOS 18.0, *)
 @MainActor
 final class HoldToTalkDriver {
   static let shared = HoldToTalkDriver()
   private static let log = Logger(subsystem: "app.cindy.holdtotalk", category: "Driver")
   private var current: HoldToTalkController?
   private weak var owner: AnyObject?
+  private var activeExternalSessionId: String?
   private var watchers: [NSObjectProtocol] = []
 
   var active: Bool { current != nil }
 
   func isOwned(by candidate: AnyObject) -> Bool { current != nil && owner === candidate }
 
+  @available(iOS 26.0, *)
   @discardableResult
   func begin(owner: AnyObject, window: UIWindow?, tapMode: Bool, locale: Locale, strings: HoldToTalkStrings,
              palette: HoldToTalkPalette, finish: @escaping @MainActor (HoldToTalkOutcome) -> Void) -> Bool {
@@ -274,6 +408,81 @@ final class HoldToTalkDriver {
     return true
   }
 
+  @discardableResult
+  func beginExternal(owner: AnyObject, window: UIWindow?, tapMode: Bool, limit: TimeInterval,
+                     strings: HoldToTalkStrings, palette: HoldToTalkPalette,
+                     sessionId: String? = nil,
+                     onAction: @escaping @MainActor (HoldToTalkExternalAction) -> Void) -> Bool {
+    guard current == nil else { return false }
+    let controller = HoldToTalkController(
+      tapMode: tapMode,
+      strings: strings,
+      palette: palette,
+      limit: limit,
+      onExternalAction: { [weak self] action in
+        if action == .cancel || action == .edit || action == .interrupted {
+          self?.dismissExternal(sessionId: sessionId)
+        }
+        onAction(action)
+      },
+      onExternalTimeoutDismiss: { [weak self] in
+        self?.dismissExternal(sessionId: sessionId)
+      }
+    )
+    current = controller
+    self.owner = owner
+    activeExternalSessionId = sessionId
+    guard HoldToTalkPresenter.shared.show(controller, over: window) else {
+      current = nil
+      self.owner = nil
+      activeExternalSessionId = nil
+      return false
+    }
+    watchInterruptions()
+    controller.begin()
+    return true
+  }
+
+  @discardableResult
+  func beginExternalStandalone(sessionId: String, limit: TimeInterval, strings: HoldToTalkStrings, palette: HoldToTalkPalette,
+                               onAction: @escaping @MainActor (HoldToTalkExternalAction) -> Void) -> Bool {
+    let scene = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .first { $0.activationState == .foregroundActive }
+    let window = scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+    window?.endEditing(true)
+    return beginExternal(
+      owner: self,
+      window: window,
+      tapMode: true,
+      limit: limit,
+      strings: strings,
+      palette: palette,
+      sessionId: sessionId,
+      onAction: onAction
+    )
+  }
+
+  func updateExternal(settled: String, pending: String, level: Float, phase: String, sessionId: String? = nil) {
+    if let sessionId, let active = activeExternalSessionId, sessionId != active {
+      return
+    }
+    current?.updateExternal(settled: settled, pending: pending, level: level, phase: phase)
+  }
+
+  func dismissExternal(sessionId: String? = nil) {
+    if let sessionId, let active = activeExternalSessionId, sessionId != active {
+      return
+    }
+    guard let current, current.externalMode else { return }
+    current.completeExternalDismiss()
+    HoldToTalkPresenter.shared.dismiss()
+    unwatch()
+    self.current = nil
+    self.owner = nil
+    activeExternalSessionId = nil
+  }
+
   func move(owner: AnyObject, to point: CGPoint) {
     guard owner === self.owner else { return }
     current?.move(to: point)
@@ -289,6 +498,7 @@ final class HoldToTalkDriver {
     current?.interrupt()
   }
 
+  @available(iOS 26.0, *)
   private static func makeSource() -> any HoldToTalkAudioSource {
     #if DEBUG
     if let file = HoldToTalkFileAudio.fromEnvironment() { return file }
