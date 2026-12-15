@@ -65,6 +65,7 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
 }
 
 type CompanionReads = Pick<CompanionCloudRuntime, 'homeChoices' | 'cindyCopies' | 'transcript' | 'attachment' | 'profileConfigSnapshot'>;
+type CompanionHistory = Pick<CompanionCloudRuntime, 'searchOwnRoom' | 'readOwnRoomHistory' | 'searchOtherRooms'>;
 
 export interface CompanionReadAdmission {
   signal: AbortSignal;
@@ -952,6 +953,8 @@ export function startHostCompanionRuntime(ports: {
 
   return {
     captureHome, captureInvitationHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
+    historyRuntime: (): CompanionHistory | null =>
+      current() && !identityBlocked && registryFresh() && registry?.enabled ? runtime : null,
     shadowCheck(): ((botId: string) => boolean) | null {
       const active = runtime;
       return active ? botId => active.isShadowed(botId) : null;

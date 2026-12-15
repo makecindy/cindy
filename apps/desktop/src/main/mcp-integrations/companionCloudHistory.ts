@@ -163,21 +163,25 @@ async function readLocalDedupRows(
   db: DbClient,
   sessionIds: readonly string[],
   cloudMessages: ReadonlyArray<{ id: string; createdAt: number }>,
+  localHitIds?: readonly string[],
 ): Promise<LocalCloudDedupRow[]> {
   if (sessionIds.length === 0 || cloudMessages.length === 0) return [];
   const timestamps = [...new Set(cloudMessages.map((m) => m.createdAt))];
   const cloudClientIds = [...new Set(cloudMessages.map((m) => `${COMPANION_HISTORY_CLIENT_PREFIX}${m.id}`))];
   const collected: LocalCloudDedupRow[] = [];
   const seen = new Set<string>();
+  const hits = localHitIds && new Set(localHitIds);
   const pushRows = (rows: Array<{ id: string; role: string; createdAt: number; clientId: string; rewindAt: number | null }>) => {
     for (const row of rows) {
       if (seen.has(row.id)) continue;
+      const removed = row.rewindAt !== null || row.role === 'message_tombstone';
+      if (hits && !removed && !hits.has(row.id)) continue;
       seen.add(row.id);
       collected.push({
         role: row.role,
         createdAt: row.createdAt,
         clientId: row.clientId,
-        ...(row.rewindAt !== null || row.role === 'message_tombstone' ? { removed: true } : {}),
+        ...(removed ? { removed: true } : {}),
       });
     }
   };
@@ -376,6 +380,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
       callerSessionId,
       callerMemoryScopeKey,
       query,
+      localHitIds,
       teammateId,
       requestedSessionIds,
       scopedSessionIds,
@@ -432,11 +437,6 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           : Promise.resolve(null),
       ]);
 
-      try {
-        groupAssertCurrent?.();
-      } catch {
-        return null;
-      }
       if (!deps.isScopeCurrent(db)) return null;
 
       let ownHits: Array<{
@@ -453,6 +453,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           db,
           dedupSessionIds,
           ownResult.hits.map((hit) => ({ id: hit.messageId, createdAt: hit.createdAt })),
+          localHitIds,
         );
         if (!deps.isScopeCurrent(db)) return null;
         const matcher = buildLocalCloudMessageMatcher(localRows);
@@ -461,6 +462,13 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           .filter((hit) => !matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt }))
           .map((hit) => ({ ...hit, ...(canonicalId ? { sessionId: canonicalId } : {}) }));
       }
+
+      try {
+        groupAssertCurrent?.();
+      } catch {
+        return null;
+      }
+      if (deps.getRuntime() !== runtime || deps.isCallerBlocked(callerSessionId)) return null;
 
       const hits = [...ownHits, ...(otherResult?.hits ?? [])].sort((a, b) => b.createdAt - a.createdAt);
       const failed = [...(ownResult?.failed ?? []), ...(otherResult?.failed ?? [])];
@@ -515,7 +523,8 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         if (!selection.targetsOwnDirect) return readBase();
 
         try {
-          const cloudResult = await deps.getRuntime()?.readOwnRoomHistory(caller.context.botId).catch(() => null);
+          const runtime = deps.getRuntime();
+          const cloudResult = await runtime?.readOwnRoomHistory(caller.context.botId).catch(() => null);
           if (!deps.isScopeCurrent(db)) return accountChanged;
 
           const roleSet = args.roles?.length ? new Set<string>(args.roles) : null;
@@ -537,7 +546,9 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           } catch {
             return { ok: true, page: localPage };
           }
-          if (!cloudResult) return { ok: true, page: localPage };
+          if (!cloudResult || deps.getRuntime() !== runtime || deps.isCallerBlocked(callerSessionId)) {
+            return { ok: true, page: localPage };
+          }
           if (cloudResult.failed) return { ok: true, page: localPage, cloudFailed: [cloudResult.failed] };
 
           const dedupSessions = new Set(selection.dedupSessionIds);

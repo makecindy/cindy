@@ -250,12 +250,12 @@ describe('search_chat_history tool', () => {
 
 describe('search_chat_history cloud companion rooms', () => {
   const room = { teammateId: 'bot_a', teammateName: 'Cindy', messageId: 'm1', role: 'assistant' as const, text: 'brew', createdAt: 2_000 };
-  const call = async (input: Record<string, unknown>, opts: { session?: string; memoryScopeKey?: string; scoped?: boolean | string[]; hits?: Array<typeof room & { sessionId?: string }> } = {}) => {
+  const call = async (input: Record<string, unknown>, opts: { session?: string; memoryScopeKey?: string; scoped?: boolean | string[]; hits?: Array<typeof room & { sessionId?: string }>; localHits?: SearchChatHistoryResult['hits'] } = {}) => {
     const searchCompanionRooms = vi.fn(async () => ({ hits: opts.hits ?? [room], failed: [{ teammateId: 'bot_b', teammateName: 'Vela', code: 'TIMEOUT' }], incomplete: true }));
     const registry = new XdtHelperToolRegistry();
     registerSearchChatHistoryTool(registry, {
       history: {
-        searchChatHistory: async () => ({ ok: true, result: makeResult() }),
+        searchChatHistory: async () => ({ ok: true, result: makeResult({ hits: opts.localHits ?? [] }) }),
         searchCompanionRooms,
         ...(opts.scoped !== undefined
           ? { resolveSessionScope: async () => ({ ok: true as const, sessionIds: Array.isArray(opts.scoped) ? opts.scoped : ['own'] }) }
@@ -274,6 +274,7 @@ describe('search_chat_history cloud companion rooms', () => {
     const { payload, searchCompanionRooms } = await call({ teammate_id: 'bot_a', from: '1970-01-01T00:00:01.000Z' }, { session: 's1' });
     expect(searchCompanionRooms).toHaveBeenCalledWith({
       query: 'brew',
+      localHitIds: [],
       callerSessionId: 's1',
       teammateId: 'bot_a',
       requestedSessionIds: null,
@@ -293,10 +294,14 @@ describe('search_chat_history cloud companion rooms', () => {
     const ownHit = { ...room, sessionId: 'own' };
     const { payload, searchCompanionRooms } = await call(
       { session_ids: ['own'] },
-      { session: 'own', memoryScopeKey: 'bot:bot_a', scoped: ['own'], hits: [ownHit] },
+      { session: 'own', memoryScopeKey: 'bot:bot_a', scoped: ['own'], hits: [ownHit], localHits: [{
+        messageId: 'local-1', sessionId: 'own', role: 'user', createdAt: 1_000, snippet: null,
+        score: 1, ftsRank: 1, vectorRank: null, vectorDistance: null, context: [],
+      }] },
     );
     expect(searchCompanionRooms).toHaveBeenCalledWith({
       query: 'brew',
+      localHitIds: ['local-1'],
       callerSessionId: 'own',
       callerMemoryScopeKey: 'bot:bot_a',
       requestedSessionIds: ['own'],

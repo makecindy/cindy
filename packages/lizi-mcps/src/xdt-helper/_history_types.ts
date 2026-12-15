@@ -244,6 +244,7 @@ export interface XdtHelperHistoryDeps {
   ) => Promise<ControlResult<{ result: SearchChatHistoryResult }>>;
   searchCompanionRooms?: (args: {
     query: string;
+    localHitIds: readonly string[];
     teammateId?: string;
     callerSessionId: string;
     callerMemoryScopeKey?: string;

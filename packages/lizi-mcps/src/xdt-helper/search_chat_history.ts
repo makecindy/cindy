@@ -179,6 +179,7 @@ export function registerSearchChatHistoryTool(
         && effectiveRoles.some((role) => role === 'user' || role === 'assistant')
         ? await deps.history.searchCompanionRooms({
           query: query.trim(),
+          localHitIds: result.hits.map((hit) => hit.messageId),
           callerSessionId,
           ...(sessionContext?.memoryScopeKey ? { callerMemoryScopeKey: sessionContext.memoryScopeKey } : {}),
           requestedSessionIds: session_ids ?? null,

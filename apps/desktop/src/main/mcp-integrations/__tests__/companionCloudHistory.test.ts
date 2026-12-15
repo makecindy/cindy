@@ -244,6 +244,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
     const searchOwnRoom = overrides.searchOwnRoom ?? vi.fn(async () => ({ hits: [], failed: [], incomplete: false }));
     const searchOtherRooms = overrides.searchOtherRooms ?? vi.fn(async () => ({ hits: [], failed: [], incomplete: false }));
     const readOwnRoomHistory = overrides.readOwnRoomHistory ?? vi.fn(async () => ({ messages: [], incomplete: false, failed: null }));
+    const runtime = { searchOwnRoom, searchOtherRooms, readOwnRoomHistory };
     const baseGetMessages = vi.fn(async (args: GetMessagesArgs) => ({
       ok: true as const,
       page: await getMessagesForHistory(args),
@@ -251,7 +252,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
     const callbacks = createCompanionCloudHistoryCallbacks({
       getDb: () => h.client,
       isScopeCurrent: () => (overrides.scopeCurrent ? overrides.scopeCurrent() : true),
-      getRuntime: () => (overrides.runtimeNull ? null : { searchOwnRoom, searchOtherRooms, readOwnRoomHistory }),
+      getRuntime: () => (overrides.runtimeNull ? null : runtime),
       isCallerBlocked: (id) => overrides.callerBlocked?.(id) ?? false,
       authorizeGroupOwner: overrides.authorizeGroupOwner,
       readLocalMessages: overrides.readLocalMessages ?? getMessagesForHistory,
@@ -288,6 +289,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
 
       const res = await callbacks.searchCompanionRooms({
         query: 'coffee',
+        localHitIds: ['loc-1', 'loc-2', 'loc-3'],
         callerSessionId: 'bot-a-main',
         requestedSessionIds: ['bot-a-main', 'child-1'],
         scopedSessionIds: ['bot-a-main', 'child-1'],
@@ -315,6 +317,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
 
       const crossBot = await callbacks.searchCompanionRooms({
         query: 'coffee',
+        localHitIds: [],
         callerSessionId: 'bot-a-main',
         teammateId: 'bot-b',
         requestedSessionIds: null,
@@ -328,11 +331,32 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       expect(searchOtherRooms).not.toHaveBeenCalled();
     });
 
+    it('keeps a cloud search hit imported after the local search returned', async () => {
+      const hit = { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'c1', role: 'assistant' as const, text: 'coffee', createdAt: 1_000 };
+      const { callbacks } = makeHarness({
+        searchOwnRoom: vi.fn(async () => {
+          insertLocalMessage({
+            id: 'imported-row', clientId: 'cloud-history:c1', sessionId: 'bot-a-main',
+            role: hit.role, text: hit.text, createdAt: hit.createdAt,
+          });
+          return { hits: [hit], failed: [], incomplete: false };
+        }),
+      });
+
+      const result = await callbacks.searchCompanionRooms({
+        query: 'coffee', localHitIds: [], callerSessionId: 'bot-a-main',
+        scopedSessionIds: ['bot-a-main'], scopeUnrestricted: false,
+        roles: ['assistant'], fromMs: null, toMs: null,
+      });
+      expect(result?.hits).toEqual([{ ...hit, sessionId: 'bot-a-main' }]);
+    });
+
     it('skips DM cloud search when querying only a delegated child task or received delegation session', async () => {
       const { callbacks, searchOwnRoom, searchOtherRooms } = makeHarness();
       for (const requested of [['child-1'], ['bot-a-delegated-in']]) {
         const res = await callbacks.searchCompanionRooms({
           query: 'status',
+          localHitIds: [],
           callerSessionId: 'bot-a-main',
           requestedSessionIds: requested,
           scopedSessionIds: ['bot-a-main', 'child-1', 'bot-a-delegated-in'],
@@ -362,6 +386,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
 
       const res = await callbacks.searchCompanionRooms({
         query: 'topic',
+        localHitIds: [],
         callerSessionId: 'bot-a-main',
         requestedSessionIds: null,
         scopedSessionIds: null,
@@ -381,6 +406,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
 
       const narrowedOrdinary = await callbacks.searchCompanionRooms({
         query: 'topic',
+        localHitIds: [],
         callerSessionId: 'bot-a-main',
         requestedSessionIds: ['ordinary'],
         scopedSessionIds: ['ordinary'],
@@ -395,7 +421,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
     it('blocks shared guests, unauthorized group turns, inactive companions, and mid-flight account changes', async () => {
       const { callbacks: blockedCallbacks, searchOwnRoom: blockedOwn } = makeHarness({ callerBlocked: () => true });
       expect(await blockedCallbacks.searchCompanionRooms({
-        query: 'x', callerSessionId: 'bot-a-main', requestedSessionIds: null, scopedSessionIds: ['bot-a-main'],
+        query: 'x', localHitIds: [], callerSessionId: 'bot-a-main', requestedSessionIds: null, scopedSessionIds: ['bot-a-main'],
         scopeUnrestricted: false, roles: ['user', 'assistant'], fromMs: null, toMs: null,
       })).toBeNull();
       expect(blockedOwn).not.toHaveBeenCalled();
@@ -404,14 +430,14 @@ describe('createCompanionCloudHistoryCallbacks', () => {
         authorizeGroupOwner: async () => null,
       });
       expect(await groupDenied.searchCompanionRooms({
-        query: 'x', callerSessionId: 'bot-a-group', requestedSessionIds: null, scopedSessionIds: ['bot-a-main', 'bot-a-group'],
+        query: 'x', localHitIds: [], callerSessionId: 'bot-a-group', requestedSessionIds: null, scopedSessionIds: ['bot-a-main', 'bot-a-group'],
         scopeUnrestricted: false, roles: ['user', 'assistant'], fromMs: null, toMs: null,
       })).toBeNull();
       expect(groupOwn).not.toHaveBeenCalled();
 
       const { callbacks: deletedBot, searchOwnRoom: deletedOwn } = makeHarness();
       expect(await deletedBot.searchCompanionRooms({
-        query: 'x', callerSessionId: 'bot-deleted-main', requestedSessionIds: null, scopedSessionIds: ['bot-deleted-main'],
+        query: 'x', localHitIds: [], callerSessionId: 'bot-deleted-main', requestedSessionIds: null, scopedSessionIds: ['bot-deleted-main'],
         scopeUnrestricted: false, roles: ['user', 'assistant'], fromMs: null, toMs: null,
       })).toBeNull();
       expect(deletedOwn).not.toHaveBeenCalled();
@@ -429,7 +455,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
         }),
       });
       expect(await switched.searchCompanionRooms({
-        query: 'x', callerSessionId: 'bot-a-main', requestedSessionIds: null, scopedSessionIds: ['bot-a-main'],
+        query: 'x', localHitIds: [], callerSessionId: 'bot-a-main', requestedSessionIds: null, scopedSessionIds: ['bot-a-main'],
         scopeUnrestricted: false, roles: ['user', 'assistant'], fromMs: null, toMs: null,
       })).toBeNull();
     });

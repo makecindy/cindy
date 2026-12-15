@@ -205,8 +205,6 @@ import { createCanonicalSessionActivityBatchReader } from '../maker-ipc/sessionA
 import { createTaskToolCallAuthorizer } from '../maker-ipc/taskToolCallAuthorizer.js';
 import { isTaskBusyForArchive } from '../task-management/service.js';
 import { createHistoryToolCallbacks } from './historyToolCallbacks.js';
-import { createCompanionCloudHistoryCallbacks } from './companionCloudHistory.js';
-import { getMessagesForHistory } from '../localDb/chatHistoryReader.js';
 import { authorizePluginHostToolCall, getPluginHostToolCaller, hostServiceCatalog, setHostToolProviders } from './hostToolCaller.js';
 import { createHostServiceToolExecutor } from '../cindy-brain/hostServiceCatalog.js';
 import { createDesktopTaskActionAuthorizer } from '../maker-ipc/taskActionHost.js';
@@ -2694,6 +2692,20 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         const baseHistory = createHistoryToolCallbacks({
           authorizeCall: authorizeTaskToolCall,
           invokeRemote: deps.invokeRemote,
+          companionCloud: {
+            getDb: () => (isAppSessionBoundaryPending() ? null : tryGetDbClient()),
+            isScopeCurrent: (db) => !isAppSessionBoundaryPending() && db === tryGetDbClient(),
+            getRuntime: activeCompanionCloud,
+            isCallerBlocked: (callerSessionId) => {
+              if (isSessionSharedTaskActive(callerSessionId) || isSharedGuestTurnActive(callerSessionId)) return true;
+              const lane = readChannelToolScope({
+                sessionId: callerSessionId,
+                sessionInstanceId: getTaskActionSession(callerSessionId)?.instanceId,
+              });
+              return lane?.requesterIsOwner === false;
+            },
+            authorizeGroupOwner: (callerSessionId, botId) => authorizeGroupTool(callerSessionId, botId, 'owner-action'),
+          },
           taskInbox: {
             createActivityReader: (persisted, rows) => {
               const terminalErrors = new Map(rows.map((row) => [row.id, row.terminalErrorAt]));
@@ -2712,24 +2724,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             getUserDataDir: () => ownerScopedUserDataPath(),
           },
         });
-        const companionCloudHistory = createCompanionCloudHistoryCallbacks({
-          getDb: () => (isAppSessionBoundaryPending() ? null : tryGetDbClient()),
-          isScopeCurrent: (db) => !isAppSessionBoundaryPending() && db === tryGetDbClient(),
-          getRuntime: activeCompanionCloud,
-          isCallerBlocked: (callerSessionId) => {
-            if (isSessionSharedTaskActive(callerSessionId) || isSharedGuestTurnActive(callerSessionId)) return true;
-            const lane = readChannelToolScope({
-              sessionId: callerSessionId,
-              sessionInstanceId: getTaskActionSession(callerSessionId)?.instanceId,
-            });
-            return lane?.requesterIsOwner === false;
-          },
-          authorizeGroupOwner: (callerSessionId, botId) => authorizeGroupTool(callerSessionId, botId, 'owner-action'),
-          readLocalMessages: getMessagesForHistory,
-        });
         return {
           ...baseHistory,
-          getMessages: companionCloudHistory.wrapGetMessages(baseHistory.getMessages),
           readSharedTaskProgress: createSharedTaskProgressReader({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote }),
           readSessionAttachment: (args, context) => withAccountDataAccess(context?.sessionId, async assertCurrent => {
             const result = await readDesktopHistoryAttachment(args, context);
@@ -2743,7 +2739,6 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           }),
           sessionUrl: (sessionId) => buildHistorySessionDeepLink(sessionId, getDeviceId()),
           remote: deps.historyRemote,
-          searchCompanionRooms: companionCloudHistory.searchCompanionRooms,
           taskDigest: async (args) => {
             try { return await readTaskDigest(args); }
             catch (err) { const msg = err instanceof Error ? err.message : String(err); const errorCode = isDbClientNotReadyError(err) ? 'HOST_NOT_READY' : 'INTERNAL'; return { ok: false, errorCode, message: msg }; }
