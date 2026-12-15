@@ -8,6 +8,7 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import { okPayload, errorPayload, type ToolPayloadResult } from './_payload.js';
 import {
   createWorkerSpecSchema,
+  REMOTE_WORKER_DEFAULT_HINT,
   createdWorkerRosterMember,
   validateCreateWorkerModelGroup,
   workerCreationRoutePayload,
@@ -43,6 +44,7 @@ const workersSchema = z
 
 const DESCRIPTION = [
   '在当前 workflow 内批量创建 2-32 个 Orca worker session。',
+  REMOTE_WORKER_DEFAULT_HINT,
   '用户一次要求创建多个 Worker 时必须使用本工具，不要并行或连续多次调用 create_worker。',
   '慢批次可返回 status=in_progress 和 batch_id，宿主继续按序创建；授权绑定当前回合时，调用保持至结算，期间仍可查询进度。调用超时或返回 in_progress 时，用 list_workers 的 creation_batches 查看每项创建和首单回执，切勿重新创建或派发。',
   '本工具按 workers 顺序创建并返回真实逐项终态；首次命中 WORKER_LIMIT_HARD_EXCEEDED 后立即停止，剩余项标记 skipped，不再调用 host。',
