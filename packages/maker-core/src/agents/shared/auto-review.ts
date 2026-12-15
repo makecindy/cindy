@@ -5229,7 +5229,7 @@ export function isReadOnlyShellInspectionCommand(
       if (dirChange.target && (/[$`]/.test(dirChange.target) || isSensitiveCredentialPath(dirChange.target))) {
         return false;
       }
-      if (separatorAfter === 'or') {
+      if (separatorAfter === 'or' || separatorAfter === 'sequence') {
         trackedCwd = undefined;
         trackedCwdUnknown = true;
       } else if (separatorAfter !== 'pipe') {
