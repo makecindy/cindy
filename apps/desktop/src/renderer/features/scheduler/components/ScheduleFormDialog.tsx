@@ -106,7 +106,9 @@ import {
 } from '@/lib/pluginEngineSelection';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
-import { isPluginEngineKind } from '../../../../shared/pluginEngines';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
+import { isPluginEngineKind, parseOfferedPluginEngines, PLUGIN_ENGINES_INVOKE } from '../../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../../shared/providerShare';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { TemplateGallery } from './TemplateGallery';
@@ -464,6 +466,10 @@ export function ScheduleFormDialog({
   );
   const { catalogues: remotePluginCatalogues, read: readRemotePluginCatalogues } = useDevicesPluginEngines(remotePluginCatalogueKeys);
   const activeRemotePluginDeviceId = pluginEngineChoice?.deviceId ?? null;
+  const shareCheckVersion = useRef(0);
+  useEffect(() => () => {
+    shareCheckVersion.current += 1;
+  }, [open, initial?.id, activeTargetDeviceId, activeRemotePluginDeviceId, pluginEngineChoice?.providerId, pluginEngineChoice?.modelId]);
   const activeRemotePluginSource = activeRemotePluginDeviceId
     ? remotePluginSources.find((device) => device.deviceId === activeRemotePluginDeviceId) ?? null
     : null;
@@ -1167,6 +1173,22 @@ export function ScheduleFormDialog({
     setSubmitting(true);
     try {
       if (activeTargetDeviceId) {
+        if (activeRemotePluginDeviceId && isProviderShareAgentDeviceId(activeRemotePluginDeviceId)) {
+          const owner = getDataOwnerGeneration();
+          const version = shareCheckVersion.current;
+          const catalogueKey = modelCatalogKey(activeRemotePluginDeviceId, activeTargetDeviceId)!;
+          const engines = await invokeModelCatalog(window.electronAPI.deviceLink, catalogueKey, PLUGIN_ENGINES_INVOKE.LIST, [])
+            .then(parseOfferedPluginEngines)
+            .catch(() => []);
+          if (!isDataOwnerGenerationCurrent(owner) || version !== shareCheckVersion.current) return;
+          const choices = remotePluginEngineChoices(
+            [{ deviceId: activeRemotePluginDeviceId, catalogueKey }], new Map([[catalogueKey, engines]]), deviceDisplayName,
+          );
+          if (!resolveActivePluginEngine(choices, pluginEngineChoice, undefined, providers)) {
+            toast.warning(t('scheduler.editor.validation.pluginEngineUnavailable'));
+            return;
+          }
+        }
         await onSubmit(input, isEdit, activeTargetDeviceId);
       } else {
         await onSubmit(input, isEdit);

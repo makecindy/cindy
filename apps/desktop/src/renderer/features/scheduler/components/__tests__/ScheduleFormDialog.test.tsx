@@ -765,6 +765,12 @@ it('edits a remote automation using the host share, reopens it and switches back
   }), true, host));
 });
 
+const sharedScheduleEngine = {
+  key: 'agy:engine', providerId: 'acp-plugin:agy:engine', ghostId: 'agy', harnessId: 'engine', name: 'AGY',
+  availability: { state: 'available' }, models: [{ id: 'neon', displayName: 'Neon' }],
+  permissionModes: [], defaultPermissionMode: 'default', remoteUse: { supported: true, enabled: true },
+};
+
 it('edits a remote automation with a plugin engine received through the host provider share and switches back to the host engine', async () => {
   const host = 'automation-host';
   const shareKey = modelCatalogKey('share:lizi', host)!;
@@ -779,14 +785,11 @@ it('edits a remote automation with a plugin engine received through the host pro
     permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask', remoteUse: { supported: true, enabled: true },
   };
   const deviceLinkInvoke = vi.fn(async (_deviceId: string, channel: string) => (
-    channel === 'maker:list-plugin-engines' ? [hostEngine] : []
+    channel === 'maker:list-plugin-engines' ? [hostEngine]
+      : channel === 'maker:model-catalog:read' ? [sharedScheduleEngine] : []
   ));
   Object.assign(window.electronAPI, { deviceLink: { invoke: deviceLinkInvoke } });
-  state.pluginEngineCatalogues = new Map([[shareKey, [{
-    key: 'agy:engine', providerId: 'acp-plugin:agy:engine', ghostId: 'agy', harnessId: 'engine', name: 'AGY',
-    availability: { state: 'available' }, models: [{ id: 'neon', displayName: 'Neon' }],
-    permissionModes: [], defaultPermissionMode: 'default', remoteUse: { supported: true, enabled: true },
-  }]]]);
+  state.pluginEngineCatalogues = new Map([[shareKey, [sharedScheduleEngine]]]);
   const onSubmit = vi.fn(async (_input: unknown, _edit: boolean, _device?: string | null) => {});
   const editor = (initial: Schedule, open = true) => render(
     <ScheduleFormDialog open={open} initial={initial} targetDeviceId={host} onOpenChange={() => {}} onSubmit={onSubmit} />,
@@ -834,6 +837,71 @@ it('edits a remote automation with a plugin engine received through the host pro
     <ScheduleFormDialog open={false} initial={schedule()} targetDeviceId={host} onOpenChange={() => {}} onSubmit={onSubmit} />,
   );
   expect(state.modelRouteCalls.at(-1)).toMatchObject({ controlledDeviceId: undefined });
+});
+
+async function editRemotePluginShare(readShare: () => Promise<unknown>, cached: boolean) {
+  const host = 'automation-host';
+  const deviceId = 'share:editing';
+  const shareKey = modelCatalogKey(deviceId, host)!;
+  state.catalogHostDeviceId = host;
+  state.pluginEngineCatalogues = new Map([[shareKey, cached ? [sharedScheduleEngine] : null]]);
+  const invoke = vi.fn(async (_target: string, channel: string) =>
+    channel === 'maker:model-catalog:read' ? readShare() : [sharedScheduleEngine]);
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  const onSubmit = vi.fn(async () => {});
+  const onOpenChange = vi.fn();
+  const view = render(<ScheduleFormDialog
+    open
+    initial={schedule({
+      agentKind: 'acp', modelAgentKind: 'acp', providerId: sharedScheduleEngine.providerId,
+      model: 'neon', agentDeviceId: deviceId, modelAgentDeviceId: deviceId,
+    })}
+    targetDeviceId={host}
+    onOpenChange={onOpenChange}
+    onSubmit={onSubmit}
+  />);
+  await waitFor(() => expect(state.readPluginEngineCatalogues).toHaveBeenCalledWith(shareKey));
+  const save = screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' });
+  return { host, deviceId, invoke, onSubmit, onOpenChange, save, unmount: view.unmount };
+}
+
+it('discards a share check if the remote editor closes while saving', async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const readShare = vi.fn(() => pending.promise);
+  const { onSubmit, onOpenChange, save, unmount } = await editRemotePluginShare(readShare, true);
+  fireEvent.click(save);
+  fireEvent.click(save);
+  expect(readShare).toHaveBeenCalledTimes(1);
+  unmount();
+  await act(async () => { pending.resolve([sharedScheduleEngine]); });
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(state.warning).not.toHaveBeenCalled();
+});
+
+it.each([
+  { reason: 'removed', cached: false },
+  { reason: 'paused', cached: true },
+  { reason: 'remote use disabled', cached: true },
+])('rechecks a remote automation share on save when $reason and allows retry after recovery', async ({ reason, cached }) => {
+  const readShare = vi.fn(async () => [sharedScheduleEngine]);
+  if (reason === 'removed') readShare.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] Model source is unavailable'));
+  else if (reason === 'paused') readShare.mockResolvedValueOnce([]);
+  else readShare.mockResolvedValueOnce([{ ...sharedScheduleEngine, remoteUse: { supported: true, enabled: false } }]);
+  const { host, deviceId, invoke, onSubmit, onOpenChange, save } = await editRemotePluginShare(readShare, cached);
+  await act(async () => { fireEvent.click(save); });
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(state.warning).toHaveBeenCalledExactlyOnceWith('scheduler.editor.validation.pluginEngineUnavailable');
+  expect(invoke).toHaveBeenCalledWith(host, 'maker:model-catalog:read', [{
+    op: 'read', agentDeviceId: deviceId, channel: 'maker:list-plugin-engines', args: [],
+  }]);
+  fireEvent.click(save);
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    providerId: sharedScheduleEngine.providerId, model: 'neon', agentDeviceId: deviceId, modelAgentDeviceId: deviceId,
+  }), true, host));
+  expect(readShare).toHaveBeenCalledTimes(2);
+  expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
 });
 
 it('blocks saving a remote automation when its saved shared plugin engine is no longer available on the host', async () => {
