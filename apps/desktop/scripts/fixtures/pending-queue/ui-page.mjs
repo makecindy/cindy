@@ -9,6 +9,7 @@ export default {
   stubs: companion.stubs,
   cases: {
     default: { about: 'Queue bubbles: reorder, edit lock and cancel from the status menu' },
+    letters: { about: 'Three task reports arrive during a companion turn, alongside a user message' },
     'hold-none': { about: 'Queue with nothing paused: no standing marker, no dimmed rows', viewport: { width: 880, height: 620 } },
     'hold-menu': { about: 'Same queue without pausing: the status menu carries 暂停发送 and no standing row mark', viewport: { width: 880, height: 620 } },
     hold: { about: 'Queue after pausing from the menu: mark on the paused row, hover hint, dimmed tail and 继续发送 back in the menu', viewport: { width: 880, height: 620 } },
@@ -42,6 +43,39 @@ export default {
       await menu().waitFor();
     };
     const holdAttr = (id) => row(id).getAttribute('data-queue-hold');
+    if (ui.case === 'letters') {
+      await ui.capture('queued');
+      if (ui.role === 'before') return;
+      const pill = (id) => row(id).getByRole('button', { name: /已完成/ });
+      for (const id of ['letter-0', 'letter-1', 'letter-2']) {
+        assert.equal(await pill(id).getAttribute('aria-expanded'), 'false');
+        assert.equal(await row(id).getByText(/明细/).count(), 0);
+        const status = await trigger(id);
+        assert.ok(await status.isVisible());
+        const a = await pill(id).boundingBox();
+        const b = await status.boundingBox();
+        assert.ok(Math.abs(a.y + a.height / 2 - b.y - b.height / 2) < 2);
+      }
+      assert.ok(await row('mine').getByText('请把三项结果汇总给我。').isVisible());
+      const middle = row('letter-1').getByRole('button', { name: /接口回归/ });
+      await middle.click();
+      assert.equal(await page.getByText(/明细/).count(), 1);
+      assert.ok(await row('letter-1').getByText(/接口回归明细 8/).isVisible());
+      assert.ok(await (await trigger('letter-1')).isVisible());
+      await ui.capture('expanded');
+      await middle.click();
+      assert.equal(await page.getByText(/明细/).count(), 0);
+      await openMenu('letter-1');
+      assert.equal(await (await action('editAction')).count(), 0);
+      await (await action('moveUp')).click();
+      assert.deepEqual(await visibleOrder(), ['letter-1', 'letter-0', 'letter-2', 'mine']);
+      await openMenu('letter-0');
+      await (await action('steerAction')).click();
+      await openMenu('letter-2');
+      await (await action('cancelSend')).click();
+      assert.deepEqual(await visibleOrder(), ['letter-1', 'mine']);
+      return;
+    }
     if (ui.case === 'hold-none') {
       assert.equal(await holdAttr('before-a'), null);
       assert.equal(await holdAttr('stop'), null);

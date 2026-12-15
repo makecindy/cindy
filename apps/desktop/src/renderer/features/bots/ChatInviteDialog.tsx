@@ -11,6 +11,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import type { BotGroupMemberView, ChatInvitePreview } from '../../../shared/botGroupChat';
+import { isChatInviteLink } from '../../../shared/chatInvitation';
 import { BotAvatar } from './BotAvatar';
 import { refreshBotGroups } from './botGroupStore';
 import { chatErrorKey } from './chatError';
@@ -104,7 +105,9 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
         setExpiresAt(result.expiresAt); setReusable(result.reusable); setNow(Date.now());
         setRevoked(false); setRevokeUnsupported(false); revokeOperation.current = crypto.randomUUID();
       } else if (!preview) {
-        const result = await api().previewInvite({ link });
+        const result = isChatInviteLink(link)
+          ? await api().previewInvite({ link })
+          : { ok: false as const, errorCode: 'INVALID_INPUT' };
         if (!current()) return;
         if (!result.ok) {
           setUnusable(chatErrorKey(result.errorCode) === key('invalidInvite'));

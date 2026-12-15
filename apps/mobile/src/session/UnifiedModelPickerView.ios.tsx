@@ -11,6 +11,7 @@ import {
   Image,
   Menu,
   Picker,
+  ProgressView,
   RNHostView,
   ScrollView,
   Section as MenuSection,
@@ -235,6 +236,7 @@ const IosModelRow = memo(function IosModelRow({
   mixed,
   showQuota,
   busy,
+  selecting,
   testIDPrefix,
   rowQuick,
   onSelect,
@@ -247,6 +249,7 @@ const IosModelRow = memo(function IosModelRow({
   mixed: boolean;
   showQuota: boolean;
   busy: boolean;
+  selecting: boolean;
   testIDPrefix: string;
   rowQuick?: UnifiedMobilePickerViewProps["rowQuick"];
   onSelect(row: UnifiedMobileRow): void;
@@ -403,7 +406,9 @@ const IosModelRow = memo(function IosModelRow({
             ) : null}
           </VStack>
           <Spacer />
-          {row.selected ? (
+          {selecting ? (
+            <ProgressView testID={`${testID}.selecting`} modifiers={[accessibilityLabel(t("models.picker.loadingDefault"))]} />
+          ) : row.selected ? (
             <ChromeSymbol systemName="checkmark" size={iconSize.md} color={colors.textPrimary} />
           ) : null}
         </HStack>
@@ -491,6 +496,7 @@ const IosModelGroupSection = memo(function IosModelGroupSection({
   quotaExpanded,
   onToggleQuota,
   busy,
+  selectingModelKey,
   testIDPrefix,
   rowQuick,
   onSelect,
@@ -503,6 +509,7 @@ const IosModelGroupSection = memo(function IosModelGroupSection({
   quotaExpanded: boolean;
   onToggleQuota(groupKey: string): void;
   busy: boolean;
+  selectingModelKey?: string;
   testIDPrefix: string;
   rowQuick?: UnifiedMobilePickerViewProps["rowQuick"];
   onSelect(row: UnifiedMobileRow): void;
@@ -641,6 +648,7 @@ const IosModelGroupSection = memo(function IosModelGroupSection({
           mixed={mixed}
           showQuota={showRowQuota}
           busy={busy}
+          selecting={selectingModelKey === row.key}
           testIDPrefix={testIDPrefix}
           rowQuick={rowQuick}
           onSelect={onSelect}
@@ -1365,6 +1373,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           quotaExpanded={quotaOpen === group.key}
           onToggleQuota={toggleQuotaOpen}
           busy={p.busy}
+          selectingModelKey={p.selectingModelKey}
           testIDPrefix={p.testID}
           rowQuick={p.rowQuick}
           onSelect={p.onSelect}
@@ -1426,6 +1435,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                   mixed={mixed}
                   showQuota={showRowQuota}
                   busy={p.busy}
+                  selecting={p.selectingModelKey === item.row.key}
                   testIDPrefix={p.testID}
                   rowQuick={p.rowQuick}
                   onSelect={p.onSelect}

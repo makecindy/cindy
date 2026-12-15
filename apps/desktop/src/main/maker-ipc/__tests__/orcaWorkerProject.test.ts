@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../shared/orca-worker-project';
 import { remoteWorkerProjectFailure } from '../../../renderer/features/cc-agent/collaborationErrors';
 import { throwOrcaServiceFailure } from '../orcaServiceFailure';
-import { gitExec } from '../../worktree/gitExec';
+import { GitExecError, gitExec } from '../../worktree/gitExec';
 import { createWorktree, awaitBackgroundCheckout, getForSession } from '../../worktree/WorktreeManager';
 import { createLogger } from '../../logger';
 import { MAKER_INVOKE } from '../channels';
@@ -48,7 +48,8 @@ vi.mock('../../worktree/WorktreeManager', () => ({
   getForSession: vi.fn(),
   awaitBackgroundCheckout: vi.fn(),
 }));
-vi.mock('../../worktree/gitExec', () => ({
+vi.mock('../../worktree/gitExec', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../worktree/gitExec')>(),
   gitExec: vi.fn(async () => { throw new Error('Unconfigured Git output in unit fixture'); }),
 }));
 
@@ -643,7 +644,12 @@ describe('Worker worktree source resolution', () => {
     await expect(resolveWorkerWorktreeSource('/repo', undefined, async () => ({...target, ...changes}))).rejects.toThrow();
   });
   it('rejects an explicit reference with no commit, including an empty repository', async () => {
-    vi.mocked(gitExec).mockRejectedValueOnce(new Error('revision not found'));
+    vi.mocked(gitExec).mockRejectedValueOnce(new GitExecError({
+      args: ['rev-parse', '--verify', '--quiet', '--end-of-options', 'missing^{commit}'],
+      exitCode: 1,
+      stdout: '',
+      stderr: '',
+    }));
     await expect(resolveWorkerWorktreeSource('/repo', 'missing', async () => ({
       ...target, headState: 'unborn', branch: null,
     }))).rejects.toThrow(ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing);

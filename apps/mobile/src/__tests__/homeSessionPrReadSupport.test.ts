@@ -797,4 +797,30 @@ describe('PR status synchronization, push updates and periodic refresh clock', (
     resetMobilePrPushOwnerFence('mac');
     expect(acceptMobilePrPushOwnerStamp('mac', { dataOwnerId: 'u1', ownerGeneration: 1 }, 'u1')).toBe(true);
   });
+
+  it('caches truncated list-all responses past 10s so large hosts do not re-download 2000 rows every 10s', async () => {
+    vi.useFakeTimers();
+    try {
+      const truncatedBatch = Array.from({ length: 2_000 }, (_, i) => ({
+        ...ref,
+        id: `other-${i}`,
+        sessionId: `other-${i}`,
+        prNumber: i + 100,
+        lastSeenAt: 1,
+      }));
+      const remote = vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'git-context:pr-refs:list-all') return truncatedBatch;
+        if (channel === REFS) return [];
+        return [];
+      });
+      const invoke = guardPrReads(remote as never, () => 'gen-trunc-ttl');
+      await loadHomeSessionPr(invoke, 'big-mac-ttl', 's-1', null, false, false, false, { batchGenerationKey: 'gen-trunc-ttl' });
+      vi.advanceTimersByTime(60_000);
+      await loadHomeSessionPr(invoke, 'big-mac-ttl', 's-2', null, false, false, false, { batchGenerationKey: 'gen-trunc-ttl' });
+      expect(remote.mock.calls.filter(([, ch]) => ch === 'git-context:pr-refs:list-all')).toHaveLength(1);
+      expect(remote.mock.calls.filter(([, ch]) => ch === REFS)).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

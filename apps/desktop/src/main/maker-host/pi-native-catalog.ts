@@ -646,7 +646,7 @@ export function buildPiNativeProvidersFromConfigs(
           }
         }
         return managedOllama && shouldApplyQwen38Overlay(m.id)
-          ? applyQwen38NativeOverlay(spec)
+          ? applyQwen38NativeOverlay(spec, resolved?.reasoningOverride)
           : spec;
       }),
     });

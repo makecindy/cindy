@@ -2949,6 +2949,7 @@ function getCindyGhostsMcpDeps(
           || (callSessionContext?.sessionId ? isSharedGuestTurnActive(callSessionContext.sessionId) : false);
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
+          agentCall: !pageCall && !settingsCall,
           tool,
           args: mergedArgs,
           callId,

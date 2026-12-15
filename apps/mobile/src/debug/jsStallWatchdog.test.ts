@@ -52,7 +52,8 @@ describe('severe JS stall monitor', () => {
     expect(env.report).toHaveBeenCalledWith(7_000);
     env.tickAfter(9_000);
     expect(env.report).toHaveBeenCalledTimes(1);
-    env.tickAfter(SEVERE_JS_STALL_COOLDOWN_MS);
+    for (let i = 0; i < 60; i += 1) env.tickAfter(1_000);
+    env.tickAfter(8_000);
     expect(env.report).toHaveBeenCalledTimes(2);
   });
 
@@ -62,6 +63,32 @@ describe('severe JS stall monitor', () => {
     env.setActive(true);
     env.tickAfter(200_000);
     expect(env.report).not.toHaveBeenCalled();
+  });
+
+  it('suppresses gaps at 45s or when wall clock jumps ahead of monotonic time', () => {
+    let mono = 0;
+    let wall = 100_000;
+    const report = vi.fn();
+    const monitor = createSevereJsStallMonitor({
+      now: () => mono,
+      wallNow: () => wall,
+      isActive: () => true,
+      report,
+    });
+    mono += 46_000;
+    wall += 46_000;
+    monitor.tick();
+    expect(report).not.toHaveBeenCalled();
+
+    mono += 8_000;
+    wall += 25_000;
+    monitor.tick();
+    expect(report).not.toHaveBeenCalled();
+
+    mono += 8_000;
+    wall += 8_000;
+    monitor.tick();
+    expect(report).toHaveBeenCalledExactlyOnceWith(7_000);
   });
 });
 

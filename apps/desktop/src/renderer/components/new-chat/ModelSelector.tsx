@@ -1069,6 +1069,10 @@ function ModelSelectorContentView({
   modelAccessAccountTier: ModelAccessAccountTier | null;
 }) {
   const confirmDialog = useOptionalConfirmDialog();
+  const pickerGeneration = useRef(0);
+  useLayoutEffect(() => () => {
+    pickerGeneration.current += 1;
+  }, [pickerOpen, subscriptionTaskId]);
   const hasPluginEngines = (pluginEngines?.engines.length ?? 0) > 0;
   const readCatalogue = pluginEngines?.readCatalogue
     ?? (hasPluginEngines ? requestPluginEnginesRefresh : undefined);
@@ -3386,6 +3390,7 @@ function ModelSelectorContentView({
                   {modelGroups && (
                     <ModelGroupsPickerSection
                       picker={modelGroups}
+                      detachGeneration={pickerGeneration}
                       query={query}
                       onPicked={() => onDismiss?.()}
                       variant={query.trim() ? 'search' : 'all'}
@@ -3413,6 +3418,7 @@ function ModelSelectorContentView({
               modelGroupsView: (
                 <ModelGroupsPickerSection
                   picker={modelGroups}
+                  detachGeneration={pickerGeneration}
                   query=""
                   onPicked={() => onDismiss?.()}
                   activeEffort={activeRouteEffort ?? null}
@@ -3423,6 +3429,7 @@ function ModelSelectorContentView({
               modelGroupsAutoView: (
                 <ModelGroupsPickerSection
                   picker={modelGroups}
+                  detachGeneration={pickerGeneration}
                   query=""
                   onPicked={() => onDismiss?.()}
                   hideSectionTitle
