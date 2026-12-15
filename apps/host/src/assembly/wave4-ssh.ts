@@ -10,6 +10,7 @@ declare module './family-ports.js' {
   }
 }
 
+const draftGit = 'git-context:get-for-ssh-draft';
 const dismiss = 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade';
 const generate = 'worktree:generate-name';
 
@@ -17,11 +18,12 @@ export const wave4SshAssembly = {
   family: 'wave4-ssh',
   ports: { wave4SshOwner: 'lazy' },
   resultFields: {
+    [draftGit]: { result: { kind: 'required', branch: 'required', shortSha: 'required' } },
     [dismiss]: { result: { ok: 'required' } },
     [generate]: { result: { name: 'required' } },
   },
   bind(ctx) {
-    const bind = (name: typeof dismiss | typeof generate): HostIpcBinding => async ([input], req) => {
+    const bind = (name: typeof draftGit | typeof dismiss | typeof generate): HostIpcBinding => async ([input], req) => {
       const owner = ctx.wave4SshOwner(req);
       const db = getCurrentDbClientSnapshot();
       if (!owner || !db || db.userId !== req.owner.dataOwnerId || !req.registerReplyCheck)
@@ -38,6 +40,6 @@ export const wave4SshAssembly = {
       deliver();
       return result;
     };
-    return { [dismiss]: bind(dismiss), [generate]: bind(generate) };
+    return { [draftGit]: bind(draftGit), [dismiss]: bind(dismiss), [generate]: bind(generate) };
   },
 } satisfies HostFamilyAssembly;
