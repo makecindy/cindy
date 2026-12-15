@@ -487,7 +487,7 @@ export function buildPiNativeProvidersFromConfigs(
           supportsImageInput: resolvedProvider?.source === 'user'
             ? resolved.supportsImageInput ?? configuredModel.supportsImageInput ?? catalogModel?.supportsImageInput
             : configuredModel.supportsImageInput ?? resolved.supportsImageInput,
-          reasoning: resolved.efforts.length > 0 ||
+          reasoning: resolved.reasoningOverride === 'omit' ? false : resolved.efforts.length > 0 ||
             (resolved.supportsReasoning !== undefined &&
               (configuredModel.reasoning ?? resolved.supportsReasoning)),
           reasoningEfforts: resolved.efforts.filter((effort): effort is PiReasoningEffort =>
@@ -542,7 +542,9 @@ export function buildPiNativeProvidersFromConfigs(
           ...(m.supportsImageInput !== undefined
             ? { input: (m.supportsImageInput ? ['text', 'image'] : ['text']) as Array<'text' | 'image'> }
             : bundledModel?.input ? { input: [...bundledModel.input] } : {}),
-          ...(resolved?.thinkingToggle && resolved.efforts.length === 0 && bundledModel?.reasoning
+          ...(resolved?.thinkingToggle && resolved.reasoningOffEffort === 'none' && modelApi === 'openai-completions'
+            ? { reasoning: true, thinkingLevelMap: { ...catalogThinkingLevelMap([], undefined), xhigh: 'medium', off: 'none' } }
+            : resolved?.thinkingToggle && resolved.efforts.length === 0 && bundledModel?.reasoning
             ? {
                 reasoning: true,
                 ...(bundledModel.thinkingLevelMap
@@ -644,7 +646,7 @@ export function buildPiNativeProvidersFromConfigs(
           }
         }
         return managedOllama && shouldApplyQwen38Overlay(m.id)
-          ? applyQwen38NativeOverlay(spec)
+          ? applyQwen38NativeOverlay(spec, resolved?.reasoningOverride)
           : spec;
       }),
     });

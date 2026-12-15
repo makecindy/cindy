@@ -15,6 +15,7 @@ import { buildHomeSections } from '@/session/homeSections';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import * as cache from '@/session/mobileHomeListCache';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
+import { buildInitialTeammateTaskSessions } from '@/session/readTeammateTasks';
 import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 
@@ -108,7 +109,7 @@ async function boot(preferencesReady = true) {
     homeHydrateRerunTrackerRef: ref(sync.createHomeHydrateRerunTracker()), offlineReplayReadyDevicesRef: ref(new Map()),
     homeListFreshnessRef: ref({ capture: noop, markFresh: noop }), scheduleIndexDeferRegistryRef: ref({ schedule: noop }),
     subscribe: noop, getColdStartScope: noop, putColdStartValue: noop, buildRecentWorkspaceOptions: noop,
-    remoteProjectAliasesSnapshot: noop, readTeammateTasks: async ({ sessions }: { sessions: RemoteSession[] }) => sessions,
+    remoteProjectAliasesSnapshot: noop, buildInitialTeammateTaskSessions, readTeammateTasks: async ({ sessions }: { sessions: RemoteSession[] }) => sessions,
     subscribeMobileOfflineInboxIntents: () => noop, hydrateMobileOfflineInboxIntents: async () => {},
     triggerOfflineInboxReplayForDevice: noop, clearMobileOfflineInboxIntentsForDevice: noop,
     clearMobilePendingRemoteReadsForDevice: noop, invalidateScheduleIndexForDevice: noop,

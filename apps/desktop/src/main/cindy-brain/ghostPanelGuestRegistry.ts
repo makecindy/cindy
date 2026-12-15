@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { acquireDocumentPanelSlot, releaseDocumentPanelSlot, panelSlotToken } from './pluginWindowRepliesCore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron';
@@ -420,7 +421,6 @@ export function registerGhostPanelGuestRegistryIpc(opts: {
   const watchOwner = (sender: WebContents): void => {
     const ownerId = sender.id;
     if (watchedOwners.has(ownerId)) return;
-    watchedOwners.set(ownerId, 0);
     const onGone = () => {
       watchedOwners.set(ownerId, (watchedOwners.get(ownerId) ?? 0) + 1);
       registry.releaseOwner(ownerId);
@@ -445,15 +445,16 @@ export function registerGhostPanelGuestRegistryIpc(opts: {
         onGone();
       }
     };
-    const onDestroyed = () => {
-      watchedOwners.delete(ownerId);
-      sender.removeListener?.('render-process-gone', onGone);
-      sender.removeListener?.('did-start-navigation', onNavigation);
-      registry.releaseOwner(ownerId);
-    };
-    sender.on?.('render-process-gone', onGone);
-    sender.on?.('did-start-navigation', onNavigation);
-    sender.once?.('destroyed', onDestroyed);
+    const dispose = subscribeWebContentsEvents(sender,
+      ['render-process-gone', onGone],
+      ['did-start-navigation', onNavigation],
+      ['destroyed', () => {
+        dispose();
+        watchedOwners.delete(ownerId);
+        registry.releaseOwner(ownerId);
+      }, 'once'],
+    );
+    watchedOwners.set(ownerId, 0);
   };
 
   ipcMain.handle(

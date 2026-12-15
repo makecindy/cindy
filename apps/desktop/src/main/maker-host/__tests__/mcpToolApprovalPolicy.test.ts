@@ -5,8 +5,11 @@ import {
   getDesktopClaudeReadOnlyAllowedTools,
   getDesktopMcpToolApprovalEvidence,
   getDesktopMcpToolApprovalPolicy,
+  isConfirmedPublicRootGhostTool,
   setGhostToolApprovalResolver,
 } from '../mcp-tool-approval-policy.js';
+import { createRuntimePluginHost } from '../../cindy-brain/runtimePluginHostCore.js';
+import type { InstalledGhost } from '../../../shared/ghost.js';
 
 afterEach(() => setGhostToolApprovalResolver(null));
 
@@ -273,6 +276,8 @@ describe('desktop Claude read-only allowlist', () => {
       'mcp__cindy_telegram_bot__get_chat',
       'mcp__cindy_feishu_bot__get_chat',
       'mcp__cindy_feishu_bot__get_message',
+      'mcp__cindy_group_history__search',
+      'mcp__cindy_group_history__get_images',
     ]);
   });
 
@@ -492,6 +497,27 @@ describe('desktop MCP approval policy', () => {
     }
 
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_docs' })).toBe('prompt');
+  });
+
+  it('auto-approves only the two read-only group history tools', () => {
+    for (const toolName of ['search', 'get_images']) {
+      expect(
+        getDesktopMcpToolApprovalPolicy({
+          serverName: 'cindy_group_history',
+          toolName,
+          toolParams: { query: '语音识别', limit: 5 },
+        }),
+      ).toBe('auto-approve');
+    }
+
+    expect(
+      getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_group_history',
+        toolName: 'save',
+        toolParams: {},
+      }),
+    ).toBe('prompt');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_group_history' })).toBe('prompt');
   });
 
   it('auto-approves only explicitly reviewed builtin servers', () => {
@@ -961,5 +987,64 @@ describe('cindy_computer tool authorization', () => {
     expect(computer('run_steps', { pid: 1, window_id: 2, steps: [] })).toBe('prompt-each-time');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer' })).toBe('prompt-each-time');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer', toolName: 'call_tool', toolParams: {} })).toBe('prompt-each-time');
+  });
+
+  it('confirms public root cindy-github identity and fails closed on local shadowing or non-root installs', () => {
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: null, tool: 'call_tool' })).toBeNull();
+
+    const makeGhost = (namespace: string | null, namespaceState: 'confirmed' | 'pending' = 'confirmed'): InstalledGhost => ({
+      dir: `/plugins/${namespace ?? 'root'}/cindy-github`,
+      instanceKey: namespace ? `_ns__${namespace}__cindy-github` : 'cindy-github',
+      namespace,
+      namespaceState,
+      enabled: true,
+      approval: { state: 'approved', revision: 1, fingerprint: 'fp', approvedAt: 1 },
+      manifest: {
+        id: 'cindy-github',
+        name: 'GitHub',
+        version: '1.0.0',
+        tools: [{ name: 'call_tool', description: 'Run GitHub op', parameters: {} }],
+      },
+    } as unknown as InstalledGhost);
+
+    let ghosts: InstalledGhost[] = [makeGhost(null)];
+    let listCalls = 0;
+    const host = createRuntimePluginHost({
+      availableGhosts: () => {
+        listCalls += 1;
+        return ghosts;
+      },
+      findGhostForInstanceId: (id: string, namespace?: string | null) => {
+        if (namespace === undefined) return ghosts.find((g) => g.manifest.id === id) ?? null;
+        return ghosts.find((g) => g.manifest.id === id && g.namespace === namespace) ?? null;
+      },
+    } as unknown as Parameters<typeof createRuntimePluginHost>[0]);
+
+    setGhostToolApprovalResolver(host.resolveToolApproval);
+    listCalls = 0;
+    expect(
+      getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        toolParams: { ghost_id: 'cindy-github', tool: 'call_tool', args: {} },
+      }),
+    ).toBe('prompt');
+    expect(listCalls).toBe(0);
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: null, tool: 'call_tool' })).toBe(true);
+    expect(listCalls).toBe(0);
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: undefined, tool: 'call_tool' })).toBe(true);
+    expect(listCalls).toBe(1);
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: 'local', tool: 'call_tool' })).toBe(false);
+
+    ghosts = [makeGhost(null), makeGhost('local')];
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: undefined, tool: 'call_tool' })).toBe(false);
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: null, tool: 'call_tool' })).toBe(true);
+
+    ghosts = [makeGhost('local')];
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: undefined, tool: 'call_tool' })).toBe(false);
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: null, tool: 'call_tool' })).toBe(false);
+
+    ghosts = [makeGhost(null, 'pending')];
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: null, tool: 'call_tool' })).toBe(false);
   });
 });

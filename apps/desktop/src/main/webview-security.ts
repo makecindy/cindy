@@ -1,4 +1,6 @@
+import { onceWebContentsEvent } from './webContentsEventHubCore.js';
 import path from 'node:path';
+import { trackNoopenerPopups } from './rsb-browser-bridge/noopener.js';
 import { installNativeTrackpad } from './nativeTrackpad';
 import {
   installBrowserGuestNavigationGestures,
@@ -624,8 +626,17 @@ export function installBrowserGuestHandlers(
       ? BrowserWindow.fromWebContents(hostContents)
       : null;
   installBrowserGuestNavigationGestures(guestContents, ownerWindow);
+  const isNoopenerPopup = trackNoopenerPopups(guestContents);
   guestContents.setWindowOpenHandler((details) => {
-    if (!isRoutablePopupUrl(details.url) && !isInitialBlankPopupUrl(details.url)) {
+    const routable = isRoutablePopupUrl(details.url);
+    if (!routable && !isInitialBlankPopupUrl(details.url)) return { action: 'deny' };
+    if (isNoopenerPopup(details)) {
+      if (routable) {
+        routeBrowserPopup(hostContents, guestContents.id, {
+          url: details.url,
+          disposition: details.disposition,
+        });
+      }
       return { action: 'deny' };
     }
     return {
@@ -787,9 +798,9 @@ export function installGhostMediaHandoverSource(
   guestContents.on('render-process-gone', revoke);
   guestContents.once('destroyed', () => {
     revoke();
-    hostContents.removeListener('destroyed', revoke);
+    offDestroyed();
   });
-  hostContents.once('destroyed', revoke);
+  const offDestroyed = onceWebContentsEvent(hostContents, 'destroyed', revoke);
 }
 
 const browserVideoReferrers = new WeakSet<Session>();

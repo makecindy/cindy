@@ -13,7 +13,9 @@ export const CHAT_COLOR_TRANSITION_CLASS =
 export const CHAT_MESSAGE_LOCATE_TRANSITION_CLASS =
   'transition-[background-color,box-shadow] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] motion-reduce:transition-none';
 export const CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS =
-  'bg-[var(--surface-hover)] shadow-[0_0_0_8px_var(--surface-hover)]';
+  'bg-[var(--chat-locate-highlight-bg)] shadow-[0_0_0_8px_var(--chat-locate-highlight-bg)]';
+export const CHAT_MESSAGE_ACTIVE_THREAD_CLASS =
+  'bg-[color-mix(in_srgb,var(--focus-ring)_9%,transparent)] ring-8 ring-[color-mix(in_srgb,var(--focus-ring)_9%,transparent)]';
 export const CHAT_CHEVRON_TRANSITION_CLASS =
   'transition-transform duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] motion-reduce:transition-none';
 

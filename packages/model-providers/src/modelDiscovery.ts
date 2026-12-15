@@ -228,6 +228,11 @@ export function parseModelsListResponse(
                     : google ? google.name.slice('models/'.length) : null
           : null;
     if (!id || seen.has(id)) continue;
+    if (sourceUrl && isOpenRouterModelsUrl(sourceUrl) && item && typeof item === 'object') {
+      const endpoints = (item as { endpoints?: unknown }).endpoints;
+      if (Array.isArray(endpoints) && endpoints.length > 0 &&
+        endpoints.every(endpoint => endpoint === '/api/v1/batches')) continue;
+    }
     seen.add(id);
     const rec =
       item && typeof item === "object"

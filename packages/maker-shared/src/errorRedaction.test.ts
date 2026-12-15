@@ -364,6 +364,14 @@ describe('redactSensitiveText', () => {
     ).toEqual({ usageLimit: false });
   });
 
+  it('distinguishes the inline media budget from an account budget in the same error', () => {
+    const media = 'mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+    expect(extractNonSecretErrorSignals(media)).toEqual({ usageLimit: false });
+    expect(extractNonSecretErrorSignals(media.toUpperCase())).toEqual({ usageLimit: false });
+    expect(extractNonSecretErrorSignals(`${media} | account budget exceeded`)).toEqual({ usageLimit: true });
+    expect(extractNonSecretErrorSignals(`HTTP 429: ${media}`)).toEqual({ errorStatus: 429, usageLimit: false });
+  });
+
   it('extracts parenthesized 404 status without matching token fragments', () => {
     expect(
       extractNonSecretErrorSignals(

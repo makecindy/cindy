@@ -103,6 +103,12 @@ const current = { clientId: 'latest', content: { text: '修吧，改完跑相关
 const MAX_INTENT = createAutoReviewIntentProjection().maxIntentChars;
 
 describe('steer authorization restoration', () => {
+  it('ignores a verified guest input while its history row is still pending', async () => {
+    const readHistory = vi.fn(async () => [user('Use the approved draft.')]);
+    const options = { sharedTaskAuthor: { memberId: 'guest' }, [AUTO_REVIEW_SOURCE_CONTENT]: 'Read the summary.' };
+    await expect(restoreAutoReviewSteerIntent('Read the summary.', options, readHistory)).resolves.toBe('');
+    expect(readHistory).not.toHaveBeenCalled();
+  });
   it.each([undefined, { clientId: 'new', content: { text: 'Continue.' } },
     { clientId: 'legacy', content: { text: '[UI_ACTION_TRIGGER] publish now' } }])
   ('marks ambiguous legacy triggers across restore, append and retry (%j)', current => {
@@ -194,6 +200,20 @@ describe('steer authorization restoration', () => {
 });
 
 describe('restored Auto authorization', () => {
+  it.each(['turn', 'steer'] as const)('clears earlier authorization at a shared guest %s, including replay', delivery => {
+    const guestText = 'Review the summary.';
+    const owner = { ...user('Use the approved draft.', 'owner'), createdAt: 1 };
+    const guest = { ...user(guestText, 'guest'), createdAt: 2,
+      agentMeta: { sharedTaskAuthor: { memberId: 'guest' }, autoReviewUserText: guestText, delivery } };
+    const history = [owner, guest];
+    expect(restoreAutoReviewUserIntent(history)).toBe('');
+    expect(restoreAutoReviewUserIntent(history, { clientId: 'guest', content: guest.content, authoredText: guestText })).toBe('');
+    const projection = createAutoReviewIntentProjection();
+    expect(projection.reviewState(history)).toEqual({ intent: '', unverified: true });
+    const followup = { ...user('Read the draft only.', 'followup'), createdAt: 3 };
+    expect(restoreAutoReviewUserIntent([...history, followup])).toBe('Read the draft only.');
+  });
+
   it('retains literal UI trigger text as a user restriction', () => {
     expect(restoreAutoReviewUserIntent([user('Publish now.'), user('[UI_ACTION_TRIGGER] do not publish')]))
       .toEqual({earlierUserMessages:['Publish now.'],currentUserMessage:'[UI_ACTION_TRIGGER] do not publish',historyOmitted:true});

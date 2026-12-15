@@ -193,6 +193,16 @@ describe('history disk cache', () => {
     expect(vi.mocked(h.io.write).mock.calls.length).toBeGreaterThan(writesAfterFirst);
     expect(await h.cache.read('s', current)).toBe('{"messages":["a","b"]}');
   });
+  it('persists an edit at any position of a very long snapshot instead of treating it as unchanged', async () => {
+    const h = fixture();
+    const base = 'a'.repeat(100_000);
+    const edited = `${base.slice(0, 2_049)}b${base.slice(2_050)}`;
+    expect(edited.length).toBe(base.length);
+    expect(measureAndDigestUtf8(edited).digest).not.toBe(measureAndDigestUtf8(base).digest);
+    expect(await h.cache.write('long', base, current)).toBe(true);
+    expect(await h.cache.write('long', edited, current)).toBe(true);
+    expect(await new HistoryDiskStore(h.io).read('long', current)).toBe(edited);
+  });
   it('supports index-only membership checks and hides entries synchronously during clear', async () => {
     const h = fixture();
     expect(h.cache.peek('s')).toBeNull();

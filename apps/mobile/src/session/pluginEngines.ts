@@ -4,7 +4,9 @@ import {
   normalizeAntigravityProviderName,
 } from '@cindy/maker-shared/branding';
 import {
+  isScopedPeer,
   isSharedTaskPeer,
+  type MobileBoundByokCatalog,
   parseAgentDeviceFavoriteSource,
   parseProviderShareFavoriteSource,
   providerShareFavoriteWireKey,
@@ -31,6 +33,7 @@ import type { MobileAgentCapabilities, MobileChoiceOption, MobileModelOption } f
 
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
 import type { RemoteAgentCatalog } from './remoteAgentCatalogs';
 import type { MobileModelFavorite } from './unifiedMobileModels';
@@ -77,6 +80,7 @@ export interface MobilePluginEngine {
   availability: { state: 'available' | 'unavailable' | 'unknown'; message?: string };
   hidden?: true;
   defaultModelAllowed?: false;
+  boundByok?: { pluginOwnLogin: boolean };
   remoteUse?: { supported: boolean; enabled: boolean; shareSupported?: boolean };
   deviceId?: string;
   deviceName?: string;
@@ -367,12 +371,64 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
   return engines;
 }
 
+export function isBoundByokRoute(providerId: string | null | undefined): boolean {
+  return pluginEngineHostProviderIdFromProviderId(providerId)?.startsWith('byok-') === true;
+}
+
+export function boundByokPickerEngines(
+  deviceId: string | null | undefined,
+  catalog: MobileBoundByokCatalog | undefined,
+): MobilePluginEngine[] {
+  if (!deviceId || isScopedPeer(deviceId) || catalog?.version !== 1 || !Array.isArray(catalog.routes)) return [];
+  const groups = new Map<string, MobilePluginEngine>();
+  for (const row of catalog.routes) {
+    if (!row || typeof row.routeProviderId !== 'string' || typeof row.providerId !== 'string'
+      || !isBoundByokRoute(row.routeProviderId) || pluginEngineHostProviderIdFromProviderId(row.routeProviderId) !== row.providerId
+      || row.modelId === PLUGIN_ENGINE_DEFAULT_MODEL) continue;
+    const model = normalizeModel({ ...row, id: row.modelId, displayName: row.modelName });
+    if (!model) continue;
+    const group = groups.get(row.routeProviderId);
+    if (group) {
+      if (!group.models.some((candidate) => candidate.id === model.id)) group.models.push(model);
+      continue;
+    }
+    const [engine] = normalizePluginEngines([{
+      providerId: row.routeProviderId,
+      name: row.engineName,
+      availability: { state: 'available' },
+      defaultModelAllowed: false,
+      permissionModes: row.permissionModes,
+      defaultPermissionMode: row.defaultPermissionMode,
+    }]);
+    if (!engine) continue;
+    groups.set(row.routeProviderId, {
+      ...engine,
+      models: [model],
+      boundByok: { pluginOwnLogin: row.pluginOwnLogin === true },
+    });
+  }
+  return [...groups.values()];
+}
+
+export function isBoundByokSelectionAvailable(
+  engine: MobilePluginEngine | null | undefined,
+  modelId: string,
+  effort: string | null | undefined,
+): boolean {
+  const model = engine?.boundByok ? engine.models.find((candidate) => candidate.id === modelId) : undefined;
+  return !!model && (!effort || (isPluginEngineEffort(effort) && model.efforts.includes(effort)));
+}
+
 export function findPluginEngine(
   engines: readonly MobilePluginEngine[],
   providerId: string | null | undefined,
   deviceId?: string | null,
 ): MobilePluginEngine | null {
   if (!providerId) return null;
+  if (isBoundByokRoute(providerId)) {
+    return deviceId ? null : engines.find((engine) =>
+      engine.providerId === providerId && engine.boundByok && !engine.deviceId) ?? null;
+  }
   const hostRoutedKey = pluginEngineHostProviderIdFromProviderId(providerId)
     ? pluginEngineKeyFromProviderId(providerId)
     : null;
@@ -410,7 +466,8 @@ export function resolveNewSessionPluginEngineSelection(
 ) {
   const engine = findPluginEngine(engines, selection.providerId, selection.deviceId ?? null);
   if (!engine || !isPluginEngineSelectable(engine)) return null;
-  const hostRouted = pluginEngineHostProviderIdFromProviderId(selection.providerId) !== null;
+  if (isBoundByokRoute(selection.providerId) && !isBoundByokSelectionAvailable(engine, selection.modelId, selection.effort)) return null;
+  const hostRouted = !engine.boundByok && pluginEngineHostProviderIdFromProviderId(selection.providerId) !== null;
   if (hostRouted && (!engine.hostModelRouting || !selection.modelId || selection.modelId === PLUGIN_ENGINE_DEFAULT_MODEL)) return null;
   const modelId = hostRouted || pluginEngineModelRows(engine, selection.modelId).some((row) => row.id === selection.modelId)
     ? selection.modelId
@@ -1982,6 +2039,8 @@ export function usePluginEngines(
   return { engines: active ? getCachedPluginEngines(deviceId) : EMPTY_ENGINES, refresh };
 }
 
+export const CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY = 2;
+
 export function useControlledRemotePluginEngines(input: {
   controlledDeviceId: string | null | undefined;
   enabled: boolean;
@@ -2069,16 +2128,29 @@ export function useControlledRemotePluginEngines(input: {
           !controlledCache.has(controlledPluginEngineCacheKey(controlledDeviceId, loc.agentDeviceId))
           || isControlledPluginEngineCacheStale(controlledDeviceId, loc.agentDeviceId))
         : [...targets.values()];
-      await Promise.all(
-        toRead.map((loc) =>
-          loadControlledPluginEngines(controlledDeviceId, loc.agentDeviceId, invoke, {
+      const keepSet = new Set(keepIds);
+      const readPriority = (loc: ControlledPluginEngineLocation): number => {
+        if (keepSet.has(loc.agentDeviceId)) return 0;
+        if (unresponsiveDevicesStore.has(loc.agentDeviceId)) return 2;
+        return 1;
+      };
+      toRead.sort((a, b) => readPriority(a) - readPriority(b));
+      let cursor = 0;
+      const worker = async () => {
+        while (!isActive || isActive()) {
+          const index = cursor++;
+          if (index >= toRead.length) return;
+          const loc = toRead[index]!;
+          await loadControlledPluginEngines(controlledDeviceId, loc.agentDeviceId, invoke, {
             force,
             deviceName: loc.name,
             favoriteSource: loc.favoriteSource,
             isActive,
-          }),
-        ),
-      );
+          });
+        }
+      };
+      const workerCount = Math.min(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY, toRead.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
       if ((!isActive || isActive()) && expectedSettledKeyRef.current === settledAtStart) {
         setSettledKey(settledAtStart);
       }

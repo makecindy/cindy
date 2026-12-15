@@ -23,6 +23,9 @@ import { companionWallpaperKey } from './companionWallpaperKey';
 import { createRemoteBotSettingsTarget, type RemoteBotSettingsHandle } from './remoteBotSettingsTarget';
 import { hostDeclaresBotSettings, readBotSettingsCaps } from './remoteBotSettingsClient';
 import type { RemoteBot } from './remoteBotRoster';
+import { BotConfigSyncDialog } from './BotConfigSyncDialog';
+import { cloudCompanionAt } from './companionCloudPresentation';
+import { useRemoteControlConsent } from './useRemoteControlConsent';
 import type { ConversationSearchJump } from '../../../shared/conversationSearchJump';
 import type { BotProfile } from './botStore';
 
@@ -60,11 +63,23 @@ function RemoteTeammateSettingsContent(props: Props) {
   const [wallpaperOpen, setWallpaperOpen] = useState(props.initialPage === 'wallpaper');
   const showWallpaper = wallpaperOpen && wallpaperKey !== null;
   const restoreWallpaperFocus = useRef(false);
+  const deviceLabel = bot.deviceName.trim() || t('bots.cloud.unknownDevice');
   const offlineDescription = t(props.controlOff ? 'bots.cloud.homeControlOff' : 'bots.remote.offlineDescription', {
-    name: bot.name, device: bot.deviceName.trim() || t('bots.cloud.unknownDevice'),
+    name: bot.name, device: deviceLabel,
   });
   const [support, setSupport] = useState<Support>({ state: 'checking' });
   const [attempt, setAttempt] = useState(0);
+  const [configSyncOpen, setConfigSyncOpen] = useState(false);
+  const cloudSynced = Boolean(cloudCompanionAt(cloud, bot.deviceId, bot.id));
+  const canCopyOfflineConfig = cloudSynced && bot.templateId !== 'cindy' && bot.id !== 'cindy-default';
+  const consent = useRemoteControlConsent({
+    deviceId: bot.deviceId,
+    purpose: t('bots.cloud.requestRemoteControlPurpose', { name: bot.name }),
+    onEnabled: () => {
+      setSupport({ state: 'checking' });
+      setAttempt((value) => value + 1);
+    },
+  });
   useEffect(() => {
     if (!bot.online || showWallpaper) return;
     let cancelled = false;
@@ -174,7 +189,44 @@ function RemoteTeammateSettingsContent(props: Props) {
     <div className="min-h-0 flex-1 overflow-y-auto p-5 text-13 text-[var(--text-primary)]">
       {wallpaperEntry}
       {!bot.online ? (
-        <p role="status">{offlineDescription}</p>
+        <div className="space-y-2.5">
+          <p role="status">{offlineDescription}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {props.controlOff && consent.available ? (
+              <Button
+                variant="primary"
+                compact
+                type="button"
+                loading={consent.pending}
+                disabled={consent.pending}
+                onClick={() => void consent.request()}
+              >
+                {t('bots.cloud.requestRemoteControl')}
+              </Button>
+            ) : null}
+            {canCopyOfflineConfig ? (
+              <Button
+                variant="secondary"
+                compact
+                type="button"
+                disabled={consent.pending}
+                onClick={() => setConfigSyncOpen(true)}
+              >
+                {t('bots.configSync.copyToThisComputer')}
+              </Button>
+            ) : null}
+          </div>
+          {props.controlOff && consent.feedbackKey ? (
+            <p role="status" className="text-12 text-[var(--text-secondary)]">
+              {t(consent.feedbackKey, { device: deviceLabel })}
+            </p>
+          ) : null}
+          <BotConfigSyncDialog
+            open={configSyncOpen}
+            onOpenChange={setConfigSyncOpen}
+            source={configSyncOpen ? { kind: 'remote', bot, cloudSynced } : null}
+          />
+        </div>
       ) : support.state === 'failed' ? (
         <div role="alert" className="space-y-2">
           <p>{t('bots.remoteSettings.loadFailed')}</p>
