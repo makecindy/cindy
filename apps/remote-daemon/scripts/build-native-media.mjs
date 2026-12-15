@@ -19,6 +19,12 @@ export function resolveNativeMediaCargoTarget(
   throw new Error(`Unsupported Windows native-media architecture: ${arch}`);
 }
 
+export function macNativeMediaTargets(arch, env = process.env) {
+  const cpu = arch === 'x64' ? 'x86_64' : arch;
+  const deploymentTarget = env.MACOSX_DEPLOYMENT_TARGET || '12.0';
+  return { cpu, swiftTarget: ['-target', `${cpu}-apple-macos${deploymentTarget}`] };
+}
+
 export function resolveCargoExecutable(
   platform = process.platform,
   homeDir = os.homedir(),
@@ -145,8 +151,7 @@ function main() {
   if (process.platform !== 'win32') fs.chmodSync(dest, 0o755);
 
   if (process.platform === 'darwin') {
-    const cpu = arch === 'x64' ? 'x86_64' : 'arm64';
-    const swiftTarget = ['-target', `${cpu}-apple-macos${process.env.MACOSX_DEPLOYMENT_TARGET || '13.0'}`];
+    const { cpu, swiftTarget } = macNativeMediaTargets(arch);
     const macSrc = path.join(root, 'native-macos', 'cindy-macos-h264-capture.m');
     const macDest = path.join(outNativeDir, 'cindy-macos-h264-capture');
     execFileSync(

@@ -3,11 +3,19 @@ import { describe, expect, it } from 'vitest';
 import { desktopDaemonTarget, macDaemonNode } from '../../scripts/desktop-target.mjs';
 import {
   buildNativeMediaCargoPlan,
+  macNativeMediaTargets,
   resolveCargoExecutable,
   resolveNativeMediaCargoTarget,
 } from '../../scripts/build-native-media.mjs';
 
 describe('build-native-media cargo targeting', () => {
+  it('targets macOS 12 by default for both Swift architectures and honors deployment overrides', () => {
+    expect(macNativeMediaTargets('arm64', {}).swiftTarget).toEqual(['-target', 'arm64-apple-macos12.0']);
+    expect(macNativeMediaTargets('x64', {}).swiftTarget).toEqual(['-target', 'x86_64-apple-macos12.0']);
+    expect(macNativeMediaTargets('x64', { MACOSX_DEPLOYMENT_TARGET: '13.3' }).swiftTarget)
+      .toEqual(['-target', 'x86_64-apple-macos13.3']);
+  });
+
   it('isolates Darwin releases by target and bundle while sharing the desktop version', () => {
     const root = path.resolve('daemon');
     const targets = new Set();
