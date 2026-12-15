@@ -225,7 +225,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
         pushText(nodes, '\\n');
         return;
       }
-      if (element.classList.contains('slash')) {
+      if (isSlashText(element)) {
         const value = element.textContent || '';
         const mark = value === element.dataset.slashValue ? value : undefined;
         pushText(nodes, value, mark);
@@ -266,7 +266,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
           if (child === container) { stopped = true; return; }
         } else if (child.nodeType === Node.ELEMENT_NODE) {
           // walk serializes slash spans via textContent, without block/BR separators.
-          if (rawText || child.classList.contains('slash')) {
+          if (rawText || isSlashText(child)) {
             visit(child, true);
             if (stopped) return;
             continue;
@@ -287,6 +287,8 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     visit(root);
     return { textLength, atomCount };
   };
+  const isSlashText = (element) => element.classList.contains('slash')
+    && (!element.childElementCount || !element.querySelector('.atom'));
   const reportSelection = () => {
     if (applying || composing || !reportUserSelection) return;
     const selection = window.getSelection();
