@@ -8174,12 +8174,53 @@ describe('forced OpenAI subscription pause', () => {
     expect(mock.abort).toHaveBeenCalledOnce();
   });
 
+  it('does not revive a send waiting for linked login verification after re-enable', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [
+      { ...account('second'), linkedLogin: { directory: '/fixture', identity: 'original' } },
+    ] };
+    const login = { authenticated: true, identity: 'original' };
+    h.read.mockResolvedValue(login);
+    const mock = makeAgent();
+    const handle = await mock.agent.startSession(options);
+    const verifying = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    h.read.mockImplementationOnce(async () => {
+      verifying.resolve();
+      await resume.promise;
+      return login;
+    });
+    try {
+      const pending = handle.send(message, { signal: new AbortController().signal });
+      await verifying.promise;
+      await pause(true, 'second');
+      await pause(false, 'second');
+      resume.resolve();
+      await expect(pending).rejects.toThrow('disabled');
+      expect(mock.send).not.toHaveBeenCalled();
+      await handle.send(message);
+      expect(mock.send).toHaveBeenCalledOnce();
+    } finally {
+      resume.resolve();
+      await handle.close();
+    }
+  });
+
   it.each([true, false])('blocks unbound history without an eligible default (implicit=%s)', async implicit => {
     h.pools.openai = { strategy: 'order', accounts: [account('second')] };
     const mock = makeAgent(implicit ? h.codexHome : undefined);
-    await expect(mock.agent.startSession({ ...options, providerId: implicit ? undefined : 'openai',
-      resumeSessionId: 'legacy' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    const startup = mock.agent.startSession({ ...options, providerId: implicit ? undefined : 'openai',
+      resumeSessionId: 'legacy' });
+    await expect(startup).rejects.toBeInstanceOf(AgentStartupStoppedError);
+    await expect(startup).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
     expect(mock.start).not.toHaveBeenCalled();
+  });
+
+  it('preserves unknown startup errors once the default runtime has been invoked', async () => {
+    const mock = makeAgent();
+    const failure = new Error('runtime may still be running');
+    mock.start.mockRejectedValueOnce(failure);
+    await expect(mock.agent.startSession(options)).rejects.toBe(failure);
+    expect(mock.start).toHaveBeenCalledOnce();
   });
 
   it.each([true, false])('refuses a new task after first pause (implicit=%s)', async implicit => {

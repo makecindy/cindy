@@ -258,7 +258,6 @@ function wrapHandle(
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (cleanupPending) throw new Error('Subscription account runtime is closing');
-          if (lease.verifyLinkedLogin) await lease.verifyLinkedLogin();
           lease.assertDispatchable();
           turnFailed = false;
           if (poolTurn) poolTurn.current = { delivered: false };
@@ -385,6 +384,7 @@ function guardAccountSwitch(
   engineId: string | null | undefined = initial.providerId,
   legacyDefaultProvider?: SubscriptionProvider,
   openAiAccountId?: string,
+  verifyLinkedLogin?: SubscriptionAccountLease['verifyLinkedLogin'],
 ): AgentSessionHandle {
   const owner = activeOwnerScopeKey();
   let providerId = initial.providerId;
@@ -408,7 +408,7 @@ function guardAccountSwitch(
     get(target, property) {
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
-          pause?.admit();
+          const admission = pause?.admit();
           if (legacyDefaultProvider) {
             assertOwnerCurrent(owner);
             const pool = readPool(legacyDefaultProvider);
@@ -418,6 +418,10 @@ function guardAccountSwitch(
             if (legacyDefaultProvider === 'anthropic' && agent.kind === 'claude-code') {
               assertLegacyClaudeQuotaAvailable(auth, currentModel);
             }
+          }
+          if (verifyLinkedLogin) {
+            await verifyLinkedLogin();
+            admission?.throwIfAborted();
           }
           return target.send(...args);
         };
@@ -528,14 +532,14 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             const provider = await providerFor(target, options, auth, true);
             assertOwnerCurrent(owner);
             const codexDefault = target.kind === 'codex' && provider === 'openai';
-            if (codexDefault) assertOpenAiDefaultAvailable();
             const legacyDefaultProvider = provider && isSubscriptionProvider(provider) && (codexDefault || !readPool(provider)) ? provider : undefined;
-            if (legacyDefaultProvider === 'anthropic' && target.kind === 'claude-code') {
-              try {
+            try {
+              if (codexDefault) assertOpenAiDefaultAvailable();
+              if (legacyDefaultProvider === 'anthropic' && target.kind === 'claude-code') {
                 assertLegacyClaudeQuotaAvailable(auth, options.model);
-              } catch (error) {
-                throw new AgentStartupStoppedError(error);
               }
+            } catch (error) {
+              throw new AgentStartupStoppedError(error);
             }
             return guardAccountSwitch(await target.startSession(options), target, options, auth, undefined, legacyDefaultProvider);
           };
@@ -686,7 +690,8 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
                 current.apiConnectionId || mixedOpenAiPool ? poolTurn : undefined), target, {
                 ...options,
                 providerId: sessionProvider,
-              }, auth, engineId, undefined, current.account && kindOf(poolProvider) === 'openai' ? current.accountId : undefined);
+              }, auth, engineId, undefined, current.account && kindOf(poolProvider) === 'openai' ? current.accountId : undefined,
+              current.verifyLinkedLogin);
             } catch (error) {
               let failure: unknown = error;
               const switchable = current.observeFailure(error, options.model, 'start');
