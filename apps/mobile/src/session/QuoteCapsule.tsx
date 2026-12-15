@@ -43,8 +43,6 @@ export function QuoteCapsule({ quotes, variant, onClear, testIDPrefix = 'quoteCa
   if (quotes.length === 0) return null;
 
   const cardWidth = Math.min(PREVIEW_MAX_WIDTH, screenWidth - spacing.lg * 2);
-  // A short Android split window may have no room on either side of the
-  // anchor. Keep the scrollable card inside the window, even if they overlap.
   const maxHeight = Platform.OS === 'android'
     ? Math.min(PREVIEW_MAX_HEIGHT, Math.max(0, screenHeight - spacing.lg * 2))
     : PREVIEW_MAX_HEIGHT;
