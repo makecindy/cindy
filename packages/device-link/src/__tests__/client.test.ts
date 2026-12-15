@@ -4084,7 +4084,7 @@ describe('DeviceLinkClient', () => {
     host.onFrame(env => {
       if (env.kind === 'link-open') host.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
       if (env.kind === 'invoke') host.sendInvokeResult(env.src!, env.id!, allowed
-        ? { ok: true, result: null }
+        ? { ok: true, result: (env.payload as InvokePayload).channel === 'local-db:sessions:list' ? ['restored'] : null }
         : { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } });
     });
     try {
@@ -4112,10 +4112,47 @@ describe('DeviceLinkClient', () => {
       await expect(subscribe()).resolves.toMatchObject({ ok: true });
       expect(host.getReliableSendQueueDepth('controller')).toBe(depth);
       expect(relay.deliveredTo.get('host')!.filter(env => env.kind === 'link-open')).toHaveLength(1);
+      await Promise.all([controller.openLink('host', { controllerName: 'Test', protocolVersion: 1, appVersion: '1' }), pump()]);
+      const read = controller.invoke('host', { channel: 'local-db:sessions:list', args: [] });
+      await pump();
+      await expect(read).resolves.toEqual({ ok: true, result: ['restored'] });
+      await vi.advanceTimersByTimeAsync(200);
+      await pump();
+      expect(host.getReliableSendQueueDepth('controller')).toBe(0);
     } finally {
       host.stop();
       controller.stop();
       vi.useRealTimers();
+    }
+  });
+
+  it('keeps mutual control recoverable from the authorized side after revocation', async () => {
+    const relay = new MemoryRelay();
+    const host = makeRelayClient(relay, 'host');
+    const controller = makeRelayClient(relay, 'controller');
+    const payload = { controllerName: 'Test', protocolVersion: 1, appVersion: '1' };
+    for (const client of [host, controller]) {
+      client.onFrame(env => {
+        if (env.kind === 'link-open') client.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
+        if (env.kind === 'invoke') client.sendInvokeResult(env.src!, env.id!, { ok: true, result: ['reverse'] });
+      });
+    }
+    try {
+      host.start();
+      controller.start();
+      await relay.settle();
+      await Promise.all([controller.openLink('host', payload), relay.settle()]);
+      await Promise.all([host.openLink('controller', payload), relay.settle()]);
+      host.closeLink('controller', 'revoked', 'inbound');
+      await relay.settle();
+      await Promise.all([host.openLink('controller', payload), relay.settle()]);
+      const result = host.invoke('controller', { channel: 'local-db:sessions:list', args: [] });
+      await relay.settle();
+      await expect(result).resolves.toEqual({ ok: true, result: ['reverse'] });
+      expect(relay.deliveredTo.get('host')!.filter(env => env.kind === 'link-open')).toHaveLength(1);
+    } finally {
+      host.stop();
+      controller.stop();
     }
   });
 
@@ -4129,7 +4166,11 @@ describe('DeviceLinkClient', () => {
       const reply = (src: string, id: string, payload: unknown) => {
         h.current().push(encodeReliableFrames({ v: PROTOCOL_VERSION, kind: 'invoke-result', id, src, payload }, 'old-stream', 1)[0]!);
       };
-      for (const ok of [false, true]) {
+      for (const result of [
+        { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } },
+        { ok: true, result: { ok: true } },
+        { ok: false, error: { code: 'NOT_CONNECTED', message: '[NOT_CONNECTED] no current Device Link subscription route' } },
+      ]) {
         const pending = h.client.invoke('host', { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] })
           .catch(error => ({ error }));
         const id = h.current().sent.filter(env => env.kind === 'invoke').at(-1)!.id!;
@@ -4139,7 +4180,8 @@ describe('DeviceLinkClient', () => {
         reply('host', id, { ok: true, result: [] });
         reply('host', id, { ok: false, error: { code: 'ACCESS_REVOKED' } });
         expect(h.client.hasPendingRequestsTo('host')).toBe(true);
-        const result = ok ? { ok: true, result: { ok: true } } : { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } };
+        reply('host', id, { ok: false, error: { code: 'NOT_CONNECTED', message: 'offline' } });
+        expect(h.client.hasPendingRequestsTo('host')).toBe(true);
         reply('host', id, result);
         expect(h.client.hasPendingRequestsTo('host')).toBe(false);
         await expect(pending).resolves.toEqual(result);

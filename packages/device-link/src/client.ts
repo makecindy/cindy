@@ -55,6 +55,8 @@ import {
   PROTOCOL_VERSION,
   MAX_FRAME_BYTES,
   SERVER_CAPABILITY_NOTIFY,
+  DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING,
+  isSessionsSubscriptionAccepted,
   DeviceLinkError,
   DeviceLinkUnsentInvokeError,
   isScopedPeer,
@@ -8204,12 +8206,14 @@ function decodeLegacySessionsReply(data: string): InvokeResultPayload | undefine
     return undefined;
   }
   if (!isRecord(payload)) return undefined;
-  if (payload.ok === true && (payload.result === null || (isRecord(payload.result) && payload.result.ok === true))) {
+  if (payload.ok === true && isSessionsSubscriptionAccepted(payload.result)) {
     return { ok: true, result: payload.result };
   }
-  if (payload.ok === false && isRecord(payload.error) && payload.error.code === 'ACCESS_REVOKED'
-    && typeof payload.error.message === 'string') {
-    return { ok: false, error: { code: 'ACCESS_REVOKED', message: payload.error.message } };
+  if (payload.ok === false && isRecord(payload.error) && typeof payload.error.message === 'string') {
+    const { code, message } = payload.error;
+    if (code === 'ACCESS_REVOKED' || (code === 'NOT_CONNECTED' && message === DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING)) {
+      return { ok: false, error: { code, message } };
+    }
   }
   return undefined;
 }

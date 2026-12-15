@@ -66,6 +66,8 @@ import {
   expandMakerEventBatchPayload,
   RETIRED_CONTACTS_SYNC_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
+  DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING,
+  isSessionsSubscriptionAccepted,
   DL_UNSUBSCRIBE_CHANNEL,
   type DeviceLinkConnectionIssue,
   type DeviceLinkStatus,
@@ -3089,6 +3091,7 @@ function assertNotStandby(): void {
 }
 
 function noteRemoteAccessRevoked(deviceId: string): void {
+  openLinkInFlight.delete(deviceId);
   openLinkCloseEpochs.set(deviceId, getRemoteLinkCloseEpoch(deviceId) + 1);
   if (!revokedByRemote.has(deviceId)) peerAccessRevision++;
   revokedByRemote.add(deviceId);
@@ -3239,6 +3242,10 @@ export async function openRemoteLink(
 
   const closeEpoch = openLinkCloseEpochs.get(deviceId) ?? 0;
   const owner = activeOwnerScopeKey();
+  const delegated = isDelegatedToLiveDaemon();
+  const openingClient = client;
+  const bridge = delegated ? getActiveRemoteDaemonBridge() : null;
+  const bridgeEpoch = bridge?.currentConnectionEpoch;
   const observed = opts?.observed !== false;
   if (observed && responsivenessTracker?.isUnresponsive(deviceId) && parseProviderSharePeer(deviceId)?.role === 'host') {
     await responsivenessTracker.probeDevice(deviceId);
@@ -3257,8 +3264,10 @@ export async function openRemoteLink(
   const initialWaiter: OpenLinkWaiter = { guard: opts?.preSend };
   const waiters = new Set<OpenLinkWaiter>([initialWaiter]);
   const assertCurrent = (): void => {
-    if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) {
-      throw new DeviceLinkError('NOT_CONNECTED', 'remote link account changed');
+    if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()
+      || delegated !== isDelegatedToLiveDaemon() || openingClient !== client
+      || (delegated && (bridge !== getActiveRemoteDaemonBridge() || bridge?.currentConnectionEpoch !== bridgeEpoch))) {
+      throw new DeviceLinkError('NOT_CONNECTED', 'remote link target changed');
     }
     if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
       throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
@@ -3300,12 +3309,15 @@ export async function openRemoteLink(
         deviceId,
         openPayload,
         undefined,
-        opts?.preSend || getActiveRemoteDaemonBridge()?.supportsOutboundPreSendCheck ? { preSend: assertHandshakeAllowed } : undefined,
+        opts?.preSend || bridge?.supportsOutboundPreSendCheck ? { preSend: assertHandshakeAllowed } : undefined,
       );
       try {
         assertCurrent();
       } catch (error) {
-        closeOutboundLinkViaRemoteDaemon(deviceId, 'user');
+        if (openLinkInFlight.get(deviceId)?.waiters === waiters && bridge === getActiveRemoteDaemonBridge()
+          && bridge?.currentConnectionEpoch === bridgeEpoch && activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending()) {
+          closeOutboundLinkViaRemoteDaemon(deviceId, 'user');
+        }
         throw error;
       }
       daemonOutboundLinks.add(deviceId);
@@ -3733,18 +3745,20 @@ export async function remoteSubscribe(
   assertRemoteControlTargetEnabled(deviceId, probe);
   const delegated = isDelegatedToLiveDaemon();
   const currentClient = client;
+  const bridge = delegated ? getActiveRemoteDaemonBridge() : null;
+  const bridgeEpoch = bridge?.currentConnectionEpoch;
   if (!delegated && !currentClient) {
     throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
   }
   const owner = activeOwnerScopeKey();
   const closeEpoch = openLinkCloseEpochs.get(deviceId) ?? 0;
   const assertCurrent = (): void => {
-    if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch
-      || (listing && revokedByRemote.has(deviceId) !== probe)) {
+    if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
       throw new DeviceLinkError('LINK_NOT_OPEN', 'link changed while restoring subscriptions');
     }
     if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()
-      || delegated !== isDelegatedToLiveDaemon() || client !== currentClient) {
+      || delegated !== isDelegatedToLiveDaemon() || client !== currentClient
+      || (delegated && (bridge !== getActiveRemoteDaemonBridge() || bridge?.currentConnectionEpoch !== bridgeEpoch))) {
       throw new DeviceLinkError('NOT_CONNECTED', 'subscription target changed');
     }
   };
@@ -3770,34 +3784,57 @@ export async function remoteSubscribe(
     const preSend = (): void => {
       assertCurrent();
       assertRemoteControlTargetEnabled(deviceId, probe);
+      if (probe && !liveTopicsNow().length) throw new DeviceLinkError('LINK_NOT_OPEN', 'subscription cancelled');
     };
     const payload = {
       channel: DL_SUBSCRIBE_CHANNEL,
       args: [{ topics: liveTopics, controllerName: deviceName(), capabilities: [...CONTROLLER_CAPABILITIES] }],
     };
-    let result: InvokeResultPayload;
-    try {
-      result = delegated
-        ? await invokeOutboundViaRemoteDaemon(deviceId, payload, undefined,
-          getActiveRemoteDaemonBridge()?.supportsOutboundPreSendCheck ? { preSend } : undefined)
-        : await currentClient!.invoke(deviceId, payload, undefined, { preSend });
-    } catch (err) {
-      if (delegated && err instanceof DeviceLinkError && err.code === 'LINK_NOT_OPEN') {
-        daemonOutboundLinks.delete(deviceId);
-      }
-      throw err;
-    }
-    assertCurrent();
-    if (listing && !result.ok && result.error.code === 'ACCESS_REVOKED') {
-      noteRemoteAccessRevoked(deviceId);
-    } else if (probe && result.ok && liveTopicsNow().length > 0) {
+    const send = async (): Promise<InvokeResultPayload> => {
       preSend();
-      if (revokedByRemote.delete(deviceId)) {
-        peerAccessRevision++;
-        if (snapshotSubscriptions(deviceId).some(ref => ref.topics.some(topic => topic !== 'sessions'))) {
-          replayActiveSubscriptions('access-restored', deviceId);
+      let reply: InvokeResultPayload;
+      try {
+        reply = delegated
+          ? await invokeOutboundViaRemoteDaemon(deviceId, payload, undefined,
+            bridge?.supportsOutboundPreSendCheck ? { preSend } : undefined)
+          : await currentClient!.invoke(deviceId, payload, undefined, { preSend });
+      } catch (err) {
+        assertCurrent();
+        if (delegated && err instanceof DeviceLinkError && err.code === 'LINK_NOT_OPEN') {
+          daemonOutboundLinks.delete(deviceId);
+        }
+        throw err;
+      }
+      if (probe && reply.ok && !isSessionsSubscriptionAccepted(reply.result)) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'invalid sessions subscription response');
+      }
+      return reply;
+    };
+    let result = await send();
+    assertCurrent();
+    if (probe) {
+      const needsRoute = !result.ok && result.error.code === 'NOT_CONNECTED'
+        && result.error.message === DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING;
+      if (!result.ok && !needsRoute && !revokedByRemote.has(deviceId)) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'subscription response predates restored access');
+      }
+      if ((result.ok || needsRoute) && liveTopicsNow().length > 0) {
+        preSend();
+        if (revokedByRemote.has(deviceId)) {
+          await openRemoteLink(deviceId, {
+            explicit: true, observed: false,
+            preSend: !delegated || bridge?.supportsOutboundPreSendCheck ? preSend : undefined,
+          });
+          preSend();
+        }
+        if (needsRoute) {
+          result = await send();
+          assertCurrent();
         }
       }
+    }
+    if (listing && !result.ok && result.error.code === 'ACCESS_REVOKED') {
+      noteRemoteAccessRevoked(deviceId);
     }
     return result;
   };

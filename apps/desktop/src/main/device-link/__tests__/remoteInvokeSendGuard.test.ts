@@ -1060,6 +1060,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
       openLinkCloseEpochs: epochs,
       daemonOutboundLinks: new Set<string>(),
       isDelegatedToLiveDaemon: () => true,
+      getActiveRemoteDaemonBridge: () => null,
       openOutboundLinkViaRemoteDaemon: daemonOpenLink,
       invokeOutboundViaRemoteDaemon: daemonInvoke,
       closeOutboundLinkViaRemoteDaemon: () => {},

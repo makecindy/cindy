@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import {
+  DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING, isSessionsSubscriptionAccepted,
   DeviceLinkError, DL_SUBSCRIBE_CHANNEL, isBestEffortTeardownInvoke, isScopedPeer,
   isSshTunnelOpenInvoke, isProviderSharePeer, parseProviderSharePeer, providerShareHostPeer, type InvokeResultPayload,
 } from '@cindy/device-link';
@@ -39,14 +40,16 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
     return { ok: true, result: null };
   });
   const online = vi.fn(async () => {});
+  const bridge = { supportsOutboundPreSendCheck, currentConnectionEpoch: 1 };
   const deps = {
+    DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING, isSessionsSubscriptionAccepted,
     routeLinkCloseForReopen, primaryPeerRestartObserver: { onLinkClose() {} }, handleProviderMetadataSourcePush() {},
     DeviceLinkError, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
     requiresSessionLink, isScopedPeer, parseProviderSharePeer, isProviderSharePeer, DL_SUBSCRIBE_CHANNEL,
     readDeviceLinkSettings: () => settings, activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
     openLinkCloseEpochs: epochs, revokedByRemote: revoked, openLinkInFlight: new Map(), peerAccessRevision: 0,
     daemonOutboundLinks: new Set(), isDelegatedToLiveDaemon: () => daemon,
-    getActiveRemoteDaemonBridge: () => ({ supportsOutboundPreSendCheck }),
+    getActiveRemoteDaemonBridge: () => bridge,
     openOutboundLinkViaRemoteDaemon: open, invokeOutboundViaRemoteDaemon: invoke, closeOutboundLinkViaRemoteDaemon: vi.fn(),
     client: { openLink: open, invoke, isLinkReady: () => false, needsLinkRecovery: () => false, isOutboundExplicitlyClosed: () => false },
     ensureOnlineForRequest: online, assertNotStandby() {}, assertBackgroundLinkAccepted() {}, responsivenessTracker: null,
@@ -99,11 +102,104 @@ it.each([false, true])('only accepts a current sessions grant and cancels retrie
   h.invoke.mockImplementationOnce(async () => { h.revoke(); return { ok: true, result: null }; });
   await expect(h.subscribe()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
   expect(h.revoked.has('host')).toBe(true);
-  await expect(h.subscribe()).resolves.toMatchObject({ ok: true });
   expect(h.open).not.toHaveBeenCalled();
+  await expect(h.subscribe()).resolves.toMatchObject({ ok: true });
+  expect(h.open).toHaveBeenCalledOnce();
   expect(h.revoked.has('host')).toBe(false);
-  expect(h.deps.replayActiveSubscriptions).toHaveBeenCalledWith('access-restored', 'host');
+  expect(h.deps.replayActiveSubscriptions).toHaveBeenCalledWith(daemon ? 'daemon-link-accepted:host' : 'access-restored', 'host');
   await expect(h.read()).resolves.toMatchObject({ ok: true });
+});
+
+const missingRoute = { ok: false, error: {
+  code: 'NOT_CONNECTED', message: '[NOT_CONNECTED] no current Device Link subscription route',
+} } as const;
+
+it.each([false, true])('restores a daemon subscription only after an accepted handshake (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  h.revoke();
+  h.invoke.mockResolvedValueOnce(missingRoute);
+  h.open.mockImplementationOnce(async () => {
+    expect(h.revoked.has('host')).toBe(true);
+    return { appVersion: '1', allowlistHash: 'test' };
+  });
+  await expect(h.subscribe()).resolves.toMatchObject({ ok: true });
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(h.revoked.has('host')).toBe(false);
+  const refused = setup(daemon);
+  refused.revoke();
+  refused.invoke.mockResolvedValueOnce(missingRoute);
+  refused.open.mockRejectedValueOnce(new DeviceLinkError('ACCESS_REVOKED', 'revoked'));
+  await expect(refused.subscribe()).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  expect(refused.invoke).toHaveBeenCalledOnce();
+  expect(refused.revoked.has('host')).toBe(true);
+});
+
+it.each([false, true])('rejects a malformed reply after restoring a daemon route (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  h.revoke();
+  h.invoke.mockResolvedValueOnce(missingRoute).mockResolvedValueOnce({ ok: true, result: { ok: false } });
+  await expect(h.subscribe()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(h.revoked.has('host')).toBe(false);
+});
+
+it.each([false, true])('does not restore access on malformed or unrelated replies (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  h.revoke();
+  for (const result of [[], { ok: false }, 'unexpected', undefined]) {
+    h.invoke.mockResolvedValueOnce({ ok: true, result });
+    await expect(h.subscribe()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  }
+  const offline = { ok: false, error: { code: 'NOT_CONNECTED', message: 'offline' } } as const;
+  h.invoke.mockResolvedValueOnce(offline);
+  await expect(h.subscribe()).resolves.toEqual(offline);
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.revoked.has('host')).toBe(true);
+});
+
+it.each([false, true])('accepts concurrent successful sessions probes without losing a registration (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  h.revoke();
+  const delayed = Promise.withResolvers<InvokeResultPayload>();
+  const sent = Promise.withResolvers<void>();
+  h.invoke.mockImplementationOnce(() => { sent.resolve(); return delayed.promise; });
+  const first = h.subscribe();
+  await sent.promise;
+  await expect(h.subscribe()).resolves.toMatchObject({ ok: true });
+  delayed.resolve({ ok: true, result: { ok: true } });
+  await expect(first).resolves.toMatchObject({ ok: true });
+  expect(h.open).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])('does not join or close a newer handshake after revocation (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  const delayed = Promise.withResolvers<{ appVersion: string; allowlistHash: string }>();
+  const sent = Promise.withResolvers<void>();
+  h.open.mockImplementationOnce(() => { sent.resolve(); return delayed.promise; });
+  const previous = h.api.openRemoteLink('host').catch((e: DeviceLinkError) => e.code);
+  await sent.promise;
+  h.revoke();
+  const next = h.api.openRemoteLink('host', { explicit: true }).catch((e: DeviceLinkError) => e.code);
+  await Promise.resolve();
+  delayed.resolve({ appVersion: '1', allowlistHash: 'old' });
+  await expect(previous).resolves.toBe('LINK_NOT_OPEN');
+  await expect(next).resolves.toMatchObject({ allowlistHash: 'test' });
+  expect(h.deps.closeOutboundLinkViaRemoteDaemon).not.toHaveBeenCalled();
+  expect(h.revoked.has('host')).toBe(false);
+});
+
+it('ignores an old daemon route after reconnect during a probe', async () => {
+  const h = setup(true);
+  h.revoke();
+  h.invoke.mockImplementationOnce(async () => {
+    h.deps.getActiveRemoteDaemonBridge().currentConnectionEpoch++;
+    return missingRoute;
+  });
+  await expect(h.subscribe()).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.revoked.has('host')).toBe(true);
 });
 
 it.each([false, true])('ignores a delayed probe denial after a newer grant (daemon=%s)', async daemon => {
