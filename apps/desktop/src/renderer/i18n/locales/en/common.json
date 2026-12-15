@@ -432,7 +432,7 @@
     "joinedTab": "Joined by Me",
     "reconnecting": "Reconnecting…",
     "ownedLoadFailed": "Unable to load",
-    "statusUnconfirmed": "Unable to confirm the sharing status. Please reload.",
+    "statusUnconfirmed": "Unable to confirm the sharing status. Reload to try again.",
     "loadingOwned": "Loading…",
     "retryAction": "Reload",
     "invitationCopyFailed": "Could not copy the invitation link. Try again.",
