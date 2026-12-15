@@ -140,6 +140,7 @@ it.each([
   { scenario: 'unnamed remote', leadDeviceId: 'studio', computer: { name: 'Lead 所在电脑', platform: null, isCurrent: false, nameIsFallback: true }, label: '任务所在电脑' },
   { scenario: 'remote without a canvas', leadDeviceId: 'studio', computer: undefined, label: '任务所在电脑' },
   { scenario: 'local', leadDeviceId: undefined, computer: undefined, label: '本机' },
+  { scenario: 'named local', leadDeviceId: undefined, computer: { name: 'Local workstation with a long name', platform: 'darwin', isCurrent: true }, label: '本机' },
 ])('shows the default execution computer for $scenario and preserves explicitly named devices', async ({ scenario, leadDeviceId, computer, label }) => {
   const lead = `summary-device-${scenario}`;
   const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
@@ -192,6 +193,7 @@ it.each([false, true])('shows the submitted companion model choice in progress a
   const member: TeamEnableMember = {
     ...members[1],
     displayName: '写作伙伴',
+    botName: '写作伙伴',
     form: { ...members[1].form, botId: 'writer', model: explicit ? members[1].form.model : '' },
   };
   const run = orcaTeamEnableRuns.start({

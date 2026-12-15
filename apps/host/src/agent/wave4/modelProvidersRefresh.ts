@@ -77,7 +77,13 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
         ...ports, coordinator,
         offers: { readOffer: (sessionId, hint) => ports.modelGroups.handlers.switchOffer({ sessionId, ...hint }, check),
           readRecovery: ports.readRecovery },
-        projection: { ...ports.projection, projectModelGroupBinding: ports.modelGroups.projectBinding },
+        projection: {
+          ...ports.projection,
+          projectModelGroupBinding: (sessionId, target) => ({
+            modelGroupBinding: ports.modelGroups.projectBinding(sessionId, target),
+            modelGroupCurrentBinding: null,
+          }),
+        },
         onCodexModels: (id, models) => ports.onCodexModels(id, models, scope()),
         refresh: {
           async listProviders() {

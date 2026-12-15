@@ -1,9 +1,12 @@
 import { openCdpWebSocket } from "./_generated/extension/src/browser/cdp.helpers.js";
 import type { RecipeTransport } from "./recipe-sessions.js";
+import type { WindowsChromeOwnershipGuard } from "./shim/managed-chrome-ownership.js";
 
 export async function openRecipeSocket(
   wsUrl: string,
+  ownership?: WindowsChromeOwnershipGuard,
 ): Promise<RecipeTransport> {
+  if (ownership) await ownership.assertOwnership();
   const socket = openCdpWebSocket(wsUrl, { handshakeTimeoutMs: 10_000 });
   const pending = new Map<
     number,
@@ -16,18 +19,26 @@ export async function openRecipeSocket(
   const listeners = new Set<
     (method: string, params: Record<string, unknown>) => void
   >();
+  const closeListeners = new Set<() => void>();
+  let stopWatchingOwnership: (() => void) | undefined;
+  let closeError: Error | undefined;
   let next = 0;
-  const dispose = () => {
+  const dispose = (error = new Error("Recipe browser connection closed")) => {
+    if (closeError) return;
+    closeError = error;
+    stopWatchingOwnership?.();
     for (const item of pending.values()) {
       clearTimeout(item.timer);
-      item.reject(new Error("Recipe browser connection closed"));
+      item.reject(error);
     }
     pending.clear();
     listeners.clear();
+    for (const listener of closeListeners) listener();
+    closeListeners.clear();
     socket.close();
   };
-  socket.on("close", dispose);
-  socket.on("error", dispose);
+  socket.on("close", () => dispose());
+  socket.on("error", (error) => dispose(error));
   socket.on("message", (bytes) => {
     let message: {
       id?: number;
@@ -56,22 +67,40 @@ export async function openRecipeSocket(
         listener(message.method, message.params ?? {});
     }
   });
-  await new Promise<void>((resolve, reject) => {
+  const opened = new Promise<void>((resolve, reject) => {
     socket.once("open", resolve);
     socket.once("error", reject);
     socket.once("close", () =>
       reject(new Error("Recipe browser connection closed")),
     );
   });
+  stopWatchingOwnership = ownership?.onRevoked?.(dispose);
+  try {
+    await opened;
+    if (ownership) await ownership.assertOwnership();
+    if (closeError) throw closeError;
+  } catch (error) {
+    const failure = closeError ?? error;
+    dispose();
+    throw failure;
+  }
   return {
-    send(method, params) {
-      if (socket.readyState !== 1)
-        return Promise.reject(new Error("Recipe browser connection closed"));
+    async send(method, params) {
+      if (ownership) await ownership.assertOwnership();
+      if (closeError || socket.readyState !== socket.OPEN) {
+        throw closeError ?? new Error("Recipe browser connection closed");
+      }
       const id = ++next;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(dispose, 30_000);
         pending.set(id, { resolve, reject, timer });
-        socket.send(JSON.stringify({ id, method, params }));
+        try {
+          socket.send(JSON.stringify({ id, method, params }));
+        } catch (error) {
+          clearTimeout(timer);
+          pending.delete(id);
+          reject(error);
+        }
       });
     },
     subscribe(listener) {
@@ -81,10 +110,9 @@ export async function openRecipeSocket(
       };
     },
     onClose(listener) {
-      socket.on("close", listener);
-      return () => {
-        socket.off("close", listener);
-      };
+      if (closeError) listener();
+      else closeListeners.add(listener);
+      return () => { closeListeners.delete(listener); };
     },
     dispose,
   };

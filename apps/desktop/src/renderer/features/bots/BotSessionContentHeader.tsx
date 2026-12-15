@@ -76,7 +76,7 @@ function BotSessionActions({
         aria-label={t('bots.groupChat.server.thread.openIndex')} style={WINDOW_NO_DRAG_STYLE} onClick={toggleIndex}>
         <MessagesSquare size={15} aria-hidden />
       </ChromeIconButton>}
-      {bot.canonicalChat && !bot.deviceId ? <BotAddToGroupMenu botId={bot.id} /> : null}
+      {bot.canonicalChat ? <BotAddToGroupMenu botId={bot.id} deviceId={bot.deviceId} name={bot.name} /> : null}
       {bot.sessionId ? (
         <BotGlanceButton bot={bot} cloudHome={homeKnown} rightSidebarHost={rightSidebarHost} />
       ) : null}
