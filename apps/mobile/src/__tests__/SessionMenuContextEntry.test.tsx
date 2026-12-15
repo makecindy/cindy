@@ -42,21 +42,26 @@ vi.mock('@/session/remoteSessionStore', () => {
   return { useRemoteSessionStoreVisibility: () => visibility, useRemoteSessionUsage: () => ({}) };
 });
 
+const menuWindow = vi.hoisted(() => ({ width: 400, height: 800 }));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
   const view = ({
     children,
     onPress,
+    importantForAccessibility,
     testID,
   }: {
     children?: ReactNode;
     onPress?: () => void;
+    importantForAccessibility?: string;
     testID?: string;
   }) =>
-    createElement("div", { onClick: onPress, "data-testid": testID }, children);
+    createElement("div", { onClick: onPress, "data-testid": testID, "data-importance": importantForAccessibility }, children);
   return {
     Platform: { OS: 'android' },
     View: view,
+    ScrollView: view,
+    Dimensions: { get: () => menuWindow, addEventListener: () => ({ remove() {} }) },
     Pressable: view,
     Text: view,
     TextInput: view,
@@ -77,7 +82,7 @@ vi.mock("react-native", async () => {
       isReduceMotionEnabled: () => Promise.resolve(false),
       addEventListener: () => ({ remove() {} }),
     },
-    useWindowDimensions: () => ({ height: 800, width: 400 }),
+    useWindowDimensions: () => menuWindow,
   };
 });
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({ FileBrowserSegmentedControl: () => null }));
@@ -91,6 +96,7 @@ vi.mock("lucide-react-native", () =>
     [
       "Archive",
       "ArchiveRestore",
+      "ChevronLeft",
       "ChevronRight",
       "Copy",
       "Folder",
@@ -131,11 +137,16 @@ vi.mock("@/theme", async () => {
 vi.mock("@/components/MobilePrimitives", () => ({
   MainWindowActionGroup: () => null,
 }));
-vi.mock("@/session/SheetModal", () => ({
-  SheetModal: ({ children }: { children: ReactNode }) => children,
-}));
-vi.mock("@/session/SheetSurface", () => ({
-  SheetSurface: ({ children }: { children: ReactNode }) => children,
+vi.mock("@/session/SheetModal", async () => {
+  const { FloatingSheetContext } = await import('@/platform/AdaptiveWindowContext');
+  return { SheetModal: ({ children }: { children: ReactNode }) =>
+    <FloatingSheetContext.Provider value={menuWindow.width >= 600}>{children}</FloatingSheetContext.Provider> };
+});
+vi.mock("react-native-reanimated", async () => ({ default: { View: (await import("react-native")).View } }));
+vi.mock("@/platform/gestureHandler", () => ({ GestureDetector: ({ children }: { children: ReactNode }) => children }));
+vi.mock("@/session/BlurBackdrop", () => ({ BlurBackdrop: () => null }));
+vi.mock("@/session/useContextSheetDrag", () => ({
+  useContextSheetDrag: () => ({ gesture: { enabled: () => null } }),
 }));
 vi.mock("@/session/messageActions", () => ({ writeClipboardText: vi.fn(), formatModelShortLabel: (id: string) => id }));
 
@@ -201,9 +212,7 @@ it('shows edited associations when returning from details to the primary menu', 
   }
 });
 
-it("reopening the primary menu after info does not initialize an engine, but entering info does", async () => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  await i18n.changeLanguage("zh-CN");
+function contextFixture() {
   const reader = {
     getContextUsage: vi.fn(async () => ({
       totalTokens: 20,
@@ -233,6 +242,56 @@ it("reopening the primary menu after info does not initialize an engine, but ent
     visible: true,
     busy: false,
   } as unknown as SessionMenuSheetProps;
+  return { props, reader };
+}
+
+it.each(['menu', 'info'] as const)('isolates task info from the Android tablet menu through resize and Back (initial: %s)', async initialView => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const { props } = contextFixture();
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const find = (id: string) => {
+    const node = host.querySelector<HTMLElement>(`[data-testid="session.${id}"]`);
+    if (!node) throw new Error(`missing session.${id}`);
+    return node;
+  };
+  const hidden = (id: string) => find(id).closest('[data-importance="no-hide-descendants"]');
+  const render = (width: number, height: number) => {
+    Object.assign(menuWindow, { width, height });
+    return act(async () => root.render(<SessionMenuSheet {...props} initialView={initialView} />));
+  };
+  try {
+    await render(1100, 800);
+    const search = find('detailsSearch');
+    const scroll = find('menuSheet.scroll');
+    if (initialView === 'menu') {
+      expect(hidden('detailsSearch')).toBeNull();
+      await act(async () => find('menuUsageRow').click());
+    }
+    for (const [width, height] of [[1100, 800], [640, 336], [500, 780]] as const) {
+      await render(width, height);
+      expect(hidden('detailsSearch')).toBe(find('menuSheet'));
+      expect(hidden('menuUsageRow')).toBe(find('menuSheet'));
+      expect(hidden('infoSheet.back')).toBeNull();
+      expect(hidden('infoSheetBody')).toBeNull();
+    }
+    await act(async () => find('infoSheet.back').click());
+    expect(host.querySelector('[data-testid="session.infoLayer"]')).toBeNull();
+    expect(find('menuSheet.scroll')).toBe(scroll);
+    expect(find('detailsSearch')).toBe(search);
+    expect(hidden('detailsSearch')).toBeNull();
+    await act(async () => search.click());
+    expect(props.onOpenSearch).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(menuWindow, { width: 400, height: 800 });
+  }
+});
+
+it("reopening the primary menu after info does not initialize an engine, but entering info does", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  await i18n.changeLanguage("zh-CN");
+  const { props, reader } = contextFixture();
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
@@ -267,6 +326,7 @@ it("reopening the primary menu after info does not initialize an engine, but ent
     expect(host.querySelector('[data-testid="session.detailsSearch"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="session.menuUsageRow"]')).toBeNull();
     expect(host.querySelector('[data-testid="session.infoLayer"]')).toBeNull();
+    expect(host.querySelector('[data-testid="session.menuSheet"]')?.getAttribute('data-importance')).not.toBe('no-hide-descendants');
     expect(reader.getContextUsage).toHaveBeenCalledTimes(2);
   } finally {
     act(() => root.unmount());
