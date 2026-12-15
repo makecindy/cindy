@@ -47,11 +47,26 @@ export interface NewSessionPreferencePatch {
   modelGroupForDevice?: { deviceId: string; selection: NewSessionModelGroupSelection | null };
 }
 
+let preferenceRevision = 0;
 let cachedPreferences: {
   accountKey: string;
   relayGeneration: number;
   preferences: NewSessionStoredPreferences;
 } | null = null;
+
+function invalidatePreferenceSnapshot(): number {
+  cachedPreferences = null;
+  return ++preferenceRevision;
+}
+
+function cachePreferences(
+  revision: number,
+  accountKey: string,
+  relayGeneration: number,
+  preferences: NewSessionStoredPreferences,
+): void {
+  if (revision === preferenceRevision) cachedPreferences = { accountKey, relayGeneration, preferences };
+}
 
 subscribeMobileAuthOwner(() => {
   cachedPreferences = null;
@@ -71,15 +86,12 @@ export function peekNewSessionPreferences(): NewSessionStoredPreferences | null 
 
 export async function readNewSessionPreferences(): Promise<NewSessionStoredPreferences> {
   const owner = getMobileAuthOwner();
+  const revision = preferenceRevision;
   await Promise.all([writeChain, waitForSelfHostedRelayRoute()]);
   const relayGeneration = getSelfHostedRelayRouteGeneration();
   const preferences = await loadNewSessionPreferences(owner.accountKey);
   if (isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
-    cachedPreferences = {
-      accountKey: owner.accountKey,
-      relayGeneration,
-      preferences,
-    };
+    cachePreferences(revision, owner.accountKey, relayGeneration, preferences);
     return preferences;
   }
   return {
@@ -227,7 +239,8 @@ export function applyNewSessionModelPreferencePatch(
 export function saveNewSessionPreferences(patch: NewSessionPreferencePatch): Promise<void> {
   const owner = getMobileAuthOwner();
   const relayGeneration = getSelfHostedRelayRouteGeneration();
-  const next = writeChain.then(() => writeNewSessionPreferences(patch, owner, relayGeneration));
+  const revision = invalidatePreferenceSnapshot();
+  const next = writeChain.then(() => writeNewSessionPreferences(patch, owner, relayGeneration, revision));
   writeChain = next.catch(() => undefined);
   return next;
 }
@@ -236,6 +249,7 @@ async function writeNewSessionPreferences(
   patch: NewSessionPreferencePatch,
   owner: MobileAuthOwnerGeneration,
   relayGeneration: number,
+  revision: number,
 ): Promise<void> {
   await waitForSelfHostedRelayRoute();
   let current = await loadNewSessionPreferences(owner.accountKey);
@@ -250,7 +264,7 @@ async function writeNewSessionPreferences(
     current = { ...current, worktreeModeByProject: normalizedModes };
     if (Object.keys(patch).length === 1) {
       if (isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
-        cachedPreferences = { accountKey: owner.accountKey, relayGeneration, preferences: current };
+        cachePreferences(revision, owner.accountKey, relayGeneration, current);
       }
       return;
     }
@@ -363,11 +377,7 @@ async function writeNewSessionPreferences(
     await AsyncStorage.setItem(modelGroupStorageKey(owner.accountKey), JSON.stringify(next.modelGroupByDevice ?? {})).catch(() => undefined);
   }
   if (isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
-    cachedPreferences = {
-      accountKey: owner.accountKey,
-      relayGeneration,
-      preferences: next,
-    };
+    cachePreferences(revision, owner.accountKey, relayGeneration, next);
   }
 }
 
@@ -424,7 +434,7 @@ function withRemoteAgentPick(
 
 export function clearNewSessionPreferences(): Promise<void> {
   const owner = getMobileAuthOwner();
-  cachedPreferences = null;
+  invalidatePreferenceSnapshot();
   const next = writeChain.then(async () => {
     cachedPreferences = null;
     await AsyncStorage.removeItem(STORAGE_KEY);
