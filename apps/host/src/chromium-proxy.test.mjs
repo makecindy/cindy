@@ -9,6 +9,7 @@ import { PassThrough, Writable } from 'node:stream';
 import test, { mock } from 'node:test';
 import { promisify } from 'node:util';
 import ts from 'typescript';
+import { startMemoryLog } from '../../desktop/src/main/process-monitor/memory-log.ts';
 import { createHostServer } from './server.mjs';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
 
@@ -292,13 +293,21 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
   const listener = source.slice(source.indexOf("server.on('error'"), source.indexOf('let shuttingDown ='));
   const ports = {
     server, PORT: 0, profileDir, instanceId: 'fixture', account: {}, runtime: {}, shuttingDown: false,
+    profileOccupancy: { admission: null }, apiToken: 'fixture-token', listenForCutoverClient: async () => () => {},
     migrationProgress: { finish() {} },
-    process: { argv: ['node', 'main.ts', 'serve'], env: {}, stdout: { write() {} } },
+    process: { argv: ['node', 'main.ts', 'serve'], env: {}, stdout: { write() {} }, memoryUsage: process.memoryUsage },
+    createLogger: () => ({ info() {}, warn }),
+    startMemoryLog(options) {
+      const stop = startMemoryLog(options);
+      t.after(stop);
+      return stop;
+    },
     console: { log() {}, warn, error() {} }, resolveHostRegion() {}, publishHostEndpoint() {}, resolveHostDataDir: () => profileDir,
     cleanExpiredSessionImageTransfers: async () => undefined,
     resolveHostAppDataDir: () => profileDir,
     discoverHostOwner: () => ({}), readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
     resolveHostStartupOwner, createDesktopScanner: () => async () => [],
+    localModeCutover: null, localAdmission: null, hasLocalModeTransition: () => false, readsLocalStartup: () => false,
     configureUserDataDir() {}, configureAppDataDir() {},
     reconcileHostSkillProjectionOwner: async () => undefined,
     warnIfNoAgentBinaries() {}, harnessBinaries: { status: () => ({}) },

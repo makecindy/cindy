@@ -7,6 +7,8 @@ import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
+import { MessageListItemInViewportContext } from '@/session/messageListVisibility';
+import { MessageHistoryPositioning, useMessageHistoryPositioning } from '@/session/messageHistoryActivity';
 import { attachmentImageDisplaySize, attachmentTileLayout, mediaThumbnailPhase, shouldAutoResolveMediaThumbnail } from '@/session/mediaThumbnail';
 import { isDesktopLocalMediaUrl, mediaLoadFailureKey } from '@/session/remoteMedia';
 import { AttachmentImageFrame, AttachmentImageRow } from '@/session/AttachmentImageRow';
@@ -58,6 +60,7 @@ function fixture() {
     useRecyclingState: React.useState, useState: React.useState, useLayoutEffect: React.useLayoutEffect,
     useEffect: React.useEffect, useRef: React.useRef, useCallback: React.useCallback,
     useContext: React.useContext, MessageHeavyContentVisibilityContext: React.createContext(true),
+    MessageListItemInViewportContext, useMessageHistoryPositioning,
     attachmentIntrinsicSizeCache: cache, ATTACHMENT_INTRINSIC_CACHE_MAX: 500,
     attachmentImageDisplaySize, attachmentTileLayout, mediaThumbnailPhase, shouldAutoResolveMediaThumbnail, isDesktopLocalMediaUrl, mediaLoadFailureKey,
     getSentAttachmentThumbUri: (ref: string) => durable.get(ref) ?? null,
@@ -77,7 +80,8 @@ function fixture() {
     const image = host.querySelector('[data-image]') as HTMLElement;
     return [image.style.width, image.style.height];
   };
-  return { ...components, host, render, layout, handlers, frame, durable, Image, cache };
+  return { ...components, host, render, layout, handlers, frame, durable, Image, cache,
+    HeavyVisibility: bindings.MessageHeavyContentVisibilityContext.Provider };
 }
 
 describe('image frame continuity', () => {
@@ -146,6 +150,72 @@ describe('image frame continuity', () => {
     expect(second).toHaveBeenCalledExactlyOnceWith({ ...media, thumbnail: true }, expect.objectContaining({ forceRefresh: true }));
     expect(f.host.querySelector('[data-image]')?.getAttribute('data-image')).toBe('file:///refreshed.png');
     expect(f.frame()).toEqual(frame);
+  });
+
+  it.each(['original', 'replacement'])('defers a retained image decode failure to the returning owner with the %s source', async (source) => {
+    const f = fixture();
+    const first = vi.fn(async () => ({ url: 'file:///bad.png', previewable: true }));
+    const next = vi.fn(async () => ({ url: 'file:///fresh.png', previewable: true }));
+    const show = (active: boolean, name: string, resolver: typeof first) => act(async () => f.render(
+      <MessageHistoryPositioning.Provider value={active}>
+        <MessageListItemInViewportContext.Provider value={active}>
+          <f.MediaPreview layout={f.layout} label="image" variant="attachment" onResolveRemoteMedia={resolver}
+            media={{ kind: 'image', url: `cindy-media://blobs/${name}.png`, previewable: false }} />
+        </MessageListItemInViewportContext.Provider>
+      </MessageHistoryPositioning.Provider>,
+    ));
+    await show(true, 'original', first);
+    const decode = f.handlers.get('file:///bad.png')!;
+    await show(false, 'original', first);
+    await act(async () => decode.onError());
+    expect(first).toHaveBeenCalledOnce();
+    await show(true, source, next);
+    await act(async () => decode.onError());
+    expect(first).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ url: `cindy-media://blobs/${source}.png`, thumbnail: true }),
+      expect.objectContaining({ forceRefresh: source === 'original' }),
+    );
+    expect(f.host.querySelector('[data-image]')?.getAttribute('data-image')).toBe('file:///fresh.png');
+    if (source === 'original') {
+      await act(async () => f.handlers.get('file:///fresh.png')!.onError());
+      expect(next).toHaveBeenCalledOnce();
+      expect(f.host.querySelector('[data-testid="message.mediaThumbFallback"]')).not.toBeNull();
+    }
+  });
+
+  it('keeps the displayed image and its single forced retry across viewport changes, then defers a hidden replacement', async () => {
+    const f = fixture();
+    let finishRetry!: () => void;
+    const resolve = vi.fn((media: { url: string }, options: { forceRefresh: boolean }) => {
+      const image = { url: media.url.replace('cindy-media://blobs/', 'file:///'), previewable: true };
+      if (!options.forceRefresh) return Promise.resolve(image);
+      return new Promise(done => { finishRetry = () => done({ ...image, url: 'file:///retry.png' }); });
+    });
+    const show = (visible: boolean, name = 'a') => act(async () => f.render(
+      <f.HeavyVisibility value={visible}>
+        <MessageListItemInViewportContext.Provider value={visible}>
+          <f.MediaPreview layout={f.layout} label="image" variant="attachment" onResolveRemoteMedia={resolve}
+            media={{ kind: 'image', url: `cindy-media://blobs/${name}.png`, previewable: false }} />
+        </MessageListItemInViewportContext.Provider>
+      </f.HeavyVisibility>,
+    ));
+    await show(true);
+    const image = f.host.querySelector('[data-image]');
+    await show(false);
+    await show(true);
+    expect(f.host.querySelector('[data-image]')).toBe(image);
+    act(() => f.handlers.get('file:///a.png')!.onError());
+    await show(false);
+    await show(true);
+    await act(async () => finishRetry());
+    expect(f.host.querySelector('[data-image]')?.getAttribute('data-image')).toBe('file:///retry.png');
+    await show(false, 'b');
+    expect(f.host.querySelector('[data-image]')).toBeNull();
+    expect(resolve).toHaveBeenCalledTimes(2);
+    await show(true, 'b');
+    expect(f.host.querySelector('[data-image]')?.getAttribute('data-image')).toBe('file:///b.png');
+    expect(resolve).toHaveBeenCalledTimes(3);
   });
 
   it('resolves a replacement source and ignores a cancelled old request', async () => {

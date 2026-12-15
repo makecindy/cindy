@@ -43,6 +43,7 @@ const API_PREFIX = '/api/device-link/provider-shares/x';
 const WS_PATH = '/api/device-link/ws';
 const CREDENTIAL_REFRESH_MARGIN_MS = 60 * 60_000;
 const SESSION_REFRESH_MS = 12 * 60 * 60_000;
+const SESSION_RETRY_MIN_MS = 60_000;
 const DIRECTORY_REFRESH_MARGIN_MS = 5 * 60_000;
 const EMPTY_DISCOVERY_MIN_MS = 30 * 60_000;
 const EMPTY_DISCOVERY_JITTER_MS = 30 * 60_000;
@@ -563,7 +564,8 @@ function scheduleRefresh(rt: Runtime, state: RegionState): void {
   if (state.timer) clearTimeout(state.timer);
   state.timer = null;
   if (!current(rt)) return;
-  const sessionDelay = sessionRefreshDelay(state);
+  const sessionDelay = Math.max(sessionRefreshDelay(state),
+    state.sessionRenewAt.mono - SESSION_REFRESH_MS + SESSION_RETRY_MIN_MS - performance.now());
   const baseDelay = state.shares.length > 0
     ? state.directoryReadSupported && state.viewAnchor
       ? Math.min(sessionDelay, Math.max(60_000, viewAnchorBudget(state.viewAnchor).remainingMs - DIRECTORY_REFRESH_MARGIN_MS))
@@ -576,8 +578,8 @@ function scheduleRefresh(rt: Runtime, state: RegionState): void {
 }
 
 function sessionRefreshDelay(state: RegionState): number {
-  return Math.max(0, Math.min(state.sessionRenewAt.wall - Date.now(), state.sessionRenewAt.mono - performance.now(),
-    state.expiresAt - CREDENTIAL_REFRESH_MARGIN_MS - Date.now()));
+  const renewIn = Math.min(state.sessionRenewAt.wall - Date.now(), state.sessionRenewAt.mono - performance.now());
+  return Math.max(0, state.credential ? Math.min(renewIn, state.expiresAt - CREDENTIAL_REFRESH_MARGIN_MS - Date.now()) : renewIn);
 }
 
 function initialRegionState(region: Region, loaded = false): RegionState {

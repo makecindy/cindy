@@ -24,7 +24,7 @@ import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghos
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 import { isGhostNavIconPath, isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
 import { type GhostUiBrowserFeature, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
-import { getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
+import { composerPetApproval, getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
 import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 export { GHOST_SUBSCRIBE_TOPICS, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
@@ -980,6 +980,7 @@ export interface GhostManifest {
   settingsHeight?: number;
   showTaskPreferences?: boolean;
   imEntrance?: boolean;
+  imEntranceMetadata?: { name: string };
   githubRelease?: unknown;
   card?: GhostCardNeeds;
   mail?: true;
@@ -1079,6 +1080,8 @@ export interface InstalledGhost {
   navIconDataUrl?: string;
   navIconStaticDataUrl?: string;
   navIconPlaybackDurationMs?: number;
+  byokManagedBy?: string[];
+  byokBindingRequired?: true;
   defaultSidebarPlacement?: 'top';
   organizationAdopted?: true;
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
@@ -1099,7 +1102,9 @@ export interface InstalledGhost {
   approvedCindyModelActions?: GhostCindyModelsAction[];
   approvedHarnesses?: string[];
   approvedByokModelRelay?: string[];
+  deferredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
+  approvedComposerPet?: string;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
   manifest: GhostManifest;
@@ -1294,6 +1299,7 @@ export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | und
   const host = getPluginHostUi(ghost.manifest);
   if (!host) return;
   const projected = { ...host,
+    ...(composerPetApproval(host) !== ghost.approvedComposerPet ? { composerPet: undefined } : {}),
     ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position)) } : {}),
     ...(host.capabilities ? { capabilities: host.capabilities.filter(capability => HOST_UI_CAPABILITIES.some(known => known === capability)) } : {}),
     ...(host.appearance ? { appearance: { ...host.appearance,
@@ -1326,6 +1332,20 @@ export function ghostDeclaresModelPreferences(manifest: Pick<GhostManifest, 'age
 
 export function declaredGhostHarnesses(manifest: Pick<GhostManifest, 'harnesses' | 'node'>): GhostHarnessDecl[] {
   return activeGhostHarnesses(manifest);
+}
+
+export function isByokAcpBridgeManifest(manifest: Pick<GhostManifest, 'schemaVersion' | 'models' | 'harnesses' | 'node'>): boolean {
+  return manifest.schemaVersion === 3 && manifest.models === undefined && !!manifest.node
+    && !!manifest.harnesses?.length && manifest.harnesses.every(harness => {
+      const protocols = harness.hostModelRouting?.protocols;
+      return harness.protocol === 'acp' && harness.byokModelRelay?.protocol === 'anthropic-messages'
+        && harness.standaloneProvider !== true && harness.accounts == null
+        && !(Array.isArray(harness.models) && harness.models.length > 0)
+        && !(Array.isArray(harness.disabledModels) && harness.disabledModels.length > 0)
+        && !harness.hostModelRouting?.providers?.some(provider => provider !== 'byok')
+        && (harness.hostModelRouting === undefined
+          || (!!protocols?.length && protocols.every(protocol => protocol === 'anthropic-messages')));
+    });
 }
 
 export function approvedGhostHarnesses(
@@ -1361,6 +1381,10 @@ export function runtimePluginDefaultTargets(
     points: (ghost.manifest.subscribe?.hooks ?? []).filter((hook) =>
       isGhostRuntimeDefaultOnHook(hook) && ghostControlPointActive(ghost, hook as GhostControlPointId)),
   })).filter((target) => target.points.length > 0);
+}
+
+export function normalizedOidcTokenHosts(hosts: readonly string[] | undefined): string[] {
+  return [...new Set((hosts ?? []).map((host) => host.trim().toLowerCase()).filter(Boolean))].sort();
 }
 
 export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
@@ -2082,7 +2106,9 @@ export function diffInstalledGhostPermissionItems(
       agent: installed.checksCapabilityApproved === true ? installed.manifest.agent
         : installed.manifest.agent ? { ...installed.manifest.agent, checks: undefined, checkSources: undefined } : undefined,
     };
-    const previousItems = [...ghostHostUiPermissionItems(installed.manifest), ...ghostPermissionItems(previous)];
+    const hostItems = ghostHostUiPermissionItems(installed.manifest).filter(item =>
+      item.key !== 'ui:host:composerPet' || item.detailArgs?.access === installed.approvedComposerPet);
+    const previousItems = [...hostItems, ...ghostPermissionItems(previous)];
     const diff = compareGhostPermissionItems(previous, next, previousItems);
     const legacyGithub = installed.manifest.id === 'cindy-github' && installed.namespace == null &&
       installed.trust?.level === 'cindy-official';
@@ -2544,6 +2570,7 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
   'settingsHeight',
   'showTaskPreferences',
   'imEntrance',
+  'imEntranceMetadata',
   'githubRelease',
   'slots',
   'card',
@@ -3853,6 +3880,18 @@ function validateGhostManifestInput(
       return { ok: false, reason: 'imEntrance: true 需要同时声明 agent.tasks 与 agent.targets' };
     }
   }
+  const rawImEntranceMetadata = raw.imEntranceMetadata;
+  const imEntranceName = raw.imEntrance === true
+    && rawImEntranceMetadata && typeof rawImEntranceMetadata === 'object' && !Array.isArray(rawImEntranceMetadata)
+    && Object.keys(rawImEntranceMetadata).length === 1
+    && 'name' in rawImEntranceMetadata && typeof rawImEntranceMetadata.name === 'string'
+    && !/[\u0000-\u001f\u007f]/u.test(rawImEntranceMetadata.name)
+    ? rawImEntranceMetadata.name.trim() : '';
+  const imEntranceMetadata = imEntranceName && imEntranceName.length <= 80 ? { name: imEntranceName } : undefined;
+  if (rawImEntranceMetadata !== undefined && !imEntranceMetadata && !preserveHistoricalParameterSize) {
+    return { ok: false, reason: 'imEntranceMetadata 需要 imEntrance: true 和 1–80 字符的平台名称' };
+  }
+
   if (raw.settingsHeight !== undefined) {
     if (raw.settingsHtml === undefined) {
       return {
@@ -4801,8 +4840,12 @@ function validateGhostManifestInput(
         reason: `network.hosts 必须是 1–${GHOST_NETWORK_MAX_HOSTS} 条的数组(仅声明了 network.connections 时才允许为空)`,
       };
     }
+    const bridge = !preserveHistoricalTasks && isByokAcpBridgeManifest({ schemaVersion: prepared.schemaVersion, node, harnesses, models });
     const hosts: string[] = [];
     for (const h of Array.isArray(n.hosts) ? n.hosts : []) {
+      if (bridge && typeof h === 'string' && /[\u0080-\uffff]/.test(h)) {
+        return { ok: false, reason: 'BYOK bridge network.hosts must use ASCII DNS names or ASCII Punycode' };
+      }
       if (typeof h !== 'string' || !isValidGhostNetworkHostPattern(h.trim().toLowerCase())) {
         return {
           ok: false,
@@ -5922,6 +5965,7 @@ function validateGhostManifestInput(
         : {}),
       ...(raw.githubRelease !== undefined ? { githubRelease: raw.githubRelease } : {}),
       ...(raw.imEntrance !== undefined ? { imEntrance: raw.imEntrance as boolean } : {}),
+      ...(imEntranceMetadata ? { imEntranceMetadata } : {}),
       ...(tools !== undefined ? { tools } : {}),
       ...(prepared.schemaVersion === 3 && raw.agentSettings !== undefined
         ? { agentSettings: parseGhostAgentSettings(raw.agentSettings, tools) }
@@ -6273,14 +6317,24 @@ export type GhostPipeAgentErrandResult =
 
 export const GHOST_NODE_REQUEST_MAX_TOTAL_MS = 15 * 60_000;
 
+export interface GhostDownloadConfirmText { body: string; confirmText?: string }
+export interface GhostDownloadConfirmDetails {
+  hostname: string;
+  filename: string | null;
+  bytes: number | null;
+  note?: string;
+}
+
 export type GhostPipeDownloadRequest =
   | { type: 'download-request'; kind: 'start'; id: string; url: string; sha256: string; bytes?: number }
+  | ({ type: 'download-request'; kind: 'confirm'; id: string; url: string; sha256: string; bytes: number } & GhostDownloadConfirmText)
+  | { type: 'download-request'; kind: 'confirmed-start'; id: string; url: string; sha256: string; bytes: number; grant: string }
   | { type: 'download-request'; kind: 'cancel'; id: string };
 
 export type GhostPipeDownloadResult =
   | { ok: true; token: string; bytes: number; sha256: string; fromCache: boolean }
   | { ok: true }
-  | { ok: false; message: string };
+  | { ok: false; message: string; cancelled?: true };
 
 export interface GhostPipeDownloadProgress {
   type: 'event';
@@ -7121,6 +7175,7 @@ export type GhostDidEventName =
   | 'did-task-state-changed'
   | 'did-turn-start'
   | 'did-turn-end'
+  | 'did-subagent-usage'
   | 'did-session-created'
   | 'did-session-archived'
   | 'did-session-switched'
@@ -7133,6 +7188,7 @@ export interface GhostEventTurnStartData {
 }
 
 export interface GhostEventTurnEndData extends GhostEventTurnStartData {
+  turnStartedAt?: number;
   durationMs: number;
   endReason: 'completed' | 'interrupted' | 'error';
   usage?: {
@@ -7140,9 +7196,33 @@ export interface GhostEventTurnEndData extends GhostEventTurnStartData {
     outputTokens?: number;
     cacheReadTokens?: number;
     cacheCreationTokens?: number;
+    requests?: GhostTurnUsageSegment[];
+    segmentsComplete?: boolean;
   };
 }
 
+export interface GhostEventSubagentUsageData extends GhostEventTurnStartData {
+  requests: GhostTurnUsageSegment[];
+}
+
+export interface GhostTurnUsageSegment {
+  agentRole?: 'main' | 'subagent';
+  subagentId?: string;
+  usageId?: string;
+  includedInTurnTotal?: boolean;
+  requestId?: string;
+  requestStartedAt?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  cacheCreate1hTokens?: number;
+  reasoningTokens?: number;
+  model?: string;
+  modelConfirmed?: boolean;
+  complete?: boolean;
+  requestBoundaryUnknown?: boolean;
+}
 export interface GhostEventSessionData {
   sessionId: string;
   workdir?: string;
@@ -7161,7 +7241,7 @@ export interface GhostEventInteractionActivityData {
 export type GhostEventActivityData = GhostEventThinkingData | GhostEventInteractionActivityData;
 
 export type GhostDidEventData =
-  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
+  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
   GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
 export interface GhostNativeRecoveryData {
   sessionId: string;
@@ -7228,6 +7308,8 @@ export interface GhostRuntimePointData {
 
 export interface GhostModelPayloadPointData extends Omit<GhostRuntimePointData, 'route' | 'phase'> {
   phase: 'payload';
+  requestId?: string;
+  requestStartedAt?: number;
   route: GhostModelRoute | { agentKind: 'acp'; harnessId: string; providerId: string; model: string; agentDeviceId?: never };
 }
 

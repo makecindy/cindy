@@ -365,6 +365,26 @@ describe('cross-region provider share', () => {
     }
   });
 
+  it.each([
+    { label: 'no credential', credential: null, lifetimeMs: null, quietMs: 60 * 60_000 },
+    { label: 'a credential shorter than the renewal margin', credential: CREDENTIAL, lifetimeMs: 30 * 60_000, quietMs: 60_000 - 1 },
+    { label: 'a credential just past the renewal margin', credential: CREDENTIAL, lifetimeMs: 60 * 60_000 + 5_000, quietMs: 60_000 - 1 },
+  ])('waits before renewing a session that returned shares with $label', async ({ credential, lifetimeMs, quietMs }) => {
+    vi.useFakeTimers();
+    try {
+      state.responses.set('/session', {
+        credential, expiresAt: lifetimeMs === null ? null : new Date(Date.now() + lifetimeMs).toISOString(), shares: [share],
+      });
+      startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+      await refreshProviderShareCrossRegion('global');
+      await vi.advanceTimersByTimeAsync(quietMs);
+      expect(state.calls.filter(call => call.path.endsWith('/session'))).toHaveLength(1);
+    } finally {
+      stopProviderShareCrossRegion();
+      vi.useRealTimers();
+    }
+  });
+
   it('discards late automatic discovery after another account starts its own discovery', async () => {
     const oldResponse = deferred<unknown>();
     state.responses.set('/session', oldResponse.promise);

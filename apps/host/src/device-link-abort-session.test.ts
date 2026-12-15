@@ -43,7 +43,7 @@ async function until(condition: () => boolean) {
   }
 }
 
-async function harness(input: TestContext, beforeGoalStop?: (id: string) => Promise<void>) {
+async function harness(input: TestContext, beforeGoalStop?: (id: string) => Promise<void>, viewCalls?: string[]) {
   const t = lifoCleanup(input);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-dl-abort-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -137,6 +137,10 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
       profileState.committed++;
       return { sessionId: sid, clientId: cid, clientIds: [cid] };
     },
+    ...(viewCalls ? { mcpApps: {
+      invoke: async (caller: string) => { viewCalls.push(caller); return { viewId: 'same-account' }; },
+      releaseCaller: async () => {},
+    } } : {}),
     abortRuntimeSession: (id: string, assertAuthority: () => void) => queue.abortSession(id, assertAuthority),
     disableShareAvailability: async () => { throw new Error('This fixture owns no standby grants'); },
   } as unknown as Parameters<typeof createHostDeviceLink>[0]);
@@ -215,6 +219,23 @@ test('a revoked controller and a shared-task guest cannot abort a Host turn', as
   assert.equal(live.aborted, 0);
   assert.deepEqual(h.goalStops, []);
   assert.equal(getManualInterrupt('worker'), null);
+});
+
+test('Node Host only forwards view opens from the same account', async t => {
+  const viewCalls: string[] = [];
+  const h = await harness(t, undefined, viewCalls);
+  const input = { channel: 'maker:mcp-apps:v1', args: ['worker', { op: 'open', clientId: 'card' }] };
+  assert.deepEqual(await h.desktop.invoke('host', input), { ok: true, result: { viewId: 'same-account' } });
+
+  const guest = h.client('guest');
+  await until(() => guest.getStatus() === 'online');
+  const link = await guest.openLink(TASK_HOST, { controllerName: 'guest', protocolVersion: PROTOCOL_VERSION,
+    appVersion: 'test', capabilities: [SHARED_TASK_CAPABILITY] });
+  assert.ok(link.capabilities?.includes(SHARED_TASK_CAPABILITY));
+  const denied = await guest.invoke(TASK_HOST, input);
+  assert.equal(denied.ok, false, JSON.stringify(denied));
+  assert.match(denied.error.message, /PERMISSION_DENIED|MCP_APP_OWNER_ONLY/);
+  assert.deepEqual(viewCalls, ['device:desktop']);
 });
 
 test('an owner change before the abort is refused by the shared gate before any runtime work', async t => {

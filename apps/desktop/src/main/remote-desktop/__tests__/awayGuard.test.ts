@@ -75,7 +75,22 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(false);
   });
 
-  it('keeps the display awake and covers after absence even with no task running', async () => {
+  it('keeps automatic masks in place when display demand drops, then reacquires the display for work', async () => {
+    let demand = false;
+    const { state, away, guard } = setup({ needsDisplay: () => demand });
+    await away(AWAY_MS);
+    expect(state.awake).toBe(false);
+    expect(guard.masked).toBe(true);
+    demand = true;
+    await away(1000);
+    expect(state.awake).toBe(true);
+    demand = false;
+    await away(1000);
+    expect(state.awake).toBe(false);
+    expect(state.events).toEqual(['show']);
+  });
+
+  it('keeps the display awake and covers after absence without a demand source', async () => {
     const { state, guard, away } = setup();
     await away(AWAY_MS - 1_000);
     expect(state.awake).toBe(true);

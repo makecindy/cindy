@@ -49,6 +49,7 @@ import {
   type ChatHomeResolveArgs,
   buildDevicePathUrl,
 } from './chat-file.js';
+import { createChatFileStatHandler } from './chatFileStatCore.js';
 import { createFileTransferProgressReporter, fileTransferRequestId } from './transfer-progress.js';
 import { downloadChatEntry, type ChatDownloadDeps } from './chat-download.js';
 import { isTransientDeviceExportStatusError } from './device-export-status-error.js';
@@ -58,10 +59,11 @@ import { getRemoteWatchRegistry } from './remote-watch.js';
 import { throwRemoteFsIpcError } from './remote.js';
 import { watcherManager, type FileTreeEvent } from './watcher.js';
 import type { HtmlPreviewArgs } from './html-preview.js';
+import { sharedPreviewTarget } from './htmlPreviewDeviceCore.js';
 import { registerHtmlPreviewIpc } from './html-preview-ipc.js';
 import { statSshPreviewMetadata } from './html-preview-read.js';
 import { toWorkdirRel } from '../../shared/workdirPath.js';
-import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { uploadChatFolder, type ChatFolderUploadArgs } from './chat-folder-transfer.js';
 import { parseSharedTaskPeer } from '@cindy/device-link';
 
@@ -147,8 +149,19 @@ interface WatchArgs extends RemoteRoutedArgs {
   showIgnoredDirs?: boolean;
 }
 
-async function deviceOpInvoke<T>(deviceId: string, opArgs: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-  const options = signal ? { preSend: () => signal.throwIfAborted() } : undefined;
+async function deviceOpInvoke<T>(
+  deviceId: string,
+  opArgs: Record<string, unknown>,
+  signal?: AbortSignal,
+  invokeOptions?: { background?: boolean },
+): Promise<T> {
+  const options =
+    signal || invokeOptions?.background !== undefined
+      ? {
+          ...(signal ? { preSend: () => signal.throwIfAborted() } : {}),
+          ...(invokeOptions?.background !== undefined ? { background: invokeOptions.background } : {}),
+        }
+      : undefined;
   const payload = options
     ? await remoteInvoke(deviceId, FILE_BROWSER_REMOTE_OP_CHANNEL, [opArgs], options)
     : await remoteInvoke(deviceId, FILE_BROWSER_REMOTE_OP_CHANNEL, [opArgs]);
@@ -171,6 +184,7 @@ async function fetchRemoteBigFile(
   },
   onProgress: (received: number, total: number, phase?: 'upload' | 'download') => void,
   signal?: AbortSignal,
+  sharedPreview?: { workdir: string; relPath: string },
 ): Promise<string> {
   if (!args.workdir || !args.relPath || !Number.isFinite(args.size)) {
     throw new Error('bad fetch-remote args');
@@ -206,8 +220,9 @@ async function fetchRemoteBigFile(
               }
             : {
                 cacheFirst: false,
-                workdir: args.workdir,
-                relPath: args.relPath,
+                workdir: sharedPreview?.workdir ?? args.workdir,
+                relPath: sharedPreview?.relPath ?? args.relPath,
+                previewBaseDir: sharedPreview ? args.workdir : undefined,
                 maxBytes: Math.max(1, args.size),
                 fallback: async () => {
               progress(0, args.size);
@@ -538,9 +553,13 @@ export function registerFileBrowserIpc(): void {
           map.set(relPath, { ...fetched, reuseOnNextStat: true });
           return { relPath, type: 'file' as const, size: fetched.size, mtimeMs: 0 };
         }
-        return deviceOpInvoke<import('@cindy/file-browser-core').FileStat>(args.origin.deviceId, {
-          op: 'stat', workdir: root, relPath,
+        const target = sharedPreviewTarget(args, root, relPath);
+        const metadata = await deviceOpInvoke<import('@cindy/file-browser-core').FileStat>(args.origin.deviceId, {
+          op: 'stat', ...(target ?? { workdir: root, relPath }),
         }, signal);
+        if (!target) return metadata;
+        if (metadata.relPath !== target.relPath) throw new Error('NOT_FOUND');
+        return { ...metadata, relPath };
       }
       return statSshPreviewMetadata(getRemoteFileBrowser(), args, root, relPath, signal);
     },
@@ -591,6 +610,7 @@ export function registerFileBrowserIpc(): void {
         },
         () => {},
         signal,
+        sharedPreviewTarget(args, root, entry.relPath),
       );
       if (signal?.aborted) throw new Error('PREVIEW_CANCELLED');
       return result;
@@ -783,14 +803,22 @@ export function registerFileBrowserIpc(): void {
     }
   });
 
-  ipcMain.handle(FILE_BROWSER_INVOKE.CHAT_FILE_STAT, async (event, args: ChatFileFetchArgs) => {
-    assertTrustedAppRendererEvent(event);
-    try {
-      return { verdict: await statChatFile(args, chatFileDeps) };
-    } catch (err) {
+  const chatStat = createChatFileStatHandler(
+    () => isAppSessionBoundaryPending() ? null : activeOwnerScopeKey(),
+    onAppSessionInvalidated,
+    (args, signal) => statChatFile(args, {
+      ...chatFileDeps,
+      deviceStat: (deviceId, workdir, relPath) => deviceOpInvoke(
+        deviceId, { op: 'stat', workdir, relPath }, signal, { background: true },
+      ),
+    }).catch((err) => {
       log.warn('chat-file stat failed', { absPath: args?.absPath, error: String(err) });
-      return { verdict: 'unknown' as const };
-    }
+      return 'unknown' as const;
+    }),
+  );
+  ipcMain.handle(FILE_BROWSER_INVOKE.CHAT_FILE_STAT, (event, args: ChatFileFetchArgs) => {
+    assertTrustedAppRendererEvent(event);
+    return chatStat(args);
   });
 
   ipcMain.handle(

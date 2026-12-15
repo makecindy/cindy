@@ -7,15 +7,12 @@ import {
   historyPayload,
   type XdtHelperHistoryDeps,
 } from '@cindy/mcps';
-import { listSessionsForHistory } from '../chatHistoryReader.js';
-import { readTeammateDirectory } from '../teammateDirectory.js';
-import { searchChatHistoryHybrid } from '../chatHistorySearch.js';
 import { capReferenceMessageRows } from './history.js';
 import { requireObject, throwIpcError } from '../../utils/ipcValidate.js';
 
 export type RemoteHistoryQueryDeps = Pick<
   XdtHelperHistoryDeps,
-  'listSessions' | 'searchChatHistory' | 'listTeammates' | 'listTasks'
+  'listSessions' | 'searchChatHistory' | 'listTeammates' | 'listTasks' | 'resolveCallerTaskOwner'
 >;
 
 export function createHistoryQueryHandler(deps: RemoteHistoryQueryDeps) {
@@ -63,18 +60,4 @@ export function createHistoryQueryHandler(deps: RemoteHistoryQueryDeps) {
     }
     return result;
   };
-}
-
-export function createDefaultHistoryQueryHandler() {
-  return createHistoryQueryHandler({
-    listTeammates: async (args) => ({ ok: true, page: await readTeammateDirectory({ ...args, remoteVisibleOnly: true }) }),
-    listSessions: async (args) => ({
-      ok: true,
-      page: await listSessionsForHistory({ ...args, remoteVisibleOnly: true }),
-    }),
-    searchChatHistory: async (args) => ({
-      ok: true,
-      result: await searchChatHistoryHybrid({ ...args, remoteVisibleOnly: true }),
-    }),
-  });
 }

@@ -117,12 +117,12 @@ test('owner lease and duplicate create serialize acceptance before enqueue', asy
   const root = temp(t);
   const f = await openForkFixture(root);
   try {
-    const unclaimed = temp(t);
+    const unclaimed = path.join(root, 'unclaimed');
     const oldWriterActive = () => { throw new Error('embedded writer still active'); };
     await assert.rejects(openHostForkRequests({
       ...f.scope, ownerDirectory: unclaimed, assertEmbeddedWriterQuiesced: oldWriterActive,
     }), /embedded writer still active/);
-    assert.deepEqual(fs.readdirSync(unclaimed), []);
+    assert.equal(fs.existsSync(unclaimed), false);
     const quiesced = f.scope.assertEmbeddedWriterQuiesced;
     f.scope.assertEmbeddedWriterQuiesced = oldWriterActive;
     try {
@@ -144,6 +144,20 @@ test('owner lease and duplicate create serialize acceptance before enqueue', asy
     } finally { resume.resolve(); }
     assert.equal((await first).state, 'complete');
     assert.equal(fs.readFileSync(f.calls, 'utf8'), 'native\n');
+  } finally { await f.close(); }
+});
+
+test('fork receipt recovery refuses a linked owner namespace before opening a writer', async t => {
+  const root = temp(t);
+  const outside = temp(t);
+  const ownerDirectory = path.join(root, 'owners', 'fixture-owner');
+  const outsideOwner = path.join(outside, 'fixture-owner');
+  fs.mkdirSync(outsideOwner);
+  fs.symlinkSync(outside, path.join(root, 'owners'), 'junction');
+  const f = await openForkFixture(root);
+  try {
+    await assert.rejects(openHostForkRequests({ ...f.scope, ownerDirectory }), /Invalid history directory/);
+    assert.deepEqual(fs.readdirSync(outsideOwner), []);
   } finally { await f.close(); }
 });
 

@@ -31,6 +31,7 @@ export function checkImportDirectory(cwd: string, signal: AbortSignal): Promise<
       windowsHide: true,
       env: windows ? { ...process.env, CINDY_IMPORT_DIRECTORY: cwd } : { LANG: 'C', LC_ALL: 'C' },
     }, (error, stdout, stderr) => {
+      if (signal.aborted) return finish(null);
       if (!error) return finish(windows || stdout.trim().toLowerCase() === 'directory');
       const missing = windows
         ? error.code === 3
@@ -39,7 +40,6 @@ export function checkImportDirectory(cwd: string, signal: AbortSignal): Promise<
     });
     const stop = () => {
       child.kill('SIGKILL');
-      finish(null);
     };
     const timer = setTimeout(stop, TIMEOUT_MS);
     signal.addEventListener('abort', stop, { once: true });

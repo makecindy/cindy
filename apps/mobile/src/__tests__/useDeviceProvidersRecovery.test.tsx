@@ -78,6 +78,24 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+it('keeps the confirmed BYOK directory in the live picker and drops it on reconnection to an older computer', async () => {
+  const read = state.makers.get('a')!.listProviders;
+  const mobileBoundByok = { version: 1, routes: [] };
+  read.mockResolvedValueOnce({ ...catalog('new'), mobileBoundByok });
+  await render('a');
+  expect(values.a.mobileBoundByok).toEqual(mobileBoundByok);
+
+  let finish!: (reply: object) => void;
+  read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  state.context = { ...state.context, connectionEpoch: 2 };
+  await render('a');
+  expect(values.a.mobileBoundByok).toBeUndefined();
+
+  await act(async () => finish(catalog('old')));
+  expect(values.a.ready).toBe(true);
+  expect(values.a.mobileBoundByok).toBeUndefined();
+});
+
 describe('model catalog failure recovery', () => {
   const route = { agent: 'codex' as const, modelId: 'current', providerId: 'off' };
   const active = { ...catalog('on'), deferredProviderIds: ['off'], providerOrder: ['off', 'on'] };
@@ -589,5 +607,32 @@ describe('model catalog failure recovery', () => {
     await act(async () => { evictDeviceProviders('a'); });
     expect(values.a.providers).toEqual([]);
     expect(getCachedDeviceProviders('a', { allowRetainedDisplay: true })).toBeUndefined();
+  });
+
+  it('clears loading when fresh-invalidate supersedes an in-flight read or stale reread cancels', async () => {
+    const read = state.makers.get('a')!.listProviders;
+    let resolveFirst!: (value: ReturnType<typeof catalog>) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }));
+    await render('a', true);
+    expect(values.a.loading).toBe(true);
+
+    await act(async () => { invalidateDeviceProvidersForRefresh('a'); });
+    expect(values.a.loading).toBe(false);
+    await act(async () => { resolveFirst(catalog('stale-first')); });
+    expect(values.a.loading).toBe(false);
+
+    read.mockResolvedValueOnce(catalog('cached'));
+    await render('b', false);
+    await render('a', false);
+    expect(values.a.ready).toBe(true);
+    expect(values.a.loading).toBe(false);
+
+    await act(async () => { markDeviceProvidersStale('a'); });
+    read.mockImplementationOnce(() => new Promise(() => undefined));
+    await render('a', true);
+    expect(values.a.loading).toBe(true);
+
+    await render('a', false);
+    expect(values.a.loading).toBe(false);
   });
 });

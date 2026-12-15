@@ -1,6 +1,5 @@
 import { and, count, eq } from 'drizzle-orm';
 import {
-  DL_HISTORY_QUERY_CHANNEL,
   isScopedPeer,
   remoteAgentErrorCode,
 } from '@cindy/device-link';
@@ -21,7 +20,6 @@ import {
 import { readSessionBackgroundTaskOutputTail } from '../../desktop/src/main/background-task-output/reader.js';
 import { getDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import { getDbClient } from '../../desktop/src/main/localDb/client/current.js';
-import { createDefaultHistoryQueryHandler } from '../../desktop/src/main/localDb/ipc/historyQueryCore.js';
 import { sessionToCamel } from '../../desktop/src/main/localDb/mapper.js';
 import { messages, orcaTeams, sessions } from '../../desktop/src/main/localDb/schema.js';
 import { readSessionSource } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
@@ -68,12 +66,12 @@ export interface HostMakerObservabilityPorts {
   getAgentMemoryStatus?(agentKind: 'claude-code' | 'codex' | 'pi'): Promise<unknown>;
   readMemorySettings?(): unknown;
   resolveSessionContextWindowBounds?: SessionContextWindowBoundsResolver;
-  queryHistory?(value: unknown): Promise<unknown>;
   compactSession?(
     sessionId: string,
     instructions?: string,
     beforeMutation?: () => Promise<void>,
     beforeDelivery?: () => Promise<void>,
+    assertAuthority?: () => void,
   ): Promise<unknown>;
   compactInput?(
     sessionId: string,
@@ -85,17 +83,16 @@ export interface HostMakerObservabilityPorts {
   setContextWindowBudget?(sessionId: string, budget: number | null, assertWriteAllowed?: () => void): Promise<void>;
   createSideChat?(
     sourceSessionId: string,
-    childId: string | undefined,
-    options: { assertCurrent: () => Promise<void>; beforeNativeWrite: () => Promise<void> },
+    childId?: string,
+    beforeMutation?: () => void,
   ): Promise<Session>;
-  finishSideChatArchive?(sessionId: string, assertCurrent: () => Promise<void>): Promise<void>;
+  finishSideChatArchive?(sessionId: string, assertCurrent: () => void): Promise<void>;
 }
 
 export interface HostMakerObservabilityContext {
   register(channel: string, handler: (args: unknown[]) => unknown): void;
   assertCurrent(): void;
   refuseWhileHeld(): void;
-  assertSameAccountHistoryAccess(): void;
   captureControllerAccess(controllerDeviceId: string, write: boolean): () => void;
   publish?(event: Record<string, unknown>): void;
   updateSessionBudget(sessionId: string, budget: number | null, assertAccess?: () => void): Promise<void>;
@@ -135,8 +132,6 @@ export function registerHostMakerObservabilityChannels(
   ctx: HostMakerObservabilityContext,
   ports: HostMakerObservabilityPorts = {},
 ): void {
-  const queryHistory = ports.queryHistory ?? createDefaultHistoryQueryHandler();
-
   ctx.register(MAKER_INVOKE.SESSION_BACKGROUND_ACTIVITY, ([sessionId]) => {
     ctx.assertCurrent();
     if (typeof sessionId !== 'string') throwIpcError('INVALID_PARAMS', 'sessionId required');
@@ -168,18 +163,6 @@ export function registerHostMakerObservabilityChannels(
     } catch {
       result = { ok: false, reason: 'read_failed' };
     }
-    ctx.assertCurrent();
-    return result;
-  });
-
-  ctx.register(DL_HISTORY_QUERY_CHANNEL, async ([value]) => {
-    ctx.assertCurrent();
-    const context = getDeviceLinkInvokeContext();
-    if (!context || context.sharedTask || context.channel !== DL_HISTORY_QUERY_CHANNEL || isScopedPeer(context.controllerDeviceId)) {
-      throwIpcError('PERMISSION_DENIED', 'An authorized device link is required');
-    }
-    ctx.assertSameAccountHistoryAccess();
-    const result = await queryHistory(value);
     ctx.assertCurrent();
     return result;
   });
@@ -265,7 +248,7 @@ export function registerHostMakerObservabilityChannels(
       throwIpcError('PRECONDITION_FAILED', 'Compaction is unavailable');
     }
     const check = async () => { assertAccess(); };
-    const result = await ports.compactSession(sessionId, instructions, check, check);
+    const result = await ports.compactSession(sessionId, instructions, check, check, assertAccess);
     assertAccess();
     return result;
   });
@@ -347,11 +330,7 @@ export function registerHostMakerObservabilityChannels(
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Side chat creation is unavailable');
     }
     try {
-      const check = async () => { assertAccess(); };
-      const session = await ports.createSideChat(sid, childId, {
-        assertCurrent: check,
-        beforeNativeWrite: check,
-      });
+      const session = await ports.createSideChat(sid, childId, assertAccess);
       assertAccess();
       ctx.publish?.({ type: 'session_created', sessionId: session.id, session });
       return session;
@@ -430,7 +409,7 @@ export async function archiveLinkedSideChatOnHost(
   });
   if (alreadyArchived) return alreadyArchived;
 
-  await finishSideChatArchive(sessionId, async () => { assertArchiveCurrent(); });
+  await finishSideChatArchive(sessionId, assertArchiveCurrent);
 
   return withSessionRouteLock(sessionId, async () => {
     assertArchiveCurrent();

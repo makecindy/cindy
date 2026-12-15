@@ -49,11 +49,12 @@ export async function serveRetainedMacUpdate(output: string, temporary: string, 
 }
 
 export async function serveUpgradePayload(directory: string, payload: string, build: Build,
-  pin: { sha256: string; size: number }) {
+  pin: { sha256: string; size: number }, asset: 'hotfix' | 'installer' = 'hotfix') {
+  const file = asset === 'hotfix' ? 'payload.zip' : 'cindy-update.deb';
   assert.match(build.target, /^(darwin|linux|win32)-(x64|arm64)$/);
   assert.ok(['release','canary','beta'].includes(build.channel));
   const temporary = await mkdtemp(path.join(directory, 'upgrade-'));
-  const snapshot = path.join(temporary, 'payload.zip');
+  const snapshot = path.join(temporary, file);
   const server = createServer();
   let manifests = 0, downloads = 0;
   const transfers = new Set<Promise<void>>();
@@ -62,14 +63,14 @@ export async function serveUpgradePayload(directory: string, payload: string, bu
     const digest = createHash('sha256');
     for await (const chunk of createReadStream(snapshot)) digest.update(chunk);
     assert.ok(pin.size > 0 && (await stat(snapshot)).size === pin.size && digest.digest('hex') === pin.sha256, 'update payload differs from pin');
-    const manifest = { app: { version: build.version, hotfix: { file: 'payload.zip', ...pin } } };
+    const manifest = { app: { version: build.version, [asset]: { file, ...pin } } };
     const suffix = build.channel === 'release' ? '' : '-' + build.channel;
     server.on('request', (req, res) => {
       const route = req.url?.split('?')[0];
       if (req.method === 'GET' && route === '/manifest-' + build.target + suffix + '.json') {
         manifests++;
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(manifest));
-      } else if (req.method === 'GET' && route === '/payload.zip') {
+      } else if (req.method === 'GET' && route === '/' + file) {
         res.writeHead(200, { 'content-type': 'application/zip', 'content-length': pin.size });
         const transfer = pipeline(createReadStream(snapshot), res).then(() => { downloads++; }, () => { res.destroy(); });
         transfers.add(transfer);

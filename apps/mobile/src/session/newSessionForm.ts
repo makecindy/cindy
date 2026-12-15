@@ -91,6 +91,7 @@ export interface NewSessionDraftRestoreTarget {
   setModelGroupChoice?: (choice: NewSessionModelGroupChoice) => void;
   setAttachedSourceRouteChoice?: (choice: null) => void;
   setPinnedSourceDeviceId?: (deviceId: string | null) => void;
+  setFirstMessage?: (text: string) => void;
   setFirstMessageSelection: (selection: NewSessionSelection) => void;
   setAttachments: (files: RemoteSerializedAttachment[]) => void;
   setPlanModeDraftOn: (enabled: boolean) => void;
@@ -194,6 +195,7 @@ export function restoreNewSessionDraft(
     end: recovered.firstMessage.length,
   };
   target.firstMessageSelectionRef.current = selection;
+  target.setFirstMessage?.(recovered.firstMessage);
   target.setFirstMessageSelection(selection);
   target.attachmentsRef.current = files;
   target.setAttachments(files);
@@ -229,6 +231,7 @@ export interface NewSessionDraftEditTarget {
   voiceDictionaryLearningTrackerRef: RefObject<{
     inspectDraft(text: string): void;
   } | null>;
+  setFirstMessage?: (text: string) => void;
   setDraft: Dispatch<SetStateAction<NewSessionDraft>>;
 }
 
@@ -247,6 +250,14 @@ export function patchNewSessionDraft(
     target.voiceDictionaryLearningTrackerRef.current?.inspectDraft(
       patch.firstMessage,
     );
+    if (target.setFirstMessage) {
+      target.setFirstMessage(patch.firstMessage);
+      const { firstMessage: _ignored, ...rest } = patch;
+      if (Object.keys(rest).length > 0) {
+        target.setDraft((current) => ({ ...current, ...rest }));
+      }
+      return;
+    }
   }
   target.setDraft((current) => ({ ...current, ...patch }));
 }
@@ -260,7 +271,11 @@ export function setNewSessionFirstMessage(
   target.firstMessageRef.current = value;
   if (!target.creatingRef.current)
     target.editRecoveredDraft({ firstMessage: value });
-  target.setDraft((current) => ({ ...current, firstMessage: value }));
+  if (target.setFirstMessage) {
+    target.setFirstMessage(value);
+  } else {
+    target.setDraft((current) => ({ ...current, firstMessage: value }));
+  }
   target.voiceDictionaryLearningTrackerRef.current?.inspectDraft(value);
 }
 

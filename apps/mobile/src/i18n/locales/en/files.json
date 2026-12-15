@@ -53,9 +53,11 @@
       "today": "Today {{time}}",
       "yesterday": "Yesterday {{time}}",
       "empty": "Folder is empty",
-      "summaryMixed": "{{dirs}} folders, {{files}} files",
-      "summaryDirs": "{{count}} folders",
-      "summaryFiles": "{{count}} files",
+      "summaryMixed": "{{dirs}}, {{files}}",
+      "summaryDirs_one": "{{count}} folder",
+      "summaryDirs_other": "{{count}} folders",
+      "summaryFiles_one": "{{count}} file",
+      "summaryFiles_other": "{{count}} files",
       "workdir": "Working directory"
     },
     "preview": {
@@ -106,6 +108,8 @@
     "fetchingPdf": "Fetching PDF from your computer…",
     "androidPdfHint": "PDFs can’t be previewed inside Cindy on Android yet. Tap “Export / Share” below and choose a PDF reader.",
     "unsupportedType": "This type can’t be previewed on your phone yet",
+    "unsupportedVideoFormat": "This video format can’t be played directly on iOS. Update Cindy on the connected computer or export the original file.",
+    "playbackFailed": "Could not play this media. Try again or export the original file.",
     "oversize": "File exceeds the preview limit ({{size}}); download the original to view it",
     "oversizeUnknown": "too large",
     "binaryFile": "Binary file, can’t be previewed as text",

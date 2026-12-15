@@ -10,7 +10,6 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import {
   DeviceLinkClient,
-  DL_HISTORY_QUERY_CHANNEL,
   PROTOCOL_VERSION,
 } from '@cindy/device-link';
 import { createHostDeviceLink } from './device-link.ts';
@@ -294,6 +293,8 @@ async function createObservabilityFixture(t) {
               contextWindow: 200_000,
               contextWindowMax: 1_000_000,
               contextWindowVerified: true,
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'high',
             },
           ],
           pi: [
@@ -303,6 +304,8 @@ async function createObservabilityFixture(t) {
               contextWindow: 200_000,
               contextWindowMax: 1_000_000,
               contextWindowVerified: true,
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'high',
             },
           ],
           codex: [
@@ -312,6 +315,8 @@ async function createObservabilityFixture(t) {
               contextWindow: 128_000,
               contextWindowMax: 256_000,
               contextWindowVerified: true,
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'high',
             },
           ],
         },
@@ -372,6 +377,9 @@ async function createObservabilityFixture(t) {
         listBackgroundTasks: () => [],
         countPendingWakeContinuations: () => 0,
         isTurnRunning: () => false,
+        getTurnGeneration: () => 0,
+        getUsageSnapshot: () => undefined,
+        hasLiveBackgroundWork: async () => false,
         compactSession: async (instructions, beforeDelivery) => {
           await beforeDelivery?.();
           compactCalls.push({ sessionId: 'sess-pi', instructions });
@@ -401,6 +409,9 @@ async function createObservabilityFixture(t) {
         listBackgroundTasks: () => [],
         countPendingWakeContinuations: () => 0,
         isTurnRunning: () => false,
+        getTurnGeneration: () => 0,
+        getUsageSnapshot: () => undefined,
+        hasLiveBackgroundWork: async () => false,
         compactSession: async (instructions, beforeDelivery) => {
           await beforeDelivery?.();
           if (instructions) {
@@ -470,6 +481,7 @@ async function createObservabilityFixture(t) {
     readSession: readRow,
     admitLocalRoute: async () => {},
     hub,
+    pendingHandoff: { readGeneration: () => 0, set: () => true },
     persistMessage: async () => {},
   });
 
@@ -597,14 +609,14 @@ async function createObservabilityFixture(t) {
       listActiveSessions: () => maker.listActiveSessions(),
       getAgentMemoryStatus: (agentKind) => maker.getAgentMemoryStatus(agentKind),
       resolveSessionContextWindowBounds: (input) => budgetCore.resolveSessionContextWindowBounds(input),
-      compactSession: (id, instructions, beforeMutation, beforeDelivery) =>
-        inputQueue.compactControl(id, instructions, beforeMutation, beforeDelivery),
+      compactSession: (id, instructions, beforeMutation, beforeDelivery, assertAuthority) =>
+        inputQueue.compactControl(id, instructions, beforeMutation, beforeDelivery, assertAuthority),
       compactInput: (id, createOpts, opts, beforeMutation) =>
         inputQueue.compact(id, createOpts, opts, beforeMutation),
-      createSideChat: (sourceSessionId, childId, options) =>
-        hostFork.createSideChat(sourceSessionId, childId, options),
+      createSideChat: (sourceSessionId, childId, beforeMutation) =>
+        hostFork.createSideChat(sourceSessionId, childId, beforeMutation),
       finishSideChatArchive: async (sessionId, assertCurrent) => {
-        await assertCurrent();
+        assertCurrent();
         if (onFinishSideChatArchive) await onFinishSideChatArchive(sessionId, assertCurrent);
         archiveCleanups.push(sessionId);
       },
@@ -750,13 +762,6 @@ test('read-only Maker observability channels work and stay allowed while profile
     assert.equal(outputTail.result.ok, true);
     assert.match(outputTail.result.text, /final-output/);
 
-    const historyQuery = await f.invoke(DL_HISTORY_QUERY_CHANNEL, [
-      { tool: 'list_sessions', args: { limit: 10 } },
-    ]);
-    assert.equal(historyQuery.ok, true);
-    assert.equal(historyQuery.result.ok, true);
-    assert.ok(historyQuery.result.sessions.some((s) => s.id === 'sess-cc'));
-
     const memoryStatus = await f.invoke(MAKER_INVOKE.MEMORY_GET, ['claude-code']);
     assert.equal(memoryStatus.ok, true);
     assert.equal(memoryStatus.result.agentKind, 'claude-code');
@@ -797,10 +802,6 @@ test('read-only Maker observability channels work and stay allowed while profile
   const missingTaskTail = await f.invoke(MAKER_INVOKE.READ_BACKGROUND_TASK_OUTPUT_TAIL, ['sess-cc', 'unknown']);
   assert.equal(missingTaskTail.ok, true);
   assert.deepEqual(missingTaskTail.result, { ok: false, reason: 'unavailable' });
-
-  const badHistoryTool = await f.invoke(DL_HISTORY_QUERY_CHANNEL, [{ tool: 'drop_table', args: {} }]);
-  assert.equal(badHistoryTool.ok, false);
-  assert.match(badHistoryTool.error.message, /\[INVALID_PARAMS\]/);
 
   const badMemoryAgent = await f.invoke(MAKER_INVOKE.MEMORY_GET, ['unknown-agent']);
   assert.equal(badMemoryAgent.ok, false);
@@ -980,9 +981,9 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
   const acpCompactOk = await f.invoke(MAKER_INVOKE.COMPACT_SESSION, ['sess-acp']);
   assert.equal(acpCompactOk.ok, true, JSON.stringify(acpCompactOk.error));
   assert.deepEqual(acpCompactOk.result, { tokensBefore: 9_000, tokensAfter: 2_500, noop: false });
-  const acpCompactUnsupported = await f.invoke(MAKER_INVOKE.COMPACT_SESSION, ['sess-acp', 'focus']);
-  assert.equal(acpCompactUnsupported.ok, false);
-  assert.match(acpCompactUnsupported.error.message, /\[UNSUPPORTED_CAPABILITY\]/);
+  const acpCompactFallback = await f.invoke(MAKER_INVOKE.COMPACT_SESSION, ['sess-acp', 'focus']);
+  assert.equal(acpCompactFallback.ok, true, JSON.stringify(acpCompactFallback.error));
+  assert.deepEqual(acpCompactFallback.result, { noop: true });
 
   const now = Date.now();
   await f.database.drizzle.insert(sessions).values([
@@ -1182,7 +1183,7 @@ test('round-3 fixes: mid-startup cold restore cleanup, endTeam persistRole:false
   f.setFinishSideChatArchiveHook(async (sessionId, assertCurrent) => {
     phase2Count += 1;
     if (phase2Count === 1) {
-      await endTeamWithDeferredRole(sessionId, assertCurrent, true, false);
+      await endTeamWithDeferredRole(sessionId, async () => { assertCurrent(); }, true);
       const [midRow] = await f.database.drizzle.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
       roleRightAfterEndTeam = midRow.orcaRole;
       firstArchiveInPhase2();

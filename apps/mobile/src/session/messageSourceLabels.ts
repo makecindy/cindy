@@ -48,10 +48,9 @@ export function isMobileImPlatform(value: unknown): value is MobileImPlatform {
   );
 }
 
-export function imSourceHeaderTitle(im: MobileImPlatform): string {
-  return i18n.t("message.renderer.cindyFrom", {
-    platform: i18n.t(`message.renderer.imPlatform.${im}`),
-  });
+export function imSourceHeaderTitle(im: string, source?: { platformName?: string; senderName?: string }): string {
+  const platform = source?.platformName ?? (isMobileImPlatform(im) ? i18n.t(`message.renderer.imPlatform.${im}`) : im);
+  return source?.senderName ? [source.senderName, platform].join(' · ') : i18n.t("message.renderer.cindyFrom", { platform });
 }
 
 export interface SourceDeviceDirectoryEntry {
