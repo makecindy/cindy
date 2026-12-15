@@ -15614,7 +15614,7 @@
       },
       "remove": "Remover",
       "removeAria": "Remover {{platform}}",
-      "empty": "Adicione um bot que você já tem ou conecte seu WeChat pessoal abaixo, e {{name}} responderá por lá.",
+      "empty": "Conecte plataformas em Configurações → Bots de mensagens e entregue a {{name}}.",
       "feishuReply": {
         "reactions": "Reações com emoji",
         "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
@@ -15822,7 +15822,13 @@
       "handedOver": "{{apps}}: nas Configurações, {{name}} responde aqui.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Gerenciar nas Configurações",
-      "handedOverHint": "Os bots adicionados abaixo pertencem somente a {{name}} e ficam separados dos bots em Configurações."
+      "handedOverHint": "Os bots adicionados abaixo pertencem somente a {{name}} e ficam separados dos bots em Configurações.",
+      "emptyTitle": "Nenhuma plataforma conectada",
+      "manageMoreInSettings": "Gerenciar ou adicionar em Configurações → Bots de mensagens",
+      "remoteEmpty": "Conecte plataformas em Configurações → Bots de mensagens em {{device}} e entregue a {{name}}.",
+      "remoteShared": {
+        "title": "Outras plataformas em {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -19033,6 +19039,7 @@
       "acpImagePromptTooLarge": "Sua mensagem não foi enviada. Envie menos imagens de cada vez ou reduza o tamanho delas e tente novamente.",
       "piRetryHistoryTooLarge": "A mensagem não foi enviada. Ao ler o histórico para tentar novamente, o Pi encontrou um quadro que excedia o limite local de 16 MiB. Você pode continuar em uma nova tarefa.",
       "piRetryHistoryUnavailable": "A mensagem não foi enviada. O Pi não conseguiu ler o histórico necessário para enviá-la. Você pode tentar novamente ou continuar em uma nova tarefa.",
+      "claudeSessionLoginMismatch": "O Claude Code não pode retomar esta tarefa com o login atual. Use a conta ou a chave de API original ou inicie uma nova tarefa.",
       "requestBudgetExceeded": "Esta solicitação excede o orçamento disponível.",
       "upstreamServerError": "O serviço do provedor de modelos retornou um erro (server_error). Esta resposta não foi concluída.",
       "upstreamStatusError": "O serviço do provedor de modelos retornou um erro (HTTP {{status}}). Esta resposta não foi concluída.",
@@ -27066,6 +27073,14 @@
     "fullscreen": "Tela cheia"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Linha {{line}}",
+      "invalid": "{{field}} inválido",
+      "missing": "Falta {{field}}",
+      "limit": "Limite de {{field}} excedido",
+      "duplicate": "{{field}} duplicado",
+      "more": "Outras linhas rejeitadas: {{count}}"
+    },
     "invalidImageReference": "A referência desta imagem é inválida.",
     "requestImageAgain": "Pedir para mostrar novamente",
     "requestImageAgainMessage": "Mostre novamente esta imagem existente ({{name}}, referência: {{source}}). Confira o resultado original da ferramenta ou o arquivo e use o endereço real. Não gere outra imagem; pergunte-me antes se não conseguir identificar a imagem.",

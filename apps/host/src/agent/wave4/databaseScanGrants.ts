@@ -5,6 +5,7 @@ import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { onAppSessionInvalidated } from '../../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot, onCurrentDbClientInstalled } from '../../../../desktop/src/main/localDb/client/current.js';
+import { createDatabaseScanOwnerCore, type DatabaseScanExecutor } from './databaseScanOwnerCore.js';
 import { runHostDatabaseScan } from './databaseScanCore.js';
 import { createDbMaintenanceCommands, type LocalDbMaintenanceIpcDeps } from '../../../../desktop/src/main/localDb/ipc/maintenance.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
@@ -34,9 +35,10 @@ interface Ports {
     current(): StartupTarget | null;
     cancel(target: StartupTarget, beforeCommit: Check): Promise<boolean>;
   };
-  canSchedule(): boolean;
+  executor?(): DatabaseScanExecutor | null;
+  canSchedule?(): boolean;
   confirm(registration: DocumentRegistration, options: { active: boolean; backupEnabled: boolean }, scope: RequestDocumentScope): Promise<boolean>;
-  relaunch(scanId: string): void;
+  relaunch?(scanId: string): void;
 }
 
 function changed(): never {
@@ -69,6 +71,7 @@ export function createDatabaseScanGrants(ports: Ports) {
   const lifetime = new AbortController();
   const pending = new Set<Promise<void>>();
   let closed = false;
+  let runtime: ReturnType<typeof createDatabaseScanOwnerCore> | undefined;
 
   function close() {
     if (closed) return;
@@ -89,9 +92,16 @@ export function createDatabaseScanGrants(ports: Ports) {
           identity(profile, true) !== root || (database && (database.userId !== ownerId || identity(file) !== physical))) changed();
       assertHostTaskOwner(authority, owner);
       lease.assertDeliveryCurrent();
+      runtime?.current();
     } catch (error) { close(); throw error; }
   }
   current();
+  if (ports.executor) {
+    try {
+      runtime = createDatabaseScanOwnerCore(() => ports.executor!(), lease, profile, root, ownerId,
+        owner.ownerGeneration, () => authority.profileHoldGeneration());
+    } catch (error) { close(); throw error; }
+  }
 
   function request(ctx: HostIpcHandlerContext) {
     current();
@@ -125,11 +135,17 @@ export function createDatabaseScanGrants(ports: Ports) {
       getDbClientOwnerId: () => database?.userId ?? null,
       getCurrentDbPath: () => { check(); return file; },
       getUserDataDir: () => { check(); return profile; },
-      canSchedule: () => { check(); return ports.canSchedule(); },
+      canSchedule: () => {
+        check();
+        if (!runtime) return !!ports.relaunch && !!ports.canSchedule?.();
+        return process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1';
+      },
+      prepareSchedule: runtime && (() => runtime!.prepare(original())),
+      beforeSchedule: runtime && (record => { runtime!.beforeSchedule(record); check(); }),
       confirmActiveTaskCleanup: ({ backupEnabled }) => { check(); return ports.confirm(registration, { active: true, backupEnabled }, original()); },
       confirmWithoutBackup: () => { check(); return ports.confirm(registration, { active: false, backupEnabled: false }, original()); },
-      selectBackupDirectory: unsupported, revealFile: unsupported,
-      relaunch: id => ports.relaunch(id),
+      selectBackupDirectory: () => runtime ? runtime.select(original()) : unsupported(), revealFile: unsupported,
+      relaunch: id => runtime ? runtime.published(id) : ports.relaunch ? ports.relaunch(id) : unsupported(),
     });
     function retire() {
       registration.signal.removeEventListener('abort', retire);
@@ -159,6 +175,15 @@ export function createDatabaseScanGrants(ports: Ports) {
     return result;
   }
 
+  async function chooseBackupDirectory(ctx: HostIpcHandlerContext) {
+    const scope = request(ctx);
+    if (!runtime || !database) unsupported();
+    const session = sessions.get(scope.registration) ?? createSession(scope.registration);
+    const selection = await operation.run(scope, () => session.commands.chooseBackupDirectory());
+    scope.assertCurrent();
+    return selection;
+  }
+
   async function consumeScanGrant(input: DbSlimmingScheduleInput, ctx: HostIpcHandlerContext) {
     const scope = request(ctx);
     const { registration, deliver } = scope;
@@ -167,17 +192,24 @@ export function createDatabaseScanGrants(ports: Ports) {
       throwIpcError('INVALID_PARAMS', 'Invalid schedule options');
     const session = sessions.get(registration);
     const scanId = input?.scanId;
-    const timer = session?.grants.get(scanId);
-    if (!session || !timer) changed();
-    session.grants.delete(scanId);
-    clearTimeout(timer);
-    const result = await operation.run(scope, () => session.commands.schedule({ ...input, scanId }));
+    const options = { ...input, scanId };
+    if (!session || typeof scanId !== 'string' || typeof options.backupEnabled !== 'boolean') changed();
+    const run = () => {
+      const timer = session.grants.get(scanId);
+      if (!timer) changed();
+      session.grants.delete(scanId);
+      clearTimeout(timer);
+      return operation.run(scope, () => session.commands.schedule(options));
+    };
+    const result = await (runtime ? runtime.schedule(scope, options, run) : run());
     deliver();
     return result;
   }
 
   async function cancelStartup(ctx: HostIpcHandlerContext) {
-    const { assertCurrent: write, deliver } = request(ctx);
+    const scope = request(ctx);
+    if (runtime) return runtime.cancel(scope);
+    const { assertCurrent: write, deliver } = scope;
     if (!startup || !target) unsupported();
     const original = () => {
       let live: StartupTarget | null;
@@ -214,10 +246,11 @@ export function createDatabaseScanGrants(ports: Ports) {
     };
   }
   const schedule = track(consumeScanGrant);
-  return { scan: track(scan), consumeScanGrant: schedule, schedule, cancelStartup: track(cancelStartup), close,
+  return { chooseBackupDirectory: track(chooseBackupDirectory), scan: track(scan), consumeScanGrant: schedule, schedule, cancelStartup: track(cancelStartup), close,
     async drain() {
       close();
       await Promise.allSettled(pending);
+      await runtime?.release();
     },
     get pendingGrants() {
       let count = 0;

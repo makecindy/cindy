@@ -247,6 +247,18 @@ function proxyListrWrapper<T extends ListrWrapperLike>(
   });
 }
 
+async function buildDevMain(config: import('vite-main-dev').InlineConfig) {
+  const { build } = await import('vite-main-dev');
+  const { rollupOptions, ...options } = config.build ?? {};
+  return build({
+    ...config,
+    build: {
+      ...options,
+      rolldownOptions: { ...rollupOptions, platform: 'node' },
+    },
+  });
+}
+
 function wrapGeneratorWithConfigCache(
   generator: ViteConfigGeneratorInternal,
   cachedLoadConfig: (configEnv: ConfigEnv, configFile?: string) => Promise<UserConfig | undefined>,
@@ -269,8 +281,12 @@ function wrapGeneratorWithConfigCache(
     };
     const userConfig = await cachedLoadConfig(configEnv, buildConfig.config);
     switch (target) {
-      case 'main':
-        return resolvers.main(configEnv, userConfig);
+      case 'main': {
+        const resolved = resolvers.main(configEnv, userConfig);
+        if (this.isProd) return resolved;
+        const devMain = { ...resolved, forgeViteBuild: buildDevMain };
+        return devMain;
+      }
       case 'preload':
         return resolvers.preload(configEnv, userConfig);
       case 'renderer':

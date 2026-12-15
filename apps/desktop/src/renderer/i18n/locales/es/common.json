@@ -15614,7 +15614,7 @@
       },
       "remove": "Quitar",
       "removeAria": "Quitar {{platform}}",
-      "empty": "Agrega un bot que ya tengas o conecta tu WeChat personal abajo, y {{name}} responderá allí.",
+      "empty": "Conecta plataformas en Ajustes → Bots de mensajería y asígnalas a {{name}}.",
       "feishuReply": {
         "reactions": "Reacciones con emojis",
         "reactionsHint": "Reaccionar automáticamente a los mensajes con un emoji.",
@@ -15822,7 +15822,13 @@
       "handedOver": "{{apps}}: en Ajustes, responde {{name}}.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Gestionar en Ajustes",
-      "handedOverHint": "Los bots añadidos abajo pertenecen solo a {{name}} y son independientes de los de Ajustes."
+      "handedOverHint": "Los bots añadidos abajo pertenecen solo a {{name}} y son independientes de los de Ajustes.",
+      "emptyTitle": "Sin plataformas de mensajería",
+      "manageMoreInSettings": "Gestionar o agregar plataformas en Ajustes → Bots de mensajería",
+      "remoteEmpty": "Conecta plataformas en Ajustes → Bots de mensajería en {{device}} y asígnalas a {{name}}.",
+      "remoteShared": {
+        "title": "Otras plataformas en {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -19033,6 +19039,7 @@
       "acpImagePromptTooLarge": "No se ha enviado tu mensaje. Envía menos imágenes a la vez o reduce su tamaño y vuelve a intentarlo.",
       "piRetryHistoryTooLarge": "Tu mensaje no se envió. Al leer el historial para reintentar, Pi encontró una trama que superaba el límite local de 16 MiB. Puedes continuar en una tarea nueva.",
       "piRetryHistoryUnavailable": "Tu mensaje no se envió. Pi no pudo leer el historial necesario para enviarlo. Puedes volver a intentarlo o continuar en una tarea nueva.",
+      "claudeSessionLoginMismatch": "Claude Code no puede reanudar esta tarea con el acceso actual. Usa la cuenta o la clave de API original o inicia una tarea nueva.",
       "requestBudgetExceeded": "La solicitud supera el presupuesto disponible.",
       "upstreamServerError": "El servicio del proveedor de modelos devolvió un error (server_error). Esta respuesta no se completó.",
       "upstreamStatusError": "El servicio del proveedor de modelos devolvió un error (HTTP {{status}}). Esta respuesta no se completó.",
@@ -27066,6 +27073,14 @@
     "fullscreen": "Pantalla completa"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Línea {{line}}",
+      "invalid": "{{field}} no válido",
+      "missing": "Falta {{field}}",
+      "limit": "Se superó el límite de {{field}}",
+      "duplicate": "{{field}} duplicado",
+      "more": "Otras líneas rechazadas: {{count}}"
+    },
     "invalidImageReference": "La referencia de esta imagen no es válida.",
     "requestImageAgain": "Pedir que se muestre de nuevo",
     "requestImageAgainMessage": "Vuelve a mostrar esta imagen existente ({{name}}, referencia: {{source}}). Comprueba el resultado original de la herramienta o el archivo y usa su dirección real. No generes otra imagen; pregúntame primero si no puedes identificarla.",

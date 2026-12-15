@@ -15400,7 +15400,7 @@
       },
       "remove": "移除",
       "removeAria": "移除 {{platform}}",
-      "empty": "新增你已有的機器人，或在下方連接個人微信，{{name}} 就會在那裡回覆。",
+      "empty": "前往「設定 → IM 機器人」接入平台，並交給 {{name}} 回覆。",
       "feishuReply": {
         "reactions": "表情回應",
         "reactionsHint": "收到訊息時，自動以表情符號回應。",
@@ -15615,7 +15615,13 @@
       "handedOver": "{{apps}} 在設定裡交給了 {{name}} 回覆。",
       "handedOverSeparator": "、",
       "manageInSettings": "前往設定管理",
-      "handedOverHint": "下方新增的是 {{name}} 單獨使用的機器人，與設定裡的機器人互不衝突。"
+      "handedOverHint": "下方新增的是 {{name}} 單獨使用的機器人，與設定裡的機器人互不衝突。",
+      "emptyTitle": "還沒有接入訊息平台",
+      "manageMoreInSettings": "前往「設定 → IM 機器人」管理或新增",
+      "remoteEmpty": "在 {{device}} 的「設定 → IM 機器人」中接入平台，並交給 {{name}} 回覆。",
+      "remoteShared": {
+        "title": "{{device}} 上的其他平台"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -18780,6 +18786,7 @@
       "acpImagePromptTooLarge": "訊息未送出。請減少一次傳送的圖片數量，或縮小圖片後重試。",
       "piRetryHistoryTooLarge": "這則訊息未送出。Pi 讀取重試所需的歷史記錄時，有一個資料幀超過本機 16 MiB 限制。你可以在新任務中繼續。",
       "piRetryHistoryUnavailable": "這則訊息未送出。Pi 讀取傳送所需的歷史記錄時失敗。你可以重試，或在新任務中繼續。",
+      "claudeSessionLoginMismatch": "目前的登入身分無法繼續這個 Claude Code 任務。請切回建立任務時的帳號或 API 金鑰，或建立新任務。",
       "requestBudgetExceeded": "本次請求超出可用預算。",
       "upstreamServerError": "模型供應商服務回傳異常（server_error），本次回覆未完成。",
       "upstreamStatusError": "模型供應商服務回傳異常（HTTP {{status}}），本次回覆未完成。",
@@ -26615,6 +26622,14 @@
     "fullscreen": "全螢幕"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "第 {{line}} 行",
+      "invalid": "{{field}} 無效",
+      "missing": "缺少 {{field}}",
+      "limit": "超出 {{field}} 限制",
+      "duplicate": "{{field}} 重複",
+      "more": "另有 {{count}} 行無法解析"
+    },
     "invalidImageReference": "圖片引用無效，無法顯示。",
     "requestImageAgain": "請助手重新顯示",
     "requestImageAgainMessage": "請重新顯示這張既有圖片（{{name}}，引用：{{source}}）。請核對原工具結果或原始檔案並使用真實位址，不要重新產生；無法確認是哪張圖片時先問我。",
