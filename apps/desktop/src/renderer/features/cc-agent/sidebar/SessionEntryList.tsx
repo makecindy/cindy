@@ -244,6 +244,7 @@ export function SessionEntryList({
       onReorder={handleManualReorder}
       reducedMotion={reducedMotion}
       sortScope={MANUAL_SESSION_SORT_SCOPE}
+      forceFallback={false}
       className="flex flex-col gap-0.5"
       renderChildren={renderRows}
     />
