@@ -162,8 +162,8 @@ export function useTeammateRowRenderer({
     const hasNestedTasks = Boolean(summary && summary.sidebarTasks.length > 0 && onOpenTask);
     const tasksExpanded = tmKey ? (expandedTasksByKey?.[tmKey] ?? false) : false;
     const ackKey = tmKey ?? JSON.stringify([row.host.deviceId, row.item.ref.id]);
-    const taskDoneAckAtMs = taskDoneAckByKey[ackKey];
-    const status = mergeTeammateTaskStatus(baseStatus, summary, 'bot', { taskDoneAckAtMs });
+    const taskDoneAck = { partnerKey: ackKey, acknowledgements: taskDoneAckByKey };
+    const status = mergeTeammateTaskStatus(baseStatus, summary, 'bot', { taskDoneAck });
     const ambiguous = (duplicateNames.get(title.normalize('NFKC').toLocaleLowerCase(i18n.language)) ?? 0) > 1;
     const timestamp = display.timestamp;
     const nestedCount = hasNestedTasks && summary ? summary.sidebarTasks.length : 0;

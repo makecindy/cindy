@@ -1,3 +1,4 @@
+import { partnerTaskDoneAckKey } from '@cindy/maker-shared/teammate-status';
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import {
   readSidebarOwnerStorage,
@@ -5,7 +6,7 @@ import {
   writeSidebarOwnerStorage,
 } from '@/lib/sidebarOwnerStorage';
 
-const PARTNER_TASK_DONE_ACK_KEY = 'sidebar.partnerTaskDoneAck.v1';
+const PARTNER_TASK_DONE_ACK_KEY = 'sidebar.partnerTaskDoneAck.v2';
 const ANON_OWNER = '__anon__';
 const MAX_ACK_ENTRIES = 500;
 const EMPTY_ACK_MAP: Readonly<Record<string, number>> = Object.freeze(Object.create(null));
@@ -90,16 +91,19 @@ export function getPartnerTaskDoneAckMap(ownerId: string | null): Readonly<Recor
 export function acknowledgePartnerTaskDone(
   ownerId: string | null,
   partnerKey: string,
-  ackAtMs: number,
+  completionKeys: readonly string[],
 ): boolean {
-  if (!partnerKey || !Number.isFinite(ackAtMs) || ackAtMs <= 0) return false;
+  if (!partnerKey || completionKeys.length === 0) return false;
   const current = ensureHydrated(ownerId);
-  const previous = current[partnerKey] ?? 0;
-  const nextAt = Math.max(previous, Math.floor(ackAtMs));
-  if (nextAt <= 0 || nextAt === previous) return false;
-
+  const additions: Record<string, number> = Object.create(null);
+  const acknowledgedAt = Math.max(1, Date.now());
+  for (const completion of completionKeys) {
+    const key = partnerTaskDoneAckKey(partnerKey, completion);
+    if (completion && !current[key]) additions[key] = acknowledgedAt;
+  }
+  if (Object.keys(additions).length === 0) return false;
   const bucket = ownerBucketKey(ownerId);
-  const nextMap = normalizeAckMap({ ...current, [partnerKey]: nextAt });
+  const nextMap = normalizeAckMap({ ...current, ...additions });
   memoryByOwner.set(bucket, nextMap);
 
   if (ownerId) {

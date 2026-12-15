@@ -355,7 +355,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       acknowledgeMobilePartnerTaskDone(
         user?.id ?? '',
         ackKey,
-        summary.latestUnreadDoneAtMs > 0 ? summary.latestUnreadDoneAtMs : 1,
+        summary.unreadDoneKeys,
       );
     }
     const actor = cloud.supported && (row.item.revision === CLOUD_ROW_REVISION || !roster.isOnline(row.host))
@@ -827,8 +827,8 @@ function useAttentionSummary(
       if (entry.kind === 'bot') {
         const tmKey = teammateKeyForRow ? teammateKeyForRow(row) : undefined;
         const summary = activeTasksByTeammate && tmKey ? activeTasksByTeammate.get(tmKey) : undefined;
-        const taskDoneAckAtMs = tmKey ? taskDoneAckByKey[tmKey] : undefined;
-        if (mainUnread || hasUnacknowledgedPartnerTaskDone(summary, taskDoneAckAtMs)) {
+        const taskDoneAck = tmKey ? { partnerKey: tmKey, acknowledgements: taskDoneAckByKey } : undefined;
+        if (mainUnread || hasUnacknowledgedPartnerTaskDone(summary, taskDoneAck)) {
           unread = true;
           hasNonGroupUnread = true;
         }
@@ -950,8 +950,8 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, tit
   const unread = useSyncExternalStore(subscribeRemoteResourceCache, readUnread);
   const baseStatus = useTeammateStatus({ sessionId, deviceId, activities: activityPhase ? [{ phase: activityPhase }] : [],
     online: connected, quietOffline: quiet, working, failed, unread });
-  const taskDoneAckAtMs = ackKey ? taskDoneAckByKey[ackKey] : undefined;
-  const status = mergeTeammateTaskStatus(baseStatus, taskSummary, 'bot', { taskDoneAckAtMs });
+  const taskDoneAck = ackKey ? { partnerKey: ackKey, acknowledgements: taskDoneAckByKey } : undefined;
+  const status = mergeTeammateTaskStatus(baseStatus, taskSummary, 'bot', { taskDoneAck });
   const avatar = useMemo(() => avatarKind === undefined ? undefined : {
     kind: avatarKind, value: avatarValue ?? '', fallbackText: avatarFallback ?? '', color: avatarColor,
   }, [avatarKind, avatarValue, avatarFallback, avatarColor]);

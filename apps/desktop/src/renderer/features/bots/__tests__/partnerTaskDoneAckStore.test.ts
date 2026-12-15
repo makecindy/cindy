@@ -8,6 +8,7 @@ import {
   subscribePartnerTaskDoneAck,
 } from '../partnerTaskDoneAckStore';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
+import { partnerTaskDoneAckKey } from '@cindy/maker-shared/teammate-status';
 
 describe('partnerTaskDoneAckStore', () => {
   beforeEach(() => {
@@ -16,35 +17,38 @@ describe('partnerTaskDoneAckStore', () => {
     resetPartnerTaskDoneAckForTests();
   });
 
-  it('records monotonic task-domain watermarks without clamping up to local wall clock and isolates owners', () => {
+  it('records completion identities in one notification, ignores repeats and isolates owners', () => {
     const listener = vi.fn();
     const off = subscribePartnerTaskDoneAck(listener);
 
-    expect(acknowledgePartnerTaskDone('owner-a', '["teammate","cindy"]', 5_000)).toBe(true);
-    expect(getPartnerTaskDoneAckMap('owner-a')['["teammate","cindy"]']).toBe(5_000);
-    expect(getPartnerTaskDoneAckMap('owner-b')['["teammate","cindy"]']).toBeUndefined();
+    const partner = '["teammate","cindy"]';
+    const key = partnerTaskDoneAckKey(partner, 'fast:5000');
+    expect(acknowledgePartnerTaskDone('owner-a', partner, ['fast:5000', 'slow:500'])).toBe(true);
+    expect(getPartnerTaskDoneAckMap('owner-a')[key]).toBeGreaterThan(0);
+    expect(getPartnerTaskDoneAckMap('owner-b')[key]).toBeUndefined();
     expect(listener).toHaveBeenCalledTimes(1);
 
-    expect(acknowledgePartnerTaskDone('owner-a', '["teammate","cindy"]', 4_500)).toBe(false);
-    expect(getPartnerTaskDoneAckMap('owner-a')['["teammate","cindy"]']).toBe(5_000);
+    expect(acknowledgePartnerTaskDone('owner-a', partner, ['fast:5000'])).toBe(false);
     expect(listener).toHaveBeenCalledTimes(1);
 
-    expect(acknowledgePartnerTaskDone('owner-a', '["teammate","cindy"]', 6_000)).toBe(true);
-    expect(getPartnerTaskDoneAckMap('owner-a')['["teammate","cindy"]']).toBe(6_000);
+    expect(acknowledgePartnerTaskDone('owner-a', partner, ['slow:600'])).toBe(true);
+    expect(Object.keys(getPartnerTaskDoneAckMap('owner-a'))).toHaveLength(3);
     expect(listener).toHaveBeenCalledTimes(2);
     off();
   });
 
   it('persists and rehydrates per-owner acknowledgements from sidebar owner storage', () => {
-    const key = sidebarOwnerStorageKey('sidebar.partnerTaskDoneAck.v1', 'owner-a');
+    const key = sidebarOwnerStorageKey('sidebar.partnerTaskDoneAck.v2', 'owner-a');
     const partnerKey = JSON.stringify(['dev-1', 'bot-2']);
-    window.localStorage.setItem(key, JSON.stringify({ [partnerKey]: 9_000 }));
+    const completionKey = partnerTaskDoneAckKey(partnerKey, 'task:9000');
+    window.localStorage.setItem(key, JSON.stringify({ [completionKey]: 9_000 }));
 
-    expect(getPartnerTaskDoneAckMap('owner-a')[partnerKey]).toBe(9_000);
-    expect(acknowledgePartnerTaskDone('owner-a', partnerKey, 8_500)).toBe(false);
-    expect(acknowledgePartnerTaskDone('owner-a', partnerKey, 9_500)).toBe(true);
+    expect(getPartnerTaskDoneAckMap('owner-a')[completionKey]).toBe(9_000);
+    expect(acknowledgePartnerTaskDone('owner-a', partnerKey, ['task:9000'])).toBe(false);
+    expect(acknowledgePartnerTaskDone('owner-a', partnerKey, ['task:500'])).toBe(true);
 
     resetPartnerTaskDoneAckForTests();
-    expect(getPartnerTaskDoneAckMap('owner-a')[partnerKey]).toBe(9_500);
+    expect(getPartnerTaskDoneAckMap('owner-a')[completionKey]).toBe(9_000);
+    expect(getPartnerTaskDoneAckMap('owner-a')[partnerTaskDoneAckKey(partnerKey, 'task:500')]).toBeGreaterThan(0);
   });
 });

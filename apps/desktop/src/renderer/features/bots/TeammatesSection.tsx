@@ -751,9 +751,9 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     const normalized = cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot;
     return taskCreatorFilterKey(normalized, cloud);
   };
-  const taskDoneAckAtForBot = (bot: { id: string; deviceId?: string; templateId?: string } | undefined) => {
+  const taskDoneAckForBot = (bot: { id: string; deviceId?: string; templateId?: string } | undefined) => {
     const key = ackKeyForBot(bot);
-    return key ? taskDoneAckByKey[key] : undefined;
+    return key ? { partnerKey: key, acknowledgements: taskDoneAckByKey } : undefined;
   };
   const nestedKeyForBot = (bot: { id: string; deviceId?: string; templateId?: string }) =>
     showCindy && (isCindyDeviceBot(bot) || cindyIds.has(bot.id))
@@ -773,7 +773,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     acknowledgePartnerTaskDone(
       dataOwnerId,
       ackKey,
-      summary.latestUnreadDoneAtMs > 0 ? summary.latestUnreadDoneAtMs : 1,
+      summary.unreadDoneKeys,
     );
   };
   const needsAttention = (entry: (typeof visibleChats)[number]) => {
@@ -800,18 +800,22 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       ? ('deviceId' in selectedChat.bot ? remoteBotKey(selectedChat.bot) : `local:${selectedChat.bot.id}`)
       : null;
   const selectedPartnerAckKey = ackKeyForBot(selectedPartnerBot);
-  const latestNestedTasksByPartnerRef = useRef(nestedTasksByPartner);
-  latestNestedTasksByPartnerRef.current = nestedTasksByPartner;
+  const initialPartnerAckRef = useRef<{ visit: string; consumed: boolean } | null>(null);
   useEffect(() => {
-    if (!selectedPartnerAckKey || !selectedPartnerNestedKey) return;
-    const summary = latestNestedTasksByPartnerRef.current.get(selectedPartnerNestedKey);
-    if (!summary || summary.unreadDoneCount <= 0) return;
-    acknowledgePartnerTaskDone(
-      dataOwnerId,
-      selectedPartnerAckKey,
-      summary.latestUnreadDoneAtMs > 0 ? summary.latestUnreadDoneAtMs : 1,
-    );
-  }, [selectedPartnerAckKey, selectedPartnerNestedKey, dataOwnerId]);
+    if (!selectedPartnerAckKey || !selectedPartnerNestedKey) {
+      initialPartnerAckRef.current = null;
+      return;
+    }
+    const visit = JSON.stringify([dataOwnerId, selectedPartnerAckKey, selectedPartnerNestedKey]);
+    if (initialPartnerAckRef.current?.visit !== visit) {
+      initialPartnerAckRef.current = { visit, consumed: false };
+    }
+    if (initialPartnerAckRef.current.consumed) return;
+    const summary = nestedTasksByPartner.get(selectedPartnerNestedKey);
+    if (!summary || summary.initialSnapshotReady === false) return;
+    initialPartnerAckRef.current.consumed = true;
+    acknowledgePartnerTaskDone(dataOwnerId, selectedPartnerAckKey, summary.unreadDoneKeys);
+  }, [selectedPartnerAckKey, selectedPartnerNestedKey, dataOwnerId, nestedTasksByPartner]);
   const selectedChatKey = selectedChat?.kind === 'group' ? `group:${selectedChat.group.id}`
     : selectedChat?.kind === 'cindy' ? 'cindy-devices'
       : selectedChat ? ('deviceId' in selectedChat.bot ? remoteBotKey(selectedChat.bot) : `local:${selectedChat.bot.id}`) : null;
@@ -1452,7 +1456,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       entry.kind === 'group' ? 'group' : 'bot',
       entry.kind === 'group'
         ? undefined
-        : { taskDoneAckAtMs: taskDoneAckAtForBot(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) },
+        : { taskDoneAck: taskDoneAckForBot(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) },
     );
 
     let status = mergedStatus;
@@ -1893,7 +1897,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus,
                   cindyNestedSummary,
                   'bot',
-                  { taskDoneAckAtMs: taskDoneAckAtForBot(bot) },
+                  { taskDoneAck: taskDoneAckForBot(bot) },
                 );
                 const cindySessionId = local ? canonicalBotSessionId(local) : ('deviceId' in bot ? bot.sessionId : null);
                 const cindyCatState = resolveCompanionCatState({
@@ -1994,7 +1998,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   status,
                   remoteNestedSummary,
                   'bot',
-                  { taskDoneAckAtMs: taskDoneAckAtForBot(bot) },
+                  { taskDoneAck: taskDoneAckForBot(bot) },
                 );
                 const remoteRowActive = selected && !hasActiveNestedTask(remoteKey, selected);
                 const remoteMutedClass = remoteRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
@@ -2109,7 +2113,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                 status,
                 localNestedSummary,
                 'bot',
-                { taskDoneAckAtMs: taskDoneAckAtForBot(bot) },
+                { taskDoneAck: taskDoneAckForBot(bot) },
               );
               const localRowActive = selected && !hasActiveNestedTask(localRowKey, selected);
               const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing

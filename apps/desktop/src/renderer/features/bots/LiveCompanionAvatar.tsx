@@ -78,9 +78,10 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
   const partnerSessionId = canonicalSession ?? sessionId;
   const templateId = localBot?.templateId ?? remote?.templateId ?? bot.templateId;
   const normalizedTemplateId = cindyIds.has(bot.id) ? 'cindy' : templateId;
-  const taskDoneAckAtMs = taskDoneAckByKey[
-    taskCreatorFilterKey({ id: bot.id, deviceId: bot.deviceId, templateId: normalizedTemplateId }, cloud)
-  ];
+  const taskDoneAck = {
+    acknowledgements: taskDoneAckByKey,
+    partnerKey: taskCreatorFilterKey({ id: bot.id, deviceId: bot.deviceId, templateId: normalizedTemplateId }, cloud),
+  };
   const partners = useMemo(() => [{
     rowKey: bot.id,
     bot: { id: bot.id, deviceId: bot.deviceId, sessionId: partnerSessionId, templateId },
@@ -104,7 +105,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
     const online = remote ? remote.online : true;
     return resolveCompanionCatState({
       hasPendingChoice: remote?.hasPendingChoice,
-      status: mergeTeammateTaskStatus(status ?? 'idle', nestedSummary, 'bot', { taskDoneAckAtMs }),
+      status: mergeTeammateTaskStatus(status ?? 'idle', nestedSummary, 'bot', { taskDoneAck }),
       activity: directActivity ?? remote?.teammateActivity,
       workingPhase: directActivity?.workingPhase ?? remote?.generation?.phase,
       online,
@@ -134,7 +135,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
 
   return resolveCompanionCatState({
     hasPendingChoice: localBot?.hasPendingChoice,
-    status: mergeTeammateTaskStatus(status ?? 'idle', nestedSummary, 'bot', { taskDoneAckAtMs }),
+    status: mergeTeammateTaskStatus(status ?? 'idle', nestedSummary, 'bot', { taskDoneAck }),
     activity,
     workingPhase: activity?.workingPhase,
     online: true,

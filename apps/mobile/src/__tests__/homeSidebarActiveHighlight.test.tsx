@@ -142,7 +142,7 @@ function makeSummary(sessions: RemoteSession[]): MobileTeammateTasksSummary {
     awaitingCount: 0,
     errorCount: 0,
     unreadDoneCount: 0,
-    latestUnreadDoneAtMs: 0,
+    unreadDoneKeys: [],
   };
 }
 

@@ -495,7 +495,7 @@ it.each(['light', 'dark'] as const)('keeps group activity quiet while showing re
   groups.items = [group];
   const taskSummary = {
     inbox: [], working: [], snoozed: [], archived: [], allTasks: [], sidebarTasks: [],
-    inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 1, latestUnreadDoneAtMs: 0,
+    inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 1, unreadDoneKeys: [],
   };
   const renderGroup = (overrides = {}) => render(0, {
     activeTasksByGroup: new Map([['group', { ...taskSummary, ...overrides }]]),
@@ -595,7 +595,7 @@ it('consistently claims visible teammate and group tasks even when collapsed or 
     activeTasksByTeammate: new Map([[JSON.stringify(['host', 'four']), {
       sidebarTasks: [{ session: { id: 'follow-up', status: 'active', deviceLinkDeviceId: 'host', title: 'Follow-up' }, status: 'running' }],
       inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
-      inboxCount: 0, workingCount: 1, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0, latestUnreadDoneAtMs: 0,
+      inboxCount: 0, workingCount: 1, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0, unreadDoneKeys: [],
     }]]),
     activeTasksByGroup: new Map([['group-1', {
       sidebarTasks: [{ session: { id: 'group-task', status: 'active', deviceLinkDeviceId: 'host', title: 'Group Cindy task' }, status: 'pending' }],
@@ -607,7 +607,7 @@ it('consistently claims visible teammate and group tasks even when collapsed or 
         { session: { id: 'group-archived', status: 'archived', deviceLinkDeviceId: 'host', title: 'Group archived task' }, status: 'done' },
         { session: { id: 'group-pinned', status: 'active', pinnedAt: '2026-12-06T09:00:00Z', deviceLinkDeviceId: 'host', title: 'Group pinned task' }, status: 'pending' },
       ],
-      inboxCount: 1, workingCount: 0, snoozedCount: 1, archivedCount: 1, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0, latestUnreadDoneAtMs: 0,
+      inboxCount: 1, workingCount: 0, snoozedCount: 1, archivedCount: 1, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0, unreadDoneKeys: [],
     }]]),
   } as unknown as Partial<Parameters<typeof HomeTeammatesSection>[0]>;
   await render(0, options);
@@ -630,7 +630,7 @@ it('clears the mobile partner done dot and collapsed attention indicator on pres
     inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
     inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
     unreadDoneCount: 1,
-    latestUnreadDoneAtMs,
+    unreadDoneKeys: [JSON.stringify(['host', 'task-done-1', latestUnreadDoneAtMs])],
   });
   const renderWithSummary = (latestUnreadDoneAtMs: number, collapsed = false) => {
     h.collapsed = collapsed;
@@ -651,7 +651,7 @@ it('clears the mobile partner done dot and collapsed attention indicator on pres
   await renderWithSummary(initialDoneAt, true);
   expect(byId('home.teammatesAttention')).toBeNull();
 
-  await renderWithSummary(initialDoneAt + 500, false);
+  await renderWithSummary(initialDoneAt - 500, false);
   expect(byId('home.teammatesStrip.bot.host.bot')!.getAttribute('aria-label')).toContain('devices.companions.avatarStatus.done');
 });
 
@@ -674,7 +674,7 @@ it('syncs multi-device Cindy task-done ack across strip cells and collapsed head
     inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
     inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
     unreadDoneCount: 1,
-    latestUnreadDoneAtMs: 5_000,
+    unreadDoneKeys: ['dev-1:cindy-task-1:5000'],
   };
   let closeResult = true;
   const swipeRegistry = { closeOpenRow: vi.fn(() => closeResult) };

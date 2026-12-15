@@ -2052,6 +2052,56 @@ it('does not expand a collapsed teammates section or steal scroll when opening a
   }
 });
 
+it('acknowledges the initial selected partner snapshot after hydration, but keeps later results visible', async () => {
+  const summary = {
+    allTasks: [], sidebarTasks: [{ session: { id: 'hydrated-task', status: 'active' } }], inbox: [], working: [], snoozed: [], archived: [],
+    inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0,
+    awaitingCount: 0, errorCount: 0, unreadDoneCount: 1, unreadDoneKeys: ['initial-completion'],
+  } as unknown as workspaceData.BotWorkspaceTasksSummary;
+  let nestedMap = new Map<string, workspaceData.BotWorkspaceTasksSummary>();
+  const spy = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockImplementation(() => nestedMap);
+  try {
+    mocks.profiles = [bot({ id: 'xiaoman', name: 'Xiaoman', lastMessageAt: 20 })];
+    mocks.unread = {};
+    mocks.params = { botId: 'xiaoman' };
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeTeammatesSectionCollapsed('fixture-owner', false);
+    const view = await renderSidebar();
+    nestedMap = new Map([['local:xiaoman', summary]]);
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Xiaoman/ })
+      .querySelector('[data-teammate-status="done"]')).toBeNull());
+    nestedMap = new Map([['local:xiaoman', { ...summary, unreadDoneKeys: ['later-slow-device-completion'] }]]);
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Xiaoman/ })
+      .querySelector('[data-teammate-status="done"]')).not.toBeNull());
+  } finally { spy.mockRestore(); }
+});
+
+it('consumes a loaded empty initial snapshot so later completions are not automatically acknowledged', async () => {
+  const empty = {
+    allTasks: [], sidebarTasks: [], inbox: [], working: [], snoozed: [], archived: [],
+    inboxCount: 0, workingCount: 0, snoozedCount: 0, archivedCount: 0,
+    awaitingCount: 0, errorCount: 0, unreadDoneCount: 0, unreadDoneKeys: [], initialSnapshotReady: true,
+  } as workspaceData.BotWorkspaceTasksSummary;
+  let summary = empty;
+  const spy = vi.spyOn(workspaceData, 'useBotNestedTasksMap')
+    .mockImplementation(() => new Map([['local:xiaoman', summary]]));
+  try {
+    mocks.profiles = [bot({ id: 'xiaoman', name: 'Xiaoman', lastMessageAt: 20 })];
+    mocks.unread = {};
+    mocks.params = { botId: 'xiaoman' };
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeTeammatesSectionCollapsed('fixture-owner', false);
+    const view = await renderSidebar();
+    summary = { ...empty, unreadDoneCount: 1, unreadDoneKeys: ['later-completion'],
+      sidebarTasks: [{ session: { id: 'later-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[] };
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Xiaoman/ })
+      .querySelector('[data-teammate-status="done"]')).not.toBeNull());
+  } finally { spy.mockRestore(); }
+});
+
 it('clears the partner row green dot on click while preserving nested task unread dots and re-lighting on newer completions', async () => {
   const initialDoneAt = 1_000;
   const makeSummary = (overrides: Partial<workspaceData.BotWorkspaceTasksSummary> = {}): workspaceData.BotWorkspaceTasksSummary => {
@@ -2071,7 +2121,7 @@ it('clears the partner row green dot on click while preserving nested task unrea
       unreadDone: true,
       isRunning: false,
       automatic: false,
-      activityAt: overrides.latestUnreadDoneAtMs ?? initialDoneAt,
+      activityAt: initialDoneAt,
       workingPhase: null,
       compactDetail: null,
       startedAtMs: null,
@@ -2090,7 +2140,7 @@ it('clears the partner row green dot on click while preserving nested task unrea
       awaitingCount: 0,
       errorCount: 0,
       unreadDoneCount: 1,
-      latestUnreadDoneAtMs: initialDoneAt,
+      unreadDoneKeys: ['nested-done-1:1000'],
       ...overrides,
     };
   };
@@ -2124,7 +2174,7 @@ it('clears the partner row green dot on click while preserving nested task unrea
     const nestedStatus = nestedRow.querySelector('[data-task-status="pending"]');
     expect(nestedStatus?.querySelector('span[class*="--card-status-done"]')).not.toBeNull();
 
-    currentSummary = makeSummary({ latestUnreadDoneAtMs: initialDoneAt + 500 });
+    currentSummary = makeSummary({ unreadDoneKeys: ['nested-done-1:1500'] });
     view.rerender(<TeammatesSection />);
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /Xiaoman/ }).querySelector('[data-teammate-status="done"]')).not.toBeNull();
@@ -2183,7 +2233,7 @@ it('keeps multi-device Cindy and single-device Cindy task-done ack consistent ac
       awaitingCount: 0,
       errorCount: 0,
       unreadDoneCount: 1,
-      latestUnreadDoneAtMs,
+      unreadDoneKeys: [JSON.stringify(['device', 'cindy-nested-done', latestUnreadDoneAtMs])],
     };
   };
 
