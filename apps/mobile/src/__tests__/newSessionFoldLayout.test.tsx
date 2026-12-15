@@ -49,7 +49,6 @@ function bounds(draft: HTMLElement) {
 
 it("keeps new-task controls on one side when the Android fold leaves no room for the sidebar", () => {
   const view = render(page(824, hinge(245)));
-  // The single-pane screen still applies both safe insets inside the margins.
   expect(bounds(view.getByRole("textbox"))).toEqual([271, 0, 291, 521]);
   view.rerender(page(824, hinge(245, 0)));
   expect(bounds(view.getByRole("textbox"))).toEqual([225, 0, 245, 567]);

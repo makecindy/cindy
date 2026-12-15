@@ -27,13 +27,11 @@ export function NewSessionLayout({
     },
     [creatingRef],
   );
-  // A separating hinge is still there when the sidebar no longer fits.
   const fold = Platform.OS === "android" && !pane.persistent && window.regions?.length
     ? windowDivision(window) : null;
   const detail = fold?.axis === "vertical"
     ? (fold.first.width > fold.second.width ? fold.first : fold.second)
     : pane.detail;
-  // Only the single-pane new task screen applies horizontal safe insets itself.
   const frame = pane.persistent ? { x: 0, width: window.width } : pane.detail;
   const marginLeft = detail.x - frame.x;
   const marginRight = Math.max(0, frame.width - marginLeft - detail.width);
