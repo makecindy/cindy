@@ -31,7 +31,7 @@ import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-p
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
 import { stageMacPermissionLocales } from './forge-mac-locales';
-import { managedHostBuild, stageManagedHost } from './forge-managed-host';
+import { desktopMain, desktopTargetVersion, managedHostBuild, stageManagedHost } from './forge-managed-host';
 import { refreshWindowsDaemonDigest, stageRemoteDaemonExtraResource } from './forge-remote-daemon';
 import {
   signOneWindowsPeWithExternalCommand,
@@ -52,6 +52,7 @@ import {
 const _require = createRequire(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const DESKTOP_PACKAGE_VERSION = (_require('./package.json') as { version: string }).version;
+const DESKTOP_TARGET_VERSION = desktopTargetVersion(DESKTOP_PACKAGE_VERSION, process.env.APP_VERSION);
 const CINDY_SOURCE_METADATA_PATH = path.join(__dirname, 'resources', 'cindy-source.json');
 const REMOTE_DAEMON_RELEASE_DIR = process.env.CINDY_REMOTE_DAEMON_RELEASE_DIR?.trim();
 const REMOTE_DAEMON_STAGE = REMOTE_DAEMON_RELEASE_DIR
@@ -1898,7 +1899,7 @@ const config: ForgeConfig = {
         "Cindy's AI agent needs access to read and write files in your Downloads folder.",
     },
     extraResource: extraResourcesForTarget(requestedTargetPlatform(), requestedTargetArch()),
-    ...(process.env.APP_VERSION ? { appVersion: process.env.APP_VERSION } : {}),
+    ...DESKTOP_TARGET_VERSION.packager,
     afterCopyExtraResources: [
       (buildPath, _electronVersion, platform, _arch, callback) => {
         try {
@@ -2033,7 +2034,7 @@ const config: ForgeConfig = {
             buildPath,
             opts.platform,
             opts.arch,
-            process.env.APP_VERSION || DESKTOP_PACKAGE_VERSION,
+            DESKTOP_TARGET_VERSION.version,
             CINDY_REGION,
           );
           const noticeName = stagePackagedThirdPartyNotices(buildPath, opts.platform);
@@ -2053,8 +2054,8 @@ const config: ForgeConfig = {
           if (managed) {
             const resources = packagedResourcesPath(buildPath, opts.platform);
             await stageManagedHost(managed, resources, {
-              platform: opts.platform, arch: opts.arch, version: DESKTOP_PACKAGE_VERSION, region: CINDY_REGION,
-            }, () => _require('@electron/asar').extractFile(path.join(resources, 'app.asar'), path.join('.vite', 'build', 'index.js')));
+              platform: opts.platform, arch: opts.arch, version: DESKTOP_TARGET_VERSION.version, region: CINDY_REGION,
+            }, () => desktopMain(resources, _require('@electron/asar').extractFile));
           }
         }
       } finally {
