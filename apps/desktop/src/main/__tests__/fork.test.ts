@@ -2429,6 +2429,8 @@ describe('forkSessionAtMessage', () => {
       const movedAgain = !movedTwice ? [] : [
         makeMessageRow({ id: 'refused', clientId: 'refused-client', role: 'user', createdAt: 2600, rowid: 4,
           content: 'Which code word did I give you?' }),
+        makeMessageRow({ id: 'model-card', clientId: 'model-change:refused-client', role: 'assistant', createdAt: 2610, rowid: 4,
+          content: '', agentMeta: JSON.stringify({ modelChange: { toModel: 'claude-sonnet-4-6' } }) }),
         makeMessageRow({ id: 'refusal', clientId: 'refusal-client', role: 'error', createdAt: 2650, rowid: 4,
           content: JSON.stringify({ message: 'Nothing was sent', reason: 'claude-session-owner-refused' }) }),
         makeMessageRow({ ...move, id: 'move-again', clientId: 'move-again-client', createdAt: 2700, rowid: 5,

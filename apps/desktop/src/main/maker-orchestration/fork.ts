@@ -82,7 +82,7 @@ async function findCodexSideChatAnchor(db: DbClient['drizzle'], eligible: SQL | 
       .orderBy(desc(messages.createdAt), desc(messageRowid))
       .limit(pageSize);
     const anchor = rows.find(row => {
-      if (!row.clientId || isSyntheticCodexAssistantRow(row)) return false;
+      if (!row.clientId || isSyntheticAssistantRow(row)) return false;
       const meta = parseAgentMetaRecord(row.agentMeta);
       const pending = meta?.samplingAttemptPending;
       if (meta?.failedSamplingAttempt || (pending !== undefined && pending !== false)) return false;
@@ -297,15 +297,19 @@ function parseJsonContent(content: string): unknown {
   }
 }
 
-function isClaudeSessionOwnerRefusal(row: { role: string; content: unknown }): boolean {
+type ForkDeliveryRow = Pick<ForkTimelineMessage, 'role' | 'content' | 'agentMeta'>;
+
+function isClaudeSessionOwnerRefusal(row: ForkDeliveryRow): boolean {
   if (row.role !== 'error') return false;
-  const error = (row.content && typeof row.content === 'object' ? row.content : {}) as { message?: unknown; reason?: unknown };
-  const text = typeof row.content === 'string' ? row.content : typeof error.message === 'string' ? error.message : '';
+  const content = parseJsonContent(row.content);
+  const error = (content && typeof content === 'object' ? content : {}) as { message?: unknown; reason?: unknown };
+  const text = typeof content === 'string' ? content : typeof error.message === 'string' ? error.message : '';
   return isClaudeSessionOwnerRefusedError(text, error.reason);
 }
 
-function withoutInputsClaudeNeverReceived<T extends { role: string; content: unknown }>(rows: T[]): T[] {
-  const delivered = rows.findLastIndex((row) => row.role !== 'user' && !isClaudeSessionOwnerRefusal(row)) + 1;
+function withoutInputsClaudeNeverReceived<T extends ForkDeliveryRow>(rows: T[]): T[] {
+  const delivered = rows.findLastIndex((row) => row.role !== 'user' && !isClaudeSessionOwnerRefusal(row)
+    && !(row.role === 'assistant' && isSyntheticAssistantRow(row))) + 1;
   return rows.slice(delivered).some(isClaudeSessionOwnerRefusal) ? rows.slice(0, delivered) : rows;
 }
 
@@ -325,16 +329,15 @@ function buildForkRecoveryMarker(opts: {
   const nativeCodexRecovery = !opts.chatHistoryOnly && opts.agentKind === 'codex' && opts.reason === 'native-session-recovery';
   const handoffRows = opts.rows.filter((row) => nativeCodexRecovery
     || (row.role !== 'context_rebuild' && row.role !== 'agent_switch'));
-  const parsedRows = handoffRows.map((row) => ({
+  const deliveredRows = opts.agentKind === 'cc' ? withoutInputsClaudeNeverReceived(handoffRows) : handoffRows;
+  const replayRows = deliveredRows.map((row) => ({
     clientId: row.clientId,
     role: row.role,
     content: parseJsonContent(row.content),
     createdAt: row.createdAt,
     toolUseId: row.toolUseId,
     agentMeta: row.agentMeta,
-  }));
-  const deliveredRows = opts.agentKind === 'cc' ? withoutInputsClaudeNeverReceived(parsedRows) : parsedRows;
-  const replayRows = deliveredRows.filter((row) => row.role !== 'error' || isHandoffSafetyRefusal(row));
+  })).filter((row) => row.role !== 'error' || isHandoffSafetyRefusal(row));
   const replay = buildHandoff(replayRows, {
     fromLabel: label,
     toLabel: label,
@@ -815,7 +818,7 @@ function resolveClaudeAssistantAnchor(
 
 export type CodexNativeBoundaryRow = Pick<ForkTimelineMessage, 'role' | 'content' | 'agentMeta' | 'createdAt'>;
 
-function isSyntheticCodexAssistantRow(
+function isSyntheticAssistantRow(
   row: Pick<CodexNativeBoundaryRow, 'content' | 'agentMeta'>,
 ): boolean {
   if (row.agentMeta) {
@@ -881,7 +884,7 @@ export function resolveCodexTurnAnchor(
     if (
       row.role !== 'assistant' ||
       timelineSdkSessionId !== sourceSdkSessionId ||
-      isSyntheticCodexAssistantRow(row)
+      isSyntheticAssistantRow(row)
     ) {
       continue;
     }
@@ -895,7 +898,7 @@ export function resolveCodexForkEventTimestamp(rows: CodexNativeBoundaryRow[]): 
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const row = rows[i]!;
     if (row.role === 'agent_switch' || row.role === 'context_rebuild' || row.role === 'user') return undefined;
-    if (row.role === 'assistant' && isSyntheticCodexAssistantRow(row)) continue;
+    if (row.role === 'assistant' && isSyntheticAssistantRow(row)) continue;
     if (['assistant', 'tool_use', 'tool_result', 'thinking'].includes(row.role)) {
       return row.createdAt;
     }
