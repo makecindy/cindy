@@ -32,7 +32,7 @@ export interface WorkerInfo {
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
   providerId?: string;
   modelGroupRouteName?: string;
-  model: string;
+  model?: string;
   permissionMode?: OrcaWorkerPermissionMode;
   effort: string | null;
   label: string | null;
@@ -218,6 +218,8 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const session = raw.session as Record<string, unknown> | undefined;
   const identity = readOrcaWorkerModelIdentity(raw.modelIdentity);
   const model = identity ?? session;
+  const routeName = typeof model?.modelGroupRouteName === 'string' ? model.modelGroupRouteName : undefined;
+  const modelId = typeof model?.model === 'string' ? model.model : undefined;
   const bot = mapWorkerBot(raw.bot);
   const executionDevice = mapExecutionDevice(raw.executionDevice);
   const permissionMode = !raw.executionDevice && isOrcaWorkerPermissionMode(session?.permissionMode)
@@ -237,9 +239,8 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ...(typeof model?.providerId === 'string'
       ? { providerId: model.providerId }
       : {}),
-    ...(typeof model?.modelGroupRouteName === 'string' && model.modelGroupRouteName
-      ? { modelGroupRouteName: model.modelGroupRouteName } : {}),
-    model: (model?.model as string) ?? 'claude-sonnet-4-6',
+    ...(routeName ? { modelGroupRouteName: routeName } : {}),
+    model: routeName && !modelId?.trim() ? undefined : modelId ?? 'claude-sonnet-4-6',
     ...(permissionMode ? { permissionMode } : {}),
     effort: (model?.effort as string | null) ?? null,
     label: (raw.label as string | null) ?? null,
