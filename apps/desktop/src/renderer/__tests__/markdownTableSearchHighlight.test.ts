@@ -108,6 +108,16 @@ function dispatchRanges(view: EditorView, ranges: DocSearchRange[]): void {
 }
 
 describe('markdown table hidden ranges (search visibility)', () => {
+  it('renders single-dash delimiters and keeps dashes in data cells searchable', ({ onTestFinished }) => {
+    const view = mountView('| **名词** | **说明** | **备注** |\n|-|-|-|\n| demo | demo | demo |\n| - | - | - |');
+    onTestFinished(() => view.destroy());
+    const { dom } = readTableWidget(view);
+    expect(Array.from(dom.querySelectorAll('th strong'), (cell) => cell.textContent))
+      .toEqual(['名词', '说明', '备注']);
+    const doc = view.state.doc;
+    expect(visibleMatches('-', doc).map((match) => doc.lineAt(match.from).number)).toEqual([4, 4, 4]);
+  });
+
   it('excludes structural characters but keeps every cell text', () => {
     const doc = docOf();
     const hidden = collectMarkdownTableHiddenRanges(doc);

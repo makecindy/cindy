@@ -8,6 +8,14 @@ import {
 } from '@/components/markdown/markdownTableLivePreview';
 
 describe('markdown table parsing and serialization', () => {
+  it('preserves alignment with short delimiters and requires a dash in every cell', () => {
+    const header = '| A | B | C |\n';
+    const model = parseMarkdownTable(header + '|:-|:-:|--:|');
+    expect(model?.aligns).toEqual(['left', 'center', 'right']);
+    expect(parseMarkdownTable(header + '|-|:|-|')).toBeNull();
+    expect(parseMarkdownTable(header + '|-| |-|')).toBeNull();
+  });
+
   it('stably round-trips a regular GitHub-style table after width normalization', () => {
     const source = [
       '| Name | Status |',
