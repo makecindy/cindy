@@ -62,7 +62,7 @@ describe('AgentIslandSection character disclosure', () => {
   });
 
   it.each(['{Enter}', ' '])('previews rather than selecting a character with %s on the preview button', async (key) => {
-    const animationInterval = vi.spyOn(window, 'setInterval').mockReturnValue(0);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const user = userEvent.setup();
       render(<AgentIslandSection />);
@@ -82,7 +82,7 @@ describe('AgentIslandSection character disclosure', () => {
       await user.keyboard(key);
       expect(setMascotSkin).toHaveBeenCalledExactlyOnceWith('pululu');
     } finally {
-      animationInterval.mockRestore();
+      vi.useRealTimers();
     }
   });
 
