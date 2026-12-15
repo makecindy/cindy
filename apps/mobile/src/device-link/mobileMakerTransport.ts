@@ -798,7 +798,7 @@ export interface MobileMakerTransport {
     ): Promise<boolean>;
     stop(
       sessionId: string,
-      opts?: { keepQueue?: boolean; pauseQueue?: boolean },
+      opts?: { keepQueue?: boolean; pauseQueue?: boolean; expectedClearBoundaryMs?: number | null },
     ): Promise<InputProjection>;
     resume(sessionId: string, opts?: { resumeExecution?: boolean }): Promise<InputProjection>;
     retryImageDelivery(sessionId: string, imageId: string): Promise<void>;
