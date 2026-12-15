@@ -3122,8 +3122,8 @@
       },
       "linuxUpdates": {
         "title": "Linux 装设与更新",
-        "description": "Ubuntu 用系统 .deb 安装套件。Arch Linux 与 Omarchy 用受管之用户目录安装程序，采同一份已验之 .deb 内容，无须 Debian 套件管理器。",
-        "item1": "Ubuntu：用 sudo apt install ./cindy-<version>-<arch>.deb。Arch/Omarchy：请依 docs/linux.md 中之用户目录安装指南行之。",
+        "description": "Ubuntu 用系统 .deb 安装套件。Arch Linux、Omarchy 与 Fedora 用受管之用户目录安装程序，采同一份已验之 .deb 内容，无须 Debian 套件管理器。",
+        "item1": "Ubuntu：用 sudo apt install ./cindy-<version>-<arch>.deb。Arch/Omarchy/Fedora：请依 docs/linux.md 中之用户目录安装指南行之。",
         "item2": "点击更新后，系统 .deb 安装须授权；用户目录安装无须系统密码即可易版。他套件管理器所装之版，请经对应之套件管理器更新。",
         "item3": "Linux x64 与 arm64 支持 Beta 渠道。用户目录所装者，闲时可自行安装更新；已设免密授权的系统 .deb 所装者，闲时亦可自行安装更新，其余系统 .deb 所装者，唯于君择重新启动时施更新。"
       },
@@ -3669,6 +3669,7 @@
         },
         "waylandPortalUnavailable": "当前 Wayland 桌面未具系统全域快捷键接口（GlobalShortcuts），未能注全域语音快捷键。可于登录时易为 X11（Xorg），或改用应用内之语音输入钮。",
         "waylandPortalAvailable": "借系统全域快捷键接口（GlobalShortcuts）按住而言。于 Wayland 下，所识之文将录于剪贴板，请按 Ctrl+V 粘贴。",
+        "waylandPortalHyprlandAvailable": "借系统全域快捷键接口（GlobalShortcuts）按住而言。于 Hyprland 下，所识之文将自贴于当前应用；不可用时，则录于剪贴板。",
         "waylandPortalAppIdRequired": "系统未能识 Cindy，未能借 GlobalShortcuts 注全域语音快捷键。请自桌面应用选单启安装版 Cindy，或改用应用内之语音输入钮。",
         "waylandPortalHelperDependencyMissing": "Wayland 下全域语音快捷键须赖 PyGObject，今系统未备。请装毕重启 Cindy（Ubuntu/Debian：sudo apt install python3-gi；Arch：sudo pacman -S python-gobject；Fedora：sudo dnf install python3-gobject），或改用应用内之语音输入钮。",
         "waylandPortalBound": "已系",
@@ -10426,6 +10427,7 @@
         "uiHost": "于 Cindy 提供界面及宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "composerPet": "置宠于输入框上，知指针相移、录入动静、光标所在与任务之态，不取文辞。",
           "viewScope": "提供法器页面（{{scope}}）",
           "view": "显示{{scope}}页面，使用资源「{{name}}」",
           "resource": "使用{{kind}}资源「{{name}}」",
@@ -14196,7 +14198,11 @@
         "removeTopicTitle": "去题名",
         "topicPostManagersOnly": "唯群长与管事可启新题，可入既有之题与议。",
         "newTopic": "新启一题",
-        "closeNewTopic": "敛此撰框"
+        "closeNewTopic": "敛此撰框",
+        "slowmodeActive": "缓发：每 {{duration}} 发一言",
+        "slowmodeTopicActive": "缓发：每 {{duration}} 启一题",
+        "slowmodeCooldown": "缓发 · 尚须 {{duration}} 方可发言",
+        "slowmodeTopicCooldown": "缓发 · 尚须 {{duration}} 方可启新题"
       },
       "outbox": {
         "sending": "方遣…",
@@ -14238,7 +14244,14 @@
         "deleteMessage": "删去",
         "deleteMessageTitle": "删去此言？",
         "deleteMessageHint": "删后合群皆不见此言。",
-        "deleteMessageFailed": "删言未果。"
+        "deleteMessageFailed": "删言未果。",
+        "lockTopic": "封此话题",
+        "unlockTopic": "启此话题",
+        "lockTopicFailed": "封启话题未果。",
+        "chatModeSwitchedToTopic": "自此始行话题之制",
+        "chatModeSwitchedToStandard": "自此复归常言",
+        "chatModeSwitchedToTopicBy": "{{name}} 启话题之式 · 嗣后新言以话题陈列",
+        "chatModeSwitchedToStandardBy": "{{name}} 复归常言"
       },
       "notice": {
         "memberJoined": "{{name}}入群议",
@@ -14372,7 +14385,10 @@
         "topicPostForbidden": "唯群长与管事可启新题。",
         "threadShareForbidden": "既为话题之制，不可复贴回主堂。",
         "topicRootDeleted": "原题已删，不可续言。",
-        "messageDeleteForbidden": "无权删此一言。"
+        "messageDeleteForbidden": "无权删此一言。",
+        "slowmodeLimited": "缓发之制已启，须俟冷却毕再发。",
+        "topicLocked": "此话题已封，不可复答。",
+        "topicLockForbidden": "唯群主与执事可封启话题。"
       },
       "organizer": "主事",
       "plan": {
@@ -14866,7 +14882,17 @@
           "transferLeaveLabel": "将群主让渡予",
           "transferLeaveConfirm": "让渡并退出",
           "transferLeaveRowHint": "择新群主一步让渡并退出",
-          "hideQuiet": "仅自吾录隐去"
+          "hideQuiet": "仅自吾录隐去",
+          "slowmodeOff": "停用",
+          "slowmodeSeconds": "{{count}} 秒",
+          "slowmodeMinutes": "{{count}} 分",
+          "slowmodeHours": "{{count}} 时",
+          "messageSlowmode": "缓发间隔",
+          "messageSlowmodeHint": "限常员连发之最小间隔；群主、执事与同伴不在此限。",
+          "topicPostSlowmode": "启新题间隔",
+          "topicPostSlowmodeHint": "限常员立新话题之最小间隔；群主、执事与同伴不在此限。",
+          "topicReplySlowmode": "题内答复间隔",
+          "topicReplySlowmodeHint": "限常员话题内连答之最小间隔；群主、执事与同伴不在此限。"
         },
         "edit": {
           "bannerTitle": "改订此言",
@@ -14928,7 +14954,9 @@
       "topicCard": {
         "replyTopic": "续议此题",
         "expand": "展阅",
-        "collapse": "收卷"
+        "collapse": "收卷",
+        "lockedBadge": "已封",
+        "viewTopic": "观此话题"
       }
     },
     "joined": {
@@ -18715,6 +18743,7 @@
       "sharedTurnBusy": "此信未发：行 Agent 之机尚理前信。请稍候再试。",
       "sharedTurnStopped": "此信未发：行 Agent 之机于发前止之。",
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本轮中断。重启后，可于原任务续行。",
+      "acpExecutorStepInterrupted": "法器引擎内部执行状态有异，本轮回复中断。于此差事重试或续行，Cindy 自当重建引擎进程。",
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
       "acpModelNotOffered": "上次启动，法器引擎未备所选模型。",
@@ -21624,6 +21653,12 @@
       "infoGit": "仅清已合或已推且无改动之闲置副本，不动未归档或有本地改动之差事。",
       "infoMacOsNote": "macOS APFS 共享块下所占为上限之估。",
       "loadingTip": "方稽 worktree 所占…",
+      "notChecked": "未查",
+      "nextBatch": "次批",
+      "cleanBatch": "清此批",
+      "retryScanLater": "此批未查，稍后再试。",
+      "measurementProgress": "此批已計 {{measured}}/{{total}}",
+      "notCounted": "未计",
       "notMeasured": "未计",
       "lastMeasured": "前次计于 {{time}}",
       "diskLowSummary": "磁盘余 {{free}}（{{percent}}%）",
@@ -27932,6 +27967,8 @@
     "useExistingFolder": "用既有目录",
     "createNamedFolder": "新建 {{name}}",
     "checkLocationFailed": "未能查此处，请重试。",
+    "chooseImportParent": "择上层目录",
+    "thisImport": "此次导入所择",
     "automaticMain": "拟建于此。若已有同名目录，则于名末依次缀 -2、-3 等。",
     "source_local": "本地文件夹",
     "sourceShort_local": "本地文件夹",

@@ -13,13 +13,21 @@ type Entry = {
   cacheMissAt?: number;
 };
 const entries = new Map<string, Entry>();
+const subscribers = new Map<string, Set<(group: BotGroupDetail) => void>>();
 let stopOwner: (() => void) | undefined;
 let stopListening: (() => void) | undefined;
 const cacheKey = (owner: DataOwnerGeneration, groupId: string, direct: boolean) =>
   JSON.stringify([owner.dataOwnerId, owner.generation, groupId, direct]);
 
+function notifyDetail(key: string, group: BotGroupDetail) {
+  const bucket = subscribers.get(key);
+  if (!bucket) return;
+  for (const listener of [...bucket]) listener(group);
+}
+
 export function clearBotGroupDetails() {
   entries.clear();
+  subscribers.clear();
   stopListening?.();
   stopListening = undefined;
   stopOwner?.();
@@ -99,7 +107,10 @@ function applyChange(payload: BotGroupChangedPayload) {
     } else if (payload.change === 'attachments' && group && payload.attachments) {
       const updates = new Map(payload.attachments.map(item => [item.id, item]));
       const messages = patchBotGroupMessageAttachments(group.messages, updates);
-      if (messages !== group.messages) entry.group = { ...group, messages };
+      if (messages !== group.messages) {
+        entry.group = { ...group, messages };
+        notifyDetail(key, entry.group);
+      }
     } else if (group && payload.messages?.length && payload.historyRevision && payload.historyRevision === group.historyRevision) {
       const floor = group.hasMoreBefore ? (group.pageOldestSequence ?? group.messages[0]?.sequence) : undefined;
       const existingIds = new Set(group.messages.map(item => item.id));
@@ -118,6 +129,7 @@ function applyChange(payload: BotGroupChangedPayload) {
         entry.group = { ...group, messages: page, hasMoreBefore: group.hasMoreBefore || messages.length > page.length,
           pageOldestSequence: messages.length > page.length ? page[0]?.sequence : group.pageOldestSequence,
           pageNewestSequence: added.at(-1)?.sequence ?? group.pageNewestSequence };
+        notifyDetail(key, entry.group);
       }
     } else {
       entries.delete(key);
@@ -148,6 +160,24 @@ export function cachedBotGroupDetail(groupId: string, direct: boolean) {
   return entry.group;
 }
 
+export function subscribeBotGroupDetail(groupId: string, direct: boolean, listener: (group: BotGroupDetail) => void): () => void {
+  stopOwner ??= subscribeDataOwnerGeneration(clearBotGroupDetails);
+  const owner = getDataOwnerGeneration();
+  const key = cacheKey(owner, groupId, direct);
+  let bucket = subscribers.get(key);
+  if (!bucket) {
+    bucket = new Set();
+    subscribers.set(key, bucket);
+  }
+  bucket.add(listener);
+  return () => {
+    const current = subscribers.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (!current.size) subscribers.delete(key);
+  };
+}
+
 export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: string, direct: boolean) {
   const entry = entryFor(owner, groupId, direct);
   const key = cacheKey(owner, groupId, direct);
@@ -163,6 +193,7 @@ export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: str
     if (group.id === groupId) {
       entry.group = group;
       entry.cacheMissAt = undefined;
+      notifyDetail(key, group);
     }
   };
 }

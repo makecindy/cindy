@@ -287,6 +287,7 @@ export interface SchedulerQueueDeps {
     onAccepted: (queuedPermissions?: {
       permissionMode?: string;
       planMode?: boolean;
+      recovered?: boolean;
     }) => void | Promise<void>;
     onAcceptedRollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>;
     onDiscarded?: () => void;
@@ -304,7 +305,7 @@ export interface SchedulerQueueDeps {
 }
 
 export interface MakerScheduleRunnerDeps {
-  replyRequest?: (schedule: Schedule) => Promise<ChannelReplyRequest | undefined>;
+  replyRequest?: (schedule: Schedule, isActiveStandaloneRun?: () => boolean) => Promise<ChannelReplyRequest | undefined>;
   projectForNewTask?: ScheduleProjectLookup;
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'>;
   resolveBoundModelGroup?: (
@@ -341,7 +342,7 @@ export interface MakerScheduleRunnerDeps {
     signal?: AbortSignal,
     assertModelCurrent?: () => void,
   ) => Promise<ScheduledModelSelection>;
-  prepareModelPreferences?: (sessionId: string, override: boolean) => Promise<void>;
+  prepareModelPreferences?: (sessionId: string, override: boolean, modelGroupId?: string | null) => Promise<void>;
   onModelDispatched?: (sessionId: string, clientId: string) => void;
   resolveModelSelection?: (
     selection: ScheduledModelSelection,
@@ -596,6 +597,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
   attachScheduler(scheduler: Scheduler): void {
     this.scheduler = scheduler;
+  }
+
+  private readReplyRequest(schedule: Schedule, ctx: FireContext, sessionId: string) {
+    if (ctx.resumeSessionId !== sessionId || schedule.targetSessionId !== sessionId) {
+      return this.deps.replyRequest?.(schedule);
+    }
+    return this.deps.replyRequest?.(schedule, () =>
+      this.scheduler?.isActiveStandaloneRun(schedule.id, ctx.runId, sessionId) === true);
   }
 
   private async startsNewTask(schedule: Schedule): Promise<boolean> {
@@ -1528,10 +1537,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
           throwIfFireAborted(ctx.signal, 'credential switch setup');
           if (boundResolution?.kind === 'follow-target') {
             schedule = effectiveScheduledTargetModel(schedule, true);
+            holder.boundModelGroupId = undefined;
             holder.boundModelGroupDecisionId = undefined;
             holder.boundModelGroupAccountId = undefined;
           } else if (boundResolution?.kind === 'route') {
             schedule = this.applyResolvedModelGroupRoute(schedule, boundResolution.route);
+            holder.boundModelGroupId = boundGroupId;
             holder.boundModelGroupDecisionId = boundResolution.decisionId;
             holder.boundModelGroupAccountId = !boundResolution.route.agentDeviceId
               ? boundResolution.route.accountId
@@ -1566,6 +1577,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       ctx.assertFireContext?.();
       throwIfFireAborted(ctx.signal, 'agent turn dispatch');
       if (replacement) {
+        holder.boundModelGroupId = undefined;
         holder.boundModelGroupDecisionId = undefined;
         holder.boundModelGroupAccountId = undefined;
         schedule = { ...schedule, modelAgentKind: replacement.agentKind, modelAgentDeviceId: '',
@@ -1610,6 +1622,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
               ...(!schedule.modelAgentDeviceId && holder.boundModelGroupAccountId
                 ? { accountId: holder.boundModelGroupAccountId }
                 : {}),
+              ...(holder.boundModelGroupId ? { modelGroupId: holder.boundModelGroupId } : {}),
               effort: (schedule.effort as Effort | undefined) ?? null,
               fastMode: schedule.modelAgentKind === 'acp'
                 ? false
@@ -1686,6 +1699,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           isHeartbeat = false;
           confirmedBoundSessionId = undefined;
           resolvedSelection = undefined;
+          holder.boundModelGroupId = undefined;
           holder.boundModelGroupDecisionId = undefined;
           holder.boundModelGroupAccountId = undefined;
           sessionId = randomUUID();
@@ -1943,7 +1957,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
           }
         }
         if (!resolvedSelection && hasScheduledModelOverride(schedule)) {
-          await this.deps.prepareModelPreferences?.(sessionId, true);
+          if (holder.boundModelGroupId) {
+            await this.deps.prepareModelPreferences?.(sessionId, true, holder.boundModelGroupId);
+          } else {
+            await this.deps.prepareModelPreferences?.(sessionId, true);
+          }
         }
         resumeSessionId = meta?.sdkSessionId;
         heartbeatWorkingDir = meta?.workDir;
@@ -2852,7 +2870,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         return this.settleInvalidatedDispatch(schedule, ctx, session.id);
       }
       assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
-      const replyRequest = await this.deps.replyRequest?.(schedule);
+      const replyRequest = await this.readReplyRequest(schedule, ctx, session.id);
       sendStarted = true;
       const dispatchMoveBlock = this.readTaskMoveBlock(schedule);
       if (dispatchMoveBlock) throw new TaskMoveDispatchBlocked(dispatchMoveBlock);
@@ -3405,7 +3423,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
 
     const enqueuePrompt = options?.enqueuePrompt ?? sq.enqueuePrompt.bind(sq);
-    const replyRequest = await this.deps.replyRequest?.(schedule);
+    const replyRequest = await this.readReplyRequest(schedule, ctx, sessionId);
     const enqueueMoveBlock = this.readTaskMoveBlock(schedule);
     if (enqueueMoveBlock) throw new TaskMoveDispatchBlocked(enqueueMoveBlock);
     const enqueueResult = await enqueuePrompt({
@@ -3511,7 +3529,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
           assertQueuedRoute(live, routingBaseline, selection ? getSessionProvider(sessionId) : null, false, true);
         }
         if (!appliedDeferredSelection && schedule.targetSessionId && this.deps.prepareModelPreferences) {
-          await this.deps.prepareModelPreferences(sessionId, hasScheduledModelOverride(schedule, routingBaseline.agentKind));
+          const hasOverride = hasScheduledModelOverride(schedule, routingBaseline.agentKind);
+          if (hasOverride && holder.boundModelGroupId) {
+            await this.deps.prepareModelPreferences(sessionId, true, holder.boundModelGroupId);
+          } else {
+            await this.deps.prepareModelPreferences(sessionId, hasOverride);
+          }
           const meta = await this.deps.maker.getSessionMeta(sessionId);
           const rowSnapshot = !meta || getSessionProvider(sessionId) === undefined
             || routingBaseline.agentDeviceId !== undefined
@@ -3542,6 +3565,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       },
       onAccepted: async (queuedPermissions) => {
         const acceptingReplacement = waiterSlot.current !== null;
+        const acceptingRecoveredRoute = acceptingReplacement || queuedPermissions?.recovered === true;
         dispatched = true;
         markHeadlessTurnDispatched();
         const live = this.deps.maker.getSession(sessionId);
@@ -3591,15 +3615,34 @@ export class MakerScheduleRunner implements ScheduleRunner {
           if (ctx.confirmDispatch && !await ctx.confirmDispatch()) {
             throw new RoutineDispatchDeferredError('Teammate project changed before queued route preparation');
           }
-          const acceptedProviderId = routingBaseline.resolvedSelection
-            ? (getSessionProvider(sessionId)
-              ?? (routingBaseline.resolvedSelection.agentKind === 'acp'
-                ? ((await this.runtime.getSessionRowSnapshot(sessionId))?.providerId ?? null)
-                : null))
-            : null;
-          assertQueuedRoute(live, routingBaseline,
-            acceptedProviderId, preparingLocalCodexRebuild, !preparingLocalCodexRebuild);
-          await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, ctx, preparedPiRoute);
+          if (acceptingRecoveredRoute) {
+            if (schedule.targetSessionId && live.agentKind === 'acp') {
+              const refusal = boundPluginEngineRefusal(schedule, live);
+              if (refusal) throw new QueuedRouteDisabledError(refusal.message);
+              const providerId = getSessionProvider(live.id)
+                ?? (await this.runtime.getSessionRowSnapshot(live.id))?.providerId ?? routingBaseline.providerId;
+              try {
+                await this.admitBoundPluginEngine({
+                  agentDeviceId: live.agentDeviceId ?? null,
+                  providerId,
+                  model: live.model ?? routingBaseline.model,
+                  effort: routingBaseline.effort,
+                });
+              } catch (error) {
+                throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error));
+              }
+            }
+          } else {
+            const acceptedProviderId = routingBaseline.resolvedSelection
+              ? (getSessionProvider(sessionId)
+                ?? (routingBaseline.resolvedSelection.agentKind === 'acp'
+                  ? ((await this.runtime.getSessionRowSnapshot(sessionId))?.providerId ?? null)
+                  : null))
+              : null;
+            assertQueuedRoute(live, routingBaseline,
+              acceptedProviderId, preparingLocalCodexRebuild, !preparingLocalCodexRebuild);
+            await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, ctx, preparedPiRoute);
+          }
           assertScheduledBillingAvailable(live, this.runtime.billingWaitMessage);
         } catch (err) {
           const routeDeferred = err instanceof ScheduledFireDeferredError || err instanceof RoutineDispatchDeferredError;
@@ -3632,7 +3675,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           const stored = await this.runtime.getSessionFsSnapshot(sessionId);
           const permissions = routinePermissionSnapshot(live, stored);
           const sameInstance = this.deps.maker.getSession(sessionId) === live;
-          const permissionsMatchQueued = deferredSwitchPermissions
+          const permissionsMatchQueued = deferredSwitchPermissions && !queuedPermissions?.recovered
             ? Boolean(
               deferredSwitchPermissions.pre &&
               deferredSwitchPermissions.post &&
@@ -4569,8 +4612,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let stopped = false;
     let stopListeningTurn: (() => void) | undefined;
     const turnFinished = new Promise<void>((resolve, reject) => {
-      let interruptedDoneTimer: NodeJS.Timeout | undefined;
-      let ignorePairedInterruptedDone = false;
+      let interruptedTurn: { generation: number | undefined; timer: NodeJS.Timeout } | undefined;
       let pendingSettleUnsub: (() => void) | undefined;
       let pendingContinuationUnsub: (() => void) | undefined;
       let autoResumeFailureUnsub: (() => void) | undefined;
@@ -4581,17 +4623,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
       let settled = false;
       let quotaWaiting = false;
       let lastTerminalError: string | undefined;
-      const clearInterruptedDoneTimer = (): void => {
-        if (interruptedDoneTimer) {
-          clearTimeout(interruptedDoneTimer);
-          interruptedDoneTimer = undefined;
-        }
+      const clearInterruptedTurn = (): void => {
+        if (!interruptedTurn) return;
+        clearTimeout(interruptedTurn.timer);
+        interruptedTurn = undefined;
       };
       const isCurrentAutoResumePending = (): boolean =>
         this.deps.schedulerQueue?.isAutoResumePending?.(sessionId, options.origin.runId) === true;
       const isSharedReconnectPending = (): boolean =>
         this.deps.schedulerQueue?.isSharedReconnectPending?.(sessionId, options.origin.runId) === true;
       const clearSessionListeners = (): void => {
+        clearInterruptedTurn();
         pendingContinuationUnsub?.();
         pendingContinuationUnsub = undefined;
         off();
@@ -4606,7 +4648,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
           quotaWaiting = false;
           options.endQueueWait?.(false);
         }
-        clearInterruptedDoneTimer();
         pendingSettleUnsub?.();
         pendingSettleUnsub = undefined;
         autoResumeFailureUnsub?.();
@@ -4706,10 +4747,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         if (ev.type === 'done') {
           if (owner === initialSession && isSharedReconnectPending()) return;
-          if (ignorePairedInterruptedDone) {
-            ignorePairedInterruptedDone = false;
-            clearInterruptedDoneTimer();
-            return;
+          if (interruptedTurn) {
+            const resumedTurn = interruptedTurn.generation !== undefined &&
+              ev.sessionTurnGeneration !== undefined && ev.sessionTurnGeneration > interruptedTurn.generation;
+            clearInterruptedTurn();
+            if (!resumedTurn) return;
           }
           if (isCurrentAutoResumePending()) return;
           const terminalOutcome = ev.data as { status?: unknown; cancelled?: boolean } | null;
@@ -4797,18 +4839,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }
           }
           lastTerminalError = error;
-          ignorePairedInterruptedDone = true;
-          clearInterruptedDoneTimer();
-          interruptedDoneTimer = setTimeout(() => {
-            ignorePairedInterruptedDone = false;
-            interruptedDoneTimer = undefined;
-          }, INTERRUPTED_ERROR_DONE_FALLBACK_MS);
-          interruptedDoneTimer.unref?.();
+          clearInterruptedTurn();
+          interruptedTurn = {
+            generation: ev.sessionTurnGeneration,
+            timer: setTimeout(clearInterruptedTurn, INTERRUPTED_ERROR_DONE_FALLBACK_MS),
+          };
+          interruptedTurn.timer.unref?.();
           queueMicrotask(() => {
             if (settled) return;
             if (owner === initialSession && isSharedReconnectPending()) {
-              ignorePairedInterruptedDone = false;
-              clearInterruptedDoneTimer();
+              clearInterruptedTurn();
               return;
             }
             if (!isCurrentAutoResumePending()) fail(new Error(error));
@@ -5083,6 +5123,7 @@ interface EphemeralSessionHolder {
   assertOwner?: () => void;
   ownerScope?: ReturnType<typeof captureDataOwnerBroadcastScope>;
   modelGroupStart?: string;
+  boundModelGroupId?: string;
   boundModelGroupDecisionId?: string;
   boundModelGroupAccountId?: string;
   preRunHookOutput?: string;

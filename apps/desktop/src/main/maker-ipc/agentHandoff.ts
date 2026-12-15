@@ -62,7 +62,8 @@ export interface BuildHandoffOptions {
     | 'model-window-switch'
     | 'pi-prompt-timeout'
     | 'native-session-recovery'
-    | 'idle-gap';
+    | 'idle-gap'
+    | 'canonical-rotation';
   idleGapMs?: number;
   companion?: boolean;
   companionSessionIds?: readonly string[];
@@ -1766,7 +1767,8 @@ function isRebuildReason(reason: BuildHandoffOptions['reason']): boolean {
     reason === 'model-window-switch' ||
     reason === 'pi-prompt-timeout' ||
     reason === 'native-session-recovery' ||
-    reason === 'idle-gap'
+    reason === 'idle-gap' ||
+    reason === 'canonical-rotation'
   );
 }
 
@@ -1863,6 +1865,9 @@ function assembleHandoffSections(
           ? `The previous native agent session stopped responding to prompts, so Cindy started a fresh native session in the same task. ` +
             `Below is the valid conversation history before the unresponsive turn; treat only these records as the prior conversation, ` +
             `and do not try to recover, cite, or infer messages that are not listed. `
+        : opts.reason === 'canonical-rotation'
+          ? `This companion's previous backing session was automatically rotated to keep context compact and responsive, and the earlier chat was archived in the companion's history. ` +
+            `Below is a compact carry-over of the most recent conversation; earlier verbatim history remains archived and searchable through the history tools below. `
         : `The user edited this conversation's local record, which invalidated the current native session context. ` +
           `Below is the valid conversation history after that edit; treat only these records as the prior conversation, ` +
           `and do not try to recover, cite, or infer messages that are not listed. `;
