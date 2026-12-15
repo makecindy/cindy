@@ -100,7 +100,6 @@ import {
   mobileDurableOutbox,
   durableOutboxDisplayItem,
   getCurrentMobileOutboxRecords,
-  holdDurableOutboxCreation,
   isDurableOutboxCreationHeld,
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
@@ -236,7 +235,6 @@ import {
   isSessionRunningRemoteError,
 } from '@/device-link/remoteStatus';
 import { applyPluginEnginePick, resolvePermissionModeForNewSessionAgent, type NewSessionDraft } from '@/session/newSession';
-import { mergeNewSessionEditFollowUps } from '@/session/mergeNewSessionEditFollowUps';
 import { forgetPendingPrecreatedWorktree, parseDiscardPrecreatedAck } from '@/session/precreatedWorktreeRecovery';
 import { agentAuthGateHint, agentAuthGateVerdict } from '@/session/agentAuthGate';
 import { isTransientRemoteError, withTransientRemoteRetry } from '@/device-link/remoteRetry';
@@ -513,6 +511,7 @@ import {
   useNewSessionCreationTask,
   withNewSessionCreationRemoval,
   appendNewSessionEditComposer,
+  holdNewSessionCreationDraft,
 } from '@/session/newSessionCreation';
 import {
   useComposerImageAnnotations,
@@ -4505,15 +4504,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : attachmentError;
       if (notice) setAttachmentError(notice);
       discardAllPendingUploadsForScopeChange();
-      const text = draftRef.current;
+      const text = creationTask?.readyForEdit === 'durable' ? '' : draftRef.current;
       const files = [...attachmentsRef.current];
       if (!text && files.length === 0 && !notice) return;
       const dropped = await appendNewSessionEditComposer(sessionId, deviceId, { text, attachments: files, notice, getUploadedSource });
-      if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId) return;
+      if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId || deviceIdRef.current !== deviceId) return;
       releaseUploadedSources(files.map((file) => file.id));
       attachmentsRef.current = [];
       setAttachments([]);
-      replaceComposerDraft('');
+      if (text) replaceComposerDraft('');
       discardRecoveredAttachments(dropped);
     },
     stashDraft: prepared => {
@@ -12184,7 +12183,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     let release: (() => void) | undefined;
     try {
       if (!await probeFailedOutboxCreationForEdit(target, true) || isDurableOutboxCreationHeld(sessionId)) return;
-      release = holdDurableOutboxCreation(sessionId);
+      release = holdNewSessionCreationDraft(sessionId);
       const worktree = target.creation.worktree;
       let current = target;
       if (worktree && (worktree.createStarted || worktree.createdPath)) {
@@ -12207,8 +12206,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       if (!isMobileAuthOwnerCurrent(owner)) return;
       const restoredWorkingDir = worktree?.workingDir ?? target.creation.originalWorkingDir ?? target.creation.draft.workingDir;
-      const message = humanizeOutboxFailureError(target.error, deviceName)
-        || t('session.screen.createFailedDefault');
       await mobileDurableOutbox.update(current, {
         suspended: true,
         state: 'failed',
@@ -12224,22 +12221,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           editReady: true,
         },
       });
-      if (!isMobileAuthOwnerCurrent(owner)) return;
-      await mergeNewSessionEditFollowUps(sessionId, deviceId, auth.getAccessToken);
-      if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId) return;
-      remoteSessionStore.applySessionPatch(deviceId, sessionId, { status: 'deleted' });
-      remoteSessionStore.setInputProjectionOptimistically(sessionId, null);
-      remoteSessionStore.clearPendingTitlePreview(sessionId);
-      router.replace({
-        pathname: '/sessions/new',
-        params: {
-          deviceId,
-          deviceName,
-          recoverySessionId: sessionId,
-          ...(params.sessionEntry === 'drillDown' ? { sessionEntry: 'drillDown' } : {}),
-          creationError: message,
-        },
-      });
     } catch (err) {
       if (isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId) {
         setError(formatRemoteError(err));
@@ -12247,7 +12228,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       release?.();
     }
-  }, [auth.getAccessToken, probeFailedOutboxCreationForEdit, deviceId, deviceName, maker, params.sessionEntry, router, sessionId, t]);
+  }, [probeFailedOutboxCreationForEdit, deviceId, maker, sessionId, t]);
 
   const forkAtMessage = useCallback((clientId: string, draft?: MobileMessageDraft) => {
     if (!deviceId || messageActionBusy) return;
@@ -14218,6 +14199,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             </View>
           )) : (
             <>
+              {creationTask?.readyForEdit === 'durable' && !creationTask.enteredWithAttachments && error && (
+                <ErrorNotice message={error} actions={
+                  <ErrorNoticeAction label={t('session.screen.backToEdit')} onPress={returnFailedCreationToEdit} />
+                } />
+              )}
               {creationTask?.enteredWithAttachments && creationTask.status === 'create-failed' && (
                 <ErrorNotice message={humanizeOutboxFailureError(creationTask.error, deviceName) || t('session.screen.createFailedDefault')} actions={<>
                   <ErrorNoticeAction label={t('session.screen.retry')} onPress={() => retryNewSessionCreation(sessionId)} />
