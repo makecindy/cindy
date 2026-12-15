@@ -1054,7 +1054,7 @@ import {
 } from '../mcp-integrations/hostToolCaller.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PendingGhostCallLookup, type PluginHostToolGhost, type PluginHostToolPorts } from './hostToolSlot.js';
-import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
+import { isSharedGuestTurnActive, withSharedGuestInput } from '../maker-host/sharedGuestTurnRegistry.js';
 import { withPluginSchedulerApproval } from './pluginSchedulerApproval.js';
 import { getSharedGhCliTokenSource, invalidateSharedGhCliTokenSource } from '../git-context/ghCliTokenSource.js';
 import { openGithubSignIn, readLocalGithubToken } from '../git-context/githubSetupIpc.js';
@@ -3821,9 +3821,12 @@ export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown
     });
   };
 
+  let turnWasSharedGuest = false;
   const publish = (...event: Publication): void => {
-    if (state === 'eligible') getGhostSubscriptionGateway().publish(...event);
-    else if (!disposed && (state === 'unknown' || state === 'resolving')) pending.push(event);
+    const sharedGuest = event[3] === true || isSharedGuestTurnActive(sessionId) || turnWasSharedGuest;
+    const stamped: Publication = [event[0], event[1], event[2], sharedGuest];
+    if (state === 'eligible') getGhostSubscriptionGateway().publish(...stamped);
+    else if (!disposed && (state === 'unknown' || state === 'resolving')) pending.push(stamped);
   };
   const activity = new GhostActivityTracker({
     sessionId,
@@ -3836,6 +3839,7 @@ export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown
     now: () => Date.now(),
     sink: {
       turnStart: d => {
+        turnWasSharedGuest = isSharedGuestTurnActive(sessionId);
         publish('turn', 'did-turn-start', d);
         activity.beginTurn();
       },
@@ -3843,6 +3847,7 @@ export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown
       turnEnd: d => {
         activity.finishTurn();
         publish('turn', 'did-turn-end', d);
+        turnWasSharedGuest = false;
       },
     },
   });
@@ -3898,6 +3903,7 @@ export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown
   return {
     handleEvent(ev) {
       if (disposed) return;
+      if (isSharedGuestTurnActive(sessionId)) turnWasSharedGuest = true;
       if (taskEventIndex.wantsToolEvent(ev.type)) {
         const owner = getGhostOwnerPushStamp();
         try { if (owner) taskEventIndex.publishTool(sessionId, ev, owner, getGhostSubscriptionGateway); }
@@ -4148,6 +4154,7 @@ export function runGhostAssistantReplyHook(
   text: string,
 ): void {
   const ownerStamp = getGhostOwnerPushStamp();
+  const sharedGuest = isSharedGuestTurnActive(sessionId);
   const isCurrent = () => isGhostOwnerStampCurrent(ownerStamp);
   void runAssistantReplyHook(
     {
@@ -4158,9 +4165,11 @@ export function runGhostAssistantReplyHook(
         isCurrent() && (await isGhostEligibleSession(sid)).outcome === 'eligible',
       screen: async (sid, t) => {
         if (!isCurrent()) return { action: 'allow' as const };
-        const result = await getGhostSubscriptionGateway().screenAssistantMessage(
-          { sessionId: sid, text: t },
-          ownerStamp,
+        const result = await withSharedGuestInput(sid, sharedGuest, () =>
+          getGhostSubscriptionGateway().screenAssistantMessage(
+            { sessionId: sid, text: t },
+            ownerStamp,
+          ),
         );
         return isCurrent() ? result : { action: 'allow' as const };
       },

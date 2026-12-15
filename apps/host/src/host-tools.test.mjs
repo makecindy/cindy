@@ -20,7 +20,8 @@ import { releaseFailure } from './agent/profile-hold.ts';
 import { createHostToolService } from './agent/host-tools.ts';
 import { createHostGroupEntry } from './agent/group-entry.ts';
 import { RequestNotSentError } from '../../desktop/src/main/serverApiClient.ts';
-import { isSharedGuestTurnActive, markSharedGuestSteer } from '../../desktop/src/main/maker-host/sharedGuestTurnRegistry.ts';
+import { isSharedGuestTurnActive, markSharedGuestSteer, withSharedGuestInput } from '../../desktop/src/main/maker-host/sharedGuestTurnRegistry.ts';
+import { createRuntimePluginInputHooks } from '../../desktop/src/main/maker-ipc/runtimePluginTaskBindings.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
@@ -997,6 +998,41 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
         assert.equal(body(await callFromWorker('host-queued-cleared', 'after runtime crash')).ok, true);
         assert.equal(writes.length, 9);
+
+        nodeGhost.manifest.subscribe = {
+          hooks: ['will-user-message'],
+          topics: ['tool-execution'],
+        };
+        nodeGhost.approvedSubscribe = {
+          hooks: ['will-user-message'],
+          topics: ['tool-execution'],
+        };
+        const hostInputHooks = createRuntimePluginInputHooks({
+          getStableSessionForTurnBoundary: () => null,
+          screenGhostUserMessage: async (sessionId, text) => {
+            const captured = isSharedGuestTurnActive(sessionId);
+            await Promise.resolve();
+            return withSharedGuestInput(sessionId, captured, () => hookGateway.screenUserMessage({ sessionId, text }));
+          },
+          rollbackAgentIslandUserPrompt: () => undefined,
+          revokeTrustedDesktopQueueOrigin: () => undefined,
+          broadcastGhostMessageBlocked: () => undefined,
+          broadcastGhostMessageRewritten: () => undefined,
+        });
+        const idleGuestUserHook = hostInputHooks.screenUserMessage(
+          'host-idle-guest-task',
+          'guest message before turn starts',
+          { clientId: 'host-guest-1', text: 'guest message before turn starts', createOpts: {}, sharedTaskAuthor: { memberId: 'guest-1' } },
+        );
+        while (deliveredHooks.length < 3) await new Promise(resolve => setTimeout(resolve, 1));
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        assert.equal(body(await callFromWorker('host-idle-guest-hook-denied', 'from idle guest will-user-message')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 9);
+        hookGateway.handleVerdict('tavern', { type: 'event-verdict', hookId: deliveredHooks[2].hookId, action: 'allow' });
+        await idleGuestUserHook;
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(body(await callFromWorker('host-idle-guest-hook-cleared', 'after idle guest hook')).ok, true);
+        assert.equal(writes.length, 10);
       } finally {
         nodeBroker.destroyAll();
         composedService.close();

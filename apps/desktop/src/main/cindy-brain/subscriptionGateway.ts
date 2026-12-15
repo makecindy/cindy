@@ -203,10 +203,11 @@ export class GhostSubscriptionGateway {
     topic: GhostSubscribeTopic,
     name: GhostDidEventName,
     data: GhostDidEventData,
+    sharedGuest = false,
   ): void {
     const pause = this.deps.hookDeliveryPauseSignal?.();
     if (pause?.aborted) return;
-    const sharedGuest = this.isGuestEventData(data);
+    const isGuest = sharedGuest || this.isGuestEventData(data);
     if (this.deps.listGhostsAsync) {
       const owner = this.captureOwnerScope();
       if (!this.ownerScopeUsable(owner)) return;
@@ -214,7 +215,7 @@ export class GhostSubscriptionGateway {
       const discovery = this.discovery ??= { owner, promise: this.deps.listGhostsAsync(), pause };
       void discovery.promise.then((ghosts) => {
         if (!this.ownerScopeUsable(owner) || pause?.aborted) return;
-        this.publishTo(ghosts, topic, name, data, undefined, sharedGuest);
+        this.publishTo(ghosts, topic, name, data, undefined, isGuest);
       }).catch(() => {
         this.deps.log?.warn('ghost notification discovery failed');
       }).finally(() => {
@@ -222,7 +223,7 @@ export class GhostSubscriptionGateway {
       });
       return;
     }
-    this.publishTo(this.deps.listGhosts(), topic, name, data, undefined, sharedGuest);
+    this.publishTo(this.deps.listGhosts(), topic, name, data, undefined, isGuest);
   }
 
   publishIndexed(
@@ -528,6 +529,7 @@ export class GhostSubscriptionGateway {
   ): Promise<GhostScreenResult> {
     const ownerScope = this.captureOwnerScope();
     if (!this.ownerScopeUsable(ownerScope)) return { action: 'allow' };
+    const sharedGuest = isSharedGuestTurnActive(input.sessionId);
     let context: MessageHookContext | Promise<MessageHookContext> | undefined =
       userHookContext.getStore();
     let currentText = input.text;
@@ -546,7 +548,7 @@ export class GhostSubscriptionGateway {
       const verdict = await this.askOne(ghost, e, 'will-user-message', {
         sessionId: input.sessionId,
         text: currentText,
-      }, context, ownerStamp, ownerScope, pause);
+      }, context, ownerStamp, ownerScope, pause, sharedGuest);
       if (!this.ownerScopeUsable(ownerScope)) return { action: 'allow' };
       if (verdict?.action === 'block') {
         const reason = (verdict.reason ?? '').slice(0, BLOCK_REASON_MAX_CHARS);
@@ -580,6 +582,7 @@ export class GhostSubscriptionGateway {
   ): Promise<GhostAssistantScreenResult> {
     const ownerScope = this.captureOwnerScope();
     if (!this.ownerScopeUsable(ownerScope)) return { action: 'allow' };
+    const sharedGuest = isSharedGuestTurnActive(input.sessionId);
     let context: MessageHookContext | Promise<MessageHookContext> | undefined =
       assistantHookContext.getStore();
     let currentText = input.text;
@@ -603,7 +606,7 @@ export class GhostSubscriptionGateway {
       const verdict = await this.askOne(ghost, e, 'will-assistant-message', {
         sessionId: input.sessionId,
         text: currentText,
-      }, context, ownerStamp, ownerScope, pause);
+      }, context, ownerStamp, ownerScope, pause, sharedGuest);
       if (!this.ownerScopeUsable(ownerScope)) return { action: 'allow' };
       if (verdict?.action === 'rewrite' && typeof verdict.text === 'string') {
         const next = verdict.text.slice(0, GHOST_HOOK_REWRITE_MAX_CHARS).trim();
@@ -886,6 +889,7 @@ export class GhostSubscriptionGateway {
     ownerStamp?: unknown,
     ownerScope?: unknown,
     pause?: AbortSignal,
+    inheritedSharedGuest = false,
   ): Promise<HookVerdict | null> {
     if (pause?.aborted) return null;
     const ghostId = installedGhostStoragePart(ghost);
@@ -894,7 +898,7 @@ export class GhostSubscriptionGateway {
       hookName === 'will-assistant-message' ? GHOST_ASSISTANT_HOOK_TIMEOUT_MS : GHOST_HOOK_TIMEOUT_MS;
 
     const sessionId = typeof input.sessionId === 'string' ? input.sessionId : undefined;
-    const sharedGuest = sessionId ? isSharedGuestTurnActive(sessionId) : false;
+    const sharedGuest = inheritedSharedGuest || (sessionId ? isSharedGuestTurnActive(sessionId) : false);
     const initialOwnerScope = ownerScope ?? this.captureOwnerScope();
     let resolveVerdict!: (v: HookVerdict | null) => void;
     const verdictPromise = new Promise<HookVerdict | null>((resolve) => {

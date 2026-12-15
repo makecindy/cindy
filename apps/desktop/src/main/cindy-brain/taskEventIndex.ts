@@ -76,7 +76,9 @@ export class GhostTaskEventIndex {
     const subscribed = this.topics.get(topic);
     if (!subscribed?.length) return;
     const ghosts = pendingRecipients ?? subscribed;
-    const isSharedGuest = sharedGuest || isSharedGuestTurnActive(event.sessionId);
+    const isSharedGuest = sharedGuest
+      || isSharedGuestTurnActive(event.sessionId)
+      || (event.kind === 'message' && Boolean((event.message.agentMeta as { sharedTaskAuthor?: unknown } | undefined)?.sharedTaskAuthor));
     let data: GhostTaskEventData;
     if (event.kind === 'message') {
       const msg = event.message;

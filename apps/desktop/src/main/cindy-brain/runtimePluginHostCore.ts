@@ -11,6 +11,7 @@ import * as localDbSchema from '../localDb/schema.js';
 import type { Logger } from '../logger.js';
 import type { GhostToolApprovalResolver } from '../maker-host/mcp-tool-approval-policy.js';
 import { readRuntimePluginSettings, readTaskRuntimePluginSettings, setRuntimePluginDefaults } from '../maker-host/runtime-plugin-settings.js';
+import { isSharedGuestTurnActive, withSharedGuestInput } from '../maker-host/sharedGuestTurnRegistry.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isGhostCardModelRouteAvailable } from './ghostModelPicker.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
@@ -186,6 +187,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     text: string,
   ): Promise<GhostScreenResult> {
     const ownerStamp = getGhostOwnerPushStamp();
+    const sharedGuest = isSharedGuestTurnActive(sessionId);
     try {
       const hasHookGhost = availableGhosts().some(
         (g) => g.enabled && g.manifest.subscribe?.hooks?.includes('will-user-message'),
@@ -193,9 +195,11 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
       if (!hasHookGhost) return { action: 'allow' };
       if ((await isGhostEligibleSession(sessionId)).outcome !== 'eligible')
         return { action: 'allow' };
-      const result = await getGhostSubscriptionGateway().screenUserMessage(
-        { sessionId, text },
-        ownerStamp,
+      const result = await withSharedGuestInput(sessionId, sharedGuest, () =>
+        getGhostSubscriptionGateway().screenUserMessage(
+          { sessionId, text },
+          ownerStamp,
+        ),
       );
       return isGhostOwnerStampCurrent(ownerStamp) ? result : { action: 'allow' };
     } catch (err) {

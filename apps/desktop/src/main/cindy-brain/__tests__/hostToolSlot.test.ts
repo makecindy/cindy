@@ -43,7 +43,9 @@ import { GhostRuntime, type SandboxHandle } from '../runtime/GhostRuntime.js';
 import { GhostPipeDispatcher } from '../pipeDispatcher.js';
 import { GhostNodeRuntimeBroker, type NodeWorkerProcess } from '../nodeRuntimeBroker.js';
 import { GhostSubscriptionGateway } from '../subscriptionGateway.js';
-import { isSharedGuestTurnActive, markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry.js';
+import { GhostTaskEventIndex } from '../taskEventIndex.js';
+import { createRuntimePluginInputHooks } from '../../maker-ipc/runtimePluginTaskBindings.js';
+import { isSharedGuestTurnActive, markSharedGuestSteer, wasSharedGuestTurn, withSharedGuestInput, withSharedGuestTurn } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { GhostSessionActivityTracker } from '../ghostSessionActivity.js';
 import { GhostErrandSlot } from '../errandSlot.js';
 import { isValidPluginInstallRelId, pluginInstallStoragePart } from '../../../shared/pluginIdentity.js';
@@ -1016,6 +1018,260 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(payload(await invokeWorkerHostTool('req-after-crash-and-rpc', 'after runtime crash and rpc settle'))).toMatchObject({ ok: true, group_id: ROOM_ID });
     expect(posted).toHaveLength(8);
+  } finally {
+    broker.destroyAll();
+  }
+});
+
+it('preserves shared-guest provenance across pre-dispatch user hooks, pre-turn control points, post-turn assistant hooks, and tagged task events', async () => {
+  const f = fixture();
+  f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
+  f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
+  f.ghost.manifest.subscribe = {
+    hooks: ['will-user-message', 'will-assistant-message', 'will-start-turn', 'will-compose-context'],
+    topics: ['message', 'turn'],
+  };
+  f.ghost.approvedControlPoints = ['will-start-turn', 'will-compose-context'];
+  f.ghost.approvedTaskEvents = ['message'];
+  f.ghost.manifest.node = { entry: 'worker.js', rpc: true };
+  f.ghost.dir = tempDir('ghost-pre-dispatch-guest-');
+  writeFileSync(join(f.ghost.dir, 'worker.js'), '', 'utf8');
+
+  const ROOM_ID = '20000000-0000-4000-8000-000000000001';
+  const posted: string[] = [];
+  const deliveredEvents: Array<Record<string, unknown>> = [];
+  const gateway = new GhostSubscriptionGateway({
+    listGhosts: () => [f.ghost],
+    findGhostForDelivery: () => f.ghost,
+    isRunning: () => true,
+    wake: async () => undefined,
+    sendToGhost: (_id, event) => { deliveredEvents.push(event as unknown as Record<string, unknown>); },
+    now: () => 10_000,
+    resolveMessageHookContext: () => ({}),
+  });
+  const dispatcher = new GhostPipeDispatcher({
+    isRunning: () => true,
+    wake: async () => undefined,
+    sendToGhost: () => true,
+  });
+  const worker = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    pid: 4242,
+    killed: false,
+    kill: () => { worker.killed = true; return true; },
+  });
+  const rpcInbox: Array<{ id: string }> = [];
+  let buf = '';
+  worker.stdin.on('data', chunk => {
+    buf += chunk.toString();
+    const lines = buf.split('\n');
+    buf = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line) as { id?: string; method?: string };
+      if (msg.id && msg.method) rpcInbox.push({ id: msg.id });
+    }
+  });
+  const replyRpc = (id: string, result: unknown) => {
+    worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`);
+  };
+  let broker!: GhostNodeRuntimeBroker;
+  const lookup = composePendingGhostCallLookup(
+    dispatcher,
+    { hasPendingSharedGuestRpcFor: id => broker.hasPendingSharedGuestRpcFor(id) },
+    gateway,
+  );
+  broker = new GhostNodeRuntimeBroker({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    isSharedGuestCall: (ghostId, callId) => isPluginHostToolSharedGuestCaller(ghostId, callId, lookup, isSharedGuestTurnActive),
+    spawnProcess: () => {
+      queueMicrotask(() => worker.emit('spawn'));
+      return worker as unknown as NodeWorkerProcess;
+    },
+    spawnChildProcess: () => worker as unknown as NodeWorkerProcess,
+  });
+
+  const SELF_ID = '10000000-0000-4000-8000-000000000001';
+  const room = {
+    id: ROOM_ID,
+    name: 'Ops',
+    topic: 'Sync',
+    description: 'Group room',
+    kind: 'group',
+    state: 'joined',
+    archived: false,
+    response_mode: 'mentioned',
+    speaking_mode: 'auto',
+    updated_at: '2026-12-15T12:00:00Z',
+  };
+  const member = { id: SELF_ID, kind: 'human', name: 'Owner', displayName: 'Owner', role: 'owner', state: 'joined' };
+  const groupTools = createChatServerAgentTools({
+    ensureReady: async () => undefined,
+    selfId: () => SELF_ID,
+    supportsMessageSearch: () => true,
+    caps: () => ({ independentReplies: true, supportsMemberMentionAll: true, supportsMentionAudiences: true, supportsPersonalMentionHistory: true }),
+    api: async (route) => (route.startsWith('/conversations?') ? [room] : []) as never,
+    postMessage: async (_roomId, body, _actorId, guard) => {
+      await guard?.prepare?.();
+      guard?.check?.();
+      posted.push(body.content);
+      return { id: `30000000-0000-4000-8000-0000000000${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
+    },
+    postReaction: async () => ({ ok: true } as never),
+    changed: () => undefined,
+    recentSnapshot: async () => ({ room, members: [member], cursor: '10', messages: [] } as never),
+    quoteSnapshot: async () => ({} as never),
+    projection: { memberName: m => m.displayName || m.name, shownMessages: msgs => msgs, isAssistant: m => m.kind === 'assistant' },
+    ensureAssistantSessionsReady: async () => undefined,
+  });
+  const groupChat = createGroupChatToolCallbacks({
+    getService: () => groupTools,
+    withAccountDataAccess: async (_sessionId, op) => {
+      const plugin = getPluginHostToolCaller();
+      const assertCurrent = async () => { plugin?.assertCurrent(); };
+      await assertCurrent();
+      const outcome = await op(assertCurrent);
+      await assertCurrent();
+      return outcome;
+    },
+    isSharedGuestCaller: () => {
+      const plugin = getPluginHostToolCaller();
+      if (!plugin) return false;
+      if (plugin.sharedGuest) return true;
+      return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, lookup, isSharedGuestTurnActive);
+    },
+  });
+  const ports: PluginHostToolPorts = {
+    ...f.ports,
+    isSharedGuestCaller: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    createRuntime: (_server, caller) => {
+      const server = createXdtHelperMcpServer({
+        groupChat,
+        authorizeCall: authorizePluginHostToolCall,
+      }, { agentKind: 'codex', workingDir: '', hostCaller: caller });
+      return { ...server.hostTools, close: () => server.close() };
+    },
+  };
+  const sendGroup = (text: string) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request',
+    server: 'cindy_helper',
+    tool: 'send_group_message',
+    args: { group_id: ROOM_ID, text },
+  }, () => true, ports);
+
+  const inputHooks = createRuntimePluginInputHooks({
+    getStableSessionForTurnBoundary: () => null,
+    screenGhostUserMessage: async (sessionId, text) => {
+      const captured = isSharedGuestTurnActive(sessionId);
+      await Promise.resolve();
+      return withSharedGuestInput(sessionId, captured, () => gateway.screenUserMessage({ sessionId, text }));
+    },
+    rollbackAgentIslandUserPrompt: () => undefined,
+    revokeTrustedDesktopQueueOrigin: () => undefined,
+    broadcastGhostMessageBlocked: () => undefined,
+    broadcastGhostMessageRewritten: () => undefined,
+  });
+
+  try {
+    expect(isSharedGuestTurnActive('idle-guest-task')).toBe(false);
+    const guestScreenPromise = inputHooks.screenUserMessage(
+      'idle-guest-task',
+      'guest prompt before turn starts',
+      {
+        clientId: 'c-guest-1',
+        text: 'guest prompt before turn starts',
+        createOpts: {},
+        sharedTaskAuthor: { memberId: 'guest-1' },
+      } as unknown as AgentInputQueuedMessage,
+    );
+    await vi.waitFor(() => expect(deliveredEvents).toHaveLength(1));
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    expect(code(await sendGroup('from idle will-user-message'))).toBe('PERMISSION_DENIED');
+    const hookRpc = broker.handleRequest('dashboard', { type: 'node-request', method: 'from_user_hook', params: {} });
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(1));
+    gateway.handleVerdict('dashboard', { type: 'event-verdict', hookId: String(deliveredEvents[0]!.hookId), action: 'allow' });
+    await expect(guestScreenPromise).resolves.toEqual({ action: 'allow' });
+    expect(code(await sendGroup('from rpc started during idle will-user-message'))).toBe('PERMISSION_DENIED');
+    replyRpc(rpcInbox[0]!.id, { ok: true });
+    await expect(hookRpc).resolves.toMatchObject({ ok: true });
+    expect(posted).toHaveLength(0);
+
+    const ownerScreenPromise = inputHooks.screenUserMessage(
+      'idle-owner-task',
+      'owner prompt',
+      { clientId: 'c-owner-1', text: 'owner prompt', createOpts: {} } as unknown as AgentInputQueuedMessage,
+    );
+    await vi.waitFor(() => expect(deliveredEvents).toHaveLength(2));
+    expect(payload(await sendGroup('from owner will-user-message'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    gateway.handleVerdict('dashboard', { type: 'event-verdict', hookId: String(deliveredEvents[1]!.hookId), action: 'allow' });
+    await expect(ownerScreenPromise).resolves.toEqual({ action: 'allow' });
+    expect(posted).toHaveLength(1);
+
+    const startTurnPromise = withSharedGuestInput('idle-guest-control', true, () =>
+      gateway.screenControlPoint(
+        'will-start-turn',
+        { sessionId: 'idle-guest-control', route: { agentKind: 'pi', providerId: 'xd', model: 'm' }, text: 'hi' },
+        { pluginId: 'dashboard', onFailure: 'allow' },
+        1_000,
+      ),
+    );
+    await vi.waitFor(() => expect(deliveredEvents).toHaveLength(3));
+    expect(code(await sendGroup('from pre-turn will-start-turn'))).toBe('PERMISSION_DENIED');
+    gateway.handleVerdict('dashboard', { type: 'event-verdict', hookId: String(deliveredEvents[2]!.hookId), action: 'allow' });
+    await startTurnPromise;
+
+    let generation = 1;
+    let terminal: { generation: number; kind: 'none' | 'done' } = { generation: 0, kind: 'none' };
+    const listeners = new Set<(event: unknown) => void>();
+    const endedGuestSession = {
+      id: 'ended-guest-assistant-hook',
+      instanceId: 'inst-ended-guest',
+      getStatus: () => 'active' as const,
+      getTurnGeneration: () => generation,
+      getObservedCurrentTurnTerminal: () => terminal,
+      onEvent: (listener: (event: unknown) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    };
+    await withSharedGuestTurn(endedGuestSession as never, async (opts) => {
+      await opts.afterTurnReserved?.();
+      return { accepted: true } as never;
+    })({});
+    terminal = { generation, kind: 'done' };
+    for (const listener of [...listeners]) {
+      listener({ type: 'done', source: 'claude-code', sessionInstanceId: 'inst-ended-guest', sessionTurnGeneration: generation, data: {} });
+    }
+    expect(isSharedGuestTurnActive('ended-guest-assistant-hook')).toBe(false);
+    expect(wasSharedGuestTurn(endedGuestSession as never, generation)).toBe(true);
+    const assistantHookPromise = withSharedGuestInput(
+      'ended-guest-assistant-hook',
+      wasSharedGuestTurn(endedGuestSession as never, generation),
+      () => gateway.screenAssistantMessage({ sessionId: 'ended-guest-assistant-hook', text: 'reply' }),
+    );
+    await vi.waitFor(() => expect(deliveredEvents).toHaveLength(4));
+    expect(code(await sendGroup('from post-turn will-assistant-message'))).toBe('PERMISSION_DENIED');
+    gateway.handleVerdict('dashboard', { type: 'event-verdict', hookId: String(deliveredEvents[3]!.hookId), action: 'allow' });
+    await assistantHookPromise;
+
+    const ownerStamp = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+    const eventIndex = new GhostTaskEventIndex();
+    eventIndex.replace([f.ghost], ownerStamp);
+    eventIndex.publish({
+      kind: 'message',
+      sessionId: 'idle-guest-message-event',
+      message: {
+        id: 'msg-guest-1',
+        rowid: 10,
+        role: 'user',
+        content: 'hello',
+        createdAt: '2026-12-15T12:00:00Z',
+        agentMeta: { sharedTaskAuthor: { memberId: 'guest-1' } },
+      } as never,
+    }, ownerStamp, () => gateway);
+    expect(code(await sendGroup('from guest did-message-created'))).toBe('PERMISSION_DENIED');
+    gateway.onRuntimeState('dashboard', 'crashed');
+    expect(payload(await sendGroup('after runtime exit'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(2);
   } finally {
     broker.destroyAll();
   }

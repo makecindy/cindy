@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   isTerminalAgentErrorEvent,
   type AgentEvent,
@@ -135,23 +136,52 @@ export function createSharedGuestTurnRegistry() {
     }
   }
 
-  function continuation(session: SharedGuestTurnSession, endedGeneration: number): (() => void) | undefined {
+  function wasGuestTurn(session: SharedGuestTurnSession, endedGeneration?: number): boolean {
     const active = turns.get(session.id);
-    const wasGuest = (active?.session === session && active.generation === endedGeneration)
-      || endedTurns.get(session) === endedGeneration;
-    if (!wasGuest) return undefined;
+    if (active?.session === session && (endedGeneration === undefined || active.generation === endedGeneration)) {
+      return true;
+    }
+    const ended = endedTurns.get(session);
+    return ended !== undefined && (endedGeneration === undefined || ended === endedGeneration);
+  }
+
+  function continuation(session: SharedGuestTurnSession, endedGeneration: number): (() => void) | undefined {
+    if (!wasGuestTurn(session, endedGeneration)) return undefined;
     return () => {
       mark(session);
     };
   }
 
-  return { isActive, mark, track, continuation };
+  return { isActive, wasGuestTurn, mark, track, continuation };
 }
 
 const guestTurns = createSharedGuestTurnRegistry();
+const sharedGuestInputSessions = new AsyncLocalStorage<ReadonlySet<string>>();
 
 export function isSharedGuestTurnActive(sessionId: string | undefined): boolean {
+  if (!sessionId) return false;
+  if (sharedGuestInputSessions.getStore()?.has(sessionId)) return true;
   return guestTurns.isActive(sessionId);
+}
+
+export function withSharedGuestInput<T>(
+  sessionId: string | undefined,
+  active: boolean,
+  run: () => T,
+): T {
+  if (!active || !sessionId) return run();
+  const current = sharedGuestInputSessions.getStore();
+  if (current?.has(sessionId)) return run();
+  const next = new Set(current);
+  next.add(sessionId);
+  return sharedGuestInputSessions.run(next, run);
+}
+
+export function wasSharedGuestTurn(
+  session: SharedGuestTurnSession,
+  endedGeneration?: number,
+): boolean {
+  return guestTurns.wasGuestTurn(session, endedGeneration);
 }
 
 export function withSharedGuestTurn(session: SharedGuestTurnSession, send: SharedGuestTurnSend): SharedGuestTurnSend {
