@@ -85,7 +85,14 @@ export async function hydrateRemoteDmThreadSession(
   remoteProjectsStore.markCompanionSessionOrigin(deviceId, threadSessionId);
   const resolvedName = currentMirror?.deviceLinkDeviceName ?? deviceName ?? remoteProjectsStore.getDeviceName?.(deviceId) ?? '';
   const merged = readIsCurrent ? isReadCurrent.mergeActivity(session) : session;
-  if (readIsCurrent) remoteProjectsStore.mergeDeviceSessions(deviceId, resolvedName, [merged]);
+  if (readIsCurrent) {
+    remoteProjectsStore.mergeDeviceSessions(
+      deviceId,
+      resolvedName,
+      [merged],
+      merged.status === 'archived' ? 'archived' : 'active',
+    );
+  }
   return { ...merged, id: threadSessionId, deviceLinkDeviceId: deviceId, ...(resolvedName ? { deviceLinkDeviceName: resolvedName } : {}) };
 }
 

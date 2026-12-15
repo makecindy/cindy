@@ -370,4 +370,22 @@ describe('remote companion DM threads', () => {
     expect(remoteProjectsStore.getSessionDeviceId('remote-thread-existing')).toBeUndefined();
     expect(remoteProjectsStore.getDeviceSessions('home-mac').some(row => row.id === 'remote-thread-existing')).toBe(false);
   });
+
+  it('preserves archived status in remoteProjectsStore when hydrating an archived remote topic session', async () => {
+    const baseInvoke = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) => {
+      if (channel === 'local-db:sessions:get' && args[0] === 'remote-thread-archived') {
+        return { ...makeSession('remote-thread-archived', 'Archived topic'), status: 'archived' as const };
+      }
+      return baseInvoke(device, channel, args);
+    });
+
+    remoteProjectsStore.mergeDeviceSessions('home-mac', 'Home Mac', [
+      makeSession('remote-thread-archived', 'Archived topic'),
+    ]);
+    const snapshot = await hydrateRemoteDmThreadSession('home-mac', 'Home Mac', 'remote-thread-archived');
+    expect(snapshot?.status).toBe('archived');
+    const mirrored = remoteProjectsStore.getDeviceSessions('home-mac').find(row => row.id === 'remote-thread-archived');
+    expect(mirrored?.status).toBe('archived');
+  });
 });
