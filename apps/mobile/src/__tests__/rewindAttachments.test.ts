@@ -4,8 +4,10 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { subscribeRemoteComposerDraftChanged } from '@/device-link/DeviceLinkContext';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { buildMobileUploadedAttachment } from '@/session/attachments';
 import { hasSyncedComposerDraft, resetSyncedComposerDraftStoreForTest } from '@/session/syncedComposerDraftStore';
 import {
   resetUseSyncedComposerDraftForTest, useSyncedComposerDraft, type UseSyncedComposerDraftResult,
@@ -33,7 +35,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     removeItem: async (key: string) => { disk.delete(key); },
   },
 }));
-vi.mock('@/device-link/DeviceLinkContext', () => ({ subscribeRemoteComposerDraftChanged: () => () => {} }));
+vi.mock('@/device-link/DeviceLinkContext', () => ({ subscribeRemoteComposerDraftChanged: vi.fn(() => () => {}) }));
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: () => null }));
 
@@ -257,6 +259,43 @@ describe('reopening a rewound draft', () => {
     leave();
     expect(await hasSyncedComposerDraft('s1', 'host')).toBe(false);
   });
+
+  it.each(['offline', 'online', 'addAttachment', 'setText'] as const)(
+    'keeps rewound attachments ahead of a later upload on reload or push (%s)', async delivery => {
+      let h = await open('host', 's1', true);
+      await h.preview({ text: '', images: [image, inline], files: [file] });
+      await h.confirm();
+      const upload = buildMobileUploadedAttachment({
+        ossKey: 'uploads/new.png', name: 'new.png', size: 123, sha256: 'a'.repeat(64),
+      })!;
+      const { id, name, mimeType, size, ext } = upload;
+      const mediaUrl = 'cindy-media://blobs/' + upload.sha256 + '.png';
+      const attachment = { id, name, mimeType, size, ext, category: 'image' as const, mediaUrl, addedAt: 2 };
+      const draft = { sessionKey: 's1', text: '', attachments: [attachment], revision: 5, updatedAt: 2 };
+      invoke.mockResolvedValueOnce({ applied: true, revision: 5, draft, attachment });
+      h.b.attachmentsRef.current = [...h.b.attachmentsRef.current, upload];
+      await act(async () => {
+        h.b.syncedComposerDraftRef.current!.syncUploadedAttachment(upload);
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(invoke).toHaveBeenLastCalledWith('host', 'maker:composer-draft:mutate', [
+        expect.objectContaining({ op: 'addAttachment', attachment: expect.objectContaining({ id }) }),
+      ]);
+      if (delivery === 'offline' || delivery === 'online') {
+        leave();
+        if (delivery === 'online') invoke.mockResolvedValueOnce({ sessionKey: 's1', revision: 5, draft });
+        h = await open('host', 's1', delivery === 'online');
+      } else {
+        const push = vi.mocked(subscribeRemoteComposerDraftChanged).mock.lastCall![0];
+        act(() => push('host', { sessionKey: 's1', revision: 5, updatedAt: 2, op: delivery, draft }));
+      }
+      const sent = await h.resend();
+      expect(sent.files).toMatchObject([{ url: image.url }, inline, file, { id, url: mediaUrl }]);
+      const images = [image, inline, { url: mediaUrl, originalName: name, mimeType }];
+      expect(JSON.parse(sent.persistedContent).images).toEqual(images);
+      expect(sent.chatMessage.images).toEqual(images);
+    },
+  );
 
   it('retains local references when the host confirms just the text', async () => {
     const h = await open('host', 's1', true);

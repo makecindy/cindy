@@ -18,6 +18,7 @@ import {
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import { subscribeRemoteComposerDraftChanged } from '@/device-link/DeviceLinkContext';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { isRewindAttachmentId } from '@/session/rewindAttachmentSource';
 import {
   clearPendingRemoteDraftAttachmentRemoval,
   clearPendingRemoteDraftClear,
@@ -419,24 +420,23 @@ export function useSyncedComposerDraft(
   }, [noteClearedAt]);
 
   const mergeAttachmentsWithLocal = useCallback(
-    (incoming: readonly ComposerDraftAttachment[]): RemoteSerializedAttachment[] => {
+    (incoming: readonly ComposerDraftAttachment[], restored?: readonly RemoteSerializedAttachment[]) => {
       const pendingRemoved = pendingRemovedIdsRef.current;
       const visibleIncoming = pendingRemoved.size
         ? incoming.filter((item) => !pendingRemoved.has(item.id))
         : incoming;
-      const incomingMobile = visibleIncoming.map(composerDraftAttachmentToMobile);
-      const incomingIds = new Set(incomingMobile.map((item) => item.id));
-      const knownSyncedIds = syncedAttachmentIdsRef.current;
-      const current = optionsRef.current.getCurrentAttachments();
-      const localOnly = current.filter((item) => {
-        if (incomingIds.has(item.id)) return false;
-        if (knownSyncedIds.has(item.id)) return false;
-        if (pendingRemoved.has(item.id)) return false;
-        return true;
-      });
+      const merged = visibleIncoming.map(composerDraftAttachmentToMobile);
+      const incomingIds = new Set(merged.map((item) => item.id));
+      const current = restored?.length ? restored : optionsRef.current.getCurrentAttachments();
+      const rewound: RemoteSerializedAttachment[] = [];
+      for (const item of current) {
+        if (incomingIds.has(item.id) || syncedAttachmentIdsRef.current.has(item.id) || pendingRemoved.has(item.id)) continue;
+        if (isRewindAttachmentId(item.id)) rewound.push(item);
+        else merged.push(item);
+      }
       syncedAttachmentIdsRef.current = incomingIds;
       cachedHostAttachmentsRef.current = visibleIncoming.map((item) => ({ ...item }));
-      return [...incomingMobile, ...localOnly];
+      return rewound.length ? [...rewound, ...merged] : merged;
     },
     [],
   );
@@ -1574,8 +1574,8 @@ export function useSyncedComposerDraft(
         return;
       }
       const currentText = optionsRef.current.getCurrentText();
-      const restored = cached.rewindAttachments ?? [];
-      if (restored.length && (optionsRef.current.hasPendingAttachmentInput?.()
+      const restored = cached.rewindAttachments;
+      if (restored?.length && (optionsRef.current.hasPendingAttachmentInput?.()
         || optionsRef.current.getCurrentAttachments().length
         || (currentText && currentText !== cached.text))) return;
       applyingRemoteRef.current = true;
@@ -1583,9 +1583,8 @@ export function useSyncedComposerDraft(
         if (!currentText.trim() && cached.text.trim().length > 0) {
           optionsRef.current.onApplyRemoteText(cached.text);
         }
-        if (cached.attachments.length > 0 || restored.length > 0) {
-          const merged = mergeAttachmentsWithLocal(cached.attachments);
-          optionsRef.current.onApplyRemoteAttachments([...restored, ...merged]);
+        if (cached.attachments.length > 0 || restored?.length) {
+          optionsRef.current.onApplyRemoteAttachments(mergeAttachmentsWithLocal(cached.attachments, restored));
         }
       } finally {
         applyingRemoteRef.current = false;
