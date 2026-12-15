@@ -911,7 +911,8 @@ describe('Bot named worker transactions', () => {
         target_session_id TEXT,
         skip_log_session_id TEXT,
         status TEXT NOT NULL,
-        updated_at INTEGER NOT NULL
+        updated_at INTEGER NOT NULL,
+        schedule_revision INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE im_bindings (
         channel TEXT NOT NULL,
@@ -921,6 +922,16 @@ describe('Bot named worker transactions', () => {
         target_session_id TEXT NOT NULL,
         attached_at INTEGER NOT NULL,
         PRIMARY KEY (channel, bot_context_id, user_id, scope_key)
+      );
+      CREATE TABLE im_notification_origins (
+        channel TEXT NOT NULL,
+        bot_context_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (channel, bot_context_id, user_id, message_id)
       );
       CREATE TABLE bot_delegations (
         id TEXT PRIMARY KEY,
@@ -966,6 +977,10 @@ describe('Bot named worker transactions', () => {
 
     db.prepare(`INSERT INTO im_bindings (channel, bot_context_id, user_id, scope_key, target_session_id, attached_at)
       VALUES ('feishu', 'app-1', 'ou_1', '', 'mig-s1', 2)`).run();
+
+    db.prepare(`INSERT INTO im_notification_origins (channel, bot_context_id, user_id, message_id, chat_id, session_id, created_at)
+      VALUES ('feishu', 'app-1', 'ou_1', 'om_notif_1', 'oc_chat_1', 'mig-s1', 2),
+             ('feishu', 'app-1', 'ou_1', 'om_notif_other', 'oc_chat_1', 'unrelated-session', 2)`).run();
 
     db.prepare(`INSERT INTO bot_delegations (id, requesting_bot_id, target_bot_id, parent_session_id, child_session_id, status)
       VALUES ('del-run', 'mig-bot', 'helper-bot', 'mig-s1', 'child-1', 'running'),
@@ -1025,12 +1040,18 @@ describe('Bot named worker transactions', () => {
       status: 'archived',
     });
 
-    expect(db.prepare('SELECT id, target_session_id, skip_log_session_id FROM schedules ORDER BY id').all()).toEqual([
-      { id: 'sched-active', target_session_id: 'mig-s2', skip_log_session_id: 'mig-s2' },
-      { id: 'sched-expired', target_session_id: 'mig-s1', skip_log_session_id: 'mig-s1' },
-      { id: 'sched-paused', target_session_id: 'mig-s2', skip_log_session_id: null },
+    expect(db.prepare('SELECT id, target_session_id, skip_log_session_id, schedule_revision FROM schedules ORDER BY id').all()).toEqual([
+      { id: 'sched-active', target_session_id: 'mig-s2', skip_log_session_id: 'mig-s2', schedule_revision: 1 },
+      { id: 'sched-expired', target_session_id: 'mig-s1', skip_log_session_id: 'mig-s1', schedule_revision: 0 },
+      { id: 'sched-paused', target_session_id: 'mig-s2', skip_log_session_id: null, schedule_revision: 1 },
     ]);
     expect(db.prepare('SELECT target_session_id FROM im_bindings').pluck().get()).toBe('mig-s2');
+    expect(
+      db.prepare('SELECT message_id, session_id FROM im_notification_origins ORDER BY message_id').all(),
+    ).toEqual([
+      { message_id: 'om_notif_1', session_id: 'mig-s2' },
+      { message_id: 'om_notif_other', session_id: 'unrelated-session' },
+    ]);
     expect(db.prepare('SELECT id, parent_session_id FROM bot_delegations ORDER BY id').all()).toEqual([
       { id: 'del-done', parent_session_id: 'mig-s1' },
       { id: 'del-run', parent_session_id: 'mig-s2' },

@@ -1134,6 +1134,7 @@ import {
   setGoalStopObserver,
   setGoalAskAnswerObserver,
   withSendToSessionLock,
+  hasPendingBotCanonicalRotationInput,
   pendingRequestForAlert,
   tryGetBotGroupChatService,
 } from './maker-ipc/register.js';
@@ -11770,6 +11771,7 @@ function startReadyWorktreeMaintenance(): void {
       },
       rotate: input => createBotCanonicalSession(input, undefined, { allowMissingModel: true }),
       hasDraft: async id => (await getDesktopComposerDraft(id)).draft !== null,
+      hasPendingInput: id => hasPendingBotCanonicalRotationInput(id),
       log: dbClientLog,
     };
   }, { log: dbClientLog });

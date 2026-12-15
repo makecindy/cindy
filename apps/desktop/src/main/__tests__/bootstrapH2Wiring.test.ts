@@ -259,17 +259,21 @@ it('prevents client worktree and bot session maintenance even when ready', async
   expect(embedded.startWorktreeRecycleMaintenance).toHaveBeenCalledOnce();
 });
 
-it('checks the current desktop composer draft before rotating a companion session', async () => {
+it('checks the current desktop composer draft and pending input before rotating a companion session', async () => {
   const getDesktopComposerDraft = vi.fn(async (id: string) => ({
     draft: id === 'with-draft' ? { text: 'unsent' } : null,
   }));
-  const embedded = fixture(false, { getDesktopComposerDraft });
+  const hasPendingBotCanonicalRotationInput = vi.fn(async (id: string) => id === 'with-queued');
+  const embedded = fixture(false, { getDesktopComposerDraft, hasPendingBotCanonicalRotationInput });
   embedded.api.startReadyWorktreeMaintenance();
   const [readPorts] = embedded.startBotCanonicalRotationMaintenance.mock.calls[0];
-  const hasDraft = readPorts()!.hasDraft!;
-  await expect(hasDraft('with-draft')).resolves.toBe(true);
-  await expect(hasDraft('without-draft')).resolves.toBe(false);
+  const ports = readPorts()!;
+  await expect(ports.hasDraft!('with-draft')).resolves.toBe(true);
+  await expect(ports.hasDraft!('without-draft')).resolves.toBe(false);
+  await expect(ports.hasPendingInput!('with-queued')).resolves.toBe(true);
+  await expect(ports.hasPendingInput!('idle')).resolves.toBe(false);
   expect(getDesktopComposerDraft.mock.calls).toEqual([['with-draft'], ['without-draft']]);
+  expect(hasPendingBotCanonicalRotationInput.mock.calls).toEqual([['with-queued'], ['idle']]);
 });
 
 it.each(['navigation', 'account', 'occupied', 'replaced'])('recovers the interrupted task move using only original entries: %s', async scenario => {

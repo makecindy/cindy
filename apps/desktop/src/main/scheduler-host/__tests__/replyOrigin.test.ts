@@ -256,4 +256,188 @@ describe('scheduled reply provenance', () => {
     });
     expect(await h.store.read('schedule-A', 'task-A')).toEqual({ sessionId: 'task-A', clientId: 'client-A' });
   });
+
+  it('stages, commits, and supports crash-window reads across canonical rotation', async () => {
+    const h = fixture();
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request: { sessionId: 'old', clientId: 'origin-1' } }, async () => {
+      await (await h.store.prepare('sched-1', 'old'))();
+    });
+    await withScheduleReplyOrigin({ targetSessionId: 'old' }, async () => {
+      await (await h.store.prepare('sched-local', 'old'))();
+    });
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request: { sessionId: 'old', clientId: 'origin-2' } }, async () => {
+      await (await h.store.prepare('sched-untouched', 'old'))();
+    });
+
+    const prepared = await h.store.prepareRotation(['sched-1', 'sched-local', 'sched-untouched', 'sched-legacy'], 'old', 'next');
+    expect(prepared.entries).toHaveLength(3);
+    expect(await h.store.read('sched-1', 'old')).toEqual({ sessionId: 'old', clientId: 'origin-1' });
+    expect(await h.store.read('sched-1', 'next')).toEqual({ sessionId: 'next', clientId: 'origin-1' });
+    expect(await h.store.read('sched-local', 'next')).toBeNull();
+    await expect(h.store.read('sched-1', 'other')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+
+    const tampered = JSON.parse(h.records.get('sched-1')!);
+    h.records.set('sched-1', JSON.stringify({ ...tampered, pendingRotation: { targetSessionId: 'next', revision: '00000000-0000-4000-8000-000000000000' } }));
+    await expect(h.store.read('sched-1', 'next')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    h.records.set('sched-1', JSON.stringify(tampered));
+
+    await h.store.commitRotation(prepared, ['sched-1', 'sched-local'], 'old', 'next');
+    expect(await h.store.read('sched-1', 'next')).toEqual({ sessionId: 'next', clientId: 'origin-1' });
+    await expect(h.store.read('sched-1', 'old')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    expect(JSON.parse(h.records.get('sched-1')!).pendingRotation).toBeUndefined();
+    expect(await h.store.read('sched-local', 'next')).toBeNull();
+    expect(await h.store.read('sched-untouched', 'old')).toEqual({ sessionId: 'old', clientId: 'origin-2' });
+    await expect(h.store.read('sched-untouched', 'next')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    expect(JSON.parse(h.records.get('sched-untouched')!).pendingRotation).toBeUndefined();
+  });
+
+  it('rolls back staged rotations cleanly and rejects pending, corrupt, or mismatched records without partial staging', async () => {
+    const h = fixture();
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request: { sessionId: 'old', clientId: 'origin-a' } }, async () => {
+      await (await h.store.prepare('sched-a', 'old'))();
+    });
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request: { sessionId: 'old', clientId: 'origin-b' } }, async () => {
+      await h.store.prepare('sched-pending', 'old');
+    });
+
+    await expect(h.store.prepareRotation(['sched-a', 'sched-pending'], 'old', 'next'))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(JSON.parse(h.records.get('sched-a')!).pendingRotation).toBeUndefined();
+    await expect(h.store.read('sched-a', 'next')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+
+    h.records.set('sched-corrupt', '{not-json');
+    await expect(h.store.prepareRotation(['sched-a', 'sched-corrupt'], 'old', 'next'))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(JSON.parse(h.records.get('sched-a')!).pendingRotation).toBeUndefined();
+
+    await withScheduleReplyOrigin({ targetSessionId: 'different', request: { sessionId: 'different', clientId: 'origin-c' } }, async () => {
+      await (await h.store.prepare('sched-mismatch', 'different'))();
+    });
+    await expect(h.store.prepareRotation(['sched-a', 'sched-mismatch'], 'old', 'next'))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(JSON.parse(h.records.get('sched-a')!).pendingRotation).toBeUndefined();
+
+    const staged = await h.store.prepareRotation(['sched-a'], 'old', 'next');
+    expect(await h.store.read('sched-a', 'next')).toEqual({ sessionId: 'next', clientId: 'origin-a' });
+    await h.store.rollbackRotation(staged);
+    expect(JSON.parse(h.records.get('sched-a')!).pendingRotation).toBeUndefined();
+    expect(await h.store.read('sched-a', 'old')).toEqual({ sessionId: 'old', clientId: 'origin-a' });
+    await expect(h.store.read('sched-a', 'next')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+  });
+
+  it('preserves staged origins across conflicting same-target edits and reconciles post-commit crash-window edits', async () => {
+    const h = fixture();
+    const request = { sessionId: 'old', clientId: 'origin-a' };
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request }, async () => {
+      await (await h.store.prepare('sched-edit', 'old'))();
+    });
+    const staged = await h.store.prepareRotation(['sched-edit'], 'old', 'next');
+    expect(await h.store.read('sched-edit', 'next')).toEqual({ sessionId: 'next', clientId: 'origin-a' });
+
+    await h.store.prepare('sched-edit', 'old');
+    expect(JSON.parse(h.records.get('sched-edit')!).state).toBe('active');
+    expect(await h.store.read('sched-edit', 'old')).toEqual(request);
+    expect(await h.store.read('sched-edit', 'next')).toEqual({ sessionId: 'next', clientId: 'origin-a' });
+
+    await h.store.commitRotation(staged, ['sched-edit'], 'old', 'next');
+    expect(await h.store.read('sched-edit', 'next')).toEqual({ sessionId: 'next', clientId: 'origin-a' });
+    await expect(h.store.read('sched-edit', 'old')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request }, async () => {
+      await (await h.store.prepare('sched-crash-edit', 'old'))();
+    });
+    await h.store.prepareRotation(['sched-crash-edit'], 'old', 'next');
+    const commitCrashEdit = await h.store.prepare('sched-crash-edit', 'next');
+    expect(JSON.parse(h.records.get('sched-crash-edit')!).state).toBe('active');
+    expect(await h.store.read('sched-crash-edit', 'next')).toEqual({ sessionId: 'next', clientId: 'origin-a' });
+    await commitCrashEdit();
+    expect(JSON.parse(h.records.get('sched-crash-edit')!).pendingRotation).toBeUndefined();
+    expect(await h.store.read('sched-crash-edit', 'next')).toEqual({ sessionId: 'next', clientId: 'origin-a' });
+    await expect(h.store.read('sched-crash-edit', 'old')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request }, async () => {
+      await (await h.store.prepare('sched-retargeted', 'old'))();
+    });
+    const stagedRetarget = await h.store.prepareRotation(['sched-retargeted'], 'old', 'next');
+    await (await h.store.prepare('sched-retargeted', 'other'))();
+    await h.store.commitRotation(stagedRetarget, ['sched-retargeted'], 'old', 'next');
+    expect(await h.store.read('sched-retargeted', 'other')).toBeNull();
+    await expect(h.store.read('sched-retargeted', 'next')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+
+    h.records.set('sched-malformed', '{bad-json');
+    await expect(h.store.prepare('sched-malformed', 'old')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    expect(h.records.get('sched-malformed')).toBe('{bad-json');
+  });
+
+  it('recovers a committed crash-window pending rotation when staging a subsequent rotation', async () => {
+    const h = fixture();
+    await withScheduleReplyOrigin({ targetSessionId: 'A', request: { sessionId: 'A', clientId: 'origin-1' } }, async () => {
+      await (await h.store.prepare('sched-chain', 'A'))();
+    });
+    await h.store.prepareRotation(['sched-chain'], 'A', 'B');
+    expect(await h.store.read('sched-chain', 'B')).toEqual({ sessionId: 'B', clientId: 'origin-1' });
+
+    const stagedBC = await h.store.prepareRotation(['sched-chain'], 'B', 'C');
+    expect(await h.store.read('sched-chain', 'B')).toEqual({ sessionId: 'B', clientId: 'origin-1' });
+    expect(await h.store.read('sched-chain', 'C')).toEqual({ sessionId: 'C', clientId: 'origin-1' });
+
+    await h.store.rollbackRotation(stagedBC);
+    expect(await h.store.read('sched-chain', 'B')).toEqual({ sessionId: 'B', clientId: 'origin-1' });
+    await expect(h.store.read('sched-chain', 'C')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+
+    const retryBC = await h.store.prepareRotation(['sched-chain'], 'B', 'C');
+    await h.store.commitRotation(retryBC, ['sched-chain'], 'B', 'C');
+    expect(await h.store.read('sched-chain', 'C')).toEqual({ sessionId: 'C', clientId: 'origin-1' });
+    await expect(h.store.read('sched-chain', 'B')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+  });
+
+  it('keeps prepare, commit, and rollback bound to the originally captured owner storage across account switches', async () => {
+    const ownerA = new Map<string, string>();
+    const ownerB = new Map<string, string>();
+    let activeOwner: 'A' | 'B' = 'A';
+    const store = new ScheduleReplyOrigins(() => {
+      const captured = activeOwner;
+      const bucket = captured === 'A' ? ownerA : ownerB;
+      return {
+        assertCurrent() {
+          if (activeOwner !== captured) throw new Error('owner changed');
+        },
+        async read(id: string) {
+          return bucket.get(id) ?? null;
+        },
+        async write(id: string, value: string) {
+          bucket.set(id, value);
+        },
+      };
+    });
+
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request: { sessionId: 'old', clientId: 'origin-a' } }, async () => {
+      await (await store.prepare('sched-1', 'old'))();
+    });
+    const prepared = await store.prepareRotation(['sched-1'], 'old', 'next');
+
+    activeOwner = 'B';
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request: { sessionId: 'old', clientId: 'origin-b' } }, async () => {
+      await (await store.prepare('sched-1', 'old'))();
+    });
+    const ownerBBefore = ownerB.get('sched-1');
+
+    await expect(store.commitRotation(prepared, ['sched-1'], 'old', 'next')).rejects.toThrow('owner changed');
+    await expect(store.rollbackRotation(prepared)).rejects.toThrow('owner changed');
+    expect(ownerB.get('sched-1')).toBe(ownerBBefore);
+  });
+
+  it('reconciles verified predecessor origins from earlier rotations while rejecting unrelated targets', async () => {
+    const h = fixture();
+    await withScheduleReplyOrigin({ targetSessionId: 'legacy-A', request: { sessionId: 'legacy-A', clientId: 'origin-1' } }, async () => {
+      await (await h.store.prepare('sched-legacy', 'legacy-A'))();
+    });
+    await expect(
+      h.store.prepareRotation(['sched-legacy'], 'current-B', 'next-C', undefined, new Set(['unrelated-X'])),
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+    const staged = await h.store.prepareRotation(['sched-legacy'], 'current-B', 'next-C', undefined, new Set(['legacy-A']));
+    await h.store.commitRotation(staged, ['sched-legacy'], 'current-B', 'next-C');
+    expect(await h.store.read('sched-legacy', 'next-C')).toEqual({ sessionId: 'next-C', clientId: 'origin-1' });
+  });
 });

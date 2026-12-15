@@ -89,6 +89,7 @@ export interface BotCanonicalRotationPorts {
   assertCurrent(): void;
   rotate(input: CreateBotCanonicalSessionInput): Promise<CreateBotCanonicalSessionResult>;
   hasDraft?(sessionId: string): Promise<boolean> | boolean;
+  hasPendingInput?(sessionId: string): Promise<boolean> | boolean;
   now?: () => number;
   policy?: BotCanonicalRotationPolicy;
   log?: {
@@ -206,6 +207,7 @@ export async function rotateOversizedBotCanonicalSessions(
     );
     if (!decision.shouldRotate) continue;
     if (ports.hasDraft && await ports.hasDraft(row.sessionId)) continue;
+    if (ports.hasPendingInput && await ports.hasPendingInput(row.sessionId)) continue;
     if (!isHardRotationReason(decision.reason) && await hasActiveBotDelegation(ports.client, row.sessionId)) {
       continue;
     }
