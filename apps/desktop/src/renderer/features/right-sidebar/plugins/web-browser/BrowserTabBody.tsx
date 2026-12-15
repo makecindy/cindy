@@ -25,8 +25,13 @@ import { useBrowserWebviewSwipe } from '../../hooks/useBrowserWebviewSwipe';
 import { useNativePopupSurface } from '../../hooks/useNativePopupSurface';
 import type { TabKindHostContext } from '../../types';
 
+import { BookmarkStartPage } from './BrowserBookmarks';
 import { BrowserChrome, type BrowserChromeHandle } from './BrowserChrome';
 import { BrowserCommentPopover } from './BrowserCommentPopover';
+import {
+  shouldBrowserCommentHandleHostEscape,
+  shouldFocusWebviewForCommentSelection,
+} from './lib/browserCommentEscape';
 import { useBrowserComment } from './useBrowserComment';
 import { useHiddenPageAudioMute } from './useHiddenPageAudioMute';
 import { useLocalHtmlAutoReload } from './useLocalHtmlAutoReload';
@@ -77,12 +82,14 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     nativeFocusRequest,
   );
   const browser = isNativePopup ? nativeBrowser : webviewBrowser;
+  const showBookmarks = !isNativePopup && (!state.url || state.url === 'about:blank') &&
+    !browser.crash && (!browser.url || browser.url === 'about:blank');
   useHiddenPageAudioMute(webviewBrowser.webview, tabVisible);
   useBrowserWebviewSlotSync(
     tabId,
     isNativePopup ? null : browser.wrapper,
     slotRef,
-    tabVisible && !isNativePopup,
+    tabVisible && !isNativePopup && !showBookmarks,
   );
   const wrapperRef = useRef(browser.wrapper);
   wrapperRef.current = browser.wrapper;
@@ -195,6 +202,17 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     [browser.url, ctx],
   );
 
+  function focusBrowserAddress() {
+    chromeRef.current?.focusAddressButton();
+  }
+
+  function openStartPageBookmark(url: string) {
+    if (slotRef.current?.contains(document.activeElement)) {
+      focusBrowserAddress();
+    }
+    handleNavigate(url);
+  }
+
   const browserShortcutGuard = (e: KeyboardEvent): boolean => {
     const target = e.target as HTMLElement | null;
     if (target && !rootRef.current?.contains(target) && !wrapperRef.current?.contains(target))
@@ -295,6 +313,49 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   pageUrlRef.current = browser.url || state.url || 'about:blank';
   const getPageUrl = useCallback(() => pageUrlRef.current, []);
   const comment = useBrowserComment(tabId, sessionId, browser.webview, getPageUrl, tabVisible);
+  const commentExitRef = useRef(comment.exit);
+  commentExitRef.current = comment.exit;
+  const chromeOverlayOpenRef = useRef(chromeOverlayOpen);
+  chromeOverlayOpenRef.current = chromeOverlayOpen;
+  const previousCommentModeRef = useRef(comment.mode);
+  useEffect(() => {
+    const previousMode = previousCommentModeRef.current;
+    previousCommentModeRef.current = comment.mode;
+    if (!tabVisible || comment.mode !== 'selecting' || previousMode === 'selecting') return;
+    const webview = browser.webview;
+    if (!webview || document.activeElement === webview) return;
+    if (
+      !shouldFocusWebviewForCommentSelection({
+        root: rootRef.current,
+        wrapper: wrapperRef.current,
+        chromeOverlayOpen: chromeOverlayOpenRef.current,
+      })
+    ) {
+      return;
+    }
+    if (typeof webview.focus === 'function') {
+      webview.focus({ preventScroll: true });
+    }
+  }, [tabVisible, comment.mode, browser.webview]);
+  const canHandleHostEscape = useCallback(
+    (event: KeyboardEvent) =>
+      shouldBrowserCommentHandleHostEscape(event, {
+        root: rootRef.current,
+        wrapper: wrapperRef.current,
+        chromeOverlayOpen,
+      }),
+    [chromeOverlayOpen],
+  );
+  useEffect(() => {
+    if (!tabVisible || (comment.mode !== 'starting' && comment.mode !== 'selecting')) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!canHandleHostEscape(event)) return;
+      event.preventDefault();
+      commentExitRef.current();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [tabVisible, comment.mode, canHandleHostEscape]);
   const swipeIndicator = useBrowserWebviewSwipe({
     webview: browser.webview,
     enabled: tabVisible && comment.mode === 'off',
@@ -367,6 +428,8 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         ref={chromeRef}
         visible={tabVisible}
         url={state.url || 'about:blank'}
+        title={state.title}
+        favicon={state.favicon}
         isLoading={browser.isLoading}
         canGoBack={browser.canGoBack}
         canGoForward={browser.canGoForward}
@@ -391,6 +454,9 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         data-browser-tab-slot={tabId}
         data-swipe-nav-ignore=""
       >
+        {showBookmarks && tabVisible && (
+          <BookmarkStartPage onNavigate={openStartPageBookmark} onFocusAfterRemoval={focusBrowserAddress} />
+        )}
         <BrowserResourceNotices tabId={tabId} tabVisible={tabVisible} crash={browser.crash}
           resourceAlert={browser.resourceAlert} dismissResourceAlert={browser.dismissResourceAlert} onRecover={handleRecover} />
         <SwipeNavigationIndicator state={swipeIndicator} scope="local" />
@@ -410,6 +476,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
           comment.mode === 'submitting') &&
           comment.pendingTarget && (
             <BrowserCommentPopover
+              visible={tabVisible}
               anchor={comment.pendingTarget.point}
               submitting={comment.mode !== 'pending'}
               designBaseline={comment.pendingTarget.designBaseline}
@@ -419,6 +486,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
               onCancel={comment.cancelPending}
               onPreviewDesign={comment.previewDesign}
               onResetDesign={comment.resetDesign}
+              canHandleHostEscape={canHandleHostEscape}
             />
           )}
       </div>

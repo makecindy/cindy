@@ -43,7 +43,17 @@ import {
   refreshControlledPluginEngines,
   subscribePluginEnginePickerDemand,
 } from './usePluginEngines';
-import { refreshControlledAvailableAgents } from './useAvailableAgents';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import {
+  isModelCatalogNotConnectedError,
+  isModelCatalogOfflineError,
+  isModelCatalogTargetDisconnected,
+  probeDeviceLinkState,
+} from '@/lib/invokeModelCatalog';
+import {
+  evictControlledAvailableAgents,
+  refreshControlledAvailableAgents,
+} from './useAvailableAgents';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 import {
   invalidateControlledCatalogRoutes,
@@ -88,25 +98,27 @@ function isTerminalLocationsError(error: unknown): boolean {
 }
 
 function evictRouteKey(route: string): void {
-  evictDeviceProviders(route);
-  evictDeviceCapabilities(route);
+  evictDeviceProviders(route, { keepIdle: true });
+  evictDeviceCapabilities(route, { keepIdle: true });
   evictRemotePluginEngines(route);
 }
 
 interface RefreshRequest {
   destructive: boolean;
   refreshCachedRoutes: 'none' | 'self-only' | 'all';
+  recoverRoutes?: boolean;
 }
 
 function mergeRefreshRequest(existing: RefreshRequest | null, next: RefreshRequest): RefreshRequest {
   if (!existing) return next;
   const destructive = existing.destructive || next.destructive;
+  const recoverRoutes = existing.recoverRoutes || next.recoverRoutes;
   const rank = (mode: RefreshRequest['refreshCachedRoutes']): number =>
     mode === 'all' ? 2 : mode === 'self-only' ? 1 : 0;
   const refreshCachedRoutes = rank(existing.refreshCachedRoutes) >= rank(next.refreshCachedRoutes)
     ? existing.refreshCachedRoutes
     : next.refreshCachedRoutes;
-  return { destructive, refreshCachedRoutes };
+  return { destructive, refreshCachedRoutes, ...(recoverRoutes ? { recoverRoutes: true } : {}) };
 }
 
 interface ControlledLocationsEntry {
@@ -159,10 +171,25 @@ function createEntry(
   let revision = 0;
   let activeRequest: number | null = null;
   let queuedRequest: RefreshRequest | null = null;
-  let available = true;
+  let pendingProbeRequest: RefreshRequest | null = null;
+  let linkAvailability: 'unknown' | 'ready' | 'unavailable' =
+    typeof link.getState === 'function' ? 'unknown' : 'ready';
+  let peerAvailable = true;
+  let controlEnabled = true;
+  let needsReconnectRefresh = false;
+  let statusRevision = 0;
+  let controlRevision = 0;
+  let probeRevision = 0;
+  let stateProbeInFlight: number | null = null;
+  let stateProbeFailed = false;
   let supported = false;
   let hasResolved = false;
   let detached = false;
+  const canInvoke = (): boolean =>
+    linkAvailability === 'ready'
+    && peerAvailable
+    && controlEnabled
+    && !isModelCatalogTargetDisconnected(deviceId);
   let detachTimer: ReturnType<typeof setTimeout> | null = null;
   let lastConfirmedAt = 0;
   let completeLocations: ControlledModelLocation[] = [];
@@ -203,7 +230,16 @@ function createEntry(
     clearDetachTimer();
     revision += 1;
     queuedRequest = null;
+    pendingProbeRequest = null;
     detached = true;
+    probeRevision += 1;
+    stateProbeInFlight = null;
+    stateProbeFailed = false;
+    statusRevision += 1;
+    controlRevision += 1;
+    linkAvailability = typeof link.getState === 'function' ? 'unknown' : 'ready';
+    peerAvailable = true;
+    controlEnabled = true;
     detachListeners?.();
   };
 
@@ -212,7 +248,16 @@ function createEntry(
     revision += 1;
     activeRequest = null;
     queuedRequest = null;
-    available = true;
+    pendingProbeRequest = null;
+    probeRevision += 1;
+    stateProbeInFlight = null;
+    stateProbeFailed = false;
+    statusRevision += 1;
+    controlRevision += 1;
+    linkAvailability = typeof link.getState === 'function' ? 'unknown' : 'ready';
+    peerAvailable = true;
+    controlEnabled = true;
+    needsReconnectRefresh = false;
     supported = false;
     hasResolved = false;
     detached = false;
@@ -233,19 +278,105 @@ function createEntry(
     current = EMPTY_LOCATIONS;
   };
 
-  const invalidate = (catalogChanged: boolean, receivedChangeSequence?: number): void => {
+  const invalidate = (
+    catalogChanged: boolean,
+    receivedChangeSequence?: number,
+    refetchAvailableAgents = canInvoke(),
+  ): void => {
     revision += 1;
     recoveredCatalogs = invalidateControlledCatalogRoutes(deviceId, catalogChanged, receivedChangeSequence);
     evictControlledPluginEngines(deviceId);
-    refreshControlledAvailableAgents(deviceId);
+    if (refetchAvailableAgents) refreshControlledAvailableAgents(deviceId);
+    else evictControlledAvailableAgents(deviceId);
     if (current !== undefined) setCurrent(EMPTY_LOCATIONS);
   };
 
+  const handleUnavailable = (destructive: boolean): void => {
+    needsReconnectRefresh = true;
+    queuedRequest = null;
+    pendingProbeRequest = null;
+    if (destructive) {
+      invalidate(false, undefined, false);
+      if (subscribers.size === 0) {
+        hasResolved = false;
+        performDetach();
+      }
+    } else {
+      revision += 1;
+    }
+  };
+
+  const probeLinkState = (pendingMode: RefreshRequest): void => {
+    if (subscribers.size === 0 || !isDataOwnerGenerationCurrent(owner)) return;
+    if (typeof link.getState !== 'function') {
+      linkAvailability = 'ready';
+      if (canInvoke()) void refresh(pendingMode);
+      else needsReconnectRefresh = true;
+      return;
+    }
+    if (!peerAvailable || !controlEnabled || isModelCatalogTargetDisconnected(deviceId)) {
+      needsReconnectRefresh = true;
+      return;
+    }
+    pendingProbeRequest = mergeRefreshRequest(pendingProbeRequest, pendingMode);
+    if (stateProbeInFlight !== null) return;
+    const probe = ++probeRevision;
+    stateProbeInFlight = probe;
+    const statusRevAtStart = statusRevision;
+    const controlRevAtStart = controlRevision;
+    void probeDeviceLinkState(link).then((result) => {
+      if (stateProbeInFlight === probe) stateProbeInFlight = null;
+      if (probe !== probeRevision || subscribers.size === 0 || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!result) {
+        if (statusRevision === statusRevAtStart) linkAvailability = 'ready';
+      } else if (!result.ok) {
+        if (statusRevision === statusRevAtStart) {
+          stateProbeFailed = !result.permissionDenied;
+          linkAvailability = result.permissionDenied ? 'unavailable' : 'unknown';
+          needsReconnectRefresh = true;
+          pendingProbeRequest = null;
+        }
+        return;
+      } else {
+        stateProbeFailed = false;
+        const { state } = result;
+        const prevControl = controlEnabled;
+        if (controlRevision === controlRevAtStart && Array.isArray(state?.disabledControlDeviceIds)) {
+          controlEnabled = !state.disabledControlDeviceIds.includes(deviceId);
+        }
+        if (statusRevision !== statusRevAtStart) {
+          pendingProbeRequest = null;
+          if (prevControl && !controlEnabled) handleUnavailable(true);
+          return;
+        }
+        linkAvailability = typeof state?.linkStatus === 'string'
+          ? (state.linkStatus === 'online' || state.directDataDeviceIds?.includes(deviceId) === true
+              ? 'ready'
+              : 'unavailable')
+          : 'ready';
+      }
+      if (!canInvoke()) {
+        needsReconnectRefresh = true;
+        pendingProbeRequest = null;
+        return;
+      }
+      const next = pendingProbeRequest ?? pendingMode;
+      pendingProbeRequest = null;
+      if (activeRequest !== null) {
+        queuedRequest = mergeRefreshRequest(queuedRequest, next);
+        return;
+      }
+      void refresh(next);
+    });
+  };
+
   const refresh = async (mode: RefreshRequest): Promise<void> => {
-    const { destructive, refreshCachedRoutes } = mode;
-    if (subscribers.size === 0 || activeRequest !== null || !available || !isDataOwnerGenerationCurrent(owner)) return;
+    const { destructive, refreshCachedRoutes, recoverRoutes } = mode;
+    if (subscribers.size === 0 || activeRequest !== null || !canInvoke() || !isDataOwnerGenerationCurrent(owner)) return;
+    pendingProbeRequest = null;
     const request = ++revision;
     activeRequest = request;
+    const statusRevAtStart = statusRevision;
     const pendingFullGenAtStart = pendingPluginFullGen;
     const pendingFullCoveredAtStart = new Set(pendingPluginFullCoveredSources);
     const pendingSourceGenAtStart = pendingPluginSourceGen;
@@ -254,12 +385,15 @@ function createEntry(
       subscribers.size > 0 && request === revision && isDataOwnerGenerationCurrent(owner);
     try {
       const raw = await withTransientRemoteRetry(
-        () => (isCurrent() && available
+        () => (isCurrent() && canInvoke()
           ? link.invoke(deviceId, CONTROLLED_MODEL_CATALOG_CHANNEL, [{ op: 'locations' }])
           : Promise.resolve(undefined)),
-        { maxAttempts: 3 },
+        {
+          maxAttempts: 3,
+          shouldRetry: (error) => !isModelCatalogNotConnectedError(error) && !isModelCatalogOfflineError(error),
+        },
       );
-      if (!isCurrent()) return;
+      if (!isCurrent() || raw === undefined) return;
       const value = raw as { status?: unknown; locations?: unknown } | null;
       if (!value || !Array.isArray(value.locations)) throw new Error('Invalid model locations');
       let locations = value.locations
@@ -301,11 +435,12 @@ function createEntry(
       }
       supported = true;
       hasResolved = true;
+      needsReconnectRefresh = false;
       lastConfirmedAt = Date.now();
       entry.routedGen = getRoutedProviderGeneration(deviceId);
       sourceIds = nextSourceIds;
       setCurrent(locations);
-      if (destructive || recoveredCatalogs !== undefined) {
+      if (destructive || recoverRoutes || recoveredCatalogs !== undefined) {
         refreshDiscoveredCatalogRoutes(deviceId, recoveredCatalogs);
         recoveredCatalogs = undefined;
       } else if (refreshCachedRoutes !== 'none') {
@@ -344,6 +479,17 @@ function createEntry(
       }
     } catch (error) {
       if (!isCurrent()) return;
+      if (isModelCatalogNotConnectedError(error) || isModelCatalogOfflineError(error)) {
+        needsReconnectRefresh = true;
+        if (
+          isModelCatalogNotConnectedError(error)
+          && typeof link.getState === 'function'
+          && statusRevision === statusRevAtStart
+        ) {
+          linkAvailability = 'unknown';
+        }
+        return;
+      }
       const code = extractIpcError(error)?.code;
       if (
         !supported
@@ -365,7 +511,9 @@ function createEntry(
         } else if (queuedRequest !== null && subscribers.size > 0) {
           const next = queuedRequest;
           queuedRequest = null;
-          void refresh(next);
+          if (linkAvailability === 'unknown') probeLinkState(next);
+          else if (canInvoke()) void refresh(next);
+          else needsReconnectRefresh = true;
         } else if (
           hasPendingPluginRevalidate()
           && (pendingPluginFullGen > pendingFullGenAtStart || pendingPluginSourceGen > pendingSourceGenAtStart)
@@ -386,7 +534,7 @@ function createEntry(
   const schedulePendingPluginRevalidate = (): void => {
     if (
       !hasPendingPluginRevalidate()
-      || !available
+      || !canInvoke()
       || subscribers.size === 0
       || !isDataOwnerGenerationCurrent(owner)
       || !isPluginEngineWindowVisible()
@@ -399,7 +547,7 @@ function createEntry(
       pendingPluginRevalidateTimer = null;
       if (
         !hasPendingPluginRevalidate()
-        || !available
+        || !canInvoke()
         || subscribers.size === 0
         || !isDataOwnerGenerationCurrent(owner)
         || !isPluginEngineWindowVisible()
@@ -412,12 +560,31 @@ function createEntry(
     }, DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
   };
 
-  const revalidate = (refreshCachedRoutes: RefreshRequest['refreshCachedRoutes'] = 'none'): void => {
+  const revalidate = (
+    refreshCachedRoutes: RefreshRequest['refreshCachedRoutes'] = 'none',
+    recoverRoutes = false,
+  ): void => {
     if (subscribers.size === 0) {
       performDetach();
       return;
     }
-    const next: RefreshRequest = { destructive: false, refreshCachedRoutes };
+    const next: RefreshRequest = {
+      destructive: false,
+      refreshCachedRoutes,
+      ...(recoverRoutes ? { recoverRoutes: true } : {}),
+    };
+    if (!peerAvailable || !controlEnabled || isModelCatalogTargetDisconnected(deviceId)) {
+      needsReconnectRefresh = true;
+      return;
+    }
+    if (linkAvailability === 'unknown') {
+      probeLinkState(next);
+      return;
+    }
+    if (linkAvailability !== 'ready') {
+      needsReconnectRefresh = true;
+      return;
+    }
     if (activeRequest !== null) {
       queuedRequest = mergeRefreshRequest(queuedRequest, next);
       return;
@@ -432,7 +599,19 @@ function createEntry(
       performDetach();
       return;
     }
-    const next: RefreshRequest = { destructive: true, refreshCachedRoutes: 'none' };
+    const next: RefreshRequest = { destructive: true, refreshCachedRoutes: 'none', recoverRoutes: true };
+    if (!peerAvailable || !controlEnabled || isModelCatalogTargetDisconnected(deviceId)) {
+      needsReconnectRefresh = true;
+      return;
+    }
+    if (linkAvailability === 'unknown') {
+      probeLinkState(next);
+      return;
+    }
+    if (linkAvailability !== 'ready') {
+      needsReconnectRefresh = true;
+      return;
+    }
     if (activeRequest !== null) {
       queuedRequest = mergeRefreshRequest(queuedRequest, next);
       return;
@@ -443,21 +622,45 @@ function createEntry(
   const attachListeners = (): void => {
     if (detachListeners) return;
     const offStatus = link.onStatusChanged?.(({ status, directDataDeviceIds }) => {
-      const nextAvailable = status === 'online' || directDataDeviceIds?.includes(deviceId) === true;
-      if (available === nextAvailable) return;
-      available = nextAvailable;
-      reload();
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      statusRevision += 1;
+      stateProbeFailed = false;
+      const prev = linkAvailability;
+      const nextLinkAvailability =
+        status === 'online' || directDataDeviceIds?.includes(deviceId) === true
+          ? 'ready'
+          : 'unavailable';
+      linkAvailability = nextLinkAvailability;
+      if (nextLinkAvailability === 'unavailable') {
+        handleUnavailable(prev === 'ready');
+        return;
+      }
+      if (prev === 'ready' && !needsReconnectRefresh) return;
+      if (!canInvoke()) {
+        needsReconnectRefresh = true;
+        return;
+      }
+      needsReconnectRefresh = false;
+      if (hasResolved) reload();
+      else revalidate('none', true);
     });
     const offPresence = link.onPresenceChanged?.((presence) => {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       const signature = `${presence.online}:${presence.remoteControlEnabled}`;
       if (presenceStates.get(presence.deviceId) === signature) return;
       presenceStates.set(presence.deviceId, signature);
       if (presence.deviceId === deviceId) {
-        available = presence.online && presence.remoteControlEnabled;
-        reload();
+        const nextPeerAvailable = presence.online && presence.remoteControlEnabled;
+        peerAvailable = nextPeerAvailable;
+        if (!nextPeerAvailable) {
+          handleUnavailable(true);
+          return;
+        }
+        if (hasResolved) reload();
+        else revalidate('none', true);
         return;
       }
-      if (!available) return;
+      if (!canInvoke()) return;
       if (sourceIds.has(presence.deviceId)) {
         if (!presence.online || !presence.remoteControlEnabled) {
           const route = modelCatalogKey(presence.deviceId, deviceId);
@@ -469,7 +672,13 @@ function createEntry(
       }
     });
     const offReset = link.onPeerLinkReset?.((event) => {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       if (event.deviceId === deviceId) {
+        if (event.offline) {
+          peerAvailable = false;
+          handleUnavailable(true);
+          return;
+        }
         reload();
       } else if (sourceIds.has(event.deviceId)) {
         const route = modelCatalogKey(event.deviceId, deviceId);
@@ -477,17 +686,47 @@ function createEntry(
         revalidate();
       }
     });
+    const offReopened = link.onPeerLinkReopened?.((event) => {
+      if (!isDataOwnerGenerationCurrent(owner) || event.deviceId !== deviceId) return;
+      const wasUnavailable = !peerAvailable;
+      peerAvailable = true;
+      if (wasUnavailable || needsReconnectRefresh || !hasResolved) {
+        if (hasResolved) reload();
+        else revalidate('none', true);
+      }
+    });
     const offControl = link.onControlTargetChanged?.((event) => {
-      if (event.deviceId === deviceId) {
-        available = event.enabled;
-        reload();
+      if (!isDataOwnerGenerationCurrent(owner) || event.deviceId !== deviceId) return;
+      controlRevision += 1;
+      const prevControl = controlEnabled;
+      controlEnabled = event.enabled;
+      if (!event.enabled) {
+        handleUnavailable(prevControl);
+        return;
+      }
+      if (hasResolved) reload();
+      else revalidate('none', true);
+    });
+    let wasDisconnected = isModelCatalogTargetDisconnected(deviceId);
+    const offDisconnected = remoteProjectsStore.subscribe(() => {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      const disconnected = isModelCatalogTargetDisconnected(deviceId);
+      if (disconnected === wasDisconnected) return;
+      wasDisconnected = disconnected;
+      if (disconnected) {
+        needsReconnectRefresh = true;
+        return;
+      }
+      if (needsReconnectRefresh || !hasResolved) {
+        if (hasResolved) reload();
+        else revalidate('none', true);
       }
     });
     const offPush = link.onRemotePush?.((event) => {
       if (readProviderMetadataContinuity(event.payload)?.remainingMs === 0) {
         if (event.deviceId === deviceId) {
-          evictDeviceProviders(deviceId, { directOnly: true });
-          evictDeviceCapabilities(deviceId, { directOnly: true });
+          evictDeviceProviders(deviceId, { directOnly: true, keepIdle: true });
+          evictDeviceCapabilities(deviceId, { directOnly: true, keepIdle: true });
         } else if (parseModelCatalogKey(event.deviceId)?.taskDeviceId === deviceId) {
           evictRouteKey(event.deviceId);
         } else if (sourceIds.has(event.deviceId)) {
@@ -607,10 +846,23 @@ function createEntry(
       if (hasPendingPluginRevalidate()) schedulePendingPluginRevalidate();
     });
     const revalidateOnFocus = (): void => {
-      if (!available || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!isDataOwnerGenerationCurrent(owner) || subscribers.size === 0) return;
+      if (!peerAvailable || !controlEnabled || isModelCatalogTargetDisconnected(deviceId)) return;
+      if (linkAvailability === 'unavailable' && !stateProbeFailed) return;
+      if (linkAvailability === 'unknown' || stateProbeFailed) {
+        revalidate('none', needsReconnectRefresh);
+        return;
+      }
       if (hasPendingPluginRevalidate()) schedulePendingPluginRevalidate();
-      if (hasResolved && lastConfirmedAt > 0 && Date.now() - lastConfirmedAt < REMOTE_CATALOG_FRESH_MS) return;
-      revalidate();
+      if (
+        !needsReconnectRefresh
+        && hasResolved
+        && lastConfirmedAt > 0
+        && Date.now() - lastConfirmedAt < REMOTE_CATALOG_FRESH_MS
+      ) {
+        return;
+      }
+      revalidate('none', needsReconnectRefresh);
     };
     window.addEventListener('focus', revalidateOnFocus);
     detachListeners = () => {
@@ -618,7 +870,9 @@ function createEntry(
       offStatus?.();
       offPresence?.();
       offReset?.();
+      offReopened?.();
       offControl?.();
+      offDisconnected();
       offPush?.();
       offRoutedInvalidation();
       offProviders?.();

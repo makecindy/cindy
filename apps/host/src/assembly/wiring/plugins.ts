@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import type { WorktreesServices } from './worktrees.js';
 import type { createHostAgentHandoffPending } from '../../agent/handoff-pending.ts';
 import type { createHostGhostsIpcService } from '../../plugins/ghosts-ipc-service.js';
 import type { hostRuntimeLayout } from '../../runtime-layout.mjs';
@@ -17,8 +19,8 @@ import type { SharedWiringServices } from './services.js';
 export interface PluginsServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'agentGraph' | 'currentGateway'
   | 'inputQueue' | 'insertSessionMessage' | 'listProviders'
-  | 'runtime' | 'serverApi' | 'taskWriteAdmission'
-> {
+  | 'hostLog' | 'runtime' | 'serverApi' | 'taskWriteAdmission' | 'captureWave4'
+>, Pick<WorktreesServices, 'plugins'> {
   readonly canPublishSkillhub: () => boolean;
   readonly ghostsIpcService: ReturnType<typeof createHostGhostsIpcService>;
   readonly layout: ReturnType<typeof hostRuntimeLayout>;
@@ -28,9 +30,27 @@ export interface PluginsServices extends Pick<SharedWiringServices,
   readonly skillhubMarketFetch: ReturnType<typeof createSkillhubMarketFetcher>;
 }
 
+export function pluginLifecycleEnvironment(ports: Pick<PluginsServices, 'plugins' | 'hostLog' | 'layout' | 'account' | 'accountUser'>) {
+  return () => {
+    const runtime = ports.plugins;
+    if (!runtime) return null;
+    return {
+      runtime, log: ports.hostLog, packaged: ports.layout.packaged,
+      seedRoots: () => ['official', 'xd'].map(kind => join(ports.layout.builtinGhostsDir, kind)),
+      provisionIdentity: () => {
+        const user = ports.account.authenticated ? ports.accountUser : null;
+        return user?.id === runtime.ownerId ? { userId: user.id, email: user.email } : null;
+      },
+    };
+  };
+}
+
 export function wirePlugins(ports: PluginsServices) {
   return {
+    pluginLifecycleEnvironment: pluginLifecycleEnvironment(ports),
     canPublishSkillhub: ports.canPublishSkillhub,
+    captureCachedServerIconOperation: (request: Parameters<PluginsServices['captureWave4']>[0]) =>
+      ports.captureWave4(request)?.operation('accountMarket', 'plugin-market:cached-server-icon') ?? null,
     learn: {
       readOwnerStamp: ports.taskWriteAdmission.readOwnerStamp, isOwnerBoundaryPending: ports.taskWriteAdmission.isOwnerBoundaryPending,
       profileHoldGeneration: ports.taskWriteAdmission.profileHoldGeneration,

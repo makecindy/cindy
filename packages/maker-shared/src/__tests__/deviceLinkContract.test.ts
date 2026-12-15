@@ -238,6 +238,18 @@ describe('device-link shared contract', () => {
     );
     await expect(withTransientRemoteRetry(unresponsive, { sleep: noSleep })).rejects.toThrow('unresponsive');
     expect(unresponsive).toHaveBeenCalledTimes(1);
+
+    const gatedNotConnected = vi.fn().mockRejectedValue(
+      Object.assign(new Error('[DEVICE_LINK_NOT_CONNECTED] not connected to relay'), { code: 'NOT_CONNECTED' }),
+    );
+    await expect(
+      withTransientRemoteRetry(gatedNotConnected, {
+        sleep: noSleep,
+        maxAttempts: 3,
+        shouldRetry: (err) => !(err instanceof Error && err.message.includes('NOT_CONNECTED')),
+      }),
+    ).rejects.toThrow('NOT_CONNECTED');
+    expect(gatedNotConnected).toHaveBeenCalledTimes(1);
   });
 
   it('recognizes device-unresponsive breaker fast-fails and maps them to readable copy', () => {

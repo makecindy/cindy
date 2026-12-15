@@ -2,7 +2,9 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import fsSync, { type BigIntStats } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { gitExec, GitExecError } from './gitExec';
+import { assertReadOnlyGitReady, readOnlyStatusArgs } from './readOnlyGit';
+import { gitExec, GitExecError, readCommittedGitResult } from './gitExec';
+import { gitPathOutput } from './gitPathOutput';
 import { CONSECUTIVE_STATUS_TIMEOUT_LIMIT, createConsecutiveTimeoutBreaker } from './gitProbeBreaker';
 import { fetchCheckoutSource, withBranchMutation } from './branchSync';
 import type {
@@ -41,6 +43,7 @@ const LINKED_WORKTREE_DIRTY_TIMEOUT_MS = 1_500;
 const readOpts = { timeoutMs: 5_000, extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' } };
 const linkedDirtyOpts = {
   timeoutMs: LINKED_WORKTREE_DIRTY_TIMEOUT_MS,
+  lowPriority: true,
   disableFsMonitor: true,
   extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
 };
@@ -189,20 +192,35 @@ export function createCheckoutService(
   const receipts = new Map<string, Receipt>();
   const active = new Set<string>();
   const inFlightStatus = new Map<string, Promise<CheckoutStatus>>();
+  const linkedStatus = new Map<string, {
+    until: number;
+    failures: number;
+    counts: Map<string, number>;
+  }>();
   function clearInFlightStatus(repo: string) {
+    linkedStatus.delete(repo);
     const prefix = `${repo}\0`;
     for (const key of inFlightStatus.keys()) {
       if (key.startsWith(prefix)) inFlightStatus.delete(key);
     }
   }
+  async function checkRoot(repo: string) {
+    const result = await gitExec(
+      ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--absolute-git-dir'],
+      repo,
+      readOpts,
+    );
+    const paths = gitPathOutput(result.stdout).split(process.platform === 'win32' ? /\r?\n/ : '\n');
+    if (paths.length !== 3 || !paths.every(p => path.isAbsolute(p))) {
+      throw new Error('Checkout requires the main checkout');
+    }
+    const [top, common, own] = await Promise.all(paths.map(p => fs.realpath(p)));
+    if (repo !== top || common !== own) throw new Error('Checkout requires the main checkout');
+    return own;
+  }
   async function root(input: string) {
     const repo = await fs.realpath(input);
-    const top = await fs.realpath(await git(repo, 'rev-parse', '--show-toplevel'));
-    const common = await fs.realpath(
-      await git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'),
-    );
-    const own = await fs.realpath(await git(repo, 'rev-parse', '--absolute-git-dir'));
-    if (repo !== top || common !== own) throw new Error('Checkout requires the main checkout');
+    await checkRoot(repo);
     return repo;
   }
   async function stashes(repo: string) {
@@ -227,6 +245,9 @@ export function createCheckoutService(
     repo: string,
     target?: string,
     ownLock = false,
+    verifiedGitDir?: string,
+    canPublish?: () => boolean,
+    readOnly = false,
   ): Promise<CheckoutStatus> {
     if (target) await git(repo, 'check-ref-format', '--branch', localBranch(target));
     const head = (await optional(repo, 'rev-parse', '--verify', 'HEAD')) ?? '';
@@ -250,6 +271,7 @@ export function createCheckoutService(
           );
           return {
             dir: physical,
+            dirtyKey: physical + '\0' + fields.find(x => x.startsWith('HEAD ')),
             branch: fields.find((x) => x.startsWith('branch refs/heads/'))?.slice(18),
             prunable,
             existsAsDir,
@@ -259,7 +281,7 @@ export function createCheckoutService(
     const occupied = trees.filter((t) => t.dir !== repo && t.branch).map((t) => t.branch!);
     const porcelain = (
       await gitExec(
-        ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'],
+        [...(readOnly ? await readOnlyStatusArgs(repo, {}) : ['status', '--ignore-submodules=none']), '--porcelain=v1', '-z', '--untracked-files=all'],
         repo,
         scanOpts,
       )
@@ -331,7 +353,7 @@ export function createCheckoutService(
     let blocked: CheckoutBlock | undefined = fields.some((row) => /^(?:.U|U.|AA|DD) /.test(row))
       ? 'operation'
       : undefined;
-    const gitDir = await git(repo, 'rev-parse', '--absolute-git-dir');
+    const gitDir = verifiedGitDir ?? await git(repo, 'rev-parse', '--absolute-git-dir');
     for (const marker of [
       'MERGE_HEAD',
       'REBASE_HEAD',
@@ -416,8 +438,10 @@ export function createCheckoutService(
     const linkedTreeCandidates = trees.filter((t) => t.dir !== repo && t.branch && t.existsAsDir);
     let linkedWorktrees: LinkedWorktreeInfo[] | undefined;
     if (linkedTreeCandidates.length > 0) {
-      const dirtyCounts = new Map<string, number>();
-      if (!target) {
+      const cached = !target && !ownLock ? linkedStatus.get(repo) : undefined;
+      const fresh = cached && cached.until > performance.now();
+      const dirtyCounts = fresh ? cached.counts : new Map<string, number>();
+      if (!target && !fresh) {
         const probeTargets = linkedTreeCandidates.slice(0, LINKED_WORKTREE_DIRTY_MAX_COUNT);
         const dirtyProbeBreaker = createConsecutiveTimeoutBreaker(CONSECUTIVE_STATUS_TIMEOUT_LIMIT);
         let cursor = 0;
@@ -430,15 +454,15 @@ export function createCheckoutService(
               try {
                 const stat = await fs.lstat(item.dir);
                 if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
-                const outcome = await dirtyProbeBreaker.run(() =>
+                const outcome = await dirtyProbeBreaker.run(async () =>
                   gitExec(
-                    ['status', '--porcelain=v1', '-z', '--untracked-files=normal'],
+                    [...(readOnly ? await readOnlyStatusArgs(item.dir, {}) : ['status']), '--porcelain=v1', '-z', '--untracked-files=normal'],
                     item.dir,
                     linkedDirtyOpts,
                   ),
                 );
                 if (!outcome.skipped) {
-                  dirtyCounts.set(item.dir, countPorcelainEntries(outcome.value.stdout));
+                  dirtyCounts.set(item.dirtyKey, countPorcelainEntries(outcome.value.stdout));
                 }
               } catch {
               }
@@ -446,9 +470,16 @@ export function createCheckoutService(
           },
         );
         await Promise.all(workers);
+        if (canPublish?.() && !active.has(repo)) {
+          const failures = dirtyProbeBreaker.tripped ? Math.min((cached?.failures ?? 0) + 1, 5) : 0;
+          const ttl = failures ? 5_000 * 2 ** (failures - 1) : 1_000;
+          linkedStatus.delete(repo);
+          if (linkedStatus.size >= 64) linkedStatus.delete(linkedStatus.keys().next().value!);
+          linkedStatus.set(repo, { until: performance.now() + ttl, failures, counts: failures ? new Map() : dirtyCounts });
+        }
       }
       linkedWorktrees = linkedTreeCandidates.map((t) => {
-        const dirtyFiles = dirtyCounts.get(t.dir);
+        const dirtyFiles = dirtyCounts.get(t.dirtyKey);
         return {
           path: t.dir,
           branch: t.branch!,
@@ -475,11 +506,13 @@ export function createCheckoutService(
     };
   }
   async function status(input: string, target?: string): Promise<CheckoutStatus> {
-    const repo = await root(input);
+    const repo = await fs.realpath(input);
     const key = `${repo}\0${target ?? ''}`;
     const existing = inFlightStatus.get(key);
     if (existing) return existing;
-    const pending = computeStatus(repo, target, false).finally(() => {
+    const pending: Promise<CheckoutStatus> = checkRoot(repo).then(gitDir =>
+      computeStatus(repo, target, false, gitDir, () => inFlightStatus.get(key) === pending),
+    ).finally(() => {
       if (inFlightStatus.get(key) === pending) inFlightStatus.delete(key);
     });
     inFlightStatus.set(key, pending);
@@ -501,6 +534,12 @@ export function createCheckoutService(
       clearInFlightStatus(repo);
       active.delete(repo);
     }
+  }
+  function committedStatus(repo: string) {
+    return readCommittedGitResult(async readOnly => {
+      if (readOnly) await assertReadOnlyGitReady(repo, {});
+      return computeStatus(repo, undefined, true, undefined, undefined, readOnly);
+    });
   }
   async function preflight(repo: string, target?: string) {
     return computeStatus(repo, target, true);
@@ -612,7 +651,7 @@ export function createCheckoutService(
         }
         let after: CheckoutStatus;
         try {
-          after = await preflight(repo);
+          after = partialFailure ? await preflight(repo) : await committedStatus(repo);
         } catch (error) {
           if (carrySnapshot)
             await write(repo, 'stash', 'store', '-m', 'Cindy: checkout recovery', carrySnapshot);
@@ -699,7 +738,7 @@ export function createCheckoutService(
           return { status: await preflight(repo), blocked: 'git' };
         }
         receipts.delete(id);
-        return { status: await preflight(repo), undoApplied: true };
+        return { status: await committedStatus(repo), undoApplied: true };
       });
     },
     async restore(
@@ -717,7 +756,7 @@ export function createCheckoutService(
         if (before.files.length) return { status: before, blocked: 'dirty' };
         assertScope();
         await applyStash(repo, id);
-        return { status: await preflight(repo) };
+        return { status: await committedStatus(repo) };
       });
     },
   };

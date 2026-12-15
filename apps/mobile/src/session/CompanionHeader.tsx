@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Keyboard, StyleSheet, View } from 'react-native';
-import { LayoutGrid } from 'lucide-react-native';
+import { LayoutGrid, MessagesSquare } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText, type RemoteResource } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
@@ -8,6 +8,8 @@ import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { iconSize, radius, spacing, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { CHAT_HEADER_GLYPH_STROKE, CHAT_HEADER_MARK_SIZE, ChatIdentityHeader, ChatIdentitySubtitle } from './ChatIdentityHeader';
 import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
+import { CompanionThreadIndex, type ProfileSession } from './CompanionThreadIndex';
+import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { CompanionGlanceSheet } from './CompanionGlanceSheet';
 import { CompanionPresenceRing } from './CompanionPresenceRing';
 import { CompanionProfileSheet } from './CompanionProfileSheet';
@@ -21,6 +23,7 @@ const PRESENCE_DOT = 6;
 
 export function CompanionHeader(props: {
   nativeHeader?: boolean;
+  topicsEnabled?: boolean;
   resource: RemoteResource; deviceId: string; deviceName: string; online: boolean;
   avatarOnline?: boolean;
   working?: boolean;
@@ -33,7 +36,7 @@ export function CompanionHeader(props: {
   return <CompanionHeaderContent key={accountGeneration} {...props} />;
 }
 
-function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, online, avatarOnline = online, working = false, sessionId, onSearch, onBack, settingsRequest, beginDeletion }: Parameters<typeof CompanionHeader>[0]) {
+function CompanionHeaderContent({ nativeHeader, topicsEnabled = false, resource, deviceId, deviceName, online, avatarOnline = online, working = false, sessionId, onSearch, onBack, settingsRequest, beginDeletion }: Parameters<typeof CompanionHeader>[0]) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -46,6 +49,11 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
   const homed = Boolean(
     cloud.supported && cloud.actors.some(actor => actor.kind === 'bot' && actor.externalId === resource.ref.id && actor.homeDeviceId === deviceId),
   );
+  const [topicsRevision, refreshTopics] = useState(0);
+  const profileQuery = useRemoteCompanionQuery<{ dmThreadsSupported?: boolean; canonicalSessionId?: string; sessions?: ProfileSession[] }>(
+    deviceId, 'local-db:bots:get', [resource.ref.id], { enabled: topicsEnabled, refreshKey: topicsRevision });
+  const canBrowse = topicsEnabled && profileQuery.value?.dmThreadsSupported === true && profileQuery.value.canonicalSessionId === sessionId;
+  const [topics, setTopics] = useState(false);
   const [homeSheet, setHomeSheet] = useState(false);
   const [profile, setProfile] = useState(false);
   const [glance, setGlance] = useState(false);
@@ -76,6 +84,14 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
       subtitle={subtitle}
       identityLabel={[name, resolvedDeviceName ?? (homed ? '' : displayDeviceName), connection].filter(Boolean).join(', ')}
       identityHint={t('devices.glance.open', { name })}
+      additionalAccessory={canBrowse && <HomeHeaderGlassButton testID="companion.threadsButton" disabled={!online}
+        accessibilityLabel={t('groupChat.thread.openIndex')} onPress={() => {
+          Keyboard.dismiss();
+          refreshTopics(revision => revision + 1);
+          setTopics(true);
+        }}>
+        <MessagesSquare size={iconSize.lg} strokeWidth={CHAT_HEADER_GLYPH_STROKE} color={colors.textPrimary} />
+      </HomeHeaderGlassButton>}
       accessory={<HomeHeaderGlassButton testID="companion.glance.open" accessibilityLabel={t('devices.glance.open', { name })}
         onPress={() => { Keyboard.dismiss(); setGlance(true); }}>
         <LayoutGrid size={iconSize.lg} strokeWidth={CHAT_HEADER_GLYPH_STROKE} color={colors.textPrimary} />
@@ -84,6 +100,8 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
       onOpenIdentity={() => setGlance(true)}
       onOpenSettings={() => { setInitialPage('home'); setProfile(true); }}
       settingsLabel={t('devices.companionProfile.settingsTitle')} />
+    {canBrowse && <CompanionThreadIndex key={JSON.stringify([deviceId, resource.ref.id, sessionId])} deviceId={deviceId} deviceName={deviceName}
+      botId={resource.ref.id} sessions={profileQuery.value?.sessions ?? []} online={online && profileQuery.online && !profileQuery.error} visible={topics} onClose={() => setTopics(false)} />}
     <CompanionGlanceSheet visible={glance} onClose={() => setGlance(false)} name={name} avatar={resource.display.avatar} botId={resource.ref.id}
       deviceId={deviceId} deviceName={displayDeviceName} sessionId={sessionId} online={online} cloudHome={homed}
       onOpenTask={(taskId, taskDeviceId) => router.push({ pathname: '/sessions/[sessionId]', params: { sessionId: taskId, deviceId: taskDeviceId ?? deviceId } })}

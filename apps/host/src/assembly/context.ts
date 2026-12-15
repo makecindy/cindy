@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs';
+import { AdmissionError, type AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { createHostProfile } from '../ipc-bindings/profile.js';
 import type { HostGhostsIpcService } from '../plugins/ghosts-ipc-service.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
@@ -6,6 +8,7 @@ import { assembleFamilyPorts, type FamilyPortRegistration, type HostFamilyPorts,
 import { HOST_FAMILY_ASSEMBLY, type ManifestFamily } from './manifest.js';
 import { providerGroupPorts } from './provider-group-ports.js';
 import { canPublishSkillhubPorts } from './skillhub-ports.js';
+import { cachedServerIconPorts } from './plugin-market-icon-ports.js';
 
 export type { HostOwnerIngressPorts } from './maker-agent-resource-settings.js';
 export type { HostProviderGroupReplyPorts } from './provider-group-ports.js';
@@ -16,6 +19,8 @@ export interface HostAssemblyEvent {
 }
 
 export interface HostAssemblyCore {
+  readonly admission: AdmissionLease;
+  readonly currentAdmission: () => AdmissionLease | null;
   readonly profileDir: string;
   readonly profile: ReturnType<typeof createHostProfile>;
   readonly ownerId: () => string | null;
@@ -27,6 +32,7 @@ export interface HostAssemblyCore {
 }
 
 export interface HostAssemblySources extends HostFamilySources {
+  readonly admission?: AdmissionLease | null;
   readonly profileDir: string;
   readonly profile: ReturnType<typeof createHostProfile>;
   readonly runtime: { readonly owner: string | null };
@@ -37,7 +43,7 @@ export interface HostAssemblySources extends HostFamilySources {
   readonly getGhostsIpcService: () => HostGhostsIpcService | null;
 }
 
-const inlinePortFamilies = [canPublishSkillhubPorts, providerGroupPorts] as const;
+const inlinePortFamilies = [canPublishSkillhubPorts, providerGroupPorts, cachedServerIconPorts] as const;
 type PortKeys<F> = F extends { ports: infer P } ? keyof P : never;
 type RegisteredPort = PortKeys<ManifestFamily | (typeof inlinePortFamilies)[number]>;
 type RegisteredPorts<K extends RegisteredPort> = Pick<HostFamilyPorts, K>;
@@ -47,20 +53,40 @@ export function createHostAssemblyContext(
   sources: HostAssemblySources,
   families: readonly FamilyPortRegistration[] = HOST_FAMILY_ASSEMBLY,
 ): HostAssemblyContext {
+  function currentAdmission(): AdmissionLease | null {
+    const lease = sources.admission ?? null;
+    if (lease) {
+      if (lease.profile !== realpathSync(sources.profileDir)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      lease.assertCurrent();
+    }
+    return lease;
+  }
   const core: HostAssemblyCore = {
+    get admission() {
+      const lease = currentAdmission();
+      if (!lease) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      return lease;
+    },
+    currentAdmission,
     profileDir: sources.profileDir,
     get profile() {
       return sources.profile;
     },
     ownerId: () => sources.runtime.owner ?? null,
-    assertWritable: () => sources.assertWritable(),
+    assertWritable: () => {
+      sources.assertWritable();
+      currentAdmission();
+    },
     profileHoldGeneration: () => sources.profileHoldGeneration(),
     getGhostsIpcService: () => sources.getGhostsIpcService(),
     localDbAdmission: {
       readOwnerStamp: () => sources.localDbAdmission.readOwnerStamp(),
       isOwnerBoundaryPending: () => sources.localDbAdmission.isOwnerBoundaryPending(),
       profileHoldGeneration: () => sources.localDbAdmission.profileHoldGeneration(),
-      assertWritable: () => sources.localDbAdmission.assertWritable(),
+      assertWritable: () => {
+        sources.localDbAdmission.assertWritable();
+        currentAdmission();
+      },
     },
     publish: (event) => {
       sources.eventHub.publish(event);

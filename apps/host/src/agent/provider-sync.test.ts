@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { promiseHooks } from 'node:v8';
 import type { CustomProviderConfig, ProviderView } from '@cindy/model-providers';
 import { PROVIDER_USE_HEADER_KEY, providerUseColumnKey } from '@cindy/model-providers/provider-use';
 import { AccountPreferenceError } from '../../../desktop/src/main/account-preferences/accountPreferencesCore.js';
@@ -25,7 +26,7 @@ function relay(id: string): { view: ProviderView; config: CustomProviderConfig }
   };
 }
 
-function profile(t: TestContext, switchedOn = true, awaitRecordingWrites = false) {
+function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) {
   const flip = (value: string | undefined) => {
     if (value === undefined) delete process.env[SWITCH];
     else process.env[SWITCH] = value;
@@ -34,18 +35,10 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingWrites = false
   flip(switchedOn ? '1' : undefined);
   t.after(() => flip(inherited));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-provider-sync-'));
-  const writes = new Set<Promise<void>>();
-  const trackWrite = <T>(operation: Promise<T>): Promise<T> => {
-    const settled = operation.then(() => {}, () => {});
-    writes.add(settled);
-    void settled.then(() => writes.delete(settled));
-    return operation;
-  };
   const settle = async () => {
     for (let quiet = 0; quiet < 3;) {
-      if (writes.size) await Promise.all([...writes]);
       await new Promise(resolve => setImmediate(resolve));
-      quiet = writes.size || process.getActiveResourcesInfo().some(kind => /^(FSReq|FileHandle)/.test(kind)) ? 0 : quiet + 1;
+      quiet = process.getActiveResourcesInfo().some(kind => /^(FSReq|FileHandle)/.test(kind)) ? 0 : quiet + 1;
     }
   };
   const stops: Array<() => void> = [];
@@ -105,12 +98,6 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingWrites = false
   };
   const warnings: string[] = [];
   const recording = (sync = host()) => {
-    if (awaitRecordingWrites) {
-      const submit = sync.submit.bind(sync);
-      const writeDefinition = sync.writeDefinition.bind(sync);
-      t.mock.method(sync, 'submit', (...args: Parameters<typeof submit>) => trackWrite(submit(...args)));
-      t.mock.method(sync, 'writeDefinition', (...args: Parameters<typeof writeDefinition>) => trackWrite(writeDefinition(...args)));
-    }
     const use = createHostProviderUse({
       sync,
       facts,
@@ -144,7 +131,14 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingWrites = false
     .map(entry => entry.name).sort();
   const pass = async (ms: number, step = 40) => {
     for (let left = ms; left > 0; left -= step) {
-      t.mock.timers.tick(Math.min(left, step));
+      const runs: Promise<unknown>[] = [];
+      const stop = awaitRecordingRuns ? promiseHooks.onInit(promise => { runs.push(promise); }) : undefined;
+      try {
+        t.mock.timers.tick(Math.min(left, step));
+      } finally {
+        stop?.();
+      }
+      if (runs.length) await Promise.all(runs);
       await settle();
     }
   };
@@ -252,7 +246,7 @@ test('asks the chat server the way the shared core expects', async () => {
 });
 
 test('records what this Host has once it is started, and again when something here changes', async t => {
-  const p = profile(t);
+  const p = profile(t, true, true);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const { use, sync } = p.recording();
   p.local.changed();
@@ -368,7 +362,7 @@ test('records nothing while the profile is held for the desktop, and catches up 
 });
 
 test('starts recording when the account signs in after the Host has started', async t => {
-  const p = profile(t);
+  const p = profile(t, true, true);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   p.state.signedIn = false;
   const { use } = p.recording();

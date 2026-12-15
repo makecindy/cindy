@@ -568,7 +568,9 @@ export function AuthProvider({
     } catch (error) {
       if (operation === loginOperationRef.current) {
         const ipcCode = extractIpcError(error)?.code;
-        if (ipcCode === 'SUBAGENT_BOUNDARY_BLOCKED') {
+        if (ipcCode === 'UNSUPPORTED_CAPABILITY') {
+          toast.error(t('logic.errors.remoteCapabilityUnavailable'));
+        } else if (ipcCode === 'SUBAGENT_BOUNDARY_BLOCKED') {
           setLoginState({
             step: 'error',
             code: 'SUBAGENT_BOUNDARY_BLOCKED',
@@ -582,7 +584,7 @@ export function AuthProvider({
       }
       throw error;
     }
-  }, [applyIncomingState, runDataOwnerBoundary]);
+  }, [applyIncomingState, runDataOwnerBoundary, t]);
 
   const exitLocalMode = useCallback(async () => {
     const delegated = window.electronAPI?.hostClientMode === true;

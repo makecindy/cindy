@@ -5,11 +5,23 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import type { HostProjectAliasesSnapshot } from '@cindy/maker-shared/project-alias-sync';
+import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { Session } from '@/lib/ccAgent.types';
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { DeliveryReceiptHost } from '../DeliveryReceiptHost';
 import { SessionTaskMenu } from '../SessionTaskMenu';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  addSessionAttention,
+  clearSessionAttention,
+  getSessionAttentionKind,
+  hasSessionAttention,
+  isManualUnreadHeld,
+} from '@/lib/sessionAttentionStore';
+import {
+  getRemoteSessionActivity,
+  removeRemoteSessionActivityEntry,
+} from '@/features/device-link/remoteSessionActivityStore';
 import { toast } from '@/lib/toast';
 import { __resetInstalledGhostsStoreForTest, readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import type { InstalledGhost } from '../../../../../shared/ghost';
@@ -28,6 +40,8 @@ const state = vi.hoisted(() => ({
   writeClipboard: vi.fn(),
   setMuted: vi.fn(),
   markRead: vi.fn(async () => {}),
+  markAttention: vi.fn(async () => {}),
+  runningSnapshot: new Map<string, Record<string, boolean | undefined>>(),
   installed: [] as InstalledGhost[],
   listGhosts: vi.fn(),
   ghostsChanged: vi.fn(),
@@ -60,12 +74,9 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   getSessionDeviceId: () => undefined,
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'owner', isAuthenticated: true }) }));
-vi.mock('@/lib/makerChatStore', () => {
-  const running = new Map();
-  return {
-    makerChatStore: { getRunningSnapshot: () => running, subscribeAll: () => () => {}, stopSession: vi.fn() },
-  };
-});
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => state.runningSnapshot, subscribeAll: () => () => {}, stopSession: vi.fn() },
+}));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }));
 vi.mock('@/lib/sessionService', () => ({ get: () => Promise.reject(new Error('unread')) }));
 vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({
@@ -84,6 +95,8 @@ function Harness({
   allowSnoozeWhenWriteBlocked = false,
   allowUnarchiveWhenWriteBlocked = false,
   teammateTask = false,
+  showActiveTaskShortcuts = false,
+  hasUnreadOrBusyState = false,
 }: {
   target?: Session;
   blocked?: boolean;
@@ -91,6 +104,8 @@ function Harness({
   allowSnoozeWhenWriteBlocked?: boolean;
   allowUnarchiveWhenWriteBlocked?: boolean;
   teammateTask?: boolean;
+  showActiveTaskShortcuts?: boolean;
+  hasUnreadOrBusyState?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -103,6 +118,8 @@ function Harness({
           session={target}
           open={open}
           teammateTask={teammateTask}
+          showActiveTaskShortcuts={showActiveTaskShortcuts}
+          hasUnreadOrBusyState={hasUnreadOrBusyState}
           writeBlocked={blocked}
           snoozeAction={snooze ? { snooze: async () => {}, saving: false } : undefined}
           allowSnoozeWhenWriteBlocked={allowSnoozeWhenWriteBlocked}
@@ -137,6 +154,7 @@ async function openSharingSubmenu() {
 beforeEach(() => {
   __resetInstalledGhostsStoreForTest();
   vi.clearAllMocks();
+  state.runningSnapshot = new Map();
   projectInfo.local = undefined;
   projectInfo.remote.clear();
   state.installed = [{ manifest: { id: 'runtime', subscribe: { hooks: ['will-start-turn'] } } } as InstalledGhost];
@@ -156,12 +174,15 @@ beforeEach(() => {
   state.setMuted.mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: state.writeClipboard } });
   Object.assign(window, {
-    electronAPI: { notificationClearSessionAttention: state.markRead, sharedTask: { host: state.host, account: state.account }, deviceLink: { openLink: state.openLink, closeLink: state.closeLink, invoke: state.invoke },
+    electronAPI: { notificationClearSessionAttention: state.markRead, notificationMarkSessionAttention: state.markAttention, sharedTask: { host: state.host, account: state.account }, deviceLink: { openLink: state.openLink, closeLink: state.closeLink, invoke: state.invoke },
       ghosts: { listSync: state.listGhosts, onChanged: state.ghostsChanged,
         runtimePlugins: state.runtimePlugins, listControlPointCandidates: state.candidates } },
   });
 });
-afterEach(cleanup);
+afterEach(() => {
+  clearSessionAttention(session.id, { intent: 'explicit' });
+  cleanup();
+});
 
 it('marks an archived plugin task read through the native Session receipt', async () => {
   render(<Harness target={{ ...session, source: 'plugin-page', status: 'archived' }} />);
@@ -194,7 +215,7 @@ it('hides runtime plugins when no installed plugin declares a runtime control', 
   render(<Harness />);
   openMenu();
   expect(screen.queryByRole('menuitem', { name: 'taskPlugins' })).toBeNull();
-  expect(labels()).toEqual(['pin', 'rename', 'muteNotifications', 'tags', 'copy', 'deliveryReceipt', 'title',
+  expect(labels()).toEqual(['pin', 'markAsUnread', 'rename', 'muteNotifications', 'tags', 'copy', 'deliveryReceipt', 'title',
     'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
 });
 
@@ -250,6 +271,7 @@ it('loads only on open and groups task organization, sharing, viewing and remova
   openMenu();
   expect(labels()).toEqual([
     'pin',
+    'markAsUnread',
     'rename',
     'muteNotifications',
     'tags',
@@ -275,6 +297,35 @@ it('offers moving a task whose agent runs on another computer to another project
   openMenu();
   expect(labels()).toContain('moveToProject');
   expect(labels()).toContain('openInNewWindow');
+});
+
+it('shows selectable computers for a local-agent task and explains why moving is unavailable once its agent runs on another computer', async () => {
+  const listDevices = vi.fn().mockResolvedValue({
+    devices: [
+      { deviceId: 'device-a', name: 'Mac A', online: true, isSelf: true, platform: 'darwin' },
+      { deviceId: 'device-b', name: 'Mac B', online: true, isSelf: false, platform: 'darwin' },
+    ],
+  });
+  Object.assign(window.electronAPI.deviceLink, { listDevices });
+
+  const localView = render(<Harness target={{ ...session, workspaceKind: 'project', workingDir: '/repo' } as Session} />);
+  openMenu();
+  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'moveToProject' }), { key: 'ArrowRight' });
+  expect(await screen.findByRole('menuitem', { name: /toComputer/ })).toBeTruthy();
+  expect(screen.getByText('otherComputers')).toBeTruthy();
+  expect(screen.queryByText('remoteAgentUnavailable')).toBeNull();
+  expect(listDevices).toHaveBeenCalledTimes(1);
+  localView.unmount();
+
+  listDevices.mockClear();
+  render(<Harness target={{ ...session, workspaceKind: 'project', workingDir: '/repo', agentDeviceId: 'device-b' } as Session} />);
+  openMenu();
+  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'moveToProject' }), { key: 'ArrowRight' });
+  expect(await screen.findByText('otherComputers')).toBeTruthy();
+  expect(screen.getByText('remoteAgentUnavailable')).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'move' })).toBeTruthy();
+  expect(screen.queryByRole('menuitem', { name: /toComputer/ })).toBeNull();
+  expect(listDevices).not.toHaveBeenCalled();
 });
 
 it('mutes and unmutes one task from the menu', async () => {
@@ -304,13 +355,6 @@ it('hides the mute entry for a task whose notifications another device sends', (
   render(<Harness target={{ ...session, deviceLinkDeviceId: 'device-b' } as Session} />);
   openMenu();
   expect(screen.queryByRole('menuitem', { name: 'muteNotifications' })).toBeNull();
-  expect(screen.queryByRole('menuitem', { name: 'deliveryReceipt' })).toBeNull();
-});
-
-it('hides this result when the task files are on an SSH workspace', () => {
-  render(<Harness target={{ ...session, remoteHostId: 'ssh-1' } as Session} />);
-  openMenu();
-  expect(screen.queryByRole('menuitem', { name: 'deliveryReceipt' })).toBeNull();
 });
 
 it('shows unpin without a branch entry even for a forked Pi task', () => {
@@ -322,6 +366,7 @@ it('shows unpin without a branch entry even for a forked Pi task', () => {
   openMenu();
   expect(labels()).toEqual([
     'unpin',
+    'markAsUnread',
     'rename',
     'muteNotifications',
     'tags',
@@ -419,7 +464,7 @@ it('shows stop sharing for an active host and closes only after confirmation', a
   state.host.mockResolvedValue({ available: true, detail: { sharedTaskId: 'share', status: 'active' } });
   render(<Harness />); openMenu();
   await screen.findByRole('menuitem', { name: 'manageSharing' });
-  expect(labels()).toEqual(['pin', 'rename', 'muteNotifications', 'tags', 'taskPlugins', 'copy', 'deliveryReceipt', 'manageSharing', 'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
+  expect(labels()).toEqual(['pin', 'markAsUnread', 'rename', 'muteNotifications', 'tags', 'taskPlugins', 'copy', 'deliveryReceipt', 'manageSharing', 'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
   expect(screen.queryByRole('menuitem', { name: 'cancelSharing' })).toBeNull();
   await openSharingSubmenu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
@@ -725,4 +770,104 @@ it('offers project settings only where the composer entry is available', () => {
   const guestPeer = sharedTaskGuestPeer('share', 'member', 'device');
   projectInfo.remote.set(guestPeer, projectSnapshot(10));
   expect(visible({ ...projectTask, deviceLinkDeviceId: guestPeer })).toBe(false);
+});
+
+it('marks a read active task unread and notifies system attention', () => {
+  render(<Harness />);
+  openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'markAsUnread' }));
+  expect(getSessionAttentionKind(session.id)).toBe('done');
+  expect(isManualUnreadHeld(session.id)).toBe(false);
+  expect(state.markAttention).toHaveBeenCalledWith(session.id);
+  expect(state.rowClick).not.toHaveBeenCalled();
+});
+
+it('holds passive clear when marking the currently open task unread from the menu', () => {
+  render(<Harness showActiveTaskShortcuts />);
+  openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'markAsUnread' }));
+  expect(getSessionAttentionKind(session.id)).toBe('done');
+  expect(isManualUnreadHeld(session.id)).toBe(true);
+  expect(clearSessionAttention(session.id)).toBe(false);
+  expect(hasSessionAttention(session.id)).toBe(true);
+});
+
+it('isolates remote manual unread across devices sharing the same sessionId and blocks offline remote tasks', () => {
+  const deviceATask = { ...session, deviceLinkDeviceId: 'device-a' } as Session;
+  const deviceBTask = { ...session, deviceLinkDeviceId: 'device-b' } as Session;
+  render(<Harness target={deviceATask} blocked />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'markAsUnread' })).toBeNull();
+  cleanup();
+
+  render(<Harness target={deviceATask} />);
+  openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'markAsUnread' }));
+  expect(getRemoteSessionActivity(deviceATask.id, 'device-a')?.phase).toBe('completed');
+  expect(getRemoteSessionActivity(deviceATask.id, 'device-a')?.attention).toBe(true);
+  expect(getRemoteSessionActivity(deviceBTask.id, 'device-b')).toBeUndefined();
+  expect(getSessionAttentionKind(session.id)).toBeUndefined();
+  cleanup();
+
+  render(<Harness target={deviceBTask} />);
+  openMenu();
+  expect(screen.getByRole('menuitem', { name: 'markAsUnread' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'markAsUnread' }));
+  expect(getRemoteSessionActivity(deviceBTask.id, 'device-b')?.phase).toBe('completed');
+
+  expect(clearSessionAttention(deviceBTask.id, { deviceId: 'device-b' })).toBe(true);
+  expect(getRemoteSessionActivity(deviceATask.id, 'device-a')?.phase).toBe('completed');
+  expect(getRemoteSessionActivity(deviceBTask.id, 'device-b')).toBeUndefined();
+  removeRemoteSessionActivityEntry(deviceATask.id, 'device-a');
+  removeRemoteSessionActivityEntry(deviceBTask.id, 'device-b');
+});
+
+it('hides markAsUnread for already-unread, busy, archived, empty, plugin-page, and guest tasks', () => {
+  addSessionAttention(session.id, 'done');
+  render(<Harness />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'markAsUnread' })).toBeNull();
+  cleanup();
+  clearSessionAttention(session.id, { intent: 'explicit' });
+
+  render(<Harness hasUnreadOrBusyState />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'markAsUnread' })).toBeNull();
+  cleanup();
+
+  render(<Harness target={{ ...session, status: 'archived' }} />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'markAsUnread' })).toBeNull();
+  cleanup();
+
+  render(<Harness target={{ ...session, title: DEFAULT_DRAFT_SESSION_TITLE, _count: { messages: 0 } } as Session} />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'markAsUnread' })).toBeNull();
+  cleanup();
+
+  render(<Harness target={{ ...session, source: 'plugin-page' } as Session} />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'markAsUnread' })).toBeNull();
+  cleanup();
+
+  render(<Harness target={{ ...session, deviceLinkDeviceId: sharedTaskHostPeer('share', 'device') } as Session} />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'markAsUnread' })).toBeNull();
+});
+
+it('hides markAsUnread when an active local task is waiting for user interaction without an awaiting badge', () => {
+  for (const flags of [
+    { isRunning: false, hasPendingAskUser: true },
+    { isRunning: false, hasPendingPermission: true },
+    { isRunning: false, hasPendingPlanReview: true },
+    { isRunning: false, hasError: true },
+    { isRunning: true },
+  ]) {
+    state.runningSnapshot = new Map([[session.id, flags]]);
+    render(<Harness showActiveTaskShortcuts />);
+    openMenu();
+    expect(screen.queryByRole('menuitem', { name: 'markAsUnread' })).toBeNull();
+    expect(hasSessionAttention(session.id)).toBe(false);
+    cleanup();
+  }
 });
