@@ -753,7 +753,8 @@ describe('same-harness native relocation', () => {
     }
     await expect(switching).resolves.toMatchObject({ switched: true, engineReady: true });
     expect(row.sdkSessionId).toBeNull();
-    expect(boundary).toMatchObject({ resumed: false, nativeHistory: 'fallback', handoff: expect.stringContaining('你好') });
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({ fromSdkSessionId: 'source-native', toSdkSessionId: 'transferred' }));
+    expect(boundary).toMatchObject({ resumed: false, nativeHistory: 'fallback', toSdkSessionId: undefined, handoff: expect.stringContaining('你好') });
     expect(deps.setPendingHandoff).toHaveBeenLastCalledWith('s1', expect.stringContaining('你好'), 0);
     expect(deps.bootstrapSwitchedSession).toHaveBeenCalledTimes(2);
   });
@@ -804,10 +805,10 @@ describe('same-harness native relocation', () => {
     expect(result.nativeId).toBe('restored-native');
     expect(deps.relocateNativeHistory).toHaveBeenCalledWith(expect.objectContaining({ fromDevice: 'source', toDevice: 'target' }));
     expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: 'restored-native' }));
-    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({ nativeHistory: 'restored', resumed: true }));
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({ nativeHistory: 'restored', resumed: true, toSdkSessionId: 'restored-native' }));
     await result.fallback!();
     expect(deps.applyResumeFallbackAtomically).toHaveBeenCalledWith('s1', 'boundary-client-1', expect.objectContaining({
-      resumed: false, nativeHistory: 'fallback', handoff: expect.stringContaining('你好'),
+      resumed: false, nativeHistory: 'fallback', toSdkSessionId: undefined, handoff: expect.stringContaining('你好'),
     }));
     expect(deps.setPendingHandoff).toHaveBeenLastCalledWith('s1', expect.stringContaining('你好'), undefined);
   });

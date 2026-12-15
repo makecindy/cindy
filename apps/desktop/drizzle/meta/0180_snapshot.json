@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "e4529d18-f651-4322-a540-af29cb9f512d",
+  "id": "061d1ba8-5637-412a-850f-cde79c2c617f",
   "prevId": "394402ea-ed98-47a6-b703-60ed8e940807",
   "tables": {
     "account_usage_snapshots": {
@@ -2110,13 +2110,6 @@
           "autoincrement": false,
           "default": "'{}'"
         },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "sort_order": {
           "name": "sort_order",
           "type": "integer",
@@ -3675,7 +3668,8 @@
           "columns": [
             "rewind_at"
           ],
-          "isUnique": false
+          "isUnique": false,
+          "where": "\"messages\".\"rewind_at\" IS NOT NULL"
         },
         "idx_messages_active_error_tail": {
           "name": "idx_messages_active_error_tail",

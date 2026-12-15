@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import * as jsxRuntime from 'react/jsx-runtime';
-import { act, Children, createContext, forwardRef, Fragment, isValidElement, useContext, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { act, Children, createContext, forwardRef, Fragment, isValidElement, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
@@ -179,6 +179,7 @@ function renderChildren(count: number, anchor: number, old = false, activeSelect
     remoteSessionStore: { isSessionRunning: () => false },
     useContext: () => ({ scrollY: { value: 0 }, viewportHeight: 800 }), HomeListViewportContext: {},
     useAnimatedRef: () => ({}), useSharedValue: (value: number) => ({ value }), useState: () => [anchor, () => {}],
+    useMemo: (factory: () => unknown) => factory(), useStableNumberArray: (values: readonly number[]) => values,
     buildHomeProjectChildOffsets, estimateHomeSessionRowHeight: () => 60,
     useHomeRowDisplay: () => ({ taskInfoFields: ['time'], viewMode: 'list' }),
     shouldWindowHomeProjectChildren, resolveHomeProjectChildWindow,
@@ -305,7 +306,7 @@ it('connects native layout and scroll measurements through the real tracker to r
     useHomeActiveSelection: () => ({}),
     getRemoteSessionPreviewCollapse, PROJECT_PREVIEW_LIMIT: 5,
     remoteSessionStore: { isSessionRunning: () => false },
-    useContext, HomeListViewportContext: Viewport, useState,
+    useContext, HomeListViewportContext: Viewport, useState, useMemo, useStableNumberArray: (values: readonly number[]) => values,
     useAnimatedRef: () => useRef(null), useSharedValue: (value: number) => useRef({ value }).current,
     useAnimatedReaction: (p: typeof prepare, r: typeof react) => { prepare = p; react = r; },
     measure, runOnJS: (callback: unknown) => callback,

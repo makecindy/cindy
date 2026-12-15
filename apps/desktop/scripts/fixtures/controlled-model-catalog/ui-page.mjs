@@ -14,6 +14,7 @@ export default {
     worker: { about: 'Worker uses B-only share; creation returns the actual share ID' },
     'worker-revoked': { about: 'A revokes B after the Worker model was selected' },
     favorites: { about: 'B-only share favorites read and write B without any membership on A' },
+    'shared-catalog-recovery': { about: 'B retains its share while authorization is pending, then restores the open picker on network return' },
     'shared-group-status': { about: 'B-only share shows confirmed availability through B' },
   },
   async check(page, ui) {
@@ -74,7 +75,16 @@ export default {
       await restored.waitFor();
       assert.equal(await restored.locator('[data-remote-source-mark]').count(), 1);
       await ui.capture('automation-plugin-share-restored');
-      await restored.click();
+      await page.keyboard.press('Escape');
+      await page.getByTestId('reopen').waitFor();
+      await page.evaluate(() => window.catalogAcceptance.pausePluginShare());
+      await page.getByTestId('reopen').click();
+      await save.click();
+      await page.getByText(await ui.t('scheduler.editor.validation.pluginEngineUnavailable'), { exact: true }).waitFor();
+      assert.equal(await page.getByRole('dialog').count(), 1);
+      assert.equal(await page.evaluate(() => window.catalogAcceptance.calls.filter(call => call.channel === 'maker:schedule:update').length), 1);
+      await ui.capture('automation-plugin-share-paused');
+      await page.getByRole('button').filter({ has: page.locator('[data-remote-source-mark]') }).first().click();
       await page.getByRole('button', { name: 'Host Engine', exact: true }).click();
       await page.getByText('Host Model', { exact: true }).filter({ visible: true }).first().click();
       await save.click();
@@ -138,6 +148,23 @@ export default {
       assert.equal(await list.getByText('B Main Model', { exact: true }).count(), 0);
       assert.deepEqual(await page.evaluate(() => window.catalogAcceptance.calls), []);
       await ui.capture('local-private-models');
+      return;
+    }
+    if (ui.case === 'shared-catalog-recovery') {
+      await page.getByRole('button', { name: 'Shared · B-only share', exact: true }).click();
+      const notice = page.getByRole('alert');
+      await notice.waitFor();
+      await ui.capture('pending-authorization');
+      const authorizationText = await notice.innerText();
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('fixture:authorized'));
+        window.dispatchEvent(new Event('online'));
+      });
+      assert.ok(authorizationText.includes(await ui.t('chat.remoteError.MODEL_CATALOG_UNCONFIRMED')));
+      await list.getByText('Shared Model', { exact: true }).waitFor();
+      assert.equal(await notice.count(), 0);
+      assert.equal(await page.evaluate(() => window.catalogAcceptance.selected() == null), true);
+      await ui.capture('recovered-share');
       return;
     }
     if (ui.case === 'shared-group-status') {

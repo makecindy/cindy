@@ -325,6 +325,62 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('keeps Worker project access across a reverse Device Link open but invalidates it on inbound replacement and close', async () => {
+  vi.useRealTimers();
+  const db = {} as Parameters<typeof setCurrentDbClient>[0];
+  setCurrentDbClient(db, 'project-owner');
+  const relay = new DispatchTestRelay();
+  const host = makeDispatchTestClient(relay, 'host');
+  const controller = makeDispatchTestClient(relay, 'desktop');
+  const incoming = new AgentNetSessionLinks({
+    session: () => null,
+    connectionEpoch: () => 1,
+    selfDeviceId: () => 'host',
+    log: diagnosticLog,
+  });
+  const routed = routeSessionPeers(host, incoming);
+  const unwire = wireInboundDispatch(routed);
+  const offControllerFrames = controller.onFrame(env => {
+    if (env.kind === 'link-open' && env.src === 'host' && env.id) {
+      controller.sendLinkAccept('host', env.id, { appVersion: '1', allowlistHash: 'test' });
+    }
+  });
+  const open = { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: '1', capabilities: [] };
+  const project = { directory: '/project', exists: true };
+  invokeRegistry.register('maker:worker:project-context', async () => {
+    getDeviceLinkInvokeContext()?.assertOrcaMemberAccess?.();
+    return project;
+  });
+  try {
+    host.start();
+    controller.start();
+    await vi.waitFor(() => expect([host.getStatus(), controller.getStatus()]).toEqual(['online', 'online']));
+    await controller.openLink('host', open);
+    const current = __testing.captureInboundController('desktop');
+    expect(current()).toBe(true);
+    const generationBeforeReverse = routed.getPeerLinkGeneration('desktop');
+    await routed.openLink('desktop', open);
+    expect(routed.getPeerLinkGeneration('desktop')).toBeGreaterThan(generationBeforeReverse);
+    expect(current()).toBe(true);
+    await expect(controller.invoke('host', { channel: 'maker:worker:project-context', args: ['lead'] }, 2000))
+      .resolves.toMatchObject({ ok: true, result: project });
+    await controller.openLink('host', open);
+    expect(current()).toBe(false);
+    const replacement = __testing.captureInboundController('desktop');
+    expect(replacement()).toBe(true);
+    routed.closeLink('desktop', 'user', 'inbound');
+    expect(replacement()).toBe(false);
+  } finally {
+    offControllerFrames();
+    unwire();
+    incoming.stop();
+    controller.stop();
+    host.stop();
+    invokeRegistry.reset();
+    clearCurrentDbClient(db);
+  }
+});
+
 it('keeps Worker project access across a reverse Agent-Net open but invalidates it on inbound replacement', async () => {
   vi.useRealTimers();
   const db = {} as Parameters<typeof setCurrentDbClient>[0];

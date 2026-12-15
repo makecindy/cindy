@@ -21,6 +21,7 @@ import { CINDY_BRIDGE_EXTENSION_SOURCE } from "../cindy-bridge-source.js";
 import { CINDY_SUBAGENT_EXTENSION_SOURCE } from "../cindy-subagent-source.js";
 import { piCacheRouteKey } from '../cache-compatibility.js';
 import * as piSubagentRuns from '../pi-subagent-runs.js';
+import { Session } from "../../../session.js";
 
 const captured = vi.hoisted(() => ({
   args: [] as string[],
@@ -8284,6 +8285,36 @@ describe("Pi provider-aware model routing", () => {
     expect(handle.getExecutionPlanMode!()).toBe(false);
     expect(captured.requests.some((request) => request.message === "/plan")).toBe(false);
     await handle.close();
+  });
+
+  it.each(["armed", "snapshot"])("distinguishes a completed Pi plan turn from the next selection (%s)", async source => {
+    installPlanModeExtension();
+    const agent = new PiAgent(byomDeps(async () => ({ providers: [], env: {} })));
+    const handle = await agent.startSession({ sessionId: "plan-settled", workingDir: cwd, model: "local-model" });
+    const session = new Session({ id: "plan-settled", agentKind: "pi", workDir: cwd, handle,
+      capabilities: agent.capabilities, logger: noopLogger, turnStallMs: 0 });
+    try {
+      await session.setPlanMode(true);
+      if (source === "snapshot") await session.setPlanMode(false);
+      await session.send("plan this", source === "snapshot" ? { planMode: true } : undefined);
+      captured.onEvent?.({ type: "agent_start" });
+      expect(session.getPlanMode()).toBe(false);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+      expect(session.hasCompletedPiPlanTurn).toBe(false);
+      captured.onEvent?.({ type: "agent_end", messages: [] });
+      expect(session.hasCompletedPiPlanTurn).toBe(false);
+      captured.onEvent?.({ type: "agent_settled" });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal().kind).toBe("done"));
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+      expect(session.getPlanMode()).toBe(false);
+      expect(session.hasCompletedPiPlanTurn).toBe(true);
+      await session.send("next message");
+      expect(session.stablePlanModeState?.enabled).toBe(false);
+      expect(session.hasCompletedPiPlanTurn).toBe(false);
+    } finally {
+      await session.close();
+    }
   });
 
   it("keeps a consumed plan snapshot active when a late checkbox clear arrives", async () => {
