@@ -248,6 +248,7 @@ return { BubbleHarness, MarkdownHarness };
     useEffect: React.useEffect, useCallback: React.useCallback, useRecyclingState: React.useState, useRowStateHook: () => React.useState,
     SelectionQuoteContext: React.createContext(null), MarkdownLinkActivationContext: React.createContext(null),
     ProcessDisclosureViewport: React.createContext(null),
+    useBoundByokLoginMessage: () => null,
     useWindowDimensions: () => ({ fontScale: 1 }),
     Platform: harnessPlatform, StyleSheet: { flatten: (style: unknown) => style },
     selectableTextVerticalOffset, MAX_FONT_SIZE_MULTIPLIER: 2, i18n,

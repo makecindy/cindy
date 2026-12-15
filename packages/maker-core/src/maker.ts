@@ -124,6 +124,7 @@ export class SessionCreationCleanupPendingError extends Error {
 
 interface SessionCreationObserver {
   assertStartCurrent(): void;
+  onMetadataCreated?(session: Session): void;
   onCreated?(session: Session): void;
 }
 
@@ -1248,6 +1249,7 @@ export class Maker {
 
     this.activeSessions.set(meta.id, session);
     this.emit({ type: 'session:created', session });
+    if (createdMetadata) observer?.onMetadataCreated?.(session);
     observer?.onCreated?.(session);
     return session;
   }

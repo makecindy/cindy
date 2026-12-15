@@ -494,7 +494,9 @@ export function createBotGroupRemoteResourceProvider(
       const items = matched.slice(0, request.limit ?? 200).map(group => botGroupRemoteItem(group, ports.readPosition));
       return {
         collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
-        revision: items.map((item) => item.revision).join('|'),
+        revision: items.length === 0
+          ? ''
+          : createHash('sha256').update(items.map((item) => item.revision).join('|')).digest('hex').slice(0, 32),
         items,
       };
     },
@@ -711,7 +713,7 @@ export function createBotGroupRemoteResourceProvider(
           break;
         case 'update': {
           const patch: Record<string, unknown> = { groupId };
-          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'botReplyInThread', 'chatMode', 'topicPostPermission'] as const) {
+          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'botReplyInThread', 'chatMode', 'topicPostPermission', 'slowmodeSeconds', 'topicPostSlowmodeSeconds'] as const) {
             if (input[key] !== undefined) patch[key] = input[key];
           }
           if (input.expectedRevision !== undefined) patch.expectedRevision = input.expectedRevision;

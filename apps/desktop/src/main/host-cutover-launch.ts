@@ -1,3 +1,4 @@
+import { type Surrender, transportCloseSql, withSharedRetirement } from './sharedTaskRetirementProofCore.js';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -177,16 +178,17 @@ export function publishWindowsTransportClose(profile: string, boot: string, owne
 }
 
 export async function retireDesktopTransports(profile: string, owner: () => { dataOwnerId: string | null; generation: number },
-  holdsSingleton: () => boolean, closeTransports: () => Promise<void>, linux?: LinuxPaths, managedWindows = false) {
+  holdsSingleton: () => boolean, closeTransports: () => Promise<void | Surrender>, linux?: LinuxPaths, managedWindows = false) {
   const before = { ...owner() };
   const scope = cutoverScope(profile);
   const boot = await readSchemaMigrationBootIdentity();
   if (!boot || !holdsSingleton() || !before.dataOwnerId) throw new AdmissionError('HANDOVER_UNVERIFIED');
   const started = performance.now();
   const deadline = AbortSignal.timeout(10_000);
+  let proof: void | Surrender;
   let expired!: () => void;
   try {
-    await Promise.race([closeTransports(), new Promise<never>((_, reject) => {
+    proof = await Promise.race([closeTransports(), new Promise<never>((_, reject) => {
       expired = () => reject(new AdmissionError('HANDOVER_UNVERIFIED'));
       deadline.addEventListener('abort', expired, { once: true });
     })]);
@@ -196,6 +198,7 @@ export async function retireDesktopTransports(profile: string, owner: () => { da
   if (!holdsSingleton() || scope !== cutoverScope(profile) || before.dataOwnerId !== after.dataOwnerId ||
       before.generation !== after.generation) throw new AdmissionError('HANDOVER_UNVERIFIED');
   if (managedWindows && process.platform === 'win32') {
+    if (proof !== undefined) throw new AdmissionError('HANDOVER_UNVERIFIED');
     return publishWindowsTransportClose(profile, boot, before.dataOwnerId, before.generation, () => {
       const now = owner();
       if (!holdsSingleton() || before.dataOwnerId !== now.dataOwnerId || before.generation !== now.generation ||
@@ -203,27 +206,25 @@ export async function retireDesktopTransports(profile: string, owner: () => { da
     });
   }
   if (linux && process.platform === 'linux')
-    return publishLinuxRetirement(linux, profile, boot, before.dataOwnerId, before.generation);
-  const id = randomBytes(24).toString('hex');
+    return publishLinuxRetirement(linux, profile, boot, before.dataOwnerId, before.generation, proof);
+  const { id, shared } = withSharedRetirement(profile, profile, { id: randomBytes(24).toString('hex'), boot,
+    owner: before.dataOwnerId, generation: before.generation }, proof);
   const file = join(profile, '.handover-' + id);
   closeSync(openSync(file, 'wx', 0o600));
   try {
     const identity = retirementFileIdentity(file);
-    const values = [id, boot, scope, identity, before.dataOwnerId].map(value =>
-      `CAST(X'${Buffer.from(value, 'utf8').toString('hex')}' AS TEXT)`);
     if (process.platform !== 'darwin' || !Number.isSafeInteger(before.generation)) throw new AdmissionError('HANDOVER_UNVERIFIED');
     const write = promisify(execFile)('/usr/bin/sqlite3', ['-batch', '-bail', '-init', '/dev/null', file], {
       timeout: 3000, maxBuffer: 4096, env: { LC_ALL: 'C' },
     });
     write.child.stdin?.on('error', () => {});
-    write.child.stdin?.end(`PRAGMA synchronous=FULL; BEGIN IMMEDIATE;
-      CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER);
-      INSERT INTO transport_close VALUES(${values.join(',')},${before.generation}); COMMIT;`);
+    write.child.stdin?.end(transportCloseSql([id, boot, scope, identity, before.dataOwnerId], before.generation, shared));
     await write;
     const current = owner();
     if (!holdsSingleton() || current.generation !== before.generation || current.dataOwnerId !== before.dataOwnerId)
       throw new AdmissionError('HANDOVER_UNVERIFIED');
     if (identity !== retirementFileIdentity(file) || scope !== cutoverScope(profile)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    proof?.assertSurrendered();
     linkSync(file, join(profile, 'handover-reboot.sqlite'));
   } finally {
     try { unlinkSync(file); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }

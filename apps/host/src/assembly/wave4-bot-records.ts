@@ -3,6 +3,8 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
+import { BOT_RESOURCES_RESULT_FIELDS } from '../ipc-bindings/bot-resources.js';
+import { COMPANION_CLOUD_RESULT_FIELDS } from '../ipc-bindings/companion-cloud.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 import { createBotResourcesCollabBindings } from './bot-resources-collab-stage5.js';
 import { makerCollaborationSettingsFamily } from './maker-collaboration-settings.js';
@@ -21,6 +23,7 @@ const fields = makerCollaborationSettingsFamily.resultFields['maker:collaboratio
 const memoryChannels = ['local-db:bots:memory:delete', 'local-db:bots:memory:list', 'local-db:bots:memory:read', 'local-db:bots:memory:update'] as const;
 const commonFields = { filename: 'required', type: 'required', title: 'required', updatedAt: 'required' } as const;
 const detail = { result: { ...commonFields, body: 'required' } } as const;
+const records = ['local-db:bots:projects:set', 'maker:companion-cloud:set-sync'] as const;
 
 function captureBindings(ctx: HostAssemblyContext) {
   const writer = ctx.botRecordsWriter;
@@ -56,8 +59,10 @@ export const wave4BotRecordsFamily = {
   ports: { botRecordsWriter: 'lazy' },
   resultFields: { [channels[0]]: fields, [channels[1]]: fields,
     [memoryChannels[1]]: { 'result[]': { ...commonFields, preview: 'required' } },
-    [memoryChannels[2]]: detail, [memoryChannels[3]]: detail },
-  replyChannels: [...memoryChannels, ...channels],
+    [memoryChannels[2]]: detail, [memoryChannels[3]]: detail,
+    [records[0]]: BOT_RESOURCES_RESULT_FIELDS['local-db:bots:projects:list'],
+    [records[1]]: COMPANION_CLOUD_RESULT_FIELDS['maker:companion-cloud:delete'] },
+  replyChannels: [...memoryChannels, ...channels, ...records],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
   bind(ctx) {
     let scope: ReturnType<typeof captureBindings> | undefined;
@@ -65,6 +70,12 @@ export const wave4BotRecordsFamily = {
       if (!scope?.current()) scope = captureBindings(ctx);
       return scope.bindings[channel]!(args, request);
     };
-    return Object.fromEntries([...memoryChannels, ...channels].map(channel => [channel, bind(channel)]));
+    const operation = (channel: typeof records[number]): HostIpcBinding => (args, request) => {
+      const run = ctx.botRecordsWriter.operation(request, channel);
+      if (!run) throwIpcError('PRECONDITION_FAILED', 'Original Host runtime unavailable');
+      return run(args);
+    };
+    return { ...Object.fromEntries([...memoryChannels, ...channels].map(channel => [channel, bind(channel)])),
+      ...Object.fromEntries(records.map(channel => [channel, operation(channel)])) };
   },
 } satisfies HostFamilyAssembly;

@@ -3564,6 +3564,14 @@ export class Session {
         ) {
           continue;
         }
+        if (
+          this.imProjectQuery?.requested &&
+          !this.imProjectQuery.snapshot?.activated &&
+          event.turnScope !== 'background' &&
+          (event.type === 'text' || event.type === 'thinking')
+        ) {
+          continue;
+        }
         this.fanOutEvent(event, observedGeneration, awaitingGeneration, true);
       }
     } catch (e) {
