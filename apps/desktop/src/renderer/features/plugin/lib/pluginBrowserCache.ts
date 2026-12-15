@@ -82,7 +82,7 @@ export function emptyPluginBrowserCache(key = '', countsKey = ''): PluginBrowser
 }
 export function pluginBrowserKey(ownerKey: string, catalogKey: string, query: string, scope: string, userSelectedSort: string | null) {
   const pageLimit = pluginCatalogPageLimit(scope, query);
-  const intent = scope === 'custom' || userSelectedSort === null ? 'auto' : `explicit:${userSelectedSort}`;
+  const intent = query.trim() || scope === 'custom' || userSelectedSort === null ? 'auto' : `explicit:${userSelectedSort}`;
   return JSON.stringify([pageLimit, ownerKey, catalogKey, query.trim(), scope, intent]);
 }
 
