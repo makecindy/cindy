@@ -640,6 +640,8 @@
     "copyLinkAction": "Copy Session Link",
     "unpin": "Unpin",
     "pin": "Pin",
+    "markAsUnread": "Mark as unread",
+    "markUnreadUnsupported": "Update Cindy on the connected computer to mark sessions as unread.",
     "restore": "Unarchive",
     "archive": "Archive",
     "deleteAction": "Delete Session",

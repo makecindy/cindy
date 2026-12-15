@@ -173,6 +173,10 @@ export function createHostIpcRoute(deps) {
       ...(trustedNativeClient && callerDocument && channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1]
         && Array.isArray(body.pickedProject?.ancestors) && typeof body.pickedProject.canonical === 'string'
         ? { pickedProject: body.pickedProject } : {}),
+      ...(trustedNativeClient === true && stream && validDocument &&
+        (channel === 'appearance-settings:ensure-wallpaper-image' || channel === 'appearance-settings:ensure-wallpaper-video') &&
+        typeof body.downloadId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(body.downloadId)
+        ? { wallpaperDownloadId: body.downloadId } : {}),
       ...(focus ? { focus } : {}),
       ...(paging ? { paging } : {}),
       ...(uiLocale !== undefined ? { uiLocale } : {}),

@@ -348,6 +348,27 @@ describe('Worker project IPC cross-device boundary', () => {
 });
 
 describe('Worker project read cost', () => {
+  it.each([false, true])('filters the Lead dialogue and its aliases while keeping a UUID-shaped project (remote: %s)', async (remote) => {
+    const dialogue = path.resolve('dialogues', '631c3bed-a97a-4cdf-81bd-a519e06a1cda');
+    const alias = path.resolve('dialogue-alias');
+    const uuidProject = path.resolve('projects', path.basename(dialogue));
+    const inherited = { directory: dialogue, baseRepo: null, branch: null, exists: true, dirty: false,
+      isWorktree: false, commonDir: null, checkoutRoot: null, realDirectory: dialogue };
+    const result = await readWorkerProjectContext(
+      { id: 'lead', workingDir: dialogue, workspaceKind: 'dialogue' },
+      {
+        inherit: async () => inherited,
+        recentDirectories: async () => [alias, path.join(dialogue, '..', path.basename(dialogue)), uuidProject],
+        isDirectory: async () => true,
+        realpath: async directory => directory === alias ? dialogue : directory,
+      },
+      remote,
+    );
+
+    expect(result).toMatchObject({ dialogue: true, selected: inherited, recordedDirectory: dialogue });
+    expect(result.projects.map(({ path }) => path)).toEqual([uuidProject]);
+  });
+
   it('limits remote global recents to 50 while leaving local reads unchanged', async () => {
     const inherited = { directory: '/repo', baseRepo: null, branch: null, exists: true, dirty: false,
       isWorktree: false, commonDir: null, checkoutRoot: null, realDirectory: '/repo' };

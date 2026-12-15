@@ -12,7 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
-import { localizedModelName, matchesModelName } from '@/lib/modelDisplayNames';
+import { localizedModelName, matchesModelName, workerCatalogDisplayName } from '@/lib/modelDisplayNames';
 import {
   getModelDisplayNameCacheGeneration,
   readCachedModelDisplayName,
@@ -4555,7 +4555,9 @@ export function ModelSelector({
     ? modelId : null;
   const triggerModelName = (nativeSourceRouteModelId ? sourceRouteCatalogName(nativeSourceRouteModelId) : undefined)
     ?? resolvedTriggerSource?.modelName ?? modelName;
-  const localizedName = triggerModelName ? localizedModelName(triggerModelName, t) : undefined;
+  const workerModelName = purpose === 'task-config' && modelId && triggerModelName
+    ? workerCatalogDisplayName(modelId, triggerModelName) : triggerModelName;
+  const localizedName = workerModelName ? localizedModelName(workerModelName, t) : undefined;
   const triggerRemoteModelLoading =
     remoteModelLoading && !(actualRoute && Boolean(modelId) && !draftModelPending && Boolean(localizedName));
   const unknownLabel = modelId && unknownModelLabel ? unknownModelLabel(modelId).trim() : '';

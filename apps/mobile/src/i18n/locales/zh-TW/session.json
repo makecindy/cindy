@@ -640,6 +640,8 @@
     "copyLinkAction": "複製任務連結",
     "unpin": "取消置頂",
     "pin": "置頂",
+    "markAsUnread": "標記為未讀",
+    "markUnreadUnsupported": "請更新所連接電腦上的 Cindy 後再標記為未讀。",
     "restore": "取消歸檔",
     "archive": "歸檔",
     "deleteAction": "刪除任務",
