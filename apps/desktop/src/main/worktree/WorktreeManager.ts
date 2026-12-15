@@ -43,6 +43,7 @@ import {
 } from './multibox';
 import {
   applyWorktreeSparseProfile,
+  checkoutSparseWorktree,
   listWorktreeSparseProfiles,
   resolveWorktreeSparseProfile,
   type ResolvedWorktreeSparseProfile,
@@ -863,7 +864,7 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
               await restoreQuarantine();
               return false;
             }
-            await gitExec(['worktree', 'remove', '--force', quarantinePath], baseRepo);
+            await gitExec(['worktree', 'remove', '--force', quarantinePath], baseRepo, { enableLongPaths: true });
             return true;
           } catch (quarantineErr) {
             log.warn(
@@ -1869,11 +1870,7 @@ async function createWorktreeInner(
                   () => { snap.checkoutIncomplete = false; },
                 );
               } else if (sparse) {
-                const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, gitOptions);
-                const head = stdout.trim();
-                await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, gitOptions);
-                snap.checkoutIncomplete = false;
-                await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, gitOptions);
+                await checkoutSparseWorktree(worktreePath, gitOptions, () => { snap.checkoutIncomplete = false; });
               } else {
                 await checkoutRemainingPaths(worktreePath, gitOptions);
                 snap.checkoutIncomplete = false;
