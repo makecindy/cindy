@@ -60,10 +60,17 @@ export function sidebarPriorityContext(
   const attention = new Set(ctx.attentionSessionIds);
   const waiting = new Set(ctx.waitingSessionIds);
   const remotePriorityByRow = new Map(ctx.remotePriorityByRow);
+  const remoteRunningRows = new Set(ctx.remoteRunningRows);
   for (const session of sessions) {
     const phase = remotePhaseOf(session);
     if (session.deviceLinkDeviceId) {
-      remotePriorityByRow.set(sessionRowKey(session), remoteSidebarPriorityRank(session, phase, ctx, starting));
+      const rowKey = sessionRowKey(session);
+      remotePriorityByRow.set(rowKey, remoteSidebarPriorityRank(session, phase, ctx, starting));
+      if (isRemoteTaskRunning(phase, starting.has(session.id))) {
+        remoteRunningRows.add(rowKey);
+      } else {
+        remoteRunningRows.delete(rowKey);
+      }
     }
     if (!phase || !projectRemotePhasesById) continue;
     if (phase === 'running') {
@@ -75,6 +82,7 @@ export function sidebarPriorityContext(
   }
   return {
     ...ctx,
+    remoteRunningRows,
     remotePriorityByRow,
     runningSessionIds: running,
     attentionSessionIds: attention,

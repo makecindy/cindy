@@ -160,11 +160,11 @@ function syncRemoteRunningActivityAtSnapshot(): void {
   for (const l of runningActivityListeners) l();
 }
 
-function recordRemoteRunningActivity(deviceId: string, sessionId: string, nowMs: number = Date.now()): void {
-  if (!Number.isFinite(nowMs) || nowMs <= 0) return;
+function recordRemoteRunningActivity(deviceId: string, sessionId: string, activityAtMs: number): void {
+  if (!Number.isFinite(activityAtMs) || activityAtMs <= 0) return;
   const key = remoteRunningActivityRowKey(deviceId, sessionId);
   const prev = runningActivityByRow.get(key);
-  const next = prev === undefined ? nowMs : Math.max(prev, nowMs);
+  const next = prev === undefined ? activityAtMs : Math.max(prev, activityAtMs);
   if (prev === next) return;
   runningActivityByRow.set(key, next);
   syncRemoteRunningActivityAtSnapshot();
@@ -478,17 +478,27 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown, t
         : sameActivity(current, { ...next, attention: false, completionNotification: current.completionNotification }))) {
     next.attention = false;
   }
-  if (current && sameActivity(current, next)) return;
+  const runningActivityAtMs =
+    next.phase === 'running' &&
+    typeof p.lastActivityAtMs === 'number' &&
+    Number.isFinite(p.lastActivityAtMs) &&
+    p.lastActivityAtMs > 0
+      ? p.lastActivityAtMs
+      : undefined;
+  if (current && sameActivity(current, next)) {
+    if (next.phase === 'running') {
+      if (runningActivityAtMs !== undefined) {
+        recordRemoteRunningActivity(deviceId, sessionId, runningActivityAtMs);
+      } else {
+        deleteRemoteRunningActivityForSession(deviceId, sessionId);
+      }
+    }
+    return;
+  }
   activityMap.set(sessionId, next);
   syncRemoteErrorExpiry(deviceId, sessionId, next);
-  if (next.phase === 'running') {
-    if (
-      current?.phase !== 'running' ||
-      current.workingPhase !== next.workingPhase ||
-      current.compactDetail !== next.compactDetail
-    ) {
-      recordRemoteRunningActivity(deviceId, sessionId);
-    }
+  if (next.phase === 'running' && runningActivityAtMs !== undefined) {
+    recordRemoteRunningActivity(deviceId, sessionId, runningActivityAtMs);
   } else {
     deleteRemoteRunningActivityForSession(deviceId, sessionId);
   }

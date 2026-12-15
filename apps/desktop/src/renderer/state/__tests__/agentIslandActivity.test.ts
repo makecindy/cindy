@@ -172,7 +172,6 @@ describe('isSessionCompletionHeldByAgentIsland', () => {
     expect(first.has('done-1')).toBe(false);
     expect(disabled.result.current.size).toBe(0);
 
-    // Sub-second streaming ticks do not churn the recency map reference.
     act(() => {
       pushActivity?.([
         { sessionId: 'run-1', phase: 'running', attention: false, lastActivityAtMs: 10_400, compactDetail: 'tick' } as AgentIslandSessionActivity,
@@ -181,7 +180,6 @@ describe('isSessionCompletionHeldByAgentIsland', () => {
     expect(enabled.result.current).toBe(first);
     expect(enabled.result.current.get('run-1')).toBe(10_000);
 
-    // Progress >= 1s advances the timestamp.
     act(() => {
       pushActivity?.([
         { sessionId: 'run-1', phase: 'running', attention: false, lastActivityAtMs: 11_200, compactDetail: 'step 2' } as AgentIslandSessionActivity,
@@ -189,7 +187,6 @@ describe('isSessionCompletionHeldByAgentIsland', () => {
     });
     expect(enabled.result.current.get('run-1')).toBe(11_200);
 
-    // Transitioning out of running clears the ephemeral timestamp.
     act(() => {
       pushActivity?.([
         { sessionId: 'run-1', phase: 'needs-interaction', attention: true, lastActivityAtMs: 12_000 } as AgentIslandSessionActivity,

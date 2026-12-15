@@ -4629,16 +4629,21 @@ function RailPanels({
   );
   const cindyMakeSessions = useMemo(() => {
     const running = new Set(runningSessionIds);
+    const remoteRunningRows = new Set<string>();
     const attention = new Set(notifications);
     const waiting = new Set(urgentSet);
     for (const session of cindyMake) {
       const remote = remoteLampOf(session.id, session.deviceLinkDeviceId);
-      if (remote?.running) running.add(session.id);
+      if (remote?.running) {
+        running.add(session.id);
+        if (session.deviceLinkDeviceId) remoteRunningRows.add(sessionRowKey(session));
+      }
       if (remote?.tone) attention.add(session.id);
       if (remote?.tone === 'error' || remote?.tone === 'awaiting') waiting.add(session.id);
     }
     return sortSessionsForMainList(cindyMake, sortBy, {
       runningSessionIds: running,
+      remoteRunningRows,
       runningActivityAtByRow: railRunningActivityAtByRow,
       attentionSessionIds: attention,
       waitingSessionIds: waiting,

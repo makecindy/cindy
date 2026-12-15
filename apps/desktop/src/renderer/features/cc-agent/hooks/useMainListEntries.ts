@@ -12,6 +12,7 @@ export function useMainListEntries(input: BuildMainListEntriesInput) {
     projectOrder, manualProjectOrder, projectKeyScope, notifications, scheduleSessionIndex } = input;
   const inputPriorityContext = input.priorityContext;
   const runningSessionIds = inputPriorityContext?.runningSessionIds;
+  const remoteRunningRows = inputPriorityContext?.remoteRunningRows;
   const remotePriorityByRow = inputPriorityContext?.remotePriorityByRow;
   const runningActivityAtByRow = inputPriorityContext?.runningActivityAtByRow;
   const hasRunningActivity = (runningActivityAtByRow?.size ?? 0) > 0;
@@ -21,11 +22,12 @@ export function useMainListEntries(input: BuildMainListEntriesInput) {
     }
     return {
       runningSessionIds,
+      remoteRunningRows,
       remotePriorityByRow,
       runningActivityAtByRow,
       attentionSessionIds: EMPTY_ATTENTION_IDS,
     };
-  }, [sortBy, hasRunningActivity, runningSessionIds, remotePriorityByRow, runningActivityAtByRow]);
+  }, [sortBy, hasRunningActivity, runningSessionIds, remoteRunningRows, remotePriorityByRow, runningActivityAtByRow]);
   const priorityContext =
     sortBy === 'priority'
       ? inputPriorityContext

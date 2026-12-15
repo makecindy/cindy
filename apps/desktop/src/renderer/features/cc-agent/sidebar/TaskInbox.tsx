@@ -172,11 +172,17 @@ export function TaskInbox({
     if (!inboxContext.runningActivityAtByRow?.size) return undefined;
     return {
       runningSessionIds: inboxContext.runningSessionIds,
+      remoteRunningRows: inboxContext.remoteRunningRows,
       remotePriorityByRow: inboxContext.remotePriorityByRow,
       runningActivityAtByRow: inboxContext.runningActivityAtByRow,
       attentionSessionIds: new Set<string>(),
     };
-  }, [inboxContext.runningSessionIds, inboxContext.remotePriorityByRow, inboxContext.runningActivityAtByRow]);
+  }, [
+    inboxContext.runningSessionIds,
+    inboxContext.remoteRunningRows,
+    inboxContext.remotePriorityByRow,
+    inboxContext.runningActivityAtByRow,
+  ]);
   const sortedSessions = useMemo(
     () => sortSessionsForMainList(sessions, 'recency', runningRecencyContext),
     [sessions, runningRecencyContext],

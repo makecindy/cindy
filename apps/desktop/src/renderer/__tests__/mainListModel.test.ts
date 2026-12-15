@@ -1909,7 +1909,6 @@ describe('live running-progress recency sorting', () => {
     });
     expect(labels(byCreated)).toEqual(['p:IdleProject', 'p:RunningProject']);
 
-    // Once the task stops running, a stale runningActivityAtByRow entry is ignored and persisted recency wins.
     const stoppedRecency = buildMainListEntries({
       projects: [project('IdleProject', [newerIdle]), project('RunningProject', [longRunning])],
       dialogues: [],

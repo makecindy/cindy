@@ -36,6 +36,7 @@ export type MainListEntry =
 export interface MainListPriorityContext {
   runningSessionIds: ReadonlySet<string>;
   runningActivityAtByRow?: ReadonlyMap<string, number>;
+  remoteRunningRows?: ReadonlySet<string>;
   remotePriorityByRow?: ReadonlyMap<string, number>;
   remoteUnreadScheduleRows?: ReadonlySet<string>;
   remoteWaitingRows?: ReadonlySet<string>;
@@ -127,7 +128,11 @@ export function holdViewedPriorityRank(
 
 function isSessionCurrentlyRunning(session: Session, ctx: MainListPriorityContext): boolean {
   if (session.deviceLinkDeviceId) {
-    const remotePriority = ctx.remotePriorityByRow?.get(sessionRowKey(session));
+    const rowKey = sessionRowKey(session);
+    if (ctx.remoteRunningRows !== undefined) {
+      return ctx.remoteRunningRows.has(rowKey);
+    }
+    const remotePriority = ctx.remotePriorityByRow?.get(rowKey);
     if (remotePriority !== undefined) return remotePriority === LIVE_TASK_PRIORITY.running;
     return ctx.runningSessionIds.has(session.id);
   }

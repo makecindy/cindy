@@ -12,6 +12,12 @@ import { normalizeManualProjectOrder } from '../hooks/helpers/sidebarFilterCore'
 import { sessionActivityMs, sessionCreatedMs } from './dateSessionGrouping';
 import { projectKeyComparisonKey, withProjectSessions, type ProjectNode } from './projectGrouping';
 
+function projectLatestActivityMs(iso: string | null | undefined): number {
+  if (!iso) return 0;
+  const ms = new Date(iso).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 function hasRunningRecencyBoost(
   sessions: readonly Session[],
   priorityContext: MainListPriorityContext | undefined,
@@ -101,7 +107,7 @@ export function sortProjectsForSidebar(
         index,
         recencyMs: project.sessions.reduce(
           (max, session) => Math.max(max, sessionRecencyMs(session, priorityContext)),
-          0,
+          projectLatestActivityMs(project.latestActivityAt),
         ),
       }))
       .sort((a, b) => b.recencyMs - a.recencyMs || a.index - b.index)
