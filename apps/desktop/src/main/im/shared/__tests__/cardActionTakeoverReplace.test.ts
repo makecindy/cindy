@@ -288,6 +288,7 @@ describe('plan_review IM 卡片决策', () => {
       chatId: 'C_PLAN',
       messageId: 'plan-card',
       senderId: 'U_REJECT',
+      actorIsOwner: true,
       buttonId: 'plan:reject',
       payload: { requestId: 'plan-request-1' },
     } as IMCardActionEvent);
@@ -297,7 +298,7 @@ describe('plan_review IM 卡片决策', () => {
       behavior: 'deny',
       reason: 'user_rejected',
       dismissed: true,
-    });
+    }, expect.objectContaining({ actorIsOwner: true }));
     expect(im.updateInteractiveCard).toHaveBeenCalledWith(
       'plan-card',
       expect.objectContaining({ body: slackUi.cards.plan.resolvedRejected }),

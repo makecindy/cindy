@@ -663,6 +663,7 @@ describe("DingTalkIM", () => {
     expect(received[0]).toMatchObject({
       channelName: "dingtalk",
       senderId: "owner-1",
+      verifiedOwnerRespondentId: "owner-1",
       text: "hello",
     });
 

@@ -107,7 +107,8 @@ export function buildDingTalkAdapter(
       return owner && userId === owner ? { kind: 'owner-dm' } : { kind: 'guest-dm', userId };
     },
     handleTextInteraction: (userId, request, options) =>
-      handleDingTalkTextInteraction(dingtalkIm, userId, request, options),
+      handleDingTalkTextInteraction(dingtalkIm, userId, request, options,
+        () => !!decodeDingTalkLaneUserId(userId) || userId === dingtalkIm.getOwnerUserId()),
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
       if (isCompanion() && event.speaker.isOwner) return undefined;

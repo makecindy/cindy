@@ -258,5 +258,6 @@ function normalizeSearchText(value: string): string {
   return value.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase().replace(/ς/g, 'σ');
 }
 
+export { decodeForwardedRequest } from './forwardedRequestDisplay.js';
 export { answeredQuestionPreview, isOwnQuestion, isOwnImSender, isFeishuIm, paragraphsAsText, parseOrcaCommunicationContent, resolveUserDisplayText, promptPreviewLine, NAV_RAIL_PROMPT_MAX_CHARS } from './questionPreview.js';
 export type { OrcaCommunicationContent, UserDisplayTextSource } from './questionPreview.js';

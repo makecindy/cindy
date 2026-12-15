@@ -601,7 +601,7 @@ export function createMessageHandler(
         log.info(`drop inbound message after account boundary closed channel=${channel}`);
         return;
       }
-      const answer = findImQuestionReply(im, event);
+      const answer = findImQuestionReply(im, event, () => adapter.turnPermissionPolicyFor?.(event)?.autoReviewContext?.requesterAuthority);
       if (answer) {
         event.delivery?.accept();
         return answer().catch(() => log.warn('IM question reply failed'));

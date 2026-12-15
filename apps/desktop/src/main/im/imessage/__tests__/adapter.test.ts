@@ -89,10 +89,15 @@ it('routes plan review to the verified owner and dismisses it when the owner cha
   }) as unknown as ImChannelAdapter;
   const plan = { kind: 'plan_review', requestId: 'plan', plan: 'Example plan' } as const;
   try {
-    await expect(adapter.handleTextInteraction!('group', plan)).resolves.toMatchObject({ kind: 'plan_review', behavior: 'deny' });
+    const recordPlanSource = vi.fn();
+    const answered = await adapter.handleTextInteraction!('group', plan, { recordPlanSource });
+    expect(answered).toMatchObject({ kind: 'plan_review', behavior: 'deny' });
+    expect(recordPlanSource).toHaveBeenCalledWith(answered, 'user');
     expect(reply).toHaveBeenCalledWith('owner', expect.any(String), expect.any(Function), undefined, undefined, expect.any(String), 'owner');
     owner.mockReturnValue(null);
-    await expect(adapter.handleTextInteraction!('group', plan)).resolves.toMatchObject({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    const unavailable = await adapter.handleTextInteraction!('group', plan, { recordPlanSource });
+    expect(unavailable).toMatchObject({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    expect(recordPlanSource).toHaveBeenCalledWith(unavailable, 'system');
     expect(reply).toHaveBeenCalledTimes(1);
   } finally { await im.dispose(); }
 });

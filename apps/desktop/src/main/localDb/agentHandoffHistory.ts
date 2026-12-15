@@ -491,6 +491,9 @@ async function readHistoryPage(
   const page = orderedRows
     .map((r) => {
       const message = parseRawHistoryRow(r);
+      if ((role === 'replay' || role === undefined) && message && message.agentMeta === null && r.agentMeta !== null) {
+        message.agentMeta = { invalidHandoffMetadata: true };
+      }
       const refusedTurnStart = refusedTurnStarts.get(r.clientId);
       return message && refusedTurnStart ? { ...message, refusedTurnStart } : message;
     })
