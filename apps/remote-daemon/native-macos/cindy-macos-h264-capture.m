@@ -826,6 +826,9 @@ static int listDisplays(void) {
 
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
+    if (argc == 2 && strcmp(argv[1], "--check") == 0) {
+      return CGPreflightScreenCaptureAccess() ? 0 : 3;
+    }
     if (argc == 2 && strcmp(argv[1], "--list-displays") == 0) {
       return listDisplays();
     }

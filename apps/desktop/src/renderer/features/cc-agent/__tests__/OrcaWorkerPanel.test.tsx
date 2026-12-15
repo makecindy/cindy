@@ -84,7 +84,8 @@ vi.mock('../hooks/useOrcaWorkerAttentionWatcher', () => ({
 vi.mock('../hooks/useStopOrcaCollab', () => ({
   useStopOrcaCollabWithoutNavigation: () => ({ requestStop: vi.fn() }),
 }));
-vi.mock('../hooks/workerProjectionStore', () => ({
+vi.mock('../hooks/workerProjectionStore', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/workerProjectionStore')>(),
   useWorkerProjectionOwner: vi.fn(),
   revalidateActiveWorkersProjection: mocks.refreshProjection,
   revalidateActiveWorkerSettings: mocks.refreshSettings,

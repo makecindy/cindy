@@ -42,6 +42,7 @@ const CONNECTED_FLUSH_RETRY_DELAYS_MS = [100, 300, 900, 2700] as const;
 export interface FeishuIMOptions {
   secretKeyPrefix?: string;
   ipc?: boolean;
+  registerAsDefault?: boolean;
   guests?: boolean | ((chatId: string) => boolean);
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
@@ -87,7 +88,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       redactRestErrors: options.redactRestErrors,
       requestGuard: options.requestGuard,
     });
-    if (!this.scope.secretKeyPrefix && this.scope.ipc) registerDefaultScope(this.scope);
+    if (!this.scope.secretKeyPrefix && this.scope.ipc && options.registerAsDefault !== false) registerDefaultScope(this.scope);
     for (const name of Object.getOwnPropertyNames(FeishuIM.prototype)) {
       if (name === 'constructor') continue;
       const descriptor = Object.getOwnPropertyDescriptor(FeishuIM.prototype, name);

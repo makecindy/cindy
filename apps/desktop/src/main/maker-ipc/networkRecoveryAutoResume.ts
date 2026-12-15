@@ -124,7 +124,12 @@ export function classifyNetworkRecoveryReason(
     reason === 'remote_agent_lost' ||
     reason === 'remote_agent_closed' ||
     reason === REMOTE_RUN_ENDED_REASON ||
-    REMOTE_DEVICE_UNREACHABLE_RE.test(message)
+    REMOTE_DEVICE_UNREACHABLE_RE.test(message) ||
+    ((code === 'LAZY_CREATE_FAILED' ||
+      code === 'REHYDRATE_FAILED' ||
+      reason === 'LAZY_CREATE_FAILED' ||
+      reason === 'REHYDRATE_FAILED') &&
+      /\bno link-accept\b/i.test(message))
   ) {
     return 'remote-device';
   }
@@ -436,8 +441,7 @@ export class NetworkRecoveryAutoResume {
     else this.ensureProbeScheduled();
     recordSendDiagnostic('network recovery armed', input.reason, () => ({
       source: 'armed', reason: input.reason, attempt: input.onlineAttempts + 1,
-      waitRef: sendDiagnosticRef(`${sessionId}:${input.token}`),
-    }));
+    }), sendDiagnosticRef(`${sessionId}:${input.token}`));
     return true;
   }
 
@@ -486,8 +490,7 @@ export class NetworkRecoveryAutoResume {
     this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
     recordSendDiagnostic('network recovery armed', entry.reason, () => ({
       source: 'restored', reason: entry.reason, attempt: entry.onlineAttempts + 1,
-      waitRef: sendDiagnosticRef(`${sessionId}:${token}`),
-    }));
+    }), sendDiagnosticRef(`${sessionId}:${token}`));
     return true;
   }
 
@@ -559,8 +562,8 @@ export class NetworkRecoveryAutoResume {
     const observe = (outcome: 'directory-unavailable' | 'target-unreachable' | 'ready'): boolean => {
       recordSendDiagnostic('network recovery check', outcome, () => ({
         outcome, source: allowProbe ? 'scheduled-check' : 'before-continue',
-        attempt: wait.onlineAttempts + 1, waitRef: sendDiagnosticRef(`${sessionId}:${wait.token}`),
-      }));
+        attempt: wait.onlineAttempts + 1,
+      }), sendDiagnosticRef(`${sessionId}:${wait.token}`));
       return outcome === 'ready';
     };
     const peer = wait.agentDeviceId ? this.resolveRemoteDevicePeer(wait.agentDeviceId) : null;

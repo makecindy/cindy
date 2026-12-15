@@ -15,6 +15,7 @@ import {
 } from '../desktopProcessIdentity.js';
 import type { WorkspaceMigrationPhase } from '../../shared/workspaceMigration.js';
 import { copyTree, directoryIdentity, entry, inside, inspectTree, workspaceEntryIdentity } from './tree.js';
+import { workspaceOwnerRoot } from './ownerRoot.js';
 import {
   beginWorkspaceMigrationStartupProgress,
   type WorkspaceMigrationStartupProgressJob,
@@ -85,8 +86,13 @@ function botSegment(botId: string): string {
   return teammateFolderName(botId);
 }
 
+function workspacePath(ownerRoot: string, botId: string) {
+  return path.join(ownerRoot, 'bots', botSegment(botId), 'workspace');
+}
+
 function locations(ownerRoot: string, botId: string, receipt?: Receipt) {
-  const source = path.join(ownerRoot, 'bots', botSegment(botId), 'workspace');
+  ownerRoot = workspaceOwnerRoot(ownerRoot);
+  const source = workspacePath(ownerRoot, botId);
   return {
     source,
     journal: path.join(
@@ -116,6 +122,7 @@ async function syncDirectory(dir: string): Promise<void> {
 const journalContext = new AsyncLocalStorage<{ ownerRoot: string; directory: MaintenanceDirectory }>();
 
 async function withJournal<T>(ownerRoot: string, create: boolean, run: (directory: MaintenanceDirectory) => Promise<T>) {
+  ownerRoot = workspaceOwnerRoot(ownerRoot);
   const active = journalContext.getStore();
   if (active?.ownerRoot === ownerRoot) return run(active.directory);
   const directory = openMaintenanceDirectory(path.join(ownerRoot, 'workspace-migrations'), {
@@ -358,8 +365,7 @@ export async function workspaceMoveStatus(ownerRoot: string, botId: string) {
     stagedCopy: receipt?.phase === 'failed' && receipt.target === source &&
       (await sameDirectory(staging, receipt.targetIdentity)) ? staging : undefined,
     historyDirectory: path.join(
-      ownerRoot,
-      'workspace-migrations',
+      path.dirname(journal),
       'history',
       createHash('sha256').update(botId).digest('hex'),
     ),
@@ -481,7 +487,7 @@ export async function withWorkspaceMaintenanceLaunch<T>(
   ownerRoot: string, launch: (receipts: ReadonlyArray<MaintenanceReceiptIdentity>) => Promise<T>,
 ): Promise<T> {
   return locked(ownerRoot, async () => {
-    const directory = path.join(ownerRoot, 'workspace-migrations');
+    const directory = path.join(workspaceOwnerRoot(ownerRoot), 'workspace-migrations');
     const receipts: MaintenanceReceiptIdentity[] = [];
     for (const name of await withJournal(ownerRoot, false, d => fs.readdir(d.path))) {
       if (!name.endsWith('.json')) continue;
@@ -791,6 +797,7 @@ export async function recoverWorkspaceMovesAtStartup(
   isBotDeleted?: (botId: string) => Promise<boolean>,
   checkMaintenance?: WorkspaceMaintenanceCheck,
 ): Promise<void> {
+  ownerRoot = workspaceOwnerRoot(ownerRoot);
   const directory = path.join(ownerRoot, 'workspace-migrations');
   const names = await withJournal(ownerRoot, false, d => fs.readdir(d.path)).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];
@@ -939,10 +946,11 @@ async function assertReceiptReady(ownerRoot: string, receipt: Receipt | null): P
 export class WorkspaceResourceError extends Error {}
 
 export async function captureWorkspaceResources(ownerRoot: string, botId: string) {
-  const { source, journal } = locations(ownerRoot, botId);
   const stat = (file: string) => lstatSync(file, { bigint: true, throwIfNoEntry: false });
   const message = 'Companion workspace is unavailable or changed; reconnect it and retry';
   try {
+    const capturedOwner = workspaceOwnerRoot(ownerRoot);
+    const { source, journal } = locations(capturedOwner, botId);
     const journalDir = stat(path.dirname(journal));
     if (journalDir && !journalDir.isDirectory()) throw new WorkspaceResourceError(message);
     const receipt = await read(ownerRoot, botId);
@@ -960,6 +968,7 @@ export async function captureWorkspaceResources(ownerRoot: string, botId: string
     const logicalId = logical ? workspaceEntryIdentity(logical) : undefined;
     const assertCurrent = () => {
       try {
+        if (workspaceOwnerRoot(ownerRoot) !== capturedOwner) throw new WorkspaceResourceError(message);
         const current = stat(source);
         const target = redirect ? stat(directory) : current;
         if ((current && (redirect ? !current.isSymbolicLink() : !current.isDirectory())) ||
@@ -975,7 +984,7 @@ export async function captureWorkspaceResources(ownerRoot: string, botId: string
       } catch { throw new WorkspaceResourceError(message); }
     };
     assertCurrent();
-    return { directory, assertCurrent };
+    return { directory: redirect ?? workspacePath(ownerRoot, botId), assertCurrent };
   } catch { throw new WorkspaceResourceError(message); }
 }
 
@@ -1050,15 +1059,16 @@ export async function provisionDecoupledWorkspace(
   assertWritable?: () => void,
 ): Promise<string> {
   const { source } = locations(ownerRoot, botId);
+  const logicalSource = workspacePath(ownerRoot, botId);
   return locked(ownerRoot, async () => {
     const existing = await read(ownerRoot, botId);
     if (await entry(source)) {
       await assertReceiptReady(ownerRoot, existing);
-      return source;
+      return logicalSource;
     }
     if (isProvisionedTarget(existing, source)) {
       await publishProvisionedWorkspace(ownerRoot, source, existing, assertWritable);
-      return source;
+      return logicalSource;
     }
     await assertReceiptReady(ownerRoot, existing);
 
@@ -1113,7 +1123,7 @@ export async function provisionDecoupledWorkspace(
       };
       await save(ownerRoot, receipt, assertWritable);
       await publishProvisionedWorkspace(ownerRoot, source, receipt, assertWritable);
-      return source;
+      return logicalSource;
     } catch (error) {
       await (async () => {
         if ((await read(ownerRoot, botId))?.id === id || !(await sameDirectory(physicalTarget, targetIdentity))) return;

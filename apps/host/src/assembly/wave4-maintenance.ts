@@ -1,0 +1,83 @@
+import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
+import { setTurnChangeSetWindowBroadcast } from '../../../desktop/src/main/turn-change-set/store.js';
+import type { HostFamilyAssembly } from './context.js';
+import type { wireWave4Maintenance } from './wiring/wave4-maintenance.js';
+
+declare module './family-ports.js' {
+  interface HostFamilySources {
+    readonly maintenanceOperation: ReturnType<typeof wireWave4Maintenance>['maintenanceOperation'];
+  }
+}
+
+const tidyStatus = { result: {
+  cadence: 'required', isCustomCadence: 'required', running: 'required', lastRunAt: 'required',
+  lastOutcome: 'required', lastSummary: 'required', lastTouchedBots: 'required', nextEligibleAt: 'required',
+} } as const;
+const policy = { result: {
+  enabled: 'required', idleDays: 'required', deleteMergedBranches: 'required', customized: 'required',
+} } as const;
+const migration = { result: {
+  botId: 'required', source: 'required', currentTarget: 'optional', workspaceAvailable: 'required',
+  startupWarning: 'optional', phase: 'required', target: 'optional', error: 'optional',
+  backupRemaining: 'optional', backup: 'optional', canSchedule: 'required',
+} } as const;
+const maintenance = { id: 'required', finishedAt: 'required', archiveAgeMonths: 'required' } as const;
+
+export const wave4MaintenanceAssembly = {
+  family: 'wave4-maintenance',
+  ports: { maintenanceOperation: 'lazy' },
+  nativeOwnerPushChannels: ['maker:turn-change-set:updated'],
+  resultFields: {
+    'local-db:bots:workspace-migration:cancel': migration,
+    'local-db:bots:workspace-migration:status': migration,
+    'local-db:maintenance:last-result': {
+      'result|0': {
+        ...maintenance, status: 'required', activeTaskCount: 'optional', deletedTaskCount: 'required',
+        archivedTaskCount: 'required', messageCount: 'required', beforeBytes: 'required', afterBytes: 'required',
+        reclaimedBytes: 'required', backupCreated: 'required', backupLocation: 'optional',
+      },
+      'result|1': { ...maintenance, status: 'required', reason: 'required', originalDatabaseRestored: 'required' },
+    },
+    'maker:memory:tidy-set-cadence': tidyStatus,
+    'maker:memory:tidy-status': tidyStatus,
+    'maker:turn-change-set:apply': {
+      result: { action: 'required', changed: 'required', summary: 'required' },
+      'result.summary': {
+        id: 'required', sessionId: 'required', anchorClientId: 'required', provider: 'required',
+        providerTurnId: 'required', cwd: 'required', state: 'required', workspaceState: 'required',
+        isReversible: 'required', incompleteReasons: 'required', createdAt: 'required', completedAt: 'required',
+        files: 'required', fileCount: 'required', additions: 'required', deletions: 'required',
+      },
+      'result.summary.files[]': {
+        id: 'required', path: 'required', oldPath: 'required', status: 'required', additions: 'required', deletions: 'required',
+      },
+    },
+    'worktree:cleanup-idle': {
+      result: { removedCount: 'required', reclaimedBytes: 'required', results: 'required' },
+      'result.results[]': {
+        path: 'required', name: 'required', ok: 'required', reclaimedBytes: 'required',
+        skippedReason: 'optional', branchDeleted: 'optional',
+      },
+    },
+    'worktree:get-auto-cleanup-policy': policy,
+    'worktree:set-auto-cleanup-policy': policy,
+  },
+  bind(ctx) {
+    setTurnChangeSetWindowBroadcast((payload, ownerStamp) => {
+      ctx.publish({ type: 'plugin_push', channel: MAKER_PUSH.TURN_CHANGE_SET_UPDATED, payload, ownerStamp });
+    });
+    return {
+      'local-db:bots:workspace-migration:cancel': ([id], req) =>
+        ctx.maintenanceOperation(req, 'local-db:bots:workspace-migration:cancel', id),
+      'local-db:bots:workspace-migration:status': ([id], req) =>
+        ctx.maintenanceOperation(req, 'local-db:bots:workspace-migration:status', id),
+      'local-db:maintenance:last-result': (_, req) => ctx.maintenanceOperation(req, 'local-db:maintenance:last-result'),
+      'maker:memory:tidy-set-cadence': ([cadence], req) => ctx.maintenanceOperation(req, 'maker:memory:tidy-set-cadence', cadence),
+      'maker:memory:tidy-status': (_, req) => ctx.maintenanceOperation(req, 'maker:memory:tidy-status'),
+      'maker:turn-change-set:apply': (args, req) => ctx.maintenanceOperation(req, 'maker:turn-change-set:apply', args),
+      'worktree:cleanup-idle': ([input], req) => ctx.maintenanceOperation(req, 'worktree:cleanup-idle', input),
+      'worktree:get-auto-cleanup-policy': (_, req) => ctx.maintenanceOperation(req, 'worktree:get-auto-cleanup-policy'),
+      'worktree:set-auto-cleanup-policy': ([patch], req) => ctx.maintenanceOperation(req, 'worktree:set-auto-cleanup-policy', patch),
+    };
+  },
+} satisfies HostFamilyAssembly;

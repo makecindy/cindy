@@ -79,6 +79,22 @@ function renderRun(run: ScheduleRun, sessionReference?: SessionReference) {
   );
 }
 
+it.each(['running', 'success', 'skipped', 'failed'] as const)('shows the sleep catch-up note separately for a %s run', status => {
+  const note = 'Catch-up after sleep. Originally scheduled for 2026-12-14 14:05:00 UTC.';
+  renderRun({
+    id: 'sleep-catch-up', scheduleId: 'schedule-1', status, firedAt: Date.parse('2026-12-14T18:00:00Z'),
+    resultText: status === 'skipped' ? '[QUEUE_WAIT_TIMEOUT] Original output\n\n' + note : note,
+    ...(status === 'failed' ? { errorMsg: 'pre-run hook timed out after 180000ms' } : {}),
+  });
+  expect(screen.getByText('scheduler.runs.sleepCatchUp')).toBeTruthy();
+  expect(screen.queryByText(note)).toBeNull();
+  if (status === 'skipped') expect(screen.getByText('[QUEUE_WAIT_TIMEOUT] Original output', { exact: false })).toBeTruthy();
+  if (status === 'failed') {
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.networkShowRaw' }));
+    expect(screen.getByText('pre-run hook timed out after 180000ms')).toBeTruthy();
+  }
+});
+
 describe('RunHistoryCard automation host refusals', () => {
   it.each([
     ['HOST_NOT_SELECTED', 'notSelected', null], ['HOST_MISMATCH', 'mismatch', 'Selected computer'],

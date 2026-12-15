@@ -21,6 +21,10 @@ export function recoveryFailure(stage: Stage): AdmissionError {
   return error;
 }
 
+export function recoveryStage(error: unknown): Stage | undefined {
+  return error instanceof AdmissionError ? stages.get(error) : undefined;
+}
+
 export function recoveryMessage(error: AdmissionError, t: (key: string) => string): string {
   const stage = stages.get(error) ?? (error.code === 'WRITER_STILL_RUNNING' ? 'WRITER'
     : error.code === 'WRITER_RESTART_REQUIRED' ? 'REBOOT'

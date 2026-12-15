@@ -364,7 +364,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       assertLease: check,
       workerPermissionMode,
     }, assertCurrent, (guard, release) => { assertCreatedCurrent = guard; releaseCreatedSession = release; });
-    if (!created.ok) return created;
+    if (!created.ok || created.recovered) return created;
     const abandonCreatedWorker = async (err: unknown) => {
       await rollbackWorkerUnderLease({
         workerId: created.workerId,

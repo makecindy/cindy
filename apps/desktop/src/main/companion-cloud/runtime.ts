@@ -8,6 +8,7 @@ import {
 import { parseBotSkillFile } from '../maker-ipc/botSkillStore.js';
 import { correctedProfile, profileRepairFields, profileRepairVersion, CompanionProfileRepairError, type ProfileCorrection } from './profileRepair.js';
 import type {
+  CompanionProfileConfigResult,
   CompanionProfileRepairRequest,
   CompanionProfileRepairField,
   CompanionProfileRepairResult,
@@ -39,7 +40,8 @@ import { isCindyCompanion, readProfileSnapshot } from './merge.js';
 import { importCloudHistory } from './materialize.js';
 import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, type CompanionApi, type CompanionLog } from './types.js';
-import { createCompanionStore, readCompanionKeyVersions, readCompanionRestoreValue, readPreference, type CompanionCloudKeyVersion, type CompanionStoreTransfer } from './store.js';
+import { buildCompanionProfileConfigSnapshot } from './profileConfigSnapshot.js';
+import { createCompanionStore, readCompanionKeyVersions, readCompanionRestoreValue, readCompanionRowsWithVersions, readPreference, type CompanionCloudKeyVersion, type CompanionStoreTransfer } from './store.js';
 import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, type CompanionPreferenceValue } from './uploader.js';
 
 export interface CompanionCloudHost {
@@ -108,6 +110,7 @@ export interface CompanionCloudRuntime {
   homeChoices: (botId: string, includeProjectNotice?: boolean) => Promise<CompanionHomeChoices>;
   switchHome: (botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
   transcript: (botId: string, before?: string, assertWritable?: () => void) => Promise<CompanionTranscriptPage>;
+  profileConfigSnapshot: (botId: string) => Promise<CompanionProfileConfigResult>;
   receivePrivateReport: (botId: string) => Promise<boolean>;
   cindyCopies: () => Promise<CompanionCindyCopy[]>;
   flushHere: (botId: string) => Promise<CompanionCloudActionResult>;
@@ -1473,6 +1476,15 @@ export function startCompanionCloud(input: {
       }
       return transcripts.read(roomId, before, () => readAllRoomMessages(input.api, roomId, actor.id),
         assertWritable && (() => input.api(`/conversations/${roomId}/messages?limit=1`)));
+    },
+
+    async profileConfigSnapshot(botId) {
+      if (!live()) return { ok: false, code: 'NOT_ENABLED' };
+      const actor = actorOf(botId);
+      if (!actor) return { ok: false, code: 'PROFILE_SNAPSHOT_MISSING' };
+      const { rows } = await readCompanionRowsWithVersions(input.api, store, actor.id);
+      if (!live()) return { ok: false, code: 'NOT_ENABLED' };
+      return buildCompanionProfileConfigSnapshot({ actor, rows });
     },
 
 

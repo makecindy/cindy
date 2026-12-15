@@ -410,7 +410,7 @@ describe('mobile session composer desktop-first surface', () => {
     const bottomPadding = source.slice(bottomPaddingStart, source.indexOf('testID="session.bottomContent"', bottomPaddingStart));
     expect(bottomPadding).toMatch(/^paddingBottom: sessionOperationLayout\.composerSlot === 'pending-interaction'\s*\n\s*\? 0\s*\n/);
     expect(bottomPadding).toMatch(/: insets\.bottom,\s*\n\s*\},/);
-    expect(source.match(/safeAreaBottomInset={insets\.bottom}/g)).toHaveLength(2);
+    expect(source.match(/safeAreaBottomInset={insets\.bottom}/g)).toHaveLength(3);
     expect(source).toContain('pointerEvents="box-none"\n            style={[');
     expect(source).toContain('nativeShellLayout.wideViewport && { maxWidth: nativeShellLayout.contentMaxWidth }');
     expect(source).toContain('sessionBottomContent: {');

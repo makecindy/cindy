@@ -1,5 +1,5 @@
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
-import { useWallpaper } from '@/theme/wallpaper';
+import { useWallpaper, withReadingWallpaper } from '@/theme/wallpaper';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import type { ViewInstance } from 'react-native';
 import { type ReactNode, type Ref } from 'react';
@@ -9,18 +9,20 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { MainWindowActionButton, ScreenBackButton, type MainWindowAction } from '@/components/MobilePrimitives';
 import { Text } from '@/components/AppText';
 import { SimpleStackHeader, simpleScrollInsetProps, simpleScrollScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
-import { useThemedStyles, type ThemeColors } from '@/theme';
+import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
 export function SharedTaskScreen({ title, onClose, children, management = false }: {
   title: string; onClose(): void; children: ReactNode; management?: boolean;
 }) {
   const { t } = useTranslation();
-  const wallpaper = useWallpaper();
+  const selectedWallpaper = useWallpaper();
+  const { mode } = useTheme();
+  const wallpaper = management ? withReadingWallpaper(selectedWallpaper, mode) : selectedWallpaper;
   const readingSurface = useWallpaperReadingSurface(wallpaper);
   const styles = useThemedStyles(makeStyles);
   return <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.root}>
-    <WallpaperBackdrop />
+    <WallpaperBackdrop choice={wallpaper} />
     {(!management || Platform.OS === 'ios') && <SimpleStackHeader wallpaper={wallpaper} scrollEdge title={management ? t('settings.title') : title} onBack={onClose} />}
     <KeyboardAvoidingView style={styles.body} enabled={Platform.OS === 'ios'} behavior="padding">
       <ScrollView {...simpleScrollInsetProps} contentContainerStyle={[styles.content, management && styles.managementContent]} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
@@ -28,7 +30,7 @@ export function SharedTaskScreen({ title, onClose, children, management = false 
           <ScreenBackButton onPress={onClose} style={styles.managementBack} testID="sharedTask.backToSettings" />
           <Text style={styles.navigationLabel}>{t('settings.title')}</Text>
         </View>}
-        <View style={readingSurface}>{children}</View>
+        <View style={!management && readingSurface}>{children}</View>
       </ScrollView>
     </KeyboardAvoidingView>
   </SafeAreaView>;
@@ -43,7 +45,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.surface },
   body: { flex: 1 },
   content: { padding: spacing.lg },
-  managementContent: { paddingHorizontal: spacing.lg + spacing.xs, paddingTop: 0, paddingBottom: spacing.xxl },
+  managementContent: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingHorizontal: spacing.lg + spacing.xs, paddingTop: 0, paddingBottom: spacing.xxl },
   managementNavigation: { height: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginLeft: -spacing.sm, marginBottom: spacing.xl },
   managementBack: { width: 44, height: 44, marginLeft: 0, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: radius.pill },
   navigationLabel: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },

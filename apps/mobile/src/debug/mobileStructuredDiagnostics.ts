@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Application from 'expo-application';
 import * as Crypto from 'expo-crypto';
 import { fetch as expoFetch } from 'expo/fetch';
 import i18n from 'i18next';
@@ -53,6 +54,7 @@ function getController(): MobileStructuredDiagnostics {
     region: AUTH_REGION,
     platform: Platform.OS === 'ios' ? 'ios' : 'android',
     appVersion: APP_BINARY_VERSION,
+    nativeBuildVersion: Application.nativeBuildVersion,
     osVersion: String(Platform.Version),
     fetch: diagnosticFetch,
     randomBytes: Crypto.getRandomBytes,

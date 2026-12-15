@@ -1,0 +1,119 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { ORCA_WORKER_ROLES_APPLY, ORCA_WORKER_ROLES_GET, type OrcaWorkerRolesMutation } from '@cindy/device-link';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { changeWorkerRoles, initialWorkerRoles } from '../../../../main/maker-ipc/workerRolesCore';
+import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
+import { readWorkerCreationPrefs, readWorkerRolePrefs, workerPermissionOverride } from '@/state/workerCreationPrefs';
+import { orcaTeamEnableRuns } from '../orcaTeamEnableRun';
+import { createTeamSubmissionRecorder } from '../workerSubmissionMemory';
+import type { CreateWorkerForm } from '../workerFormDraft';
+
+const first: CreateWorkerForm = {
+  role: 'reviewer', initialTask: 'First actual task', workerPermissionMode: 'auto',
+  agent: 'codex', model: 'team-codex', providerId: null,
+};
+const second: CreateWorkerForm = {
+  ...first, role: 'tester', initialTask: 'Second actual task', workerPermissionMode: 'bypassPermissions',
+};
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  setDataOwnerGeneration(null);
+});
+
+it.each(['failed GET', 'newer agent after first receipt'] as const)('preserves the remote default engine after %s', async (scenario) => {
+  setDataOwnerGeneration('remote-engine-review');
+  const initial = initialWorkerRoles(null);
+  let current = {
+    ...initial,
+    defaults: { ...initial.defaults!, agent: 'pi' as const },
+  } as ReturnType<typeof initialWorkerRoles>;
+  const sent: OrcaWorkerRolesMutation[] = [];
+  let reads = 0;
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke: async (_host: string, channel: string, args: unknown[]) => {
+    if (channel === ORCA_WORKER_ROLES_GET) {
+      reads += 1;
+      if (scenario === 'failed GET') throw new Error('Read temporarily unavailable');
+      return structuredClone(current);
+    }
+    if (channel !== ORCA_WORKER_ROLES_APPLY) throw new Error(channel);
+    const mutation = args[0] as OrcaWorkerRolesMutation;
+    current = changeWorkerRoles(current, mutation);
+    sent.push(mutation);
+    return current;
+  } } } });
+  const remember = createTeamSubmissionRecorder(getDataOwnerGeneration(), key => key, 'execution-host');
+  remember(first);
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  expect(current.roles.find(item => item.role === 'reviewer')).toMatchObject({ task: first.initialTask, permission: 'auto' });
+  if (scenario === 'newer agent after first receipt') {
+    expect(current.defaults?.agent).toBe('pi');
+    current = changeWorkerRoles(current, { kind: 'remember', role: 'developer', task: 'Picked Claude elsewhere',
+      choice: { agent: 'claude-code' } });
+    remember(second);
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(current.roles.find(item => item.role === 'tester')).toMatchObject({ task: second.initialTask, permission: 'bypassPermissions' });
+  }
+  expect(reads).toBe(0);
+  for (const mutation of sent) expect(mutation).not.toHaveProperty('choice');
+  expect(current.defaults?.permission).toBe(initial.defaults?.permission);
+  expect(current.defaults?.agents).toEqual(initial.defaults?.agents);
+  expect(current.defaults?.agent).toBe(scenario === 'failed GET' ? 'pi' : 'claude-code');
+});
+
+it('leaves a remote Host task and engine intact for an empty team task', async () => {
+  setDataOwnerGeneration('remote-empty-review');
+  const invoke = vi.fn();
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  const remember = createTeamSubmissionRecorder(getDataOwnerGeneration(), key => key, 'execution-host');
+  remember({ ...first, initialTask: '' });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it('remembers a Worker once when the roster confirms a lost creation receipt', async () => {
+  const owner = 'roster-confirmation-review';
+  setDataOwnerGeneration(owner);
+  vi.stubEnv('DEV', true);
+  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+  const storage = new Map<string, string>();
+  const dispatchEvent = vi.fn();
+  vi.stubGlobal('window', {
+    electronAPI: { workerPrefsOwnerScopeKey: dataOwnerStorageKey },
+    dispatchEvent,
+    localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) },
+  });
+  const previous = readWorkerCreationPrefs();
+  const leadSessionId = 'roster-confirmation-lead';
+  const worker = { workerId: 'created-worker', sessionId: 'created-session', label: 'reviewer', status: 'idle' } as const;
+  const readRoster = vi.fn()
+    .mockResolvedValueOnce({ teamId: 'existing-team', workers: [] })
+    .mockResolvedValue({ teamId: 'existing-team', workers: [worker] });
+  const members = [{ id: 'reviewer', form: first, displayName: 'Reviewer' }];
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId, members,
+    expectedTeamId: 'existing-team',
+    readActiveTeamState: async () => ({ teamId: 'existing-team', hardLimit: 5, workers: [] }),
+    append: async ({ label }) => {
+      expect(label).toBe(worker.label);
+      return { status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('Lost receipt after creation') } };
+    },
+    readRoster,
+  }, { members: [], pinnedDevices: [], customRoles: [] }, undefined, { appendTeam: { id: 'existing-team', existingMembers: [] } });
+  const result = await run!.queue.start();
+  expect(result.reconciliation).toEqual([]);
+  expect(result.members[0].progress.status).toBe('uncertain');
+  expect(readWorkerCreationPrefs()).toEqual(previous);
+  expect(dispatchEvent).not.toHaveBeenCalled();
+  await expect(run!.queue.reconcileUncertain()).resolves.toEqual([{ memberId: 'reviewer', worker }]);
+  const saved = readWorkerCreationPrefs();
+  expect(readWorkerRolePrefs(saved, owner).memory.reviewer).toEqual({ task: first.initialTask, permission: 'auto' });
+  expect(workerPermissionOverride(saved, owner)).toBe('auto');
+  expect(saved.lastAgent).toBe(previous.lastAgent);
+  expect(dispatchEvent).toHaveBeenCalledOnce();
+  await expect(run!.queue.reconcileUncertain()).resolves.toEqual([{ memberId: 'reviewer', worker }]);
+  expect(dispatchEvent).toHaveBeenCalledOnce();
+});

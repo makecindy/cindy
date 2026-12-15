@@ -1,3 +1,4 @@
+import { SHARED_TASK_CAPABILITY } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { createOrcaWorkerLifecycleCommands } from '../../../../desktop/src/main/maker-ipc/orcaWorkerLifecycleCore.js';
@@ -27,6 +28,19 @@ type Request = HostIpcHandlerContext;
 type Hook = Parameters<ReturnType<typeof createScheduleHookAuthority>['authorize']>[1];
 type Reporter = Parameters<typeof bindCaptureTrafficSettlement>;
 type Shared = Awaited<ReturnType<typeof cutoverSharedTasks>>;
+type Deletion = Pick<Shared, 'withSessionDeletion'>;
+type Generation = {
+  owner: ReturnType<HostTaskWriteAdmissionDeps['readOwnerStamp']>;
+  database: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
+  originalLease: Lease;
+  realm: string;
+};
+const sharing = new WeakMap<Generation['database'], (source: Generation) => Deletion | undefined>();
+
+export function captureSharedTaskDeletion(source: Generation) {
+  return sharing.get(source.database)?.(source);
+}
+
 type Terminal = Pick<TerminalHandoffPorts, 'registration' | 'refresh' | 'windows' | 'spawn'> & {
   opener(sender: object): Omit<TerminalSource, 'profile' | 'lease' | 'holdGeneration' | 'ssh'> | null;
 };
@@ -49,7 +63,7 @@ export interface DeviceOpsPorts extends HostTaskWriteAdmissionDeps {
   } | null;
   orca(): Pick<HostOrca, 'workerRoles' | 'workerRolesOwnerId' | 'workerLifecyclePorts' | 'captureMemberRequest' | 'memberPorts' | 'controllerInvoke'> | null;
   maker(): { getSession(id: string): { isTurnRunning(): boolean } | undefined | null } | null;
-  mirror: Roles['mirror'];
+  mirror?: Roles['mirror'];
   captureMaintenance(): { createFromTemplate?: Scheduler['createFromTemplate'] | null } | null;
   hostSsh(): TerminalSource['ssh'] | null;
   terminal?: Terminal;
@@ -131,10 +145,11 @@ export function createWave4DeviceOpsBridge(p: DeviceOpsPorts) {
   }
 
   function roles(request?: Request) {
-    if (typeof p.mirror !== 'function') unavailable();
+    const mirror = p.mirror;
+    if (typeof mirror !== 'function') unavailable();
     return createWorkerRolesIdentity({
       ...authority(request), getOrca: () => p.orca(), held: () => !!p.heldReason(),
-      mirror: (snapshot, owner) => p.mirror(snapshot, owner),
+      mirror: (snapshot, owner) => mirror.call(p, snapshot, owner),
     });
   }
 
@@ -334,6 +349,9 @@ export function createWave4DeviceOpsBridge(p: DeviceOpsPorts) {
     const hold = p.profileHoldGeneration();
     if (!db || db.userId !== input.owner || db.client !== input.db) unavailable();
     const { connection, credentials, network, client, owner: account } = input;
+    const lease = p.admission();
+    const { ownerGeneration, dbEpoch, realm, deviceId } = client.original;
+    const generation = connection.generation(), serverRoot = network.serverRoot;
     const assertTransfer = () => {
       lifetime.signal.throwIfAborted();
       const owner = p.readOwnerStamp();
@@ -344,20 +362,55 @@ export function createWave4DeviceOpsBridge(p: DeviceOpsPorts) {
       input.assertTransfer();
     };
     assertTransfer();
+    const assertOwner = () => {
+      input.assertOwner();
+      if (input.connection !== connection || input.credentials !== credentials || input.network !== network ||
+          input.client !== client || input.owner !== account || db !== getCurrentDbClientSnapshot() ||
+          db.client !== input.db) unavailable();
+      assertHostTaskOwner(p, { dataOwnerId: account, ownerGeneration });
+    };
     const run = async () => {
+      let acquired: Lease | undefined;
       const result = await cutoverSharedTasks({
-        ...input, assertTransfer,
-        assertOwner() {
-          input.assertOwner();
-          if (input.connection !== connection || input.credentials !== credentials || input.network !== network ||
-              input.client !== client || input.owner !== account || db !== getCurrentDbClientSnapshot() || p.isOwnerBoundaryPending() ||
-              getCurrentDbClientSnapshot()?.client !== input.db ||
-              p.readOwnerStamp().dataOwnerId !== input.owner ||
-              p.readOwnerStamp().ownerGeneration !== input.client.original.ownerGeneration) unavailable();
+        ...input, assertTransfer, assertOwner,
+        async acquire(check) {
+          const admission = await input.acquire(check);
+          acquired = admission;
+          return admission;
         },
       });
       shared = result;
       lifetime.signal.throwIfAborted();
+      if (!lease || lease !== acquired) return;
+      const retained = () => {
+        assertOwner();
+        if (lifetime.signal.aborted || shared !== result || opening || stopping ||
+            p.admission() !== lease || p.profileDir !== profile || input.profile !== profile ||
+            input.ownerGeneration() !== ownerGeneration || input.dbEpoch() !== dbEpoch ||
+            network.realm !== realm || network.serverRoot !== serverRoot || connection.generation() !== generation ||
+            connection.deviceId() !== deviceId || connection.owner !== account || connection.realm !== realm ||
+            !connection.hasCapability(SHARED_TASK_CAPABILITY)) unavailable();
+        if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+        else lease.assertCurrent();
+      };
+      const deletion = Object.freeze<Deletion>({
+        withSessionDeletion(caller, id, remove) {
+          if (caller.kind !== 'document' || caller.owner !== account) unavailable();
+          const scope = capture();
+          const check = () => { retained(); scope.check(); caller.assertCurrent(); };
+          check();
+          return result.withSessionDeletion({ kind: 'document', owner: account, assertCurrent: check }, id, remove);
+        },
+      });
+      const project = (source: Generation) => {
+        if (source.originalLease !== lease || source.realm !== realm || source.owner.dataOwnerId !== account ||
+            source.owner.ownerGeneration !== ownerGeneration) return;
+        try { retained(); return deletion; } catch { return undefined; }
+      };
+      sharing.set(db, project);
+      lifetime.signal.addEventListener('abort', () => {
+        if (sharing.get(db) === project) sharing.delete(db);
+      }, { once: true });
     };
     opening = run();
     try { await opening; } finally { opening = undefined; }

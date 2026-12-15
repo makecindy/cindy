@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useGoalStatus } from '@/hooks/useGoalStatus';
-import { goalApiFor, isRemoteSessionSticky } from '@/lib/makerTransport';
+import { goalApiFor } from '@/lib/makerTransport';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import {
@@ -312,7 +312,6 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
 
   if (!goal || !sessionId) return null;
 
-  const wakeByMessage = waiting && window.electronAPI.hostClientMode && !isRemoteSessionSticky(sessionId);
   const attention = isAttentionStatus(goal.status);
   const isCapacityBackoff = isGoalCapacityBackoff(goal.status, goal.lastReason);
   const isNetworkWaiting = isGoalNetworkWaiting(goal.status, goal.lastReason);
@@ -404,58 +403,44 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
             {formatElapsed(elapsedMs, t)}
           </span>
         )}
-        {!wakeByMessage && (
-          <>
-            <GoalEditor sessionId={sessionId} goal={goal} />
-            {goal.status === 'active' && (
-              <button
-                type="button"
-                aria-label={t('goal.pause')}
-                title={t('goal.pause')}
-                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
-                style={{ color: 'var(--text-tertiary)' }}
-                onClick={() => {
-                  void goalApiFor(sessionId).pauseGoal(sessionId);
-                }}
-              >
-                <Pause size={12} strokeWidth={2} />
-              </button>
-            )}
-            {(goal.status === 'paused' ||
-              goal.status === 'blocked' ||
-              goal.status === 'usageLimited' ||
-              waiting) && (
-              <ResumeGoalButton
-                key={JSON.stringify([sessionId, goal.status, goal.waitingSince])}
-                sessionId={sessionId}
-                waiting={waiting}
-              />
-            )}
-            <button
-              type="button"
-              aria-label={t('goal.clear')}
-              title={t('goal.clear')}
-              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
-              style={{ color: 'var(--text-tertiary)' }}
-              onClick={() => {
-                void goalApiFor(sessionId).clearGoal(sessionId);
-              }}
-            >
-              <Trash2 size={12} strokeWidth={2} />
-            </button>
-          </>
+        <GoalEditor sessionId={sessionId} goal={goal} />
+        {goal.status === 'active' && (
+          <button
+            type="button"
+            aria-label={t('goal.pause')}
+            title={t('goal.pause')}
+            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
+            style={{ color: 'var(--text-tertiary)' }}
+            onClick={() => {
+              void goalApiFor(sessionId).pauseGoal(sessionId);
+            }}
+          >
+            <Pause size={12} strokeWidth={2} />
+          </button>
         )}
-      </div>
-      {wakeByMessage && (
-        <div
-          role="status"
-          data-goal-wake-hint
-          className="mt-1 px-2.5 text-12"
-          style={{ color: 'var(--text-secondary)' }}
+        {(goal.status === 'paused' ||
+          goal.status === 'blocked' ||
+          goal.status === 'usageLimited' ||
+          waiting) && (
+          <ResumeGoalButton
+            key={JSON.stringify([sessionId, goal.status, goal.waitingSince])}
+            sessionId={sessionId}
+            waiting={waiting}
+          />
+        )}
+        <button
+          type="button"
+          aria-label={t('goal.clear')}
+          title={t('goal.clear')}
+          className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
+          style={{ color: 'var(--text-tertiary)' }}
+          onClick={() => {
+            void goalApiFor(sessionId).clearGoal(sessionId);
+          }}
         >
-          {t('goal.wakeByMessage')}
-        </div>
-      )}
+          <Trash2 size={12} strokeWidth={2} />
+        </button>
+      </div>
       {goal.status === 'blocked' && (
         <ErrorNotice
           key={sessionId}

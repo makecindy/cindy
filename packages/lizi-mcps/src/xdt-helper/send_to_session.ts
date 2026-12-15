@@ -13,6 +13,10 @@ import type {
 } from "../types.js";
 import { errorPayload, okPayload } from "./_payload.js";
 import { failedDelivery, movedFields, type TaskMovedReceipt } from "./_taskMoved.js";
+import {
+  createSendToSessionCreateDeduplicator,
+  type SendToSessionCreateDeduplicator,
+} from "./sendToSessionCreateIdempotency.js";
 
 export type { TaskMovedReceipt } from "./_taskMoved.js";
 
@@ -44,6 +48,8 @@ export type SendToSessionCallback = (params: {
   modelGroup?: string;
   agentDeviceId?: string | null;
   silent?: boolean;
+  idempotencyKey?: string;
+  signal?: AbortSignal;
 }) => Promise<
   ControlResult<
     {
@@ -96,6 +102,7 @@ export type SendToSessionCallback = (params: {
     | "TASK_MOVED"
     | "TASK_MOVING"
     | "PERMISSION_DENIED"
+    | "REQUEST_CANCELLED"
   > & { recoverySessionId?: string; movedTo?: TaskMovedReceipt } & ReplyAccessReceipt
 >;
 
@@ -160,6 +167,7 @@ export interface SendToSessionDeps {
   supportsExpiry?: boolean;
   getSessionContext: () => LiziMcpSessionContext;
   sendToSession: SendToSessionCallback;
+  createDeduplicator?: SendToSessionCreateDeduplicator;
   supportsFileHandoff?: boolean;
   sendToRemoteSession?: SendToRemoteSessionCallback;
   listSessionQueue?: SessionQueueDeps["listSessionQueue"];
@@ -409,6 +417,7 @@ export function registerSendToSessionTool(
   registry: XdtHelperToolRegistry,
   deps: SendToSessionDeps,
 ): void {
+  const createDeduplicator = deps.createDeduplicator ?? createSendToSessionCreateDeduplicator();
   registry.register({
     name: "send_to_session",
     category: "handoff",
@@ -441,6 +450,15 @@ export function registerSendToSessionTool(
       ...(deps.sendToSharedTask ? { delivery_id: z.string().min(1).max(256).optional().describe(
         '仅共享任务：先前投递回执的 delivery_id。提供时只查询该消息是否排队/已接受，绝不再次发送；结果不明时保留原 ID。首次发送省略。',
       ) } : {}),
+      idempotency_key: z
+        .string()
+        .trim()
+        .min(1)
+        .max(160)
+        .optional()
+        .describe(
+          '仅 create 模式可选：调用方生成的幂等键（1-160 字符）。慢 worktree 或超时重试新建同一任务时复用同一值，在途或已创建时直接返回原 target_session_id，不重复建任务或重发首条消息；jump 忽略。',
+        ),
       file_paths: z.array(z.string().min(1).max(4096)).min(1).max(4).optional().describe('仅本机已有任务：移交来源任务工作目录内的授权产物绝对路径。宿主保存快照并随消息持久入队；不授予目标读取来源目录的权限。旧宿主明确拒绝。'),
       message: z
         .string()
@@ -537,6 +555,7 @@ export function registerSendToSessionTool(
     handler: async ({
       target_session_id,
       delivery_id,
+      idempotency_key,
       file_paths,
       expires_at,
       device,
@@ -556,7 +575,10 @@ export function registerSendToSessionTool(
       model_group,
       agent_device_id,
       silent,
-    }) => {
+    }, signal) => {
+      if (signal?.aborted) {
+        return errorPayload("REQUEST_CANCELLED", "请求已取消，未创建任务或发送消息。");
+      }
       if (target_session_id && device !== undefined)
         return errorPayload("INVALID_ARGS", "已有目标请只传 target_session_id；device 仅用于新建任务。");
       if (!target_session_id && delivery === "steer")
@@ -652,7 +674,7 @@ export function registerSendToSessionTool(
           ...replyAccessFields(remote, true),
         });
       }
-      const result = await deps.sendToSession({
+      const executeSend = (effectiveSignal?: AbortSignal) => deps.sendToSession({
         targetSessionId: localTargetId,
         ...(file_paths ? { filePaths: file_paths } : {}),
         ...(expires_at !== undefined ? { expiresAtMs: Date.parse(String(expires_at)) } : {}),
@@ -673,7 +695,28 @@ export function registerSendToSessionTool(
         ...(localTargetId === undefined && model_group !== undefined ? { modelGroup: model_group } : {}),
         ...(localTargetId === undefined ? toHostAgentDeviceId(provider_device_id ?? agent_device_id) : {}),
         ...(silent === true ? { silent: true } : {}),
+        ...(localTargetId === undefined && idempotency_key !== undefined ? { idempotencyKey: idempotency_key } : {}),
+        ...(effectiveSignal ? { signal: effectiveSignal } : {}),
       });
+      const callerKey = ctx.sessionId
+        ? `session:${ctx.sessionId}`
+        : ctx.hostCaller
+          ? `plugin:${ctx.hostCaller.pluginId}`
+          : "anonymous";
+      const result = localTargetId === undefined && idempotency_key !== undefined
+        ? await createDeduplicator.run({
+            callerKey,
+            device: device ?? LOCAL_AGENT_DEVICE,
+            idempotencyKey: idempotency_key,
+            signal,
+            execute: (effectiveSignal) => executeSend(effectiveSignal),
+            cancelledResult: () => ({
+              ok: false as const,
+              errorCode: "REQUEST_CANCELLED" as const,
+              message: "请求已取消，未创建任务或发送消息。",
+            }),
+          })
+        : await executeSend(signal);
 
       if (!result.ok) {
         if (result.errorCode === "HOST_NOT_READY") {

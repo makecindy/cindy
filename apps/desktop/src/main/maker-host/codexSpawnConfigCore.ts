@@ -77,7 +77,7 @@ export function createCodexSpawnConfig(ports: {
         let buildSessionMcpConfig: Awaited<ReturnType<Prepare>>['buildSessionMcpConfig'];
         let closeHostMcpInstances: (() => void) | undefined;
         const [mcpSettled, browserSettled, credentialSettled] = await Promise.allSettled([
-          !isReview && !ctx.nativeStorageOnly && !guestProviderId
+          !isControlPlane && !isReview && !ctx.nativeStorageOnly && !guestProviderId
             ? getCodexExtraSpawnConfig({
                 mcpProviders: providers,
                 logger: desktopMakerLogger,

@@ -772,7 +772,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     hook.telegram.enabled || hook.feishu.enabled || discordView?.enabled === true ||
     (hook.x.enabled && !hook.x.companionBotId);
   const pluginsShareProjects = !companion && imPlugins.length > 0;
-  const projectsSectionVisible = hook.enabled || projectsDefaultApplies || pluginsShareProjects;
+  const projectsSectionVisible = !companion && (hook.enabled || projectsDefaultApplies || pluginsShareProjects);
   const tablePicksDefault = projectsDefaultApplies && show !== 'projects';
   const sharedDefaultWorkspace =
     hook.feishu.defaultWorkspace ?? hook.telegram.defaultWorkspace ?? hook.x.defaultWorkspace ??
@@ -1748,7 +1748,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
               />
             </OfficialMoreSettings>
           ) : null}
-          {view.enabled && !view.companionBotId && !show ? sharedSettingsPointer : null}
+          {view.enabled && !view.companionBotId && !show && !companion ? sharedSettingsPointer : null}
         </div>
       </ImChannelSettingsCard>
     );

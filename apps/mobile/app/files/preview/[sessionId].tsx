@@ -97,6 +97,7 @@ import { iconSize, iconStroke, radius, spacing, typeScale } from '@/theme/tokens
 const MAX_RENDERED_LINES = 5000;
 const NOTICE_DISMISS_MS = 2500;
 const PDF_PREVIEWS_INLINE = pdfPreviewsInline(Platform.OS);
+const MARKDOWN_BACK_GESTURE_DISTANCE = { end: 44 };
 
 type TextPreviewState =
   | { status: 'loading' }
@@ -624,9 +625,13 @@ function RemoteFilePreviewContent() {
         singleAbsPath ?? initialRelPath,
         /\.pdf$/i.test(singleAbsPath ?? initialRelPath) ? 'pdf' : undefined,
       );
+  const markdownOwnsSwipe = Platform.OS === 'ios' && markdownPagerPageKey === current?.key;
   const previewScreenOptions = useMemo(
-    () => ({ fullScreenGestureEnabled: disableFullScreenPopGesture ? false : undefined }),
-    [disableFullScreenPopGesture],
+    () => ({
+      fullScreenGestureEnabled: disableFullScreenPopGesture ? false : undefined,
+      gestureResponseDistance: markdownOwnsSwipe ? MARKDOWN_BACK_GESTURE_DISTANCE : undefined,
+    }),
+    [disableFullScreenPopGesture, markdownOwnsSwipe],
   );
 
   if (!current || !siblings) {

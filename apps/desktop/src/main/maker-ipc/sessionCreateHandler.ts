@@ -45,6 +45,7 @@ export interface MakerSessionCreateHandlerDeps<
   } | null>;
   bootstrapSession(opts: MakerSessionCreateOpts): Promise<{
     session: TSession;
+    didCreateSessionRow: boolean;
     didInjectOrcaInstructions: boolean;
     didInjectProjectContext: boolean;
   }>;
@@ -58,6 +59,7 @@ export interface MakerSessionCreateHandlerDeps<
   now?: () => number;
   withSessionLock?: <T>(sessionId: string, task: () => Promise<T>) => Promise<T>;
   sendWorkerReadyMessage(session: TSession): void;
+  notifyPluginSessionCreated(input: { sessionId: string }): void;
   broadcastSessionCreated(sessionId: string): void;
   logCreateSession(fields: Record<string, unknown>): void;
   warnStderr(agentKind: EngineKind, line: string): void;
@@ -148,6 +150,9 @@ export function registerMakerSessionCreateHandler<TSession extends MakerSessionC
         deps.markKnownNonOrcaIfApplicable(session.id, o);
         if (o.orcaRole === 'worker' && !o.resumeSessionId) {
           deps.sendWorkerReadyMessage(session);
+        }
+        if (bootstrapped.didCreateSessionRow && !o.orcaRole && !o.resumeSessionId) {
+          deps.notifyPluginSessionCreated({ sessionId: session.id });
         }
         deps.broadcastSessionCreated(session.id);
 

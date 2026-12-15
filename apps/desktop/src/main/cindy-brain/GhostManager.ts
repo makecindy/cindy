@@ -3502,6 +3502,7 @@ export class GhostManager {
           ...(receipt.declaredDownloadHosts ? { deferredDownloadHosts: receipt.declaredDownloadHosts
             .filter(host => !receipt.manifest.network?.hosts.includes(host)) } : {}),
           ...runtimeDefaultOnField(receipt.approvedRuntimeDefaultOn, receipt.manifest),
+          ...(receipt.approvedComposerPet ? { approvedComposerPet: receipt.approvedComposerPet } : {}),
           ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
           trust: receipt.trust,
@@ -4405,6 +4406,7 @@ export class GhostManager {
       approvedByokModelRelay?: readonly string[];
       deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
+      approvedComposerPet?: string;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4441,6 +4443,7 @@ export class GhostManager {
       approvedByokModelRelay?: readonly string[];
       deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
+      approvedComposerPet?: string;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4622,6 +4625,7 @@ export class GhostManager {
           approvedByokModelRelay: opts?.approvedByokModelRelay,
           deferredDownloadHosts: opts?.deferredDownloadHosts,
           approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
+          approvedComposerPet: opts?.approvedComposerPet,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
           ...(opts?.companionsCapabilityApproved === true && approvedManifest.agent?.companions === true ? { companionsCapabilityApproved: true as const } : {}),
@@ -4741,6 +4745,7 @@ export class GhostManager {
       approvedByokModelRelay?: readonly string[];
       deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
+      approvedComposerPet?: string;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4784,6 +4789,7 @@ export class GhostManager {
       approvedByokModelRelay?: readonly string[];
       deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
+      approvedComposerPet?: string;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -5100,6 +5106,8 @@ export class GhostManager {
           ...(opts.approvedCindyModelActions ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedCindyModelActions ?? [] : []),
         ],
+        approvedComposerPet: opts.approvedComposerPet ?? (archiveId === undefined && approvalResult.state === 'approved'
+          ? approvalResult.receipt.approvedComposerPet : undefined),
         approvedFileOpenerExtensions: [
           ...(opts.approvedFileOpenerExtensions ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved'
@@ -5520,6 +5528,7 @@ export class GhostManager {
         approvedAutoTools: declaredAutoApproveTools(approvedManifest),
         approvedCindyModelActions: current.state === 'approved' ? current.receipt.approvedCindyModelActions : undefined,
         approvedHarnesses: declaredGhostHarnesses(approvedManifest).map((harness) => harness.id),
+        approvedComposerPet: current.state === 'approved' ? current.receipt.approvedComposerPet : undefined,
         approvedFileOpenerExtensions: approvedManifest.fileOpener?.extensions,
         ...(current.state === 'approved' && current.receipt.observeCapabilityApproved === true &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),

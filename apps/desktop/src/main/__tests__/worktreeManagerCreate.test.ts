@@ -167,6 +167,52 @@ describe('createWorktree naming authority', () => {
     expect(fs.statSync(exclude).isDirectory()).toBe(true);
   });
 
+  it('enables long paths for inherited sparse checkout without changing hook options', async () => {
+    const patterns = path.join(tmpRoot, 'sparse-checkout');
+    fs.writeFileSync(patterns, '/longdir/\n');
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args.includes('core.sparseCheckout')) return { stdout: 'true\n', stderr: '' };
+      if (args.includes('info/sparse-checkout')) return { stdout: patterns, stderr: '' };
+      if (args[0] === 'rev-parse' && args.includes('--verify')) return { stdout: 'inherited-head\n', stderr: '' };
+      return previousGit(args, ...rest);
+    });
+
+    await expect(create('inherited')).resolves.toMatchObject({ ok: true });
+    const materialization = gitExecMock.mock.calls.filter(([args]) => args[0] === 'read-tree' || args[0] === 'hook');
+    expect(materialization.map(([args, , opts]) => [args, opts?.enableLongPaths])).toEqual([
+      [['read-tree', '-m', '-u', '--no-recurse-submodules', 'inherited-head'], true],
+      [['hook', 'run', '--ignore-missing', 'post-checkout', '--', 'inherited-head', 'inherited-head', '0'], undefined],
+    ]);
+  });
+
+  it('enables long paths for every sparse profile fallback and the final read-tree', async () => {
+    const { GitExecError } = await import('../worktree/gitExec');
+    fs.mkdirSync(path.join(baseRepo, '.cindy'));
+    fs.writeFileSync(path.join(baseRepo, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+      schema_version: 1, profiles: { longpath: { sparse_paths: ['longdir'] } },
+    }));
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args[0] === 'sparse-checkout' && args.some(arg => arg.endsWith('sparse-index'))) {
+        throw new GitExecError({ args, exitCode: 129, stderr: 'unknown option', stdout: '' });
+      }
+      return previousGit(args, ...rest);
+    });
+
+    await expect(manager.createWorktree({
+      sessionId: 'profile', baseRepo, name: 'profile', sourceBranch: 'main', sparseProfile: 'longpath',
+    })).resolves.toMatchObject({ ok: true });
+    const materialization = gitExecMock.mock.calls.filter(([args]) => ['sparse-checkout', 'read-tree', 'hook'].includes(args[0]));
+    expect(materialization.map(([args, , opts]) => [args[0], args[3], opts?.enableLongPaths])).toEqual([
+      ['sparse-checkout', '--sparse-index', true],
+      ['sparse-checkout', '--no-sparse-index', true],
+      ['sparse-checkout', '--', true],
+      ['read-tree', '--no-recurse-submodules', true],
+      ['hook', 'post-checkout', undefined],
+    ]);
+  });
+
   it('refuses to populate a worktree whose sparse scope cannot be determined', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
     gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
@@ -257,6 +303,22 @@ describe('createWorktree naming authority', () => {
       expect(checkoutLease.release).toHaveBeenCalledTimes(scenario === 'cleanup' ? 0 : 1);
     },
   );
+
+  it('requests long paths for both selective and background checkout', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args[0] === 'ls-tree') return { stdout: 'AGENTS.md\n', stderr: '' };
+      return previousGit(args, ...rest);
+    });
+
+    await expect(create('long-paths')).resolves.toMatchObject({ ok: true });
+    await manager.ensureBackgroundCheckoutReady('session-1');
+    const checkouts = gitExecMock.mock.calls.filter(([args]) => args[0] === 'checkout');
+    expect(checkouts.map(([args, , opts]) => [args.slice(4), opts?.enableLongPaths])).toEqual([
+      [['AGENTS.md'], true],
+      [['.', ':(exclude).claude', ':(exclude).sivi'], true],
+    ]);
+  });
 
   it('records the background checkout child and holds its lease until completion', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
@@ -385,7 +447,11 @@ describe('createWorktree naming authority', () => {
     expect(commands.find(args => args.includes('add'))?.at(-1)).toBe('refs/heads/main');
     expect(commands.filter(args => args[0] === 'branch')).toEqual([['branch', '--all', '--format=%(refname)']]);
     expect(commands.some(args => args.includes('.sivi'))).toBe(false);
-    expect(commands).toContainEqual(['checkout', '--no-recurse-submodules', 'HEAD', '--', '.']);
+    expect(gitExecMock).toHaveBeenCalledWith(
+      ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'],
+      expect.any(String),
+      expect.objectContaining({ enableLongPaths: true }),
+    );
   });
 
   it('rejects a missing source before adding any worktree', async () => {
@@ -484,7 +550,11 @@ describe('createWorktree naming authority', () => {
       await creating;
     }
     await expect(creating).resolves.toMatchObject({ ok: false });
-    expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'worktree' && args[1] === 'remove')).toBe(true);
+    expect(gitExecMock).toHaveBeenCalledWith(
+      ['worktree', 'remove', '--force', expect.stringContaining('full.xdt-removing-')],
+      baseRepo,
+      expect.objectContaining({ enableLongPaths: true }),
+    );
   });
 
   it.each(['invalid HEAD', 'ordinary file', 'cancelled'] as const)(
@@ -1428,10 +1498,7 @@ describe('createWorktree naming authority', () => {
     const quarantinePath = moveCalls[0]?.[0]?.[3];
     expect(moveCalls[0]?.[0]).toEqual(['worktree', 'move', wp, quarantinePath]);
     expect(moveCalls[1]?.[0]).toEqual(['worktree', 'move', quarantinePath, wp]);
-    expect(gitExecMock).not.toHaveBeenCalledWith(
-      expect.arrayContaining(['worktree', 'remove', '--force']),
-      baseRepo,
-    );
+    expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'worktree' && args[1] === 'remove')).toBe(false);
   });
 
   it('reserves names from restorable recycle records even after a clean branch was deleted', async () => {

@@ -81,20 +81,24 @@ vi.mock('../../task-migration/moveFence.js', async (importOriginal) => ({
   movedTaskRejection: mockState.movedTaskRejection,
 }));
 
-vi.mock('@cindy/mcps', async (importOriginal) => ({
-  resolveLiziMcpSessionContext: (await importOriginal<typeof import('@cindy/mcps')>()).resolveLiziMcpSessionContext,
-  setSessionPathAuthorizer: vi.fn(),
-  createLiziMcpProviders: vi.fn((config: Record<string, unknown>) => {
-    mockState.capturedProvidersConfig = config;
-    return ['cindy_orca', 'cindy_computer', 'cindy_android'].map((name) => (
-      {
-        name,
-        isEnabled: () => true,
-        toClaudeSdkConfig: () => null,
-      }
-    ));
-  }),
-}));
+vi.mock('@cindy/mcps', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@cindy/mcps')>();
+  return {
+    resolveLiziMcpSessionContext: actual.resolveLiziMcpSessionContext,
+    createSendToSessionCreateDeduplicator: actual.createSendToSessionCreateDeduplicator,
+    setSessionPathAuthorizer: vi.fn(),
+    createLiziMcpProviders: vi.fn((config: Record<string, unknown>) => {
+      mockState.capturedProvidersConfig = config;
+      return ['cindy_orca', 'cindy_computer', 'cindy_android'].map((name) => (
+        {
+          name,
+          isEnabled: () => true,
+          toClaudeSdkConfig: () => null,
+        }
+      ));
+    }),
+  };
+});
 
 vi.mock('../computer.desktop.js', () => ({ getComputerMcpDeps: vi.fn(() => ({})) }));
 vi.mock('../android.js', () => ({ getAndroidMcpDeps: vi.fn(() => ({})) }));

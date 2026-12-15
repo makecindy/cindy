@@ -64,7 +64,7 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
   });
 }
 
-type CompanionReads = Pick<CompanionCloudRuntime, 'homeChoices' | 'cindyCopies' | 'transcript' | 'attachment'>;
+type CompanionReads = Pick<CompanionCloudRuntime, 'homeChoices' | 'cindyCopies' | 'transcript' | 'attachment' | 'profileConfigSnapshot'>;
 
 export interface CompanionReadAdmission {
   signal: AbortSignal;
@@ -1089,7 +1089,7 @@ export function startHostCompanionRuntime(ports: {
           const assertCurrent = () => { admission.assertCurrent(); check(); };
           assertCurrent();
           return read({
-            homeChoices: unavailable, cindyCopies: unavailable, attachment: unavailable,
+            homeChoices: unavailable, cindyCopies: unavailable, attachment: unavailable, profileConfigSnapshot: unavailable,
             async transcript(botId, before) {
               const room = known.get(botId);
               if (!room) return unavailable();

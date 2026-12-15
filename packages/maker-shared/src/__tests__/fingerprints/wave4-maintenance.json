@@ -1,0 +1,11 @@
+{
+  "local-db:bots:workspace-migration:cancel": "2131eeccb80a9490",
+  "local-db:bots:workspace-migration:status": "319a6518d9341940",
+  "local-db:maintenance:last-result": "632eb18c672547c6",
+  "maker:memory:tidy-set-cadence": "69cfeef988d940e5",
+  "maker:memory:tidy-status": "b537dc2aad9a5d69",
+  "maker:turn-change-set:apply": "d265dfce2b76a132",
+  "worktree:cleanup-idle": "ce67fa87bef064f4",
+  "worktree:get-auto-cleanup-policy": "90aa608605102af4",
+  "worktree:set-auto-cleanup-policy": "9b97400c82e6155c"
+}

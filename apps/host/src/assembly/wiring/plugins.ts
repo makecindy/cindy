@@ -19,7 +19,7 @@ import type { SharedWiringServices } from './services.js';
 export interface PluginsServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'agentGraph' | 'currentGateway'
   | 'inputQueue' | 'insertSessionMessage' | 'listProviders'
-  | 'hostLog' | 'runtime' | 'serverApi' | 'taskWriteAdmission'
+  | 'hostLog' | 'runtime' | 'serverApi' | 'taskWriteAdmission' | 'captureWave4'
 >, Pick<WorktreesServices, 'plugins'> {
   readonly canPublishSkillhub: () => boolean;
   readonly ghostsIpcService: ReturnType<typeof createHostGhostsIpcService>;
@@ -49,6 +49,8 @@ export function wirePlugins(ports: PluginsServices) {
   return {
     pluginLifecycleEnvironment: pluginLifecycleEnvironment(ports),
     canPublishSkillhub: ports.canPublishSkillhub,
+    captureCachedServerIconOperation: (request: Parameters<PluginsServices['captureWave4']>[0]) =>
+      ports.captureWave4(request)?.operation('accountMarket', 'plugin-market:cached-server-icon') ?? null,
     learn: {
       readOwnerStamp: ports.taskWriteAdmission.readOwnerStamp, isOwnerBoundaryPending: ports.taskWriteAdmission.isOwnerBoundaryPending,
       profileHoldGeneration: ports.taskWriteAdmission.profileHoldGeneration,
