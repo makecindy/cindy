@@ -2107,7 +2107,7 @@ describe('useSyncedComposerDraft', () => {
     let visible = draft;
     const invoke = vi.fn<RemoteInvoke>();
     const hook = mountHook({
-      deviceId, sessionKey, invoke, connected: false, paused: true,
+      deviceId, sessionKey, invoke: invoke as unknown as RemoteInvoke, connected: false, paused: true,
       getCurrentText: () => visible,
       getCurrentAttachments: () => [],
       onApplyRemoteText: (next) => { visible = next; },
