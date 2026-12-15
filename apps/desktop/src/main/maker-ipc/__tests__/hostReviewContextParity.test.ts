@@ -39,12 +39,14 @@ function leadReviewFixture(launcher: 'desktop' | 'host' = 'desktop') {
   const owner: CurrentDbClientSnapshot = {
     client: createDbClientForHandle({ db, drizzle: drizzle(db) }), userId: 'fixture-owner', clientEpoch: 1,
   };
-  const runtime = { owner, turn: 1, permission: 1, plan: 1, mode: 'auto' as 'auto' | 'default' };
+  const runtime = { owner, turn: 1, permission: 1, plan: 1, planEnabled: false as boolean | null, mode: 'auto' as 'auto' | 'default' };
   const session = {
     instanceId: 'fixture-worker', remoteHostId: null, agentDeviceId: null,
     isTurnRunning: () => true, getTurnGeneration: () => runtime.turn,
     get stablePermissionModeState() { return { mode: runtime.mode, generation: runtime.permission }; },
-    get stablePlanModeState() { return { enabled: false, generation: runtime.plan }; },
+    get stablePlanModeState() {
+      return runtime.planEnabled === null ? null : { enabled: runtime.planEnabled, generation: runtime.plan };
+    },
   };
   const drain = vi.fn(async (_leadId: string) => {});
   const reviewOrcaLead = createOrcaLeadReviewContext({
@@ -86,6 +88,62 @@ function leadReviewFixture(launcher: 'desktop' | 'host' = 'desktop') {
 }
 
 describe('local Orca Lead authorization', () => {
+  describe.each(['desktop', 'host'] as const)('%s plan mode', launcher => {
+    it('keeps stable reads eligible without carrying execution grants into planning', async () => {
+      const { runtime, request, review, reviewer } = leadReviewFixture(launcher);
+      const shell = { ...request, platform: 'win32' as const, action: { kind: 'exec' as const, command: 'ls' } };
+      expect((await review(shell)).verdict).toBe('allow');
+      expect((await review(request)).verdict).toBe('allow');
+      runtime.planEnabled = true;
+      expect((await review(shell)).verdict).toBe('allow');
+      expect((await review({ ...request, action: { kind: 'read', path: '/work/report.txt' } })).verdict).toBe('allow');
+      expect((await review(request)).verdict).toBe('block');
+      expect((await review({ ...request, action: { kind: 'file-write', path: '/work/report.txt' } })).verdict).toBe('block');
+      expect((await review({ ...request, action: { kind: 'read', path: '/work/.env' } })).verdict).toBe('block');
+      expect(reviewer).toHaveBeenCalledTimes(1);
+      runtime.planEnabled = null;
+      expect((await review(shell)).verdict).toBe('block');
+    });
+
+    it.each(['toggle', 'round trip', 'guest'] as const)('invalidates a cached read on %s during review', async change => {
+      const fixture = leadReviewFixture(launcher);
+      const { runtime, drain, review, request } = fixture;
+      runtime.planEnabled = true;
+      const read = { ...request, action: { kind: 'exec' as const, command: 'pwd' } };
+      expect((await review(read)).verdict).toBe('allow');
+      drain.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+        if (change === 'guest') fixture.addGuest();
+        else {
+          runtime.planEnabled = false;
+          if (change === 'round trip') {
+            runtime.planEnabled = true;
+            runtime.plan += 2;
+          }
+        }
+      });
+      expect((await review(read)).verdict).toBe('block');
+      expect((await review(read)).verdict).toBe('allow');
+      if (change === 'guest') {
+        fixture.db.exec("UPDATE messages SET rewind_at=4 WHERE id='guest'");
+        runtime.planEnabled = false;
+        runtime.plan++;
+        expect((await review(request)).verdict).toBe('ask');
+      }
+      expect(fixture.reviewer).not.toHaveBeenCalled();
+    });
+
+    it('leaves remote members and non-auto permissions outside local plan review', async () => {
+      const { runtime, db, prepare, request, drain } = leadReviewFixture(launcher);
+      runtime.planEnabled = true;
+      runtime.mode = 'default';
+      expect(await prepare(request)).toEqual(request);
+      runtime.mode = 'auto';
+      db.exec("UPDATE orca_workers SET execution_device_id='remote', remote_session_id='remote-worker'");
+      expect(await prepare(request)).toEqual(request);
+      expect(drain).not.toHaveBeenCalled();
+    });
+  });
+
   it.each(['pi', 'claude-code', 'codex'] as const)('rechecks cached %s decisions in Desktop and Host', async agentKind => {
     for (const launcher of ['desktop', 'host'] as const) {
       const fixture = leadReviewFixture(launcher);

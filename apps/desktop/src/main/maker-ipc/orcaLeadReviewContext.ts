@@ -7,11 +7,14 @@ type PrepareReview = NonNullable<AutoReviewDelegate['prepareRequest']>;
 type ReviewSession = Pick<Session, 'instanceId' | 'remoteHostId' | 'agentDeviceId' | 'isTurnRunning' |
   'getTurnGeneration' | 'stablePermissionModeState' | 'stablePlanModeState'>;
 
-function turnStamp(session: ReviewSession): string | null {
+function turnStamp(session: ReviewSession): { revision: string; planMode: boolean } | null {
   const permission = session.stablePermissionModeState;
   const plan = session.stablePlanModeState;
-  if (permission?.mode !== 'auto' || plan?.enabled !== false || !session.isTurnRunning()) return null;
-  return JSON.stringify([session.instanceId, session.getTurnGeneration(), permission.generation, plan.generation]);
+  if (permission?.mode !== 'auto' || typeof plan?.enabled !== 'boolean' || !session.isTurnRunning()) return null;
+  return {
+    revision: JSON.stringify([session.instanceId, session.getTurnGeneration(), permission.generation, plan.generation, plan.enabled]),
+    planMode: plan.enabled,
+  };
 }
 
 function unverified(request: AutoReviewRequest): AutoReviewRequest {
@@ -40,7 +43,8 @@ export function createOrcaLeadReviewContext(ports: {
     const restored = typeof prepared.userIntent === 'object' ? prepared.userIntent[AUTO_REVIEW_LEAD_REVOKED] : undefined;
     const restoredScope = restored?.workerSessionId === id ? restored.scope : undefined;
     const db = owner.client.drizzle;
-    const current = () => ports.getOwner() === owner && ports.getSession(id) === session && turnStamp(session) === turn;
+    const current = () => turn !== null && ports.getOwner() === owner && ports.getSession(id) === session
+      && turnStamp(session)?.revision === turn.revision;
     try {
       const link = await readActiveOrcaWorkerAuthorizationLink(db, id);
       if (ports.getOwner() !== owner || ports.getSession(id) !== session) return unverified(prepared);
@@ -62,10 +66,11 @@ export function createOrcaLeadReviewContext(ports: {
       if (revoked) revokedLinks.set(session, scope);
       return {
         ...prepared,
-        ...(revoked ? { userIntent: '' } : {}),
+        ...(revoked || turn.planMode ? { userIntent: '' } : {}),
         orcaLeadAuthorization: {
           revoked,
-          revision: JSON.stringify([turn, scope, guest?.rowid, guest?.clientId, guest?.createdAt]),
+          ...(turn.planMode ? { planMode: true } : {}),
+          revision: JSON.stringify([turn.revision, scope, guest?.rowid, guest?.clientId, guest?.createdAt]),
         },
       };
     } catch {

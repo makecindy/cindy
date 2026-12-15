@@ -257,6 +257,7 @@ export interface AutoReviewRequest {
   };
   orcaLeadAuthorization?: {
     revision: string;
+    planMode?: true;
     revoked: boolean;
   };
   delegatedTask?: {
@@ -449,6 +450,14 @@ export async function resolveAutoReviewDecision(
   hostAutoApprove = false,
   hostShortcutOnly = false,
 ): Promise<AutoReviewDecision> {
+  if (request.orcaLeadAuthorization?.planMode) {
+    const { kind } = request.action;
+    if (!hostShortcutOnly && !request.delegatedTask && (kind === 'read' || kind === 'exec')
+      && classifyLocalAutoReviewTier(request) === 'auto-approve') {
+      return { verdict: 'allow' };
+    }
+    return { verdict: 'block', reason: 'Plan mode only permits verified read-only actions.', policyReason: true };
+  }
   const leadAuthorizationRevoked = request.orcaLeadAuthorization?.revoked === true;
   if (hostAutoApprove && !request.delegatedTask && !leadAuthorizationRevoked) return { verdict: 'allow' };
   if (hostShortcutOnly) return { verdict: 'ask' };

@@ -609,6 +609,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     id: string,
     toolName: string,
     input: Record<string, unknown>,
+    resolvedCredentialPaths?: string[],
   ): void {
     const writeEvidence = toolName === 'write' || toolName === 'edit'
       ? {
@@ -621,7 +622,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       method: 'input',
       id,
       title: 'cindy:permission',
-      placeholder: JSON.stringify({ toolName, input, ...writeEvidence }),
+      placeholder: JSON.stringify({ toolName, input, resolvedCredentialPaths, ...writeEvidence }),
     });
   }
 
@@ -4682,6 +4683,30 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     if (operation !== 'close') await handle.close();
   });
 
+
+  it('limits an Orca planning turn to statically verified reads through the Pi bridge', async () => {
+    const review = Object.assign(vi.fn(async (_request: AutoReviewRequest) => ({ verdict: 'allow' as const })), {
+      prepareRequest: vi.fn(async (request: AutoReviewRequest): Promise<AutoReviewRequest> => ({
+        ...request, orcaLeadAuthorization: { revision: 'planning', revoked: false, planMode: true },
+      })),
+    });
+    const handle = await start('auto', review, false, { serverNames: ['cindy_scheduler'], policy: () => 'auto-approve' });
+    try {
+      await handle.send({ type: 'user', content: 'Inspect the working directory.' });
+      firePermissionInputRequest('plan-list', 'bash', { command: 'ls' }, []);
+      expect(await waitForResponse('plan-list')).toMatchObject({ value: 'allow' });
+      expect(review.prepareRequest).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({
+        kind: 'exec', command: 'ls',
+      }) }));
+      firePermissionInputRequest('plan-unknown', 'bash', { command: 'ls' });
+      expect(await waitForResponse('plan-unknown')).toMatchObject({ value: expect.stringMatching(/^auto-review-deny:/) });
+      firePermissionInputRequest('plan-write', 'write', { path: path.join(cwd, 'report.txt') });
+      expect(await waitForResponse('plan-write')).toMatchObject({ value: expect.stringMatching(/^auto-review-deny:/) });
+      firePermissionInputRequest('plan-shortcut', 'mcp__cindy_scheduler__call_tool', { name: 'schedule_create' });
+      expect(await waitForResponse('plan-shortcut')).toMatchObject({ value: expect.stringMatching(/^auto-review-deny:/) });
+      expect(review).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
 
   it('re-resolves Host plugin scope before cached approvals and blocks revocation', async () => {
     let active = true;
