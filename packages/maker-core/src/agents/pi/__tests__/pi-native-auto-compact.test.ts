@@ -381,16 +381,27 @@ describe("PiAgent native auto-compaction ownership", () => {
     });
   }
 
-  function settleWithUsage(input: number): void {
+  function settleWithUsage(input: number, stopReason = 'stop'): void {
     knobs.onEvent?.({
       type: "message_end",
       message: {
         role: "assistant",
+        stopReason,
         usage: { input, cacheRead: 0, cacheWrite: 0, output: 8 },
       },
     });
     knobs.onEvent?.({ type: "agent_settled" });
   }
+
+  it('does not inspect retry history on a fresh ordinary send', async () => {
+    knobs.outputLimited = false;
+    const handle = await start();
+    try {
+      knobs.rpcCalls = [];
+      await handle.send({ type: 'user', content: 'Hello' });
+      expect(knobs.rpcCalls.map(call => call.type)).toEqual(['prompt']);
+    } finally { await handle.close(); }
+  });
 
   it.each([false, true])('compacts a saturated output-limit continuation before dispatch (restored=%s)', async (restored) => {
     knobs.outputLimited = true;
@@ -400,6 +411,7 @@ describe("PiAgent native auto-compaction ownership", () => {
       sessionId: 'saturated', workingDir: cwd, model: 'm', ...(restored ? { resumeSessionId: '/mock/s.jsonl' } : {}),
     });
     try {
+      if (!restored) settleWithUsage(199_000, 'length');
       knobs.rpcCalls = [];
       await handle.send({ type: 'user', content: 'Continue the incomplete task' });
       expect(knobs.compactCalls).toHaveLength(1);
@@ -420,6 +432,7 @@ describe("PiAgent native auto-compaction ownership", () => {
     knobs.contextTokens = tokens;
     const handle = await start();
     try {
+      settleWithUsage(tokens, limited ? 'length' : 'stop');
       await handle.send({ type: 'user', content: 'Continue' });
       expect(knobs.compactCalls).toEqual([]);
       expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Continue')).toBe(true);
@@ -432,6 +445,7 @@ describe("PiAgent native auto-compaction ownership", () => {
     knobs.compactResult = { success: true, data: { tokensBefore: 199_000, estimatedTokensAfter: 30_000 } };
     const handle = await start();
     try {
+      settleWithUsage(199_000, 'length');
       knobs.compactClearsUsage = true;
       await handle.send({ type: 'user', content: 'Continue' });
       expect(knobs.compactCalls).toHaveLength(1);
@@ -448,10 +462,15 @@ describe("PiAgent native auto-compaction ownership", () => {
       if (mode === 'still-full') knobs.compactContextTokens = 195_000;
       const handle = await start();
       try {
+        settleWithUsage(199_000, 'length');
         if (mode === 'unknown-after') {
           knobs.compactClearsUsage = true;
         }
-        await expect(handle.send({ type: 'user', content: 'Retry' })).rejects.toThrow(/context|compact/i);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await expect(handle.send({ type: 'user', content: 'Retry' })).rejects.toMatchObject({
+            diagnostic: 'pi-retry-context-unavailable',
+          });
+        }
         expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Retry')).toBe(false);
         expect(knobs.rpcCalls.some(call => call.type === 'switch_session')).toBe(false);
       } finally { await handle.close(); }
@@ -467,6 +486,7 @@ describe("PiAgent native auto-compaction ownership", () => {
     const handle = await start();
     const controller = new AbortController();
     try {
+      settleWithUsage(199_000, 'length');
       const send = handle.send({ type: 'user', content: 'Retry after compact' }, { signal: controller.signal })
         .then(() => null, error => error);
       await vi.waitFor(() => expect(knobs.compactCalls).toHaveLength(1));

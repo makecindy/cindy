@@ -3027,6 +3027,7 @@ export class PiAgent extends BaseAgent {
       ? undefined : startupDirectoryFingerprint;
     let directoryContextGeneration = 0;
     let queuedDirectoryDeclaration = false;
+    let retryHistoryInspectionPending = Boolean(opts.resumeSessionId);
     const invalidateDirectoryContext = () => {
       if (!hasDirectoryGrantHistory) return;
       directoryContextGeneration++;
@@ -7534,7 +7535,10 @@ export class PiAgent extends BaseAgent {
               rejectIfCancelled(sendOpts, 'send');
               const payload = encodeURIComponent(JSON.stringify({ entryId: sendOpts.retryTranscriptUserEntryId }));
               const switched = await proc.request({ type: 'prompt', message: `/cindy-branch-switch ${payload}` });
-              if (switched.success) invalidateDirectoryContext();
+              if (switched.success) {
+                invalidateDirectoryContext();
+                retryHistoryInspectionPending = true;
+              }
               const after = await readRetryHistory(compactHistory);
               if (!switched.success || after.leafId !== branch.parentId) {
                 throw new TurnDispatchRejectedError('Pi retry branch navigation was not confirmed');
@@ -7576,8 +7580,10 @@ export class PiAgent extends BaseAgent {
                 await applyRequestedPlanMode();
                 rejectIfCancelled(sendOpts, 'send');
               }
-              if (!managedExtensionCommand && !/^\/compact(?:\s|$)/.test(text.trim())
+              if (!managedPackageRoute.accepted && !managedExtensionCommand && !/^\/compact(?:\s|$)/.test(text.trim())
+                  && (retryHistoryInspectionPending || ctx.finalAssistantStopReason === 'length')
                   && !ctx.isStreaming && ctx.pendingHostTurnStartToken === null) {
+                retryHistoryInspectionPending = true;
                 const commands = await proc.request({ type: 'get_commands' });
                 const catalog = (commands.data as { commands?: { name?: string; source?: string }[] })?.commands;
                 const hasRetryInspector = commands.success && Array.isArray(catalog) && catalog.some(item =>
@@ -7597,17 +7603,26 @@ export class PiAgent extends BaseAgent {
                   const tokens = before?.tokens;
                   if (typeof window !== 'number' || !Number.isFinite(window) || window <= 0
                       || typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) {
-                    throw new TurnDispatchRejectedError('Pi cannot verify context space before retrying the incomplete response');
+                    throw new TurnDispatchRejectedError('Pi cannot verify context space before retrying the incomplete response', {
+                      diagnostic: 'pi-retry-context-unavailable',
+                    });
                   }
                   const threshold = window - reserveForWindow(window, mutableProviderId, mutableModel);
                   if (tokens >= threshold) {
-                    const result = await requestPiCompact();
+                    const result = await requestPiCompact().catch(cause => {
+                      rejectIfCancelled(sendOpts, 'send');
+                      throw new TurnDispatchRejectedError('Pi could not compact context before retrying', {
+                        diagnostic: 'pi-retry-context-unavailable', cause,
+                      });
+                    });
                     rejectIfCancelled(sendOpts, 'send');
                     const after = await readUsage();
                     const remaining = after?.tokens ?? result.estimatedTokensAfter;
                     if (result.noop || typeof remaining !== 'number' || !Number.isFinite(remaining)
                         || remaining < 0 || remaining >= tokens || remaining >= threshold) {
-                      throw new TurnDispatchRejectedError('Pi could not free enough context to retry. Compact the task or start a new task.');
+                      throw new TurnDispatchRejectedError('Pi could not free enough context to retry. Compact the task or start a new task.', {
+                        diagnostic: 'pi-retry-context-unavailable',
+                      });
                     }
                   }
                 }
@@ -7634,6 +7649,9 @@ export class PiAgent extends BaseAgent {
               }).then(response => {
                 logPromptResponse(response.success);
                 if (response.success) {
+                  if (!managedExtensionCommand && !/^\/compact(?:\s|$)/.test(text.trim())) {
+                    retryHistoryInspectionPending = false;
+                  }
                   delivery.accept?.();
                   if (command.streamingBehavior === 'followUp' && delivery.declaresDirectories) {
                     if (ctx.turnSettled) invalidateDirectoryContext();
@@ -8231,6 +8249,7 @@ export class PiAgent extends BaseAgent {
         const forked = await proc.request({ type: 'fork', entryId });
         if (!forked.success) throw new Error(`pi rewind fork failed: ${forked.error ?? 'unknown'}`);
         invalidateDirectoryContext();
+        retryHistoryInspectionPending = true;
         runtimeCapabilityGeneration++;
         publishRuntimeCapabilities(undefined);
         const state = await proc.request({ type: 'get_state' });
@@ -8297,6 +8316,7 @@ export class PiAgent extends BaseAgent {
           throw new Error(`pi branch navigation failed: ${switched.error ?? 'unknown'}`);
         }
         invalidateDirectoryContext();
+        retryHistoryInspectionPending = true;
 
         const after = await proc.request({ type: 'get_tree' });
         if (!after.success) throw new Error(`pi get_tree after navigation failed: ${after.error ?? 'unknown'}`);
