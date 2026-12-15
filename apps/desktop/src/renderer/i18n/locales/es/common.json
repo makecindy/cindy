@@ -24848,6 +24848,7 @@
       "submitDeviceOffline": "{{name}} está sin conexión",
       "submitDeviceNeedsUpdate": "{{name}} necesita una actualización",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Elige un rol",
       "changeRole": "Cambiar el rol de {{name}}",
       "start_one": "Iniciar colaboración · {{count}} miembro",
       "start_many": "Iniciar colaboración · {{count}} miembros",
@@ -24901,6 +24902,7 @@
         "cancel": "Cancelar"
       },
       "addRole": "Agregar rol",
+      "useCustomRole": "Usar rol",
       "moreSettings": "Más configuración",
       "executionDeviceLabel": "Ejecutar en",
       "thisComputer": "Local",

@@ -24567,6 +24567,7 @@
       "submitDeviceOffline": "{{name}} ist offline",
       "submitDeviceNeedsUpdate": "{{name}} benötigt ein Update",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Rolle auswählen",
       "changeRole": "Rolle von {{name}} ändern",
       "start_one": "Zusammenarbeit starten · {{count}} Mitglied",
       "start_other": "Zusammenarbeit starten · {{count}} Mitglieder",
@@ -24619,6 +24620,7 @@
         "cancel": "Abbrechen"
       },
       "addRole": "Rolle hinzufügen",
+      "useCustomRole": "Rolle verwenden",
       "moreSettings": "Weitere Einstellungen",
       "executionDeviceLabel": "Ausführen auf",
       "thisComputer": "Lokal",

@@ -24525,6 +24525,7 @@
       "submitDeviceOffline": "{{name}} sedang offline",
       "submitDeviceNeedsUpdate": "{{name}} perlu diperbarui",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Pilih peran",
       "changeRole": "Ubah peran {{name}}",
       "start_one": "Mulai Kolaborasi · {{count}} anggota",
       "start_other": "Mulai Kolaborasi · {{count}} anggota",
@@ -24577,6 +24578,7 @@
         "cancel": "Batal"
       },
       "addRole": "Tambah peran",
+      "useCustomRole": "Gunakan peran",
       "moreSettings": "Pengaturan lainnya",
       "executionDeviceLabel": "Dijalankan di",
       "thisComputer": "Komputer ini",

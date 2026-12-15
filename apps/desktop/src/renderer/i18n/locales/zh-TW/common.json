@@ -24425,6 +24425,7 @@
       "submitDeviceOffline": "{{name}} 已離線",
       "submitDeviceNeedsUpdate": "{{name}} 需要更新",
       "lead": "Lead · {{name}}",
+      "chooseRole": "請選擇角色",
       "changeRole": "變更 {{name}} 的角色",
       "start_one": "開啟協同 · {{count}} 人",
       "start_other": "開啟協同 · {{count}} 人",
@@ -24477,6 +24478,7 @@
         "cancel": "取消"
       },
       "addRole": "新增角色",
+      "useCustomRole": "使用此角色",
       "moreSettings": "更多設定",
       "executionDeviceLabel": "執行裝置",
       "thisComputer": "本機",
