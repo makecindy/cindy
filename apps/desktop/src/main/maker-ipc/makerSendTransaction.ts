@@ -210,6 +210,7 @@ type MakerSendOptions = {
     retryLiveQuota?<T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>): Promise<T>;
     canCapture?(session: object): boolean;
     onUndispatchedFailure?(): void;
+    onReopenQuotaDispatching?(): void;
     liveQuotaOnly?: true;
     reopenQuota?: true;
     signal: AbortSignal;
@@ -2812,7 +2813,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         };
                       },
                       onScheduledModesChanged: () => { scheduledModesChanged = true; },
-                      onDispatching: () => { replacementDispatching = true; },
+                      onDispatching: () => {
+                        replacementDispatching = true;
+                        if (reopenOffer) reconnectInput.onReopenQuotaDispatching?.();
+                      },
                       onDispatched: () => { replacementDispatched = true; },
                       ...(guardReplacement || reconnectInput.onUndispatchedFailure ? { observeSend: {
                         evidence: replacementEvidence,
@@ -2842,7 +2846,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               if (!rejection || !reconnectInput.retryLiveQuota) throw err;
               return await reconnectInput.retryLiveQuota(rejection, AbortSignal.any([reconnectInput.signal, reconnect.signal]), retry);
             } catch (error) {
-              if (guardReplacement && replacementEvidence.failure?.kind === 'not-written') throw err;
               if (error instanceof TurnDispatchUnconfirmedError ||
                 (guardReplacement && replacementEvidence.failure?.kind === 'unconfirmed')) {
                 failure = error instanceof TurnDispatchUnconfirmedError ? error : new TurnDispatchUnconfirmedError(
@@ -2850,7 +2853,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 );
                 throw failure;
               }
-              if (guardReplacement && !replacementEvidence.handedToTransport) throw err;
+              if (guardReplacement && (!replacementEvidence.handedToTransport || replacementEvidence.failure?.kind === 'not-written')) {
+                if (reopenOffer && !reconnectInput.wasStopped?.()) reconnectInput.signal.throwIfAborted();
+                throw err;
+              }
               if (runId && !replacementDispatching) {
                 if (schedulerRunSignal?.aborted) return cancelledBeforeDispatch();
                 if (reconnectInput.wasStopped?.()) {

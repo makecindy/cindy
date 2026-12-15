@@ -306,6 +306,7 @@ export interface AgentInputSendOpts {
     retryLiveQuota?<T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>): Promise<T>;
     canCapture?(session: object): boolean;
     onUndispatchedFailure?(): void;
+    onReopenQuotaDispatching?(): void;
     liveQuotaOnly?: true;
     reopenQuota?: true;
     signal: AbortSignal;
@@ -677,6 +678,7 @@ interface ActiveTurn {
   providerGroupReconnect?: AutoResumeInfo;
   reconnectRecovery?: AbortController;
   liveQuotaSendPending?: boolean;
+  quotaReopenDispatching?: boolean;
   schedulerAccepted?: boolean;
   stopped?: boolean;
 }
@@ -2391,7 +2393,9 @@ export class AgentInputCoordinator {
     const liveQuotaSendPending = state.activeTurn?.liveQuotaSendPending === true;
     const automaticOrigin = isAutomaticOriginItem(item)
       || (liveQuotaSendPending && !!item.sourcePlugin && !isManualSchedulerContinuation(item));
-    const preservesSharedReconnect = liveQuotaSendPending && automaticOrigin;
+    const queuesBehindQuotaReopen = state.activeTurn?.quotaReopenDispatching === true
+      && this.isSharedReconnectPending(sessionId) && !isUiContinuationItem(item);
+    const preservesSharedReconnect = (liveQuotaSendPending && automaticOrigin) || queuesBehindQuotaReopen;
     const uiContinuation = isUiContinuationItem(item) && !preservesSharedReconnect;
     if (!automaticOrigin) state.orcaReportsStopped = false;
     const recoveringReport = state.pendingQueue[0];
@@ -2471,7 +2475,7 @@ export class AgentInputCoordinator {
     if (!automaticOrigin && item.silent !== true) {
       if (uiContinuation) {
         if (!opts?.[startupInterruptedContinuation]) this.noteUserAction(sessionId);
-      } else this.touchUserSend(sessionId, opts?.sendAtMs);
+      } else this.touchUserSend(sessionId, opts?.sendAtMs, queuesBehindQuotaReopen);
     }
     if (this.getDrainableHead(sessionId, state) === item) {
       if (opts?.deferDrain === true) {
@@ -7057,7 +7061,10 @@ export class AgentInputCoordinator {
         ...(reconnectRecovery ? { reconnectRecovery: {
           signal: reconnectRecovery.signal,
           ...(!existingReconnect ? { liveQuotaOnly: true as const } : {}),
-          ...(reopenQuota ? { reopenQuota: true as const } : {}),
+          ...(reopenQuota ? {
+            reopenQuota: true as const,
+            onReopenQuotaDispatching: () => { active.quotaReopenDispatching = true; },
+          } : {}),
           ...(liveQuotaRecovery ? {
             liveQuota: liveQuotaRecovery,
             retryLiveQuota: <T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>) =>
@@ -9171,16 +9178,16 @@ export class AgentInputCoordinator {
     return this.states.get(sessionId)?.lastUserActionAt ?? null;
   }
 
-  private noteUserAction(sessionId: string): void {
+  private noteUserAction(sessionId: string, preserveReconnect = false): void {
     const state = this.getState(sessionId);
     state.lastUserActionAt = Date.now();
-    state.activeTurn?.reconnectRecovery?.abort();
+    if (!preserveReconnect) state.activeTurn?.reconnectRecovery?.abort();
     state.providerContinuationCandidate = undefined;
     this.deps.onUserAction?.(sessionId);
   }
 
-  private touchUserSend(sessionId: string, atMs?: number): void {
-    this.noteUserAction(sessionId);
+  private touchUserSend(sessionId: string, atMs?: number, preserveReconnect = false): void {
+    this.noteUserAction(sessionId, preserveReconnect);
     void this.deps.touchUserSend(sessionId, atMs).catch((err) => {
       log.warn('touchUserSend failed', { sessionId, error: errorMessage(err) });
     });
