@@ -162,10 +162,11 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, deviceI
     const owner = getDataOwnerGeneration();
     setOpen({ rootSessionId, rootClientId, state: { kind: 'opening' } });
     const root = makerChatStore.getSnapshot(rootSessionId).messages.find((message) => message.clientId === rootClientId);
+    const isCurrent = () => request === attempt.current && isDataOwnerGenerationCurrent(owner);
     void ensureBotDmThread({
-      botId: bot.id, rootSessionId, rootClientId, title: topicTitle(root?.content), deviceId: remoteDeviceId, deviceName: resolvedDeviceName,
+      botId: bot.id, rootSessionId, rootClientId, title: topicTitle(root?.content), deviceId: remoteDeviceId, deviceName: resolvedDeviceName, isCurrent,
     }).then((result) => {
-      if (request !== attempt.current || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!isCurrent()) return;
       if (!result.ok) {
         setOpen({ rootSessionId, rootClientId, state: { kind: 'failed', message: t(result.errorCode === 'ROOT_UNAVAILABLE'
           ? 'bots.dmThread.rootUnavailable' : 'bots.dmThread.openFailed') } });

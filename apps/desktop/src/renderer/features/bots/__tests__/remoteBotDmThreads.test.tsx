@@ -61,6 +61,7 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
 }));
 
 import { useBotDmThreadForMessage, useBotDmThreads } from '../botDmThreadsContext';
+import { ensureBotDmThread, hydrateRemoteDmThreadSession } from '../botDmThreads';
 import { RemoteBotSessionView } from '../RemoteBotSessionView';
 import { DmThreadTabBody } from '@/features/right-sidebar/plugins/dm-thread/DmThreadTabBody';
 
@@ -328,5 +329,45 @@ describe('remote companion DM threads', () => {
     const threadEl = await screen.findByTestId('remote-thread-session');
     expect(threadEl.dataset.sessionId).toBe('remote-thread-new');
     expect(ensureCalls).toBe(2);
+  });
+
+  it('aborts hydration and avoids mutating remoteProjectsStore when data-owner generation changes while ensure or sessions:get is pending', async () => {
+    const pendingEnsure = Promise.withResolvers<{ ok: true; sessionId: string; created: boolean }>();
+    const pendingSessionGet = Promise.withResolvers<Session | null>();
+    const baseInvoke = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) => {
+      if (channel === 'local-db:bots:dm-thread:ensure') return pendingEnsure.promise;
+      if (channel === 'local-db:sessions:get' && args[0] === 'remote-thread-existing') return pendingSessionGet.promise;
+      return baseInvoke(device, channel, args);
+    });
+
+    const ensurePromise = ensureBotDmThread({
+      botId: 'writer',
+      rootSessionId: 'remote-canonical',
+      rootClientId: 'msg-new',
+      title: 'New root message',
+      deviceId: 'home-mac',
+      deviceName: 'Home Mac',
+    });
+
+    setDataOwnerGeneration(`remote-dm-owner-${++ownerCounter}`, ownerCounter);
+    remoteProjectsStore.clear();
+    remoteProjectsStore.__resetPinnedOriginsForTest();
+
+    pendingEnsure.resolve({ ok: true, sessionId: 'remote-thread-new', created: true });
+    await expect(ensurePromise).resolves.toEqual({ ok: false });
+    expect(h.invoke.mock.calls.some(c => c[1] === 'local-db:sessions:get' && (c[2] as unknown[])[0] === 'remote-thread-new')).toBe(false);
+    expect(remoteProjectsStore.getSessionDeviceId('remote-thread-new')).toBeUndefined();
+    expect(remoteProjectsStore.getDeviceSessions('home-mac').some(row => row.id === 'remote-thread-new')).toBe(false);
+
+    const hydratePromise = hydrateRemoteDmThreadSession('home-mac', 'Home Mac', 'remote-thread-existing');
+    setDataOwnerGeneration(`remote-dm-owner-${++ownerCounter}`, ownerCounter);
+    remoteProjectsStore.clear();
+    remoteProjectsStore.__resetPinnedOriginsForTest();
+
+    pendingSessionGet.resolve(makeSession('remote-thread-existing', 'remote-thread-existing'));
+    await expect(hydratePromise).resolves.toBeNull();
+    expect(remoteProjectsStore.getSessionDeviceId('remote-thread-existing')).toBeUndefined();
+    expect(remoteProjectsStore.getDeviceSessions('home-mac').some(row => row.id === 'remote-thread-existing')).toBe(false);
   });
 });

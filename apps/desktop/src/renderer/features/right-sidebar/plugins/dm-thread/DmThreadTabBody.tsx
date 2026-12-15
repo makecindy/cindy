@@ -167,9 +167,10 @@ export function DmThreadTabBody({
       titleRef.current = derivedTitle;
       ctx.patchState({ title: derivedTitle });
     }
-    void ensureBotDmThread({ botId: state.botId, rootSessionId, rootClientId: state.rootClientId, title: dmEnsureTitle(rootMessage?.content), deviceId, deviceName: deviceNameRef.current })
+    const isCurrent = () => request === attemptRef.current && isDataOwnerGenerationCurrent(requestOwner);
+    void ensureBotDmThread({ botId: state.botId, rootSessionId, rootClientId: state.rootClientId, title: dmEnsureTitle(rootMessage?.content), deviceId, deviceName: deviceNameRef.current, isCurrent })
       .then((result) => {
-        if (request !== attemptRef.current || !isDataOwnerGenerationCurrent(requestOwner)) return;
+        if (!isCurrent()) return;
         if (!result.ok) {
           setPanelState({ kind: 'failed', message: tRef.current(result.errorCode === 'ROOT_UNAVAILABLE' ? 'bots.dmThread.rootUnavailable' : 'bots.dmThread.openFailed') });
           return;
@@ -200,8 +201,9 @@ export function DmThreadTabBody({
       const request = ++attemptRef.current;
       const requestOwner = getDataOwnerGeneration();
       setPanelState({ kind: 'opening' });
-      void hydrateRemoteDmThreadSession(deviceId, deviceNameRef.current, state.threadSessionId).then((sessionSnapshot) => {
-        if (request !== attemptRef.current || !isDataOwnerGenerationCurrent(requestOwner)) return;
+      const isCurrent = () => request === attemptRef.current && isDataOwnerGenerationCurrent(requestOwner);
+      void hydrateRemoteDmThreadSession(deviceId, deviceNameRef.current, state.threadSessionId, isCurrent).then((sessionSnapshot) => {
+        if (!isCurrent()) return;
         if (!sessionSnapshot) { setPanelState({ kind: 'failed', message: tRef.current('bots.dmThread.openFailed') }); return; }
         readySessionRef.current = targetKey;
         setPanelState({ kind: 'ready', sessionId: state.threadSessionId!, sessionSnapshot });

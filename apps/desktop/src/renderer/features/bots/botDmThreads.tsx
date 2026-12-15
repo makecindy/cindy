@@ -56,7 +56,15 @@ export function parseRemoteBotDmThreadSupport(profile: unknown, rootSessionId: s
   return { supported: true, topicProjections };
 }
 
-export async function hydrateRemoteDmThreadSession(deviceId: string, deviceName: string | undefined, threadSessionId: string): Promise<Session | null> {
+export async function hydrateRemoteDmThreadSession(
+  deviceId: string,
+  deviceName: string | undefined,
+  threadSessionId: string,
+  isCurrent?: () => boolean,
+): Promise<Session | null> {
+  const owner = getDataOwnerGeneration();
+  const stillCurrent = () => isDataOwnerGenerationCurrent(owner) && (isCurrent ? isCurrent() : true);
+  if (!stillCurrent()) return null;
   const existingOrigin = remoteProjectsStore.getSessionDeviceId(threadSessionId);
   if (remoteProjectsStore.hasLocalCompanionSessionOrigin(threadSessionId) || (existingOrigin && existingOrigin !== deviceId)) {
     throw new Error('Conflicting remote session owner');
@@ -64,6 +72,7 @@ export async function hydrateRemoteDmThreadSession(deviceId: string, deviceName:
   remoteProjectsStore.pinSessionOrigin(deviceId, threadSessionId);
   const isReadCurrent = remoteProjectsStore.captureSessionRead(deviceId, threadSessionId);
   const fetched = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [threadSessionId]) as Session | null;
+  if (!stillCurrent()) return null;
   if (remoteProjectsStore.hasLocalCompanionSessionOrigin(threadSessionId)) return null;
   const readIsCurrent = isReadCurrent();
   const currentMirror = remoteProjectsStore.getDeviceSessions(deviceId).find(row => row.id === threadSessionId);
@@ -72,6 +81,7 @@ export async function hydrateRemoteDmThreadSession(deviceId: string, deviceName:
     || (!readIsCurrent && session.deviceLinkConnectionStatus && session.deviceLinkConnectionStatus !== 'connected')) {
     return null;
   }
+  if (!stillCurrent()) return null;
   remoteProjectsStore.markCompanionSessionOrigin(deviceId, threadSessionId);
   const resolvedName = currentMirror?.deviceLinkDeviceName ?? deviceName ?? remoteProjectsStore.getDeviceName?.(deviceId) ?? '';
   const merged = readIsCurrent ? isReadCurrent.mergeActivity(session) : session;
@@ -80,14 +90,25 @@ export async function hydrateRemoteDmThreadSession(deviceId: string, deviceName:
 }
 
 export async function ensureBotDmThread(opts: {
-  botId: string; rootSessionId: string; rootClientId: string; title?: string; deviceId?: string | null; deviceName?: string;
+  botId: string;
+  rootSessionId: string;
+  rootClientId: string;
+  title?: string;
+  deviceId?: string | null;
+  deviceName?: string;
+  isCurrent?: () => boolean;
 }): Promise<EnsureBotDmThreadOutcome> {
+  const owner = getDataOwnerGeneration();
+  const stillCurrent = () => isDataOwnerGenerationCurrent(owner) && (opts.isCurrent ? opts.isCurrent() : true);
   const payload = { botId: opts.botId, rootSessionId: opts.rootSessionId, rootClientId: opts.rootClientId, title: opts.title };
   if (!opts.deviceId) return window.electronAPI.localDb.bots.dmThread.ensure(payload);
+  if (!stillCurrent()) return { ok: false };
   const result = await window.electronAPI.deviceLink.invoke(opts.deviceId, 'local-db:bots:dm-thread:ensure', [payload]) as EnsureBotDmThreadOutcome | null;
+  if (!stillCurrent()) return { ok: false };
   if (!result || !result.ok) return { ok: false, errorCode: result?.errorCode };
   if (typeof result.sessionId !== 'string' || !result.sessionId) throw new Error('Topic unavailable');
-  const sessionSnapshot = await hydrateRemoteDmThreadSession(opts.deviceId, opts.deviceName, result.sessionId);
+  const sessionSnapshot = await hydrateRemoteDmThreadSession(opts.deviceId, opts.deviceName, result.sessionId, stillCurrent);
+  if (!stillCurrent()) return { ok: false };
   if (!sessionSnapshot) throw new Error('Topic unavailable');
   return { ok: true, sessionId: result.sessionId, created: Boolean(result.created), sessionSnapshot };
 }
