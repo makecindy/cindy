@@ -2545,6 +2545,66 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(harness.vendorOptions[SCHEDULER_RUN_ID_VENDOR_OPTION]).toBeUndefined();
   });
 
+  it.each(['next turn', 'replacement session'] as const)(
+    'finishes a fast scheduled fallback on the %s when the failed turn emits no paired done',
+    async scenario => {
+      vi.useFakeTimers();
+      try {
+        let pending = true;
+        const original = createSessionHarness(async () => ({ accepted: true }));
+        Object.assign(original.session, { agentKind: 'pi', model: 'retired-model' });
+        const queue = createQueueHarness({ busy: true, autoResumePending: () => pending });
+        const { runner, notifier, replaceLiveSession } = createRunnerHarness(original.session, queue.deps, {
+          metaModel: original.session.model,
+        });
+        const fire = runner.fire(heartbeatSchedule({ agentKind: 'pi' }), createFireContext());
+        await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+        await queue.accept();
+        original.emit({
+          type: 'error',
+          data: { message: '410 Gone', isTerminal: true },
+          source: 'pi',
+          sessionTurnGeneration: 1,
+        });
+        await vi.advanceTimersByTimeAsync(120);
+        const resumed = scenario === 'next turn' ? original : createSessionHarness(async () => ({ accepted: true }));
+        Object.assign(resumed.session, { agentKind: 'pi', model: 'fallback-model' });
+        if (resumed !== original) replaceLiveSession(resumed.session);
+        pending = false;
+        const sessionTurnGeneration = resumed === original ? 2 : 1;
+        resumed.emit({ type: 'text', source: 'pi', sessionTurnGeneration, data: { text: 'recovered', isFinal: true } });
+        resumed.emit({ type: 'done', source: 'pi', sessionTurnGeneration, data: { status: 'success' } });
+
+        expect(resumed.listenerCount()).toBe(0);
+        await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, resultText: 'recovered' });
+        expect(latestNotifiedRun(notifier).status).toBe('success');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([1, undefined])('discards the paired done of generation %s even after dispatch resumes', async generation => {
+    let pending = true;
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true, autoResumePending: () => pending });
+    const { runner } = createRunnerHarness(harness.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    harness.emit({
+      type: 'error',
+      data: { message: 'capacity', isTerminal: true },
+      sessionTurnGeneration: 1,
+    });
+    await Promise.resolve();
+    pending = false;
+    harness.emit({ type: 'done', data: { result: 'interrupted' }, sessionTurnGeneration: generation });
+    expect(harness.listenerCount()).toBe(1);
+    harness.emit({ type: 'done', data: { result: 'resumed' }, sessionTurnGeneration: 2 });
+    await expect(fire).resolves.toMatchObject({ resultText: 'resumed' });
+  });
+
   it('waits for the replacement session when shared reconnect recovery claims the scheduled run', async () => {
     let recoveryPending = true;
     const original = createSessionHarness(async () => ({ accepted: true }));

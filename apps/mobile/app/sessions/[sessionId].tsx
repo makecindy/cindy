@@ -780,7 +780,6 @@ import {
 import {
   buildAgentCapabilitiesCacheKey,
   commitAgentCapabilities,
-  fetchAgentCapabilities,
   getAgentCapabilitiesGeneration,
   getCachedAgentCapabilities,
   isAgentCapabilitiesFresh,
@@ -3877,10 +3876,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setCapabilitiesLoading(true);
     }
     setCapabilitiesError(null);
-    void fetchAgentCapabilities(deviceId, currentAgentKind, () => withTransientRemoteRetry(async () => {
+    void withTransientRemoteRetry(async () => {
       await openLink(deviceId);
       return maker.getCapabilities(currentAgentKind);
-    }))
+    })
       .then((result) => {
         if (capabilitiesLoadSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
@@ -3971,10 +3970,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setAlternateCapabilitiesLoading(true);
     }
     setAlternateCapabilitiesError(null);
-    void fetchAgentCapabilities(modelCapabilitiesDeviceId, targetAgentKind, () => withTransientRemoteRetry(async () => {
+    void withTransientRemoteRetry(async () => {
       await openLink(modelCapabilitiesDeviceId);
       return loadComposerAgentCapabilities(targetAgentKind);
-    }))
+    })
       .then((result) => {
         if (alternateCapabilitiesLoadSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
@@ -13306,12 +13305,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
                   if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
                   const generation = deviceId ? getAgentCapabilitiesGeneration(deviceId) : 0;
-                  const raw = deviceId
-                    ? await fetchAgentCapabilities(deviceId, agent, async () => {
-                        await openLink(deviceId);
-                        return maker.getCapabilities(agent);
-                      })
-                    : await maker.getCapabilities(agent);
+                  if (deviceId) await openLink(deviceId);
+                  const raw = await maker.getCapabilities(agent);
                   const result = normalizeMobileAgentCapabilities(raw);
                   if (!result) throw new Error('Capabilities unavailable');
                   if (deviceId) commitAgentCapabilities(deviceId, agent, generation, result, raw);
@@ -13457,12 +13452,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
                 if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
                 const generation = deviceId ? getAgentCapabilitiesGeneration(deviceId) : 0;
-                const raw = deviceId
-                  ? await fetchAgentCapabilities(deviceId, agent, async () => {
-                      await openLink(deviceId);
-                      return maker.getCapabilities(agent);
-                    })
-                  : await maker.getCapabilities(agent);
+                if (deviceId) await openLink(deviceId);
+                const raw = await maker.getCapabilities(agent);
                 const result = normalizeMobileAgentCapabilities(raw);
                 if (!result) throw new Error('Capabilities unavailable');
                 if (deviceId) commitAgentCapabilities(deviceId, agent, generation, result, raw);
@@ -13511,10 +13502,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
                 if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
                 const generation = getAgentCapabilitiesGeneration(targetDeviceId);
-                const raw = await fetchAgentCapabilities(targetDeviceId, agent, async () => {
-                  await openLink(targetDeviceId);
-                  return loadComposerAgentCapabilities(agent);
-                });
+                await openLink(targetDeviceId);
+                const raw = await loadComposerAgentCapabilities(agent);
                 const result = normalizeMobileAgentCapabilities(raw);
                 if (!result) throw new Error('Capabilities unavailable');
                 commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
@@ -13603,10 +13592,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   const cached = getCachedAgentCapabilities(cacheKey);
                   if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
                   const generation = getAgentCapabilitiesGeneration(targetDeviceId);
-                  const raw = await fetchAgentCapabilities(targetDeviceId, agent, async () => {
-                    await openLink(targetDeviceId);
-                    return collab.workerForm.maker.getCapabilities(agent);
-                  });
+                  await openLink(targetDeviceId);
+                  const raw = await collab.workerForm.maker.getCapabilities(agent);
                   const result = normalizeMobileAgentCapabilities(raw);
                   if (!result) throw new Error('Capabilities unavailable');
                   commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);

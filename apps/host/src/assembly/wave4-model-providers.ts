@@ -34,7 +34,7 @@ function checkEndpoint(spec: Catalog) {
 
 export const wave4ModelProvidersFamily = {
   family: 'wave4-model-providers',
-  ports: { providerDocument: 'lazy' },
+  ports: { providerDocument: 'lazy', modelProviderCommand: 'lazy' },
   nativeOwnerPushChannels: ['maker:new-maker-draft:changed', 'provider-share:received-notes-changed'],
   resultFields: {},
   bind: ctx => ({
@@ -53,11 +53,14 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:import:local-scan': (_, caller) => ctx.providerDocument(caller).imports.scan(caller),
     'maker:provider:import:preview': ([id, target], caller) =>
       ctx.providerDocument(caller).imports.preview(caller, id as string, target ?? undefined),
+    'maker:provider:models-auto-refresh': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-auto-refresh', args),
     'maker:provider:models-fetch': ([raw], caller) => {
       const input = raw as Catalog;
       checkEndpoint(input);
       return ctx.providerDocument(caller).diagnostics.modelsFetch(caller, input);
     },
+    'maker:provider:models-rediscover': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-rediscover', args),
+    'maker:provider:models-refresh': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-refresh', args),
     'maker:provider:test-connection': ([raw], caller) => {
       const input = raw as Parameters<Diagnostics['testConnection']>[1];
       checkId(input.requestId);
@@ -73,6 +76,8 @@ export const wave4ModelProvidersFamily = {
       return ctx.providerDocument(caller).diagnostics.testConnection(caller, input);
     },
     'maker:sync-provider-model-memory': ([snapshot], caller) => ctx.providerDocument(caller).memory(caller, snapshot),
+    'model-access:rotate': (args, caller) => ctx.modelProviderCommand(caller, 'model-access:rotate', args),
+    'model-groups:apply-switch-offer': (args, caller) => ctx.modelProviderCommand(caller, 'model-groups:apply-switch-offer', args),
     'provider-share:set-received-note': (args, caller) => ctx.providerDocument(caller).setNote(args, caller),
   }),
 } satisfies HostFamilyAssembly;
