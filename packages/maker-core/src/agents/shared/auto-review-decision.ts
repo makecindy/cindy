@@ -540,10 +540,17 @@ export function extractAutoReviewUserIntent(content: UserMessage['content']): st
   return compactCurrentUserIntent(userIntentText(content));
 }
 
-export const normalizeAutoReviewUserIntent = intentProjection.normalize;
-
 function leadAuthorizationRevoked(intent: AutoReviewUserIntent | undefined): intent is Exclude<AutoReviewUserIntent, string> & { [AUTO_REVIEW_LEAD_REVOKED]: OrcaLeadRevocation } {
   return typeof intent === 'object' && intent[AUTO_REVIEW_LEAD_REVOKED] !== undefined;
+}
+
+export function normalizeAutoReviewUserIntent(intent: AutoReviewUserIntent): AutoReviewUserIntent {
+  if (!leadAuthorizationRevoked(intent)) return intentProjection.normalize(intent);
+  return {
+    earlierUserMessages: [],
+    currentUserMessage: '',
+    [AUTO_REVIEW_LEAD_REVOKED]: intent[AUTO_REVIEW_LEAD_REVOKED],
+  };
 }
 
 export function appendAutoReviewUserIntent(previous: AutoReviewUserIntent | undefined, content: UserMessage['content'], sendOpts?: SendOptions): AutoReviewUserIntent {

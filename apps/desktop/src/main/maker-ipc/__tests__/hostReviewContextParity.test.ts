@@ -12,10 +12,10 @@ import type { PeerLinks } from '@cindy/agent-net';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { buildAutoPermissionReviewPrompt, createAutoPermissionReviewer } from '../../maker-host/auto-permission-reviewer.js';
-import { appendAutoReviewUserIntent, resolveAutoReviewDecision, toolAutoReviewAction, withAutoReviewContext } from '../../../../../../packages/maker-core/src/agents/shared/auto-review-decision.js';
+import { appendAutoReviewUserIntent, normalizeAutoReviewUserIntent, resolveAutoReviewDecision, toolAutoReviewAction, withAutoReviewContext } from '../../../../../../packages/maker-core/src/agents/shared/auto-review-decision.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type OrcaWorkerApprovalContext } from '../orcaWorkerApprovalContext.js';
 import { createOrcaLeadReviewContext } from '../orcaLeadReviewContext.js';
-import { restoreDelegatedAutoReviewIntent } from '../autoReviewUserIntent.js';
+import { restoreDelegatedAutoReviewIntent, restoreInterruptedContinuationScope } from '../autoReviewUserIntent.js';
 import { createOrcaCatalogAuthority } from '../../device-link/orcaCatalogAuthority.js';
 import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
@@ -140,6 +140,35 @@ describe('local Orca Lead authorization', () => {
     expect(fixture.reviewer).not.toHaveBeenCalled();
     fixture.runtime.owner = { ...fixture.runtime.owner, clientEpoch: 2 };
     expect((await fixture.review(request)).verdict).toBe('block');
+  });
+
+  it('preserves Worker revocation when an interrupted continuation replaces the current approval scope', async () => {
+    const fixture = leadReviewFixture();
+    fixture.addGuest();
+    fixture.appendOwnerHistory();
+    const addWorkerInput = fixture.db.prepare("INSERT INTO messages VALUES (?, ?, 'worker', 'user', ?, NULL, ?, ?, NULL)");
+    addWorkerInput.run('worker-start', 'worker-start', 'Review the draft.', JSON.stringify({
+      delivery: 'turn', autoReviewUserText: 'Review the draft.',
+    }), 405);
+    addWorkerInput.run('worker-resume', 'worker-resume', 'Continue the task.', JSON.stringify({
+      delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation', interrupted: true },
+    }), 406);
+
+    const history = await readWorkerAutoReviewHistoryPage('worker', fixture.runtime.owner);
+    expect(history).toMatchObject({
+      complete: false,
+      latestTurnStart: { clientId: 'worker-start' },
+      activeTurnInterrupted: true,
+      orcaLeadRevocation: { workerSessionId: 'worker' },
+    });
+    expect(history.messages.some(row => row.inheritedFromLead)).toBe(true);
+    const restored = restoreInterruptedContinuationScope(history);
+    expect(restored.scoped).toBe(true);
+    fixture.db.exec("UPDATE messages SET rewind_at=407 WHERE id='guest'");
+    const userIntent = normalizeAutoReviewUserIntent(appendAutoReviewUserIntent(fixture.request.userIntent, 'Continue the task.', {
+      [AUTO_REVIEW_USER_INTENT]: restored.intent,
+    }));
+    expect((await fixture.review({ ...fixture.request, userIntent, action: { kind: 'file-write', path: '/work/report.txt' } })).verdict).toBe('ask');
   });
 
   it.each(['live', 'cold'] as const)('keeps a Lead\'s later owner authorization in a %s delegated continuation', async runtime => {
