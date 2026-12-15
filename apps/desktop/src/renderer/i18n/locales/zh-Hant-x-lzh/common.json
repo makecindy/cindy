@@ -24352,6 +24352,7 @@
       "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本機 · 此機",
       "leadAssignsWork": "皆由 Lead 分事",
+      "unassignedByLead": "未書首事者，由 Lead 分事",
       "anotherComputerHint": "擇機增員",
       "onlyThisComputer": "今惟一機可用，諸員皆運行於其上",
       "emptyTeam": "尚無成員",
@@ -24475,15 +24476,18 @@
       "templateLabel": "Worker 所司何事",
       "templates": {
         "developer": {
-          "name": "開發"
+          "name": "開發",
+          "example": "如：設登入之法"
         },
         "reviewer": {
           "name": "審查",
-          "task": "覽 Lead 之所為，略陳建言。"
+          "task": "覽 Lead 之所為，略陳建言。",
+          "example": "如：察此次所改有無疏漏"
         },
         "tester": {
           "name": "測試",
-          "task": "測試 Lead 迄今之成果，報其未過者與重現之步。"
+          "task": "測試 Lead 迄今之成果，報其未過者與重現之步。",
+          "example": "如：為新功能補試"
         }
       },
       "removePreset": "除 {{role}}",

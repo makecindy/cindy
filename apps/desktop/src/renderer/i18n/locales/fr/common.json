@@ -24773,6 +24773,7 @@
       "appendMembers_other": "Ajouter {{count}} membres",
       "localComputerDescription": "Local · Cet ordinateur",
       "leadAssignsWork": "Lead attribue toutes les tâches",
+      "unassignedByLead": "Lead attribue du travail aux membres sans tâche",
       "anotherComputerHint": "Choisir où ajouter un membre",
       "onlyThisComputer": "Un seul ordinateur est disponible. Tous les membres s’y exécutent.",
       "emptyTeam": "Aucun membre pour le moment",
@@ -24899,15 +24900,18 @@
       "templateLabel": "Ce que fait le Worker",
       "templates": {
         "developer": {
-          "name": "Développer"
+          "name": "Développer",
+          "example": "Par exemple, mettre en place la connexion"
         },
         "reviewer": {
           "name": "Revue",
-          "task": "Jetez un œil au travail du Lead et faites quelques suggestions."
+          "task": "Jetez un œil au travail du Lead et faites quelques suggestions.",
+          "example": "Par exemple, vérifier que rien n’a été oublié dans ces modifications"
         },
         "tester": {
           "name": "Tester",
-          "task": "Testez le travail effectué jusqu'ici par le Lead et signalez les échecs avec les étapes pour les reproduire."
+          "task": "Testez le travail effectué jusqu'ici par le Lead et signalez les échecs avec les étapes pour les reproduire.",
+          "example": "Par exemple, ajouter des tests pour la nouvelle fonctionnalité"
         }
       },
       "removePreset": "Retirer {{role}}",

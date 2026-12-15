@@ -24352,6 +24352,7 @@
       "appendMembers_other": "{{count}} 人を追加",
       "localComputerDescription": "ローカル · このコンピューター",
       "leadAssignsWork": "すべての作業を Lead が割り当てます",
+      "unassignedByLead": "タスクが未入力のメンバーには Lead が作業を割り当てます",
       "anotherComputerHint": "コンピューターを選びメンバーを追加",
       "onlyThisComputer": "使えるコンピューターは1台です。すべてのメンバーが同じコンピューターで動作します。",
       "emptyTeam": "メンバーはまだいません",
@@ -24475,15 +24476,18 @@
       "templateLabel": "Worker に任せること",
       "templates": {
         "developer": {
-          "name": "開発"
+          "name": "開発",
+          "example": "例：ログイン機能を実装する"
         },
         "reviewer": {
           "name": "レビュー",
-          "task": "Lead の作業を確認して、いくつか提案してください。"
+          "task": "Lead の作業を確認して、いくつか提案してください。",
+          "example": "例：今回の変更に漏れがないか確認する"
         },
         "tester": {
           "name": "テスト",
-          "task": "Lead のここまでの成果をテストし、失敗した項目と再現手順を報告してください。"
+          "task": "Lead のここまでの成果をテストし、失敗した項目と再現手順を報告してください。",
+          "example": "例：新機能のテストを追加する"
         }
       },
       "removePreset": "{{role}} を削除",

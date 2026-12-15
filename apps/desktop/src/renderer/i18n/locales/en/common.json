@@ -24492,6 +24492,7 @@
       "appendMembers_other": "Add {{count}} members",
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
+      "unassignedByLead": "The Lead assigns work to members without initial instructions",
       "anotherComputerHint": "Choose a computer to add a member",
       "onlyThisComputer": "Only one computer is available. All members run on it.",
       "emptyTeam": "No members yet",
@@ -24615,15 +24616,18 @@
       "templateLabel": "What the Worker Does",
       "templates": {
         "developer": {
-          "name": "Develop"
+          "name": "Develop",
+          "example": "For example, implement sign-in"
         },
         "reviewer": {
           "name": "Review",
-          "task": "Take a look at the Lead’s work and give some suggestions."
+          "task": "Take a look at the Lead’s work and give some suggestions.",
+          "example": "For example, check for gaps in these changes"
         },
         "tester": {
           "name": "Test",
-          "task": "Test the Lead’s work so far and report what failed, with steps to reproduce."
+          "task": "Test the Lead’s work so far and report what failed, with steps to reproduce.",
+          "example": "For example, add tests for the new feature"
         }
       },
       "removePreset": "Remove {{role}}",

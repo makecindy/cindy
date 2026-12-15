@@ -24452,6 +24452,7 @@
       "appendMembers_other": "Tambahkan {{count}} anggota",
       "localComputerDescription": "Lokal · Komputer ini",
       "leadAssignsWork": "Lead menetapkan semua pekerjaan",
+      "unassignedByLead": "Lead membagikan pekerjaan kepada anggota yang belum punya tugas",
       "anotherComputerHint": "Pilih komputer untuk menambah anggota",
       "onlyThisComputer": "Hanya ada satu komputer yang tersedia. Semua anggota berjalan di komputer itu.",
       "emptyTeam": "Belum ada anggota",
@@ -24575,15 +24576,18 @@
       "templateLabel": "Apa yang dilakukan Worker",
       "templates": {
         "developer": {
-          "name": "Kembangkan"
+          "name": "Kembangkan",
+          "example": "Misalnya, buat fitur masuk"
         },
         "reviewer": {
           "name": "Tinjau",
-          "task": "Tinjau pekerjaan Lead dan beri saran."
+          "task": "Tinjau pekerjaan Lead dan beri saran.",
+          "example": "Misalnya, periksa apakah ada yang terlewat dalam perubahan ini"
         },
         "tester": {
           "name": "Tes",
-          "task": "Uji hasil kerja Lead saat ini dan laporkan bagian yang gagal beserta langkah reproduksinya."
+          "task": "Uji hasil kerja Lead saat ini dan laporkan bagian yang gagal beserta langkah reproduksinya.",
+          "example": "Misalnya, tambahkan pengujian untuk fitur baru"
         }
       },
       "removePreset": "Hapus {{role}}",

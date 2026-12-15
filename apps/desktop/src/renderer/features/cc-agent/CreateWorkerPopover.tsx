@@ -1730,7 +1730,7 @@ function CreateWorkerPopoverForm({
       setModelSelectionStatus(restored.values.modelSelectionChosen, restored.values.restoredModelSelection);
       patchDraft(restored.modelValues);
     }
-    if (!companionLaunchContext && !taskInteractedRef.current && (!editingTeamMember || editingAppendMember)) {
+    if (!editingTeamMember && !companionLaunchContext && !taskInteractedRef.current) {
       setDraft((current) => current.initialTaskEdited ? current : ({
         ...current,
         initialTask: taskAfterTemplateChange(
@@ -1740,7 +1740,7 @@ function CreateWorkerPopoverForm({
         ),
       }));
     }
-  }, [companionLaunchContext, defaultTaskFor, draft.awaitingRolePreferences, draft.modelSettingsEdited, editingAppendMember, editingTeamMember, executionDeviceId, leadDeviceId, open, remoteRoles,
+  }, [companionLaunchContext, defaultTaskFor, draft.awaitingRolePreferences, draft.modelSettingsEdited, editingTeamMember, executionDeviceId, leadDeviceId, open, remoteRoles,
     selectedBotKey, selectedRole, setDraft, setModelSelectionStatus, patchDraft]);
   const draftForRoleChange = (current: WorkerDraftValues, next: string | null, prefillTask: boolean): WorkerDraftValues => {
     const restored = roleDraftFor(next, current.executionDeviceId);
@@ -2416,12 +2416,12 @@ function CreateWorkerPopoverForm({
       ...createWorkerDraft(companionHasContext),
       ...restored.values,
       awaitingRolePreferences: rolePreferencesPending ? true : undefined,
-      initialTask: appendTeamId && seed.kind === 'worker' ? defaultTaskFor(seed.role, rolePrefs) : '',
+      initialTask: '',
       carrySourceContext: companionHasContext,
     };
   };
   const changeTeamMemberRole = (values: WorkerDraftValues, role: string): WorkerDraftValues =>
-    values.selectedRole === role ? values : draftForRoleChange(values, role, !!appendTeamId);
+    values.selectedRole === role ? values : draftForRoleChange(values, role, false);
   const preparedFor = (values: WorkerDraftValues, id: string) => {
     if (rolePreferencesPending || values.awaitingRolePreferences) return null;
     if (teamEnable?.newTask?.recheckPermissionDefaults && !permissionState && !values.permissionChosen) return null;
@@ -2524,6 +2524,8 @@ function CreateWorkerPopoverForm({
         moreSettings={moreSettingsField}
         feedback={workerFeedback}
         companionLaunchContext={companionLaunchContext}
+        taskPlaceholder={editingAppendMember && !draft.selectedBotKey && BUILTIN_WORKER_ROLES.includes(activeRole)
+          ? t(`orca.createWorker.templates.${activeRole}.example`) : undefined}
         suggestedTask={draft.selectedBotKey ? undefined : defaultTaskFor(activeRole, rolePrefs, true)}
       />
     )}
