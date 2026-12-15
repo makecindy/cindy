@@ -2071,7 +2071,10 @@ function ExpandedView({
     selectedMachineId,
   ]);
 
-  const trackRunningRecency = filter.sortBy !== 'created' || taskListMode === 'inbox';
+  const trackRunningRecency =
+    filter.sortBy !== 'created' ||
+    taskListMode === 'inbox' ||
+    (dialogueSortBy === 'recency' && visibleDialogues.length > 0);
   const localRunningActivityAt = useLocalRunningActivityAtMap(trackRunningRecency);
   const remoteRunningActivityAtByRow = useRemoteRunningActivityAtByRow(trackRunningRecency);
   const runningActivityAtByRow = useMemo(
