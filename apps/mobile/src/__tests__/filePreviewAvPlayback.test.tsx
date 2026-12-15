@@ -59,6 +59,7 @@ vi.mock('expo-router', () => {
     Stack: { Screen: () => null },
     useLocalSearchParams: () => state.params,
     useRouter: () => router,
+    useNavigation: () => router,
     useIsFocused: () => true,
     useFocusEffect: () => {},
   };
