@@ -1021,22 +1021,23 @@ export class MakerScheduleRunner implements ScheduleRunner {
   private async closeEphemeralSession(holder: EphemeralSessionHolder, sessionId: string): Promise<void> {
     if (holder.closeOnAbort) return this.deps.maker.closeSession(sessionId);
     const turn = holder.completedTurn;
-    const canClose = () => {
-      if (turn && (!this.isCurrentEphemeralSession(holder, turn.session)
-        || turn.session.getTurnGeneration() !== turn.generation)) return false;
-      return !this.deferEphemeralClose(holder, sessionId)
+    const canClose = (afterSnapshot = false) => {
+      if (!turn) return !this.deferEphemeralClose(holder, sessionId)
         && !this.runtime.isSessionInTurn(sessionId)
         && !this.deps.schedulerQueue?.hasPendingInput?.(sessionId);
+      const { session, generation } = turn;
+      if (!this.isCurrentEphemeralSession(holder, session)) return false;
+      const needsIdleCheck = session.getTurnGeneration() !== generation || session.getStatus() !== 'active'
+        || session.isTurnRunning() || this.runtime.isSessionInTurn(sessionId)
+        || (afterSnapshot && !!pendingTurnEndSnapshot(session, generation));
+      return !this.deferEphemeralClose(holder, sessionId, needsIdleCheck);
     };
     if (!canClose()) return;
     const pending = turn && pendingTurnEndSnapshot(turn.session, turn.generation);
     if (!turn || !pending) return this.deps.maker.closeSession(sessionId);
 
     void pending.then(() => {
-      if (canClose() && turn.session.getStatus() === 'active' && !turn.session.isTurnRunning()
-        && !pendingTurnEndSnapshot(turn.session, turn.generation)) {
-        return this.deps.maker.closeSession(sessionId);
-      }
+      if (canClose(true)) return this.deps.maker.closeSession(sessionId);
     }).catch(error => this.warnEphemeralCloseFailure(sessionId, error));
   }
 
@@ -1047,9 +1048,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
     });
   }
 
-  private deferEphemeralClose(holder: EphemeralSessionHolder, sessionId: string): boolean {
-    const session = this.deps.maker.getSession(sessionId);
-    if (!session || (!this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
+  private deferEphemeralClose(holder: EphemeralSessionHolder, sessionId: string, needsIdleCheck = false): boolean {
+    const session = holder.completedTurn?.session ?? this.deps.maker.getSession(sessionId);
+    if (!session || (!needsIdleCheck && !this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
       && this.getEphemeralAsyncQuestionState(session) === 'none')) return false;
     const ASYNC_ONLY_BACKOFF_AFTER_MS = 5_000;
     const ASYNC_ONLY_POLL_MS = 30_000;
@@ -1057,6 +1058,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let asyncOnlySinceMs: number | null = null;
     const current = () => this.isCurrentEphemeralSession(holder, session);
     const coreBusy = () => session.getStatus() !== 'active'
+      || (holder.completedTurn && session.isTurnRunning())
       || this.runtime.isSessionInTurn(sessionId)
       || this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
       || session.listBackgroundTasks().length > 0
