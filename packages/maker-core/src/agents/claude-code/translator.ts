@@ -1380,10 +1380,15 @@ const SESSION_LOGIN_REFUSALS = new Set([
 const SESSION_LOGIN_MESSAGE = 'Claude Code cannot resume this session with the current sign-in. Use the original account or API key, or start a new session.';
 
 function isSessionLoginMismatch(
-  msg: { error?: string; parent_tool_use_id?: string | null; apiError?: unknown; apiErrorParams?: unknown },
+  msg: {
+    error?: string; parent_tool_use_id?: string | null;
+    api_error?: unknown; api_error_params?: unknown; apiError?: unknown; apiErrorParams?: unknown;
+  },
   text: string,
 ): boolean {
   if (msg.error !== 'invalid_request' || msg.parent_tool_use_id != null) return false;
+  const refusal = (msg.api_error_params as { refusal?: unknown } | null | undefined)?.refusal;
+  if (msg.api_error === 'stored_login_refused' && (refusal === 'session_owner' || refusal === 'session_owner_profile')) return true;
   const params = msg.apiErrorParams;
   if (msg.apiError !== undefined || params !== undefined) {
     return msg.apiError === 'stored_login_refused' && typeof params === 'object' && params !== null
