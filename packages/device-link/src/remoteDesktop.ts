@@ -241,6 +241,7 @@ export interface RemoteDesktopCapabilities {
   clipboardText?: boolean;
   clipboardContent?: boolean;
   editableClick?: boolean;
+  windowDisplay?: boolean;
   clipboardSync?: boolean;
   clipboardInline?: boolean;
   privacyScreen?: boolean;
@@ -353,6 +354,10 @@ export function desktopPermissionReady(
 ): boolean {
   return status === "granted" || status === "notRequired";
 }
+export interface RemoteWindowDisplay {
+  id: string;
+  serial: number;
+}
 export interface RemoteDesktopLease {
   lease: string;
   display: RemoteDesktopDisplay;
@@ -385,6 +390,8 @@ export type RemoteDesktopRequest =
   | { op: "clipboardSync"; lease: string; enabled: boolean }
   | { op: "clipboardVersion"; lease: string }
   | { op: "editableClick"; lease: string; sequence: number }
+  | { op: "moveWindowHere"; lease: string }
+  | { op: "switchDisplay"; lease: string; displayId: string; serial?: number }
   | RemoteDesktopIceRequest
   | ClipboardContentRequest
   | { op: "capabilities" }
@@ -574,6 +581,18 @@ export function parseRemoteDesktopRequest(
     return { op: v.op, lease, enabled: v.enabled };
   if (v.op === "editableClick" && Number.isSafeInteger(v.sequence) && (v.sequence as number) >= 0)
     return { op: v.op, lease, sequence: v.sequence as number };
+  if (v.op === "moveWindowHere") return { op: v.op, lease };
+  if (
+    v.op === "switchDisplay" &&
+    typeof v.displayId === "string" &&
+    v.displayId.length > 0 &&
+    v.displayId.length <= 128 &&
+    (v.serial === undefined || (Number.isSafeInteger(v.serial) && (v.serial as number) >= 0))
+  )
+    return {
+      op: v.op, lease, displayId: v.displayId,
+      ...(typeof v.serial === "number" ? { serial: v.serial } : {}),
+    };
   if (v.op === "clipboardVersion") return { op: v.op, lease };
   if (v.op === "viewerHidden" && typeof v.hidden === "boolean")
     return { op: v.op, lease, hidden: v.hidden };
@@ -764,6 +783,7 @@ export const REMOTE_DESKTOP_CHANNEL_OPS: ReadonlySet<string> = new Set([
   "clipboardSync",
   "clipboardVersion",
   "editableClick",
+  "moveWindowHere",
   "screenShape",
 ]);
 export const REMOTE_DESKTOP_CHANNEL_MAX_ID_CHARS = 64;

@@ -1,7 +1,11 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { COMPOSER_DRAFT_MUTATE_CHANNEL } from '@cindy/device-link';
+import {
+  COMPOSER_DRAFT_GET_CHANNEL,
+  COMPOSER_DRAFT_LIST_CHANNEL,
+  COMPOSER_DRAFT_MUTATE_CHANNEL,
+} from '@cindy/device-link';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({
@@ -39,16 +43,28 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendere
 vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => fixture.root }));
 
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
-import { registerComposerDraftIpc, resetDesktopComposerDraftCaches } from '../composerDraftSync.js';
+import { clearDesktopComposerDraftForLifecycle } from '../composerDraftLifecycle.js';
+import {
+  DESKTOP_REMOTE_OUTBOX_LIST_CHANNEL,
+  DESKTOP_REMOTE_OUTBOX_REMOVE_CHANNEL,
+  DESKTOP_REMOTE_OUTBOX_REMOVE_SESSION_CHANNEL,
+  DESKTOP_REMOTE_OUTBOX_UPSERT_CHANNEL,
+  registerComposerDraftIpc,
+  resetDesktopComposerDraftCaches,
+} from '../composerDraftSync.js';
 
 const event = { sender: {} };
 const mutation = { op: 'setText', sessionKey: 'task', text: 'updated draft' };
 const broadcastToAllWindows = vi.fn();
 
+function invokeChannel(channelName: string, ...args: unknown[]): Promise<unknown> {
+  const registration = fixture.handle.mock.calls.findLast(([channel]) => channel === channelName);
+  if (!registration) throw new Error(`Handler missing for ${channelName}`);
+  return Promise.resolve().then(() => registration[1](event, ...args));
+}
+
 function invoke(mutation: unknown, stamp?: unknown): Promise<unknown> {
-  const registration = fixture.handle.mock.calls.find(([channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL);
-  if (!registration) throw new Error('Draft mutation handler missing');
-  return Promise.resolve().then(() => registration[1](event, mutation, stamp));
+  return invokeChannel(COMPOSER_DRAFT_MUTATE_CHANNEL, mutation, stamp);
 }
 
 let filename: string;
@@ -111,4 +127,95 @@ it('keeps same-account Device Link mutations compatible without a desktop stamp'
   await expect(runDeviceLinkInvokeContext({
     controllerDeviceId: 'device', channel: COMPOSER_DRAFT_MUTATE_CHANNEL,
   }, () => invoke(mutation))).resolves.toMatchObject({ applied: true, draft: { text: mutation.text } });
+});
+
+it('registers all composer draft and remote outbox channels, serves persisted hydration, and wires lifecycle clearing', async () => {
+  const registeredChannels = fixture.handle.mock.calls.map(([channel]) => channel);
+  expect(registeredChannels).toEqual([
+    COMPOSER_DRAFT_GET_CHANNEL,
+    COMPOSER_DRAFT_LIST_CHANNEL,
+    COMPOSER_DRAFT_MUTATE_CHANNEL,
+    DESKTOP_REMOTE_OUTBOX_LIST_CHANNEL,
+    DESKTOP_REMOTE_OUTBOX_UPSERT_CHANNEL,
+    DESKTOP_REMOTE_OUTBOX_REMOVE_CHANNEL,
+    DESKTOP_REMOTE_OUTBOX_REMOVE_SESSION_CHANNEL,
+  ]);
+
+  await expect(invokeChannel(COMPOSER_DRAFT_LIST_CHANNEL)).resolves.toMatchObject({
+    drafts: [expect.objectContaining({ sessionKey: 'task', text: 'saved draft' })],
+  });
+  await expect(invokeChannel(COMPOSER_DRAFT_GET_CHANNEL, 'task')).resolves.toMatchObject({
+    draft: expect.objectContaining({ sessionKey: 'task', text: 'saved draft' }),
+  });
+
+  const record = {
+    kind: 'message' as const,
+    id: 'message:task:client-1',
+    deviceId: 'peer-1',
+    sessionId: 'task',
+    clientId: 'client-1',
+    createdAt: 1000,
+    updatedAt: 1000,
+    localSeq: 1,
+    deliveryMode: 'queue' as const,
+    state: 'queued' as const,
+    queued: {
+      clientId: 'client-1',
+      content: 'queued message',
+      createdAt: '2026-12-12T00:00:00.000Z',
+    },
+  };
+  await expect(invokeChannel(DESKTOP_REMOTE_OUTBOX_UPSERT_CHANNEL, record)).resolves.toMatchObject({
+    id: record.id,
+  });
+  await expect(invokeChannel(DESKTOP_REMOTE_OUTBOX_LIST_CHANNEL)).resolves.toMatchObject([
+    expect.objectContaining({ id: record.id }),
+  ]);
+  await expect(
+    invokeChannel(DESKTOP_REMOTE_OUTBOX_REMOVE_CHANNEL, { sessionId: 'task', clientId: 'client-1', kind: 'message' }),
+  ).resolves.toBe(true);
+  await expect(invokeChannel(DESKTOP_REMOTE_OUTBOX_LIST_CHANNEL)).resolves.toEqual([]);
+
+  await expect(clearDesktopComposerDraftForLifecycle('task', 'sent')).resolves.toMatchObject({ applied: true });
+  await expect(invokeChannel(COMPOSER_DRAFT_LIST_CHANNEL)).resolves.toMatchObject({ drafts: [] });
+});
+
+it('rejects draft and outbox list calls while the app session boundary is pending and serves once cleared', async () => {
+  fixture.pending = true;
+  await expect(invokeChannel(COMPOSER_DRAFT_LIST_CHANNEL)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  await expect(invokeChannel(DESKTOP_REMOTE_OUTBOX_LIST_CHANNEL)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+  fixture.pending = false;
+  await expect(invokeChannel(COMPOSER_DRAFT_LIST_CHANNEL)).resolves.toMatchObject({
+    drafts: [expect.objectContaining({ sessionKey: 'task', text: 'saved draft' })],
+  });
+  await expect(invokeChannel(DESKTOP_REMOTE_OUTBOX_LIST_CHANNEL)).resolves.toEqual([]);
+});
+
+it('enforces trusted renderer auth on remote outbox and rejects scoped Device Link peers on draft reads', async () => {
+  fixture.authenticate.mockImplementationOnce(() => {
+    throw Object.assign(new Error('[PERMISSION_DENIED] Untrusted renderer'), { code: 'PERMISSION_DENIED' });
+  });
+  await expect(invokeChannel(DESKTOP_REMOTE_OUTBOX_LIST_CHANNEL)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+
+  await expect(
+    runDeviceLinkInvokeContext(
+      {
+        controllerDeviceId: 'shared:peer',
+        channel: COMPOSER_DRAFT_LIST_CHANNEL,
+        sharedTask: {
+          author: {
+            sharedTaskId: 'st-1',
+            sessionId: 'task',
+            memberId: 'member-1',
+            accountId: 'account-1',
+            displayName: 'Peer',
+          },
+          isCurrent: () => true,
+          authorize: () => true,
+        },
+      },
+      () => invokeChannel(COMPOSER_DRAFT_LIST_CHANNEL),
+    ),
+  ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
 });

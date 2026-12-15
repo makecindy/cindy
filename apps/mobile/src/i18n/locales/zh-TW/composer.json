@@ -15,7 +15,6 @@
     "removeFailed": "移除失敗的附件 {{name}}",
     "cancelUpload": "取消上傳 {{name}}",
     "uploadFailed": "{{name}} · 上傳失敗",
-    "uploadInProgressHint": "上傳中。離開本對話、切換 App 或鎖定螢幕都會中斷上傳。",
     "collapsedBadge": "{{count}} 個附件，點選展開",
     "imageNotAnnotatable": "這張圖片暫不支援標註或轉發。",
     "downloadOriginalFailed": "原圖下載失敗，請稍後重試（HTTP {{status}}）。",

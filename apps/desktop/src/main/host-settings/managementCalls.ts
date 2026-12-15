@@ -69,6 +69,7 @@ const channels = new Set([
   'maker:model-price-override:reset',
   'maker:model-image-input:get',
   'maker:model-image-input:set',
+  'maker:model-reasoning:set',
   'maker:provider:local-cli-scan',
   'maker:provider:models-fetch',
   'maker:provider:test-connection',

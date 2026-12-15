@@ -10,7 +10,7 @@ void mountPage({
       state: async () => ({
         generation: 1,
         active: true,
-        target: { deviceId: 'fixture', name: ctx.case === 'saved-unlock' ? 'Mac' : 'Linux computer' },
+        target: { deviceId: 'fixture', name: ['saved-unlock', 'multi-display'].includes(ctx.case) ? 'Mac' : 'Linux computer' },
       }),
       onActive: subscription,
       onLocale: subscription,
@@ -30,6 +30,23 @@ void mountPage({
       fullscreen: noop,
       resize: noop,
       request: async (_generation: number, request: { op: string }) => {
+        if (ctx.case === 'multi-display') {
+          const displays = [
+            { id: 'one', name: 'Studio Display', width: 3008, height: 1692 },
+            { id: 'two', name: 'MacBook Pro', width: 1736, height: 1133 },
+          ];
+          if (request.op === 'capabilities')
+            return { version: 1, enabled: true, canControl: true, platform: 'darwin', windowDisplay: true, displays };
+          if (request.op === 'start') return { lease: 'fixture', display: displays[0], controlling: true };
+          if (request.op === 'heartbeat' || request.op === 'control') return { controlling: true };
+          if (request.op === 'offer') throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+          if (request.op === 'frame') {
+            const frame = document.createElement('canvas');
+            frame.width = 320;
+            frame.height = 180;
+            return { jpeg: frame.toDataURL('image/jpeg').split(',')[1] };
+          }
+        }
         if (ctx.case === 'permission' && request.op === 'capabilities')
           throw new Error('[PRECONDITION_FAILED] DESKTOP_ACCESSIBILITY_REQUIRED');
         if (request.op === 'capabilities')

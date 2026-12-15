@@ -206,16 +206,18 @@ export function useHostModelGroupsPayload(
   deviceId: string | null | undefined,
   maker: ModelGroupsTransport | null | undefined,
   enabled: boolean,
+  connectionEpoch?: number,
 ): HostModelGroupsPayload | null {
-  return useHostModelGroupsState(deviceId, maker, enabled).payload;
+  return useHostModelGroupsState(deviceId, maker, enabled, connectionEpoch).payload;
 }
 
 export function useHostModelGroups(
   deviceId: string | null | undefined,
   maker: ModelGroupsTransport | null | undefined,
   enabled: boolean,
+  connectionEpoch?: number,
 ): HostModelGroup[] | null {
-  return useHostModelGroupsPayload(deviceId, maker, enabled)?.groups ?? null;
+  return useHostModelGroupsPayload(deviceId, maker, enabled, connectionEpoch)?.groups ?? null;
 }
 
 export function cachedHostModelGroupsPayload(deviceId: string): HostModelGroupsPayload | null {
@@ -395,10 +397,11 @@ export interface HostModelGroupSkippedSource {
   modelName: string;
   sourceName: string;
   agentDeviceId?: string;
-  why: 'off' | 'unavailable' | 'limited' | 'tight' | 'noVision';
+  why: 'off' | 'unavailable' | 'limited' | 'belowReserve' | 'tight' | 'noVision';
+  reservePercent?: number;
 }
 
-const SKIPPED_WHY = new Set<HostModelGroupSkippedSource['why']>(['off', 'unavailable', 'limited', 'tight', 'noVision']);
+const SKIPPED_WHY = new Set<HostModelGroupSkippedSource['why']>(['off', 'unavailable', 'limited', 'belowReserve', 'tight', 'noVision']);
 const MAX_SKIPPED_SOURCES = 32;
 
 export interface HostModelGroupSwitchOffer {
@@ -424,22 +427,44 @@ const num = (value: unknown): number | null => (typeof value === 'number' && Num
 const fastModeOf = (value: unknown): true | 'ultrafast' | undefined =>
   value === true || value === 'ultrafast' ? value : undefined;
 
+function parseSkippedSource(item: unknown): HostModelGroupSkippedSource | null {
+  const entry = record(item);
+  const pickWhy = entry?.pickWhy;
+  const why = typeof pickWhy === 'string' && SKIPPED_WHY.has(pickWhy as HostModelGroupSkippedSource['why'])
+    ? pickWhy
+    : entry?.why;
+  if (entry?.state !== 'skipped' || typeof why !== 'string' || !SKIPPED_WHY.has(why as HostModelGroupSkippedSource['why'])) return null;
+  const model = str(entry.model, 256);
+  const providerId = str(entry.providerId, 256);
+  const agentDeviceId = str(entry.agentDeviceId, 256);
+  const rawReserve = num(entry.reservePercent);
+  const reservePercent = rawReserve !== null && Number.isInteger(rawReserve) && rawReserve >= 1 && rawReserve <= 99
+    ? rawReserve
+    : undefined;
+  return {
+    modelName: str(entry.modelName, 256) || model,
+    sourceName: str(entry.sourceName, 256) || providerId,
+    ...(agentDeviceId ? { agentDeviceId } : {}),
+    why: why as HostModelGroupSkippedSource['why'],
+    ...(reservePercent !== undefined ? { reservePercent } : {}),
+  };
+}
+
 function parseSkippedSources(trace: unknown): HostModelGroupSkippedSource[] {
   if (!Array.isArray(trace)) return [];
-  return trace.slice(0, MAX_SKIPPED_SOURCES).flatMap((item) => {
-    const entry = record(item);
-    const why = entry?.why;
-    if (entry?.state !== 'skipped' || typeof why !== 'string' || !SKIPPED_WHY.has(why as HostModelGroupSkippedSource['why'])) return [];
-    const model = str(entry.model, 256);
-    const providerId = str(entry.providerId, 256);
-    const agentDeviceId = str(entry.agentDeviceId, 256);
-    return [{
-      modelName: str(entry.modelName, 256) || model,
-      sourceName: str(entry.sourceName, 256) || providerId,
-      ...(agentDeviceId ? { agentDeviceId } : {}),
-      why: why as HostModelGroupSkippedSource['why'],
-    }];
-  });
+  const isReserveReason = (entry: HostModelGroupSkippedSource) =>
+    entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined);
+  const skipped = trace.slice(0, MAX_SKIPPED_SOURCES)
+    .map(parseSkippedSource)
+    .filter((entry): entry is HostModelGroupSkippedSource => entry !== null);
+  if (skipped.some(isReserveReason)) return skipped;
+  for (let index = MAX_SKIPPED_SOURCES; index < trace.length; index++) {
+    const entry = parseSkippedSource(trace[index]);
+    if (entry && isReserveReason(entry)) {
+      return [...skipped.slice(0, MAX_SKIPPED_SOURCES - 1), entry];
+    }
+  }
+  return skipped;
 }
 
 export function parseHostModelGroupResult(raw: unknown): HostModelGroupResult | null {
@@ -514,6 +539,7 @@ export function parseHostModelGroupSessionBinding(raw: unknown): RemoteSessionMo
   const parentId = str(value.parentId, 64);
   const parentName = str(value.parentName, 40);
   const taskEffortLevel = str(value.taskEffortLevel, 32);
+  const currentAccountId = str(value.currentAccountId, 128);
   const deferredEffort = str(value.deferredEffort, 32);
   const deferredFastMode = value.deferredFastMode === true || value.deferredFastMode === 'ultrafast'
     ? value.deferredFastMode
@@ -528,6 +554,7 @@ export function parseHostModelGroupSessionBinding(raw: unknown): RemoteSessionMo
     ...(value.pendingSwitch === true ? { pendingSwitch: true as const } : {}),
     ...(value.taskEffort === true ? { taskEffort: true as const } : {}),
     ...(value.taskEffort === true && taskEffortLevel ? { taskEffortLevel } : {}),
+    ...(currentAccountId ? { currentAccountId } : {}),
     ...(value.pendingSwitch === true && deferredEffort ? { deferredEffort } : {}),
     ...(value.pendingSwitch === true && deferredFastMode ? { deferredFastMode } : {}),
   };
@@ -694,7 +721,9 @@ export function hostModelGroupUnavailableText(
   const skipped = result && result.outcome !== 'routed' ? result.skipped ?? [] : [];
   const reasons = skipped.map((entry) => t('models.modelGroups.picker.skippedSource', {
     source: formatHostModelGroupSwitchOfferModel(entry, t, deviceName),
-    reason: t(`models.modelGroups.why.${entry.why}`),
+    reason: entry.why === 'belowReserve' && entry.reservePercent
+      ? t('models.modelGroups.why.belowReservePercent', { percent: entry.reservePercent })
+      : t(`models.modelGroups.why.${entry.why}`),
   })).join(t('models.modelGroups.why.separator'));
   return reasons
     ? t('models.modelGroups.picker.switchUnavailableWhy', { name, reasons })
@@ -810,20 +839,13 @@ export async function stageHostSessionModelGroup(
 
 type ApplyTransport = Pick<MakerTransport, 'commitModelGroupDecision' | 'bindModelGroupSession' | 'writeModelGroupRouteNote'>;
 
-export function applyHostModelGroupResult(
-  maker: ApplyTransport,
+function buildHostModelGroupBindPayload(
   sessionId: string,
   groupId: string,
-  result: HostModelGroupResult | null,
-  note: Record<string, unknown> | null,
-  options?: {
-    taskEffort?: boolean;
-    taskEffortLevel?: string;
-    throwOnError?: (error: unknown) => boolean;
-  },
-): Promise<void> {
-  if (!result) return Promise.resolve();
-  const buildBindPayload = (route: Extract<HostModelGroupResult, { outcome: 'routed' }>['route']) => ({
+  route: Extract<HostModelGroupResult, { outcome: 'routed' }>['route'],
+  options?: { taskEffort?: boolean; taskEffortLevel?: string },
+) {
+  return {
     sessionId,
     selection: { type: 'route' as const, id: groupId },
     route: {
@@ -833,7 +855,61 @@ export function applyHostModelGroupResult(
     },
     ...(options?.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
     ...(options?.taskEffort === true && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),
+  };
+}
+
+export async function bindHostModelGroupSession(
+  maker: Pick<MakerTransport, 'bindModelGroupSession'>,
+  sessionId: string,
+  groupId: string,
+  result: HostModelGroupResult | null,
+  options?: {
+    taskEffort?: boolean;
+    taskEffortLevel?: string;
+    throwOnError?: (error: unknown) => boolean;
+  },
+): Promise<boolean> {
+  if (result?.outcome !== 'routed' || typeof maker.bindModelGroupSession !== 'function') return false;
+  const payload = buildHostModelGroupBindPayload(sessionId, groupId, result.route, options);
+  if (options?.throwOnError) {
+    try {
+      await maker.bindModelGroupSession(payload);
+      return true;
+    } catch (error) {
+      if (options.throwOnError(error)) throw error;
+      return false;
+    }
+  }
+  const bindTask = Promise.resolve(maker.bindModelGroupSession(payload));
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (bound: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(bound);
+    };
+    const timer = setTimeout(() => finish(false), BIND_AWAIT_BUDGET_MS);
+    void bindTask.then(() => finish(true), () => finish(false));
   });
+}
+
+export function applyHostModelGroupResult(
+  maker: ApplyTransport,
+  sessionId: string,
+  groupId: string,
+  result: HostModelGroupResult | null,
+  note: Record<string, unknown> | null,
+  options?: {
+    taskEffort?: boolean;
+    taskEffortLevel?: string;
+    requireBinding?: boolean;
+    skipBind?: boolean;
+    throwOnError?: (error: unknown) => boolean;
+  },
+): Promise<void> {
+  if (!result) return Promise.resolve();
+  const shouldBind = !options?.skipBind && result.outcome === 'routed';
   if (options?.throwOnError) {
     const shouldThrow = options.throwOnError;
     const run = async (task: Promise<unknown>) => {
@@ -845,21 +921,23 @@ export function applyHostModelGroupResult(
     };
     const tasks: Promise<void>[] = [];
     if (result.decisionId) tasks.push(run(Promise.resolve(maker.commitModelGroupDecision(result.decisionId))));
-    if (result.outcome === 'routed') {
-      tasks.push(run(Promise.resolve(maker.bindModelGroupSession(buildBindPayload(result.route)))));
+    if (shouldBind) {
+      tasks.push(run(Promise.resolve(maker.bindModelGroupSession(buildHostModelGroupBindPayload(sessionId, groupId, result.route, options)))));
     }
     if (note) tasks.push(run(Promise.resolve(maker.writeModelGroupRouteNote({ sessionId, note }))));
     return Promise.all(tasks).then(() => undefined);
   }
   if (result.decisionId) void maker.commitModelGroupDecision(result.decisionId).catch(() => undefined);
   let bindTask: Promise<unknown> = Promise.resolve();
-  if (result.outcome === 'routed') {
-    bindTask = Promise.resolve(maker.bindModelGroupSession(buildBindPayload(result.route))).catch(() => undefined);
+  if (shouldBind) {
+    bindTask = Promise.resolve(maker.bindModelGroupSession(buildHostModelGroupBindPayload(sessionId, groupId, result.route, options)));
   }
   if (note) void maker.writeModelGroupRouteNote({ sessionId, note }).catch(() => undefined);
+  if (!shouldBind) return Promise.resolve();
+  if (options?.requireBinding) return bindTask.then(() => undefined);
   return new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, BIND_AWAIT_BUDGET_MS);
-    void bindTask.finally(() => {
+    void bindTask.catch(() => undefined).finally(() => {
       clearTimeout(timer);
       resolve();
     });

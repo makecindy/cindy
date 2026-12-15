@@ -46,8 +46,10 @@ vi.mock('../messageHandler', () => ({ createMessageHandler: () => vi.fn(() => ()
 vi.mock('../cardActionHandler', () => ({ createCardActionHandler: () => vi.fn() }));
 
 import { createImOrchestrator } from '../orchestrator';
+import { buildTelegramAdapter } from '../../telegram/adapter';
 import { buildWecomAdapter } from '../../wecom/adapter';
-import { encodeWecomGroupLane, type WecomIM } from '@cindy/im';
+import { encodeWecomGroupLane, type TelegramIM, type WecomIM } from '@cindy/im';
+import { ChannelReplyUnavailableError } from '../../../maker-ipc/channelReplyRequest';
 import { feishuLaneFromRoute } from '../imBotBindingRoute';
 import {
   withChannelTurnSource,
@@ -263,6 +265,134 @@ describe('background output route recovery', () => {
         }
       }
     } finally { output.unregister(); }
+  });
+
+  it('restores only the originating Telegram owner DM for a companion task callback and rechecks before final delivery', async () => {
+    const statusA = vi.fn().mockReturnValue({ kind: 'connected', appId: 'tg-bot-a' });
+    const ownerA = vi.fn().mockReturnValue('1001');
+    const companionA = vi.fn<() => string | null>().mockReturnValue('buddy');
+    const adapterA = buildTelegramAdapter(
+      { getStatus: statusA, getOwnerUserId: ownerA } as unknown as TelegramIM,
+      {} as ImChannelAdapter['config'],
+      { companionBotId: companionA },
+    );
+    const adapterB = buildTelegramAdapter(
+      {
+        getStatus: () => ({ kind: 'connected', appId: 'tg-bot-b' }),
+        getOwnerUserId: () => '1001',
+      } as unknown as TelegramIM,
+      {} as ImChannelAdapter['config'],
+      { companionBotId: 'buddy' },
+    );
+    const outputA = createImOrchestrator(adapterA, { instanceKey: 'telegram#bot-a' });
+    const outputB = createImOrchestrator(adapterB, { instanceKey: 'telegram#bot-b' });
+    const attachA = vi.spyOn(outputA.turnRunner, 'attachSessionOutput');
+    const attachB = vi.spyOn(outputB.turnRunner, 'attachSessionOutput');
+    const request = { sessionId: session.id, clientId: 'tg-origin-input' };
+    const originInput = {
+      im: 'telegram' as const,
+      telegramDirectReply: { botContextId: 'tg-bot-a', companionId: 'buddy', userId: '1001' },
+    };
+    try {
+      mocks.replyInput.mockResolvedValue(originInput);
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'canonical', routeKey: null }]);
+      await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request);
+      expect(attachA).toHaveBeenCalledExactlyOnceWith(
+        session,
+        '1001',
+        expect.objectContaining({
+          attached: false,
+          replyInputBound: true,
+          replyRequest: request,
+          finalRouteCurrent: expect.any(Function),
+        }),
+        'other-task',
+      );
+      expect(attachB).not.toHaveBeenCalled();
+
+      const { finalRouteCurrent } = attachA.mock.lastCall![2] as { finalRouteCurrent: () => Promise<boolean> };
+      mocks.limit
+        .mockResolvedValueOnce([{ status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'canonical', routeKey: null }]);
+      expect(await finalRouteCurrent()).toBe(true);
+
+      mocks.limit.mockResolvedValueOnce([{ status: 'archived' }]);
+      expect(await finalRouteCurrent()).toBe(false);
+
+      mocks.limit.mockResolvedValueOnce([{ status: 'active' }]).mockResolvedValueOnce([]);
+      expect(await finalRouteCurrent()).toBe(false);
+
+      mocks.limit.mockResolvedValueOnce([{ status: 'active' }]);
+      mocks.replyInput.mockRejectedValueOnce(new ChannelReplyUnavailableError());
+      expect(await finalRouteCurrent()).toBe(false);
+
+      mocks.limit
+        .mockResolvedValueOnce([{ status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'canonical', routeKey: null }]);
+      statusA.mockReturnValueOnce({ kind: 'disconnected' });
+      expect(await finalRouteCurrent()).toBe(false);
+
+      mocks.limit
+        .mockResolvedValueOnce([{ status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'canonical', routeKey: null }]);
+      ownerA.mockReturnValueOnce('9999');
+      expect(await finalRouteCurrent()).toBe(false);
+
+      attachA.mockClear();
+      attachB.mockClear();
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([]);
+      await expect(
+        withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request),
+      ).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      expect(attachA).not.toHaveBeenCalled();
+      expect(attachB).not.toHaveBeenCalled();
+
+      mocks.limit.mockResolvedValueOnce([{ source: 'desktop', status: 'active' }]);
+      await expect(
+        withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request),
+      ).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      expect(attachA).not.toHaveBeenCalled();
+
+      mocks.limit.mockResolvedValueOnce([{ source: 'bot', status: 'active' }]);
+      await withChannelTurnSource(session.id, 'scheduled-followup', () => publishChannelTurn(session, 'starting'), request);
+      expect(attachA).not.toHaveBeenCalled();
+      expect(attachB).not.toHaveBeenCalled();
+
+      mocks.limit.mockResolvedValueOnce([{ source: 'bot', status: 'active' }]);
+      await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'));
+      expect(attachA).not.toHaveBeenCalled();
+      expect(attachB).not.toHaveBeenCalled();
+
+      const dupAdapter = buildTelegramAdapter(
+        {
+          getStatus: () => ({ kind: 'connected', appId: 'tg-bot-a' }),
+          getOwnerUserId: () => '1001',
+        } as unknown as TelegramIM,
+        {} as ImChannelAdapter['config'],
+        { companionBotId: 'buddy' },
+      );
+      const outputDup = createImOrchestrator(dupAdapter, { instanceKey: 'telegram#bot-a-dup' });
+      const attachDup = vi.spyOn(outputDup.turnRunner, 'attachSessionOutput');
+      try {
+        mocks.limit
+          .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+          .mockResolvedValueOnce([{ botId: 'buddy', role: 'canonical', routeKey: null }]);
+        await expect(
+          withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request),
+        ).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+        expect(attachA).not.toHaveBeenCalled();
+        expect(attachDup).not.toHaveBeenCalled();
+      } finally {
+        outputDup.unregister();
+      }
+    } finally {
+      outputA.unregister();
+      outputB.unregister();
+    }
   });
 
   it('restores a dedicated companion output before the first incoming chat message', async () => {

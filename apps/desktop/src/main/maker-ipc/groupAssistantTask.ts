@@ -13,6 +13,16 @@ export interface GroupAssistantTask {
   modelFallback?: { name?: string };
 }
 
+export class GroupAssistantTaskStartError extends Error {
+  readonly unsupportedEffort: boolean;
+
+  constructor(failure: { code: string; message: string }) {
+    super(botGroupRuntimeFailureCode(failure));
+    this.unsupportedEffort = failure.code === 'LANE_UNAVAILABLE'
+      && /^(?:\[INVALID_PARAMS\] )?effort "(?:minimal|low|medium|high|xhigh|max|ultra|persistent)" not supported by model "[^\r\n]+"[.:] valid: /.test(failure.message);
+  }
+}
+
 const MAX_PREVIOUS_ASSISTANT_SESSION_IDS = 50;
 
 function taskKey(roomId: string, threadRootId?: string): string {
@@ -45,7 +55,7 @@ export function createGroupAssistantTasks(deps: {
     const name = formatGroupTaskName(room.name, BOT_GROUP_ASSISTANT_NAME, deps.groupChannel(), subject ?? '');
     const ensured = await deps.ensureSession({ ...(saved?.projectDir === folder.dir ? { sessionId: saved.sessionId } : {}),
       title: name.title, projectDir: folder.dir });
-    if (!ensured.ok) throw new Error(botGroupRuntimeFailureCode({ code: ensured.errorCode, message: ensured.message }));
+    if (!ensured.ok) throw new GroupAssistantTaskStartError({ code: ensured.errorCode, message: ensured.message });
     if (!deps.current()) throw new Error('OWNER_CHANGED');
     const all = deps.store().read();
     const existing = all[key];

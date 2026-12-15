@@ -61,7 +61,7 @@ function normalizeCloudHome(raw: unknown): CachedCloudHome | null {
     && (actor.avatar === null || typeof actor.avatar === 'string'));
   return {
     supported: home.supported,
-    ...(Array.isArray(home.cindyIds) ? { cindyIds: home.cindyIds.filter(id => typeof id === 'string' && actors.some(actor => actor.externalId === id)) } : {}),
+    ...(Array.isArray(home.cindyIds) ? { cindyIds: home.cindyIds.filter(id => typeof id === 'string' && actors.some(actor => actor.retired !== true && actor.externalId === id)) } : {}),
     actors,
     deviceNames: home.deviceNames.flatMap(pair => {
       if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(part => typeof part === 'string')) return [];
@@ -610,7 +610,12 @@ export function cachedTaskFollowers(userId: string, deviceId: string, sessionId:
       for (const { rel, target } of row.item.links) {
         if (rel !== 'following' || target.kind !== 'session') continue;
         const key = JSON.stringify([row.host.deviceId, target.sessionId]);
-        byTask.set(key, [...(byTask.get(key) ?? []), row]);
+        let list = byTask.get(key);
+        if (!list) {
+          list = [];
+          byTask.set(key, list);
+        }
+        list.push(row);
       }
     }
     const name = (row: HostedRemoteCollectionItem) => resolveRemoteText(row.item.display.title);

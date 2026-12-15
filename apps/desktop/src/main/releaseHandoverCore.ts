@@ -1,0 +1,121 @@
+import { createHash } from 'node:crypto';
+import type fs from 'node:fs';
+import path from 'node:path';
+
+type Files = typeof fs;
+export type ReleaseTarget = { platform: string; arch: string; version: string; region: string };
+export type ReleasePin = { sha256: string; commit: string; modules: string };
+
+function requireRelease(ok: unknown): asserts ok {
+  if (!ok) throw new Error('Invalid managed Host release');
+}
+
+function regular(io: Files, file: string) {
+  const stat = io.lstatSync(file, { bigint: true });
+  requireRelease(stat.isFile() && stat.nlink === 1n && io.realpathSync.native(file) === file);
+  return stat;
+}
+
+export function readReleaseFile(io: Files, file: string, limit = 1024 * 1024) {
+  requireRelease(regular(io, file).size <= BigInt(limit));
+  return io.readFileSync(file);
+}
+
+function captureFiles(io: Files) {
+  const files = new Map<string, string>();
+  function identity(file: string) {
+    const s = io.lstatSync(file, { bigint: true });
+    return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, s.mode, s.nlink].join('/');
+  }
+  return {
+    remember(file: string) { files.set(file, identity(file)); },
+    check() {
+      for (const [file, id] of files) requireRelease(identity(file) === id);
+    },
+  };
+}
+
+export function checksumPin(io: Files, root: string) {
+  const bytes = readReleaseFile(io, path.join(root, 'SHA256SUMS.json'), 32 * 1024 * 1024);
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+export async function verifyHostRelease(io: Files, root: string, target: ReleaseTarget, pin: ReleasePin) {
+  requireRelease(io.realpathSync.native(root) === root && io.lstatSync(root, { bigint: true }).isDirectory());
+  const { platform, arch, version, region } = target;
+  requireRelease(['darwin', 'linux', 'win32'].includes(platform) && ['arm64', 'x64'].includes(arch) &&
+    ['global', 'cn'].includes(region) && /^\d+\.\d+\.\d+$/.test(version) && version !== '0.0.0' &&
+    /^[a-f0-9]{40}$/.test(pin.commit) && /^[1-9]\d*$/.test(pin.modules));
+  const files = captureFiles(io);
+  files.remember(root);
+  files.remember(path.join(root, 'SHA256SUMS.json'));
+  const bytes = readReleaseFile(io, path.join(root, 'SHA256SUMS.json'), 32 * 1024 * 1024);
+  requireRelease(createHash('sha256').update(bytes).digest('hex') === pin.sha256);
+  const entries = JSON.parse(bytes.toString('utf8'));
+  requireRelease(entries && typeof entries === 'object' && !Array.isArray(entries));
+  const remaining = new Map(Object.entries(entries));
+  const node = platform === 'win32' ? 'bin/node.exe' : 'bin/node';
+  for (const name of [node, 'bin/host.mjs', 'release.json']) requireRelease(remaining.has(name));
+  async function visit(dir: string) {
+    for (const item of await io.promises.readdir(dir, { withFileTypes: true })) {
+      const file = path.join(dir, item.name);
+      const name = path.relative(root, file).split(path.sep).join('/');
+      if (name === 'SHA256SUMS.json') continue;
+      files.remember(file);
+      if (item.isDirectory()) {
+        requireRelease(io.realpathSync.native(file) === file);
+        await visit(file);
+        continue;
+      }
+      const hash = createHash('sha256');
+      if (item.isSymbolicLink()) {
+        const link = io.readlinkSync(file);
+        requireRelease(platform === 'darwin' && /^resources\/(chromium|credential-runtime)\//.test(name) &&
+          !path.isAbsolute(link) && io.realpathSync.native(file).startsWith(root + path.sep));
+        hash.update('link\0' + link);
+      } else {
+        const before = regular(io, file);
+        if (name === node || name === 'bin/host.mjs') requireRelease(before.size > 0n);
+        if (name === node && platform !== 'win32') requireRelease((before.mode & 0o111n) !== 0n);
+        for await (const chunk of io.createReadStream(file)) hash.update(chunk);
+        const after = regular(io, file);
+        requireRelease(before.dev === after.dev && before.ino === after.ino && before.ctimeNs === after.ctimeNs);
+      }
+      requireRelease(remaining.get(name) === hash.digest('hex'));
+      remaining.delete(name);
+    }
+  }
+  await visit(root);
+  requireRelease(!remaining.size && checksumPin(io, root) === pin.sha256);
+  const raw = readReleaseFile(io, path.join(root, 'release.json'));
+  requireRelease(createHash('sha256').update(raw).digest('hex') === entries['release.json']);
+  const release = JSON.parse(raw.toString('utf8'));
+  requireRelease(release.version === version && release.platform === platform && release.arch === arch &&
+    release.region === region && !('environment' in release) && release.modules === pin.modules &&
+    release.commit === pin.commit && typeof release.runId === 'string' && /^[1-9]\d*$/.test(release.runId));
+  files.check();
+  return files.check;
+}
+
+type Launch = ReleaseTarget & {
+  resources: string; executable: string; packaged: boolean; custom: boolean;
+  reset: boolean; api: boolean; unused: boolean; result?: string;
+};
+
+export function coldStartVerifier(io: Files, pin: ReleasePin | null, launch: Launch) {
+  if (!pin || !launch.packaged || launch.custom || launch.reset || launch.api ||
+      launch.region === 'dev' || (launch.unused && !launch.result)) return;
+  return async () => {
+    const { resources, platform, executable } = launch;
+    const name = platform === 'darwin' ? 'MacOS/Cindy' : platform === 'win32' ? 'Cindy.exe' : 'Cindy';
+    requireRelease(path.join(path.dirname(resources), name) === executable &&
+      io.realpathSync.native(resources) === resources && regular(io, executable).size > 0n);
+    const files = captureFiles(io);
+    files.remember(executable);
+    files.remember(path.join(resources, 'cindy-source.json'));
+    const source = readReleaseFile(io, path.join(resources, 'cindy-source.json'));
+    requireRelease(JSON.parse(source.toString('utf8')).sourceCommit === pin.commit);
+    const checkHost = await verifyHostRelease(io, path.join(resources, 'cindy-host'), launch, pin);
+    return () => { files.check(); checkHost(); };
+  };
+}

@@ -113,6 +113,19 @@ it('refuses a delayed local queue move before forwarding into a different accoun
   } finally { for (const db of accounts) db.close(); }
 });
 
+it('forwards a queue merge only for its original account generation', async () => {
+  const { host, proxy } = fakeHost();
+  const client = proxy();
+  const entry = findHostIpcEntry('maker:input:merge')!;
+  host.offered.set(entry.channel, hostIpcFingerprint(entry));
+  const args = ['task', ['a', 'b'], undefined];
+  await expect(client.invoke(entry, [...args, { dataOwnerId: 'owner-1', ownerGeneration: 2 }])).rejects.toThrow(/OWNER_CHANGED/);
+  expect(host.ipc).toHaveLength(0);
+  host.replies.push(() => ({ status: 200, body: { ok: true, result: {} } }));
+  await client.invoke(entry, [...args, { dataOwnerId: 'owner-1', ownerGeneration: 1 }]);
+  expect(host.ipc.map(call => call.body.args)).toEqual([['task', ['a', 'b']]]);
+});
+
 const NULLABLE_ENTRY: HostIpcEntry = {
   channel: 'maker:test:nullable-undefined:v1',
   contractVersion: 1,
@@ -312,6 +325,15 @@ describe('host IPC proxy', () => {
     host.replies.push(() => ({ status: 200, body: { ok: true, result } }));
     await expect(proxy().invoke(legacy, [])).resolves.toEqual(result);
     expect(host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(legacy));
+  });
+
+  it('does not send a Pi pre-run hook to a Host that only offers the original contract', async () => {
+    const legacy = findHostIpcEntry('maker:schedule:generate-pre-run-hook')!;
+    const { host, proxy } = fakeHost();
+    host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    await expect(proxy().invoke(legacy, [{ description: 'check the build', agentKind: 'pi' }]))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(host.ipc).toHaveLength(0);
   });
 
   it('negotiates group delivery before sending a schedule write and never drops the field on an old Host', async () => {

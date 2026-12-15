@@ -45,6 +45,7 @@ function sameHistoryEntry(previous: Entry | undefined, next: Entry): boolean {
 }
 
 export const ANDROID_MAX_RESIDENT_HISTORIES = 2;
+export const IOS_MAX_RESIDENT_HISTORIES = 3;
 
 const ResidentHistoryItem = memo(function ResidentHistoryItem({
   entryKey,
@@ -122,8 +123,10 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   const hasNativeHistoryHost = Boolean(NativeHistoryHost);
   const allowed = useMemo(() => {
     const allKeys = tasks.map(task => recentTaskKey(task.params));
-    if (hasNativeHistoryHost || Platform.OS !== 'android') return new Set(allKeys);
-    const retained = new Set(allKeys.slice(-ANDROID_MAX_RESIDENT_HISTORIES));
+    const maxResident = hasNativeHistoryHost || Platform.OS !== 'android'
+      ? IOS_MAX_RESIDENT_HISTORIES
+      : ANDROID_MAX_RESIDENT_HISTORIES;
+    const retained = new Set(allKeys.slice(-maxResident));
     if (coveredTaskKey && allKeys.includes(coveredTaskKey)) retained.add(coveredTaskKey);
     return retained;
   }, [tasks, hasNativeHistoryHost, coveredTaskKey]);

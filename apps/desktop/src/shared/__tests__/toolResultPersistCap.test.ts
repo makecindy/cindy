@@ -23,6 +23,14 @@ describe('capToolResultTextForPersist', () => {
     expect(capped.startsWith('aaa')).toBe(true);
   });
 
+  it('preserves the exact UTF-16 prefix of large tool output', () => {
+    const prefix = '日志😀\u0000\ud800终'.repeat(1500);
+    const limit = TOOL_RESULT_PERSIST_CONTENT_LIMIT;
+    const cut = limit - TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.length;
+    const text = prefix + 'x'.repeat(512 * 1024);
+    expect(capToolResultTextForPersist(text)).toBe(prefix.slice(0, cut) + TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
+  });
+
   it('retains only bounded diagnostic fields before truncation', () => {
     const text = JSON.stringify({ body: 'x'.repeat(9000), ok: false, errorCode: 'STALE_SNAPSHOT', message: 'PRIVATE' });
     const capped = capToolResultTextForPersist(text);

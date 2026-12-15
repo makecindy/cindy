@@ -1,6 +1,12 @@
 import type { TerminateAgentProcessResult } from '../../shared/processMonitor.js';
 import type { MonitoredAgentKind, OsProcessSnapshot } from './agent-scan.js';
-import type { AgentProcessRegistration } from './codex-process-registry.js';
+import {
+  normalizeProcessExecutable,
+  readRegisteredProcessIdentity,
+  resolveAgentProcessRegistration,
+  type RegisteredProcessIdentity,
+  type AgentProcessRegistration,
+} from './codex-process-registry.js';
 import { terminateSafePosixProcessTree } from './safe-posix-process-tree.js';
 import {
   requireNonNegativeInt,
@@ -18,12 +24,13 @@ export function createAgentProcessTermination({
   isAcpHarnessCmd(command: string): boolean;
   resolveAgentRegistration(pid: number): AgentProcessRegistration | null;
   ownershipScanSync(): OsProcessSnapshot;
-  killTree(pid: number, children: Map<number, number[]>): boolean;
+  killTree(pid: number, children: Map<number, number[]>, original?: RegisteredProcessIdentity): boolean;
   signalProcess(pid: number, signal: NodeJS.Signals): void;
   platform: NodeJS.Platform;
   log: { info(message: string, meta: Record<string, unknown>): void; warn(message: string, meta: Record<string, unknown>): void };
 }) {
-  return (rawRequest: unknown): TerminateAgentProcessResult => {
+  return (rawRequest: unknown, assertCurrent?: () => void): TerminateAgentProcessResult => {
+    assertCurrent?.();
     const request = requireObject(rawRequest, 'request');
     const pid = requireNonNegativeInt(request.pid, 'pid');
     const processInstanceId = requireString(request.processInstanceId, 'processInstanceId');
@@ -57,8 +64,29 @@ export function createAgentProcessTermination({
     ) {
       throwIpcError('NOT_FOUND', 'process is not an agent process owned by this app');
     }
+    const original = registration.osIdentity;
+    const requireOsIdentity =
+      Boolean(assertCurrent) || resolveAgentRegistration === resolveAgentProcessRegistration || original !== undefined;
+    const check = () => {
+      if (resolveAgentRegistration(pid)?.instanceId !== processInstanceId)
+        throwIpcError('NOT_FOUND', 'Agent registration changed');
+      if (requireOsIdentity) {
+        const current = original && readRegisteredProcessIdentity(pid);
+        if (
+          !current ||
+          !original ||
+          current.start !== original.start ||
+          normalizeProcessExecutable(current.executable, platform) !== normalizeProcessExecutable(original.executable, platform) ||
+          current.commandHash !== original.commandHash
+        )
+          throwIpcError('NOT_FOUND', 'Agent process identity changed');
+      }
+      assertCurrent?.();
+    };
+    check();
     if (platform === 'win32') {
-      if (!killTree(pid, new Map())) {
+      const terminated = original ? killTree(pid, new Map(), original) : killTree(pid, new Map());
+      if (!terminated) {
         throwIpcError('INTERNAL', 'failed to terminate the agent process tree');
       }
     } else {
@@ -69,7 +97,13 @@ export function createAgentProcessTermination({
           rootStartIdentity: row.startIdentity,
           rootStateBeforeStop: row.state,
           scan: ownershipScanSync,
-          signal: signalProcess,
+          signal: (target, signal) => {
+            if (signal !== 'SIGCONT') {
+              if (target === pid) check();
+              else assertCurrent?.();
+            }
+            signalProcess(target, signal);
+          },
           isExpectedRoot: (candidate) =>
             candidate.ppid === selfPid &&
             candidate.startIdentity === row.startIdentity &&

@@ -224,8 +224,10 @@ export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Re
       const action = text(call.args.action, 'action', 16);
       if (!ACTIONS.has(action)) fail('Unknown lifecycle action');
       const confirmName = call.args.confirmName === undefined ? undefined : text(call.args.confirmName, 'confirmName', 200);
+      const keepLocalProject = typeof call.args.keepLocalProject === 'boolean' ? call.args.keepLocalProject : undefined;
       const worktreeDisposition = call.args.worktreeDisposition === 'retain' || call.args.worktreeDisposition === 'recycle' ? call.args.worktreeDisposition : undefined;
-      return deps.lifecycle({ botId, action: action as BotLifecycleActionRequest['action'], confirmName, worktreeDisposition, keepTaskHistory: call.args.keepTaskHistory === true },
+      const keepTaskHistory = typeof call.args.keepTaskHistory === 'boolean' ? call.args.keepTaskHistory : undefined;
+      return deps.lifecycle({ botId, action: action as BotLifecycleActionRequest['action'], confirmName, keepLocalProject, worktreeDisposition, keepTaskHistory },
         async () => call.assertCurrent());
     },
     'models.default': async () => {

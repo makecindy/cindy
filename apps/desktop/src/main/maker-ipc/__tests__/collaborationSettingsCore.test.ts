@@ -71,11 +71,34 @@ it('serializes independent edits, preserves the read projection and resets once'
   expect(result.isCustomized).toBe(false);
 });
 
+it('adds and clears the remote Worker model independently of existing overrides', async () => {
+  const original = { workerSoftLimit: 3, workerHardLimit: 9, workerIdleReleaseMinutes: 0, futureSetting: 7 };
+  await fs.writeFile(file, JSON.stringify(original));
+  expect(await readHostCollaborationSettings(profile)).not.toHaveProperty('remoteWorkerModel');
+  const choice = { agent: 'codex', model: 'gpt-5.5', effort: 'high' };
+  const setModel = (value: unknown) => commands('set', args('remoteWorkerModel', value), allow, allow);
+  expect(await setModel(choice)).toMatchObject({ remoteWorkerModel: choice });
+  expect(await readHostCollaborationSettings(profile)).toMatchObject({ remoteWorkerModel: choice });
+  for (const invalid of [{ ...choice, effort: 'unknown' }, { ...choice, model: '' }, { ...choice, agent: 'acp' },
+    { ...choice, agentDeviceId: 'device' }]) {
+    await expect(setModel(invalid)).rejects.toThrow('INVALID_PARAMS');
+  }
+  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ ...original, remoteWorkerModel: choice });
+  await setModel(null);
+  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual(original);
+});
+
 it('rejects a linked target without touching its destination', async () => {
   const sentinel = path.join(root,'sentinel');
-  await fs.writeFile(sentinel,'untouched'); await fs.symlink(sentinel,file);
-  await expect(commands('set',args('workerSoftLimit',1),allow,allow)).rejects.toThrow();
-  await expect(commands('reset',[],allow,allow)).rejects.toThrow();
+  await fs.writeFile(sentinel,'untouched');
+  try {
+    await fs.symlink(sentinel, file);
+  } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    await fs.link(sentinel, file);
+  }
+  await expect(commands('set',args('workerSoftLimit',1),allow,allow)).rejects.toThrow('PRECONDITION_FAILED');
+  await expect(commands('reset',[],allow,allow)).rejects.toThrow('PRECONDITION_FAILED');
   expect(await fs.readFile(sentinel,'utf8')).toBe('untouched');
 });
 

@@ -41,11 +41,17 @@ vi.mock('react-native-safe-area-context', async () => ({
 }));
 vi.mock('expo-router', () => {
   const router = {};
-  return { useLocalSearchParams: () => state.params, useRouter: () => router, useIsFocused: () => true, useFocusEffect: () => {} };
+  return {
+    Stack: { Screen: () => null },
+    useLocalSearchParams: () => state.params,
+    useRouter: () => router,
+    useIsFocused: () => true,
+    useFocusEffect: () => {},
+  };
 });
 vi.mock('@/platform/chrome/SystemNavigationBack', () => ({ SystemNavigationBack: () => null, useSystemNavigationBack: () => false }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 390, insets: { left: 0, right: 0 } }) }));
-vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({ top: 0, bottom: 0, left: 12, right: 12, contentTop: 48, documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false }) }));
+vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({ top: 0, bottom: 0, left: 12, right: 12, bottomRight: 12, contentTop: 48, documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false }) }));
 vi.mock('@/auth/AuthContext', () => { const auth = {}; return { useAuth: () => auth }; });
 vi.mock('@/device-link/DeviceLinkContext', () => { const link = { openLink: async () => {} }; return { useDeviceLink: () => link }; });
 vi.mock('@/device-link/unresponsiveDevicesStore', () => { const devices = new Set(); return { useUnresponsiveDevices: () => devices }; });
@@ -88,11 +94,11 @@ vi.mock("@/session/PdfDocumentPreview", () => ({
     createElement("div", { "data-testid": "pdf.reader", "data-uri": uri }),
 }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
-vi.mock('@/session/remoteAbsFileFetch', () => ({}));
+vi.mock('@/session/remoteAbsFileFetch', () => ({ adaptTextFilePreviewResult: () => null, fetchRemoteAbsFileToUrl: () => Promise.resolve(''), fetchRemoteAbsFileToMedia: () => Promise.resolve({ url: '' }) }));
 vi.mock('@/session/pdfPreviewSource', () => ({
   preparePdfPreviewSource: () => { throw new Error('Android PDF page must not prepare an inline source'); },
 }));
-vi.mock('@/session/fileBrowserExport', () => ({ exportRemoteFileToUrl: state.exportFile }));
+vi.mock('@/session/fileBrowserExport', () => ({ exportRemoteFileToUrl: state.exportFile, exportRemoteFile: state.exportFile }));
 vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () => null }));
 vi.mock('@/session/HtmlFileReader', () => ({}));
 vi.mock('@/session/HtmlPreviewLoading', () => ({}));

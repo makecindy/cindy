@@ -23,6 +23,7 @@ import { PiRpcProcess } from '../rpc-client.js';
 import * as sessionJsonlScan from '../session-jsonl-scan.js';
 import { providerCatalogForPi, providerModelGenerationRecord, providerPresetModelRecord, BUNDLED_CATALOG } from '@cindy/model-providers';
 import { assembleSystemPromptSections, MODEL_REQUEST_CONTROL, TASK_SYSTEM_PROMPT, TurnPermissionPolicyUnsupportedError, type AgentDeps, type AgentSessionHandle, type ModelRequestInput } from '../../base-agent.js';
+import { MODEL_REQUEST_USAGE, type ModelRequestIdentity } from '../../shared/tool-lifecycle.js';
 import type { AgentEvent } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
 
@@ -252,7 +253,7 @@ function responsesStreamBody(text: string, model: string, usage = {
   ]);
 }
 
-function chatCompletionsStreamBody(text: string, model: string): string {
+function chatCompletionsStreamBody(text: string, model: string, promptTokens = 1): string {
   return [
     `data: ${JSON.stringify({
       id: 'chatcmpl_pi_native_1',
@@ -274,7 +275,7 @@ function chatCompletionsStreamBody(text: string, model: string): string {
       created: 1,
       model,
       choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      usage: { prompt_tokens: promptTokens, completion_tokens: 1, total_tokens: promptTokens + 1 },
     })}\n\n`,
     'data: [DONE]\n\n',
   ].join('');
@@ -618,6 +619,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     let handle: AgentSessionHandle | undefined;
     let selections = 0;
     let payloads = 0;
+    const identities: ModelRequestIdentity[] = [];
     try {
       scriptedResponses.push(anthropicToolUseBody('read', { path: fixtureFile }), anthropicStreamBody('controlled', 'pi-test-small-model'));
       handle = await new PiAgent(buildDeps()).startSession({ sessionId: 'request-control', workingDir,
@@ -634,17 +636,24 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
               return { route: { providerId: 'xd', model: selections === 1 ? 'pi-test-model' : 'pi-test-small-model' } };
             }
             payloads++;
+            expect(input.requestIdentity).toMatchObject({ requestId: expect.any(String), requestStartedAt: expect.any(Number) });
+            identities.push(input.requestIdentity!);
             return { request: { ...input.request, max_tokens: 1234,
               messages: [...input.request!.messages as unknown[], { role: 'user', content: 'Plugin reference material' }] } };
           },
         } : undefined);
-        expect((await done)?.data).toMatchObject({ status: 'completed' });
+        const result = (await done)?.data;
+        expect(result).toMatchObject({ status: 'completed' });
+        const { usage } = result as { usage: { segments: Array<{ [MODEL_REQUEST_USAGE]?: ModelRequestIdentity }> } };
+        expect(usage.segments.map(row => row[MODEL_REQUEST_USAGE])).toEqual(selected ? identities : [undefined]);
       };
       await send(true);
       expect(selections).toBe(2);
       expect(payloads).toBe(2);
+      expect(new Set(identities.map(item => item.requestId)).size).toBe(2);
       await send(false);
       const bodies = seenRequests.slice(before).map(row => JSON.parse(row.body));
+      for (const { requestId } of identities) expect(JSON.stringify(bodies)).not.toContain(requestId);
       expect(bodies.map(body => body.model)).toEqual(['pi-test-model', 'pi-test-small-model', 'pi-test-model']);
       expect(JSON.stringify(bodies[1].messages)).toContain('"type":"tool_result"');
       const routerIdentity = '<model>\nYou are powered by the model Selected task routing (id: selected-task, provider: cindy-runtime-router).\n</model>';
@@ -889,7 +898,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  it('preserves paid request usage across a real native 502 retry', { timeout: 60_000 }, async () => {
+  it.each([false, true])('preserves paid request usage across a real native 502 retry (control=%s)', { timeout: 60_000 }, async controlled => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-usage-retry-'));
     const fixtureFile = path.join(workingDir, 'fixture.txt');
     writeFileSync(fixtureFile, 'fixture');
@@ -908,11 +917,25 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           if (event.type === 'done') break;
         }
       })();
-      await handle.send({ type: 'user', content: 'Read fixture.txt and reply.' });
+      const payloads: ModelRequestIdentity[] = [];
+      await handle.send({ type: 'user', content: 'Read fixture.txt and reply.' }, controlled ? {
+        [MODEL_REQUEST_CONTROL]: async input => {
+          if (input.phase === 'payload') payloads.push(input.requestIdentity!);
+          return {};
+        },
+      } : undefined);
       await collected;
       expect(seenRequests.length - startRequests).toBe(3);
-      const usage = (events.find(e => e.type === 'done')!.data as { usage: { inputTokens: number; settlementId: string } }).usage;
+      const usage = (events.find(e => e.type === 'done')!.data as { usage: {
+        inputTokens: number; settlementId: string; segments: { inputTokens: number; [MODEL_REQUEST_USAGE]?: ModelRequestIdentity }[];
+      } }).usage;
       expect(usage.inputTokens).toBe(84);
+      const paid = usage.segments.filter(row => row.inputTokens > 0);
+      if (controlled) {
+        expect(payloads.length).toBeGreaterThanOrEqual(2);
+        expect(payloads[0].requestId).not.toBe(payloads.at(-1)!.requestId);
+      }
+      expect(paid.map(row => row[MODEL_REQUEST_USAGE])).toEqual([payloads[0], payloads.at(-1)]);
       const live = events.filter(e => e.type === 'account_usage');
       expect(live.length).toBeGreaterThanOrEqual(2);
       expect(live.every(e => (e.data as { usage: { settlementId: string } }).usage.settlementId === usage.settlementId)).toBe(true);
@@ -962,6 +985,21 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  async function sendCompletedTurn(handle: AgentSessionHandle, content: string) {
+    const events: AgentEvent[] = [];
+    const done = (async () => {
+      for await (const event of handle.events()) {
+        events.push(event);
+        if (event.type === 'done') break;
+      }
+    })();
+    await handle.send({ type: 'user', content });
+    await done;
+    expect(events.filter(event => event.type === 'error')).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } });
+    return events;
+  }
+
   it('publishes native automatic compaction usage before continuing tools and resumes compacted history',
     { timeout: 30_000 }, async () => {
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-compact-usage-'));
@@ -975,24 +1013,10 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       let handle: AgentSessionHandle | undefined;
       const options = { sessionId: 'native-compact-usage', workingDir,
         model: 'pi-test-model', permissionMode: 'bypassPermissions' as const };
-      const send = async (content: string) => {
-        const events: AgentEvent[] = [];
-        const done = (async () => {
-          for await (const event of handle!.events()) {
-            events.push(event);
-            if (event.type === 'done') break;
-          }
-        })();
-        await handle!.send({ type: 'user', content });
-        await done;
-        expect(events.filter(event => event.type === 'error')).toEqual([]);
-        expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } });
-        return events;
-      };
       try {
         handle = await agent.startSession(options);
-        await send('OLD_HISTORY_TO_SUMMARIZE '.repeat(1_920));
-        await send('RECENT_HISTORY '.repeat(3_200));
+        await sendCompletedTurn(handle, 'OLD_HISTORY_TO_SUMMARIZE '.repeat(1_920));
+        await sendCompletedTurn(handle, 'RECENT_HISTORY '.repeat(3_200));
         const summary = '## Goal\nCOMPACT_HISTORY_CANARY: read fixture.txt, then write continued.txt.';
         const before = seenRequests.length;
         scriptedResponses.push(
@@ -1002,7 +1026,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             { toolCallId: 'toolu_after_compaction' }),
           anthropicStreamBody('finished after compaction'),
         );
-        const events = await send('Read fixture.txt, then write continued.txt.');
+        const events = await sendCompletedTurn(handle, 'Read fixture.txt, then write continued.txt.');
         const boundaryIndex = events.findIndex(event => event.type === 'compact_boundary');
         expect(boundaryIndex).toBeGreaterThanOrEqual(0);
         const boundary = events[boundaryIndex]!;
@@ -1030,7 +1054,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(handle.id).toBe(nativeId);
         expect(handle.getUsageSnapshot().contextWindow).toBe(32_000);
         const resumedRequest = seenRequests.length;
-        await send('Continue using the saved summary.');
+        await sendCompletedTurn(handle, 'Continue using the saved summary.');
         expect(seenRequests[resumedRequest]!.body).toContain('COMPACT_HISTORY_CANARY');
         expect(seenRequests[resumedRequest]!.body).not.toContain('OLD_HISTORY_TO_SUMMARIZE');
       } finally {
@@ -1447,6 +1471,49 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const children = requests.filter(request => JSON.stringify(request.messages).includes('You are a scout subagent.'));
       expect(children).toHaveLength(2);
       expect(requests.every(request => !('store' in request))).toBe(true);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it('compacts a small native window between a large read and the next model request', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-small-window-'));
+    const file = path.join(workingDir, 'fixture.txt');
+    writeFileSync(file, 'tool payload '.repeat(2_747));
+    const model = 'small-model';
+    const deps = buildDeps();
+    deps.runtimeConfig.piAutoCompactThresholdPct = 60;
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'small-window', name: 'Small Window', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_SMALL_TEST_KEY',
+        models: [{ id: model, name: 'Small Model', reasoning: false, contextWindow: 32_768 }],
+      }],
+      env: { CINDY_PI_SMALL_TEST_KEY: 'test-only-key' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'small-window', workingDir,
+        model, providerId: 'small-window', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(chatCompletionsStreamBody('ok', model, 11_500), chatCompletionsStreamBody('ok', model, 17_300));
+      await sendCompletedTurn(handle, 'EARLY_CANARY ' + 'first message '.repeat(2_000));
+      await sendCompletedTurn(handle, 'last message '.repeat(1_800));
+      const read = [
+        { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{
+          index: 0, id: 'call_read', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: file }) },
+        }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+          usage: { prompt_tokens: 18_200, completion_tokens: 15, total_tokens: 18_215 } },
+      ].map(chunk => `data: ${JSON.stringify({ id: 'read', object: 'chat.completion.chunk', created: 1, model, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n';
+      scriptedResponses.push(read, chatCompletionsStreamBody('SUMMARY_CANARY', model), chatCompletionsStreamBody('finished', model));
+      const events = await sendCompletedTurn(handle, 'Read the last payload');
+      expect(events.filter(event => event.type === 'compact_boundary')).toHaveLength(1);
+      const request = JSON.parse(seenRequests.at(-1)!.body);
+      expect(request.messages.at(-1)).toMatchObject({ role: 'tool', content: expect.stringContaining('tool payload') });
+      expect(JSON.stringify(request.messages)).toContain('SUMMARY_CANARY');
+      expect(JSON.stringify(request.messages)).not.toContain('EARLY_CANARY');
+      expect(request.max_tokens ?? request.max_completion_tokens).toBeGreaterThan(2_000);
     } finally {
       await handle?.close();
       scriptedResponses.length = 0;
@@ -3337,6 +3404,62 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(JSON.stringify(stages)).not.toContain('private translation fixture');
       expect(JSON.stringify(stages)).not.toContain('test-key-123');
     } finally {
+      await handle?.close();
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['snapshot', 'review'] as const)('limits real Pi project tools in %s requests', { timeout: 60_000 }, async mode => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-project-tools-'));
+    const snapshot = { commit: 'a'.repeat(40), read: vi.fn(async () => 'pinned-readme'), activate: vi.fn() };
+    const imProjectQuery = { requested: false, invoke: vi.fn(), snapshot };
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: `pi-project-tools-${mode}`, workingDir, model: 'pi-test-model', readOnlyTools: true, imProjectQuery,
+        ...(mode === 'review' ? { reviewMode: true } : {}),
+      });
+      const turn = async (toolsDisabled: boolean, ...responses: string[]) => {
+        const start = seenRequests.length;
+        scriptedResponses.push(...responses, anthropicStreamBody('Done.'));
+        const done = (async () => {
+          for await (const event of handle!.events()) if (event.type === 'done') return;
+        })();
+        await handle!.send({ type: 'user', content: 'Check the project.' }, { toolsDisabled });
+        await done;
+        return seenRequests.slice(start).map(request => JSON.parse(request.body));
+      };
+      const readTools = ['read', 'grep', 'find', 'ls'];
+      const names = (request: { tools: Array<{ name: string }> }) => request.tools.map(tool => tool.name).sort();
+      if (mode === 'snapshot') {
+        const active = await handle.callNativeToolCatalog!('setActiveTools',
+          [[...readTools, 'cindy_project_query', 'cindy_request_worktree']]) as string[];
+        expect(active.sort()).toEqual(['cindy_project_query', 'cindy_request_worktree'].sort());
+      }
+      if (mode === 'review') {
+        const [request] = await turn(false);
+        expect(names(request)).toEqual(readTools.sort());
+        return;
+      }
+      const query = { operation: 'snapshot_read', arguments_json: '{"path":"README.md"}' };
+      const blocked = await turn(true, anthropicToolUseBody('cindy_project_query', query, { toolCallId: 'blocked_query' }),
+        anthropicToolUseBody('cindy_request_worktree', {}, { toolCallId: 'blocked_request' }));
+      expect(blocked).toHaveLength(3);
+      expect(JSON.stringify(blocked[2].messages).match(/Tools are disabled for this host-owned text-only turn/g)).toHaveLength(2);
+      expect(snapshot.read).not.toHaveBeenCalled();
+      expect(imProjectQuery.requested).toBe(false);
+
+      const [request, result] = await turn(false, anthropicToolUseBody('cindy_project_query', query));
+      expect(names(request)).toEqual(['cindy_project_query', 'cindy_request_worktree'].sort());
+      expect(snapshot.read).toHaveBeenCalledOnce();
+      expect(snapshot.read).toHaveBeenCalledWith('snapshot_read', { path: 'README.md' });
+      expect(JSON.stringify(result.messages)).toContain('pinned-readme');
+      expect(imProjectQuery.requested).toBe(false);
+      await turn(false, anthropicToolUseBody('cindy_request_worktree', {}, { toolCallId: 'request_worktree' }));
+      expect(imProjectQuery.requested).toBe(true);
+      expect(snapshot.activate).not.toHaveBeenCalled();
+    } finally {
+      scriptedResponses.length = 0;
       await handle?.close();
       rmSync(workingDir, { recursive: true, force: true });
     }

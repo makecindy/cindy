@@ -915,3 +915,33 @@ it('passes the Main-generated source identity only into custom-market confirmati
     null, next, reviewedDigest);
   expect(market.mock.calls[0]?.[0]).not.toHaveProperty('originSource');
 });
+
+it('requires explicit approval for composer events even if an old manifest had the same unknown field', async () => {
+  const pet = { view: 'buddy', width: 52, height: 48 };
+  const next: GhostManifest = { ...manifest(['api.weather.test']), mcpApps: {
+    ui: { resources: [{ uri: 'ui://pet', file: 'pet.html' }], tools: {} },
+    host: { views: [{ id: 'buddy', title: 'Buddy', resourceUri: 'ui://pet' }], composerPet: pet },
+  } };
+  const old = { ...installed(next), uiCapabilityApproved: true as const };
+  expect(getApprovedGhostHostUi(old)?.composerPet).toBeUndefined();
+  const prompt = userPrompt(true);
+  const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file' }, old, next, reviewedDigest);
+  expect(prompt).toHaveBeenCalledOnce();
+  const { approvedComposerPet } = verifyGhostPackageApproval(decision, old, next, reviewedDigest);
+  expect(approvedComposerPet).toBeTruthy();
+  for (const flags of [{ uiCapabilityApproval: false }, { uiCapabilityApproval: true, composerPetApproval: false }]) {
+    const legacy = await obtainGhostInstallConsent({ mode: 'prompt', initiator: 'user', origin: 'market',
+      prompt: Object.assign(userPrompt(true), flags) }, old, next, reviewedDigest);
+    expect(verifyGhostPackageApproval(legacy, old, next, reviewedDigest).approvedComposerPet).toBeUndefined();
+  }
+  for (const receiver of [null, old]) {
+    const delivered = await obtainGhostInstallConsent({ mode: 'exempt', reason: 'server-default-install' }, receiver, next, reviewedDigest);
+    expect(verifyGhostPackageApproval(delivered, receiver, next, reviewedDigest).approvedComposerPet).toEqual(approvedComposerPet);
+  }
+  const approved = { ...old, approvedComposerPet };
+  expect(getApprovedGhostHostUi(approved)?.composerPet).toEqual(pet);
+  expect(getApprovedGhostHostUi({ ...approved, enabled: false })).toBeUndefined();
+  expect(evaluateGhostInstallConsent(approved, next)).toBeNull();
+  pet.width++;
+  expect(getApprovedGhostHostUi(approved)?.composerPet).toBeUndefined();
+});

@@ -5,7 +5,9 @@ import {
   filePeerStreamReadsInFlight,
   fileTransferPath,
   FILE_PEER_COMMAND_TIMEOUT_MS,
+  FILE_PEER_MIN_BYTES_PER_SECOND,
   FILE_PEER_RECEIVE_TIMEOUT_MS,
+  FILE_PEER_SLOW_REMAINING_BYTES,
   FILE_PEER_STREAM_READS_DIRECT,
   FILE_PEER_STREAM_READS_RELAY,
 } from "../fileTransferPolicy";
@@ -66,4 +68,39 @@ it("caps stream-read pipelining to 2 on relay or unknown paths and keeps 4 on di
   expect(filePeerStreamReadsInFlight("unknown")).toBe(FILE_PEER_STREAM_READS_RELAY);
   expect(filePeerStreamReadsInFlight(null)).toBe(FILE_PEER_STREAM_READS_RELAY);
   expect(filePeerStreamReadsInFlight(undefined)).toBe(FILE_PEER_STREAM_READS_RELAY);
+});
+it("flags sustained trickle throughput below the floor when substantial bytes remain", () => {
+  let time = 0;
+  const totalBytes = 2 * 1024 * 1024;
+  const watch = createFileTransferWatchdog(() => time, { totalBytes });
+  for (time = 1000; time < FILE_PEER_COMMAND_TIMEOUT_MS; time += 1000) {
+    expect(watch(time * 20)).toBeNull();
+  }
+  expect(watch(FILE_PEER_COMMAND_TIMEOUT_MS * 20)).toBe("slow");
+});
+it("keeps steady moderate transfers and nearly finished transfers without triggering slow fallback", () => {
+  let time = 0;
+  const totalBytes = 805_998_643;
+  const moderate = createFileTransferWatchdog(() => time, { totalBytes });
+  for (time = 1000; time <= 45_000; time += 1000) {
+    expect(moderate(Math.floor((FILE_PEER_MIN_BYTES_PER_SECOND + 8 * 1024) * time / 1000))).toBeNull();
+  }
+
+  time = 0;
+  const smallRemainderTotal = 512 * 1024;
+  const almostDone = createFileTransferWatchdog(() => time, { totalBytes: smallRemainderTotal });
+  time = FILE_PEER_COMMAND_TIMEOUT_MS;
+  expect(almostDone(smallRemainderTotal - FILE_PEER_SLOW_REMAINING_BYTES)).toBeNull();
+});
+it("detects mid-transfer throughput collapse in a subsequent sampling window", () => {
+  let time = 0;
+  const watch = createFileTransferWatchdog(() => time, { totalBytes: 10 * 1024 * 1024 });
+  time = FILE_PEER_COMMAND_TIMEOUT_MS;
+  expect(watch(2 * 1024 * 1024)).toBeNull();
+  for (let step = 1; step < 15; step++) {
+    time = FILE_PEER_COMMAND_TIMEOUT_MS + step * 1000;
+    expect(watch(2 * 1024 * 1024 + step * 10_000)).toBeNull();
+  }
+  time = FILE_PEER_COMMAND_TIMEOUT_MS * 2;
+  expect(watch(2 * 1024 * 1024 + 150_000)).toBe("slow");
 });

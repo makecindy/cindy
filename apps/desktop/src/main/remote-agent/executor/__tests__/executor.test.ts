@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { handleExecMcpRequest } from '../ccMcp';
@@ -263,6 +264,83 @@ describe('Claude Code style file tools', () => {
     fs.writeFileSync(path.join(project, 'dot.png'), png);
     const result = await executor.callTool('Read', { file_path: path.join(project, 'dot.png') });
     expect(result.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+  });
+
+  it('rejects unreadable PNG pixels even when the image header and dimensions are intact', async () => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, '无法解码.png');
+    const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'blue' } }).png().toBuffer();
+    const damaged = Buffer.from(png);
+    const idat = damaged.indexOf('IDAT');
+    expect(idat).toBeGreaterThan(0);
+    damaged[idat + 4] = 0;
+    await expect(sharp(damaged).metadata()).resolves.toMatchObject({ width: 4, height: 4 });
+    fs.writeFileSync(file, damaged);
+
+    const failed = await executor.callTool('Read', { file_path: file });
+    expect(failed.isError).toBe(true);
+    expect(failed.content).toEqual([{ type: 'text', text: expect.stringContaining('could not be decoded') }]);
+    expect(text(failed)).toContain('无法解码.png');
+    const write = await executor.callTool('Write', { file_path: file, content: 'overwrite' });
+    expect(text(write)).toContain('has not been read yet');
+    expect(fs.readFileSync(file)).toEqual(damaged);
+
+    fs.writeFileSync(file, png);
+    const restored = await executor.callTool('Read', { file_path: file });
+    expect(restored.content).toEqual([{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
+  });
+
+  it('validates image headers and rejects empty, corrupted, and Git LFS pointer media files', async () => {
+    const { executor } = makeExecutor('normal', { allowVideoRead: true, videoMaxBytes: 1024 });
+    const lfsPointer = [
+      'version https://git-lfs.github.com/spec/v1',
+      `oid sha256:${'a'.repeat(64)}`,
+      'size 2679210',
+      '',
+    ].join('\n');
+
+    const emptyPng = path.join(project, 'empty.png');
+    const lfsPng = path.join(project, 'lfs.png');
+    const badPng = path.join(project, 'corrupted.png');
+    const jpegAsPng = path.join(project, 'misnamed.png');
+    const lfsMp4 = path.join(project, 'lfs.mp4');
+
+    fs.writeFileSync(emptyPng, Buffer.alloc(0));
+    fs.writeFileSync(lfsPng, lfsPointer, 'utf8');
+    fs.writeFileSync(badPng, '<html>404 Not Found</html>', 'utf8');
+    const jpeg = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).jpeg().toBuffer();
+    fs.writeFileSync(jpegAsPng, jpeg);
+    fs.writeFileSync(lfsMp4, lfsPointer, 'utf8');
+
+    const emptyResult = await executor.callTool('Read', { file_path: emptyPng });
+    expect(emptyResult.isError).toBe(true);
+    expect(emptyResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(emptyResult)).toContain('Image file is empty');
+
+    const lfsImageResult = await executor.callTool('Read', { file_path: lfsPng });
+    expect(lfsImageResult.isError).toBe(true);
+    expect(lfsImageResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(lfsImageResult)).toContain('Git LFS pointer');
+    expect(text(lfsImageResult)).toContain('git lfs pull');
+
+    const badResult = await executor.callTool('Read', { file_path: badPng });
+    expect(badResult.isError).toBe(true);
+    expect(badResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(badResult)).toContain('not a valid PNG, JPEG, GIF, or WebP image');
+
+    const misnamedResult = await executor.callTool('Read', { file_path: jpegAsPng });
+    expect(misnamedResult.isError).not.toBe(true);
+    expect(misnamedResult.content[0]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
+    fs.writeFileSync(jpegAsPng, jpeg.subarray(0, 12));
+    const truncated = await executor.callTool('Read', { file_path: jpegAsPng });
+    expect(truncated.isError).toBe(true);
+    expect(truncated.content).toEqual([{ type: 'text', text: expect.stringContaining('could not be decoded') }]);
+
+    const lfsVideoResult = await executor.callTool('Read', { file_path: lfsMp4 });
+    expect(lfsVideoResult.isError).toBe(true);
+    expect(lfsVideoResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(lfsVideoResult)).toContain('Git LFS pointer');
+    expect(text(lfsVideoResult)).toContain('git lfs pull');
   });
 
   it('returns short videos as MCP resource blobs only when allowVideoRead is enabled, with size/empty guards and virtualized URI', async () => {

@@ -2,7 +2,7 @@ import { matchesPluginSessionSource, parsePluginSessionSource } from '@cindy/mak
 import { PLUGIN_SESSION_SOURCE_SQL } from './sessionQueries.js';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import { matchExplicitConversationSearchText, parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
-import { and, count, desc, eq, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { normalizeProjectOrderPath } from '@cindy/maker-shared/project-order-sync';
 
 import type {
@@ -22,6 +22,7 @@ import { projectIdentityKey, projectKeyComparisonKey } from '../../shared/projec
 import type { SessionSource } from '../../shared/sessionSource.js';
 import { normalizeWorkingDirForComparison, normalizeWorkingDirForGrouping } from '../../shared/workingDir.js';
 import type { DbClient } from './client/DbClient.js';
+import { fetchMessageCounts } from './messageCounts.js';
 import { getDbClient } from './client/current.js';
 import { historyCompanionJson, parseHistoryCompanion } from './historyCompanion.js';
 import { botProfiles, botSessionLinks, messages, projectAliases, sessions, sessionTaskTags, taskTags } from './schema.js';
@@ -504,19 +505,6 @@ function cutoffForLastActivity(lastActivity: ConversationSearchLastActivityFilte
   return Date.now() - LAST_ACTIVITY_DAY_COUNTS[lastActivity] * DAY_MS;
 }
 
-async function fetchMessageCounts(sessionIds: string[], readClient: () => DbClient): Promise<Map<string, number>> {
-  if (sessionIds.length === 0) return new Map();
-  const rows = await readClient().drizzle
-    .select({
-      sessionId: messages.sessionId,
-      cnt: count(messages.id),
-    })
-    .from(messages)
-    .where(and(inArray(messages.sessionId, sessionIds), isNull(messages.rewindAt)))
-    .groupBy(messages.sessionId).all();
-  return new Map(rows.map((row) => [row.sessionId, Number(row.cnt)]));
-}
-
 async function fetchHitMessages(messageIds: string[], readClient: () => DbClient): Promise<Map<string, { clientId: string; agentMeta: string | null }>> {
   if (messageIds.length === 0) return new Map();
   const rows = await readClient().drizzle
@@ -573,7 +561,7 @@ async function attachResultMetadata<T extends { session: ConversationSearchSessi
   if (results.length === 0) return results;
   const sessionIds = results.map((item) => item.session.id);
   const [countMap, tagRows] = await Promise.all([
-    fetchMessageCounts(sessionIds, readClient),
+    fetchMessageCounts(readClient().drizzle, sessionIds),
     (async () => readClient().drizzle
       .select({ sessionId: sessionTaskTags.sessionId, tag: taskTags })
       .from(sessionTaskTags)

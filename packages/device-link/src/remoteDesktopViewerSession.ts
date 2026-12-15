@@ -3,6 +3,7 @@ import type {
   RemoteDesktopDisplayMode,
   RemoteDesktopLease,
   RemoteDesktopRequest,
+  RemoteWindowDisplay,
 } from "./remoteDesktop.js";
 
 export const REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS = 60_000;
@@ -27,6 +28,8 @@ interface ViewerConnectOptions {
 export class RemoteDesktopViewerSession {
   private generation = 0;
   private active: RemoteDesktopLease | null = null;
+  private windowDisplays: Set<string> | null = null;
+  private lastWindowSerial = -1;
   private controlPending: Promise<unknown> | null = null;
   private controlGeneration = 0;
   private releaseUnconfirmed = false;
@@ -157,6 +160,10 @@ export class RemoteDesktopViewerSession {
     }
     lease.controlling = lease.controlling === true;
     this.active = lease;
+    this.windowDisplays = caps.windowDisplay === true && !lease.window && !lease.screen
+      ? new Set(caps.displays.map((display) => display.id))
+      : null;
+    this.lastWindowSerial = -1;
     return { caps, lease };
   }
 
@@ -187,7 +194,7 @@ export class RemoteDesktopViewerSession {
     }
   }
 
-  async heartbeat(): Promise<{ controlling: boolean; shape?: unknown }> {
+  async heartbeat(): Promise<{ controlling: boolean; shape?: unknown; windowDisplay?: unknown }> {
     const lease = this.active;
     if (!lease) throw new Error("DESKTOP_LEASE_EXPIRED");
     const pendingAtStart = this.controlPending;
@@ -195,6 +202,7 @@ export class RemoteDesktopViewerSession {
     const result = await this.request<{
       controlling: boolean;
       shape?: unknown;
+      windowDisplay?: unknown;
     }>({
       op: "heartbeat",
       lease: lease.lease,
@@ -202,11 +210,11 @@ export class RemoteDesktopViewerSession {
     if (this.active !== lease) throw new Error("DESKTOP_LEASE_EXPIRED");
     if (!result || typeof result.controlling !== "boolean")
       return { controlling: lease.controlling };
-    if (
+    const currentControl =
       !pendingAtStart &&
       !this.controlPending &&
-      controlGeneration === this.controlGeneration
-    ) {
+      controlGeneration === this.controlGeneration;
+    if (currentControl) {
       lease.controlling = result.controlling === true;
       if (!lease.controlling) this.releaseUnconfirmed = false;
       else if (this.releaseUnconfirmed) {
@@ -216,7 +224,70 @@ export class RemoteDesktopViewerSession {
     return {
       controlling: lease.controlling,
       ...(result.shape === undefined ? {} : { shape: result.shape }),
+      ...(currentControl && lease.controlling && result.windowDisplay
+        ? { windowDisplay: result.windowDisplay }
+        : {}),
     };
+  }
+
+  takeWindowDisplay(raw: unknown): RemoteWindowDisplay | null {
+    const hint = raw as Partial<RemoteWindowDisplay> | null;
+    if (
+      !this.active?.controlling || !this.windowDisplays || this.controlPending ||
+      typeof hint?.id !== "string" || !this.windowDisplays.has(hint.id) ||
+      typeof hint.serial !== "number" || !Number.isSafeInteger(hint.serial) ||
+      hint.serial <= this.lastWindowSerial
+    )
+      return null;
+    this.lastWindowSerial = hint.serial;
+    return hint.id === this.active.display.id ? null : { id: hint.id, serial: hint.serial };
+  }
+
+  async switchDisplay(displayId: string, serial?: number): Promise<RemoteDesktopLease | null> {
+    const lease = this.active;
+    if (!lease?.controlling) throw new Error("DESKTOP_VIEW_ONLY");
+    if (!this.windowDisplays?.has(displayId) || this.controlPending) return null;
+    const generation = ++this.controlGeneration;
+    const check = () => {
+      if (this.active !== lease || generation !== this.controlGeneration || !lease.controlling)
+        throw new Error("DESKTOP_LEASE_EXPIRED");
+    };
+    const operation = this.request<RemoteDesktopLease | null>(
+      { op: "switchDisplay", lease: lease.lease, displayId, ...(serial === undefined ? {} : { serial }) },
+      check,
+    );
+    this.controlPending = operation;
+    try {
+      const result = await operation;
+      check();
+      if (result === null) return null;
+      if (
+        result?.lease !== lease.lease || result.controlling !== true ||
+        result.display?.id !== displayId ||
+        !Number.isSafeInteger(result.display.width) || result.display.width <= 0 ||
+        !Number.isSafeInteger(result.display.height) || result.display.height <= 0
+      )
+        throw new Error("INVALID_RESPONSE");
+      lease.display = result.display;
+      return { ...lease, videoKept: result.videoKept === true };
+    } finally {
+      if (this.controlPending === operation) this.controlPending = null;
+    }
+  }
+
+  async moveWindowHere(): Promise<boolean> {
+    const lease = this.active;
+    if (!lease?.controlling || !this.windowDisplays || this.controlPending) return false;
+    const check = () => {
+      if (this.active !== lease || !lease.controlling || this.controlPending)
+        throw new Error("DESKTOP_LEASE_EXPIRED");
+    };
+    const result = await this.request<{ moved: boolean }>(
+      { op: "moveWindowHere", lease: lease.lease },
+      check,
+    );
+    check();
+    return result?.moved === true;
   }
 
   async fitDisplay(
@@ -311,6 +382,7 @@ export class RemoteDesktopViewerSession {
     if (this.starting && lockScreen) this.starting.lockScreen = true;
     const lease = this.active;
     this.active = null;
+    this.windowDisplays = null;
     this.controlPending = null;
     this.controlGeneration++;
     this.releaseUnconfirmed = false;

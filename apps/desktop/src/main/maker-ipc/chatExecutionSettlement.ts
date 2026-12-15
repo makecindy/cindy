@@ -31,7 +31,7 @@ interface SettlementState {
   textProgress: Map<string, ChatExecutionTextProgress>;
   laneContext: (sessionId: string) => { key: string; contextTokens: number } | null;
   failureCodes: Map<string, BotGroupRuntimeFailureCode>;
-  recordLocalFailureDiagnostic: (key: string, diagnostic: BotGroupLocalFailureDiagnostic) => void;
+  recordLocalFailureDiagnostic: (key: string, diagnostic: BotGroupLocalFailureDiagnostic, assistantStartEffortUnsupported?: boolean) => void;
   updateExecution: (run: Running, action: string, extra?: Record<string, unknown>) => Promise<unknown>;
   validateExecutionAuthority: (run: Running) => Promise<void>;
   forgetRun: (run: Running) => void;
@@ -46,7 +46,8 @@ function parseSettledMessage(response: unknown, receipt: 'message' | 'execution'
   const nestedExecution = row.execution && typeof row.execution === 'object' && !Array.isArray(row.execution)
     ? row.execution as Record<string, unknown> : null;
   const rawId = nested?.id ?? row.messageId ?? row.resultMessageId ?? row.result_message_id
-    ?? nestedExecution?.result_message_id ?? (receipt === 'message' || Array.isArray(row.content) ? row.id : undefined);
+    ?? row.outputMessageId ?? row.output_message_id ?? nestedExecution?.output_message_id ?? nestedExecution?.result_message_id
+    ?? (receipt === 'message' || Array.isArray(row.content) ? row.id : undefined);
   if (typeof rawId !== 'string' || !rawId) return null;
   const rawRev = nested?.revision ?? row.revision;
   const revision = typeof rawRev === 'number' && Number.isInteger(rawRev) && rawRev > 0 ? rawRev : 1;
@@ -400,7 +401,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               recordLocalFailureDiagnostic(failureKey, {
                 ...terminal.failureDiagnostic,
                 ...(terminal.failureDiagnostic.sessionId ? {} : run.sessionId ? { sessionId: run.sessionId } : {}),
-              });
+              }, run.assistantStartEffortUnsupported);
             }
           }
           const startedTasks = run.startedTasks ?? [];

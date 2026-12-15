@@ -14,7 +14,7 @@
 
 额度约束参与调度的入口。它不能代表操作系统的进程总数，也不限制未接入的外部命令。CI 沿用独立的并发配置。本机显式指定的编译器并发设置仍生效。
 
-在 `apps/desktop` 连续运行两次 `pnpm typecheck`。同一工作树同一分片只允许一个写入者。第二次未变的分片会报告复用结果。修改被检查的文件后，编译器重新判断受影响的项目。可执行以下测试验证缓存失效、取消等待和异常退出后的回收。
+桌面端每次都按当前源码完整检查所有分片。在仓库根目录运行 `pnpm --filter desktop typecheck`，对比各分片的 `Total time` 和 `Memory used`。在同一目录运行以下测试，检查文件时间戳回退后能否检出缺失的导出、取消等待是否影响其他任务，以及进程异常退出后能否回收并发额度。
 
 ```sh
 node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vitest-local-workers.test.mjs

@@ -1,3 +1,5 @@
+import { readModelGroupReserveForDispatch } from '../../model-groups/sessionBindings.js';
+import type { ProviderGroupBinding } from '../../provider-group/bindings.js';
 import type { RemoteRunReadPosition } from './readRecovery';
 import type { RemoteEventProjection } from './eventProjection';
 import { claudeSubscriptionUnavailableReason, isClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
@@ -62,6 +64,7 @@ import {
   describeStartupMcpError,
   normalizedStartupMcpError,
   startupMcpErrorMessage,
+  startupMcpFailureFields,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
 import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcpStartupPrewarm';
@@ -94,6 +97,7 @@ import { ExecServerRelay } from './execServerRelay';
 import type { ManagedSkillOverlay } from './managedSkillOverlay';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
+import type { RemoteSendHop } from '../sendDiagnostics';
 import { isSharedTaskAuthorizationDenied } from './poller';
 
 const stoppedReconnectOffers = new WeakMap<RemoteAgentRemoteError, () => void>();
@@ -162,6 +166,7 @@ export interface PreparedRemoteMcp {
 
 export interface StartRemoteAgentDeps {
   runtimeSelectionDeviceId?: string;
+  readProviderGroupBinding?(sessionId: string): ProviderGroupBinding | null;
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   nativeHistoryBackup?: boolean;
@@ -171,6 +176,7 @@ export interface StartRemoteAgentDeps {
   onRunEnded?(runId: string, nativeId: string): boolean;
   onReadRestored?(runId: string): void;
   recoverSharedReconnect?: boolean;
+  sendDiagnosticHop?: RemoteSendHop;
   startupSignal?: AbortSignal;
   assertStartupCurrent?(): void;
   onStartupOpenRequest?(): void;
@@ -1081,7 +1087,7 @@ async function prepareAndStartRemoteAgentSession(
         const current = () => isCurrent() && opened;
         if (current()) await deps.reconnectAuthorization?.(current, options);
       },
-    }, deps.newId, deps.log);
+    }, deps.newId, deps.log, deps.sendDiagnosticHop);
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
     active = client;
     latestRunId = client.runId;
@@ -1110,12 +1116,14 @@ async function prepareAndStartRemoteAgentSession(
         }, started.model);
       }
       const applicationMcp = payload.options.localApplication?.mcpName;
-      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(startupHandshakes.finish(), applicationMcp) : [];
+      const handshakes = pluginEngine ? startupHandshakes.finish() : {};
+      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(handshakes, applicationMcp) : [];
       if (unreadyMcp.length) {
         deps.log?.warn('remote agent: rejecting started plugin engine run without its MCP tools connected', {
           runId: client.runId,
-          ...(applicationMcp ? {} : { execReady: !unreadyMcp.includes('cindy_exec') }),
-          unreadyServers: unreadyMcp.length,
+          side: 'controller',
+          resumeRequested: !!expectedResume,
+          ...startupMcpFailureFields(handshakes, unreadyMcp, applicationMcp),
         });
         if (active === client) active = null;
         await closeStartedRun(client).catch(() => undefined);
@@ -1259,6 +1267,15 @@ async function prepareAndStartRemoteAgentSession(
     );
     requireOpen();
     const startOptions = openOptions(reconnect);
+    const group = deps.readProviderGroupBinding?.(opts.sessionId!);
+    const reservePercent = await readModelGroupReserveForDispatch(
+      opts.sessionId!,
+      group?.providerId ?? startOptions.providerId ?? '',
+      startOptions.model,
+      group ? group.groupDeviceId ?? undefined : deps.runtimeSelectionDeviceId,
+    );
+    if (reservePercent !== undefined) startOptions.subscriptionReservePercent = reservePercent;
+    requireOpen();
     const projectFiles = await timing
       .measure('project-files', () => hostToolsOnly ? Promise.resolve([]) : deps.collectProjectFiles(opts.workingDir))
       .catch(() => []);
@@ -1594,6 +1611,7 @@ async function prepareAndStartRemoteAgentSession(
       firstStarted = started;
       controller = createRemoteAgentHandle({
         link,
+        sendDiagnosticHop: deps.sendDiagnosticHop,
         started,
         runtimeSelectionDeviceId: deps.runtimeSelectionDeviceId,
         sharedReconnectSendEvidence: () => {

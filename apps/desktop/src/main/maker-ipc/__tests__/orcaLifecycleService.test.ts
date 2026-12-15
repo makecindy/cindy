@@ -126,6 +126,20 @@ function createDeps(overrides: Partial<OrcaLifecycleDeps> = {}) {
   };
 }
 
+it('does not dispatch a first task again when recovering a committed Worker registration', async () => {
+  const recovered = createdWorker({ recovered: true, executionDeviceId: 'worker-computer' });
+  const { service, deps } = createDeps({
+    getActiveTeamByLead: async () => activeTeam(),
+    createWorkerInTeam: async () => recovered,
+  });
+  await expect(service.createWorker({
+    leadSessionId: 'lead-1', label: 'reviewer', role: 'reviewer', agent: 'codex',
+    executionDeviceId: 'worker-computer', worktree: {}, initialTask: 'Review the changes',
+  })).resolves.toEqual(recovered);
+  expect(deps.dispatchWorkerTask).not.toHaveBeenCalled();
+  expect(deps.sendWorkerReadyPlaceholder).not.toHaveBeenCalled();
+});
+
 it.each(['create', 'enable'])('forwards the original creation lease for %s', async action => {
   const check = vi.fn();
   const { deps, service } = createDeps({ getActiveTeamByLead: async () => action === 'create' ? activeTeam() : null });
@@ -1582,6 +1596,20 @@ describe('Full access Lead defaults collaborative Workers to Full access', () =>
       undefined,
       expect.any(Function),
     );
+  });
+
+  it.each(['auto', 'bypassPermissions'] as const)('creates a Worker with the %s default snapshot without persisting it', async mode => {
+    const { deps, service } = createDeps({ getActiveTeamByLead: async () => activeTeam() });
+
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'worker', label: 'snapshot-worker', agent: 'codex',
+      followsWorkerPermissionDefault: true, workerPermissionMode: mode,
+    })).resolves.toMatchObject({ ok: true });
+
+    expect(deps.createWorkerInTeam).toHaveBeenCalledWith(
+      expect.objectContaining({ workerPermissionMode: mode }), undefined, expect.any(Function),
+    );
+    expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
   });
 
   it('keeps plugin host override Auto even when Lead permission mode reports Full access', async () => {

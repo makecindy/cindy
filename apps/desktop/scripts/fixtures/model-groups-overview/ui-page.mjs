@@ -17,6 +17,7 @@ export default {
     'src/renderer/features/provider-share/useProviderShareAgentDevices': { partial: 'export const useProviderShareAgentDevices = () => window.overviewFixture.shareName;' },
   },
   cases: {
+    'remote-credits': { about: 'Credits opt-in for a single same-account remote source and balances on its accounts', data: { remoteCredits: true }, viewport: { width: 1080, height: 860 } },
     'exhausted-openai': { about: 'OpenAI subscription with an exhausted generic quota window', data: { sourceStatus: true, exhausted: true, codex: true }, viewport: { width: 1024, height: 1080 } },
     'exhausted-openai-credits': { about: 'OpenAI subscription with a spent weekly window that keeps running on its credits balance', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 1024, height: 1080 } },
     'credits-enabled-narrow': { about: 'An opted-in account on a narrow routing map', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 560, height: 1080 } },
@@ -26,12 +27,13 @@ export default {
     'credits-disabled-narrow': { about: 'The full disabled credits balance on a narrow routing map', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true }, viewport: { width: 560, height: 1080 } },
     'credits-single-disabled': { about: 'A single implicit account shows that credits are not enabled', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsSingle: true, creditsDisabled: true }, viewport: { width: 1024, height: 1080 } },
     'credits-single-enabled': { about: 'Opting in still works when the single account ID is implicit', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsSingle: true }, viewport: { width: 1024, height: 1080 } },
-    'credits-quota-ready': { about: 'Credits do not change the map when subscription quota is available', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true, creditsQuotaReady: true }, viewport: { width: 1024, height: 1080 } },
+    'credits-quota-ready': { about: 'Healthy subscription quota and credits use separate colors', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true, creditsQuotaReady: true }, viewport: { width: 1024, height: 1080 } },
     exhausted: { about: 'Combined subscription route with a spent weekly window and a ready account', data: { sourceStatus: true, exhausted: true }, viewport: { width: 1024, height: 1080 } },
     'standalone-billing': { about: 'Billing hold on a local key with no pool membership', data: { sourceStatus: true, standalone: true }, viewport: { width: 1024, height: 1080 } },
     'standalone-custom': { about: 'Standalone billing hold in a weighted custom route', data: { sourceStatus: true, standalone: true, customBilling: true }, viewport: { width: 1024, height: 1080 } },
     'standalone-connection': { about: 'The same key on its provider details page', data: { sourceStatus: true, standalone: true, connectionDetail: true }, viewport: { width: 1024, height: 1080 } },
     'custom-billing': { about: 'A billing reason leaves all three weighted route model fields at their usual width', data: { sourceStatus: true, customBilling: true }, viewport: { width: 1024, height: 1080 } },
+    'alignment-hint': { about: 'Hovering a local model switch explains when existing tasks move', data: { sourceStatus: true, customBilling: true }, viewport: { width: 1024, height: 960 } },
     billing: { about: 'Connected API key on billing hold for both Codex and Pi, alongside a disabled share', data: { sourceStatus: true }, viewport: { width: 1024, height: 1080 } },
     default: { about: 'One route by model and two that combine whole providers' },
     'command-quota': { about: 'Readable and unavailable subscription balances beside a metered API key', data: { commandQuota: true }, viewport: { width: 1180, height: 760 } },
@@ -44,6 +46,44 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.data.remoteCredits) {
+      const single = page.locator('[data-model-group-node^="source:"]').filter({ hasText: '测试电脑 A' });
+      const pool = page.locator('[data-model-group-node^="source:"]').filter({ hasText: '测试电脑 B' });
+      await single.locator('[data-model-group-node-credits]').waitFor();
+      assert.equal(await pool.locator('[data-model-group-node-credits]').count(), 0);
+      for (const name of ['remote-single', 'remote-pool-one', 'remote-pool-two']) {
+        await page.locator('[data-model-group-node^="account:"]').filter({ hasText: name + '@example.com' })
+          .locator('[data-model-group-node-credits]').waitFor();
+      }
+      if (ui.role !== 'before') {
+        const balance = single.locator('[data-model-group-node-credits]');
+        assert.match(await balance.textContent(), /\d{2}:\d{2}.* · /);
+        assert.equal(await balance.locator('[data-source-quota-percent]').count(), 0);
+      }
+      await ui.capture('remote-map');
+      await page.getByRole('button', { name: await ui.t('modelGroups.overview.openRoute', { name: 'OpenAI' }), exact: true }).click();
+      const singleRow = page.locator('[data-source-route-member="1"]');
+      const poolRow = page.locator('[data-source-route-member="2"]');
+      await singleRow.locator('[data-source-credits-balance]').waitFor();
+      assert.equal(await poolRow.locator('[data-source-credits-balance]').count(), 0);
+      if (ui.role !== 'before') {
+        assert.match(await singleRow.textContent(), /\d{2}:\d{2}.* · /);
+        assert.equal(await singleRow.locator('[data-source-quota-percent]').count(), 0);
+      }
+      const label = await ui.t('modelGroups.settings.allowCredits');
+      const optIn = singleRow.getByRole('checkbox', { name: label });
+      assert.equal(await poolRow.getByRole('checkbox', { name: label }).count(), 0);
+      if (ui.role !== 'before') {
+        await optIn.waitFor();
+        assert.equal(await optIn.isChecked(), false);
+        await optIn.click();
+        await singleRow.getByRole('checkbox', { name: label, checked: true }).waitFor();
+      }
+      const reads = await page.evaluate(() => window.overviewFixture.calls.remoteReads);
+      assert.deepEqual([...new Set(reads)].sort(), ['credits-pool:openai', 'credits-single:openai']);
+      await ui.capture('remote-settings');
+      return;
+    }
     if (ui.data.connectionDetail) {
       const panel = page.getByTestId('openai-account-group');
       const billing = await ui.t('openAiAccountGroup.billingPaused');
@@ -59,7 +99,11 @@ export default {
       const credits = new Intl.NumberFormat(ui.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(33804.31);
       const key = disabled ? 'modelGroups.overview.balance.creditsDisabled' : 'modelGroups.overview.balance.creditsLeft';
       assert.equal(await balance.textContent(), await ui.t(key, { left: 0, credits }));
-      assert.match(await balance.getAttribute('class'), disabled ? /quota-bar-crit/ : /quota-bar-warn/);
+      if (ui.role === 'before') assert.match(await balance.getAttribute('class'), /quota-bar-warn/);
+      else {
+        assert.match(await balance.locator('[data-source-quota-percent]').getAttribute('class'), /quota-bar-crit/);
+        assert.match(await balance.locator('[data-source-credits-balance]').getAttribute('class'), disabled ? /text-secondary/ : /quota-bar-warn/);
+      }
       await balance.hover();
       const card = page.locator('[data-smart-routing-quota-tooltip]:visible').getByTestId('quota-hover-card').first();
       await card.waitFor();
@@ -75,9 +119,17 @@ export default {
       if (ui.data.creditsQuotaReady) {
         const left = spent.locator('[data-model-group-node-left]');
         await spent.getByText('75%', { exact: true }).waitFor();
-        assert.match(await left.getAttribute('class'), /quota-bar-warn/);
-        assert.equal(await spent.locator('[data-model-group-node-credits]').count(), 0);
+        if (ui.role !== 'before') {
+          assert.match(await left.locator('[data-source-quota-percent]').getAttribute('class'), /text-secondary/);
+          assert.match(await left.locator('[data-source-credits-balance]').getAttribute('class'), /text-secondary/);
+        }
         await ui.capture('subscription-quota-ready');
+        await page.locator('[data-model-group-node="route:auto:openai"]').click();
+        const row = page.locator('[data-source-route-member="0"]');
+        const percent = row.getByText('75%', { exact: true });
+        await percent.waitFor();
+        if (ui.role !== 'before') assert.match(await percent.getAttribute('class'), /text-secondary/);
+        await ui.capture('subscription-quota-source');
         return;
       }
       if (ui.data.credits) {
@@ -85,7 +137,11 @@ export default {
         await left.waitFor();
         assert.match(await left.textContent(), /^0% · \S/);
         const disabled = ui.data.creditsDisabled && ui.role !== 'before';
-        assert.match(await left.getAttribute('class'), disabled ? /quota-bar-crit/ : /quota-bar-warn/);
+        if (ui.role === 'before') assert.match(await left.getAttribute('class'), /quota-bar-warn/);
+        else {
+          assert.match(await left.locator('[data-source-quota-percent]').getAttribute('class'), /quota-bar-crit/);
+          assert.match(await left.locator('[data-source-credits-balance]').getAttribute('class'), disabled ? /text-secondary/ : /quota-bar-warn/);
+        }
         const balanceText = disabled
           ? await ui.t('modelGroups.overview.balance.creditsDisabled', { left: 0, credits: new Intl.NumberFormat(ui.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(33804.31) })
           : await ui.t('modelGroups.overview.balance.creditsLeft', { left: 0, credits: new Intl.NumberFormat(ui.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(33804.31) });
@@ -156,14 +212,19 @@ export default {
         return;
       }
       const left = spent.locator('[data-model-group-node-left]');
-      assert.equal(await left.textContent(), '0%');
-      assert.match(await left.getAttribute('class'), /quota-bar-crit/);
+      if (ui.role === 'before') {
+        assert.equal(await left.textContent(), '0%');
+      } else {
+        assert.match(await left.textContent(), /\d{2}:\d{2}/);
+        assert.doesNotMatch(await left.textContent(), /0%/);
+      }
       assert.match(await spent.getAttribute('aria-label'), /\d{2}:\d{2}/);
       assert.equal(await spent.locator(':scope > span').last().evaluate(el => getComputedStyle(el).opacity), '0.6');
       await ui.capture('subscription-map');
       await page.locator(ui.data.codex ? '[data-model-group-node="route:auto:openai"]' : '[data-model-group-node="route:auto:demo-claude"]').click();
       const row = page.locator('[data-source-route-member="0"]');
       await row.getByText(/\d{2}:\d{2}/).waitFor();
+      if (ui.data.codex) assert.equal(await row.getByText('0%', { exact: true }).count(), ui.role === 'before' ? 1 : 0);
       assert.equal(await row.locator(':scope > span').first().evaluate(el => getComputedStyle(el).opacity), '0.6');
       assert.equal(await row.getByRole('switch').getAttribute('aria-checked'), 'true');
       await ui.capture('subscription-detail');
@@ -172,6 +233,16 @@ export default {
     if (ui.data.customBilling) {
       await page.locator('[data-model-group-node="route:custom-billing"]').click();
       const detail = page.getByTestId('model-group-route-detail');
+      if (ui.case === 'alignment-hint') {
+        const source = detail.locator('[data-model-group-candidate="1"]').getByRole('switch');
+        await source.hover();
+        if (ui.role !== 'before') {
+          await page.getByRole('tooltip', { name: await ui.t('modelGroups.settings.sourceOffAlignmentHint') }).waitFor();
+          assert.equal(await source.getAttribute('data-state'), 'checked');
+        }
+        await ui.capture('source-switch');
+        return;
+      }
       const row = detail.locator('[data-model-group-candidate="0"]');
       const widths = await detail.locator('[data-model-group-candidate] [data-model-field]').evaluateAll(fields =>
         fields.map(field => field.getBoundingClientRect().width));

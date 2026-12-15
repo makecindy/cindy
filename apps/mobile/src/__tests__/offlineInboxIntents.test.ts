@@ -213,4 +213,76 @@ describe('mobile offlineInboxIntents', () => {
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-busy' }), 'running');
     expect(getMobileOfflineInboxIntentsForDevice('dev-1')).toEqual([]);
   });
+
+  it('persists and replays captured completionToken on offline complete without adopting a newer desktop manual unread token', async () => {
+    const pinned = makeSession({
+      id: 'sess-pinned',
+      title: 'Pinned task',
+      pinnedAt: '2026-11-26T08:00:00.000Z',
+    });
+    const legacy = makeSession({
+      id: 'sess-legacy',
+      title: 'Legacy offline complete',
+      pinnedAt: '2026-11-26T08:00:00.000Z',
+    });
+    remoteSessionStore.setDeviceSessions('dev-1', 'Studio', [pinned, legacy]);
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', 'sess-pinned', pinned, {
+      expectedCompletionToken: 'turn-before-offline',
+    });
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', 'sess-legacy', legacy);
+
+    await hydrateMobileOfflineInboxIntents('user-a');
+    expect(getMobileOfflineInboxIntent('dev-1', 'sess-pinned')?.expectedCompletionToken).toBe(
+      'turn-before-offline',
+    );
+    expect(getMobileOfflineInboxIntent('dev-1', 'sess-legacy')?.expectedCompletionToken).toBeUndefined();
+
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 'sess-pinned',
+      phase: 'completed',
+      attention: true,
+      compactDetail: '',
+      completionToken: 'manual:desktop-new-1',
+      completionNotification: 'silent',
+    });
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 'sess-legacy',
+      phase: 'completed',
+      attention: true,
+      compactDetail: '',
+      completionToken: 'manual:desktop-new-2',
+      completionNotification: 'silent',
+    });
+
+    const received: Array<{ id: string; token?: string }> = [];
+    await replayMobileOfflineInboxIntentsForDevice({
+      userId: 'user-a',
+      deviceId: 'dev-1',
+      getIntents: getMobileOfflineInboxIntentsForDevice,
+      getCurrentIntent: getMobileOfflineInboxIntent,
+      removeIntent: removeMobileOfflineInboxIntent,
+      isStillCurrent: () => true,
+      getCachedFreshSession: (_dev, id) => (id === 'sess-pinned' ? pinned : legacy),
+      fetchFreshSession: async (_dev, id) => (id === 'sess-pinned' ? pinned : legacy),
+      isRunning: () => false,
+      checkActiveBoundAutomation: async () => 'active',
+      checkActiveOwnedSharedTask: async () => 'inactive',
+      preflightWorktree: async () => 'clean',
+      patchMeta: async (_dev, id) => (id === 'sess-pinned' ? pinned : legacy),
+      applyPatchedSession: () => undefined,
+      markAutomationTaskRead: async (_dev, session, token) => {
+        received.push({ id: session.id, token });
+      },
+      notifyRejected: vi.fn(),
+      notifySnoozeFailed: vi.fn(),
+      nowMs: () => Date.parse('2026-11-26T11:00:00.000Z'),
+    });
+
+    expect(received).toEqual(
+      expect.arrayContaining([
+        { id: 'sess-pinned', token: 'turn-before-offline' },
+        { id: 'sess-legacy', token: undefined },
+      ]),
+    );
+  });
 });

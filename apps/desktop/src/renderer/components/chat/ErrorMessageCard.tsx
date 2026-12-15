@@ -11,10 +11,13 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import type { NoticeExplainContent } from '@/components/ui/notice-explain-popover';
 import { buildChatErrorExplain, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
 import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
+import { PluginEngineSignInAction, usePluginManagedSignIn } from './PluginEngineSignIn';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { useTranslation } from 'react-i18next';
 import {
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+  isAcpAccountVerificationRequiredError,
+  isAcpSignInRequiredStartupError,
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
@@ -22,6 +25,7 @@ import {
   isRemoteAgentResumeRejectedError,
   isResponsesLiteParallelToolCallsError,
   redactSensitiveText,
+  parseAgentErrorCode,
   parseGeminiInputRateLimit,
   localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
@@ -50,13 +54,16 @@ export function ErrorMessageCard({
   outputLimit,
   sessionSource,
   canConfigureAutoReview = false,
+  canOpenPluginSettings = false,
   kind = 'reply-error',
   onDiagnose,
   onRetry,
+  onReselectFailedModel,
 }: {
   message: string;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   onRetry?: () => Promise<void>;
+  onReselectFailedModel?: () => void;
   kind?: 'reply-error' | 'blocked-input';
   reason?: string;
   providerId?: string;
@@ -67,6 +74,7 @@ export function ErrorMessageCard({
   outputLimit?: OutputLimitDetails;
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
+  canOpenPluginSettings?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const retryInFlight = useRef(false);
@@ -112,7 +120,18 @@ export function ErrorMessageCard({
         : i18nKey
           ? t(i18nKey)
           : undefined;
-  const subscriptionGuidance = localizeSubscriptionAccountError(message, t, i18n.resolvedLanguage ?? i18n.language);
+  const pluginManagedSignIn = usePluginManagedSignIn(
+    canOpenPluginSettings && kind === 'reply-error'
+      && (isAcpSignInRequiredStartupError(decoded)
+        || parseAgentErrorCode(decoded)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
+        || (reason === 'acp-auth-required' && !isAcpAccountVerificationRequiredError(decoded, reason)))
+      ? providerId : null,
+    decoded,
+    reason,
+  );
+  const accountGuidance = pluginManagedSignIn
+    ? t('chat.errorBanner.pluginLoginRequired', { pluginName: pluginManagedSignIn.name })
+    : localizeSubscriptionAccountError(message, t, i18n.resolvedLanguage ?? i18n.language);
   const geminiGuidance = parseGeminiInputRateLimit(message) === null ? null :
     t(reason === 'gemini-input-retry-exhausted' ? 'chat.geminiRateLimit.exhausted' : 'chat.geminiRateLimit.title');
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(decoded) : null;
@@ -128,11 +147,11 @@ export function ErrorMessageCard({
   const isExternalQuota = !isProviderSafetyRefusal
     && !isAccountUsageLimit
     && !geminiGuidance
-    && !subscriptionGuidance
+    && !accountGuidance
     && (providerId?.trim() || null) !== 'xd'
     && isQuotaExhaustedErrorMessage(decoded);
 
-  const canOfferRetry = reason !== ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON && Boolean(onRetry) && kind === 'reply-error' && !geminiGuidance && !subscriptionGuidance;
+  const canOfferRetry = reason !== ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON && Boolean(onRetry) && kind === 'reply-error' && !geminiGuidance && !accountGuidance;
   let showRetry = false;
   let explain: NoticeExplainContent | undefined;
   let fallbackText: string;
@@ -193,6 +212,9 @@ export function ErrorMessageCard({
     fallbackText = externalProviderName
       ? t('chat.errorBanner.upstreamServerErrorWithProvider', { provider: externalProviderName })
       : t('chat.errorBanner.upstreamServerError');
+  } else if (i18nKey === 'chat.errorBanner.acpExecutorStepInterrupted') {
+    showRetry = canOfferRetry;
+    fallbackText = t('chat.errorBanner.acpExecutorStepInterrupted');
   } else if (upstreamStatusError && !remoteGuidance && !localizedReasonError) {
     showRetry = canOfferRetry;
     fallbackText = externalProviderName
@@ -230,12 +252,12 @@ export function ErrorMessageCard({
   }
   const text = kind === 'blocked-input'
     ? redactSensitiveText(decoded)
-    : geminiGuidance ?? subscriptionGuidance ?? fallbackText;
+    : geminiGuidance ?? accountGuidance ?? fallbackText;
   const resolvedExplain =
-    kind === 'reply-error' && !isAttachmentAccessDenied && !geminiGuidance && !subscriptionGuidance
+    kind === 'reply-error' && !isAttachmentAccessDenied && !geminiGuidance && !accountGuidance
       ? explain
       : undefined;
-  const showRawToggle = kind === 'reply-error' && Boolean(decoded);
+  const showRawToggle = kind === 'reply-error' && Boolean(decoded) && !pluginManagedSignIn;
 
   if (!text) return null;
   return (
@@ -244,10 +266,16 @@ export function ErrorMessageCard({
       className="p-2"
       message={isAttachmentAccessDenied ? t('chat.errorBanner.attachmentAccessDeniedTitle') : text}
       description={isAttachmentAccessDenied ? t('chat.errorBanner.attachmentAccessDeniedRecovery')
-        : kind === 'reply-error' && renderProviderErrorExplanation(message, text, t)}
+        : kind === 'reply-error' && !pluginManagedSignIn && renderProviderErrorExplanation(message, text, t)}
       explain={resolvedExplain}
       details={showRawToggle ? message : undefined}
-      actions={showRetry && onRetry ? (
+      actions={pluginManagedSignIn ? (
+        <PluginEngineSignInAction engineKey={pluginManagedSignIn.key} pluginInstanceId={pluginManagedSignIn.ghostId} />
+      ) : kind === 'reply-error' && i18nKey === 'chat.errorBanner.turnPolicyUnsupported' && onReselectFailedModel ? (
+        <Button size="sm" compact type="button" onClick={onReselectFailedModel}>
+          {t('chat.errorBanner.chooseAnotherModel')}
+        </Button>
+      ) : showRetry && onRetry ? (
         <Button
           size="sm"
           compact

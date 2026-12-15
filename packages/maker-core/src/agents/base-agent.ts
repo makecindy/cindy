@@ -162,7 +162,7 @@ export type PiNativeApi =
   | 'mistral-conversations'
   | 'openai-codex-responses';
 
-export type PiNativeThinkingLevel = 'off' | Exclude<Effort, 'ultra'>;
+export type PiNativeThinkingLevel = 'off' | Exclude<Effort, 'ultra' | 'persistent'>;
 
 export interface PiNativeModelCost {
   input: number;
@@ -367,12 +367,25 @@ export interface CodexLocalCredentialModeSwitchContext {
 }
 
 export interface RefreshLocalModelsOptions {
+  assertCurrent?: () => void;
+  assertDeliveryCurrent?: () => void;
+  signal?: AbortSignal;
   [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
   providerId?: string;
   credentialMode?: AgentCredentialMode;
   onSupportedModels?: (models: unknown[]) => void;
   throwOnError?: boolean;
   onModelsListed?: (models: readonly CodexModelListItem[]) => void | Promise<void>;
+}
+
+export function assertModelRefreshCurrent(options?: RefreshLocalModelsOptions): void {
+  options?.signal?.throwIfAborted();
+  options?.assertCurrent?.();
+}
+
+export function assertModelRefreshDeliveryCurrent(options?: RefreshLocalModelsOptions): void {
+  options?.signal?.throwIfAborted();
+  (options?.assertDeliveryCurrent ?? options?.assertCurrent)?.();
 }
 
 export interface ClaudeSubagentTaskRegistration {
@@ -586,7 +599,7 @@ export interface AgentDeps {
   getManagedSkills?: () => Promise<Array<AgentSkillCommand & {
     claudeCommandName: string;
   }>>;
-  prepareCodexSkills?: (codexHome: string) => Promise<void>;
+  prepareCodexSkills?: (codexHome: string, sourceCodexHome?: string) => Promise<void>;
   turnChangeCapture?: TurnChangeCaptureHooks;
   auth: AuthAdapter;
   runtimeConfig: AgentRuntimeConfig;
@@ -775,6 +788,11 @@ export interface AgentDeps {
 
   needsCodexFastCatalog?: (providerId: string | null | undefined, modelId: string) => boolean;
 
+  resolveCodexModelSupportsAudioInput?: (
+    providerId: string | null | undefined,
+    modelId: string,
+  ) => boolean | null;
+
   resolveCodexThreadContextWindow?: (
     providerId: string | null | undefined,
     modelId: string,
@@ -905,10 +923,10 @@ export interface AgentDeps {
   getMcpToolApprovalPolicy?: (context: McpToolApprovalContext) => McpToolApprovalPolicy;
   getMcpToolApprovalEvidence?: (context: McpToolApprovalContext) => unknown;
 
-  prepareCodexResumeSession?: (threadId: string, context?: { codexHome: string; providerId?: string }) => Promise<string | void>;
+  prepareCodexResumeSession?: (threadId: string, context?: { codexHome: string; providerId?: string; sourceCodexHome?: string }) => Promise<string | void>;
   getCodexServerCompactionPreference?: () => boolean | null;
   recordCodexThreadLocation?: (threadId: string, codexHome: string, rolloutPath?: string) => Promise<void>;
-  resolveCodexThreadStorage?: (threadId: string, options?: { readOnly?: boolean }) => Promise<{ historyHome: string; sqliteHome: string; rolloutPath?: string } | undefined>;
+  resolveCodexThreadStorage?: (threadId: string, options?: { readOnly?: boolean; skipLegacyDiscovery?: boolean }) => Promise<{ historyHome: string; sqliteHome: string; rolloutPath?: string } | undefined>;
   createCodexAuthTokenReader?: (providerId?: string) => () => Promise<import('./codex/app-server/external-auth.js').CodexChatgptTokens>;
 
   registerCodexSystemPromptForThread?: (args: {
@@ -1020,6 +1038,7 @@ export interface OneShotOptions {
   responseInstructions?: string;
   beforeDispatch?: (route?: { model?: string }) => boolean | Promise<boolean>;
   dispatchAdmitted?: () => boolean;
+  admitDefaultSubscription?: () => AbortSignal | undefined;
 }
 
 export type OneShotErrorReason = 'timeout' | 'auth' | 'network' | 'malformed';
@@ -1260,6 +1279,7 @@ export interface StartSessionOptions {
   sessionId?: string;
   sessionInstanceId?: string;
   isNewMakerTask?: () => Promise<boolean>;
+  startupSignal?: AbortSignal;
   workingDir: string;
   workspaceKind?: WorkspaceKind;
   projectDir?: string | null;
@@ -1267,6 +1287,7 @@ export interface StartSessionOptions {
   deviceHosted?: DeviceHostedSession;
   model: string;
   contextWindowBudget?: number;
+  subscriptionReservePercent?: number;
   providerId?: string | null;
   effort?: Effort;
   fastMode?: boolean | 'ultrafast';
@@ -1301,6 +1322,17 @@ export interface StartSessionOptions {
   readOnlyTools?: true;
   imProjectQuery?: {
     requested: boolean;
+    allowGroupHistory?: boolean;
+    imLazyWorktree?: boolean;
+    snapshot?: {
+      commit: string;
+      activated?: boolean;
+      isOwnerTurn?(): boolean;
+      captureFullAccess?(sessionId: string, sessionInstanceId: string): (() => boolean) | undefined;
+      read(operation: string, args: Record<string, unknown>): Promise<string>;
+      document?(args: Record<string, unknown>, current: () => boolean): Promise<string>;
+      activate(signal: AbortSignal): Promise<void>;
+    };
     invoke?: (config: unknown, tool: string, input: Record<string, unknown>, isCurrent: () => boolean) => Promise<string>;
   };
   reviewReadPaths?: string[];
@@ -1353,6 +1385,7 @@ export interface ModelRequestRoute {
 }
 export interface ModelRequestInput extends ModelRequestRoute {
   phase: 'select' | 'payload';
+  requestIdentity?: import('./shared/tool-lifecycle.js').ModelRequestIdentity;
   request?: Record<string, unknown>;
   retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
   failure?: 'request-too-large';
@@ -1515,6 +1548,7 @@ export type AgentMcpSyncResult =
   | { status: 'unsupported' };
 
 export interface AgentSessionHandle {
+  setSubscriptionTurnGuard?(admit: () => AbortSignal | undefined): void;
   guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
   applyHostedRuntimeSelection?(
@@ -1672,13 +1706,16 @@ export interface AgentSessionHandle {
 
   getFastMode?(): boolean | 'ultrafast';
   getEffort?(): Effort | null;
+  getEffectiveEffort?(): Effort | null;
 
   previewRewindFiles?(userUuid: string): Promise<RewindFilesResult>;
 
+  readonly finalDispatchGuard?: boolean;
   commitRewindFiles?(
     userUuid: string,
     priorAssistantUuid: string,
     opts?: RewindCommitOptions,
+    beforeDispatch?: () => void,
   ): Promise<undefined | RewindCommitResult>;
 
   isTurnRunning?(): boolean;
@@ -1790,7 +1827,7 @@ export abstract class BaseAgent {
   }
 
   async scanAtResources(opts: ScanAtResourcesOptions): Promise<ScanAtResourcesResult> {
-    return scanWorkspaceFileResources(opts.workingDir, opts.cap, { query: opts.query });
+    return scanWorkspaceFileResources(opts.workingDir, opts.cap, { query: opts.query, signal: opts.signal });
   }
 
   async listCustomizations(opts: ListCustomizationsOptions): Promise<ListCustomizationsResult> {

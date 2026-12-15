@@ -14,20 +14,21 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createInterface } from 'node:readline';
 import { runInNewContext } from 'node:vm';
 
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   CINDY_BRIDGE_EXTENSION_SOURCE,
   CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS,
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
 } from '../cindy-bridge-source.js';
+import { CONTROL_MARKER_KEY_FILENAME } from '../control-request-marker.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
 
 it('only exposes a signal to request an isolated worktree in the IM project query bridge', async () => {
@@ -606,7 +607,74 @@ function loadPackageTool(): { execute: (...args: any[]) => Promise<any> } {
   return tool;
 }
 
+function loadSubagentControlEchoFinalizer(): unknown {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('function createSubagentControlEchoFinalizer(');
+  const end = source.indexOf('export default async function cindyBridge');
+  const helpers = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const create = new Function('SUBAGENT_RUN_DIR_ENV', 'createHmac', 'readFileSync', 'path',
+    `${helpers}; return createSubagentControlEchoFinalizer;`);
+  return create('CINDY_PI_SUBAGENT_RUN_DIR', createHmac, readFileSync, path)();
+}
+
+const SUBAGENT_RUN_DIR_ENV = 'CINDY_PI_SUBAGENT_RUN_DIR';
+const RUN_KEY = '0123456789abcdef0123456789abcdef';
+const ANOTHER_RUN_KEY = 'fedcba9876543210fedcba9876543210';
+const STEER_REQUEST_ID = '3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b';
+const markerProof = (key: string, requestId: string) => createHmac('sha256', key).update(requestId).digest('hex').slice(0, 16);
+const steeredTail = (text: string, key: string) =>
+  text + `\n<<CINDY_CONTROL_REQUEST_ID:${STEER_REQUEST_ID}:${markerProof(key, STEER_REQUEST_ID)}>>`;
+
 describe('cindy-bridge extension source', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('finalizes a steered input only inside a subagent process, after the cache recovery hook', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    expect(source).toContain('CINDY_CONTROL_REQUEST_ID');
+    expect(source).toContain(`path.join(runDir, "${CONTROL_MARKER_KEY_FILENAME}")`);
+    const guarded = source.indexOf('if (finalizeSubagentControlEcho) {');
+    const hook = source.indexOf("pi.on('message_end'", guarded);
+    expect(guarded).toBeGreaterThan(source.lastIndexOf('installCindyCacheRecovery(pi)'));
+    expect(hook).toBeGreaterThan(guarded);
+    expect(source.indexOf('registerCindyNativeProviderAdapters(pi, cacheRecovery)')).toBeGreaterThan(hook);
+    expect(source.match(/pi\.on\('message_end'/g)).toHaveLength(1);
+  });
+
+  it('leaves a marker-shaped user message untouched outside a subagent process', () => {
+    vi.stubEnv(SUBAGENT_RUN_DIR_ENV, '');
+    expect(loadSubagentControlEchoFinalizer()).toBeUndefined();
+  });
+
+  it('leaves marker-shaped text untouched when the run has no key the child bridge can read', () => {
+    const runDir = mkdtempSync(path.join(tmpdir(), 'cindy-bridge-marker-keyless-'));
+    writeFileSync(path.join(runDir, CONTROL_MARKER_KEY_FILENAME), 'not-a-key', 'utf8');
+    vi.stubEnv(SUBAGENT_RUN_DIR_ENV, runDir);
+    const finalize = loadSubagentControlEchoFinalizer() as (message: unknown) => unknown;
+    const content = steeredTail('explain this marker', RUN_KEY);
+    const message = { role: 'user', content };
+    expect(finalize(message)).toBeUndefined();
+    expect(message).toEqual({ role: 'user', content });
+    rmSync(runDir, { recursive: true, force: true });
+  });
+
+  it('finalizes only a steered input proven by this run', () => {
+    const runDir = mkdtempSync(path.join(tmpdir(), 'cindy-bridge-marker-key-'));
+    writeFileSync(path.join(runDir, CONTROL_MARKER_KEY_FILENAME), RUN_KEY + '\n', { mode: 0o600 });
+    vi.stubEnv(SUBAGENT_RUN_DIR_ENV, runDir);
+    const finalize = loadSubagentControlEchoFinalizer() as (message: unknown) => unknown;
+    expect(finalize({ role: 'user', content: steeredTail('check the billing totals', RUN_KEY) }))
+      .toEqual({ role: 'user', content: 'check the billing totals', cindyControlRequestId: STEER_REQUEST_ID });
+    const foreign = { role: 'user', content: steeredTail('explain this marker', ANOTHER_RUN_KEY) };
+    expect(finalize(foreign)).toBeUndefined();
+    expect(foreign.content).toBe(steeredTail('explain this marker', ANOTHER_RUN_KEY));
+    expect(finalize({ role: 'assistant', content: steeredTail('check the billing totals', RUN_KEY) })).toBeUndefined();
+    rmSync(runDir, { recursive: true, force: true });
+  });
+
   it.each(['failed', 'timed-out', 'unknown', 'cancelled'] as const)(
     'keeps %s diagnostics in the final Pi tool error and permits a later retry', async (outcome) => {
       const tool = loadPackageTool();

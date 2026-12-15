@@ -15,7 +15,8 @@ vi.mock('react-i18next', async importOriginal => {
   const voice: Record<string, unknown> = en.bots.voiceMode;
   return {
     ...(await importOriginal<typeof import('react-i18next')>()),
-    useTranslation: () => ({ t: (key: string) => {
+    useTranslation: () => ({ t: (key: string, options?: { cost?: string }) => {
+      if (key === 'chat.messageActionBar.videoSettlementCharged') return `Video charge ${options?.cost}`;
       const value = key.startsWith('bots.voiceMode.') ? voice[key.slice('bots.voiceMode.'.length)] : null;
       return typeof value === 'string' ? value : key;
     } }),
@@ -588,6 +589,20 @@ describe('MessageActionBar', () => {
     fireEvent.keyDown(item, { key: 'Escape' });
 
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it('shows a pending video settlement without inventing zero, then displays the exact final zero', () => {
+    const details = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0,
+      totalTokens: 0, cacheHitRate: null };
+    const props = { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, copyText: 'video result', align: 'left' as const, hovered: true };
+    const { rerender } = render(<MessageActionBar {...props} turnUsageDetails={{ ...details,
+      videoSettlements: [{ model: 'video-model', currency: 'CNY', state: 'pending' }] }} />);
+    expect(screen.getByText('chat.messageActionBar.videoSettlementPending')).toBeTruthy();
+    expect(screen.queryByText('Video charge ¥0')).toBeNull();
+    rerender(<MessageActionBar {...props} turnUsageDetails={{ ...details,
+      videoSettlements: [{ model: 'video-model', currency: 'CNY', state: 'complete', chargedAmount: '0' }] }} />);
+    expect(screen.queryByText('chat.messageActionBar.videoSettlementPending')).toBeNull();
+    expect(screen.getByText('Video charge ¥0')).toBeTruthy();
   });
 
   it('renders the user-turn total and aggregated details on separate lines', () => {

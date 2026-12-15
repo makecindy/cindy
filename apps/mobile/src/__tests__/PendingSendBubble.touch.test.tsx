@@ -638,6 +638,21 @@ it('shows the source label above the bubble and announces it with the queued mes
   expect(handlers.get('pendingSend.queueStatus.a')?.accessibilityLabel).toBe('message.queue.queuedMessageLabel');
 });
 
+it('keeps cancellation available when a queued message has a stranded edit lock', () => {
+  const presentation = buildQueueRowPresentation({
+    item: { clientId: 'a', text: 'hello' }, originalIndex: 0, queueLength: 2,
+    projection: { ...EMPTY_INPUT_PROJECTION, queueEditLocks: ['a'] },
+  });
+  show({ actions: presentation.actions, hint: presentation.hint });
+  const menu = handlers.get('pendingSend.queueMenu.a')!;
+  expect((menu.actions as MenuAction[]).map(({ id }) => id)).toEqual(['remove']);
+  const choose = menu.onPressAction as (event: { nativeEvent: { event: string } }) => void;
+  act(() => choose({ nativeEvent: { event: 'remove' } }));
+  expect(remove).toHaveBeenCalledExactlyOnceWith('a');
+  expect(edit).not.toHaveBeenCalled();
+  expect(steer).not.toHaveBeenCalled();
+});
+
 it('keeps queue actions inside the native tap menu and routes each choice to its message', () => {
   show();
   expect(host.textContent).toContain('message.queue.queued');

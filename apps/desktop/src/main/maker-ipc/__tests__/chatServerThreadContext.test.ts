@@ -673,6 +673,30 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(seen).toContain(JSON.stringify({ messageId: live.id, from: 'Alex', text: '', attachments: 1, attachmentName: 'live-plan.pdf' }));
   });
 
+  it.each(['same', 'deleted', 'other', 'main'])('resolves only the addressed thread reply for the selected companion (%s)', async scope => {
+    const root = post('Thread root', { by: 0 });
+    const other = post('Other root');
+    const original = post('Original words', { by: 0, threadRootId: scope === 'other' ? other.id : scope === 'main' ? undefined : root.id });
+    if (scope === 'deleted') Object.assign(original, { deleted: true, content: [] });
+    const request = quoting(post('@Pico please continue', { threadRootId: root.id, mentions: [bots[1].id] }), original);
+    trigger(request);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova')).toHaveLength(0);
+    const prompt = inputs('pico')[0]!.message;
+    const data = payload(prompt);
+    expect(data.currentRequest).toMatchObject({ id: request.id, location: 'thread', quote: { messageId: original.id } });
+    expect(data.thread.root.id).toBe(root.id);
+    expect(prompt).not.toContain('snapshot words');
+    if (scope === 'same') {
+      expect(data.currentRequest.quote.text).toBe('Original words');
+      expect(data.referencedMessages).toMatchObject([{ id: original.id, text: 'Original words' }]);
+    } else {
+      expect(prompt).not.toContain('Original words');
+      if (scope === 'deleted') expect(data.currentRequest.quote.deleted).toBe(true);
+      else expect(data.referencedMessages).toBeUndefined();
+    }
+  });
+
   it('carries a 话题 root\'s quote into the Thread context, resolved against what this run read', async () => {
     deps.refineTopicTitle = vi.fn();
     const original = post('定价页分三档：免费、个人、团队。');

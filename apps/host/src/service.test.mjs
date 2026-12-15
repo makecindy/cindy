@@ -94,7 +94,8 @@ test('owner drain admits reads without opening desktop hold write exceptions', a
   const { reason } = createHostWriteAdmission(() => null, () => true);
   const { invoke, calls } = stubbedService(reason);
   for (const path of ['/api/ghosts/set-enabled', '/api/auth/refresh', '/api/plugin-engines/refresh',
-    '/api/notifications/clear-session-attention', '/api/input/enqueue']) {
+    '/api/notifications/clear-session-attention', '/api/notifications/mark-session-unread',
+    '/api/notifications/list-manual-unread', '/api/input/enqueue']) {
     await assert.rejects(invoke(path), { code: 'PRECONDITION_FAILED', reason: 'HOST_OWNER_WRITE_DRAINING' });
   }
   assert.deepEqual(calls, []);

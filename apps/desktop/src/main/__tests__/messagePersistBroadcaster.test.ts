@@ -21,6 +21,8 @@ vi.mock('../assistantSamplingSettlement.js', () => ({ assistantSamplingSettlemen
 vi.mock('../botTaskReplyResults.js', () => ({ readTaskResultsForReply: vi.fn(async () => []) }));
 import { readTaskResultsForReply } from '../botTaskReplyResults.js';
 
+import { beginScheduledGroupOutput, projectScheduledGroupOutput } from '../scheduler-host/silent-output.js';
+import type { AgentEvent } from '@cindy/maker-core';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
 import { createSessionBindingLifecycle } from '../maker-ipc/sessionBindingLifecycle.js';
@@ -3751,6 +3753,43 @@ describe('streamed assistant final calibration', () => {
     expect(onAssistantTextEvent(SESSION, final, null)).toBe(persistId);
     await flushWrites();
     expect(vi.mocked(createMessage).mock.calls.filter(([, message]) => message.role === 'assistant')).toHaveLength(1);
+  });
+
+  it.each([false, true])('retracts a scheduled draft replaced by NO_REPLY (already persisted: %s)', async persisted => {
+    const turnOrigin = { kind: 'scheduler' as const, scheduleId: 'check', scheduleName: 'Check', runId: 'quiet' };
+    const close = beginScheduledGroupOutput(turnOrigin.scheduleId, turnOrigin.runId);
+    const push = (event: AgentEvent) => {
+      if (event.type === 'text') return onAssistantTextEvent(SESSION, event.data as { text: string }, null);
+    };
+    const text = (value: string, agentMessageId: string, isFinal = false, phase = 'final_answer') => {
+      const event: AgentEvent = { type: 'text', source: 'codex', turnOrigin,
+        data: { text: value, agentMessageId, isFinal, isFullText: isFinal, phase } };
+      const projected = projectScheduledGroupOutput(event, push);
+      return projected ? push(projected) : undefined;
+    };
+    try {
+      text('CI passed', 'progress', true, 'commentary');
+      flushAssistantBlock(SESSION);
+      const draft = text('Discarded draft', 'final');
+      expect(draft).toBeDefined();
+      if (persisted) {
+        flushAssistantBlock(SESSION);
+        onToolUseEvent(SESSION, { toolUseId: 'inspect', toolName: 'exec', input: {} }, null);
+      }
+      expect(text('NO_REPLY', 'final', true)).toBe(draft);
+      expect(text('NO_REPLY', 'unseen', true)).toBeUndefined();
+      flushAssistantBlock(SESSION);
+      await flushWrites();
+      expect(broadcastMessageDeleted).toHaveBeenCalledExactlyOnceWith({
+        sessionId: SESSION, clientId: draft, clientIds: [draft],
+      }, expect.anything());
+      expect(discardPersistedAssistantMessage).toHaveBeenCalledTimes(persisted ? 1 : 0);
+      const assistantContent = vi.mocked(createMessage).mock.calls
+        .filter(([, message]) => message.role === 'assistant').map(([, message]) => message.content);
+      expect(assistantContent).toEqual(persisted ? ['CI passed', 'Discarded draft'] : ['CI passed']);
+    } finally {
+      close();
+    }
   });
 
   it('retracts a persisted item on an empty authoritative final without disturbing the newer stream', async () => {

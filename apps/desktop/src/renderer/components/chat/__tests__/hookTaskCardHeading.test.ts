@@ -26,13 +26,13 @@ describe('hookTaskCardHeading', () => {
     ).toEqual({
       label:
         'chat.threadContext.memberFromGroup:{"name":"Ann","platform":"settings.tina.prefs.providerTelegram","group":"Hulu Report"}',
-      title: 'user_id: 7',
+      title: '7',
     });
     expect(
       hookTaskCardHeading('telegram', { chat: { kind: 'group' }, sender: { id: '7', isOwner: false } }, t),
     ).toEqual({
       label: 'chat.threadContext.memberFromPlatform:{"name":"7","platform":"settings.tina.prefs.providerTelegram"}',
-      title: 'user_id: 7',
+      title: '7',
     });
     expect(
       hookTaskCardHeading('feishu', { chat: { kind: 'direct' }, sender: { name: 'Bob', isOwner: false } }, t),

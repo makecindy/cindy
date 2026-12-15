@@ -16,6 +16,7 @@ import { sessionActionsFamily } from '../session-actions.js';
 import { sessionModelPreferenceAssembly } from '../session-model-preference.js';
 import { sessionReadsAssembly } from '../session-reads.js';
 import { sessionTaskSummaryFamily } from '../session-task-summary.js';
+import { sessionsMount } from '../sessions-mount.js';
 
 export const families = [
   groupMessageEditFamily,
@@ -36,4 +37,5 @@ export const families = [
   sessionModelPreferenceAssembly,
   sessionReadsAssembly,
   sessionTaskSummaryFamily,
+  sessionsMount,
 ] as const;

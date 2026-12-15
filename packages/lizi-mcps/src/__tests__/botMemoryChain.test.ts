@@ -644,6 +644,23 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
     };
     const otherFiles = async () => (await (await manager.getStore(OTHER)).list()).map((r) => r.filename);
 
+    it('memory_scopes keeps the listed spelling and marks only the current Windows project alias', async () => {
+      const listed = PROJECT_DIR.toUpperCase();
+      await seedOther();
+      await (await manager.getStore(listed)).write({
+        type: 'feedback', name: 'repo-style', title: 'Style', description: 'Style', body: 'Current project',
+      });
+      const scopes = data(await call('memory_scopes', {}));
+      expect(scopes).toHaveLength(3);
+      expect(scopes).toEqual(expect.arrayContaining([
+        { kind: 'user', project: null, count: 0, current: false },
+        { kind: 'project', project: listed, count: 1, current: process.platform === 'win32' },
+        { kind: 'project', project: OTHER, count: 2, current: false },
+      ]));
+      expect(await call('memory_read', { project: PROJECT_DIR, filename: 'feedback_repo-style.md' }))
+        .toMatchObject({ ok: false, code: 'NOT_FOUND' });
+    });
+
     it('memory_scopes 列出「关于你」和每个有记忆的项目, 只给位置和条数', async () => {
       await seedOther();
       await call('memory_write', entry('feedback', 'repo-style'));

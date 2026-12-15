@@ -137,10 +137,30 @@
       "recheckA11y": "复查 Cindy 新版",
       "checkFailed": "暂未能查新版。",
       "listBadgeA11y": "更「{{name}}」之 Cindy 至 {{version}}",
+      "noAvailableNow": "今渠暂无可易之新版",
+      "verifiedAt": "核验之时 {{time}}",
+      "checkAgain": "复查更新",
+      "unsupported": "此机不支远程核查更新。",
+      "legacyChannel": "此机暂未能核实今渠之最新版。",
+      "downloadedTitle": "已取 {{version}}",
+      "computerOffline": "此机已离线，复连后可复查。",
+      "restartUnverified": "未能核实重启后之现行版次。机复连后可复查。",
+      "installUnverified": "未能确证安装既成。请往彼机察看是否须准许权柄或手装。",
+      "idleInstall": "闲时自装更新",
+      "windowStart": "起始之时",
+      "anyTime": "闲时不限时辰",
+      "windowDuration": "历时",
+      "windowHours_one": "{{count}} 小时",
+      "windowHours_other": "{{count}} 小时",
+      "desktopTimeZone": "依彼机时区 {{zone}}",
+      "savingPolicy": "方存并向彼机复读…",
+      "policyUnverified": "未能确证所设已存。请查彼机后再试。",
       "confirm": {
         "title": "更「{{name}}」上之 Cindy 乎？",
         "description": "将自 {{from}} 更至 {{to}}。更毕此机将重启 Cindy，远连暂断。",
         "busyWarning": "此机尚有行务或暗工。合条件之对话事务将于更新重启后自续，幕后指令与在途生成则止。",
+        "interruptionHint": "重启或致差事中辍，幕后指令与在途生成或止。",
+        "localPermissionHint": "若系统索求准许，须于彼机确认。",
         "linuxPermissionHint": "Linux 受管所装者，或须于彼机键入密令。",
         "windowsPermissionHint": "若装于护目录中，或须于彼机准许权柄。",
         "action": "即刻更新"
@@ -226,14 +246,14 @@
     "agentNetUpgrade": {
       "enableTitle": "于此电脑启 Agent-Net",
       "enableDescription": "「{{name}}」犹用旧制 Device Link，启 Agent-Net 则连线更速而密。",
-      "enableManualDescription": "「{{name}}」犹用旧制 Device Link，请于电脑入「设置 → 远程控制」启 Agent-Net。",
+      "enableManualDescription": "「{{name}}」犹用旧制 Device Link，请于电脑入「规制 → 远程连接」启 Agent-Net。",
       "updateTitle": "新此电脑以启 Agent-Net",
       "updateDescription": "「{{name}}」版本尚旧且犹用旧制 Device Link，请先新该电脑之 Cindy，乃可启 Agent-Net。",
       "openSettings": "于电脑启 Agent-Net 规制",
       "openSettingsShort": "往启",
       "opening": "方启…",
-      "openedOnComputer": "已于「{{name}}」启远程控制之规制。",
-      "openFailed": "未能遥启规制，请于电脑自入「设置 → 远程控制」。",
+      "openedOnComputer": "已于「{{name}}」启远程连接之规制。",
+      "openFailed": "未能遥启规制，请于电脑自入「规制 → 远程连接」。",
       "dismiss": "闭此示"
     }
   },
@@ -294,9 +314,12 @@
         "never": "未尝上线",
         "unknown": "前次上线之时未明",
         "justNow": "方才上线",
-        "minutesAgo": "{{count}} 分前上线",
-        "hoursAgo": "{{count}} 时前上线",
-        "daysAgo": "{{count}} 日前上线",
+        "minutesAgo_one": "{{count}} 分前上线",
+        "minutesAgo_other": "{{count}} 分前上线",
+        "hoursAgo_one": "{{count}} 时前上线",
+        "hoursAgo_other": "{{count}} 时前上线",
+        "daysAgo_one": "{{count}} 日前上线",
+        "daysAgo_other": "{{count}} 日前上线",
         "onDate": "前次上线 {{date}}"
       }
     },
@@ -1059,7 +1082,11 @@
     "mrCount_one": "MR {{count}} 个",
     "prMrCount_one": "PR {{count}} 个",
     "mrCount_other": "MR {{count}} 个",
-    "prMrCount_other": "PR {{count}} 个"
+    "prMrCount_other": "PR {{count}} 个",
+    "pin": "置首",
+    "unpin": "罢置首",
+    "pinned": "已置首",
+    "pinFailed": "同伴置首未能更易"
   },
   "companionProfile": {
     "avatar": "肖像",
@@ -1145,7 +1172,10 @@
       "discord": "Discord"
     },
     "voice": "语音通话",
-    "wallpaper": "壁纸"
+    "wallpaper": "壁纸",
+    "keepLocalProject": "保留本机项目目录与自运",
+    "deleteDescriptionPurge": "删 {{name}} 后，除其同伴之名，断群聊与外道，并尽清本机目录、自运、对话与 worktree。此举不可复原。",
+    "deleteDescriptionKeepProject": "删 {{name}} 后，除其同伴之名，断群聊与外道，然仍留本机目录、卷宗与自运，作常务项目续用。"
   },
   "companionImport": {
     "title": "纳同伴",
@@ -1282,7 +1312,12 @@
     "switchConflict": "{{name}} 之主力机已变，此次未更换",
     "homeOutdated": "主力之机「{{device}}」上之 Cindy 版本较旧，请先更新之，或于彼机更换",
     "homeUnreachable": "今连不上「{{device}}」，彼须在线并打开「允许同账号设备控制本机」",
-    "sendUnreachable": "讯尚未达主力之机「{{device}}」，彼或已离线。可易机续之。"
+    "sendUnreachable": "讯尚未达主力之机「{{device}}」，彼或已离线。可易机续之。",
+    "deleteAction": "删同伴",
+    "deleteTitle": "删「{{name}}」乎？",
+    "deleteConfirm": "删同伴",
+    "deleteDescriptionPurge": "立除 {{name}} 之同伴名并断群聊与外道；原机他日复连时，自于后台尽清本机目录、自运、对话与 worktree。",
+    "deleteDescriptionKeepProject": "立除 {{name}} 之同伴名并断群聊与外道；原机他日复连时，自于后台留其本机目录、卷宗与自运为常务项目。"
   },
   "sessionImport": {
     "entry": "自他器纳入",

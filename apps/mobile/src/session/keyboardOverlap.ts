@@ -1,20 +1,36 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform, type KeyboardMetrics } from 'react-native';
+import { Platform, type KeyboardEvent, type KeyboardMetrics } from 'react-native';
 import { isDockedKeyboard } from '@/auth/loginKeyboardAvoidance';
 
 type Viewport = { width: number; height: number };
 
-export function iosKeyboardOverlap(frame: KeyboardMetrics, viewport: Viewport): number {
-  if (isImplausibleIPhoneKeyboardFrame(frame, viewport)) return fallbackKeyboardHeight(viewport);
-  return isDockedKeyboard({ x: frame.screenX, y: frame.screenY, ...frame }, viewport.width)
+export function isForeignKeyboardEvent(event: KeyboardEvent): boolean {
+  return Platform.OS === 'ios' && (event as { isEventFromThisApp?: boolean }).isEventFromThisApp === false;
+}
+
+export function isOffscreenOrEmptyKeyboardFrame(frame: KeyboardMetrics, viewport: Viewport): boolean {
+  return frame.screenY >= viewport.height - 0.5 || (frame.width <= 0 && frame.height <= 0);
+}
+
+export function iosKeyboardOverlap(frame: KeyboardMetrics, viewport: Viewport, windowOverlap?: number): number {
+  if (isOffscreenOrEmptyKeyboardFrame(frame, viewport)) return 0;
+  if (isImplausibleIPhoneKeyboardFrame(frame, viewport)) {
+    return windowOverlap === undefined ? fallbackKeyboardHeight(viewport)
+      : Math.max(0, Math.min(viewport.height, windowOverlap));
+  }
+  const width = Platform.OS === 'ios' && Platform.isPad
+    ? Math.max(0, Math.min(viewport.width, frame.screenX + frame.width) - Math.max(0, frame.screenX))
+    : frame.width;
+  return isDockedKeyboard({ ...frame, x: frame.screenX, y: frame.screenY, width }, viewport.width)
     && frame.screenY + frame.height >= viewport.height
     ? Math.max(0, Math.min(frame.height, viewport.height - frame.screenY))
     : 0;
 }
 
 export function isImplausibleIPhoneKeyboardFrame(frame: KeyboardMetrics, viewport: Viewport) {
-  return Platform.OS === 'ios' && (Platform as { isPad?: boolean }).isPad !== true
-    && (Math.abs(frame.width - viewport.width) > 1 || frame.screenY + frame.height < viewport.height - 1);
+  if (Platform.OS !== 'ios' || (Platform as { isPad?: boolean }).isPad === true) return false;
+  if (isOffscreenOrEmptyKeyboardFrame(frame, viewport)) return false;
+  return Math.abs(frame.width - viewport.width) > 1 || frame.screenY + frame.height < viewport.height - 1;
 }
 
 const DOCKED_KEYBOARD_HEIGHTS_KEY = 'cindy.mobile.keyboard-docked-height.v2';
@@ -64,7 +80,7 @@ export function loadDockedKeyboardHeights() {
 }
 
 export function rememberDockedKeyboard(frame: KeyboardMetrics, viewport: Viewport) {
-  if (Platform.OS !== 'ios' || frame.height <= 0 || isImplausibleIPhoneKeyboardFrame(frame, viewport)
+  if (Platform.OS !== 'ios' || Platform.isPad || frame.height <= 0 || isImplausibleIPhoneKeyboardFrame(frame, viewport)
     || Math.abs(frame.screenY + frame.height - viewport.height) > 1) return;
   const key = Math.round(viewport.width);
   const value = Math.round(frame.height);

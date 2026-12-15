@@ -31,7 +31,7 @@ test('local move persists the order, checks authorization at mutation, and leave
     createOpts: { agentKind: 'codex', workingDir: '.', model: 'test' }, persistedContent: clientId,
     chatMessage: { clientId, role: 'user', content: clientId },
   });
-  await saveAgentInputQueueSnapshot('task', ['a', 'b'].map(item), false, true);
+  await saveAgentInputQueueSnapshot('task', ['a', 'b', 'c'].map(item), false, true);
   let source = 'manual';
   let afterRead = () => {};
   const queue = createInputQueue({
@@ -46,6 +46,7 @@ test('local move persists the order, checks authorization at mutation, and leave
   const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
   const ctx = testAssemblyContext({
     moveQueuedInput: queue.moveLocal,
+    mergeQueuedInputs: queue.mergeLocal,
     localDbAdmission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false,
       profileHoldGeneration: () => 0, assertWritable() {} },
   });
@@ -58,12 +59,29 @@ test('local move persists the order, checks authorization at mutation, and leave
   await queue.setInteractionLock('task', 'drag', true);
   const receipt = await move('b', { expectedClearBoundaryMs: null }) as { queueInteractionLocks: string[] };
   assert.deepEqual(receipt.queueInteractionLocks, ['drag']);
-  assert.deepEqual(await order(), ['b', 'a']);
+  assert.deepEqual(await order(), ['b', 'a', 'c']);
   await assert.rejects(move('a', { expectedClearBoundaryMs: 2 }), /CLEARED/);
+  const merge = makerInputEditAssembly.bind(ctx)['maker:input:merge'];
+  for (const invalid of [['a', 'a'], ['a', , 'b'], [, 'b']]) {
+    assert.throws(() => merge(['task', invalid], request), /distinct client IDs/);
+  }
+  const previous = await order();
+  await assert.rejects(Promise.resolve(merge(['task', ['b', 'a']], request)), /busy/);
+  assert.deepEqual(await order(), previous);
+  await queue.setInteractionLock('task', 'drag', false);
   source = 'review';
   await assert.rejects(move('a'), /UNSUPPORTED_CAPABILITY/);
   source = 'manual';
   afterRead = () => { authorized = false; };
   await assert.rejects(move('a'), /authorization changed/);
-  assert.deepEqual(await order(), ['b', 'a']);
+  assert.deepEqual(await order(), ['b', 'a', 'c']);
+  authorized = true;
+  afterRead = () => {};
+  for (const invalid of [['b', 'c'], ['a', 'b']]) {
+    await assert.rejects(Promise.resolve(merge(['task', invalid], request)), /cannot be merged/);
+  }
+  assert.deepEqual(await order(), ['b', 'a', 'c']);
+  const merged = await merge(['task', ['b', 'a']], request) as { pendingQueue: AgentInputQueuedMessage[] };
+  assert.deepEqual(merged.pendingQueue.map(item => [item.clientId, item.text]), [['b', 'b\n\na'], ['c', 'c']]);
+  assert.deepEqual(await order(), ['b', 'c']);
 });

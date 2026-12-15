@@ -138,6 +138,9 @@ export function mobileAgentNetPeerRoute(peer: string, mode?: 'passive') {
 export function mobileAgentNetRelayStalled(peer: string): void {
   if (!isScopedPeer(peer)) live()?.relayStalled(peer);
 }
+export function mobileAgentNetDirectStalled(peer: string): void {
+  if (!isScopedPeer(peer)) live()?.directStalled(peer);
+}
 export function mobileAgentNetPeerConnectedAt(peer: string): number | null { return peerConnectedAt.get(peer) ?? null; }
 export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: boolean }): void {
   if (options?.routeChanged) {
@@ -148,7 +151,17 @@ export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: bo
   resetMobileAgentNetMediaRoutes();
   currentMobileAgentNetIdentity()?.api.resetMediaRoutes();
   const socket = live();
-  if (options?.routeChanged) socket?.replaceRelayConnection(); else socket?.networkChanged();
+  if (options?.routeChanged) socket?.replaceRelayConnection();
+  else socket?.networkChanged({ resetWebRtcBackoff: false });
+}
+export function resetMobileAgentNetAfterSuspend(): void {
+  mobileWebRtc?.suspend();
+  rememberedDirect.clear();
+  lastKnownLocalIp = null;
+  peerConnectedAt.clear();
+  resetMobileAgentNetMediaRoutes();
+  currentMobileAgentNetIdentity()?.api.resetMediaRoutes();
+  live()?.resetSessionsAfterSuspend();
 }
 
 let deviceListReader: (() => Promise<readonly string[] | null>) | null = null;

@@ -170,11 +170,13 @@ export function RemoteMediaPlayerWebView({
             code: event.nativeEvent.code, domain: event.nativeEvent.domain,
             description: sanitizeDiagnosticText(String(event.nativeEvent.description ?? '')),
           });
-          if (kind === 'audio') onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
+          onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
         }}
         onContentProcessDidTerminate={() => {
           logPlayerFailure('media player process terminated', {});
-          if (externalAudioControls) onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
+          if (externalAudioControls || kind === 'video') {
+            onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
+          }
         }}
         onRenderProcessGone={() => {
           logPlayerFailure('media player process terminated', {});

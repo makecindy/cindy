@@ -182,6 +182,17 @@ it('never delivers a result produced after the account changed', async () => {
   await expect(call('profile.get')).rejects.toBeInstanceOf(RemoteResourceRegistryError);
 });
 
+it('reports ready invitation progress independently of the missing main task through profile.get', async () => {
+  const { call, deps } = setup({ deps: {
+    readProfile: async () => ({ ...rawProfile, invitation: { stage: 'ready' }, canonicalSessionId: undefined, sessions: [] }),
+  } });
+  const result = await call('profile.get');
+  expect(result).toMatchObject({ ok: true, value: { profile: { invitation: { stage: 'ready' }, sessions: [] } } });
+  if (result.ok) expect(result.value.profile.canonicalSessionId).toBeUndefined();
+  expect(deps.retryInvitation).not.toHaveBeenCalled();
+  expect(deps.updateProfile).not.toHaveBeenCalled();
+});
+
 it('projects the profile without the Home path, previews, runtime snapshots or hidden lanes', () => {
   const projected = projectBotSettingsProfile(rawProfile) as { sessions: Array<{ id: string }> };
   expect(projected).not.toHaveProperty('homeDir');

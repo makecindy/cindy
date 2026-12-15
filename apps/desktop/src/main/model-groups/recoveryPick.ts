@@ -46,6 +46,7 @@ export function pickRecoveryCandidate(
     context?: ModelGroupResolveRequest['context'];
     coolingRoutes?: readonly string[];
     manual?: boolean;
+    preferBuiltIn?: boolean;
   },
 ): ModelGroupPick | null {
   const { now, lastPickedKey, current, context } = options;
@@ -53,12 +54,13 @@ export function pickRecoveryCandidate(
     key.startsWith('claude-code\u0000') ? key.replace('claude-code', 'cc') : key));
   const recoveryPriority = (candidate: ModelGroupCandidate) => {
     const location = (candidate.agentDeviceId || undefined) === (current.agentDeviceId || undefined) ? 0 : 1;
-    const engine = !options.manual && !isSameEngine(candidate, current) ? 2 : 0;
+    const preferredEngine = options.preferBuiltIn ? candidate.agentKind !== 'acp' : isSameEngine(candidate, current);
+    const engine = !options.manual && !preferredEngine ? 2 : 0;
     const cooldown = cooling.size && cooling.has(modelGroupCandidateKey(candidate)) ? 4 : 0;
     return cooldown + engine + location;
   };
   let eligible = route.candidates.flatMap((candidate, index) =>
-    modelGroupCandidateHasQuota(candidate, facts[index], now) ? [index] : []);
+    modelGroupCandidateHasQuota(candidate, facts[index], now, route) ? [index] : []);
   if (!eligible.length) return null;
   const prefer = (predicate: (index: number) => boolean) => {
     const preferred = eligible.filter(predicate);
@@ -79,5 +81,8 @@ export function pickRecoveryCandidate(
     context,
     recoveryPriority,
   });
-  return picked.index !== null && !('limitedUntilMs' in picked.trace[picked.index]) ? picked : null;
+  return picked.index !== null
+    && !('limitedUntilMs' in picked.trace[picked.index])
+    && picked.trace[picked.index].why !== 'belowReserve'
+    ? picked : null;
 }

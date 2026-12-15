@@ -15,7 +15,6 @@
     "removeFailed": "Retirer la pièce jointe en échec {{name}}",
     "cancelUpload": "Annuler l'envoi de {{name}}",
     "uploadFailed": "{{name}} · Échec de l'envoi",
-    "uploadInProgressHint": "Envoi en cours. Quitter cette conversation, changer d'application ou verrouiller l'écran interrompra l'envoi.",
     "collapsedBadge": "{{count}} pièces jointes, touchez pour développer",
     "imageNotAnnotatable": "Cette image ne peut pas être annotée ni transférée.",
     "downloadOriginalFailed": "Impossible de télécharger l'image d'origine. Réessayez plus tard (HTTP {{status}}).",

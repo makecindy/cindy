@@ -1,16 +1,30 @@
 import { PROVIDER_SHARE_AUTHORITY_GRACE_MS } from '@cindy/device-link';
 
+import { getPowerSleepTime } from '../sleepAware.js';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 
-export interface ProviderListConfirmed { wall: number; mono: number; expired?: true }
+export interface ProviderListTime { wall: number; mono: number; suspendedMs?: number }
+export interface ProviderListConfirmed extends ProviderListTime { expired?: true }
+
+export function providerListTime(received = false): ProviderListTime {
+  const wall = Date.now(), mono = performance.now();
+  return received && process.platform === 'darwin'
+    ? { wall, mono, suspendedMs: getPowerSleepTime(mono).suspendedMs } : { wall, mono };
+}
+
+export function providerListElapsed(start: ProviderListTime, end: ProviderListTime): number {
+  const suspended = start.suspendedMs !== undefined && end.suspendedMs !== undefined
+    ? Math.max(0, end.suspendedMs - start.suspendedMs) : 0;
+  return Math.max(0, end.wall - start.wall - suspended, end.mono - start.mono - suspended);
+}
 
 export function remainingAuthorityGraceMs(
   confirmed: ProviderListConfirmed | undefined,
-  at?: { wall: number; mono: number },
+  at?: ProviderListTime,
 ): number {
   if (!confirmed || confirmed.expired) return 0;
   const remaining = Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
-    - Math.max(0, (at?.wall ?? Date.now()) - confirmed.wall, (at?.mono ?? performance.now()) - confirmed.mono));
+    - providerListElapsed(confirmed, at ?? providerListTime(confirmed.suspendedMs !== undefined)));
   if (remaining === 0) confirmed.expired = true;
   return remaining;
 }
@@ -22,6 +36,18 @@ export function isTransientProviderListFailure(error: unknown): boolean {
   return error instanceof TypeError || row?.name === 'TimeoutError' || row?.name === 'AbortError'
     || row?.message === 'AGENT_NET_DIRECTORY_DEADLINE' || row?.code === 'NETWORK_ERROR' || row?.code === 'RATE_LIMITED'
     || status === 0 || status === 408 || status === 429 || status !== undefined && status >= 500 && status < 600;
+}
+
+export function providerListConfirmationAfterFailure(
+  confirmed: ProviderListConfirmed | undefined,
+  error: unknown,
+): ProviderListConfirmed | undefined {
+  if (!confirmed || !isTransientProviderListFailure(error)) return undefined;
+  if (confirmed.suspendedMs === undefined) return confirmed;
+  const row = error as { status?: number; statusCode?: number; httpStatus?: number; code?: string } | undefined;
+  const status = row?.statusCode ?? row?.status ?? row?.httpStatus;
+  if (row?.code !== 'RATE_LIMITED' && (status === undefined || status === 0)) return confirmed;
+  return { ...confirmed, suspendedMs: undefined };
 }
 
 export const PROVIDER_SHARE_ACTIONABLE_CODES: Readonly<Record<string, IpcErrorCode>> = {

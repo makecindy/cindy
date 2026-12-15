@@ -1,4 +1,5 @@
 import { useNavigation } from 'expo-router';
+import { NativePreviewModal } from './NativePreviewModal';
 import { Image } from 'expo-image';
 import { memo, useCallback,
   useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -42,12 +43,12 @@ import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
 import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
 import { NativeVideoPlayer } from '@/session/NativeVideoPlayer';
 import { VideoDownloadButton } from '@/session/VideoDownloadButton';
+import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import {
   PreviewHeader,
   PreviewFooter,
   PreviewIconButton,
   PREVIEW_FOOTER_ROW_HEIGHT,
-  PREVIEW_HEADER_HEIGHT,
 } from "./PreviewChrome";
 import { previewSourceName } from "@cindy/maker-shared/attachment-preview";
 import { useTheme, useThemedStyles, type ThemeColors } from "@/theme";
@@ -171,9 +172,9 @@ export const ImageLightbox = memo(function ImageLightbox({
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { width, height } = useWindowDimensions();
-  const insets = useSafeAreaInsets();
-  const chromeTop = insets.top + PREVIEW_HEADER_HEIGHT;
-  const chromeBottom = insets.bottom + PREVIEW_FOOTER_ROW_HEIGHT;
+  const chrome = usePreviewChromeFrame();
+  const chromeTop = chrome.documentContentTop;
+  const chromeBottom = chrome.bottom + PREVIEW_FOOTER_ROW_HEIGHT;
   const [zoomCommand, setZoomCommand] = useState<{
     id: number;
     action: "fit" | "actual";
@@ -708,7 +709,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   }, [navigation]);
 
   return (
-    <Modal
+    <NativePreviewModal
       animationType="fade"
       onRequestClose={handleRequestClose}
       statusBarTranslucent
@@ -979,7 +980,7 @@ export const ImageLightbox = memo(function ImageLightbox({
         </PreviewFooter>
         ) : null}
       </GestureHandlerRootView>
-    </Modal>
+    </NativePreviewModal>
   );
 });
 

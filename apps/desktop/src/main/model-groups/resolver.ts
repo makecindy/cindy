@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { classifyVisionCapability, isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { labelHasModelScope, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import {
+  hasResolvedPluginWindowModels,
+  labelHasModelScope,
+  pluginWindowScopeAppliesToModel,
+  scopedLabelAppliesToModel,
+} from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js';
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
@@ -35,12 +40,14 @@ import {
   formatPluginEngineAccountLabel,
   formatProviderAccountLabel,
 } from '../../shared/subscriptionProviderName.js';
-import { isPayAsYouGoRoute, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
+import { isPayAsYouGoRoute, isSameAccountRemoteOpenAiSubscription, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
+import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import { applyRouteWeightStep, type RouteWeightStep } from '../provider-group/scheduler.js';
 import { autoUsageSourceKey, type AutoUsageProfileSnapshot } from './autoUsageProfile.js';
 import {
+  candidateReservePercent,
   pickModelGroupCandidate,
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
@@ -78,6 +85,7 @@ export interface ModelGroupPoolQuotaFact {
   windows: readonly ModelGroupTraceQuota[] | null;
   inner?: ModelGroupInnerQuota | null;
   payAsYouGo?: boolean;
+  credits?: true;
 }
 
 export interface ModelGroupLocalSubscriptionQuota {
@@ -111,6 +119,7 @@ export interface ModelGroupResolverDeps {
       model: string;
       modelName: string;
       agentKind: ModelGroupCandidate['agentKind'];
+      reservePercent?: number;
     },
     now: number,
     quota?: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
@@ -132,8 +141,9 @@ export interface ModelGroupResolverDeps {
     now: number,
     quota: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
     model: string,
+    reservePercent?: number,
   ): ModelGroupLocalSubscriptionQuota | null | Promise<ModelGroupLocalSubscriptionQuota | null>;
-  innerQuota?(source: { providerId: string; model: string; agentKind: ModelGroupCandidate['agentKind'] }): Promise<ModelGroupInnerQuota | null>;
+  innerQuota?(source: { providerId: string; model: string; agentKind: ModelGroupCandidate['agentKind']; reservePercent?: number }): Promise<ModelGroupInnerQuota | null>;
   locations?(): Promise<{ locations: readonly { agentDeviceId: string }[] }>;
   remoteViews?(agentDeviceId: string): Promise<{ views: ProviderView[]; stale: boolean }>;
   remoteWaitMs?: number;
@@ -196,10 +206,10 @@ function remoteListedPrice(view: ProviderView | undefined, model: CatalogModel |
   return model.currency === 'CNY' ? output / usdToCnyRate() : output;
 }
 
-export function scopedWindowApplies(scopedTo: string, modelId: string, modelName: string): boolean {
+export function scopedWindowApplies(scopedTo: string, modelId: string, modelName: string, scopeId?: string): boolean {
   const family = claudeModelFamily(modelId) ?? claudeModelFamily(modelName);
-  if (family) return scopedWindowBelongsToFamily({ modelId: null, modelDisplayName: scopedTo } as Parameters<typeof scopedWindowBelongsToFamily>[0], family);
-  return modelName.toLowerCase().includes(scopedTo.toLowerCase());
+  if (family) return scopedWindowBelongsToFamily({ modelId: scopeId, modelDisplayName: scopedTo } as Parameters<typeof scopedWindowBelongsToFamily>[0], family);
+  return Boolean(scopedTo) && modelName.toLowerCase().includes(scopedTo.toLowerCase());
 }
 
 export function filterAcpQuotaWindowsForModel(
@@ -209,10 +219,11 @@ export function filterAcpQuotaWindowsForModel(
 ): ModelGroupTraceQuota[] {
   const modelRef = { id: source.model, displayName: source.modelName };
   const legacyAntigravity = isAntigravityProviderId(source.providerId, source.sourceName);
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(windows);
   return windows
     .filter(window => {
       if (window.resetAtMs !== null && window.resetAtMs <= now) return false;
-      if (window.models !== undefined) return window.models.includes(source.model);
+      if (window.models !== undefined) return pluginWindowScopeAppliesToModel(window, modelRef, hasResolvedModelScopes);
       return !legacyAntigravity || !labelHasModelScope(window.label)
         || scopedLabelAppliesToModel(window.label, modelRef);
     })
@@ -348,6 +359,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     passiveQuota = false,
     continuingSourceKey?: string,
     freshQuota = false,
+    boundQuotaSource?: ModelGroupCandidateFactsOptions['boundQuotaSource'],
   ) {
     const now = deps.now();
     const agents = deps.agents();
@@ -471,13 +483,19 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const baseEligible = !candidate.off && remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed;
+        const baseEligible = (!candidate.off || modelGroupCandidateKey(candidate) === continuingSourceKey)
+          && remoteAllowed
+          && !(context?.scheduled && isDisallowedPluginEngineDeviceId(agentDeviceId))
+          && !sshHostId
+          && locationAllowed
+          && engineAvailable
+          && modelAllowed;
         const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);
         const buildFact = (probeAvailable: boolean): ModelGroupCandidateFacts => {
           const poolFact = baseEligible && !candidate.accountId && deps.poolQuota
-            ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, sourceName: baseSourceName, model: candidate.model, modelName, agentKind: 'acp' }, now, quota)
+            ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, sourceName: baseSourceName, model: candidate.model, modelName, agentKind: 'acp', reservePercent: candidateReservePercent(route, candidate) }, now, quota)
             : null;
           const available = baseEligible && (poolFact?.available ?? true)
             && (probeAvailable || (!agentDeviceId && poolFact?.inner?.limited === true));
@@ -534,21 +552,26 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         && view?.subscriptionPoolAlias === true && modelGroupCandidateKey(candidate) !== continuingSourceKey;
       const model = view?.models[agent]?.find((item) => item.id === candidate.model);
       const modelName = model?.name ?? candidate.model;
-      const accountFact = !agentDeviceId && candidate.accountId && deps.localAccount
-        ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, agent)
+      const quotaAccountId = candidate.accountId ?? (boundQuotaSource?.key === modelGroupCandidateKey(candidate)
+        ? boundQuotaSource.accountId : undefined);
+      const accountFact = !agentDeviceId && quotaAccountId && deps.localAccount
+        ? deps.localAccount(candidate.providerId, quotaAccountId, candidate.model, agent)
         : null;
-      const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId))
+      const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, quotaAccountId))
         ?.filter((window) => (!window.plan || (window.agent === agent && view && routingPlanReaders[window.plan](view, agent)))
           && (!window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName)))
         .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
       const wantedFast = route.parent || route.strategy === 'expiring' || candidate.via?.strategy === 'expiring'
         ? context?.fastMode : undefined;
       const exact = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false as const };
-      const inner = remoteAllowed && !mergedAlias && !agentDeviceId && !sshHostId && !candidate.accountId && !route.parent && deps.innerQuota
-        ? await deps.innerQuota({ providerId: candidate.providerId, model: candidate.model, agentKind: candidate.agentKind }).catch(() => null)
+      const reservePercent = candidateReservePercent(route, candidate);
+      const inner = remoteAllowed && !mergedAlias && !agentDeviceId && !sshHostId && !quotaAccountId && !route.parent && deps.innerQuota
+        ? await deps.innerQuota({ providerId: candidate.providerId, model: candidate.model, agentKind: candidate.agentKind,
+            ...(reservePercent > 0 ? { reservePercent } : {}),
+          }).catch(() => null)
         : null;
-      const poolFact = !inner?.providerGroupMemberAvailable && !sshHostId && !candidate.accountId && deps.poolQuota
-        ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, model: candidate.model, modelName, agentKind: candidate.agentKind }, now, quota)
+      const poolFact = !inner?.providerGroupMemberAvailable && !sshHostId && !quotaAccountId && deps.poolQuota
+        ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, model: candidate.model, modelName, agentKind: candidate.agentKind, reservePercent }, now, quota)
         : null;
       const effectiveInner = inner
         ? (inner.limited && inner.limitedUntilMs == null && poolFact?.inner?.limitedUntilMs != null
@@ -587,9 +610,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
         : running;
       const subscriptionQuota = structurallyAvailable && view && !payAsYouGo && !agentDeviceId && !sshHostId
-        ? await deps.localSubscriptionQuota?.(view, candidate.accountId, now, quota, candidate.model)
+        ? await deps.localSubscriptionQuota?.(view, quotaAccountId, now, quota, candidate.model, reservePercent)
         : null;
       const available = structurallyAvailable && subscriptionQuota?.available !== false;
+      const ownRemoteSubscription = isSameAccountRemoteOpenAiSubscription(agentDeviceId, view);
+      const credits = !payAsYouGo && (ownRemoteSubscription
+        ? (view?.subscriptionAccountKeys?.length ?? 0) < 2 && poolFact?.credits === true
+        : !agentDeviceId && !sshHostId && (subscriptionQuota?.credits === true || accountFact?.credits === true));
       const effectiveWindows = subscriptionQuota?.windows ?? (poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null));
       return {
         available,
@@ -611,11 +638,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         sourceName,
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
+        ...(ownRemoteSubscription ? { excludeLimitedFallback: true as const } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
-        ...(!payAsYouGo && !agentDeviceId && !sshHostId
-          && (subscriptionQuota?.credits === true || accountFact?.credits === true)
-          ? { credits: true as const }
-          : {}),
+        ...(credits ? { credits: true as const } : {}),
         ...(subscriptionQuota?.soleAccount || (accountFact?.soleAccount && (view?.subscriptionAccountKeys?.length ?? 0) < 2)
           ? { soleSubscriptionAccount: true as const }
           : {}),
@@ -897,6 +922,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       false,
       options?.continuingSourceKey,
       options?.freshQuota === true,
+      options?.boundQuotaSource,
     );
     const needsImage = context?.hasImages === true && (route.strategy === 'expiring' || !!route.exceptions?.some((item) => item.when.type === 'image'));
     const continuingIdx = options?.continuingSourceKey

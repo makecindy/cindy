@@ -286,6 +286,10 @@ export function isHookSchedulerOrigin(origin: unknown): boolean {
   );
 }
 
+export function isRealAutomationOrigin(origin: unknown): boolean {
+  return asRecord(origin)?.kind === 'scheduler' && !isHookSchedulerOrigin(origin);
+}
+
 export function readMessageSourceDevice(meta: unknown): MessageSourceDevice | undefined {
   const raw = asRecord(asRecord(meta)?.sourceDevice);
   if (!raw) return undefined;
@@ -473,7 +477,7 @@ export function messageSourceIdEntries(meta: unknown): MessageSourceIdEntry[] {
     const sessionId = readString(origin, 'senderSessionId');
     return sessionId ? [{ kind: 'session', id: sessionId }] : [];
   }
-  if (origin?.kind === 'scheduler' && !isHookSchedulerOrigin(origin)) {
+  if (origin && isRealAutomationOrigin(origin)) {
     const scheduleId = readString(origin, 'scheduleId');
     return scheduleId ? [{ kind: 'automation', id: scheduleId }] : [];
   }
