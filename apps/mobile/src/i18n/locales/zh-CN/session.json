@@ -640,6 +640,8 @@
     "copyLinkAction": "复制任务链接",
     "unpin": "取消置顶",
     "pin": "置顶",
+    "markAsUnread": "标记为未读",
+    "markUnreadUnsupported": "请更新所连接电脑上的 Cindy 后再标记为未读。",
     "restore": "取消归档",
     "archive": "归档",
     "deleteAction": "删除任务",

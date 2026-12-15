@@ -704,6 +704,7 @@ import { snapshotSessionBackgroundTasks } from './sessionBackgroundTasksSnapshot
 import { registerAtContextListIpc } from './atContextListIpc.js';
 import { listAtResourceProjectRoots } from './atResourceProjectRoots.js';
 import { readAtContextUsage, scanAtResourceCatalog, withManagedWorktreeAtResourceRoots } from './atResourcesCore.js';
+import { withAtResourceRequest } from './atResourceRequests.js';
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
 import * as cindyChatAttachments from '../cindy-media/chatAttachments.js';
 import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
@@ -8601,6 +8602,7 @@ export interface RegisterMakerIpcOptions {
   builtinApiKeyDeps: BuiltinApiKeyBridgeDeps;
   onAnySessionTurnKeepaliveChange?: (isRunning: boolean) => void;
   refreshXdGatewayModels(): Promise<void>;
+  requestByokPickerRefresh(): void;
   waitForAccountProviderModelsReady(): Promise<void>;
   onProviderModelAutoRefreshConfigured(): void;
 }
@@ -9771,6 +9773,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     refreshBuiltinModels: refreshProviderModelsManually,
     requestModelsAutoRefresh: requestProviderModelAutoRefresh,
+    requestByokPickerRefresh: () => options.requestByokPickerRefresh(),
     scanLocalCli: () => scanLocalCliAuth(createLocalCliScanDeps()),
     setModelsDisabled: (providerId, modelIds, disabled) =>
       setModelsDisabled(providerId, modelIds, disabled),
@@ -10524,7 +10527,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   ipcMain.handle(
     MAKER_INVOKE.SCAN_AT_RESOURCES,
-    (event, kind: unknown, params: unknown) => {
+    (event, kind: unknown, params: unknown, source?: unknown) => {
       const remote = isDeviceLinkInvoke();
       if (!remote) assertTrustedAppRendererEvent(event);
       const owner = captureDataOwnerBroadcastScope();
@@ -10549,9 +10552,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           },
         })
         : listAtResourceProjectRoots;
-      return scanAtResourceCatalog(kind, params, registeredRoots, check,
+      return withAtResourceRequest(remote ? undefined : event.sender, source, signal => scanAtResourceCatalog(kind, params, registeredRoots, check,
         remote ? undefined : (root, assertCurrent) => prepareAtResourceSkillLinks(JSON.stringify(owner), root, assertCurrent,
-          warning => log.warn('shared project skill link warning', { warning })));
+          warning => log.warn('shared project skill link warning', { warning })), undefined, signal));
     },
   );
 

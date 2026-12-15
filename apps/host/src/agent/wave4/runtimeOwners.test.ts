@@ -44,7 +44,14 @@ import { configureGhostSnapshotProcess } from '../../../../desktop/src/main/cind
 import { createHostGhostManager } from '../../plugins-installed.js';
 import { createSnapshotProcess } from '../../snapshot-process.mjs';
 import { createHostPluginRuntime } from '../../plugins/runtime.js';
-import { batchTwoSources, batchOneSources, batchAccount, createSessionControlAdmission } from '../../assembly/wiring/services.js';
+import { createHostAuxiliaryModelChain } from '../auxiliary-model-chain.js';
+import type { OneShotOptions } from '@cindy/maker-core';
+import { geminiAdapter } from '../../../../desktop/src/main/session-import/sources/gemini.js';
+import { Scheduler } from '@cindy/maker-scheduler';
+import { DrizzleScheduleStorage } from '../../../../desktop/src/main/scheduler-host/storage.js';
+import { assertScheduleWriteAdmitted, guardDrizzleWriteSession, noteScheduleMutationAccepted } from '../scheduler-call-context.js';
+import { createMaintenanceServices } from '../../assembly/maintenance-services.js';
+import { batchThreeSources, batchTwoSources, batchOneSources, batchAccount, createSessionControlAdmission } from '../../assembly/wiring/services.js';
 import { announceHostWindowKey } from '../../../../desktop/src/main/host-delegation.js';
 import { createHostIpcProxy } from '../../../../desktop/src/main/host-ipc-proxy.js';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../../../../desktop/src/main/hostWindowRoleCore.js';
@@ -1459,4 +1466,243 @@ test('batch two enforces partial record effects gating and protects core current
   assert.ok(busyChecks > 0);
   assert.notEqual(outcome, 'updated');
   assert.equal(f.db.prepare("SELECT status FROM sessions WHERE id='busy-s'").pluck().get(), 'active');
+});
+
+const thirdOperations = {
+  maintenance: ['maker:memory:tidy-set-cadence', 'maker:memory:tidy-status', 'worktree:get-auto-cleanup-policy',
+    'worktree:set-auto-cleanup-policy', 'maker:turn-change-set:apply'],
+  records: ['cancel', 'relocate', 'scan', 'start', 'status'].map(name => 'local-db:session-import:' + name),
+  chatRooms: [
+    ...['continue', 'create', 'delete', 'plan-continue', 'plan-dismiss', 'plan-edit', 'plan-retry', 'plan-start',
+      'set-members', 'stop', 'update'].map(name => 'maker:bot-group:' + name),
+    ...['listThreads', 'previewInvite', 'reactors', 'readers', 'thread', 'followThread', 'reply', 'shareToMain']
+      .map(name => 'maker:chat-server:' + name),
+  ],
+  plugins: ['plugin-publisher:start-installed', 'plugin-publisher:resolve-confirm',
+    ...['prepare', 'submit', 'cancel-review', 'detail', 'list', 'mark-review-read', 'releases', 'review-updates', 'submission', 'discard']
+      .map(name => 'plugin-contributions:' + name)],
+  cloudSsh: ['maker:remote-ssh:cc-mgr-dismiss-pending-upgrade'],
+  sessionTools: ['maker:help:ask', 'maker:issues:list-mine', 'worktree:checkout', 'worktree:sync-branch',
+    ...['pending-imports', 'reconcile', 'remove-schedule', 'upsert-schedule'].map(name => 'maker:project-automation:' + name)],
+};
+
+async function thirdFixture(t: TestContext) {
+  const f = await connected(t);
+  const stamp = () => f.state.generation;
+  const refusal = () => f.state.held ? 'held' : null;
+  const hold = () => { f.state.held = true; f.state.generation++; };
+  let scheduler: Scheduler | null = null;
+  const getScheduler = () => scheduler;
+  const deny = (): never => assert.fail('unexpected external service');
+  const maintenance = createMaintenanceServices({
+    current: () => f.lease, assertWritable: () => f.lease.assertCurrent(), holdGeneration: stamp,
+    scheduler: { getSchedulerIfInitialized: getScheduler, createFromTemplate: deny },
+    receiver: () => null, provisioning: () => null,
+  });
+  const services = Object.assign(f.services, {
+    inputQueue: { profileHoldGeneration: stamp, profileHoldReason: refusal, isTurnRunning: () => false,
+      isTurnRecovering: () => false, hasPendingQueuedWork: () => false },
+    captureMaintenance: maintenance.capture, hostWriteRefusal: refusal, currentGateway: () => null,
+    serverApi: async (route: string, options: { beforeHop(): void; beforeDispatch?(): void }) => {
+      options.beforeHop();
+      options.beforeDispatch?.();
+      f.calls.push(route);
+      if (route === '/v1/me') return { actor: { id: self } };
+      if (route === '/v1/actors') return [];
+      if (route === '/v1/invite-links/preview') return { groupId: room, name: 'Group', inviterName: 'Ann',
+        expiresAt: null, reusable: true, joined: false };
+      return deny();
+    },
+  });
+  const self = randomUUID(), room = randomUUID();
+  const connection = new AbortController();
+  const signal = connection.signal;
+  type Entry = NonNullable<ReturnType<NonNullable<Wave4OwnerSources['third']>['groupEntry']>>;
+  const entry: Entry = {
+    captureConnectionLifetime: () => ({ identity: signal, signal, assertCurrent: () => signal.throwIfAborted() }),
+    nativeGroupCommands(grant) {
+      return { assertReceipt: grant.checkReceipt, hasReceipt: () => true, async stopRound(id: unknown) {
+        grant.check();
+        assert.equal(id, room);
+        f.calls.push('stop');
+        f.state.afterCommit();
+        return { ok: true };
+      } } as ReturnType<Entry['nativeGroupCommands']>;
+    },
+  };
+  await writeFile(path.join(f.root, 'endpoint.global.json'), JSON.stringify({
+    authApiBaseUrl: 'https://auth.invalid', chatApiBaseUrl: 'https://chat.invalid', pluginApiBaseUrl: 'https://plugins.invalid',
+  }));
+  const third = batchThreeSources(services, {
+    current: () => f.state.current, layout: { ...hostRuntimeLayout(), configDir: f.root }, plugins: () => null,
+    groupEntry: () => entry, market: { catalog: deny }, refresh: deny, invalidate: deny, sessionCreated: deny,
+    background: () => false, getScheduler, codexAuthInjection: () => null,
+    idleMaintenance: () => ({ rescan() { f.calls.push('rescan'); f.state.afterCommit(); } }),
+  });
+  f.input.third = third;
+  await f.start();
+  const page = f.page('original');
+  const other = f.page('second', 'secondary');
+  let revision = 0;
+  f.owners.registerSessionWindow(page.captureWave4().scope.registration, {
+    role: 'main', send: deny,
+    captureRoom(ctx, id) {
+      assert.equal(ctx.callerDocument, 'original');
+      assert.ok(id === undefined || id === room);
+      const before = revision;
+      const check = () => assert.equal(revision, before, 'grant retired');
+      return { revision: String(before), assertGrantCurrent: check, authority: {
+        principal: 'fixture', requestId: randomUUID(), receiptLifetime: signal, assertReadable: check, assertWritable: check,
+      } };
+    },
+  });
+  async function startScheduler() {
+    const client = getCurrentDbClientSnapshot()!.client;
+    const storage = new DrizzleScheduleStorage(() => guardDrizzleWriteSession(client.drizzle, assertScheduleWriteAdmitted),
+      deny, undefined, assertScheduleWriteAdmitted);
+    scheduler = new Scheduler({ storage, runner: { fire: deny },
+      assertMutationAdmitted: assertScheduleWriteAdmitted, noteMutationCommitted: noteScheduleMutationAccepted });
+    await scheduler.start();
+    f.t.after(async () => { await f.owners.retire(); await scheduler?.stop(); });
+  }
+  return { ...f, page, other, third, room, connection, hold, revokeRoom: () => revision++, startScheduler };
+}
+
+test('batch three binds fifty internal operations to their own areas and refuses stale calls', async t => {
+  const f = await thirdFixture(t);
+  const names = Object.values(thirdOperations).flat();
+  assert.equal(new Set(names).size, 50);
+  const bound = [];
+  for (const area of Object.keys(thirdOperations) as Array<keyof typeof thirdOperations>) {
+    const capture = f.page.captureWave4();
+    for (const name of thirdOperations[area]) {
+      const fn = capture.operation(area, name);
+      assert.ok(fn, name);
+      assert.ok(!capture.operation(area === 'plugins' ? 'records' : 'plugins', name));
+      bound.push(fn);
+    }
+  }
+  f.hold();
+  f.state.held = false;
+  for (const fn of bound) await assert.rejects(fn({}), /Original Host runtime unavailable/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('batch three persists one cleanup policy, delivers across hold and rejects revoked windows', async t => {
+  const f = await thirdFixture(t);
+  const update = () => f.page.captureWave4().operation('maintenance', 'worktree:set-auto-cleanup-policy')!;
+  f.state.afterCommit = f.hold;
+  assert.partialDeepStrictEqual(await update()({ idleDays: 7 }), { idleDays: 7 });
+  const receipt = f.page.reply();
+  assert.equal(receipt(), true);
+  await assert.rejects(update()({ idleDays: 30 }));
+  f.state.held = false;
+  const read = () => f.other.captureWave4().operation('maintenance', 'worktree:get-auto-cleanup-policy')!;
+  assert.partialDeepStrictEqual(await read()(undefined), { idleDays: 7 });
+  assert.deepEqual(f.calls, ['rescan']);
+  f.page.navigate();
+  assert.equal(receipt(), false);
+  const cadence = f.other.captureWave4().operation('maintenance', 'maker:memory:tidy-set-cadence')!;
+  assert.partialDeepStrictEqual(await cadence('monthly'), { cadence: 'monthly' });
+  const deliver = f.other.reply();
+  assert.equal(deliver(), true);
+  await f.release();
+  assert.equal(deliver(), false);
+});
+
+test('batch three reads imports and pending automations only under the original database and scheduler', async t => {
+  const f = await thirdFixture(t);
+  const read = () => f.page.captureWave4().operation('records', 'local-db:session-import:status')!;
+  assert.ok(await read()(undefined) == null);
+  await f.startScheduler();
+  const pending = () => f.other.captureWave4().operation('sessionTools', 'maker:project-automation:pending-imports')!;
+  assert.deepEqual(await pending()(undefined), []);
+  const stale = read();
+  const scan = pending();
+  f.other.disconnect();
+  await assert.rejects(scan(undefined));
+  commitVolatileAppSession('cloud', 'other', true);
+  await assert.rejects(stale(undefined));
+  assert.equal(f.page.valid(), false);
+});
+
+test('batch three checks the room on the original connection and keeps a committed stop receipt across hold', async t => {
+  const f = await thirdFixture(t);
+  const preview = 'maker:chat-server:previewInvite';
+  const body = { link: 'T'.repeat(43) };
+  await assert.rejects(f.other.captureWave4().operation('chatRooms', preview)!(body));
+  assert.deepEqual(f.calls, []);
+  const read = () => f.page.captureWave4().operation('chatRooms', preview)!(body);
+  assert.partialDeepStrictEqual(await read(), { ok: true, name: 'Group', groupId: f.room });
+  const deliver = f.page.reply();
+  assert.equal(deliver(), true);
+  f.revokeRoom();
+  assert.equal(deliver(), false);
+  f.state.afterCommit = f.hold;
+  const stop = f.page.captureWave4().operation('chatRooms', 'maker:bot-group:stop')!;
+  assert.partialDeepStrictEqual(await stop(f.room), { ok: true });
+  const receipt = f.page.reply();
+  assert.equal(receipt(), true);
+  f.connection.abort();
+  assert.equal(receipt(), false);
+  assert.deepEqual(f.calls, ['/v1/me', '/v1/actors', '/v1/invite-links/preview', 'stop']);
+});
+
+test('batch three isolates publisher confirmations and drains the original connection before another startup', async t => {
+  const f = await thirdFixture(t);
+  const key = 'plugin-publisher:resolve-confirm';
+  const answer = { requestId: randomUUID(), confirmed: true };
+  await assert.rejects(f.other.captureWave4().operation('plugins', key)!(answer));
+  assert.deepEqual(await f.page.captureWave4().operation('plugins', key)!(answer), { handled: false });
+  await assert.rejects(f.page.captureWave4().operation('plugins', 'plugin-contributions:discard')!(randomUUID()));
+  const wait = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+  f.third.imports.sources = [{ ...geminiAdapter, async list(ctx) {
+    entered.resolve();
+    await wait.promise;
+    return geminiAdapter.list(ctx);
+  } }];
+  const scan = f.page.captureWave4().operation('records', 'local-db:session-import:scan')!;
+  const scanning = scan({ force: true });
+  await Promise.race([entered.promise, scanning.then(() => assert.fail('scan skipped'))]);
+  const work = assert.rejects(scanning);
+  let restarted = false;
+  const next = f.owners.beginStartup().then(() => { restarted = true; });
+  try { await Promise.resolve(); assert.equal(restarted, false); }
+  finally { wait.resolve(); }
+  await Promise.all([work, next]);
+  assert.equal(restarted, true);
+});
+
+test('batch three calls the original help model once per step and rejects a late response after navigation', async t => {
+  const f = await thirdFixture(t);
+  const { chain } = createHostAuxiliaryModelChain({ userDataDir: f.profile });
+  Object.assign(f.services.agentGraph!.maker, {
+    listAvailableAgents: () => ['pi'], getAgentAuthState: async () => ({ authenticated: true }),
+  });
+  Object.assign(f.services.agentGraph!, {
+    autoReview: {
+      chain, isOneShotRouteDisabled: async () => false,
+      oneShot: {
+        agentSupportsOneShot: () => true,
+        async requestUtilityText(_maker: unknown, _prompt: string, options: OneShotOptions) {
+          assert.ok(await options.beforeDispatch?.());
+          const text = options.maxTokens === 30 ? 'appearance' : 'answer';
+          f.calls.push(text);
+          if (text === 'answer') f.state.afterCommit();
+          return { ok: true, text };
+        },
+      },
+    },
+  });
+  const ask = () => f.page.captureWave4().operation('sessionTools', 'maker:help:ask')!({
+    messages: [{ role: 'user', content: 'How can I change the theme?' }],
+  });
+  f.state.afterCommit = f.hold;
+  assert.deepEqual(await ask(), { kind: 'ai', answer: 'answer' });
+  assert.deepEqual(f.calls, ['appearance', 'answer']);
+  assert.ok(f.page.valid());
+  f.state.held = false;
+  f.state.afterCommit = f.page.navigate;
+  await assert.rejects(ask());
+  assert.equal(f.page.valid(), false);
 });

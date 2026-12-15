@@ -2,7 +2,7 @@ import type { TFunction } from 'i18next';
 import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import { orcaWorkflowsFor } from '@/lib/makerTransport';
 import { toast } from '@/lib/toast';
-import type { WorkerExecutionDevice, WorkerInfo } from './hooks/workerProjectionStore';
+import type { WorkerInfo } from './hooks/workerProjectionStore';
 import { getWorkerDisplayIdentity, shouldShowWorkerLabel } from './workerLabel';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 
@@ -10,9 +10,10 @@ export type WorkerArchiveConfirm = (options: ConfirmOptions) => Promise<boolean>
 
 export function workerDeviceName(
   t: (key: string) => string,
-  device: WorkerExecutionDevice,
+  device?: { deviceName?: string | null },
+  unnamedDeviceKey: 'orca.rolePill.unknownDevice' | 'orca.teamChatCard.taskComputer' = 'orca.rolePill.unknownDevice',
 ): string {
-  return device.deviceName ?? t('orca.rolePill.unknownDevice');
+  return device ? device.deviceName ?? t(unnamedDeviceKey) : t('orca.createWorker.thisComputer');
 }
 
 export function getWorkerArchiveDisplayName(worker: WorkerInfo, workers: readonly WorkerInfo[], t: TFunction): string {
