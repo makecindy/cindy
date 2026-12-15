@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { runInContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import {
   MOBILE_MERMAID_VERSION,
@@ -7,12 +8,14 @@ import {
   buildMermaidWebViewHtml,
   mixMermaidHexColor,
 } from '@/session/mermaidWebViewHtml';
+import { getCachedMermaidRuntime } from '@/session/webviewRuntimeAssets';
 
 const { JSDOM } = createRequire(import.meta.url)('jsdom') as {
   JSDOM: new (
     html: string,
     options?: { runScripts?: 'outside-only' | 'dangerously'; url?: string },
   ) => {
+    getInternalVMContext: () => object;
     window: Window & {
       eval: (code: string) => unknown;
       mermaid?: unknown;
@@ -33,6 +36,7 @@ describe('mermaidWebView', () => {
     expect(html).not.toContain('cdn.jsdelivr.net');
     expect(html).not.toContain('registry.npmmirror.com');
     expect(html).toContain("securityLevel: 'strict'");
+    expect(html).toContain('htmlLabels: false,');
     expect(html).toContain(
       'flowchart: { useMaxWidth: false, htmlLabels: false }',
     );
@@ -170,7 +174,7 @@ describe('mermaidWebView', () => {
       <g class="nodes">
         <g class="node default"><rect class="basic label-container" x="-40" y="-20" width="80" height="40"></rect><g class="label" transform="translate(-20, -8)"><text>Start</text></g></g>
         <g class="node default"><polygon class="label-container" points="50,0 100,-50 50,-100 0,-50" transform="translate(-50, 50)"></polygon></g>
-        <g class="node default cindyDatabaseCard"><rect class="basic label-container" x="-30" y="-20" width="60" height="40"></rect><g class="label" transform="translate(-18, -8)"><text>Users</text></g></g>
+        <g id="mobile-mermaid-diagram-flowchart-Users-2" class="node default cindyDatabaseCard"><rect class="basic label-container" x="-52" y="-18.5" width="104" height="37"></rect><g class="label" transform="translate(0, -8.5)"><text>Users</text></g></g>
       </g>
     </svg>`;
 
@@ -211,18 +215,157 @@ describe('mermaidWebView', () => {
     expect(renderCalls).toHaveLength(1);
     expect(renderCalls[0].text).toContain('Users@{ shape: rect }');
     expect(renderCalls[0].text).toContain('class Users cindyDatabaseCard');
+    expect(initializedConfigs.length).toBeGreaterThan(0);
+    expect(initializedConfigs.every((cfg) => cfg.htmlLabels === false)).toBe(true);
     expect(initializedConfigs.some((cfg) => typeof cfg.themeCSS === 'string' && cfg.themeCSS.includes('cindyDatabaseCard'))).toBe(true);
 
     const dbRect = root.querySelector('.node.cindyDatabaseCard rect.label-container.database');
     expect(dbRect).toBeTruthy();
     expect(dbRect?.getAttribute('rx')).toBe('14');
-    expect(dbRect?.getAttribute('width')).toBe('84');
+    // Post-layout styling must not widen rect after Mermaid computed edges/viewBox.
+    expect(dbRect?.getAttribute('x')).toBe('-52');
+    expect(dbRect?.getAttribute('width')).toBe('104');
+    expect(root.querySelector('.node.cindyDatabaseCard .database-icon')?.getAttribute('transform')).toBe('translate(-32, -10)');
     expect(root.querySelector('.node.cindyDatabaseCard .database-icon path')).toBeTruthy();
-    expect(root.querySelector('.node.cindyDatabaseCard .label')?.getAttribute('transform')).toBe('translate(-6, -8)');
+    expect(root.querySelector('.node.cindyDatabaseCard .label')?.getAttribute('transform')).toBe('translate(12, -8.5)');
 
     const decisionRect = root.querySelector('.node rect.label-container.decision');
     expect(decisionRect).toBeTruthy();
     expect(decisionRect?.getAttribute('transform')).toContain('rotate(45)');
+    dom.window.close();
+  });
+
+  it('renders pure SVG labels and reserves database icon space before layout with the bundled Mermaid runtime', async () => {
+    const mermaidJs = getCachedMermaidRuntime();
+    expect(mermaidJs).toBeTruthy();
+
+    async function renderWithBundledMermaid(source: string) {
+      const html = buildMermaidWebViewHtml(source, { mermaidJs: '' });
+      const scriptBody = html.match(/<script>([\s\S]*)<\/script>/)![1];
+      const dom = new JSDOM(html, { url: 'https://xdt-maker-mobile.local/', runScripts: 'outside-only' });
+      const context = dom.getInternalVMContext();
+      try {
+        runInContext(mermaidJs!, context, { timeout: 10_000 });
+        runInContext(`
+          var __origTextBBox = function () {
+            var tag = this.tagName ? String(this.tagName).toLowerCase() : '';
+            if (tag === 'rect') {
+              return {
+                x: Number(this.getAttribute('x')) || 0,
+                y: Number(this.getAttribute('y')) || 0,
+                width: Number(this.getAttribute('width')) || 0,
+                height: Number(this.getAttribute('height')) || 0,
+              };
+            }
+            if (tag === 'text') {
+              var text = (this.textContent || '').trim();
+              var w = text.length * 8;
+              return { x: -w / 2, y: 1, width: w, height: 17 };
+            }
+            var nodes = this.querySelectorAll ? this.querySelectorAll('.node') : [];
+            if (nodes.length > 0 && !this.classList.contains('node')) {
+              var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+              for (var i = 0; i < nodes.length; i++) {
+                var nr = nodes[i].querySelector('rect.label-container');
+                if (!nr) continue;
+                var m = (nodes[i].getAttribute('transform') || '').match(/translate\\(\\s*([+-]?[\\d.]+)[\\s,]+([+-]?[\\d.]+)\\s*\\)/);
+                var nx = m ? Number(m[1]) : 0;
+                var ny = m ? Number(m[2]) : 0;
+                var nrx = Number(nr.getAttribute('x')) || 0;
+                var nry = Number(nr.getAttribute('y')) || 0;
+                var nrw = Number(nr.getAttribute('width')) || 0;
+                var nrh = Number(nr.getAttribute('height')) || 0;
+                minX = Math.min(minX, nx + nrx);
+                minY = Math.min(minY, ny + nry);
+                maxX = Math.max(maxX, nx + nrx + nrw);
+                maxY = Math.max(maxY, ny + nry + nrh);
+              }
+              if (Number.isFinite(minX)) {
+                return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+              }
+            }
+            var r = this.querySelector && this.querySelector('rect.label-container');
+            if (r) {
+              var rx = Number(r.getAttribute('x')) || 0;
+              var ry = Number(r.getAttribute('y')) || 0;
+              var rw = Number(r.getAttribute('width')) || 0;
+              var rh = Number(r.getAttribute('height')) || 0;
+              return { x: rx, y: ry, width: rw, height: rh };
+            }
+            return { x: 0, y: 0, width: 80, height: 37 };
+          };
+          SVGElement.prototype.getBBox = __origTextBBox;
+          SVGElement.prototype.getComputedTextLength = function () {
+            return (this.textContent || '').length * 8;
+          };
+        `, context);
+        runInContext(scriptBody, context, { timeout: 10_000 });
+        const root = dom.window.document.getElementById('root')!;
+        await vi.waitFor(() => {
+          expect(root.querySelector('svg')).toBeTruthy();
+        });
+        const bboxRestored = runInContext('SVGElement.prototype.getBBox === __origTextBBox', context);
+        return { svgHtml: root.innerHTML, bboxRestored };
+      } finally {
+        dom.window.close();
+      }
+    }
+
+    // 1. Default LR flowchart must produce pure SVG text labels (0 foreignObject)
+    const plain = await renderWithBundledMermaid('flowchart LR\nA[Client] --> B[Gateway] --> C[Service]');
+    const plainSvg = new JSDOM(plain.svgHtml).window.document.querySelector('svg')!;
+    expect(plainSvg.querySelectorAll('foreignObject')).toHaveLength(0);
+    expect(plainSvg.querySelectorAll('text').length).toBeGreaterThanOrEqual(3);
+    expect(plainSvg.textContent).toContain('Client');
+    expect(plainSvg.textContent).toContain('Gateway');
+    expect(plainSvg.textContent).toContain('Service');
+
+    // 2. LR flowchart with database node: reserves width during layout so arrowhead aligns and icon never overlaps centered text
+    const lrDb = await renderWithBundledMermaid('flowchart LR\nA[App] --> B[(Users)]');
+    expect(lrDb.bboxRestored).toBe(true);
+    const lrSvg = new JSDOM(lrDb.svgHtml).window.document.querySelector('svg')!;
+    expect(lrSvg.querySelectorAll('foreignObject')).toHaveLength(0);
+    const dbNode = lrSvg.querySelector('.node.cindyDatabaseCard')!;
+    expect(dbNode).toBeTruthy();
+    const nodeMatch = (dbNode.getAttribute('transform') || '').match(/translate\(\s*([+-]?[\d.]+)/);
+    expect(nodeMatch).toBeTruthy();
+    const nodeX = Number(nodeMatch![1]);
+    const dbRect = dbNode.querySelector('rect.label-container.database')!;
+    const rectX = Number(dbRect.getAttribute('x'));
+    const rectW = Number(dbRect.getAttribute('width'));
+    expect(dbRect.getAttribute('rx')).toBe('14');
+    // "Users" = 5 * 8 = 40px, + 24px icon reserve + 40px padding = 104px
+    expect(rectW).toBe(104);
+    expect(rectX).toBe(-52);
+
+    const iconTransform = dbNode.querySelector('.database-icon')!.getAttribute('transform')!;
+    const iconX = Number(iconTransform.match(/translate\(\s*([+-]?[\d.]+)/)![1]);
+    const labelTransform = dbNode.querySelector('.label')!.getAttribute('transform')!;
+    const labelTx = Number(labelTransform.match(/translate\(\s*([+-]?[\d.]+)/)![1]);
+    // Centered text "Users" (width 40) spans [labelTx - 20, labelTx + 20]; icon spans [iconX, iconX + 15]
+    const shiftedTextLeft = labelTx - 20;
+    expect(iconX).toBe(-32);
+    expect(labelTx).toBe(12);
+    expect(shiftedTextLeft - (iconX + 15)).toBe(9);
+
+    const edge = lrSvg.querySelector('path.flowchart-link')!;
+    const pts = JSON.parse(Buffer.from(edge.getAttribute('data-points')!, 'base64').toString('utf8')) as Array<{ x: number; y: number }>;
+    const edgeEndX = pts[pts.length - 1].x;
+    expect(Math.abs(edgeEndX - (nodeX + rectX))).toBeLessThanOrEqual(0.5);
+
+    // 3. Standalone database node must keep >= 8px viewBox margin on both sides (no PNG crop)
+    const standalone = await renderWithBundledMermaid('flowchart TD\nB[(DB)]');
+    expect(standalone.bboxRestored).toBe(true);
+    const soloSvg = new JSDOM(standalone.svgHtml).window.document.querySelector('svg')!;
+    expect(soloSvg.querySelectorAll('foreignObject')).toHaveLength(0);
+    const soloNode = soloSvg.querySelector('.node.cindyDatabaseCard')!;
+    const soloNodeX = Number((soloNode.getAttribute('transform') || '').match(/translate\(\s*([+-]?[\d.]+)/)![1]);
+    const soloRect = soloNode.querySelector('rect.label-container.database')!;
+    const soloRectX = Number(soloRect.getAttribute('x'));
+    const soloRectW = Number(soloRect.getAttribute('width'));
+    const [vbX, , vbW] = (soloSvg.getAttribute('viewBox') || '').split(/\s+/).map(Number);
+    expect(soloNodeX + soloRectX - vbX).toBeGreaterThanOrEqual(8 - 0.1);
+    expect(vbX + vbW - (soloNodeX + soloRectX + soloRectW)).toBeGreaterThanOrEqual(8 - 0.1);
   });
 
   it('smooths step links on pure-rect flowcharts, falls back when database layout fails, and respects explicit themes', async () => {

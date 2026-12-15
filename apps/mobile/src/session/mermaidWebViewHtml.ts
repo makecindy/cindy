@@ -7,6 +7,9 @@ export { MOBILE_MERMAID_VERSION } from '@/session/richContentAssets.generated';
 
 const MERMAID_LOCAL_TIMEOUT_MS = 1000;
 const MERMAID_DATABASE_CLASS = 'cindyDatabaseCard';
+const MERMAID_DATABASE_ICON_WIDTH = 15;
+const MERMAID_DATABASE_ICON_RESERVE = 24;
+const MERMAID_FLOWCHART_PADDING = 10;
 const MERMAID_RANK_SPACING = 52;
 const MERMAID_NODE_FONT_SIZE = '15px';
 const MERMAID_BRANCH_FONT_SIZE = '13px';
@@ -319,6 +322,9 @@ export function buildMermaidWebViewHtml(
     const FLOWCHART_CSS = ${serializedFlowchartCss};
     const DATABASE_CSS = ${serializedDatabaseCss};
     const DATABASE_CLASS = '${MERMAID_DATABASE_CLASS}';
+    const DATABASE_ICON_WIDTH = ${MERMAID_DATABASE_ICON_WIDTH};
+    const DATABASE_ICON_RESERVE = ${MERMAID_DATABASE_ICON_RESERVE};
+    const FLOWCHART_PADDING = ${MERMAID_FLOWCHART_PADDING};
     const RANK_SPACING = ${MERMAID_RANK_SPACING};
 
     function shouldStyleFlowchart(parsed) {
@@ -381,8 +387,65 @@ export function buildMermaidWebViewHtml(
       }
     }
 
-    function addDatabaseIcons(fragment) {
+    function resolveSvgTextBBoxHost() {
+      if (typeof document !== 'undefined' && document.createElementNS) {
+        var sampleText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        var proto = sampleText ? Object.getPrototypeOf(sampleText) : null;
+        if (proto && typeof proto.getBBox === 'function') return proto;
+      }
+      if (typeof SVGElement !== 'undefined' && SVGElement.prototype && typeof SVGElement.prototype.getBBox === 'function') {
+        return SVGElement.prototype;
+      }
+      return null;
+    }
+
+    async function renderWithDatabaseIconSpace(id, layout, reserveIconSpace) {
+      if (!reserveIconSpace) {
+        return { rendered: await window.mermaid.render(id, layout), dbMetrics: null };
+      }
+      var dbMetrics = {};
+      var bboxHost = resolveSvgTextBBoxHost();
+      var origGetBBox = bboxHost ? bboxHost.getBBox : null;
+      var hadOwn = bboxHost ? Object.prototype.hasOwnProperty.call(bboxHost, 'getBBox') : false;
+      var origDesc = hadOwn ? Object.getOwnPropertyDescriptor(bboxHost, 'getBBox') : null;
+      if (bboxHost && origGetBBox) {
+        bboxHost.getBBox = function () {
+          var box = origGetBBox.call(this);
+          var tag = this && this.tagName ? String(this.tagName).toLowerCase() : '';
+          if (tag === 'text' && this.closest) {
+            var dbNode = this.closest('.node.' + DATABASE_CLASS);
+            if (dbNode && this.closest('.label')) {
+              if (dbNode.id && box && Number.isFinite(box.x) && Number.isFinite(box.width)) {
+                dbMetrics[dbNode.id] = { x: box.x, width: box.width };
+              }
+              if (box && Number.isFinite(box.width)) {
+                var reservedWidth = box.width + DATABASE_ICON_RESERVE;
+                if (typeof DOMRect === 'function') {
+                  return new DOMRect(box.x, box.y, reservedWidth, box.height);
+                }
+                return { x: box.x, y: box.y, width: reservedWidth, height: box.height };
+              }
+            }
+          }
+          return box;
+        };
+      }
+      try {
+        return { rendered: await window.mermaid.render(id, layout), dbMetrics: dbMetrics };
+      } finally {
+        if (bboxHost && origGetBBox) {
+          if (hadOwn && origDesc) {
+            Object.defineProperty(bboxHost, 'getBBox', origDesc);
+          } else {
+            delete bboxHost.getBBox;
+          }
+        }
+      }
+    }
+
+    function addDatabaseIcons(fragment, dbMetrics, labelPaddingX) {
       var rects = fragment.querySelectorAll('.node.' + DATABASE_CLASS + ' rect.label-container');
+      var fallbackPadX = Number.isFinite(labelPaddingX) && labelPaddingX > 0 ? labelPaddingX : FLOWCHART_PADDING * 2;
       for (var i = 0; i < rects.length; i++) {
         var rect = rects[i];
         rect.classList.add('database');
@@ -396,26 +459,34 @@ export function buildMermaidWebViewHtml(
           icon.setAttribute('transform', 'translate(' + (-labelWidth / 2) + ', -10)');
         } else {
           var rx = Number(rect.getAttribute('x')) || 0;
-          var rw = Number(rect.getAttribute('width')) || 0;
-          if (rw > 0) {
-            rect.setAttribute('x', String(rx - 12));
-            rect.setAttribute('width', String(rw + 24));
-          }
           var labelGroup = node ? node.querySelector('.label') : null;
-          var iconX = rx - 12 + 12;
-          if (labelGroup) {
-            var existingTransform = labelGroup.getAttribute('transform') || '';
-            var match = existingTransform.match(/translate\\(\\s*([+-]?[\\d.]+)(?:[\\s,]+([+-]?[\\d.]+))?\\s*\\)/);
+          var existingTransform = labelGroup ? (labelGroup.getAttribute('transform') || '') : '';
+          var match = existingTransform.match(/translate\\(\\s*([+-]?[\\d.]+)(?:[\\s,]+([+-]?[\\d.]+))?\\s*\\)/);
+          var tx = match ? (Number(match[1]) || 0) : 0;
+          var ty = match && match[2] !== undefined ? Number(match[2]) : 0;
+          var metric = dbMetrics && node && node.id ? dbMetrics[node.id] : null;
+          var iconX;
+          var shiftX;
+          if (metric && Number.isFinite(metric.width) && Number.isFinite(metric.x)) {
+            if (metric.width > 0) {
+              iconX = -(metric.width + DATABASE_ICON_RESERVE) / 2;
+              shiftX = (iconX + DATABASE_ICON_RESERVE) - (tx + metric.x);
+            } else {
+              iconX = -DATABASE_ICON_WIDTH / 2;
+              shiftX = 0;
+            }
+          } else {
+            iconX = rx + fallbackPadX;
+            shiftX = DATABASE_ICON_RESERVE / 2;
+          }
+          if (labelGroup && shiftX !== 0) {
             if (match) {
-              var tx = Number(match[1]) || 0;
-              var ty = match[2] !== undefined ? Number(match[2]) : 0;
               labelGroup.setAttribute(
                 'transform',
-                existingTransform.replace(match[0], 'translate(' + (tx + 12) + ', ' + ty + ')'),
+                existingTransform.replace(match[0], 'translate(' + (tx + shiftX) + ', ' + ty + ')'),
               );
-              iconX = tx - 11;
             } else {
-              labelGroup.setAttribute('transform', ('translate(12, 0) ' + existingTransform).trim());
+              labelGroup.setAttribute('transform', ('translate(' + shiftX + ', 0) ' + existingTransform).trim());
             }
           }
           icon.setAttribute('transform', 'translate(' + iconX + ', -10)');
@@ -535,11 +606,11 @@ export function buildMermaidWebViewHtml(
       }
     }
 
-    function styleFlowchartSvg(svg, hasDatabaseCards, smooth) {
+    function styleFlowchartSvg(svg, hasDatabaseCards, smooth, dbMetrics, labelPaddingX) {
       var template = document.createElement('template');
       template.innerHTML = svg;
       roundBasicRects(template.content);
-      if (hasDatabaseCards) addDatabaseIcons(template.content);
+      if (hasDatabaseCards) addDatabaseIcons(template.content, dbMetrics, labelPaddingX);
       if (smooth) smoothStepLinks(template.content);
       styleDecisionNodes(template.content);
       return template.innerHTML;
@@ -553,7 +624,9 @@ export function buildMermaidWebViewHtml(
         theme: '${mermaidTheme}',
         fontFamily: 'inherit',
         // htmlLabels:false 强制 SVG text 标签:foreignObject(HTML label)在 WebKit
-        // 的 canvas 光栅化里会丢文字,导出 PNG 必须纯 SVG 文本。
+        // 的 canvas 光栅化里会丢文字,导出 PNG 必须纯 SVG 文本;Mermaid 11.16 的
+        // labelHelper 读取顶层 htmlLabels,必须在顶层与 flowchart 同时显式关闭。
+        htmlLabels: false,
         flowchart: { useMaxWidth: false, htmlLabels: false },
         sequence: { useMaxWidth: false },
         class: { useMaxWidth: false },
@@ -585,26 +658,30 @@ export function buildMermaidWebViewHtml(
             htmlLabels: false,
             curve: horizontal ? 'monotoneX' : 'monotoneY',
             wrappingWidth: 240,
-            padding: 10,
+            padding: FLOWCHART_PADDING,
             nodeSpacing: 40,
             rankSpacing: RANK_SPACING
           }
         }));
       }
-      var rendered;
+      var hasDatabaseLayout = layout !== diagramSource;
+      var renderResult;
       try {
-        rendered = await window.mermaid.render(id, layout);
+        renderResult = await renderWithDatabaseIconSpace(id, layout, hasDatabaseLayout);
       } catch (renderErr) {
-        if (layout === diagramSource) throw renderErr;
+        if (!hasDatabaseLayout) throw renderErr;
         layout = diagramSource;
-        rendered = await window.mermaid.render(id, diagramSource);
+        hasDatabaseLayout = false;
+        renderResult = await renderWithDatabaseIconSpace(id, diagramSource, false);
       }
+      var rendered = renderResult.rendered;
       if (!styled) return rendered.svg;
       var cfg = (parsed && parsed.config) || {};
       var fc = cfg.flowchart || {};
       var isHorizontal = /^\\s*(?:graph|flowchart(?:-elk)?)\\s+(?:LR|RL)\\b/im.test(diagramSource);
       var smooth = !isHorizontal && !fc.curve && fc.padding == null && !/\\blinkStyle\\b|\\bcurve\\s*:/i.test(diagramSource);
-      return styleFlowchartSvg(rendered.svg, layout !== diagramSource, smooth);
+      var effectivePadding = Number.isFinite(Number(fc.padding)) && Number(fc.padding) > 0 ? Number(fc.padding) : FLOWCHART_PADDING;
+      return styleFlowchartSvg(rendered.svg, hasDatabaseLayout, smooth, renderResult.dbMetrics, effectivePadding * 2);
     }
 
     async function renderMermaid() {
