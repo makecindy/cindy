@@ -233,12 +233,19 @@ export function applyPresentationOrderToUnifiedEntries<
   for (const [providerId, indices] of groupedIndicesByProvider.entries()) {
     const subset = indices.map((index) => entries[index]!);
     const prefs = getPrefs(providerId);
+    const provider = providerById.get(providerId);
+    const catalogById = new Map<string, CatalogModel>();
+    for (const agent of provider?.agents ?? []) {
+      for (const model of provider?.models[agent] ?? []) {
+        if (!catalogById.has(model.id)) catalogById.set(model.id, model);
+      }
+    }
     const { orderedModels } = selectEffectiveModels({
       items: subset,
-      getModel: (entry) => ({
+      getModel: (entry) => catalogById.get(entry.modelId) ?? {
         id: entry.modelId,
         discoveredSource: entry.discoveredSource,
-      }),
+      },
       prefs,
     });
     const orderByEntry = new Map<T, number>();
