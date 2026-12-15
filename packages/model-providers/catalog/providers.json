@@ -2417,7 +2417,7 @@
     {
       "id": "atlascloud",
       "name": "Atlas Cloud",
-      "docsUrl": "https://www.atlascloud.ai/docs",
+      "docsUrl": "https://www.atlascloud.ai/docs?utm_source=github&utm_medium=link&utm_campaign=cindy",
       "regionHint": "global",
       "models": [],
       "runtimes": {
