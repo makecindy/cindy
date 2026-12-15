@@ -7528,6 +7528,20 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectNoticeContains: null,
       expectNoticeOmits: 'SECRET_ARG_VALUE',
       expectResultContains: 'User denied this tool call via Cindy.',
+      expectResultOmits: ': User denied',
+      expectLogLevel: 'info' as const,
+      expectCause: 'user-denied',
+    },
+    {
+      name: 'user-deny-generic-marker',
+      mode: 'ask' as const,
+      reviewDecision: null,
+      resolverDecision: { kind: 'permission' as const, behavior: 'deny' as const, reason: 'User denied' },
+      expectNoticePrefix: null,
+      expectNoticeContains: null,
+      expectNoticeOmits: 'SECRET_ARG_VALUE',
+      expectResultContains: 'User denied this tool call via Cindy.',
+      expectResultOmits: ': User denied',
       expectLogLevel: 'info' as const,
       expectCause: 'user-denied',
     },
@@ -7539,6 +7553,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     expectNoticeContains,
     expectNoticeOmits,
     expectResultContains,
+    expectResultOmits,
     expectLogLevel,
     expectCause,
   }) => {
@@ -7593,6 +7608,9 @@ describe('AcpSession auto-review and MCP approval policy', () => {
         isError: true,
         fullText: expect.stringContaining(expectResultContains),
       });
+      if (expectResultOmits) {
+        expect(String((resultFull?.data as AcpRecord).fullText)).not.toContain(expectResultOmits);
+      }
       const finalText = events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal);
       if (mode === 'auto') {
         expect(finalText).toHaveLength(1);

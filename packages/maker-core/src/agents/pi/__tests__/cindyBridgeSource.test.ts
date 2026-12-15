@@ -1821,6 +1821,9 @@ describe('cindy-bridge extension source', () => {
     expect(decode('auto-review-deny:Only inspect; do not deploy.')).toBe('Cindy Auto-review denied this tool call: Only inspect; do not deploy.');
     expect(decode('auto-review-deny')).toBe('Cindy Auto-review denied this tool call.');
     expect(decode('user-deny')).toBe('User denied this tool call via Cindy.');
+    expect(decode('user-deny:User denied')).toBe('User denied this tool call via Cindy.');
+    expect(decode('user-deny:user_denied')).toBe('User denied this tool call via Cindy.');
+    expect(decode('user-deny:wecom_user_denied')).toBe('User denied this tool call via Cindy.');
     expect(decode('user-deny:Do not publish.')).toBe('User denied this tool call via Cindy: Do not publish.');
     expect(decode('system-deny:session_closed')).toBe('Cindy could not approve this tool call: session_closed');
     expect(decode('system-deny:interaction_timeout')).toBe(formatPermissionDenial('system', 'interaction_timeout'));

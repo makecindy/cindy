@@ -14,7 +14,10 @@ import {
   shrinkLongestString,
   TOOL_LIFECYCLE_PAYLOAD_LIMIT,
 } from '../shared/tool-lifecycle.js';
-import { PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE } from '../shared/auto-review-decision.js';
+import {
+  PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE,
+  isGenericUserPermissionDenialReason,
+} from '../shared/auto-review-decision.js';
 
 import {
   REVIEW_SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
@@ -193,13 +196,15 @@ const PERMISSION_ALLOW = 'allow';
 const PERMISSION_USER_DENY = 'user-deny';
 const PERMISSION_AUTO_REVIEW_DENY = 'auto-review-deny';
 const PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE = ${JSON.stringify(PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE)};
+const isGenericUserPermissionDenialReason = ${isGenericUserPermissionDenialReason.toString()};
 function permissionDenialReason(decision: string | undefined): string {
   const source = decision?.split(':', 1)[0];
   const label = source === PERMISSION_AUTO_REVIEW_DENY ? 'Cindy Auto-review denied this tool call'
     : source === PERMISSION_USER_DENY ? 'User denied this tool call via Cindy'
       : 'Cindy could not approve this tool call';
   const known = source === PERMISSION_AUTO_REVIEW_DENY || source === PERMISSION_USER_DENY || source === 'system-deny';
-  const detail = known && decision?.includes(':') ? decision.slice(decision.indexOf(':') + 1).trim().slice(0, 240) : '';
+  const trimmedDetail = known && decision?.includes(':') ? decision.slice(decision.indexOf(':') + 1).trim() : '';
+  const detail = source === PERMISSION_USER_DENY && isGenericUserPermissionDenialReason(trimmedDetail) ? '' : trimmedDetail.slice(0, 240);
   // Same wording as formatPermissionDenial: a confirmation nobody answered is not the user saying no.
   if (source === 'system-deny' && (detail === 'timeout' || detail.endsWith('_timeout'))) {
     return label + ' (' + detail + '). ' + PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE;

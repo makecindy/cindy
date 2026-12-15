@@ -175,6 +175,19 @@ export const PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE = 'No one confirmed it bef
 
 export const PERMISSION_UNATTENDED_BLOCKED_GUIDANCE = 'This scheduled run is unattended and an earlier permission confirmation timed out or had no approval channel; the user did not reject it. Do not retry interactive permission calls in this run. Use a non-interactive path or stop and report which permission is needed.';
 
+export function isGenericUserPermissionDenialReason(reason: unknown): boolean {
+  if (typeof reason !== 'string') return false;
+  const normalized = reason.trim().toLowerCase();
+  if (!normalized) return false;
+  return (
+    normalized === 'user denied'
+    || normalized === 'user denied.'
+    || normalized === 'user_denied'
+    || normalized === 'user-denied'
+    || /^[a-z][a-z0-9_-]*_user_denied$/.test(normalized)
+  );
+}
+
 export function formatPermissionDenial(source: 'auto' | 'user' | 'system', reason?: string): string {
   const label = source === 'auto' ? 'Cindy Auto-review denied this tool call'
     : source === 'user' ? 'User denied this tool call via Cindy'
@@ -186,7 +199,9 @@ export function formatPermissionDenial(source: 'auto' | 'user' | 'system', reaso
   if (source === 'system' && isPermissionConfirmationTimeoutReason(trimmed)) {
     return `${label} (${trimmed!.slice(0, 240)}). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`;
   }
-  const detail = trimmed?.slice(0, 240);
+  const detail = source === 'user' && isGenericUserPermissionDenialReason(trimmed)
+    ? undefined
+    : trimmed?.slice(0, 240);
   return detail ? `${label}: ${detail}` : `${label}.`;
 }
 

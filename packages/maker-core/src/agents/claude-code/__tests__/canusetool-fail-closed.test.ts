@@ -185,4 +185,21 @@ describe('ClaudeCodeAgent canUseTool with interactionResolver (unchanged path)',
     expect(result.message).toBe('User denied this tool call via Cindy: user rejected');
     await handle.close();
   });
+
+  it.each(['User denied', 'user_denied', 'wechat_user_denied'])(
+    'omits generic internal user denial marker %s from Claude Code deny message',
+    async (reason) => {
+      const { handle, canUseTool } = await startBareSession();
+      handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({
+        kind: 'permission',
+        behavior: 'deny',
+        reason,
+      }));
+
+      const result = await canUseTool('Bash', { command: 'rm -rf /' }, { toolUseID: 't-bash-generic' });
+      expect(result.behavior).toBe('deny');
+      expect(result.message).toBe('User denied this tool call via Cindy.');
+      await handle.close();
+    },
+  );
 });
