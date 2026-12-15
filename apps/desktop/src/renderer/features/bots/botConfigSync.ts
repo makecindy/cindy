@@ -36,6 +36,7 @@ export type BotConfigSyncErrorCode =
   | 'REMOTE_OFFLINE'
   | 'REMOTE_CONTROL_OFF'
   | 'REMOTE_MODEL_UNAVAILABLE'
+  | 'REMOTE_MAIN_TASK_UNAVAILABLE'
   | 'DUPLICATE_NAME'
   | 'MODEL_REQUIRED'
   | 'OWNER_CHANGED'
@@ -114,6 +115,7 @@ export interface BotConfigSyncResult {
 const VALID_GENDERS = new Set(['female', 'male', 'neutral']);
 const REMOTE_READY_POLL_MS = 250;
 const REMOTE_READY_TIMEOUT_MS = 20_000;
+const REMOTE_MAIN_TASK_RECHECKS = 2;
 
 function normalizePortableAvatarColor(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -583,11 +585,12 @@ async function waitForRemoteBuddyReady(
   botId: string,
   targetOps: ReadonlySet<string>,
   assertCurrent: () => void,
-  initialProfile?: BotProfile | null,
-  allowPortraitRetry = false,
+  existingProfile?: BotProfile,
 ): Promise<BotProfile | null> {
-  if (!targetOps.has('profile.get')) return initialProfile ?? null;
-  let profile = initialProfile ?? null;
+  if (!targetOps.has('profile.get')) return existingProfile ?? null;
+  const updating = existingProfile !== undefined;
+  let profile = existingProfile ?? null;
+  let readyWithoutMainTask = 0;
   let retriedInvitation = false;
   let sawNonFailedAfterRetry = false;
   let legacyMissingSessionChecks = 0;
@@ -599,8 +602,15 @@ async function waitForRemoteBuddyReady(
       assertCurrent();
       profile = loaded?.profile ?? null;
     }
-    if (!profile) return null;
-    if (isRemoteBuddyReadyForSync(profile, allowPortraitRetry)) return profile;
+    if (!profile) {
+      if (readyWithoutMainTask > 0) throw new BotConfigSyncError('REMOTE_MAIN_TASK_UNAVAILABLE');
+      return null;
+    }
+    if (isRemoteBuddyReadyForSync(profile, updating)) return profile;
+    readyWithoutMainTask = updating && profile.invitation?.stage === 'ready' ? readyWithoutMainTask + 1 : 0;
+    if (readyWithoutMainTask > REMOTE_MAIN_TASK_RECHECKS) {
+      throw new BotConfigSyncError('REMOTE_MAIN_TASK_UNAVAILABLE');
+    }
     if (!profile.invitation) {
       legacyMissingSessionChecks += 1;
       if (legacyMissingSessionChecks >= 2) return profile;
@@ -734,7 +744,6 @@ export async function syncBotConfigAcrossDevices(input: {
             targetOps,
             assertCurrent,
             existingOnTarget,
-            true,
           )) ?? existingOnTarget;
       }
 

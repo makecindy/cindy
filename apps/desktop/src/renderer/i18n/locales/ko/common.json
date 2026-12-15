@@ -15875,6 +15875,7 @@
         "remoteUnsupported": "{{device}}의 Cindy 버전이 낮아 설정을 복사할 수 없습니다. 업데이트 후 다시 시도하세요.",
         "remoteOffline": "{{device}}이(가) 오프라인입니다. 온라인 상태에서 다시 시도하세요.",
         "remoteControlOff": "{{device}}에서 원격 제어가 꺼져 있습니다.",
+        "remoteMainTaskUnavailable": "대상 동반자의 기본 작업을 사용할 수 없습니다. {{device}}에서 {{target}}을 열고 다시 시도하세요.",
         "remoteModelUnavailable": "{{device}}에서 사용 가능한 기본 모델을 설정한 뒤 다시 시도하세요.",
         "cindyBlocked": "기본 Cindy 정체성은 다른 컴퓨터로 복사할 수 없습니다.",
         "failed": "“{{name}}” 설정을 {{device}}(으)로 복사하지 못했습니다. 다시 시도하세요.",

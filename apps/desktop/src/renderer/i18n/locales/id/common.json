@@ -15936,6 +15936,7 @@
         "remoteUnsupported": "{{device}} memerlukan versi Cindy yang lebih baru untuk menyalin konfigurasi.",
         "remoteOffline": "{{device}} sedang offline. Online-kan lalu coba lagi.",
         "remoteControlOff": "{{device}} tidak mengizinkan kontrol jarak jauh.",
+        "remoteMainTaskUnavailable": "Tugas utama rekan tujuan tidak tersedia. Buka {{target}} di {{device}}, lalu coba lagi.",
         "remoteModelUnavailable": "Atur model default rekan yang tersedia di {{device}}, lalu coba lagi.",
         "cindyBlocked": "Identitas Cindy default tidak dapat disalin ke komputer lain.",
         "failed": "Gagal menyalin konfigurasi “{{name}}” ke {{device}}.",

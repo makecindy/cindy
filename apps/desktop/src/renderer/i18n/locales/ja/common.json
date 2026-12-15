@@ -15875,6 +15875,7 @@
         "remoteUnsupported": "{{device}} の Cindy が古いため設定をコピーできません。アップデートしてください。",
         "remoteOffline": "{{device}} はオフラインです。オンラインにしてから再試行してください。",
         "remoteControlOff": "{{device}} ではリモート操作が許可されていません。",
+        "remoteMainTaskUnavailable": "コピー先の仲間のメインタスクを利用できません。{{device}} で「{{target}}」を開いてから、もう一度お試しください。",
         "remoteModelUnavailable": "{{device}} で利用可能な既定モデルを設定してから再試行してください。",
         "cindyBlocked": "既定の Cindy アイデンティティは別のパソコンへコピーできません。",
         "failed": "「{{name}}」の設定を {{device}} にコピーできませんでした。再試行してください。",

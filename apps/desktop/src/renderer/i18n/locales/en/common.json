@@ -15952,6 +15952,7 @@
         "remoteUnsupported": "{{device}} needs a newer version of Cindy to copy buddy configurations.",
         "remoteOffline": "{{device}} is offline. Bring it online and try again.",
         "remoteControlOff": "{{device}} does not allow remote control.",
+        "remoteMainTaskUnavailable": "The target buddy’s main session is unavailable. Open {{target}} on {{device}}, then try again.",
         "remoteModelUnavailable": "Set an available default buddy model on {{device}}, then try again.",
         "cindyBlocked": "Default Cindy identity cannot be copied across computers.",
         "failed": "Could not copy “{{name}}” configuration to {{device}}. Try again.",
