@@ -106,12 +106,13 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName, memberStatus, memberPermission, existingMembers, submitHint, onOpenLimitSettings, restoreMember = () => createWorkerDraft(false) }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName, memberStatus, memberPermission, existingMembers, submitHint, onOpenLimitSettings, restoreMember = () => createWorkerDraft(false) }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
   devices?: readonly WorkerTeamDevice[];
   devicesReady?: boolean;
+  draftMemoryScope?: React.ComponentProps<typeof WorkerTeamView>['draftMemoryScope'];
   directory?: string;
   directoryDeviceId?: string;
   worktreeChecked?: boolean;
@@ -158,6 +159,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesRead
         onDraftChange={setDraft}
         devices={devices}
         devicesReady={devicesReady}
+        draftMemoryScope={draftMemoryScope}
         roles={['developer', 'reviewer']}
         companions={[]}
         limits={limits}
@@ -453,6 +455,60 @@ describe('team planner header and footer', () => {
 });
 
 describe('team planner device layout', () => {
+  it('reserves space for remote computers before enabling the local add button', () => {
+    const remote = { deviceId: 'mini', name: 'Mini', platform: 'darwin', supported: true, online: true } as const;
+    const planner = (ready: boolean) => <Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+      devicesReady={ready} devices={ready ? [remote] : []} />;
+    const view = render(planner(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const local = screen.getByTestId('worker-team-local-device');
+    const grid = local.parentElement!;
+    const add = () => within(local).getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.addMember' });
+    expect(grid.getAttribute('aria-busy')).toBe('true');
+    expect(within(grid).getByText('bots.cloud.loadingDevices')).toBeTruthy();
+    expect(grid.parentElement?.hasAttribute('data-local-columns')).toBe(false);
+    expect(add().disabled).toBe(true);
+
+    view.rerender(planner(true));
+    expect(grid.getAttribute('aria-busy')).not.toBe('true');
+    expect(within(grid).queryByText('bots.cloud.loadingDevices')).toBeNull();
+    expect(within(grid).getByRole('region', { name: 'orca.teamView.anotherComputer' })).toBeTruthy();
+    expect(grid.parentElement?.hasAttribute('data-local-columns')).toBe(false);
+    expect(add().disabled).toBe(false);
+  });
+
+  it('keeps the fixed local add action available while checking remote residents', () => {
+    const planner = (devicesReady: boolean) => <Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+      existingMembers={[{ id: 'member', name: 'Reviewer', executionDeviceId: 'remote' }]} initiallyEmpty devicesReady={devicesReady} />;
+    const view = render(planner(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    expect(screen.queryByText('ccAgent.sidebar.deviceGroup.offline')).toBeNull();
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    fireEvent.click(settings.getByRole('button', { name: 'orca.teamView.addMember' }));
+    expect(screen.getByRole('dialog', { name: 'orca.teamView.addMember' })).toBeTruthy();
+    view.rerender(planner(true));
+    expect(screen.getByText('ccAgent.sidebar.deviceGroup.offline')).toBeTruthy();
+  });
+
+  it('reuses a single-computer layout on remount only for the same team', () => {
+    setDataOwnerGeneration(ownerId);
+    const open = (team: string, ready: boolean) => {
+      const view = render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} devicesReady={ready}
+        draftMemoryScope={workerTeamAppendDraftScope(getDataOwnerGeneration(), team)} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+      return view;
+    };
+    const columns = () => screen.getByRole('region', { name: 'orca.teamView.members' }).getAttribute('data-local-columns');
+    const first = open('first', true);
+    expect(columns()).toBe('1');
+    first.unmount();
+    const reopened = open('first', false);
+    expect(columns()).toBe('1');
+    reopened.unmount();
+    open('second', false);
+    expect(columns()).toBeNull();
+  });
+
   it('labels an unrecognized engine with its full name on the generic icon', () => {
     render(<OrcaTeamEngineMark kind="acp" name="Studio Engine" />);
     const mark = screen.getByRole('img', { name: 'Studio Engine' });
@@ -945,6 +1001,24 @@ describe('team favorites', () => {
   beforeEach(() => {
     vi.stubEnv('DEV', true);
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+  });
+
+  it('flags a missing favorite computer only after the device list resolves', async () => {
+    setUpFavoriteStorage();
+    await makeFavorite('Remote setup', '/repo', { executionDeviceId: 'remote' });
+    await makeFavorite('Local setup');
+    const planner = (ready: boolean) => <Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+      favoritesContext={localFavoriteContext} devicesReady={ready} />;
+    const view = render(planner(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const favorite = await within(screen.getByRole('navigation')).findByRole('button', { name: 'Remote setup' });
+    const warning = () => within(favorite).queryByRole('img', { name: 'orca.teamView.favorites.invalid' });
+    expect(warning()).toBeNull();
+    expect(favorite.hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Local setup' }).hasAttribute('disabled')).toBe(false);
+    view.rerender(planner(true));
+    expect(favorite.hasAttribute('disabled')).toBe(false);
+    expect(warning()).toBeTruthy();
   });
 
   it('explains the append hard limit while allowing templates above the soft limit', async () => {
