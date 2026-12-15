@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { setMaxListeners } from 'node:events';
 import type { GhostManager, GhostUninstallStateContext } from '../../../desktop/src/main/cindy-brain/GhostManager.js';
 import { createGhostUninstallDataCleanup } from '../../../desktop/src/main/cindy-brain/ghostUninstallDataCore.js';
+import { createPluginImUninstallRevoker } from '../../../desktop/src/main/im/shared/pluginImConnectionStoreCore.js';
 import { matchesGhostUninstallApproval } from '../../../desktop/src/main/cindy-brain/ghostUninstallCore.js';
 import { GhostBrowserExtensionSlot } from '../../../desktop/src/main/cindy-brain/browserExtensionSlot.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -176,6 +177,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   const log = options.log ?? createLogger('host-plugins');
   const root = (...parts: string[]) => ownerScopedPath(options.profileDir, options.ownerId, ...parts);
+  const revokeImBindings = createPluginImUninstallRevoker(root, activeOwnerScopeKey, log);
   const mutation = new GhostMutationCoordinator();
   const handoff = new GhostHandoffStore({ root: () => root('ghost-handoff') });
   const stopSignal = new AbortController();
@@ -1672,11 +1674,16 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       try {
         await authorization.cleanupSourceReferences(part, check);
         check();
-        if (context.cleanupPrivateState) return await cleanupUninstalledData(part, check);
+        if (context.cleanupPrivateState) {
+          const complete = await cleanupUninstalledData(part, check);
+          await revokeImBindings(part, check);
+          return complete;
+        }
         removeGhostKvBestEffort(harnesses, part, log);
         await forgetPluginEngineAccountsOfPlugin(part, check).catch(error =>
           log.warn('plugin engine account cleanup failed', { part, error: error instanceof Error ? error.message : String(error) }));
         check();
+        await revokeImBindings(part, check);
       } finally { release(); }
     },
     captureMutationOwner() { assertPluginAvailable(); return getActiveAppSession(); },

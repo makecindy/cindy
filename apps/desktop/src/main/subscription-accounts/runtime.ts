@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { revokeOpenAiAccounts } from './openAiPause.js';
 import { parse as parseToml } from 'smol-toml';
 import { hasSamePoolReplacement } from './sessionAccountReplacement.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -2263,6 +2264,10 @@ export async function disconnectSubscriptionPool(provider: SubscriptionProvider)
   for (const [key, login] of state.logins) if (key.startsWith(provider + ':')) login.abort.abort();
   await updatePool(provider, (pool) => ({ ...pool, disconnected: true }));
   assertOwner(state);
+  if (provider === 'openai') {
+    const members = providerAccounts(provider, readPool(provider)?.accounts ?? [], provider);
+    revokeOpenAiAccounts(state.owner, new Set(members.map(account => account.id)));
+  }
   changed(provider);
 }
 export function refreshSubscriptionPool(
@@ -3845,6 +3850,7 @@ export async function acquireSubscriptionAccount(
                 canDispatch: () => {
                   try {
                     assertCurrent();
+                    if (readPool(provider)?.accounts.find(a => a.id === selected)?.paused) return false;
                     return (
                       (!state.invalidated.has(key) ||
                         state.invalidated.get(key)?.token !== tokens.accessToken) &&
@@ -4045,6 +4051,7 @@ export async function runSubscriptionAccountCommand(
     }));
     assertOwner(state);
     if (provider === 'openai' && command.paused !== undefined) {
+      if (command.paused) revokeOpenAiAccounts(state.owner, managed);
       const imported = new Set([...managed].flatMap(id => {
         const connection = readLegacyCodexProviderId(id);
         return connection ? [connection] : [];
@@ -4068,6 +4075,7 @@ export async function runSubscriptionAccountCommand(
       accounts: pool.accounts.filter((a) => !managed.has(a.id)),
     }));
     assertOwner(state);
+    if (provider === 'openai') revokeOpenAiAccounts(state.owner, managed);
     for (const removedId of managed) clearSlotCapacity(provider, removedId, 'account-removed');
     await writeSubscriptionAccountName(provider, [...managed], null).catch((error: unknown) => {
       log.warn('failed to clear removed subscription account names', {

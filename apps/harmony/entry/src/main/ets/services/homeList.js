@@ -322,7 +322,14 @@ export function matchesHomeDisplay(row, options, now) {
 const waiting = row => row.interrupted || row.rightStatus === 'awaiting' || row.rightStatus === 'error' || row.scheduleHasUnreadFailedRun === true;
 const unread = row => row.rightStatus === 'done' || (row.scheduleUnreadCount || 0) > 0;
 const rank = row => liveTaskPriorityRank({ waiting: waiting(row), unread: unread(row), running: row.running === true });
-export function compareHomePriority(a, b) { return rank(a) - rank(b); }
+export function sortHomeRows(rows, byCreated, byPriority) {
+  if (rows.length < 2) return rows;
+  return rows.map(row => ({
+    row,
+    priority: byPriority ? rank(row) : 0,
+    time: Date.parse((byCreated ? row.created || row.updated : row.updated) || '') || 0,
+  })).sort((a, b) => a.priority - b.priority || b.time - a.time).map(entry => entry.row);
+}
 const archivedActivity = row => getSessionArchivedActivityAt({
   archivedAt: row.archivedAt,
   lastActivityAt: row.lastActivityAt,

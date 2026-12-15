@@ -107,13 +107,14 @@ import { requestWorktreeRecycle } from './worktree/managedRecycle';
 import {
   broadcastWorktreeChanged,
   getSessionRowSnapshot,
+  broadcastSessionPatched,
   patchSessionMetaInDb,
   recycleSessionWorktreeForStatusChange,
 } from './localDb/ipc/sessions';
 import { isProjectProtectedFromHibernation } from './task-management/service.js';
 import { desktopHibernationPorts } from './mcp-integrations/hibernateTaskWorktree.js';
 import { startIdleWorktreeMaintenance } from './mcp-integrations/idleImWorktrees.js';
-import { createBotCanonicalSession } from './localDb/ipc/bots.js';
+import { broadcastBotProfileChanged } from './localDb/ipc/bots.js';
 import { startBotCanonicalRotationMaintenance } from './localDb/ipc/botCanonicalRotationCore.js';
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
@@ -220,7 +221,7 @@ import {
 } from './mainWindowWorkAreaBounds';
 import { prewarmMacComputerPermissionGuideHelper } from './computer-permission-guide/MacComputerPermissionGuideNativeHost.js';
 import { handleOpenChatGPTApp } from './chatgpt-app.js';
-import { tapWindowBroadcast } from './device-link/broadcast-tap.js';
+import { captureDataOwnerBroadcastScope, tapWindowBroadcast } from './device-link/broadcast-tap.js';
 import { notifyLocalProvidersChanged } from './provider-sync/localProviderChanges.js';
 import {
   setTurnChangeSetWindowBroadcast,
@@ -542,6 +543,8 @@ import {
   type HostDelegatedSyncHandle,
 } from './host-delegation';
 import { deliverHostPluginPush, deliverHostSkillhubRefresh, deliverHostPreferencePush, isHostPreferencePush } from './hostPluginPushDelivery.js';
+import { deliverCompanionWallpaperHostPush } from './companionWallpaperCommandsCore.js';
+import { COMPANION_WALLPAPERS_CHANGED_CHANNEL } from '../shared/companionWallpapers.js';
 import type { InstallResult } from './skillhub/installService.js';
 import { createNativeInstallProgress } from './skillhub/nativeInstallProgress.js';
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
@@ -2468,6 +2471,16 @@ function installHostClientMode(): boolean {
         ? null : projectWindowOwnerStamp();
       if (isHostPreferencePush(channel)) {
         deliverHostPreferencePush(channel, payload, ownerStamp, BrowserWindow.getAllWindows(), isTrustedAppRendererWindow, currentOwner);
+        return;
+      }
+      if (channel === COMPANION_WALLPAPERS_CHANGED_CHANNEL) {
+        deliverCompanionWallpaperHostPush({
+          payload,
+          ownerStamp,
+          windows: BrowserWindow.getAllWindows(),
+          isTrusted: isTrustedAppRendererWindow,
+          currentOwner,
+        });
         return;
       }
       if (channel === MAKER_PUSH.CHAT_EMBEDDING_CHANGED) {
@@ -11507,8 +11520,15 @@ onQuit('review-artifact-snapshots', cleanupActiveReviewArtifactSnapshots, 'async
 onQuit('lsp-pool', shutdownLspServerPool, 'async');
 onQuit('orca-idle-watcher', () => stopOrcaIdleWatcher(), 'sync');
 onQuit('pi-idle-release-watcher', () => stopPiIdleReleaseWatcher(), 'sync');
-onQuit('im', () => {
-  const proceed = pendingManagedRetirement(app.getPath('userData'), getActiveAppSession());
+onQuit('im', async () => {
+  let proceed: ReturnType<typeof pendingManagedRetirement>;
+  try {
+    proceed = pendingManagedRetirement(app.getPath('userData'), getActiveAppSession());
+  } catch (error) {
+    try { await stopImConnection('quit'); }
+    catch (stopError) { throw new AggregateError([error, stopError], 'Managed retirement verification and IM shutdown failed'); }
+    throw error;
+  }
   if (!proceed && (hasManagedRetirement() || process.env.CINDY_MANAGED_HANDOVER === '1')) return stopImConnection('quit');
   if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host'))) ||
       process.env.CINDY_HOST_API) return stopImConnection('quit');
@@ -11780,12 +11800,15 @@ function startReadyWorktreeMaintenance(): void {
   stopBotCanonicalRotation ??= startBotCanonicalRotationMaintenance(() => {
     const client = tryGetDbClient();
     if (!client || !isReady()) return null;
+    const ownerScope = captureDataOwnerBroadcastScope();
     return {
       client,
       assertCurrent() {
         if (!isReady() || isAppSessionBoundaryPending() || tryGetDbClient() !== client) throw new Error('Account changed');
       },
-      rotate: input => createBotCanonicalSession(input, undefined, { allowMissingModel: true }),
+      closeSession: async id => getMakerIfReady()?.closeSession(id),
+      onSessionPatched: (sessionId, patch) => broadcastSessionPatched(sessionId, patch, ownerScope),
+      onBotProfileChanged: botId => broadcastBotProfileChanged({ botId, change: 'updated' }),
       hasDraft: async id => (await getDesktopComposerDraft(id)).draft !== null,
       log: dbClientLog,
     };

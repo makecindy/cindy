@@ -171,7 +171,7 @@ import {
   useDeviceProviders,
 } from '@/hooks/useDeviceProviders';
 import { requestRemoteDeviceProviderModelsAutoRefresh } from '@/lib/remoteProviderModelAutoRefresh';
-import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
+import { isCatalogAuthorizationPending, isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import { modelCatalogKey, parseModelCatalogKey, type ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
@@ -937,7 +937,19 @@ interface RemoteProviderLoadState {
 }
 
 function isTemporaryFailureWithSnapshot(error: string | null | undefined, hasSnapshot: boolean): boolean {
-  return hasSnapshot && isTemporaryCatalogFailure(error);
+  return hasSnapshot && !isCatalogAuthorizationPending(error) && isTemporaryCatalogFailure(error);
+}
+
+function remoteCatalogFailureMessage(t: Translate, share: boolean, errors: Array<string | null | undefined>): string | undefined {
+  const codes = errors.map(error => error ? extractIpcError(new Error(error))?.code : undefined);
+  if (codes.includes('REMOTE_AGENT_SHARE_REMOVED')) return t('chat.remoteError.REMOTE_AGENT_SHARE_REMOVED');
+  if (codes.includes('REMOTE_AGENT_SHARE_PAUSED')) return t('chat.remoteError.REMOTE_AGENT_SHARE_PAUSED');
+  if (codes.includes('DEVICE_LINK_ACCESS_REVOKED')) return t('settings.remoteControl.accessRevokedByPeer');
+  if (codes.includes('REMOTE_AGENT_SHARE_UNAVAILABLE')) return t('chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE');
+  if (codes.includes('DEVICE_LINK_DEVICE_OFFLINE')) return t(share ? 'providerShare.received.offlineNote' : 'remoteDesktop.shortcut.offline');
+  if (errors.some(isCatalogAuthorizationPending)) return t('chat.remoteError.MODEL_CATALOG_UNCONFIRMED');
+  if (share && codes.includes('DEVICE_LINK_CHANNEL_NOT_ALLOWED')) return t('providerShare.picker.hostOutdated');
+  return undefined;
 }
 
 export function resolveRemoteModelListStatus({
@@ -1307,7 +1319,10 @@ function ModelSelectorContentView({
   );
   const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness' || remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));
   const providersLoading = deviceId ? remoteProviders.loading : !providersOverride && localProviders.loading;
-  const remoteModelListStatus = resolveRemoteModelListStatus({
+  const sharedCatalog = isProviderShareAgentDeviceId(deviceId);
+  const emptyShare = sharedCatalog && !remoteProviders.loading && !remoteProviders.unsupported
+    && !remoteProviders.error && remoteProviders.providers.length === 0;
+  const remoteModelListStatus = emptyShare ? 'error' : resolveRemoteModelListStatus({
     deviceId,
     agentKind,
     cc,
@@ -1315,15 +1330,13 @@ function ModelSelectorContentView({
     pi,
     providers: remoteProviders,
   });
-  const remoteFailureMessage =
-    isProviderShareAgentDeviceId(deviceId) &&
-    [cc.error, codex.error, pi.error].some(
-      (error) =>
-        error != null &&
-        extractIpcError(new Error(error))?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
-    )
-      ? t('providerShare.picker.hostOutdated')
-      : undefined;
+  const relevantAgentErrors = agentKind
+    ? [agentKind === 'claude-code' ? cc.error : agentKind === 'codex' ? codex.error : pi.error]
+    : [cc.error, codex.error, pi.error];
+  const remoteFailureMessage = remoteModelListStatus === 'error'
+    ? remoteCatalogFailureMessage(t, sharedCatalog, [remoteProviders.error, ...relevantAgentErrors])
+      ?? (emptyShare ? t('newChat.modelSelector.remoteEmpty') : undefined)
+    : undefined;
   const retryRemoteModels = useCallback(() => {
     if (!catalogDeviceId) return;
     if (isProviderShareAgentDeviceId(deviceId)) {
@@ -1616,7 +1629,7 @@ function ModelSelectorContentView({
         )
         : [];
       if (shared.length === 0 && isProviderShareAgentDeviceId(device.deviceId)
-        && (!catalog || catalog.loading || catalog.error)) {
+        && (!catalog || catalog.loading || catalog.error || catalog.providers.length === 0)) {
         return [{ deviceId: device.deviceId, providers: [], providerIds: [shareProviderIdOf(device.deviceId)], entries: [] }];
       }
       if (!catalog || shared.length === 0) return [];
