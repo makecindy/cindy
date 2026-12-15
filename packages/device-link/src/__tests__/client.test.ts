@@ -4119,6 +4119,44 @@ describe('DeviceLinkClient', () => {
     }
   });
 
+  it('accepts only a matching unlinked sessions reply from an older peer still using reliable frames', async () => {
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000, requestTimeoutMs: 5_000 } });
+    h.client.start();
+    try {
+      await tick();
+      h.current().ack();
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'host', payload: { reason: 'revoked' } });
+      const reply = (src: string, id: string, payload: unknown) => {
+        h.current().push(encodeReliableFrames({ v: PROTOCOL_VERSION, kind: 'invoke-result', id, src, payload }, 'old-stream', 1)[0]!);
+      };
+      for (const ok of [false, true]) {
+        const pending = h.client.invoke('host', { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] })
+          .catch(error => ({ error }));
+        const id = h.current().sent.filter(env => env.kind === 'invoke').at(-1)!.id!;
+        reply('other', id, { ok: true, result: { ok: true } });
+        reply('host', 'unrelated', { ok: true, result: { ok: true } });
+        reply('host', id, makeTransportSkipPayload());
+        reply('host', id, { ok: true, result: [] });
+        reply('host', id, { ok: false, error: { code: 'ACCESS_REVOKED' } });
+        expect(h.client.hasPendingRequestsTo('host')).toBe(true);
+        const result = ok ? { ok: true, result: { ok: true } } : { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } };
+        reply('host', id, result);
+        expect(h.client.hasPendingRequestsTo('host')).toBe(false);
+        await expect(pending).resolves.toEqual(result);
+      }
+      const read = h.client.invoke('host', { channel: 'local-db:sessions:list', args: [] }).catch(error => ({ error }));
+      const id = h.current().sent.filter(env => env.kind === 'invoke').at(-1)!.id!;
+      reply('host', id, { ok: true, result: { ok: true } });
+      expect(h.client.hasPendingRequestsTo('host')).toBe(true);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'invoke-result', id, src: 'host', payload: { ok: true, result: [] } });
+      await expect(read).resolves.toMatchObject({ ok: true, result: [] });
+      expect(h.client.isLinkReady('host')).toBe(false);
+      expect(h.current().sent.some(env => parseTransportAck(env))).toBe(false);
+    } finally {
+      h.client.stop();
+    }
+  });
+
   it.each(['inbound', 'mutual', 'down'])('answers unlinked subscriptions without growing the reliable queue after revocation (%s)', async mode => {
     const h = makeHarness({ timing: { pingIntervalMs: 60_000, requestTimeoutMs: 5_000 } });
     h.client.start();

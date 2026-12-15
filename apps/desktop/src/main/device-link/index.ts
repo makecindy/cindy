@@ -3323,7 +3323,10 @@ export async function openRemoteLink(
       { preSend: assertHandshakeAllowed },
     );
     assertCurrent();
-    if (revokedByRemote.delete(deviceId)) peerAccessRevision++;
+    if (revokedByRemote.delete(deviceId)) {
+      peerAccessRevision++;
+      replayActiveSubscriptions('access-restored', deviceId);
+    }
     return accepted;
   };
   const request =
@@ -3736,8 +3739,9 @@ export async function remoteSubscribe(
   const owner = activeOwnerScopeKey();
   const closeEpoch = openLinkCloseEpochs.get(deviceId) ?? 0;
   const assertCurrent = (): void => {
-    if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
-      throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while restoring subscriptions');
+    if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch
+      || (listing && revokedByRemote.has(deviceId) !== probe)) {
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'link changed while restoring subscriptions');
     }
     if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()
       || delegated !== isDelegatedToLiveDaemon() || client !== currentClient) {
@@ -3788,7 +3792,12 @@ export async function remoteSubscribe(
       noteRemoteAccessRevoked(deviceId);
     } else if (probe && result.ok && liveTopicsNow().length > 0) {
       preSend();
-      if (revokedByRemote.delete(deviceId)) peerAccessRevision++;
+      if (revokedByRemote.delete(deviceId)) {
+        peerAccessRevision++;
+        if (snapshotSubscriptions(deviceId).some(ref => ref.topics.some(topic => topic !== 'sessions'))) {
+          replayActiveSubscriptions('access-restored', deviceId);
+        }
+      }
     }
     return result;
   };

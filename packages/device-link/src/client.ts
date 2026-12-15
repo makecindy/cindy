@@ -551,6 +551,7 @@ interface PendingRequest {
   dst?: string;
   channel?: string;
   reliableDst?: string;
+  unlinkedSessionsProbe?: true;
   linkGeneration?: number;
   retryAfterPeerReset?: () => void;
   relayLinkRetry?: { envelope: Envelope; session: object };
@@ -2793,6 +2794,13 @@ export class DeviceLinkClient {
               pending.reliableDst = outbound.dst;
               if (!pending.hasWritten() && canRerouteBeforeWrite?.()) throw new DeviceLinkUnsentInvokeError();
             }
+          } else if (invokePayload?.channel === DL_SUBSCRIBE_CHANNEL && !isScopedPeer(outbound.dst)
+            && this.peerTransport.get(outbound.dst)?.explicitlyClosed) {
+            const request = invokePayload.args[0];
+            if (isRecord(request) && Array.isArray(request.topics)
+              && request.topics.length === 1 && request.topics[0] === 'sessions') {
+              pendingRequest.unlinkedSessionsProbe = true;
+            }
           }
         } else {
           this.sendRoutedEnvelope(outbound);
@@ -4102,6 +4110,16 @@ export class DeviceLinkClient {
 
     const peer = this.getPeerTransport(env.src);
     if (!peer.reliable || !peer.receiveReady) {
+      if (!peer.reliable && peer.explicitlyClosed && path === 'relay' && !parsed.meta.segment
+        && env.kind === 'invoke-result' && env.id) {
+        const pending = this.pending.get(env.id);
+        if (pending?.unlinkedSessionsProbe && pending.dst === env.src && pending.hasWritten()
+          && pending.linkGeneration === peer.linkGeneration && !pending.expireIfOverdue()) {
+          const payload = decodeLegacySessionsReply(parsed.data);
+          if (payload) this.enqueueLegacyEnvelope({ ...env, payload });
+          return { handled: true };
+        }
+      }
       this.log.debug(`dropping reliable payload before link is ready from ${shortDeviceRef(env.src)}`);
       this.notifyReliableFrameBeforeLink(env.src);
       return { handled: true };
@@ -8176,6 +8194,24 @@ const UNLINKED_LEGACY_PUSH_CHANNELS = new Set([
 
 export function isUnlinkedPushChannel(channel: string): boolean {
   return UNLINKED_LEGACY_PUSH_CHANNELS.has(channel);
+}
+
+function decodeLegacySessionsReply(data: string): InvokeResultPayload | undefined {
+  let payload: unknown;
+  try {
+    payload = decodeTransportJson(data);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(payload)) return undefined;
+  if (payload.ok === true && (payload.result === null || (isRecord(payload.result) && payload.result.ok === true))) {
+    return { ok: true, result: payload.result };
+  }
+  if (payload.ok === false && isRecord(payload.error) && payload.error.code === 'ACCESS_REVOKED'
+    && typeof payload.error.message === 'string') {
+    return { ok: false, error: { code: 'ACCESS_REVOKED', message: payload.error.message } };
+  }
+  return undefined;
 }
 
 function isUnlinkedLegacyEnvelope(env: Envelope): boolean {

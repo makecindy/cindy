@@ -54,7 +54,7 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
     resolveRemoteAgentTargetWhenReady: async (id: string) => id, tryPeerInvoke: async () => null,
     isShareAvailabilityRead: () => false, resolveRemoteInvokeTimeoutMs: () => undefined,
     snapshotSubscriptions: (deviceId: string) => [{ deviceId, topics: ['sessions', 'session:detail'] }],
-    sharedTaskTopics: (_id: string, topics: string[]) => topics, replayActiveSubscriptions() {}, shortDeviceRef: String,
+    sharedTaskTopics: (_id: string, topics: string[]) => topics, replayActiveSubscriptions: vi.fn(), shortDeviceRef: String,
     deviceName: () => 'test', app: { getVersion: () => '1' }, linkOpenCapabilities: () => [], CONTROLLER_CAPABILITIES: [],
     invalidateProviderMetadataContinuity() {}, remoteControlConsent: { peerRevoked() {} }, linkedShareUpgrade: null,
     sshAccessController: null, pluginSyncAccess: { invalidate() {} }, notifyRemotePushChannel() {}, broadcast() {},
@@ -102,7 +102,23 @@ it.each([false, true])('only accepts a current sessions grant and cancels retrie
   await expect(h.subscribe()).resolves.toMatchObject({ ok: true });
   expect(h.open).not.toHaveBeenCalled();
   expect(h.revoked.has('host')).toBe(false);
+  expect(h.deps.replayActiveSubscriptions).toHaveBeenCalledWith('access-restored', 'host');
   await expect(h.read()).resolves.toMatchObject({ ok: true });
+});
+
+it.each([false, true])('ignores a delayed probe denial after a newer grant (daemon=%s)', async daemon => {
+  for (const grant of ['explicit', 'probe']) {
+    const h = setup(daemon);
+    h.revoke();
+    h.invoke.mockImplementationOnce(async () => {
+      if (grant === 'explicit') await h.api.openRemoteLink('host', { explicit: true });
+      else await h.subscribe();
+      return denied;
+    });
+    await expect(h.subscribe()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    expect(h.revoked.has('host')).toBe(false);
+    await expect(h.read()).resolves.toMatchObject({ ok: true });
+  }
 });
 
 it.each([false, true])('rejects stale grants and queued writes after revocation (daemon=%s)', async daemon => {
