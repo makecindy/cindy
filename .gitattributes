@@ -79,3 +79,4 @@ packages/device-link/src/filePeerRuntimeSource.ts text eol=lf
 packages/device-link/src/directRuntimeSource.ts text eol=lf
 # Desktop CI 分片用的逐文件耗时，由 pnpm update:desktop-test-timings 生成；GitHub diff 默认折叠。
 apps/desktop/src/test/vitest/fileTimings.json linguist-generated=true
+apps/desktop/src/main/cindy-brain/__tests__/fixtures/view-baseline-v0.1.135/* -text

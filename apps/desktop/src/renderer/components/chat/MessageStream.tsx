@@ -2818,6 +2818,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   context,
   compact,
   companionAvatar,
+  companionContinuation = false,
   startsUnread = false,
   groupTimestamp,
   focusClientId,
@@ -2829,6 +2830,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   context: WorkGroupRenderContext;
   compact: boolean;
   companionAvatar?: ReactNode;
+  companionContinuation?: boolean;
   startsUnread?: boolean;
   groupTimestamp?: number;
   focusClientId?: string | null;
@@ -2906,7 +2908,10 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
     <div
       key={item.key}
       data-render-item-key={item.key}
-      className="scroll-mt-20"
+      className={cn(
+        'scroll-mt-20',
+        companionContinuation && !startsUnread && groupTimestamp === undefined && '-mt-2.5',
+      )}
       data-work-row={!companionAvatar && !startsUnread && groupTimestamp === undefined && !item.teammateJournal ? '' : undefined}
       data-message-client-ids={collectWorkGroupClientIds(item.children).join(' ')}
     >
@@ -3562,6 +3567,37 @@ export function MessageStream({
       : null),
     [simplifiedBotConversation, liveAssistantAvatar, visibleMetadataItems, botContinuationKeys],
   );
+  const automationInlineLayout = useMemo(() => {
+    const pairedKeys = new Set<string>();
+    const alignedKeys = new Set<string>();
+    if (simplifiedBotConversation || shareSelectionActive) {
+      return { active: false, pairedKeys, alignedKeys };
+    }
+    const isWorkRow = (index: number): boolean => {
+      const candidate = visibleRenderItems[index];
+      if (!candidate || candidate.type !== 'work_group') return false;
+      return (
+        botUnreadBoundaryKey !== candidate.key &&
+        botTimeGroupsByRow.get(candidate.key) === undefined &&
+        !candidate.teammateJournal
+      );
+    };
+    for (let i = 0; i < visibleRenderItems.length; i++) {
+      const candidate = visibleRenderItems[i];
+      if (
+        candidate.type === 'message' &&
+        candidate.message.role === 'user' &&
+        isRealAutomationOrigin(candidate.message.automationOrigin) &&
+        isWorkRow(i + 1)
+      ) {
+        pairedKeys.add(candidate.key);
+        if (isWorkRow(i - 1) || isWorkRow(i + 3)) {
+          alignedKeys.add(candidate.key);
+        }
+      }
+    }
+    return { active: pairedKeys.size > 0, pairedKeys, alignedKeys };
+  }, [simplifiedBotConversation, shareSelectionActive, visibleRenderItems, botUnreadBoundaryKey, botTimeGroupsByRow]);
 
   const floorViewId = useMemo(() => `floor-${++floorViewSeq}`, []);
   useEffect(() => {
@@ -6638,6 +6674,7 @@ export function MessageStream({
                     <div
                   ref={itemsRef}
                   data-share-selection-active={shareSelectionActive ? '' : undefined}
+                  data-automation-inline-layout={automationInlineLayout.active ? '' : undefined}
                   className={cn(
                     'msg-stream-items flex flex-col gap-3.5',
                     shareSelectionActive && 'pl-10',
@@ -6782,6 +6819,7 @@ export function MessageStream({
                           groupTimestamp={botTimeGroupsByRow.get(item.key)}
                           compact={false}
                           companionAvatar={simplifiedBotConversation ? botAvatarFor(item.key) : undefined}
+                          companionContinuation={simplifiedBotConversation && botContinuationKeys.has(item.key)}
                         />
                       );
                     }
@@ -6927,12 +6965,18 @@ export function MessageStream({
                           ? undefined
                           : botTimeGroupsByRow.get(item.key);
                       const startsUnread = botUnreadBoundaryKey === item.key;
+                      const continued = botContinuationKeys.has(item.key) && !startsUnread && groupTimestamp === undefined;
                       return (
                         <div
                           key={item.key}
                           data-render-item-key={item.key}
                           data-message-client-id={msg.clientId}
-                          className={cn('scroll-mt-20 rounded-xl', CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, highlightClass)}
+                          className={cn(
+                            'scroll-mt-20 rounded-xl',
+                            continued && '-mt-2.5',
+                            CHAT_MESSAGE_LOCATE_TRANSITION_CLASS,
+                            highlightClass,
+                          )}
                         >
                           {startsUnread || groupTimestamp !== undefined ? (
                             <BotMessageTimelineHeader startsUnread={startsUnread} groupTimestamp={groupTimestamp} />
@@ -6955,6 +6999,8 @@ export function MessageStream({
                         key={item.key}
                         data-render-item-key={item.key}
                         data-message-client-id={msg.clientId}
+                        data-automation-pair={automationInlineLayout.pairedKeys.has(item.key) ? '' : undefined}
+                        data-automation-pair-aligned={automationInlineLayout.alignedKeys.has(item.key) ? '' : undefined}
                         {...shareAttributes}
                         className={cn(
                           'scroll-mt-20 rounded-xl', CHAT_MESSAGE_LOCATE_TRANSITION_CLASS,
@@ -7055,7 +7101,7 @@ export function withAssistantAvatar(
       className="flex items-start gap-2.5"
       {...(renderItemKey ? { 'data-render-item-key': renderItemKey } : {})}
     >
-      <span className="mt-0.5 shrink-0">{avatar}</span>
+      <span className="mt-0.5 inline-flex shrink-0">{avatar}</span>
       <div className="min-w-0 flex-1">{bubble}</div>
     </div>
   );

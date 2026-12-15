@@ -445,6 +445,22 @@ describe('ErrorBanner OpenAI connection recovery', () => {
       ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
   });
 
+  it('localizes Antigravity executor missing-tool-step failures in ErrorBanner and keeps Retry enabled', () => {
+    const onRetry = vi.fn();
+    render(
+      <ErrorBanner
+        agentKind="acp"
+        errorReason="acp-request-failed"
+        error="ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED"
+        retryText="original"
+        onRetry={onRetry}
+      />,
+    );
+    expect(screen.getByText('chat.errorBanner.acpExecutorStepInterrupted')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(onRetry).toHaveBeenCalledExactlyOnceWith('original');
+  });
+
   it.each([
     ['[SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic', 'limited'],
     ['[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', 'loginRequired'],
@@ -1830,6 +1846,57 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
     expect(screen.getByText("You've hit your Claude session limit")).toBeTruthy();
     expect(screen.queryByText('chat.errorBanner.codexUsageLimit')).toBeNull();
+  });
+
+  it('does not misattribute a scheduled ACP or Anthropic usage limit to Codex when the UI projects a Codex baseline', () => {
+    const resetAtMs = Date.UTC(2026, 11, 18, 5, 56, 0);
+    const { rerender } = render(
+      <ErrorBanner
+        error="Third-party quota reached. Please upgrade your subscription to increase your limits. Resets in 89h10m12s."
+        errorReason="acp-usage-limit"
+        errorSourceProviderId="acp-plugin:_root__cindy-antigravity-acp:agy"
+        providerId="openai-0b90b56c"
+        agentKind="codex"
+        usageLimitRecovery={{ resetAtMs, isAccountUsageLimit: true }}
+        usageLimitWait={{ resumeAt: resetAtMs + 60_000 }}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('chat.errorBanner.usageLimitReached')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.codexUsageLimitWithReset')).toBeNull();
+    expect(screen.queryByText('chat.errorBanner.codexUsageLimit')).toBeNull();
+    expect(mocks.getCodexRateLimits).not.toHaveBeenCalled();
+
+    rerender(
+      <ErrorBanner
+        error="Third-party quota reached. Please upgrade your subscription to increase your limits. Resets in 89h10m12s."
+        errorReason="acp-usage-limit"
+        providerId="openai-0b90b56c"
+        agentKind="codex"
+        usageLimitRecovery={{ resetAtMs, isAccountUsageLimit: true }}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('chat.errorBanner.usageLimitReachedWithReset')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.codexUsageLimitWithReset')).toBeNull();
+    expect(mocks.getCodexRateLimits).not.toHaveBeenCalled();
+
+    rerender(
+      <ErrorBanner
+        error="You've hit your Claude session limit"
+        errorSourceProviderId="anthropic"
+        providerId="openai-0b90b56c"
+        agentKind="codex"
+        usageLimitRecovery={{ resetAtMs, isAccountUsageLimit: true }}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('chat.errorBanner.usageLimitReachedWithResetWithProvider')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.codexUsageLimitWithReset')).toBeNull();
+    expect(mocks.getCodexRateLimits).not.toHaveBeenCalled();
   });
 
   it('replaces the misleading Claude Pro error with its XD Gateway attribution', () => {

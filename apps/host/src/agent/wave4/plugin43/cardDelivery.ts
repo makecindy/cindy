@@ -1,0 +1,191 @@
+import { randomUUID } from 'node:crypto';
+import { GHOST_CARD_ACTION_ACK_TYPE } from '@cindy/maker-shared/ghost-card-action';
+import type { CardActionPendingChange } from '../../../../../desktop/src/main/cindy-brain/cardActionPending.js';
+import type { GhostCardService } from '../../../../../desktop/src/main/cindy-brain/cardService.js';
+import { GhostSessionActivityTracker } from '../../../../../desktop/src/main/cindy-brain/ghostSessionActivity.js';
+import type { GhostRuntimeState } from '../../../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.js';
+import type { GhostPipeEventPush, InstalledGhost } from '../../../../../desktop/src/shared/ghost.js';
+import { installedGhostStoragePart } from '../../../../../desktop/src/shared/pluginIdentity.js';
+
+export interface CardReceiver {
+  acknowledge(id: string, generation: object, payload: unknown): boolean;
+  updated(id: string, generation: object, call: string, html: string): void;
+  retire(id: string, generation: object): void;
+  close(): void;
+}
+
+interface Host {
+  cards: GhostCardService;
+  current(): boolean;
+  getGhostReadOnly(id: string): InstalledGhost | null;
+  signal(): AbortSignal;
+  isCurrent(ghost: InstalledGhost): boolean;
+  paused(): boolean;
+  held(): boolean;
+  admit(id: string): boolean;
+  spawn(ghost: InstalledGhost): Promise<boolean>;
+  accept(id: string, payload: GhostPipeEventPush): boolean;
+  publish(channel: string, payload: unknown): void;
+}
+
+export interface CardDeliveryPorts extends Pick<Host, 'cards' | 'current' | 'getGhostReadOnly'> {
+  generation(id: string): object | null;
+  wake(ghost: InstalledGhost, check: () => void): Promise<void>;
+  issueUserActionToken(id: string, session: string | null): string | null;
+  consumeUserActionToken(token: string, id: string, session: string): boolean;
+  send(id: string, generation: object, payload: GhostPipeEventPush): boolean;
+  activity(key: string, session: string, id: string): () => void;
+  publish(change: CardActionPendingChange): void;
+}
+
+interface Run { source: InstalledGhost; signal: AbortSignal; generation?: object }
+interface Grant { id: string; session: string; generation: object; expires: number }
+
+export function createCardDelivery(host: Host) {
+  const runs = new Map<string, Run>();
+  const grants = new Map<string, Grant>();
+  const activities = new Map<string, { id: string; stop(): void }>();
+  let closed = false;
+  let receiver: CardReceiver | undefined;
+  let unmount: (() => void) | undefined;
+  const current = () => !closed && host.current();
+  const writable = () => current() && !host.paused() && !host.held();
+  const tracker = new GhostSessionActivityTracker({
+    broadcast(sessionId, busy) {
+      if (current()) host.publish('ghosts:session-activity', { sessionId, busy });
+    },
+  });
+
+  function retire(id: string) {
+    const run = runs.get(id);
+    runs.delete(id);
+    if (!run?.generation) return;
+    for (const [token, grant] of grants) if (grant.id === id) grants.delete(token);
+    try { receiver?.retire(id, run.generation); }
+    finally { for (const activity of activities.values()) if (activity.id === id) activity.stop(); }
+  }
+
+  function starting(ghost: InstalledGhost) {
+    const id = installedGhostStoragePart(ghost);
+    retire(id);
+    const source = { ...ghost };
+    if (!closed) runs.set(id, { source, signal: host.signal() });
+    return source;
+  }
+
+  function stateChanged(id: string, state: GhostRuntimeState) {
+    if (state === 'running') {
+      const run = runs.get(id);
+      if (run) run.generation = Object.freeze({});
+    } else if (state !== 'starting') retire(id);
+  }
+
+  function live(id: string) {
+    const run = runs.get(id);
+    return run?.generation && !run.signal.aborted && run.signal === host.signal() &&
+      host.isCurrent(run.source) && current() && runs.get(id) === run ? run.generation : null;
+  }
+
+  function receive(ghost: InstalledGhost, payload: unknown) {
+    const type = (payload as { type?: unknown } | null)?.type;
+    if (type !== GHOST_CARD_ACTION_ACK_TYPE && type !== 'card-update') return;
+    const target = receiver;
+    if (!target) return closed || type === GHOST_CARD_ACTION_ACK_TYPE ? { ok: false } : undefined;
+    const id = installedGhostStoragePart(ghost);
+    const run = runs.get(id);
+    if (!run?.generation || run.source !== ghost || run.signal.aborted || !host.isCurrent(ghost) ||
+        !writable() || run.signal !== host.signal() || runs.get(id) !== run || target !== receiver) return { ok: false };
+    if (type === GHOST_CARD_ACTION_ACK_TYPE) return { ok: target.acknowledge(id, run.generation, payload) };
+    const { accepted } = host.cards.handleCardUpdate(id, payload);
+    if (accepted && target === receiver && live(id) === run.generation) {
+      const { callId, html } = payload as { callId: string; html: string };
+      target.updated(id, run.generation, callId, html);
+    }
+    return { ok: accepted };
+  }
+
+  function mount<T extends CardReceiver>(create: (ports: CardDeliveryPorts) => T) {
+    if (!current() || receiver) throw new Error('PLUGIN_CARD_RECEIVER_UNAVAILABLE');
+    let active = true;
+    const ready = () => active && writable() && !host.signal().aborted;
+    const generation = (id: string) => active ? live(id) : null;
+    const target = create({
+      cards: host.cards, getGhostReadOnly: host.getGhostReadOnly,
+      current: () => active && current(), generation,
+      async wake(ghost, check) {
+        const id = installedGhostStoragePart(ghost);
+        check();
+        if (!ready() || !host.isCurrent(ghost) || !host.admit(id)) throw new Error('PLUGIN_CARD_UNAVAILABLE');
+        const signal = host.signal();
+        const spawn = host.spawn(ghost);
+        const run = runs.get(id);
+        const started = await spawn;
+        check();
+        if (!started || runs.get(id) !== run || !ready() || signal !== host.signal() || !host.isCurrent(ghost) || !generation(id)) {
+          throw new Error('PLUGIN_CARD_UNAVAILABLE');
+        }
+      },
+      send(id, expected, payload) {
+        if (payload.type !== 'event' || payload.name !== 'card-action' || !expected ||
+            !ready() || !host.admit(id) || generation(id) !== expected) return false;
+        return host.accept(id, payload);
+      },
+      issueUserActionToken(id, session) {
+        const run = generation(id);
+        const manifest = runs.get(id)?.source.manifest;
+        if (!session || !run || (!manifest?.card && !manifest?.mail) || !ready()) return null;
+        const now = Date.now();
+        for (const [token, grant] of grants) if (grant.expires <= now) grants.delete(token);
+        if (grants.size >= 256) grants.delete(grants.keys().next().value!);
+        const token = randomUUID();
+        grants.set(token, { id, session, generation: run, expires: now + 120_000 });
+        return token;
+      },
+      consumeUserActionToken(token, id, session) {
+        const grant = grants.get(token);
+        return !!grant && grant.id === id && grant.session === session && grant.expires > Date.now() &&
+          ready() && grant.generation === generation(id) && grants.delete(token);
+      },
+      activity(key, session, id) {
+        if (!generation(id)) throw new Error('PLUGIN_CARD_UNAVAILABLE');
+        const stop = () => {
+          if (activities.get(key)?.stop !== stop) return;
+          activities.delete(key);
+          tracker.end(key);
+        };
+        activities.get(key)?.stop();
+        activities.set(key, { id, stop });
+        tracker.begin(key, session, id);
+        return stop;
+      },
+      publish(change) {
+        if (active && current()) host.publish('ghosts:card-pending', change);
+      },
+    });
+    if (receiver || !current()) {
+      active = false;
+      target.close();
+      throw new Error('PLUGIN_CARD_RECEIVER_UNAVAILABLE');
+    }
+    receiver = target;
+    function close() {
+      if (!active) return;
+      active = false;
+      unmount = undefined;
+      receiver = undefined;
+      grants.clear();
+      for (const activity of activities.values()) activity.stop();
+      target.close();
+    }
+    unmount = close;
+    return { receiver: target, close };
+  }
+
+  function close() {
+    closed = true;
+    for (const id of runs.keys()) retire(id);
+    unmount?.();
+    unmount = undefined;
+  }
+  return { starting, stateChanged, receive, retire, close, mount, busy: (id: string) => tracker.hasActivityForRuntime(id) };
+}
