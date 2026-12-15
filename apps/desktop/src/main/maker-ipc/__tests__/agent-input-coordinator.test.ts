@@ -3574,6 +3574,34 @@ describe('agent-chosen control steering', () => {
     expect(h.coordinator.hasPendingQueueItem(sid, 'report')).toBe(false);
     expect(h.onSteerAccepted).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'report' }));
   });
+  it('persists channelGuestInput provenance when steerControlInput accepts a guest steer', async () => {
+    const h = createHarness();
+    h.setRunning(true);
+    const guestSteer = {
+      ...makeItem('guest-steer-1', 'guest channel reply'),
+      channelGuestInput: true as const,
+      autoReviewUserText: 'guest channel reply',
+    };
+    expect(await h.coordinator.steerControlInput(sid, { item: guestSteer }, expected(h))).toBe('steered');
+    expect(h.steerToAgent).toHaveBeenCalledWith(
+      sid,
+      expect.anything(),
+      expect.objectContaining({ channelGuestInput: true }),
+    );
+    await vi.waitFor(() => {
+      expect(mocks.createMessage).toHaveBeenCalledWith(
+        sid,
+        expect.objectContaining({
+          clientId: 'guest-steer-1',
+          agentMeta: expect.objectContaining({
+            delivery: 'steer',
+            channelGuestInput: true,
+          }),
+        }),
+        expect.any(Object),
+      );
+    });
+  });
   it('may pass earlier queued rows because the sender chose to steer', async () => {
     const h = createHarness();
     h.setRunning(true);
@@ -14714,6 +14742,9 @@ describe('AgentInputCoordinator steer transaction', () => {
     const firstSteer = h.coordinator.steer(sid, second, { removeFromQueue: true });
     await flush();
     const blocked = await h.coordinator.steer(sid, third, { removeFromQueue: true });
+    expect(() => h.coordinator.setEditLock(sid, second.clientId, true, { editLockId: 'late' }))
+      .toThrow(/no longer editable/);
+    h.coordinator.setEditLock(sid, second.clientId, false, { editLockId: 'late' });
 
     expect(blocked).toBe(false);
     expect(h.steerToAgent).toHaveBeenCalledTimes(1);
@@ -15162,6 +15193,43 @@ describe('AgentInputCoordinator steer transaction', () => {
 });
 
 describe('AgentInputCoordinator queue mutations', () => {
+  it('drains once in FIFO order only after every edit holder releases its own lock', async () => {
+    const h = createHarness();
+    const sid = 'edit-reconnect';
+    h.coordinator.enqueue(sid, makeItem('active', 'active'));
+    await flush();
+    h.coordinator.enqueue(sid, makeItem('head', 'first'));
+    h.coordinator.enqueue(sid, makeItem('next', 'second'));
+    const lock = (device: string, editLockId: string, locked: boolean) =>
+      runDeviceLinkInvokeContext({ controllerDeviceId: device, channel: 'maker:input:set-edit-lock' },
+        () => h.coordinator.setEditLock(sid, 'head', locked, { editLockId }));
+    expect(lock('phone', 'old', true).editLockId).toBe('old');
+    expect(lock('other', 'old', false).queueEditLocks).toEqual(['head']);
+    lock('phone', 'new', true);
+    lock('other', 'new', true);
+    h.coordinator.setEditLock(sid, 'head', true);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    lock('phone', 'old', false);
+    lock('phone', 'old', false);
+    h.coordinator.setEditLock(sid, 'head', false);
+    expect(lock('phone', 'new', false).queueEditLocks).toEqual(['head']);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(lock('other', 'new', false).queueEditLocks).toEqual([]);
+    await flush();
+    expect(lock('phone', 'old', false).queueEditLocks).toEqual([]);
+    expect(() => lock('phone', 'gone', true)).toThrow(/no longer editable/);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent.mock.calls.map(call => call[1])).toEqual([
+      { type: 'user', content: 'active' }, { type: 'user', content: 'first' }, { type: 'user', content: 'second' },
+    ]);
+  });
+
   it('cancels an edit-locked head and drains the following ordinary input without steering', async () => {
     const h = createHarness();
     const sid = 'cancel-edit-locked-head';
@@ -26430,5 +26498,24 @@ describe('AgentInputCoordinator manual queue merge', () => {
     expect(internalStates.has('idle-closed-0')).toBe(false);
     expect(internalStates.size).toBeLessThanOrEqual(257);
     h.coordinator.clearSession('busy-closed');
+  });
+
+  it('retains closed session state while a queue edit lock is held and evicts it once unlocked', () => {
+    const h = createHarness();
+    const internalStates = (h.coordinator as unknown as { states: Map<string, unknown> }).states;
+    h.coordinator.setEditLock('locked-closed', 'lock-item-1', true);
+    h.coordinator.onSessionClosed('locked-closed');
+
+    for (let i = 0; i < 270; i += 1) {
+      h.coordinator.onSessionClosed(`evict-fill-a-${i}`);
+    }
+    expect(internalStates.has('locked-closed')).toBe(true);
+
+    h.coordinator.setEditLock('locked-closed', 'lock-item-1', false);
+    h.coordinator.onSessionClosed('locked-closed');
+    for (let i = 0; i < 270; i += 1) {
+      h.coordinator.onSessionClosed(`evict-fill-b-${i}`);
+    }
+    expect(internalStates.has('locked-closed')).toBe(false);
   });
 });

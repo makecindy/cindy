@@ -975,6 +975,34 @@ describe('plugin engine account pool', () => {
     expect(unbindModelGroupSession(sid)).toBe(true);
   });
 
+  it('starts and resumes a prebound model-group task on the routed account without account-change failure', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    const sid = 'remote-prebound-acp';
+    const model = 'dsh-v1';
+    expect(bindModelGroupSession(sid, { type: 'route', id: 'dsh-route' }, modelGroupCandidateKey({
+      agentKind: 'acp', providerId: PROVIDER, model, accountId: B,
+    }))).toBe(true);
+
+    const start = vi.fn(async (options: StartSessionOptions) => ({
+      id: options.resumeSessionId ?? 'native-prebound-b',
+      close: vi.fn(async () => undefined),
+    } as unknown as AgentSessionHandle));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    const options = { providerId: PROVIDER, sessionId: sid, model, workingDir: '/w' } as StartSessionOptions;
+
+    const first = await agent.startSession(options);
+    expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
+    expect(readSessionBoundPluginEngineAccount(sid, PROVIDER, first.id)).toBe(B);
+    expect(readSessionBoundPluginEngineAccount('legacy-task', PROVIDER, 'native-legacy-default')).toBe('default');
+    await first.close();
+
+    const resumed = await agent.startSession({ ...options, resumeSessionId: first.id });
+    expect(path.basename(start.mock.calls[1]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
+    expect(resumed.id).toBe(first.id);
+    await resumed.close();
+    expect(unbindModelGroupSession(sid)).toBe(true);
+  });
+
   it('re-reads an idle task account before sending once its last answer is old, and moves the task when it signed out', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
@@ -2154,4 +2182,68 @@ it('clears a session plugin-engine account binding without affecting other tasks
   expect(readSessionBoundPluginEngineAccount('sched-clear-1', PROVIDER)).toBeUndefined();
   expect(await clearSessionPluginEngineAccount('sched-clear-1', PROVIDER)).toBe(false);
   expect(readSessionBoundPluginEngineAccount('sched-keep-2', PROVIDER)).toBe(B);
+});
+
+it('falls back to group labels in pluginUsageState only when all window model lists are empty', () => {
+  const now = 1_800_000_000_000;
+  const resetsAt = now + 3_600_000;
+  const unresolved: GhostHarnessUsage = {
+    updatedAt: now,
+    windows: [
+      { label: 'Gemini models · 5h', remainingPercent: 0, resetsAt, windowMinutes: 300, models: [] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 60, resetsAt, windowMinutes: 10_080, models: [] },
+      { label: 'Unused', remainingPercent: 0, resetsAt, windowMinutes: 300, models: [] },
+    ],
+  };
+  expect(pluginUsageState(unresolved, 'gemini-4-neon', now)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+  expect(pluginUsageState(unresolved, 'claude-opus-4-7', now)).toMatchObject({ limited: false, resetAtMs: null });
+  expect(pluginUsageState(unresolved, undefined, now)).toMatchObject({ limited: false, resetAtMs: null });
+
+  const resolved: GhostHarnessUsage = {
+    updatedAt: now,
+    windows: [
+      { label: 'Gemini models · 5h', remainingPercent: 90, resetsAt, windowMinutes: 300, models: ['gemini-4-neon'] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080, models: [] },
+    ],
+  };
+  expect(pluginUsageState(resolved, 'claude-opus-4-7', now)).toMatchObject({ limited: false, resetAtMs: null });
+});
+
+it('clears model and claude cooldowns from all-empty models[] windows by group label without clearing from resolved empty windows', async () => {
+  const now = Date.now();
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+  h.cooling = {
+    [ENGINE]: {
+      [A]: { 'model:gemini-4-neon': now + 86_400_000, 'claude:opus': now + 86_400_000 },
+    },
+  };
+  resetPluginEngineAccountsRuntimeForTests();
+  h.usage.set(A, {
+    updatedAt: now + 1_000,
+    windows: [
+      { label: 'Gemini models · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, models: [] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 90, resetsAt: now + 86_400_000, models: [] },
+      { label: 'Unused', remainingPercent: 0, resetsAt: now + 3_600_000, models: [] },
+    ],
+  });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(h.clearCooling).toHaveBeenCalledWith(ENGINE, A, ['model:gemini-4-neon', 'claude:opus']);
+
+  h.clearCooling.mockClear();
+  h.cooling = {
+    [ENGINE]: {
+      [A]: { 'claude:opus': now + 86_400_000 },
+    },
+  };
+  resetPluginEngineAccountsRuntimeForTests();
+  h.usage.set(A, {
+    updatedAt: now + 2_000,
+    windows: [
+      { label: 'Gemini models · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, models: ['gemini-4-neon'] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 100, resetsAt: now + 86_400_000, models: [] },
+    ],
+  });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(h.clearCooling).not.toHaveBeenCalled();
 });

@@ -1,7 +1,13 @@
 import { createBotLanePermissionPolicy } from '@cindy/maker-shared/botGroupChat';
+import { normalizeBotName } from '../../../shared/botCreation.js';
+import {
+  BOT_TEMPLATE_PRESET_IDS, BOT_TEMPLATE_PRESET_IDENTITIES, CINDY_DEFAULT_IDENTITY, PREVIOUS_CINDY_DEFAULT_IDENTITY,
+  createBotTemplatePresetInference,
+} from '../../../shared/botTemplatePreset.js';
 import { createScheduledModelBaselineParser, SCHEDULED_BASELINE_PERMISSION_MODES } from '../../../shared/scheduledModelBaseline.js';
 import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccounts.js';
 import { createBotLanePermissionTransactions } from '../worker/opHandlers/botLanePermissionTx.js';
+import { createBotProfileTransactions } from '../worker/opHandlers/botCreateProfileTx.js';
 import { applyManualAcpRebuild, pendingAcpRebuild } from '../manualAcpRebuild.js';
 import { assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from '../worker/opHandlers/orcaMemberTx.js';
@@ -55,6 +61,19 @@ const createBotLanePermissionTransactions = ${createBotLanePermissionTransaction
 const { parseScheduledModelBaseline } = createScheduledModelBaselineParser(isPluginEngineProviderIdShape, SCHEDULED_BASELINE_PERMISSION_MODES);
 const { botsReconcileLanePermission } = createBotLanePermissionTransactions({
   asRecord, expectString, parseScheduledModelBaseline, ...createBotLanePermissionPolicy(),
+});
+const normalizeBotName = ${normalizeBotName.toString()};
+const createBotTemplatePresetInference = ${createBotTemplatePresetInference.toString()};
+const BOT_TEMPLATE_PRESET_IDS = ${JSON.stringify(BOT_TEMPLATE_PRESET_IDS)};
+const BOT_TEMPLATE_PRESET_IDENTITIES = ${JSON.stringify(BOT_TEMPLATE_PRESET_IDENTITIES)};
+const CINDY_DEFAULT_IDENTITY = ${JSON.stringify(CINDY_DEFAULT_IDENTITY)};
+const PREVIOUS_CINDY_DEFAULT_IDENTITY = ${JSON.stringify(PREVIOUS_CINDY_DEFAULT_IDENTITY)};
+const inferBotTemplatePresetId = createBotTemplatePresetInference(
+  BOT_TEMPLATE_PRESET_IDS, BOT_TEMPLATE_PRESET_IDENTITIES, CINDY_DEFAULT_IDENTITY, PREVIOUS_CINDY_DEFAULT_IDENTITY,
+);
+const createBotProfileTransactions = ${createBotProfileTransactions.toString()};
+const { botsCreateProfile } = createBotProfileTransactions({
+  asRecord, expectString, expectNumber, invalidArgs, normalizeBotName, inferBotTemplatePresetId,
 });
 const pendingAcpRebuild = ${pendingAcpRebuild.toString()};
 const applyManualAcpRebuild = ${applyManualAcpRebuild.toString()};
@@ -608,6 +627,8 @@ function dispatchTransaction(readyDb, payload, admitted) {
       return updatePluginPage(readyDb, request.args);
     case 'mcpApps.viewState.save':
       return saveMcpAppViewState(readyDb, request.args);
+    case 'bots.createProfile':
+      return botsCreateProfile(readyDb, request.args);
     case 'bots.reconcileLanePermission':
       return botsReconcileLanePermission(readyDb, request.args);
     case 'goal.edit':

@@ -645,10 +645,18 @@ export function isDesktopRemoteModelSourceAllowed(providerId: string, model?: st
     && (model === undefined || remoteModelAccess.allows(providerId, model));
 }
 
-export function readDesktopModelGroupTaskAccount(sessionId: string, providerId: string): string | undefined {
+export function readDesktopModelGroupTaskAccount(
+  sessionId: string,
+  providerId: string,
+  nativeSessionId?: string | null,
+): string | undefined {
   return pluginEngineKeyFromProviderId(providerId)
-    ? readSessionBoundPluginEngineAccount(sessionId, providerId)
-    : readSessionBoundSubscriptionAccount(sessionId, providerId);
+    ? (nativeSessionId
+        ? readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId)
+        : readSessionBoundPluginEngineAccount(sessionId, providerId))
+    : (nativeSessionId
+        ? readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId)
+        : readSessionBoundSubscriptionAccount(sessionId, providerId));
 }
 
 export const desktopModelGroupRuntime = createModelGroupRuntime({
@@ -677,7 +685,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   localSubscriptionQuota: readLocalSubscriptionQuota,
   localPluginEngineAvailable: (providerId, model, accountId, options) =>
     probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
-  taskAccount: (sessionId, providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
+  taskAccount: readDesktopModelGroupTaskAccount,
   pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {

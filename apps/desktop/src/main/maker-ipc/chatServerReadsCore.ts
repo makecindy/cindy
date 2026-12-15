@@ -3,7 +3,7 @@ import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicA
 import { projectMessageReaders } from '@cindy/maker-shared/chat-read-receipts';
 import { describeBotGroupThreadRootFallback, extractBotGroupThreadCodeRefsFromMessages } from '@cindy/maker-shared/botGroupPresentation';
 import type {
-  BotGroupMessageReaders, BotGroupMessageView, BotGroupThreadSummary, BotGroupThreadUnread, ChatServerApi,
+  BotGroupExecutionFailureView, BotGroupMessageReaders, BotGroupMessageView, BotGroupThreadSummary, BotGroupThreadUnread, ChatServerApi,
 } from '@cindy/maker-shared/botGroupChat';
 import { chatId as id, type Member, type Message } from './chatServerGroupCore.js';
 import { threadPreviewText } from './chatServerThreads.js';
@@ -17,11 +17,13 @@ type MemberName = (member: Member, members: Member[]) => string;
 export const THREAD_LIST_RATE_LIMIT_FALLBACK_MS = 15_000;
 export const MESSAGE_READERS_TTL_MS = 60_000;
 export const MESSAGE_READERS_CACHE_LIMIT = 200;
+export const THREAD_FAILURES_TTL_MS = 30_000;
+export const THREAD_FAILURES_CACHE_LIMIT = 128;
 export const REACTOR_PAGE_SIZE = 100;
 
 export const threadInput = z.object({
   groupId: id, rootId: id, before: z.number().int().positive().optional(), sourceMessageIds: z.array(id).optional(),
-  markRead: z.boolean().optional(),
+  markRead: z.boolean().optional(), cacheOnly: z.boolean().optional(),
 });
 export const listThreadsInput = z.object({
   groupId: id,
@@ -124,6 +126,7 @@ export function projectThreadRows(rows: readonly ServerThreadRow[], members: Mem
     ]);
     projected.push({
       rootId: root.id,
+      ...(root.locked ? { locked: true } : {}),
       rootAuthorName: rootView.authorName,
       rootAuthorBotId: rootView.authorBotId,
       rootText: rootPlainText || rootFallback?.text || '',
@@ -273,6 +276,66 @@ export function createMessageReaders(ports: MessageReadersPorts) {
     forget(room: string) { epoch++; for (const key of cache.keys()) if (key.startsWith(`${room}:`)) cache.delete(key); },
     reset() { cache.clear(); epoch++; },
     clear() { cache.clear(); },
+  };
+}
+
+export function createThreadFailureCache(now: () => number = Date.now) {
+  const settled = new Map<string, { room: string; at: number; value: BotGroupExecutionFailureView[] }>();
+  const inFlight = new Map<string, Promise<BotGroupExecutionFailureView[]>>();
+  const roomEpochs = new Map<string, number>();
+  let globalEpoch = 0;
+  function read(
+    room: string,
+    revision: string | undefined,
+    sourceIds: readonly string[],
+    fetch: () => Promise<BotGroupExecutionFailureView[]>,
+  ): Promise<BotGroupExecutionFailureView[]> {
+    if (!revision) return fetch();
+    const key = JSON.stringify([room, revision, [...new Set(sourceIds)].sort()]);
+    const known = settled.get(key);
+    if (known && now() - known.at < THREAD_FAILURES_TTL_MS) {
+      settled.delete(key);
+      settled.set(key, known);
+      return Promise.resolve(known.value);
+    }
+    const existing = inFlight.get(key);
+    if (existing) return existing;
+    const startedGlobal = globalEpoch;
+    const startedRoom = roomEpochs.get(room) ?? 0;
+    const pending = fetch().then(value => {
+      if (inFlight.get(key) === pending) inFlight.delete(key);
+      if (startedGlobal === globalEpoch && startedRoom === (roomEpochs.get(room) ?? 0)) {
+        settled.delete(key);
+        settled.set(key, { room, at: now(), value });
+        while (settled.size > THREAD_FAILURES_CACHE_LIMIT) settled.delete(settled.keys().next().value!);
+      }
+      return value;
+    }, error => {
+      if (inFlight.get(key) === pending) inFlight.delete(key);
+      throw error;
+    });
+    inFlight.set(key, pending);
+    return pending;
+  }
+  function peek(room: string, revision: string | undefined, sourceIds: readonly string[]): BotGroupExecutionFailureView[] | undefined {
+    if (!revision) return undefined;
+    const key = JSON.stringify([room, revision, [...new Set(sourceIds)].sort()]);
+    const known = settled.get(key);
+    return known && now() - known.at < THREAD_FAILURES_TTL_MS ? known.value : undefined;
+  }
+  function forget(room: string) {
+    roomEpochs.set(room, (roomEpochs.get(room) ?? 0) + 1);
+    for (const [key, entry] of settled) if (entry.room === room) settled.delete(key);
+    const prefix = `${JSON.stringify([room]).slice(0, -1)},`;
+    for (const key of inFlight.keys()) if (key.startsWith(prefix)) inFlight.delete(key);
+  }
+  const reset = () => { globalEpoch++; roomEpochs.clear(); settled.clear(); inFlight.clear(); };
+  return {
+    read,
+    peek,
+    forget,
+    reset,
+    clear: reset,
   };
 }
 

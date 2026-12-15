@@ -3122,8 +3122,8 @@
       },
       "linuxUpdates": {
         "title": "Linux 설치와 업데이트",
-        "description": "Ubuntu는 시스템 .deb 패키지를 사용합니다. Arch Linux와 Omarchy는 같은 검증된 .deb 콘텐츠를 관리되는 사용자 디렉터리에 설치합니다. Debian 패키지 관리자는 필요하지 않습니다.",
-        "item1": "Ubuntu: sudo apt install ./cindy-<version>-<arch>.deb를 실행하세요. Arch/Omarchy: docs/linux.md의 사용자 설치 안내를 따르세요.",
+        "description": "Ubuntu는 시스템 .deb 패키지를 사용합니다. Arch Linux, Omarchy, Fedora는 같은 검증된 .deb 콘텐츠를 관리되는 사용자 디렉터리에 설치합니다. Debian 패키지 관리자는 필요하지 않습니다.",
+        "item1": "Ubuntu: sudo apt install ./cindy-<version>-<arch>.deb를 실행하세요. Arch/Omarchy/Fedora: docs/linux.md의 사용자 설치 안내를 따르세요.",
         "item2": "업데이트 시 시스템 .deb 설치는 인증을 요청하고, 사용자 설치는 시스템 비밀번호 없이 버전을 전환합니다. 다른 패키지 관리자로 설치한 경우 해당 관리자로 업데이트하세요.",
         "item3": "Linux x64와 arm64는 Beta 채널을 지원합니다. 사용자 설치는 유휴 상태일 때 업데이트를 자동으로 설치할 수 있으며, 비밀번호 없이 인증되도록 설정된 시스템 .deb 설치도 유휴 상태일 때 업데이트를 자동으로 설치할 수 있습니다. 그 밖의 시스템 .deb 설치는 재시작을 선택할 때만 업데이트가 적용됩니다."
       },
@@ -3669,6 +3669,7 @@
         },
         "waylandPortalUnavailable": "이 Wayland 데스크톱은 GlobalShortcuts 포털을 제공하지 않아 전역 음성 단축키를 사용할 수 없습니다. 로그인 시 X11 (Xorg) 데스크톱을 선택하거나 앱 내 음성 입력 버튼을 사용하세요.",
         "waylandPortalAvailable": "시스템 GlobalShortcuts 포털을 통해 길게 눌러 말할 수 있습니다. Wayland에서는 인식된 텍스트가 클립보드에 복사되므로 Ctrl+V로 붙여넣으세요.",
+        "waylandPortalHyprlandAvailable": "시스템 GlobalShortcuts 포털을 통해 길게 눌러 말할 수 있습니다. Hyprland에서는 인식된 텍스트가 활성 앱에 자동으로 붙여넣어지며, 자동 붙여넣기를 사용할 수 없는 경우 클립보드에 복사됩니다.",
         "waylandPortalAppIdRequired": "시스템이 Cindy를 식별하지 못해 GlobalShortcuts로 전역 음성 단축키를 등록할 수 없습니다. 앱 메뉴에서 설치된 Cindy를 실행하거나 앱 내 음성 입력 버튼을 사용하세요.",
         "waylandPortalHelperDependencyMissing": "Wayland의 전역 음성 단축키에는 PyGObject가 필요하지만 이 시스템에 설치되어 있지 않습니다. 설치 후 Cindy를 다시 시작하거나(Ubuntu/Debian: sudo apt install python3-gi, Arch: sudo pacman -S python-gobject, Fedora: sudo dnf install python3-gobject) 앱 내 음성 입력 버튼을 사용하세요.",
         "waylandPortalBound": "바인딩됨",
@@ -10460,6 +10461,7 @@
         "uiHost": "Cindy에 인터페이스 및 호스트 작업 제공",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "입력창 위에 반려동물을 표시합니다. 메시지 내용은 제외하고 채팅 영역의 상대적 포인터 움직임, 입력 상태, 커서 위치, 작업 상태를 받습니다.",
           "viewScope": "플러그인 페이지 표시({{scope}})",
           "view": "“{{name}}” 리소스로 {{scope}} 페이지 표시",
           "resource": "{{kind}} 리소스 “{{name}}” 사용",
@@ -14196,7 +14198,11 @@
         "removeTopicTitle": "토픽 제목 제거",
         "topicPostManagersOnly": "그룹 소유자와 관리자만 새 토픽을 작성할 수 있습니다. 기존 토픽을 열어 대화에 참여할 수 있습니다.",
         "newTopic": "새 토픽",
-        "closeNewTopic": "작성창 닫기"
+        "closeNewTopic": "작성창 닫기",
+        "slowmodeActive": "슬로우 모드: {{duration}}당 1회 전송",
+        "slowmodeTopicActive": "슬로우 모드: {{duration}}당 새 토픽 1개",
+        "slowmodeCooldown": "슬로우 모드 · {{duration}} 후 전송 가능",
+        "slowmodeTopicCooldown": "슬로우 모드 · {{duration}} 후 새 토픽 작성 가능"
       },
       "outbox": {
         "sending": "전송 중…",
@@ -14238,7 +14244,14 @@
         "deleteMessage": "삭제",
         "deleteMessageTitle": "이 메시지를 삭제할까요?",
         "deleteMessageHint": "그룹의 모든 멤버에게서 이 메시지가 삭제됩니다.",
-        "deleteMessageFailed": "메시지를 삭제하지 못했습니다."
+        "deleteMessageFailed": "메시지를 삭제하지 못했습니다.",
+        "lockTopic": "토픽 잠그기",
+        "unlockTopic": "토픽 잠금 해제",
+        "lockTopicFailed": "토픽 잠금 상태를 변경할 수 없습니다.",
+        "chatModeSwitchedToTopic": "여기서부터 토픽 모드입니다",
+        "chatModeSwitchedToStandard": "여기서부터 일반 채팅으로 돌아갑니다",
+        "chatModeSwitchedToTopicBy": "{{name}}님이 토픽 모드를 켰습니다 · 새 메시지가 토픽으로 표시됩니다",
+        "chatModeSwitchedToStandardBy": "{{name}}님이 일반 채팅으로 전환했습니다"
       },
       "notice": {
         "memberJoined": "{{name}} 님이 그룹에 참여했습니다",
@@ -14372,7 +14385,10 @@
         "topicPostForbidden": "그룹 소유자와 관리자만 새 토픽을 작성할 수 있습니다.",
         "threadShareForbidden": "토픽 모드에서는 답글을 메인 타임라인에 공유할 수 없습니다.",
         "topicRootDeleted": "원래 토픽이 삭제되어 더 이상 답글을 남길 수 없습니다.",
-        "messageDeleteForbidden": "이 메시지를 삭제할 권한이 없습니다."
+        "messageDeleteForbidden": "이 메시지를 삭제할 권한이 없습니다.",
+        "slowmodeLimited": "슬로우 모드가 켜져 있습니다. 대기 시간이 지난 뒤 다시 보낼 수 있습니다.",
+        "topicLocked": "잠긴 토픽에는 더 이상 답글을 달 수 없습니다.",
+        "topicLockForbidden": "그룹 소유자 또는 관리자만 토픽을 잠그거나 해제할 수 있습니다."
       },
       "organizer": "담당자",
       "plan": {
@@ -14866,7 +14882,17 @@
           "transferLeaveLabel": "새 그룹 관리자",
           "transferLeaveConfirm": "이전 후 나가기",
           "transferLeaveRowHint": "새 관리자를 선택해 한 번에 나가기",
-          "hideQuiet": "내 목록에서만 숨기기"
+          "hideQuiet": "내 목록에서만 숨기기",
+          "slowmodeOff": "끔",
+          "slowmodeSeconds": "{{count}}초",
+          "slowmodeMinutes": "{{count}}분",
+          "slowmodeHours": "{{count}}시간",
+          "messageSlowmode": "메시지 슬로우 모드",
+          "messageSlowmodeHint": "멤버의 연속 메시지 최소 간격입니다. 그룹 소유자, 관리자 및 동반자는 제외됩니다.",
+          "topicPostSlowmode": "새 토픽 작성 간격",
+          "topicPostSlowmodeHint": "멤버의 새 주제 작성 최소 간격입니다. 그룹 소유자, 관리자 및 동반자는 제외됩니다.",
+          "topicReplySlowmode": "토픽 답글 간격",
+          "topicReplySlowmodeHint": "멤버의 주제 내 연속 답글 최소 간격입니다. 그룹 소유자, 관리자 및 동반자는 제외됩니다."
         },
         "edit": {
           "bannerTitle": "메시지 편집",
@@ -14928,7 +14954,9 @@
       "topicCard": {
         "replyTopic": "토픽에 답글",
         "expand": "펼치기",
-        "collapse": "접기"
+        "collapse": "접기",
+        "lockedBadge": "잠김",
+        "viewTopic": "토픽 보기"
       }
     },
     "joined": {
@@ -18724,6 +18752,7 @@
       "sharedTurnBusy": "메시지를 보내지 못했습니다. Agent를 실행하는 컴퓨터가 아직 이전 메시지를 처리하고 있습니다. 잠시 후 다시 시도하세요.",
       "sharedTurnStopped": "메시지를 보내지 못했습니다. Agent를 실행하는 컴퓨터가 보내기 전에 중지했습니다.",
       "acpPluginUpdateInterrupted": "엔진 플러그인을 업데이트하기 위해 중지하여 이번 응답이 중단되었습니다. 플러그인이 다시 시작되면 원래 작업에서 계속할 수 있습니다.",
+      "acpExecutorStepInterrupted": "플러그인 엔진에서 내부 실행 상태 오류가 발생해 이번 응답이 중단되었습니다. 이 작업에서 다시 시도하거나 계속하면 새 엔진 프로세스로 이어서 진행합니다.",
       "byokModelRelayRevoked": "기업 BYOK 모델 사용 권한이 더 이상 유효하지 않습니다. 계속 사용할 수 있는지 확인한 후 다시 시도하세요.",
       "byokPluginBindingRemoved": "관리자가 이 모델의 플러그인 엔진을 비활성화했습니다. 계속하려면 다른 모델을 선택하세요.",
       "acpModelNotOffered": "플러그인 엔진을 시작할 때 선택한 모델을 사용할 수 없었습니다.",
@@ -21624,6 +21653,12 @@
       "infoGit": "병합 또는 푸시되었고 로컬 변경이 없는 유휴 worktree만 정리하며 진행 중인 작업은 보호합니다.",
       "infoMacOsNote": "macOS APFS에서는 공유 블록 때문에 상한 추정치로 표시됩니다.",
       "loadingTip": "worktree 용량 확인 중…",
+      "notChecked": "미확인",
+      "nextBatch": "다음 묶음",
+      "cleanBatch": "이 묶음 정리",
+      "retryScanLater": "검사가 진행되지 않았습니다. 나중에 다시 시도하세요.",
+      "measurementProgress": "이 묶음에서 측정됨 {{measured}}/{{total}}",
+      "notCounted": "미측정",
       "notMeasured": "측정 안 됨",
       "lastMeasured": "마지막 측정 {{time}}",
       "diskLowSummary": "디스크 여유 {{free}}({{percent}}%)",
@@ -27932,6 +27967,8 @@
     "useExistingFolder": "기존 폴더 사용",
     "createNamedFolder": "{{name}} 만들기",
     "checkLocationFailed": "위치를 확인할 수 없습니다. 다시 시도하세요.",
+    "chooseImportParent": "상위 폴더 선택",
+    "thisImport": "이번 가져오기에 선택됨",
     "automaticMain": "예상 위치입니다. 같은 이름의 폴더가 있으면 이름 뒤에 -2, -3 등의 번호가 붙습니다.",
     "source_local": "로컬 폴더",
     "sourceShort_local": "로컬 폴더",
