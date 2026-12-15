@@ -410,7 +410,6 @@ export class AnsiTerminalBuffer {
   snapshot(): TerminalBufferSnapshot {
     const out: TerminalLine[] = this.lines.map((line) => {
       const spans = line.snapshotSpans ??= projectLineSpans(line);
-      // Snapshot consumers can own and mutate their copy without changing the cache.
       return { id: line.id, spans: spans.map((span) => ({ ...span })) };
     });
     return {
