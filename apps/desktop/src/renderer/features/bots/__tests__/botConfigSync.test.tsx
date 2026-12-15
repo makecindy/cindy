@@ -3,6 +3,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { buildCompanionProfileConfigSnapshot } from '../../../../main/companion-cloud/profileConfigSnapshot';
+import {
+  COMPANION_CAPABILITIES_KEY,
+  COMPANION_PROFILE_KEY,
+  COMPANION_SKILL_PREFIX,
+} from '../../../../main/companion-cloud/uploader';
 import { readBotSettingsPatch } from '../../../../main/localDb/ipc/botRemoteSettingsOps';
 import { missingBotModelError } from '../../../../shared/ipc-errors';
 import type { BotProfile } from '../botStore';
@@ -809,17 +815,45 @@ describe('syncBotConfigAcrossDevices', () => {
       if (op === 'profile.get') return { profile: makeLocalBot({ id: 'bot_cloud_fallback' }) };
       return {};
     });
-    getCompanionProfileSnapshot.mockResolvedValueOnce({
-      ok: true,
-      snapshot: {
-        name: 'Cloud Synced',
-        description: 'Has empty skill',
-        identitySource: 'Keep steady.',
-        userContextSource: '',
-        skills: [{ slug: 'blank-cloud', name: 'Blank Cloud', description: '', body: '   ', enabled: true }],
-        capabilities: { memory: true },
-      },
+    const builtCloudFallback = await buildCompanionProfileConfigSnapshot({
+      actor: { id: 'actor_cloud_fallback', externalId: 'bot_cloud_fallback', name: 'Cloud Synced' },
+      restoreAvatar: async () => ({ portable: '' }),
+      rows: [
+        {
+          key: COMPANION_PROFILE_KEY,
+          value: {
+            name: 'Cloud Synced',
+            description: 'Has frontmatter-only skill',
+            soul: 'Keep steady.',
+            user: '',
+            systemPrompt: '',
+          },
+        },
+        {
+          key: COMPANION_CAPABILITIES_KEY,
+          value: { memory: true },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}valid-cloud`,
+          value: {
+            slug: 'valid-cloud',
+            content: '---\nname: "Valid Cloud"\ndescription: "Keeps work steady"\n---\n\nKeep working.\n',
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}blank-cloud`,
+          value: {
+            slug: 'blank-cloud',
+            content: '---\nname: "Blank Cloud"\n---\n   \n',
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}deleted-cloud`,
+          value: null,
+        },
+      ],
     });
+    getCompanionProfileSnapshot.mockResolvedValueOnce(builtCloudFallback);
     mocks.updateBotProfile.mockResolvedValueOnce(makeLocalBot({ id: 'bot_local_1' }));
 
     const cloudResult = await syncBotConfigAcrossDevices({
@@ -833,8 +867,91 @@ describe('syncBotConfigAcrossDevices', () => {
       localProfiles: mocks.localProfiles,
     });
     expect(getCompanionProfileSnapshot).toHaveBeenCalledWith('bot_cloud_fallback');
-    expect(cloudResult.failedPersonalSkills).toContain('Blank Cloud');
+    expect(localSkillsSave).toHaveBeenCalledWith('bot_local_1', {
+      slug: 'valid-cloud',
+      name: 'Valid Cloud',
+      description: 'Keeps work steady',
+      body: 'Keep working.',
+    });
+    expect(cloudResult.failedPersonalSkills).toEqual(['Blank Cloud']);
     expect(localSkillsDelete).not.toHaveBeenCalled();
+
+    const builtCloudEmptySlug = await buildCompanionProfileConfigSnapshot({
+      actor: { id: 'actor_cloud_empty_slug', externalId: 'bot_cloud_empty_slug', name: 'Cloud Empty Slug' },
+      restoreAvatar: async () => ({ portable: '' }),
+      rows: [
+        {
+          key: COMPANION_PROFILE_KEY,
+          value: {
+            name: 'Cloud Empty Slug',
+            description: 'Corrupt empty-slug skill row',
+            soul: 'Keep steady.',
+            user: '',
+            systemPrompt: '',
+          },
+        },
+        {
+          key: COMPANION_SKILL_PREFIX,
+          value: { content: 'orphan' },
+        },
+      ],
+    });
+    getCompanionProfileSnapshot.mockResolvedValueOnce(builtCloudEmptySlug);
+    mocks.updateBotProfile.mockResolvedValueOnce(makeLocalBot({ id: 'bot_local_1' }));
+
+    const emptySlugCloudResult = await syncBotConfigAcrossDevices({
+      source: {
+        kind: 'remote',
+        bot: { id: 'bot_cloud_empty_slug', name: 'Cloud Empty Slug', deviceId: 'desk-off', deviceName: 'Home Mac', online: false },
+        cloudSynced: true,
+      },
+      target: { kind: 'local', mode: 'update', botId: 'bot_local_1', botName: 'Analyst' },
+      locale: 'en',
+      localProfiles: mocks.localProfiles,
+    });
+    expect(emptySlugCloudResult.failedPersonalSkills).toEqual([]);
+    expect(localSkillsDelete).not.toHaveBeenCalled();
+
+    const builtCloudTombstoneOnly = await buildCompanionProfileConfigSnapshot({
+      actor: { id: 'actor_cloud_clean', externalId: 'bot_cloud_clean', name: 'Cloud Clean' },
+      restoreAvatar: async () => ({ portable: '' }),
+      rows: [
+        {
+          key: COMPANION_PROFILE_KEY,
+          value: {
+            name: 'Cloud Clean',
+            description: 'Tombstone only',
+            soul: 'Keep steady.',
+            user: '',
+            systemPrompt: '',
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}deleted-skill`,
+          value: null,
+        },
+      ],
+    });
+    getCompanionProfileSnapshot.mockResolvedValueOnce(builtCloudTombstoneOnly);
+    mocks.updateBotProfile.mockResolvedValueOnce(makeLocalBot({ id: 'bot_local_1' }));
+    localSkillsList.mockReset();
+    localSkillsList.mockResolvedValueOnce([
+      { slug: 'stale-local', name: 'Stale Local', description: '', enabled: true },
+    ]);
+
+    const cleanCloudResult = await syncBotConfigAcrossDevices({
+      source: {
+        kind: 'remote',
+        bot: { id: 'bot_cloud_clean', name: 'Cloud Clean', deviceId: 'desk-off', deviceName: 'Home Mac', online: false },
+        cloudSynced: true,
+      },
+      target: { kind: 'local', mode: 'update', botId: 'bot_local_1', botName: 'Analyst' },
+      locale: 'en',
+      localProfiles: mocks.localProfiles,
+    });
+    expect(cleanCloudResult.failedPersonalSkills).toEqual([]);
+    expect(localSkillsDelete).toHaveBeenCalledWith('bot_local_1', 'stale-local');
+    localSkillsDelete.mockClear();
 
     mocks.hostDeclaresBotSettings.mockResolvedValueOnce(true);
     mocks.readBotSettingsCaps.mockResolvedValueOnce({ version: 1, ops: ['profile.get', 'capabilities.catalog', 'skills.read'] });
