@@ -40,7 +40,10 @@ import {
 import { revokedDevicesStore } from './revokedDevicesStore';
 import { unresponsiveDevicesStore } from './unresponsiveDevicesStore';
 import { untrustedTransportDevicesStore } from './untrustedTransportDevicesStore';
-import { subscribeDeviceLinkDeviceRemoval } from './useDeviceLinkDeviceList';
+import {
+  subscribeDeviceLinkDeviceListChanges,
+  subscribeDeviceLinkDeviceRemoval,
+} from './useDeviceLinkDeviceList';
 import {
   collectSessionListSnapshot,
   refreshRemoteDeviceSessions,
@@ -1034,6 +1037,7 @@ export function useDeviceLinkRemoteProjects(
       refreshNewlyScoped();
     });
     const offScopeRevoked = revokedDevicesStore.subscribe(refreshNewlyScoped);
+    const offScopeDirectory = subscribeDeviceLinkDeviceListChanges(refreshNewlyScoped);
 
     const recoveryBackoff = createReconcileBackoff({ baseMs: RECONCILE_TICK_MS });
     const recoveryInFlight = new Set<string>();
@@ -1473,6 +1477,7 @@ export function useDeviceLinkRemoteProjects(
       refreshNewlyScopedRef.current = () => undefined;
       offScopeShards();
       offScopeRevoked();
+      offScopeDirectory();
       periodicReconcile.stop();
       for (const t of reseedTimers.values()) clearTimeout(t);
       reseedTimers.clear();

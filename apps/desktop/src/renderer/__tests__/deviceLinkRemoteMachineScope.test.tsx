@@ -324,4 +324,68 @@ describe('periodic session refresh follows the sidebar effective machine selecti
     expect(lists('slow')).toBeGreaterThanOrEqual(1);
     expect(lists('slow')).toBeLessThanOrEqual(2);
   });
+
+  it('a late directory reply after disabling the only selected peer refreshes the peers the sidebar now shows', async () => {
+    select(['slow']);
+    const { result } = renderWithSidebarSelection();
+    await settle();
+    await minutes(2);
+    expect(result.current).toEqual(['slow']);
+    invoke.mockClear();
+
+    let releaseDirectory!: (value: { devices: DeviceLinkDeviceView[] }) => void;
+    listDevices.mockReturnValueOnce(new Promise((resolve) => { releaseDirectory = resolve; }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+    act(() => emit('onControlTargetChanged', { deviceId: 'slow', enabled: false, disabledControlDeviceIds: ['slow'] }));
+    await settle();
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+    expect(result.current).toEqual(['slow']);
+    expect(lists('healthy')).toBe(0);
+
+    const directoryReads = listDevices.mock.calls.length;
+    act(() => releaseDirectory({
+      devices: directory.map((row) => row.deviceId === 'slow' ? { ...row, controlEnabled: false } : row),
+    }));
+    await settle();
+    expect(result.current).toBe(MACHINE_ALL);
+    expect(lists('healthy')).toBe(1);
+    expect(lists('slow')).toBe(0);
+    expect(listDevices.mock.calls.length).toBe(directoryReads);
+  });
+
+  it('a directory change that leaves the sidebar scope unchanged does not refresh any peer', async () => {
+    select(['slow']);
+    const { result } = renderWithSidebarSelection();
+    await settle();
+    await minutes(2);
+    invoke.mockClear();
+
+    listDevices.mockResolvedValueOnce({
+      devices: directory.map((row) => row.deviceId === 'healthy' ? { ...row, name: 'healthy renamed' } : row),
+    });
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+    act(() => emit('onPresenceChanged', { deviceId: 'healthy', deviceName: 'healthy renamed', online: true, remoteControlEnabled: true }));
+    await settle();
+    expect(result.current).toEqual(['slow']);
+    expect(lists('healthy')).toBe(0);
+    expect(lists('slow')).toBe(0);
+  });
+
+  it('stops watching directory changes once unmounted', async () => {
+    select(['slow']);
+    const { unmount } = renderWithSidebarSelection();
+    await settle();
+    await minutes(2);
+    const sidebar = renderHook(() => useEffectiveSelectedMachineId());
+    unmount();
+    invoke.mockClear();
+
+    listDevices.mockResolvedValueOnce({
+      devices: directory.map((row) => row.deviceId === 'slow' ? { ...row, controlEnabled: false } : row),
+    });
+    act(() => emit('onControlTargetChanged', { deviceId: 'slow', enabled: false, disabledControlDeviceIds: ['slow'] }));
+    await settle();
+    expect(sidebar.result.current).toBe(MACHINE_ALL);
+    expect(invoke).not.toHaveBeenCalled();
+  });
 });
