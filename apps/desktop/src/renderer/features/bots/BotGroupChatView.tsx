@@ -101,7 +101,7 @@ import { ChatThreadListPanel, type ServerThreadListPageCache } from './ChatThrea
 import { animateThreadPanel, ChatThreadPanel } from './ChatThreadPanel';
 import {
   botGroupSidebarSessionId,
-  formatTopicTabTitle,
+  formatGroupThreadTabTitle,
   groupIdFromBotGroupSidebarSessionId,
   hydrateGroupThreadTabState,
   subscribeBotGroupTimelineReveal,
@@ -1390,7 +1390,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         currentGroup.messages.find((message) => message.id === messageId) ??
         stateRef.current.older.find((message) => message.id === messageId);
       const summary = currentGroup.threads?.find((thread) => thread.rootId === messageId);
-      const title = formatTopicTabTitle(rootMsg?.content ?? summary?.rootText);
+      const title = formatGroupThreadTabTitle({
+        root: rootMsg,
+        summary,
+        members: currentGroup.members,
+        t,
+      });
       void openGroupThreadTab({
         groupId: currentGroup.id,
         rootId: messageId,
@@ -1414,7 +1419,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadOpenedFromList(false);
     setThreadRootId(messageId);
     setThreadFocus(focusMessageId ? { messageId: focusMessageId, nonce: ++threadFocusNonce.current, personalMention, readingIntent: captureGroupMentionReadingIntent() } : null);
-  }, [useNativeSidebar]);
+  }, [t, useNativeSidebar]);
   const locateMention = useCallback((entry: GroupMaskMention) => {
     pauseMentionReading();
     const generation = ++quoteLocateGeneration.current;
@@ -2112,6 +2117,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   return (
     <div ref={threadLayoutRef} className={cn('flex h-full min-w-0 overflow-hidden', threadResize.isDragging && 'select-none [&_*]:cursor-col-resize')}>
     <BotGroupChatMain
+      data-pet-bounds=""
       className={cn(christmasActive && 'winter-panel', 'relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface)]')}
       onDragEnter={(event) => {
         if (!isAttachmentDrag(event)) return;
