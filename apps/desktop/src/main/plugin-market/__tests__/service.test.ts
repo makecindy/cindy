@@ -8670,6 +8670,29 @@ describe('PluginMarketService install consent', () => {
     }
   });
 
+  it('updates server attention availability on foreground refresh failure and unchanged-fingerprint recovery', async () => {
+    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+    try {
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+      onConsentHoldsChanged.mockClear();
+      h.api.read.mockRejectedValueOnce(new Error('server unreachable'));
+      await expect(h.service.refreshCatalogForForeground()).rejects.toThrow('server unreachable');
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+
+      onConsentHoldsChanged.mockClear();
+      await expect(h.service.refreshCatalogForForeground()).resolves.toBe('completed');
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('keeps silent background updates when permissions do not grow', async () => {
     const { h } = upgradeFixture({});
 

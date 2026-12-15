@@ -447,6 +447,34 @@ it('invalidates an in-flight market detail request when opening installed plugin
   expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.backToList' })).toBeNull();
 });
 
+it('clears search query when opening installed plugins from the banner', async () => {
+  function BannerTrigger() {
+    const navigate = useNavigate();
+    return (
+      <button onClick={() => navigate('/plugins', { state: { pluginCatalogTab: 'installed' } })}>
+        View installed clearing search
+      </button>
+    );
+  }
+  render(
+    <MemoryRouter initialEntries={['/plugins']}>
+      <BannerTrigger />
+      <GhostPluginPage />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.page.search' }));
+  const searchInput = await screen.findByLabelText('settings.ghosts.page.search', { selector: 'input' }) as HTMLInputElement;
+  fireEvent.change(searchInput, { target: { value: 'nonexistent-filter' } });
+  expect(searchInput.value).toBe('nonexistent-filter');
+
+  fireEvent.click(screen.getByRole('button', { name: 'View installed clearing search' }));
+  await waitFor(() => {
+    expect(isPluginInstalledTabVisible()).toBe(true);
+    expect(searchInput.value).toBe('');
+  });
+});
+
 describe('installed recent usage', () => {
   function setupRecentUsage(ids: string[]) {
     const installed: InstalledGhost[] = ['alpha', 'beta'].map(id => ({

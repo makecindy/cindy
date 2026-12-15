@@ -2292,6 +2292,17 @@ export class PluginMarketService {
     try {
       catalog = await this.loadCatalog(owner, false, undefined, true);
     } catch (error) {
+      if (canCaptureMarketOwner() && !isAppSessionBoundaryPending()) {
+        const current = getActiveAppSession();
+        if (
+          current.mode === owner.mode
+          && current.dataOwnerId === owner.dataOwnerId
+          && current.generation === owner.generation
+          && marketOwnerKey(this.ports, current) === key
+        ) {
+          this.noteAttentionAvailability(owner, { serverUnavailable: true });
+        }
+      }
       const rateLimit = this.recordCaughtRateLimit(owner, error, endpoint);
       if (rateLimit) {
         const retryAfterMs = Math.max(0, rateLimit.retryAt - Date.now());
@@ -2313,6 +2324,11 @@ export class PluginMarketService {
       requireSameMarketOwner(owner);
       if (marketOwnerKey(this.ports, owner) !== key) throwIpcError('PRECONDITION_FAILED', 'Plugin market endpoint changed');
     }
+    const organizationAccessError = organizationAccessErrorCode(catalog.organizationAccessError);
+    this.noteAttentionAvailability(owner, {
+      serverUnavailable: false,
+      ...(!organizationAccessError ? { discoveredServerPlugins: visiblePluginsForOwner(owner, catalog.plugins) } : {}),
+    });
     if (this.lastMaintenanceCatalog?.owner === key && this.lastMaintenanceCatalog.fingerprint === fingerprint) return 'completed';
     let outcome: 'completed' | 'failed' = 'completed';
     await this.requestSnapshot({ trigger: 'foreground', onDefaultReconciliationOutcome: (value) => { outcome = value; } }, catalog);

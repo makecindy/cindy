@@ -689,7 +689,9 @@ function LocalPluginCatalogSource({
     marketDetailEntry.current = undefined;
     relatedMarketTrail.current.items.length = 0;
     setCatalogTab('installed');
+    setQuery('');
     setSelection(null);
+    setSettingsTarget(null);
     setMarketDetail(null);
     setMarketDetailError(null);
     setMarketDetailRefreshing(false);
@@ -699,7 +701,7 @@ function LocalPluginCatalogSource({
       { pathname: location.pathname, search: location.search, hash: location.hash },
       { replace: true, state: Object.keys(nextState).length > 0 ? nextState : null },
     );
-  }, [location.hash, location.pathname, location.search, location.state, navigate, setCatalogTab]);
+  }, [location.hash, location.pathname, location.search, location.state, navigate, setCatalogTab, setQuery]);
   const installedGhostMarketKeyRef = useRef(installedGhostMarketKey);
   const legacyRecoveryStatusRequestRef = useRef(0);
   const legacyRecoveryRetryRequestRef = useRef(0);
