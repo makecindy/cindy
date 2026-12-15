@@ -114,6 +114,7 @@ import {
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
+import { removeCachedRewindAttachments } from '@/session/syncedComposerDraftStore';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -5641,6 +5642,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ),
     getCurrentText: () => draftRef.current,
     getCurrentAttachments: () => attachmentsRef.current,
+    hasPendingAttachmentInput: hasAttachmentInput,
     onApplyRemoteText: (text) => {
       const next = applyRemoteSyncedDraftText(composerDocumentRef.current, text);
       if (next !== composerDocumentRef.current) {
@@ -7757,6 +7759,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           });
           if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
           if (!isMobileAuthOwnerCurrent(ownerAtSend)) return messageAccepted;
+          if (readyAttachments.length) removeCachedRewindAttachments(deviceId, sessionId, readyAttachments.map(file => file.id));
           if (!sendScopeStillAlive()) {
             const stored = readComposerDocumentDraftSync(sessionId);
             if (!independent && stored && composerDocumentsEqual(stored, documentBeforeSend)) {
@@ -8133,6 +8136,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         clearQueueItemSending(queued, enqueueAccepted, projectionBeforeSend);
       }
       messageAccepted = enqueueAccepted;
+      if (enqueueAccepted && sendAttachments.length && isMobileAuthOwnerCurrent(ownerAtSend)) {
+        removeCachedRewindAttachments(deviceId, sessionId, sendAttachments.map(file => file.id));
+      }
       if (enqueueAccepted) void unarchiveSessionAfterSend(sessionId, deviceId, invoke);
       if (!sendScopeStillAlive()) return messageAccepted;
       if (sessionAtSend.permissionMode === 'plan') {
@@ -12908,6 +12914,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const files = buildRewindDraftAttachments(originals, sessionId, state.clientId);
           attachmentsRef.current = files;
           setAttachments(files);
+          syncedComposerDraftRef.current?.cacheRewindAttachments(files);
           const count = originals.length - files.length;
           setAttachmentError(count ? t('session.screen.attachmentsNotCarriedBack', { count }) : null);
         }

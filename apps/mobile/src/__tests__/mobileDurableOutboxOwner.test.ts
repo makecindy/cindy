@@ -1,10 +1,13 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import type { DurableOutboxRecord } from '../session/durableOutbox';
+import { emptyComposerDocument } from '../session/composerDocument';
+import { readSyncedComposerDraft, resetSyncedComposerDraftStoreForTest, writeSyncedComposerDraft } from '../session/syncedComposerDraftStore';
 
 const mocks = vi.hoisted(() => ({ discard: vi.fn(), removeFiles: vi.fn(async () => {}), data: new Map<string, string>() }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getAllKeys: async () => [...mocks.data.keys()],
+  multiGet: async (keys: string[]) => keys.map(key => [key, mocks.data.get(key) ?? null]),
   getItem: async (key: string) => mocks.data.get(key) ?? null,
   setItem: async (key: string, value: string) => { mocks.data.set(key, value); },
   removeItem: async (key: string) => { mocks.data.delete(key); },
@@ -31,6 +34,26 @@ beforeEach(async () => {
   mocks.removeFiles.mockReset();
   setMobileAuthOwner('alice', 'global');
   await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+});
+
+it('retires only rewound files handed to the outbox if the screen closed before clearing the draft', async () => {
+  const own = record();
+  const file = { ...own.item.attachmentSlots[0]!, id: 'rewind:old:0', path: 'xdt-image://task/shot.png',
+    url: 'xdt-image://task/shot.png', size: 0 };
+  const newer = { ...file, id: 'rewind:new:0' };
+  own.item.attachmentSlots = [file];
+  own.draftHandoff = { before: emptyComposerDocument(), after: emptyComposerDocument() };
+  writeSyncedComposerDraft('mac', 'task', {
+    deviceId: 'mac', sessionKey: 'task', revision: 1, updatedAt: 1, text: 'next',
+    attachments: [], rewindAttachments: [file, newer],
+  }, { immediate: true });
+  await mobileDurableOutbox.add(own);
+  resetSyncedComposerDraftStoreForTest();
+  await mobileDurableOutbox.reconcileDrafts('task');
+  resetSyncedComposerDraftStoreForTest();
+  expect(await readSyncedComposerDraft('mac', 'task')).toMatchObject({ text: 'next', rewindAttachments: [newer] });
+  expect(getCurrentMobileOutboxRecords()[0].item.attachmentSlots).toEqual([file]);
+  expect(mocks.discard).not.toHaveBeenCalled();
 });
 
 it('persists cancellation for only the matching device and restores it after a cold activation', async () => {

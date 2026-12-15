@@ -15,6 +15,8 @@ import { outboxItemAttachments, type MobileOutboxItem } from "./sessionOutbox";
 import { discardMobileUploadedAttachment } from "./mobileAttachmentUpload";
 import type { RemoteSerializedAttachment } from "./types";
 import { reconcileCommittedComposerDraft } from './composerDraftStore';
+import { isRewindAttachmentId } from './rewindAttachmentSource';
+import { readSyncedComposerDraft, removeCachedRewindAttachments } from './syncedComposerDraftStore';
 import { withAsyncStorageFullRecovery } from './asyncStorageFull';
 import { migrateLegacySessionMessageCache } from './mobileSessionMessageCache';
 import { cancelledCreationDraft } from './cancelledCreationDraft';
@@ -30,6 +32,13 @@ export const mobileDurableOutbox = createDurableOutbox(outboxStorage, async (rec
     }
   };
   await reconcileCommittedComposerDraft(record.item.sessionId, record.draftHandoff, check);
+  const ids = outboxItemAttachments(record.item).map(file => file.id).filter(isRewindAttachmentId);
+  if (ids.length) {
+    check();
+    await readSyncedComposerDraft(record.deviceId, record.item.sessionId);
+    check();
+    removeCachedRewindAttachments(record.deviceId, record.item.sessionId, ids);
+  }
 });
 
 export async function suspendCreationDraftForCleanup(record: { sessionId: string; deviceId: string }): Promise<void> {

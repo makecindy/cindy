@@ -4,6 +4,8 @@ import type {
   ComposerDraftClearReason,
 } from '@cindy/device-link';
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
+import { readCachedRewindAttachments } from '@/session/rewindAttachmentSource';
+import type { RemoteSerializedAttachment } from '@/session/types';
 
 export interface PendingRemoteDraftClear {
   baseRevision?: number;
@@ -17,6 +19,7 @@ export interface SyncedComposerDraftCacheEntry {
   sessionKey: string;
   text: string;
   attachments: ComposerDraftAttachment[];
+  rewindAttachments?: RemoteSerializedAttachment[];
   revision: number;
   updatedAt: number;
   dirtyText?: boolean;
@@ -105,7 +108,7 @@ function makePresenceKey(accountKey: string, sessionKey: string): string {
 
 function hasVisibleDraftContent(entry: SyncedComposerDraftCacheEntry | undefined): boolean {
   if (!entry) return false;
-  return entry.text.trim().length > 0 || entry.attachments.length > 0;
+  return entry.text.trim().length > 0 || entry.attachments.length > 0 || !!entry.rewindAttachments?.length;
 }
 
 function hasRetainedEntryState(entry: SyncedComposerDraftCacheEntry | undefined): boolean {
@@ -161,11 +164,13 @@ function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | n
           ),
         ]
       : undefined;
+    const rewindAttachments = readCachedRewindAttachments(parsed.rewindAttachments, parsed.sessionKey);
     return {
       deviceId: parsed.deviceId,
       sessionKey: parsed.sessionKey,
       text: parsed.text,
       attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
+      ...(rewindAttachments.length ? { rewindAttachments } : {}),
       revision:
         typeof parsed.revision === 'number' && Number.isFinite(parsed.revision)
           ? parsed.revision
@@ -289,7 +294,7 @@ export async function readSyncedComposerDraft(
       return current;
     }
     const parsed = parseStoredEntry(raw);
-    if (!parsed) return undefined;
+    if (!parsed || parsed.deviceId !== deviceId || parsed.sessionKey !== sessionKey) return undefined;
     memoryCache.delete(cKey);
     memoryCache.set(cKey, parsed);
     trimMemoryCache(cKey);
@@ -338,6 +343,21 @@ export function writeSyncedComposerDraft(
   }, PERSIST_DEBOUNCE_MS);
   persistTimers.set(cKey, timer);
   trimMemoryCache(cKey);
+}
+
+export function removeCachedRewindAttachments(
+  deviceId: string,
+  sessionKey: string,
+  ids: readonly string[],
+): boolean {
+  const current = readSyncedComposerDraftSync(deviceId, sessionKey);
+  if (!current?.rewindAttachments?.length) return false;
+  const remaining = current.rewindAttachments.filter(item => !ids.includes(item.id));
+  if (remaining.length === current.rewindAttachments.length) return false;
+  writeSyncedComposerDraft(deviceId, sessionKey, {
+    ...current, rewindAttachments: remaining.length ? remaining : undefined,
+  }, { immediate: true });
+  return true;
 }
 
 export function recordPendingRemoteDraftClear(
@@ -394,6 +414,7 @@ export function recordPendingRemoteDraftAttachmentRemoval(
       sessionKey,
       text: prev?.text ?? '',
       attachments: (prev?.attachments ?? []).filter((item) => item.id !== attachmentId),
+      ...(prev?.rewindAttachments ? { rewindAttachments: prev.rewindAttachments } : {}),
       revision: prev?.revision ?? 0,
       updatedAt: Date.now(),
       ...(prev?.dirtyText ? { dirtyText: true } : {}),

@@ -1,6 +1,15 @@
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { hasSyncedComposerDraft, resetSyncedComposerDraftStoreForTest } from '@/session/syncedComposerDraftStore';
+import {
+  resetUseSyncedComposerDraftForTest, useSyncedComposerDraft, type UseSyncedComposerDraftResult,
+} from '@/session/useSyncedComposerDraft';
 import {
   composerDocumentFromSerializedMessage, composerDocumentProjectedText, composerDocumentsEqual, emptyComposerDocument,
   resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument,
@@ -10,6 +19,16 @@ import { buildQueuedMessageForEngine } from '@/session/inputProjection';
 import { buildOutboxItem, outboxItemAttachments } from '@/session/sessionOutbox';
 import * as rewind from '@/session/rewindPreview';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
+
+const disk = vi.hoisted(() => new Map<string, string>());
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: async (key: string) => disk.get(key) ?? null,
+    setItem: async (key: string, value: string) => { disk.set(key, value); },
+    removeItem: async (key: string) => { disk.delete(key); },
+  },
+}));
+vi.mock('@/device-link/DeviceLinkContext', () => ({ subscribeRemoteComposerDraftChanged: () => () => {} }));
 
 function callbacks(path: string, names: string[]) {
   const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -65,7 +84,8 @@ function fixture() {
     composerDraftSource: { setDocument: vi.fn() }, voiceDictionaryLearningTrackerRef: { current: null },
     pendingSkillSelectionRef: { current: null }, voiceDictationMarks: { clear: vi.fn(), noteDraft: vi.fn() },
     voiceDictationScope: () => session.id, saveComposerDocumentDraft: vi.fn(), saveComposerDraft: vi.fn(),
-    clearQuotes: vi.fn(), sendInFlightRef: { current: false }, syncedComposerDraftRef: { current: null },
+    clearQuotes: vi.fn(), sendInFlightRef: { current: false },
+    syncedComposerDraftRef: { current: null as UseSyncedComposerDraftResult | null },
     composerDocumentProjectedText, resolveComposerDraftSyncAction,
     attachmentsRef: { current: [] as RemoteSerializedAttachment[] }, setAttachments: vi.fn(), setAttachmentError: vi.fn(),
   };
@@ -100,6 +120,136 @@ function fixture() {
   }
   return { b, preview, cancel, confirmation, confirm, applyComposerDocument, resend };
 }
+
+describe('reopening a rewound draft', () => {
+  const invoke = vi.fn(async (): Promise<unknown> => ({ sessionKey: 's1', draft: null, revision: 4, clearedAt: 1 }));
+  let root: ReturnType<typeof createRoot> | undefined;
+  beforeEach(() => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    vi.useFakeTimers();
+    setMobileAuthOwner('account');
+    disk.clear();
+    invoke.mockClear();
+  });
+  function leave() {
+    act(() => root?.unmount());
+    root = undefined;
+    resetSyncedComposerDraftStoreForTest();
+    resetUseSyncedComposerDraftForTest();
+  }
+  afterEach(() => {
+    leave();
+    vi.useRealTimers();
+  });
+  async function open(deviceId = 'host', sessionKey = 's1', connected = false, busy?: string) {
+    const h = fixture();
+    const { b } = h;
+    if (busy === 'uploading') b.hasAttachmentInput.mockReturnValue(true);
+    if (busy === 'picked') b.attachmentsRef.current = [picked];
+    if (busy === 'typing') b.draftRef.current = 'mine';
+    function Composer() {
+      b.syncedComposerDraftRef.current = useSyncedComposerDraft({
+        deviceId, sessionKey, connected, invoke: invoke as unknown as RemoteInvoke,
+        getCurrentText: () => b.draftRef.current,
+        getCurrentAttachments: () => b.attachmentsRef.current,
+        hasPendingAttachmentInput: b.hasAttachmentInput,
+        onApplyRemoteText: text => h.applyComposerDocument(textComposerDocument(text), { persist: false }),
+        onApplyRemoteAttachments: files => { b.attachmentsRef.current = files; },
+        onRemoteCleared: () => { b.attachmentsRef.current = []; },
+      });
+      return null;
+    }
+    root = createRoot(document.createElement('div'));
+    await act(async () => root?.render(createElement(Composer)));
+    return h;
+  }
+
+  it('restores a file-only draft even when the host reports the same prior clear', async () => {
+    const h = await open('host', 's1', true);
+    await h.preview({ text: '', files: [file] });
+    await h.confirm();
+    leave();
+    expect(await hasSyncedComposerDraft('s1', 'host')).toBe(true);
+    const next = await open('host', 's1', true);
+    expect((await next.resend()).files).toMatchObject([file]);
+    expect(invoke.mock.calls).toHaveLength(2);
+    next.b.sendInFlightRef.current = true;
+    next.applyComposerDocument(emptyComposerDocument());
+    leave();
+    expect((await open()).b.attachmentsRef.current).toEqual([]);
+  });
+
+  it.each(['picked', 'uploading', 'typing'])('does not mix cached attachments into new input (%s)', async busy => {
+    const h = await open();
+    await h.preview({ text: 'before', images: [image] });
+    await h.confirm();
+    leave();
+    const next = await open('host', 's1', false, busy);
+    expect(next.b.attachmentsRef.current).toEqual(busy === 'picked' ? [picked] : []);
+    expect(next.b.draftRef.current).toBe(busy === 'typing' ? 'mine' : '');
+  });
+
+  it('honors a later clear from the host', async () => {
+    const h = await open('host', 's1', true);
+    await h.preview({ text: '', images: [image] });
+    await h.confirm();
+    leave();
+    invoke.mockResolvedValueOnce({ sessionKey: 'other', draft: null, revision: 5, clearedAt: 2 });
+    expect((await open('host', 's1', true)).b.attachmentsRef.current).toMatchObject([{ url: image.url }]);
+    leave();
+    invoke.mockResolvedValueOnce({ sessionKey: 's1', draft: null, revision: 5, clearedAt: 2 });
+    expect((await open('host', 's1', true)).b.attachmentsRef.current).toEqual([]);
+    leave();
+    expect(await hasSyncedComposerDraft('s1', 'host')).toBe(false);
+  });
+
+  it('retains local references when the host confirms just the text', async () => {
+    const h = await open('host', 's1', true);
+    await h.preview({ text: 'describe', images: [image], files: [file] });
+    await h.confirm();
+    invoke.mockResolvedValueOnce({
+      applied: true, revision: 5,
+      draft: { sessionKey: 's1', revision: 5, text: 'describe', attachments: [], updatedAt: 2 },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenLastCalledWith('host', 'maker:composer-draft:mutate', [
+      expect.objectContaining({ op: 'setText', text: 'describe' }),
+    ]);
+    expect(JSON.stringify(invoke.mock.calls)).not.toContain(image.url);
+    expect(JSON.stringify(invoke.mock.calls)).not.toContain(file.path);
+    leave();
+    const next = await open();
+    expect((await next.resend()).files).toMatchObject([{ url: image.url }, file]);
+  });
+
+  it('keeps only the remaining references across edits and never restores them in another scope', async () => {
+    const h = await open();
+    await h.preview({ text: 'before', images: [image, { base64: 'QUJD', mimeType: 'image/png' }], files: [file] });
+    await h.confirm();
+    h.applyComposerDocument(textComposerDocument('after'));
+    await vi.advanceTimersByTimeAsync(500);
+    leave();
+    expect((await open('other')).b.attachmentsRef.current).toEqual([]);
+    leave();
+    expect((await open('host', 'other')).b.attachmentsRef.current).toEqual([]);
+    leave();
+    setMobileAuthOwner('other');
+    expect((await open()).b.attachmentsRef.current).toEqual([]);
+    leave();
+    setMobileAuthOwner('account');
+    const next = await open();
+    const sent = await next.resend();
+    expect(sent.text).toBe('after');
+    expect(sent.files).toMatchObject([{ url: image.url }, { base64: 'QUJD' }, file]);
+    const [removed] = next.b.attachmentsRef.current.splice(1, 1);
+    next.b.syncedComposerDraftRef.current!.syncRemovedAttachment(removed.id);
+    leave();
+    const reopened = await open();
+    expect((await reopened.resend()).files).toMatchObject([{ url: image.url }, file]);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
 
 describe('rewind to a user message', () => {
   it.each([
