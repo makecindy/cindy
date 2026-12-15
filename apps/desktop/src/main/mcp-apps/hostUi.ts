@@ -1,5 +1,5 @@
 import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
-import { BrowserWindow, webContents } from 'electron';
+import { pluginViewControllerWindow } from './pluginWindowContext.desktop.js';
 import { MCP_APP_COMPOSER_ATTACHMENT_EVENT } from '../../shared/mcpApps.js';
 import { randomUUID } from 'node:crypto';
 import type { Tool, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -26,10 +26,8 @@ export function finishPluginUiAction(caller: string, id: string, result: unknown
 }
 
 function callerWindow(caller: string) {
-  const match = /^renderer:(\d+)$/.exec(caller);
-  const contents = match ? webContents.fromId(Number(match[1])) : undefined;
-  const window = contents && !contents.isDestroyed() ? BrowserWindow.fromWebContents(contents) : null;
-  if (!window || window.isDestroyed()) throw new Error('MCP_APP_OWNER_ONLY');
+  const window = pluginViewControllerWindow(caller);
+  if (!window) throw new Error('MCP_APP_OWNER_ONLY');
   return window;
 }
 

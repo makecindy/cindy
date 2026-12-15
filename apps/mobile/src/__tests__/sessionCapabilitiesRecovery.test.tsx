@@ -29,7 +29,10 @@ import {
   unresponsiveDevicesStore,
 } from '@/device-link/unresponsiveDevicesStore';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
 import {
+  getCachedHostCapabilitiesForDevice,
+  loadHostCapabilitiesWithFallback,
   shouldRefreshSessionCapabilities,
   useSessionCapabilitiesRefreshNonce,
   type SessionCapabilitiesRecoverySnapshot,
@@ -471,5 +474,83 @@ describe('catalog hooks reconnect recovery', () => {
     } finally {
       resetDeviceResponsivenessTracking();
     }
+  });
+});
+
+describe('host capabilities recovery for plugin engine sessions', () => {
+  it('reuses cached built-in agent capabilities on the same host for plugin engine sessions only', () => {
+    const generation = getAgentCapabilitiesGeneration('dev-acp');
+    const codexCaps = normalizeMobileAgentCapabilities({
+      availableModels: [{ id: 'gpt-5', label: 'GPT-5' }],
+      effortLevels: [],
+      permissionModes: [],
+      supportsSessionAgentSwitch: true,
+    });
+    expect(codexCaps).not.toBeNull();
+    commitAgentCapabilities('dev-acp', 'codex', generation, codexCaps!);
+
+    const pluginMatch = getCachedHostCapabilitiesForDevice('dev-acp', 'claude-code', true);
+    expect(pluginMatch).toMatchObject({
+      agentKind: 'codex',
+      fresh: true,
+      capabilities: { supportsSessionAgentSwitch: true },
+    });
+
+    expect(getCachedHostCapabilitiesForDevice('dev-acp', 'claude-code', false)).toBeNull();
+  });
+
+  it('falls back across built-in agents for plugin engine sessions without falling back for built-in sessions', async () => {
+    const probed: string[] = [];
+    const fallbackOutcome = await loadHostCapabilitiesWithFallback({
+      preferredAgentKind: 'claude-code',
+      pluginEngineTask: true,
+      fetchCapabilities: async (agentKind) => {
+        probed.push(agentKind);
+        if (agentKind === 'claude-code') throw new Error('claude-code unavailable');
+        return {
+          availableModels: [{ id: 'gpt-5', label: 'GPT-5' }],
+          effortLevels: [],
+          permissionModes: [],
+          supportsSessionAgentSwitch: true,
+        };
+      },
+      normalize: normalizeMobileAgentCapabilities,
+    });
+    expect(probed).toEqual(['claude-code', 'codex']);
+    expect(fallbackOutcome.result?.agentKind).toBe('codex');
+    expect(fallbackOutcome.result?.capabilities.supportsSessionAgentSwitch).toBe(true);
+    expect(fallbackOutcome.lastError).toBeNull();
+
+    const builtinProbed: string[] = [];
+    const builtinOutcome = await loadHostCapabilitiesWithFallback({
+      preferredAgentKind: 'claude-code',
+      pluginEngineTask: false,
+      fetchCapabilities: async (agentKind) => {
+        builtinProbed.push(agentKind);
+        throw new Error('claude-code unavailable');
+      },
+      normalize: normalizeMobileAgentCapabilities,
+    });
+    expect(builtinProbed).toEqual(['claude-code']);
+    expect(builtinOutcome.result).toBeNull();
+    expect(builtinOutcome.lastError).toBeInstanceOf(Error);
+  });
+
+  it('stops fallback probing immediately on transient link errors', async () => {
+    const probed: string[] = [];
+    const transientError = new Error('device-link not connected');
+    const outcome = await loadHostCapabilitiesWithFallback({
+      preferredAgentKind: 'claude-code',
+      pluginEngineTask: true,
+      fetchCapabilities: async (agentKind) => {
+        probed.push(agentKind);
+        throw transientError;
+      },
+      normalize: normalizeMobileAgentCapabilities,
+      shouldStopOnError: (error) => error === transientError,
+    });
+    expect(probed).toEqual(['claude-code']);
+    expect(outcome.result).toBeNull();
+    expect(outcome.lastError).toBe(transientError);
   });
 });

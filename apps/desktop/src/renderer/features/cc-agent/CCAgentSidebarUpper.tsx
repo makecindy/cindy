@@ -3713,6 +3713,7 @@ function ExpandedView({
       {creatingProject && (
         <ProjectSettingsDialog
           create
+          navigate={navigate}
           project={{
             projectKey: 'local:',
             scope: 'local',
@@ -4062,6 +4063,7 @@ function ExpandedView({
                   onDismissInboxHealthAlert={inboxEnvironmentHealth.onDismiss}
                   unclassified={visibleUnclassified}
                   projects={visibleProjectsWithVendor}
+                  allProjectSessions={projectAliasMembers}
                   dialogues={visibleDialogues}
                   dialogueActionSessions={dialogueActionSessions}
                   allKnownProjects={visibleProjectUniverse}
@@ -4074,6 +4076,7 @@ function ExpandedView({
                   isAllCollapsed={collapse.isAllCollapsed}
                   activeSessionId={activeSessionId}
                   viewedSessionId={viewedSessionId}
+                  viewedSessionDeviceId={viewedSessionDeviceId}
                   priorityContext={projectPriorityContext}
                   priorityHold={projectPriorityProjection.hold}
                   runningSessionIds={displayRunningSessionIds}

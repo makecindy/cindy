@@ -6,6 +6,7 @@ export type WebContentsHubEventName =
   | 'did-start-navigation'
   | 'render-process-gone'
   | 'did-navigate'
+  | 'did-frame-navigate'
   | 'did-stop-loading'
   | 'destroyed';
 
