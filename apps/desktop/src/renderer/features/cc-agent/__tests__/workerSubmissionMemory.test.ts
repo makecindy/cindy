@@ -8,7 +8,7 @@ import { orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import { createTeamSubmissionRecorder } from '../workerSubmissionMemory';
 import * as deviceMemory from '@/state/agentDeviceModelMemory';
 import { createWorkerDraft, type CreateWorkerForm } from '../workerFormDraft';
-import { deferWorkerModelMemory, workerModelMemoryFor, writeWorkerModelMemoryEdits, type WorkerModelMemoryEdit } from '../workerModelMemory';
+import { deferWorkerModelMemory, workerModelMemoryFor, type WorkerModelMemoryEdit } from '../workerModelMemory';
 
 const first: CreateWorkerForm = {
   role: 'reviewer', initialTask: 'First actual task', workerPermissionMode: 'auto',
@@ -19,20 +19,21 @@ const second: CreateWorkerForm = {
 };
 
 afterEach(() => {
-  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   setDataOwnerGeneration(null);
 });
 
 it('keeps the model picker capabilities of the original location', () => {
-  const record = vi.fn();
-  const local = deferWorkerModelMemory(null, () => [], record);
-  for (const method of ['getThinking', 'setThinking', 'clearThinking', 'clearEffort', 'clearFast', 'supportsAgent', 'editMany'] as const) {
-    expect(local[method]).toBeUndefined();
-    expect(workerModelMemoryFor(null)[method]).toBeUndefined();
+  for (const device of [null, 'remote-model-memory-device']) {
+    const original = workerModelMemoryFor(device);
+    const deferred = deferWorkerModelMemory(device, () => [], vi.fn());
+    expect(Object.keys(deferred).sort()).toEqual(Object.keys(original).sort());
   }
+});
 
+it('keeps single creation on the original remote model memory', () => {
+  const record = vi.fn();
   const device = 'single-thinking-device';
   const single = workerModelMemoryFor(device);
   expect(single).toBe(deviceMemory.agentDeviceModelMemoryAccessors(device));
@@ -41,36 +42,7 @@ it('keeps the model picker capabilities of the original location', () => {
   const deferred = deferWorkerModelMemory(device, () => [], record);
   expect(deferred.getThinking!('pi', 'provider', 'pi-model')).toBe(false);
   expect(deferred.setThinking).toBeTypeOf('function');
-  expect(deferred.supportsAgent).toBeUndefined();
-  expect(deferred.editMany).toBeUndefined();
   expect(record).not.toHaveBeenCalled();
-});
-
-it('keeps a supported batch intact and reads pending edits in order', () => {
-  const device = 'batch-device';
-  const original = deviceMemory.agentDeviceModelMemoryAccessors(device);
-  const editMany = vi.fn(() => true);
-  vi.spyOn(deviceMemory, 'agentDeviceModelMemoryAccessors').mockReturnValue({
-    ...original, supportsAgent: agent => agent === 'pi', editMany,
-  });
-  const edits: WorkerModelMemoryEdit[] = [];
-  const memory = deferWorkerModelMemory(device, () => edits, edit => edits.push(edit));
-  const key = ['pi', 'provider', 'pi-model'] as const;
-  const slot = { agent: key[0], providerId: key[1], model: key[2] };
-  memory.setEffort(...key, 'low');
-  expect(memory.supportsAgent!('pi')).toBe(true);
-  expect(memory.supportsAgent!('codex')).toBe(false);
-  expect(memory.editMany!([{ ...slot, providerId: '', kind: 'clear-effort' }])).toBe(false);
-  const batch = [{ ...slot, kind: 'clear-effort' }, { ...slot, kind: 'set-fast', enabled: false }] as const;
-  expect(memory.editMany!(batch)).toBe(true);
-  expect(memory.getEffort(...key)).toBeUndefined();
-  expect(memory.getFast(...key)).toBe(false);
-  memory.setEffort(...key, 'high');
-  expect(memory.getEffort(...key)).toBe('high');
-  expect(editMany).not.toHaveBeenCalled();
-  writeWorkerModelMemoryEdits(edits);
-  expect(editMany).toHaveBeenCalledExactlyOnceWith(batch);
-  expect(original.getEffort(...key)).toBe('high');
 });
 
 it.each(['failed GET', 'newer agent after first receipt'] as const)('preserves the remote default engine after %s', async (scenario) => {

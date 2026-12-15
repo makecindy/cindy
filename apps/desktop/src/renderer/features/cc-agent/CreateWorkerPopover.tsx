@@ -388,8 +388,7 @@ function CreateWorkerPopoverForm({
         ...current,
         pendingModelMemoryEdits: [
           ...(current.pendingModelMemoryEdits ?? []).filter(previous =>
-            edit.kind === 'batch' || previous.kind === 'batch'
-            || previous.kind !== edit.kind || previous.deviceId !== edit.deviceId
+            previous.kind !== edit.kind || previous.deviceId !== edit.deviceId
             || edit.args.slice(0, 3).some((value, index) => value !== previous.args[index])),
           edit,
         ],
