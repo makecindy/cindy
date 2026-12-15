@@ -131,6 +131,7 @@ export function localizeAgentError(
 ): string | null {
   const companionGuidance = companionModelRequiredGuidance(message);
   if (companionGuidance) return companionGuidance;
+  if (isClaudeSessionOwnerRefusedError(message, reason)) return i18n.t('session.tail.claudeSessionOwnerRefused');
   const budgetGuidance = mobileRequestBudgetGuidance(reason, i18n.t);
   if (budgetGuidance) return budgetGuidance;
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});
