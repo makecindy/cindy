@@ -1249,7 +1249,7 @@ describe('CreateWorkerPopover', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.addRole' }));
     const customRole = screen.getByRole('textbox', { name: 'orca.createWorker.roleLabel' });
     fireEvent.change(customRole, { target: { value: role } });
-    fireEvent.submit(customRole.closest('form')!);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.useCustomRole' }));
     await expectModel(localModel.id);
     fireEvent.click(screen.getByTestId('pick-codex-config'));
     fireEvent.click(screen.getByTestId('permission-selector'));
