@@ -1078,6 +1078,43 @@ describe('fetchLocalMediaToOss — baseDir / maxBytes 服务端强制约束', ()
     expect(nonReusable.ossKey).toBe('oss/non-reusable-mp4');
     expect(uploadLocalFile).toHaveBeenCalledTimes(2);
   });
+  it('falls back to percent-decoded path on ENOENT (e.g. Application%20Support) while blocking sensitive decoded paths and preserving literal %20 files', async () => {
+    const encoded = path.resolve('/Users/test/Library/Application%20Support/CindyGlobal/preview.png');
+    const decoded = path.resolve('/Users/test/Library/Application Support/CindyGlobal/preview.png');
+    realpathMock.mockImplementation(async (p: string) => {
+      if (p === encoded) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      if (p === decoded) return decoded;
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
+
+    const resolved = await resolveAuthorizedMedia({
+      url: `xdt-file://local/?path=${encodeURIComponent(encoded)}`,
+    });
+    expect(resolved.absPath).toBe(decoded);
+    expect(resolved.uploadExtHint).toBe('.png');
+
+    const encodedSsh = path.join(os.homedir(), '%2essh', 'id_rsa.png');
+    const decodedSsh = path.join(os.homedir(), '.ssh', 'id_rsa.png');
+    realpathMock.mockClear();
+    realpathMock.mockImplementation(async (p: string) => {
+      if (p === encodedSsh) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return p;
+    });
+    await expect(
+      resolveAuthorizedMedia({ url: `xdt-file://local/?path=${encodeURIComponent(encodedSsh)}` }),
+    ).rejects.toThrow(/敏感目录/);
+    expect(realpathMock).toHaveBeenCalledExactlyOnceWith(encodedSsh);
+    expect(realpathMock).not.toHaveBeenCalledWith(decodedSsh);
+
+    const literal = path.resolve('/tmp/report%20final.png');
+    realpathMock.mockClear();
+    realpathMock.mockImplementation(async (p: string) => p);
+    const literalRes = await resolveAuthorizedMedia({
+      url: `xdt-file://local/?path=${encodeURIComponent(literal)}`,
+    });
+    expect(literalRes.absPath).toBe(literal);
+    expect(realpathMock).toHaveBeenCalledExactlyOnceWith(literal);
+  });
 });
 
 describe('__testing.isInsideRealDir', () => {

@@ -15469,7 +15469,7 @@
       },
       "remove": "Remove",
       "removeAria": "Remove {{platform}}",
-      "empty": "Add a bot you already have, or connect personal WeChat below, and {{name}} will reply there.",
+      "empty": "Connect platforms in Settings → IM bots and hand them to {{name}}.",
       "feishuReply": {
         "reactions": "Emoji reactions",
         "reactionsHint": "Automatically react to incoming messages with an emoji.",
@@ -15685,7 +15685,13 @@
       "handedOver": "{{apps}}: handed to {{name}} in Settings.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Manage in Settings",
-      "handedOverHint": "Bots added below belong exclusively to {{name}} and stay separate from the bots in Settings."
+      "handedOverHint": "Bots added below belong exclusively to {{name}} and stay separate from the bots in Settings.",
+      "emptyTitle": "No messaging platforms yet",
+      "manageMoreInSettings": "Manage or add platforms in Settings → IM bots",
+      "remoteEmpty": "Connect platforms in Settings → IM bots on {{device}} and hand them to {{name}}.",
+      "remoteShared": {
+        "title": "Other platforms on {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -18881,6 +18887,7 @@
       "acpImagePromptTooLarge": "Your message was not sent. Send fewer images at once or reduce their size and try again.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new session.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new session.",
+      "claudeSessionLoginMismatch": "Claude Code can’t resume this session with the current sign-in. Use the original account or API key, or start a new session.",
       "requestBudgetExceeded": "This request exceeds the available budget.",
       "upstreamServerError": "The model provider service returned an error (server_error). This reply did not complete.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
@@ -26767,6 +26774,14 @@
     "fullscreen": "Fullscreen"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Line {{line}}",
+      "invalid": "Invalid {{field}}",
+      "missing": "Missing {{field}}",
+      "limit": "{{field}} limit exceeded",
+      "duplicate": "Duplicate {{field}}",
+      "more": "Additional rejected lines: {{count}}"
+    },
     "invalidImageReference": "This image reference is invalid.",
     "requestImageAgain": "Ask to show image again",
     "requestImageAgainMessage": "Show this existing image again ({{name}}, reference: {{source}}). Check the original tool result or file and use its real address. Do not generate a new image; ask me first if you cannot identify the image.",

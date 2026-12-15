@@ -825,6 +825,12 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const activeMainTaskId = matchPath('/cc-agent/:sessionId', pathname)?.params.sessionId ?? null;
   const isCloudHomeBot = (id: string) =>
     cloud.enabled && cloud.actors.some((actor) => actor.externalId === id && Boolean(actor.homeDeviceId));
+  const chatRoute = (entry: (typeof visibleChats)[number]) => {
+    if (entry.kind === 'group') return `/bots/groups/${encodeURIComponent(entry.group.id)}`;
+    if (entry.kind === 'cindy') return currentCindy?.route;
+    const bot = entry.bot;
+    return 'deviceId' in bot ? `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}` : `/bots/${encodeURIComponent(bot.id)}`;
+  };
   const collectIconTaskEntries = (sourceChats: typeof visibleChats): IconStripPartnerTaskEntry[] => {
     const entries: IconStripPartnerTaskEntry[] = [];
     for (const entry of sourceChats) {
@@ -1152,12 +1158,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
 
   const ToggleIcon = collapsed ? ChevronRight : ChevronDown;
   const toggleLabel = collapsed ? t('bots.list.sectionExpand') : t('bots.list.sectionCollapse');
-  const chatRoute = (entry: (typeof visibleChats)[number]) => {
-    if (entry.kind === 'group') return `/bots/groups/${encodeURIComponent(entry.group.id)}`;
-    if (entry.kind === 'cindy') return currentCindy?.route;
-    const bot = entry.bot;
-    return 'deviceId' in bot ? `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}` : `/bots/${encodeURIComponent(bot.id)}`;
-  };
   const openLocalBot = (bot: BotProfile) => {
     resetPartnerGlanceToOverview(canonicalBotSessionId(bot) ?? null);
     const { to, state } = botOpenRoute(bot);

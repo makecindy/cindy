@@ -15614,7 +15614,7 @@
       },
       "remove": "Retirer",
       "removeAria": "Retirer {{platform}}",
-      "empty": "Ajoutez un bot que vous possédez déjà, ou connectez votre WeChat personnel ci-dessous, et {{name}} y répondra.",
+      "empty": "Connectez des plateformes dans Réglages → Bots de messagerie et confiez-les à {{name}}.",
       "feishuReply": {
         "reactions": "Réactions par émoji",
         "reactionsHint": "Réagir automatiquement aux messages reçus avec un émoji.",
@@ -15822,7 +15822,13 @@
       "handedOver": "{{apps}} : dans les Réglages, {{name}} répond ici.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Gérer dans les Réglages",
-      "handedOverHint": "Les bots ajoutés ci-dessous appartiennent uniquement à {{name}} et restent distincts de ceux des Paramètres."
+      "handedOverHint": "Les bots ajoutés ci-dessous appartiennent uniquement à {{name}} et restent distincts de ceux des Paramètres.",
+      "emptyTitle": "Aucune plateforme de messagerie",
+      "manageMoreInSettings": "Gérer ou ajouter des plateformes dans Réglages → Bots de messagerie",
+      "remoteEmpty": "Connectez des plateformes dans Réglages → Bots de messagerie sur {{device}} et confiez-les à {{name}}.",
+      "remoteShared": {
+        "title": "Autres plateformes sur {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -19033,6 +19039,7 @@
       "acpImagePromptTooLarge": "Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.",
       "piRetryHistoryTooLarge": "Message non envoyé. En lisant l’historique nécessaire au nouvel essai, Pi a rencontré une trame dépassant la limite locale de 16 MiB. Vous pouvez continuer dans une nouvelle tâche.",
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
+      "claudeSessionLoginMismatch": "Claude Code ne peut pas reprendre cette tâche avec les identifiants actuels. Utilisez le compte ou la clé API d’origine, ou démarrez une nouvelle tâche.",
       "requestBudgetExceeded": "Cette requête dépasse le budget disponible.",
       "upstreamServerError": "Le service du fournisseur de modèles a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
       "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
@@ -27066,6 +27073,14 @@
     "fullscreen": "Plein écran"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Ligne {{line}}",
+      "invalid": "{{field}} non valide",
+      "missing": "{{field}} manquant",
+      "limit": "Limite dépassée pour {{field}}",
+      "duplicate": "{{field}} en double",
+      "more": "Autres lignes rejetées : {{count}}"
+    },
     "invalidImageReference": "La référence de cette image est invalide.",
     "requestImageAgain": "Demander de réafficher l’image",
     "requestImageAgainMessage": "Réaffiche cette image existante ({{name}}, référence : {{source}}). Vérifie le résultat d’origine de l’outil ou le fichier et utilise son adresse réelle. Ne génère pas de nouvelle image ; demande-moi d’abord si tu ne peux pas identifier l’image.",

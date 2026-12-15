@@ -26,6 +26,9 @@ import { installedGhostStoragePart } from '../../../../../desktop/src/shared/plu
 import { createHostPluginContribRuntime } from '../pluginContribRuntime.js';
 import { pluginAuthorFamily } from '../../../assembly/plugin-author.js';
 import type { HostIpcBinding } from '../../../ipc-bindings/index.js';
+import { runDeviceLinkInvokeContext } from '../../../../../desktop/src/main/device-link/invoke-context.js';
+import { createContributionOwnerCore } from './contributionOwnerCore.js';
+import { httpDouble } from './contributionBackend.fixture.js';
 import { createPluginTransferRoutes } from './transfers.js';
 
 const publish = 'plugin.publisherStatus', submit = 'plugin.contributionStatus';
@@ -41,7 +44,7 @@ type Routes = ReturnType<typeof createPluginTransferRoutes>;
 type Handle = ReturnType<ReturnType<Routes['capture']>['host']>;
 const progress = (transferId: string) => ({ progress: { transferId, uploadId: null, stage: 'confirming' } });
 
-async function fixture(t: TestContext, personal = false) {
+async function fixture(t: TestContext, personal = false, backend?: Awaited<ReturnType<typeof httpDouble>>) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'transfers-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   const cleanup: Array<() => unknown> = [];
@@ -62,7 +65,7 @@ async function fixture(t: TestContext, personal = false) {
   configureUserDataDir(profile);
   fs.mkdirSync(profile, { recursive: true });
   fs.mkdirSync(importSource);
-  const state = { owner: { dataOwnerId: 'A', ownerGeneration: 1 }, boundary: false, hold: 0, held: false, available: true, key: 'org',
+  const state = { owner: { dataOwnerId: 'A', ownerGeneration: 1 }, boundary: false, hold: 0, held: false, available: true, pending: false, key: 'org',
     beforeCancel: async () => {}, beforeReply: () => {} };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent() { assert.equal(process.env.CINDY_HOST_APP_DATA_DIR, root); },
@@ -111,12 +114,19 @@ async function fixture(t: TestContext, personal = false) {
   } as InstalledGhost;
   fs.mkdirSync(ghost.dir);
   fs.writeFileSync(path.join(ghost.dir, 'main.js'), 'export default 1;');
-  const endpoint = () => 'http://127.0.0.1:59999';
+  const endpoint = () => backend?.origin ?? 'http://127.0.0.1:59999';
   const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const prepared = Promise.withResolvers<Response>();
+  let afterFetch = async (_path: string) => {};
   const runtime = createHostPluginContribRuntime({
-    fetch: async url => {
+    fetch: async (url, init) => {
       const u = new URL(String(url));
+      if (backend) {
+        assert.equal(u.origin, backend.origin);
+        const response = await fetch(url, init);
+        await afterFetch(u.pathname);
+        return response;
+      }
       if (u.pathname === '/.well-known/openid-configuration') return Response.json({ issuer: endpoint() });
       if (u.pathname.endsWith('/preflight')) return Response.json({
         subject: { authority: endpoint(), membershipId: 'A' }, queriedAt: '2026-12-01T00:00:00.000Z', policyVersion: 2,
@@ -133,7 +143,7 @@ async function fixture(t: TestContext, personal = false) {
       accessToken: () => [part({ alg: 'none' }), part({ iss: endpoint(), sub: 'A', ctx: user.membershipKind }), 'sig'].join('.'),
       refresh: () => pending.promise, invalidateSession: async () => undefined, onChange() {},
     },
-    session, boundaryPending: authority.isOwnerBoundaryPending, ownerScopeKey, passive: () => false,
+    session, boundaryPending: authority.isOwnerBoundaryPending, ownerScopeKey, passive: () => state.held,
     manager: () => ({
       list: () => [ghost], async inspect(file) {
         return { canonicalManifest: ghost.manifest, packageSha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex') } as never;
@@ -164,6 +174,10 @@ async function fixture(t: TestContext, personal = false) {
     },
   });
   cleanup.push(transfers.dispose);
+  const writerLife = new AbortController();
+  const writer = { runtime, signal: writerLife.signal, ownerDataDir: () => profile, assertDesktopDrained() { assert.ok(state.available); },
+    assertInstallationReadable() { assert.equal(state.pending, false); } };
+  const ownerPort = createContributionOwnerCore({ transfers, authority, writer: () => writer });
   const author = pluginAuthorFamily.bind({
     pluginAuthor: { transfers }, ownerIngress: { ...authority, isOwnerCurrent: (owner: typeof state.owner) =>
       owner.dataOwnerId === state.owner.dataOwnerId && owner.ownerGeneration === state.owner.ownerGeneration },
@@ -171,6 +185,16 @@ async function fixture(t: TestContext, personal = false) {
   const bindings: Record<string, HostIpcBinding> = {
     [start]: async ([raw], ctx) => {
       const { kind, id } = raw as { kind: string; id: string };
+      const input = { instanceId: installedGhostStoragePart(ghost) };
+      if (kind === 'device') return runDeviceLinkInvokeContext({ controllerDeviceId: 'remote', channel: start },
+        () => ownerPort.prepare(ctx, input));
+      if (kind === 'prepare') return ownerPort.prepare(ctx, input);
+      if (kind === 'discard') { await ownerPort.discard(ctx, id); return null; }
+      if (kind === 'owned') {
+        const result = await ownerPort.submit(ctx, id);
+        await state.beforeReply();
+        return result;
+      }
       const origin = transfers.capture(ctx);
       if (kind === 'desktop') {
         handles.set(id, origin.desktop(publish, id, {
@@ -197,7 +221,7 @@ async function fixture(t: TestContext, personal = false) {
     },
     [cancel]: async ([raw], ctx) => {
       const { id, method } = raw as { id: string; method: typeof publish | typeof submit };
-      const result = await transfers.cancel(method, id, ctx);
+      const result = backend && method === submit ? await ownerPort.cancel(ctx, id) : await transfers.cancel(method, id, ctx);
       await state.beforeReply();
       return result ?? null;
     },
@@ -257,7 +281,8 @@ async function fixture(t: TestContext, personal = false) {
       retire: () => post(DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket }),
     };
   }
-  return { state, open, lease, route, calls, pushed, replace, swapDatabase, transfers,
+  return { profile, runtime, writerLife, ghost, pause: (hook: typeof afterFetch) => { afterFetch = hook; },
+    state, open, lease, route, calls, pushed, replace, swapDatabase, transfers,
     replaceRuntime: () => { current = { ...runtime }; },
     counts: () => [reads.mock.callCount(), cancellations.mock.callCount(), submissions.mock.callCount()],
     handle: (id: string) => handles.get(id)!, finalCheck: () => finalCheck(),
@@ -398,3 +423,210 @@ for (const operation of ['status', 'cancel'] as const) {
     });
   }
 }
+
+async function contributionPair(t: TestContext) {
+  const backend = await httpDouble(t);
+  backend.switchUser('A');
+  const f = await fixture(t, true, backend);
+  const a = await f.open(), b = await f.open();
+  const removed = new Map<string, Promise<void>>();
+  const waiting = new Map<string, () => void>();
+  const rm = fs.promises.rm;
+  t.mock.method(fs.promises, 'rm', async (...args: Parameters<typeof rm>) => {
+    await rm(...args);
+    waiting.get(String(args[0]))?.();
+  });
+  async function prepare(actor = a) {
+    const result = await actor.start('prepare');
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    const id = result.body.result.preparedId as string;
+    const gone = Promise.withResolvers<void>();
+    waiting.set(f.runtime.prepared.getPreparedContribution(id).directory, gone.resolve);
+    removed.set(id, gone.promise);
+    return id;
+  }
+  function barrier(suffix: string) {
+    const completed = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    f.pause(async path => {
+      if (path.endsWith(suffix)) { completed.resolve(); await resume.promise; }
+    });
+    return { entered: completed.promise, release: resume.resolve };
+  }
+  async function finish(id: string) {
+    await removed.get(id);
+    const view = await a.status(id, contribution);
+    assert.equal(view.status, 200, JSON.stringify(view.body));
+    assert.equal(view.body.result.stage, 'complete');
+    return view.body.result;
+  }
+  return { ...f, a, b, backend, prepare, barrier, finish, removed,
+    commits: () => backend.hits.filter(hit => hit.path.endsWith('/commit')).length };
+}
+
+test('lost start reply reconciles on the same document without another upload or commit', async t => {
+  const f = await contributionPair(t);
+  const { a, b, runtime, backend } = f;
+  f.state.available = false;
+  assert.notEqual((await a.start('prepare')).status, 200);
+  f.state.available = true;
+  assert.notEqual((await a.start('device')).status, 200);
+  assert.equal(backend.hits.length, 0);
+  const id = await f.prepare(), other = await f.prepare(b);
+  for (const action of ['owned', 'discard']) assert.notEqual((await b.start(action, id)).status, 200);
+  const dispatch = runtime.contributions.submitContribution;
+  const starts = t.mock.method(runtime.contributions, 'submitContribution', async (...args: Parameters<typeof dispatch>) => {
+    await dispatch(...args);
+    throw Error('Lost start receipt');
+  });
+  const gate = f.barrier('/prepare');
+  assert.notEqual((await a.start('owned', id)).status, 200);
+  await gate.entered;
+  assert.equal((await a.start('owned', id)).body.result.localId, id);
+  assert.notEqual((await b.start('owned', other)).status, 200);
+  assert.notEqual((await b.status(id, contribution)).status, 200);
+  assert.notEqual((await b.cancel(id, submit)).status, 200);
+  assert.notEqual((await a.start('discard', id)).status, 200);
+  assert.ok(fs.existsSync(runtime.prepared.getPreparedContribution(id).filePath));
+  assert.equal((await b.start('discard', other)).status, 200);
+  assert.throws(() => runtime.prepared.getPreparedContribution(other));
+  gate.release();
+  const view = await f.finish(id);
+  assert.equal(view.operation?.receipt?.submissionId, 'submission-1', JSON.stringify(view));
+  assert.equal((await a.start('owned', id)).body.result.operation.status, 'succeeded');
+  assert.notEqual((await a.cancel(id, submit)).status, 200);
+  assert.equal(starts.mock.callCount(), 1);
+  assert.equal(backend.uploads.length, 1);
+  assert.equal(f.commits(), 1);
+});
+
+test('unknown dispatch never starts another transfer for the same plugin', async t => {
+  const f = await contributionPair(t);
+  const id = await f.prepare(), next = await f.prepare(f.b);
+  const starts = t.mock.method(f.runtime.contributions, 'submitContribution', async () => { throw Error('Unknown'); });
+  for (const value of [id, id]) assert.notEqual((await f.a.start('owned', value)).status, 200);
+  assert.notEqual((await f.b.start('owned', next)).status, 200);
+  assert.equal(starts.mock.callCount(), 1);
+  assert.equal(f.backend.uploads.length, 0);
+  assert.equal(f.commits(), 0);
+});
+
+test('late operation result after cancellation cannot succeed or clear the pending commit', async t => {
+  const f = await contributionPair(t);
+  const id = await f.prepare(), gate = f.barrier('/operations/op-1');
+  assert.equal((await f.a.start('owned', id)).status, 200);
+  await gate.entered;
+  assert.equal((await f.a.cancel(id, submit)).status, 200);
+  assert.notEqual((await f.a.cancel(id, submit)).status, 200);
+  gate.release();
+  const view = await f.finish(id);
+  assert.equal(view.errorCode, 'MUTATION_CANCELLED');
+  assert.equal(view.operation.receipt, null);
+  const retry = await f.prepare();
+  const directory = path.join(f.profile, 'plugin-contributions');
+  const journal = path.join(directory, fs.readdirSync(directory).find(name => name.startsWith('pending-'))!);
+  fs.renameSync(journal, journal + '.hidden');
+  try { assert.notEqual((await f.a.start('owned', retry)).status, 200); }
+  finally { fs.renameSync(journal + '.hidden', journal); }
+  assert.equal((await f.a.start('owned', retry)).status, 200);
+  assert.equal((await f.finish(retry)).operation.status, 'succeeded');
+  assert.equal(f.backend.uploads.length, 1);
+  assert.equal(f.commits(), 1);
+  assert.equal(f.counts()[2], 1);
+});
+
+for (const loss of ['account', 'writer', 'navigation', 'hold', 'lease', 'database', 'runtime']) {
+  test('revoked while waiting for an upload ticket stops the original executor: ' + loss, async t => {
+    const f = await contributionPair(t);
+    const id = await f.prepare(), gate = f.barrier('/prepare');
+    const entry = f.runtime.prepared.getPreparedContribution(id);
+    assert.equal((await f.a.start('owned', id)).status, 200);
+    await gate.entered;
+    switch (loss) {
+      case 'account': f.state.owner = { dataOwnerId: 'B', ownerGeneration: 2 }; break;
+      case 'writer': f.writerLife.abort(); break;
+      case 'navigation': assert.equal((await f.a.retire()).status, 200); break;
+      case 'hold': f.hold(); break;
+      case 'lease': f.lease.release(); break;
+      case 'database': f.swapDatabase(); break;
+      case 'runtime': f.replaceRuntime(); break;
+    }
+    gate.release();
+    await f.removed.get(id);
+    assert.equal(fs.existsSync(entry.filePath), false);
+    assert.notEqual((await f.a.status(id, contribution)).status, 200);
+    assert.notEqual((await f.a.cancel(id, submit)).status, 200);
+    assert.notEqual((await f.a.start('owned', id)).status, 200);
+    assert.equal(f.backend.uploads.length, 0);
+    assert.equal(f.commits(), 0);
+  });
+}
+
+test('preparation and submission guard installation, artifact lifetime and write generation', async t => {
+  const f = await contributionPair(t);
+  f.state.pending = true;
+  assert.notEqual((await f.a.start('prepare')).status, 200);
+  f.state.pending = false;
+  const source = f.ghost.publishingSource;
+  f.ghost.publishingSource = undefined;
+  assert.notEqual((await f.a.start('prepare')).status, 200);
+  f.ghost.publishingSource = source;
+  assert.equal(f.backend.hits.length, 0);
+  const id = await f.prepare();
+  const entry = f.runtime.prepared.getPreparedContribution(id);
+  entry.expiresAt = Date.now() - 1;
+  assert.notEqual((await f.a.start('owned', id)).status, 200);
+  const next = await f.prepare();
+  f.state.hold++;
+  assert.notEqual((await f.a.start('owned', next)).status, 200);
+  assert.notEqual((await f.a.start('discard', next)).status, 200);
+  const third = await f.prepare();
+  f.ghost.approval = { state: 'approved', revision: randomUUID() };
+  assert.notEqual((await f.a.start('owned', third)).status, 200);
+  assert.equal(f.backend.uploads.length, 0);
+  assert.equal(f.commits(), 0);
+});
+
+test('same-account hold after submission preserves the receipt and blocks another write', async t => {
+  const f = await contributionPair(t);
+  const id = await f.prepare();
+  assert.equal((await f.a.start('owned', id)).status, 200);
+  assert.equal((await f.finish(id)).operation.status, 'succeeded');
+  f.state.beforeReply = f.hold;
+  assert.equal((await f.a.start('owned', id)).body.result.operation.status, 'succeeded');
+  assert.notEqual((await f.a.start('owned', id)).status, 200);
+  assert.equal(f.backend.uploads.length, 1);
+  assert.equal(f.commits(), 1);
+});
+
+test('a writer retired before the reply cannot return a confirmed submission', async t => {
+  const f = await contributionPair(t);
+  const id = await f.prepare();
+  assert.equal((await f.a.start('owned', id)).status, 200);
+  assert.equal((await f.finish(id)).operation.status, 'succeeded');
+  f.state.beforeReply = () => f.writerLife.abort();
+  assert.notEqual((await f.a.status(id, contribution)).status, 200);
+  assert.notEqual((await f.a.start('owned', id)).status, 200);
+  assert.equal(f.commits(), 1);
+});
+
+test('cancelling while prepare is outstanding rejects the late upload ticket', async t => {
+  const f = await contributionPair(t);
+  const id = await f.prepare(), gate = f.barrier('/prepare');
+  assert.equal((await f.a.start('owned', id)).status, 200);
+  await gate.entered;
+  assert.equal((await f.a.cancel(id, submit)).status, 200);
+  gate.release();
+  assert.equal((await f.finish(id)).errorCode, 'MUTATION_CANCELLED');
+  assert.equal(f.backend.uploads.length, 0);
+  assert.equal(f.commits(), 0);
+});
+
+test('an unreadable server start receipt cannot be replaced by a new draft', async t => {
+  const f = await contributionPair(t);
+  const id = await f.prepare();
+  f.backend.replies.set('POST /api/plugin-contributions/prepare', {});
+  assert.equal((await f.a.start('owned', id)).status, 200);
+  assert.equal((await f.finish(id)).operation, null);
+  assert.notEqual((await f.a.start('owned', await f.prepare())).status, 200);
+  assert.equal(f.backend.hits.filter(hit => hit.path.endsWith('/prepare')).length, 1);
+});
