@@ -190,10 +190,15 @@ function removePrefs(file: string, shareIds: ReadonlySet<string>): Promise<void>
   });
 }
 
-export function forgetProviderShareGuestPrefs(shareId: string): Promise<void> {
+export function captureProviderShareGuestPrefsRemoval(shareId: string): () => Promise<void> {
   const file = currentFile();
-  if (!file) return Promise.reject(new Error('Provider share preferences path is unavailable'));
-  return removePrefs(file, new Set([shareId]));
+  return () => file
+    ? removePrefs(file, new Set([shareId]))
+    : Promise.reject(new Error('Provider share preferences path is unavailable'));
+}
+
+export function forgetProviderShareGuestPrefs(shareId: string): Promise<void> {
+  return captureProviderShareGuestPrefsRemoval(shareId)();
 }
 
 export function retryProviderShareGuestPrefsRemovals(): Promise<void> | void {

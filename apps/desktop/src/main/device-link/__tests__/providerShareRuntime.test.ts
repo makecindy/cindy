@@ -1914,6 +1914,76 @@ describe('provider share guest routing', () => {
       expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
     });
 
+    it.each([
+      { region: 'same-region', failFinalWrite: false },
+      { region: 'cross-region', failFinalWrite: false },
+      { region: 'same-region', failFinalWrite: true },
+    ])('revokes trust saved during a $region leave (final write fails: $failFinalWrite)', async ({ region, failFinalWrite }) => {
+      const original = received('active');
+      const target = `share:${original.shareId}`;
+      const events = { changed: vi.fn(), settled: vi.fn() };
+      state.received = [original];
+      startProviderShareGuest(events);
+      await refreshReceivedShares('loaded');
+      await trustReceivedShareCredentialConsent(target);
+
+      const sent = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<void>();
+      const completeLeave = async () => {
+        sent.resolve();
+        await reply.promise;
+        state.received = [];
+      };
+      if (region === 'cross-region') {
+        vi.mocked(crossRegionLeave).mockImplementationOnce(async (_memberId, onLeft) => {
+          await completeLeave();
+          onLeft?.();
+          return true;
+        });
+      } else {
+        vi.mocked(providerShareApi.leave).mockImplementationOnce(completeLeave);
+      }
+
+      const leaving = leaveProviderShare(original.memberId);
+      let restoreRename: (() => void) | undefined;
+      try {
+        await Promise.race([sent.promise, leaving]);
+        expect(isProviderShareCredentialConsentSkipped(original.shareId)).toBe(false);
+        await trustReceivedShareCredentialConsent(target);
+        expect(isProviderShareCredentialConsentSkipped(original.shareId)).toBe(true);
+        expect(JSON.parse(fs.readFileSync(prefsFile(), 'utf8')).shares).toHaveProperty(original.shareId);
+        if (failFinalWrite) {
+          const fault = vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('disk unavailable after leave'));
+          restoreRename = () => fault.mockRestore();
+        }
+      } finally {
+        reply.resolve();
+        try {
+          await leaving;
+        } finally {
+          restoreRename?.();
+        }
+      }
+
+      expect(skipsReceivedShareCredentialConsent(target)).toBe(false);
+      expect(isProviderShareCredentialConsentSkipped(original.shareId)).toBe(false);
+      if (failFinalWrite) {
+        expect(JSON.parse(fs.readFileSync(prefsFile(), 'utf8')).shares).toHaveProperty(original.shareId);
+        await flushProviderShareGuestPrefs();
+        await refreshReceivedShares('retry-after-leave');
+      }
+      expect(JSON.parse(fs.readFileSync(prefsFile(), 'utf8')).shares).not.toHaveProperty(original.shareId);
+
+      stopProviderShareGuest();
+      resetProviderShareGuestPrefsForTests();
+      configureProviderShareGuestPrefs({ resolvePath: prefsFile });
+      state.received = [{ ...original, memberId: 'new-member-after-leave' }];
+      startProviderShareGuest(events);
+      await refreshReceivedShares('rejoined-after-restart');
+      expect(getReceivedSharesSnapshot().received).toEqual(state.received);
+      expect(skipsReceivedShareCredentialConsent(target)).toBe(false);
+    });
+
     it('keeps trust when the member identity cannot be resolved and no leave was sent', async () => {
       await setProviderShareCredentialConsent('share-1', 'global', true);
       startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
@@ -2015,6 +2085,7 @@ describe('provider share guest routing', () => {
       await vi.waitFor(() => expect(crossRegion ? crossRegionLeave : providerShareApi.leave)
         .toHaveBeenCalledWith(...(crossRegion ? ['m1', expect.any(Function)] : ['m1'])));
       expect(JSON.parse(fs.readFileSync(initiatingFile, 'utf8')).shares).toEqual({});
+      await trustReceivedShareCredentialConsent('share:share-1');
 
       stopProviderShareGuest();
       state.scope = 'cloud:other:2';
