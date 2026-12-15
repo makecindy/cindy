@@ -5766,7 +5766,8 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
 });
 
 describe('queued one-shot explicit cross-harness and cross-device model selection', () => {
-  it.each(['unchanged', 'target-replaced', 'target-permission-changed'] as const)(
+  it.each(['unchanged', 'target-replaced', 'target-replaced-during-read', 'target-permission-changed',
+    'permission-changed-during-switch', 'mapped', 'cold', 'cold-replaced'] as const)(
     'dispatches the first queued ACP prompt only to the authorized target after a Pi plan turn: %s', async change => {
       let running = false;
       let armed = true;
@@ -5812,6 +5813,12 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
         sendToAgent: async (id, text, _opts, sendOpts) => {
           const clientId = sendOpts.persistUserMessage!.clientId;
           await runSchedulerQueuedPreparation(clientId, preparations, () => watchers.delete(clientId));
+          if (change === 'cold' || change === 'cold-replaced') {
+            harness.replaceLiveSession(acp.session);
+            const current = change === 'cold' ? acp.session : { ...acp.session } as Session;
+            if (current !== acp.session) harness.replaceLiveSession(current);
+            vi.mocked(harness.maker.getSession).mockReturnValue(current);
+          }
           if (change === 'target-replaced') harness.replaceLiveSession({ ...acp.session } as Session);
           if (change === 'target-permission-changed') {
             saved.permissionMode = 'bypassPermissions';
@@ -5849,14 +5856,26 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
         },
       });
       const apply = vi.fn<NonNullable<MakerScheduleRunnerDeps['applyQueuedModelSelection']>>(async (_id, selection) => {
-        harness.replaceLiveSession(acp.session);
+        if (change === 'cold' || change === 'cold-replaced') vi.mocked(harness.maker.getSession).mockReturnValue(undefined);
+        else harness.replaceLiveSession(acp.session);
+        if (change === 'permission-changed-during-switch' || change === 'mapped') {
+          saved.permissionMode = change === 'mapped' ? 'ask' : 'bypassPermissions';
+          Object.assign(acp.session, { stablePermissionModeState: { mode: saved.permissionMode, generation: 1 } });
+        }
+        if (change === 'target-replaced-during-read') {
+          mocks.getSessionFsSnapshot.mockImplementationOnce(async () => {
+            harness.replaceLiveSession({ ...acp.session } as Session);
+            return saved;
+          });
+        }
         mocks.getSessionProvider.mockReturnValue(selection.providerId);
         mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', ...selection, ...saved });
         return selection;
       });
       const harness = createRunnerHarness(pi, bridge, {
         acquirePendingAgentSwitch: async () => { throw new ScheduledModelSelectionBusyError('busy'); },
-        applyQueuedModelSelection: apply, admitPluginEngine: async () => ({ model: 'e2e-fast', effort: '' }),
+        applyQueuedModelSelection: apply,
+        admitPluginEngine: async () => ({ model: 'e2e-fast', effort: '', permissionMode: change === 'mapped' ? 'ask' : 'auto' }),
       });
       const ctx = createFireContext();
       const fire = harness.runner.fire(heartbeatSchedule({ recurring: false, agentKind: 'acp', modelAgentKind: 'acp',
@@ -5871,7 +5890,7 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
         coordinator.onTurnEvent(SESSION_ID, 'done');
         const result = await Promise.race([fire, dispatch]);
         expect(apply).toHaveBeenCalledTimes(1);
-        if (change !== 'unchanged') {
+        if (change !== 'unchanged' && change !== 'mapped' && change !== 'cold') {
           expect(result).toMatchObject({ deferred: true, deferReason: 'routine-dispatch-invalidated' });
           expect(acp.send).not.toHaveBeenCalled();
           return;
