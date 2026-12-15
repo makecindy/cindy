@@ -448,6 +448,7 @@ export interface UnifiedMobilePickerViewProps {
     onChange(row: UnifiedMobileRow, config: MobileModelConfiguration): void;
   };
   busy: boolean;
+  selectingModelKey?: string;
   error: string | null;
   loading: boolean;
   emptyHint: string;
@@ -621,7 +622,7 @@ function UnifiedModelPickerSheetBody(
   const [caps, setCaps] = useState<
     Partial<Record<AgentKind, MobileAgentCapabilities>>
   >(() => seedCapsFromCache(capabilitiesDeviceId, p.unified.agents, p.agentKind, p.capabilities));
-  const [busy, setBusy] = useState(false);
+  const [pendingAction, setPendingAction] = useState<{ modelKey?: string } | null>(null);
   const lock = p.lockRef;
   const opening = useRef(0);
   const [error, setError] = useState<string | null>(null);
@@ -2285,22 +2286,22 @@ function UnifiedModelPickerSheetBody(
   }, [pluginTarget, activePluginRow]);
   const transact = async (
     action: (isCurrent: () => boolean) => Promise<void>,
-    options?: { requirePrefsReady?: boolean },
+    options?: { requirePrefsReady?: boolean; modelKey?: string },
   ) => {
     if (lock.current || p.disabled || (options?.requirePrefsReady && !prefs.ready)) return;
     lock.current = true;
     const generation = opening.current;
     const isCurrent = () => generation === opening.current;
-    setBusy(true);
+    setPendingAction({ modelKey: options?.modelKey });
     setError(null);
     setNotice(null);
     try {
       await action(isCurrent);
     } catch {
-      if (isCurrent()) setError(t("models.unified.saveFailed"));
+      if (isCurrent()) setError(t(options?.modelKey ? "models.switchOutcome.failed" : "models.unified.saveFailed"));
     } finally {
       lock.current = false;
-      setBusy(false);
+      setPendingAction(null);
       p.onIdle();
     }
   };
@@ -2359,7 +2360,7 @@ function UnifiedModelPickerSheetBody(
       } else {
         setError(t("models.unified.saveFailed"));
       }
-    });
+    }, { modelKey: row.key });
   };
   const modelGroupRows = useMemo(
     () => (modelGroupOptions?.rows ?? [])
@@ -3738,7 +3739,8 @@ function UnifiedModelPickerSheetBody(
             },
           }
         : {})}
-      busy={busy || !!p.disabled}
+      busy={!!pendingAction || !!p.disabled}
+      selectingModelKey={pendingAction?.modelKey}
       error={error ?? (
         selectedDeviceId === null
         && !modelGroupActive

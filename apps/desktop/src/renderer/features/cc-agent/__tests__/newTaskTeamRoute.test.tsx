@@ -509,8 +509,10 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     await user.click(await screen.findByRole('button', { name: /worker-project/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: i18n.t('orca.workerProject.label') }).textContent).toBe('worker-project'));
     if (withWorktree) {
-      await user.click(screen.getByRole('button', { name: i18n.t('ccAgent.sidebar.taskInfo.worktree') }));
-      await user.click(await screen.findByRole('option', { name: i18n.t('orca.workerProject.worktreeFrom', { ref: 'feature-worker' }) }));
+      await user.click(screen.getByRole('checkbox', { name: i18n.t('orca.workerProject.newWorktree') }));
+      await user.click(screen.getByRole('button', { name: i18n.t('newChat.branchChip.label') }));
+      await user.click(await screen.findByRole('option', { name: /^feature-worker$/ }));
+      await within(await screen.findByTestId('worker-team-canvas')).findByText('worker-project', { exact: true });
     }
   };
   if (memberProjects) await chooseWorkerProject(true);
