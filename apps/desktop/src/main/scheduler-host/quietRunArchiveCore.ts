@@ -1,6 +1,7 @@
 import { getDbClient } from '../localDb/client/current.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { ARCHIVE_CANDIDATE_SELECT, type ArchiveCandidateRow } from '../task-management/eligibility.js';
+import { isWorktreeDirty } from '../worktree/dirty.js';
 
 const OWNER_MESSAGE_SINCE_SQL = `SELECT 1 AS hit FROM messages
   WHERE session_id = ? AND role IN ('user', 'ask_user', 'plan_review') AND created_at >= ? AND rewind_at IS NULL
@@ -20,6 +21,26 @@ const USED_SESSION_SQL = `SELECT 1 AS hit FROM sessions s
     OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)
   )
   LIMIT 1`;
+
+const ACTIVE_ORCA_COLLABORATION_SQL = `SELECT 1 AS hit
+  WHERE EXISTS (
+    SELECT 1 FROM orca_teams WHERE lead_session_id = ? AND status = 'active'
+  ) OR EXISTS (
+    SELECT 1 FROM orca_teams t
+    JOIN orca_workers w ON w.team_id = t.id
+    JOIN sessions s ON s.id = w.session_id
+    WHERE t.lead_session_id = ? AND t.status != 'active' AND s.status = 'active'
+  )`;
+
+export async function shouldKeepSilentDispatchOpen(row: ArchiveCandidateRow): Promise<boolean> {
+  const db = getDbClient();
+  if (row.worktreePath && await isWorktreeDirty(row.worktreePath).catch(() => true)) return true;
+  try {
+    return Boolean(await db.queryOne(ACTIVE_ORCA_COLLABORATION_SQL, [row.id, row.id]));
+  } catch {
+    return true;
+  }
+}
 
 export interface QuietRunArchivePorts {
   assertOwner?(): void;
@@ -68,7 +89,11 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
         if (!row || row.status !== 'active' || row.pinnedAt != null || row.queued
           || (row.snoozedAt ?? 0) >= since) return;
         if (await db.queryOne(OWNER_MESSAGE_SINCE_SQL, [id, since])) return;
-        if (ports.shouldKeepOpen && await ports.shouldKeepOpen(row)) return;
+        if (ports.shouldKeepOpen) {
+          ports.assertOwner?.();
+          if (await ports.shouldKeepOpen(row)) return;
+          ports.assertOwner?.();
+        }
 
         const superseded = new Error('Quiet round no longer owns the idle task');
         const beforeWrite = () => {

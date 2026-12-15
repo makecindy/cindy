@@ -1,13 +1,13 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { awaitAgentInputQueueSnapshotPersistence } from '../localDb/agentInputQueueSnapshots.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
 import {
   getSessionLastUserActionAt,
   hasPendingSchedulerTargetInput,
   isSchedulerTargetSessionBusy,
 } from '../maker-ipc/register.js';
-import { isWorktreeDirty } from '../worktree/dirty.js';
-import { createQuietRunArchive } from './quietRunArchiveCore.js';
+import { createQuietRunArchive, shouldKeepSilentDispatchOpen } from './quietRunArchiveCore.js';
 
 let inflightScheduledRunProbe: ((sessionId: string, excludeRunId?: string) => boolean) | null = null;
 
@@ -49,12 +49,17 @@ export const {
   deleteUnusedIfUntouched: deleteUnusedScheduledTask,
 } = createQuietRunArchive(quietArchivePorts);
 
-export const {
-  archiveIfUntouched: archiveQuietSilentTask,
-} = createQuietRunArchive({
-  ...quietArchivePorts,
-  async shouldKeepOpen(row) {
-    if (!row.worktreePath) return false;
-    return await isWorktreeDirty(row.worktreePath).catch(() => true);
-  },
-});
+export async function archiveQuietSilentTask(
+  ...args: Parameters<typeof archiveQuietScheduledTarget>
+): Promise<void> {
+  const owner = getCurrentDbClientSnapshot();
+  if (!owner) return;
+  const { archiveIfUntouched } = createQuietRunArchive({
+    ...quietArchivePorts,
+    assertOwner() {
+      if (getCurrentDbClientSnapshot() !== owner) throw new Error('Task owner changed during quiet archive');
+    },
+    shouldKeepOpen: shouldKeepSilentDispatchOpen,
+  });
+  await archiveIfUntouched(...args);
+}

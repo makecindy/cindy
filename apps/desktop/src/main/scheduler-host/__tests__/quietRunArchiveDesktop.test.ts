@@ -3,12 +3,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   busy: false, pending: false, action: 0, used: false, dirty: false,
   row: {} as Record<string, unknown>, query: vi.fn(), patch: vi.fn(), flushSnapshots: vi.fn(),
-  isWorktreeDirty: vi.fn(),
+  isWorktreeDirty: vi.fn(), owner: {},
 }));
 vi.mock('../../localDb/agentInputQueueSnapshots', () => ({
   awaitAgentInputQueueSnapshotPersistence: h.flushSnapshots,
 }));
-vi.mock('../../localDb/client/current', () => ({ getDbClient: () => ({ queryOne: h.query }) }));
+vi.mock('../../localDb/client/current', () => ({
+  getDbClient: () => ({ queryOne: h.query }),
+  getCurrentDbClientSnapshot: () => h.owner,
+}));
 vi.mock('../../localDb/ipc/sessions', () => ({ patchSessionMetaInDb: h.patch }));
 vi.mock('../../localDb/sessionRouteLock', () => ({ withSessionRouteLock: async (_id: string, fn: () => unknown) => fn() }));
 vi.mock('../../worktree/dirty.js', () => ({
@@ -27,12 +30,13 @@ import {
 } from '../quietRunArchive.desktop';
 beforeEach(() => {
   h.busy = false; h.pending = false; h.action = 0; h.used = false; h.dirty = false;
+  h.owner = {};
   h.row = { status: 'active', pinnedAt: null, queued: 0, snoozedAt: null, worktreePath: null };
   setInflightScheduledRunProbe(null);
   h.isWorktreeDirty.mockReset().mockImplementation(async () => h.dirty);
-  h.query.mockReset().mockImplementation(async (sql: string) => {
+  h.query.mockReset().mockImplementation(async (sql: string, [id]: unknown[]) => {
     if (sql.includes('active_turn_started_at IS NOT NULL')) return h.used ? { hit: 1 } : null;
-    return sql.includes('FROM sessions s') ? h.row : null;
+    return sql.includes('FROM sessions s') ? { ...h.row, id } : null;
   });
   h.flushSnapshots.mockReset().mockResolvedValue(undefined);
   h.patch.mockReset().mockImplementation(async (_id, _patch, options) => options.beforeWrite());
@@ -137,7 +141,7 @@ it('archiveQuietSilentTask archives clean tasks, excludes silentInput from owner
   expect(h.patch).not.toHaveBeenCalled();
 });
 
-it('keeps a quiet Lead open while its team still has an active worker', async () => {
+it('keeps a quiet Lead open until the team and its active workers have ended', async () => {
   const db = new Database(':memory:');
   try {
     db.exec(`
@@ -157,9 +161,39 @@ it('keeps a quiet Lead open while its team still has an active worker', async ()
     await archiveQuietSilentTask('lead', 1000, null);
 
     expect(h.patch).not.toHaveBeenCalled();
+
+    db.exec("UPDATE orca_teams SET status = 'completed'");
+    await archiveQuietSilentTask('lead', 1000);
+    expect(h.patch).not.toHaveBeenCalled();
+
+    db.exec("UPDATE sessions SET status = 'archived'");
+    await archiveQuietSilentTask('lead', 1000);
+    expect(h.patch).toHaveBeenCalledOnce();
+
+    db.exec("UPDATE orca_teams SET status = 'active'; DELETE FROM orca_workers");
+    h.patch.mockClear();
+    await archiveQuietSilentTask('lead', 1000);
+    expect(h.patch).not.toHaveBeenCalled();
   } finally {
     db.close();
   }
+});
+
+it.each(['read failure', 'owner change'])('keeps a quiet task open after a collaboration %s', async reason => {
+  const queryCandidate = h.query.getMockImplementation()!;
+  h.query.mockImplementation(async (sql: string, params: string[]) => {
+    if (!sql.includes('orca_teams')) return queryCandidate(sql, params);
+    if (reason === 'read failure') throw new Error('Collaboration data not available');
+    h.owner = {};
+    return null;
+  });
+
+  if (reason === 'owner change') {
+    await expect(archiveQuietSilentTask('lead', 1000)).rejects.toThrow('Task owner changed');
+  } else {
+    await archiveQuietSilentTask('lead', 1000);
+  }
+  expect(h.patch).not.toHaveBeenCalled();
 });
 
 it('skips quiet archival and unused cleanup when another scheduled run is in-flight for the task', async () => {
