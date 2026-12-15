@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { it, expect, vi } from 'vitest';
+import {
+  applyAttachedClientElectronPaths, prepareAttachedClientDataDir, resetAttachedClientDataForTest, resolveAttachedServiceProfile,
+} from '../../attachedClientDataCore.js';
 import { markDeviceRemoved, readGrant, stopRequestPath } from '../../../../../remote-daemon/src/credentials/recovery.js';
 import { consumeDesktopStop, startDesktopStandby } from '../standby.js';
 
@@ -156,5 +159,35 @@ it('respects a removed standby task across retries and restarts until desktop sh
     hooks.attached = false;
     vi.useRealTimers();
     fs.rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+it('consumes only the original profile stop request after client isolation', async () => {
+  const appDataDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'attached-stop-')));
+  try {
+    const profileDir = path.join(appDataDir, 'Cindy');
+    fs.mkdirSync(profileDir);
+    const layout = prepareAttachedClientDataDir({
+      appDataDir, profileDir, region: 'global', platform: 'darwin', sameDirectoryCutover: true,
+    })!;
+    let userData = profileDir;
+    applyAttachedClientElectronPaths({ setPath(name, value) { if (name === 'userData') userData = value; } }, layout);
+    const requests = [profileDir, userData].map(dir => {
+      const file = stopRequestPath(path.join(dir, 'remote-desktop-service'));
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'stopped');
+      return file;
+    });
+    const disable = vi.fn().mockRejectedValueOnce(new Error('retired')).mockResolvedValue(undefined);
+    const consume = () => consumeDesktopStop(resolveAttachedServiceProfile(userData), disable);
+    await expect(consume()).rejects.toThrow('retired');
+    expect(requests.map(file => fs.existsSync(file))).toEqual([true, true]);
+    await consume();
+    await consume();
+    expect(disable).toHaveBeenCalledTimes(2);
+    expect(requests.map(file => fs.existsSync(file))).toEqual([false, true]);
+  } finally {
+    resetAttachedClientDataForTest();
+    fs.rmSync(appDataDir, { recursive: true, force: true });
   }
 });

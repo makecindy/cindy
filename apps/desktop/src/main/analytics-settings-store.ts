@@ -3,6 +3,7 @@ import { validateAdditionalSettingsOverrides } from '../shared/settingsEditableC
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveAttachedServiceProfile } from './attachedClientDataCore.js';
 
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
 import {
@@ -37,7 +38,7 @@ const DEFAULTS: AnalyticsSettings = {
 };
 
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'analytics-settings.json');
+  return path.join(resolveAttachedServiceProfile(app.getPath('userData')), 'analytics-settings.json');
 }
 
 function normalize(raw: unknown): AnalyticsSettings {

@@ -1,6 +1,7 @@
 import { acceptLegalTerms } from './stage5LocalPreferencesCore.js';
 import { app } from 'electron';
 import path from 'node:path';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 
 import { LEGAL_TERMS_VERSION } from '../shared/legalTermsVersion';
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
@@ -15,7 +16,7 @@ export interface LegalTermsConsent {
 const DEFAULTS: LegalTermsConsent = { acceptedVersion: null };
 
 const store = createOverrideSettingsFile<LegalTermsConsent>({
-  filePath: () => path.join(app.getPath('userData'), 'legal-terms-consent.json'),
+  filePath: () => path.join(resolveBusinessUserDataDir(app.getPath('userData')), 'legal-terms-consent.json'),
   defaults: DEFAULTS,
   normalize: (raw) => {
     if (!raw || typeof raw !== 'object') return { ...DEFAULTS };

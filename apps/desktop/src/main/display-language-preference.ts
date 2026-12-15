@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { app, ipcMain } from 'electron';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 import { isLocalePreference, type LocalePreference } from '../shared/locale';
 import { createLogger } from './logger';
 import { createOverrideSettingsFile, portableOverrideSettings } from './maker-host/override-settings-file';
@@ -8,7 +9,7 @@ import { throwIpcError } from './utils/ipcValidate';
 
 const log = createLogger('display-language');
 const store = createOverrideSettingsFile<{ language: LocalePreference | null }>({
-  filePath: () => path.join(app.getPath('userData'), 'display-language.json'),
+  filePath: () => path.join(resolveBusinessUserDataDir(app.getPath('userData')), 'display-language.json'),
   defaults: { language: null },
   normalize: raw => {
     const language = raw && typeof raw === 'object' && 'language' in raw ? raw.language : null;
