@@ -66,9 +66,20 @@ vi.mock('@/session/FileBrowserSegmentedControl', () => ({
   FileBrowserSegmentedControl: ({ options, onChange }: any) => <>{options.map((option: any) => <button key={option.value} data-testid={`test.filter.${option.value}`} onClick={() => onChange(option.value)}>{option.label}</button>)}</>,
 }));
 vi.mock('@legendapp/list/react-native', async () => ({ LegendList: (await import('react-native')).FlatList }));
+type RenameField = {
+  onChangeText: (text: string) => void;
+  onSubmitEditing: (event: { nativeEvent: { text: string } }) => void;
+};
+const renameField = vi.hoisted(() => ({ current: null as RenameField | null }));
 vi.mock("@/components/AppText", async () => {
   const rn = await import("react-native");
-  return { Text: rn.Text, TextInput: rn.TextInput };
+  return {
+    Text: rn.Text,
+    TextInput: (props: RenameField & { testID: string; value: string }) => {
+      renameField.current = props;
+      return <rn.TextInput {...props} />;
+    },
+  };
 });
 vi.mock("lucide-react-native", () =>
   Object.fromEntries(
@@ -177,6 +188,51 @@ it("opening at rename goes straight to the editor and cancel closes the sheet", 
     await click("session.renameCancelButton");
     expect(props.onClose).toHaveBeenCalledOnce();
     expect(props.onRename).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it.each([
+  ['rename', 'button', '  最终稿  '],
+  ['menu', 'button', ''],
+  ['rename', 'keyboard', '  完成后的标题  '],
+  ['menu', 'keyboard', ''],
+] as const)('submits only the latest %s title via %s', async (initialView, action, latest) => {
+  const props = baseProps({ initialView });
+  const { host, root, click } = await renderSheet(props);
+  try {
+    if (initialView === 'menu') await click('session.renameAction');
+    act(() => renameField.current!.onChangeText('未完成'));
+    const field = renameField.current!;
+    const button = host.querySelector<HTMLElement>('[data-testid="session.renameButton"]')!;
+    act(() => {
+      if (action === 'keyboard') field.onSubmitEditing({ nativeEvent: { text: latest } });
+      else field.onChangeText(latest);
+      button.click();
+    });
+    if (latest) expect(props.onRename).toHaveBeenCalledExactlyOnceWith(latest.trim());
+    else expect(props.onRename).not.toHaveBeenCalled();
+    expect(props.onClose).toHaveBeenCalledTimes(initialView === 'rename' ? 1 : 0);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('does not let a closed editor consume a later rename', async () => {
+  const props = baseProps({ initialView: 'menu' });
+  const { root, click } = await renderSheet(props);
+  try {
+    await click('session.renameAction');
+    act(() => renameField.current!.onChangeText('上次草稿'));
+    const old = renameField.current!;
+    await click('session.renameCancelButton');
+    await click('session.renameAction');
+    act(() => renameField.current!.onChangeText('本次标题'));
+    act(() => old.onSubmitEditing({ nativeEvent: { text: '上次标题' } }));
+    expect(props.onRename).not.toHaveBeenCalled();
+    await click('session.renameButton');
+    expect(props.onRename).toHaveBeenCalledExactlyOnceWith('本次标题');
   } finally {
     await act(async () => root.unmount());
   }
