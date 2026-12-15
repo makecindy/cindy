@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import nativeFs, { existsSync, lstatSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -760,13 +760,23 @@ for (const transition of ['hold', 'lease', 'owner'] as const) {
     const f = await createDomain4Fixture(t);
     const win = f.openWindow('main');
     const prefFile = path.join(f.profile, 'new-maker-worktree-branch-preferences.json');
-    const realRename = fs.rename;
-    t.mock.method(fs, 'rename', async (...args: Parameters<typeof realRename>) => {
-      await realRename(...args);
-      if (path.basename(String(args[1])) !== 'new-maker-worktree-branch-preferences.json') return;
+    assert.equal(existsSync(prefFile), false);
+    let transitions = 0;
+    const inspect = nativeFs.lstatSync;
+    t.mock.method(nativeFs, 'lstatSync', (...args: Parameters<typeof inspect>) => {
+      const stat = inspect(...args);
+      const name = path.basename(String(args[0]));
+      if (stat || !name.startsWith(path.basename(prefFile) + '.') || !name.endsWith('.tmp')) return stat;
+      const committed = JSON.parse(nativeFs.readFileSync(prefFile, 'utf8')) as {
+        preferences: Record<string, NewMakerWorktreeBranchPreferenceSnapshot>;
+      };
+      assert.equal(committed.preferences[path.resolve(f.repo)]?.revision, 1);
+      assert.equal(committed.preferences[path.resolve(f.repo)]?.sourceBranch, 'post-commit-branch');
+      transitions++;
       if (transition === 'hold') f.toggleHold();
       if (transition === 'lease') f.releaseLease();
       if (transition === 'owner') f.switchOwner();
+      return stat;
     });
     const pending = win.send<NewMakerWorktreeBranchPreferenceSnapshot>(BRANCH_PREF_APPLY, [{
       baseRepo: f.repo,
@@ -781,9 +791,11 @@ for (const transition of ['hold', 'lease', 'owner'] as const) {
       await assert.rejects(pending);
       assert.equal(f.published.filter(e => e.channel === 'maker:new-maker-worktree-branch:changed').length, 0);
     }
+    assert.equal(transitions, 1);
     const persisted = JSON.parse(await fs.readFile(prefFile, 'utf8')) as {
       preferences: Record<string, NewMakerWorktreeBranchPreferenceSnapshot>;
     };
+    assert.equal(persisted.preferences[path.resolve(f.repo)]?.revision, 1);
     assert.equal(persisted.preferences[path.resolve(f.repo)]?.sourceBranch, 'post-commit-branch');
     await f.assertTreeUntouched();
     if (transition === 'hold' && process.env.CINDY_TEST_SLOW_FS === '1') {
