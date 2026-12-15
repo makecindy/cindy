@@ -44,7 +44,7 @@ describe('controlled model catalogs', () => {
       await expect(f.read(list)).rejects.toThrow(code);
       expect(f.invoke).toHaveBeenCalledOnce();
       await f.read(request(share));
-      expect(check).toHaveBeenLastCalledWith('b-only', undefined);
+      expect(check).toHaveBeenLastCalledWith('b-only');
       active = true;
       f.invoke.mockResolvedValue({ ok: true, result: [] });
       await expect(f.read(list)).resolves.toEqual([]);

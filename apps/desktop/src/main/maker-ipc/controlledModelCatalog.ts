@@ -124,8 +124,10 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
     const assertSourceAccess = () => {
       assertOwner();
       const shareId = providerShareIdOfAgentDeviceId(deviceId);
-      if (shareId) deps.assertReceivedShareNotRemoved?.(shareId, pluginEngineRead ? deviceId : undefined);
-      else if (!isProviderShareAgentDeviceId(deviceId) && deps.isAccessRevokedByPeer?.(deviceId)) {
+      if (shareId) {
+        if (pluginEngineRead) deps.assertReceivedShareNotRemoved?.(shareId, deviceId);
+        else deps.assertReceivedShareNotRemoved?.(shareId);
+      } else if (!isProviderShareAgentDeviceId(deviceId) && deps.isAccessRevokedByPeer?.(deviceId)) {
         throwIpcError('DEVICE_LINK_ACCESS_REVOKED', 'The model computer has revoked access from the task computer');
       }
     };
