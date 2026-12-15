@@ -48,7 +48,7 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
 verified: 2026-12-15
-verifiedRevision: 2394d922885613f50e154a4619d73d6787877ad3
+verifiedRevision: b2d4c85fe4ca934f60060f300d18bddad7d71cb5
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
