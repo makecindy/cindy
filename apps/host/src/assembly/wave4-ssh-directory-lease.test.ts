@@ -18,6 +18,7 @@ import {
   hostIpcFingerprint,
   type HostIpcEntry,
 } from '@cindy/maker-shared/host-ipc-registry';
+import { resolvePosixShell } from '../../../../scripts/lib/posix-shell.mjs';
 import {
   commitVolatileAppSession,
   getActiveDataOwnerPushStamp,
@@ -41,6 +42,7 @@ import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
+import { shellQuoteSh } from '../../../desktop/src/main/remote-ssh/remoteSshAgentTransportCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createHostAutoReview } from '../agent/auto-review.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -107,10 +109,245 @@ function cleanChildEnv(root: string): NodeJS.ProcessEnv {
   };
 }
 
-function initSyntheticGitRepo(root: string, dir: string, branch = 'main') {
+const windowsHost = process.platform === 'win32';
+
+interface SyntheticRemoteNamespace {
+  toRemote(local: string): string;
+  toLocal(remote: string): string | null;
+}
+
+const identityRemoteNamespace: SyntheticRemoteNamespace = { toRemote: local => local, toLocal: remote => remote };
+
+function driveRemoteNamespace(): SyntheticRemoteNamespace {
+  return {
+    toRemote: local => local.replace(/\\/g, '/').replace(/^([a-z]):/i, (_, drive: string) => '/' + drive.toLowerCase()),
+    toLocal(remote) {
+      const match = /^\/([a-z])((?:\/[^/]+)*)$/.exec(remote);
+      return match ? path.win32.join(match[1]!.toUpperCase() + ':\\', ...match[2]!.split('/').filter(Boolean)) : null;
+    },
+  };
+}
+
+function prefixedRemoteNamespace(prefix: string): SyntheticRemoteNamespace {
+  return {
+    toRemote: local => prefix + local,
+    toLocal: remote => remote === prefix ? '/' : remote.startsWith(prefix + '/') ? remote.slice(prefix.length) : null,
+  };
+}
+
+const windowsGitLoopback = [
+  'git() {',
+  '  local args=() i=1 a converted',
+  '  while [ "$i" -le "$#" ]; do',
+  '    a="${!i}"',
+  '    if [ "$a" = "-C" ] && [ "$i" -lt "$#" ]; then',
+  '      i=$((i+1))',
+  '      converted=$(cygpath -w -- "${!i}") || return',
+  '      args+=(-C "$converted")',
+  '    elif [[ "$a" == --git-dir=* ]]; then',
+  '      converted=$(cygpath -w -- "${a#--git-dir=}") || return',
+  '      args+=("--git-dir=$converted")',
+  '    else',
+  '      args+=("$a")',
+  '    fi',
+  '    i=$((i+1))',
+  '  done',
+  '  if [[ "${*: -3}" == "rev-parse --path-format=absolute --git-common-dir" ]]; then',
+  '    local common',
+  '    common=$(command git "${args[@]}") || return',
+  "    common=${common%$'\\r'}",
+  '    cygpath -u -- "$common"',
+  '  else',
+  '    command git "${args[@]}"',
+  '  fi',
+  '}',
+].join('\n');
+
+function createSyntheticGitRemote(root: string) {
+  if (!windowsHost) {
+    const env = cleanChildEnv(root);
+    return {
+      namespace: identityRemoteNamespace,
+      git: (cwd: string, args: string[]) => execFileSync('/usr/bin/git', args, { cwd, env, encoding: 'utf8' }),
+      run: (command: string) => spawnSync('/bin/sh', ['-c', command], { cwd: root, encoding: 'utf8', env }),
+    };
+  }
+  const shell = resolvePosixShell('bash');
+  assert.ok(shell, 'Git for Windows Bash is required for the synthetic SSH Git remote');
+  const namespace = driveRemoteNamespace();
+  const env: NodeJS.ProcessEnv = {
+    PATH: [path.resolve(path.dirname(shell), '../usr/bin'), process.env.PATH].join(path.delimiter),
+    SystemRoot: process.env.SystemRoot,
+    HOME: namespace.toRemote(root),
+    USERPROFILE: root,
+    TEMP: root,
+    TMP: root,
+    LANG: 'C.UTF-8',
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_ALLOW_PROTOCOL: 'file',
+  };
+  return {
+    namespace,
+    git: (cwd: string, args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }),
+    run: (command: string) => spawnSync(shell, ['-s'], {
+      input: windowsGitLoopback + '\n' + command + '\n',
+      cwd: root,
+      encoding: 'utf8',
+      env,
+    }),
+  };
+}
+
+class SyntheticRemoteExit extends Error {
+  constructor(readonly code: number) {
+    super('synthetic remote exit ' + code);
+  }
+}
+
+function parseShellQuotedArgv(command: string) {
+  const argv: string[] = [];
+  let current = '';
+  let started = false;
+  let quoted = false;
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index]!;
+    if (quoted) {
+      if (char === "'") quoted = false;
+      else current += char;
+    } else if (char === "'") {
+      quoted = true;
+      started = true;
+    } else if (char === '\\' && command[index + 1] === "'") {
+      current += "'";
+      started = true;
+      index += 1;
+    } else if (char === ' ' && started) {
+      argv.push(current);
+      current = '';
+      started = false;
+    } else {
+      assert.fail('Unquoted remote command text at ' + index);
+    }
+  }
+  assert.equal(quoted, false);
+  if (started) argv.push(current);
+  assert.equal(argv.map(shellQuoteSh).join(' '), command);
+  return argv;
+}
+
+interface RemoteProgramResult {
+  stdout: string;
+  stderr: string;
+  status: number | null;
+  signal: string | null;
+}
+
+function runPortableDirectoryProgram(command: string, namespace: SyntheticRemoteNamespace, programs: Set<string>): RemoteProgramResult {
+  const argv = parseShellQuotedArgv(command);
+  assert.equal(argv.length, 9);
+  assert.deepEqual(argv.slice(0, 3), ['python3', '-I', '-c']);
+  const [program, mode, root, dev, ino, target] = argv.slice(3) as [string, string, string, string, string, string];
+  programs.add(program);
+  const child = (parent: string, name: string) => parent === '/' ? '/' + name : parent + '/' + name;
+  const inspect = (remote: string) => {
+    const local = namespace.toLocal(remote);
+    if (local === null) throw new SyntheticRemoteExit(1);
+    try {
+      return { local, info: fs.lstatSync(local, { bigint: true }) };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { local, info: null };
+      throw new SyntheticRemoteExit(1);
+    }
+  };
+  let cursor = '/';
+  const descend = (name: string) => {
+    const next = child(cursor, name);
+    const { info } = inspect(next);
+    if (!info) return false;
+    if (info.isSymbolicLink() || !info.isDirectory()) throw new SyntheticRemoteExit(1);
+    cursor = next;
+    return true;
+  };
+  const present = (found: boolean) => {
+    if (!found) throw new SyntheticRemoteExit(1);
+  };
+  try {
+    for (const name of root.split('/').filter(Boolean)) present(descend(name));
+    const selected = inspect(cursor).info;
+    if (!selected) throw new SyntheticRemoteExit(1);
+    const identity = [String(selected.dev), String(selected.ino)];
+    if (mode !== 'select' && (identity[0] !== dev || identity[1] !== ino)) throw new SyntheticRemoteExit(65);
+    const relative = path.posix.relative(root, target) || '.';
+    if (relative === '..' || relative.startsWith('../')) throw new SyntheticRemoteExit(65);
+    const parts = relative === '.' ? [] : relative.split('/');
+    let kind = 'dir';
+    const entries: Array<[string, string]> = [];
+    for (const [index, name] of parts.entries()) {
+      if (mode === 'create') {
+        if (!descend(name)) {
+          try {
+            fs.mkdirSync(inspect(child(cursor, name)).local);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw new SyntheticRemoteExit(1);
+          }
+          present(descend(name));
+        }
+        continue;
+      }
+      if (mode === 'stat') {
+        const { info } = inspect(child(cursor, name));
+        if (!info) {
+          kind = 'missing';
+          break;
+        }
+        if (info.isSymbolicLink()) throw new SyntheticRemoteExit(65);
+        if (index === parts.length - 1 && !info.isDirectory()) {
+          kind = 'file';
+          break;
+        }
+      }
+      present(descend(name));
+    }
+    if (mode === 'list') {
+      for (const item of fs.readdirSync(inspect(cursor).local, { withFileTypes: true })) {
+        if (item.isSymbolicLink()) entries.push([item.name, 'symlink']);
+        else if (item.isDirectory()) entries.push([item.name, 'dir']);
+        if (entries.length > 4096) throw new SyntheticRemoteExit(66);
+      }
+    }
+    return { stdout: JSON.stringify([root, ...identity, target, kind, entries]) + '\n', stderr: '', status: 0, signal: null };
+  } catch (error) {
+    if (!(error instanceof SyntheticRemoteExit)) throw error;
+    return { stdout: '', stderr: error.message, status: error.code, signal: null };
+  }
+}
+
+function summarizeRemoteResult(result: RemoteProgramResult) {
+  const output = result.stdout.trim() ? JSON.parse(result.stdout) as unknown[] : null;
+  if (output && Array.isArray(output[5])) {
+    output[5] = [...(output[5] as Array<[string, string]>)].sort((a, b) => a[0].localeCompare(b[0]));
+  }
+  return { status: result.status, signal: result.signal, output };
+}
+
+function runNativeDirectoryProgram(command: string, root: string, programs: Set<string>, mismatches: string[]) {
+  const native = spawnSync('/bin/sh', ['-c', command], { cwd: root, encoding: 'utf8', env: cleanChildEnv(root) });
+  try {
+    const portable = runPortableDirectoryProgram(command, identityRemoteNamespace, programs);
+    assert.deepEqual(summarizeRemoteResult(portable), summarizeRemoteResult(native));
+  } catch (error) {
+    mismatches.push(String(error));
+  }
+  return native;
+}
+
+type SyntheticGitRemote = ReturnType<typeof createSyntheticGitRemote>;
+
+function initSyntheticGitRepo(remote: SyntheticGitRemote, dir: string, branch = 'main') {
   fs.mkdirSync(dir, { recursive: true });
-  const env = cleanChildEnv(root);
-  const git = (args: string[]) => execFileSync('/usr/bin/git', args, { cwd: dir, env, encoding: 'utf8' });
+  const git = (args: string[]) => remote.git(dir, args);
   git(['init', '-b', branch]);
   git(['config', 'user.name', 'Synthetic Fixture']);
   git(['config', 'user.email', 'synthetic@example.invalid']);
@@ -163,15 +400,13 @@ async function createDraftAssemblyFixture(context: TestContext) {
     await fs.promises.rm(root, { recursive: true, force: true });
   });
   for (const dir of [profile, importSource, nonGitDir]) fs.mkdirSync(dir, { recursive: true });
-  initSyntheticGitRepo(root, repoMain, 'main');
-  const detached = initSyntheticGitRepo(root, repoDetached, 'main');
+  const remote = createSyntheticGitRemote(root);
+  const remotePath = remote.namespace.toRemote;
+  initSyntheticGitRepo(remote, repoMain, 'main');
+  const detached = initSyntheticGitRepo(remote, repoDetached, 'main');
   detached.git(['checkout', '--detach', 'HEAD']);
-  execFileSync('/usr/bin/git', ['worktree', 'add', '-b', 'feat-wt', repoWorktree], {
-    cwd: repoMain,
-    env: cleanChildEnv(root),
-    encoding: 'utf8',
-  });
-  initSyntheticGitRepo(root, repoUnsaved, 'secret');
+  remote.git(repoMain, ['worktree', 'add', '-b', 'feat-wt', repoWorktree]);
+  initSyntheticGitRepo(remote, repoUnsaved, 'secret');
 
   const state = {
     held: false,
@@ -250,10 +485,10 @@ async function createDraftAssemblyFixture(context: TestContext) {
       "VALUES (?, 'synthetic', ?, ?, ?, 'project', NULL, 'active', ?, ?)",
     ).run(randomUUID(), workingDir, projectDir, syntheticHostId, now, now);
   };
-  saveProject(repoMain);
-  saveProject(repoDetached);
-  saveProject(repoWorktree, repoMain);
-  saveProject(nonGitDir);
+  saveProject(remotePath(repoMain));
+  saveProject(remotePath(repoDetached));
+  saveProject(remotePath(repoWorktree), remotePath(repoMain));
+  saveProject(remotePath(nonGitDir));
 
   const ownerRoot = ownerScopedUserDataPath();
   fs.mkdirSync(ownerRoot, { recursive: true });
@@ -318,11 +553,7 @@ async function createDraftAssemblyFixture(context: TestContext) {
   context.mock.method(host, 'exec', async (command: string, opts: ExecOpts) => {
     opts.beforeDispatch?.();
     state.execCalls += 1;
-    const out = spawnSync('/bin/sh', ['-c', command], {
-      cwd: root,
-      encoding: 'utf8',
-      env: cleanChildEnv(root),
-    });
+    const out = remote.run(command);
     return {
       stdout: out.stdout,
       stderr: out.stderr,
@@ -512,11 +743,11 @@ async function createDraftAssemblyFixture(context: TestContext) {
   return {
     state,
     openWindow,
-    repoMain,
-    repoDetached,
-    repoWorktree,
-    repoUnsaved,
-    nonGitDir,
+    repoMain: remotePath(repoMain),
+    repoDetached: remotePath(repoDetached),
+    repoWorktree: remotePath(repoWorktree),
+    repoUnsaved: remotePath(repoUnsaved),
+    nonGitDir: remotePath(nonGitDir),
     detachedSha: detached.headSha,
     switchOwner,
     client,
@@ -590,7 +821,16 @@ test('Domain 6 wave4-ssh assembly mounts git-context:get-for-ssh-draft end-to-en
   await expectDenied(await winB.call(SSH_DRAFT_GIT_CHANNEL, [{ remoteHostId: syntheticHostId, workingDir: f.repoMain }]));
 });
 
-async function createDirectoryLeaseCoreFixture(context: TestContext, withWindowSelector: boolean) {
+type DirectoryRemoteMode = 'native' | 'portable';
+
+const defaultDirectoryRemote: DirectoryRemoteMode = windowsHost ? 'portable' : 'native';
+
+async function createDirectoryLeaseCoreFixture(
+  context: TestContext,
+  withWindowSelector: boolean,
+  remoteMode: DirectoryRemoteMode = defaultDirectoryRemote,
+) {
+  assert.ok(remoteMode === 'portable' || !windowsHost);
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'ssh-dir-lease-d6-')));
   recordSlowFsProbe(root, context);
@@ -610,6 +850,14 @@ async function createDirectoryLeaseCoreFixture(context: TestContext, withWindowS
   fs.mkdirSync(path.join(selectedDir, 'sub'));
   fs.writeFileSync(path.join(selectedDir, 'note.txt'), 'hello');
   fs.symlinkSync(outsideDir, path.join(selectedDir, 'escape-link'));
+  const namespace = remoteMode === 'native'
+    ? identityRemoteNamespace
+    : windowsHost ? driveRemoteNamespace() : prefixedRemoteNamespace('/cindy-synthetic-remote');
+  const remoteSelected = namespace.toRemote(selectedDir);
+  const remoteOutside = namespace.toRemote(outsideDir);
+  const programs = new Set<string>();
+  const remoteFaults: string[] = [];
+  t.after(() => assert.deepEqual(remoteFaults, []));
 
   const state = {
     held: false,
@@ -619,7 +867,7 @@ async function createDirectoryLeaseCoreFixture(context: TestContext, withWindowS
     hostKeyEpoch: 1,
     loseCreateReceipt: false,
     execLabels: [] as string[],
-    pickResult: selectedDir as string | null,
+    pickResult: remoteSelected as string | null,
     forgeDevIno: false,
     wrongPurpose: false,
     wrongHostId: false,
@@ -674,11 +922,15 @@ async function createDirectoryLeaseCoreFixture(context: TestContext, withWindowS
   context.mock.method(host, 'exec', async (command: string, opts: ExecOpts) => {
     opts.beforeDispatch?.();
     if (opts.label) state.execLabels.push(opts.label);
-    const out = spawnSync('/bin/sh', ['-c', command], {
-      cwd: root,
-      encoding: 'utf8',
-      env: cleanChildEnv(root),
-    });
+    let out: RemoteProgramResult;
+    try {
+      out = remoteMode === 'native'
+        ? runNativeDirectoryProgram(command, root, programs, remoteFaults)
+        : runPortableDirectoryProgram(command, namespace, programs);
+    } catch (error) {
+      remoteFaults.push(String(error));
+      throw error;
+    }
     if (state.loseCreateReceipt && (opts.label === 'ssh-directory-create' || opts.label === 'ssh-directory-verify')) {
       throw new Error('Synthetic lost receipt after create');
     }
@@ -860,8 +1112,26 @@ async function createDirectoryLeaseCoreFixture(context: TestContext, withWindowS
 
   const docA = await openSyntheticWindow();
   const docB = await openSyntheticWindow();
-  return { root, selectedDir, outsideDir, state, core, docA, docB, occupancy };
+  return { root, selectedDir, outsideDir, remoteSelected, remoteOutside, programs, state, core, docA, docB, occupancy };
 }
+
+test('Domain 6 synthetic SSH remote paths stay POSIX for Windows drive roots and map back only inside the fixture', () => {
+  const drive = driveRemoteNamespace();
+  const local = 'D:\\a\\_temp\\ssh-dir-lease-d6-AbC\\selected-root';
+  const remote = drive.toRemote(local);
+  assert.equal(remote, '/d/a/_temp/ssh-dir-lease-d6-AbC/selected-root');
+  assert.equal(path.posix.isAbsolute(remote) && path.posix.normalize(remote) === remote, true);
+  assert.equal(path.posix.isAbsolute(local), false);
+  assert.equal(drive.toLocal(remote), local);
+  assert.equal(drive.toLocal(path.posix.join(remote, 'nested', 'leaf')), local + '\\nested\\leaf');
+  assert.equal(drive.toLocal('/d'), 'D:\\');
+  for (const foreign of ['/', 'D:\\a', 'relative/path', '/dd/a', '/d/a/']) assert.equal(drive.toLocal(foreign), null);
+  const prefixed = prefixedRemoteNamespace('/cindy-synthetic-remote');
+  assert.equal(prefixed.toRemote('/private/tmp/x'), '/cindy-synthetic-remote/private/tmp/x');
+  assert.equal(prefixed.toLocal('/cindy-synthetic-remote/private/tmp/x'), '/private/tmp/x');
+  assert.equal(prefixed.toLocal('/cindy-synthetic-remote'), '/');
+  for (const foreign of ['/private/tmp/x', '/cindy-synthetic-remotex/a', '/']) assert.equal(prefixed.toLocal(foreign), null);
+});
 
 test('Domain 6 sshDirectoryLeaseCore fails closed without original-window selectRoot port and never auto-selects roots', async t => {
   const f = await createDirectoryLeaseCoreFixture(t, false);
@@ -870,18 +1140,20 @@ test('Domain 6 sshDirectoryLeaseCore fails closed without original-window select
   assert.equal(sel.status, 403);
   assert.equal((await sel.json()).error?.code, 'PERMISSION_DENIED');
   for (const ch of SSH_DIRECTORY_LEASE_CHANNELS) {
-    const res = await f.docA.call(ch, { id: syntheticHostId, path: f.selectedDir });
+    const res = await f.docA.call(ch, { id: syntheticHostId, path: f.remoteSelected });
     assert.equal(res.status, 403);
     assert.equal((await res.json()).error?.code, 'PERMISSION_DENIED');
   }
+  assert.deepEqual(f.state.execLabels, []);
 });
 
-test('Domain 6 sshDirectoryLeaseCore enforces original-window selection, physical (dev, ino) lease, no escape, revocation and lost-receipt safety', async t => {
-  const f = await createDirectoryLeaseCoreFixture(t, true);
+async function assertDirectoryLeaseContract(t: TestContext, remoteMode: DirectoryRemoteMode) {
+  const f = await createDirectoryLeaseCoreFixture(t, true, remoteMode);
   assert.equal(f.core.hasOriginalWindowRootSelector(), true);
+  const remoteUnder = (...names: string[]) => path.posix.join(f.remoteSelected, ...names);
 
   for (const ch of SSH_DIRECTORY_LEASE_CHANNELS) {
-    const res = await f.docA.call(ch, { id: syntheticHostId, path: f.selectedDir });
+    const res = await f.docA.call(ch, { id: syntheticHostId, path: f.remoteSelected });
     assert.equal(res.status, 403);
     assert.equal((await res.json()).error?.code, 'PERMISSION_DENIED');
   }
@@ -889,7 +1161,12 @@ test('Domain 6 sshDirectoryLeaseCore enforces original-window selection, physica
   f.state.pickResult = null;
   assert.equal((await f.docA.select()).status, 403);
 
-  f.state.pickResult = f.selectedDir;
+  f.state.pickResult = 'C:\\synthetic\\selected-root';
+  const driveRoot = await f.docA.select();
+  assert.equal(driveRoot.status, 403);
+  assert.equal((await driveRoot.json()).error?.code, 'PERMISSION_DENIED');
+
+  f.state.pickResult = f.remoteSelected;
   f.state.forgeDevIno = true;
   assert.equal((await f.docA.select()).status, 403);
   f.state.forgeDevIno = false;
@@ -901,62 +1178,64 @@ test('Domain 6 sshDirectoryLeaseCore enforces original-window selection, physica
   f.state.wrongHostId = true;
   assert.equal((await f.docA.select()).status, 403);
   f.state.wrongHostId = false;
+  assert.deepEqual(f.state.execLabels, []);
 
   const grantRes = await f.docA.select();
   assert.equal(grantRes.status, 200);
-  assert.deepEqual((await grantRes.json()).result, { resolvedPath: f.selectedDir });
+  assert.deepEqual((await grantRes.json()).result, { resolvedPath: f.remoteSelected });
+  assert.deepEqual(f.state.execLabels, ['ssh-directory-select']);
 
   assert.equal(
-    (await f.docB.call('maker:remote-ssh:stat-remote-path', { id: syntheticHostId, path: f.selectedDir })).status,
+    (await f.docB.call('maker:remote-ssh:stat-remote-path', { id: syntheticHostId, path: f.remoteSelected })).status,
     403,
   );
 
   const statDirRes = await f.docA.call('maker:remote-ssh:stat-remote-path', {
     id: syntheticHostId,
-    path: path.join(f.selectedDir, 'sub'),
+    path: remoteUnder('sub'),
   });
   assert.equal(statDirRes.status, 200);
-  assert.deepEqual((await statDirRes.json()).result, { resolvedPath: path.join(f.selectedDir, 'sub'), kind: 'dir' });
+  assert.deepEqual((await statDirRes.json()).result, { resolvedPath: remoteUnder('sub'), kind: 'dir' });
 
   const statFileRes = await f.docA.call('maker:remote-ssh:stat-remote-path', {
     id: syntheticHostId,
-    path: path.join(f.selectedDir, 'note.txt'),
+    path: remoteUnder('note.txt'),
   });
   assert.equal(statFileRes.status, 200);
-  assert.deepEqual((await statFileRes.json()).result, { resolvedPath: path.join(f.selectedDir, 'note.txt'), kind: 'file' });
+  assert.deepEqual((await statFileRes.json()).result, { resolvedPath: remoteUnder('note.txt'), kind: 'file' });
 
   const statMissingRes = await f.docA.call('maker:remote-ssh:stat-remote-path', {
     id: syntheticHostId,
-    path: path.join(f.selectedDir, 'absent'),
+    path: remoteUnder('absent'),
   });
   assert.equal(statMissingRes.status, 200);
-  assert.deepEqual((await statMissingRes.json()).result, { resolvedPath: path.join(f.selectedDir, 'absent'), kind: 'missing' });
+  assert.deepEqual((await statMissingRes.json()).result, { resolvedPath: remoteUnder('absent'), kind: 'missing' });
 
   const listRes = await f.docA.call('maker:remote-ssh:list-remote-dir', {
     id: syntheticHostId,
-    path: f.selectedDir,
+    path: f.remoteSelected,
   });
   assert.equal(listRes.status, 200);
   const listed = (await listRes.json()).result as { resolvedPath: string; entries: Array<{ name: string; kind: string }> };
-  assert.equal(listed.resolvedPath, f.selectedDir);
+  assert.equal(listed.resolvedPath, f.remoteSelected);
   assert.deepEqual(
     listed.entries.map(item => [item.name, item.kind]).sort((a, b) => a[0]!.localeCompare(b[0]!)),
     [['escape-link', 'symlink'], ['sub', 'dir']],
   );
 
-  const createdPath = path.join(f.selectedDir, 'nested', 'leaf');
+  const createdPath = remoteUnder('nested', 'leaf');
   const createRes = await f.docA.call('maker:remote-ssh:mkdir-p-remote', {
     id: syntheticHostId,
     path: createdPath,
   });
   assert.equal(createRes.status, 200);
   assert.deepEqual((await createRes.json()).result, { resolvedPath: createdPath });
-  assert.equal(fs.lstatSync(createdPath).isDirectory(), true);
+  assert.equal(fs.lstatSync(path.join(f.selectedDir, 'nested', 'leaf')).isDirectory(), true);
 
   for (const escaped of [
-    f.outsideDir,
-    path.join(f.selectedDir, '..', 'outside-root', 'pwn'),
-    path.join(f.selectedDir, 'escape-link', 'pwn'),
+    f.remoteOutside,
+    path.posix.join(f.remoteSelected, '..', 'outside-root', 'pwn'),
+    remoteUnder('escape-link', 'pwn'),
   ]) {
     const res = await f.docA.call('maker:remote-ssh:mkdir-p-remote', { id: syntheticHostId, path: escaped });
     assert.ok(res.status >= 400, escaped);
@@ -965,18 +1244,18 @@ test('Domain 6 sshDirectoryLeaseCore enforces original-window selection, physica
 
   const symlinkStatRes = await f.docA.call('maker:remote-ssh:stat-remote-path', {
     id: syntheticHostId,
-    path: path.join(f.selectedDir, 'escape-link'),
+    path: remoteUnder('escape-link'),
   });
   assert.ok(symlinkStatRes.status >= 400);
 
-  const lostDir = path.join(f.selectedDir, 'lost-receipt-dir');
+  const lostDir = remoteUnder('lost-receipt-dir');
   f.state.execLabels.length = 0;
   f.state.loseCreateReceipt = true;
   const lostRes = await f.docA.call('maker:remote-ssh:mkdir-p-remote', { id: syntheticHostId, path: lostDir });
   assert.ok(lostRes.status >= 400);
   assert.equal((await lostRes.json()).error?.code, 'RESULT_UNKNOWN');
   f.state.loseCreateReceipt = false;
-  assert.equal(fs.lstatSync(lostDir).isDirectory(), true);
+  assert.equal(fs.lstatSync(path.join(f.selectedDir, 'lost-receipt-dir')).isDirectory(), true);
   assert.deepEqual(f.state.execLabels, ['ssh-directory-create', 'ssh-directory-verify']);
   f.state.execLabels.length = 0;
   const retryRes = await f.docA.call('maker:remote-ssh:mkdir-p-remote', { id: syntheticHostId, path: lostDir });
@@ -986,7 +1265,7 @@ test('Domain 6 sshDirectoryLeaseCore enforces original-window selection, physica
 
   f.state.held = true;
   f.state.generation += 1;
-  assert.ok((await f.docA.call('maker:remote-ssh:stat-remote-path', { id: syntheticHostId, path: f.selectedDir })).status >= 400);
+  assert.ok((await f.docA.call('maker:remote-ssh:stat-remote-path', { id: syntheticHostId, path: f.remoteSelected })).status >= 400);
   f.state.held = false;
 
   const swapped = path.join(f.root, 'swapped-root');
@@ -994,20 +1273,32 @@ test('Domain 6 sshDirectoryLeaseCore enforces original-window selection, physica
   const displaced = path.join(f.root, 'old-root');
   fs.renameSync(f.selectedDir, displaced);
   fs.renameSync(swapped, f.selectedDir);
-  const swappedRes = await f.docA.call('maker:remote-ssh:stat-remote-path', { id: syntheticHostId, path: f.selectedDir });
+  const swappedRes = await f.docA.call('maker:remote-ssh:stat-remote-path', { id: syntheticHostId, path: f.remoteSelected });
   assert.ok(swappedRes.status >= 400);
   fs.renameSync(f.selectedDir, swapped);
   fs.renameSync(displaced, f.selectedDir);
 
   f.docA.win.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }, 'https://other.invalid');
-  const navRes = await f.docA.call('maker:remote-ssh:stat-remote-path', { id: syntheticHostId, path: f.selectedDir });
+  const navRes = await f.docA.call('maker:remote-ssh:stat-remote-path', { id: syntheticHostId, path: f.remoteSelected });
   assert.equal(navRes.status, 403);
   assert.equal((await navRes.json()).error?.code, 'PERMISSION_DENIED');
 
   const grantBRes = await f.docB.select();
   assert.equal(grantBRes.status, 200);
   f.docB.win.emit('render-process-gone');
-  const goneRes = await f.docB.call('maker:remote-ssh:list-remote-dir', { id: syntheticHostId, path: f.selectedDir });
+  const goneRes = await f.docB.call('maker:remote-ssh:list-remote-dir', { id: syntheticHostId, path: f.remoteSelected });
   assert.equal(goneRes.status, 403);
   assert.equal((await goneRes.json()).error?.code, 'PERMISSION_DENIED');
-});
+  assert.equal(f.programs.size, 1);
+}
+
+test(
+  'Domain 6 sshDirectoryLeaseCore enforces original-window selection, physical (dev, ino) lease, no escape, revocation and lost-receipt safety',
+  { skip: windowsHost && 'the remote directory program needs POSIX O_DIRECTORY and dir_fd; the portable remote port case runs this contract on Windows' },
+  t => assertDirectoryLeaseContract(t, 'native'),
+);
+
+test(
+  'Domain 6 sshDirectoryLeaseCore enforces the same lease contract through the portable remote port in a separate POSIX remote path namespace',
+  t => assertDirectoryLeaseContract(t, 'portable'),
+);
