@@ -407,8 +407,9 @@ describe('existing task /goal send boundary', () => {
     expect(stored).toEqual(draft);
   });
 
-  it('does not dismiss the keyboard again when the outbox write completes', async () => {
+  it.each(['ios', 'android'])('dismisses the ordinary task keyboard just once on %s', async (platform) => {
     const harness = existingHarness();
+    harness.bindings.Platform.OS = platform;
     const draft = textComposerDocument('outbox message');
     harness.bindings.composerDocumentRef.current = draft;
     harness.bindings.mobileDurableOutbox.add.mockImplementationOnce(async () => {
@@ -439,6 +440,33 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.composerDocumentRef.current).toEqual(emptyComposerDocument());
     expect(h.bindings.composerInputRef.current.blur).not.toHaveBeenCalled();
     expect(h.bindings.Keyboard.dismiss).not.toHaveBeenCalled();
+  });
+
+  it('follows the pending message after saving and preserves a newer teammate draft', async () => {
+    const h = existingHarness();
+    h.bindings.Platform.OS = 'ios';
+    h.bindings.params = { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' };
+    h.bindings.composerDocumentRef.current = textComposerDocument('message A');
+    h.bindings.outboxDispatchBlockedNow = () => true;
+    h.bindings.requestMessageListFollowLatest = vi.fn();
+    let completeSave!: () => void;
+    const saved = new Promise<void>(resolve => { completeSave = resolve; });
+    h.bindings.mobileDurableOutbox.add.mockReturnValueOnce(saved);
+    const send = h.run();
+    const nextDraft = textComposerDocument('draft B');
+    try {
+      expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        item: expect.objectContaining({ text: 'message A' }),
+      }));
+      expect(h.bindings.requestMessageListFollowLatest).not.toHaveBeenCalled();
+      h.bindings.composerDocumentRef.current = nextDraft;
+    } finally {
+      completeSave();
+      await send;
+    }
+    await expect(send).resolves.toBe(true);
+    expect(h.bindings.requestMessageListFollowLatest).toHaveBeenCalledOnce();
+    expect(h.bindings.composerDocumentRef.current).toEqual(nextDraft);
   });
 
   it('holds the background connection before the native input read and saves the confirmed companion text before returning', async () => {

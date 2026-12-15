@@ -7184,15 +7184,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     const useDurableOutbox = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand && !legacyPlanRequiresLiveDispatch;
-    if (!independent && !options.messageEditResend) {
-      const keepKeyboard = useDurableOutbox && resourceRefAtSend?.collectionId === 'teammates'
-        && Platform.OS === 'ios' && !!text && !willHaveAttachments && !hasPastePlaceholders()
-        && !voiceDictationAtSend && !replyQuoteAtSend
-        && !readRouteParam(params.resourceThreadRootSessionId) && !readRouteParam(params.resourceThreadRootClientId)
-        && documentAtSend.nodes.every((node) => node.type === 'text');
-      if (keepKeyboard) setComposerVoiceHoldArmed(false);
-      else collapseComposerAfterSend();
-    }
+    const keepsTeammateComposerFocused = !independent && !options.messageEditResend
+      && useDurableOutbox && resourceRefAtSend?.collectionId === 'teammates'
+      && Platform.OS === 'ios' && !!text && !willHaveAttachments && !hasPastePlaceholders()
+      && !voiceDictationAtSend && !replyQuoteAtSend
+      && !readRouteParam(params.resourceThreadRootSessionId) && !readRouteParam(params.resourceThreadRootClientId)
+      && documentAtSend.nodes.every((node) => node.type === 'text');
+    if (keepsTeammateComposerFocused) setComposerVoiceHoldArmed(false);
+    else if (!independent && !options.messageEditResend) collapseComposerAfterSend();
     if (!useDurableOutbox && finishHandoff) {
       if (finishHandoff()) return;
       finishHandoff = undefined;
@@ -7349,7 +7348,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ).agentReferences
         : serializeComposerDocument(hydratedDocumentAtSend).agentReferences;
     }
-    requestMessageListFollowLatest();
+    if (!keepsTeammateComposerFocused) requestMessageListFollowLatest();
     const useLocalOutbox = useDurableOutbox;
     if (useLocalOutbox) {
       try {
