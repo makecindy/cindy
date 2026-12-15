@@ -47,6 +47,12 @@ const GIB_BYTES = 1024 ** 3;
 
 type FixedCacheDirKey = 'legacyImages' | 'chatAttachments';
 
+function cacheClearButtonProps(bytes: number | undefined) {
+  return bytes === 0
+    ? { disabled: true, tone: 'quiet' as const }
+    : { disabled: false, tone: 'danger' as const };
+}
+
 const FIXED_CACHE_DIRS: readonly {
   key: FixedCacheDirKey;
   labelKey: string;
@@ -565,7 +571,7 @@ export function StorageManagementCard() {
                   <Button
                     data-settings-search-action="Clear this local media cache directory"
                     variant="secondary"
-                    tone="danger"
+                    {...cacheClearButtonProps(fixedCaches?.[dir.key].bytes)}
                     size="sm"
                     compact
                     onClick={() => void clearFixedCacheDir(dir)}
@@ -593,7 +599,7 @@ export function StorageManagementCard() {
                 <Button
                   data-settings-search-action="Clear remote IM media cache files"
                   variant="secondary"
-                  tone="danger"
+                  {...cacheClearButtonProps(stats?.remoteMedia?.bytes)}
                   size="sm"
                   compact
                   onClick={handleClearRemoteMedia}
