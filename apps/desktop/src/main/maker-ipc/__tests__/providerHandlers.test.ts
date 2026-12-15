@@ -1369,20 +1369,29 @@ describe('provider:models-refresh handler', () => {
 });
 
 describe('provider:models-auto-refresh handler', () => {
-  it('guards the sender and forwards an allowed renderer trigger', async () => {
+  it('starts a background BYOK refresh only when a trusted local renderer opens the picker', async () => {
     const harness = new IpcHarness();
     const assertTrustedSender = vi.fn();
     const requestModelsAutoRefresh = vi.fn(async () => {});
-    registerProviderHandlers(
-      harness,
-      makeDeps({ assertTrustedSender, requestModelsAutoRefresh }),
-    );
+    const pendingByok = Promise.withResolvers<void>();
+    const requestByokPickerRefresh = vi.fn(() => pendingByok.promise);
+    const isTrustedSender = vi.fn(() => true);
+    registerProviderHandlers(harness, makeDeps({
+      assertTrustedSender, requestModelsAutoRefresh, isTrustedSender, requestByokPickerRefresh,
+    }));
 
     await expect(
       harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'model-selector-open'),
     ).resolves.toEqual({ ok: true });
     expect(assertTrustedSender).toHaveBeenCalledOnce();
     expect(requestModelsAutoRefresh).toHaveBeenCalledWith('model-selector-open');
+    expect(requestByokPickerRefresh).toHaveBeenCalledOnce();
+
+    await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'providers-open');
+    isTrustedSender.mockReturnValue(false);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'model-selector-open');
+    expect(requestByokPickerRefresh).toHaveBeenCalledOnce();
+    pendingByok.resolve();
   });
 
   it('rejects foreground and unknown renderer triggers', async () => {
@@ -1422,6 +1431,7 @@ describe('provider:models-auto-refresh handler', () => {
     const assertTrustedSender = vi.fn(() => {
       throw new Error('[PERMISSION_DENIED] untrusted sender');
     });
+    const requestByokPickerRefresh = vi.fn();
     let resolveRefresh!: () => void;
     const requestModelsAutoRefresh = vi.fn(
       () => new Promise<void>((resolve) => { resolveRefresh = resolve; }),
@@ -1431,6 +1441,8 @@ describe('provider:models-auto-refresh handler', () => {
       makeDeps({
         assertTrustedSender,
         isRemoteContextRead: () => true,
+        isTrustedSender: () => true,
+        requestByokPickerRefresh,
         requestModelsAutoRefresh,
       }),
     );
@@ -1439,6 +1451,7 @@ describe('provider:models-auto-refresh handler', () => {
       harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'model-selector-open'),
     ).resolves.toEqual({ ok: true });
     expect(assertTrustedSender).not.toHaveBeenCalled();
+    expect(requestByokPickerRefresh).not.toHaveBeenCalled();
     expect(requestModelsAutoRefresh).toHaveBeenCalledExactlyOnceWith('model-selector-open');
 
     await expect(

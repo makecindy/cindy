@@ -29,7 +29,7 @@ import { createSessionControlAdmission } from './wiring/services.js';
 const entries = HOST_IPC_FAMILIES['sessions-mount']!;
 const id = 'mount-test-session';
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, profile: 'adopted' | 'standalone' = 'adopted') {
   const root = await mkdtemp(path.join(os.tmpdir(), 'host-session-commands-'));
   const state = { owner: { dataOwnerId: 'fixture', ownerGeneration: 1 }, pending: false, valid: true, held: false };
   configureHostOwner({ userDataDir: root, ownerId: state.owner.dataOwnerId });
@@ -47,12 +47,13 @@ async function fixture(t: TestContext) {
   const maker = createFakeMaker();
   const read = createHostSessionReader(() => false);
   const readStamp = () => state.owner;
-  const writer = {
+  const writer = profile === 'standalone' ? null : {
     profile: root, release() { state.valid = false; },
     assertDeliveryCurrent() { if (!state.valid) throw Error('lease retired'); },
     assertCurrent() { this.assertDeliveryCurrent(); if (state.held) throw Error('held'); },
   };
-  const admission = createSessionControlAdmission(writer, () => state.pending ? null : readStamp(), () => () => {})!;
+  const admission = createSessionControlAdmission(writer, () => state.pending ? null : readStamp(), () => () => {});
+  const assertWritable = () => { if (state.held) throw Error('held'); };
   const queue = createInputQueue({
     getMaker: () => maker, readSession: read, getOwner: getCurrentDbClientSnapshot, hub: { publish() {} },
     userDataDir: () => root, admitLocalRoute: async () => {}, readAuthorizationHistory: async () => [],
@@ -66,7 +67,8 @@ async function fixture(t: TestContext) {
       isTurnRunning: queue.isTurnRunning, stop: queue.stop, goalInputBlocked: queue.goalInputBlocked,
       schedulerQueue: queue.schedulerQueue, restoreSession: queue.restoreSession, withGoalTurn: queue.withGoalTurn,
     }, getSession: maker.getSession, getOwner: getCurrentDbClientSnapshot, ownerStamp: readStamp,
-    admission, isReady: () => !state.pending, logger: { info() {}, warn() {}, error() {} },
+    admission, assertStandaloneWrite: writer === null ? assertWritable : undefined,
+    isReady: () => !state.pending, logger: { info() {}, warn() {}, error() {} },
     publish() {}, pendingHandoff: { peek: async () => null, consume() {} },
     getDefaults: () => ({ maxTurns: 3, budgetTokens: null, noProgressLimit: 3 }),
     insertMessage: createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} }),
@@ -74,7 +76,7 @@ async function fixture(t: TestContext) {
   t.after(async () => {
     goal.retire();
     try { await queue.dispose(); } finally {
-      admission.dispose();
+      admission?.dispose();
       clearCurrentDbClient(client);
       opened.db.close();
       await rm(root, { recursive: true, force: true });
@@ -82,7 +84,7 @@ async function fixture(t: TestContext) {
   });
   const ports = sessionControlPorts({ admission: writer, sessionControlAdmission: admission, hostGoal: goal });
   const localDbAdmission = { readOwnerStamp: readStamp, isOwnerBoundaryPending: () => state.pending,
-    assertWritable() {}, profileHoldGeneration: () => 0 };
+    assertWritable, profileHoldGeneration: queue.profileHoldGeneration };
   const ctx = testAssemblyContext({ sessionMount: ports, localDbAdmission, profileDir: root });
   const route = createHostIpcRoute({ ...localDbAdmission, instanceId: 'host', entries,
     bindings: sessionsMount.bind(ctx), captureReplyScope: sessionsMount.replyScope });
@@ -139,6 +141,69 @@ test('mounted goal controls commit to the original database and finalizing a los
   f.reinstall();
   assert.equal(deliver().status, 409);
   assert.equal(f.db.prepare('SELECT COUNT(*) FROM clears').pluck().get(), 1);
+});
+
+test('a standalone desktop can pause, resume, edit and clear its own goal without a profile handover', async t => {
+  const f = await fixture(t, 'standalone');
+  const read = () => f.db.prepare('SELECT objective, status FROM session_goals WHERE session_id = ?').get(id);
+  const pause = await f.invoke('maker:goal:pause', [id]);
+  assert.equal(pause.status, 200, JSON.stringify(pause.body));
+  assert.deepEqual(read(), { objective: 'prior', status: 'paused' });
+  await f.maker.createSession({ id, agentKind: 'claude-code', model: 'fixture', workingDir: f.root });
+  const resume = await f.invoke('maker:goal:resume', [id]);
+  assert.equal(resume.status, 200, JSON.stringify(resume.body));
+  assert.deepEqual(read(), { objective: 'prior', status: 'active' });
+  const edit = await f.invoke('maker:goal:update', [{ sessionId: id, patch: { objective: 'next' } }]);
+  assert.equal(edit.status, 200, JSON.stringify(edit.body));
+  assert.deepEqual(read(), { objective: 'next', status: 'active' });
+  const clear = await f.invoke('maker:goal:clear', [id]);
+  assert.equal(clear.status, 200, JSON.stringify(clear.body));
+  assert.equal(read(), undefined);
+});
+
+test('standalone goal controls reject untrusted callers, profile holds and account changes', async t => {
+  const f = await fixture(t, 'standalone');
+  for (const auth of [{ native: false }, { document: '' }]) {
+    assert.equal((await f.invoke('maker:goal:clear', [id], auth)).body.ok, false);
+  }
+  f.state.held = true;
+  assert.equal((await f.invoke('maker:goal:pause', [id])).body.ok, false);
+  f.state.held = false;
+  f.state.pending = true;
+  assert.equal((await f.invoke('maker:goal:clear', [id])).body.ok, false);
+  f.state.pending = false;
+  const tx = f.client.tx.bind(f.client);
+  for (const invalidate of [() => { f.state.held = true; }, () => { f.state.owner.ownerGeneration++; }, f.reinstall]) {
+    let attempts = 0;
+    f.client.tx = <R>(...args: Parameters<typeof tx>) => {
+      attempts++;
+      invalidate();
+      return tx<R>(...args);
+    };
+    const edit = await f.invoke('maker:goal:update', [{ sessionId: id, patch: { objective: 'replacement' } }]);
+    assert.equal(attempts, 1);
+    assert.equal(edit.body.ok, false);
+    f.state.held = false;
+  }
+  assert.deepEqual(f.db.prepare('SELECT objective, status FROM session_goals WHERE session_id = ?').get(id),
+    { objective: 'prior', status: 'active' });
+  assert.equal(f.db.prepare('SELECT COUNT(*) FROM messages WHERE session_id = ?').pluck().get(id), 0);
+});
+
+test('standalone goal controls reject a partial writer and invalidate receipts when the profile changes hands', async t => {
+  const f = await fixture(t, 'standalone');
+  const reply = await f.invoke('maker:goal:pause', [id]);
+  assert.equal(reply.status, 200);
+  assert.ok('prepareReply' in reply && reply.prepareReply);
+  const deliver = await reply.prepareReply();
+  assert.equal(deliver().status, 200);
+  f.ports.writer = () => undefined;
+  assert.equal(deliver().status, 409);
+  assert.equal((await f.invoke('maker:goal:clear', [id])).body.ok, false);
+  f.ports.writer = () => null;
+  f.ports.admission = () => ({ profile: f.root, current: () => null });
+  assert.equal((await f.invoke('maker:goal:clear', [id])).body.ok, false);
+  assert.equal(f.db.prepare('SELECT status FROM session_goals WHERE session_id = ?').pluck().get(id), 'paused');
 });
 
 test('native session controls require the original document, writer and account before the first effect', async t => {

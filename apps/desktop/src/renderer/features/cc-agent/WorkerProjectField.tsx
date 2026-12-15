@@ -296,9 +296,15 @@ export function WorkerProjectField({
       });
   };
   const selectedName = context ? workerProjectName(context) : '';
-  const projectOptions = remoteDevice
-    ? context?.projects.map(project => ({ ...project, remoteDevice }))
-    : context?.projects;
+  const currentProjectLabel = t('orca.workerProject.current');
+  const currentDialogue = sameProject && context?.dialogue;
+  const projects = context?.dialogue ? context.projects.filter(project =>
+    ![context.recordedDirectory, context.inherited.directory]
+      .some(directory => workingDirEquals(project.path, directory, { windows: true }))) : context?.projects;
+  const projectOptions = remoteDevice ? projects?.map(project => ({ ...project, remoteDevice })) : projects;
+  const currentProject = selection.followsDraftLead || sameProject;
+  const displayedProject = dialogueSelected ? t('newChat.folderPicker.dialogue')
+    : currentProject ? currentProjectLabel : selectedName;
   const sharedName = context
     ? `${selectedName}${context.selected.isWorktree ? ` (${context.selected.worktreeName ?? basename(context.selected.directory)})` : ''}`
     : '';
@@ -389,13 +395,13 @@ export function WorkerProjectField({
                 panel ? 'w-full rounded-lg bg-[var(--settings-input-bg)]' : 'rounded-full')}
             >
               {dialogueSelected ? <MessageCircle size={14} className="shrink-0" /> : <Folder size={14} className="shrink-0" />}
-              <span className="min-w-0 truncate" title={panel && !dialogueSelected ? (selection.followsDraftLead ? context.selected.directory : selectedName) : undefined}>
-                {dialogueSelected ? t('newChat.folderPicker.dialogue') : selection.followsDraftLead ? followLeadLabel : sameProject && !panel ? t('orca.workerProject.current') : selectedName}
+              <span className="min-w-0 truncate" title={panel && !dialogueSelected && !currentProject ? selectedName : undefined}>
+                {displayedProject}
               </span>
               <ChevronDown size={12} className={cn('shrink-0', panel && 'ml-auto')} />
             </button>
           </FolderPickerPopover>
-          {selection.draftLeadProject && selection.explicitSelection && (
+          {(selection.draftLeadProject || context?.dialogue) && selection.explicitSelection && (
             <Button size="sm" variant="secondary" tone="quiet" onClick={selection.useDefault}>{followLeadLabel}</Button>
           )}
           {remoteDevice && browseOpen ? <AddRemoteProjectDialog
@@ -415,7 +421,7 @@ export function WorkerProjectField({
           {dialogueSelected ? (
             <div>{t('orca.createWorker.remoteDirChatHint', { device: remoteDevice?.deviceName ?? t('settings.remoteControl.v2.node.thisComputer') })}</div>
           ) : <>
-          {!panel && context.selected.exists &&
+          {!currentDialogue && context.selected.exists &&
             context.selected.baseRepo &&
             context.selected.headState !== 'unborn' &&
             !checked && (
@@ -436,7 +442,7 @@ export function WorkerProjectField({
             )}
           {context.selected.exists &&
             sameProject &&
-            context.selected.directory !== context.recordedDirectory && (
+            !currentDialogue && context.selected.directory !== context.recordedDirectory && (
               <div>{t('orca.workerProject.inferred')}</div>
             )}
           {context.selected.exists && !sameProject && !checked && context.selected.dirty && (
@@ -482,14 +488,10 @@ export function WorkerProjectField({
             )
           ) : (
             <div className="break-words">
-              {t(
-                sameProject && context.dialogue
-                  ? 'orca.workerProject.dialogue'
-                  : context.selected.headState === 'unborn'
-                    ? 'orca.workerProject.emptyRepo'
-                    : 'orca.workerProject.notGit',
-                { directory: context.selected.directory },
-              )}
+              {currentDialogue ? t('orca.workerProject.dialogue')
+                : t(context.selected.headState === 'unborn' ? 'orca.workerProject.emptyRepo' : 'orca.workerProject.notGit', {
+                  directory: context.selected.directory,
+                })}
             </div>
           )}
           </>}

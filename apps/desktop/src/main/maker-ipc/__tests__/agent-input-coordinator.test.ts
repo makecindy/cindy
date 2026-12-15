@@ -3574,6 +3574,34 @@ describe('agent-chosen control steering', () => {
     expect(h.coordinator.hasPendingQueueItem(sid, 'report')).toBe(false);
     expect(h.onSteerAccepted).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'report' }));
   });
+  it('persists channelGuestInput provenance when steerControlInput accepts a guest steer', async () => {
+    const h = createHarness();
+    h.setRunning(true);
+    const guestSteer = {
+      ...makeItem('guest-steer-1', 'guest channel reply'),
+      channelGuestInput: true as const,
+      autoReviewUserText: 'guest channel reply',
+    };
+    expect(await h.coordinator.steerControlInput(sid, { item: guestSteer }, expected(h))).toBe('steered');
+    expect(h.steerToAgent).toHaveBeenCalledWith(
+      sid,
+      expect.anything(),
+      expect.objectContaining({ channelGuestInput: true }),
+    );
+    await vi.waitFor(() => {
+      expect(mocks.createMessage).toHaveBeenCalledWith(
+        sid,
+        expect.objectContaining({
+          clientId: 'guest-steer-1',
+          agentMeta: expect.objectContaining({
+            delivery: 'steer',
+            channelGuestInput: true,
+          }),
+        }),
+        expect.any(Object),
+      );
+    });
+  });
   it('may pass earlier queued rows because the sender chose to steer', async () => {
     const h = createHarness();
     h.setRunning(true);

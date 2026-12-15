@@ -586,6 +586,13 @@ function isLocalForkHostKey(key: string): boolean {
 
 const LOCAL_REVIEW_HOST_PREFIX = 'local-review:';
 const CODEX_APPS_MCP_SERVER_NAME = 'codex_apps';
+const MCP_USER_DENIAL_PLACEHOLDERS = new Set([
+  'User denied',
+  'user_denied',
+  'wechat_user_denied',
+  'wecom_user_denied',
+  'dingtalk_user_denied',
+]);
 
 function localReviewHostKey(sessionId: string): string {
   return `${LOCAL_REVIEW_HOST_PREFIX}${sessionId || randomUUID()}`;
@@ -6460,6 +6467,7 @@ assertRouteCurrent();
     let reconnectStallTurnId: string | null = null;
     let reconnectStallTurnGeneration = 0;
     let reconnectStallErrorStatus: number | undefined;
+    let reconnectStallSawServerError = false;
     let reconnectStallAttempt: ReconnectAttempt | null = null;
     let reconnectStallCapacitySignal: CodexUpstreamCapacitySignal | null = null;
     let reconnectStallCapacityNoticeEmitted = false;
@@ -8563,18 +8571,14 @@ assertRouteCurrent();
                 return;
               }
               if (decision.behavior === 'deny') {
-                reportMcpDenial(isSystemPermissionDenialReason(decision.reason) ? 'system' : 'user', decision.reason);
-              }
-              if (
-                unavailableHandoff
-                && kind !== 'mcpServerElicitation'
-                && decision.behavior === 'deny'
-                && isSystemPermissionDenialReason(decision.reason)
-              ) {
-                autoReviewConfirmUndeliveredNotice.notify();
-              }
-              if (decision.behavior === 'deny') {
-                denialReason = formatPermissionDenial(isSystemPermissionDenialReason(decision.reason) ? 'system' : 'user', decision.reason);
+                const source = isSystemPermissionDenialReason(decision.reason) ? 'system' : 'user';
+                reportMcpDenial(source, decision.reason);
+                if (unavailableHandoff && kind !== 'mcpServerElicitation' && source === 'system') {
+                  autoReviewConfirmUndeliveredNotice.notify();
+                }
+                const placeholder = kind === 'mcpServerElicitation' && source === 'user'
+                  && MCP_USER_DENIAL_PLACEHOLDERS.has(decision.reason?.trim() ?? '');
+                denialReason = formatPermissionDenial(source, placeholder ? undefined : decision.reason);
               }
               finalize(mapPermissionDecisionToApproval(decision));
             })
@@ -8869,6 +8873,7 @@ assertRouteCurrent();
       reconnectStallTurnId = null;
       reconnectStallTurnGeneration = 0;
       reconnectStallErrorStatus = undefined;
+      reconnectStallSawServerError = false;
       reconnectStallAttempt = null;
       reconnectStallCapacitySignal = null;
       reconnectStallCapacityNoticeEmitted = false;
@@ -9093,6 +9098,7 @@ assertRouteCurrent();
           `The model connection has been retrying for ${Math.round(CODEX_RECONNECT_STALL_TIMEOUT_MS / 1000)}s ` +
           `without making progress. The turn was interrupted automatically.${attemptDetail} ` +
           `Pending tool calls at interruption: ${pendingToolItemIds.size}.` +
+          (reconnectStallSawServerError ? ' An upstream response failed (server_error).' : '') +
           (pendingToolItemIds.size > 0 ? ' There were unconfirmed tool results when the connection stalled.' : '');
         const emitStalled = (reason: string, message: string): void => {
           if (
@@ -12979,6 +12985,9 @@ assertRouteCurrent();
             };
           } else {
             armReconnectStall(reconnectTurnId);
+            if (params.turnId && reconnectStallTurnId === params.turnId) {
+              reconnectStallSawServerError ||= observedUpstreamServerError(params.threadId, params.turnId);
+            }
           }
         }
         if (isTerminalError && isTransportError && !targetsCurrentTurn) {
@@ -14092,6 +14101,7 @@ assertRouteCurrent();
           : null;
         const reconnectGenerationAtStop = reconnectStallTurnGeneration;
         const reconnectErrorStatusAtStop = reconnectStallErrorStatus;
+        const reconnectSawServerErrorAtStop = reconnectStallSawServerError;
         const reconnectAttemptAtStop = reconnectStallAttempt;
         const reconnectCapacitySignalAtStop = reconnectStallCapacitySignal;
         const reconnectTimeoutBudgetAtStop = reconnectStallTimeoutBudgetMs;
@@ -14123,6 +14133,7 @@ assertRouteCurrent();
             );
             if (reconnectStallTurnId === turnId) {
               reconnectStallErrorStatus = reconnectErrorStatusAtStop;
+              reconnectStallSawServerError = reconnectSawServerErrorAtStop;
               reconnectStallAttempt = reconnectAttemptAtStop;
             }
           }

@@ -5,7 +5,7 @@ import { canMentionBotGroupMember, groupShareSpeaker } from '@cindy/maker-shared
 import { InlineReferenceChip } from '@/components/chat/InlineReferenceChip';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPasteText';
-import type { BotGroupAuthorKind, BotGroupExecutionFailureView } from '@cindy/maker-shared/botGroupChat';
+import type { BotGroupAuthorKind, BotGroupChatMode, BotGroupExecutionFailureView } from '@cindy/maker-shared/botGroupChat';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import {
   memo,
@@ -20,7 +20,7 @@ import {
   type Ref,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, CircleAlert, CornerDownRight, RefreshCcw } from 'lucide-react';
+import { ChevronDown, CircleAlert, CornerDownRight, Lock, RefreshCcw } from 'lucide-react';
 import { BotGroupCapabilityNotice } from './BotGroupCapabilityNotice';
 import { BotGroupMessageEditBox } from './BotGroupMessageEditBox';
 import { BotGroupThreadPreview, BotGroupThreadShareQuote, BotGroupTopicCardFooter, botGroupThreadShareLabel } from './BotGroupThreadViews';
@@ -59,6 +59,7 @@ import type {
 } from '../../../shared/botGroupChat';
 import { isBotGroupCapabilityNoticeCode, isBotGroupRuntimeFailureCode } from '../../../shared/botGroupChat';
 import { GroupMaskMessageAvatar } from './GroupMaskControls';
+import { CHAT_MESSAGE_ACTIVE_THREAD_CLASS, CHAT_MESSAGE_LOCATE_TRANSITION_CLASS } from '@/components/chat/chatChrome';
 import { useGroupMask, maskIdentity, useReadVisibleMention } from './groupMaskPresentation';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
@@ -346,6 +347,7 @@ export interface BotGroupTimelineItemProps {
   footer?: ReactNode;
   runtimeFailures?: readonly BotGroupExecutionFailureView[];
   onChanged: (messageId: string) => void;
+  threadActive?: boolean;
   focusable?: boolean;
   entering?: boolean;
   canContinue?: boolean;
@@ -427,22 +429,25 @@ function TopicCardBody({ children }: { children: ReactNode }) {
   );
 }
 
-function Row({ message, focusable, entering, block, children, firstRow = true, thread = false, topicCard = false }: {
+function Row({ message, threadActive = false, focusable, entering, block, children, firstRow = true, thread = false, topicCard = false }: {
   firstRow?: boolean;
   thread?: boolean;
   topicCard?: boolean;
-  message: BotGroupTimelineMessage; focusable?: boolean; entering?: boolean;
+  message: BotGroupTimelineMessage; threadActive?: boolean; focusable?: boolean; entering?: boolean;
   block: 'author' | 'continued' | 'system';
   children: ReactNode;
 }) {
   return (
     <div
       data-bot-group-message-id={message.id}
+      data-thread-active={threadActive ? 'true' : undefined}
       tabIndex={focusable ? -1 : undefined}
       className={cn(
         'relative isolate rounded-xl outline-none', firstRow && 'first:mt-0',
+        CHAT_MESSAGE_LOCATE_TRANSITION_CLASS,
         topicCard ? 'mt-5' : block === 'continued' ? (thread ? 'mt-1' : 'mt-0.5') : block === 'author' ? (thread ? 'mt-4' : 'mt-3.5') : 'mt-3',
         entering && 'animate-fade-in motion-reduce:animate-none',
+        !topicCard && threadActive && CHAT_MESSAGE_ACTIVE_THREAD_CLASS,
       )}
     >
       <div data-group-locate-highlight {...{ [SHARE_EXCLUDE_ATTR]: '' }} hidden aria-hidden className="chat-message-locate-overlay pointer-events-none absolute -inset-x-2 -z-10 rounded-xl" />
@@ -525,7 +530,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const thread = props.presentation === 'thread';
   const topicCard = props.topicMode === true && !thread && message.kind === 'message' && !message.threadShare;
   const continued = topicCard ? false : props.continued && !attribution;
-  const rowProps = { message, firstRow: props.firstRow, thread, topicCard, focusable: props.focusable, entering: props.entering };
+  const rowProps = { message, firstRow: props.firstRow, thread, topicCard, threadActive: props.threadActive, focusable: props.focusable, entering: props.entering };
 
   if (message.kind === 'round-end') {
     return (
@@ -567,6 +572,16 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             code={message.runtimeFailureCode}
             reason={message.runtimeFailureReason}
             diagnostic={message.runtimeFailureDiagnostic}
+          />
+        </Row>
+      );
+    }
+    if (message.chatModeChange) {
+      return (
+        <Row {...rowProps} block="system">
+          <BotGroupChatModeDivider
+            chatMode={message.chatModeChange.chatMode}
+            actorName={message.chatModeChange.actorName}
           />
         </Row>
       );
@@ -618,7 +633,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     : undefined;
   const share = message.threadShare;
   const threadPreview = !topicCard && !message.pending && props.onOpenThread && (message.replyCount ?? 0) > 0 ? (
-    <BotGroupThreadPreview message={message} members={members}
+    <BotGroupThreadPreview message={message} members={members} active={props.threadActive}
       onOpen={() => props.onOpenThread!(message.id)} />
   ) : null;
   const inlineFailure = !message.pending && !message.deleted && props.runtimeFailures?.length ? (
@@ -928,6 +943,15 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           {t('bots.groupChat.server.edit.edited')}
         </span>
       ) : null}
+      {message.locked && !message.deleted ? (
+        <span
+          data-testid="bot-group-topic-locked-badge"
+          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 leading-none text-[var(--text-secondary)]"
+        >
+          <Lock size={10} strokeWidth={2.2} aria-hidden />
+          <span>{t('bots.groupChat.topicCard.lockedBadge')}</span>
+        </span>
+      ) : null}
       {(thread || topicCard) && self ? readMark : null}
     </>
   );
@@ -955,8 +979,16 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             <div data-reaction-anchor="" className="relative w-full min-w-0">
               {actions}
               <div
-                data-testid="bot-group-topic-card" data-group-locate-part="" ref={mentionTarget}
-                className="w-full min-w-0 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]"
+                data-testid="bot-group-topic-card"
+                data-group-locate-part=""
+                ref={mentionTarget}
+                data-thread-active={props.threadActive ? 'true' : undefined}
+                className={cn(
+                  'w-full min-w-0 overflow-hidden rounded-xl border transition-[background-color,border-color,box-shadow] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] motion-reduce:transition-none',
+                  props.threadActive
+                    ? 'border-[color-mix(in_srgb,var(--focus-ring)_52%,var(--border-default))] bg-[color-mix(in_srgb,var(--surface-elevated)_93%,var(--focus-ring))] ring-1 ring-[color-mix(in_srgb,var(--focus-ring)_18%,transparent)]'
+                    : 'border-[var(--border-default)] bg-[var(--surface-elevated)]',
+                )}
               >
                 <div className="flex min-w-0 flex-col gap-2 px-4 pt-3.5 pb-3.5 sm:px-5 sm:pt-4 sm:pb-4">
                   {message.process && message.process.groupId === props.reactionGroupId ? (
@@ -1008,6 +1040,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                   <BotGroupTopicCardFooter
                     message={message}
                     members={members}
+                    active={props.threadActive}
                     onOpen={() => props.onOpenThread!(message.id)}
                   />
                 ) : null}
@@ -1135,6 +1168,31 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
 }
 
 export const BotGroupTimelineItem = memo(BotGroupTimelineItemImpl);
+
+export function BotGroupChatModeDivider({
+  chatMode,
+  actorName,
+}: {
+  chatMode: BotGroupChatMode;
+  actorName?: string | null;
+}) {
+  const { t } = useTranslation();
+  const label = actorName
+    ? t(chatMode === 'topic' ? 'bots.groupChat.timeline.chatModeSwitchedToTopicBy' : 'bots.groupChat.timeline.chatModeSwitchedToStandardBy', { name: actorName })
+    : t(chatMode === 'topic' ? 'bots.groupChat.timeline.chatModeSwitchedToTopic' : 'bots.groupChat.timeline.chatModeSwitchedToStandard');
+  return (
+    <div
+      role="separator"
+      data-testid="bot-group-chat-mode-divider"
+      data-chat-mode={chatMode}
+      className="my-3 flex select-none items-center gap-3 text-12 leading-[1.5] text-[var(--text-tertiary)]"
+    >
+      <span aria-hidden className="h-px flex-1 bg-[var(--border-default)]" />
+      <span className="shrink-0 px-1 text-center">{label}</span>
+      <span aria-hidden className="h-px flex-1 bg-[var(--border-default)]" />
+    </div>
+  );
+}
 
 function BotGroupOutboxStatus({ entry, readOnly, align = 'end' }: { entry: BotGroupOutboxEntry; readOnly?: boolean; align?: 'start' | 'end' }) {
   const { t } = useTranslation();

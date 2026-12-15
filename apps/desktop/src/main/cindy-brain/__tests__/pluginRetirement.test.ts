@@ -1,4 +1,4 @@
-import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { createGhostProductionCallbacks, hostCardDelivery } from './ghostProductionCallbacksFixture.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import { GhostConfirmDialogBridge } from '../ghostConfirmDialogBridge.js';
@@ -87,6 +87,7 @@ describe('instance retirement', () => {
       taskPlugins: { dropGhost() {} }, network: { disposeGhost() {} },
       browserExtensions: { reconcile() {} }, reconcilePluginHarnesses() {},
       library: { disposeGhost: async () => {} }, sandbox: { revokeStale: async () => {} },
+      cardDelivery: hostCardDelivery(),
     });
     const old = fixture.retirement.begin('anonymous'); old.release();
     await fixture.stopInstallation('anonymous');

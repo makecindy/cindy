@@ -120,6 +120,11 @@ export function createImRegionalWechat(ports: Ports) {
         assertCurrent: writable, assertDelivery: delivery }),
     };
     const instanceScope = captureDomesticImOwnership(authority, 'host', 'wechat', 'personal');
+    companion = () => {
+      if (phase !== 'ready' || !source) closed();
+      writable();
+      return { scope: instanceScope, im: { updateCompanionBinding: source.runtime.updateCompanionBinding.bind(source.runtime) } };
+    };
     const account = { owner, ownerRoot: root, signal: lease.signal, assertRetained: delivery,
       assertWritable: writable, holdGeneration: () => ports.holdGeneration() };
     notification = createImRegionalNotification({
@@ -282,7 +287,9 @@ export function createImRegionalWechat(ports: Ports) {
     const current = source;
     return track(requests.run(request, () => current.invoke(channel, args, undefined, request)));
   }
+  let companion: import('./imTeammateTransportBridge.js').ImTeammateTransportPorts['wechat'] = closed;
   return {
+    wechat: () => companion(),
     start(lease: Grant, checkStartup: () => void) {
       if (phase !== 'cold') closed();
       phase = 'starting';
