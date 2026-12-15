@@ -5303,6 +5303,22 @@ export default async function cindyBridge(piApi: any) {
   const rejectedToolCallIds = new Set<string>();
   const rejectedToolCallHashes = new Map<string, Set<string>>();
   const toolCallStatuses = new Map<string, boolean[]>();
+  let rejectionResolvedByConversation = false;
+  const substantiveUserEntry = (message: any): boolean => {
+    if (message?.role !== 'user') return false;
+    if (typeof message.content === 'string') return message.content.trim().length > 0;
+    if (!Array.isArray(message.content)) return false;
+    return message.content.some((block: any) => block?.type === 'image'
+      || (block?.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0));
+  };
+  const substantiveAssistantEntry = (message: any): boolean => {
+    if (message?.role !== 'assistant') return false;
+    if (typeof message.content === 'string') return message.content.trim().length > 0;
+    if (!Array.isArray(message.content)) return false;
+    return message.content.some((block: any) =>
+      (block?.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0)
+      || block?.type === 'thinking' || block?.type === 'toolCall');
+  };
   const rejectedToolCallText = (content: any): string => (Array.isArray(content) ? content : [])
     .filter((block: any) => block && block.type === 'text' && typeof block.text === 'string')
     .map((block: any) => block.text)
@@ -5427,6 +5443,7 @@ export default async function cindyBridge(piApi: any) {
     if (typeof id !== 'string' || !id) return;
     rejectedToolCallIds.add(id);
     rememberToolCallHash(rejectedToolCallHashes, id, detail);
+    rejectionResolvedByConversation = false;
   };
   const replayRejectedToolCalls = (ctx: any): void => {
     let entries: any;
@@ -5443,6 +5460,22 @@ export default async function cindyBridge(piApi: any) {
       rememberToolCallOutcome(message.toolCallId, rejected);
       if (rejected) rememberRejectedToolCall(message.toolCallId, text);
     }
+    rejectionResolvedByConversation = false;
+    let lastRejectedIndex = -1;
+    entries.forEach((entry: any, index: number) => {
+      const message = entry?.message;
+      if (entry?.type !== 'message' || message?.role !== 'toolResult') return;
+      const text = rejectedToolCallText(message.content);
+      if (message.isError === true && isValidatorRejectionText(text, message.toolName)) lastRejectedIndex = index;
+    });
+    for (let i = lastRejectedIndex + 1; i < entries.length; i++) {
+      const message = entries[i]?.message;
+      if (entries[i]?.type !== 'message' || !message) continue;
+      if (substantiveUserEntry(message) || substantiveAssistantEntry(message)) {
+        rejectionResolvedByConversation = true;
+        return;
+      }
+    }
   };
 
   function dropRejectedToolCalls(
@@ -5451,6 +5484,7 @@ export default async function cindyBridge(piApi: any) {
     joinTextBlocks: (content: any) => string,
     rejectedHashes?: Map<string, Set<string>>,
     statuses?: Map<string, boolean[]>,
+    resolution?: { resolved?: boolean },
   ): any {
     if (!rejectedIds || !rejectedIds.size || !payload || typeof payload !== 'object') return payload;
     const key = Array.isArray(payload.messages) ? 'messages'
@@ -5707,95 +5741,6 @@ export default async function cindyBridge(piApi: any) {
     }
     if (!removals.size) return payload;
     const topLevel = removals.get(payload[key]);
-    const keptEntries = (array: any[]): any[] => {
-      const removed = removals.get(array);
-      return removed ? array.filter((_, i) => !removed.has(i)) : array;
-    };
-    const hasKeptContent = (message: any): boolean => {
-      if (!message || typeof message !== 'object') return true;
-      let sawArray = false;
-      for (const field of ['parts', 'content', 'tool_calls'] as const) {
-        const array = message[field];
-        if (!Array.isArray(array)) continue;
-        sawArray = true;
-        if (keptEntries(array).length) return true;
-      }
-      if (typeof message.content === 'string' && message.content.trim().length > 0) return true;
-      return sawArray ? false : true;
-    };
-    const onlyToolResults = (message: any): boolean => {
-      if (!Array.isArray(message.content)) return false;
-      const kept = keptEntries(message.content);
-      return kept.length > 0 && kept.every((block: any) => block?.type === 'tool_result');
-    };
-    const onlyGoogleResults = (message: any): boolean => {
-      if (!Array.isArray(message.parts)) return false;
-      const kept = keptEntries(message.parts);
-      return kept.length > 0 && kept.every((part: any) => part?.functionResponse);
-    };
-    const googleToolImageEntry = (message: any): boolean => {
-      if (message?.role !== 'user' || !Array.isArray(message.parts)) return false;
-      const kept = keptEntries(message.parts);
-      if (!kept.length) return false;
-      const marked = kept.some((part: any) =>
-        typeof part?.text === 'string' && part.text.startsWith('Tool result image:'));
-      if (!marked) return false;
-      return kept.every((part: any) =>
-        part?.functionResponse || part?.inlineData || part?.fileData
-        || (typeof part?.text === 'string' && part.text.startsWith('Tool result image:')));
-    };
-    const toolImageUserMessage = (message: any): boolean => {
-      if (message?.role !== 'user' || !Array.isArray(message.content)) return false;
-      const marked = message.content.some((block: any) =>
-        block?.type === 'text' && typeof block.text === 'string'
-        && block.text.startsWith('Attached image(s) from tool result:'));
-      if (!marked) return false;
-      return message.content.every((block: any) =>
-        block?.type === 'image_url' || block?.type === 'image'
-        || (block?.type === 'text' && typeof block.text === 'string'
-          && block.text.startsWith('Attached image(s) from tool result:')));
-    };
-    const hasResolvingUserContentInEntry = (index: number): boolean => {
-      if (topLevel?.has(index)) return false;
-      const message = payload[key][index];
-      if (!message || typeof message !== 'object') return false;
-      if (key === 'contents') {
-        if (message.role !== 'user' || !Array.isArray(message.parts)) return false;
-        return keptEntries(message.parts).some((part: any) => !part?.functionResponse
-          && ((typeof part?.text === 'string' && part.text.trim().length > 0)
-            || part?.inlineData || part?.fileData));
-      }
-      if (key === 'messages') {
-        if (message.role !== 'user') return false;
-        if (typeof message.content === 'string') return message.content.trim().length > 0;
-        if (!Array.isArray(message.content)) return false;
-        return keptEntries(message.content).some((block: any) => block?.type !== 'tool_result');
-      }
-      return false;
-    };
-    const hasResolvingContentAfter = (index: number): boolean => {
-      if (hasResolvingUserContentInEntry(index)) return true;
-      for (let j = index + 1; j < payload[key].length; j++) {
-        if (topLevel?.has(j)) continue;
-        const message = payload[key][j];
-        if (!message || typeof message !== 'object') return true;
-        if (!hasKeptContent(message)) continue;
-        if (key === 'input') {
-          if (message.type === 'function_call_output' || message.type === 'custom_tool_call_output') continue;
-          return true;
-        }
-        if (key === 'contents') {
-          if (message.role === 'user' && onlyGoogleResults(message)) continue;
-          if (message.role === 'user' && googleToolImageEntry(message)) continue;
-          return true;
-        }
-        if (message.role === 'tool') continue;
-        if (message.role === 'user' && onlyToolResults(message)) continue;
-        if (message.role === 'user' && toolImageUserMessage(message)) continue;
-        return true;
-      }
-      return false;
-    };
     const latestBatch = [...recoveryBatches.values()].reduce<{
       notes: Set<string>; firstCall: number; lastRemoval: number;
     } | undefined>((latest, batch) => {
@@ -5804,7 +5749,7 @@ export default async function cindyBridge(piApi: any) {
       return batch.lastRemoval > latest.lastRemoval ? batch : latest;
     }, undefined);
     const recoveryNotes = new Set<string>();
-    if (latestBatch && !hasResolvingContentAfter(latestBatch.lastRemoval)) {
+    if (latestBatch && !resolution?.resolved) {
       for (const note of latestBatch.notes) recoveryNotes.add(note);
     }
     const rebuild = (array: any[]): any[] => {
@@ -5936,7 +5881,7 @@ export default async function cindyBridge(piApi: any) {
       }
     }
     next = dropRejectedToolCalls(next, rejectedToolCallIds, rejectedToolCallText,
-      rejectedToolCallHashes, toolCallStatuses);
+      rejectedToolCallHashes, toolCallStatuses, { resolved: rejectionResolvedByConversation });
     next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
     // A one-way native notification adds no host round trip. This is the payload
@@ -5966,6 +5911,13 @@ export default async function cindyBridge(piApi: any) {
     const rejected = evt.isError === true && isValidatorRejectionText(text, evt.toolName);
     rememberToolCallOutcome(evt.toolCallId, rejected);
     if (rejected) rememberRejectedToolCall(evt.toolCallId, text);
+  });
+  pi.on('message_end', (event: any) => {
+    const message = event?.message;
+    if (!message) return;
+    if (substantiveUserEntry(message) || substantiveAssistantEntry(message)) {
+      rejectionResolvedByConversation = true;
+    }
   });
   pi.on('session_start', (_event: any, ctx: any) => replayRejectedToolCalls(ctx));
   let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
