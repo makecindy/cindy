@@ -17,7 +17,7 @@ export default {
     'src/renderer/features/provider-share/useProviderShareAgentDevices': { partial: 'export const useProviderShareAgentDevices = () => window.overviewFixture.shareName;' },
   },
   cases: {
-    'remote-credits': { about: 'Read-only credits on same-account remote sources and separately identified accounts', data: { remoteCredits: true }, viewport: { width: 1080, height: 860 } },
+    'remote-credits': { about: 'Credits opt-in for a single same-account remote source and balances on its accounts', data: { remoteCredits: true }, viewport: { width: 1080, height: 860 } },
     'exhausted-openai': { about: 'OpenAI subscription with an exhausted generic quota window', data: { sourceStatus: true, exhausted: true, codex: true }, viewport: { width: 1024, height: 1080 } },
     'exhausted-openai-credits': { about: 'OpenAI subscription with a spent weekly window that keeps running on its credits balance', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 1024, height: 1080 } },
     'credits-enabled-narrow': { about: 'An opted-in account on a narrow routing map', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 560, height: 1080 } },
@@ -69,7 +69,15 @@ export default {
         assert.match(await singleRow.textContent(), /\d{2}:\d{2}.* · /);
         assert.equal(await singleRow.locator('[data-source-quota-percent]').count(), 0);
       }
-      assert.equal(await page.getByRole('checkbox', { name: await ui.t('modelGroups.settings.allowCredits') }).count(), 0);
+      const label = await ui.t('modelGroups.settings.allowCredits');
+      const optIn = singleRow.getByRole('checkbox', { name: label });
+      assert.equal(await poolRow.getByRole('checkbox', { name: label }).count(), 0);
+      if (ui.role !== 'before') {
+        await optIn.waitFor();
+        assert.equal(await optIn.isChecked(), false);
+        await optIn.click();
+        await singleRow.getByRole('checkbox', { name: label, checked: true }).waitFor();
+      }
       const reads = await page.evaluate(() => window.overviewFixture.calls.remoteReads);
       assert.deepEqual([...new Set(reads)].sort(), ['credits-pool:openai', 'credits-single:openai']);
       await ui.capture('remote-settings');
