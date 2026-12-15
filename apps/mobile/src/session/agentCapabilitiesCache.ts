@@ -40,10 +40,16 @@ function canUseColdStartCapabilities(): boolean {
   return true;
 }
 
-export function fetchAgentCapabilities(
+export function isAgentCapabilitiesSupersededError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return message === 'Capabilities read superseded' || message === 'Catalog refresh superseded';
+}
+
+function fetchAgentCapabilitiesInternal(
   deviceId: string,
   agentKind: string,
   fetcher: () => Promise<unknown>,
+  retriedSuperseded: boolean,
 ): Promise<unknown> {
   const key = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
   const generation = getAgentCapabilitiesGeneration(deviceId);
@@ -52,22 +58,32 @@ export function fetchAgentCapabilities(
   deviceGen.set(deviceId, generation);
   const pending = inflight.get(key);
   if (pending) {
-    if (pending.generation === generation) return pending.promise;
+    if (pending.generation === generation) {
+      if (retriedSuperseded) return pending.promise;
+      return pending.promise.catch((error: unknown) => {
+        if (isAgentCapabilitiesSupersededError(error) && isAgentCapabilitiesGenerationCurrent(deviceId, generation)) {
+          return fetchAgentCapabilitiesInternal(deviceId, agentKind, fetcher, true);
+        }
+        throw error;
+      });
+    }
     return pending.promise.catch(() => undefined).then(() => {
       if (
         !isAgentCapabilitiesGenerationCurrent(deviceId, generation)
         || !isMobileAuthOwnerCurrent(owner)
         || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration
       ) throw new Error('Capabilities read superseded');
-      return fetchAgentCapabilities(deviceId, agentKind, fetcher);
+      return fetchAgentCapabilitiesInternal(deviceId, agentKind, fetcher, retriedSuperseded);
     });
   }
   expiry.retain(key);
   const requestedAt = { wall: Date.now(), mono: performance.now() };
   const promise = Promise.resolve().then(fetcher).then((raw) => {
+    if (inflight.get(key)?.promise === promise) inflight.delete(key);
     if (raw && typeof raw === 'object') requestTimes.set(raw, requestedAt);
     return raw;
   }, (error: unknown) => {
+    if (inflight.get(key)?.promise === promise) inflight.delete(key);
     if (
       isAgentCapabilitiesGenerationCurrent(deviceId, generation)
       && isMobileAuthOwnerCurrent(owner)
@@ -87,36 +103,12 @@ export function fetchAgentCapabilities(
   return promise;
 }
 
-export async function loadAgentCapabilitiesSWR(
+export function fetchAgentCapabilities(
   deviceId: string,
   agentKind: string,
   fetcher: () => Promise<unknown>,
-  normalize: (raw: unknown) => MobileAgentCapabilities | null,
-): Promise<MobileAgentCapabilities> {
-  const cacheKey = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
-  const cached = getCachedAgentCapabilities(cacheKey);
-  if (cached && isAgentCapabilitiesFresh(cacheKey)) {
-    return cached;
-  }
-  const generation = getAgentCapabilitiesGeneration(deviceId);
-  const owner = getMobileAuthOwner();
-  const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
-  const refresh = fetchAgentCapabilities(deviceId, agentKind, fetcher).then((raw) => {
-    const result = normalize(raw);
-    if (!result) throw new Error('Capabilities unavailable');
-    if (
-      isMobileAuthOwnerCurrent(owner)
-      && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
-    ) {
-      commitAgentCapabilities(deviceId, agentKind, generation, result, raw);
-    }
-    return result;
-  });
-  if (cached) {
-    void refresh.catch(() => undefined);
-    return cached;
-  }
-  return refresh;
+): Promise<unknown> {
+  return fetchAgentCapabilitiesInternal(deviceId, agentKind, fetcher, false);
 }
 
 export function buildAgentCapabilitiesCacheKey(deviceId: string, agentKind: string): string {

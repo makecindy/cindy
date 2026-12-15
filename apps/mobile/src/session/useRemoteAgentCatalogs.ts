@@ -7,6 +7,7 @@ import {
   type ProviderPickerModel,
 } from '@cindy/device-link';
 
+import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 import { useAuth } from '@/auth/AuthContext';
 import {
   getMobileAuthOwner,
@@ -466,7 +467,10 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
     const capturedOwner = getMobileAuthOwner();
     const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
     const capturedRosterKey = rosterCacheKey(accountGeneration);
-    void readDeviceList()
+    void withTransientRemoteRetry(() => readDeviceList(), {
+      maxAttempts: 3,
+      shouldRetry: () => !cancelled,
+    })
       .then((response) => {
         if (
           cancelled
@@ -569,11 +573,17 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
             });
             const read = () => transport.listProviders();
             try {
-              await openLink(device.deviceId);
+              await withTransientRemoteRetry(async () => {
+                if (openLink) await openLink(device.deviceId);
+                if (cancelled) return;
+                await (cached
+                  ? fetchDeviceProvidersFresh(device.deviceId, read)
+                  : fetchDeviceProviders(device.deviceId, read));
+              }, {
+                maxAttempts: 3,
+                shouldRetry: () => !cancelled && !unresponsiveDevicesStore.has(device.deviceId),
+              });
               if (cancelled) return;
-              await (cached
-                ? fetchDeviceProvidersFresh(device.deviceId, read)
-                : fetchDeviceProviders(device.deviceId, read));
               recordRemoteRefresh(
                 remoteRefreshKey(accountGeneration, connectionEpoch, device.deviceId),
                 Date.now(),

@@ -16,6 +16,7 @@ import {
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { createLogger } from '@/lib/logger';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { pluginEngineModelName } from '@/lib/pluginEngineSelection';
@@ -476,7 +477,11 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
         })
         .catch((error: unknown) => {
           if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration) return;
-          if (isModelCatalogNotConnectedError(error) || isModelCatalogOfflineError(error)) {
+          if (
+            isModelCatalogNotConnectedError(error)
+            || isModelCatalogOfflineError(error)
+            || isTemporaryCatalogFailure(error instanceof Error ? error.message : String(error))
+          ) {
             pendingTransportRecovery = true;
           }
           const wasSettled = current !== null || unsupported || lastFailedAt > 0;
@@ -842,7 +847,11 @@ export function useDevicesPluginEngines(deviceIds: readonly string[], mode: bool
       const last = pickerReadAt.get(source.catalogue);
       if (last !== undefined && now - last < DEVICE_PLUGIN_ENGINES_REREAD_MS) continue;
       pickerReadAt.set(source.catalogue, now);
-      void source.catalogue.read();
+      void source.catalogue.read().then(() => {
+        if (source.catalogue.snapshot() === null && pickerReadAt.get(source.catalogue) === now) {
+          pickerReadAt.delete(source.catalogue);
+        }
+      });
     }
   }, [sources]);
   const subscribe = useCallback((listener: () => void) => {

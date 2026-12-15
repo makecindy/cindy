@@ -26,7 +26,7 @@ import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop } from './profileHandoverLauncher.js';
 import { recoveryMessage, resolveRestart } from './profileHandoverRecovery.js';
 import { linuxDesktopLaunchPaths, linuxDesktopTarget, type LinuxPaths } from './linuxCutoverBinding.js';
-import { launchDesktop } from './desktopStartupLifecycle.js';
+import { launchDesktop, showStartupErrorBox } from './desktopStartupLifecycle.js';
 import { createMainI18n } from './i18n.js';
 import { desktopRuntimeKind } from './hostDelegationEnv.js';
 import { ensureSystemBinPathForMachineId } from './deviceId.js';
@@ -152,7 +152,7 @@ async function startDesktop(): Promise<void> {
   } catch (error) {
     if (!(error instanceof AdmissionError)) throw error;
     const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
-    dialog.showErrorBox('Cindy', recoveryMessage(await resolveRestart(error, linuxPaths), t));
+    await showStartupErrorBox(app, dialog, recoveryMessage(await resolveRestart(error, linuxPaths), t));
     exit(1);
   }
   const occupied = new Set<string>();

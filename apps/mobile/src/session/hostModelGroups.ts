@@ -301,16 +301,18 @@ export function useHostModelGroupsPayload(
   deviceId: string | null | undefined,
   maker: ModelGroupsTransport | null | undefined,
   enabled: boolean,
+  connectionEpoch?: number,
 ): HostModelGroupsPayload | null {
-  return useHostModelGroupsState(deviceId, maker, enabled).payload;
+  return useHostModelGroupsState(deviceId, maker, enabled, connectionEpoch).payload;
 }
 
 export function useHostModelGroups(
   deviceId: string | null | undefined,
   maker: ModelGroupsTransport | null | undefined,
   enabled: boolean,
+  connectionEpoch?: number,
 ): HostModelGroup[] | null {
-  return useHostModelGroupsPayload(deviceId, maker, enabled)?.groups ?? null;
+  return useHostModelGroupsPayload(deviceId, maker, enabled, connectionEpoch)?.groups ?? null;
 }
 
 export function cachedHostModelGroupsPayload(deviceId: string): HostModelGroupsPayload | null {

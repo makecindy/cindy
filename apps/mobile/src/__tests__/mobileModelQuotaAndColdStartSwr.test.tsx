@@ -113,11 +113,12 @@ import {
   getAgentCapabilitiesGeneration,
   getCachedAgentCapabilities,
   isAgentCapabilitiesFresh,
-  loadAgentCapabilitiesSWR,
   markAgentCapabilitiesStaleForDevice,
   resetAgentCapabilitiesCache,
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
+import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
+import { loadMobileAgentCapabilities } from '@/session/loadMobileAgentCapabilities';
 import {
   cachedHostModelGroupsPayload,
   clearHostModelGroupsCache,
@@ -790,45 +791,23 @@ describe('cold-start disk persistence and account/relay isolation', () => {
   });
 });
 
-describe('loadAgentCapabilitiesSWR & auth/relay reset', () => {
-  it('returns stale capabilities immediately while refreshing in background and resets on account + relay switch', async () => {
-    setMobileAuthOwner('acct-caps', 'global');
-    const makeCaps = (id: string) => ({
-      availableModels: [{
-        id,
-        label: id,
-        efforts: ['high'],
-        effortDisplayNames: {},
-        defaultEffort: 'high' as const,
-        supportsFastMode: true,
-      }],
-      effortLevels: [{ id: 'high', label: 'High' }],
-      permissionModes: [{ id: 'ask', label: 'Ask' }],
-      hasFastMode: true,
-      planModeSupported: true,
-    });
+describe('loadMobileAgentCapabilities isolation & auth/relay reset', () => {
+  const rawCaps = (id: string) => ({ availableModels: [{ id, label: id }], hasFastMode: true });
 
+  it('awaits a fresh read once the snapshot is stale, notifies subscribers and resets on account + relay switch', async () => {
+    setMobileAuthOwner('acct-caps', 'global');
     const key = buildAgentCapabilitiesCacheKey('mac-1', 'codex');
-    commitAgentCapabilities('mac-1', 'codex', getAgentCapabilitiesGeneration('mac-1'), makeCaps('gpt-5-old'));
+    commitAgentCapabilities('mac-1', 'codex', getAgentCapabilitiesGeneration('mac-1'), normalizeMobileAgentCapabilities(rawCaps('gpt-5-old'))!);
     markAgentCapabilitiesStaleForDevice('mac-1');
     expect(isAgentCapabilitiesFresh(key)).toBe(false);
 
     const listener = vi.fn();
     const off = subscribeAgentCapabilities('mac-1', 'codex', listener);
-    let resolveFresh!: (raw: unknown) => void;
-    const fetcher = vi.fn(() => new Promise((resolve) => { resolveFresh = resolve; }));
+    const getCapabilities = vi.fn(async () => rawCaps('gpt-5-fresh'));
 
-    const immediate = await loadAgentCapabilitiesSWR(
-      'mac-1',
-      'codex',
-      fetcher,
-      (raw) => raw as ReturnType<typeof makeCaps>,
-    );
-    expect(immediate.availableModels[0]?.id).toBe('gpt-5-old');
-    expect(fetcher).toHaveBeenCalledTimes(1);
-
-    resolveFresh(makeCaps('gpt-5-fresh'));
-    for (let i = 0; i < 6; i++) await Promise.resolve();
+    const result = await loadMobileAgentCapabilities({ deviceId: 'mac-1', agentKind: 'codex', getCapabilities });
+    expect(result.availableModels[0]?.id).toBe('gpt-5-fresh');
+    expect(getCapabilities).toHaveBeenCalledTimes(1);
     expect(listener).toHaveBeenCalledWith(expect.objectContaining({
       availableModels: [expect.objectContaining({ id: 'gpt-5-fresh' })],
     }));
@@ -837,11 +816,45 @@ describe('loadAgentCapabilitiesSWR & auth/relay reset', () => {
     setActiveSelfHostedRelay(RELAY_A);
     expect(getCachedAgentCapabilities(key)).toBeNull();
 
-    commitAgentCapabilities('mac-1', 'codex', getAgentCapabilitiesGeneration('mac-1'), makeCaps('relay-a-model'));
+    commitAgentCapabilities('mac-1', 'codex', getAgentCapabilitiesGeneration('mac-1'), normalizeMobileAgentCapabilities(rawCaps('relay-a-model'))!);
     expect(getCachedAgentCapabilities(key)?.availableModels[0]?.id).toBe('relay-a-model');
 
     setMobileAuthOwner('acct-other', 'global');
     expect(getCachedAgentCapabilities(key)).toBeNull();
     off();
+  });
+
+  it('returns but does not cache a read that finishes after the account switched', async () => {
+    setMobileAuthOwner('acct-caps', 'global');
+    const key = buildAgentCapabilitiesCacheKey('mac-1', 'codex');
+    let resolveRead!: (raw: unknown) => void;
+    const pending = loadMobileAgentCapabilities({
+      deviceId: 'mac-1',
+      agentKind: 'codex',
+      getCapabilities: () => new Promise((resolve) => { resolveRead = resolve; }),
+    });
+    await Promise.resolve();
+    setMobileAuthOwner('acct-other', 'global');
+    resolveRead(rawCaps('previous-account-model'));
+    const result = await pending;
+    expect(result.availableModels[0]?.id).toBe('previous-account-model');
+    expect(getCachedAgentCapabilities(key)).toBeNull();
+  });
+
+  it('returns but does not cache a read that finishes after the self-hosted relay changed', async () => {
+    setMobileAuthOwner('acct-caps', 'global');
+    const key = buildAgentCapabilitiesCacheKey('mac-1', 'codex');
+    let resolveRead!: (raw: unknown) => void;
+    const pending = loadMobileAgentCapabilities({
+      deviceId: 'mac-1',
+      agentKind: 'codex',
+      getCapabilities: () => new Promise((resolve) => { resolveRead = resolve; }),
+    });
+    await Promise.resolve();
+    setActiveSelfHostedRelay(RELAY_A);
+    resolveRead(rawCaps('official-route-model'));
+    const result = await pending;
+    expect(result.availableModels[0]?.id).toBe('official-route-model');
+    expect(getCachedAgentCapabilities(key)).toBeNull();
   });
 });

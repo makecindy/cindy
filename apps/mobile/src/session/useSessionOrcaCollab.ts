@@ -63,9 +63,9 @@ import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
 import {
   buildAgentCapabilitiesCacheKey,
   getCachedAgentCapabilities,
-  loadAgentCapabilitiesSWR,
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
+import { loadMobileAgentCapabilities } from '@/session/loadMobileAgentCapabilities';
 import {
   defaultOrcaWorkerCreationPrefs,
   hasLoadedOrcaWorkerCreationPrefs,
@@ -583,15 +583,11 @@ export function useOrcaWorkerForm(params: {
         ? { ...current, model: convergeOrcaWorkerModel(current.model, capabilities) }
         : current));
     };
-    const read = targetDeviceId
-      ? loadAgentCapabilitiesSWR(
-          targetDeviceId,
-          agent,
-          () => source.getCapabilities(agent),
-          normalizeMobileAgentCapabilities,
-        )
-      : source.getCapabilities(agent).then((raw) => normalizeMobileAgentCapabilities(raw));
-    read
+    loadMobileAgentCapabilities({
+      deviceId: targetDeviceId,
+      agentKind: agent,
+      getCapabilities: () => source.getCapabilities(agent),
+    })
       .then((capabilities) => applyCapabilities(capabilities))
       .catch(() => undefined);
   }, []);
