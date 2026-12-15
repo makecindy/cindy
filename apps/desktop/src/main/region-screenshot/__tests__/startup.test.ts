@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   shortcut: null as (() => void) | null,
+  startCompose: null as Parameters<typeof import('../compose').registerScreenshotComposeIpc>[0] | null,
   capture: vi.fn(),
   nativeCapture: vi.fn(),
   displays: vi.fn(),
@@ -54,9 +55,14 @@ vi.mock('../../computer-permission-guide/request', () => ({
 }));
 vi.mock('../compose', () => ({
   handOffScreenshotToTask: vi.fn(),
-  registerScreenshotComposeIpc: vi.fn(),
+  registerScreenshotComposeIpc: (start: Parameters<typeof import('../compose').registerScreenshotComposeIpc>[0]) => {
+    mocks.startCompose = start;
+  },
 }));
 vi.mock('../pins', () => ({ closeAllPins: vi.fn(), openPin: vi.fn(), registerPinIpc: vi.fn() }));
+vi.mock('../editor', () => ({ ScreenshotEditor: class { registerIpc() {} dispose() {} } }));
+vi.mock('../recordingPreview', () => ({ RecordingPreview: class { registerIpc() {} dispose() {} } }));
+vi.mock('../recordingAudio', () => ({ registerRecordingAudioIpc: vi.fn() }));
 vi.mock('../save', () => ({ saveScreenshotImage: vi.fn() }));
 vi.mock('../overlays', () => ({
   OverlayPool: class {
@@ -111,6 +117,30 @@ describe('screenshot startup cleanup', () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(mocks.start).not.toHaveBeenCalled();
     expect(mocks.capture).not.toHaveBeenCalled();
+  });
+  it.each([true, false])('restores the hidden composer after a capture (opened=%s)', async (opened) => {
+    let visible = true;
+    const main = {
+      isVisible: () => visible,
+      isDestroyed: () => false,
+      hide: vi.fn(() => { visible = false; }),
+      show: vi.fn(() => { visible = true; }),
+    };
+    mocks.capture.mockImplementationOnce(async () => {
+      expect(visible).toBe(false);
+      return opened ? [{ display_id: '1', thumbnail: { isEmpty: () => false } }] : [];
+    });
+    expect(mocks.startCompose!({ draftKey: 'task-a' }, main as unknown as import('electron').BrowserWindow)).toBe(true);
+    expect(visible).toBe(false);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(mocks.capture).toHaveBeenCalledOnce();
+    if (opened) {
+      expect(visible).toBe(false);
+      mocks.activeSession!.close();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(main.show).toHaveBeenCalledOnce();
+    expect(visible).toBe(true);
   });
   it('releases the helper when capturing fails', async () => {
     mocks.capture.mockRejectedValueOnce(new Error('capture failed'));

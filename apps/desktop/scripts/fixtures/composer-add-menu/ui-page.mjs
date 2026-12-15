@@ -37,6 +37,7 @@ export default {
       const rows = scroller.getByRole('button');
       assert.equal(await rows.nth(0).textContent(), await ui.t('extraDirs.addFiles'));
       assert.equal(await rows.nth(1).textContent(), await ui.t('regionScreenshot.composerEntry'));
+      assert.equal(await rows.nth(2).textContent(), await ui.t('regionScreenshot.composerHideWindow'));
       assert.ok(await rows.nth(1).locator('svg').isVisible(), 'Screenshot row has an icon');
       await ui.capture('actions');
       return;

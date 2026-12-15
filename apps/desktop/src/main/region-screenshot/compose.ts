@@ -1,4 +1,4 @@
-import { ipcMain, type IpcMainInvokeEvent, type NativeImage } from 'electron';
+import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent, type NativeImage } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState';
 import { getDbClient } from '../localDb/client/current';
@@ -71,12 +71,17 @@ function isMainWindowEvent(event: IpcMainInvokeEvent): boolean {
 }
 
 export function registerScreenshotComposeIpc(
-  start: (target: RegionScreenshotComposeTarget) => boolean,
+  start: (target: RegionScreenshotComposeTarget, windowToHide?: BrowserWindow) => boolean,
 ): void {
   ipcMain.handle(REGION_SCREENSHOT_COMPOSE_CHANNEL.START, (event, raw: unknown) => {
     if (!isMainWindowEvent(event)) return false;
     const target = parseRegionScreenshotComposeTarget(raw);
-    return target ? start(target) : false;
+    if (!target) return false;
+    if (raw && typeof raw === 'object' && 'hideCurrentWindow' in raw && raw.hideCurrentWindow === true) {
+      const main = getDeepLinkMainWindow();
+      return main && !main.isDestroyed() && main.isVisible() ? start(target, main) : false;
+    }
+    return start(target);
   });
   ipcMain.handle(REGION_SCREENSHOT_COMPOSE_CHANNEL.TAKE, (event) => {
     if (!isMainWindowEvent(event)) return null;
