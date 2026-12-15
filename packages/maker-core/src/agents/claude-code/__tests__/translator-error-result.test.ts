@@ -52,13 +52,14 @@ async function drain(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>): Pr
 describe('Claude session sign-in refusal', () => {
   const firstLine = "Nothing was sent: this session can't continue on your current sign-in.";
   const full = firstLine + ' To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session.';
+  const withFork = full.slice(0, -1) + ", or run /fork to continue in a copy. The copy sends this session's earlier messages with your current sign-in.";
   const native = { apiError: 'stored_login_refused', apiErrorParams: { refusal: 'session_owner_profile' } };
   const envelope = (text: string, extra = {}) => ({
     type: 'assistant', error: 'invalid_request', parent_tool_use_id: null,
     message: { content: [{ type: 'text', text }] }, ...extra,
   });
 
-  it.each([envelope(firstLine), envelope(full), envelope('private-account', native)])(
+  it.each([envelope(firstLine), envelope(full), envelope(withFork), envelope('private-account', native)])(
     'settles the original refusal without exposing account details %#', async assistant => {
       const queue = createAsyncQueue<AgentEvent>();
       const ctx = createCtx(new UsageTracker());
@@ -70,12 +71,14 @@ describe('Claude session sign-in refusal', () => {
         message: expect.stringContaining('original account or API key'),
       }]);
       expect(JSON.stringify(events)).not.toContain('private-');
+      expect(JSON.stringify(events)).not.toContain('/fork');
       expect(events.at(-1)?.type).toBe('done');
     },
   );
 
   it.each([
     envelope('messages: field required'), envelope('Quoted: ' + full), envelope(firstLine + ' Another reason.'),
+    envelope(firstLine + " ANTHROPIC_PROFILE or a workload identity sets that sign-in, so a claude.ai login won't take its place."),
     envelope(full, { apiError: 'stored_login_refused' }),
     envelope(full, { ...native, apiErrorParams: { refusal: 'session_owner_moved' } }),
     envelope(full, { ...native, parent_tool_use_id: 'tool-child' }),

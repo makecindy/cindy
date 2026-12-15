@@ -1371,7 +1371,12 @@ function recordRootEmittedText(ctx: TranslateContext, text: string, parentToolUs
 }
 
 const SESSION_LOGIN_REFUSAL = "Nothing was sent: this session can't continue on your current sign-in.";
-const SESSION_LOGIN_GUIDANCE = 'To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session.';
+const SESSION_LOGIN_GUIDANCE = `${SESSION_LOGIN_REFUSAL} To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session`;
+const SESSION_LOGIN_REFUSALS = new Set([
+  SESSION_LOGIN_REFUSAL,
+  `${SESSION_LOGIN_GUIDANCE}.`,
+  `${SESSION_LOGIN_GUIDANCE}, or run /fork to continue in a copy. The copy sends this session's earlier messages with your current sign-in.`,
+]);
 const SESSION_LOGIN_MESSAGE = 'Claude Code cannot resume this session with the current sign-in. Use the original account or API key, or start a new session.';
 
 function isSessionLoginMismatch(
@@ -1384,7 +1389,7 @@ function isSessionLoginMismatch(
     return msg.apiError === 'stored_login_refused' && typeof params === 'object' && params !== null
       && 'refusal' in params && params.refusal === 'session_owner_profile';
   }
-  return text === SESSION_LOGIN_REFUSAL || text === `${SESSION_LOGIN_REFUSAL} ${SESSION_LOGIN_GUIDANCE}`;
+  return SESSION_LOGIN_REFUSALS.has(text);
 }
 
 function handleAssistant(
