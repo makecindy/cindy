@@ -1,11 +1,142 @@
 import { repairMermaidSource } from '@cindy/maker-shared/mermaid-autofix';
 
-import { lightColors } from '@/theme/tokens';
+import { darkColors, lightColors } from '@/theme/tokens';
 import { i18n } from '@/i18n';
 import { getCachedMermaidRuntime } from '@/session/webviewRuntimeAssets';
 export { MOBILE_MERMAID_VERSION } from '@/session/richContentAssets.generated';
 
 const MERMAID_LOCAL_TIMEOUT_MS = 1000;
+const MERMAID_DATABASE_CLASS = 'cindyDatabaseCard';
+const MERMAID_RANK_SPACING = 52;
+const MERMAID_NODE_FONT_SIZE = '15px';
+const MERMAID_BRANCH_FONT_SIZE = '13px';
+
+function parseHexColor(color: string): [number, number, number] | null {
+  const hex = color.trim().replace(/^#/, '');
+  if (hex.length === 3 && /^[0-9a-fA-F]{3}$/.test(hex)) {
+    return [
+      parseInt(hex[0] + hex[0], 16),
+      parseInt(hex[1] + hex[1], 16),
+      parseInt(hex[2] + hex[2], 16),
+    ];
+  }
+  if (hex.length === 6 && /^[0-9a-fA-F]{6}$/.test(hex)) {
+    return [
+      parseInt(hex.slice(0, 2), 16),
+      parseInt(hex.slice(2, 4), 16),
+      parseInt(hex.slice(4, 6), 16),
+    ];
+  }
+  return null;
+}
+
+export function mixMermaidHexColor(fg: string, bg: string, fgWeight: number): string {
+  const a = parseHexColor(fg);
+  const b = parseHexColor(bg);
+  if (!a || !b) return bg;
+  const w = Math.max(0, Math.min(1, fgWeight));
+  const toHex = (n: number) => Math.round(n).toString(16).padStart(2, '0');
+  return `#${toHex(a[0] * w + b[0] * (1 - w))}${toHex(a[1] * w + b[1] * (1 - w))}${toHex(a[2] * w + b[2] * (1 - w))}`;
+}
+
+export function buildMermaidFlowchartCss(colors: {
+  surfaceElevated: string;
+  border: string;
+  textPrimary: string;
+  textSecondary: string;
+  infoAccent: string;
+}): { flowchartCss: string; databaseCss: string } {
+  const nodeFill = mixMermaidHexColor(colors.textPrimary, colors.surfaceElevated, 0.04);
+  const nodeStroke = mixMermaidHexColor(colors.textPrimary, colors.surfaceElevated, 0.24);
+  const decisionFill = mixMermaidHexColor(colors.infoAccent, colors.surfaceElevated, 0.08);
+  const decisionStroke = mixMermaidHexColor(colors.infoAccent, colors.surfaceElevated, 0.50);
+  const linkColor = mixMermaidHexColor(colors.textPrimary, colors.surfaceElevated, 0.52);
+  const databaseFill = mixMermaidHexColor(colors.infoAccent, colors.surfaceElevated, 0.04);
+  const databaseStroke = mixMermaidHexColor(colors.infoAccent, colors.surfaceElevated, 0.30);
+  const databaseIconStroke = mixMermaidHexColor(colors.infoAccent, colors.textPrimary, 0.80);
+
+  const databaseCss = `
+  .node.${MERMAID_DATABASE_CLASS} .label > * > div {
+    box-sizing: border-box;
+    padding-left: 24px;
+  }
+  .node rect.label-container.database {
+    fill: ${databaseFill};
+    stroke: ${databaseStroke};
+  }
+  .node .database-icon path {
+    fill: none;
+    stroke: ${databaseIconStroke};
+    stroke-width: 1.6px;
+    stroke-linejoin: round;
+  }
+`;
+
+  const flowchartCss = `
+  .node .label-container {
+    fill: ${nodeFill};
+    stroke: ${nodeStroke};
+  }
+  .node rect.basic.label-container:not([rx]), .cluster rect {
+    rx: 14px;
+    ry: 14px;
+  }
+  .node .nodeLabel p {
+    text-align: center;
+  }
+  .node .label > :has(> div) {
+    overflow: visible;
+  }
+  .node .label-container.decision {
+    fill: ${decisionFill};
+    stroke: ${decisionStroke};
+    stroke-linejoin: round;
+  }
+  .cluster rect {
+    fill: ${colors.surfaceElevated};
+    stroke: ${colors.border};
+  }
+  .node .label, .cluster-label, .flowchartTitleText {
+    font-weight: 500;
+  }
+  .label text, .label tspan, .label span, .cluster-label span, .cluster-label text, .flowchartTitleText {
+    color: ${colors.textPrimary};
+    fill: ${colors.textPrimary};
+  }
+  .flowchart-link, .marker {
+    stroke: ${linkColor};
+  }
+  .flowchart-link { stroke-linejoin: round; stroke-linecap: round; }
+  .flowchart-link.edge-thickness-normal {
+    stroke-width: 1.5px;
+  }
+  .marker {
+    fill: ${linkColor};
+  }
+  .marker[id$="-pointEnd"] .arrowMarkerPath, .marker[id$="-pointStart"] .arrowMarkerPath {
+    stroke: none;
+  }
+  .edgeLabel, .edgeLabel p, .labelBkg {
+    background-color: transparent;
+  }
+  .edgeLabel .labelBkg:has(.edgeLabel:not(:empty)) {
+    padding: 3px 8px;
+    border-radius: 12px;
+    background-color: ${colors.surfaceElevated};
+    font-size: ${MERMAID_BRANCH_FONT_SIZE};
+    font-weight: 500;
+  }
+  .edgeLabel rect {
+    opacity: 1;
+    fill: ${colors.surfaceElevated};
+  }
+  .edgeLabel span, .edgeLabel text, .edgeLabel tspan {
+    fill: ${colors.textSecondary};
+    color: ${colors.textSecondary};
+  }
+`;
+  return { flowchartCss, databaseCss };
+}
 
 let cachedMermaidSource: string | undefined;
 let serializedMermaidRuntime: string | undefined;
@@ -51,6 +182,9 @@ export function buildMermaidLoaderJs(
 
 export interface MermaidWebViewColors {
   surfaceChip?: string;
+  surfaceElevated?: string;
+  border?: string;
+  infoAccent?: string;
   textPrimary?: string;
   textSecondary?: string;
   textTertiary?: string;
@@ -65,11 +199,24 @@ export function buildMermaidWebViewHtml(
   source: string,
   theme: MermaidWebViewColors = {},
 ): string {
-  const surfaceChip = theme.surfaceChip ?? lightColors.surfaceChip;
-  const textPrimary = theme.textPrimary ?? lightColors.textPrimary;
-  const textSecondary = theme.textSecondary ?? lightColors.textSecondary;
-  const textTertiary = theme.textTertiary ?? lightColors.textTertiary;
+  const palette = theme.dark ? darkColors : lightColors;
+  const surfaceChip = theme.surfaceChip ?? palette.surfaceChip;
+  const surfaceElevated = theme.surfaceElevated ?? palette.surfaceElevated;
+  const border = theme.border ?? palette.border;
+  const infoAccent = theme.infoAccent ?? palette.permAutoAccent;
+  const textPrimary = theme.textPrimary ?? palette.textPrimary;
+  const textSecondary = theme.textSecondary ?? palette.textSecondary;
+  const textTertiary = theme.textTertiary ?? palette.textTertiary;
   const mermaidTheme = theme.dark ? 'dark' : 'default';
+  const { flowchartCss, databaseCss } = buildMermaidFlowchartCss({
+    surfaceElevated,
+    border,
+    textPrimary,
+    textSecondary,
+    infoAccent,
+  });
+  const serializedFlowchartCss = serializeForScript(flowchartCss);
+  const serializedDatabaseCss = serializeForScript(databaseCss);
   const viewportContent = theme.zoomable
     ? 'width=device-width, initial-scale=1, maximum-scale=5'
     : 'width=device-width, initial-scale=1, maximum-scale=1';
@@ -169,11 +316,239 @@ export function buildMermaidWebViewHtml(
       });
     }
 
-    async function renderMermaid() {
-      const trimmed = source.trim();
-      if (!trimmed || !window.mermaid) return;
-      window.mermaid.initialize({
+    const FLOWCHART_CSS = ${serializedFlowchartCss};
+    const DATABASE_CSS = ${serializedDatabaseCss};
+    const DATABASE_CLASS = '${MERMAID_DATABASE_CLASS}';
+    const RANK_SPACING = ${MERMAID_RANK_SPACING};
+
+    function shouldStyleFlowchart(parsed) {
+      if (!parsed || !parsed.diagramType) return false;
+      var cfg = parsed.config || {};
+      return (
+        (parsed.diagramType === 'flowchart-v2' ||
+          parsed.diagramType === 'flowchart' ||
+          parsed.diagramType === 'flowchart-elk') &&
+        !cfg.theme &&
+        !cfg.themeVariables &&
+        !cfg.themeCSS &&
+        !cfg.look
+      );
+    }
+
+    async function databaseLayout(mermaid, diagramSource) {
+      if (
+        (!diagramSource.includes('[(') && !diagramSource.includes('@{')) ||
+        diagramSource.includes(DATABASE_CLASS)
+      ) {
+        return diagramSource;
+      }
+      var diagram = await mermaid.mermaidAPI.getDiagramFromText(diagramSource);
+      var vertices = diagram && diagram.db && diagram.db.getVertices ? diagram.db.getVertices() : null;
+      if (!vertices) return diagramSource;
+      var dbTypes = { cylinder: true, cyl: true, db: true, database: true };
+      var idPattern = /^[\\p{L}\\p{N}\\p{M}_.-]+$/u;
+      var ids = [];
+      vertices.forEach(function (vertex) {
+        if (
+          vertex &&
+          vertex.type &&
+          dbTypes[vertex.type] &&
+          !vertex.icon &&
+          !vertex.img &&
+          typeof vertex.id === 'string' &&
+          idPattern.test(vertex.id)
+        ) {
+          ids.push(vertex.id);
+        }
+      });
+      if (!ids.length) return diagramSource;
+      var lines = [diagramSource];
+      for (var i = 0; i < ids.length; i++) {
+        lines.push(ids[i] + '@{ shape: rect }');
+      }
+      lines.push('class ' + ids.join(',') + ' ' + DATABASE_CLASS);
+      var layout = lines.join('\\n');
+      var apiCfg = mermaid.mermaidAPI.getConfig ? mermaid.mermaidAPI.getConfig() : null;
+      var maxTextSize = (apiCfg && apiCfg.maxTextSize) || 50000;
+      return layout.length <= maxTextSize ? layout : diagramSource;
+    }
+
+    function roundBasicRects(fragment) {
+      var rects = fragment.querySelectorAll('.node rect.basic.label-container:not([rx]), .cluster rect:not([rx])');
+      for (var i = 0; i < rects.length; i++) {
+        rects[i].setAttribute('rx', '14');
+        rects[i].setAttribute('ry', '14');
+      }
+    }
+
+    function addDatabaseIcons(fragment) {
+      var rects = fragment.querySelectorAll('.node.' + DATABASE_CLASS + ' rect.label-container');
+      for (var i = 0; i < rects.length; i++) {
+        var rect = rects[i];
+        rect.classList.add('database');
+        var node = rect.closest ? rect.closest('.node') : null;
+        var icon = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        icon.setAttribute('class', 'database-icon');
+        icon.setAttribute('aria-hidden', 'true');
+        var fo = node ? node.querySelector('.label foreignObject') : null;
+        if (fo) {
+          var labelWidth = Number(fo.getAttribute('width')) || 0;
+          icon.setAttribute('transform', 'translate(' + (-labelWidth / 2) + ', -10)');
+        } else {
+          var rx = Number(rect.getAttribute('x')) || 0;
+          var rw = Number(rect.getAttribute('width')) || 0;
+          if (rw > 0) {
+            rect.setAttribute('x', String(rx - 12));
+            rect.setAttribute('width', String(rw + 24));
+          }
+          var labelGroup = node ? node.querySelector('.label') : null;
+          var iconX = rx - 12 + 12;
+          if (labelGroup) {
+            var existingTransform = labelGroup.getAttribute('transform') || '';
+            var match = existingTransform.match(/translate\\(\\s*([+-]?[\\d.]+)(?:[\\s,]+([+-]?[\\d.]+))?\\s*\\)/);
+            if (match) {
+              var tx = Number(match[1]) || 0;
+              var ty = match[2] !== undefined ? Number(match[2]) : 0;
+              labelGroup.setAttribute(
+                'transform',
+                existingTransform.replace(match[0], 'translate(' + (tx + 12) + ', ' + ty + ')'),
+              );
+              iconX = tx - 11;
+            } else {
+              labelGroup.setAttribute('transform', ('translate(12, 0) ' + existingTransform).trim());
+            }
+          }
+          icon.setAttribute('transform', 'translate(' + iconX + ', -10)');
+        }
+        var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute(
+          'd',
+          'M0 4.25a7.5 2.5 0 1 0 15 0a7.5 2.5 0 1 0 -15 0v11.5a7.5 2.5 0 0 0 15 0V4.25M0 10a7.5 2.5 0 0 0 15 0',
+        );
+        icon.appendChild(path);
+        if (rect.parentNode) rect.parentNode.insertBefore(icon, rect.nextSibling);
+      }
+    }
+
+    function styleDecisionNodes(fragment) {
+      var polygons = fragment.querySelectorAll('.node polygon.label-container');
+      for (var i = 0; i < polygons.length; i++) {
+        var polygon = polygons[i];
+        var rawPoints = polygon.getAttribute('points');
+        var pts = [];
+        if (polygon.points && polygon.points.length === 4) {
+          for (var j = 0; j < 4; j++) pts.push({ x: polygon.points[j].x, y: polygon.points[j].y });
+        } else if (rawPoints) {
+          var tokens = rawPoints.trim().split(/[\\s]+/);
+          for (var k = 0; k < tokens.length; k++) {
+            var parts = tokens[k].split(',');
+            if (parts.length === 2) pts.push({ x: Number(parts[0]), y: Number(parts[1]) });
+          }
+        }
+        if (pts.length !== 4) continue;
+        var bottom = pts[0], right = pts[1], top = pts[2], left = pts[3];
+        var r = bottom.x;
+        if (
+          !(r > 0) ||
+          bottom.y !== 0 ||
+          right.x !== 2 * r ||
+          right.y !== -r ||
+          top.x !== r ||
+          top.y !== -2 * r ||
+          left.x !== 0 ||
+          left.y !== -r
+        ) {
+          continue;
+        }
+        polygon.classList.add('decision');
+        if (!polygon.matches || !polygon.matches('.node.default > polygon:not([style])')) continue;
+        var radius = Math.min(14, r * 0.32);
+        var side = (r - radius) * Math.SQRT2 + 2 * radius;
+        var rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        rect.setAttribute('class', polygon.getAttribute('class') || '');
+        rect.setAttribute('rx', String(radius));
+        rect.setAttribute('ry', String(radius));
+        rect.setAttribute('x', String(-side / 2));
+        rect.setAttribute('y', String(-side / 2));
+        rect.setAttribute('width', String(side));
+        rect.setAttribute('height', String(side));
+        rect.setAttribute(
+          'transform',
+          ((polygon.getAttribute('transform') || '') + ' translate(' + r + ' ' + (-r) + ') rotate(45)').trim(),
+        );
+        if (polygon.parentNode) polygon.parentNode.replaceChild(rect, polygon);
+      }
+    }
+
+    function parseEdgePoints(encoded) {
+      if (!encoded) return null;
+      try {
+        var points = JSON.parse(atob(encoded));
+        if (
+          Array.isArray(points) &&
+          points.length === 3 &&
+          points.every(function (p) { return p && Number.isFinite(p.x) && Number.isFinite(p.y); })
+        ) {
+          return points;
+        }
+      } catch (e) {
+        return null;
+      }
+      return null;
+    }
+
+    function smoothStepLinks(fragment) {
+      if (fragment.querySelector('.cluster, .node .label-container:not(rect.basic)')) return;
+      var labelEls = fragment.querySelectorAll('.edgeLabels .label[data-id]');
+      var labeledIds = {};
+      for (var i = 0; i < labelEls.length; i++) {
+        if (labelEls[i].textContent && labelEls[i].textContent.trim()) {
+          labeledIds[labelEls[i].getAttribute('data-id')] = true;
+        }
+      }
+      var edges = fragment.querySelectorAll('.edgePaths > path.flowchart-link[data-points][marker-end]:not([marker-start])');
+      for (var j = 0; j < edges.length; j++) {
+        var edge = edges[j];
+        var edgeId = edge.getAttribute('data-id');
+        var markerEnd = edge.getAttribute('marker-end') || '';
+        if ((edgeId && labeledIds[edgeId]) || !markerEnd.endsWith('pointEnd)')) continue;
+        var points = parseEdgePoints(edge.getAttribute('data-points'));
+        if (!points) continue;
+        var start = points[0], mid = points[1], end = points[2];
+        if (
+          end.y - start.y !== RANK_SPACING ||
+          start.x === end.x ||
+          (mid.x - start.x) * (end.x - mid.x) < 0
+        ) {
+          continue;
+        }
+        var y = end.y - 5;
+        if (Math.abs(end.x - start.x) <= 6) {
+          edge.setAttribute('d', 'M' + mid.x + ',' + start.y + 'V' + y);
+          continue;
+        }
+        var bend = (y - start.y) * 0.57;
+        edge.setAttribute(
+          'd',
+          'M' + start.x + ',' + start.y + 'C' + start.x + ',' + (start.y + bend) + ' ' + end.x + ',' + (y - bend) + ' ' + end.x + ',' + y,
+        );
+      }
+    }
+
+    function styleFlowchartSvg(svg, hasDatabaseCards, smooth) {
+      var template = document.createElement('template');
+      template.innerHTML = svg;
+      roundBasicRects(template.content);
+      if (hasDatabaseCards) addDatabaseIcons(template.content);
+      if (smooth) smoothStepLinks(template.content);
+      styleDecisionNodes(template.content);
+      return template.innerHTML;
+    }
+
+    async function renderDiagram(id, diagramSource) {
+      var baseConfig = {
         startOnLoad: false,
+        suppressErrorRendering: true,
         securityLevel: 'strict',
         theme: '${mermaidTheme}',
         fontFamily: 'inherit',
@@ -190,21 +565,63 @@ export function buildMermaidWebViewHtml(
         gantt: { useMaxWidth: false, useWidth: 760 },
         journey: { useMaxWidth: false },
         pie: { useMaxWidth: false }
-      });
+      };
+      window.mermaid.initialize(baseConfig);
+      var parsed = await window.mermaid.parse(diagramSource);
+      var styled = shouldStyleFlowchart(parsed);
+      var layout = diagramSource;
+      if (styled) {
+        try {
+          layout = await databaseLayout(window.mermaid, diagramSource);
+        } catch (dbErr) {
+          layout = diagramSource;
+        }
+        var horizontal = /^\\s*(?:graph|flowchart(?:-elk)?)\\s+(?:LR|RL)\\b/im.test(diagramSource);
+        window.mermaid.initialize(Object.assign({}, baseConfig, {
+          themeCSS: layout === diagramSource ? FLOWCHART_CSS : FLOWCHART_CSS + DATABASE_CSS,
+          themeVariables: { fontSize: '${MERMAID_NODE_FONT_SIZE}' },
+          flowchart: {
+            useMaxWidth: false,
+            htmlLabels: false,
+            curve: horizontal ? 'monotoneX' : 'monotoneY',
+            wrappingWidth: 240,
+            padding: 10,
+            nodeSpacing: 40,
+            rankSpacing: RANK_SPACING
+          }
+        }));
+      }
+      var rendered;
       try {
-        await window.mermaid.parse(trimmed);
-        const rendered = await window.mermaid.render('mobile-mermaid-diagram', trimmed);
+        rendered = await window.mermaid.render(id, layout);
+      } catch (renderErr) {
+        if (layout === diagramSource) throw renderErr;
+        layout = diagramSource;
+        rendered = await window.mermaid.render(id, diagramSource);
+      }
+      if (!styled) return rendered.svg;
+      var cfg = (parsed && parsed.config) || {};
+      var fc = cfg.flowchart || {};
+      var isHorizontal = /^\\s*(?:graph|flowchart(?:-elk)?)\\s+(?:LR|RL)\\b/im.test(diagramSource);
+      var smooth = !isHorizontal && !fc.curve && fc.padding == null && !/\\blinkStyle\\b|\\bcurve\\s*:/i.test(diagramSource);
+      return styleFlowchartSvg(rendered.svg, layout !== diagramSource, smooth);
+    }
+
+    async function renderMermaid() {
+      const trimmed = source.trim();
+      if (!trimmed || !window.mermaid) return;
+      try {
+        const svg = await renderDiagram('mobile-mermaid-diagram', trimmed);
         root.className = '';
-        root.innerHTML = rendered.svg;
+        root.innerHTML = svg;
         snapshotPreview();
       } catch (error) {
         // 原文失败 → 用 RN 侧预算好的修复版重试一次;再失败才降级源码展示。
         if (repairedSource) {
           try {
-            await window.mermaid.parse(repairedSource);
-            const rendered = await window.mermaid.render('mobile-mermaid-diagram-fixed', repairedSource);
+            const svg = await renderDiagram('mobile-mermaid-diagram-fixed', repairedSource);
             root.className = '';
-            root.innerHTML = rendered.svg;
+            root.innerHTML = svg;
             snapshotPreview();
             return;
           } catch (retryError) {
