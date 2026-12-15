@@ -4,6 +4,7 @@ import { AccessibilityInfo, BackHandler, Pressable, ScrollView, StyleSheet, View
 import { Text } from "@/components/AppText";
 import Svg, { Path } from "react-native-svg";
 import { useTranslation } from "react-i18next";
+import { useIsFocused } from "expo-router";
 import {
   emptyRateHistory,
   formatThinkingShare,
@@ -109,10 +110,13 @@ export function RunningTokenRatePopover({
       region.y + region.height - spacing.lg - cardHeight,
     ),
   );
-  const [mode, setMode] = useState<"closed" | "pinned" | "held">("closed");
+  const focused = useIsFocused();
+  const active = focused && enabled;
+  const [requestedMode, setMode] = useState<"closed" | "pinned" | "held">("closed");
+  const mode = active ? requestedMode : "closed";
   useEffect(() => {
-    if (!enabled) setMode("closed");
-  }, [enabled]);
+    if (!active && requestedMode !== "closed") setMode("closed");
+  }, [active, requestedMode]);
   useEffect(
     () => setMode("closed"),
     [
@@ -157,6 +161,7 @@ export function RunningTokenRatePopover({
   useEffect(() => {
     if (mode === "pinned") return;
     if (
+      active &&
       cardFocused.current &&
       !closedByOutsideTap.current &&
       triggerRef.current
@@ -164,7 +169,7 @@ export function RunningTokenRatePopover({
       AccessibilityInfo.sendAccessibilityEvent(triggerRef.current, "focus");
     cardFocused.current = false;
     closedByOutsideTap.current = false;
-  }, [mode]);
+  }, [active, mode]);
   useEffect(() => {
     if (mode !== "pinned") return;
     const subscription = BackHandler.addEventListener(
@@ -206,7 +211,7 @@ export function RunningTokenRatePopover({
     if (managedHistory) return;
     saveCachedRateHistory(sessionKey, internalHistory);
   }, [managedHistory, sessionKey, internalHistory]);
-  if (!enabled) return <View pointerEvents="none">{children}</View>;
+  if (!active) return <View pointerEvents="none">{children}</View>;
   const recent =
     startedAt === null || startedAt === history.startedAt
       ? history.latestRate
