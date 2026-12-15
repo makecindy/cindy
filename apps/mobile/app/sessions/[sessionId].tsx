@@ -2578,8 +2578,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [appStateActive, completedRunId, deviceId, maker, remoteHistoryAvailable, sessionId]));
   useFocusEffect(
     useCallback(() => {
+      if (!deviceId || !sessionId) return undefined;
+      return remoteSessionStore.registerViewedSession?.(sessionId, deviceId);
+    }, [deviceId, sessionId]),
+  );
+  useFocusEffect(
+    useCallback(() => {
       if (!appStateActive || !deviceId || !sessionId || !hasRenderedMessages) return undefined;
       if (readAckSyncedKey !== `${sessionId}:${connectionEpoch}`) return undefined;
+      if (remoteSessionStore.isManualUnreadHeld?.(sessionId, deviceId)) return undefined;
       const ackKey = `${deviceId}:${sessionId}:${connectionEpoch}`;
       if (!liveAttention && lastAckKeyRef.current === ackKey) return undefined;
       const owner = getMobileAuthOwner();
@@ -2588,6 +2595,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (permanent?.key === ackKey && permanent.epoch === incomingEpoch && isMobileAuthOwnerCurrent(permanent.owner)) return undefined;
       const timer = setTimeout(() => {
         if (!isMobileAuthOwnerCurrent(owner)) return;
+        if (remoteSessionStore.isManualUnreadHeld?.(sessionId, deviceId)) return;
         const gateGenAtFire = readAckGateGenRef.current;
         lastAckKeyRef.current = ackKey;
         const liveActivityAtAck = remoteSessionStore.getSessionLiveActivity(sessionId, deviceId);

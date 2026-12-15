@@ -720,6 +720,20 @@ type StoredSessionActivitySuppression = OptimisticRemoteAttentionSuppression & {
 };
 const suppressedSessionActivity = new Map<string, StoredSessionActivitySuppression>();
 let nextSessionAttentionReceiptVersion = 0;
+const activeViewedSessionTokens = new Map<string, Set<{ token: symbol; deviceId?: string }>>();
+const manualUnreadHoldTokens = new Map<string, Set<symbol>>();
+
+function hasActiveViewedSession(sessionId: string, deviceId?: string): boolean {
+  const entries = activeViewedSessionTokens.get(sessionId);
+  if (!entries || entries.size === 0) return false;
+  if (!deviceId) return true;
+  for (const entry of entries) {
+    if (!entry.deviceId || entry.deviceId === deviceId || sessionStateWriteAllowed(sessionId, deviceId)) {
+      return true;
+    }
+  }
+  return false;
+}
 function readSessionActivityMarker(sessionId: string): string | undefined {
   const deviceId = sessionDeviceIndex.get(sessionId);
   const shard = deviceId ? shards.get(deviceId) : undefined;
@@ -4453,6 +4467,7 @@ export const remoteSessionStore = {
       return { cleared: false, previous, incomingEpoch };
     }
     markSessionMakerActivity(sessionId);
+    manualUnreadHoldTokens.delete(sessionId);
     const receiptVersion = ++nextSessionAttentionReceiptVersion;
     suppressedSessionActivity.set(sessionId, {
       ...suppression,
@@ -4510,6 +4525,47 @@ export const remoteSessionStore = {
     return sessionActivityIncomingEpochs.get(sessionId) ?? 0;
   },
 
+  registerViewedSession(sessionId: string, deviceId?: string): () => void {
+    if (!sessionId) return () => {};
+    const entry = { token: Symbol('viewed-session'), deviceId: deviceId || undefined };
+    let entries = activeViewedSessionTokens.get(sessionId);
+    if (!entries) {
+      entries = new Set();
+      activeViewedSessionTokens.set(sessionId, entries);
+    }
+    entries.add(entry);
+    return () => {
+      const current = activeViewedSessionTokens.get(sessionId);
+      if (!current) return;
+      current.delete(entry);
+      if (current.size === 0) {
+        activeViewedSessionTokens.delete(sessionId);
+        manualUnreadHoldTokens.delete(sessionId);
+      }
+    };
+  },
+
+  holdManualUnreadWhileViewed(sessionId: string, deviceId?: string): (() => void) | null {
+    if (!sessionId || !hasActiveViewedSession(sessionId, deviceId)) return null;
+    const holdToken = Symbol('manual-unread-hold');
+    let holds = manualUnreadHoldTokens.get(sessionId);
+    if (!holds) {
+      holds = new Set();
+      manualUnreadHoldTokens.set(sessionId, holds);
+    }
+    holds.add(holdToken);
+    return () => {
+      const current = manualUnreadHoldTokens.get(sessionId);
+      if (!current) return;
+      current.delete(holdToken);
+      if (current.size === 0) manualUnreadHoldTokens.delete(sessionId);
+    };
+  },
+
+  isManualUnreadHeld(sessionId: string, deviceId?: string): boolean {
+    return (manualUnreadHoldTokens.get(sessionId)?.size ?? 0) > 0 && hasActiveViewedSession(sessionId, deviceId);
+  },
+
   applyManualSessionUnread(
     deviceId: string | undefined,
     sessionId: string,
@@ -4517,6 +4573,7 @@ export const remoteSessionStore = {
     expectedIncomingEpoch?: number,
   ): boolean {
     if (!sessionId) return false;
+    if (!sessionStateWriteAllowed(sessionId, deviceId)) return false;
     if (
       expectedIncomingEpoch !== undefined
       && (sessionActivityIncomingEpochs.get(sessionId) ?? 0) !== expectedIncomingEpoch
@@ -4533,6 +4590,7 @@ export const remoteSessionStore = {
     ) {
       return false;
     }
+    if (!acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources)) return false;
     const normalizedToken =
       typeof completionToken === 'string' && completionToken.length > 0 && completionToken.length <= 128
         ? completionToken
@@ -6000,6 +6058,7 @@ export const remoteSessionStore = {
     let changed = false;
     if (phase === 'running' || phase === 'needs-interaction') {
       suppressedSessionActivity.delete(sessionId);
+      manualUnreadHoldTokens.delete(sessionId);
       const next: RemoteSessionLiveActivity = {
         ...(completionToken ? { completionToken } : {}),
         sessionId,
@@ -6537,6 +6596,8 @@ export const remoteSessionStore = {
     errorLiveActivityExpiresAt.clear();
     clearErrorLiveActivityExpiryTimer();
     suppressedSessionActivity.clear();
+    activeViewedSessionTokens.clear();
+    manualUnreadHoldTokens.clear();
     sessionActivityIncomingEpochs.clear();
     sessionRunStatus.clear();
     sessionRuntimeSources.clear();

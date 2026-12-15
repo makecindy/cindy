@@ -2085,4 +2085,87 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
       'session.menu.markUnreadUnsupported',
     );
   });
+
+  it('holds manual unread while the task is currently viewed and releases the hold on leave or RPC failure', async () => {
+    mount('host');
+    const viewedSession = {
+      ...task,
+      id: 'unread-viewed',
+      deviceLinkDeviceId: 'host',
+      canonicalDeviceId: 'host',
+      status: 'active',
+      title: 'Currently open task',
+      userSendAt: '2026-12-10T00:00:00.000Z',
+    } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('host', 'Host', [viewedSession]);
+    const unregisterViewed = remoteSessionStore.registerViewedSession('unread-viewed', 'host');
+
+    let resolveRpc!: (value: { marked: boolean; completionToken?: string }) => void;
+    mocks.invoke.mockImplementationOnce(
+      () => new Promise<{ marked: boolean; completionToken?: string }>((resolve) => { resolveRpc = resolve; }),
+    );
+    const pendingMark = actions.markSessionUnread(viewedSession);
+    // Hold must be active immediately before the RPC settles so an early host push is not auto-acked.
+    expect(remoteSessionStore.isManualUnreadHeld('unread-viewed', 'host')).toBe(true);
+
+    // Simulate host push beating the RPC reply (bumping incomingEpoch from 0 to 1).
+    remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'unread-viewed',
+      phase: 'completed',
+      attention: true,
+      completionToken: 'viewed-tok-1',
+    });
+    resolveRpc({ marked: true, completionToken: 'viewed-tok-1' });
+    await expect(pendingMark).resolves.toBe(true);
+    expect(remoteSessionStore.isManualUnreadHeld('unread-viewed', 'host')).toBe(true);
+    expect(remoteSessionStore.getSessionLiveActivity('unread-viewed', 'host')?.completionToken).toBe('viewed-tok-1');
+
+    // Leaving the viewed screen releases the hold while preserving the unread marker for the next visit.
+    unregisterViewed();
+    expect(remoteSessionStore.isManualUnreadHeld('unread-viewed', 'host')).toBe(false);
+    expect(remoteSessionStore.getSessionLiveActivity('unread-viewed', 'host')?.attention).toBe(true);
+
+    // Re-viewing and failing a new mark-unread RPC must release its hold cleanly.
+    const unregisterAgain = remoteSessionStore.registerViewedSession('unread-viewed', 'host');
+    mocks.invoke.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] notification:mark-session-unread'));
+    await expect(actions.markSessionUnread(viewedSession)).resolves.toBe(false);
+    expect(remoteSessionStore.isManualUnreadHeld('unread-viewed', 'host')).toBe(false);
+    unregisterAgain();
+  });
+
+  it('rejects manual unread results from a displaced device source after recomputeSessions switches hosts', async () => {
+    mount('old-host');
+    const oldCopy = {
+      ...task,
+      id: 'displaced-unread',
+      deviceLinkDeviceId: 'old-host',
+      canonicalDeviceId: 'old-host',
+      status: 'active',
+      title: 'Migrated task',
+      updatedAt: '2026-12-10T00:00:00.000Z',
+      userSendAt: '2026-12-10T00:00:00.000Z',
+    } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('old-host', 'Old Host', [oldCopy]);
+
+    let resolveRpc!: (value: { marked: boolean; completionToken?: string }) => void;
+    mocks.invoke.mockImplementationOnce(
+      () => new Promise<{ marked: boolean; completionToken?: string }>((resolve) => { resolveRpc = resolve; }),
+    );
+    const pendingMark = actions.markSessionUnread(oldCopy);
+
+    // While the RPC is in flight on an epoch-0 task, a newer copy on new-host takes ownership.
+    const newCopy = {
+      ...oldCopy,
+      deviceLinkDeviceId: 'new-host',
+      canonicalDeviceId: 'new-host',
+      updatedAt: '2026-12-15T00:00:00.000Z',
+      userSendAt: '2026-12-15T00:00:00.000Z',
+    } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('new-host', 'New Host', [newCopy]);
+
+    resolveRpc({ marked: true, completionToken: 'old-host-tok' });
+    await expect(pendingMark).resolves.toBe(false);
+    expect(remoteSessionStore.getSessionLiveActivity('displaced-unread', 'new-host')).toBeNull();
+    expect(remoteSessionStore.getSessionLiveActivity('displaced-unread')).toBeNull();
+  });
 });
