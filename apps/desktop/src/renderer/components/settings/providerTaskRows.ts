@@ -4,6 +4,8 @@ import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
 import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
+import { isPersistentScheduleExecutionBlocker, isScheduleFailureSupersededBySession } from '@cindy/maker-shared/schedule-model';
+import type { AutomationScheduleSessionInfo } from '@/features/cc-agent/lib/automationSidebarGrouping';
 import { sessionProviderSource } from '../../../shared/sessionProviderSource';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AgentSwitchIntentRecord } from '@/lib/makerChatStore';
@@ -351,20 +353,36 @@ export function rankProviderTasks(
   runningIds: ReadonlySet<string>,
   activity: ReadonlyMap<string, AgentIslandSessionActivity>,
   attention: ReadonlyMap<string, AttentionKind>,
-  schedules: ReadonlyMap<string, { hasUnreadRun: boolean; hasUnreadFailedRun: boolean }>,
+  schedules: ReadonlyMap<string, Pick<AutomationScheduleSessionInfo, 'hasUnreadRun' | 'hasUnreadFailedRun' | 'latestFailedRun'>>,
   localStatus?: ReadonlyMap<string, { pendingIssueConfirm: boolean; worktreeStatus?: 'creating' | 'failed' | 'done' }>,
 ): Pick<ProviderTaskRow, 'session' | 'status' | 'activityAt' | 'agentKind'>[] {
   return sessions.map(session => {
     const schedule = schedules.get(session.id);
     const local = localStatus?.get(session.id);
+    const live = activity.get(session.id);
+    const liveActivity = resolvePluginPageListActivity(session, live);
+    const running = runningIds.has(session.id) || liveActivity?.phase === 'running' || live?.currentTurnActive === true;
+    const currentError = liveActivity?.phase === 'error';
+    const failure = schedule?.latestFailedRun;
+    const restartedAfterScheduleFailure = running && !!failure?.finishedAt
+      && (session.activeTurnStartedAt ?? live?.startedAtMs ?? 0) > failure.finishedAt
+      && (!failure.failureKind || failure.failureKind === 'execution')
+      && !failure.preRunBlocked
+      && !/^pre-run hook\b/i.test(failure.errorMsg?.trim() ?? '')
+      && !isPersistentScheduleExecutionBlocker(failure.errorMsg);
+    const scheduleError = (!!failure || schedule?.hasUnreadFailedRun === true)
+      && !restartedAfterScheduleFailure
+      && !isScheduleFailureSupersededBySession(failure, { ...session, hasErrorTail: currentError });
+    const attentionKind = attention.get(session.id);
+    const historicalError = attentionKind === 'error' && (running || liveActivity?.phase === 'completed');
     const projected = projectSidebarSessionActivity({
       sessionId: session.id, title: session.title, recordStatus: session.status,
-      interruption: session, liveActivity: resolvePluginPageListActivity(session, activity.get(session.id)),
+      interruption: session, liveActivity,
       pendingIssueConfirm: local?.pendingIssueConfirm,
-      attentionKind: attention.get(session.id),
-      isUrgentFromContext: schedule?.hasUnreadFailedRun === true || local?.worktreeStatus === 'failed',
-      isRunning: runningIds.has(session.id) || local?.worktreeStatus === 'creating',
-      hasAttentionNotification: attention.has(session.id) || schedule?.hasUnreadRun === true,
+      attentionKind: historicalError ? undefined : attentionKind,
+      isUrgentFromContext: currentError || scheduleError || local?.worktreeStatus === 'failed',
+      isRunning: running || local?.worktreeStatus === 'creating',
+      hasAttentionNotification: (!historicalError && attentionKind !== undefined) || schedule?.hasUnreadRun === true,
     });
     const kind = resolveSessionRowRightStatus(projected, false);
     const status: ProviderTaskStatus = kind === 'running' || kind === 'awaiting' || kind === 'error' ? kind : 'idle';
