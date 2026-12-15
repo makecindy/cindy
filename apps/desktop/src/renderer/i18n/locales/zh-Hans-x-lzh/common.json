@@ -20541,9 +20541,11 @@
         "priority": "缓急"
       },
       "filterSortByTip": {
+        "manual": "择手排，则以鼠标拖组内差事而定其序",
         "priority": "待君处置者居首，次未读、方行者，余依时序"
       },
       "filterSortByHint": {
+        "manual": "拖组内差事以定序",
         "priority": "待君者先",
         "activity": "新动者先",
         "created": "新立者先"
@@ -20957,6 +20959,7 @@
         "all": "全"
       },
       "sortTaskBy": {
+        "manual": "手排",
         "priority": "缓急",
         "activity": "近动",
         "created": "立时"

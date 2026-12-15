@@ -211,12 +211,14 @@ describe('sidebar display settings menu', () => {
     expect(root.contains(submenu)).toBe(false);
     expect(document.body.contains(submenu)).toBe(true);
     expect(rowLabels(within(submenu).getAllByRole('menuitem'))).toEqual([
-      '优先级', '最近活动', '创建时间', '跟随任务', '手动',
+      '优先级', '最近活动', '创建时间', '手动排序', '跟随任务', '手动',
     ]);
     expect(within(submenu).getByRole('menuitem', { name: /^优先级/ }).textContent).toContain('等你处理的在前');
     fireEvent.click(within(submenu).getByRole('menuitem', { name: /^创建时间/ }));
     expect(filter.setSortBy).toHaveBeenCalledWith('created');
-    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^手动/ }));
+    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^手动排序/ }));
+    expect(filter.setSortBy).toHaveBeenCalledWith('manual');
+    fireEvent.click(within(submenu).getByRole('menuitem', { name: /拖动项目行/ }));
     expect(filter.setProjectOrder).toHaveBeenCalledWith('custom');
     expect(screen.getAllByRole('menu')).toHaveLength(2);
   });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type AriaRole, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type AriaRole, type ReactNode } from 'react';
 import Sortable, { type SortableEvent } from 'sortablejs';
 
 let externalAbortRequested = false;
@@ -37,12 +37,11 @@ export interface SortableReorderMove {
   newOrderIds: string[];
 }
 
-export interface SortableListProps<T> {
+interface SortableListSharedProps<T> {
   items: readonly T[];
   getId: (item: T) => string;
   onReorder: (newOrderIds: string[]) => void;
   onReorderMove?: (move: SortableReorderMove) => void;
-  renderItem: (item: T, index: number) => ReactNode;
   disabled?: boolean;
   sortScope?: string;
   reducedMotion?: boolean;
@@ -57,9 +56,21 @@ export interface SortableListProps<T> {
   ariaLabel?: string;
 }
 
+export type SortableListProps<T> = SortableListSharedProps<T> & (
+  | {
+      renderItem: (item: T, index: number) => ReactNode;
+      renderChildren?: undefined;
+    }
+  | {
+      renderChildren: (items: readonly T[]) => ReactNode;
+      renderItem?: undefined;
+    }
+);
+
 const DEFAULT_FILTER = 'button, input, textarea, select, a, [data-no-drag]';
 
 const SORTING_BODY_CLASS = 'xdt-sorting';
+const SORTABLE_CONTENT_CONTAINER_ID = 'sortable-content';
 
 export function SortableList<T>({
   items,
@@ -67,6 +78,7 @@ export function SortableList<T>({
   onReorder,
   onReorderMove,
   renderItem,
+  renderChildren,
   disabled = false,
   sortScope,
   reducedMotion = false,
@@ -96,6 +108,8 @@ export function SortableList<T>({
 
   const abortNextEndRef = useRef(false);
   const nativeDropDispositionRef = useRef<'internal' | 'external' | null>(null);
+  const dragStartItemsRef = useRef<readonly T[] | null>(null);
+  const [dragFrozen, setDragFrozen] = useState(false);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -124,10 +138,15 @@ export function SortableList<T>({
       },
       onStart: () => {
         nativeDropDispositionRef.current = null;
+        dragStartItemsRef.current = itemsRef.current;
+        setDragFrozen(true);
         document.body.classList.add(SORTING_BODY_CLASS);
         onDragActiveChangeRef.current?.(true);
       },
       onEnd: (evt: SortableEvent) => {
+        const dragStartItems = dragStartItemsRef.current;
+        dragStartItemsRef.current = null;
+        setDragFrozen(false);
         lastSortEndedAt = performance.now();
         document.body.classList.remove(SORTING_BODY_CLASS);
         onDragActiveChangeRef.current?.(false);
@@ -150,7 +169,7 @@ export function SortableList<T>({
         if (aborted || (!forceFallback && dropDisposition !== 'internal')) return;
         if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
 
-        const currentItems = itemsRef.current;
+        const currentItems = dragStartItems ?? itemsRef.current;
         const idOf = getIdRef.current;
         if (oldIndex >= currentItems.length || newIndex >= currentItems.length) return;
 
@@ -195,6 +214,8 @@ export function SortableList<T>({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('drop', markDropDisposition, true);
       document.body.classList.remove(SORTING_BODY_CLASS);
+      dragStartItemsRef.current = null;
+      setDragFrozen(false);
       onDragActiveChangeRef.current?.(false);
       instance.destroy();
       sortableRef.current = null;
@@ -211,9 +232,11 @@ export function SortableList<T>({
     sortable.option('fallbackTolerance', fallbackTolerance);
   }, [disabled, reducedMotion, handle, filter, fallbackTolerance]);
 
+  const renderedItems = dragFrozen ? dragStartItemsRef.current ?? items : items;
   const children = useMemo(
-    () =>
-      items.map((item, index) => {
+    () => {
+      if (renderChildren) return renderChildren(renderedItems);
+      return renderedItems.map((item, index) => {
         const id = getId(item);
         return (
           <div
@@ -221,17 +244,19 @@ export function SortableList<T>({
             data-sortable-id={id}
             className={rowClassName ? `xdt-sortable-row ${rowClassName}` : 'xdt-sortable-row'}
           >
-            {renderItem(item, index)}
+            {renderItem ? renderItem(item, index) : null}
           </div>
         );
-      }),
-    [items, getId, renderItem, rowClassName],
+      });
+    },
+    [renderedItems, getId, renderItem, renderChildren, rowClassName],
   );
 
   return (
     <div
       ref={containerRef}
       data-sortable-scope={sortScope}
+      data-sortable-id={renderChildren ? SORTABLE_CONTENT_CONTAINER_ID : undefined}
       data-sortable-native-dnd={forceFallback ? undefined : 'true'}
       role={role}
       aria-label={ariaLabel}

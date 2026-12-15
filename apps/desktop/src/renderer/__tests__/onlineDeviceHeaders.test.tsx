@@ -124,6 +124,8 @@ function props(groupDevice: boolean): ProjectsSectionProps {
       setPinnedSortBy: vi.fn(),
       projectOrder: 'activity',
       manualProjectOrder: [],
+      manualSessionOrders: {},
+      setManualSessionOrder: vi.fn(),
       projects: 'all',
       status: 'active',
       isFilterActive: false,

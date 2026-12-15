@@ -225,6 +225,7 @@ export interface ProjectsSectionProps {
   attachedSessionIds: ReadonlySet<string>;
   notifications: ReadonlySet<string>;
   scheduleSessionIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>;
+  sessionGroupKeys?: ReadonlyMap<string, string>;
   selectedSessionIds?: ReadonlySet<string>;
   onSessionClick: SessionClickHandler;
   onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive') => void;
@@ -283,6 +284,7 @@ export function ProjectsSection({
   attachedSessionIds,
   notifications,
   scheduleSessionIndex,
+  sessionGroupKeys,
   selectedSessionIds,
   onSessionClick,
   onAction,
@@ -362,6 +364,18 @@ export function ProjectsSection({
   const customProjectOrder =
     filter.groupBy === 'project' && displayedProjectOrder.projectOrder === 'custom';
   const projectDragEnabled = customProjectOrder;
+  const sessionManualOrderEnabled = filter.sortBy === 'manual' && filter.groupBy === 'project';
+  const handleReorderSessions = useCallback(
+    (
+      projectKey: string,
+      visibleSessionOrder: readonly string[],
+      activeSessionKeys: readonly string[],
+      groupKeys?: ReadonlyMap<string, string>,
+    ) => {
+      filter.setManualSessionOrder(projectKey, visibleSessionOrder, activeSessionKeys, groupKeys);
+    },
+    [filter],
+  );
   const projectKeysForOrderBaseline = allProjectKeysForOrder;
   const [showAllProjects, setShowAllProjects] = useCollapsibleShowAll(false);
   const [makeCreateOpen, setMakeCreateOpen] = useState(false);
@@ -629,6 +643,7 @@ export function ProjectsSection({
     sortBy: filter.sortBy,
     projectOrder: displayedProjectOrder.projectOrder,
     manualProjectOrder: displayedProjectOrder.manualProjectOrder,
+    manualSessionOrders: filter.manualSessionOrders,
     priorityContext,
     notifications,
     scheduleSessionIndex,
@@ -1063,6 +1078,9 @@ export function ProjectsSection({
       selectedSessionIds={selectedSessionIds}
       disableSessionCollapse={disableSessionCollapse}
       hideRemoteMachineLabel={deviceGroupingActive}
+      sessionOrderEnabled={sessionManualOrderEnabled}
+      sessionGroupKeys={sessionGroupKeys}
+      onReorderSessions={handleReorderSessions}
       onToggle={onToggleProject}
       onSettings={onSettings}
       onRenameProject={onRenameProject}

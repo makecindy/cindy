@@ -20634,9 +20634,11 @@
         "priority": "Prioritas"
       },
       "filterSortByTip": {
+        "manual": "Pilih urutan manual, lalu seret tugas di dalam proyek untuk mengatur urutannya",
         "priority": "Yang menunggu kamu lebih dulu, lalu belum dibaca, lalu berjalan, sisanya menurut waktu"
       },
       "filterSortByHint": {
+        "manual": "Seret tugas di dalam setiap proyek",
         "priority": "Menunggu kamu dulu",
         "activity": "Aktivitas terbaru dulu",
         "created": "Terbaru dulu"
@@ -21050,6 +21052,7 @@
         "all": "Semua"
       },
       "sortTaskBy": {
+        "manual": "Manual",
         "priority": "Prioritas",
         "activity": "Aktivitas terakhir",
         "created": "Waktu dibuat"

@@ -12,6 +12,7 @@ export const SPLIT_GROUP_SESSION_MIME = 'application/x-cindy-session-id';
 export { SESSION_LINK_DROP_MIME as SPLIT_GROUP_SESSION_LINK_MIME };
 export const SPLIT_GROUP_COMPOSER_DROP_TARGET_SELECTOR = SESSION_LINK_DROP_TARGET_SELECTOR;
 export const SPLIT_GROUP_DRAG_HANDLE_SELECTOR = '[data-split-group-drag-handle]';
+export const SORTABLE_NATIVE_DND_SELECTOR = '[data-sortable-native-dnd="true"]';
 export const SPLIT_GROUP_DRAG_INTERACTIVE_SELECTOR =
   'button, input, textarea, select, a[href], [role="menuitem"]';
 
@@ -195,13 +196,24 @@ export function startSessionDrag(
     interactiveTarget && interactiveTarget !== currentTarget,
   );
 
+  const nativeSortableOwnsGesture =
+    !options.enabled &&
+    !startedOnInteractiveElement &&
+    currentTarget?.closest(SORTABLE_NATIVE_DND_SELECTOR) != null;
+
   if (
     !shouldStartSplitGroupDrag({
       enabled: options.enabled,
       needsDedicatedHandle: options.needsDedicatedHandle,
       startedOnDedicatedHandle,
       startedOnInteractiveElement,
-    }) ||
+    })
+  ) {
+    if (!nativeSortableOwnsGesture) event.preventDefault();
+    return false;
+  }
+
+  if (
     !writeSplitGroupSessionDragData(event.dataTransfer, options.sessionId, {
       deviceId: options.deviceId,
     })

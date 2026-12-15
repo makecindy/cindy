@@ -20541,9 +20541,11 @@
         "priority": "우선순위"
       },
       "filterSortByTip": {
+        "manual": "수동 정렬을 선택한 뒤 프로젝트 안에서 작업을 끌어 순서를 바꿀 수 있습니다",
         "priority": "확인이 필요한 항목, 읽지 않은 항목, 실행 중인 항목 순으로 표시하고 나머지는 시간순으로 정렬합니다"
       },
       "filterSortByHint": {
+        "manual": "프로젝트 안에서 작업을 끌어 순서 변경",
         "priority": "확인이 필요한 항목 먼저",
         "activity": "최근 활동 먼저",
         "created": "새로 만든 항목 먼저"
@@ -20957,6 +20959,7 @@
         "all": "전체"
       },
       "sortTaskBy": {
+        "manual": "수동",
         "priority": "우선순위",
         "activity": "최근 활동",
         "created": "생성 시간"

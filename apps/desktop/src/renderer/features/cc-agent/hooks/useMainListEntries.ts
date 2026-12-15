@@ -9,7 +9,7 @@ const EMPTY_ATTENTION_IDS: ReadonlySet<string> = new Set<string>();
 
 export function useMainListEntries(input: BuildMainListEntriesInput) {
   const { projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, groupIm, groupPlugin, sortBy,
-    projectOrder, manualProjectOrder, projectKeyScope, notifications, scheduleSessionIndex } = input;
+    projectOrder, manualProjectOrder, manualSessionOrders, projectKeyScope, notifications, scheduleSessionIndex } = input;
   const inputPriorityContext = input.priorityContext;
   const runningSessionIds = inputPriorityContext?.runningSessionIds;
   const remoteRunningRows = inputPriorityContext?.remoteRunningRows;
@@ -17,7 +17,7 @@ export function useMainListEntries(input: BuildMainListEntriesInput) {
   const runningActivityAtByRow = inputPriorityContext?.runningActivityAtByRow;
   const hasRunningActivity = (runningActivityAtByRow?.size ?? 0) > 0;
   const recencyPriorityContext = useMemo<MainListPriorityContext | undefined>(() => {
-    if (sortBy !== 'recency' || !hasRunningActivity || !runningSessionIds || !runningActivityAtByRow) {
+    if ((sortBy !== 'recency' && sortBy !== 'manual') || !hasRunningActivity || !runningSessionIds || !runningActivityAtByRow) {
       return undefined;
     }
     return {
@@ -31,12 +31,14 @@ export function useMainListEntries(input: BuildMainListEntriesInput) {
   const priorityContext =
     sortBy === 'priority'
       ? inputPriorityContext
-      : sortBy === 'recency'
+      : sortBy === 'recency' || sortBy === 'manual'
         ? recencyPriorityContext
         : undefined;
   return useMemo(() => buildMainListEntries({
     projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, groupIm, groupPlugin, sortBy,
-    projectOrder, manualProjectOrder, projectKeyScope, notifications, scheduleSessionIndex, priorityContext,
+    projectOrder, manualProjectOrder, manualSessionOrders, projectKeyScope, notifications, scheduleSessionIndex,
+    priorityContext,
   }), [projects, dialogues, unclassified, groupBy, groupDialogue, groupAutomation, groupIm, groupPlugin, sortBy,
-    projectOrder, manualProjectOrder, projectKeyScope, notifications, scheduleSessionIndex, priorityContext]);
+    projectOrder, manualProjectOrder, manualSessionOrders, projectKeyScope, notifications, scheduleSessionIndex,
+    priorityContext]);
 }
