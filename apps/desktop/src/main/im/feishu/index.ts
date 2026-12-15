@@ -18,6 +18,7 @@ export function wireFeishuOrchestrator(
   config: ImOrchestratorConfig,
   options: WireFeishuOrchestratorOptions,
 ): ImOrchestrator {
+  feishuIm.enableScheduledTopicUpgrade();
   const orchestrator = createImOrchestrator(
     buildFeishuAdapterCore(feishuIm, config, options.adapterPorts, {
       ...(options.companionBotId ? { companionBotId: options.companionBotId } : {}),

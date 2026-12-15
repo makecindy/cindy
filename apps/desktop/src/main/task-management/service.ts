@@ -35,6 +35,12 @@ const unavailable: ArchiveProtection = {
   drafts: new Set(),
   remoteUnknown: false,
 };
+export function isProjectProtectedFromHibernation(id: string): boolean {
+  if (!runtime || !platform?.canRun()) return true;
+  const state = platform.protection();
+  return !state.ready || state.remoteUnknown || state.viewed.has(id) || state.drafts.has(id) ||
+    runtime.waiting(id) || isTaskBusyForArchive(id);
+}
 export function isTaskBusyForArchive(id: string): boolean {
   return !runtime || runtime.busy(id) || isProvisionalSession(id);
 }

@@ -140,6 +140,10 @@ describe('execution host model discovery', () => {
   it('preserves remote scopes and rejects malformed inputs before discovery', () => {
     expect(parseOrcaRemoteWorkerModelsRequest({})).toEqual({});
     expect(parseOrcaRemoteWorkerModelsRequest({ agent: 'pi', agentDeviceId: 'provider-pc' })).toEqual({ agent: 'pi', agentDeviceId: 'provider-pc' });
+    expect(parseOrcaRemoteWorkerModelsRequest({ agentDeviceId: 'target', snapshotOnly: true, omitLocations: true }))
+      .toEqual({ agentDeviceId: 'target', snapshotOnly: true, omitLocations: true });
+    expect(() => parseOrcaRemoteWorkerModelsRequest({ snapshotOnly: 'true' })).toThrow(/INVALID_PARAMS/);
+    expect(() => parseOrcaRemoteWorkerModelsRequest({ omitLocations: 1 })).toThrow(/INVALID_PARAMS/);
     expect(() => parseOrcaRemoteWorkerModelsRequest({ agentDeviceId: 42 })).toThrow(/INVALID_PARAMS/);
     expect(() => parseOrcaRemoteWorkerModelsRequest({ agent: 'unknown' })).toThrow(/INVALID_PARAMS/);
   });

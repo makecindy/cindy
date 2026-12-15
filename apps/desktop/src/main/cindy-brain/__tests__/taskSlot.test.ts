@@ -240,6 +240,21 @@ it('collaboration accepts only a team Worker permission on startTeam',()=>{
   expect(validPluginTaskRequest({type:'tasks-request',kind:'startTeam',taskId:'own',workerPermissionMode:mode})).toBe(false);
  expect(validPluginTaskRequest({type:'tasks-request',kind:'getTeam',taskId:'own',workerPermissionMode:'auto'})).toBe(false);
  expect(validPluginTaskRequest({type:'tasks-request',kind:'startTeam',taskId:'own',permissionMode:'bypassPermissions'})).toBe(false);
+ for(const includeArchived of [true,false])
+  expect(validPluginTaskRequest({type:'tasks-request',kind:'getTeam',taskId:'own',includeArchived})).toBe(true);
+ for(const includeArchived of ['true',1,null,{}])
+  expect(validPluginTaskRequest({type:'tasks-request',kind:'getTeam',taskId:'own',includeArchived})).toBe(false);
+});
+
+it('advertises teamArchivedWorkers capability on capabilities requests', async () => {
+ const ghost = { enabled: true, taskCapabilityApproved: true, approval: { state: 'approved', revision: 'r' },
+  manifest: { agent: { tasks: true } } } as InstalledGhost;
+ const caps = await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, {
+  getGhost: () => ghost,
+  handler: vi.fn(),
+  isCurrent: () => true,
+ });
+ expect(caps).toMatchObject({ ok: true, data: { teamArchivedWorkers: true } });
 });
 
 it('allows Auto and Full access requests, never plan or ask', () => {

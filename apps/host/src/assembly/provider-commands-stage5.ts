@@ -7,6 +7,21 @@ type Memory = Parameters<typeof applyProviderMemoryCommand>[0];
 type CatalogPorts = Parameters<typeof receivedProviderCatalogs>[1];
 type Detection = Parameters<typeof probeProviderDeployment>;
 
+export async function detectProviderForDocument(spec: Detection[0], signal: AbortSignal,
+  probe: { outbound: Detection[2]; catalog: Detection[3] }, admit: () => void, reply: () => void) {
+  admit();
+  signal.throwIfAborted();
+  const guarded: typeof fetch = (url, init) => {
+    admit();
+    signal.throwIfAborted();
+    return probe.outbound(url, init);
+  };
+  const result = await probeProviderDeployment(spec, signal, guarded, probe.catalog);
+  reply();
+  signal.throwIfAborted();
+  return result;
+}
+
 export interface ProviderDocumentScope {
   owner: string;
   generation: number;
@@ -22,14 +37,15 @@ export function attachProviderCommandDocument(
     catalogs?: () => Omit<CatalogPorts, 'assertOwner'>;
     probe?: { outbound: Detection[2]; catalog: Detection[3] };
   },
+  assertDelivery = assertAdmission,
 ) {
   assertAdmission();
   const current = readScope();
   if (!current?.owner || !current.document || !current.realm)
     throwIpcError('PRECONDITION_FAILED', 'Provider document unavailable');
   const original = { ...current };
-  const assertCurrent = () => {
-    assertAdmission();
+  const assertCurrent = (check = assertAdmission) => {
+    check();
     const scope = readScope();
     if (scope?.owner !== original.owner || scope.generation !== original.generation
       || scope.realm !== original.realm || scope.document !== original.document)
@@ -46,19 +62,12 @@ export function attachProviderCommandDocument(
       assertCurrent();
       return result;
     },
-    async detect(baseUrl: string, signal: AbortSignal) {
+    async detect(input: string | Detection[0], signal: AbortSignal) {
       assertCurrent();
       const probe = ports.probe;
       if (!probe) throwIpcError('PRECONDITION_FAILED', 'Provider outbound executor required');
-      const guarded: typeof fetch = (url, init) => {
-        assertCurrent();
-        signal.throwIfAborted();
-        return probe.outbound(url, init);
-      };
-      const result = await probeProviderDeployment({ agent: 'pi', baseUrl, authMethod: 'none' }, signal, guarded, probe.catalog);
-      assertCurrent();
-      signal.throwIfAborted();
-      return result;
+      const spec = typeof input === 'string' ? { agent: 'pi' as const, baseUrl: input, authMethod: 'none' as const } : input;
+      return detectProviderForDocument(spec, signal, probe, assertCurrent, () => assertCurrent(assertDelivery));
     },
   };
 }

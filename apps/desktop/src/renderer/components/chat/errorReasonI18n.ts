@@ -8,6 +8,7 @@ import {
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpPluginUpdateInterruption,
+  isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
   isProviderSafetyRefusalError,
   isRemoteCompactEncryptedContentError,
@@ -77,11 +78,13 @@ export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff)
 }
 
 export function errorReasonI18nKey(reason: string | null | undefined, message: string): string | undefined {
+  if (reason?.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:')) return 'chat.errorBanner.turnPolicyUnsupported';
   if (message === 'LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable'
     || message === 'REHYDRATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable') {
     return 'newChat.sourceDisconnected.description';
   }
   if (isAcpPluginUpdateInterruption(message, reason)) return 'chat.errorBanner.acpPluginUpdateInterrupted';
+  if (isAcpTransientExecutorStepErrorMessage(message, reason)) return 'chat.errorBanner.acpExecutorStepInterrupted';
   if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
     return 'chat.errorBanner.acpImagePromptTooLarge';
   }

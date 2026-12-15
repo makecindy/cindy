@@ -1,16 +1,18 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fsyncSync, fstatSync, lstatSync, mkdtempSync, openSync, readSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, unlink } from 'node:fs/promises';
+import { closeSync, constants, fsyncSync, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import type { MigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
-import { AdmissionError } from '@cindy/maker-core/handover-gate';
+import {
+  AdmissionError, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE,
+} from '@cindy/maker-core/handover-gate';
 
 const run = promisify(execFile);
-const transient = new Set(['.dev-instances', 'SingletonLock', 'SingletonCookie', 'SingletonSocket',
-  'DevToolsActivePort', 'host-endpoint.json', 'writer-admission.sqlite', 'handover-reboot.sqlite',
+const sourceTransient = new Set(['.dev-instances', 'SingletonLock', 'SingletonCookie', 'SingletonSocket',
+  'DevToolsActivePort', 'host-endpoint.json', WRITER_ADMISSION_LEDGER_FILE, 'handover-reboot.sqlite',
   'cindy-host-service.lock.db', 'dev-single-instance-lock']);
 const marker = '.host-profile-import';
 
@@ -68,9 +70,25 @@ function replaceEntry(entries: ImportEntry[], next: ImportEntry) {
   return [...entries.filter(entry => entry.name !== next.name), next];
 }
 
-async function snapshotEntry(source: string, destination: string | undefined, check: () => void): Promise<string> {
+async function verifySourceLogPointer(directory: string) {
+  const pointer = join(directory, 'current.log');
+  const before = await identity(pointer);
+  if (!before.stat.isSymbolicLink()) return refuse();
+  const name = await readlink(pointer);
+  const day = /^main-(\d{4}-\d{2}-\d{2})\.log$/.exec(name)?.[1];
+  if (!day || name !== 'main-' + day + '.log') return refuse();
+  const date = new Date(day + 'T00:00:00Z');
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) return refuse();
+  const target = await maybeIdentity(join(directory, name));
+  if (!target?.stat.isFile() || target.stat.nlink !== 1n) return refuse();
+  const after = await identity(pointer);
+  if (before.key !== after.key || before.revision !== after.revision) return refuse();
+}
+
+async function snapshotEntry(source: string, destination: string | undefined, check: () => void, sourceLogRoot = false): Promise<string> {
   const before = await identity(source);
   const hash = createHash('sha256');
+  if (sourceLogRoot && !before.stat.isDirectory()) return refuse();
   check();
   if (before.stat.isDirectory()) {
     hash.update('directory:');
@@ -81,6 +99,10 @@ async function snapshotEntry(source: string, destination: string | undefined, ch
       if (destination) await mkdir(destination, { mode: 0o700 });
       const anchored = '/proc/self/fd/' + handle.fd;
       for (const name of (await readdir(anchored)).sort()) {
+        if (sourceLogRoot && name === 'current.log') {
+          await verifySourceLogPointer(anchored);
+          continue;
+        }
         const digest = await snapshotEntry(join(anchored, name), destination && join(destination, name), check);
         hash.update(JSON.stringify([name, digest]));
       }
@@ -123,8 +145,14 @@ async function snapshotEntry(source: string, destination: string | undefined, ch
 function validName(name: unknown): name is string {
   return typeof name === 'string' && !!name && basename(name) === name && name !== '.' && name !== '..';
 }
-function isTransient(name: string) {
-  return transient.has(name) || /^(?:writer-admission\.sqlite|handover-reboot\.sqlite|cindy-host-.*\.lock\.db)(?:-(?:shm|wal|journal))?$/.test(name);
+function isSourceTransient(name: string) {
+  return sourceTransient.has(name) ||
+    /^(?:writer-admission\.sqlite|handover-reboot\.sqlite|cindy-host-.*\.lock\.db)(?:-(?:shm|wal|journal))?$/.test(name);
+}
+function isTargetTransient(name: string) {
+  return isSourceTransient(name) ||
+    name === WRITER_ADMISSION_MARKER_FILE ||
+    /^\.writer-admission\.adopted\.json\.\d+-[0-9a-f]{16}\.tmp$/.test(name);
 }
 
 const accountCompanion = /^(cindy-.+\.db)-(wal|shm)$/;
@@ -211,6 +239,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     check();
     if ((await identity(sourcePath)).key !== original.key || (await identity(targetPath)).key !== destination.key)
       return refuse();
+    if (isHostProfileAdopted(source)) return refuse();
   };
   await assertRoots();
   const recordIdentity = await maybeIdentity(recordPath);
@@ -220,11 +249,11 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     record = JSON.parse(await readFile(recordPath, 'utf8')) as Publication;
     if (record?.version !== 2 || record.source !== original.key || record.target !== destination.key ||
         !validName(record.stage) || !record.stage.startsWith('.host-import-') || typeof record.stageKey !== 'string' || !Array.isArray(record.entries) ||
-        !record.entries.every(e => e && validName(e.name) && !isTransient(e.name) && e.name !== marker &&
+        !record.entries.every(e => e && validName(e.name) && !isTargetTransient(e.name) && e.name !== marker &&
           !e.name.startsWith('.host-import-') && typeof e.key === 'string' && typeof e.digest === 'string' && /^[0-9a-f]{64}$/.test(e.digest))) return refuse();
   } else {
     const targetNames = await readdir(target);
-    if (targetNames.some(name => !isTransient(name))) return refuse();
+    if (targetNames.some(name => !isTargetTransient(name))) return refuse();
     const stage = await mkdtemp(join(dirname(target), '.host-import-'));
     let recorded = false;
     try {
@@ -232,15 +261,23 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
       const entries: ImportEntry[] = [];
       const names = new Set((await readdir(source)).sort());
       for (const name of names) {
-        if (isTransient(name)) continue;
-        if (name === marker || name.startsWith('.host-import-')) return refuse();
+        if (isSourceTransient(name) || name === 'host-api-token') {
+          const transientPath = join(source, name);
+          const stat = await lstat(transientPath, { bigint: true });
+          if (stat.isDirectory()) await snapshotEntry(transientPath, undefined, check);
+          else if (!stat.isFile() || stat.nlink !== 1n) return refuse();
+          continue;
+        }
+        if (name === WRITER_ADMISSION_MARKER_FILE || name === marker || name.startsWith('.host-import-')) return refuse();
         const companion = accountCompanion.exec(name);
         if (companion) {
           if (!names.has(companion[1])) return refuse();
           continue;
         }
-        const copy = /^cindy-.+\.db$/.test(name) ? copyAccount : snapshotEntry;
-        const digest = await copy(join(source, name), join(stage, name), check);
+        const from = join(source, name);
+        const to = join(stage, name);
+        const digest = /^cindy-.+\.db$/.test(name) ? await copyAccount(from, to, check)
+          : await snapshotEntry(from, to, check, name === 'logs');
         entries.push({ name, digest, key: (await identity(join(stage, name))).key });
       }
       if ((await identity(source)).revision !== original.revision) return refuse();
@@ -266,8 +303,20 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     if (stat && (!stat.isDirectory() || physicalKey(stat) !== record.stageKey)) return refuse();
     return stat;
   };
+  function assertSourceUnadopted() {
+    let canonical: string;
+    let stat: import('node:fs').BigIntStats;
+    try {
+      canonical = realpathSync(sourcePath);
+      stat = lstatSync(source, { bigint: true });
+    } catch {
+      return refuse();
+    }
+    if (canonical !== source || physicalKey(stat) !== original.key || isHostProfileAdopted(source)) return refuse();
+  }
   function persist(next: Publication) {
     check();
+    assertSourceUnadopted();
     if (!checkedStage() || physicalKey(lstatSync(targetPath, { bigint: true })) !== destination.key) return refuse();
     const text = JSON.stringify(next);
     if (Buffer.byteLength(text) > 1024 * 1024) return refuse();
@@ -299,7 +348,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     const pending = new Set(stageIdentity ? await readdir(stage) : []);
     pending.delete(fenceRecord);
     pending.delete(fencePayload);
-    const published = new Set((await readdir(target)).filter(name => name !== marker && !isTransient(name)));
+    const published = new Set((await readdir(target)).filter(name => name !== marker && !isTargetTransient(name)));
     const cleanup = new Set<string>();
     for (const name of published) {
       const companion = accountCompanion.exec(name);
@@ -327,6 +376,9 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     const prepared = join(stage, entry.name);
     const final = join(target, entry.name);
     if ((await identity(prepared)).key !== entry.key) return refuse();
+    check();
+    assertSourceUnadopted();
+    if (physicalKey(lstatSync(targetPath, { bigint: true })) !== destination.key) return refuse();
     await run('/usr/bin/mv', ['-nT', '--', prepared, final], { timeout: 15_000 });
     if ((await identity(final)).key !== entry.key) return refuse();
     await syncDirectory(target);
@@ -346,6 +398,8 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
   await removeScratch(fencePayload);
 
   function publishManifest(dbPath: string, manifest: MigrationRuntimeManifest) {
+    check();
+    assertSourceUnadopted();
     const dbName = basename(dbPath);
     if (manifest.version !== 2 || dirname(dbPath) !== target || !/^cindy-.+\.db$/.test(dbName) ||
         expected.get(dbName) !== physicalKey(lstatSync(dbPath, { bigint: true }))) return refuse();
@@ -367,6 +421,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
       digest: createHash('sha256').update('file:').update(bytes).digest('hex') };
     persist({ ...record, pendingFence: next });
     check();
+    assertSourceUnadopted();
     assertSidecar(path, prior);
     assertSidecar(payload, next);
     renameSync(payload, path);
@@ -376,6 +431,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
   }
   function finish() {
     check();
+    assertSourceUnadopted();
     for (const entry of record.entries) {
       if (/^cindy-.+\.db\.migration-runtime\.json$/.test(entry.name)) assertSidecar(join(target, entry.name), entry);
     }
