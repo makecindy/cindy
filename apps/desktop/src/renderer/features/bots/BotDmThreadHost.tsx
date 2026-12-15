@@ -137,7 +137,13 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, deviceI
   const attempt = useRef(0);
   const handledLink = useRef<string | null>(null);
   useEffect(() => { attempt.current += 1; setOpen(null); setIndexOpen(false); }, [bot.id, remoteDeviceId, rootSessionId]);
-  useEffect(() => { if (!effectiveEnabled) attempt.current += 1; }, [effectiveEnabled]);
+  useEffect(() => {
+    if (!effectiveEnabled) {
+      attempt.current += 1;
+      handledLink.current = null;
+      setOpen((current) => (current?.state.kind === 'opening' ? null : current));
+    }
+  }, [effectiveEnabled]);
   const showExisting = useCallback((origin: string, rootClientId: string, sessionId: string, sessionSnapshot?: Session | null) => {
     setOpen({
       rootSessionId: origin,

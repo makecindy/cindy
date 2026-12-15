@@ -284,4 +284,49 @@ describe('remote companion DM threads', () => {
     expect(h.remotePushes.size).toBe(0);
     expect(h.peerReopenedListeners.size).toBe(0);
   });
+
+  it('clears a pending inline open when the remote host disconnects so reconnecting does not leave a stuck spinner', async () => {
+    const firstEnsure = Promise.withResolvers<{ ok: true; sessionId: string; created: boolean }>();
+    let ensureCalls = 0;
+    const baseInvoke = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) => {
+      if (channel === 'local-db:bots:dm-thread:ensure') {
+        ensureCalls += 1;
+        if (ensureCalls === 1) return firstEnsure.promise;
+      }
+      return baseInvoke(device, channel, args);
+    });
+
+    const view = renderRemoteRoute(false);
+    await screen.findByRole('button', { name: 'start-new-thread' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'start-new-thread' }));
+    expect(await screen.findByRole('status')).toBeTruthy();
+    expect(ensureCalls).toBe(1);
+
+    h.online = false;
+    act(() => {
+      setRemoteBotsSnapshot([remoteBotRow(false)]);
+      view.rerender(<MemoryRouter initialEntries={['/bots/remote/home-mac/writer']}><Routes><Route path="/bots/remote/:deviceId/:botId" element={<RemoteBotSessionView />} /></Routes></MemoryRouter>);
+    });
+    await waitFor(() => expect(screen.getByTestId('main-remote-chat').dataset.threadsEnabled).toBe('false'));
+
+    h.online = true;
+    act(() => {
+      setRemoteBotsSnapshot([remoteBotRow(true)]);
+      view.rerender(<MemoryRouter initialEntries={['/bots/remote/home-mac/writer']}><Routes><Route path="/bots/remote/:deviceId/:botId" element={<RemoteBotSessionView />} /></Routes></MemoryRouter>);
+    });
+    await screen.findByRole('button', { name: 'start-new-thread' });
+
+    await act(async () => {
+      firstEnsure.resolve({ ok: true, sessionId: 'remote-thread-new', created: true });
+    });
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByTestId('remote-thread-session')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'start-new-thread' }));
+    const threadEl = await screen.findByTestId('remote-thread-session');
+    expect(threadEl.dataset.sessionId).toBe('remote-thread-new');
+    expect(ensureCalls).toBe(2);
+  });
 });
