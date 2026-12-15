@@ -1,7 +1,10 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildPlatformServiceSpec, WINDOWS_TASK_RETRY_EXIT_CODE } from '../service/platformService.js';
 import {
   installPlatformService,
   migrateWindowsDaemonTask,
@@ -114,7 +117,7 @@ describe('OS service manager & NativeInputBridge', () => {
     expect(calls[0]?.args).toContain('-File');
   });
 
-  it('only migrates an authorized legacy task from a verified bundle and retries a failed action update', async () => {
+  it('only migrates an authorized legacy task from a verified bundle and preserves registration on script failure', async () => {
     const sourceDir = path.join(tmpRoot, 'bundle');
     const state = path.join(tmpRoot, 'state');
     await fs.mkdir(state);
@@ -130,13 +133,84 @@ describe('OS service manager & NativeInputBridge', () => {
       .rejects.toThrow('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
     expect(await fs.readdir(state)).toEqual([path.basename(unit)]);
     expect(runCommand).not.toHaveBeenCalled();
-    runCommand.mockRejectedValueOnce(new Error('scheduler busy'));
-    await expect(migrateWindowsDaemonTask(options)).rejects.toThrow('scheduler busy');
+    runCommand.mockRejectedValueOnce(Object.assign(new Error('script failed'), { code: 1 }));
+    await expect(migrateWindowsDaemonTask(options)).rejects.toThrow('script failed');
+    expect(runCommand).toHaveBeenCalledTimes(1);
     expect(await fs.readFile(unit, 'utf8')).toBe('old registration');
     await migrateWindowsDaemonTask(options);
     expect(runCommand.mock.calls[1]?.[1].at(-1)).toBe('-MigrateOnly');
     expect(await fs.readFile(unit, 'utf8')).toContain('cindy-remote-launcher.exe');
     expect(await fs.readdir(state)).toHaveLength(2);
+  });
+
+  it.each(['recover', 'revoke', 'persist'])('bounds Windows task migration after a scheduler error: %s', async outcome => {
+    const state = path.join(tmpRoot, 'state');
+    await fs.mkdir(state);
+    await fs.writeFile(path.join(state, 'cindy-remote-launcher.exe'), 'launcher');
+    const unit = path.join(state, 'cindy-remote-daemon-register.ps1');
+    await fs.writeFile(unit, 'old registration');
+    const first = Promise.withResolvers<void>();
+    let authorized = true;
+    const busy = Object.assign(new Error('scheduler busy'), { code: WINDOWS_TASK_RETRY_EXIT_CODE });
+    const runCommand = vi.fn(async (_file: string, _args: string[]) => {
+      if (outcome === 'persist') throw busy;
+      return { stdout: '', stderr: '' };
+    }).mockImplementationOnce(async () => {
+      first.resolve();
+      throw busy;
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const migration = migrateWindowsDaemonTask({
+        daemonRoot: tmpRoot, release: { version: '0.2.0', sourceDir: tmpRoot },
+        authorized: () => authorized, runCommand,
+      }).catch(error => error);
+      await first.promise;
+      await vi.advanceTimersByTimeAsync(499);
+      expect(runCommand).toHaveBeenCalledTimes(1);
+      if (outcome === 'revoke') authorized = false;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await migration).toBe(outcome === 'persist' ? busy : undefined);
+      expect(runCommand).toHaveBeenCalledTimes(authorized ? 2 : 1);
+      for (const [file, args] of runCommand.mock.calls) {
+        expect(file).toBe('powershell.exe');
+        expect(args.at(-1)).toBe('-MigrateOnly');
+      }
+      const registration = await fs.readFile(unit, 'utf8');
+      if (outcome === 'recover') expect(registration).toContain('cindy-remote-launcher.exe');
+      else expect(registration).toBe('old registration');
+      expect(await fs.readdir(state)).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.runIf(process.platform === 'win32').each([
+    ['ResourceBusy', WINDOWS_TASK_RETRY_EXIT_CODE],
+    ['PermissionDenied', 1],
+    ['ObjectNotFound', 1],
+  ] as const)('classifies PowerShell query errors during migration: %s', async (category, code) => {
+    const spec = buildPlatformServiceSpec({
+      platform: 'win32', homeDir: tmpRoot, daemonRoot: tmpRoot,
+      nodeExecutable: process.execPath, brandSlug: path.basename(tmpRoot),
+    });
+    await fs.mkdir(path.dirname(spec.unitPath));
+    await fs.writeFile(spec.unitPath, spec.content);
+    await expect(promisify(execFile)('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `
+        function New-ScheduledTaskAction {}
+        function Get-ScheduledTask {
+          [CmdletBinding()]param($TaskName, $TaskPath)
+          Write-Error -Category ${category} -Message 'query failed'
+        }
+        function Set-ScheduledTask { throw 'unexpected update' }
+        function Register-ScheduledTask { throw 'unexpected registration' }
+        function Start-ScheduledTask { throw 'unexpected start' }
+        & $env:TEST_MIGRATION_SCRIPT -MigrateOnly
+        exit $LASTEXITCODE
+      `,
+    ], { windowsHide: true, env: { ...process.env, TEST_MIGRATION_SCRIPT: spec.unitPath } }))
+      .rejects.toMatchObject({ code });
   });
 
   it('unregisters before the managed Windows process exits but stops the tree on an external uninstall', async () => {

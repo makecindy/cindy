@@ -13,6 +13,7 @@ import {
 import {
   buildPlatformServiceSpec,
   WINDOWS_LAUNCHER,
+  WINDOWS_TASK_RETRY_EXIT_CODE,
   type PlatformServiceSpec,
 } from './platformService.js';
 
@@ -137,10 +138,18 @@ export async function migrateWindowsDaemonTask(options: {
   const temporary = path.join(store.paths.stateDir, randomUUID() + '.ps1');
   try {
     await fs.writeFile(temporary, spec.content, { flag: 'wx' });
-    if (!options.authorized()) return;
-    await (options.runCommand ?? defaultRunner)('powershell.exe', [
+    const migrate = () => (options.runCommand ?? defaultRunner)('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', temporary, '-MigrateOnly',
     ]);
+    if (!options.authorized()) return;
+    try {
+      await migrate();
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== WINDOWS_TASK_RETRY_EXIT_CODE) throw error;
+      await new Promise(resolve => setTimeout(resolve, 500));
+      if (!options.authorized()) return;
+      await migrate();
+    }
     if (options.authorized()) await fs.rename(temporary, unitPath);
   } finally {
     await fs.rm(temporary, { force: true });
