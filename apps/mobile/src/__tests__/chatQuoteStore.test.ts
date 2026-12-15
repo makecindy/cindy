@@ -155,6 +155,23 @@ describe('chatQuoteStore', () => {
     expect(getQuotes('s1')).toEqual([]);
   });
 
+  it('rehydrates an evicted session from storage once more than 64 sessions were used', async () => {
+    vi.useFakeTimers();
+    const { __testing, appendQuote, getQuotes, hydrateQuotes } = await import('@/session/chatQuoteStore');
+    for (let i = 1; i <= 64; i += 1) {
+      store.set(__testing.storageKeyForSession(`s${i}`), JSON.stringify([{ text: `q${i}` }]));
+      await hydrateQuotes(`s${i}`);
+    }
+    appendQuote('s1', { text: 'updated' });
+    await vi.advanceTimersByTimeAsync(__testing.persistDebounceMs + 10);
+    store.set(__testing.storageKeyForSession('s65'), JSON.stringify([{ text: 'q65' }]));
+    await hydrateQuotes('s65');
+    vi.useRealTimers();
+    expect(getQuotes('s2')).toEqual([]);
+    await hydrateQuotes('s2');
+    expect(getQuotes('s2')).toEqual([{ text: 'q2' }]);
+  });
+
   it('truncateQuoteText caps at QUOTE_MAX_CHARS with an ellipsis', async () => {
     const { QUOTE_MAX_CHARS, truncateQuoteText } = await import('@/session/chatQuoteStore');
     const long = 'x'.repeat(QUOTE_MAX_CHARS + 20);

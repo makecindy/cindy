@@ -31,21 +31,40 @@ const listenersBySession = new Map<string, Set<() => void>>();
 const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingStorageOperations = new Map<string, Promise<void>>();
 
-function trimSessionMap<V>(map: Map<string, V>): void {
-  if (map.size <= MAX_CACHED_SESSIONS) return;
-  for (const key of [...map.keys()]) {
-    if (map.size <= MAX_CACHED_SESSIONS) break;
-    if (pendingPersistTimers.has(key) || listenersBySession.has(key)) continue;
-    map.delete(key);
+function isSessionPinned(key: string): boolean {
+  return (
+    pendingPersistTimers.has(key) ||
+    pendingStorageOperations.has(key) ||
+    listenersBySession.has(key)
+  );
+}
+
+function trimQuoteCaches(): void {
+  if (quotesBySession.size <= MAX_CACHED_SESSIONS) return;
+  for (const key of [...quotesBySession.keys()]) {
+    if (quotesBySession.size <= MAX_CACHED_SESSIONS) break;
+    if (isSessionPinned(key)) continue;
+    quotesBySession.delete(key);
+    orderedDraftBySession.delete(key);
+    hydratedSessions.delete(key);
   }
 }
 
-function trimSessionSet(set: Set<string>): void {
-  if (set.size <= MAX_CACHED_SESSIONS) return;
-  for (const key of [...set]) {
-    if (set.size <= MAX_CACHED_SESSIONS) break;
-    if (pendingPersistTimers.has(key) || listenersBySession.has(key)) continue;
-    set.delete(key);
+function trimHydratedSessions(): void {
+  if (hydratedSessions.size <= MAX_CACHED_SESSIONS) return;
+  for (const key of [...hydratedSessions]) {
+    if (hydratedSessions.size <= MAX_CACHED_SESSIONS) break;
+    if (isSessionPinned(key) || quotesBySession.has(key)) continue;
+    hydratedSessions.delete(key);
+  }
+}
+
+function trimClearedSessions(): void {
+  if (clearedSessions.size <= MAX_CACHED_SESSIONS) return;
+  for (const key of [...clearedSessions]) {
+    if (clearedSessions.size <= MAX_CACHED_SESSIONS) break;
+    if (isSessionPinned(key)) continue;
+    clearedSessions.delete(key);
   }
 }
 
@@ -124,7 +143,7 @@ export async function hydrateQuotes(sessionId: string): Promise<void> {
   const normalized = normalizeSessionId(sessionId);
   if (!normalized || hydratedSessions.has(normalized)) return;
   hydratedSessions.add(normalized);
-  trimSessionSet(hydratedSessions);
+  trimHydratedSessions();
   if (quotesBySession.has(normalized) || clearedSessions.has(normalized)) return;
 
   const stored = await AsyncStorage.getItem(storageKeyForSession(normalized)).catch(() => null);
@@ -134,12 +153,11 @@ export async function hydrateQuotes(sessionId: string): Promise<void> {
   if (parsed.quotes.length === 0) return;
   quotesBySession.delete(normalized);
   quotesBySession.set(normalized, Object.freeze(parsed.quotes));
-  trimSessionMap(quotesBySession);
   if (parsed.orderedDraft) {
     orderedDraftBySession.delete(normalized);
     orderedDraftBySession.set(normalized, Object.freeze(parsed.orderedDraft));
-    trimSessionMap(orderedDraftBySession);
   }
+  trimQuoteCaches();
   notify(normalized);
 }
 
@@ -164,15 +182,14 @@ function setQuotesInternal(
   const frozen = Object.freeze(quotes);
   quotesBySession.delete(normalized);
   quotesBySession.set(normalized, frozen);
-  trimSessionMap(quotesBySession);
   const frozenDraft = orderedDraft ? Object.freeze({ ...orderedDraft }) : undefined;
   if (frozenDraft) {
     orderedDraftBySession.delete(normalized);
     orderedDraftBySession.set(normalized, frozenDraft);
-    trimSessionMap(orderedDraftBySession);
   } else orderedDraftBySession.delete(normalized);
   clearedSessions.delete(normalized);
   schedulePersist(normalized, frozen, frozenDraft);
+  trimQuoteCaches();
   notify(normalized);
 }
 
@@ -181,7 +198,7 @@ function clearQuotesInternal(normalized: string): void {
   const hadValue = quotesBySession.delete(normalized);
   orderedDraftBySession.delete(normalized);
   clearedSessions.add(normalized);
-  trimSessionSet(clearedSessions);
+  trimClearedSessions();
   enqueueStorageOperation(normalized, () =>
     AsyncStorage.removeItem(storageKeyForSession(normalized)),
   );
