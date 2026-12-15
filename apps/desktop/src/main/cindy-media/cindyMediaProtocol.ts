@@ -33,18 +33,24 @@ export function registerCindyMediaProtocolHandler(): void {
           cacheControl: 'public, max-age=31536000, immutable',
         });
       }
-      if (blobStore.parseClientWallpaperUrl(request.url)?.ext === '.mp4') {
+      const wallpaper = blobStore.parseClientWallpaperUrl(request.url);
+      const parsed = blobStore.parseBlobUrl(request.url);
+      const blobMime = parsed && blobStore.mimeForExt(parsed.ext);
+      if (wallpaper?.ext === '.mp4' || blobMime?.startsWith('video/') || blobMime?.startsWith('audio/')) {
+        const opened = parsed
+          ? await blobStore.openBlobFile(request.url)
+          : await blobStore.openClientWallpaperVideo(request.url);
+        if (parsed) void ledger.touchBlob(parsed.hash);
         return await buildRangedFileResponse({
-          ...(await blobStore.openClientWallpaperVideo(request.url)),
+          ...opened,
           rangeHeader: request.headers.get('range'),
           cacheControl: 'public, max-age=31536000, immutable',
           signal: request.signal,
         });
       }
-      const { buffer, mimeType } = blobStore.parseClientWallpaperUrl(request.url)
+      const { buffer, mimeType } = wallpaper
         ? await blobStore.readClientWallpaperFile(request.url)
         : await blobStore.readFile(request.url);
-      const parsed = blobStore.parseBlobUrl(request.url);
       if (parsed) void ledger.touchBlob(parsed.hash);
       return buildRangedMediaResponse({
         buffer,

@@ -57,6 +57,7 @@ import {
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
   modelGroupSourceKey,
+  modelGroupUsesAlignment,
   modelGroupWeight,
   sourceRouteModelShown,
   type ModelGroupException,
@@ -94,6 +95,7 @@ import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-g
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
 import { useProvidersPageApi } from './providersPageApi';
+import { ModelGroupAlignment } from './ModelGroupAlignment';
 import { useProviderTaskHeader } from './ProviderTasksInUse';
 import { OTHER_ROUTE_TASK_SOURCE, providerTaskSummary, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
 import { useRouteProviderTasks } from './useProviderTasksInUse';
@@ -815,7 +817,7 @@ function SourceRouteProviderTasks({ name, usage, sourceGroups }: {
   return <span ref={rootRef} className="contents" data-route-tasks-total={sourceGroups ? true : undefined}>{usageStatus}{dialog}</span>;
 }
 
-function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = false, tasksBySource, routeTasks, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: SourceRouteDetailProps & {
+function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = false, taskRouteIndex, tasksBySource, routeTasks, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: SourceRouteDetailProps & {
   tasksBySource?: ReadonlyMap<string, ProviderTaskUsage>;
   routeTasks?: ProviderTaskUsage;
 }) {
@@ -997,6 +999,8 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
           </SettingsSection>
           <SettingsSection
             title={t('modelGroups.settings.sources')}
+            action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
+              sourceLabels={new Map(route.sources.map(source => [modelGroupSourceKey(source), sourceLabel(source)]))} />}
             description={route.strategy === 'weighted'
               ? `${t('modelGroups.sources.models', { count: models })} · ${t('modelGroups.settings.weightHint')}`
               : route.strategy === 'expiring'
@@ -1029,7 +1033,8 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 const remoteCredits = remoteSourceCreditsStatus(options, source);
                 const poolUsesCredits = sourceUsesPoolCredits(options, source);
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
-                const offHint = !route.auto ? null
+                const offHint = !source.agentDeviceId && modelGroupUsesAlignment(route.strategy)
+                  ? t('modelGroups.settings.sourceOffAlignmentHint') : !route.auto ? null
                   : route.sources.some((other) => optionKey(other) !== key && !other.off && !sourceCreditsStatus(options, other)?.blocked
                     && !wholeSourceStatus(options, other, t, localProvidersLoaded))
                     ? t('modelGroups.settings.sourceOffHint')
