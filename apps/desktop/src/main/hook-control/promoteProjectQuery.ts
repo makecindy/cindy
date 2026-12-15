@@ -58,7 +58,7 @@ export async function promoteProjectQuery(
   const original = await read();
   check();
   if (retry && (!original || original.workingDir !== retry.workingDir || routeKeys.some(key => original[key] !== retry[key])
-    || (live && !live.imProjectQuery))) throw new Error('The project query binding changed');
+    || (live && live.workDir !== retry.workingDir))) throw new Error('The project query binding changed');
   const legacyLocation = (live?.imProjectQuery || retry) && original?.workingDir
     && (!live || original.workingDir === live.workDir) && original.workingDir === requestedDir
     && original.projectDir === null && original.worktreePath === null && !scratch(original.workingDir)

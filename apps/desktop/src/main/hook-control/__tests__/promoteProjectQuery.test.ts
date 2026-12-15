@@ -20,8 +20,9 @@ const from = '/scratch/2026-12-12/a';
 const to = '/project/.cindy-worktrees/isolated';
 let unregister: () => void;
 let allowed: boolean;
-function fixture(warm = true, workDir = from, requestedDir = workDir) {
-  let session = warm ? { workDir, imProjectQuery: { requested: false } } : undefined;
+function fixture(warm: boolean | 'pi' = true, workDir = from, requestedDir = workDir) {
+  let session = warm === 'pi' ? { workDir, agentKind: 'pi' }
+    : warm ? { workDir, imProjectQuery: { requested: false } } : undefined;
   const close = vi.fn(async () => { session = undefined; return 'closed'; });
   const pending = { readGeneration: () => 1, set: vi.fn() };
   const activated = vi.fn();
@@ -161,6 +162,27 @@ describe('regular task input after an IM project query', () => {
     await expect(retry.run()).resolves.toBe(to);
     expect(retry.close).not.toHaveBeenCalled();
     expect(prepare).toHaveBeenCalledTimes(2);
+    expect(retry.pending.set).toHaveBeenCalledWith('a', 'previous', 1);
+    expect(read()).toMatchObject({ working_dir: to, worktree_path: to, sdk_session_id: null });
+  });
+
+  it('retries isolation after Pi skill preparation only when the matching runtime is idle', async () => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
+    prepare.mockResolvedValueOnce({ ok: false, message: 'Failed' });
+    await expect(fixture(true, '/project').run()).rejects.toThrow('Failed');
+
+    const other = fixture('pi', '/other', '/project');
+    await expect(other.run()).rejects.toThrow('binding changed');
+    expect(other.close).not.toHaveBeenCalled();
+    const retry = fixture('pi', '/project');
+    retry.close.mockResolvedValueOnce('busy');
+    await expect(retry.run()).rejects.toThrow('busy');
+    expect(prepare).toHaveBeenCalledOnce();
+    await expect(retry.run()).resolves.toBe(to);
+    expect(retry.close).toHaveBeenCalledTimes(2);
+    expect(retry.close).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workDir: '/project', agentKind: 'pi' }), 'runtime-refresh', { onlyIfIdle: true },
+    );
     expect(retry.pending.set).toHaveBeenCalledWith('a', 'previous', 1);
     expect(read()).toMatchObject({ working_dir: to, worktree_path: to, sdk_session_id: null });
   });
