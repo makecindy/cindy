@@ -13,6 +13,7 @@ const mock = vi.hoisted(() => ({
   revoke: vi.fn(async (_id: string) => true),
   revokeAll: vi.fn(async () => {}),
   setVisible: vi.fn(async (_id: string, _enabled: boolean) => true),
+  setObserve: vi.fn(async (_id: string, _enabled: boolean) => true),
   close: vi.fn(async () => {}),
   send: vi.fn(),
   trusted: true,
@@ -75,6 +76,7 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }) }));
 vi.mock('../runtime.js', () => ({ openLocalAgentRuntime: vi.fn() }));
+vi.mock('../deviceObserve.js', () => ({ desktopDeviceObserve: () => undefined }));
 vi.mock('../server.js', () => ({
   LocalAgentError: class extends Error {
     constructor(
@@ -97,6 +99,7 @@ vi.mock('../server.js', () => ({
       revoke: mock.revoke,
       revokeAll: mock.revokeAll,
       setCreateVisibleSessions: mock.setVisible,
+      setObserveLocalTasks: mock.setObserve,
       close: mock.close,
     };
   },
@@ -115,6 +118,7 @@ import {
   localAgentDeveloperConnection,
   revokeLocalAgentConnections,
   setLocalAgentCreateVisibleSessions,
+  setLocalAgentObserveLocalTasks,
 } from '../service.js';
 
 beforeEach(async () => {
@@ -159,6 +163,10 @@ describe('generic local app Cindy authorization', () => {
     mock.generation++;
     expect(await pending).toBe(false);
     expect(mock.setVisible).not.toHaveBeenCalled();
+    expect(await setLocalAgentObserveLocalTasks('grant-a', true)).toBe(true);
+    expect(mock.setObserve).toHaveBeenCalledWith('grant-a', true);
+    expect(mock.setVisible).not.toHaveBeenCalled();
+    await expect(setLocalAgentObserveLocalTasks('', true)).rejects.toThrow('[INVALID_PARAMS]');
   });
   it.each(['abort', 'close', 'destroyed', 'render-process-gone', 'navigation', 'in-page', 'timeout', 'owner'] as const)(
     'retires a pending confirmation on %s and rejects its late approval', async reason => {

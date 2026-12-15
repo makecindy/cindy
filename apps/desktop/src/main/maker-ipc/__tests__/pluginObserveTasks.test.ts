@@ -10,15 +10,18 @@ import { getSessionInterruptionBootAt, setHostAutoContinuePendingRegistry, setSe
 
 const mocks = vi.hoisted(() => ({
   workdirs: vi.fn<() => Promise<Array<{ path: string; exists: boolean }>>>(),
-  phases: new Map<string, { phase: string; attention: boolean }>(),
-  snapshots: vi.fn<() => Map<string, { phase: string; attention: boolean }>>(),
+  phases: new Map<string, { phase: string; attention: boolean; startedAtMs?: number }>(),
+  snapshots: vi.fn<() => Map<string, { phase: string; attention: boolean; startedAtMs?: number }>>(),
 }));
 vi.mock('../../localDb/ipc/recentWorkdirsCore.js', () => ({ listRecentWorkdirs: mocks.workdirs }));
 vi.mock('../../agent-island/current.js', () => ({
-  getAgentIslandService: () => ({ getSessionActivityFlags: mocks.snapshots }),
+  getAgentIslandService: () => ({
+    getSessionActivityFlags: mocks.snapshots,
+    getSessionActivitySnapshot: (id: string) => mocks.phases.get(id) ?? null,
+  }),
 }));
 
-import { assertPluginObservableTask, listPluginObserveTasks, listPluginSessionStatuses } from '../pluginObserveTasks.js';
+import { assertDeviceObservableTask, assertPluginObservableTask, listDeviceObserveTasks, listPluginObserveTasks, listPluginSessionStatuses } from '../pluginObserveTasks.js';
 import { OrcaWorkerPermissionConfirmBridge } from '../orcaWorkerPermissionConfirmBridge.js';
 import { setSessionActivityProvisioningLookup, setSessionActivityWorkerPermissionLookup } from '../sessionActivityProjection.js';
 
@@ -356,4 +359,71 @@ it.each(ownerChangeDuringStatusRead.flatMap(scenario => [
   await expect(read()).rejects.toThrow('PERMISSION_DENIED');
   expect(readDb.mock.calls).toHaveLength(query);
   expect(isPending).not.toHaveBeenCalled();
+});
+
+it('lists local sidebar tasks for devices, dialogues included, as metadata without paths', async () => {
+  insert('project', '/repo', 30, "agent_kind = 'pi'");
+  insert('dialogue', '/im', 40, "workspace_kind = 'dialogue', source = 'feishu'");
+  insert('promoted', '/im', 35, "workspace_kind = 'dialogue', source = 'side-chat', side_chat_promoted = 1");
+  insert('lead', '/repo', 10, "orca_role = 'lead'");
+  insert('worker', '/repo', 99, "orca_role = 'worker'");
+  insert('remote-lead', '/repo', 99, "orca_remote_lead = '{\"leadSessionId\":\"x\"}'");
+  db.exec("INSERT INTO orca_teams VALUES ('t1', 'lead', 'active'); INSERT INTO orca_workers VALUES ('1', 't1', 'worker', NULL)");
+  insert('archived', '/repo', 99, "status = 'archived'");
+  insert('hidden', '/repo', 99, 'hidden_at = 1');
+  insert('review', '/repo', 99, "source = 'review'");
+  insert('plugin-page', '/repo', 99, "source = 'plugin-page'");
+  insert('side-chat', '/repo', 99, "source = 'side-chat'");
+  insert('remote', '/repo', 99, "remote_host_id = 'ssh-host'");
+  insert('device', '/repo', 99, "agent_device_id = 'other'");
+  insert('bot', '/repo', 99);
+  insert('bot-source', null, 99, "source = 'bot'");
+  db.exec("INSERT INTO bot_session_links VALUES ('link', 'bot')");
+  mocks.phases.set('project', { phase: 'running', attention: false, startedAtMs: 25 });
+  mocks.phases.set('dialogue', { phase: 'completed', attention: true, startedAtMs: 5 });
+  mocks.phases.set('worker', { phase: 'needs-interaction', attention: true });
+  mocks.phases.set('lead', { phase: 'running', attention: false, startedAtMs: 7 });
+
+  expect(await listDeviceObserveTasks()).toEqual([
+    { id: 'dialogue', title: 'title dialogue', agentKind: 'claude-code', status: 'done', lastActivityAt: 40, startedAt: null },
+    { id: 'promoted', title: 'title promoted', agentKind: 'claude-code', status: 'idle', lastActivityAt: 35, startedAt: null },
+    { id: 'project', title: 'title project', agentKind: 'pi', status: 'running', lastActivityAt: 30, startedAt: 25 },
+    { id: 'lead', title: 'title lead', agentKind: 'claude-code', status: 'awaiting', lastActivityAt: 10, startedAt: null },
+  ]);
+
+  mocks.snapshots.mockImplementationOnce(() => {
+    setCurrentDbClient({ ...client, get drizzle(): DbClient['drizzle'] { throw new Error('Read from another account'); } }, 'other-user');
+    return new Map();
+  });
+  await expect(listDeviceObserveTasks()).rejects.toThrow('PERMISSION_DENIED');
+});
+
+it('filters before the SQL cap, breaks ties by id, and prefers activity over fallback timestamps', async () => {
+  for (let i = 0; i < 99; i += 1) insert(`recent-${String(i).padStart(2, '0')}`, '/repo', 200 + i);
+  insert('edge-b', '/repo', 999, 'last_activity_at = 100, user_send_at = 998');
+  insert('edge-a', '/repo', 999, 'user_send_at = 100');
+  insert('hidden', '/repo', 9999, 'hidden_at = 1');
+  insert('ancient', '/repo', 1);
+
+  const ids = (await listDeviceObserveTasks()).map((task) => task.id);
+
+  const recents = Array.from({ length: 99 }, (_, i) => `recent-${String(98 - i).padStart(2, '0')}`);
+  expect(ids).toEqual([...recents, 'edge-a']);
+});
+
+it('re-checks single-task device visibility right before focus', async () => {
+  insert('project', '/repo', 10);
+  insert('dialogue', '/im', 20, "workspace_kind = 'dialogue', source = 'feishu'");
+  insert('promoted', '/im', 25, "workspace_kind = 'dialogue', source = 'side-chat', side_chat_promoted = 1");
+  insert('hidden', '/repo', 30, 'hidden_at = 1');
+  insert('archived', '/repo', 40, "status = 'archived'");
+  insert('worker', '/repo', 50, "orca_role = 'worker'");
+  insert('side-chat', '/repo', 60, "source = 'side-chat'");
+
+  await expect(assertDeviceObservableTask('project')).resolves.toBeUndefined();
+  await expect(assertDeviceObservableTask('dialogue')).resolves.toBeUndefined();
+  await expect(assertDeviceObservableTask('promoted')).resolves.toBeUndefined();
+  for (const id of ['hidden', 'archived', 'worker', 'side-chat', 'missing']) {
+    await expect(assertDeviceObservableTask(id)).rejects.toThrow('TARGET_UNAVAILABLE');
+  }
 });

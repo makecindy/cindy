@@ -82,7 +82,7 @@ async function fixture(t: TestContext) {
   const settings = createLocalAgentSettingsCore({
     current: () => !state.running ? undefined : Promise.resolve(state.wait?.()).then(() => ({
       connections: () => [{ ...grant, name: state.name, code: ready.code }],
-      revoke: forbidden, revokeAll: forbidden, setCreateVisibleSessions: forbidden,
+      revoke: forbidden, revokeAll: forbidden, setCreateVisibleSessions: forbidden, setObserveLocalTasks: forbidden,
     })),
     startupFailure: () => state.failure ? Error(ready.code) : undefined,
     owner: () => 'A', boundaryPending: () => false, confirm: forbidden,

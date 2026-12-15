@@ -1,16 +1,28 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { getSessionListActivityAt, type SessionRightStatus } from '@cindy/maker-shared/session-activity';
 import { isAppSessionBoundaryPending, peekCommittedAppSession } from '../appSessionState.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
-import { pluginObservableSessionFilter, pluginSessionStatusFilter, selectVisiblePluginSessionStatusIds } from '../localDb/sessionVisibility.js';
+import { ordinaryTaskSourceFilter, pluginObservableSessionFilter, pluginSessionStatusFilter, selectVisiblePluginSessionStatusIds } from '../localDb/sessionVisibility.js';
 import { scheduleUnreadSessionStatus } from '../scheduler-host/scheduleUnread.js';
 import { listRecentWorkdirs } from '../localDb/ipc/recentWorkdirsCore.js';
+import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import type { PluginObserveTask, PluginObserveTaskStatus, PluginSessionStatus } from '../../shared/pluginObserve.js';
+import { getAgentIslandService } from '../agent-island/current.js';
 import { createCanonicalSessionRightStatusBatchReader, type PersistedSidebarActivityFacts, type ReadSessionActivityFlags } from './sessionActivityProjection.js';
 
 const MAX_PROJECT_TASKS = 200;
+const MAX_DEVICE_TASKS = 100;
+
+export interface DeviceObserveTask {
+  id: string;
+  title: string;
+  agentKind: string;
+  status: PluginObserveTaskStatus;
+  lastActivityAt: number;
+  startedAt: number | null;
+}
 const projectKey = (dir: string) => projectKeyComparisonKey(`local:${dir}`, process.platform);
 
 const visibleTask = and(
@@ -166,4 +178,61 @@ export async function assertPluginObservableTask(taskId: string): Promise<void> 
   if (!row?.workingDir) throw new Error('TARGET_UNAVAILABLE');
   await registeredProjectKey(snapshot, row.workingDir);
   if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('PERMISSION_DENIED');
+}
+
+const deviceTask = and(
+  pluginObservableSessionFilter(),
+  ordinaryTaskSourceFilter(),
+  eq(sessions.status, 'active'),
+  isNull(sessions.remoteHostId),
+  isNull(sessions.agentDeviceId),
+);
+
+export async function listDeviceObserveTasks(): Promise<DeviceObserveTask[]> {
+  const read = captureObserveRead();
+  const { db, assertCurrent } = read;
+  const matched = await db
+    .select({
+      ...activityFacts,
+      id: sessions.id,
+      agentKind: sessions.agentKind,
+      orcaRole: sessions.orcaRole,
+      lastActivityAt: sessions.lastActivityAt,
+      userSendAt: sessions.userSendAt,
+      updatedAt: sessions.updatedAt,
+    })
+    .from(sessions)
+    .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+    .where(deviceTask)
+    .orderBy(desc(sql`coalesce(${sessions.lastActivityAt}, ${sessions.userSendAt}, ${sessions.updatedAt})`), asc(sessions.id))
+    .limit(MAX_DEVICE_TASKS);
+  const statuses = await readObserveStatuses(read, matched);
+  assertCurrent();
+  const island = getAgentIslandService();
+  return matched.map((row) => {
+    const status = statuses.get(row.id)!;
+    const startedAt = status === 'running'
+      ? (island?.getSessionActivitySnapshot?.(row.id)?.startedAtMs ?? row.startedAt ?? null)
+      : null;
+    return {
+      id: row.id,
+      title: row.title ?? '',
+      agentKind: dbToMakerEngineKind(row.agentKind),
+      status,
+      lastActivityAt: getSessionListActivityAt(row),
+      startedAt,
+    };
+  });
+}
+
+export async function assertDeviceObservableTask(taskId: string): Promise<void> {
+  const { db, assertCurrent } = captureObserveRead();
+  const [row] = await db
+    .select({ id: sessions.id })
+    .from(sessions)
+    .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+    .where(and(eq(sessions.id, taskId), deviceTask))
+    .limit(1);
+  assertCurrent();
+  if (!row) throw new Error('TARGET_UNAVAILABLE');
 }

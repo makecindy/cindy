@@ -25,6 +25,7 @@ import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { localAgentModels } from './catalog.js';
 import { remoteLocalAgentModels } from './remoteCatalog.js';
 import { createLocalAgentServer, LocalAgentError, type LocalAgentServerDeps } from './server.js';
+import { desktopDeviceObserve } from './deviceObserve.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { openLocalAgentRuntime } from './runtime.js';
 import { localAgentMessage } from './messages.js';
@@ -235,6 +236,10 @@ function startLocalAgentHost(maker: Maker): void {
           assertCurrent,
         }), load.track);
       },
+      deviceObserve: desktopDeviceObserve(() => {
+        if (scopeNow() !== scope)
+          throw new LocalAgentError('UNAUTHORIZED', 'Cindy 当前账号已更改，请重新连接。');
+      }),
       message: localAgentMessage,
       warn: (code) => log.warn('local agent request failed', { code }),
       changed: () => {
@@ -319,7 +324,12 @@ async function settingsOperation<T>(action: () => Promise<T>): Promise<T> {
   }
 }
 
-export const { localAgentConnections, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } = createLocalAgentSettingsCore({
+export const {
+  localAgentConnections,
+  revokeLocalAgentConnections,
+  setLocalAgentCreateVisibleSessions,
+  setLocalAgentObserveLocalTasks,
+} = createLocalAgentSettingsCore({
   current: () => current, startupFailure: () => startupFailure, owner: activeOwnerScopeKey,
   boundaryPending: isAppSessionBoundaryPending, confirm: confirmLocalAgent, operation: settingsOperation, t,
 });

@@ -3,7 +3,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { createLocalAgentServer } from './server.js';
 
 type ConnectionServer = Pick<Awaited<ReturnType<typeof createLocalAgentServer>>,
-  'connections' | 'revoke' | 'revokeAll' | 'setCreateVisibleSessions'>;
+  'connections' | 'revoke' | 'revokeAll' | 'setCreateVisibleSessions' | 'setObserveLocalTasks'>;
 
 export interface LocalAgentSettingsPorts {
   current(): Promise<ConnectionServer> | undefined;
@@ -102,7 +102,40 @@ export function createLocalAgentSettingsCore(ports: LocalAgentSettingsPorts) {
     });
   }
 
-  return { localAgentConnections, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions };
+  async function setLocalAgentObserveLocalTasks(
+    connectionId: unknown,
+    enabled: unknown,
+    assertCaller = () => {},
+  ): Promise<boolean> {
+    if (
+      typeof connectionId !== 'string' ||
+      !connectionId ||
+      connectionId.length > 128 ||
+      typeof enabled !== 'boolean'
+    )
+      throwIpcError('INVALID_PARAMS', ports.t('localAgent.invalidConnection'));
+    return ports.operation(async () => {
+      const owner = ports.owner();
+      const pendingServer = ports.current();
+      const server = pendingServer ? await pendingServer : undefined;
+      assertCaller();
+      if (
+        !server ||
+        ports.current() !== pendingServer ||
+        owner !== ports.owner() ||
+        ports.boundaryPending()
+      )
+        return false;
+      return server.setObserveLocalTasks(connectionId, enabled);
+    });
+  }
+
+  return {
+    localAgentConnections,
+    revokeLocalAgentConnections,
+    setLocalAgentCreateVisibleSessions,
+    setLocalAgentObserveLocalTasks,
+  };
 }
 
 export function answerLocalAgentConfirmation(
