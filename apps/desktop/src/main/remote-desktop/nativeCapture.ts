@@ -940,7 +940,13 @@ export class NativeDesktopCapture {
                 this.deliveredVersion = this.pictureVersion;
                 const change = value.change;
                 const picture =
-                  typeof jpeg === 'string' ? { jpeg, cursor } : { jpegBytes: jpeg, cursor };
+                  typeof jpeg === 'string'
+                    ? { jpeg, cursor }
+                    : {
+                        jpegBytes: jpeg,
+                        cursor,
+                        ...(value.pacedFps === fps ? { pacedFps: fps } : {}),
+                      };
                 return finish(
                   follows &&
                     typeof change === 'number' &&

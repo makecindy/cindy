@@ -109,6 +109,7 @@ export async function nativeCaptureStream(
   let epoch = 0;
   let lastFrame = performance.now();
   let needPicture = true;
+  let sourcePaced = false;
   let held = false;
   let track: CanvasCaptureMediaStreamTrack | undefined;
   let pushFrame: () => void = () => {};
@@ -145,6 +146,8 @@ export async function nativeCaptureStream(
   const draw = async () => {
     const current = epoch;
     const frame = await read(needPicture);
+    sourcePaced = !!(mac && frame && typeof frame === 'object' &&
+      'jpegBytes' in frame && frame.pacedFps === fps);
     if (!frame || stopped || !alive() || current !== epoch) return false;
     if (typeof frame === 'object' && 'unchanged' in frame) {
       if (needPicture) return false;
@@ -230,7 +233,7 @@ export async function nativeCaptureStream(
       else if (!paused && !timer)
         timer = setTimeout(
           () => void pull(),
-          Math.max(0, 1000 / fps - (performance.now() - started)),
+          sourcePaced ? 0 : Math.max(0, 1000 / fps - (performance.now() - started)),
         );
     } catch {
       pulling = false;

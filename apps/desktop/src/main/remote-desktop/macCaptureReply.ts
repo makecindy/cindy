@@ -4,6 +4,7 @@ export interface CaptureMetadata {
   same?: unknown;
   change?: unknown;
   binary?: unknown;
+  pacedFps?: unknown;
 }
 
 export class MacCaptureReply {
@@ -35,7 +36,7 @@ export class MacCaptureReply {
       }
       if (!Number.isSafeInteger(value.bytes) || value.bytes < 4 || value.bytes > this.limit)
         throw new Error('INVALID_CURSOR_FRAME');
-      this.metadata = { cursor: value.cursor, change: value.change };
+      this.metadata = { cursor: value.cursor, change: value.change, pacedFps: value.pacedFps };
       this.payload = new Uint8Array(value.bytes);
     }
     const jpeg = this.payload;

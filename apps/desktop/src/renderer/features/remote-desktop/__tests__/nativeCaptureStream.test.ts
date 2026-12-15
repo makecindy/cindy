@@ -123,6 +123,22 @@ it('subtracts capture/decode time from the interval without overlapping reads', 
   expect(h.track.requestFrame).toHaveBeenCalledTimes(times.length);
   expect(h.track.stop).toHaveBeenCalled();
 });
+it.each([60, 30, undefined])('only rearms matching Mac frame timers early (source %s)', async (pacedFps) => {
+  setup();
+  vi.stubGlobal('navigator', { platform: 'MacIntel' });
+  const jpegBytes = new Uint8Array([255, 216, 255, 217]);
+  const read = vi.fn()
+    .mockResolvedValueOnce({ jpegBytes, cursor: null })
+    .mockResolvedValueOnce({ jpegBytes, cursor: null, pacedFps })
+    .mockResolvedValue({ unchanged: true, cursor: null });
+  const owner = await nativeCaptureStream(read, () => true, vi.fn(), undefined, 60);
+  await vi.advanceTimersByTimeAsync(20);
+  expect(read).toHaveBeenCalledTimes(pacedFps === 60 ? 3 : 2);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(read).toHaveBeenCalledTimes(pacedFps === 60 ? 3 : 2);
+  owner.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
 it('drops an in-flight decoded image after stop', async () => {
   const h = setup();
   const owner = await nativeCaptureStream(

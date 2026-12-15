@@ -210,11 +210,11 @@ it('negotiates binary video locally and preserves text screenshots and cached ke
   const next = read();
   expect(child.stdin.read()?.toString()).toBe('b');
   const packet = Buffer.concat([
-    Buffer.from('{"bytes":8,"change":0.25,"cursor":null}\n'),
+    Buffer.from('{"bytes":8,"change":0.25,"cursor":null,"pacedFps":60}\n'),
     jpegBytes,
   ]);
   for (const byte of packet) child.stdout.write(Buffer.from([byte]));
-  await expect(next).resolves.toEqual({ jpegBytes, cursor: null, change: 0.25 });
+  await expect(next).resolves.toEqual({ jpegBytes, cursor: null, change: 0.25, pacedFps: 60 });
   const same = read();
   child.stdout.write('{"same":true}\n');
   await expect(same).resolves.toEqual({ unchanged: true, cursor: null });

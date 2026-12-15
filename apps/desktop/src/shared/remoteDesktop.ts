@@ -116,6 +116,7 @@ export interface NativeCaptureFrame extends RemoteDesktopCursorFrame {
 }
 export interface NativeBinaryFrame extends Omit<NativeCaptureFrame, 'jpeg'> {
   jpegBytes: Uint8Array<ArrayBuffer>;
+  pacedFps?: number;
 }
 export interface NativeUnchangedFrame {
   unchanged: true;
