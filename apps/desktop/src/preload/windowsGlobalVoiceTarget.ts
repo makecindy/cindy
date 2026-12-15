@@ -7,6 +7,7 @@ import {
 } from '../shared/voiceInputData';
 
 const TEXT_INPUT_TYPES = new Set(['email', 'number', 'password', 'search', 'tel', 'text', 'url']);
+const EMBEDDED_VIEW_SELECTOR = 'webview, iframe';
 
 function focusedTextField(): HTMLElement | null {
   const element = document.activeElement;
@@ -23,7 +24,7 @@ export function registerWindowsGlobalVoiceTarget(insertTaskDraft: (draft: Global
 
   ipcRenderer.on('voice-input:global-shortcut-trigger', (_event, payload: { id?: string } | undefined) => {
     if (typeof payload?.id === 'string') {
-      origin = document.activeElement?.localName === 'webview'
+      origin = document.activeElement?.matches(EMBEDDED_VIEW_SELECTOR)
         ? undefined
         : { shortcutId: payload.id, url: location.href, field: focusedTextField() };
     }
@@ -32,7 +33,7 @@ export function registerWindowsGlobalVoiceTarget(insertTaskDraft: (draft: Global
   function insert(request: GlobalVoiceRendererInsert): GlobalVoiceRendererInsertResult {
     if (!origin || request.shortcutId !== origin.shortcutId || request.url !== origin.url ||
       request.url !== location.href || Date.now() >= request.expiresAt ||
-      document.activeElement?.localName === 'webview') return false;
+      document.activeElement?.matches(EMBEDDED_VIEW_SELECTOR)) return false;
 
     const field = origin.field;
     const focused = focusedTextField();

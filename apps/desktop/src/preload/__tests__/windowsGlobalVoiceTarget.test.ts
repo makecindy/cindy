@@ -93,8 +93,8 @@ describe('Windows global voice target', () => {
     expect(insertTaskDraft).not.toHaveBeenCalled();
   });
 
-  it('refuses to paste when an embedded browser is focused at capture or confirmation', () => {
-    const guest = document.createElement('webview');
+  it.each(['webview', 'iframe'])('refuses to paste when %s has focus at capture or confirmation', (tagName) => {
+    const guest = document.createElement(tagName);
     guest.tabIndex = 0;
     document.body.append(guest);
     guest.focus();
