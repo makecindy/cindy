@@ -640,6 +640,8 @@
     "copyLinkAction": "작업 링크 복사",
     "unpin": "고정 해제",
     "pin": "고정",
+    "markAsUnread": "읽지 않음으로 표시",
+    "markUnreadUnsupported": "작업을 읽지 않음으로 표시하려면 연결된 컴퓨터의 Cindy를 업데이트하세요.",
     "restore": "보관 취소",
     "archive": "보관",
     "deleteAction": "작업 삭제",
