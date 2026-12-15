@@ -30,6 +30,7 @@ export default {
     guide: {
       about: 'Inline 30-second visual guide for branches and worktrees',
     },
+    'cleanup-partial': { about: 'One progress label and a count badge for a partial worktree scan' },
     'cleanup-branches': { about: '20 local branches and no linked worktrees, from the reminder to direct cleanup' },
     'cleanup-urgent': {
       about: 'L2 severe clutter red dot on capsule, AI cleanup confirmation pane, and 7-day snooze',
@@ -66,6 +67,17 @@ export default {
       await page.getByTestId('create-agent-worktree-chip').click();
       await lazy.click();
       assert.equal(await lazy.getAttribute('aria-checked'), 'true');
+      return;
+    }
+
+    if (ui.case === 'cleanup-partial') {
+      await trigger.click();
+      const entry = page.getByTestId('workspace-cleanup-entry');
+      await entry.waitFor();
+      const progress = await ui.t('ccAgent.worktreeStorage.measurementProgress', { measured: 3, total: 4 });
+      assert.equal((await entry.innerText()).split(progress).length, 2);
+      await entry.getByText(await ui.t('newChat.workspaceCleanup.statCount', { count: 4 }), { exact: true }).waitFor();
+      await ui.capture('cleanup-entry');
       return;
     }
 

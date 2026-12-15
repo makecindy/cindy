@@ -233,7 +233,22 @@ mountPage({
         updated: ctx.case === 'ahead' ? 0 : ctx.case === 'worker' ? 1 : 3,
         ...(req.strategy === 'rebase' ? { syncedMode: 'rebase' as const } : {}),
       }),
-      worktreeWorkspaceClutterSummary: async () => clutterSummary,
+      worktreeWorkspaceClutterSummaryV3: async (): Promise<WorkspaceClutterSummary> =>
+        ctx.case === 'cleanup-partial'
+          ? {
+              localBranchCount: 0,
+              cindyBranchCount: 0,
+              worktreeCount: 4,
+              idleWorktreeCount: 4,
+              activeWorktreeCount: 0,
+              failedCleanupCount: 0,
+              protectedWorktreePaths: [],
+              tier: 'suggest',
+              countsPartial: true,
+              measuredCount: 3,
+              estimatedIdleBytes: 36 * 1024,
+            }
+          : clutterSummary,
       ...(ctx.case === 'cleanup-branches' && {
         worktreeCleanupCandidates: async () => ({
           baseRepo: '/projects/cindy', items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: true,
