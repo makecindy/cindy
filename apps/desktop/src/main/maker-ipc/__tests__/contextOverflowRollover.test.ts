@@ -829,6 +829,19 @@ describe('createContextOverflowRollover', () => {
       expect.stringContaining('exact-interrupted-input'), expect.anything(), expect.any(AbortSignal));
   });
 
+  it('commits the same account retry and full history that it hands to the running session', async () => {
+    const deps = makeDeps([msg('user', 'earlier goal', 'prior', 1),
+      msg('user', 'failed head', 'first', 2), msg('user', 'failed follower', 'second', 3)]);
+    await createContextOverflowRollover(deps).prepareNativeSessionRecovery('s1', 'retain-route', vi.fn(),
+      undefined, { accountSelection: true, replay: { retryClientId: 'attempt', sourceClientIds: ['first', 'second'] } });
+    const [, full, , replay] = deps.setPendingHandoff.mock.calls[0]!;
+    expect(full).toContain('failed follower');
+    expect(replay).toEqual({ userClientId: 'attempt', text: expect.stringContaining('earlier goal') });
+    expect(replay.text).not.toContain('failed');
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', full,
+      expect.objectContaining({ accountReplay: replay }), expect.any(AbortSignal));
+  });
+
   it('can restart a Bot before a native handle was ever created', async () => {
     const deps = makeDeps([]);
     deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot', sdkSessionId: null, contextTokens: 0 });

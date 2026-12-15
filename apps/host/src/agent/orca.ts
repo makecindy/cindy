@@ -55,7 +55,8 @@ import {
   acpLeadBriefings, appendOrcaDiscoveryPrompt, applyLeadVendorOptions, prepareAcpRoleBriefingForStart,
   preparePersistedOrcaSessionStart, synthesizeOrcaVendorOptionsFromDb,
 } from '../../../desktop/src/main/maker-ipc/orcaSessionStartOptions.js';
-import { buildLocalProviderRoutingContext } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
+import { buildLocalProviderRoutingContext, visibleDiscoveryProviders } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import {
   captureOrcaDeliveryBaselines, createOrcaTeamService, evaluateOrcaDeliveryScope, findFocusTargetWorker,
   type OrcaTeamServiceDeps,
@@ -644,7 +645,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
     createWorkerWorktree,
     discardWorkerWorktree,
     getAvailableModels: kind => maker().getCapabilities(kind).availableModels,
-    getProviderRoutingContext: async () => buildLocalProviderRoutingContext(await ports.readProviderViews()),
+    getProviderRoutingContext: async () => buildLocalProviderRoutingContext(await ports.readProviderViews(), undefined,
+      async views => visibleDiscoveryProviders(views, readHostModelVisibility)),
     isSelfDeviceId: id => id === 'local' || id === ports.selfDeviceId(),
     readClaudeApiKey: ports.readClaudeApiKey,
     reserveWorkerCreation: input => store.reserveWorkerCreation(input, controllerAuthority.getStore()),
@@ -831,7 +833,15 @@ export function createHostOrca(ports: HostOrcaPorts) {
     releaseEnded: ids => remoteWorkers.releaseEnded(ids),
     async clearLeadOrcaRoleState(id, assertCurrent) {
       await assertCurrent?.();
-      await store.setSessionOrcaRole(id, null, { owner: owner!, assertCurrent: captureAuthority() });
+      const check = captureAuthority();
+      const [row] = await owner!.client.drizzle.select({
+        source: sessions.source, pending: sessions.sideChatClosePending,
+      }).from(sessions).where(eq(sessions.id, id)).limit(1);
+      await assertCurrent?.();
+      check();
+      if (!(row?.source === 'side-chat' && row.pending)) {
+        await store.setSessionOrcaRole(id, null, { owner: owner!, assertCurrent: check });
+      }
       knownNonOrcaSessionIds.delete(id);
       await clearLeadVendorOptions(id);
     },
@@ -1130,7 +1140,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     memberPorts: { ...memberPorts, disableOrca: endTeam }, captureMemberRequest,
     publishWorkerChanged,
     projectContext, markMemberRole, updateMember, initialize, register, team, createWorker, dispatcher, workerReportQueue, admitLead, assertWorkerOptions, switchFocus, endTeam,
-    remoteWorkers, seedWorkerPermissionMode, workerPreference,
+    remoteWorkers, seedWorkerPermissionMode, workerPreference, readSettings,
     workerRolesOwnerId: owner?.userId ?? null,
     workerRoles: {
       read: check => permissions.workerRoles.read(captureAuthority(check)),
