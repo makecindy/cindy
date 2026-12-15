@@ -2295,6 +2295,24 @@ describe('AcpSession stop and failure', () => {
     await handle.close();
   });
 
+  it('keeps a prompt over the inline media budget out of account cooldown even on a text-only turn', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    const message = 'agent executor error: generating and executing: resolving message[204] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'acp-request-failed',
+      message: `ACP session/prompt failed (-32603): ${message}`,
+      sdkError: 'invalid_request',
+      usageLimit: false,
+    });
+    await session.close();
+  });
+
   it.each([
     {
       kind: 'usage-limit',

@@ -31,24 +31,6 @@
       "access": "read",
       "entry": "apps/desktop/src/main/im/host.ts",
       "conditions": "只查当前账号个人 Telegram 已保存配置。用 inspectTelegramBehavior 或 inspectTelegramPersona 取规范化值，缺文件按默认值，坏文件不修复、不删除。不得访问官方绑定、联机、同步资料或写设置。交付前复核账号代次和原窗。"
-    },
-    {
-      "channel": "worktree:get-auto-cleanup-policy",
-      "access": "read",
-      "entry": "apps/desktop/src/main/worktree/index.ts",
-      "conditions": "仅本机原生主窗或次窗的已登记文档可无参调用，拒绝设备转发。用原账号维护运行时 getPolicy 读取原 profile 的 worktree-cleanup-policy.json，按 overrides 归一化并保留 customized。缺失或坏配置取默认值，只读备份不修盘，不改策略、不触发重扫。返回前复核原文档角色、账号代次、数据库实例及租约。读取完成后仅同账号 hold 仍可交付。"
-    },
-    {
-      "channel": "maker:memory:tidy-status",
-      "access": "read",
-      "entry": "apps/desktop/src/main/maker-ipc/register.ts",
-      "conditions": "仅本机原生主窗或次窗的已登记文档可无参调用。复用当前账号的同一维护运行时 tidyStatus，读取该账号的持久状态与原协调器的 running，缺失时按原默认值。不得新建协调器代答、启动调度、探测模型、改周期或执行整理。沿用原准入，交付前复核文档角色、账号代次、数据库实例及租约。读取完成后仅同账号 hold 仍可交付。"
-    },
-    {
-      "channel": "local-db:maintenance:last-result",
-      "access": "read",
-      "entry": "apps/desktop/src/main/bootstrap-electron.ts",
-      "conditions": "仅本机原生主窗或次窗的已登记文档可无参调用。用原 profile 的 lastResult 冷读，禁修复备份，缺失或 ownerId 不符返回 null，同主结果按完成或失败分支校验并投影，非法结果拒绝。禁止扫描、启动维护或打开目录。交付前复核原文档角色、账号代次、数据库实例及租约。读取完成后仅同账号 hold 仍可交付。"
     }
   ],
   "pending": [

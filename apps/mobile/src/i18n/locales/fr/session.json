@@ -187,6 +187,8 @@
   },
   "common": {
     "modelHiddenReselect": "{{model}} est désactivé. Choisissez un modèle activé avant d'envoyer.",
+    "boundByokReselect": "Le modèle ou le niveau de réflexion sélectionné n’est plus disponible. Choisissez à nouveau un modèle.",
+    "boundByokPluginSignIn": "Connectez-vous dans les réglages de {{plugin}} sur l’ordinateur qui exécute cette tâche, puis réessayez.",
     "modelUnavailableReselect": "{{model}} n'est plus disponible sur cet ordinateur. Choisissez un autre modèle avant d'envoyer.",
     "cancel": "Annuler",
     "stopRun": "Arrêter",
