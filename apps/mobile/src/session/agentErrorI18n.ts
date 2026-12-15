@@ -4,6 +4,7 @@ import {
   UPSTREAM_SERVER_ERROR_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpPluginUpdateInterruption,
+  isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
@@ -52,6 +53,7 @@ export function isTransientRetryableAgentError(message: string, reason?: unknown
   if (parseGeminiInputRateLimit(message) !== null) return false;
   if (localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return false;
   return reasonStr === UPSTREAM_SERVER_ERROR_REASON || reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'
+    || isAcpTransientExecutorStepErrorMessage(message, reasonStr)
     || isTlsCertificateError(message, reasonStr)
     || isMobileStreamInterruptedError(message, reasonStr)
     || isMobileOverloadError(message, reasonStr)
@@ -133,6 +135,7 @@ export function localizeAgentError(
   const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isAcpPluginUpdateInterruption(message, reasonStr)) return i18n.t('session.tail.acpPluginUpdateInterrupted');
+  if (isAcpTransientExecutorStepErrorMessage(message, reasonStr)) return i18n.t('session.tail.acpExecutorStepInterrupted');
   if (isProviderSafetyRefusalError(message, reasonStr)) {
     return provider
       ? i18n.t('session.tail.providerSafetyRefusalWithProvider', { provider })

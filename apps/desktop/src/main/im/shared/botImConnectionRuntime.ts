@@ -66,7 +66,7 @@ const runtime = createTeammateImRuntime({
 });
 
 export const {
-  beginBotImRetirement, buildBotImConnectionListPayload,
+  regionalTeammates, beginBotImRetirement, buildBotImConnectionListPayload,
   startBotImConnections, getBotIMessageDirectTarget, getBotIMessageLaneTarget,
   getBotImConnectionOrchestrator, getBotFeishuTransport, findBotImConnectionByIdentity,
   assertBotImConnectionAddable, listTeammateIMessageGroups,
@@ -98,8 +98,9 @@ export { parseBotImConnectionAddInput };
 
 const laneOptions = () => ({ knownGroups: (record: BotImConnectionRecord) => runtime.listKnownGroups(record) });
 export const listBotImConnectionLanesForSettings = (id: string) => listBotImConnectionLanes(id, laneOptions());
-export const resetBotImConnectionLaneForSettings = (id: string, sessionId: string) =>
-  resetBotImConnectionLane(id, sessionId, laneOptions());
+export const resetBotImConnectionLaneForSettings = regionalTeammates.guard((id: string, sessionId: string) =>
+  resetBotImConnectionLane(id, sessionId, laneOptions()));
+const archiveLane = regionalTeammates.guard((id: string, sessionId: string) => archiveBotImConnectionLane(id, sessionId, laneOptions()));
 
 let ipcRegistered = false;
 export function registerBotImConnectionIpc(): void {
@@ -187,7 +188,7 @@ export function registerBotImConnectionIpc(): void {
     if (typeof p.sessionId !== 'string' || !/^[A-Za-z0-9_.:-]{1,200}$/.test(p.sessionId)) {
       throwIpcError('INVALID_PARAMS', 'sessionId is invalid');
     }
-    return archiveBotImConnectionLane(p.id, p.sessionId, laneOptions()).catch((error: unknown) => {
+    return archiveLane(p.id, p.sessionId).catch((error: unknown) => {
       if (isIpcError(error)) throw error;
       if (error instanceof Error && (error.message === 'ARCHIVE_CAPACITY_REACHED' || error.message === 'OWNER_CHANGED')) {
         throwIpcError('PRECONDITION_FAILED', error.message);

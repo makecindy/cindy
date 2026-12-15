@@ -415,7 +415,6 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   const source = (relative) => JSON.stringify(new URL(relative, import.meta.url).href);
   const coldRecover = (busyLink = false) => promisify(execFile)(process.execPath, [
     '--import', new URL('../loaders/test-region.mjs', import.meta.url).href, '--import', 'tsx',
-    '--import', new URL('../loaders/register-raw.mjs', import.meta.url).href,
     '--input-type=module', '--eval', [
       'import fs from "node:fs";',
       'import { recoverSkillInstalls } from ' + source('../../../desktop/src/main/skillhub/installTransaction.ts') + ';',

@@ -1,4 +1,7 @@
-export type QueueEditLockCallback = (clientId: string, locked: boolean) => void | Promise<void>;
+export interface QueueEditLockCallback {
+  (clientId: string, locked: boolean): void | Promise<void>;
+  onExitReleaseFailure?(clientId: string, error: unknown): void;
+}
 
 export interface QueueEditLockOwner {
   callback?: QueueEditLockCallback;
@@ -15,7 +18,7 @@ export function acquireQueueEditLock(
 ): QueueEditLockOwner {
   if (owner?.clientId === clientId) return owner;
   const previousSettled = owner
-    ? releaseQueueEditLock(owner).catch(() => undefined)
+    ? releaseQueueEditLockAfter(owner, null).catch(() => undefined)
     : Promise.resolve();
   const ready = previousSettled.then(async () => {
     await callback?.(clientId, true);
@@ -51,7 +54,12 @@ export async function releaseQueueEditLockAfter(
     } catch {
     }
   }
-  await releaseQueueEditLock(owner);
+  try {
+    await releaseQueueEditLock(owner);
+  } catch (error) {
+    owner.callback?.onExitReleaseFailure?.(owner.clientId, error);
+    throw error;
+  }
 }
 
 export async function commitQueueEdit(

@@ -66,6 +66,7 @@ function mockWebGL() {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   resetSidebarCompanionVisibilityForTest();
@@ -258,6 +259,7 @@ describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolatio
 
   it.each([false, true])('pauses WebGL offscreen and resumes with still mode %s', (still) => {
     const { context, getContext } = mockWebGL();
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
     const frames = new Map<number, FrameRequestCallback>();
     let nextFrame = 0;
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
@@ -289,6 +291,7 @@ describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolatio
 
     act(() => setVisible(false));
     rerender(<CindyCatSdfPet still={still} companionState="working" />);
+    vi.advanceTimersByTime(75);
     expect(frames.size).toBe(0);
     act(runFrame);
     expect(context.drawArrays).not.toHaveBeenCalled();
@@ -297,6 +300,7 @@ describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolatio
     act(runFrame);
     expect(context.drawArrays).toHaveBeenCalledTimes(1);
     expect(getContext).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(75);
     expect(frames.size).toBe(still ? 0 : 1);
   });
 

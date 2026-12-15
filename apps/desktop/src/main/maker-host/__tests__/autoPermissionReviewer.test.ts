@@ -407,6 +407,236 @@ describe('createAutoPermissionReviewer', () => {
     expect(requestText).toHaveBeenCalledTimes(1);
   });
 
+  it('routes read-only cindy-github ghost_call queries to the reviewer when userIntent is empty across engines', async () => {
+    const requestText = vi.fn(async () => '{"verdict":"allow"}');
+    const explicitOnlyReviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+    const explicitReadActions = [
+      {
+        kind: 'other' as const,
+        description: JSON.stringify({
+          toolName: 'mcp__cindy__ghost_call',
+          input: {
+            ghost_id: 'cindy-github',
+            namespace: null,
+            tool: 'call_tool',
+            args: { name: 'list_check_runs_for_ref', args: { owner: 'makecindy', repo: 'cindy', ref: 'abc123' } },
+          },
+        }),
+      },
+      {
+        kind: 'other' as const,
+        description: JSON.stringify({
+          toolName: 'mcp:cindy',
+          input: {
+            serverName: 'cindy',
+            toolName: 'ghost_call',
+            toolParams: {
+              ghost_id: 'cindy-github',
+              namespace: null,
+              tool: 'call_tool',
+              args: { name: 'list_check_runs_for_ref', args: { owner: 'makecindy', repo: 'cindy', ref: 'abc123' } },
+            },
+          },
+        }),
+      },
+      {
+        kind: 'other' as const,
+        description: JSON.stringify({
+          toolName: 'mcp__cindy__ghost_call',
+          input: { ghost_id: 'cindy-github', namespace: null, tool: 'list_tools', args: { category: 'pulls' } },
+        }),
+      },
+      {
+        kind: 'other' as const,
+        description: JSON.stringify({
+          toolName: 'mcp__cindy__ghost_call',
+          input: { ghost_id: 'cindy-github', namespace: null, tool: 'pr_follow_settings', args: {} },
+        }),
+      },
+    ];
+
+    for (const action of explicitReadActions) {
+      await expect(explicitOnlyReviewer(request({ userIntent: '', action }))).resolves.toEqual({ verdict: 'allow' });
+    }
+    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length);
+
+    const omittedNamespaceAction = {
+      kind: 'other' as const,
+      description: JSON.stringify({
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'cindy-github',
+          tool: 'call_tool',
+          args: { name: 'get_pull_request', args: { owner: 'makecindy', repo: 'cindy', pr_number: 871 }, raw: false },
+          toolSummary: 'Get pull request details',
+        },
+      }),
+    };
+    await expect(explicitOnlyReviewer(request({ userIntent: '', action: omittedNamespaceAction }))).resolves.toMatchObject({
+      verdict: 'ask',
+      hostReason: true,
+    });
+    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length);
+
+    const confirmedReviewer = createAutoPermissionReviewer({
+      requestText,
+      logger: { debug: vi.fn(), warn: vi.fn() },
+      isPublicRootGhostTool: () => true,
+    });
+    await expect(confirmedReviewer(request({ userIntent: '', action: omittedNamespaceAction }))).resolves.toEqual({
+      verdict: 'allow',
+    });
+    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 1);
+
+    const unconfirmedReviewer = createAutoPermissionReviewer({
+      requestText,
+      logger: { debug: vi.fn(), warn: vi.fn() },
+      isPublicRootGhostTool: () => false,
+    });
+    await expect(unconfirmedReviewer(request({ userIntent: '', action: explicitReadActions[0]! }))).resolves.toMatchObject({
+      verdict: 'ask',
+      hostReason: true,
+    });
+    await expect(unconfirmedReviewer(request({ userIntent: '', action: omittedNamespaceAction }))).resolves.toMatchObject({
+      verdict: 'ask',
+      hostReason: true,
+    });
+    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 1);
+  });
+
+  it('still asks without invoking the reviewer for mutating, file-writing, or non-root cindy-github calls when userIntent is empty', async () => {
+    const requestText = vi.fn(async () => '{"verdict":"allow"}');
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+    const blockedActions = [
+      {
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'cindy-github',
+          namespace: null,
+          tool: 'call_tool',
+          args: { name: 'merge_pull_request', args: { owner: 'makecindy', repo: 'cindy', pr_number: 871 } },
+        },
+      },
+      {
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'cindy-github',
+          namespace: null,
+          tool: 'call_tool',
+          args: { name: 'add_issue_comment', args: { owner: 'makecindy', repo: 'cindy', issue_number: 871, body: 'hi' } },
+        },
+      },
+      {
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'cindy-github',
+          namespace: null,
+          tool: 'call_tool',
+          args: { name: 'list_check_runs_for_ref', args: { owner: 'makecindy', repo: 'cindy', ref: 'abc' }, out_file: 'tmp/checks.json' },
+        },
+      },
+      {
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'cindy-github',
+          namespace: null,
+          tool: 'call_tool',
+          save_dir: '/tmp/out',
+          args: { name: 'list_check_runs_for_ref', args: { owner: 'makecindy', repo: 'cindy', ref: 'abc' } },
+        },
+      },
+      {
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'cindy-github',
+          namespace: 'local',
+          tool: 'call_tool',
+          args: { name: 'list_check_runs_for_ref', args: { owner: 'makecindy', repo: 'cindy', ref: 'abc' } },
+        },
+      },
+      {
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'cindy-github',
+          namespace: null,
+          tool: 'pr_card',
+          args: { repo: 'makecindy/cindy', pr: '871' },
+        },
+      },
+      {
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'cindy-github',
+          namespace: null,
+          tool: 'set_pr_follow_settings',
+          args: { auto_follow: true },
+        },
+      },
+      {
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'cindy-github',
+          namespace: null,
+          tool: 'call_tool',
+          args: { name: 'get_file_contents', args: { owner: 'makecindy', repo: 'cindy', path: 'README.md', download: true } },
+        },
+      },
+      {
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'cindy-github',
+          namespace: null,
+          tool: 'call_tool',
+          args: { name: 'list_check_runs_for_ref', args: { owner: 'makecindy', repo: 'cindy', ref: 'abc', out_file: 'tmp/checks.json' } },
+        },
+      },
+      {
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'other-plugin',
+          namespace: null,
+          tool: 'call_tool',
+          args: { name: 'list_check_runs_for_ref', args: {} },
+        },
+      },
+    ];
+
+    for (const payload of blockedActions) {
+      await expect(
+        reviewer(request({ userIntent: '', action: { kind: 'other', description: JSON.stringify(payload) } })),
+      ).resolves.toMatchObject({
+        verdict: 'ask',
+        hostReason: true,
+        reason: 'No verified user request authorizes this action; confirm to proceed.',
+      });
+    }
+    expect(requestText).not.toHaveBeenCalled();
+
+    const isPublicRootGhostTool = vi.fn(() => true);
+    const nonEmptyIntentReviewer = createAutoPermissionReviewer({
+      requestText,
+      logger: { debug: vi.fn(), warn: vi.fn() },
+      isPublicRootGhostTool,
+    });
+    await expect(
+      nonEmptyIntentReviewer(request({
+        userIntent: 'Check CI on PR #871',
+        action: {
+          kind: 'other',
+          description: JSON.stringify({
+            toolName: 'mcp__cindy__ghost_call',
+            input: {
+              ghost_id: 'cindy-github',
+              tool: 'call_tool',
+              args: { name: 'list_check_runs_for_ref', args: { owner: 'makecindy', repo: 'cindy', ref: 'abc123' } },
+            },
+          }),
+        },
+      })),
+    ).resolves.toEqual({ verdict: 'allow' });
+    expect(isPublicRootGhostTool).not.toHaveBeenCalled();
+  });
+
   it('returns null on malformed output or request failure so core can hand over to the user', async () => {
     const logger = { debug: vi.fn(), warn: vi.fn() };
     const malformedRequestText = vi.fn(async () => 'not json');
