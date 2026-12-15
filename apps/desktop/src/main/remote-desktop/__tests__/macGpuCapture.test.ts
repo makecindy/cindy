@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { app } from 'electron';
+import { spawn } from 'node:child_process';
+import { PassThrough } from 'node:stream';
 import { MacGpuCapture, macGpuCaptureEnabled } from '../macGpuCapture';
 
 vi.mock('electron', () => ({
@@ -7,9 +9,10 @@ vi.mock('electron', () => ({
   sharedTexture: { importSharedTexture: vi.fn() },
 }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn() }) }));
+vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
-function setup(adaptive = false) {
+function setup(adaptive = false, cursorHelper?: string) {
   const session = {};
   const surface = { owner: {}, handle: Buffer.alloc(8), change: 0.25, width: 1920, height: 1080 };
   const source = {
@@ -30,10 +33,60 @@ function setup(adaptive = false) {
   const current = vi.fn(() => true);
   const target = { isDestroyed: vi.fn(() => false), mainFrame: {} } as unknown as Electron.WebContents;
   const owner = new MacGpuCapture({
-    target, current, display: '42', excluded: [51, 62], fps: 60, edge: 2560, adaptive,
+    target, current, display: '42', excluded: [51, 62], fps: 60, edge: 2560, adaptive, cursorHelper,
   }, source, textures as unknown as Electron.SharedTexture);
   return { current, source, owner, surface, textures, released, imported, session, target };
 }
+
+it('waits for native notifications on a still desktop and immediately delivers the next change', async () => {
+  vi.useFakeTimers();
+  const { owner, released, source, surface, session } = setup(true);
+  await owner.frame(true);
+  released[0]();
+  await vi.advanceTimersByTimeAsync(1100);
+  source.next.mockResolvedValueOnce(null);
+  expect(await owner.frame(false)).toEqual({ unchanged: true, cursor: null });
+  expect(source.next).toHaveBeenLastCalledWith(session, false, 250, true);
+  surface.change = 0.001;
+  expect(await owner.frame(false)).toHaveProperty('textureId');
+  released[1]();
+  source.next.mockResolvedValueOnce(null);
+  await owner.frame(false);
+  expect(source.next).toHaveBeenLastCalledWith(session, false, 17, true);
+  await vi.advanceTimersByTimeAsync(1100);
+  owner.noteActivity();
+  await owner.frame(false);
+  expect(source.next).toHaveBeenLastCalledWith(session, false, 17);
+  released[2]();
+  await vi.advanceTimersByTimeAsync(1100);
+  await owner.frame(true);
+  expect(source.next).toHaveBeenLastCalledWith(session, true, 17);
+  released[3]();
+  owner.stop();
+});
+
+it('keeps polling an overlay cursor and includes updates received during a still-screen wait', async () => {
+  vi.useFakeTimers();
+  const stdout = new PassThrough();
+  vi.mocked(spawn).mockReturnValueOnce({
+    stdin: new PassThrough(), stdout, stderr: new PassThrough(), on: vi.fn(), exitCode: 0,
+  } as unknown as ReturnType<typeof spawn>);
+  const { owner, released, source, session } = setup(true, 'test-helper');
+  await owner.frame(true);
+  released[0]();
+  stdout.write('\n');
+  await vi.advanceTimersByTimeAsync(1100);
+  const cursor = {
+    visible: true, x: 0.5, y: 0.25, width: 16, height: 16, hotX: 0, hotY: 0, png: 'iVBORw0KGgo=',
+  };
+  source.next.mockImplementationOnce(async () => {
+    stdout.write(JSON.stringify(cursor) + '\n');
+    return null;
+  });
+  expect(await owner.frame(false)).toEqual({ unchanged: true, cursor });
+  expect(source.next).toHaveBeenLastCalledWith(session, false, 34, true);
+  owner.stop();
+});
 
 it('coalesces tiny background updates and delivers their final surface even after the producer goes idle', async () => {
   vi.useFakeTimers();

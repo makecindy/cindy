@@ -13,6 +13,8 @@ const requireNative = createRequire(import.meta.url);
 const MAX_IN_FLIGHT = 3;
 const SURFACE_DEADLINE_MS = 160;
 const IDLE_FRAME_MS = 1000 / 15;
+const STILL_SCREEN_WAIT_MS = 250;
+const STILL_CURSOR_WAIT_MS = 34;
 
 interface MacSurface {
   handle: Buffer;
@@ -79,15 +81,15 @@ function openCursor(helper: string, display: string) {
     } catch { fail(); }
   });
   return {
-    read() {
+    poll() {
       if (failed || (pending && performance.now() - pending > 3000))
         throw new Error('DESKTOP_GPU_CURSOR_UNAVAILABLE');
       if (!pending) {
         pending = performance.now();
         child.stdin.write('c');
       }
-      return cursor;
     },
+    latest: () => cursor,
     stop() {
       child.stdin.end();
       if (child.exitCode !== null || child.signalCode !== null) return;
@@ -160,15 +162,19 @@ export class MacGpuCapture {
       await this.waitForSurface();
       if (this.closed || !current() || target.isDestroyed()) return null;
     }
-    const cursor = this.cursor?.read() ?? null;
+    this.cursor?.poll();
     const now = performance.now();
     const flush = this.deferredChange !== undefined &&
       (now < this.activeUntil || now - this.lastSentAt >= IDLE_FRAME_MS);
-    const timeout = this.first ? 1500 : Math.ceil(1000 / fps);
     const measure = this.options.adaptive && !this.first && !keyframe && now >= this.inputUntil;
+    const still = measure && this.deferredChange === undefined && now >= this.activeUntil &&
+      now - this.lastSentAt >= DESKTOP_MOTION.stillAfterMs;
+    const idleWait = this.cursor ? STILL_CURSOR_WAIT_MS : STILL_SCREEN_WAIT_MS;
+    const timeout = this.first ? 1500 : still ? idleWait : Math.ceil(1000 / fps);
     const frame = measure
       ? await this.source.next(this.session, flush, timeout, true)
       : await this.source.next(this.session, keyframe || flush, timeout);
+    const cursor = this.cursor?.latest() ?? null;
     if (!frame) {
       if (this.first || keyframe || flush) throw new Error('DESKTOP_GPU_MISSING_FRAME');
       if (this.closed || !current()) return null;
