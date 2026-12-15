@@ -287,6 +287,33 @@ describe('one Cindy entry across devices', () => {
     description: '', preview: `${deviceName} preview`, activityAt: 1, sessionId: `${deviceId}-chat`, online: true, ...extra,
   });
 
+  it('keeps a read merged Cindy row visible while a completed remote chat has a pending choice', async () => {
+    mocks.profiles = [{ ...bot({ id: 'cindy-default', name: 'Cindy' }), lastMessageRole: 'assistant' }];
+    const updateRemote = (hasPendingChoice: boolean) => {
+      mocks.remoteBots = [remote('desk', 'Studio', {
+        lastReplyAt: 100, readAt: 100, teammateActivity: { phase: 'completed' }, hasPendingChoice,
+      })];
+    };
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeCollapsedTeammateAvatars('fixture-owner', false);
+    writeTeammatesSectionCollapsed('fixture-owner', true);
+    mocks.pathname = '/cc-agent';
+    updateRemote(false);
+    const view = await renderSidebar();
+    expect(screen.queryByTestId('cindy-device-row')).toBeNull();
+
+    updateRemote(true);
+    view.rerender(<TeammatesSection />);
+    const row = screen.getByTestId('cindy-device-row');
+    expect(row.querySelector('[data-teammate-status="awaiting"]')).not.toBeNull();
+    expect(row.querySelector('[data-teammate-status="done"], [data-teammate-status="unread"]')).toBeNull();
+    expect(screen.getByRole('button', { name: 'bots.list.sectionExpand' }).getAttribute('aria-expanded')).toBe('false');
+
+    updateRemote(false);
+    view.rerender(<TeammatesSection />);
+    expect(screen.queryByTestId('cindy-device-row')).toBeNull();
+  });
+
   it.each(['local', 'remote', 'multi-device'] as const)('holds the %s sidebar cat on an unanswered canonical choice', async owner => {
     const id = owner === 'multi-device' ? 'cindy-default' : 'mate';
     const project = (hasPendingChoice: boolean) => {
@@ -493,6 +520,52 @@ describe('one Cindy entry across devices', () => {
     } finally {
       tasks.mockRestore();
       pinOrigin.mockRestore();
+    }
+  });
+
+  it.each(['done', 'error'] as const)('keeps a legacy remote %s with its partner beyond the following links', async phase => {
+    const task = {
+      id: 'legacy-remote-task-201', title: 'Legacy remote task', status: 'active',
+      createdAt: new Date().toISOString(), deviceLinkDeviceId: 'desk', deviceLinkConnectionStatus: 'connected',
+    } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([task], new Set(), new Map(), new Map(), () => ({
+      sessionId: task.id, phase: phase === 'done' ? 'completed' : 'error', compactDetail: '', attention: true,
+    }));
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([['cindy-devices', summary]]));
+    const followingSessionIds = Array.from({ length: 200 }, (_, index) => `remote-task-${index + 1}`);
+    const project = (responsibility: 'delegated' | 'released' | 'unknown') => {
+      mocks.remoteBots = [
+        remote('desk', 'Studio', {
+          templateId: 'cindy', lastReplyAt: 100, readAt: 100, followingSessionIds,
+          delegatedSessionIds: responsibility === 'unknown' ? [] : [...followingSessionIds, task.id],
+          releasedSessionIds: responsibility === 'released' ? [task.id] : undefined,
+        }),
+        remote('laptop', 'MacBook', {
+          templateId: 'cindy', lastReplyAt: 100, readAt: 100, delegatedSessionIds: [task.id],
+        }),
+      ];
+    };
+    mocks.profiles = [{ ...bot({ id: 'cindy-default', name: 'Cindy' }), lastMessageRole: 'assistant' }];
+    mocks.pathname = '/cc-agent';
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeCollapsedTeammateAvatars('fixture-owner', false);
+    writeTeammatesSectionCollapsed('fixture-owner', true);
+    const action = { name: `bots.avatarStatus.${phase} · Legacy remote task` };
+    try {
+      project('unknown');
+      const view = await renderSidebar();
+      expect(screen.getByRole('button', action)).toBeDefined();
+
+      project('delegated');
+      view.rerender(<TeammatesSection />);
+      expect(screen.queryByTestId('cindy-device-row')).toBeNull();
+
+      project('released');
+      view.rerender(<TeammatesSection />);
+      fireEvent.click(screen.getByRole('button', action));
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/legacy-remote-task-201'));
+    } finally {
+      tasks.mockRestore();
     }
   });
 

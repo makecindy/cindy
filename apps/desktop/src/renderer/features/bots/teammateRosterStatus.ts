@@ -115,7 +115,7 @@ export function localTeammateStatus(bot: BotProfile, activities: ReadonlyMap<str
 
 export function remoteTeammateStatus(bot: RemoteBot, unread: boolean, quietOffline = false) {
   return resolveTeammateStatus({ unread, quietOffline, online: bot.connectionKnown === false ? null : bot.online,
-    working: !!bot.generation, failed: bot.needsAttention, activities: [bot.teammateActivity] });
+    waiting: bot.hasPendingChoice, working: !!bot.generation, failed: bot.needsAttention, activities: [bot.teammateActivity] });
 }
 
 export function groupTeammateStatus(group: BotGroupSummary, _bots: readonly BotProfile[],

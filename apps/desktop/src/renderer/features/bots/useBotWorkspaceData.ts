@@ -579,6 +579,7 @@ export interface SidebarPartnerMember {
   id: string;
   deviceId?: string;
   followingSessionIds?: readonly string[];
+  delegatedSessionIds?: readonly string[];
   releasedSessionIds?: readonly string[];
 }
 

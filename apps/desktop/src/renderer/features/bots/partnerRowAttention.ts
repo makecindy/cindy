@@ -5,6 +5,18 @@ import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary, SidebarPartnerDesc
 
 type RowTaskAlert = { item: BotWorkspaceTaskItem; status: 'awaiting' | 'error' | 'result' };
 
+const responsibilityIndex = new WeakMap<readonly string[], ReadonlySet<string>>();
+
+function hasResponsibilityId(ids: readonly string[] | undefined, id: string): boolean {
+  if (!ids?.length) return false;
+  let index = responsibilityIndex.get(ids);
+  if (!index) {
+    index = new Set(ids);
+    responsibilityIndex.set(ids, index);
+  }
+  return index.has(id);
+}
+
 function isPartnerOwnedTask(
   task: BotWorkspaceTaskItem['session'],
   member: SidebarPartnerMember,
@@ -12,12 +24,13 @@ function isPartnerOwnedTask(
 ) {
   const taskDeviceId = task.deviceLinkDeviceId;
   const ref = taskDeviceId ? `${taskDeviceId}::${task.id}` : task.id;
-  const follows = scope?.sessionIds?.includes(ref) === true;
-  if (scope?.delegatedSessionIds?.includes(ref) && !follows) return false;
+  const follows = hasResponsibilityId(scope?.sessionIds, ref);
+  if (!follows && hasResponsibilityId(scope?.delegatedSessionIds, ref)) return false;
   const onTaskDevice = taskDeviceId === member.deviceId;
-  if (onTaskDevice && member.releasedSessionIds?.includes(task.id)) return false;
+  if (onTaskDevice && hasResponsibilityId(member.releasedSessionIds, task.id)) return false;
   const creator = task.createdBySession;
-  return follows || (onTaskDevice && member.followingSessionIds?.includes(task.id) === true)
+  return follows || (onTaskDevice && (hasResponsibilityId(member.followingSessionIds, task.id)
+    || hasResponsibilityId(member.delegatedSessionIds, task.id)))
     || (creator?.botId === member.id && !creator.groupId && (creator.deviceId ?? taskDeviceId) === member.deviceId);
 }
 

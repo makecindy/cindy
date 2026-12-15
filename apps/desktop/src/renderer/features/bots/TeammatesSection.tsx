@@ -592,7 +592,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     ? remoteTeammateStatus(bot, isRemoteBotUnread(bot), isCloudCompanionRemote(cloud, bot))
     : localTeammateStatus(bot, islandActivity, (unreadByBotId[bot.id] ?? 0) > 0);
   const chatRowStatusForBot = (bot: BotProfile | RemoteBot) => 'deviceId' in bot
-    ? bot.hasPendingChoice ? 'awaiting' as const : statusForBot(bot)
+    ? statusForBot(bot)
     : localTeammateStatus(bot, islandActivity, (unreadByBotId[bot.id] ?? 0) > 0, false);
   const avatarActivityForBot = (bot: BotProfile | (typeof remoteBots)[number]): CompanionAvatarActivity | null =>
     'deviceId' in bot ? null : localCompanionAvatarProps(bot, islandActivity);
