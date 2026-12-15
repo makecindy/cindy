@@ -15,6 +15,7 @@ export interface ResolveWindowsCargoTargetDirOptions {
   shortKey: string;
   isolateSubdir?: string;
   env?: NodeJS.ProcessEnv;
+  cwd?: string;
   tmpdir?: string;
   platform?: NodeJS.Platform;
   maxDefaultTargetDirLength?: number;
@@ -89,7 +90,8 @@ export function resolveWindowsCargoTargetDir(
   const rawEnvTargetDir = env.CARGO_TARGET_DIR?.trim();
 
   if (rawEnvTargetDir) {
-    const baseDir = platform === process.platform ? process.cwd() : options.repoRoot;
+    const baseDir =
+      options.cwd?.trim() || (platform === process.platform ? process.cwd() : options.repoRoot);
     const resolvedEnvTargetDir = pathApi.resolve(baseDir, rawEnvTargetDir);
     const isolateSubdir = options.isolateSubdir?.trim();
     return isolateSubdir

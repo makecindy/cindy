@@ -324,16 +324,68 @@ describe('windows-cargo-target', () => {
   });
 
   it('resolves relative CARGO_TARGET_DIR against base directory and propagates missing builtExe without temp leftovers', () => {
-    const repoRoot = '/workspace/cindy';
     expect(
       resolveWindowsCargoTargetDir({
         defaultTargetDir: '/workspace/cindy/apps/desktop/native/windows-taskbar/target',
-        repoRoot,
+        repoRoot: '/other/repo',
+        cwd: '/workspace/cindy',
         shortKey: 'taskbar',
         env: { CARGO_TARGET_DIR: 'custom-cargo' },
         platform: 'linux',
       }),
     ).toBe('/workspace/cindy/custom-cargo');
+
+    expect(
+      resolveWindowsCargoTargetDir({
+        defaultTargetDir:
+          'C:\\workspace\\cindy\\apps\\desktop\\native\\remote-desktop\\windows-host\\target\\bin',
+        repoRoot: 'C:\\other\\repo',
+        cwd: 'C:\\workspace\\cindy',
+        shortKey: 'rd-hb',
+        isolateSubdir: 'rd-bin',
+        env: { CARGO_TARGET_DIR: 'custom-cargo' },
+        platform: 'win32',
+      }),
+    ).toBe('C:\\workspace\\cindy\\custom-cargo\\rd-bin');
+
+    const hostPathApi = process.platform === 'win32' ? path.win32 : path.posix;
+    const hostRepoRoot = process.platform === 'win32' ? 'C:\\workspace\\cindy' : '/workspace/cindy';
+    expect(
+      resolveWindowsCargoTargetDir({
+        defaultTargetDir: hostPathApi.join(
+          hostRepoRoot,
+          'apps',
+          'desktop',
+          'native',
+          'windows-taskbar',
+          'target',
+        ),
+        repoRoot: hostRepoRoot,
+        shortKey: 'taskbar',
+        env: { CARGO_TARGET_DIR: 'custom-cargo' },
+        platform: process.platform,
+      }),
+    ).toBe(hostPathApi.resolve(process.cwd(), 'custom-cargo'));
+
+    const otherPlatform = process.platform === 'win32' ? 'linux' : 'win32';
+    const otherPathApi = otherPlatform === 'win32' ? path.win32 : path.posix;
+    const otherRepoRoot = otherPlatform === 'win32' ? 'C:\\workspace\\cindy' : '/workspace/cindy';
+    expect(
+      resolveWindowsCargoTargetDir({
+        defaultTargetDir: otherPathApi.join(
+          otherRepoRoot,
+          'apps',
+          'desktop',
+          'native',
+          'windows-taskbar',
+          'target',
+        ),
+        repoRoot: otherRepoRoot,
+        shortKey: 'taskbar',
+        env: { CARGO_TARGET_DIR: 'custom-cargo' },
+        platform: otherPlatform,
+      }),
+    ).toBe(otherPathApi.resolve(otherRepoRoot, 'custom-cargo'));
 
     const fixtureDir = path.join(tempRoot, `stage-missing-${++fixtureSeq}`);
     const resourcesDir = path.join(fixtureDir, 'resources');
