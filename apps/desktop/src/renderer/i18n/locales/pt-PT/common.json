@@ -28267,9 +28267,12 @@
         "off": "Fora de uso",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsAmount": "{{credits}} créditos",
         "creditsDisabled": "{{left}}% · {{credits}} credits desativados",
+        "creditsAmountDisabled": "{{credits}} credits desativados",
         "creditsDisabledHint": "O encaminhamento inteligente não vai usar estes credits. Podes ativá-los nas definições da rota.",
-        "creditsUnlimited": "{{left}}% · créditos ilimitados"
+        "creditsUnlimited": "{{left}}% · créditos ilimitados",
+        "creditsAmountUnlimited": "créditos ilimitados"
       },
       "recentTitle": "Escolhas recentes",
       "recentEmpty": "Ainda nenhuma tarefa usou uma rota.",
