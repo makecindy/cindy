@@ -16,6 +16,14 @@ export function createSqliteChatHistoryStore(db: DbClient, endpoint: string, hum
       generations.set(room, result.state?.generation ?? null);
       return result.state;
     },
+    async prepareClear(room) {
+      assertCurrent();
+      const result = await db.tx('chatCache.execute', { action: 'readVersion', namespace, room });
+      assertCurrent();
+      versions.set(room, result.version);
+      generations.set(room, result.generation ?? null);
+      return result.version !== null;
+    },
     async write(room, state) {
       assertCurrent();
       const result = await db.tx('chatCache.execute', { action: 'write', namespace, room, state,

@@ -1,10 +1,10 @@
 import Database from 'better-sqlite3';
 import { readFileSync } from 'node:fs';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { tx } from '../tx.js';
 import type { DbClient } from '../../../client/DbClient.js';
 import { createSqliteChatHistoryStore } from '../../../../maker-ipc/chatHistoryStore.js';
-import type { ChatHistoryState } from '@cindy/maker-shared/chat-history';
+import { createChatHistory, type ChatHistoryState, type ChatHistoryStore } from '@cindy/maker-shared/chat-history';
 
 let db: Database.Database;
 let client: DbClient;
@@ -19,6 +19,43 @@ const state = (cursor = '10', deleted = false): ChatHistoryState => ({ generatio
   messages: { m: { id: 'm', seq: '1', revision: deleted ? 2 : 1, deleted } } });
 const store = (endpoint = 'https://chat.example', human = 'human', reader = human, current = () => true) =>
   createSqliteChatHistoryStore(client, endpoint, human, reader, current);
+const history = (cache: ChatHistoryStore) => createChatHistory({
+  store: cache, current: () => true, newGeneration: () => 'unused', api: async () => { throw new Error('unexpected network read'); },
+});
+
+it('clears a cold room by version without loading messages or writing to an empty cache', async () => {
+  await store().write('room', state());
+  db.prepare('UPDATE chat_cache_messages SET payload=?').run('invalid JSON');
+  const calls = vi.spyOn(client, 'tx');
+  const cold = history(store());
+  await cold.clear('room', () => true);
+  await cold.clear('room', () => true);
+  expect(calls.mock.calls.map(([, args]) => args)).toEqual([
+    expect.objectContaining({ action: 'readVersion' }),
+    expect.objectContaining({ action: 'write', version: 1, generation: 'one', state: null }),
+    expect.objectContaining({ action: 'readVersion' }),
+  ]);
+  expect(await store().read('room')).toBeUndefined();
+  expect(db.prepare('SELECT count(*) AS n FROM chat_cache_messages').get()).toEqual({ n: 0 });
+});
+
+it('does not retry a detached clear against a newly created generation with the same version', async () => {
+  const writer = store();
+  await writer.write('room', state());
+  const cache = store();
+  const replacement = { ...state('30'), generation: 'rebuilt' };
+  const cold = history({
+    ...cache,
+    prepareClear: async room => {
+      const exists = await cache.prepareClear!(room);
+      await writer.write(room, null);
+      await writer.write(room, replacement);
+      return exists;
+    },
+  });
+  await expect(cold.clear('room', () => true)).rejects.toThrow('CHAT_CACHE_CONFLICT');
+  expect(await store().read('room')).toEqual(replacement);
+});
 
 it('rolls back cursor, page coverage and tombstone together, then survives a new store instance', async () => {
   const cache = store(); await cache.read('room'); await cache.write('room', state());

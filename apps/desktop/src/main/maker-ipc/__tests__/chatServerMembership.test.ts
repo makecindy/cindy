@@ -591,6 +591,82 @@ describe('Chat Server membership notices', () => {
     expect(archiveGroupLanes).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('bounds cleanup across successive dissolved group lists and respects owner changes (current=%s)', async stillCurrent => {
+    lifecycle();
+    service.dispose();
+    const rooms = Array.from({ length: 64 }, (_, index) => ({
+      id: '10000000-0000-4000-8000-' + String(index + 1).padStart(12, '0'),
+      name: 'Group', state: 'joined', kind: 'group', archived: true,
+      created_at: '2026-10-08T00:00:00Z', dissolved_at: '2026-10-15T00:00:00Z',
+    }));
+    const previous = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, ...args) =>
+      route === '/conversations?limit=100' ? { body: rooms } : previous(route, ...args));
+    const gate = Promise.withResolvers<void>();
+    const finishArchives = Promise.withResolvers<void>();
+    const reads: string[] = [];
+    const cleared: string[] = [];
+    const archived: string[] = [];
+    let current = true;
+    service = withChatServer({ dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService, {
+      captureOwnerScope: () => ({ account: 'first' }),
+      isOwnerScopeCurrent: () => current,
+      chatHistoryStore: () => ({
+        read: async () => undefined,
+        prepareClear: async (room: string) => { reads.push(room); await gate.promise; return true; },
+        write: async (room: string, state: unknown) => { if (state === null) cleared.push(room); },
+      }),
+      archiveGroupLanes: async (room: string) => { archived.push(room); await finishArchives.promise; },
+    } as unknown as BotGroupChatServiceDeps);
+    for (let pass = 0; pass < 3; pass++) expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toHaveLength(4);
+    current = stillCurrent;
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    const expected = stillCurrent ? rooms.map(room => room.id).sort() : [];
+    expect(reads).toHaveLength(stillCurrent ? rooms.length : 4);
+    expect(cleared.sort()).toEqual(expected);
+    expect(archived).toHaveLength(stillCurrent ? 4 : 0);
+    finishArchives.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(archived.sort()).toEqual(expected);
+  });
+
+  it.each(['event', 'list'])('cancels a listed cleanup on rejoin during a cold version read (%s)', async signal => {
+    lifecycle();
+    service.dispose();
+    const previous = fixture.handle.getMockImplementation()!;
+    const remoteRooms: unknown[] = [];
+    fixture.handle.mockImplementation((route, ...args) =>
+      route === '/conversations?limit=100' ? { body: remoteRooms } : previous(route, ...args));
+    const version = Promise.withResolvers<boolean>();
+    const prepareClear = vi.fn(() => version.promise);
+    const write = vi.fn(async () => {});
+    const archiveGroupLanes = vi.fn(async () => {});
+    service = withChatServer({ dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService, {
+      listActiveCloudGroupLaneRoomIds: async () => [roomId],
+      chatHistoryStore: () => ({ read: async () => undefined, prepareClear, write }),
+      archiveGroupLanes,
+    } as unknown as BotGroupChatServiceDeps);
+    expect(await service.listGroups()).toMatchObject({ ok: true, groups: [] });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(prepareClear).toHaveBeenCalledWith(roomId);
+    if (signal === 'event') {
+      fixture.sockets[0]!.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '2', changes: [
+        { type: 'membership.changed', entityId: roomId, data: { actorId: selfId, state: 'joined' } },
+      ] }));
+    } else {
+      remoteRooms.push({ id: roomId, state: 'joined', kind: 'group', archived: true, created_at: '2026-10-08T00:00:00Z' });
+      expect((await service.listGroups()).ok).toBe(true);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    version.resolve(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).not.toHaveBeenCalled();
+    expect(archiveGroupLanes).not.toHaveBeenCalled();
+  });
+
   it('abandons detached room cleanup when the owner changes during a history write', async () => {
     lifecycle();
     let current = true;
