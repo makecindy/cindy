@@ -98,6 +98,7 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
       third: batchThreeSources(services, {
         current: input.current,
         layout: input.layout,
+        credentials: input.credentials,
         plugins: input.plugins,
         market: input.market,
         refresh: input.refresh,

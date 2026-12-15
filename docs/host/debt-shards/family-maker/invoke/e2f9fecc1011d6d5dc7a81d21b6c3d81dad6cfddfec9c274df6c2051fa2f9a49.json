@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:apply-new-maker-worktree-branch-pref",
+  "row": "| `maker:apply-new-maker-worktree-branch-pref` | invoke | contract | — | 0 | `maker-ipc/newMakerWorktreeBranchPreferenceHandler.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

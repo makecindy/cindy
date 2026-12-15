@@ -6,9 +6,13 @@ import { companionHomes, createCompanionHomeRegistry, type CompanionHomeRegistry
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles } from '../../../../desktop/src/main/localDb/schema.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import type { WorktreeRecycleMaintenance } from '../../../../desktop/src/main/worktree/recycleMaintenanceCore.js';
 import type { createHostCompanionAssembly } from '../companion-assembly.js';
 import type { createInputQueue } from '../input-queue.mjs';
 import type { HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
+
+type RecycleCredentials = { decrypt(value: string): string };
+type RecycleMaintenanceView = Pick<WorktreeRecycleMaintenance, 'isRetrySuspended'>;
 
 export interface DbMaintenanceHomeCapture {
   homes: CompanionHomeRegistry;
@@ -21,6 +25,9 @@ export interface DbMaintenanceSources {
   getMaker(): Pick<Maker, 'listActiveSessions'> | null;
   queueBusy(sessionId: string): boolean;
   captureHome(raw: unknown, request: HostIpcHandlerContext): DbMaintenanceHomeCapture;
+  recycleCredentials?(): RecycleCredentials | null;
+  recycleMaintenance?(): RecycleMaintenanceView | null;
+  publishWorktreeChanged?(): void;
 }
 
 export interface DbMaintenanceSourceDeps {
@@ -31,6 +38,9 @@ export interface DbMaintenanceSourceDeps {
   inputQueue(): ReturnType<typeof createInputQueue>;
   background(sessionId: string): boolean;
   companionAssembly(): ReturnType<typeof createHostCompanionAssembly> | null | undefined;
+  credentials?: RecycleCredentials | null;
+  recycleMaintenance?: () => RecycleMaintenanceView | null;
+  publishWorktreeChanged?: () => void;
 }
 
 function unavailable(): never {
@@ -42,14 +52,18 @@ export function createDbMaintenanceSources(deps: DbMaintenanceSourceDeps): DbMai
   const queue = deps.inputQueue();
   const database = getCurrentDbClientSnapshot();
   const originalMaker = graph?.maker;
+  const activeDb = () => deps.current() && database !== null && database === getCurrentDbClientSnapshot();
   return {
     taskWriteAdmission: deps.taskWriteAdmission,
     getMaker: () =>
-      deps.current() && graph === deps.agentGraph() && originalMaker === graph?.maker &&
-      queue === deps.inputQueue() && database === getCurrentDbClientSnapshot() ? originalMaker ?? null : null,
+      activeDb() && graph === deps.agentGraph() && originalMaker === graph?.maker &&
+      queue === deps.inputQueue() ? originalMaker ?? null : null,
     queueBusy: id =>
       Boolean(queue.isTurnRunning(id) || queue.isTurnRecovering(id) || queue.hasPendingQueuedWork(id) ||
       deps.background(id) || originalMaker?.getSession(id)?.isTurnRunning()),
+    ...(deps.credentials ? { recycleCredentials: () => (activeDb() ? deps.credentials ?? null : null) } : {}),
+    ...(deps.recycleMaintenance ? { recycleMaintenance: () => (activeDb() ? deps.recycleMaintenance!() : null) } : {}),
+    ...(deps.publishWorktreeChanged ? { publishWorktreeChanged: () => { if (activeDb()) deps.publishWorktreeChanged!(); } } : {}),
     captureHome(raw, request) {
       if (typeof raw !== 'string' || !raw || raw.length > 200) throwIpcError('INVALID_PARAMS', 'Invalid buddy id');
       const id = raw;

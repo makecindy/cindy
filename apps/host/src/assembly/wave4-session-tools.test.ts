@@ -223,7 +223,7 @@ async function fixture(context: TestContext) {
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 10);
+  assert.equal(entries.length, 11);
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -423,6 +423,7 @@ test('two windows reject borrowed tickets, Device Link and held requests before 
   fs.writeFileSync(note, 'remember');
   const workingDir = f.root;
   const requests: Record<string, unknown[]> = {
+    'maker:apply-new-maker-worktree-branch-pref': [{ baseRepo: workingDir, sourceBranch: 'main' }],
     [reset]: [], [feedback]: [input], [ask]: [question], [issues]: [{ force: true }], [pending]: [],
     [reconcile]: [{ workingDir }], [upsert]: [{ workingDir, config }], [remove]: [{ workingDir, id: config.id }],
     'worktree:checkout': [{ baseRepo: workingDir, action: 'status' }],
