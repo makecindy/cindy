@@ -45,6 +45,11 @@ function rememberPersistedMemory(key: string, value: unknown) {
   }
 }
 
+function invalidatePendingQuery(binding: string) {
+  const entry = pending.get(binding);
+  if (entry) entry.invalidated = true;
+}
+
 export function useRemoteCompanionQuery<T>(
   deviceId: string,
   channel: string,
@@ -98,9 +103,12 @@ export function useRemoteCompanionQuery<T>(
     return { identity, binding, value: null, error: false };
   });
   const [revision, setRevision] = useState(0);
-  const refresh = useCallback(() => setRevision((n) => n + 1), []);
   const currentBinding = useRef(binding);
   currentBinding.current = binding;
+  const refresh = useCallback(() => {
+    invalidatePendingQuery(currentBinding.current);
+    setRevision((n) => n + 1);
+  }, []);
   const lastRefresh = useRef({ binding, key: options.refreshKey });
 
   useEffect(() => {
@@ -142,8 +150,7 @@ export function useRemoteCompanionQuery<T>(
       const previous = lastRefresh.current;
       lastRefresh.current = { binding, key: options.refreshKey };
       if (previous.binding === binding && !Object.is(previous.key, options.refreshKey)) {
-        const entry = pending.get(binding);
-        if (entry) entry.invalidated = true;
+        invalidatePendingQuery(binding);
       }
       if (!deviceId || !online || options.enabled === false || options.active === false) return;
       let disposed = false;
@@ -267,8 +274,7 @@ export function useRemoteCompanionQuery<T>(
               changedChannel === 'maker:bot-direct-message:changed' &&
               row.threadId === JSON.parse(argsKey)[0];
         if (!relevant) return;
-        const entry = pending.get(binding);
-        if (entry) entry.invalidated = true;
+        invalidatePendingQuery(binding);
         if (timer) return;
         timer = setTimeout(() => {
           timer = undefined;
@@ -278,6 +284,7 @@ export function useRemoteCompanionQuery<T>(
       const appState = AppState.addEventListener('change', (state) => {
         generation += 1;
         if (state === 'active') load();
+        else invalidatePendingQuery(binding);
       });
       return () => {
         disposed = true;
