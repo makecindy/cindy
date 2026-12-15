@@ -692,11 +692,8 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
       const finish = (timedOut = false) => {
         if (pendingSendCapture !== finish || documentId !== captureDocumentId) return;
         if (settleComposition && composing && compositionStartedAt === compositionAtCapture) {
-          if (document.activeElement !== root) {
-            finishComposition();
-          } else if (!timedOut) {
-            return;
-          }
+          if (!timedOut) return;
+          if (document.activeElement !== root) finishComposition();
         }
         pendingSendCapture = null;
         const currentDocument = readDocument();
@@ -717,7 +714,6 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
         return;
       }
       if (refocus) root.blur();
-      setTimeout(finish, 0);
       setTimeout(() => finish(true), 2200);
     },
     detachDraftForSend(requestId, expected) {

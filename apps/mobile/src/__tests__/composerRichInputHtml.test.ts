@@ -382,7 +382,7 @@ describe('mobile composer rich input HTML', () => {
     }
   });
 
-  it.each(['late-change', 'active-composition', 'missing-compositionend', 'settle-before-capture', 'next-composition', 'cleared-continuation'] as const)(
+  it.each(['late-change', 'active-composition', 'delayed-compositionend', 'missing-compositionend', 'settle-before-capture', 'next-composition', 'cleared-continuation'] as const)(
     'captures the original send and preserves the newest editor state for %s', (scenario) => {
       const first = textComposerDocument('甲');
       const html = buildComposerRichInputHtml({ ...config, platform: 'ios', document: first });
@@ -392,13 +392,14 @@ describe('mobile composer rich input HTML', () => {
       window.document.documentElement.innerHTML = html;
       const messages: Array<{ requestId?: number; document?: unknown; sendDocument?: unknown; sendRevision?: number; pendingPaste?: boolean }> = [];
       const tasks: Array<() => void> = [];
+      const deadlines: Array<() => void> = [];
       let now = 100;
       Object.assign(window, { ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) } });
       try {
         runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
           window, document: window.document, Node: window.Node, Date: { now: () => now },
           ResizeObserver: class { observe() {} },
-          setTimeout: (callback: () => void, delay: number) => { if (delay === 0) tasks.push(callback); },
+          setTimeout: (callback: () => void, delay: number) => (delay === 0 ? tasks : deadlines).push(callback),
         });
         const root = window.document.getElementById('editor')!;
         const composer = (window as unknown as { cindyComposer: {
@@ -421,7 +422,8 @@ describe('mobile composer rich input HTML', () => {
             edit('甲你好', 1, 'insertCompositionText');
           }
         });
-        if (scenario === 'active-composition' || scenario === 'missing-compositionend' || scenario === 'settle-before-capture') {
+        if (scenario === 'active-composition' || scenario === 'delayed-compositionend'
+          || scenario === 'missing-compositionend' || scenario === 'settle-before-capture') {
           composition('start');
           edit('甲nihao', 1, 'insertCompositionText');
         } else {
@@ -442,6 +444,18 @@ describe('mobile composer rich input HTML', () => {
         }
         composer.captureDraftForSend?.(33, clickTime);
         tick();
+        if (scenario === 'delayed-compositionend') {
+          expect(messages.find(message => message.requestId === 33)).toBeUndefined();
+          expect(window.document.activeElement).not.toBe(root);
+          now += 60;
+          edit('甲', 1, 'deleteCompositionText');
+          now += 240;
+          edit('甲你好', 1, 'insertFromComposition');
+          now += 55;
+          composition('end');
+          tick();
+        }
+        if (scenario === 'missing-compositionend') deadlines.splice(0).forEach(finish => finish());
         const captured = messages.find(message => message.requestId === 33);
         const sent = captured?.sendDocument ?? first;
         const boundaryRevision = captured?.sendRevision ?? 0;
