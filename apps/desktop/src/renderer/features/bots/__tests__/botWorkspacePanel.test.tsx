@@ -1968,8 +1968,8 @@ describe('BotSidebarNestedTasks', () => {
     );
   });
 
-  it('supports inline expand/collapse capped at 8 rows and direct main open for group nested tasks when bot is null', () => {
-    const tasks = Array.from({ length: 10 }, (_, index) =>
+  it('expands all group nested tasks when bot is null and returns to three on collapse', () => {
+    const tasks = Array.from({ length: 22 }, (_, index) =>
       makeSession({
         id: `gt-${index + 1}`,
         title: `Group task ${index + 1}`,
@@ -1992,7 +1992,9 @@ describe('BotSidebarNestedTasks', () => {
 
     expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(3);
     fireEvent.click(screen.getByTestId('bot-nested-view-all'));
-    expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(8);
+    expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(22);
+    fireEvent.click(screen.getByTestId('bot-nested-view-all'));
+    expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(3);
   });
 
   it('shows a single priority-sorted 3-row preview without inbox/working headers so running tasks stay visible', () => {

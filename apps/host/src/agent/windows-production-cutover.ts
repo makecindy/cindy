@@ -7,6 +7,10 @@ import { promisify } from 'node:util';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
 import { pinDirectory } from '../../../desktop/src/main/utils/pinnedDirectory.js';
+import {
+  resolveVerifiedWindowsPhysicalPath,
+  type WindowsPhysicalPathIo,
+} from '../../../desktop/src/main/windowsPhysicalPathCore.js';
 import { isHostLeaseDatabaseName } from '../runtime-lock.js';
 import { acquireDesktopStartupBarrier, type StartupBarrier } from './platform-startup-barrier.js';
 import { createDesktopScanner } from './profile-coexistence.js';
@@ -117,15 +121,38 @@ function receipt(db: DatabaseSync, scope: string, file: string) {
   return { boot: row.boot, digest: createHash('sha256').update(JSON.stringify(row)).digest('hex') };
 }
 
-export async function captureWindowsStartup(profile: string, ports = native) {
-  const physical = realpathSync.native(profile);
-  if (ports === native || process.platform === 'win32') verifyWindowsProfileName(profile, physical);
-  else if (physical !== profile) refuse();
-  const pin = pinDirectory(profile, profile, { allowChildChanges: true });
+export function verifyWindowsProfilePath(
+  profile: string,
+  io: WindowsPhysicalPathIo = { lstatSync, realpathSync },
+  hostPlatform: NodeJS.Platform = process.platform,
+): string {
   try {
-    const scope = cutoverScope(profile);
-    const file = join(profile, filename);
-    const accounts = files(profile);
+    return resolveVerifiedWindowsPhysicalPath(io, profile, {
+      kind: 'directory',
+      platform: 'win32',
+      hostPlatform,
+    }).canonical;
+  } catch {
+    refuse();
+  }
+}
+
+function resolveWindowsProfileDirectory(profile: string, windowsCheck: boolean): string {
+  if (!windowsCheck) {
+    const physical = realpathSync.native(profile);
+    if (physical !== profile) refuse();
+    return physical;
+  }
+  return verifyWindowsProfilePath(profile);
+}
+
+export async function captureWindowsStartup(profile: string, ports = native) {
+  const canonical = resolveWindowsProfileDirectory(profile, ports === native || process.platform === 'win32');
+  const pin = pinDirectory(canonical, canonical, { allowChildChanges: true });
+  try {
+    const scope = cutoverScope(canonical);
+    const file = join(canonical, filename);
+    const accounts = files(canonical);
     const key = identity(file);
     const boot = await ports.boot();
     if (!uuid.test(boot.boot) || !/^[a-f0-9]{64}$/.test(boot.machine)) refuse();
@@ -133,8 +160,8 @@ export async function captureWindowsStartup(profile: string, ports = native) {
     try {
       db.exec('PRAGMA trusted_schema=OFF');
       const retired = receipt(db, scope, file);
-      if (key !== identity(file) || scope !== cutoverScope(profile)) refuse();
-      return { ports, profile, scope, key, boot, retired, accounts, modified: lstatSync(file, { bigint: true }).mtimeNs };
+      if (key !== identity(file) || scope !== cutoverScope(canonical)) refuse();
+      return { ports, profile: canonical, scope, key, boot, retired, accounts, modified: lstatSync(file, { bigint: true }).mtimeNs };
     } finally { db.close(); }
   } finally { pin.close(); }
 }
@@ -144,11 +171,12 @@ type Registration = Pick<StartupBarrier, 'signal' | 'assertCurrent'> & { close()
 export async function openWindowsCutover(profile: string, snapshot: Awaited<ReturnType<typeof captureWindowsStartup>>,
   monitor: (root: string) => Registration) {
   const { ports, scope, boot, retired, key, accounts } = snapshot;
-  const file = join(profile, filename);
-  const ledger = join(profile, WRITER_ADMISSION_LEDGER_FILE);
-  if (profile !== snapshot.profile || scope !== cutoverScope(profile) || realpathSync.native(profile) !== profile ||
-      key !== identity(file) || files(profile) !== accounts) refuse();
-  const pin = pinDirectory(profile, profile, { allowChildChanges: true });
+  const canonical = resolveWindowsProfileDirectory(profile, ports === native || process.platform === 'win32');
+  const file = join(canonical, filename);
+  const ledger = join(canonical, WRITER_ADMISSION_LEDGER_FILE);
+  if (canonical !== snapshot.profile || scope !== cutoverScope(canonical) || realpathSync.native(canonical) !== canonical ||
+      key !== identity(file) || files(canonical) !== accounts) refuse();
+  const pin = pinDirectory(canonical, canonical, { allowChildChanges: true });
   const lifetime = new AbortController();
   let barrier: StartupBarrier | undefined, registration: Registration | undefined, store: DatabaseSync | undefined;
   let released: Promise<void> | undefined;
@@ -159,15 +187,15 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
   }
   const release = () => released ??= dispose();
   try {
-    const lock = barrier = await ports.acquire(profile);
-    const guard = registration = monitor(profile);
+    const lock = barrier = await ports.acquire(canonical);
+    const guard = registration = monitor(canonical);
     const signal = AbortSignal.any([lock.signal, guard.signal, lifetime.signal]);
     const assertCurrent = () => {
       try {
         signal.throwIfAborted();
         lock.assertCurrent();
         guard.assertCurrent();
-        if (cutoverScope(profile) !== scope || key !== identity(file)) refuse();
+        if (cutoverScope(canonical) !== scope || key !== identity(file)) refuse();
       } catch (error) {
         lifetime.abort(error);
         throw error;
@@ -176,10 +204,10 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
     let first: Sample | undefined;
     async function inspect(exclusive: boolean) {
       assertCurrent();
-      if (!Number.isSafeInteger(lock.singletonPid) || !lock.singletonPid || lock.singletonPid < 1 || files(profile) !== accounts) return refuse();
-      const sample = await ports.inspect(profile, lock.singletonPid, exclusive);
+      if (!Number.isSafeInteger(lock.singletonPid) || !lock.singletonPid || lock.singletonPid < 1 || files(canonical) !== accounts) return refuse();
+      const sample = await ports.inspect(canonical, lock.singletonPid, exclusive);
       assertCurrent();
-      if (files(profile) !== accounts || !Number.isSafeInteger(sample.started) ||
+      if (files(canonical) !== accounts || !Number.isSafeInteger(sample.started) ||
           sample.started <= 0 || sample.started > Date.now() ||
           !Number.isSafeInteger(sample.bootType) || sample.bootType < 0 ||
           typeof sample.singleton !== 'string' || !/^[1-9]\d*$/.test(sample.singleton) ||
@@ -233,10 +261,10 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
     };
     const previous = read();
     if (previous && previous.boot !== boot.boot && snapshot.modified >= BigInt(initial.started) * 1_000_000n) reboot();
-    const scan = createDesktopScanner(profile, undefined, undefined, { requireAdmissionClient: true, readOnly: true });
+    const scan = createDesktopScanner(canonical, undefined, undefined, { requireAdmissionClient: true, readOnly: true });
     let verifications = 0;
     const proof = await prepareRetirementCutover({
-      target: profile, witness, readBoot: async () => boot,
+      target: canonical, witness, readBoot: async () => boot,
       cleanRestart(fingerprint) {
         if (previous?.boot !== boot.boot || !previous.clean) return false;
         if (previous.clean !== identity(ledger) || previous.fingerprint !== fingerprint) return false;
@@ -274,7 +302,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
         },
         sealRetirement() {
           verify();
-          if (verifications !== 2 || files(profile) !== accounts) refuse();
+          if (verifications !== 2 || files(canonical) !== accounts) refuse();
           proof.sealRetirement?.();
         },
       },

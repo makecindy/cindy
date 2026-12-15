@@ -881,7 +881,7 @@ describe('Bot named worker transactions', () => {
       .toBe('active');
   });
 
-  it('restores a legacy rotated canonical session with all messages, preferences, and references intact', () => {
+  function seedLegacyRotation() {
     db.exec(`
       ALTER TABLE sessions ADD COLUMN writable_dirs TEXT NOT NULL DEFAULT '[]';
       ALTER TABLE sessions ADD COLUMN notifications_muted INTEGER NOT NULL DEFAULT 0;
@@ -927,7 +927,7 @@ describe('Bot named worker transactions', () => {
 
     tx(db, { name: 'bots.createProfile', args: {
       id: 'mig-bot', displayName: 'Mig Bot', description: '', avatar: '', avatarColor: 'blue',
-      identitySource: 'identity', capabilitiesJson: JSON.stringify({ modelChain: [] }), now: 1,
+      identitySource: 'identity', capabilitiesJson: '{}', now: 1,
     } });
     tx(db, { name: 'bots.replaceCanonicalSession', args: {
       botId: 'mig-bot', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -953,6 +953,99 @@ describe('Bot named worker transactions', () => {
       VALUES ('mig-bot:canonical-rotated:mig-s2', 'mig-bot', 'mig-s2', 'canonical-rotated', ?, 10)`).run(
       JSON.stringify({ previousCanonicalSessionId: 'mig-s1', profileVersion: 1 }),
     );
+    return (transientSessionIds = ['mig-s2']) => tx(db, { name: 'bots.restoreRotatedCanonicalSession', args: {
+      botId: 'mig-bot', currentCanonicalSessionId: 'mig-s2', targetCanonicalSessionId: 'mig-s1',
+      transientSessionIds, now: 30,
+    } });
+  }
+
+  it.each([
+    ['ask', 'auto'],
+    ['bypassPermissions', 'ask'],
+    ['ask', 'bypassPermissions'],
+    ['auto', 'plan'],
+    ['auto', 'default'],
+    ['ask', 'acceptEdits'],
+  ])('restores the current permission change from %s to %s without reviving the archived mode', (previous, current) => {
+    const restore = seedLegacyRotation();
+    db.prepare("UPDATE sessions SET permission_mode = ? WHERE id = 'mig-s1'").run(previous);
+    tx(db, { name: 'bots.updateProfile', args: {
+      id: 'mig-bot', expectedCurrentVersion: 1, identitySource: 'updated', profileContentChanged: true,
+      capabilitiesJson: '{}', now: 20,
+    } });
+    tx(db, { name: 'bots.persistSessionPermission', args: { sessionId: 'mig-s2', mode: current } });
+    const readCanonical = () => db.prepare(`SELECT l.session_id, l.profile_version, s.permission_mode
+      FROM bot_session_links l JOIN sessions s ON s.id = l.session_id
+      WHERE l.bot_id = 'mig-bot' AND l.role = 'canonical' AND l.archived_at IS NULL`).all();
+    expect(readCanonical()).toEqual([{ session_id: 'mig-s2', profile_version: 2, permission_mode: current }]);
+    expect(restore()).toMatchObject({
+      restored: true, canonicalSessionId: 'mig-s1', restoredPatch: { permissionMode: current },
+    });
+    expect(restore()).toMatchObject({ restored: false, canonicalSessionId: 'mig-s1' });
+    expect(readCanonical()).toEqual([{ session_id: 'mig-s1', profile_version: 2, permission_mode: current }]);
+  });
+
+  function seedOtherBot() {
+    tx(db, { name: 'bots.createProfile', args: {
+      id: 'other', displayName: 'Other', description: '', avatar: '', avatarColor: 'red',
+      identitySource: 'identity', capabilitiesJson: '{}', now: 15,
+    } });
+  }
+
+  it.each([
+    "UPDATE sessions SET source = 'user' WHERE id = 'mig-s2'",
+    "UPDATE sessions SET status = 'deleted' WHERE id = 'mig-s2'",
+    "UPDATE sessions SET permission_mode = 'invalid' WHERE id = 'mig-s2'",
+    "UPDATE bot_session_links SET archived_at = 20 WHERE session_id = 'mig-s2'",
+    "UPDATE bot_session_links SET profile_version = 9 WHERE session_id = 'mig-s2'",
+    "UPDATE bot_profiles SET current_version = 2 WHERE id = 'mig-bot'",
+    "DELETE FROM bot_profile_versions WHERE bot_id = 'mig-bot'",
+    "UPDATE bot_profiles SET canonical_session_id = NULL WHERE id = 'mig-bot'",
+    "UPDATE bot_session_links SET bot_id = 'other' WHERE session_id = 'mig-s2'",
+    "UPDATE bot_session_links SET bot_id = 'other' WHERE session_id = 'mig-s1'",
+  ])('leaves archived permissions untouched for an invalid canonical source (%s)', invalidate => {
+    const restore = seedLegacyRotation();
+    seedOtherBot();
+    db.prepare("UPDATE sessions SET permission_mode = 'ask' WHERE id = 'mig-s1'").run();
+    db.exec(invalidate);
+    expect(restore()).toMatchObject({ restored: false });
+    expect(db.prepare("SELECT status, permission_mode, pinned_at FROM sessions WHERE id = 'mig-s1'").get())
+      .toEqual({ status: 'archived', permission_mode: 'ask', pinned_at: null });
+  });
+
+  it('does not merge a foreign intermediate session even when both endpoints belong to the bot', () => {
+    const restore = seedLegacyRotation();
+    seedOtherBot();
+    db.exec(`INSERT INTO sessions
+      (id, title, workspace_kind, model, effort, permission_mode, status, total_token_usage, total_cost_usd,
+       context_tokens, context_window, fast_mode, plan_mode_enabled, agent_kind, extra_dirs, source, created_at, updated_at)
+      VALUES ('foreign-session', 'Other', 'dialogue', 'other', '', 'ask', 'archived',
+        0, 0, 0, 0, 0, 0, 'pi', '[]', 'bot', 1, 2);
+      INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at, archived_at)
+      VALUES ('foreign', 'other', 'foreign-session', 1, 'history', 1, 2)`);
+    expect(restore(['foreign-session', 'mig-s2'])).toMatchObject({ restored: false });
+    expect(db.prepare("SELECT status FROM sessions WHERE id = 'foreign-session'").pluck().get()).toBe('archived');
+    expect(db.prepare("SELECT pinned_at FROM sessions WHERE id = 'mig-s2'").pluck().get()).toBe(99);
+  });
+
+  it('rolls back the permission, link version and retiring session if restore fails at the final event', () => {
+    const restore = seedLegacyRotation();
+    tx(db, { name: 'bots.updateProfile', args: {
+      id: 'mig-bot', expectedCurrentVersion: 1, canonicalPermissionMode: 'ask', now: 20,
+    } });
+    db.exec(`CREATE TRIGGER reject_restore BEFORE INSERT ON bot_lifecycle_events
+      WHEN NEW.event_type = 'canonical-rotation-reverted' BEGIN SELECT RAISE(ABORT, 'restore rejected'); END`);
+    expect(restore).toThrow('restore rejected');
+    expect(db.prepare(`SELECT s.id, s.status, s.permission_mode, l.role, l.profile_version
+      FROM sessions s JOIN bot_session_links l ON s.id = l.session_id ORDER BY s.id`).all()).toEqual([
+      { id: 'mig-s1', status: 'archived', permission_mode: 'auto', role: 'history', profile_version: 1 },
+      { id: 'mig-s2', status: 'active', permission_mode: 'ask', role: 'canonical', profile_version: 2 },
+    ]);
+    expect(db.prepare('SELECT canonical_session_id FROM bot_profiles').pluck().get()).toBe('mig-s2');
+  });
+
+  it('restores a legacy rotated canonical session with all messages, preferences, and references intact', () => {
+    seedLegacyRotation();
 
     db.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
       VALUES ('m-old-1', 'c-1', 'mig-s1', 'user', 'original question', 5, NULL),
@@ -1001,10 +1094,13 @@ describe('Bot named worker transactions', () => {
       now: 40,
     } });
 
-    expect(restored).toEqual({
+    expect(restored).toMatchObject({
       restored: true,
       canonicalSessionId: 'mig-s1',
+      restoredPatch: { permissionMode: 'auto' },
       restoredMessageCount: 2,
+      updatedAt: 40,
+      clearedAt: null,
       retargetedScheduleIds: ['sched-active', 'sched-paused'],
       retargetedImBindings: 1,
       retargetedDelegations: 2,
@@ -1012,12 +1108,13 @@ describe('Bot named worker transactions', () => {
 
     expect(db.prepare('SELECT canonical_session_id FROM bot_profiles WHERE id = ?').pluck().get('mig-bot'))
       .toBe('mig-s1');
-    expect(db.prepare(`SELECT status, sdk_session_id, context_tokens, extra_dirs, writable_dirs,
+    expect(db.prepare(`SELECT status, sdk_session_id, context_tokens, working_dir, extra_dirs, writable_dirs,
       notifications_muted, pinned_at, snoozed_until, snoozed_at, plan_mode_enabled, used_project_context, last_activity_at
       FROM sessions WHERE id = 'mig-s1'`).get()).toEqual({
       status: 'active',
       sdk_session_id: null,
       context_tokens: 0,
+      working_dir: '/tmp/mig',
       extra_dirs: '["/data/extra"]',
       writable_dirs: '["/data/write"]',
       notifications_muted: 1,
@@ -1060,6 +1157,308 @@ describe('Bot named worker transactions', () => {
     expect(
       db.prepare("SELECT event_type FROM bot_lifecycle_events WHERE session_id = 'mig-s1' AND event_type = 'canonical-rotation-reverted'").pluck().get(),
     ).toBe('canonical-rotation-reverted');
+  });
+
+  it('bots.restoreRotatedCanonicalSession preserves current profile version, updated session settings, and target ledger', () => {
+    db.exec(`
+      ALTER TABLE sessions ADD COLUMN last_turn_ended_at INTEGER;
+      ALTER TABLE sessions ADD COLUMN codex_history_has_product_prompt INTEGER;
+    `);
+    tx(db, { name: 'bots.createProfile', args: {
+      id: 'prof-bot', displayName: 'Old Name', description: '', avatar: '', avatarColor: 'blue',
+      identitySource: 'v1', capabilitiesJson: JSON.stringify({ modelChain: [{ harness: 'claude-code', model: 'claude-sonnet-4-6', providerId: 'anthropic', effort: 'high', fastMode: false }] }), now: 1,
+    } });
+    tx(db, { name: 'bots.replaceCanonicalSession', args: {
+      botId: 'prof-bot', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      session: { id: 'prof-s1', title: 'Old Name', workingDir: '/tmp/v1',
+        workspaceKind: 'dialogue', model: 'claude-sonnet-4-6', effort: 'high', permissionMode: 'auto',
+        agentKind: 'cc', remoteHostId: null, providerId: 'anthropic', extraDirs: '[]',
+        source: 'bot', createdAt: 2, updatedAt: 2 }, now: 2,
+    } });
+    db.prepare(`UPDATE sessions
+      SET status = 'archived', total_token_usage = 9000, total_cost_usd = 4.25,
+          codex_history_has_product_prompt = 1, user_send_at = 8, last_turn_ended_at = 9
+      WHERE id = 'prof-s1'`).run();
+    db.prepare("UPDATE bot_session_links SET role = 'history', archived_at = 10 WHERE bot_id = 'prof-bot' AND session_id = 'prof-s1'").run();
+    db.prepare(`INSERT INTO sessions
+      (id, title, working_dir, project_dir, workspace_kind, model, effort, permission_mode, status,
+       total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode, plan_mode_enabled,
+       agent_kind, extra_dirs, provider_id, scheduled_model_baseline, user_send_at, last_turn_ended_at,
+       source, created_at, updated_at)
+      VALUES ('prof-s2', 'Old Name', '/tmp/v2', '/tmp/proj', 'project', 'gpt-5', 'xhigh', 'auto', 'active',
+       100, 0.5, 500, 400000, 1, 0, 'codex', '[]', 'openai', '{"scopeId":"prof-s2:profile:2"}', 22, 25,
+       'bot', 10, 25)`).run();
+    db.prepare("INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at) VALUES ('prof-bot:prof-s2', 'prof-bot', 'prof-s2', 1, 'canonical', 10)").run();
+    db.prepare("UPDATE bot_profiles SET canonical_session_id = 'prof-s2' WHERE id = 'prof-bot'").run();
+    db.prepare(`INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at)
+      VALUES ('prof-bot:canonical-rotated:prof-s2', 'prof-bot', 'prof-s2', 'canonical-rotated', ?, 10)`).run(
+      JSON.stringify({ previousCanonicalSessionId: 'prof-s1', profileVersion: 1 }),
+    );
+
+    tx(db, { name: 'bots.updateProfile', args: {
+      id: 'prof-bot',
+      expectedCurrentVersion: 1,
+      displayName: 'New Name',
+      profileContentChanged: true,
+      identitySource: 'v2',
+      capabilitiesJson: JSON.stringify({ modelChain: [{ harness: 'codex', model: 'gpt-5', providerId: 'openai', effort: 'xhigh', fastMode: true }] }),
+      canonicalPermissionMode: 'bypassPermissions',
+      now: 20,
+    } });
+
+    const restored = tx(db, { name: 'bots.restoreRotatedCanonicalSession', args: {
+      botId: 'prof-bot',
+      currentCanonicalSessionId: 'prof-s2',
+      targetCanonicalSessionId: 'prof-s1',
+      transientSessionIds: ['prof-s2'],
+      handoffMarker: null,
+      now: 40,
+    } });
+
+    expect(restored).toMatchObject({
+      restored: true,
+      canonicalSessionId: 'prof-s1',
+      restoredPatch: expect.objectContaining({
+        title: 'New Name',
+        permissionMode: 'bypassPermissions',
+        model: 'gpt-5',
+        agentKind: 'codex',
+        providerId: 'openai',
+        effort: 'xhigh',
+        fastMode: true,
+        workingDir: '/tmp/v2',
+        projectDir: '/tmp/proj',
+        workspaceKind: 'project',
+      }),
+    });
+    expect(db.prepare("SELECT session_id, role, profile_version, archived_at FROM bot_session_links WHERE bot_id = 'prof-bot'").all()).toEqual([
+      { session_id: 'prof-s1', role: 'canonical', profile_version: 2, archived_at: null },
+    ]);
+    expect(db.prepare(`SELECT title, permission_mode, model, agent_kind, provider_id, effort, fast_mode,
+      working_dir, project_dir, workspace_kind, total_token_usage, total_cost_usd,
+      user_send_at, last_turn_ended_at, codex_history_has_product_prompt
+      FROM sessions WHERE id = 'prof-s1'`).get()).toEqual({
+      title: 'New Name',
+      permission_mode: 'bypassPermissions',
+      model: 'gpt-5',
+      agent_kind: 'codex',
+      provider_id: 'openai',
+      effort: 'xhigh',
+      fast_mode: 1,
+      working_dir: '/tmp/v2',
+      project_dir: '/tmp/proj',
+      workspace_kind: 'project',
+      total_token_usage: 9000,
+      total_cost_usd: 4.25,
+      user_send_at: 22,
+      last_turn_ended_at: 25,
+      codex_history_has_product_prompt: null,
+    });
+  });
+
+  it('bots.restoreRotatedCanonicalSession preserves cleared_at across chains, suppresses empty handoff, and orders post-clear markers', () => {
+    db.exec(`
+      ALTER TABLE sessions ADD COLUMN summary TEXT;
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        client_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        rewind_at INTEGER
+      );
+      CREATE UNIQUE INDEX uniq_messages_session_client ON messages (session_id, client_id);
+    `);
+
+    const setupChain = (
+      botId: string,
+      options: {
+        s1ClearedAt?: number | null;
+        s2ClearedAt?: number | null;
+        s2ArchivedAt?: number;
+        s3ClearedAt?: number | null;
+        s3Summary?: string | null;
+        postClearMessageAt?: number | null;
+        rewoundFutureMessageAt?: number | null;
+      },
+    ) => {
+      tx(db, { name: 'bots.createProfile', args: {
+        id: botId, displayName: botId, description: '', avatar: '', avatarColor: 'blue',
+        identitySource: 'id', capabilitiesJson: JSON.stringify({ modelChain: [] }), now: 1,
+      } });
+      tx(db, { name: 'bots.replaceCanonicalSession', args: {
+        botId, expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+        session: { id: `${botId}-s1`, title: botId, workingDir: '/tmp/c',
+          workspaceKind: 'dialogue', model: 'm', effort: '', permissionMode: 'auto',
+          agentKind: 'cc', remoteHostId: null, providerId: null, extraDirs: '[]',
+          source: 'bot', createdAt: 2, updatedAt: 2 }, now: 2,
+      } });
+      db.prepare("UPDATE sessions SET status = 'archived', archived_at = 20, cleared_at = ? WHERE id = ?").run(
+        options.s1ClearedAt ?? 10,
+        `${botId}-s1`,
+      );
+      db.prepare("UPDATE bot_session_links SET role = 'history', archived_at = 20 WHERE bot_id = ? AND session_id = ?").run(botId, `${botId}-s1`);
+      const s2ArchivedAt = options.s2ArchivedAt ?? 60;
+      db.prepare(`INSERT INTO sessions
+        (id, title, workspace_kind, model, effort, permission_mode, status,
+         total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode, plan_mode_enabled,
+         agent_kind, extra_dirs, cleared_at, archived_at, summary, source, created_at, updated_at)
+        VALUES (?, ?, 'dialogue', 'm', '', 'auto', 'archived', 0, 0, 0, 0, 0, 0, 'cc', '[]', ?, ?, NULL, 'bot', 20, ?),
+               (?, ?, 'dialogue', 'm', '', 'auto', 'active', 0, 0, 0, 0, 0, 0, 'cc', '[]', ?, NULL, ?, 'bot', ?, ?)`).run(
+        `${botId}-s2`, botId, options.s2ClearedAt ?? null, s2ArchivedAt, s2ArchivedAt,
+        `${botId}-s3`, botId, options.s3ClearedAt ?? null, options.s3Summary ?? null, s2ArchivedAt, s2ArchivedAt,
+      );
+      db.prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at, archived_at)
+        VALUES (?, ?, ?, 1, 'history', 20, ?), (?, ?, ?, 1, 'canonical', ?, NULL)`).run(
+        `${botId}:${botId}-s2`, botId, `${botId}-s2`, s2ArchivedAt,
+        `${botId}:${botId}-s3`, botId, `${botId}-s3`, s2ArchivedAt,
+      );
+      db.prepare('UPDATE bot_profiles SET canonical_session_id = ? WHERE id = ?').run(`${botId}-s3`, botId);
+      db.prepare(`INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at)
+        VALUES (?, ?, ?, 'canonical-rotated', ?, 20), (?, ?, ?, 'canonical-rotated', ?, ?)`).run(
+        `${botId}:r1`, botId, `${botId}-s2`, JSON.stringify({ previousCanonicalSessionId: `${botId}-s1` }),
+        `${botId}:r2`, botId, `${botId}-s3`, JSON.stringify({ previousCanonicalSessionId: `${botId}-s2` }), s2ArchivedAt,
+      );
+      db.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+        VALUES (?, 'c-old', ?, 'user', 'before clear', 15, NULL),
+               (?, 'c-rb', ?, 'context_rebuild', '{}', 18, 18),
+               (?, 'c-s2', ?, 'user', 'mid before clear', 40, NULL)`).run(
+        `${botId}-m1`, `${botId}-s1`,
+        `${botId}-rb`, `${botId}-s1`,
+        `${botId}-m2`, `${botId}-s2`,
+      );
+      if (options.postClearMessageAt !== undefined && options.postClearMessageAt !== null) {
+        db.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+          VALUES (?, 'c-post', ?, 'user', 'after clear', ?, NULL)`).run(
+          `${botId}-m3`, `${botId}-s3`, options.postClearMessageAt,
+        );
+      }
+      if (options.rewoundFutureMessageAt !== undefined && options.rewoundFutureMessageAt !== null) {
+        db.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+          VALUES (?, 'c-rewound', ?, 'user', 'rewound future', ?, ?)`).run(
+          `${botId}-m-rw`, `${botId}-s3`, options.rewoundFutureMessageAt, options.rewoundFutureMessageAt,
+        );
+      }
+    };
+
+    setupChain('clr-empty', { s2ClearedAt: 50, s2ArchivedAt: 60 });
+    const emptyRes = tx(db, { name: 'bots.restoreRotatedCanonicalSession', args: {
+      botId: 'clr-empty',
+      currentCanonicalSessionId: 'clr-empty-s3',
+      targetCanonicalSessionId: 'clr-empty-s1',
+      transientSessionIds: ['clr-empty-s2', 'clr-empty-s3'],
+      handoffMarker: { id: 'stale-marker', clientId: 'context-rebuild:stale', content: '{"handoff":"stale"}' },
+      now: 70,
+    } });
+    expect(emptyRes).toMatchObject({
+      restored: true,
+      clearedAt: 50,
+      restoredPatch: expect.objectContaining({ clearedAt: new Date(50).toISOString(), preview: null }),
+    });
+    expect(db.prepare("SELECT cleared_at FROM sessions WHERE id = 'clr-empty-s1'").pluck().get()).toBe(50);
+    expect(db.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'clr-empty-s1' AND role = 'context_rebuild'").pluck().get()).toBe(0);
+
+    setupChain('clr-skew', {
+      s3ClearedAt: 500,
+      s3Summary: 'stale pre-clear summary',
+      postClearMessageAt: 550,
+      rewoundFutureMessageAt: 9999,
+    });
+    const skewRes = tx(db, { name: 'bots.restoreRotatedCanonicalSession', args: {
+      botId: 'clr-skew',
+      currentCanonicalSessionId: 'clr-skew-s3',
+      targetCanonicalSessionId: 'clr-skew-s1',
+      transientSessionIds: ['clr-skew-s2', 'clr-skew-s3'],
+      handoffMarker: { id: 'post-marker', clientId: 'context-rebuild:post', content: '{"handoff":"post"}' },
+      now: 400,
+    } });
+    expect(skewRes).toMatchObject({ restored: true, clearedAt: 500, updatedAt: 551 });
+    expect(db.prepare("SELECT cleared_at, updated_at, summary FROM sessions WHERE id = 'clr-skew-s1'").get()).toEqual({
+      cleared_at: 500,
+      updated_at: 551,
+      summary: null,
+    });
+    expect(db.prepare("SELECT id, created_at, rewind_at FROM messages WHERE session_id = 'clr-skew-s1' AND role = 'context_rebuild'").all()).toEqual([
+      { id: 'post-marker', created_at: 551, rewind_at: 551 },
+    ]);
+    expect(skewRes).toMatchObject({
+      restoredPatch: expect.objectContaining({ preview: null, summary: null }),
+    });
+
+    setupChain('clr-race', { s3ClearedAt: 500, postClearMessageAt: 550 });
+    const raceRes = tx(db, { name: 'bots.restoreRotatedCanonicalSession', args: {
+      botId: 'clr-race',
+      currentCanonicalSessionId: 'clr-race-s3',
+      targetCanonicalSessionId: 'clr-race-s1',
+      transientSessionIds: ['clr-race-s2', 'clr-race-s3'],
+      handoffMarker: {
+        id: 'stale-race-marker',
+        clientId: 'context-rebuild:stale-race',
+        content: '{"handoff":"built before concurrent clear"}',
+        expectedClearedAt: 10,
+      },
+      now: 600,
+    } });
+    expect(raceRes).toMatchObject({ restored: true, clearedAt: 500 });
+    expect(db.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'clr-race-s1' AND role = 'context_rebuild'").pluck().get()).toBe(0);
+
+    setupChain('clr-slim', {
+      s1ClearedAt: 800,
+      s2ClearedAt: 800,
+      s2ArchivedAt: 30,
+      s3ClearedAt: null,
+      postClearMessageAt: 250,
+    });
+    db.prepare("DELETE FROM messages WHERE session_id IN ('clr-slim-s1', 'clr-slim-s2')").run();
+    const slimRes = tx(db, { name: 'bots.restoreRotatedCanonicalSession', args: {
+      botId: 'clr-slim',
+      currentCanonicalSessionId: 'clr-slim-s3',
+      targetCanonicalSessionId: 'clr-slim-s1',
+      transientSessionIds: ['clr-slim-s2', 'clr-slim-s3'],
+      handoffMarker: {
+        id: 'slim-marker',
+        clientId: 'context-rebuild:slim',
+        content: '{"handoff":"live c3 msg"}',
+        expectedClearedAt: null,
+      },
+      now: 900,
+    } });
+    expect(slimRes).toMatchObject({
+      restored: true,
+      clearedAt: null,
+      restoredPatch: expect.objectContaining({ clearedAt: null }),
+    });
+    expect(db.prepare("SELECT cleared_at FROM sessions WHERE id = 'clr-slim-s1'").pluck().get()).toBeNull();
+    expect(db.prepare("SELECT id FROM messages WHERE session_id = 'clr-slim-s1' AND id = 'slim-marker'").pluck().get()).toBe('slim-marker');
+
+    setupChain('clr-archived-clear', {
+      s1ClearedAt: 800,
+      s2ClearedAt: null,
+      s2ArchivedAt: 30,
+      s3ClearedAt: null,
+      postClearMessageAt: 250,
+    });
+    const archivedClearRes = tx(db, { name: 'bots.restoreRotatedCanonicalSession', args: {
+      botId: 'clr-archived-clear',
+      currentCanonicalSessionId: 'clr-archived-clear-s3',
+      targetCanonicalSessionId: 'clr-archived-clear-s1',
+      transientSessionIds: ['clr-archived-clear-s2', 'clr-archived-clear-s3'],
+      handoffMarker: {
+        id: 'archived-clear-marker',
+        clientId: 'context-rebuild:archived-clear',
+        content: '{"handoff":"stale"}',
+        expectedClearedAt: 800,
+      },
+      now: 900,
+    } });
+    expect(archivedClearRes).toMatchObject({
+      restored: true,
+      clearedAt: 800,
+      restoredPatch: expect.objectContaining({ clearedAt: new Date(800).toISOString(), preview: null }),
+    });
+    expect(db.prepare("SELECT cleared_at FROM sessions WHERE id = 'clr-archived-clear-s1'").pluck().get()).toBe(800);
+    expect(db.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'clr-archived-clear-s1' AND role = 'context_rebuild'").pluck().get()).toBe(0);
   });
 
 });

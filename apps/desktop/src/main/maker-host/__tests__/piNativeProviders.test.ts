@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { getSupportedThinkingLevels, type Model } from '@earendil-works/pi-ai';
 import { streamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
+import { streamSimple as streamChat } from '@earendil-works/pi-ai/api/openai-completions';
 
 import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, providerModelRecord, buildUserProvider, providerPresetOAuth, providerPresetOAuthRuntimes, parseModelsListResponse, mergeDiscoveredRuntimeModels, type Catalog } from '@cindy/model-providers';
 import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
@@ -57,7 +58,7 @@ import {
 } from '../pi-host.js';
 import * as gatewayModelCatalog from '../pi-gateway-model-catalog.js';
 import { getActiveCatalog, setActiveCatalog, setCustomProviderConfigs, setCustomProviders, setDiscoveredCodexModels, setXdGatewayModels, setXaiDiscoveredModels, setLocalCatalogOverrides } from '../active-catalog.js';
-import { toPlainRuntimeModel } from '../../local-model-runtime/managedOllamaProvider.js';
+import { buildEmptyManagedOllamaProvider, toPlainRuntimeModel, toQwenRuntimeModel } from '../../local-model-runtime/managedOllamaProvider.js';
 import { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
 import { deriveAvailableModels, resolvePiRuntimeModelDescriptor } from '../catalog-to-descriptors.js';
 
@@ -96,6 +97,75 @@ it('projects manual levels, automatic levels and a binary Pi toggle from the act
     setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
     setCustomProviders([]);
   }
+});
+
+it.each(['qwen3.8:27b', 'qwen3.8:27b-mlx', 'qwen3.8:27b-mxfp8'])(
+  'honors omit without losing managed Ollama defaults for %s', async id => {
+    const cfg = buildEmptyManagedOllamaProvider();
+    cfg.runtimes.pi!.models = [toQwenRuntimeModel(id, 8192)];
+    const provider = buildUserProvider(cfg, BUNDLED_CATALOG);
+    const resolve = () => buildPiNativeProvidersFromConfigs([cfg], () => null, undefined, undefined,
+      getActiveCatalog()).providers[0].models[0];
+    try {
+      setCustomProviders([provider]);
+      const automatic = resolve();
+      expect(automatic).toMatchObject({
+        reasoning: true, thinkingLevelMap: { off: 'off', xhigh: 'xhigh' },
+        compat: { thinkingFormat: 'qwen-chat-template' },
+      });
+      setLocalCatalogOverrides(sanitizeModelCatalogOverrides({ version: 1, patches: {
+        [encodeURIComponent(provider.id) + ':' + id]: { perAgent: { pi: { reasoningOverride: 'omit' } } },
+      } }).overrides);
+      const omitted = resolve();
+      expect(omitted).toMatchObject({
+        reasoning: false, thinkingLevelMap: { xhigh: null }, input: ['text', 'image'],
+        contextWindow: 8192, maxTokens: 8191, samplingParams: automatic.samplingParams,
+        compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
+      });
+      expect(omitted.compat).not.toHaveProperty('thinkingFormat');
+      const model: Model<'openai-completions'> = {
+        ...omitted, name: id, api: 'openai-completions', provider: provider.id, baseUrl: cfg.runtimes.pi!.baseUrl,
+        reasoning: omitted.reasoning!, input: omitted.input!, contextWindow: omitted.contextWindow!,
+        maxTokens: omitted.maxTokens!, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      };
+      expect(getSupportedThinkingLevels(model)).toEqual(['off']);
+      for (const reasoning of [undefined, 'high'] as const) {
+        const requests: unknown[] = [];
+        const reply = await streamChat(model, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
+          reasoning, apiKey: 'fixture', fetch: async (input, init) => {
+            requests.push(await new Request(input, init).json());
+            const chunks = [{ reasoning_content: 'service default' }, { content: 'answer' }]
+              .map(delta => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\n');
+            return new Response(chunks.join('') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+          },
+        }).result();
+        expect(requests).toMatchObject([{ model: id, top_k: 20, top_p: 0.95 }]);
+        for (const field of ['reasoning_effort', 'reasoning', 'thinking', 'think', 'enable_thinking', 'chat_template_kwargs']) {
+          expect(requests[0]).not.toHaveProperty(field);
+        }
+        expect(reply.content).toMatchObject([{ type: 'thinking', thinking: 'service default' }, { type: 'text', text: 'answer' }]);
+      }
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      expect(resolve()).toEqual(automatic);
+    } finally {
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviders([]);
+    }
+  },
+);
+
+it.each([
+  ['custom-ollama', 'qwen3.8:27b'],
+  [buildEmptyManagedOllamaProvider().id, 'qwen3.8:latest'],
+])('leaves %s / %s outside the managed Qwen profile', (providerId, id) => {
+  const cfg = { ...buildEmptyManagedOllamaProvider(), id: providerId };
+  cfg.runtimes.pi!.models = [toPlainRuntimeModel(id, 8192, { kind: 'toggle' })];
+  const provider = buildUserProvider(cfg, BUNDLED_CATALOG);
+  const [model] = buildPiNativeProvidersFromConfigs([cfg], () => null, undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [provider] }).providers[0].models;
+  expect(model.thinkingLevelMap).toMatchObject({ off: 'none', xhigh: 'medium' });
+  expect(model.compat).not.toHaveProperty('thinkingFormat');
+  expect(model.samplingParams).toBeUndefined();
 });
 
 type Cfg = Parameters<typeof buildPiNativeProvidersFromConfigs>[0][number];

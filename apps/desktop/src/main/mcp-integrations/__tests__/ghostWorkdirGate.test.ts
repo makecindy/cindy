@@ -2955,6 +2955,7 @@ describe('session-context 宿主铸造', () => {
     expect(dispatchMock).toHaveBeenCalledWith(
       expect.objectContaining({
         ghostId: namespace === null ? 'art' : '_ns__acme__art',
+        agentCall: true,
         args: {
           session_context: {
             session_id: 's1',
@@ -4588,6 +4589,7 @@ describe('plugin page audience and shared tool execution', () => {
     expect(await callPage(ghost)).toMatchObject({ ok: true, result: 'done' });
     expect(dispatchMock).toHaveBeenCalledWith(expect.objectContaining({
       ghostId: installedGhostStoragePart(ghost), tool: 'run',
+      agentCall: false,
       args: expect.objectContaining({ session_context: expect.objectContaining({ session_id: 's1' }) }),
     }));
     expect(listInstalledAsyncMock).not.toHaveBeenCalled();

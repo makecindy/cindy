@@ -266,6 +266,7 @@ export interface BuildMainListEntriesInput {
   groupAutomation?: boolean;
   groupIm?: boolean;
   groupPlugin?: boolean;
+  hideEmptyProjects?: boolean;
   sortBy: FilterSortBy;
   projectOrder?: FilterProjectOrder;
   manualProjectOrder: readonly string[];
@@ -435,6 +436,7 @@ export function buildMainListEntries({
   groupAutomation = false,
   groupIm = false,
   groupPlugin = false,
+  hideEmptyProjects = false,
   sortBy,
   projectOrder = 'activity',
   manualProjectOrder,
@@ -551,7 +553,7 @@ export function buildMainListEntries({
   }
 
   for (const project of projects) {
-    if (isHiddenEmptyTeammateProject(project)) continue;
+    if ((hideEmptyProjects && project.sessions.length === 0) || isHiddenEmptyTeammateProject(project)) continue;
     entries.push({
       kind: 'project',
       project: withProjectSessions(project, sortSessionsForMainList(project.sessions, sortBy, ctx)),

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
+import { resolveVerifiedWindowsPhysicalPath } from './windowsPhysicalPathCore.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -46,8 +47,10 @@ export function managedCutoverExitCode(
   return undefined;
 }
 
-export function profileWitnessScope(directory: string): string {
-  const stat = lstatSync(directory, { bigint: true });
+export function profileWitnessScope(raw: string, platform: NodeJS.Platform = process.platform): string {
+  const { canonical: directory, stat } = platform === 'win32'
+    ? resolveVerifiedWindowsPhysicalPath({ lstatSync, realpathSync }, raw, { platform, kind: 'directory' })
+    : { canonical: raw, stat: lstatSync(raw, { bigint: true }) };
   return createHash('sha256')
     .update(JSON.stringify([[directory, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)], null]))
     .digest('hex');

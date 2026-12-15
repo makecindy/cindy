@@ -121,6 +121,7 @@ import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
 import * as sidebarVisibility from '../companionSidebarVisibility';
 import * as workspaceData from '../useBotWorkspaceData';
 import { TeammatesSection, localCompanionAvatarProps } from '../TeammatesSection';
+import { BotIconStripActiveTasks, BotSidebarNestedTasks } from '../BotSidebarNestedTasks';
 import { botListSubtitleText } from '../botListDisplay';
 import { BotModelSelectionRequiredError } from '../botStore';
 import { BotConnectionStatus } from '../BotConnectionStatus';
@@ -229,6 +230,40 @@ afterEach(() => {
   cleanup();
   sessionsStore.reset();
   vi.useRealTimers();
+});
+
+it.each(['icons', 'partner', 'group'] as const)('expands all 22 tasks and returns to three for %s', mode => {
+  const tasks = Array.from({ length: 22 }, (_, index) => ({
+    id: `task-${index}`, title: `Task ${index}`, status: 'active',
+    createdAt: '2026-12-15T00:00:00.000Z',
+  } as Session));
+  const summary = workspaceData.classifyBotWorkspaceTasks(tasks, new Set(), new Map(), new Map());
+  render(mode === 'icons'
+    ? <BotIconStripActiveTasks
+        entries={summary.sidebarTasks.map(item => ({
+          partnerKey: 'partner', partnerRoute: null, partnerSelected: false, cloudHome: false, item,
+        }))}
+        expanded activeTaskId={null} onToggleExpand={vi.fn()}
+      />
+    : <BotSidebarNestedTasks
+        bot={mode === 'partner' ? { id: 'partner', name: 'Partner' } : null}
+        partnerRoute={null} partnerSelected={false} cloudHome={false}
+        summary={summary} expanded activeTaskId={null}
+      />);
+  const rowId = mode === 'icons' ? 'bot-icons-task-row' : 'bot-nested-task-row';
+  const more = screen.getByTestId(mode === 'icons' ? 'bot-icons-view-all' : 'bot-nested-view-all');
+  expect(screen.getAllByTestId(rowId)).toHaveLength(3);
+  const previewLabel = more.textContent;
+  fireEvent.click(more);
+  expect(screen.getAllByTestId(rowId).map(row => row.querySelector('[title]')?.getAttribute('title')))
+    .toEqual(summary.sidebarTasks.map(item => item.session.title));
+  expect(previewLabel).toBe(mode === 'partner'
+    ? translate('bots.workspace.viewAllTasks', { count: 22 })
+    : translate('bots.workspace.showMoreCount', { count: 19 }));
+  expect(more.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.click(more);
+  expect(screen.getAllByTestId(rowId)).toHaveLength(3);
+  expect(more.getAttribute('aria-expanded')).toBe('false');
 });
 
 describe('local companion avatar props', () => {
