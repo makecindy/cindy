@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Tier 1: tapping a resolved video used to force the gallery open.
-// Exercise the production row with one resolved clip; retain cancellation and lease coverage.
 import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -126,7 +124,6 @@ it('rejects a non-video response and previews direct video without remote file a
   expect(h.player.autoPlay).toBe(false);
 });
 
-// Unit: a loopback URL has no extension; export must retain host MIME metadata.
 it.each(['video/webm', 'video/quicktime'])('passes %s to the inline download action', async mimeType => {
   await act(async () => render(vi.fn().mockResolvedValue({ ...result, mimeType, url: 'http://127.0.0.1:10000/opaque' })));
   expect(h.download).toMatchObject({ source: 'http://127.0.0.1:10000/opaque', mimeType });

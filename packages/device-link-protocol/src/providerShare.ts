@@ -1,15 +1,9 @@
-/**
- * Provider-share scope: another account's device uses this device's remote-agent
- * capability for one shared provider. src/dst always remain physical device identifiers.
- */
 export const PROVIDER_SHARE_RELAY_CAPABILITY = 'provider-share-v1';
-/** Relay can route provider-share WebRTC signaling in both directions. */
 export const PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY = 'provider-share-direct-signal-v1';
 export type ProviderShareEndpoint = { role: 'host' } | { role: 'guest'; memberId: string };
 export interface ProviderShareScope {
   shareId: string;
   target: ProviderShareEndpoint;
-  /** Authored by the relay, never trusted from a sending client. */
   source?: ProviderShareEndpoint;
 }
 export function providerShareIdentifier(value: unknown): string {
@@ -23,7 +17,6 @@ function endpoint(value: unknown): ProviderShareEndpoint {
   if (row.role === 'guest') return { role: 'guest', memberId: providerShareIdentifier(row.memberId) };
   throw new Error('Invalid providerShare endpoint');
 }
-/** Request parsing deliberately discards any client-supplied source. */
 export function parseProviderShareScope(value: unknown, withSource = false): ProviderShareScope | null {
   try {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;

@@ -14,15 +14,6 @@ export type ChatErrorExplainKind =
 
 const CINDY_GATEWAY_NAME_RE = /^cindy(?:\s+ai)?(?:\s*·.*)?$/i;
 
-/**
- * 解析可用于面向用户错误文案点名的**外部模型供应商**名称：
- * - Cindy AI / XD 网关（`providerId === 'xd'` 或名称为 Cindy AI）返回 undefined，
- *   走通用保底「模型供应商」，避免把上游模型侧异常归咎到 Cindy；
- * - Anthropic / OpenAI 订阅连接固定返回品牌名 `'Anthropic'` / `'OpenAI'`，
- *   不泄漏本机订阅连接别名或邮箱；
- * - 显式第三方供应商（如 OpenRouter）在当前 providers 目录中可查到时返回展示名；
- *   查不到的未知/已删除 id 返回 undefined，绝不把内部 id 暴露给用户。
- */
 export function resolveExternalErrorProviderName({
   providerId,
   providerName,
@@ -54,7 +45,6 @@ export function resolveExternalErrorProviderName({
   return undefined;
 }
 
-/** 构造「了解原因」浮层的结构化内容。 */
 export function buildChatErrorExplain(
   kind: ChatErrorExplainKind,
   t: TFunction,

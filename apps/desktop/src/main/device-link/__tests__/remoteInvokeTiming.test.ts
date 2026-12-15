@@ -10,7 +10,6 @@ it('records failed stages without changing the error and separates subsequent wo
   expect(JSON.stringify(timing)).not.toContain('private');
 });
 
-// Unit: a hanging handler used to produce no stage evidence at default INFO.
 it('reports the live stage before completion and preserves the eventual result', async () => {
   vi.useFakeTimers();
   try {
@@ -30,8 +29,6 @@ it('reports the live stage before completion and preserves the eventual result',
   } finally { vi.useRealTimers(); }
 });
 
-// Unit, 2026-11-14 logs: each empty 10s remote-agent poll was reported as a slow host
-// execution (~3.9k lines in five days). The protocol hold shifts both thresholds.
 it('does not report a long poll that stays within its intended hold', async () => {
   vi.useFakeTimers();
   try {

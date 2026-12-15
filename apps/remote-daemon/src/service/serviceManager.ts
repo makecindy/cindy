@@ -42,17 +42,13 @@ export interface InstallServiceOptions {
   homeDir?: string;
   nodeExecutable?: string;
   brandSlug?: string;
-  /** Optional macOS signed bundle executable inside `<daemonRoot>/current/...`. */
   appBundleExecutable?: string;
-  /** Optional release directory to stage and activate into `current` before registering service. */
   release?: {
     version: string;
     sourceDir: string;
     sha256?: string;
   };
-  /** When false, writes the unit/plist/ps1 file without invoking launchctl/systemctl/powershell. */
   registerWithOs?: boolean;
-  /** When false (default), never bootout/kickstart an already-installed daemon (preserves live sessions). */
   forceRestart?: boolean;
   runCommand?: ServiceCommandRunner;
   getUid?: () => number;
@@ -73,21 +69,34 @@ export async function installDaemonSupervisor(store: VersionedDaemonStore): Prom
   }
 }
 
-/**
- * Installs a versioned Remote Daemon release (if provided and not yet active)
- * and registers the OS-level supervisor (macOS LaunchAgent, Linux systemd --user,
- * Windows Scheduled Task) through the stable release supervisor.
- *
- * CRITICAL SAFETY: If a daemon is already installed at `current`, this function
- * NEVER overwrites the active version directory in place; live upgrades go
- * through `POST /api/upgrade/stage` so active remote desktop sessions stay alive.
- */
+export async function installSupervisorRuntime(store: VersionedDaemonStore): Promise<string> {
+  const name = process.platform === 'win32' ? 'node.exe' : 'node';
+  const runtime = path.join(store.paths.stateDir, name);
+  const source = path.join(store.paths.currentLink, 'native', name);
+  if (!(await fs.lstat(source)).isFile()) throw new Error('REMOTE_DAEMON_RUNTIME_INVALID');
+  if (process.platform === 'win32') {
+    const installed = await fs.lstat(runtime).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (installed?.isFile() && installed.size > 0) return runtime;
+  }
+  const temporary = runtime + '.' + process.pid + '.tmp';
+  try {
+    await fs.copyFile(source, temporary);
+    if (process.platform !== 'win32') await fs.chmod(temporary, 0o700);
+    await fs.rename(temporary, runtime);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+  return runtime;
+}
+
 export async function installPlatformService(
   options: InstallServiceOptions,
 ): Promise<InstallServiceResult> {
   const platform = options.platform ?? process.platform;
   const homeDir = options.homeDir ?? os.homedir();
-  const nodeExecutable = options.nodeExecutable ?? process.execPath;
   const runCommand = options.runCommand ?? defaultRunner;
   const store = new VersionedDaemonStore(options.daemonRoot);
   await store.ensureLayout();
@@ -110,6 +119,7 @@ export async function installPlatformService(
 
   await installDaemonSupervisor(store);
 
+  const nodeExecutable = options.nodeExecutable ?? await installSupervisorRuntime(store);
   const spec = buildPlatformServiceSpec({
     platform,
     homeDir,
@@ -131,12 +141,9 @@ export async function installPlatformService(
     const uid = options.getUid ? options.getUid() : (process.getuid?.() ?? 501);
     const domain = `gui/${uid}`;
     if (!alreadyInstalled || options.forceRestart) {
-      // Bootout any previous definition cleanly only on initial install or explicit forceRestart.
       await runCommand('launchctl', ['bootout', `${domain}/${spec.serviceName}`]).catch(() => {});
       await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
-      await runCommand('launchctl', ['kickstart', '-k', `${domain}/${spec.serviceName}`]).catch(() => {});
     } else {
-      // Non-disruptive: bootstrap only if not already loaded; never kill an active remote session.
       await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]).catch(() => {});
     }
   } else if (platform === 'linux') {
@@ -177,6 +184,7 @@ export async function uninstallPlatformService(options: {
 
   if (platform === 'darwin') {
     const uid = options.getUid ? options.getUid() : (process.getuid?.() ?? 501);
+    await fs.rm(spec.unitPath, { force: true });
     await runCommand('launchctl', ['bootout', `gui/${uid}/${spec.serviceName}`]).catch(() => {});
   } else if (platform === 'linux') {
     await runCommand('systemctl', ['--user', 'disable', '--now', spec.serviceName]).catch(() => {});
@@ -185,7 +193,7 @@ export async function uninstallPlatformService(options: {
     await runCommand('powershell.exe', [
       '-NoProfile',
       '-Command',
-      `Unregister-ScheduledTask -TaskName '${spec.serviceName}' -Confirm:$false`,
+      `Stop-ScheduledTask -TaskName '${spec.serviceName}' -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName '${spec.serviceName}' -Confirm:$false`,
     ]).catch(() => {});
   }
 
@@ -193,12 +201,6 @@ export async function uninstallPlatformService(options: {
   return spec;
 }
 
-/**
- * Detached process launcher fallback for dev/CI/portable environments where
- * OS supervisor registration is disabled. Uses an independent process group
- * (`detached: true` + `unref()`) so Cindy Desktop / cindy-host exiting for an
- * app upgrade never terminates the Remote Daemon.
- */
 export function spawnDetachedCurrentDaemon(options: {
   daemonRoot: string;
   nodeExecutable?: string;

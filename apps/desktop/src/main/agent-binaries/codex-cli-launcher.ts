@@ -11,11 +11,6 @@ const managedMarker = launcher.split('\n')[1];
 
 export { codexPackagePathPrepends } from './codexPackagePathPrepends.js';
 
-/**
- * Codex restores the login shell PATH on Unix, then prepends its own codex-path.
- * Patch only the selected packaged runtime. Dev installs own their strict manifest.
- * Failure must never prevent an otherwise usable Codex runtime from starting.
- */
 export function ensureCodexCliLauncher(
   binaryPath: string,
   { isPackaged = app.isPackaged, platform = process.platform, userDataPath = app.getPath('userData') } = {},
@@ -44,7 +39,7 @@ export function ensureCodexCliLauncher(
     log.warn('Could not prepare bundled Codex shell launcher', { error });
   } finally {
     if (tempPath) {
-      try { fs.rmSync(tempPath, { force: true }); } catch { /* best effort */ }
+      try { fs.rmSync(tempPath, { force: true }); } catch { }
     }
   }
 }

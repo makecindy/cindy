@@ -1,9 +1,3 @@
-/**
- * gzipBase64 单测:renderer 侧 CompressionStream 编解码,与被控端 node:zlib
- * 的双向互操作(控制端压 → main 解;main 压 → 控制端解)。node ≥18 全局带
- * CompressionStream/Blob/Response/btoa,vitest node 环境可直跑。
- */
-
 import { gunzipSync, gzipSync } from 'node:zlib';
 
 import { describe, expect, it } from 'vitest';
@@ -31,7 +25,7 @@ describe('gzipBase64', () => {
   });
 
   it('actually shrinks compressible text well below plaintext size', async () => {
-    const original = '中'.repeat(700_000); // 2.1MB UTF-8
+    const original = '中'.repeat(700_000);
     const b64 = await gzipTextToBase64(original);
     expect(b64.length).toBeLessThan(100_000);
   });

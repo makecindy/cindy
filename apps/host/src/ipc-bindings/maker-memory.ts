@@ -1,5 +1,3 @@
-/** Owner-scoped runtime status. This binding never starts an agent to answer a read. */
-
 import type { AgentKind, MemoryStatus } from '@cindy/maker-core';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcBinding, HostIpcResultFields, ResultFields } from './index.js';
@@ -8,7 +6,6 @@ export interface MakerMemoryDeps {
   readAgentMemoryStatus(agentKind: AgentKind): MemoryStatus | Promise<MemoryStatus> | null;
 }
 
-/** Use only status that can be read from the ready owner's runtime. */
 export function createHostMemoryStatusReader(ports: {
   getRuntime(): {
     instances: Partial<Record<AgentKind, unknown>>;

@@ -18,13 +18,6 @@ import type { GhostCardModelSelection } from '../../../shared/ghost';
 
 type MergedPickContext = { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' };
 
-/**
- * 插件卡内的模型下拉框(data-ghost-model-select):锚在被点按钮下方,内容与输入框的
- * 模型选择器同一套,也列出卡片宿主电脑可调用的其他电脑和分享来的供应商。远端卡片通过
- * `deviceId` 直接工作在宿主电脑坐标系下(读取宿主的供应商目录、插件引擎与智能路由),
- * 不经控制端本地视角改写。选中模型或实时解析智能路由后收起;改推理强度 / 快速模式在
- * 收起时一并交回。只改这次的草稿,不写用户自己的模型偏好。
- */
 export function GhostCardModelSelect({
   rect,
   deviceId,
@@ -33,12 +26,9 @@ export function GhostCardModelSelect({
   onSelect,
   onClose,
 }: {
-  /** 被点按钮在卡片锚容器内的位置。 */
   rect: { top: number; left: number; width: number; height: number };
-  /** 卡片所属宿主电脑；省略表示本机卡片。传入后 initial 与 onSelect 均采用宿主坐标系。 */
   deviceId?: string;
   initial: GhostCardModelSelection | null;
-  /** 可选顶部恢复默认项（如「跟随当前任务」），点击后直接派发插件声明的 clearAction。 */
   clearOption?: { label: string; selected: boolean; onSelect: () => void };
   onSelect(route: GhostCardModelSelection): void;
   onClose(): void;
@@ -48,7 +38,6 @@ export function GhostCardModelSelect({
   const draft = useRef(initial);
   const closed = useRef(false);
   const selectionSequence = useRef(0);
-  // A model row was chosen (even the current one): that is a decision to dispatch, unlike an outside click.
   const picked = useRef(false);
   const isAcpRoute = route?.agentKind === 'acp';
   const preferenceStore = useTransientModelPickerPreferences(deviceId);

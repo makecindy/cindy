@@ -198,16 +198,10 @@ function close(server) {
 
 async function listenForLock(port, banner) {
 	const server = net.createServer((socket) => {
-		// Probes can reset as soon as they recognize the banner. Their socket
-		// failure must not terminate the lock holder or release its test budget.
 		socket.on("error", () => socket.destroy());
 		socket.end(`${banner}\n`);
 	});
 	await listen(server, port);
-	// The lock lives only as long as its holder has real work in flight (a child
-	// test process, a timer, a pending file operation). Keeping the listener
-	// unref'd means a holder that forgets to release still exits instead of
-	// hanging its runner until the CI job times out.
 	server.unref();
 	return {
 		port,
@@ -236,10 +230,6 @@ function createTimeoutError(waitedMs, owner) {
 	);
 }
 
-/**
- * Acquires one repository-wide local test budget. Every deterministic port is
- * probed before listening so an owner on a fallback port cannot be missed.
- */
 export async function acquireTestGateLock({
 	repoRoot,
 	owner,

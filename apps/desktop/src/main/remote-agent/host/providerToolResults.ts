@@ -1,22 +1,3 @@
-/**
- * 远程 Agent 提供端本机 `tool-results` 溢出文件读取拦截器(仅 Claude Code)。
- *
- * 背景：远程 Claude Code 进程运行在模型提供端(provider host)，而 `mcp__cindy_exec__*`
- * 默认转发到任务所在的执行端(controller)。当任意 MCP 工具(如 schedule_list / github)
- * 返回超长结果时，Claude Code CLI 会把完整输出落盘到提供端本机的
- * `<CLAUDE_CONFIG_DIR>/projects/<projectKey>/<sdkSessionId>/tool-results/<file>` 并提示
- * 模型用文件工具读取。若该 Read 请求照常转发到执行端，执行端磁盘没有这份文件，必然 ENOENT。
- *
- * 安全不变量：
- *  - 只拦截 `POST /mcp/cindy_exec` 的 JSON-RPC 2.0 `tools/call`；
- *  - 只读：仅支持 `Read`，绝不在提供端执行 `Write`/`Edit`/`NotebookEdit`/`Bash`；
- *  - 严格隔离到**本任务自己的影子目录**对应的 `<projectKey>/<sessionDir>/tool-results/`，
- *    并经 `fsp.realpath` 校验结果目录归属、文件位于该目录内且为普通文件，
- *    拒绝任何 `..` 越界、符号链接逃逸、其他任务目录或非普通文件；
- *  - 若 `Bash` 命令引用了本任务的提供端 `tool-results` 路径，绝不本机执行命令，只返回明确错误
- *    引导模型改用 `Read` 工具读取，避免执行端 ENOENT 空转；
- *  - 其余一切请求返回 `null`，原样经隧道转发给控制端。
- */
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,11 +8,8 @@ import { ccRead, ReadStateTracker, textResult } from '../executor/files.js';
 import type { TunnelHttpRequest, TunnelHttpResponse } from './tunnel.js';
 
 export interface ProviderToolResultsInterceptorOptions {
-  /** 本次运行在提供端上的影子工作目录(每个任务/控制端唯一)。 */
   shadowDir: string;
-  /** 可选额外配置目录快照函数(含多账号订阅 profile 的 CLAUDE_CONFIG_DIR)。 */
   getClaudeConfigDirs?: () => readonly string[];
-  /** 当前运行是否仍然合法且未关闭/未撤销。 */
   isAuthorized: () => boolean;
 }
 
@@ -83,7 +61,6 @@ async function expandWithRealpaths(paths: readonly string[]): Promise<string[]> 
       const real = await fsp.realpath(resolved);
       if (real) out.add(real);
     } catch {
-      /* 路径尚未创建或不可解析时保留逻辑路径。 */
     }
   }
   return [...out];
@@ -97,7 +74,6 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
-/** 从 shell 命令里抽出疑似引用了 `/tool-results/` 的绝对路径片段(仅用于给出 Read 引导提示)。 */
 function extractCandidateToolResultPaths(command: string): string[] {
   if (!command.includes('tool-results')) return [];
   const matches = command.match(/(?:\/|[A-Za-z]:\\)[^\s'"`|&;()<>]+tool-results[/\\][^\s'"`|&;()<>]+/g);
@@ -150,7 +126,6 @@ export function createProviderToolResultsInterceptor(
       return null;
     }
 
-    // call.name === 'Read'
     const filePath = optionalString(call.args.file_path);
     if (!filePath) return null;
     const matched = await matchPath(filePath);
@@ -184,7 +159,6 @@ export function createProviderToolResultsInterceptor(
       );
     }
 
-    // 严格 realpath 边界校验：杜绝符号链接逃逸出 tool-results 目录。
     const rel = path.relative(realDir, realFile);
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
       return jsonRpcResponse(

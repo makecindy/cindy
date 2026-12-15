@@ -6,13 +6,11 @@ import { cn } from '@/lib/utils';
 import type { GamepadGeom } from './gamepadSilhouetteGeom';
 import type { XboxGamepadEditablePart, XboxGamepadKeyHint } from './XboxGamepadLayout';
 
-/** Colleague gamepad art, already cropped to the display board. */
 export const GAMEPAD_VIEWBOX = { x: 0, y: 0, w: 1050, h: 660 };
 
 export const GAMEPAD_PRESS_FILL = 'currentColor';
 export const GAMEPAD_PRESS_OPACITY = 0.2;
 export const GAMEPAD_STICK_TRAVEL = 14;
-/** Cap fill so the moving stick occludes the well behind it. */
 export const GAMEPAD_CARVE = 'var(--settings-theme-card-bg)';
 
 export function analogTranslate(
@@ -104,7 +102,6 @@ export function AnalogStick({
   clicked,
 }: {
   well: readonly GamepadGeom[];
-  /** Completed hole under the cap; colleague art only drew the top crescent. */
   socket: { cx: number; cy: number; r: number };
   moving: readonly GamepadGeom[];
   press: GamepadGeom;

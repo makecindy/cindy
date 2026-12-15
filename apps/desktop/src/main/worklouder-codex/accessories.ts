@@ -1,5 +1,3 @@
-/** Multiplexes one Work Louder HID runtime across Codex Micro and Creator Micro 2. */
-
 import {
   WORKLOUDER_CODEX_AGENT_SLOT_COUNT,
   WORKLOUDER_CODEX_EMPTY_DEVICE_STATE,
@@ -23,11 +21,6 @@ export interface WorkLouderLightingHost {
   subscribeState(listener: (state: WorkLouderCodexState) => void): () => void;
 }
 
-/**
- * Occupy HID only after the firmware identity is known and that model is enabled.
- * Occupying before `deviceType` lands would let `findCandidates()` attach the first
- * board it sees and drive it with the wrong layout.
- */
 export function resolveWorkLouderOccupyingModel(
   deviceType: WorkLouderModel | null,
   settings: Record<WorkLouderModel, WorkLouderCodexSettings>,
@@ -36,11 +29,6 @@ export function resolveWorkLouderOccupyingModel(
   return settings[deviceType].deviceEnabled ? deviceType : null;
 }
 
-/**
- * Occupancy will not take HID until `deviceType` is known. If a board is already
- * enabled, the host still has to enumerate it — otherwise identity never lands
- * and the keyboard stays a regular HID keyboard forever.
- */
 export function workLouderNeedsIdentityDiscovery(
   deviceType: WorkLouderModel | null,
   settings: Record<WorkLouderModel, WorkLouderCodexSettings>,
@@ -48,11 +36,9 @@ export function workLouderNeedsIdentityDiscovery(
 ): boolean {
   if (!WORKLOUDER_MODELS.some((model) => settings[model].deviceEnabled)) return false;
   if (deviceType === null) return true;
-  // Remembered identity is gone — another enabled board may appear.
   return devicePresent === false;
 }
 
-/** Preview only suppresses HID actions on the board whose settings page is open. */
 export function workLouderLayoutPreviewSuppressesActions(
   active: boolean,
   editedModel: WorkLouderModel | null,
@@ -61,7 +47,6 @@ export function workLouderLayoutPreviewSuppressesActions(
   return Boolean(active && occupyingModel && editedModel === occupyingModel);
 }
 
-/** Remembers the open settings page so occupancy changes can recompute the lease. */
 export class WorkLouderLayoutPreviewSession {
   private wanted = false;
   private edited: WorkLouderModel | null = null;

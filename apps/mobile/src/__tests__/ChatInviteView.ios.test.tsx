@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Unit, approved V9: previous Host/hook tests mock the View entirely. Native bridge substitution
-// checks production close/submit controls and compact input detents, not rendered iOS fidelity.
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';

@@ -11,7 +11,6 @@ import { MAX_REMOTE_ICON_DATA_URL_CHARS } from '@/device-link/remoteResources';
 import { useSessionPluginResource } from './usePluginResultCard';
 import type { PluginInvocation } from './pluginInvocations';
 
-// Registered summon-seal cycle: DESIGN §14.4, identical to Desktop.
 const SUMMON_CYCLE_MS = 2400;
 
 export function PluginInvocationHeader({ plugins, running, deviceId, sessionId, showCompletionBadge = true }: {

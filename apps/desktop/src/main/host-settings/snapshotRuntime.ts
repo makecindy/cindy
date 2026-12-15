@@ -9,7 +9,6 @@ import { readSettingsSnapshotV2 } from './readSnapshot.js';
 import { getSettingsPublicIdentifiers } from './publicIdentifiers.js';
 import { createSettingsSnapshotPublisher, settingsSnapshotPublishUrl, type SnapshotPublishContext } from './snapshotPublisher.js';
 
-/** 只读取已提交身份和现成 AT；未就绪、旧协议或未配置端点时不上报。 */
 export function getCloudSettingsSnapshotContext(): SnapshotPublishContext | null {
   const instance = getInstanceConfig();
   if (!instance || instance.authProtocol !== 'resource-v1' || isAppSessionBoundaryPending()) return null;
@@ -31,7 +30,6 @@ export function getCloudSettingsSnapshotContext(): SnapshotPublishContext | null
 }
 
 export function startCloudSettingsSnapshotPublisher(): () => void {
-  // 普通桌面和旧实例没有后台采样、计时器或订阅；不会尝试推导 CIS 地址。
   if (getInstanceConfig()?.authProtocol !== 'resource-v1') return () => {};
   const publisher = createSettingsSnapshotPublisher({
     getContext: getCloudSettingsSnapshotContext,

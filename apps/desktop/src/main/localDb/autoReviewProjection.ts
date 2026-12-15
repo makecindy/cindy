@@ -11,7 +11,6 @@ export interface StoredAutoReviewProjection {
   reviewIntent: AutoReviewUserIntent;
 }
 
-/** Self-contained for the inline worker fallback; never closes over Main services. */
 export function readAutoReviewProjection(
   db: Database.Database,
   args: unknown,
@@ -22,7 +21,7 @@ export function readAutoReviewProjection(
     throw new Error('Invalid authorization projection identity');
   }
   const { sessionId, leadId } = input;
-  const projectionVersion = 4;
+  const projectionVersion = 5;
   const installed = db
     .prepare(
       `SELECT count(*) AS count FROM sqlite_master WHERE type='trigger'
@@ -65,9 +64,6 @@ export function readAutoReviewProjection(
       return null;
     }
   };
-  // Durable triggers only invalidate. The connection-local trigger is allowed
-  // to call a UDF; older clients can still write, but can never retain a valid
-  // stale projection. No user data or function names are stored in migrations.
   if (
     !db
       .prepare(
@@ -96,7 +92,8 @@ export function readAutoReviewProjection(
         }
         const review = projector.reviewState([row]);
         if (review.unverified) state.reviewUnverified = true;
-        if (!review.unverified || review.intent !== '')
+        if (projector.isSharedGuest(row)) state.reviewIntent = '';
+        else if (!review.unverified || review.intent !== '')
           state.reviewIntent = projector.append(
             reset ? '' : state.reviewIntent,
             review.intent as string,
@@ -141,10 +138,6 @@ export function readAutoReviewProjection(
         }, 0),
       });
     });
-    // Ambiguous trigger receipts use full replay. Once history is omitted, only
-    // a canonical text-only event can use the string append fast path.
-    // The source query is evaluated by SQLite, not a reentrant database call
-    // inside the UDF. Both summaries and the transcript commit or roll back together.
     db.exec(`CREATE TEMP TABLE IF NOT EXISTS auto_review_projection_batch(depth INTEGER NOT NULL);
       INSERT INTO auto_review_projection_batch SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM auto_review_projection_batch);
       CREATE TEMP TRIGGER auto_review_project AFTER UPDATE OF revision ON main.auto_review_projections
@@ -197,8 +190,6 @@ export function readAutoReviewProjection(
       'SELECT revision, projected_revision, version, payload FROM auto_review_projections WHERE session_id = ? AND lead_id = ?',
     );
     let row = select.get(sessionId, leadId) as Row;
-    // First use after upgrade or a legacy writer rebuilds from current evidence
-    // inside this transaction. Never fall back to the previous payload.
     if (row.version !== projectionVersion || row.projected_revision !== row.revision || !parseState(row.payload)) {
       db.prepare(
         "UPDATE auto_review_projections SET revision = revision + 1, payload = CASE WHEN json_valid(payload) THEN json_remove(payload, '$.appendEvent') ELSE NULL END WHERE session_id = ? AND lead_id = ?",
@@ -219,7 +210,6 @@ export function readAutoReviewProjection(
   })();
 }
 
-/** Batch existing bulk transcript transactions; one rebuild per affected projection at commit. */
 export function batchAutoReviewProjection<T>(
   db: Database.Database,
   name: string,

@@ -1,14 +1,15 @@
 # Cindy Design System（不可约简视觉裁决）
 
 > **读取时机**：新增或修改任何 Desktop/Mobile UI 组件、样式、布局、动效或文案之前
-> **适用路径**：`apps/desktop/src/renderer/**`、`apps/mobile/app/**`、`apps/mobile/src/**/*.tsx`、`apps/mobile/src/theme/**`、`packages/design-tokens/**`
+> **适用路径**：`apps/desktop/src/renderer/**`、`apps/mobile/app/**`、`apps/mobile/src/**/*.tsx`、`apps/mobile/src/theme/**`、`apps/harmony/entry/src/main/ets/pages/**`、`packages/design-tokens/**`
 
 - **双模式与语义 Token**：所有界面必须同时成立 Light/Dark，一律使用语义 Token（禁硬编码色值，由 `pnpm check:design-colors` 门禁）；优先复用 `apps/desktop/src/renderer/components/ui/*` 标准原语（`Button`/`Input`/`SearchInput`/`Select`/`Badge`/`ConfirmDialog`/`SettingsRow`/`Spinner` 等）。
 - **三层层次**：全窗页面用扁平 `--surface` + 1px `--border-default` 分隔（不做整页 Card 拆分）；居中卡片/弹窗/输入框等浮起控件用 `--surface-elevated`；默认无阴影，仅浮层用 `--shadow-menu`。
 - **文本阶梯与层级**：严格遵循 `primary > description > secondary > tertiary > placeholder` 五档中性字色，禁用 `tertiary` 作 placeholder，禁靠 `opacity` 凑灰阶；叠放用 `z-<layer>` token（禁裸 `z-50`/`z-[999]`）。
 - **时间与数字用界面字体**：时间、日期、用时、计数、进度、百分比、大小、金额、版本号和改动行数沿用所在角色的字号、字重与字色；原位更新或纵向对齐时加 `tabular-nums`（手机用 `fontVariant: ['tabular-nums']`）。等宽字体只给代码类内容：代码与 diff、命令与工具输出、路径、网址与主机、标识符（ID、哈希、分支名、PR／Issue 编号等）、验证码与配对码、快捷键、原始日志；其中的数字随所在内容。桌面 `typographyDiscipline.test.ts` 的 `mono-numeral` 禁止同一 class 字符串同时使用 `font-mono` 和 `tabular-nums`。
 - **单一动效焦点与视觉克制**：同屏尽量只保留一个主动态焦点，避免多个 spinner/光环同时争抢注意力；状态与进度优先用结构化视觉（分段条、进度环、节奏条、大纲）表达而非长段解释文案，图标 + tooltip 能说清就不堆冗余文字标签；刷新态静默更新、保留旧内容不闪白。
-- **渐变与环状动效例外**：默认使用扁平语义 Token；经批准的品牌/连接态多段渐变例外须将全套调色板色标集中定义在对应主题 token（如 `apps/mobile/src/theme/tokens.ts` 的 `resolveHomeAvatarRingPalette`），每个组件实例用 `useId()` 隔离 SVG `<Defs>` ID，对 `rotation={-90}` 等旋转 SVG 做渐变坐标补偿，并遵守 `useReducedMotion()`。当前显式例外：`apps/mobile/src/components/HomeConnectionAvatar.tsx` 头像连接环。
+- **渐变与环状动效例外**：默认使用扁平语义 Token；经批准的品牌/连接态多段渐变例外须将全套调色板色标集中定义在对应主题 token（如 `apps/mobile/src/theme/tokens.ts` 的 `resolveHomeAvatarRingPalette`），每个组件实例用 `useId()` 隔离 SVG `<Defs>` ID，对 `rotation={-90}` 等旋转 SVG 做渐变坐标补偿，并遵守 `useReducedMotion()`。当前显式例外：`apps/mobile/src/components/HomeConnectionAvatar.tsx` 头像连接环；Desktop/Mobile 项目内置图标的 10 组渐变及颜色选择器内的 135° 渐变色样，色标分别定义在 `packages/design-tokens` 和 `apps/mobile/src/theme/tokens.ts`，每个图标与 SVG 色样实例独立生成渐变 ID。
+- **伙伴插画头像例外**：26 位内置伙伴形象（`apps/desktop/src/renderer/vendor/cindy-avatars`）是自带配色的美术资源，插画内部色值不走语义 Token，头像外圈、状态点与底色仍用 Token；每个挂载实例由引擎自动隔离 SVG ID。动效只出现在当前会话顶部、正在回复的那一条、干活中的伙伴行与头像选择器的悬停预览，历史消息、@ 提及、群成员等其余位置一律静态，开启减弱动态效果时全部回退静态图。
 - **英文与界面文案**：不用 `Please`、`successfully`、直引号或无宾语 `Confirm`/`OK`/`Submit`；严禁使用「主人」「主仆」「仆人」「之主」「ご主人」「主様」「주인」等主仆称谓，面向人直呼姓名或使用中性词（用户／本人／所属成员／绑定用户／拥有者）（由 `check:i18n-glossary` 与 `check:brand-terminology` 校验）；全部文案走 `useTranslation()` `t(...)`。
 - **手机任务与项目全滑**：iOS／Android 共用 `useTaskRowSwipeWidth.ts`，阈值按实际行宽取 `clamp(160pt, 55% 行宽, 248pt)`；项目标题左滑越过同一阈值，松手只打开预填的新建页。iOS 只按位移触发，动作文字出现即表示松手生效，回拉超过 12pt 可取消；主图标轻弹确认，遵循减弱动态效果。左滑完成／归档在原位生效并随行收拢，取消归档和右滑已读回位，不拉伸到整行宽度。
 
@@ -16,9 +17,24 @@
 
 - **额度恢复斜纹**：只允许用[额度面板的实边斜纹](macos-menu-bar-quota.md#恢复与尽情用)表示恢复后的水位，不作为装饰性渐变。
 
+- **限定外观插画例外**：节日限定外观（`apps/desktop/src/renderer/components/xmas/`）中的小猫、积雪、发送按钮彩蛋和落雪属于插画，可使用固定色值、渐变、柔光和角色专属动效曲线。这些效果只在外观设置「界面特效」选中对应节日并处于节日日期内时显示，必须遵守减弱动态效果，且不得被日常界面复用。
+
+## 卡片按钮的点击反馈（Desktop／Mobile）
+
+- 点下插件卡片或邮件卡片的按钮后，被点的按钮立即显示小转圈和插件声明的处理中文字（如「正在发…」），同卡其他按钮变灰锁定。没有声明处理中文字的按钮只锁定，不换文字。
+- 处理中状态一直保持到插件答复：卡片换了新内容、插件回报处理完成或拒绝。不能按固定时长或「消息已送达」把按钮变回原样，否则用户会以为没点上而重复操作。
+- 约 4 秒仍无答复时，按钮下方显示一行「网络较慢，仍在处理…」，按钮保持锁定；约 45 秒仍无答复时解锁，并提示「上次点击未得到确认，可以重试」。插件拒绝时立即解锁并显示插件给的原因。没能发出点击时立即解锁并用提示说明。
+- 状态以电脑上的记录为准，电脑本机、其他电脑和手机看到同一个结果。转圈遵循减弱动态效果。协议约定见[卡片点击处理中状态](../dev-rules/protocol-compatibility/plugin-card-pending.md)。
+
+## macOS 并排对话窗口
+
+主窗口最小 360×600 点，独立会话窗最小 360×420 点。缩窄窗口时，展开的任务列表先给对话留出 320 点；空间更少时，任务列表最多占窗口的 40%。重新拉宽时恢复用户设置的侧栏宽度。
+
 ## 桌面伙伴与群聊气泡
 
 短消息按内容收窄。长消息和 Markdown 表格最多使用所在消息行的 86%，侧边操作栏至少留出 120px。消息行宽度不超过 480px 时，主对话的操作栏移到气泡下方，正文可用整行。宽屏布局按用户选择的内容宽度计算消息行。
+
+群聊所有消息定位（个人 @ 提醒、话题列表跳转、引用原文、贴回主群、失败提醒与通知跳转）统一使用同一套临时绝对定位高亮浮层（柔和 `--bot-unread-bg` 浅底、无描边无阴影、平滑淡入淡出，隐藏时不占布局）；不得在群内为不同定位入口混用多套高亮样式。常态消息气泡及其他伙伴页面保持无阴影；显示和消退不改变消息尺寸、留白或滚动位置。
 
 ## 用户消息附图
 
@@ -26,6 +42,7 @@ Desktop 与 Mobile 在任务对话中按发送顺序将附图放在同一行。1
 
 ## 提问导航（Desktop／Mobile）
 
+- 对话中已隐藏或默认折叠收起的自动化触发消息（合成触发与定时自动化）不进入提问导航；Hook 渠道 IM、跨任务、Orca、插件与已回答提问卡照常保留。
 - 「只看我的提问」是全局单一选择，切换任务、重启 App 和切换窗口后都保持。任务只有一种来源时不显示筛选入口、筛选不生效，但不能清除选择。
 - Desktop：筛选开启时，选中开关始终可见，随导航条整体空闲变淡且仍可点击；关闭时，入口只在指针进入刻度组或键盘聚焦时出现。开关的开合和显示、隐藏都不得移动刻度。
 - 两端预览中，只有本人提问使用与用户气泡同色的圆角底框，其他来源不加框；所有消息都加框会让人难以一眼认出自己的提问。

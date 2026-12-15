@@ -1,13 +1,3 @@
-/**
- * User model/effort selection while a task is under a temporary scheduled model override
- * (`sessions.scheduled_model_baseline`).
- *
- * During a temporary scheduled override, `createSessionRuntimeProjector` projects the saved
- * baseline to the UI instead of the temporary engine/model stored on the `sessions` row.
- * Interactive `maker:set-model` calls (including plugin-engine effort adjustments and model
- * changes) validate against and update that saved baseline rather than checking the temporary
- * engine's catalog or mutating the temporary runtime.
- */
 import { acpHarnessKeyFromProviderId } from '@cindy/maker-core';
 import {
   effectiveSourceIdForModel,
@@ -89,7 +79,6 @@ export async function applyScheduledBaselineSelection(input: {
     broadcastSessionRuntimeProjection, markRemoteSettingPersistedInsideHandler,
     getDesktopProviderService, listSshCodexProviders, log,
   } = ports;
-  // Older baselines predating location overrides omit agentDeviceId (undefined) and inherit the row's device.
   const baselineDeviceId = baseline.agentDeviceId === undefined
     ? (currentAgentDeviceId ?? null)
     : baseline.agentDeviceId;
@@ -283,7 +272,6 @@ export async function applyScheduledBaselineSelection(input: {
     nextEffort = axes.effort;
     nextFastMode = axes.fastMode;
   } else if (catalogModel) {
-    // Legacy non-atomic SET_MODEL: clamp inherited baseline axes against the target model's capabilities.
     const axes = resolveSessionRuntimeAxes({
       model: catalogModel,
       effort: baseline.effort,

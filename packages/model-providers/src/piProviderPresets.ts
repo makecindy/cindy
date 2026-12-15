@@ -1,11 +1,10 @@
 import { alignModelApiRoute, providerInterfaceModelRoute, providerInterfaceDefaultRoute, providerWireProtocolForApi } from './providerInterfaceRoutes.js';
 import { compatibilityProtocol, selectCompatibilityRoute } from '@cindy/model-compat/protocol';
 import { PI_PROVIDER_PRESET_IDS as existingConnections, sourceProviderForPreset } from './providerPresetIdentity.js';
-import { PROVIDER_MODEL_CATALOG } from './providerModelCatalog.js';
+import { isRetiredPresetCandidate, PROVIDER_MODEL_CATALOG } from './providerModelCatalog.js';
 import { PI_MODEL_APIS } from './types.js';
 import type { ProviderPreset, PiModelApi } from './types.js';
 
-/** Connection labels only; model IDs, APIs and endpoints remain in the standard catalog. */
 const labels: Record<string, string> = {
   'openai-api': 'OpenAI API', 'anthropic-api': 'Anthropic API', 'xai-api': 'xAI API',
   'amazon-bedrock': 'Amazon Bedrock', 'azure-openai-responses': 'Azure OpenAI',
@@ -22,7 +21,6 @@ const labels: Record<string, string> = {
 
 const wire = providerWireProtocolForApi;
 
-/** New client bridge capability; existing endpoints and model membership stay authoritative. */
 export function withClaudeProviderRuntime(preset: ProviderPreset): ProviderPreset {
   if (preset.runtimes['claude-code']) return preset;
   const portable = preset.runtimes.codex ?? preset.runtimes.pi;
@@ -34,12 +32,11 @@ export function withClaudeProviderRuntime(preset: ProviderPreset): ProviderPrese
   } } };
 }
 
-/** Add concrete portable connections; cloud identity/OAuth providers require their own setup. */
 export function appendPiProviderPresets(presets: readonly ProviderPreset[]): ProviderPreset[] {
   const portablePresets = presets.map(withClaudeProviderRuntime);
   const out = portablePresets.map(preset => {
     const sourceId = sourceProviderForPreset(preset.id);
-    const rows = PROVIDER_MODEL_CATALOG.providers[sourceId];
+    const rows = PROVIDER_MODEL_CATALOG.providers[sourceId]?.filter(row => !isRetiredPresetCandidate(row));
     if (!rows) return preset;
     return { ...preset, runtimes: Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => {
       if (!runtime) return [agent, runtime];
@@ -51,8 +48,6 @@ export function appendPiProviderPresets(presets: readonly ProviderPreset[]): Pro
         route: { baseUrl: row.upstream, wireProtocol: wire(row.execution.pi.api) ?? 'openai-chat' },
       }));
       return [agent, { ...runtime, models: [...runtime.models.map(model => {
-        // Maintained upstream API wins over old harness-specific preset transports.
-        // Match exact IDs at this official origin; never borrow from a custom host.
         if (sourceId !== 'opencode' && sourceId !== 'opencode-go' && sourceId !== 'google') return model;
         const candidates = rows.filter(row => row.id === model.id && (() => {
           try { return new URL(row.upstream).origin === new URL(runtime.baseUrl).origin; } catch { return false; }
@@ -73,9 +68,10 @@ export function appendPiProviderPresets(presets: readonly ProviderPreset[]): Pro
       rows.filter(row => row.upstream === origin)] as const);
   });
   for (const [sourceId, sourceRows] of entries) {
-    if (sourceId === 'openai-codex') continue; // Existing ChatGPT native login, never an API-key template.
+    if (sourceId === 'openai-codex') continue;
     const id = existingConnections[sourceId] ?? sourceId;
-    const rows = sourceRows.map(row => ({ ...row, upstream: row.upstream || 'https://{resource}.openai.azure.com/openai/v1' }));
+    const rows = sourceRows.filter(row => !isRetiredPresetCandidate(row))
+      .map(row => ({ ...row, upstream: row.upstream || 'https://{resource}.openai.azure.com/openai/v1' }));
     if (!rows.length || ids.has(id)) continue;
     if (!rows.every(r => /^https:\/\//.test(r.upstream) && PI_MODEL_APIS.some(api => api === r.execution.pi.api))) continue;
     const runtimes: ProviderPreset['runtimes'] = {};

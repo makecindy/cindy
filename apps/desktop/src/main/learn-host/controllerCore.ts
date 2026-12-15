@@ -1,20 +1,3 @@
-/**
- * Learn run 状态机。
- *
- * 生命周期:
- *   startLearn → collecting(证据打包) → distilling(独立后台 session 蒸馏)
- *   → awaiting-review(staging 扫描+校验通过) → apply/discard;
- *   任一阶段失败 → failed(+staging 清理);collecting/distilling 可 cancel。
- *
- * 设计:
- *   - 全部外部效应(session 创建 / 检索 / staging IO / 落盘 / 广播)经 deps 注入,
- *     单测用内存 fake + tmpdir 直接驱动状态机(规则 14)。
- *   - 活跃管线全局并发 1(collecting/distilling 同时只允许一个);awaiting-review
- *     的 run 不占并发额度 —— 它只是在等用户,可以积压多个待审查提案。
- *   - prompt 是 per-call user message,经 session.send 注入,绝不碰 system prompt
- *     (规则 10/11,不破坏缓存前缀)。
- */
-
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
@@ -46,25 +29,22 @@ import type { ProposalFile } from './stagingValidation.pure';
 import {
   MAX_PROPOSAL_TOTAL_BYTES,
   computeProposalFingerprint,
+  computeLegacyProposalFingerprint,
   isExcludedProposalPath,
   validateProposal,
 } from './stagingValidation.pure';
 import type { ApplyProposalParams, ApplyProposalResult } from './apply';
 
-/** run 持久化的结构化形态(LearnRunStore 的窄化接口,便于测试用内存 fake)。 */
 export interface LearnRunStoreLike {
   load(): Promise<void>;
   list(): LearnRunPublic[];
   get(runId: string): LearnRunPublic | undefined;
-  put(run: LearnRunPublic): Promise<void>;
+  put(run: LearnRunPublic, beforeCommit?: () => void): Promise<void>;
 }
 
-/** 蒸馏 turn 超时(超过即 abort → failed)。 */
 const DEFAULT_TURN_TIMEOUT_MS = 15 * 60 * 1000;
-/** awaiting-review 超龄阈值(sweep 时标 expired)。 */
 const AWAITING_REVIEW_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** controller 抛出的业务错误 —— registerIpc 映射到 throwIpcError。 */
 export class LearnError extends Error {
   constructor(
     public code: 'LEARN_BUSY' | 'LEARN_INVALID_STATE' | 'INVALID_PARAMS' | 'NOT_FOUND' | 'INTERNAL',
@@ -75,14 +55,11 @@ export class LearnError extends Error {
   }
 }
 
-/** Terminal agent errors retain their stable projection while crossing the
- * learn pipeline so persisted runs can be localized by the renderer. */
 interface LearnTerminalError extends Error {
   reason?: string;
   toolLoop?: ToolLoopErrorDetails;
 }
 
-/** 蒸馏 session 的窄化形态(maker Session 的子集,便于测试 fake)。 */
 export type LearnSessionSendResult =
   | { accepted: true }
   | { accepted: false; reason?: string };
@@ -93,17 +70,46 @@ export interface LearnSessionLike {
     message: { type: 'user'; content: string },
     opts?: { onAccepted?: (signal?: AbortSignal) => Promise<void> | void },
   ): Promise<LearnSessionSendResult>;
-  onEvent(listener: (ev: { type: string; data?: unknown; turnContinuationId?: number }) => void): () => void;
+  onEvent(listener: (ev: LearnTurnEvent & { turnContinuationId?: number }) => void): () => void;
+  onStatusChange?(listener: (status: string) => void): () => void;
+  getStatus?(): string;
   abort(): Promise<void>;
 }
 
+type LearnTurnEvent = {
+  type: string;
+  data?: unknown;
+  sessionInstanceId?: string;
+  sessionTurnGeneration?: number;
+  turnScope?: string;
+  hostProjection?: unknown;
+};
+
+export interface LearnTurnDriver {
+  start(session: LearnSessionLike, options: {
+    message: { type: 'user'; content: string };
+    persist(check: () => void): Promise<void>;
+    observe(event: LearnTurnEvent): void;
+  }): { done: Promise<LearnTurnEvent>; stop(): Promise<void> };
+  revisionActive(session: LearnSessionLike, event: LearnTurnEvent): boolean;
+  revisionSettled(session: LearnSessionLike, event: LearnTurnEvent): Promise<boolean>;
+  discardRevision(session: LearnSessionLike, discard: () => Promise<void>, assertAuthorized?: () => void): Promise<void>;
+  retireRevision(session: LearnSessionLike): Promise<void>;
+}
+
+export interface LearnApplyContext {
+  lease: SkillMutationRelease;
+  reviewedProposalFingerprint: string;
+  recheckTarget(): Promise<void>;
+  assertAuthorized?: () => void;
+  onCommit?: (result: ApplyProposalResult) => void;
+}
+
+class LearnTurnNotDrained extends Error {}
+
 export interface LearnControllerDeps {
-  /** 新建蒸馏 session(learn-host/index.ts 里桥接 maker.createSession + wireSessionToIpc)。
-   *  originSessionId 用于继承触发会话的 agentKind/model/effort —— 用户在哪个
-   *  模型上下发 /learn,蒸馏就用哪个模型,不写死默认。 */
   createSession(opts: { id: string; workingDir: string; title: string; originSessionId?: string }): Promise<LearnSessionLike>;
 
-  /** 判定事件是否终态错误(maker-core 的 isTerminalAgentErrorEvent)。 */
   isTerminalErrorEvent(ev: { type: string; data?: unknown }): boolean;
   search: EvidenceSearchFn;
   store: LearnRunStoreLike;
@@ -113,17 +119,13 @@ export interface LearnControllerDeps {
     scan(runId: string): Promise<ScanStagingResult>;
     cleanup(runId: string): Promise<void>;
     renameProposalDir(absPath: string, newName: string): Promise<string>;
-    /** apply 冻结:原子 rename 把提案目录挪出会话可写范围,返回冻结后绝对路径。 */
     freezeProposal(runId: string, dirName: string): Promise<string>;
-    /** 冻结目录的文件采集(apply 校验来源,不能复用冻结前的扫描快照)。 */
     collectProposal(absPath: string): Promise<{ files: ProposalFile[]; violations: string[] }>;
-    /** 校验/落盘失败时把冻结目录放回 staging(用户可继续对话迭代)。 */
     unfreezeProposal(frozenAbsPath: string, runId: string): Promise<void>;
     dirForRun(runId: string): string;
-    /** hub 参考文件写入 staging/_reference/<slug>/,返回相对 staging 的目录标识。 */
     writeReferenceFiles(runId: string, slug: string, files: Array<{ path: string; content: string }>): Promise<string>;
   };
-  applyProposal(params: ApplyProposalParams): Promise<ApplyProposalResult>;
+  applyProposal(params: ApplyProposalParams, context: LearnApplyContext): Promise<ApplyProposalResult>;
   computeDiff(
     oldDir: string | null,
     newDir: string,
@@ -133,44 +135,30 @@ export interface LearnControllerDeps {
     },
   ): Promise<FileChange[]>;
   computeExcludedOldSideRemovals?(oldDir: string, newDir: string): Promise<FileChange[]>;
-  /** 已装目标目录 fingerprint;用于确认 apply 时用户审查过的基线没变。 */
   computeTargetFingerprint(targetDir: string): Promise<string>;
-  /** 已装 skill 目录解析 + 存在性(diff 基线 / existingSkillContent)。 */
   resolveInstalledSkillDir(name: string): string;
-  /** 可选多目录候选:共享 .agents 与 Claude 侧真实目录都算用户已装 skill。 */
   resolveInstalledSkillDirs?(name: string): string[];
   dirExists(dir: string): Promise<boolean>;
   readFileText(filePath: string): Promise<string | null>;
-  /** 蒸馏 session 落一条干净的 user 消息(对话起点;完整 prompt 不落库,同 goal-host)。 */
-  persistUserMessage(sessionId: string, content: string): Promise<void>;
-  /** 修正 sessions 行(source='learn' + acceptEdits + 继承的 providerId),失败仅 warn。 */
+  persistUserMessage(sessionId: string, content: string, check?: () => void): Promise<void>;
   backfillSessionMeta(sessionId: string): Promise<void>;
   beforeDispatchUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   onUndispatchedUserTurn?: (sessionId: string) => void;
   peekPendingHandoff?: (sessionId: string) => Promise<string | null>;
   consumePendingHandoff?: (sessionId: string) => void;
-  /** 应用当前语言(shared/locale SupportedLocale)—— 蒸馏自述语言跟随系统语言配置。 */
   getAppLocale(): string;
-  /** 当前 data owner id(run 归属标记 + 按 owner 过滤;未登录返回 null)。 */
   getCurrentDataOwnerId(): string | null;
-  /** learn-host 启动期 resume+sweep 完成门:防新 run staging 被启动 sweep 误删。 */
   waitForStartupSweep?(): Promise<void>;
-  /** 用户画像收集(profile.ts;originWorkdir=触发会话的 workdir,无则 null)。 */
+  wasProposalInstalled?(run: LearnRunPublic): Promise<boolean>;
   collectProfile(originWorkdir: string | null): Promise<{ block: string; used: boolean }>;
-  /** 触发会话 → workdir(画像的 feedback/project 域边界;查不到返 null)。 */
   getSessionWorkdir(sessionId: string): Promise<string | null>;
-  /** 无参 /learn:读取触发会话的消息并格式化为 prompt 块(空会话返空串)。 */
   getConversationBlock(sessionId: string): Promise<string>;
-  /** 已装 skill 清单块("改 vs 加"决策依据;无 skill 返空串)。 */
   getInstalledSkillsIndex(): Promise<string>;
-  /** hub 源:拉市场 skill 详情 + 全部已发布文件(PR3 注入;未注入时 hub 源报 INVALID_PARAMS)。 */
   fetchHubSkill?: (slug: string, catalogScope?: 'market' | 'team') => Promise<{
     name: string;
     description: string;
     content: string;
-    /** SKILL.md 之外的已发布文件(scripts/references/...),写入 staging/_reference 供 agent 复制。 */
     files?: Array<{ path: string; content: string }>;
-    /** 未写入 _reference 的文件及原因,用于 prompt 明示 reference set 是部分内容。 */
     omittedFiles?: Array<{ path: string; reason: string }>;
   } | null>;
   logger: { info(...a: unknown[]): void; warn(...a: unknown[]): void; error(...a: unknown[]): void };
@@ -181,50 +169,46 @@ export interface LearnControllerDeps {
 export interface LearnSkillMutationPorts {
   tryAcquire(skillName: string): (() => void) | null;
   getOwner(skillName: string): SkillInstallLockOwner | null;
-  acquireShared(skillName: string): Promise<SkillMutationRelease | null>;
+  acquireShared(skillName: string, assertAuthorized?: () => void): Promise<SkillMutationRelease | null>;
 }
 
 interface ActiveTurn {
   runId: string;
   session: LearnSessionLike;
+  stopAndDrain?: () => Promise<void>;
+  stopRequested?: boolean;
   stopListening?: () => void;
   timeoutHandle?: ReturnType<typeof setTimeout>;
-  /** cancel 时 reject 掉 turnFinished,让 pipeline 立即收口(否则悬挂 pending)。 */
   rejectTurn?: (err: Error) => void;
 }
 
-/** awaiting-review 后持续观察修订会话所需的句柄。 */
 interface RevisionWatcher {
   session: LearnSessionLike;
   stopListening: () => void;
 }
 
+interface PendingSessionDrain {
+  stop(): Promise<void>;
+  revision?: LearnSessionLike;
+  task?: Promise<void>;
+}
+
 export class LearnController {
   private active: ActiveTurn | null = null;
-  /** 审查动作互斥(apply/discard 的 await 窗口内不许另一动作插入 —— 双窗口/连点
-   *  下 discard 清 staging 与 apply 落盘并发会留下"已放弃却已安装"的鬼状态)。 */
   private readonly reviewActionLocks = new Set<string>();
-  // 最终安装目标互斥(同名 skill 的 final switch 必须串行,否则会互相覆盖备份与
-  // registry)已收敛到 skillhub/installLock 的进程级共享锁 —— 与市场安装/卸载
-  // 同一注册表,见 acquireSkillApplyLock。
-  /** apply/discard 的真实 promise:dispose 必须等它们收口后才能换 controller。 */
   private readonly reviewActionPromises = new Map<string, Promise<void>>();
-  /** 蒸馏会话的持续观察器(runId → 会话 + 解绑函数):对话即迭代 —— 每轮 done
-   *  重扫 staging 更新提案,skill 是会话的活产物,不需要专用 iterate 接口。 */
   private watchers = new Map<string, RevisionWatcher>();
-  /** awaiting-review 期间修订回合是否进行中(watcher 只把真实 turn 事件视为
-   *  开始,done/终态错误 = 回合结束)。回合进行中拒绝 apply —— 模型可能已改写
-   *  staging 而 diff 还是旧的。 */
-  private readonly revisionTurnActive = new Set<string>();
-  /** watcher 触发的异步重扫:apply 会先等待已启动的 rescan 完成,避免并发 rename。 */
+  private readonly revisionTurnActive = new Map<string, number | undefined>();
   private readonly revisionRescans = new Map<string, Promise<void>>();
-  /** dispose 后拒绝新动作:切账号时 collecting 阶段的管线还挂在 await 上,
-   *  没有这个门会用旧账号的 deps 继续建蒸馏会话(Codex review)。 */
   private disposed = false;
+  private readonly creatingSessions = new Map<string, Promise<LearnSessionLike | null>>();
+  private readonly writingReferences = new Map<string, Promise<string>>();
+  private readonly pendingSessionDrains = new Map<string, PendingSessionDrain>();
 
   constructor(
     private readonly deps: LearnControllerDeps,
     private readonly skillMutation: LearnSkillMutationPorts,
+    private readonly turnDriver: LearnTurnDriver | null,
   ) {}
 
   private now(): number {
@@ -238,9 +222,6 @@ export class LearnController {
     return [...new Set(dirs.filter(Boolean))];
   }
 
-  /** 审查基线的组合目标指纹:覆盖**所有**存在的候选目录(共享 .agents 与
-   *  Claude 侧真实目录)。apply 会动到每一个候选(第二目录挪备份+换链),只
-   *  fingerprint 第一个的话,另一个在审查后被改动就检测不到(Codex review)。 */
   private async computeCombinedTargetFingerprint(name: string): Promise<string | null> {
     const parts: string[] = [];
     for (const dir of this.resolveInstalledSkillDirs(name)) {
@@ -257,21 +238,20 @@ export class LearnController {
     return null;
   }
 
-  // ── 启动恢复 ───────────────────────────────────────────────────────────────
-
-  /**
-   * 启动时调:中断态(collecting/distilling)转 failed;awaiting-review 校验
-   * staging 仍在(丢了转 expired)+ 超龄转 expired;返回需保留 staging 的 runId 集。
-   */
   async resume(): Promise<Set<string>> {
     await this.deps.store.load();
     const keep = new Set<string>();
     for (const run of this.deps.store.list()) {
+      if (!this.ownedByCurrentDataOwner(run)) continue;
       if (run.status === 'collecting' || run.status === 'distilling') {
         await this.update(run, { status: 'failed', error: 'interrupted by app restart' });
         continue;
       }
       if (run.status === 'awaiting-review') {
+        if (await this.deps.wasProposalInstalled?.(run)) {
+          await this.update(run, { status: 'applied' });
+          continue;
+        }
         const tooOld = this.now() - run.updatedAt > AWAITING_REVIEW_MAX_AGE_MS;
         const proposalDir = this.proposalDirOf(run);
         const alive = proposalDir ? await this.deps.dirExists(proposalDir) : false;
@@ -285,14 +265,11 @@ export class LearnController {
     return keep;
   }
 
-  // ── 查询 ──────────────────────────────────────────────────────────────────
-
   async listRuns(): Promise<LearnRunPublic[]> {
     await this.deps.store.load();
     return this.deps.store.list().filter((r) => this.ownedByCurrentDataOwner(r));
   }
 
-  /** runs.json 已按 data owner 分文件;字段校验再防旧文件/测试数据混入。 */
   private ownedByCurrentDataOwner(run: LearnRunPublic): boolean {
     const runOwnerId = run.dataOwnerId ?? run.ownerUserId;
     if (!runOwnerId) return true;
@@ -307,28 +284,18 @@ export class LearnController {
     return run;
   }
 
-  /** awaiting-review 后提案目录 = staging/{runId}/{skillName}。 */
   private proposalDirOf(run: LearnRunPublic): string | null {
     if (!run.skillName) return null;
     return path.join(this.deps.staging.dirForRun(run.runId), run.skillName);
   }
 
-  // ── 主流程 ────────────────────────────────────────────────────────────────
-
-  async startLearn(req: LearnStartRequest): Promise<{ runId: string }> {
-    // startLearnHost 启动时会异步 resume + sweep 孤儿 staging。新 run 必须等
-    // sweep 完成后再创建 staging,否则会落入 keep 快照之后、readdir 之前的
-    // 窗口,被当作孤儿删掉(Codex review)。
+  async startLearn(req: LearnStartRequest, beforeAccept?: () => void): Promise<{ runId: string }> {
     await this.deps.waitForStartupSweep?.();
     if (this.disposed) {
       throw new LearnError('INTERNAL', 'learn controller is disposed (account switching?)');
     }
-    // runs.json 由 resume() 异步载入;任何写入前必须确保已加载完成,否则
-    // put() 落盘会丢掉尚未载入的历史 run(Codex review)。load() 幂等。
     await this.deps.store.load();
     const input = (req.input ?? '').trim();
-    // IPC 边界校验:sourceKind 是 renderer 传入的自由字符串,未知值会流进管线
-    // 生成无素材的垃圾 run(自查修正)。
     if (req.sourceKind !== 'freetext' && req.sourceKind !== 'session' && req.sourceKind !== 'hub') {
       throw new LearnError('INVALID_PARAMS', `unknown sourceKind: ${String(req.sourceKind)}`);
     }
@@ -351,9 +318,6 @@ export class LearnController {
     if (req.sourceKind === 'hub' && !req.hubSlug) {
       throw new LearnError('INVALID_PARAMS', 'hubSlug is required for hub source');
     }
-    // hubSlug 会作为路径段进入 resolveInstalledSkillDir / writeReferenceFiles:
-    // 内置 Skill 与 IPC learn:start 都可能传入 hubSlug —— 在状态机边界再校
-    // 一次,拒绝分隔符 / '..' 等任意串(自查;与市场 slug 规则一致)。
     if (req.sourceKind === 'hub' && req.hubSlug && !/^[a-z0-9][a-z0-9-]*$/.test(req.hubSlug)) {
       throw new LearnError('INVALID_PARAMS', `invalid hubSlug: ${req.hubSlug}`);
     }
@@ -363,7 +327,6 @@ export class LearnController {
     if (req.sourceKind === 'hub' && !this.deps.fetchHubSkill) {
       throw new LearnError('INVALID_PARAMS', 'hub source is not available');
     }
-    // 活跃管线并发 1:有 run 在 collecting/distilling 就拒绝(awaiting-review 不占额度)。
     const inFlight = this.deps.store
       .list()
       .find(
@@ -371,8 +334,9 @@ export class LearnController {
           this.ownedByCurrentDataOwner(r) &&
           (r.status === 'collecting' || r.status === 'distilling'),
       );
-    if (inFlight) {
-      throw new LearnError('LEARN_BUSY', `learn run ${inFlight.runId} is already in progress`);
+    const activeRunId = this.active?.stopAndDrain ? this.active.runId : inFlight?.runId;
+    if (activeRunId) {
+      throw new LearnError('LEARN_BUSY', `learn run ${activeRunId} is already in progress`);
     }
 
     const runId = randomUUID();
@@ -390,17 +354,18 @@ export class LearnController {
       createdAt: this.now(),
       updatedAt: this.now(),
     };
-    await this.deps.store.put(run);
+    await this.deps.store.put(run, beforeAccept);
     this.deps.broadcast({ type: 'state-changed', run });
 
-    // fire-and-forget:startLearn 立即返回 runId,管线异步推进,状态经 broadcast 可见。
     void this.runPipeline(runId).catch(async (err) => {
       this.deps.logger.error('[learn] pipeline failed', { runId, error: String(err) });
       const current = this.deps.store.get(runId);
-      if (current && current.status !== 'failed' && current.status !== 'cancelled') {
+      if (err instanceof LearnTurnNotDrained) {
+        if (current?.status === 'distilling') await this.update(current, { error: err.message });
+      } else if (current && current.status !== 'failed' && current.status !== 'cancelled') {
         await this.fail(current, err instanceof Error ? err : String(err));
       }
-    });
+    }).catch(err => this.deps.logger.warn('[learn] pipeline settlement unavailable', { runId, error: String(err) }));
 
     return { runId };
   }
@@ -409,9 +374,6 @@ export class LearnController {
     let run = this.mustGet(runId);
     const stagingDir = await this.deps.staging.create(runId);
 
-    // 1) hub 源:拉上游 skill 作为参考材料;证据 query 由元数据派生。
-    //    可用已发布文件落 staging/_reference/<slug>/ —— 产物若依赖上游 scripts,
-    //    agent 必须复制进自己的 skill 目录(否则装完引用悬空,实测踩过)。
     let referenceSkillContent: string | undefined;
     let referenceFilesDir: string | undefined;
     let referenceFilesOmissions: Array<{ path: string; reason: string }> | undefined;
@@ -419,10 +381,6 @@ export class LearnController {
     if (run.sourceKind === 'hub' && run.hubSlug && this.deps.fetchHubSkill) {
       const hub = await this.deps.fetchHubSkill(run.hubSlug, run.hubCatalogScope ?? 'market');
       if (!hub) throw new LearnError('NOT_FOUND', `hub skill ${run.hubSlug} not found`);
-      // fetch 的网络 await 期间可能被 cancel(cleanup 已删 staging):此处不设门
-      // 的话 writeReferenceFiles 会把 _reference/ 整个重建成孤儿目录(自查)。
-      // disposed 同样要终态收口 —— 只 return 会把 run 留在 collecting,重启前
-      // startLearn 一直 LEARN_BUSY(Codex review)。
       const afterFetch = this.mustGet(runId);
       if (afterFetch.status !== 'collecting') return;
       if (this.disposed) {
@@ -431,15 +389,16 @@ export class LearnController {
       }
       referenceSkillContent = hub.content;
       if (hub.files && hub.files.length > 0) {
-        await this.deps.staging.writeReferenceFiles(run.runId, run.hubSlug, hub.files);
+        const write = this.deps.staging.writeReferenceFiles(runId, run.hubSlug, hub.files);
+        if (this.turnDriver) this.writingReferences.set(runId, write);
+        try { await write; }
+        finally { this.writingReferences.delete(runId); }
         referenceFilesDir = `./_reference/${run.hubSlug}/`;
       }
       referenceFilesOmissions = hub.omittedFiles;
       evidenceQuery = [run.input, extractKeywords(hub.name, hub.description)].filter(Boolean).join(' ');
     }
 
-    // 1b) session 源:当前会话全文是蒸馏主素材(代码读消息表,不靠模型翻);
-    //     该模式下跳过主题检索(素材就是会话本身),画像仍注入
     let conversationBlock = '';
     if (run.sourceKind === 'session' && run.originSessionId) {
       conversationBlock = await this.deps.getConversationBlock(run.originSessionId);
@@ -449,28 +408,21 @@ export class LearnController {
       evidenceQuery = '';
     }
 
-    // 2) 证据打包(代码化;检索失败静默退化为无证据)+ 用户画像
     const evidence = await collectEvidence(evidenceQuery, this.deps.search);
     const originWorkdir = run.originSessionId
       ? await this.deps.getSessionWorkdir(run.originSessionId).catch(() => null)
       : null;
     const profile = await this.deps.collectProfile(originWorkdir);
 
-    // 2b) 同名已装 skill 探测(hub 源按上游名;freetext 无从判断,跳过)
     let existingSkillContent: string | undefined;
     if (run.sourceKind === 'hub' && run.hubSlug) {
       const installedDir = await this.findInstalledSkillDir(run.hubSlug);
       if (installedDir) {
-        // 本地 SKILL.md 是用户资产,可能存有密钥/内网地址等 —— 与证据/画像同责,
-        // 注入 prompt(会发往模型 API)前先过 redactSensitive(Codex review)。
         const raw = await this.deps.readFileText(path.join(installedDir, 'SKILL.md'));
         existingSkillContent = raw != null ? redactSensitive(raw).text : undefined;
       }
     }
 
-    // 画像/会话全文/检索证据/本地已装 skill 原文同责:任一注入即含个人上下文
-    // ⇒ provenance.personal。已装 skill 是用户本地资产,其内容(含此前的个性化)
-    // 进了 prompt,产物就不能默认可发布。
     run = await this.update(run, {
       usedSessionEvidence:
         evidence.usedSessionEvidence ||
@@ -478,16 +430,12 @@ export class LearnController {
         conversationBlock.length > 0 ||
         existingSkillContent != null,
     });
-    // collecting 阶段被 cancel / dispose(切账号):update 的终态保护会原样返回
-    // cancelled 快照,此处显式收口,不再创建蒸馏会话(Codex review 的 collecting
-    // 竞态;disposed 门防止用旧账号 deps 继续建会话)。
     if (run.status !== 'collecting') return;
     if (this.disposed) {
       await this.cancelInFlightRunForDispose(run);
       return;
     }
 
-    // 3) prompt 构造 + 蒸馏 session
     const installedSkillsIndex = await this.deps.getInstalledSkillsIndex().catch(() => '');
     const defaultRequest =
       run.sourceKind === 'session'
@@ -513,30 +461,13 @@ export class LearnController {
       return;
     }
     const title = `[Learn] ${(run.input || run.hubSlug || '').slice(0, 40)}`;
-    const session = await this.deps.createSession({
-      id: randomUUID(),
-      workingDir: stagingDir,
-      title,
-      ...(run.originSessionId ? { originSessionId: run.originSessionId } : {}),
-    });
-    await this.deps.backfillSessionMeta(session.id);
-    const afterCreate = await this.update(run, { status: 'distilling', sessionId: session.id });
-    // createSession/backfill 的 await 窗口内仍可能被 cancel(Codex fresh evidence):
-    // update 的终态保护会拒绝 cancelled → distilling,此处按返回值收口,把刚建的
-    // 会话中止掉,不再白跑一轮模型调用。
-    if (afterCreate.status !== 'distilling' || this.disposed) {
-      void session.abort().catch(() => undefined);
-      // dispose 窗口里 'distilling' 已被持久化 —— 必须收口成终态,否则 runs.json
-      // 留着非终态 run,重启前 startLearn 永远 LEARN_BUSY(Codex review)。cancel
-      // 路径(afterCreate 非 distilling)本身已是终态,不动。
-      if (this.disposed && afterCreate.status === 'distilling') {
-        await this.update(afterCreate, {
-          status: 'cancelled',
-          error: 'learn host disposed (account switch)',
-        }).catch(() => undefined);
-      }
-      return;
-    }
+    const create = this.createDistillSession(run, stagingDir, title);
+    if (this.turnDriver) this.creatingSessions.set(runId, create);
+    let session: LearnSessionLike | null;
+    try { session = await create; }
+    finally { this.creatingSessions.delete(runId); }
+    if (!session) return;
+    if (this.turnDriver && (this.disposed || this.mustGet(runId).status !== 'distilling')) return;
 
     const cleanMessage =
       run.sourceKind === 'hub'
@@ -547,27 +478,104 @@ export class LearnController {
     await this.runDistillTurn(runId, session, prompt, cleanMessage);
   }
 
-  /**
-   * 跑首轮蒸馏 turn 并收口:listener+超时(scheduler runner 同款)→ send(干净
-   * user 消息落库,完整 prompt 只进模型)→ 扫描校验 → awaiting-review,并挂上
-   * 持续观察器(此后对话即迭代,见 attachRevisionWatcher)。
-   */
+  private async createDistillSession(run: LearnRunPublic, workingDir: string, title: string) {
+    const session = await this.deps.createSession({
+      id: randomUUID(), workingDir, title,
+      ...(run.originSessionId ? { originSessionId: run.originSessionId } : {}),
+    });
+    if (this.turnDriver && (this.disposed || this.mustGet(run.runId).status !== 'collecting')) {
+      await this.drainSession(run.runId, () => session.abort());
+      return null;
+    }
+    let afterCreate: LearnRunPublic;
+    try {
+      await this.deps.backfillSessionMeta(session.id);
+      afterCreate = await this.update(run, { status: 'distilling', sessionId: session.id });
+    } catch (error) {
+      if (this.turnDriver) await this.drainSession(run.runId, () => session.abort());
+      throw error;
+    }
+    if (afterCreate.status !== 'distilling' || this.disposed) {
+      if (this.turnDriver) await this.drainSession(run.runId, () => session.abort());
+      else void session.abort().catch(() => undefined);
+      if (this.disposed && afterCreate.status === 'distilling') {
+        await this.update(afterCreate, {
+          status: 'cancelled',
+          error: 'learn host disposed (account switch)',
+        }).catch(() => undefined);
+      }
+      return null;
+    }
+    return session;
+  }
+
+  private drainSession(runId: string, stop: () => Promise<void>, revision?: LearnSessionLike): Promise<void> {
+    const pending = this.pendingSessionDrains.get(runId) ?? { stop, revision };
+    this.pendingSessionDrains.set(runId, pending);
+    return pending.task ??= Promise.resolve().then(pending.stop).then(() => {
+      this.pendingSessionDrains.delete(runId);
+    }, () => {
+      pending.task = undefined;
+      throw new LearnTurnNotDrained('Learn session could not be drained');
+    });
+  }
+
   private async runDistillTurn(
     runId: string,
     session: LearnSessionLike,
     prompt: string,
     cleanMessage: string,
   ): Promise<void> {
+    const assistantText = this.turnDriver
+      ? await this.runHostDistillTurn(this.turnDriver, runId, session, prompt, cleanMessage)
+      : await this.runEmbeddedDistillTurn(runId, session, prompt, cleanMessage);
+    if (assistantText !== undefined) await this.reviewDistilledProposal(runId, session, assistantText);
+  }
+
+  private async runHostDistillTurn(
+    driver: LearnTurnDriver, runId: string, session: LearnSessionLike, prompt: string, cleanMessage: string,
+  ): Promise<string | undefined> {
+    let assistantText = '';
+    const turn = driver.start(session, {
+      message: { type: 'user', content: prompt },
+      persist: check => this.deps.persistUserMessage(session.id, cleanMessage, check),
+      observe: event => { assistantText = collectAssistantText(assistantText, event); },
+    });
+    const timeoutMs = this.deps.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
+    const timeout = Promise.withResolvers<never>();
+    const timeoutHandle = setTimeout(() => {
+      timeout.reject(new Error(`distillation timed out after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
+    const active: ActiveTurn = { runId, session, stopAndDrain: turn.stop, timeoutHandle };
+    this.active = active;
+    let terminal: LearnTurnEvent;
+    try {
+      terminal = await Promise.race([turn.done, timeout.promise]);
+    } catch (error) {
+      if (active.stopRequested) return;
+      try { await turn.stop(); }
+      catch { throw new LearnTurnNotDrained('Learn turn could not be drained'); }
+      if (active.stopRequested) return;
+      this.clearActive(runId);
+      throw error;
+    } finally {
+      clearTimeout(timeoutHandle);
+    }
+    if (active.stopRequested) return;
+    this.clearActive(runId);
+    if (this.deps.isTerminalErrorEvent(terminal)) throw extractTerminalError(terminal.data);
+    return assistantText;
+  }
+
+  private async runEmbeddedDistillTurn(
+    runId: string, session: LearnSessionLike, prompt: string, cleanMessage: string,
+  ): Promise<string | undefined> {
     let assistantText = '';
     const turnFinished = new Promise<void>((resolve, reject) => {
       let off: () => void = () => undefined;
       off = session.onEvent((ev) => {
         if (ev.type === 'text') {
-          const data = ev.data as { text?: string; isFinal?: boolean } | null;
-          if (data && typeof data.text === 'string') {
-            if (data.isFinal) assistantText = data.text;
-            else assistantText += data.text;
-          }
+          assistantText = collectAssistantText(assistantText, ev);
           return;
         }
         if (ev.type === 'done') {
@@ -596,6 +604,8 @@ export class LearnController {
     let baselineStarted = false;
     try {
       const pendingHandoff = await this.deps.peekPendingHandoff?.(session.id) ?? null;
+      if (this.disposed || this.active?.runId !== runId) return;
+
       const outgoingMessage = pendingHandoff
         ? (prependHandoffToUserMessage({ type: 'user', content: prompt }, pendingHandoff) as { type: 'user'; content: string })
         : { type: 'user' as const, content: prompt };
@@ -634,8 +644,10 @@ export class LearnController {
     } finally {
       this.clearActive(runId);
     }
+    return assistantText;
+  }
 
-    // cancel 可能已把状态改掉 —— 只有仍在 distilling 时才继续收口
+  private async reviewDistilledProposal(runId: string, session: LearnSessionLike, assistantText: string) {
     const run = this.mustGet(runId);
     if (run.status !== 'distilling') return;
 
@@ -643,8 +655,8 @@ export class LearnController {
       await this.fail(run, reason, assistantText);
     };
 
-    // 扫描 + 校验 → awaiting-review
     const scan = await this.deps.staging.scan(runId);
+    if (this.turnDriver && this.mustGet(runId).status !== 'distilling') return;
     if (scan.candidates.length === 0) {
       await settleProblem('the agent produced no skill directory');
       return;
@@ -672,8 +684,6 @@ export class LearnController {
       }
     }
 
-    // 产物名命中本地已装 skill = 对本地用户资产的改进(prompt 的清单指令会让
-    // 模型读原文),其内容进了产物 ⇒ 个人上下文(review 修正:freetext 路径此前漏标)。
     const improvedLocalSkill = (await this.findInstalledSkillDir(verdict.skillName)) != null;
 
     const settled = await this.update(run, {
@@ -688,21 +698,14 @@ export class LearnController {
       error: undefined,
       ...(improvedLocalSkill ? { usedSessionEvidence: true } : {}),
     });
-    // scan/校验的 await 窗口内被 cancel:终态保护会挡下 awaiting-review 写入,
-    // 按返回值收口 —— cancelled run 不许挂 watcher(否则观察器悬到 dispose,
-    // 且会话事件会继续污染 revisionTurnActive;自查)。
     if (settled.status === 'awaiting-review') {
       this.attachRevisionWatcher(runId, session);
     }
   }
 
-  /**
-   * 对话即迭代:提案就绪后持续观察蒸馏会话,用户在会话里继续说话、模型改完
-   * (每轮 done)就重扫 staging 刷新提案。扫描失效(模型改坏/删了目录)保留
-   * 上一版提案并带 error。终态(apply/discard/cancel/failed)时解绑。
-   */
   private attachRevisionWatcher(runId: string, session: LearnSessionLike): void {
     this.detachWatcher(runId);
+    if (session.getStatus?.() === 'closed') return;
     let settling = false;
     let rescanPending = false;
     const scheduleRescan = (): void => {
@@ -732,22 +735,46 @@ export class LearnController {
       this.revisionRescans.set(runId, rescan);
       void rescan;
     };
+    const settled = (ev: LearnTurnEvent, observed: () => void) => {
+      if (!this.turnDriver) {
+        observed();
+        return;
+      }
+      void this.turnDriver.revisionSettled(session, ev).then(current => {
+        const active = this.revisionTurnActive.get(runId);
+        if (current && this.watchers.get(runId)?.stopListening === stopListening
+          && (active === undefined || active === ev.sessionTurnGeneration)) observed();
+      }).catch(error => this.deps.logger.warn('[learn] revision settlement unavailable', { runId, error: String(error) }));
+    };
     const off = session.onEvent((ev) => {
-      // 回合活跃跟踪只认真实 turn 事件:account_usage / interaction_dismissed
-      // 这类全局通知不能把 apply 永久卡在 LEARN_BUSY。
       if (this.deps.isTerminalErrorEvent(ev)) {
-        this.revisionTurnActive.delete(runId);
+        settled(ev, () => { this.revisionTurnActive.delete(runId); });
         return;
       }
       if (ev.type !== 'done') {
-        if (isRevisionTurnActivityEvent(ev)) this.revisionTurnActive.add(runId);
+        if (isRevisionTurnActivityEvent(ev) && (!this.turnDriver || this.turnDriver.revisionActive(session, ev))) {
+          this.revisionTurnActive.set(runId, ev.sessionTurnGeneration);
+        }
         return;
       }
       if (isTurnContinuationBoundaryEvent(ev)) return;
-      this.revisionTurnActive.delete(runId);
-      scheduleRescan();
+      settled(ev, () => {
+        this.revisionTurnActive.delete(runId);
+        scheduleRescan();
+      });
     });
-    this.watchers.set(runId, { session, stopListening: off });
+    const offStatus = session.onStatusChange?.(status => {
+      if (status === 'closed' && this.watchers.get(runId)?.session === session) this.detachWatcher(runId);
+    });
+    const stopListening = () => { off(); offStatus?.(); };
+    this.watchers.set(runId, { session, stopListening });
+  }
+
+  isRevisionRetiring(sessionId: string): boolean {
+    for (const pending of this.pendingSessionDrains.values()) {
+      if (pending.revision?.id === sessionId) return true;
+    }
+    return false;
   }
 
   private detachWatcher(runId: string): RevisionWatcher | null {
@@ -775,7 +802,6 @@ export class LearnController {
     this.attachRevisionWatcher(runId, watcher.session);
   }
 
-  /** 蒸馏会话又完成了一轮对话 → 重扫 staging,提案有效则刷新,无效保留旧版 + error。 */
   private async rescanProposal(runId: string): Promise<void> {
     const run = this.mustGet(runId);
     const scan = await this.deps.staging.scan(runId);
@@ -806,8 +832,6 @@ export class LearnController {
         return;
       }
     }
-    // 修订可能把提案改名到本地已装 skill 上 —— 与首次扫描同责,命中即个人上下文
-    // (Codex review:此前 rescan 路径漏了这道 improved-local-skill 检查)。
     const improvedLocalSkill = (await this.findInstalledSkillDir(verdict.skillName)) != null;
     await this.update(run, {
       skillName: verdict.skillName,
@@ -821,25 +845,18 @@ export class LearnController {
     });
   }
 
-  /**
-   * app 重启后蒸馏会话被 renderer 侧 resume 重建时,重挂观察器
-   * (index.ts 订阅 maker session:created 调进来)。
-   */
   notifySessionAlive(session: LearnSessionLike): void {
-    void this.deps.store.load().then(() => {
-      // load() 的 await 期间可能发生登出/切账号:dispose 之后再 attach 的 watcher
-      // 不在 dispose 的清理范围内,会带着旧依赖继续观察(Codex review)。
+    const attach = this.deps.store.load().then(() => {
       if (this.disposed) return;
       const run = this.deps.store
         .list()
-        .find((r) => r.sessionId === session.id && r.status === 'awaiting-review');
+        .find((r) => r.sessionId === session.id && r.status === 'awaiting-review' && this.ownedByCurrentDataOwner(r));
       if (run) this.attachRevisionWatcher(run.runId, session);
     });
+    void attach.catch(() => this.deps.logger.warn('Learn revision history is unavailable'));
   }
 
-  // ── 审查动作 ──────────────────────────────────────────────────────────────
-
-  async getProposalDiff(runId: string): Promise<{ targetExists: boolean; targetPath?: string; changes: FileChange[] }> {
+  async getProposalDiff(runId: string, assertAuthorized?: () => void): Promise<{ targetExists: boolean; targetPath?: string; changes: FileChange[] }> {
     await this.deps.store.load();
     const run = this.mustGet(runId);
     if (run.status !== 'awaiting-review' || !run.skillName) {
@@ -849,21 +866,11 @@ export class LearnController {
     if (!proposalDir || !(await this.deps.dirExists(proposalDir))) {
       throw new LearnError('LEARN_INVALID_STATE', 'proposal directory is gone');
     }
+    const legacy = /^[0-9a-f]{64}$/.test(run.proposalFingerprint ?? '');
+    const upgraded = legacy ? await this.verifyLegacyReview(run, proposalDir) : undefined;
     const installedDir = await this.findInstalledSkillDir(run.skillName);
     const targetExists = installedDir != null;
     const targetFingerprint = await this.computeCombinedTargetFingerprint(run.skillName);
-    // diff 面板展示的是"剥除后的提案 vs 旧目录"(Codex review ×2):排除路径在
-    // 提案侧一定不会被安装(apply 前剥除),但旧目录里已有的同名文件会随整目录
-    // 替换一起消失 —— 删除必须让用户看见:
-    //   added(仅提案侧)   → 不展示(装不进去的噪声)
-    //   removed(仅旧侧)   → 保留(真的会被删)
-    //   modified(两侧都有)→ 转 removed 展示(提案侧剥除后,最终效果是删旧文件)
-    // skip 谓词分侧(Codex review ×3):
-    //   新侧(提案):排除树目录级剪枝 + 超上限单文件不 hash 不读 —— 注定装不进,
-    //     为它做全量流式 hash 只会把 main 进程挂住。
-    //   旧侧(安装目录):只剪排除树(其删除由 computeExcludedOldSideRemovals 以
-    //     摘要形态补回);**不能**按尺寸跳过 —— 超大旧文件也会随整目录替换被删,
-    //     跳过它 = 用户看不见的删除。它超 1MB 会走 isBinary 摘要,不读内容。
     const skipNew = (rel: string, size: number | null): boolean =>
       isExcludedProposalPath(rel) || (size !== null && size > MAX_PROPOSAL_TOTAL_BYTES);
     const skipOld = (rel: string): boolean => isExcludedProposalPath(rel);
@@ -875,9 +882,6 @@ export class LearnController {
         return [];
       },
     );
-    // computeDiff 会按 package ignore 跳过旧目录里的排除路径;但 apply 是整目录
-    // 替换 + 剥除提案侧噪声,旧目录里的 .env/node_modules/AGENTS.md 等都会消失。
-    // 这里补成 removed,保证用户审查到所有会被删除的旧侧内容(Codex review)。
     if (installedDir && this.deps.computeExcludedOldSideRemovals) {
       const existingPaths = new Set(changes.map((c) => c.path));
       for (const c of await this.deps.computeExcludedOldSideRemovals(installedDir, proposalDir)) {
@@ -887,29 +891,39 @@ export class LearnController {
       }
       changes.sort((a, b) => a.path.localeCompare(b.path));
     }
-    // 静默登记(不 bump updatedAt、不广播):update 的广播会让打开着的面板按
-    // updatedAt 重拉 diff → 又触发登记 → 自触发循环,每圈都重 hash 提案与目标
-    // (Codex review ×2)。审查登记是纯 bookkeeping,不是用户可见的状态变化。
-    await this.updateSilent(run.runId, {
-      reviewedProposalFingerprint: run.proposalFingerprint,
+    if (upgraded && upgraded !== await this.verifyLegacyReview(run, proposalDir)) {
+      throw new LearnError('LEARN_INVALID_STATE', 'proposal changed while opening the review — reopen the proposal');
+    }
+    await this.updateSilent(run, {
+      ...(upgraded ? { proposalFingerprint: upgraded } : {}),
+      reviewedProposalFingerprint: upgraded ?? run.proposalFingerprint,
       reviewTargetFingerprint: targetFingerprint,
-    });
+    }, assertAuthorized);
     return { targetExists, ...(installedDir ? { targetPath: installedDir } : {}), changes };
   }
 
-  async apply(runId: string): Promise<ApplyProposalResult> {
-    return this.runReviewAction(runId, () => this.applyLocked(runId));
+  private async verifyLegacyReview(run: LearnRunPublic, directory: string): Promise<string> {
+    const collected = await this.deps.staging.collectProposal(directory);
+    this.assertNotDisposedForReview(run.runId);
+    if (collected.violations.length || computeLegacyProposalFingerprint(collected.files) !== run.proposalFingerprint) {
+      throw new LearnError('LEARN_INVALID_STATE', 'proposal changed since the last scan — revise it before reviewing');
+    }
+    return computeProposalFingerprint(collected.files);
   }
 
-  private async applyLocked(runId: string): Promise<ApplyProposalResult> {
+  async apply(runId: string, assertAuthorized?: () => void, onCommit?: LearnApplyContext['onCommit']): Promise<ApplyProposalResult> {
+    return this.runReviewAction(runId, () => this.applyLocked(runId, assertAuthorized, onCommit));
+  }
+
+  private async applyLocked(
+    runId: string, assertAuthorized?: () => void, onCommit?: LearnApplyContext['onCommit'],
+  ): Promise<ApplyProposalResult> {
     await this.deps.store.load();
     this.assertNotDisposedForReview(runId);
     let run = this.mustGet(runId);
     if (run.status !== 'awaiting-review' || !run.skillName) {
       throw new LearnError('LEARN_INVALID_STATE', `run ${runId} is not awaiting review (${run.status})`);
     }
-    // 修订回合进行中拒绝 apply(Codex review):冻结只能挡扫描后的写入,挡不住
-    // "回合已改写、尚未 done"的点击前写入 —— 此时 diff 面板展示的还是旧内容。
     if (this.revisionTurnActive.has(runId)) {
       throw new LearnError('LEARN_BUSY', 'a revision turn is still running — wait for it to finish, then review the refreshed proposal');
     }
@@ -925,17 +939,25 @@ export class LearnController {
         throw new LearnError('LEARN_INVALID_STATE', `run ${runId} is not awaiting review (${run.status})`);
       }
 
-      // apply 时先冻结再校验(review 修正 ×2):蒸馏会话在 awaiting-review 期间仍
-      // 开放,不仅点击瞬间 staging 可能已被改动,还存在"扫描后、落盘前"的迟到写入
-      // (修订回合尚未结束就点应用 —— TOCTOU)。freezeProposal 用原子 rename 把
-      // 提案目录挪出会话可写范围,此后的写入物理上进不了本次安装;校验以冻结副本
-      // 为准,不过直接拒绝并放回,用户可继续对话迭代。
       const scan = await this.deps.staging.scan(runId);
       this.assertNotDisposedForReview(runId);
       if (scan.candidates.length !== 1) {
         throw new LearnError('LEARN_INVALID_STATE', 'proposal directory is gone or ambiguous — review the latest state first');
       }
       const candidate = scan.candidates[0];
+      let lockedSkill: string | undefined;
+      if (assertAuthorized) {
+        const provisional = validateProposal(candidate);
+        if (!provisional.ok) {
+          throw new LearnError('LEARN_INVALID_STATE', `proposal is no longer valid: ${provisional.reason}`);
+        }
+        assertAuthorized();
+        lockedSkill = provisional.skillName;
+        releaseSkillLock = this.acquireSkillApplyLock(lockedSkill);
+        releaseShared = await this.skillMutation.acquireShared(lockedSkill, assertAuthorized);
+        assertAuthorized();
+        if (!releaseShared) throw new LearnError('LEARN_BUSY', 'another client is changing this skill');
+      }
       frozenDir = await this.deps.staging.freezeProposal(runId, candidate.dirName);
       const collected = await this.deps.staging.collectProposal(frozenDir);
       this.assertNotDisposedForReview(runId);
@@ -947,70 +969,73 @@ export class LearnController {
       if (!verdict.ok) {
         throw new LearnError('LEARN_INVALID_STATE', `proposal is no longer valid: ${verdict.reason}`);
       }
-      // 指纹比对:冻结副本必须与最后一次扫描通过(= 用户可审查到)的内容一致。
-      // turn-active 门之外的兜底 —— 覆盖"回合刚发起、事件尚未到达"的窗口与任何
-      // 非会话来源的 staging 篡改(Codex review:reviewed == installed 的最后一环)。
       if (
         run.proposalFingerprint &&
         computeProposalFingerprint(collected.files) !== run.proposalFingerprint
       ) {
         throw new LearnError('LEARN_INVALID_STATE', 'proposal changed after the last review — reopen the proposal to see the latest content');
       }
+      if (lockedSkill && lockedSkill !== verdict.skillName) {
+        throw new LearnError('LEARN_INVALID_STATE', 'proposal name changed while acquiring the install lock');
+      }
+      assertAuthorized?.();
       if (verdict.needsRename) {
         frozenDir = await this.deps.staging.renameProposalDir(frozenDir, verdict.skillName);
       }
-      if (verdict.skillName !== run.skillName) {
+      if (!assertAuthorized && verdict.skillName !== run.skillName) {
         run = await this.update(run, { skillName: verdict.skillName });
       }
-      releaseSkillLock = this.acquireSkillApplyLock(verdict.skillName);
-      releaseShared = await this.skillMutation.acquireShared(verdict.skillName);
-      if (!releaseShared) throw new LearnError('LEARN_BUSY', 'another client is changing this skill');
-      // 必须先经 getProposalDiff 审查(reviewed 指纹已登记)且与当前提案一致。
-      // 只查"已定义且不等"会留一个窗:重扫刚把 reviewed 清空、面板还没刷新完,
-      // 这时点 apply 装的是没人看过的新内容(收严 Codex 的初版)。
-      if (!run.reviewedProposalFingerprint || run.reviewedProposalFingerprint !== run.proposalFingerprint) {
+      if (!releaseShared) {
+        releaseSkillLock = this.acquireSkillApplyLock(verdict.skillName);
+        releaseShared = await this.skillMutation.acquireShared(verdict.skillName);
+        if (!releaseShared) throw new LearnError('LEARN_BUSY', 'another client is changing this skill');
+      }
+      const reviewedProposalFingerprint = run.reviewedProposalFingerprint;
+      if (!reviewedProposalFingerprint || reviewedProposalFingerprint !== run.proposalFingerprint) {
         throw new LearnError('LEARN_INVALID_STATE', 'proposal changed after the last review — reopen the proposal to see the latest content');
       }
-      if (run.reviewTargetFingerprint !== undefined) {
+      const reviewedTarget = run.reviewTargetFingerprint;
+      const recheckTarget = async () => {
+        if (reviewedTarget === undefined) return;
         const currentTargetFingerprint = await this.computeCombinedTargetFingerprint(verdict.skillName);
-        if (currentTargetFingerprint !== run.reviewTargetFingerprint) {
+        if (currentTargetFingerprint !== reviewedTarget) {
           throw new LearnError('LEARN_INVALID_STATE', 'target skill changed after the last review — reopen the proposal to review the latest diff');
         }
-      }
-      // 最终名命中本地已装 skill ⇒ 个人上下文(与首扫/rescan 同责;点击前最后
-      // 一轮修订可能改了名而 watcher 尚未跑到,这里以冻结副本的最终名兜底)。
-      if (!run.usedSessionEvidence) {
-        const improvedLocalSkill = (await this.findInstalledSkillDir(verdict.skillName)) != null;
+      };
+      await recheckTarget();
+      let usedSessionEvidence = run.usedSessionEvidence;
+      if (!usedSessionEvidence) {
+        usedSessionEvidence = (await this.findInstalledSkillDir(verdict.skillName)) != null;
         this.assertNotDisposedForReview(runId);
-        if (improvedLocalSkill) run = await this.update(run, { usedSessionEvidence: true });
+        if (usedSessionEvidence && !assertAuthorized) run = await this.update(run, { usedSessionEvidence });
       }
       const provenance: LearnProvenance = {
         method: 'learn',
         sourceKind: run.sourceKind,
         ...(run.hubSlug ? { sourceRef: `${run.hubCatalogScope ?? 'market'}:${run.hubSlug}` } : {}),
-        usedSessionEvidence: run.usedSessionEvidence,
-        personal: run.usedSessionEvidence, // 硬规则:含 session 证据 ⇒ personal,不可配置
+        usedSessionEvidence,
+        personal: usedSessionEvidence,
         learnedAt: Math.floor(this.now() / 1000),
         runId: run.runId,
       };
       this.assertNotDisposedForReview(runId);
       const proposalDir = frozenDir;
-      const result = await releaseShared.run(() => this.deps.applyProposal({
+      const lease = releaseShared;
+      const result = await lease.run(() => this.deps.applyProposal({
         proposalDir,
-        // 用重校验后的 verdict 名(string 且为冻结副本的真实值;run.skillName 经
-        // update 重赋值后类型收窄丢失,语义上两者已一致)
         skillName: verdict.skillName,
         provenance,
+      }, { lease, reviewedProposalFingerprint, recheckTarget, assertAuthorized,
+        onCommit: value => { applied = true; onCommit?.(value); },
       }));
       applied = true;
       this.detachWatcher(runId);
       await this.deps.staging.cleanup(runId);
-      await this.update(run, { status: 'applied' });
+      await this.update(run, { status: 'applied', skillName: verdict.skillName, usedSessionEvidence });
       return result;
     } finally {
       await releaseShared?.();
       releaseSkillLock?.();
-      // 失败路径(校验拒绝 / applyProposal 抛错回滚到冻结位)把提案放回 staging。
       if (!applied) {
         if (frozenDir) await this.deps.staging.unfreezeProposal(frozenDir, runId).catch(() => undefined);
         this.resumeRevisionWatcherAfterApplyFailure(runId, pausedWatcher);
@@ -1018,18 +1043,29 @@ export class LearnController {
     }
   }
 
-  async discard(runId: string): Promise<void> {
+  async discard(runId: string, assertAuthorized?: () => void, onCommit?: () => void): Promise<void> {
     return this.runReviewAction(runId, async () => {
       await this.deps.store.load();
       const run = this.mustGet(runId);
       if (run.status !== 'awaiting-review') {
         throw new LearnError('LEARN_INVALID_STATE', `run ${runId} is not awaiting review (${run.status})`);
       }
-      const watcher = this.detachWatcher(runId);
-      await watcher?.session.abort().catch(() => undefined);
-      await this.revisionRescans.get(runId)?.catch(() => undefined);
-      await this.deps.staging.cleanup(runId);
-      await this.update(this.mustGet(runId), { status: 'discarded' });
+      assertAuthorized?.();
+      const watcher = this.watchers.get(runId);
+      const discard = async () => {
+        this.detachWatcher(runId);
+        await this.revisionRescans.get(runId)?.catch(() => undefined);
+        if (assertAuthorized) await this.update(this.mustGet(runId), { status: 'discarded' }, assertAuthorized, onCommit);
+        await this.deps.staging.cleanup(runId);
+        if (!assertAuthorized) await this.update(this.mustGet(runId), { status: 'discarded' });
+      };
+      if (watcher && this.turnDriver) {
+        await this.turnDriver.discardRevision(watcher.session, discard, assertAuthorized);
+      } else {
+        this.detachWatcher(runId);
+        await watcher?.session.abort().catch(() => undefined);
+        await discard();
+      }
     });
   }
 
@@ -1051,8 +1087,6 @@ export class LearnController {
     }
   }
 
-  /** apply/discard 互斥:同一 run 的另一审查动作还在 await 时直接拒 LEARN_BUSY
-   *  (Codex review:discard 清 staging 与 apply 落盘并发会留"已放弃却已安装")。 */
   private acquireReviewLock(runId: string): void {
     if (this.reviewActionLocks.has(runId)) {
       throw new LearnError('LEARN_BUSY', `another review action for run ${runId} is in progress`);
@@ -1060,8 +1094,6 @@ export class LearnController {
     this.reviewActionLocks.add(runId);
   }
 
-  /** final-switch 共享锁(skillhub/installLock):同名 skill 的市场安装/卸载
-   *  进行中同样拒 LEARN_BUSY,不再只对 learn 自己的 apply 互斥。 */
   private acquireSkillApplyLock(skillName: string): () => void {
     const release = this.skillMutation.tryAcquire(skillName);
     if (release) return release;
@@ -1077,53 +1109,89 @@ export class LearnController {
     throw new LearnError('LEARN_INVALID_STATE', `learn controller disposed while reviewing ${runId}`);
   }
 
-  async cancel(runId: string): Promise<void> {
+  async cancel(runId: string, assertAuthorized?: () => void, onCommit?: () => void): Promise<void> {
     await this.deps.store.load();
     const run = this.mustGet(runId);
-    if (run.status !== 'collecting' && run.status !== 'distilling') {
+    const active = this.active?.runId === runId ? this.active : null;
+    if (run.status !== 'collecting' && run.status !== 'distilling' &&
+        !(run.status === 'cancelled' && active?.stopAndDrain)) {
       throw new LearnError('LEARN_INVALID_STATE', `run ${runId} is not cancellable (${run.status})`);
     }
-    let rejectTurn: ((err: Error) => void) | undefined;
-    if (this.active?.runId === runId) {
-      void this.active.session.abort().catch(() => undefined);
-      rejectTurn = this.active.rejectTurn;
+    if (assertAuthorized) {
+      assertAuthorized();
+      if (run.status !== 'cancelled') await this.update(run, { status: 'cancelled' }, assertAuthorized, onCommit);
     }
-    this.clearActive(runId);
+    let rejectTurn: ((err: Error) => void) | undefined;
+    let draining: Promise<void> | undefined;
+    if (active) {
+      if (active.stopAndDrain) {
+        active.stopRequested = true;
+        draining = active.stopAndDrain();
+        void draining.catch(() => undefined);
+      } else {
+        void active.session.abort().catch(() => undefined);
+      }
+      rejectTurn = active.rejectTurn;
+    }
+    if (!draining) this.clearActive(runId);
     this.detachWatcher(runId);
-    // 先置 cancelled 再 reject —— pipeline 的 catch 按当前状态决定是否转 failed,
-    // 反序会出现瞬时 failed 广播 + 双重 cleanup 的竞态。
-    await this.update(run, { status: 'cancelled' });
+    if (!assertAuthorized && run.status !== 'cancelled') await this.update(run, { status: 'cancelled' });
     rejectTurn?.(new Error('cancelled by user'));
+    await draining;
+    this.clearActive(runId);
+    await this.creatingSessions.get(runId);
+    await this.writingReferences.get(runId)?.catch(() => undefined);
+    const pending = this.pendingSessionDrains.get(runId);
+    if (pending) await this.drainSession(runId, pending.stop);
     await this.deps.staging.cleanup(runId);
   }
 
-  async dispose(): Promise<void> {
+  async dispose({ persist = true }: { persist?: boolean } = {}): Promise<void> {
     this.disposed = true;
     const aborts: Array<Promise<void>> = [];
     let rejectActiveTurn: ((err: Error) => void) | undefined;
-    if (this.active) {
-      // 登出/切账号时活跃蒸馏必须真正中止(Codex review):只摘监听不 abort 的话,
-      // bypassPermissions 的模型进程会带着旧账号状态继续跑、烧 token;pipeline
-      // promise 也会永久 pending。abort + rejectTurn 与 cancel() 同语义。
-      aborts.push(this.active.session.abort().catch(() => undefined));
-      rejectActiveTurn = this.active.rejectTurn;
-      this.active.stopListening?.();
-      if (this.active.timeoutHandle) clearTimeout(this.active.timeoutHandle);
-      this.active = null;
+    const active = this.active;
+    if (active) {
+      if (active.stopAndDrain) active.stopRequested = true;
+      const stop = active.stopAndDrain?.() ?? active.session.abort();
+      aborts.push(this.turnDriver ? stop : stop.catch(() => undefined));
+      rejectActiveTurn = active.rejectTurn;
+      if (!active.stopAndDrain) this.clearActive(active.runId);
     }
-    for (const watcher of this.watchers.values()) {
-      // awaiting-review 后的修订 turn 只由 watcher 观察,不在 this.active 里。
-      // 切账号/登出时必须中止这些会话,否则模型会继续用旧 controller deps 写
-      // staging、消耗 token(Codex review)。
-      aborts.push(watcher.session.abort().catch(() => undefined));
-      watcher.stopListening();
+    const driver = this.turnDriver;
+    if (driver) {
+      for (const [runId, pending] of this.pendingSessionDrains) {
+        aborts.push(this.drainSession(runId, pending.stop));
+      }
     }
-    this.watchers.clear();
+    for (const [runId, watcher] of this.watchers) {
+      aborts.push(driver
+        ? this.drainSession(runId, () => driver.retireRevision(watcher.session), watcher.session)
+        : watcher.session.abort().catch(() => undefined));
+      this.detachWatcher(runId);
+    }
     const pendingReviewWork = [
       ...this.revisionRescans.values(),
       ...this.reviewActionPromises.values(),
     ];
-    await Promise.allSettled([this.cancelInFlightRunsForDispose(), ...aborts, ...pendingReviewWork]);
+    if (this.turnDriver) {
+      const [closed] = await Promise.all([
+        Promise.allSettled(aborts),
+        Promise.allSettled([...this.creatingSessions.values(), ...this.writingReferences.values(), ...pendingReviewWork]),
+      ]);
+      if (closed.some(result => result.status === 'rejected') || this.pendingSessionDrains.size > 0) {
+        throw new LearnTurnNotDrained('Learn runtime could not be drained');
+      }
+      if (active?.stopAndDrain) {
+        this.clearActive(active.runId);
+        if (persist && this.deps.store.get(active.runId)?.status === 'cancelled') {
+          await this.deps.staging.cleanup(active.runId);
+        }
+      }
+      if (persist) await this.cancelInFlightRunsForDispose();
+    } else {
+      await Promise.allSettled([this.cancelInFlightRunsForDispose(), ...aborts, ...pendingReviewWork]);
+    }
     rejectActiveTurn?.(new Error('learn controller disposed'));
   }
 
@@ -1145,8 +1213,6 @@ export class LearnController {
     });
     await this.deps.staging.cleanup(current.runId);
   }
-
-  // ── 内部 ──────────────────────────────────────────────────────────────────
 
   private clearActive(runId: string): void {
     if (this.active?.runId !== runId) return;
@@ -1170,10 +1236,9 @@ export class LearnController {
   private async update(
     run: LearnRunPublic,
     patch: Partial<LearnRunPublic> & { status?: LearnRunStatus },
+    beforeCommit?: () => void,
+    onCommit?: () => void,
   ): Promise<LearnRunPublic> {
-    // 竞态保护(Codex review):cancel()/fail() 可能在管线某个 await 期间落了
-    // 终态,而管线手里还握着过期快照 —— 一律以 store 当前值为基底,且终态
-    // run 不允许被非终态 patch 复活(cancelled 只能保持 cancelled)。
     const current = this.deps.store.get(run.runId) ?? run;
     if (LEARN_TERMINAL_STATUSES.includes(current.status)) {
       const nextStatus = patch.status ?? current.status;
@@ -1183,22 +1248,32 @@ export class LearnController {
       if (patch.status === undefined) return current;
     }
     const next: LearnRunPublic = { ...current, ...patch, updatedAt: this.now() };
-    await this.deps.store.put(next);
+    await this.deps.store.put(next, beforeCommit);
+    onCommit?.();
     this.deps.broadcast({ type: 'state-changed', run: next });
     return next;
   }
 
-  /** 纯 bookkeeping 写入:不 bump updatedAt、不广播(审查指纹登记专用 ——
-   *  广播会让面板的 updatedAt 依赖自触发重拉,见 getProposalDiff)。终态
-   *  run 不写(与 update 的终态保护同界)。 */
   private async updateSilent(
-    runId: string,
-    patch: Partial<Pick<LearnRunPublic, 'reviewedProposalFingerprint' | 'reviewTargetFingerprint'>>,
+    reviewed: LearnRunPublic,
+    patch: Partial<Pick<LearnRunPublic, 'proposalFingerprint' | 'reviewedProposalFingerprint' | 'reviewTargetFingerprint'>>,
+    beforeCommit?: () => void,
   ): Promise<void> {
-    const current = this.deps.store.get(runId);
+    const current = this.deps.store.get(reviewed.runId);
     if (!current || LEARN_TERMINAL_STATUSES.includes(current.status)) return;
-    await this.deps.store.put({ ...current, ...patch });
+    if (patch.proposalFingerprint && current.proposalFingerprint !== reviewed.proposalFingerprint
+      && current.proposalFingerprint !== patch.proposalFingerprint) {
+      throw new LearnError('LEARN_INVALID_STATE', 'proposal changed while opening the review — reopen the proposal');
+    }
+    await this.deps.store.put({ ...current, ...patch }, beforeCommit);
   }
+}
+
+function collectAssistantText(text: string, event: LearnTurnEvent): string {
+  if (event.type !== 'text') return text;
+  const data = event.data as { text?: string; isFinal?: boolean } | null;
+  if (typeof data?.text !== 'string') return text;
+  return data.isFinal ? data.text : text + data.text;
 }
 
 function extractTerminalError(data: unknown): LearnTerminalError {

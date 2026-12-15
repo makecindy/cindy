@@ -346,7 +346,6 @@ describe('SkillhubAutoSyncService', () => {
 
     await service.runOnceAfterLogin();
 
-    // 默认白名单为空:拉不到远端配置时不同步任何技能,也不覆盖已记录的远端候选。
     expect(recordCandidateSkills).toHaveBeenCalledWith('user-1', [], { replace: false });
     expect(syncMarket).not.toHaveBeenCalled();
   });

@@ -68,6 +68,31 @@ function stored(db: Database.Database) {
 }
 
 describe('durable Auto authority projection', () => {
+  it.each(['turn', 'steer'] as const)('drops the prior Lead intent after a shared guest %s when appending or rebuilding', delivery => {
+    const db = open();
+    add(db, 'lead-input', 'lead', 1, 'Use the approved draft.');
+    expect(read(db).reviewIntent).toBe('Use the approved draft.');
+    add(db, 'guest-input', 'lead', 2, 'Review the summary.', 'user', {
+      sharedTaskAuthor: { memberId: 'guest' }, autoReviewUserText: 'Review the summary.', delivery,
+    });
+    const expected = { earlierUserMessages: [], currentUserMessage: '', historyOmitted: true };
+    expect(read(db).reviewIntent).toEqual(expected);
+    db.prepare('UPDATE auto_review_projections SET projected_revision=-1').run();
+    expect(read(db).reviewIntent).toEqual(expected);
+  });
+
+  it('rebuilds a prior cached projection that predates shared guest invalidation', () => {
+    const db = open();
+    add(db, 'lead-input', 'lead', 1, 'Use the approved draft.');
+    add(db, 'guest-input', 'lead', 2, 'Review the summary.', 'user', {
+      sharedTaskAuthor: { memberId: 'guest' }, autoReviewUserText: 'Review the summary.', delivery: 'turn',
+    });
+    read(db);
+    const previous = { ...JSON.parse(stored(db).payload), reviewIntent: 'Use the approved draft.', reviewUnverified: false };
+    db.prepare('UPDATE auto_review_projections SET version=4, payload=?').run(JSON.stringify(previous));
+    expect(read(db).reviewIntent).toEqual({ earlierUserMessages: [], currentUserMessage: '', historyOmitted: true });
+  });
+
   it.each(['insert', 'answer', 'delete', 'clear', 'rewind'])(
     'keeps %s writes and rebuilds evidence after corrupt summaries with live and legacy connections',
     (operation) => {
@@ -129,7 +154,6 @@ describe('durable Auto authority projection', () => {
       const repaired = read(db);
       expect(JSON.stringify(repaired.reviewIntent)).toContain('read only');
       if (append) expect(JSON.stringify(repaired.sessionIntent)).toContain('never publish');
-      // Force complete replay and compare both intents, not merely successful writes.
       db.prepare('UPDATE auto_review_projections SET projected_revision=-1').run();
       const replayed = read(db);
       expect(repaired.sessionIntent).toEqual(replayed.sessionIntent);
@@ -162,7 +186,7 @@ describe('durable Auto authority projection', () => {
     const rebuilt=read(restarted);
     expect(rebuilt.sessionIntent).toEqual(afterResource.sessionIntent);
     expect(rebuilt.reviewIntent).toEqual(afterResource.reviewIntent);
-    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({version:4});
+    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 5 });
   });
 
   it.each(['read', 'append'])('rebuilds a current-revision v3 projection with an unanswered card before %s', (entry) => {
@@ -179,14 +203,14 @@ describe('durable Auto authority projection', () => {
     }));
     if (entry === 'append') {
       add(db, 'followup', 'worker', 3, 'continue');
-      expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 4 });
+      expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 5 });
     }
     const expectedIntent = entry === 'append'
       ? { earlierUserMessages: ['read only'], currentUserMessage: 'continue' }
       : 'read only';
     expect(read(db)).toMatchObject({ sessionIntent: expectedIntent, reviewIntent: expectedIntent });
     expect(stored(db).revision).toBeGreaterThan(before.revision);
-    expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 4 });
+    expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 5 });
   });
 
   it.each([
@@ -204,15 +228,13 @@ describe('durable Auto authority projection', () => {
     const before = read(db);
     add(db, 'resume', 'worker', 3, 'allow', 'user', { delivery: 'turn', ...meta });
     expect(read(db)).toMatchObject({ sessionIntent: before.sessionIntent, reviewIntent: before.reviewIntent });
-    // A previously valid old projection may contain exactly the stale grant
-    // this upgrade fixes. Force a v1 receipt without invalidating its revision.
     const old = JSON.parse(stored(db).payload);
     db.prepare('UPDATE auto_review_projections SET version=1, payload=?').run(JSON.stringify({
       ...old, sessionIntent: '', reviewIntent: 'allow',
     }));
     const restarted = open(filename, false);
     expect(read(restarted)).toMatchObject({ sessionIntent: before.sessionIntent, reviewIntent: before.reviewIntent });
-    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 4 });
+    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 5 });
     add(restarted, 'reset', 'worker', 4, '');
     add(restarted, 'resume-again', 'worker', 5, 'allow', 'user', { delivery: 'steer', ...meta });
     expect(read(restarted)).toMatchObject({ sessionIntent: '', reviewIntent: '' });
@@ -319,7 +341,6 @@ describe('durable Auto authority projection', () => {
     for (let i = 0; i < 1200; i++)
       add(db, String(i), i % 2 ? 'worker' : 'lead', i + 1, `instruction ${i}`);
     const initial = read(db);
-    // Two bounded intents (session and review) plus the revision.
     expect(JSON.stringify(initial).length).toBeLessThan(2 * createAutoReviewIntentProjection().maxIntentChars + 300);
     db.function('cindy_authority_projection_v1', (_raw, _target, _previous, _event) => {
       throw new Error('unexpected replay');
@@ -459,8 +480,6 @@ describe('durable Auto authority projection', () => {
     expect(JSON.stringify(inline(db, { sessionId: 'worker', leadId: 'lead' }, factory).reviewIntent)).toContain('never publish');
   });
 
-  // PR #14735 review / db: raw plain-text JSON replies ('{"ok":true}', '[1,2]') persisted verbatim by
-  // IM/hook must preserve prior restrictions in both incremental UDF and full-rebuild SQLite projections.
   it.each(['{"ok":true}', '[1,2]'])('preserves prior restrictions across verbatim JSON reply %j in incremental and full projection', (reply) => {
     const db = open();
     db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
@@ -468,7 +487,6 @@ describe('durable Auto authority projection', () => {
       JSON.stringify({ delivery: 'turn', autoReviewUserText: '帮我起草，不要发群里' }),
     );
     expect(read(db).sessionIntent).toBe('帮我起草，不要发群里');
-    // Incremental UDF path (projection is already materialized at revision 1).
     db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
       'm2', 'worker', 'm2', 'user', reply, 2,
       JSON.stringify({ delivery: 'turn', autoReviewUserText: reply }),
@@ -476,7 +494,6 @@ describe('durable Auto authority projection', () => {
     const expected = { earlierUserMessages: ['帮我起草，不要发群里'], currentUserMessage: reply };
     expect(read(db).sessionIntent).toEqual(expected);
     expect(read(db).reviewIntent).toEqual(expected);
-    // Force full rebuild path and verify identical result.
     db.prepare("UPDATE auto_review_projections SET payload='{}'").run();
     expect(read(db).sessionIntent).toEqual(expected);
     expect(read(db).reviewIntent).toEqual(expected);
@@ -498,7 +515,6 @@ describe('durable Auto authority projection', () => {
         20,
         JSON.stringify({ autoReviewUserText: { kind: 'pending' } }),
       );
-      // Pending card must not wipe sessionIntent or mark reviewIntent unverified.
       expect(read(db).sessionIntent).toBe('帮我查表，只读授权');
       expect(read(db).reviewIntent).toBe('帮我查表，只读授权');
 
@@ -525,7 +541,6 @@ describe('durable Auto authority projection', () => {
       expect(incremental.sessionIntent).toEqual(expected);
       expect(incremental.reviewIntent).toEqual(expected);
 
-      // Force full rebuild and verify incremental projection matches identically.
       db.prepare("UPDATE auto_review_projections SET payload='{}'").run();
       const rebuilt = read(db);
       expect(rebuilt.sessionIntent).toEqual(expected);

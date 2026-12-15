@@ -1,5 +1,3 @@
-/** Authenticated transport is supplied by the hosts. No retries or payload logs.
- * A disconnected dispatched call is uncertain, never automatically replayed. */
 export interface PlatformSocket {
   send(data: string): void;
   terminate(): void;
@@ -49,7 +47,6 @@ export function createHostPlatformRpc(socket: PlatformSocket, options: {
       const value = await options.execute(item.operation, abort.signal);
       check(); send({ type: 'result', id: item.id, value });
     } catch (error) {
-      // Error messages can contain input values; return only a bounded code.
       const code = (error as { code?: unknown })?.code;
       send({ type: 'result', id: item.id, error: typeof code === 'string' && /^[A-Z_]{1,80}$/.test(code) ? code : 'PLATFORM_OPERATION_FAILED' });
     } finally {
@@ -66,8 +63,6 @@ export function createHostPlatformRpc(socket: PlatformSocket, options: {
       const id = ++sequence;
       return new Promise((resolve, reject) => {
         const abort = () => {
-          // Keep this request in flight until the executor acknowledges its end.
-          // Rejecting early would let an upgrade race the still-running input.
           try { send({ type: 'cancel', id }); } catch { close(); }
         };
         pending.set(id, { resolve, reject, cleanup: () => signal?.removeEventListener('abort', abort) });

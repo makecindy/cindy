@@ -10,7 +10,8 @@ import {
   type RemoteResourceLink,
 } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import {
   loadRemoteResourceManifest,
   getRemoteResource,
@@ -40,7 +41,6 @@ interface Snapshot {
   stale?: boolean;
 }
 
-/** The host owns the workflow. Refresh reads facts; reconnect never replays actions. */
 export function useSessionResourceCards(
   deviceId: string,
   deviceName: string,
@@ -51,12 +51,11 @@ export function useSessionResourceCards(
   const router = useRouter();
   const {
     invoke,
-    status,
-    connectionEpoch,
     subscribe,
     unsubscribe,
     onRemoteResourceChanged,
-  } = useDeviceLink();
+  } = useDeviceLinkActions();
+  const { status, connectionEpoch } = useDeviceLinkPeerConnection();
   const { accountGeneration } = useAuth();
   const { t, i18n } = useTranslation();
   const binding = JSON.stringify([
@@ -66,7 +65,7 @@ export function useSessionResourceCards(
     source,
     i18n.language,
   ]);
-  const scope = JSON.stringify([binding, connectionEpoch, status, running]);
+  const scope = JSON.stringify([binding, connectionEpoch, status]);
   const current = useRef(scope);
   current.current = scope;
   const refresh = useRef<() => void>(() => undefined);
@@ -75,8 +74,6 @@ export function useSessionResourceCards(
   const request = useRef<{ binding: string } | null>(null);
   useFocusEffect(
     useCallback(() => {
-      // These cards discover device-wide workflows. A shared guest uses the
-      // existing single-task history/input APIs, never the host resource catalog.
       if (!deviceId || isSharedTaskPeer(deviceId) || !sessionId || !source || status !== 'online') return;
       let disposed = false;
       let reading = false;
@@ -105,7 +102,6 @@ export function useSessionResourceCards(
               .filter((item) => item.placement === 'session:' + source)
               .slice(0, 4) ?? [];
           if (!valid()) return;
-          // Wait for every member before releasing the in-flight slot, even on failure.
           const results = await Promise.allSettled(
             collections.map((item) =>
               getRemoteResource(
@@ -206,8 +202,6 @@ export function useSessionResourceCards(
               : previous,
           );
       });
-      // Poll discovered cards, or a manifest read that failed, in the foreground;
-      // a slow read is never superseded by a timer.
       const poll = setInterval(() => {
         if (!collections || collections.length) schedule(false);
       }, 5000);
@@ -333,7 +327,6 @@ export function useSessionResourceCards(
         i18n.language,
       );
     } catch (error) {
-      // Only surface the failure where the user still is; the card itself recovers by polling.
       if (
         current.current === scope &&
         focused.current &&

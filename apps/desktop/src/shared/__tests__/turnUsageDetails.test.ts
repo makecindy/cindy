@@ -204,9 +204,6 @@ describe('mergeTurnUsageDetailsForMessage', () => {
   });
 });
 
-// 生产入口：buildTurnUsageDetails / normalizeTurnUsageDetails（轮末落库与读回消息用量明细）。
-// 规则依据：轨迹只用于重现速度图，来自引擎事件与旧数据的原始值；格式不对只能丢掉图，
-// 不能让整条用量明细失效，读回落库数据时也不能把图弄丢。unit。
 describe('turn generation trace', () => {
   const tokens = { inputTokens: 10, outputTokens: 20 };
   const trace = { durationMs: 9000, requests: 3, speed: [[1000, 42.5]], marks: [[3000, 516, 1], [6000, 0, 1], [9000, -1, 1]], reportedOutputTokens: 1500 };
@@ -226,5 +223,15 @@ describe('turn generation trace', () => {
     const built = buildTurnUsageDetails({ ...tokens, trace: bad });
     expect(built).toMatchObject({ totalTokens: 30 });
     expect(built).not.toHaveProperty('trace');
+  });
+
+  it('persists maxRequestInputTokens and aggregates it only when every input-bearing segment reports it', () => {
+    const first = buildTurnUsageDetails({ inputTokens: 80_000, outputTokens: 1_000, maxRequestInputTokens: 50_000 });
+    const second = buildTurnUsageDetails({ inputTokens: 120_000, outputTokens: 2_000, maxRequestInputTokens: 90_000 });
+    const unbounded = buildTurnUsageDetails({ inputTokens: 40_000, outputTokens: 500 });
+    expect(first?.maxRequestInputTokens).toBe(50_000);
+    expect(normalizeTurnUsageDetails(JSON.parse(JSON.stringify(first)))?.maxRequestInputTokens).toBe(50_000);
+    expect(aggregateTurnUsageDetails([first, second])?.maxRequestInputTokens).toBe(90_000);
+    expect(aggregateTurnUsageDetails([first, unbounded])?.maxRequestInputTokens).toBeUndefined();
   });
 });

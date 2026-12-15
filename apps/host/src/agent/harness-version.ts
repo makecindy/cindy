@@ -64,7 +64,6 @@ export function createHostHarnessVersionReader(ports: {
     try {
       const base = ports.manifestBaseUrl();
       if (!base) return null;
-      // Host does not currently carry an authenticated canary flag.
       const channel = resolveUpdateChannel(false, readBetaPreference(ports.profileDir));
       const suffix = channel === 'release' ? '' : `-${channel}`;
       return `${base.replace(/\/+$/, '')}/manifest-${platformKey}${suffix}.json`;

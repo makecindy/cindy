@@ -7,8 +7,6 @@ import { parsePreparedMediaInvocationGuide } from '../../../shared/mediaInvocati
 const model = { id: 'private-video', name: 'Video', providerId: 'relay', mode: 'video_generation' as const, modalities: { input: ['text', 'image'], output: ['video'] } };
 
 describe('custom xAI Videos protocol', () => {
-  // #11243: the paid boundary must accept first/last frames for 1.5, while
-  // rejecting the same input on the classic model and invalid reference resolution (unit).
   it('accepts 1.5 frame pins and keeps the classic model single-image', () => {
     const frame = { url: 'https://images.example/frame.png' };
     const body = { prompt: 'move', image: frame, last_frame: frame, resolution: '720p' };
@@ -29,8 +27,6 @@ describe('custom xAI Videos protocol', () => {
       { image: frame, resolution: ['720p'] },
     ]) expect(() => validate(body)).toThrow();
   });
-  // /v1/videos 回归：标准图片输入在付费边界不得被当作未知字段；原测试只有 MiniMax content。
-  // unit，最小输入为 prompt + 一条受管图片引用；仍拒绝非图片、超量、混合格式和文生视频引用。
   it('validates relay input_reference as one or two images without MiniMax content', () => {
     const ref = `cindy-media://blobs/${'a'.repeat(64)}.png`;
     for (const input_reference of [ref, [ref, 'https://images.example/last.png']]) {

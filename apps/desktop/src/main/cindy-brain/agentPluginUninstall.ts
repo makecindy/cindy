@@ -36,7 +36,6 @@ function uninstallIdentity(ghost: InstalledGhost): PluginUninstallIdentity {
   };
 }
 
-/** Management uses the installed roster, including disabled and older unconfirmed installs. */
 export function createAgentPluginUninstallPreparer(
   list: () => readonly InstalledGhost[],
   bind: (ghost: InstalledGhost) => CommitUninstall,
@@ -53,7 +52,6 @@ export function createAgentPluginUninstallPreparer(
     if (matches.length > 1) return { ok: false, errorCode: 'GHOST_AMBIGUOUS', candidates: matches.map(uninstallIdentity) };
     const ghost = matches[0];
     if (!ghost) return { ok: false, errorCode: 'GHOST_NOT_FOUND' };
-    // Bundled packages can still be removed by the user in the Plugins page.
     if (ghost.builtin) return { ok: false, errorCode: 'GHOST_PROTECTED' };
     return {
       ok: true,
@@ -63,7 +61,6 @@ export function createAgentPluginUninstallPreparer(
   };
 }
 
-/** Recheck the confirmed installation before the platform's normal uninstall commit. */
 export function bindAgentPluginUninstall(
   ghost: InstalledGhost,
   find: (id: string) => InstalledGhost | null | undefined,

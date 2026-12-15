@@ -1,10 +1,3 @@
-/**
- * inlineImageCompressor 单测:验证 inline(LLM-facing)图片副本被压到目标字节
- * 以内,以及小图 / 不可解码输入的降级路径。背景:tool-result stream-json 行
- * 超 256KiB 会被分块写、可能被同进程 stdout 日志插队损坏(详见实现文件头注释)。
- *
- * 依赖真实 sharp(desktop 直接依赖);加载失败时跳过压缩用例,只跑降级路径。
- */
 import { describe, expect, it } from 'vitest';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
 
@@ -18,10 +11,8 @@ try {
 
 const TARGET = 140_000;
 
-/** 生成一张噪声 PNG(高熵、体积大,逼近真实照片/AI 生成图的压缩难度)。 */
 async function makeNoisePng(width: number, height: number): Promise<Buffer> {
   const raw = Buffer.alloc(width * height * 3);
-  // 确定性伪随机(xorshift32,Math.imul 避免 53-bit 精度丢失),保证测试可复现
   let seed = 0x9e3779b9;
   for (let i = 0; i < raw.length; i++) {
     seed ^= seed << 13;

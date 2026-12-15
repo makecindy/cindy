@@ -168,8 +168,6 @@ describe('selectWorkerModels', () => {
   });
 
   it('hides subscription-direct models for SSH remote leads (main-side guard would reject them)', () => {
-    // codex review R28:chatgpt/ 与 xai/ 经本地 compat-proxy 翻译,SSH 远端
-    // 不经它 — 提交前就不该出现在可提交清单里(与 ChatInput 同口径)。
     const chatgpt = model('chatgpt/gpt-5.5');
     const grok = model('xai/grok-4.3');
     const capsWithSub = capabilities([standard, chatgpt, grok]);
@@ -186,7 +184,6 @@ describe('selectWorkerModels', () => {
       }).map((entry) => entry.id),
     ).toEqual(['gpt-5.5']);
 
-    // 不开关:维持原样(本地 Lead 可提交订阅直连)。
     expect(
       selectWorkerModels({
         agent: 'codex',
@@ -206,8 +203,6 @@ describe('selectWorkerModels', () => {
     const direct = provider('openai', true, 'codex', [standard, model('shared-model')]);
     const capsAll = capabilities([model('deepseek-chat'), model('shared-model'), standard]);
 
-    // 桥接供应商整条剔除;shared-model 由非桥接来源补上(与 selectVisibleModels
-    // 的 excludeProvider 语义一致),deepseek-chat 无处可路由 → 消失。
     expect(
       selectWorkerModels({
         agent: 'codex',
@@ -219,7 +214,6 @@ describe('selectWorkerModels', () => {
       }).map((entry) => entry.id),
     ).toEqual(['shared-model', 'gpt-5.5']);
 
-    // 排除只对 codex 生效:claude-code 不受 wireProtocol 影响。
     const opus = model('claude-opus-4-8');
     expect(
       selectWorkerModels({

@@ -13,9 +13,10 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { AgentInputCoordinatorDeps } from './agent-input-coordinator.js';
 import type { MakerSendTransactionDeps } from './makerSendTransaction.js';
 import { readCompanionPayloadTargets } from './companionPayloadPluginScope.js';
+import { companionPayloadPlugins } from './companionPayloadPluginsCore.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { botProfiles } from '../localDb/schema.js';
-import { activeDataOwnerId, isOwnerBoundaryPending } from '../ownerContext.js';
+import { activeDataOwnerId, isOwnerBoundaryPending, ownerGeneration } from '../ownerContext.js';
 import { createTaskRuntimePlugins } from './runtimePlugins.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
 import type { createReadSessionRuntimeProfiles } from './sessionRuntimeSelectionLanding.js';
@@ -23,28 +24,26 @@ import type { createReadSessionRuntimeProfiles } from './sessionRuntimeSelection
 type PluginHost = ReturnType<typeof createRuntimePluginHost>;
 type ReadProfiles = ReturnType<typeof createReadSessionRuntimeProfiles>;
 
-/** The task prompt installed at session creation, with the same check before each send. */
 export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, readSessionRuntimeProfiles }: {
   maker: Pick<Maker, 'createSession' | 'getSession' | 'closeSession'>;
   ghostTaskSystemPrompt: PluginHost['ghostTaskSystemPrompt'];
   readSessionRuntimeProfiles: ReadProfiles;
 }) {
   const appliedTaskPrompts = new WeakMap<Awaited<ReturnType<typeof maker.createSession>>, string>();
-  // Task-selected static prompt fragments are supported only by the built-in engines.
   const readTaskPrompt = (sessionId: string, agentKind: EngineKind, agentDeviceId?: string | null) =>
     agentKind === 'acp'
       ? ''
       : ghostTaskSystemPrompt(sessionId, agentKind === 'claude-code' ? 'cc' : agentKind, !(agentKind === 'pi' && agentDeviceId));
-  const createSessionWithRuntimePlugins = (o: CreateOpts, signal?: AbortSignal) => {
-    if (o.id && maker.getSession(o.id)) return maker.createSession(o, signal);
+  const createSessionWithRuntimePlugins = (o: CreateOpts, signal?: AbortSignal, observer?: Parameters<Maker['createSession']>[2]) => {
+    if (o.id && maker.getSession(o.id)) return maker.createSession(o, signal, observer);
     const taskPrompt = o.id ? readTaskPrompt(o.id, o.agentKind, o.agentDeviceId) : '';
-    if (!taskPrompt) return maker.createSession(o, signal);
+    if (!taskPrompt) return maker.createSession(o, signal, observer);
     const runtimeOpts = { ...o,
       ...(o.agentKind === 'pi' ? { [TASK_SYSTEM_PROMPT]: taskPrompt } : {
         userPrompt: assembleSystemPromptSections(o.userPrompt?.trim() ?? '', [{ name: 'task', order: 0, text: taskPrompt }]),
       }),
     };
-    return maker.createSession(runtimeOpts, signal).then(session => {
+    return maker.createSession(runtimeOpts, signal, observer).then(session => {
       appliedTaskPrompts.set(session, taskPrompt);
       return session;
     });
@@ -72,7 +71,7 @@ export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, re
 
 export function createPrepareTaskRuntimePluginTurn({
   maker, runtimePluginControl, readSessionRuntimeProfiles, isPluginModelRouteAvailableNow, applyRoute, log,
-  readClaudeApiKey, hasClaudeNativeLogin = defaultHasClaudeNativeLogin,
+  readClaudeApiKey, hasClaudeNativeLogin = defaultHasClaudeNativeLogin, managedAcpRequestSupported,
 }: {
   maker: Pick<Maker, 'getSession'>;
   runtimePluginControl: ReturnType<typeof createRuntimePluginControl>;
@@ -82,17 +81,16 @@ export function createPrepareTaskRuntimePluginTurn({
   log: Pick<MakerSendTransactionDeps['log'], 'info'>;
   readClaudeApiKey?(): string | null;
   hasClaudeNativeLogin?(): boolean;
+  managedAcpRequestSupported?(sessionId: string): Promise<boolean>;
 }): NonNullable<MakerSendTransactionDeps['prepareRuntimeTurn']> {
   const taskRuntimePlugins = createTaskRuntimePlugins({
     control: runtimePluginControl, readSettings: readRuntimePluginSettings,
     hasCompanionPayloadPlugins,
     readCompanionPayloadTargets,
+    managedAcpRequestSupported,
     requestSupported: async (sessionId, selected) => {
       if (maker.getSession(sessionId)?.remoteHostId) return false;
       if (selected.agentKind !== 'cc') return true;
-      // Local Claude Code sessions without an explicit providerId (coerced to 'xd' in readRoute)
-      // fall back to native CLI OAuth (direct Anthropic, bypassing the loopback proxy) when no
-      // gateway key is configured and a native Claude login serves the model.
       const profiles = await readSessionRuntimeProfiles(sessionId);
       const active = profiles?.pendingMutation?.profile ?? profiles?.effective;
       if (active && !active.providerId) {
@@ -110,8 +108,9 @@ export function createPrepareTaskRuntimePluginTurn({
     },
     readRoute: async sessionId => {
       const profiles = await readSessionRuntimeProfiles(sessionId);
-      if (!profiles) throw new Error('Task runtime unavailable');
+      if (!profiles) return null;
       const route = profiles.pendingMutation?.profile ?? profiles.effective;
+      if (route.agentKind === 'acp') return null;
       return { agentKind: route.agentKind === 'claude-code' ? 'cc' : route.agentKind,
         model: route.model, providerId: route.providerId ?? 'xd',
         ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
@@ -120,6 +119,7 @@ export function createPrepareTaskRuntimePluginTurn({
     routeAvailable: route => isPluginModelRouteAvailableNow({ ...route, effort: route.effort ?? '', fastMode: route.fastMode ?? false }),
     applyRoute,
     changed: (sessionId, pluginId, phase) => log.info('runtime plugin changed model request', { sessionId, pluginId, phase }),
+    skipped: (sessionId, pluginId, reason) => log.info('runtime plugin skipped model request control', { sessionId, pluginId, reason }),
   });
   return (sessionId, message, signal, onPreparation) => {
     const prepared = taskRuntimePlugins.prepare(sessionId, message, signal, onPreparation);
@@ -132,7 +132,6 @@ export function createPrepareTaskRuntimePluginTurn({
   };
 }
 
-/** The callers are responsible for authorizing their own renderer and transport. */
 export function createRuntimePluginSettingsHandler<Owner, Caller = unknown>({
   maker, assertCaller, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, assertReviewSettingsUnlocked,
   resolveGhostControlPointPlugin, writeRuntimePluginSettings, broadcastSessionPatched,
@@ -168,7 +167,6 @@ export function createRuntimePluginSettingsHandler<Owner, Caller = unknown>({
   };
 }
 
-/** Local trusted-renderer entry for the companion's independent payload permission. */
 export function createCompanionPayloadPluginHandler<Owner, Caller>({
   assertCaller, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, resolveGhostControlPointPlugin, capturePluginTarget,
 }: {
@@ -178,46 +176,29 @@ export function createCompanionPayloadPluginHandler<Owner, Caller>({
   resolveGhostControlPointPlugin: PluginHost['resolveGhostControlPointPlugin'];
   capturePluginTarget(pluginId: string): string | null;
 }) {
-  return async (caller: Caller, botId: unknown, pluginId?: unknown, enabled?: unknown) => {
+  return async (caller: Caller, botId: unknown, pluginId?: unknown, enabled?: unknown, scope: unknown = 'main') => {
     assertCaller(caller);
     const owner = captureDataOwnerBroadcastScope();
+    const generation = ownerGeneration();
     const db = getCurrentDbClientSnapshot();
     const assertCurrent = () => {
-      if (!db || db !== getCurrentDbClientSnapshot() || db.userId !== activeDataOwnerId()
+      if (generation !== ownerGeneration() || !db || db !== getCurrentDbClientSnapshot() || db.userId !== activeDataOwnerId()
         || isOwnerBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(owner)) {
         throwIpcError('PRECONDITION_FAILED', 'Account changed');
       }
     };
-    assertCurrent();
-    if (typeof botId !== 'string' || !botId || botId.length > 256) {
-      throwIpcError('INVALID_PARAMS', 'Invalid companion id');
-    }
-    let change: { pluginId: string; enabled: boolean; target: string | null } | undefined;
-    if (pluginId !== undefined || enabled !== undefined) {
-      if (typeof pluginId !== 'string' || !pluginId || pluginId.length > 256 || typeof enabled !== 'boolean') {
-        throwIpcError('INVALID_PARAMS', 'Invalid plugin permission');
-      }
-      const target = capturePluginTarget(pluginId);
-      if (enabled && (!target || resolveGhostControlPointPlugin('will-model-request', pluginId) !== pluginId)) {
-        throwIpcError('INVALID_PARAMS', 'Expected an installed plugin instance id');
-      }
-      change = { pluginId, enabled, target };
-    }
-    const [bot] = await db!.client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
-      .where(and(eq(botProfiles.id, botId), ne(botProfiles.status, 'archived'))).limit(1);
-    assertCurrent();
-    if (!bot) throwIpcError('NOT_FOUND', 'Companion not found');
-    if (change) {
-      const { pluginId, enabled, target } = change;
-      await setCompanionPayloadPlugin(botId, pluginId, enabled, () => {
-        assertCurrent();
-        if (capturePluginTarget(pluginId) !== target) {
-          throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
-        }
-      });
-      assertCurrent();
-    }
-    return Object.keys(readCompanionPayloadGrants(botId));
+    return companionPayloadPlugins({
+      assertCurrent() { assertCaller(caller); assertCurrent(); },
+      botExists: async id => {
+        const [bot] = await db!.client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
+          .where(and(eq(botProfiles.id, id), ne(botProfiles.status, 'archived'))).limit(1);
+        return !!bot;
+      },
+      capturePluginTarget,
+      resolvePlugin: id => resolveGhostControlPointPlugin('will-model-request', id),
+      set: setCompanionPayloadPlugin,
+      read: readCompanionPayloadGrants,
+    }, botId, pluginId, enabled, scope);
   };
 }
 
@@ -235,8 +216,6 @@ export function createRuntimePluginInputHooks({
   broadcastGhostMessageRewritten: typeof import('../cindy-brain/index.js').broadcastGhostMessageRewritten;
 }): Required<Pick<AgentInputCoordinatorDeps, InputHooks>> {
   return {
-    // 意识拦截钩(订阅槽①):派发/落库前问已装钩子意识;fail-open 由
-    // screenGhostUserMessage 内部收敛,快路径(无钩子意识)零开销。
     screenUserMessage: (sessionId, agentFacingText, item) => {
       const session = getStableSessionForTurnBoundary(sessionId);
       const model = resolveGhostUserHookModel(

@@ -1,5 +1,3 @@
-// #14794, unit tier. Node child_process tests cannot model an Electron utility
-// process that exits before the final stdout chunk and never ends its stderr.
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { expect, it, vi } from 'vitest';

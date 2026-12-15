@@ -6,12 +6,6 @@ import { isBotGroupClientId } from '../../shared/botGroupChat.js';
 import { MAKER_PUSH } from './channels.js';
 import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
 
-/**
- * Steps of prepareSessionEvent (sessionEventPreparation.ts) that the Node Host runs as well
- * (apps/host/src/agent/turn-executor.mjs). Each block is moved verbatim; the desktop's preparation
- * calls it where the block was. A step that ends the preparation returns true.
- */
-
 export interface DismissedInteraction {
   kind: InteractionRequest['kind'];
   resolve: (decision: InteractionDecision) => void;
@@ -19,7 +13,6 @@ export interface DismissedInteraction {
   persistId?: string;
 }
 
-/** The pending card's default decision when it is closed without an answer (moved from register.ts). */
 export function defaultDecisionForPending(
   kind: InteractionRequest['kind'],
   reason: string,
@@ -28,18 +21,12 @@ export function defaultDecisionForPending(
     return { kind: 'ask_user_question', answers: {}, dismissed: true };
   }
   if (kind === 'plan_review') {
-    // dismissed: 系统性 deny(session_closed / session_aborted / 超时清理等),
-    // reason 是系统代码 —— Codex plan 修订循环据此不把它当用户反馈发修订 turn。
     return { kind: 'plan_review', behavior: 'deny', reason, dismissed: true };
   }
   return { kind, behavior: 'deny', reason } as InteractionDecision;
 }
 
-/** A post-terminal runtime recovery receipt, in the user's language; other events unchanged. */
 export function localizeRuntimeRecoveryEvent(event: AgentEvent, t: (key: string) => string): AgentEvent {
-  // Helper readiness is Host-authored, not vendor prose. Translate fixed codes
-  // before either error-banner delivery or the independent durable message;
-  // preserve the original event for other listeners and never rewrite model text.
   if (event.source === 'codex' && (event.type === 'error' || event.type === 'text' && event.standaloneText)) {
     const data = event.data as Record<string, unknown> | null;
     const text = data?.code === 'CINDY_EXPECTED_HELPER_UNAVAILABLE'
@@ -50,8 +37,6 @@ export function localizeRuntimeRecoveryEvent(event: AgentEvent, t: (key: string)
       event = { ...event, data: { ...data, ...(event.type === 'error' ? { message: text } : { text }) } };
     }
   }
-  // Post-terminal Host recovery bypasses the model. Localize before both
-  // persistence and renderer delivery, without mutating the internal receipt.
   if (event.runtimeRecovery && event.source === 'pi' && event.type === 'text') {
     event = {
       ...event,
@@ -93,7 +78,6 @@ export interface StandaloneTextEventDeps {
   } | null;
 }
 
-/** A standalone notice (a Pi extension's, for one) is its own history row, not a reply. */
 export function routeStandaloneTextEvent(
   deps: StandaloneTextEventDeps,
   session: Pick<Session, 'id'>,
@@ -106,14 +90,9 @@ export function routeStandaloneTextEvent(
 ): boolean {
   if (event.type === 'text' && event.standaloneText === true) {
     if (isQuietScheduledOutput(event) && !event.runtimeRecovery) return true;
-    // Deliver through the existing persisted-row channel only. Sending a text
-    // event as well would let older renderers adopt the notice as their active
-    // assistant stream and overwrite/misdate the next model reply.
     const redacted = deps.redactEventForRenderer(event);
     const text = (redacted.data as { text?: unknown } | null)?.text;
     const inputId = deps.agentInputCoordinatorHolder?.getActiveInputClientId(session.id, event.sessionTurnGeneration);
-    // Private-message visibility is still owned by the accepted input, even
-    // though the notice is independent of the model's reply/usage state.
     const inputProvenance = deps.agentInputCoordinatorHolder?.getAcceptedInputProvenance(session.id);
     const replyInputId = inputId && inputProvenance?.clientId === inputId && inputProvenance.autoResume
       ? inputProvenance.retrySourceClientId ?? inputId : inputId;
@@ -129,7 +108,6 @@ export function routeStandaloneTextEvent(
   return false;
 }
 
-/** The normalized data of a Claude Opus plan-mode terminal error, consuming its observation. */
 export function claudeOpusPlanTerminalErrorData(
   deps: { readonly log: { warn(...args: unknown[]): void } },
   session: Pick<Session, 'id' | 'remoteHostId' | 'agentKind' | 'model'>,
@@ -156,7 +134,6 @@ export function claudeOpusPlanTerminalErrorData(
   return null;
 }
 
-/** A card the runtime closed itself: its pending entry, decision and clients. */
 export function handleInteractionDismissedEvent(
   deps: InteractionDismissedDeps,
   session: Pick<Session, 'id'>,

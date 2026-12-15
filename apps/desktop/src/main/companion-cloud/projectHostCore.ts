@@ -1,7 +1,3 @@
-/**
- * Local side of a V2 teammate's project for cloud companions (project.ts): where its memories are,
- * its rules file, its automations in the scheduler, and the upgrade on arrival.
- */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -29,11 +25,6 @@ const RULES_FILE = 'AGENTS.md';
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
 
-/**
- * What the memory service holds for the teammate, first folder winning: the folder it writes to
- * now (a V2 teammate's project memory) and, until the one-time move into the project finished, the
- * place the store still copies records from on first use.
- */
 export async function teammateStoreMemoryDirs(ownerRoot: string, botId: string): Promise<string[]> {
   if (!await readTeammateProjectMode(botId)) return [botProfileMemoryDir(ownerRoot, botId)];
   const workspace = teammateWorkspace(ownerRoot, botId);
@@ -42,7 +33,6 @@ export async function teammateStoreMemoryDirs(ownerRoot: string, botId: string):
     : [unlinkedTeammateProjectMemoryDir(workspace), await legacyTeammateProjectMemoryDir(ownerRoot, workspace)];
 }
 
-/** Before a take-over replaces it: the project's memories, skills and rules (its other files stay as they are). */
 export async function backupTeammateProject(ownerRoot: string, botId: string, target: string): Promise<void> {
   if (!await readTeammateProjectMode(botId)) return;
   const workspace = teammateWorkspace(ownerRoot, botId);
@@ -105,12 +95,10 @@ export function createCompanionProjectIo(ports: {
       .catch((error: unknown) => { if (missing(error)) return null; throw error; }),
     writeCarryover: (workingDir, content) => writeAtomic(path.join(workingDir, BOT_V2_CARRYOVER_FILE), content),
     snapshot: async (workingDir, label) => {
-      // Not before the project's .gitignore keeps credentials out; the rules go into a later version.
       if (!await isTeammateProjectIgnoreReady(workingDir)) return;
       await createSnapshotDetailed(workingDir, { label, meta: { sessionId: 'bot-project', kind: 'manual' } });
     },
     automations: async (workingDir) => {
-      // No file is no automations; a file that cannot be read must not look like none.
       try { await fs.stat(path.join(workingDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)); } catch (error) {
         if (missing(error)) return [];
         throw error;

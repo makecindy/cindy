@@ -18,9 +18,7 @@ export interface GroupChatToolCallbackDeps {
     sessionId: string | undefined,
     operation: (assertCurrent: () => Promise<void>) => Promise<T>,
   ): Promise<T>;
-  /** Must verify live owner-action authority when a `botSessionLinks.role === 'group'` lane calls a group tool. */
   authorizeGroupLane?(sessionId: string, botId: string): Promise<GroupLaneGrant>;
-  /** Returns active owner-mode `sourceGroup` for `@Cindy` or Bot group turns when live. */
   readLiveGroupSource?(sessionId: string): MessageSourceGroup | undefined;
 }
 
@@ -107,7 +105,6 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
       deps.readLiveGroupSource?.(callerSessionId)?.groupId ??
       service.defaultGroupForSession(callerSessionId);
 
-    // If caller is an active Orca worker, also honor its lead session's group boundary and default group.
     if (db) {
       const [workerLead] = await db.drizzle
         .select({ leadSessionId: orcaTeams.leadSessionId })
@@ -235,9 +232,21 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         });
       }, asTeammate === true),
 
-    setReaction: ({ callerSessionId, ...rest }) =>
-      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite) =>
-        service.setReaction({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}), beforeWrite }),
-      ),
+    setReaction: ({ callerSessionId, asTeammate, ...rest }) =>
+      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId) => {
+        if (asTeammate && !callerBotId) {
+          return Promise.resolve({
+            ok: false,
+            errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
+            message: '当前会话不属于已启用的伙伴，无法使用 as_teammate=true 以伙伴身份操作表情。',
+          });
+        }
+        return service.setReaction({
+          ...rest,
+          ...(defaultGroupId ? { defaultGroupId } : {}),
+          ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
+          beforeWrite,
+        });
+      }, asTeammate === true),
   };
 }

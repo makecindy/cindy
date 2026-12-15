@@ -109,7 +109,6 @@ function memberRow(name: string): HTMLElement {
 }
 
 beforeEach(() => {
-  // React Router uses Node Request; jsdom's signal fails its Node 25 realm check.
   vi.stubGlobal('AbortController', nativeAbortController.constructor);
   vi.stubGlobal('AbortSignal', nativeAbortController.signal.constructor);
   mocks.groups = [group()];
@@ -133,17 +132,11 @@ afterEach(() => {
   }
 });
 
-// Unit regression: the reported inert group-settings scrim (DESIGN.md §4, Dialog & Modal).
-// Existing tests cover mutations, not dismissal through the real drawer and Radix events.
-// Minimal failure: open the drawer, then pointer-down/click its scrim; the dialog must disappear
-// and clear only settings queries, just like ×. Reopening must not restore the old subpage.
-// Standalone run: 10.69s (7.45s importing real drawer dependencies, 0.79s executing all 9 tests).
 it.each(['scrim', 'close button'] as const)('closes from the %s and clears settings routes', async (target) => {
   const router = createMemoryRouter([{ path: '*', element: <BotGroupSettingsDrawer /> }], {
     initialEntries: ['/bots/groups/g1?groupSettings=1&groupSettingsPage=manage&groupMask=1&keep=1'],
   });
   render(<RouterProvider router={router} />);
-  // Radix installs the document pointer listener on the next task.
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   const dialog = screen.getByRole('dialog');
   fireEvent.pointerDown(dialog, { pointerType: 'mouse', button: 0 });
@@ -177,7 +170,6 @@ it('keeps IME Escape in the drawer and closes on ordinary Escape', () => {
 
 it('keeps the drawer out of the window drag region so its close button stays clickable', () => {
   renderDrawer();
-  // Portaled after the page's title-bar drag strip, so this no-drag wins under the close button.
   const dialog = screen.getByRole('dialog');
   expect((dialog.style as CSSStyleDeclaration & { WebkitAppRegion?: string }).WebkitAppRegion).toBe('no-drag');
 });

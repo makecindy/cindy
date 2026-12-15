@@ -10,8 +10,6 @@ import type {
   VoiceConversationSelection,
 } from '../../../src/shared/voiceConversation';
 
-// The UI harness's custom origin lacks secure-context randomUUID. IDs below are
-// fixture-only correlation tokens; the real app keeps its native crypto API.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -55,6 +53,7 @@ mountPage({
     };
     if (ctx.data.noPreference) preference.selection = null;
     return {
+      ...(ctx.data.uiSize ? { appearanceSettings: { getSync: () => ({ uiSize: ctx.data.uiSize }) } } : {}),
       onAuthStateChange: () => () => {},
       voiceInput: { onPowerStateChange: () => () => {} },
       maker: { refreshBuiltinProviderModels: async () => {} },
@@ -173,7 +172,6 @@ mountPage({
           ctx.data.saveCount = Number(ctx.data.saveCount) + 1;
           return preference;
         },
-        // Controlled synthesis boundary: never contacts a provider or emits audio.
         stopPreview: async (id: string) => {
           stops.push(id);
           pending.get(id)?.();

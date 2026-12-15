@@ -1,25 +1,12 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：compactAcpSessionNatively（register.ts compactAcpSessionFromHost 在交接重建前
- *   调用，界面压缩入口、任务里的 `/compact` 与 Agent 的 control_session 共用）。断言何时在原生会话里压缩
- *   （返回结果，不走交接、不关会话）、何时返回 null 交回原有交接重建，以及错误语义。
- * - Bug／规则依据：2026-11-30 群反馈，Antigravity 任务一键压缩关掉原生会话、换成交接摘要，丢上下文与缓存；
- *   docs/plans/acp-plugin-bridge.md「插件引擎原生压缩（2026-11-30）」。
- * - 现有覆盖缺口：插件引擎压缩此前只有交接重建一条路，没有任何测试经过宿主分流。
- * - 最小失败输入：本机、空闲、有原生会话、引擎上报了 `/compact` 的插件引擎任务（改前必走交接重建）。
- * - tier：unit（依赖注入的内存假会话，无 Electron、无数据库、无真实等待）。
- * - 实测耗时：pnpm --dir apps/desktop exec vitest run src/main/maker-ipc/__tests__/acpNativeCompaction.test.ts 约 1 秒。
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { ManualCompactResult } from '@cindy/maker-core';
 import {
-  compactAcpSessionNatively,
+  compactAcpSessionNatively, NativeSessionUnrecoverableError,
   type AcpCompactableSession,
   type AcpCompactionRow,
 } from '../acpNativeCompaction';
 
 function notSupported(): Error {
-  // Same name and capability as maker-core's NotSupportedError, thrown before anything is sent.
   return Object.assign(new Error("Capability 'manualCompact' not supported"), { name: 'NotSupportedError', capability: 'manualCompact' });
 }
 
@@ -30,6 +17,7 @@ function harness(options: {
   pendingHandoff?: boolean;
   compact?: (instructions?: string) => Promise<ManualCompactResult>;
   restoreFails?: boolean;
+  restorePolicy?: 'host';
 } = {}) {
   const row: AcpCompactionRow | undefined = options.row === null ? undefined : {
     status: 'active', remoteHostId: null, agentDeviceId: null, sdkSessionId: 'native-1', contextTokens: 200_000, ...options.row,
@@ -52,6 +40,7 @@ function harness(options: {
   };
   const log = { info: vi.fn(), warn: vi.fn() };
   const run = (instructions?: string) => compactAcpSessionNatively('task-1', instructions, hooks, {
+    restorePolicy: options.restorePolicy,
     readRow: async () => row,
     getLive: () => live,
     hasPendingHandoff: async () => options.pendingHandoff === true,
@@ -63,12 +52,40 @@ function harness(options: {
 }
 
 describe('plugin engine manual compaction in its own session', () => {
+  it('Host keeps a route admission failure on cold restore', async () => {
+    const h = harness({ live: false, restorePolicy: 'host' });
+    const error = Object.assign(new Error('engine route is unavailable'), { code: 'PRECONDITION_FAILED' });
+    h.restore.mockRejectedValueOnce(error);
+    await expect(h.run()).rejects.toBe(error);
+    expect(h.release).toHaveBeenCalledOnce();
+    expect(h.compactSession).not.toHaveBeenCalled();
+  });
+
+  it('Host restores only the captured native id or propagates the original failure', async () => {
+    const h = harness({ live: false, restorePolicy: 'host' });
+    const { AcpResumeUnavailableError } = await import('@cindy/maker-core');
+    for (const error of [
+      new NativeSessionUnrecoverableError('another-id'),
+      new Error('The native session cannot be recovered'),
+      Object.assign(new Error('local task missing'), { code: 'NOT_FOUND' }),
+      Object.assign(new Error('provider offline'), { code: 'PRECONDITION_FAILED' }),
+      new AcpResumeUnavailableError('native-1', 'unsupported'),
+      new AcpResumeUnavailableError('native-1', 'failed', new Error('transport lost')),
+    ]) {
+      h.restore.mockRejectedValueOnce(error);
+      await expect(h.run()).rejects.toBe(error);
+    }
+    h.restore.mockRejectedValueOnce(new NativeSessionUnrecoverableError('native-1'));
+    await expect(h.run()).resolves.toBeNull();
+    await expect(h.run()).resolves.toMatchObject({ result: { tokensBefore: 120_000 } });
+    expect(h.release).toHaveBeenCalledTimes(8);
+  });
+
   it('compacts a live task natively, guarded like the built-in engines, and keeps the session', async () => {
     const h = harness();
     await expect(h.run()).resolves.toEqual({ result: { tokensBefore: 120_000 } });
     expect(h.compactSession).toHaveBeenCalledWith(undefined, h.hooks.beforeDelivery);
     expect(h.order).toEqual(['beforeMutation', 'beforeDelivery']);
-    // release only closes a runtime restored for this action; the live one is left running.
     expect(h.release).toHaveBeenCalledTimes(1);
   });
 
@@ -86,7 +103,6 @@ describe('plugin engine manual compaction in its own session', () => {
     { name: 'the native session cannot be restored', options: { live: false, restoreFails: true }, restored: true },
     { name: 'a handoff waits for the next send', options: { pendingHandoff: true }, restored: false },
     { name: 'there is no native session yet', options: { live: false, row: { sdkSessionId: null } }, restored: false },
-    // Their errors stay those of the handoff path (NOT_FOUND, PRECONDITION_FAILED, UNSUPPORTED_CAPABILITY).
     { name: 'the task is gone', options: { row: null }, restored: false },
     { name: 'the task is archived', options: { row: { status: 'archived' } }, restored: false },
     { name: 'a turn is running', options: { running: true }, restored: false },
@@ -96,7 +112,6 @@ describe('plugin engine manual compaction in its own session', () => {
     const h = harness(options as Parameters<typeof harness>[0]);
     await expect(h.run()).resolves.toBeNull();
     expect(h.restore).toHaveBeenCalledTimes(restored ? 1 : 0);
-    // Anything restored to look is closed again before the handoff path runs.
     expect(h.release).toHaveBeenCalledTimes(restored ? 1 : 0);
   });
 

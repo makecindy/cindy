@@ -79,7 +79,6 @@ describe('installation continuation', () => {
     expect(readyPendingPluginSuggestion(nonce, 'a', 'test')).toBe(nonce);
     const ready = getPendingPluginSuggestion()!;
     expect(pendingPluginSuggestionReturnPath(ready)).toBe('/cc-agent/s1');
-    // The draft target cannot take a request that belongs to a task composer.
     expect(takePendingPluginSuggestion(nonce, 'a', 'local')).toBeNull();
   });
   it('hands a palette Skill request back only to the same owner and task', () => {

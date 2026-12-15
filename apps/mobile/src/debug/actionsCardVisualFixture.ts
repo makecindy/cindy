@@ -1,12 +1,6 @@
 import { REMOTE_RESOURCE_GET_CHANNEL } from "@cindy/device-link";
 import { UI_MOCK_ACTIONS_CARD_IDS } from "@cindy/maker-shared/ui-mock";
 
-/**
- * Card resources for the shared "Actions 进度卡各状态" mock task: what a desktop host sends a phone
- * that reads `plugin-card-structured` for the GitHub plugin's Actions card (running with a job's steps
- * open, settings open, a failed job, waiting on an environment approval). Generated from the plugin's
- * HTML through the desktop sanitizer and projection, so the phone draws real data.
- */
 const BLOCKS: Record<keyof typeof UI_MOCK_ACTIONS_CARD_IDS, unknown[]> = {
   "running": [
     {

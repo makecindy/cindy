@@ -118,7 +118,6 @@ describeOnLinuxFileSystem('install path helpers', () => {
 });
 
 describe('official asset descriptors', () => {
-  // arch 显式传入而非依赖宿主:同一套断言要在 x64 与 aarch64 构建机上都成立。
   it.each([
     ['x64', 'linux-x64'],
     ['arm64', 'linux-arm64'],
@@ -146,9 +145,6 @@ describe('official asset descriptors', () => {
     );
   });
 
-  // 跨架构混淆是这条链路最危险的失败模式:pin 里只有另一个 arch 的资产时必须
-  // 抛错,绝不能退回宿主跑不了的二进制(下载会因 SHA 命中而"成功",故障要到
-  // 执行时才暴露)。
   it('refuses a pin that only carries the other architecture', () => {
     const sha256 = 'c'.repeat(64);
     const x64Pin = {
@@ -164,7 +160,6 @@ describe('official asset descriptors', () => {
     );
   });
 
-  // 未知 arch 走 fail closed:URL 拼出来必然与 pin 不等,不做兜底猜测。
   it('rejects an unsupported architecture instead of guessing', () => {
     const sha256 = 'd'.repeat(64);
     expect(() => pinnedOfficialAssetDescriptor('codex', SAMPLE_ASSET_VERSION, {
@@ -209,7 +204,6 @@ describeOnLinuxFileSystem('extractCodexBinaryFromTarGz', () => {
     expect(fs.readFileSync(destinationPath, 'utf8')).toBe('codex-arm64-binary');
   });
 
-  // 名字不匹配时必须留空:抽错架构的二进制比抽不到更糟。
   it('refuses an archive whose binary belongs to another architecture', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-tar-mismatch-'));
     tempDirs.push(dir);

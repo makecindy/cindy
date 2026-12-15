@@ -1,83 +1,64 @@
-/**
- * git-review IPC handlers.
- *
- * M1 exposes read-only status/diff data. Future write operations must enter
- * gitRepoWriteQueue before mutating index/HEAD/refs.
- */
+import { createReviewWriteCommands, parseCommitPayload, parsePushPayload, parseTargets, rethrowReviewIpcError } from './reviewWriteCommandsCore.js';
+import { ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 
-import { promises as fs } from 'node:fs';
-
-import { ipcMain, shell } from 'electron';
-
-import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
-import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue.js';
-import { commitStagedChanges, GitReviewCommitError } from './commitOps.js';
+import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { readDiffs } from './diffReader.js';
-import { RepoContainedPathError, resolveRepoContainedRealPath } from './fsPathGuard.js';
-import { GitReviewPushError, pushBranch } from './pushOps.js';
 import {
-  buildDirtySummary,
-  defaultGitReviewDeps,
-  panelReadDeps,
   parseBranchDiffPayload,
   parseCommitDiffPayload,
   parseCommitsPayload,
   parseFileDiffPayload,
+  parseHunkPayload,
   parseImagePreviewPayload,
   parseMarkdownPreviewPayload,
   parseOpenFilePayload,
-  parsePreviewDiffPayload,
   parseReviewDataPayload,
   parseSessionId,
-  readDiffOptions,
-  readOptionalSafeGitPath,
-  readReviewBranchDiff,
-  readReviewCommitDiff,
-  readReviewCommits,
-  readReviewData,
-  readReviewFileDiff,
-  readReviewImagePreview,
-  readReviewMarkdownPreview,
-  readReviewSummary,
-  requireSafeGitPath,
+  readReviewBranchDiff as readReviewBranchDiffWith,
+  readReviewCommitDiff as readReviewCommitDiffWith,
+  readReviewCommits as readReviewCommitsWith,
+  readReviewData as readReviewDataWith,
+  readReviewFileDiff as readReviewFileDiffWith,
+  readReviewImagePreview as readReviewImagePreviewWith,
+  readReviewMarkdownPreview as readReviewMarkdownPreviewWith,
+  readReviewSummary as readReviewSummaryWith,
+  resolveReviewOpenTarget,
 } from './readCore.js';
 import { resolveReviewScope } from './scopeResolver.js';
-import { withSessionReviewExecution } from './sshReviewBackend.js';
+import { createSshPreviewReaderDeps, withSessionReviewExecution } from './sshReviewBackend.js';
+import { readSvnStatus, readSvnDiffs } from './svnReader.js';
 import { readStatus } from './statusReader.js';
-import { applyFileBatch, applyHunkSelection, GitReviewStageError } from './stageOps.js';
 import type {
-  FileDiff,
   GitReviewDeps,
-  ReviewCommitResult,
+  ReviewCommitDiffData,
+  ReviewCommitListData,
+  ReviewBranchDiffData,
+  ReviewData,
   ReviewDiffReadOptions,
-  ReviewFileTarget,
-  ReviewPushConfirmForce,
-  ReviewPushResult,
-  ReviewStageAction,
-  ReviewStageOperationResult,
+  ReviewDirtySummary,
+  ReviewFileDiffData,
+  ReviewFileDiffRequest,
+  ReviewImagePreviewData,
+  ReviewImagePreviewRequest,
+  ReviewMarkdownPreviewData,
+  ReviewMarkdownPreviewRequest,
 } from './types.js';
 
 export {
   buildDirtySummary,
-  panelReadDeps,
   parseBranchDiffPayload,
   parseCommitDiffPayload,
   parseCommitsPayload,
   parseFileDiffPayload,
+  parseHunkPayload,
   parseImagePreviewPayload,
   parseMarkdownPreviewPayload,
   parseOpenFilePayload,
   parseReviewDataPayload,
   parseSessionId,
-  readReviewBranchDiff,
-  readReviewCommitDiff,
-  readReviewCommits,
-  readReviewData,
-  readReviewFileDiff,
-  readReviewImagePreview,
-  readReviewMarkdownPreview,
-  readReviewSummary,
-};
+  parseTarget,
+} from './readCore.js';
 
 export const GIT_REVIEW_INVOKE = {
   GET: 'git-review:get',
@@ -102,7 +83,102 @@ export const GIT_REVIEW_INVOKE = {
   PUSH: 'git-review:push',
 } as const;
 
-type GitReviewIpcOptions = Pick<GitReviewDeps, 'isSessionRunning'>;
+const defaultGitReviewDeps: GitReviewDeps = {
+  resolveScope: resolveReviewScope,
+  readStatus,
+  readDiffs,
+};
+
+export const panelReadDeps: GitReviewDeps = {
+  resolveScope: id => resolveReviewScope(id, undefined, 'git-and-svn'),
+  readStatus: scope => scope.vcs === 'svn' ? readSvnStatus(scope) : readStatus(scope),
+  readDiffs: (scope, status, options) => scope.vcs === 'svn'
+    ? readSvnDiffs(scope, status, options) : readDiffs(scope, status, options),
+};
+
+type GitReviewIpcOptions = Pick<GitReviewDeps, 'isSessionRunning'> & {
+  hostClientMode?: boolean;
+  hostOpenFile?: (event: IpcMainInvokeEvent, payload: unknown) => Promise<void>;
+  openFilePath?: (filePath: string) => Promise<string>;
+};
+
+export const GIT_REVIEW_HOST_CLIENT_UNSUPPORTED = [
+  GIT_REVIEW_INVOKE.STAGE_FILE,
+  GIT_REVIEW_INVOKE.UNSTAGE_FILE,
+  GIT_REVIEW_INVOKE.DISCARD_FILE,
+  GIT_REVIEW_INVOKE.STAGE_HUNK,
+  GIT_REVIEW_INVOKE.UNSTAGE_HUNK,
+  GIT_REVIEW_INVOKE.DISCARD_HUNK,
+  GIT_REVIEW_INVOKE.STAGE_ALL,
+  GIT_REVIEW_INVOKE.UNSTAGE_ALL,
+  GIT_REVIEW_INVOKE.DISCARD_ALL,
+  GIT_REVIEW_INVOKE.COMMIT,
+  GIT_REVIEW_INVOKE.PUSH,
+] as const;
+
+function isGitReviewDeps(value: unknown): value is GitReviewDeps {
+  return Boolean(value) &&
+    typeof value === 'object' &&
+    typeof (value as GitReviewDeps).resolveScope === 'function' &&
+    typeof (value as GitReviewDeps).readStatus === 'function' &&
+    typeof (value as GitReviewDeps).readDiffs === 'function';
+}
+
+function isResolveScopeDeps(value: unknown): value is Pick<GitReviewDeps, 'resolveScope'> {
+  return Boolean(value) &&
+    typeof value === 'object' &&
+    typeof (value as Pick<GitReviewDeps, 'resolveScope'>).resolveScope === 'function';
+}
+
+export async function readReviewData(
+  sessionId: string,
+  optionsOrDeps: ReviewDiffReadOptions | GitReviewDeps = {},
+  maybeDeps?: GitReviewDeps,
+): Promise<ReviewData> {
+  const deps = isGitReviewDeps(optionsOrDeps) ? optionsOrDeps : maybeDeps ?? defaultGitReviewDeps;
+  const options = isGitReviewDeps(optionsOrDeps) ? {} : optionsOrDeps;
+  return readReviewDataWith(sessionId, options, deps);
+}
+
+export async function readReviewSummary(sessionId: string, deps: Pick<GitReviewDeps, 'resolveScope' | 'readStatus'> = panelReadDeps): Promise<ReviewDirtySummary> {
+  return readReviewSummaryWith(sessionId, deps);
+}
+
+export async function readReviewCommits(sessionId: string, baseRef: string | null, deps: Pick<GitReviewDeps, 'resolveScope'> = {
+  resolveScope: resolveReviewScope,
+}): Promise<ReviewCommitListData> {
+  return readReviewCommitsWith(sessionId, baseRef, deps);
+}
+
+export async function readReviewCommitDiff(
+  sessionId: string,
+  oid: string,
+  optionsOrDeps: ReviewDiffReadOptions | Pick<GitReviewDeps, 'resolveScope'> = {},
+  maybeDeps?: Pick<GitReviewDeps, 'resolveScope'>,
+): Promise<ReviewCommitDiffData> {
+  const deps = isResolveScopeDeps(optionsOrDeps) ? optionsOrDeps : maybeDeps ?? { resolveScope: resolveReviewScope };
+  const options = isResolveScopeDeps(optionsOrDeps) ? {} : optionsOrDeps;
+  return readReviewCommitDiffWith(sessionId, oid, options, deps);
+}
+
+export async function readReviewBranchDiff(
+  sessionId: string,
+  baseRef: string | null,
+  optionsOrDeps: ReviewDiffReadOptions | Pick<GitReviewDeps, 'resolveScope'> = {},
+  maybeDeps?: Pick<GitReviewDeps, 'resolveScope'>,
+): Promise<ReviewBranchDiffData> {
+  const deps = isResolveScopeDeps(optionsOrDeps) ? optionsOrDeps : maybeDeps ?? { resolveScope: resolveReviewScope };
+  const options = isResolveScopeDeps(optionsOrDeps) ? {} : optionsOrDeps;
+  return readReviewBranchDiffWith(sessionId, baseRef, options, deps);
+}
+
+export async function readReviewFileDiff(
+  sessionId: string,
+  request: ReviewFileDiffRequest,
+  deps: GitReviewDeps = panelReadDeps,
+): Promise<ReviewFileDiffData> {
+  return readReviewFileDiffWith(sessionId, request, deps);
+}
 
 export async function openReviewFile(
   sessionId: string,
@@ -110,256 +186,35 @@ export async function openReviewFile(
   deps: Pick<GitReviewDeps, 'resolveScope'> = { resolveScope: resolveReviewScope },
   openPath: (filePath: string) => Promise<string> = shell.openPath,
 ): Promise<void> {
-  const scope = await deps.resolveScope(sessionId);
-  if (scope.disabledReason || !scope.repoRoot) {
-    throwIpcError('PRECONDITION_FAILED', 'No git repository is available for this session');
-  }
-  if (scope.source === 'remote') {
-    throwIpcError('PRECONDITION_FAILED', 'Opening files is unavailable for SSH workspace review');
-  }
-  let targetReal: string;
-  try {
-    targetReal = (await resolveRepoContainedRealPath(scope.repoRoot, gitPath)).targetReal;
-  } catch (err) {
-    if (err instanceof RepoContainedPathError) throwIpcError('PRECONDITION_FAILED', err.message);
-    throw err;
-  }
-  const stat = await fs.stat(targetReal);
-  if (!stat.isFile()) {
-    throwIpcError('PRECONDITION_FAILED', 'Path is not a file');
-  }
+  const targetReal = await resolveReviewOpenTarget(sessionId, gitPath, deps);
   const errMsg = await openPath(targetReal);
   if (errMsg) throwIpcError('INTERNAL', errMsg);
 }
 
-async function runQueuedWrite<T>(
+export async function readReviewImagePreview(
   sessionId: string,
-  deps: GitReviewDeps,
-  task: () => Promise<T>,
-): Promise<T> {
-  await assertSessionWriteAllowed(sessionId, deps);
-  const scope = await deps.resolveScope(sessionId);
-  if (scope.disabledReason || !scope.repoRoot) {
-    throwIpcError('PRECONDITION_FAILED', scope.disabledMessage ?? 'git review is unavailable');
-  }
-  if (scope.source === 'remote') {
-    throwIpcError('PRECONDITION_FAILED', 'SSH workspace review is view-only');
-  }
-  return enqueueGitRepoWrite(scope.repoRoot, async () => {
-    await assertSessionWriteAllowed(sessionId, deps);
-    return task();
+  request: ReviewImagePreviewRequest,
+  deps: Pick<GitReviewDeps, 'resolveScope'> = { resolveScope: resolveReviewScope },
+): Promise<ReviewImagePreviewData> {
+  return readReviewImagePreviewWith(sessionId, request, {
+    resolveScope: deps.resolveScope,
+    createRemotePreviewDeps: createSshPreviewReaderDeps,
   });
 }
 
-async function assertSessionWriteAllowed(sessionId: string, deps: GitReviewDeps): Promise<void> {
-  if (await deps.isSessionRunning?.(sessionId)) {
-    throwIpcError('SESSION_RUNNING', 'agent is running; git write operations are temporarily unavailable');
-  }
-}
-
-function mapWriteError(err: unknown): never {
-  if (err instanceof GitReviewStageError || err instanceof GitReviewCommitError || err instanceof GitReviewPushError) {
-    const message = messageWithDetails(err.message, err.stderr);
-    if (err instanceof GitReviewStageError && err.kind === 'stale') {
-      throwIpcError('STALE_DIFF', message);
-    }
-    if (err instanceof GitReviewPushError && err.kind === 'lease-expired') {
-      throwIpcError('PUSH_LEASE_EXPIRED', message);
-    }
-    if (err instanceof GitReviewPushError && err.kind === 'no-remote') {
-      throwIpcError('PUSH_NO_REMOTE', message);
-    }
-    throwIpcError('PRECONDITION_FAILED', message);
-  }
-  if (isForwardableReviewIpcError(err)) throw err;
-  throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
-}
-
-function isForwardableReviewIpcError(err: unknown): err is Error {
-  return err instanceof Error && /\[(INVALID_PARAMS|PRECONDITION_FAILED|STALE_DIFF|PUSH_LEASE_EXPIRED|PUSH_NO_REMOTE|SESSION_RUNNING|SSH_[A-Z_]+)\]/.test(err.message);
-}
-
-function rethrowReviewIpcError(err: unknown): never {
-  if (isForwardableReviewIpcError(err)) throw err;
-  throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
-}
-
-function messageWithDetails(message: string, stderr?: string): string {
-  const detail = stderr?.trim();
-  if (!detail) return message;
-  const trimmedMessage = message.trim();
-  if (trimmedMessage.includes(detail) || detail.includes(trimmedMessage)) return message;
-  return `${message}\n${detail}`;
-}
-
-export async function runReviewFileStageOperation(
+export async function readReviewMarkdownPreview(
   sessionId: string,
-  action: ReviewStageAction,
-  targets: ReviewFileTarget[],
-  deps: GitReviewDeps = { resolveScope: resolveReviewScope, readStatus, readDiffs },
-): Promise<ReviewStageOperationResult> {
-  if (targets.length === 0) throwIpcError('INVALID_PARAMS', 'targets are required');
-  try {
-    return await runQueuedWrite(sessionId, deps, async () => {
-      const scope = await deps.resolveScope(sessionId);
-      const status = await deps.readStatus(scope);
-      const operation = await applyFileBatch(status.scope, status, action, targets);
-      const data = await readReviewData(sessionId, deps);
-      return { data, operation };
-    });
-  } catch (err) {
-    mapWriteError(err);
-  }
+  request: ReviewMarkdownPreviewRequest,
+  deps: Pick<GitReviewDeps, 'resolveScope'> = { resolveScope: resolveReviewScope },
+): Promise<ReviewMarkdownPreviewData> {
+  return readReviewMarkdownPreviewWith(sessionId, request, {
+    resolveScope: deps.resolveScope,
+    createRemotePreviewDeps: createSshPreviewReaderDeps,
+  });
 }
 
-export async function runReviewHunkStageOperation(
-  sessionId: string,
-  action: ReviewStageAction,
-  diff: FileDiff,
-  hunkIndex: number,
-  options: ReviewDiffReadOptions = {},
-  deps: GitReviewDeps = { resolveScope: resolveReviewScope, readStatus, readDiffs },
-): Promise<ReviewStageOperationResult> {
-  try {
-    return await runQueuedWrite(sessionId, deps, async () => {
-      const scope = await deps.resolveScope(sessionId);
-      const status = await deps.readStatus(scope);
-      const hunk = diff.hunks.find((item) => item.index === hunkIndex);
-      if (!hunk) throwIpcError('INVALID_PARAMS', 'hunk not found');
-      await applyHunkSelection(status.scope, status, action, diff, {
-        lines: [{ hunkIndex, lineIndices: hunk.selectableLines }],
-      }, options);
-      const data = await readReviewData(sessionId, deps);
-      return {
-        data,
-        operation: {
-          action,
-          succeeded: [diff.path],
-          failed: [],
-          partial: false,
-        },
-      };
-    });
-  } catch (err) {
-    mapWriteError(err);
-  }
-}
-
-export async function runReviewCommit(
-  sessionId: string,
-  message: string,
-  includeUnstaged = false,
-  deps: GitReviewDeps = { resolveScope: resolveReviewScope, readStatus, readDiffs },
-): Promise<ReviewCommitResult> {
-  try {
-    return await runQueuedWrite(sessionId, deps, async () => {
-      const scope = await deps.resolveScope(sessionId);
-      const status = await deps.readStatus(scope);
-      const commit = await commitStagedChanges(status.scope, status, message, { includeUnstaged });
-      const data = await readReviewData(sessionId, deps);
-      return { data, ...commit };
-    });
-  } catch (err) {
-    mapWriteError(err);
-  }
-}
-
-export async function runReviewPush(
-  sessionId: string,
-  confirmForce?: ReviewPushConfirmForce,
-  deps: GitReviewDeps = { resolveScope: resolveReviewScope, readStatus, readDiffs },
-  options?: { syncBeforePush?: boolean },
-): Promise<ReviewPushResult> {
-  try {
-    return await runQueuedWrite(sessionId, deps, async () => {
-      const scope = await deps.resolveScope(sessionId);
-      const status = await deps.readStatus(scope);
-      const push = await pushBranch(status.scope, status, confirmForce, options);
-      const data = await readReviewData(sessionId, deps);
-      if (push.kind === 'needs-force') {
-        return { data, ...push };
-      }
-      return { data, ...push, aheadBehind: data.scope.aheadBehind };
-    });
-  } catch (err) {
-    mapWriteError(err);
-  }
-}
-
-function parseWritableDiffPayload(value: unknown): FileDiff {
-  const diff = parsePreviewDiffPayload(value);
-  if (diff.source !== 'staged' && diff.source !== 'unstaged') {
-    throwIpcError('INVALID_PARAMS', 'diff.source must be staged or unstaged');
-  }
-  return diff;
-}
-
-export function parseTarget(value: unknown): ReviewFileTarget {
-  const obj = requireObject(value, 'target');
-  const source = obj.source === 'staged' || obj.source === 'unstaged'
-    ? obj.source
-    : throwIpcError('INVALID_PARAMS', 'target.source must be staged or unstaged');
-  return {
-    path: requireSafeGitPath(obj.path, 'target.path'),
-    oldPath: readOptionalSafeGitPath(obj.oldPath, 'target.oldPath'),
-    source,
-  };
-}
-
-function parseTargets(payload: unknown): { sessionId: string; targets: ReviewFileTarget[] } {
-  const obj = requireObject(payload);
-  const rawTargets = obj.targets;
-  if (!Array.isArray(rawTargets)) throwIpcError('INVALID_PARAMS', 'targets must be an array');
-  return {
-    sessionId: requireString(obj.sessionId, 'sessionId'),
-    targets: rawTargets.map(parseTarget),
-  };
-}
-
-export function parseHunkPayload(payload: unknown): { sessionId: string; diff: FileDiff; hunkIndex: number; options: ReviewDiffReadOptions } {
-  const obj = requireObject(payload);
-  const diff = parseWritableDiffPayload(obj.diff);
-  if (typeof obj.hunkIndex !== 'number' || !Number.isInteger(obj.hunkIndex) || obj.hunkIndex < 0) {
-    throwIpcError('INVALID_PARAMS', 'hunkIndex must be a non-negative integer');
-  }
-  return {
-    sessionId: requireString(obj.sessionId, 'sessionId'),
-    diff,
-    hunkIndex: obj.hunkIndex,
-    options: readDiffOptions(obj),
-  };
-}
-
-function parseCommitPayload(payload: unknown): { sessionId: string; message: string; includeUnstaged: boolean } {
-  const obj = requireObject(payload);
-  return {
-    sessionId: requireString(obj.sessionId, 'sessionId'),
-    message: requireString(obj.message, 'message'),
-    includeUnstaged: obj.includeUnstaged === true,
-  };
-}
-
-function parsePushPayload(payload: unknown): {
-  sessionId: string;
-  confirmForce?: ReviewPushConfirmForce;
-  syncBeforePush?: boolean;
-} {
-  const obj = requireObject(payload);
-  let confirmForce: ReviewPushConfirmForce | undefined;
-  if (obj.confirmForce !== undefined) {
-    const rawConfirm = requireObject(obj.confirmForce, 'confirmForce');
-    confirmForce = {
-      remoteRef: requireString(rawConfirm.remoteRef, 'confirmForce.remoteRef'),
-      expectedOid: requireString(rawConfirm.expectedOid, 'confirmForce.expectedOid'),
-    };
-  }
-  const syncBeforePush = obj.syncBeforePush === true ? true : undefined;
-  return {
-    sessionId: requireString(obj.sessionId, 'sessionId'),
-    confirmForce,
-    syncBeforePush,
-  };
-}
+export const { runReviewFileStageOperation, runReviewHunkStageOperation, runReviewCommit, runReviewPush } =
+  createReviewWriteCommands(defaultGitReviewDeps);
 
 export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
   const writeDeps: GitReviewDeps = {
@@ -439,10 +294,28 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
     }
   });
 
+  if (options.hostClientMode) {
+    const hostOpenFile = options.hostOpenFile;
+    ipcMain.handle(GIT_REVIEW_INVOKE.OPEN_FILE, (event, payload: unknown) => {
+      if (hostOpenFile) return hostOpenFile(event, payload);
+      assertTrustedAppRendererEvent(event);
+      throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${GIT_REVIEW_INVOKE.OPEN_FILE} is not supported in host client mode`);
+    });
+    for (const channel of GIT_REVIEW_HOST_CLIENT_UNSUPPORTED) {
+      ipcMain.handle(channel, (event) => {
+        assertTrustedAppRendererEvent(event);
+        throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${channel} is not supported in host client mode`);
+      });
+    }
+    return;
+  }
+
   ipcMain.handle(GIT_REVIEW_INVOKE.OPEN_FILE, async (_event, payload: unknown) => {
     try {
       const { sessionId, path: gitPath } = parseOpenFilePayload(payload);
-      await withSessionReviewExecution(sessionId, () => openReviewFile(sessionId, gitPath));
+      await withSessionReviewExecution(sessionId, () =>
+        openReviewFile(sessionId, gitPath, undefined, options.openFilePath),
+      );
     } catch (err) {
       rethrowReviewIpcError(err);
     }

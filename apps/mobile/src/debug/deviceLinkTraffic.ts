@@ -1,17 +1,3 @@
-/**
- * Dev-only device-link traffic meter.
- *
- * Counts how many requests / pushes each channel produced and roughly how many UTF-8 bytes they
- * carried, so sync changes can be measured on a simulator instead of estimated. It only keeps
- * per-channel counters in memory: no channel arguments, payload content, device ids or session
- * ids are stored, and nothing is written to the diagnostic log files or upload pipeline.
- *
- * Production builds never enable it, so every record call is a single boolean check there.
- * Payload sizes are re-serialized JSON lengths (after the transport decoded them), which tracks
- * the wire size closely; `wire` is the raw WebSocket text frame total including envelopes,
- * chunk headers and transport ACKs.
- */
-
 interface ChannelTraffic {
   invokes: number;
   requestBytes: number;
@@ -35,7 +21,6 @@ export function deviceLinkTrafficMeterEnabled(): boolean {
   return enabled;
 }
 
-/** Tests only; release builds keep the compile-time `__DEV__` decision. */
 export function setDeviceLinkTrafficMeterEnabled(next: boolean): void {
   enabled = next;
 }
@@ -84,7 +69,6 @@ export function recordDeviceLinkWireFrame(direction: 'in' | 'out', frame: unknow
       wire.outFrames += 1;
     }
   } catch {
-    /* best-effort instrumentation */
   }
 }
 
@@ -103,10 +87,6 @@ export function recordDeviceLinkPush(channel: string, payload: unknown): void {
   entry.pushBytes += jsonBytes(payload);
 }
 
-/**
- * Wrap a client's `invoke` so every outbound request (business calls, subscribe and unsubscribe
- * control frames) is counted by channel. A failed request still counts the request it sent.
- */
 export function meterDeviceLinkInvokes(client: object): void {
   if (!enabled) return;
   const target = client as { invoke: (...args: unknown[]) => Promise<unknown> };
@@ -139,7 +119,6 @@ export function resetDeviceLinkTraffic(): void {
   channels = new Map();
 }
 
-/** Plain-text table, largest channels first. */
 export function formatDeviceLinkTrafficReport(snapshot = snapshotDeviceLinkTraffic()): string {
   const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)}KB`;
   const rows = Object.entries(snapshot.channels)
@@ -158,7 +137,6 @@ export function formatDeviceLinkTrafficReport(snapshot = snapshotDeviceLinkTraff
 }
 
 declare global {
-  // Dev-only handle for reading the meter from a debugger / inspector session.
   // eslint-disable-next-line no-var
   var __cindyDeviceLinkTraffic: {
     snapshot: typeof snapshotDeviceLinkTraffic;

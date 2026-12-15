@@ -1,3 +1,4 @@
+import { HOST_IM_STATUS_ROUTES } from '@cindy/maker-shared/host-channel-contract';
 import { HOOK_CONTROL_INVOKE } from '../../shared/hookControlIpc.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import type { HostClient } from '../host-delegation.js';
@@ -9,15 +10,12 @@ type Owner = { dataOwnerId: string | null; ownerGeneration: number };
 type Status = { kind: string; appId?: string; reason?: string };
 
 const actions: Readonly<Partial<Record<string, string>>> = {
-  'telegramBot:get-status': 'list',
   'telegramBot:set-config': 'connect',
   'telegramBot:set-online': 'online',
   'telegramBot:disconnect': 'remove',
-  'feishuBot:get-state': 'list',
   'feishuBot:save': 'connect',
   'feishuBot:clear': 'remove',
   'feishuBot:reconnect': 'reconnect',
-  'discordBot:get-status': 'list',
   'discordBot:set-config': 'connect',
   'discordBot:reconnect': 'reconnect',
   'discordBot:disconnect': 'remove',
@@ -46,7 +44,8 @@ export function assertDesktopImWritable(provider: unknown): void {
 
 export function createClientImControl(client: HostClient, readOwner: () => Owner | null) {
   return async (provider: Provider, channel: string, payload: unknown) => {
-    const action = Object.hasOwn(actions, channel) && actions[channel];
+    const action = channel === HOST_IM_STATUS_ROUTES[provider].desktopChannel
+      ? 'list' : Object.hasOwn(actions, channel) && actions[channel];
     if (!action) return rejectDesktopImChange();
     const owner = readOwner();
     if (!owner?.dataOwnerId) throw createIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
@@ -128,13 +127,6 @@ function isTransientImReadError(error: unknown): boolean {
     failure?.code === 'CONNECTION_FAILED' || failure?.code === 'PRECONDITION_FAILED';
 }
 
-const stateChannels = {
-  telegram: 'telegramBot:get-status',
-  discord: 'discordBot:get-status',
-  feishu: 'feishuBot:get-state',
-} satisfies Record<Provider, string>;
-
-/** Coalesce the provider's invalidations while a single authoritative read is in flight. */
 export function createClientImStatusRelay(
   read: ReturnType<typeof createClientImControl>,
   readOwner: () => Owner | null,
@@ -156,7 +148,7 @@ export function createClientImStatusRelay(
     const flight = { owner, changed: false };
     flights.set(provider, flight);
     const isCurrent = () => flights.get(provider) === flight && matches(owner, readOwner());
-    const readState = () => read(provider, stateChannels[provider], undefined);
+    const readState = () => read(provider, HOST_IM_STATUS_ROUTES[provider].desktopChannel, undefined);
     const refresh = async () => {
       do {
         flight.changed = false;
@@ -196,7 +188,6 @@ export function configureClientImControl(next: typeof control): void {
   control = next;
 }
 
-/** Keep both native and remote settings registrations on the same authority. */
 export function routePersonalImCall<T>(channel: string, local: (payload: unknown) => T) {
   const prefix = channel.split(':', 1)[0];
   const provider = prefix?.endsWith('Bot') ? prefix.slice(0, -3) : null;

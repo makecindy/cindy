@@ -7,7 +7,6 @@ interface ClockInput {
   sessionId: string | null;
   deviceId: string | null;
   enabled: boolean;
-  /** Renderer turn identity, used only to invalidate old reads. */
   turnKey: number | null;
   running: boolean;
   endedAt?: number | null;
@@ -60,16 +59,12 @@ export function useTurnElapsed({
           ? await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [id])
           : await readLocalSessionInFlight(id)) as SessionClockRow | null;
         if (cancelled || row?.id !== id) return;
-        // Old hosts have no elapsed sample. A supported host can temporarily have no
-        // marker while its running/terminal event races the durable marker write.
         if (row.turnElapsedMs === undefined) {
           setSample(null);
           return;
         }
         const start = row.activeTurnStartedAt;
         const previous = observed.current?.key === key ? observed.current : null;
-        // A final sample belongs to the observed host turn, or (for a very short
-        // turn) to the durable completion just delivered in the session patch.
         const matchesCompletion = previous ? previous.hostStart === start
           : endedAt != null && row.lastTurnEndedAt === endedAt;
         if (typeof start === 'number' && Number.isFinite(start) && start > 0 &&
@@ -93,7 +88,6 @@ export function useTurnElapsed({
         inFlight = false;
       }
       setSample(null);
-      // Only retry a missing or racing sample. A settled clock ticks without network traffic.
       if (running || retryDelay <= 2000) {
         retry = setTimeout(sync, retryDelay);
         retryDelay = Math.min(15000, retryDelay * 2);
@@ -108,8 +102,6 @@ export function useTurnElapsed({
     let lastTick = Date.now();
     const interval = running ? setInterval(() => {
       const wallNow = Date.now();
-      // performance.now can pause in sleep on macOS. A delayed tick also catches
-      // wake with the same window still focused; wall time never feeds elapsed.
       if (Math.abs(wallNow - lastTick) > 3000) resume();
       lastTick = wallNow;
       setNow(performance.now());

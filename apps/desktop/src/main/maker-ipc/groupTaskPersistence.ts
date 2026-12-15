@@ -4,7 +4,6 @@ import type { getDbClient } from '../localDb/client/current.js';
 import { visibleMessageTextForConversationSearch } from '../localDb/conversationSearch.pure.js';
 import { messages } from '../localDb/schema.js';
 
-/** Some harnesses report no result text on `done`; the persisted turn reply is authoritative then. */
 export async function readPersistedReplyText(client: ReturnType<typeof getDbClient>, sessionId: string, messageClientId: string): Promise<string | null> {
   const [row] = await client
     .drizzle.select({ content: messages.content })
@@ -15,7 +14,6 @@ export async function readPersistedReplyText(client: ReturnType<typeof getDbClie
   return text || null;
 }
 
-/** The task on this computer that sent a stored input to another task; null for any other sender. */
 export async function readPersistedInputSenderTask(client: ReturnType<typeof getDbClient>, sessionId: string, messageClientId: string): Promise<string | null> {
   const [row] = await client
     .drizzle.select({ agentMeta: messages.agentMeta })

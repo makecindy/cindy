@@ -1,7 +1,3 @@
-/**
- * 备用执行后台同步（policy / publish / prepare / catalog / usage-read / usage-report）的确定性失败退避与幂等收敛态。
- * 仅用于内存级节流、幂等去重与抑制重复 WARN 日志；绝不缓存成功授权，也不影响显式禁用／撤销路径。
- */
 export type StandbySyncFailureKind = 'not_found' | 'bad_request' | 'conflict';
 
 export interface StandbySyncBackoffOptions {
@@ -15,14 +11,12 @@ export interface StandbySyncBackoffFailure {
   kind: StandbySyncFailureKind;
   failures: number;
   delayMs: number;
-  /** 首次进入退避或失败类型切换（如 400 → 404）时为 true，应记录一次 WARN。 */
   firstFailure: boolean;
 }
 
 export const STANDBY_SYNC_BACKOFF_BASE_MS = 60_000;
 export const STANDBY_SYNC_BACKOFF_MAX_MS = 30 * 60_000;
 const DEFAULT_MAX_ENTRIES = 256;
-// 与 providerShareAvailabilityUsage outbox 及 provider-share-standby-members 上限（20,000 条）对齐，防止积压条目相互挤出退避表。
 export const STANDBY_USAGE_REPORT_BACKOFF_MAX_ENTRIES = 20_000;
 export const STANDBY_PREPARE_BACKOFF_MAX_ENTRIES = 20_000;
 const MAX_PUBLISHED_POLICY_ENTRIES = 1024;
@@ -81,7 +75,6 @@ export function createStandbySyncBackoff(options: StandbySyncBackoffOptions = {}
       const t = now();
       entries.delete(key);
       if (entries.size >= maxEntries) {
-        // 优先回收已到期或因时钟回拨失效的旧条目，避免挤出仍在退避窗口内的条目。
         for (const [existingKey, existingEntry] of entries) {
           if (t >= existingEntry.until || t < existingEntry.recordedAt) entries.delete(existingKey);
         }
@@ -126,11 +119,8 @@ export const standbyCatalogBackoff = createStandbySyncBackoff();
 export const standbyUsageImportBackoff = createStandbySyncBackoff();
 export const standbyUsageReportBackoff = createStandbySyncBackoff({ maxEntries: STANDBY_USAGE_REPORT_BACKOFF_MAX_ENTRIES });
 
-/** 记录每个作用域+分享最近一次成功 publish 的服务端 revision 与规范化策略指纹，避免无变更时重复写盘与 CAS 409。 */
 const lastPublishedPolicies = new Map<string, { revision: number; fingerprint: string }>();
-/** 记录本地已关闭备用且服务端已确认无策略（404 或空策略已发布）的分享，避免空转轮询；本地重新启用或重连即清除。 */
 const convergedDisabledShares = new Set<string>();
-/** 记录本地已关闭备用且 usage-read 已明确返回 404 的分享，避免无组分享持续产生 404；本地重新启用或重连即清除。 */
 const convergedUsageAbsentShares = new Set<string>();
 
 export function getStandbyPublishedPolicy(key: string): { revision: number; fingerprint: string } | undefined {
@@ -221,7 +211,6 @@ let standbyCatalogResetSequence = 0;
 let standbyCatalogGlobalResetGeneration = 0;
 const standbyCatalogShareResetGenerations = new Map<string, number>();
 
-/** 单调递增的目录退避重置代次，用于隔离重置前在途请求迟到的 404/400/409 失败与 Promise 复用。 */
 export function standbyCatalogBackoffGeneration(shareId: string): number {
   return Math.max(standbyCatalogGlobalResetGeneration, standbyCatalogShareResetGenerations.get(shareId) ?? 0);
 }

@@ -18,7 +18,6 @@ const ownerUserId = '12345678901234567';
 const idle = { kind: 'idle' };
 const timedOut = { kind: 'error', reason: 'handshake timed out', code: 'network' };
 const connected = { kind: 'connected', appId: '123456' };
-/** New binding whose first save only times out; the identical retry connects. */
 function timeoutThenConnect() {
   let calls = 0;
   return async (payload: { ownerUserId: string }) => {

@@ -11,7 +11,6 @@ import {
   type BranchSyncReply,
 } from '../../shared/worktreeBranchSync';
 
-/** Shared request validation for the desktop IPC handlers and the Node Host binding. */
 export function parseBranchSyncRequest(input: unknown): BranchSyncRequest {
   const body = requireObject(input);
   const baseRepo = requireString(body.baseRepo, 'baseRepo');
@@ -34,7 +33,6 @@ export function parseBranchSyncRequest(input: unknown): BranchSyncRequest {
   return { baseRepo, branch, ...(strategy ? { strategy } : {}) };
 }
 
-/** Do not return raw Git output: remote URLs may contain credentials. */
 export function branchSyncFailureMessage(error: unknown): string {
   let reason: BranchSyncFailureReason = 'git';
   if (error instanceof GitExecError) {
@@ -53,7 +51,6 @@ export function branchSyncFailureMessage(error: unknown): string {
   return BRANCH_SYNC_ERROR_PREFIX + reason;
 }
 
-/** Small IPC boundary, testable without loading Electron or the WorktreeManager. */
 export function createBranchSyncHandlers<Event>(deps: {
   assertTrustedAppRendererEvent(event: Event): void;
   isDeviceLinkInvoke(): boolean;
@@ -68,16 +65,8 @@ export function createBranchSyncHandlers<Event>(deps: {
       outcome: Promise<Outcome>;
     }
   >();
+  const statusReads = new Map<string, ReturnType<typeof readBranchSyncStatus>>();
   let activeOperations = 0;
-  const activeSyncs = new Set<Promise<unknown>>();
-  function trackSync<T>(work: Promise<T>): Promise<T> {
-    activeSyncs.add(work);
-    const cleanup = () => {
-      activeSyncs.delete(work);
-    };
-    void work.then(cleanup, cleanup);
-    return work;
-  }
   const completed = new Map<string, ReturnType<typeof setTimeout>>();
   function forgetCompleted(id: string) {
     clearTimeout(completed.get(id));
@@ -85,8 +74,6 @@ export function createBranchSyncHandlers<Event>(deps: {
     operations.delete(id);
   }
 
-  // Each poll fits inside the existing invoke budget. Only the initial request
-  // starts work; lost replies, changed peers and expired tokens never replay it.
   async function wait(operationId: string): Promise<BranchSyncReply> {
     const operation = operations.get(operationId)!;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -102,8 +89,16 @@ export function createBranchSyncHandlers<Event>(deps: {
       clearTimeout(timer);
     }
   }
+  async function update(req: BranchSyncRequest) {
+    statusReads.clear();
+    try {
+      return await syncBranch(req);
+    } finally {
+      statusReads.clear();
+    }
+  }
+
   function request(event: Event, input: unknown): BranchSyncRequest {
-    // Remote invokes already passed the same-account device-link allowlist.
     if (!deps.isDeviceLinkInvoke()) deps.assertTrustedAppRendererEvent(event);
     return parseBranchSyncRequest(input);
   }
@@ -118,7 +113,16 @@ export function createBranchSyncHandlers<Event>(deps: {
   return {
     status: (event: Event, input: unknown) => {
       const req = request(event, input);
-      return run(() => readBranchSyncStatus(req));
+      const scope = deps.getCallerScope();
+      if (!scope) return run(() => readBranchSyncStatus(req));
+      const key = JSON.stringify([scope, req.baseRepo, req.branch, req.strategy]);
+      const running = statusReads.get(key);
+      if (running) return running;
+      const pending = run(() => readBranchSyncStatus(req)).finally(() => {
+        if (statusReads.get(key) === pending) statusReads.delete(key);
+      });
+      statusReads.set(key, pending);
+      return pending;
     },
     sync: (event: Event, input: unknown) => {
       const req = request(event, input);
@@ -132,7 +136,7 @@ export function createBranchSyncHandlers<Event>(deps: {
           !/^[a-f0-9-]{36}$/.test(body.operationId))
       )
         throwIpcError('INVALID_PARAMS', 'Invalid branch sync operation');
-      if (body.waitForResult !== true) return trackSync(run(() => syncBranch(req)));
+      if (body.waitForResult !== true) return run(() => update(req));
       const scope = deps.getCallerScope();
       if (!scope) throwIpcError('INTERNAL', BRANCH_SYNC_ERROR_PREFIX + 'changed');
       let operationId = body.operationId as string | undefined;
@@ -151,37 +155,22 @@ export function createBranchSyncHandlers<Event>(deps: {
         activeOperations += 1;
         operationId = randomUUID();
         const id = operationId;
-        const outcome: Promise<Outcome> = trackSync(
-          Promise.resolve()
-            .then(() => run(() => syncBranch(req)))
-            .then(
-              (result) => ({ result }),
-              (error: unknown) => ({ error }),
-            ),
-        );
+        const outcome: Promise<Outcome> = Promise.resolve()
+          .then(() => run(() => update(req)))
+          .then(
+            (result) => ({ result }),
+            (error: unknown) => ({ error }),
+          );
         operations.set(id, { scope, req, outcome });
-        // Retain terminal outcomes briefly for a delayed continuation. Running
-        // downloads are bounded by Git inactivity, not by polling wall time.
         void outcome.then(() => {
           activeOperations -= 1;
           const timer = setTimeout(() => forgetCompleted(id), 5 * 60_000);
           timer.unref?.();
           completed.set(id, timer);
-          // Bound retained outcomes independently; never evict active work or
-          // reject a new fetch just because earlier fetches completed quickly.
           if (completed.size > 64) forgetCompleted(completed.keys().next().value!);
         });
       }
       return wait(operationId);
-    },
-    /** Wait for all in-flight branch sync operations (including detached waitForResult tasks) to settle. */
-    async drain(): Promise<void> {
-      while (activeSyncs.size > 0) {
-        await Promise.allSettled([...activeSyncs]);
-      }
-      for (const id of [...completed.keys()]) {
-        forgetCompleted(id);
-      }
     },
   };
 }

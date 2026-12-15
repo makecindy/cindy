@@ -109,7 +109,6 @@ describe('putLocalFile', () => {
           stallTimeoutMs: 20,
           now: () => now,
           requestImpl: async (_url, init) => {
-            // Do not consume body: queued bytes would flip this to commit_same_upload.
             await new Promise<void>((_resolve, reject) => {
               const timer = setInterval(() => {
                 now += 30;

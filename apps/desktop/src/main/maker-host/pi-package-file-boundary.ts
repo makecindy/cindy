@@ -23,10 +23,6 @@ function sameResolvedPath(left: string, right: string): boolean {
     : normalizedLeft === normalizedRight;
 }
 
-/**
- * Resolves one package path without allowing a replacement during realpath to
- * silently redefine the object that subsequent confinement checks trust.
- */
 export async function resolveStablePackagePath(
   rawPath: string,
   changedMessage: string,
@@ -50,12 +46,6 @@ export async function resolveStablePackagePath(
   return { canonicalPath, stat: canonicalStat };
 }
 
-/**
- * Checks that a directory observed earlier in a traversal has not been
- * replaced by a symlink or another directory before its children are opened.
- * The final file identity proof cannot catch this: a swapped parent can point
- * every child path at a different, internally consistent tree.
- */
 export async function assertStableTreeParent(
   confinementRoot: string,
   parentCanonicalPath: string,
@@ -71,11 +61,6 @@ export async function assertStableTreeParent(
   }
 }
 
-/**
- * Resolves one child of an already canonical directory. Ordinary entries keep
- * their parent's canonical path, so large package trees do not pay three
- * realpath syscalls per entry; symlinks still get the full stability proof.
- */
 export async function resolveStableTreeEntry(
   confinementRoot: string,
   parentCanonicalPath: string,
@@ -112,11 +97,6 @@ export async function resolveStableTreeEntry(
   return { canonicalPath, stat: canonicalStat };
 }
 
-/**
- * Opens an already canonical file. The handle and a fresh lstat must still
- * match the stat observed during tree traversal, which covers a final-component
- * replacement without a realpath for every file.
- */
 export async function openCanonicalRegularFile(
   confinementRoot: string,
   canonicalPath: string,
@@ -160,9 +140,6 @@ export async function openConstrainedRegularFile(
   if (!isWithinConfinement(confinementRoot, canonicalPath)) {
     throw new Error(escapedMessage);
   }
-  // O_NOFOLLOW closes the final-component swap on POSIX. Windows does not
-  // consistently expose that flag, so the post-open path/handle proof below
-  // remains mandatory on every platform.
   const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
   const handle = await fs.open(canonicalPath, flags);
   try {

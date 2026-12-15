@@ -53,8 +53,6 @@ async function fillBothQuestions(view: ReturnType<typeof render>) {
 }
 
 describe('AskUserQuestionPrompt identity', () => {
-  // A mid-edit withdrawal must retain text and choices as an editable supplement, without stale actions.
-  // Entry: real prompt rerender; tier: unit.
   it('turns selected choices and text into a supplement when withdrawn', () => {
     const props = { ...makeProps(), pending: { requestId: 'withdrawn', delivery: 'async' as const,
       questions: [{ question: 'Choose?', options: [{ label: 'A' }, { label: 'B' }], multiSelect: true }] },
@@ -72,9 +70,6 @@ describe('AskUserQuestionPrompt identity', () => {
     expect(view.getByRole('button', { name: 'Close' })).toBeTruthy();
   });
 
-  // Claude Agent SDK AskUserQuestion options carry optional `preview` markdown.
-  // Clicking/selecting inside the preview must never submit a single-select choice.
-  // Entry: real AskUserQuestionPrompt; tier: unit.
   it('renders option preview outside the option button so reading it never submits', () => {
     const props = {
       ...makeProps(),
@@ -95,11 +90,8 @@ describe('AskUserQuestionPrompt identity', () => {
     expect(previewBox.textContent).toContain('Desktop image');
     expect(previewBox.textContent).toContain('Host list updated');
     expect(view.queryByTestId('ask-user-option-preview-2')).toBeNull();
-    // Clicking the preview must not trigger single-select submission.
     fireEvent.click(previewBox);
     expect(props.onAnswer).not.toHaveBeenCalled();
-    // While a file preview lightbox is open (even if focus stayed on a link inside the card),
-    // number keys and Escape must not submit or skip the underlying question.
     const lightboxCard = document.createElement('div');
     lightboxCard.setAttribute('data-text-lightbox-card', 'true');
     document.body.appendChild(lightboxCard);
@@ -110,7 +102,6 @@ describe('AskUserQuestionPrompt identity', () => {
     } finally {
       lightboxCard.remove();
     }
-    // P3-3: the visible title is clean and the badge is announced, but the receipt retains the raw label.
     const option = view.getByRole('button', { name: /Send.*Recommended/ });
     expect(option.textContent).not.toContain('Send (Recommended)');
     expect(option.contains(view.getByText('Recommended', { exact: true }))).toBe(true);
@@ -118,7 +109,6 @@ describe('AskUserQuestionPrompt identity', () => {
     expect(props.onAnswer).toHaveBeenCalledExactlyOnceWith('req-preview', {
       'Send this group message?': 'Send (Recommended)',
     });
-    // With the lightbox closed, the same numbered option also submits the original label.
     props.onAnswer.mockClear();
     fireEvent.keyDown(window, { key: '1' });
     expect(props.onAnswer).toHaveBeenCalledExactlyOnceWith('req-preview', {
@@ -152,8 +142,6 @@ describe('AskUserQuestionPrompt identity', () => {
     };
     const view = render(createElement(AskUserQuestionPrompt, props));
     fireEvent.click(view.getAllByRole('button', { name: 'Send answer' })[0]);
-    // A failed/unconfirmed submission keeps the card mounted. No acknowledgement
-    // means the visible field and the persisted draft must both remain retryable.
     expect((view.getByPlaceholderText('Type your answer…') as HTMLTextAreaElement).value).toBe('Keep this answer');
     const draft = props.onDraftChange.mock.lastCall?.[0];
     expect(draft).toMatchObject({ customInput: 'Keep this answer', showCustomInput: true });
@@ -211,8 +199,6 @@ describe('AskUserQuestionPrompt identity', () => {
     const view = render(createElement(AskUserQuestionPrompt, props));
     const input = await fillBothQuestions(view);
 
-    // The store keeps questions stable for an unchanged Host snapshot. Render
-    // the real exported component; the test deliberately supplies no React key.
     view.rerender(createElement(AskUserQuestionPrompt, {
       ...props,
       pending: { ...props.pending },
@@ -246,7 +232,6 @@ describe('AskUserQuestionPrompt identity', () => {
       ? [props.pending.questions[0], { ...props.pending.questions[1], ...update }]
       : [props.pending.questions[0]];
 
-    // The store clears the draft for changed content, even with the same requestId.
     view.rerender(createElement(AskUserQuestionPrompt, {
       ...props,
       pending: { ...props.pending, questions },
@@ -283,8 +268,6 @@ describe('AskUserQuestionPrompt identity', () => {
     const oldInput = await fillBothQuestions(view);
     props.onDraftChange.mockClear();
 
-    // Even identical question text and array identity must not carry answers
-    // into another request/session. A normal close/reopen is not involved.
     view.rerender(createElement(AskUserQuestionPrompt, {
       ...props,
       sessionId,

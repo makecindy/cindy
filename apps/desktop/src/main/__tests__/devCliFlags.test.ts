@@ -14,9 +14,6 @@ import {
 } from '../devCliFlags';
 
 
-// Windows 上创建 symlink 需要管理员或开发者模式;拿不到权限时(EPERM)按仓内
-// endpointManifestCache.test.ts 同款探测一次并降级 symlink 相关断言,其余检查照跑
-// (review 反馈第三十六轮)。
 const canSymlink = (() => {
   const probeDir = mkdtempSync(join(tmpdir(), 'cindy-symlink-probe-'));
   try {
@@ -102,8 +99,6 @@ describe('resolveDevCliFlags', () => {
   });
 
   it('CindyDev 纪元判定:派生路径与 env 传入同一路径命中,自定义目录不命中', () => {
-    // 标准 restart 脚本流程经 env 传入与派生一字不差的路径 → 命中;用户显式指向
-    // 其它目录 → 不命中(不标记 CindyDev,防多启动形态双身份互踩)。
     const derived = resolveDevCliFlags({ ...base, argv: [...base.argv, '--isolated'] });
     expect(derived.isolatedDirIsEpochDerived).toBe(true);
     const viaEnvSame = resolveDevCliFlags({
@@ -113,9 +108,6 @@ describe('resolveDevCliFlags', () => {
       envUserDataDirEpoch: '1',
     });
     expect(viaEnvSame.isolatedDirIsEpochDerived).toBe(true);
-    // 同一路径但没有可信纪元信号(人肉覆写 / 旧 checkout 形态)→ 观察模式:
-    // 旧代码不认标记、以默认身份打开同一显式路径,认领 CindyDev 会双身份互写
-    // (#912 review P1 第三十二轮)。
     const viaEnvUntrusted = resolveDevCliFlags({
       ...base,
       envIsolated: '1',
@@ -134,8 +126,6 @@ describe('resolveDevCliFlags', () => {
   });
 
   it('纪元判定按规范化路径:尾斜杠 / "." 段的等价写法同样命中(#912 review P2 第十九轮)', () => {
-    // 字符串全等会把标准纪元目录的等价写法误判成"其它目录"→ 观察模式给空沙箱
-    // 抢注默认身份标记,该沙箱永久回到共享 Cindy 钥匙串。
     for (const dir of [
       '/AppData/Cindy-dev2/',
       '/AppData/./Cindy-dev2',
@@ -148,10 +138,8 @@ describe('resolveDevCliFlags', () => {
         envUserDataDirEpoch: '1',
       });
       expect(flags.isolatedDirIsEpochDerived, dir).toBe(true);
-      // 覆写值本身保持原样传递(app.setPath 消化),只有判等做规范化。
       expect(flags.userDataDirOverride, dir).toBe(dir);
     }
-    // 真正的不同目录(前缀相同的兄弟目录)不受规范化影响,仍不命中。
     const sibling = resolveDevCliFlags({
       ...base,
       envIsolated: '1',
@@ -162,9 +150,6 @@ describe('resolveDevCliFlags', () => {
   });
 
   it('大小写判定交给文件系统真值:不敏感卷收敛同一目录,敏感卷保持不同(#912 review 第二十/二十一轮)', () => {
-    // 大小写不敏感卷(macOS 默认 APFS / NTFS):realpath 把等价写法收敛到磁盘真实
-    // 大小写 → 命中;大小写敏感卷:仅大小写不同的是另一个真实目录,标成纪元目录
-    // 会让不认标记的旧 checkout 与 CindyDev 身份互写密文 → 必须不命中。
     const insensitiveVolume = (p: string) => p.toLowerCase();
     const hit = resolveDevCliFlags({
       ...base,
@@ -183,8 +168,6 @@ describe('resolveDevCliFlags', () => {
       canonicalizePath: sensitiveVolume,
     });
     expect(miss.isolatedDirIsEpochDerived).toBe(false);
-    // 缺省实现无法探测路径及祖先时必须保守不折叠。显式模拟文件系统失败，
-    // 不假设宿主 /AppData 不存在（Windows 本机可能已有 C:\\AppData）。
     const unavailablePath = vi.spyOn(realpathSync, 'native').mockImplementation(() => {
       throw Object.assign(new Error('fixture: path unavailable'), { code: 'ENOENT' });
     });
@@ -203,9 +186,6 @@ describe('resolveDevCliFlags', () => {
   });
 
   it('缺省实现:首启(目录不存在)按最近存在祖先的卷语义探测(#912 review P2 第二十二轮)', () => {
-    // 在真实文件系统上建一个临时祖先目录:目标 -dev2 目录不存在,大小写变体写法
-    // 是否命中应跟随该卷的真实语义——macOS 默认 APFS(不敏感)命中,linux(敏感)
-    // 不命中。期望值用同一套"翻转大小写后是否同一目录"探测独立求得,不猜平台。
     const ancestor = mkdtempSync(join(tmpdir(), 'epoch-vol-Probe-'));
     try {
       const flippedAncestor = join(
@@ -229,8 +209,6 @@ describe('resolveDevCliFlags', () => {
       envUserDataDirEpoch: '1',
       });
       expect(flags.isolatedDirIsEpochDerived).toBe(volumeInsensitive);
-      // 祖先是符号链接:canonical 以链接目标(realpath)为基,链接写法与真身
-      // 写法收敛到同一纪元路径(卷语义也按目标卷探测,#912 review P1 第二十四轮)。
       const linkAncestor = join(dirname(ancestor), `${basename(ancestor)}-link`);
       if (canSymlink) {
         symlinkSync(ancestor, linkAncestor);
@@ -244,16 +222,9 @@ describe('resolveDevCliFlags', () => {
           });
           expect(viaLink.isolatedDirIsEpochDerived).toBe(true);
         } finally {
-          // 指向目录的 symlink 要走 rmdir 语义:不带 recursive 的 rmSync 按
-          // unlink 处理,Windows 上直接抛 EISDIR(Path is a directory),把整个
-          // pnpm test:unit 门禁带红。只有拿到 symlink 权限的开发机(canSymlink
-          // 为 true)会走到这里,CI 拿不到权限所以看不见这条。recursive 对
-          // symlink 只删链接本身,不跟随进目标目录(已实测)。
           rmSync(linkAncestor, { recursive: true, force: true });
         }
       }
-      // TOCTOU 稳定性:目录被并发进程创建前后,同一写法的判定结果一致——
-      // 存在与不存在分支产出同一种规范形式(#912 review P1 第二十六轮)。
       const variantInput = {
         ...base,
         defaultUserDataDir: join(ancestor, 'xdt-maker'),
@@ -269,7 +240,6 @@ describe('resolveDevCliFlags', () => {
       } finally {
         rmSync(join(ancestor, 'xdt-maker-dev2'), { recursive: true, force: true });
       }
-      // 等价写法(尾斜杠)在同一缺省实现下不受卷语义影响,恒命中。
       const slash = resolveDevCliFlags({
         ...base,
         defaultUserDataDir: join(ancestor, 'xdt-maker'),
@@ -305,7 +275,6 @@ describe('resolveDevCliFlags', () => {
     expect(bad.needsIsolatedDeviceId).toBe(true);
     expect(bad.isolationName).toBeNull();
     expect(bad.invalidIsolationName).toBe('我的沙箱');
-    // 超长(33 字符)同样非法
     const long = resolveDevCliFlags({
       ...base,
       argv: [...base.argv, `--isolated=${'a'.repeat(33)}`],
@@ -328,11 +297,9 @@ describe('resolveDevCliFlags', () => {
   });
 
   it('名叫 "1" 的沙箱不与开关标记值撞车(codex review P2 回归)', () => {
-    // argv 路径
     const viaArgv = resolveDevCliFlags({ ...base, argv: [...base.argv, '--isolated=1'] });
     expect(viaArgv.isolationName).toBe('1');
     expect(viaArgv.userDataDirOverride).toBe('/AppData/Cindy-dev2-1');
-    // restart env 路径:开关与名字分离,名字 '1' 原样生效
     const viaEnv = resolveDevCliFlags({ ...base, envIsolated: '1', envIsolationName: '1' });
     expect(viaEnv.isolationName).toBe('1');
     expect(viaEnv.userDataDirOverride).toBe('/AppData/Cindy-dev2-1');
@@ -378,7 +345,6 @@ describe('resolveDevCliFlags', () => {
       envDeviceIdOverride: 'my-device',
     });
     expect(flags.needsIsolatedDeviceId).toBe(false);
-    // 空白串视作未设置,仍要派生
     const blank = resolveDevCliFlags({
       ...base,
       argv: [...base.argv, '--isolated'],
@@ -438,7 +404,6 @@ describe('resolveDevCliFlags', () => {
   });
 
   it('仅设 XDT_USER_DATA_DIR(无隔离意图)沿用原语义,不派生设备标识', () => {
-    // device-link 多实例联调的既有工作流:userData 与 deviceId 由用户各自显式控制。
     const flags = resolveDevCliFlags({ ...base, envUserDataDir: '/custom/sandbox' });
     expect(flags.userDataDirOverride).toBe('/custom/sandbox');
     expect(flags.needsIsolatedDeviceId).toBe(false);
@@ -475,7 +440,6 @@ describe('resolveDevCliFlags', () => {
     for (const v of ['0', 'false', 'true', 'yes']) {
       expect(resolveDevCliFlags({ ...base, envEndpointsCdn: v }).endpointsCdn).toBe(false);
     }
-    // packaged 恒 false(packaged 本来就走 CDN,该标志无意义)
     const packaged = resolveDevCliFlags({
       ...base,
       isPackaged: true,
@@ -589,7 +553,6 @@ describe('shouldRequestSingleInstanceLock', () => {
       shouldRequestSingleInstanceLock({ isPackaged: false, schedulerPassive: true }),
     );
     expect(passivePreviews).toEqual([false, false, false]);
-    // packaged 不接受 dev-only passive 语义，即使环境被污染也必须继续持锁。
     expect(shouldRequestSingleInstanceLock({ isPackaged: true, schedulerPassive: true })).toBe(
       true,
     );
@@ -608,7 +571,6 @@ describe('resolveSingleInstanceLockUserDataDir', () => {
   it('dev 锁独立子目录,与共库的 packaged 分域互不阻塞', () => {
     const devScope = resolveSingleInstanceLockUserDataDir({ isPackaged: false, userDataDir });
     expect(devScope).toBe(join(userDataDir, 'dev-single-instance-lock'));
-    // 与 packaged 的锁域必须不同——dev + release 共享 userData 双开是明确支持的工作流。
     expect(devScope).not.toBe(
       resolveSingleInstanceLockUserDataDir({ isPackaged: true, userDataDir }),
     );

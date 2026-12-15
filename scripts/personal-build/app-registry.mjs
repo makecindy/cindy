@@ -1,4 +1,3 @@
-/** LaunchServices and PlugInKit registration are separate from file retention and TCC grants. Never reset TCC. */
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,7 +43,7 @@ export function extensionHostApp(extensionPath) {
 export function stopExtensionProcesses(extensionPath, {listProcesses=listProcessesDefault, kill=(pid,sig)=>process.kill(pid,sig)}={}) {
   if(!extensionPath?.endsWith('.appex'))return [];
   const prefixes=new Set([`${extensionPath}/Contents/MacOS/`]);
-  try { prefixes.add(`${fs.realpathSync(extensionPath)}/Contents/MacOS/`); } catch { /* Extension may already be moved or removed. */ }
+  try { prefixes.add(`${fs.realpathSync(extensionPath)}/Contents/MacOS/`); } catch { }
   const signaled=[];
   for(const line of String(listProcesses()||'').split(/\r?\n/)) {
     const match=/^\s*(\d+)\s+(.+?)\s*$/.exec(line);
@@ -109,9 +108,6 @@ export function appRegistry(run=execute, {runPlugin=executePluginkit, listExtens
     ]),
   };
 }
-/** Explicit repair only: inspect every duplicate before removing its registration. Never delete
- * bundles or unregister a running copy. paths must come from the exact-ID registry query.
- * Managed retired copies may have old/ad-hoc signatures: unregistering does not execute them. */
 export function reconcileRegistrations(app, {paths=[], extensionPaths=[], verify, isRunning, sameBundle, managed=()=>false, registry=appRegistry(), canonical=fs.realpathSync, listExtensions=appExtensions}) {
   verify(app);
   const fixed=canonical(app);

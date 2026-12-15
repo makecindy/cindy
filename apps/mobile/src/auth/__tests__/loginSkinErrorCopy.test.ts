@@ -1,14 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 
-/**
- * PR4a 错误文案行测试(SC-7 slice pr4a error-copy 族):
- * inventory §4.5 移动具名码 + REGION_MISMATCH + 发码路径常见码
- * (RATE_LIMITED / SSO_LOGIN_REQUIRED / INVALID_RESPONSE / AUTH_SERVICE_UNAVAILABLE)
- * + UNKNOWN_CODE 兜底,
- * 逐码断言 5 语 catalog verbatim 路由(vi.mock expo-localization 轮换系统 locale,
- * authErrorText 走真实解析链)。皮肤层错误条消费 authErrorText 输出,
- * 文案权威在 loginMessages catalog(translation-review SHA 绑定)。
- */
 const mockLanguageTag = { current: "en-US" };
 vi.mock("expo-localization", () => ({
   getLocales: () => [{ languageTag: mockLanguageTag.current }],
@@ -23,7 +14,6 @@ import {
 import { LOGIN_SCENARIO_ERROR_CODES } from "@cindy/auth-client/fixtures";
 import { setManualLocaleOverride } from "@/i18n/appLanguage";
 
-/** locale → 代表性系统 languageTag(catalog 解析规则全路径过一遍)。 */
 const LOCALE_TAGS: Record<LoginLocale, string> = {
   "zh-CN": "zh-Hans-CN",
   "zh-TW": "zh-Hant-TW",
@@ -36,25 +26,21 @@ const LOCALE_TAGS: Record<LoginLocale, string> = {
   "pt-PT": "pt-PT",
   "pt-BR": "pt-BR",
   "id": "id-ID",
-  // 文言只能手动选择:系统 tag 解析到 zh-TW / zh-CN,由 selectLocale 走手动 override。
   "zh-Hant-x-lzh": "zh-Hant-TW",
   "zh-Hans-x-lzh": "zh-Hans-CN",
 };
 const LOCALES = Object.keys(LOCALE_TAGS) as LoginLocale[];
 const MANUAL_ONLY_LOCALES: readonly LoginLocale[] = ["zh-Hant-x-lzh", "zh-Hans-x-lzh"];
 
-/** 切换生效语言:常规 locale 走系统 tag,仅手动可选的 locale 走 override。 */
 function selectLocale(locale: LoginLocale) {
   mockLanguageTag.current = LOCALE_TAGS[locale];
   setManualLocaleOverride(MANUAL_ONLY_LOCALES.includes(locale) ? locale : null);
 }
 
-/** 逐 locale 断言 authErrorText 命中 catalog verbatim(且非空、码间不串词)。 */
 function expectCodeRoutedVerbatim(code: string) {
   const perLocale = authErrorMessages[code];
   expect(perLocale, `code=${code} 必须在 catalog 注册`).toBeTruthy();
   expect(Object.keys(perLocale).sort()).toEqual([...LOCALES].sort());
-  // scenario 值域对齐:具名码必须能被 error:<endpoint>:<CODE> 场景驱动
   expect(
     (LOGIN_SCENARIO_ERROR_CODES as readonly string[]).includes(code),
     `code=${code} 应在附录 A error 场景值域内`,

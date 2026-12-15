@@ -1,9 +1,3 @@
-/**
- * What this computer's group settings show: a group of OpenAI accounts on this computer that was
- * migrated to the account pool reads without its local accounts, or as no group at all when only
- * this computer was in it. Platform-free, so the desktop (store.ts) and the Node Host apply the
- * same projection to their own store.
- */
 import { isDeepStrictEqual } from 'node:util';
 
 import type { ProviderGroupConfig } from '../../shared/providerGroup.js';

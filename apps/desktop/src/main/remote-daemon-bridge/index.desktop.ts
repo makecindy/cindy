@@ -8,7 +8,6 @@ import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../../../remote-daemon/src
 import {
   assertDaemonRootOutsideAppInstall,
   isPathInsideDirectory,
-  isSafeVersionString,
   resolveRemoteDaemonRoot,
 } from '../../../../remote-daemon/src/paths.js';
 import {
@@ -38,11 +37,14 @@ import { readDaemonRelease, type DaemonRelease } from '../../../../remote-daemon
 import {
   installDaemonSupervisor,
   installPlatformService,
+  installSupervisorRuntime,
   spawnDetachedCurrentDaemon,
 } from '../../../../remote-daemon/src/service/serviceManager.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
+import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
+import { developmentReleaseCandidates } from './developmentRelease.js';
 import {
   consumeViewerUpgradeResumeHint,
   saveViewerUpgradeResumeHint,
@@ -74,7 +76,7 @@ export function isIndependentRemoteDaemonOptIn(): boolean {
 }
 
 export function isRemoteDesktopDelegatedToDaemon(): boolean {
-  return activeClient?.isConnected === true;
+  return activeClient?.isConnected === true && !activeClient.isDesktopStandby;
 }
 
 export function getActiveRemoteDaemonBridge(): RemoteDaemonBridgeClient | null {
@@ -135,11 +137,6 @@ function isIndependentDaemonRoot(rootDir: string): boolean {
   }
 }
 
-/**
- * Resolve an independent Node.js runtime OUTSIDE the Cindy Electron app bundle.
- * NEVER falls back to Electron's `process.execPath` (which has RunAsNode=false
- * in packaged builds and holds an install-directory file lock during upgrades).
- */
 export function resolveIndependentNodeExecutable(explicitPath?: string): string | null {
   const appInstallDir = packagedAppInstallDirectory();
   const resolveCandidate = (candidate: string | undefined): string | null => {
@@ -162,7 +159,6 @@ export function resolveIndependentNodeExecutable(explicitPath?: string): string 
   if (configured) return configured;
   const currentNode = !process.versions.electron ? resolveCandidate(process.execPath) : null;
   if (currentNode) return currentNode;
-  // Look up system `node` on PATH (outside Electron's app install directory).
   try {
     const cmd = process.platform === 'win32' ? 'where.exe' : 'which';
     const out = execFileSync(cmd, ['node'], {
@@ -176,15 +172,10 @@ export function resolveIndependentNodeExecutable(explicitPath?: string): string 
       if (candidate) return candidate;
     }
   } catch {
-    /* ignore lookup failure */
   }
   return null;
 }
 
-/**
- * Locate the bundled `@cindy/remote-daemon` release directory shipped inside
- * `resources/remote-daemon` (packaged) or `apps/remote-daemon/dist/release/<ver>` (dev).
- */
 export async function resolveBundledRemoteDaemonRelease(options: {
   packagedDir?: string;
   devDir?: string;
@@ -199,24 +190,13 @@ export async function resolveBundledRemoteDaemonRelease(options: {
     ).catch(() => null);
   }
 
-  const candidates: string[] = [];
-  if (options.devDir) {
-    candidates.push(options.devDir);
-  } else {
-    const devReleaseBase = path.resolve(app.getAppPath(), '../remote-daemon/dist/release');
-    try {
-      const entries = await fs.readdir(devReleaseBase, { withFileTypes: true });
-      const versions = entries
-        .filter((e) => e.isDirectory() && isSafeVersionString(e.name))
-        .map((e) => e.name)
-        .sort((a, b) => compareSemver(b, a));
-      for (const ver of versions) {
-        candidates.push(path.join(devReleaseBase, ver));
-      }
-    } catch {
-      /* optional dev release dir */
-    }
-  }
+  const candidates = options.devDir
+    ? [options.devDir]
+    : await developmentReleaseCandidates(
+        path.resolve(app.getAppPath(), '../remote-daemon/dist/release'),
+        target,
+        CURRENT_CINDY_REGION,
+      );
 
   for (const dir of candidates) {
     const manifest = path.join(path.dirname(dir), path.basename(dir) + '.manifest.json');
@@ -227,6 +207,9 @@ export async function resolveBundledRemoteDaemonRelease(options: {
 }
 
 interface DesktopBridgeOptions {
+  desktopStandby?: boolean;
+  serviceName?: string;
+  authorized?: () => boolean;
   rootDir?: string;
   capabilities?: string[];
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
@@ -241,18 +224,10 @@ interface DesktopBridgeOptions {
   onEdgeStateChanged?: (edge: RemoteDaemonEdgeState | null) => void;
   onDelegationChanged?: (delegated: boolean) => void;
   getSettings?: () => RemoteDaemonSettings;
-  /** Build revocable, remote-connection-only edge authorization (never refreshToken). */
   getEdgeConfig?: () => Promise<RemoteDaemonEdgeConfig | null>;
-  /** Automatically stage a newer bundled daemon release for idle-only upgrade once attached. */
   bundledRelease?: BundledRemoteDaemonRelease | null;
 }
 
-/**
- * Connect Cindy Desktop (Electron) to an already-running independent Cindy Remote Daemon.
- * Opt-in when `CINDY_REMOTE_DAEMON_MODE=1` or `CINDY_REMOTE_DAEMON_ROOT` is set.
- * Returns false (keeping embedded Desktop remote-desktop untouched) when not enabled
- * or no independent daemon is running.
- */
 export async function attachToIndependentRemoteDaemon(options: DesktopBridgeOptions): Promise<boolean> {
   if (!options.rootDir && !isIndependentRemoteDaemonOptIn()) {
     return false;
@@ -280,6 +255,7 @@ async function connectDesktopBridge(
   const client = new RemoteDaemonBridgeClient({
     rootDir,
     kind: 'desktop',
+    desktopStandby: options.desktopStandby,
     appVersion: app.getVersion(),
     capabilities: options.capabilities,
     onInvoke: options.onInvoke,
@@ -319,7 +295,7 @@ async function connectDesktopBridge(
       syncActiveSettings = null;
       options.onRemoteDesktopChanged?.(null);
       log.info('detached from independent remote daemon', { reason });
-      if (reason === 'daemon-shutdown') {
+      if (reason === 'daemon-shutdown' && !options.desktopStandby) {
         void waitForBridgeConnect(() => connectDesktopBridge(options, rootDir, client)).then((next) => {
           if (!next && activeClient === client) {
             activeClient = null;
@@ -350,6 +326,10 @@ async function connectDesktopBridge(
     lastSentSettings = fingerprint;
   };
   const info = await client.connect();
+  if (options.authorized && !options.authorized()) {
+    await client.revokeEdgeAndWait('disabled').finally(() => client.disconnect());
+    return null;
+  }
   if (restartingClient && activeClient !== restartingClient) {
     client.disconnect();
     return null;
@@ -413,16 +393,6 @@ async function connectDesktopBridge(
   return client;
 }
 
-/**
- * Full Desktop startup helper:
- *   1. Connects to an already-running independent Remote Daemon if present.
- *   2. Otherwise (when `autoStart` is true and a bundled release exists),
- *      atomically installs the release into `<root>/versions/<ver>` + `current`
- *      symlink, launches it in an independent detached process group (or OS
- *      supervisor when `registerService` is true), and attaches.
- *   3. Syncs initial remote-control / remote-desktop / revoked-controllers
- *      settings and stages any newer bundled daemon release for idle-only upgrade.
- */
 export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBridgeOptions & {
   autoStart?: boolean;
   registerService?: boolean;
@@ -447,13 +417,7 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
     return false;
   }
 
-  const nodeExecutable = resolveIndependentNodeExecutable(options.nodeExecutable);
-  if (!nodeExecutable) {
-    log.warn(
-      'no independent Node.js runtime found outside Cindy install directory; refusing to spawn Electron as daemon',
-    );
-    return false;
-  }
+  const nodeExecutable = app.isPackaged ? undefined : resolveIndependentNodeExecutable(options.nodeExecutable) ?? undefined;
 
   try {
     const store = new VersionedDaemonStore(rootDir);
@@ -467,7 +431,8 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
         if (!status.held) return status.reason === 'busy' ? attachAfterStart() : false;
         if (await attachToIndependentRemoteDaemon(bridgeOptions)) return true;
 
-        await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options.registerService);
+        if (options.authorized && !options.authorized()) return false;
+        await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options.registerService, options.serviceName);
         return attachAfterStart();
       },
     );
@@ -482,8 +447,9 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
 async function bootstrapIndependentRemoteDaemon(
   store: VersionedDaemonStore,
   bundled: BundledRemoteDaemonRelease,
-  nodeExecutable: string,
+  nodeExecutable: string | undefined,
   registerService?: boolean,
+  brandSlug?: string,
 ): Promise<void> {
   if (registerService) {
     await installPlatformService({
@@ -495,6 +461,10 @@ async function bootstrapIndependentRemoteDaemon(
         sha256: bundled.sha256,
       },
       registerWithOs: true,
+      brandSlug,
+      ...(process.platform === 'darwin' ? {
+        appBundleExecutable: path.join(store.paths.currentLink, 'CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon'),
+      } : {}),
     });
     return;
   }
@@ -510,7 +480,7 @@ async function bootstrapIndependentRemoteDaemon(
     await store.activateStagedVersion('0.0.0');
   }
   await installDaemonSupervisor(store);
-  spawnDetachedCurrentDaemon({ daemonRoot: store.paths.root, nodeExecutable });
+  spawnDetachedCurrentDaemon({ daemonRoot: store.paths.root, nodeExecutable: nodeExecutable ?? await installSupervisorRuntime(store) });
 }
 
 export function syncSettingsToRemoteDaemon(): void {
@@ -523,13 +493,18 @@ export function syncEdgeConfigToRemoteDaemon(config: RemoteDaemonEdgeConfig | nu
 }
 
 export async function revokeRemoteDaemonEdge(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
-  if (!activeClient) return;
+  const client = activeClient;
+  if (!client) return;
   try {
-    await activeClient.revokeEdgeAndWait(reason);
+    const receipt = await client.revokeEdgeAndWait(reason, { receipt: true });
+    if (receipt.status !== 'confirmed') {
+      log.warn('remote daemon edge revocation not confirmed', { trigger: reason, ...receipt });
+      return;
+    }
+    if (activeClient === client) activeEdgeState = null;
   } catch {
-    activeClient.revokeEdge(reason);
+    log.warn('remote daemon edge revocation failed', { reason });
   }
-  activeEdgeState = null;
 }
 
 export function sendPushViaRemoteDaemon(
@@ -544,7 +519,6 @@ export function sendPushViaRemoteDaemon(
   return true;
 }
 
-/** Phone system notification delivered on the daemon-owned edge. */
 export function sendNotifyViaRemoteDaemon(payload: NotifyPayload): boolean {
   if (!activeClient || !activeClient.isConnected) return false;
   return activeClient.sendNotify(payload);
@@ -566,7 +540,7 @@ export function invokeOutboundViaRemoteDaemon(
   targetDeviceId: string,
   payload: InvokePayload,
   timeoutMs?: number,
-  options?: { preSend?: () => void },
+  options?: { preSend?: () => void; onRequestWritten?: () => void },
 ): Promise<InvokeResultPayload> {
   if (!activeClient || !activeClient.isConnected) {
     return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'Remote daemon bridge is not connected'));
@@ -587,14 +561,6 @@ export function notifyRemoteDaemonNetworkChanged(): void {
   activeClient?.notifyNetworkChanged();
 }
 
-/**
- * Called right before Cindy Desktop quits to apply an app upgrade.
- * 1. Signals the independent Remote Daemon to keep host remote desktop sessions
- *    100% alive while Cindy Desktop restarts.
- * 2. If Cindy Desktop is currently viewing another computer over remote desktop,
- *    persists a non-secret, 5-minute TTL, owner-scoped resume hint so the upgraded
- *    Cindy can automatically offer/restore the viewer session on relaunch.
- */
 export function prepareRemoteDaemonForDesktopUpgrade(targetAppVersion: string): void {
   const attached = Boolean(activeClient && activeClient.isConnected);
   if (attached && activeClient) {
@@ -614,7 +580,6 @@ export function prepareRemoteDaemonForDesktopUpgrade(targetAppVersion: string): 
   try {
     const viewerTarget = activeViewerTargetProvider?.();
     if (viewerTarget && viewerTarget.ownerKey && viewerTarget.deviceId) {
-      // Write synchronously so `app.exit(0)` immediately after cannot drop the hint.
       saveViewerUpgradeResumeHintSync(viewerResumeHintPath(), {
         ownerKey: viewerTarget.ownerKey,
         deviceId: viewerTarget.deviceId,

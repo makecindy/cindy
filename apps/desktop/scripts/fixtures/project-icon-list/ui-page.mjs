@@ -1,16 +1,74 @@
 import { readFileSync } from 'node:fs';
-const avatarData = 'data:image/png;base64,' + readFileSync(new URL('../../../../mobile/assets/bot-presets/cindy.png', import.meta.url)).toString('base64');
+const avatarData = 'data:image/png;base64,' + readFileSync(new URL('../../../src/renderer/assets/bot-presets/cindy.png', import.meta.url)).toString('base64');
+const identifiers = {'cc-agent.sidebar.filter.taskInfo': JSON.stringify({version: 4, fields: ['time', 'harness', 'project', 'teammate']})};
+const narrowIdentifiers = {'cc-agent.sidebar.filter.taskInfo': JSON.stringify({version: 4, fields: ['harness', 'project', 'projectName', 'pr', 'automation']})};
 export default {
   name:'project-icon-list',entry:'./fixture.tsx',viewport:{width:360,height:420},
   real:'ProjectNode, SessionEntryList, SessionItem and ProjectSettingsDialog',
   notCovered:'Full application shell, persisted project settings and device link transport. Example project names and tasks.',
   stubs:{
+    'src/renderer/contexts/PrRefsContext': {partial: `
+      const refs = [{sessionId:'demo-3-0',owner:'example',repo:'desktop',prNumber:12345}];
+      export const usePrRefsForSession = id => id === 'demo-3-0' ? refs : [];
+      export const usePrStatus = () => ({ok:true,status:'open',unresolvedCount:0});
+    `},
+    'src/renderer/features/scheduler/lib/scheduleSessionBinding': {
+      partial: `const schedules = [{id:'nightly',name:'Nightly build',status:'active',manual:true}];
+        export const useSessionBoundSchedules = id => id === 'demo-3-0' ? schedules : [];`,
+    },
     'src/renderer/features/bots/botFollowScopes': {partial: `export const useSessionFollowers = session => session.id === 'demo-0-0' ? [{id:'test', name:'Cindy', avatar:'cindy://avatar/preset/cindy', avatarColor:'blue'}] : [];`},
     'src/renderer/contexts/AuthContext':{partial:'export const useAuth = () => ({dataOwnerId: "fixture", isAuthenticated: false});'}},
-  cases:{flat:{data:{avatarData,flat:'list'},about:'Project icons beside source labels on task cards'},compact:{data:{avatarData,flat:'text'},about:'Project icons beside source labels on compact task rows'},default:{data:{avatarData},about:'Sidebar folders preserve expand/collapse semantics regardless of saved project icon'}},
+  cases: {
+    'narrow-list': {data:{avatarData,flat:'list',narrow:true},storage:narrowIdentifiers,viewport:{width:172,height:420},about:'Project icon and pull request stay apart on narrow task cards'},
+    'narrow-compact': {data:{avatarData,flat:'text',narrow:true},storage:narrowIdentifiers,viewport:{width:172,height:420},about:'Project icon and pull request stay apart on narrow compact task rows'},
+    'minimum-list': {data:{avatarData,flat:'list'},storage:narrowIdentifiers,viewport:{width:144,height:420},about:'At minimum width the PR stays clear and the schedule action is reachable on task cards'},
+    'minimum-compact': {data:{avatarData,flat:'text'},storage:narrowIdentifiers,viewport:{width:144,height:420},about:'At minimum width the PR stays clear and the schedule action is reachable on compact rows'},
+    flat:{data:{avatarData,flat:'list'},storage:identifiers,about:'Project icons beside source labels on task cards'},
+    compact:{data:{avatarData,flat:'text'},storage:identifiers,about:'Project icons beside source labels on compact task rows'},
+    gradient:{data:{avatarData,gradient:true},about:'Sidebar row renders gradient strokes and soft initials'},
+    default:{data:{avatarData},about:'Sidebar folders preserve expand/collapse semantics regardless of saved project icon'},
+  },
   async ready(page){await page.locator('[data-project-source] img, [data-project-working-dir="local:/Projects/Cindy"] .lucide-folder-open').first().waitFor();},
   async check(page,ui){
-    if(ui.case !== 'default') {
+    const minimumWidth = ui.case.startsWith('minimum-');
+    if (minimumWidth || ui.case.startsWith('narrow-')) {
+      const row = page.locator('[data-session-id="demo-3-0"]');
+      const source = row.locator('[data-project-source]');
+      const projectIcon = source.locator('[data-project-monogram]');
+      const pr = row.getByText('#12345', {exact:true});
+      const schedule = row.getByRole('button', {name:await ui.t('ccAgent.sidebar.scheduleBinding.viewTask')});
+      await projectIcon.waitFor();
+      await pr.waitFor();
+      await schedule.click({trial:true});
+      await page.mouse.move(0, 0);
+      await ui.capture('project-and-pr');
+      const [sourceBox, iconBox, prBox, rowBox] = await Promise.all([
+        source.boundingBox(),
+        projectIcon.boundingBox(),
+        pr.boundingBox(),
+        row.boundingBox(),
+      ]);
+      const iconIsVisible = await projectIcon.evaluate((node) => {
+        const {x, y, width, height} = node.getBoundingClientRect();
+        return [x + 1, x + width - 1].every(point =>
+          node.contains(document.elementFromPoint(point, y + height / 2)));
+      });
+      if (!sourceBox || !iconBox || !prBox || !rowBox || !iconIsVisible
+          || prBox.x + prBox.width > rowBox.x + rowBox.width
+          || iconBox.x + iconBox.width > prBox.x
+          || iconBox.x + iconBox.width > sourceBox.x + sourceBox.width) {
+        throw new Error('Project icon and PR must fit the row without overlapping: ' + JSON.stringify({sourceBox, iconBox, prBox, rowBox}));
+      }
+      return;
+    }
+    if(ui.case === 'gradient') {
+      await page.locator('[data-gradient-icon-row] svg defs stop').first().waitFor({ state: 'attached' });
+      if (await page.locator('[data-gradient-icon-row] svg defs stop').count() !== 2)
+        throw new Error('Gradient sidebar row did not render both stops');
+      await ui.capture('gradient-row');
+      return;
+    }
+    if(ui.case !== 'default' && ui.case !== 'gradient') {
       await page.locator('[data-project-source] img').first().waitFor();
       await page.locator('[data-project-source] [data-project-monogram]').first().waitFor();
       const row = page.locator('[data-session-id="demo-0-0"]');
@@ -42,13 +100,27 @@ export default {
     await row.locator('[aria-expanded]').first().click();
     await page.locator('[data-session-id="demo-0-0"]').waitFor();
     await row.locator('.lucide-folder-open').waitFor();
-    const folderTitle = await row.getByText('Cindy', { exact: true }).boundingBox();
-    const sessionTitle = await row.locator('[data-session-id="demo-0-0"] .sidebar-title-marquee__ellipsis').boundingBox();
-    if (!folderTitle || !sessionTitle || Math.abs(folderTitle.x - sessionTitle.x) > 1) {
-      throw new Error('Expanding a project must keep compact session titles in the sidebar title column');
+    const sessionTitleBox = () => row.locator('[data-session-id="demo-0-0"] .sidebar-title-marquee__ellipsis').boundingBox();
+    const folderIcon = await row.locator('.lucide-folder-open').boundingBox();
+    const plainTitle = await sessionTitleBox();
+    if (!folderIcon || !plainTitle || Math.abs(folderIcon.x - plainTitle.x) > 1
+        || await row.locator('[data-session-id="demo-0-0"] [data-project-monogram]').count()) {
+      throw new Error('Without the project icon, grouped session titles must start at the row margin: ' + JSON.stringify({folderIcon, plainTitle}));
     }
+    await page.evaluate(() => {
+      const key = 'cc-agent.sidebar.filter.taskInfo';
+      const newValue = JSON.stringify({ version: 4, fields: ['time', 'project'] });
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent('storage', { key, newValue }));
+    });
+    await row.locator('[data-session-id="demo-0-0"] [data-project-monogram], [data-session-id="demo-0-0"] img').first().waitFor();
+    const folderTitle = await row.getByText('Cindy', { exact: true }).boundingBox();
+    const sessionTitle = await sessionTitleBox();
+    if (!folderTitle || !sessionTitle || Math.abs(folderTitle.x - sessionTitle.x) > 1) {
+      throw new Error('With the project icon, compact session titles must stay in the sidebar title column');
+    }
+    await ui.capture('project-icon-on');
     await page.locator('[data-project-working-dir="local:/Projects/工具库"] .lucide-folder').waitFor();
-    // The merged menu must retain the quick double-click rename path.
     await row.locator('[data-project-header]').click({button:'right'});
     await page.getByRole('menuitem', {name:await ui.t('projectSettings.title'),exact:true}).waitFor();
     if(await page.getByRole('menuitem', {name:await ui.t('ccAgent.sidebar.sessionMenu.rename'),exact:true}).count()) throw new Error('Project rename is part of settings');

@@ -1,19 +1,25 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import { createHostIpcProxy } from '../../../../main/host-ipc-proxy';
+import { findHostIpcEntry, hostIpcFingerprint, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL } from '@cindy/maker-shared/host-ipc-registry';
+import { registerClientDesktopCommands } from '../../../../main/commands/clientIpc';
+import { matchWindowSlashCommandName } from '../../../lib/navigationCommands';
+import { startReviewOnDevice } from '../../../lib/startReviewOnDevice';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as slash from '../../../lib/slashCommands';
 import { rebaseQueueComposerEditContentAfterSlashCommandRewrite } from '../../../lib/queueComposerEdit';
 
-// #11112: execute the actual send/dispatch closures, not copies of their logic.
-// Guard tier: this cross-hook startup race cannot be reproduced by testing the
-// reconciler alone (which already supports preparation). The large view closes
-// over navigation, stores and IPC; isolate those ports instead of booting the app.
-// Minimum failure: cold /demo, discovered with no runtime alias, normal or steer.
 const source = ts.createSourceFile('CCAgentSessionView.tsx', readFileSync(
   new URL('../CCAgentSessionView.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const callbacks = new Map<string, string>();
+const reviewPageEffects: string[] = [];
 function visit(node: ts.Node) {
+  if (ts.isCallExpression(node) && node.expression.getText(source) === 'useLayoutEffect' &&
+      node.arguments[0]?.getText(source).includes('reviewPageRef')) {
+    reviewPageEffects.push(node.getText(source));
+  }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const call = node.initializer as ts.CallExpression;
     if (call.expression.getText(source) === 'useCallback') {
@@ -44,7 +50,6 @@ function harness(agentKind = 'pi', remoteDeviceId?: string, runtimeOnly = false)
     extraDirs: ['/reference', 'cindy-library:/library'], writableDirs: ['/output'] };
   const environment: Record<string, any> = {
     ...slash, toast: { error: vi.fn() }, extractIpcError: () => null, session, sessionId: session.id, remoteDeviceId, catalogDeviceId: remoteDeviceId,
-    // Built-in tasks only here; plugin-engine tasks skip the vendor sign-in gate.
     pluginEngineTask: false,
     pluginEngineSwitchIntent: null,
     effectiveManagedBinding: null, usageSwitchPending: false, allowManagedSourceSwitch: false,
@@ -94,7 +99,6 @@ it.each(['queue', 'steer'])('waits beyond the retry budget before sending a cold
   expect(h.create.mock.calls[0][1]).toMatchObject({
     purpose: 'pi-skill-dispatch', model: 'chosen-model', workingDir: '/project',
   });
-  // Host restores grants from its DB; never forward the private Library slot.
   expect(h.create.mock.calls[0][1].extraDirs).toBeUndefined();
   expect(h.create.mock.calls[0][1].writableDirs).toBeUndefined();
 });
@@ -126,7 +130,6 @@ it.each(['failed', 'unknown'])('reconciles a transient %s catalog until the alia
     return load(...args);
   };
   const sent = h.handleSend('/demo', 'chosen-model', 'medium', 'ask');
-  // Keep the first reload unavailable even though preparation can now complete.
   await vi.waitFor(() => expect(h.create).toHaveBeenCalledOnce());
   h.release();
   await sent;
@@ -225,6 +228,7 @@ it('waits for a cold skill before saving a queue edit and rebases its metadata',
     queueComposerEditSavingRef: { current: false }, queueComposerEditCleanupRef: { current: null },
     rebaseQueueComposerEditContentAfterSlashCommandRewrite, updateQueueItemContent: update,
     clearComposerDraftAndNotify: vi.fn(), isCurrentQueueComposerEdit: () => false,
+    hasComposerVoiceDictation: () => false,
   });
   const submission = h.bind('submitQueueComposerEdit')('queued', {
     text: '/demo hello', pastedTextRanges: [{ start: 6, end: 11 }], agentReferences: [], slashCommandRanges: [],
@@ -261,4 +265,95 @@ it.each([undefined, 'controlled-device'])('resumes directory selection with the 
   expect(h.create.mock.calls[0]).toEqual(remoteDeviceId
     ? [remoteDeviceId, 'maker:session:prewarm', ['cold', createOpts]]
     : ['cold', createOpts]);
+});
+
+it('invalidates a pending review on task or owner change without losing the live Host connection', () => {
+  const effects: { dependencies?: unknown[]; dispose?: () => void }[] = [];
+  const reviewPageRef = { current: { connected: true } };
+  let effectIndex = 0;
+  let reportState: (state: { status: string; connection?: number }) => void = () => {};
+  const stop = vi.fn();
+  const subscribe = vi.fn((listener: typeof reportState) => { reportState = listener; return stop; });
+  const scope = {
+    sessionId: 'first', dataOwnerGeneration: 1, remoteDeviceId: undefined,
+    reviewPageRef, setCommandConnection: vi.fn(),
+    window: { electronAPI: { hostClientMode: true, hostConnection: { onStateChanged: subscribe } } },
+    useLayoutEffect(effect: () => (() => void) | undefined, dependencies: unknown[]) {
+      const index = effectIndex++;
+      const previous = effects[index];
+      if (previous?.dependencies?.every((value, position) => value === dependencies[position])) return;
+      previous?.dispose?.();
+      effects[index] = { dependencies, dispose: effect() };
+    },
+  };
+  const script = ts.transpileModule(reviewPageEffects.join(';'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const render = () => { effectIndex = 0; runInNewContext(script, scope); };
+  render();
+  reportState({ status: 'connected', connection: 1 });
+  const first = reviewPageRef.current;
+  scope.sessionId = 'second';
+  render();
+  expect(reviewPageRef.current).not.toBe(first);
+  const second = reviewPageRef.current;
+  scope.dataOwnerGeneration++;
+  render();
+  expect(reviewPageRef.current).not.toBe(second);
+  expect(reviewPageRef.current.connected).toBe(true);
+  expect(subscribe).toHaveBeenCalledOnce();
+  expect(stop).not.toHaveBeenCalled();
+  reportState({ status: 'reconnecting' });
+  expect(reviewPageRef.current.connected).toBe(false);
+});
+
+it.each([true, false])('routes /review on the same page across Host reconnections (offered=%s)', async offered => {
+  const handlers = new Map<string, Parameters<IpcMain['handle']>[1]>();
+  let available: boolean | null = offered ? null : true;
+  const entry = findHostIpcEntry('maker:review:start')!;
+  const proxy = createHostIpcProxy({ baseUrl: 'http://127.0.0.1', token: 'fixture', instanceId: 'host', applyAuthState() {},
+    readOwner: () => ({ dataOwnerId: 'fixture', ownerGeneration: 1, canEnterApp: true }), fetch: async url => {
+      expect(new URL(String(url)).pathname).toBe(HOST_IPC_MANIFEST_PATH);
+      if (available === null) return new Response(null, { status: 503 });
+      return Response.json({ protocol: HOST_IPC_PROTOCOL, instanceId: 'host',
+        entries: available ? [{ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) }] : [] });
+    } });
+  registerClientDesktopCommands({ handle: (key, fn) => { handlers.set(key, fn); } },
+    () => null, () => {}, () => proxy.supports(entry));
+  const h = harness('codex');
+  const review = vi.fn().mockResolvedValue(undefined);
+  const api = { hostClientMode: true, maker: { startReview: review, listDesktopCommands: async () =>
+    handlers.get('maker:list-desktop-commands')!({} as IpcMainInvokeEvent) } };
+  vi.stubGlobal('window', { electronAPI: api });
+  const read = (agent: 'codex', dir: string, options: Parameters<typeof slash.loadAllCommands>[2]) =>
+    slash.loadAllCommands(agent, dir, { ...options, skipAgentCommands: true, skipAgentSkills: true });
+  const catalog = await read('codex', '/project', {});
+  expect(catalog.some(cmd => cmd.name === 'review')).toBe(!offered);
+  Object.assign(h.environment, { window, allCommandsRef: { current: catalog }, startReviewOnDevice, matchWindowSlashCommandName,
+    loadAllCommands: read, getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
+    reviewPageRef: { current: { connected: true } }, agentDeviceId: null, rightSidebarDeviceLinkDeviceId: null, dispatchDeferredUiAssignment: async () => {} });
+  const captureReviewAction = vi.fn<(sourceSessionId: string) => string | null>(() => 'original-click');
+  const submit = () => h.handleSend('/review', 'chosen-model', 'medium', 'ask', [], [], { captureReviewAction });
+  available = offered;
+  proxy.invalidate();
+  await submit();
+  await submit();
+  expect(h.send.mock.calls.map(call => call[0])).toEqual(offered ? [] : ['/review', '/review']);
+  expect(h.environment.setAllCommands.mock.lastCall[0].some((cmd: slash.UnifiedCommand) => cmd.name === 'review')).toBe(offered);
+  expect(review.mock.calls).toEqual(offered ? Array(2).fill([{ sourceSessionId: 'cold', reviewActionId: 'original-click' }]) : []);
+  expect(captureReviewAction.mock.calls).toEqual(offered ? [['cold'], ['cold']] : []);
+  available = null;
+  proxy.invalidate();
+  await expect(submit()).resolves.toBe(false);
+  available = offered;
+  h.environment.isDataOwnerGenerationCurrent = () => false;
+  await expect(submit()).resolves.toBe(false);
+  expect(captureReviewAction).toHaveBeenCalledTimes(offered ? 2 : 0);
+  if (offered) {
+    h.environment.isDataOwnerGenerationCurrent = () => true;
+    captureReviewAction.mockReturnValueOnce(null);
+    await expect(submit()).resolves.toBe(false);
+  }
+  expect(h.send).toHaveBeenCalledTimes(offered ? 0 : 2);
+  expect(review).toHaveBeenCalledTimes(offered ? 2 : 0);
 });

@@ -1,11 +1,3 @@
-/**
- * 控制端出方向会话引用解析。
- *
- * queued item 中的 deviceId 是相对控制端 renderer 的地址，不能交给被控端
- * 再解释。这里在越过 device-link 前由控制端 main 仅对未内联的原始 `?message=`
- * 锚点读取目标单条消息并固化快照；普通会话链接与已内联消息芯片直接透传正文，
- * 不走 side-channel 快照。
- */
 import { collectInlineMessageReferenceKeys } from '@cindy/maker-shared/agent-input-projection';
 import {
   extractSessionRefDevices,
@@ -19,9 +11,7 @@ import { createLogger } from '../logger.js';
 import { resolveSessionReferences } from '../maker-ipc/sessionReferenceResolver.js';
 
 export interface OutboundSessionReferenceRewriteOptions {
-  /** Target device receiving the Device Link IPC invoke. */
   targetDeviceId?: string;
-  /** Controller device sending the invoke; used to qualify controller-local references. */
   selfDeviceId?: string | null;
 }
 
@@ -41,7 +31,6 @@ function usesTargetStoredSnapshot(channel: string, args: unknown[], item: AgentI
   );
 }
 
-/** 是否需要在发送前确认目标端能消费可信引用快照。 */
 export function outboundSessionReferencesRequested(channel: string, args: unknown[]): boolean {
   if (channel === 'maker:input:update-text') {
     return Array.isArray(args[3]) && args[3].length > 0;
@@ -56,7 +45,6 @@ export function outboundSessionReferencesRequested(channel: string, args: unknow
   return Array.isArray(refs) && refs.length > 0;
 }
 
-/** Preserve user-authored text while removing every trusted-reference side channel. */
 export function stripOutboundSessionReferenceSideChannels(
   channel: string,
   args: unknown[],
@@ -94,7 +82,6 @@ function computeOutboundSessionRefDevices(
     existing ? (id) => existing[id] : undefined,
   );
   if (allRefs.length === 0) {
-    // Preserve explicit non-target hints only when no text links could be parsed (e.g. unit fixtures).
     if (!existing) return undefined;
     const filtered: Record<string, string> = {};
     let count = 0;
@@ -110,7 +97,6 @@ function computeOutboundSessionRefDevices(
       if (ref.messageClientId) return null;
       const originDeviceId = ref.deviceId ?? selfDeviceId;
       if (!originDeviceId) return null;
-      // A reference that lives on the target device itself is local there.
       if (targetDeviceId && originDeviceId === targetDeviceId) return null;
       return { sessionId: ref.sessionId, deviceId: originDeviceId };
     })
@@ -146,8 +132,6 @@ export async function rewriteOutboundSessionReferences(
       next[3] = hydratable;
       next[4] = contexts;
     } catch (error) {
-      // Preserve the edited text, but do not ask the target to trust an
-      // unresolved controller-side reference or reject the whole edit.
       log.warn('session reference enrichment skipped; sending raw link text', {
         channel,
         referenceCount: hydratable.length,
@@ -164,7 +148,6 @@ export async function rewriteOutboundSessionReferences(
   const queued = item as AgentInputQueuedMessage;
   if (usesTargetStoredSnapshot(channel, args, queued)) return args;
   const nextItem: AgentInputQueuedMessage = { ...queued };
-  // renderer 永远不能夹带可信正文；无论是否有 refs 都先清掉。
   delete nextItem.trustedSessionReferenceContexts;
   const outboundRefDevices = computeOutboundSessionRefDevices(queued, options);
   if (outboundRefDevices) nextItem.sessionRefDevices = outboundRefDevices;
@@ -186,9 +169,6 @@ export async function rewriteOutboundSessionReferences(
     nextItem.sessionRefs = hydratable;
     nextItem.trustedSessionReferenceContexts = contexts;
   } catch (error) {
-    // The raw deep link remains in `text`.  Dropping both side-channel
-    // fields keeps the target from reinterpreting a foreign session id in
-    // its own account while still letting the Agent handle the link.
     log.warn('session reference enrichment skipped; sending raw link text', {
       channel,
       referenceCount: hydratable.length,

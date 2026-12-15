@@ -213,6 +213,22 @@ describe('market management copy and errors', () => {
     )).toBe('This action is not available while connected to this computer.');
   });
 
+  it('explains an unconfirmed Host result in localized copy', () => {
+    expect(marketActionErrorKey(
+      'The deletion result is unknown; refresh the market before retrying',
+      'REMOTE_RESULT_UNKNOWN',
+    )).toBe('skillhub.marketErrors.resultUnknown');
+    expect(marketActionErrorKey(
+      'The Host took the request; its answer never arrived',
+      'RESULT_UNKNOWN',
+    )).toBe('skillhub.marketErrors.resultUnknown');
+    expect(marketActionErrorMessage(
+      'The deletion result is unknown; refresh the market before retrying',
+      'REMOTE_RESULT_UNKNOWN',
+      i18n.t,
+    )).toBe('The result is unconfirmed. Refresh to check again before retrying.');
+  });
+
   it('does not hide real authorization failures behind missing endpoint copy', () => {
     expect(marketActionErrorKey(
       'skill hub POST /api/s2s/v1/skills/lark-calendar/set-visibility returned 403: forbidden',

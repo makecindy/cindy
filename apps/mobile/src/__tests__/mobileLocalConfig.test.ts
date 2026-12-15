@@ -87,7 +87,6 @@ describe('mobile local config bootstrap', () => {
       dev: emptyRegion('dev'),
     }));
 
-    // 不注入 validateConfig → 走默认 local 模式校验;叶子留空不再拦本地引导。
     const result = ensureMobileLocalRegionConfig({ mobileDir, worktreeEntries: [] });
     expect(result).toEqual({ configPath, copiedFrom: null });
   });
@@ -124,7 +123,6 @@ describe('mobile local config bootstrap', () => {
     expect(result.configPath).toBe(configPath);
     expect(result.createdFromExample).toBe(true);
     expect(existsSync(configPath)).toBe(true);
-    // 状态行明确提示"从模板创建",不误报为复用其他 worktree。
     expect(formatMobileLocalConfigStatus(result, root)).toContain('blank template');
   });
 

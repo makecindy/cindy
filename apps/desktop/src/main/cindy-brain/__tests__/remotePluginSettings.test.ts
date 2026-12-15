@@ -13,7 +13,7 @@ const mock = vi.hoisted(() => ({
   handlers: new Map<string, (request: Request) => Promise<Response>>(),
   sessions: new Map<string, ReturnType<typeof makeSession>>(),
   peerCurrent: true,
-  dialog: vi.fn(async () => ({ response: 1 })),
+  dialog: vi.fn(async () => false),
 }));
 function makeSession(partition: string) {
   return {
@@ -54,6 +54,7 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
   getSafeDataOwnerPushStamp: () => ({ dataOwnerId: 'owner' }),
 }));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
+vi.mock('../../mainConfirmation.js', () => ({ confirmInWindow: mock.dialog }));
 import {
   openRemotePluginSettings,
   closeRemotePluginSettings,
@@ -283,8 +284,6 @@ describe('original remote plugin settings', () => {
     expect(f.controllerStored.size).toBe(0);
   });
   it('writes a new key only to B through the signed encrypted exchange, then reads B status', async ({ onTestFinished }) => {
-    // Unit regression: the real handshake/write must work when each clock read advances 1 ms.
-    // The wall-clock fixture previously missed this boundary and intermittently failed in CI.
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now++);
     onTestFinished(() => clock.mockRestore());
@@ -455,7 +454,7 @@ describe('original remote plugin settings', () => {
           return { status: 200, mime: 'application/json', base64: '' };
         },
       );
-      mock.dialog.mockResolvedValueOnce({ response: 0 });
+      mock.dialog.mockResolvedValueOnce(true);
       writing = fetch('/connections/account', { method: 'PUT', body: '{"label":"new"}' });
       await vi.waitFor(() => expect(f.settingsFetch).toHaveBeenCalledTimes(4));
       clock.mockReturnValue(now + 241_000);
@@ -581,8 +580,6 @@ describe('original remote plugin settings', () => {
     expect((await writing).status).toBe(503);
     expect(f.stored.size).toBe(0);
   });
-  // New native request/result across the existing sealed settings channel. Unlike catalog GET,
-  // this must bind the answering host and withhold native requests from author HTML. Tier: unit.
   it.each([undefined, 'share:fixture'])('returns model configuration (source=%s) only from its remote settings view and hides native requests from author polling', async (agentDeviceId) => {
     let picker!: GhostModelPicker;
     const f = fixture(null, (page, id, route) => picker.resolve(page, id, route));
@@ -592,7 +589,6 @@ describe('original remote plugin settings', () => {
     cleanup.push(() => picker.cancel());
     const { view, fetch } = await f.open();
     const pageId = [...(f.service as unknown as { pages: Map<string, unknown> }).pages.keys()][0];
-    // The real remote settings controller must declare source support on page-open.
     const route = { agentKind: 'codex', providerId: 'target-provider', model: 'model', effort: 'high', fastMode: true, ...(agentDeviceId ? { agentDeviceId } : {}) };
     const selected = picker.request(f.ghost.instanceKey!, { mobilePageId: pageId, allowRemote: true, initial: route });
     const html = await (await fetch('/settings.html')).text();
@@ -668,9 +664,6 @@ describe('original remote plugin settings', () => {
     expect(Buffer.from(result.base64, 'base64').toString()).toBe('{"ok":true}');
     expect(f.service.settingsAuthorizationBinding(action)).toBeNull();
   });
-  // Production settingsRequest/binding must survive a phone backgrounding during OAuth.
-  // Existing happy-path coverage never advances time; 121s idle is the minimal failure.
-  // Unit tier: in-memory endpoint/context, no provider tokens or external OAuth involved.
   it.each([['page', true], ['sweep', false]] as const)('retains only an in-flight OAuth lease through %s after 120s idle (success=%s)', async (entry, success) => {
     const f = fixture();
     await f.open();
@@ -691,7 +684,6 @@ describe('original remote plugin settings', () => {
     resolve({status: 200, mime: 'application/json', base64: Buffer.from(JSON.stringify({ok: success})).toString('base64')});
     await Promise.resolve();
     expect(finish).toHaveBeenCalledWith(success);
-    // A terminal authorization stays single-use until its result is consumed.
     withRemoteOauthContext({scope: 'replay', peer: 'controller-a', expiresAt: f.now() + 300_000,
       assertCurrent() {}, authorize: vi.fn(), finish},
       () => expect(f.service.runSettingsAuthorization(action)).toBe(false));
@@ -751,9 +743,6 @@ describe('original remote plugin settings', () => {
   });
 });
 
-// #6680 post-merge P1: unseen confirmations and directory replies survive package navigation.
-// Real Host entry, in-memory transport. Existing tests only covered lease close/revocation.
-// Minimal input: A creates a prompt, document advances before poll/answer, then B queries.
 it.each([false, true])('invalidates document prompts while retaining Host notices and another page (polled=%s)', async (polled) => {
   const f = fixture();
   const opened = await f.service.provider().invoke!({ controllerDeviceId: 'controller-a' }, {
@@ -801,7 +790,7 @@ it.each([false, true])('invalidates document prompts while retaining Host notice
   expect(b).not.toBe(a);
   const bDirectory = f.service.chooseDirectory(b, f.ghost.instanceKey!, 'B folder');
   const bAnswer = f.service.confirm(b, params);
-  await advance(2); // Duplicate acknowledgement must not cancel B.
+  await advance(2);
   const bPoll = await send({ kind: 'poll', after: 0 }) as any;
   await send({ kind: 'confirm', requestId: bPoll.confirms[0].id, accepted: true });
   expect(await bAnswer).toBe(true);

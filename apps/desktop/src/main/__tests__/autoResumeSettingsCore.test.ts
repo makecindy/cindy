@@ -6,9 +6,6 @@ import { readInterruptedTurnAutoResumeSettingsFrom } from '../maker-host/interru
 import { readSilentStopAutoResumeSettingsFrom } from '../maker-host/silentStopAutoResumeSettingsCore';
 import { createSessionRuntimeFallbackSettingsFile } from '../maker-host/sessionRuntimeFallbackSettingsCore';
 
-// The auto-resume switches are read from the profile root the caller gives (the desktop passes
-// its userData, the Node Host its profile directory). Each keeps its default while the file is
-// missing or unreadable and observes a hand edit without a restart.
 describe('auto-resume settings read from a profile root', () => {
   const roots: string[] = [];
   const root = () => {
@@ -37,7 +34,6 @@ describe('auto-resume settings read from a profile root', () => {
     const store = createSessionRuntimeFallbackSettingsFile(() => dir);
     expect(store.read()).toEqual({ enabled: false });
     fs.writeFileSync(path.join(dir, 'session-runtime-fallback-settings.json'), '{"enabled":true}');
-    // This store caches until its file identity is checked again, as on the desktop.
     store.invalidateIfChanged();
     expect(store.read()).toEqual({ enabled: true });
   });

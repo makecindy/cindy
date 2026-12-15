@@ -7,17 +7,11 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.util.UUID
 
-/**
- * Native-only credential transaction; mirrors `ControllerCredentialSession.swift`. The
- * bridge transports ciphertext and desktop results but can never assert that a password
- * succeeded or should be saved. Pure JVM so it can be exercised against the Swift host.
- */
 internal class ControllerCredentialSession(private val channel: CredentialChannel,
   private val saveAfterVerification: Boolean) {
   sealed class Received {
     object Ignored : Received()
     class Ready(val account: JSONObject) : Received()
-    /** [secretToSave] is a copy owned by the caller, present only after host verification. */
     class Authenticated(val accepted: Boolean, val secretToSave: ByteArray?) : Received()
     class Response(val id: String, val body: String, val success: Boolean) : Received()
   }
@@ -30,7 +24,6 @@ internal class ControllerCredentialSession(private val channel: CredentialChanne
 
   fun ready(): String = channel.seal(ByteArray(0), "ready")
 
-  /** Called only with native password UI input or an actual protected vault read. */
   fun authenticate(password: ByteArray, remember: Boolean): String {
     channel.requireConfirmed()
     val account = account
@@ -43,7 +36,6 @@ internal class ControllerCredentialSession(private val channel: CredentialChanne
     return packet
   }
 
-  /** A transport retry sends only this query, never the password again. */
   fun authenticationStatus(): String {
     val pending = pending ?: throw CredentialFailure("CREDENTIAL_INVALID_MESSAGE")
     return channel.seal(canonical(json("id" to pending.id)).toByteArray(Charsets.UTF_8), "authentication-status")
@@ -82,8 +74,6 @@ internal class ControllerCredentialSession(private val channel: CredentialChanne
         authorized = accepted
         if (!accepted) { pending = null; attempt!!.secretToSave?.fill(0) }
         if (!value.isNull("failure")) {
-          // A host-side fixed failure (for example an unavailable lock screen) is not a
-          // password rejection: it is surfaced as that code and never forgets a secret.
           val failure = value.opt("failure") as? String
           requireCredential(!accepted && failure in failures)
           throw CredentialFailure(failure!!)
@@ -126,7 +116,6 @@ internal class ControllerCredentialSession(private val channel: CredentialChanne
   companion object {
     private val operations = setOf("capabilities", "permissions", "start", "heartbeat", "stop", "frame", "control",
       "presentation", "input", "offer", "ice", "clipboard", "clipboardContent", "displayModes", "resolution")
-    /** Every fixed `CredentialError` code the Swift and Linux hosts may report. */
     private val failures = setOf("CREDENTIAL_INVALID_MESSAGE", "CREDENTIAL_UNAVAILABLE",
       "CREDENTIAL_APPLICATION_INACTIVE", "CREDENTIAL_AUTHENTICATION_BUSY", "CREDENTIAL_SAVED_PASSWORD_MISSING",
       "CREDENTIAL_SAVED_BINDING_CHANGED", "CREDENTIAL_SAVED_READ_DENIED", "CREDENTIAL_SAVED_INTERACTION_REQUIRED",

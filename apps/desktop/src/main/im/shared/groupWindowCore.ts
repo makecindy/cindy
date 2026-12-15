@@ -1,10 +1,4 @@
 import { CHANNEL_HISTORY_MAX_MESSAGES, CHANNEL_HISTORY_MAX_CHARS, CHANNEL_HISTORY_ENTRY_MAX_CHARS, truncateChannelHistory, selectChannelHistory } from '@cindy/slack-hook-protocol';
-/**
- * 官方/个人 Telegram bot 群消息窗口共享核心。
- *
- * 虽位于 im/shared，hook-control 官方 bot 也直接消费本模块；provider 必填且
- * 读写、GC、游标与统计均不得跨命名空间。
- */
 
 import {
   formatSharedBotGroupAuthor,
@@ -38,42 +32,13 @@ const CURSOR_MAX_KEYS = 1000;
 const CURSOR_ROLLBACK_MAX_ATTEMPTS = 3;
 const CURSOR_ROLLBACK_RETRY_DELAY_MS = 25;
 
-/**
- * 群消息池的保留上限 —— **按存储大小, 不按条数**。
- *
- * 按条数(旧策略: 每群 500 条)在活跃群里几天就把去年的内容挤没了, 而这个池子的
- * 用途正是回查很久以前的对话(「去年谁说了啥」)。字节口径由 `hook_group_message_stats`
- * 的 SQLite 触发器在增删改时自动维护, 判定几乎零额外开销。
- *
- * `maxRowsPerNamespace` 只是防止极端行数膨胀的安全阀(海量空消息把行开销撑爆),
- * 设得足够高, 正常使用永远碰不到 —— 它不是日常清理手段。
- *
- * 字节口径为 `text` + `image_refs` 的 UTF-8 大小；0136 更新既有统计触发器，
- * 容量统计与下方回收边界使用同一口径。沿用 `text_bytes` / `textBytes` 名称兼容
- * 既有调用方。其余 `file_names` / `chat_name` / `author` / id 与索引仍由行数阀兜底。
- */
 export type GroupWindowRetentionPolicy = {
-  /** 该 provider 命名空间保留的正文与图片标识字节上限。 */
   maxTextBytesPerNamespace: number;
-  /** 安全阀: 行数上限。 */
   maxRowsPerNamespace: number;
 };
 
-/** 触发回收后收敛到上限的这个比例, 避免超限后每插一条都删一条。 */
 const RETENTION_LOW_WATER_RATIO = 0.9;
 
-/**
- * 保留上限的**默认数值** —— 官方与个人 bot 共用同一组数字, 但各自持有一份。
- *
- * 数据与额度是天然分离的: 每条记录带 provider 命名空间(官方
- * `telegram:<principalId>`、个人 `telegram-personal:<botId>`), 统计表以 provider
- * 为主键、回收也按 provider 过滤 —— 两个账号同时在用就是两个命名空间、两份独立
- * 额度, 谁也吃不掉谁的份, 消息更不会串。这里共享的只是「1 GiB 这个数」, 不是
- * 这 1 GiB 本身。
- *
- * 1 GiB 按一条群消息 100~300 字节估约几百万到上千万条; 日活 500 条的群一年
- * 20~50 MB。碰不到正是目的: 它是安全阀, 不是日常清理。
- */
 export const DEFAULT_GROUP_WINDOW_RETENTION: Readonly<GroupWindowRetentionPolicy> = Object.freeze({
   maxTextBytesPerNamespace: 1024 * 1024 * 1024,
   maxRowsPerNamespace: 5_000_000,
@@ -101,29 +66,19 @@ export interface GroupWindowImageMessageRef {
 
 export interface GroupContextAssembly {
   prefix: string;
-  /** Included messages only; excludes the trigger and truncation notice. */
   messageCount?: number;
-  /** 实际纳入上下文的消息原生 id(时间正序) — 渠道据此补齐这些消息带的附件。 */
   messageIds?: string[];
   attachmentMessageIds?: string[];
-  /** 实际纳入上下文且带 imageRefs 的消息(时间正序) — 供官方 bot 补齐近期群聊图片。 */
   imageMessages?: GroupWindowImageMessageRef[];
-  /** 若触发消息已落入群窗口，提供其署名与发送时间供近期图片优先级与时间窗计算。 */
   triggerAuthor?: string;
   triggerSentAt?: number;
-  /** 任务/消息被实际受理后调用；拒绝时不调用，未读批次留给下次触发。 */
   commit: (
     guard?: GroupContextCommitGuard,
   ) => void | GroupContextCommitReceipt | Promise<void | GroupContextCommitReceipt>;
 }
 
-/**
- * 可选的受理代次守卫。持久游标写入前后都会检查它；账号边界在中途失效时，
- * commit 必须回滚自己刚写入的游标，避免“任务没跑但上下文已跳过”。
- */
 export type GroupContextCommitGuard = () => boolean | Promise<boolean>;
 
-/** commit 已落下游标后的补偿句柄；只撤销本次写入，不覆盖并发推进的更高游标。 */
 export interface GroupContextCommitReceipt {
   rollback(): Promise<void>;
 }
@@ -140,11 +95,6 @@ interface GroupWindowRow {
   sentAt: number;
 }
 
-/**
- * 同 (provider, chatId) 在途入库写队列跟踪: 个人/官方 bot 的消息入窗均以 fire-and-forget
- * 发起, 若紧随其后的触发消息在入库完成前读取窗口, 会漏掉刚刚收到的转发图或前一条发言。
- * 只跟踪 insert 本身(不等 retention GC), assembleGroupWindowContext 读前先等待它们落盘。
- */
 const pendingChatWrites = new Map<string, Set<Promise<unknown>>>();
 
 function chatWriteKey(provider: string, chatId: string): string {
@@ -182,12 +132,6 @@ function formatMonthDayTime(d: Date): string {
   return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
-/**
- * IM 群历史的统一时间格式(所有渠道同一口径): 本机时区 `MM-DD HH:mm`,
- * 写在每行发言人之后。与整理时刻同年、同 UTC 偏移的消息不逐行重复年份与时区,
- * 由 {@link formatImHistoryTimeNote} 在块尾一次性给出参照; 跨年的消息前补年份,
- * 跨夏令时切换(偏移与当前不同)的消息后补该消息自己的偏移, 保证每行可还原绝对时间。
- */
 export function formatImHistoryTime(ms: number, nowMs: number = Date.now()): string {
   const d = new Date(ms);
   const now = new Date(nowMs);
@@ -197,13 +141,11 @@ export function formatImHistoryTime(ms: number, nowMs: number = Date.now()): str
   return `${year}${formatMonthDayTime(d)}${offset}`;
 }
 
-/** 带年份与时区的完整时间(检索工具结果用, 单条脱离上下文也能读懂)。 */
 export function formatImHistoryDateTime(ms: number): string {
   const d = new Date(ms);
   return `${d.getFullYear()}-${formatMonthDayTime(d)} (${formatUtcOffset(d)})`;
 }
 
-/** 本机时区偏移, 如 `UTC+13:00` / `UTC-03:30`。 */
 function formatUtcOffset(d: Date): string {
   const offset = -d.getTimezoneOffset();
   const sign = offset >= 0 ? '+' : '-';
@@ -211,14 +153,6 @@ function formatUtcOffset(d: Date): string {
   return `UTC${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
 }
 
-/**
- * 群历史块尾的时间参照: 行内时间的时区 + 上下文整理时间。模型据此判断每条消息
- * 是刚发的还是几天前的, 不把旧消息当成当下的话。
- *
- * 写「整理于」而不是「当前时间」: 前缀在入队前就已拼好, 繁忙会话可能排队很久才
- * 真正派发, 这个时刻只代表组装时间。行内省略年份/偏移也以同一时刻为基准, 所以
- * 无论何时派发, 整段说明都自洽。
- */
 export function formatImHistoryTimeNote(nowMs: number = Date.now()): string {
   const now = new Date(nowMs);
   return `每行发言人后的时间为该消息的发送时间（本机时区 ${formatUtcOffset(now)}；未写年份的与整理时间同年，括号内另注 UTC 偏移的按所注偏移计）。本段上下文整理于 ${now.getFullYear()}-${formatMonthDayTime(now)}，可能早于实际回复时间。`;
@@ -229,18 +163,12 @@ export function createFenceNeutralizer(tags: readonly string[]): (value: string)
   return (value) => value.replace(pattern, '<\u200b$1$2');
 }
 
-/** retention 不传即永久保留；传入时只在显式 provider 内执行两级 GC。 */
 export async function recordGroupWindowEntry(
   entry: GroupWindowEntryInput,
   retention?: GroupWindowRetentionPolicy,
 ): Promise<boolean> {
   const db = getDbClient().drizzle;
   const storedText = prepareGroupWindowText(entry.provider, entry.text);
-  // 用 `.run()` 的 changes 判重, **不能用 `.returning()`**: main 侧的 drizzle 是
-  // createDrizzleProxy 的代理, 它对没有 select fields 的 builder 一律走 'run' op 并
-  // 返回空数组(proxy 里写明「RETURNING 当前未使用」)。于是 `.returning()` 在生产上
-  // 恒得空数组 —— 每条入库都被判成重复, 直接 return false, 回收与容量观测一次都
-  // 不会跑。onConflictDoNothing 下 changes===0 正是「这条已存在」, 语义等价。
   const inserted = await trackChatWrite(
     entry.provider,
     entry.chatId,
@@ -276,25 +204,8 @@ export async function recordGroupWindowEntry(
   return true;
 }
 
-/**
- * 同一命名空间的回收串行化。
- *
- * 并发入库时两次回收会各读一次统计、各算一次边界, 算出的删除范围互相重叠 ——
- * 后跑的那次从**已经回收过**的剩余记录再往后移边界, 把低水位以内的历史也一起
- * 删了。串起来跑就只有第一次真正动手, 后面那次重读统计发现已在水位内直接退出。
- */
 const retentionRuns = new Map<string, Promise<void>>();
 
-/**
- * 按存储大小回收一个 provider 命名空间的群历史。
- *
- * 删的是**最旧的行**(按自增 id), 跨群一视同仁 —— 与「保留最近这段时间」的直觉
- * 一致。刻意不再有「每群只留 N 条」那一级: 它会让活跃群几天内就把去年的内容挤没,
- * 而这个池子的用途正是回查很久以前的对话。
- *
- * 触发即回收到**低水位**(上限的 90%)而不是刚好压线, 否则超限后每插一条都要删一条,
- * 每次入库都带一次删除。
- */
 function enforceNamespaceRetention(
   provider: string,
   retention: GroupWindowRetentionPolicy,
@@ -313,8 +224,6 @@ async function runNamespaceRetention(
   retention: GroupWindowRetentionPolicy,
 ): Promise<void> {
   const stats = await getGroupWindowNamespaceStats(provider);
-  // 只有真的越过上限才动手 —— 常态下回收的全部成本就是这一行统计读取。
-  // 一旦动手就收到低水位, 而不是刚好压线, 否则超限后每插一条都要删一条。
   if (
     stats.textBytes <= retention.maxTextBytesPerNamespace &&
     stats.rows <= retention.maxRowsPerNamespace
@@ -327,28 +236,6 @@ async function runNamespaceRetention(
   );
 }
 
-/**
- * 把该命名空间收敛到「最新的这些留下, 更旧的删掉」—— **一条 DELETE 说完**。
- *
- * 判据是**绝对目标**(保住最新的 targetBytes 字节 / targetRows 行), 不是相对量
- * (「再删掉 X 字节」)。这条差别决定了并发安全:
- *
- * - 相对量要先读统计再算删多少。两个进程(dev + 正式包、多个 --passive 实例共用
- *   同一 userData)各自读到同一份旧统计, 就会各删一遍, 低水位被删穿, 极端情况
- *   一路删到只剩一行。进程内的 Promise 串行只管得住自己这一个进程。
- * - 绝对目标下, 边界完全由**执行那一刻的库内数据**决定: 谁先跑谁把线划在同一
- *   个位置, 后跑的那个重算一遍得到同一条线, 于是删不到任何东西。天然幂等,
- *   重复执行、并发执行、跨进程执行结果都一样, 不需要锁、事务或版本号 CAS,
- *   也就不需要动 schema。
- *
- * 边界取法: 从**最新往回**累计正文与图片标识字节及行数, 累计量还在目标以内的那些留下,
- * 比其中最旧那条还旧的全删。`rn = 1` 那一项保证最新一行永远留着 —— 阈值被配得
- * 极小(或单条消息就超过阈值)时不能把整个命名空间清空。
- *
- * 整条走 query builder: main 侧的 drizzle 是 createDrizzleProxy 的代理, 只把
- * builder 的终结方法转发给 worker RPC, 直接在 db 上跑 raw SQL 会落进代理内部
- * 只会抛错的 fakeSqliteClient.prepare()(见 groupWindowRetentionProxy.test.ts)。
- */
 async function keepNewestWithinTargets(
   provider: string,
   targetBytes: number,
@@ -367,14 +254,12 @@ async function keepNewestWithinTargets(
     .from(hookGroupMessages)
     .where(eq(hookGroupMessages.provider, provider))
     .as('newest');
-  // 留下来的那批里最旧的一条; 比它还旧的全删。
   const oldestKept = db
     .select({ id: sql<number>`min(${newest.id})` })
     .from(newest)
     .where(
       and(
         lte(newest.rn, targetRows),
-        // rn = 1 兜底: 最新一行无论多大都留着, 绝不清空命名空间。
         or(lte(newest.cumBytes, targetBytes), eq(newest.rn, 1)),
       ),
     );
@@ -410,25 +295,15 @@ async function persistCursor(
     .values({ provider, cursorKey, cursorId, updatedAt: now })
     .onConflictDoUpdate({
       target: [hookGroupContextCursors.provider, hookGroupContextCursors.cursorKey],
-      // Multiple lanes may finish close together. Never let an older commit
-      // move a durable cursor backwards.
       set: {
         cursorId: sql`MAX(cursor_id, excluded.cursor_id)`,
         updatedAt: now,
       },
     });
   await maybeSweepExpiredGroupWindowCursors(now);
-  // The UPSERT is the durable write boundary. Do not read the row back here:
-  // a successful write must still leave the caller with a rollback receipt if
-  // a subsequent read happens to fail. The in-memory value is monotonic, and
-  // a concurrent higher commit is protected by the update/rollback guards.
   return Math.max(previousCursor, cursorId);
 }
 
-/**
- * 仅在该行仍等于本次 commit 写入的 maxId 时回滚，避免覆盖并发任务已经推进的
- * 更高游标。旧值为 0 时删除行，保持空游标的原始形态。
- */
 async function rollbackPersistedCursor(
   provider: string,
   cursorKey: string,
@@ -459,7 +334,6 @@ function rememberCursor(cursors: Map<string, number>, cursorKey: string, cursor:
   if (oldest !== undefined) cursors.delete(oldest);
 }
 
-/** 清理指定 provider 命名空间的内存态与持久游标。 */
 export async function resetGroupWindowCursors(args: {
   cursors: Map<string, number>;
   providerPrefixes: readonly string[];
@@ -525,13 +399,7 @@ export async function assembleGroupWindowContext(args: {
   replyMessageId?: string;
   reservedChars?: number;
   reservedMessages?: number;
-  /** Host runtimes do not expose the desktop-only group history MCP. */
   historyMediaToolsAvailable?: boolean;
-  /**
-   * 共享官方 Bot 群聊身份标注上下文：提供时会在渲染阶段区分「自己的 Cindy」与
-   * 「其他成员的 Cindy」、剥离 bot 回复末尾的系统署名噪音，并在尾部提示语补齐共享 Bot
-   * 身份说明。个人独立 Bot 省略此项。
-   */
   sharedBotContext?: { ownerName?: string | null };
   neutralize: (value: string) => string;
   log: Logger;
@@ -573,8 +441,6 @@ export async function assembleGroupWindowContext(args: {
   };
   const maxChars = CONTEXT_MAX_CHARS - (args.reservedChars ?? 0);
   const maxMessages = CHANNEL_HISTORY_MAX_MESSAGES - (args.reservedMessages ?? 0);
-  // The primary lane owns the budget. Newer fallback-topic traffic must not
-  // displace General messages before the shared cursor commits past them.
   const primary = selectChannelHistory(primaryRows.filter(eligible).sort((a, b) => a.id - b.id), {
     id: (row) => row.messageId, render, maxChars, maxMessages,
   });
@@ -628,11 +494,6 @@ export async function assembleGroupWindowContext(args: {
                         Math.max(current, restoredDurableCursor),
                       );
                     }
-                    // Keep the receipt live until the durable restore has
-                    // completed. A transient SQLite failure must leave the
-                    // caller able to retry the compensation instead of
-                    // silently turning a failed rollback into a permanent
-                    // cursor advance.
                     rolledBack = true;
                     return;
                   } catch (error) {
@@ -647,10 +508,6 @@ export async function assembleGroupWindowContext(args: {
                 const rollbackError =
                   lastError instanceof Error ? lastError : new Error(String(lastError));
                 args.log.warn(`group context cursor rollback failed: ${rollbackError.message}`);
-                // Do not report compensation as successful after the bounded
-                // retry budget is exhausted. Callers must keep the failure
-                // visible rather than discarding an unexecuted task as if its
-                // durable cursor had been restored.
                 throw rollbackError;
               },
             };
@@ -662,9 +519,6 @@ export async function assembleGroupWindowContext(args: {
             if (durableCursor > latest) rememberCursor(args.cursors, args.cursorKey, durableCursor);
             return receipt;
           } catch (error) {
-            // Durable cursor failure must not turn an already-routable message
-            // into a stuck queue/running slot. Keep the old in-memory cursor so
-            // the same batch is retried on the next trigger.
             args.log.warn(`group context cursor persist failed: ${String(error)}`);
           }
         }

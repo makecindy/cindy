@@ -7,7 +7,7 @@ import { ModelPickerAccountProvider, useModelPickerAccount } from '@/components/
 import { SessionSubscriptionAccountProvider } from '@/components/new-chat/SessionSubscriptionAccount';
 import { ModelPoolQuotaSummary, useModelPoolQuota } from '@/components/new-chat/ModelPoolQuota';
 import { MixedBalanceLookupProvider } from '@/components/new-chat/MixedBalance';
-import type { ProviderShareReceived } from '@cindy/device-link';
+import { sharedTaskHostPeer, type ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderShareInsights } from '../../shared/providerShareInsights';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { ProviderShareQuotaViewingContext, useProviderShareQuotaViewing } from '@/features/provider-share/useProviderShareWeeklyQuota';
@@ -15,7 +15,6 @@ import type { ProviderView } from '@cindy/model-providers';
 import { providerPresetOAuth } from '@cindy/model-providers';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 
-// Account generations are driven explicitly below; no full auth host is needed.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => 'self-a', useOptionalDataOwnerGeneration: () => 0 }));
 
 const sharing = vi.hoisted(() => ({ received: [] as ProviderShareReceived[] }));
@@ -152,8 +151,6 @@ describe('provider weekly quota identity and windows', () => {
     }
   });
 
-  // Unit/jsdom: the IPC snapshot reaches both picker surfaces, without treating
-  // a monthly reset as a week or borrowing the local account on a remote device.
   it('shows Bailian Personal monthly quota in the source details and rail only while current and local', async () => {
     vi.useFakeTimers();
     const now = Date.UTC(2026, 11, 6);
@@ -182,7 +179,6 @@ describe('provider weekly quota identity and windows', () => {
     try {
       const view = render(picker(personal, 'self-a'));
       await act(async () => {});
-      // Each surface reads the existing IPC. The host shares one pending/cache entry.
       expect(fetchProviderAccountUsage.mock.calls).toEqual(Array(2).fill([{
         providerId: personal.id, forceRefresh: false,
       }]));
@@ -230,10 +226,6 @@ describe('provider weekly quota identity and windows', () => {
     }
   });
 
-  // User report / unit: created OpenAI providers lost rail and summary quotas
-  // when the connection ID was treated as the account kind. Existing pool
-  // fixtures carry both Claude and Codex windows, hiding that mismatch;
-  // single-kind payloads and remote refresh were not covered.
   it.each([
     { kind: 'openai', poolField: 'subscriptionPool', deviceId: null },
     { kind: 'openai', poolField: 'subscriptionAccountPool', deviceId: 'other-device' },
@@ -274,8 +266,6 @@ describe('provider weekly quota identity and windows', () => {
     expect(rail.querySelector('[data-weekly-remaining="1"]')).not.toBeNull();
     expect(view.container.querySelector('[data-pool-quota-summary]')?.textContent).toBe('1%');
 
-    // The same created provider can gain another account; aggregate its own
-    // snapshots without falling back to a built-in subscription's quota.
     const updated = { ...pool, accounts: [account('a', 99), account('b', 23)] };
     command.mockResolvedValue(updated);
     invoke.mockResolvedValue(updated);
@@ -286,8 +276,6 @@ describe('provider weekly quota identity and windows', () => {
     expect(view.container.querySelector('[data-pool-quota-summary]')?.textContent).toBe('39%');
   });
 
-  // User report: an unallocated pool still has known per-account quota. Busy
-  // accounts remain visible; no pooled percentage or paused default is invented.
   it.each(['anthropic', 'openai', 'openai-sub-account'] as const)('shows each %s account quota before allocation in both rail and model row', async providerId => {
     reads.codex.mockReturnValue({ snapshot: null });
     reads.claude.mockReturnValue(null);
@@ -296,6 +284,7 @@ describe('provider weekly quota identity and windows', () => {
       plan: 'pro', planDisplayName: providerId === 'anthropic' ? (id === 'a' ? 'Ultra' : 'Pro') : undefined,
       usage: { claude: { sevenDay: { utilization: used } }, codex: { buckets: { codex: { secondary: { windowMinutes: 10080, usedPercent: used } } } } },
     });
+    const average = providerId === 'anthropic' ? '38' : '57';
     const pool = { providerId, kind: providerId === 'anthropic' ? 'anthropic' : 'openai', configured: true,
       accounts: [account('a', 66), account('b', 20), account('paused', 1, true)] };
     const command = vi.fn().mockResolvedValue(pool);
@@ -316,7 +305,7 @@ describe('provider weekly quota identity and windows', () => {
     expect(button.getAttribute('aria-description')).toContain('a@example.test · 每周 · 剩余 34%');
     expect(button.getAttribute('aria-description')).toContain('b@example.test · 每周 · 剩余 80%');
     expect(button.getAttribute('aria-description')).not.toContain('paused@example.test');
-    expect(button.querySelector('[data-weekly-remaining="57"]')).not.toBeNull();
+    expect(button.querySelector(`[data-weekly-remaining="${average}"]`)).not.toBeNull();
     expect(view.container.textContent).not.toContain('34% / 80%');
     expect(view.container.querySelector('[data-model-source-details]')?.getAttribute('title')).toContain('a@example.test');
     expect(view.container.querySelector('[data-model-source-details]')?.getAttribute('title')).toContain('b@example.test');
@@ -325,28 +314,24 @@ describe('provider weekly quota identity and windows', () => {
       expect(title).toContain('a@example.test · Ultra');
       expect(title).toContain('b@example.test · Pro');
     }
-    // Native pool bridges use the same account buckets as runtime admission.
     expect(view.container.querySelector('[data-model-source-details]')?.getAttribute('title')).toContain('34%');
 
-    // User-reported flicker / unit: existing tests only observed completed reads.
-    // Hold the next pool read open: the actual summary and rail must retain the
-    // previous snapshot, then replace it together, including during event bursts.
     let resolve!: (value: typeof pool) => void;
     command.mockImplementation(({ action }) => action === 'preview' ? Promise.resolve(pool)
       : new Promise<typeof pool>(done => { resolve = done; }));
     act(() => changed({ providerId }));
     await act(async () => {});
-    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe('57%');
-    expect(button.querySelector('[data-weekly-remaining="57"]')).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe(`${average}%`);
+    expect(button.querySelector(`[data-weekly-remaining="${average}"]`)).not.toBeNull();
     const calls = command.mock.calls.length;
     act(() => { changed({ providerId }); changed({ providerId }); });
     expect(command).toHaveBeenCalledTimes(calls);
     await act(async () => resolve({ ...pool, accounts: [account('a', 100), account('b', 100)] }));
-    // The superseded reply must not flash 0% before the queued read completes.
-    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe('57%');
+    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe(`${average}%`);
     await act(async () => resolve({ ...pool, accounts: [account('a', 70), account('b', 30)] }));
-    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe('50%');
-    expect(button.querySelector('[data-weekly-remaining="50"]')).not.toBeNull();
+    const settledAverage = providerId === 'anthropic' ? '34' : '50';
+    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe(`${settledAverage}%`);
+    expect(button.querySelector(`[data-weekly-remaining="${settledAverage}"]`)).not.toBeNull();
   });
   it.each([false, true])('counts a verified login once without hiding slots (one login: %s)', async (oneLogin) => {
     const account = (id: string, accountKey: string, utilization: number) => ({
@@ -368,8 +353,34 @@ describe('provider weekly quota identity and windows', () => {
     expect(result.current?.members.map((member) => member.remaining)).toEqual(oneLogin ? [100, 100] : [100, 100, 0]);
   });
 
-  // Retaining a snapshot is allowed only within its scope. Existing rail tests
-  // do not hold a pool read across a device/task/owner change (unit regression).
+  it('keeps a shared-task host account unassigned without asking the host or this computer', async () => {
+    const command = vi.fn().mockResolvedValue({ providerId: 'anthropic', configured: true, accounts: [] });
+    const invoke = vi.fn().mockResolvedValue({ providerId: 'anthropic', configured: true, accounts: [] });
+    let push: ((value: { deviceId: string; channel: string }, stamp?: unknown) => void) | undefined;
+    Object.assign(window, { electronAPI: {
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+      deviceLink: { invoke, onRemotePush: (listener: typeof push) => { push = listener; return () => {}; } },
+    } });
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    function Account() {
+      const account = useModelPickerAccount('anthropic');
+      return <span>{account ? `${account.identity ?? 'unassigned'}` : 'none'}</span>;
+    }
+    const tree = (deviceId: string) =>
+      <ModelPickerAccountProvider enabled providerIds={['anthropic']} deviceId={deviceId} taskId="task-1"><Account /></ModelPickerAccountProvider>;
+    const view = render(tree(peer));
+    await act(async () => {});
+    act(() => window.dispatchEvent(new Event('focus')));
+    await act(async () => {});
+    expect(push).toBeUndefined();
+    expect(view.container.textContent).toBe('unassigned');
+    expect(invoke).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+    view.rerender(tree('another-device'));
+    await act(async () => {});
+    expect(invoke).toHaveBeenCalledWith('another-device', 'maker:subscription-accounts', [{ action: 'preview', providerId: 'anthropic' }]);
+  });
+
   it.each(['device', 'task', 'owner'] as const)('hides retained quota after a %s change and rejects the old reply', async change => {
     const pool = { providerId: 'anthropic', configured: true, accounts: [
       { id: 'a', identity: 'a@example.test', paused: false, status: 'ready', running: 0, limit: 4,
@@ -408,9 +419,6 @@ describe('provider weekly quota identity and windows', () => {
     await act(async () => { resolve(pool); resolveRemote?.({ ...pool, configured: false }); });
   });
 
-  // Approved picker contract / unit (updated 2026-12-06): healthy accounts stay on cycle remaining
-  // (78%) without a dashed upper layer (while <=10% 5h keeps the low warning dot/note); only 5h=0%
-  // blocked single accounts and all-blocked pools drop to 0% with upper dual-layer cycleRemaining.
   it.each([
     { name: 'single low', used: [92], expected: '78%', cycle: null, warning: 'quotaFiveHourRemaining', railDot: true, limited: false },
     { name: 'legacy single low', used: [92], expected: '78%', cycle: null, warning: 'quotaFiveHourRemaining', legacy: true, railDot: true, limited: false },
@@ -459,7 +467,6 @@ describe('provider weekly quota identity and windows', () => {
     }
   });
 
-  // 2026-12-01：「推荐」等非供应商分组标题承载单一来源配额时，百分比前带来源名；供应商分组标题不传 sourceName 则不重复。
   it('renders sourceName before quota in both pool and mixed balance summaries only when supplied', async () => {
     const providerId = 'anthropic';
     const accounts = [{
@@ -511,8 +518,6 @@ describe('provider weekly quota identity and windows', () => {
     mixedWithoutSource.unmount();
   });
 
-  // Review 2026-12-05 / unit: while the 5h window throttled an account, the header judged
-  // "use freely" on the 5h countdown, inviting the user to spend a weekly quota that resets in days.
   it.each([
     { weeklyResetHours: 6 * 24, soon: false },
     { weeklyResetHours: 3, soon: true },
@@ -553,8 +558,6 @@ describe('provider weekly quota identity and windows', () => {
     expect(modelQuotaWarning([codex])).toEqual({ kind: 'low', remaining: 8 });
   });
 
-  // #9711 / unit: rail and row must consume the same pool snapshot, not an
-  // identity from B beside a weekly bar borrowed from paused default account A.
   it.each(['anthropic', 'openai'] as const)('shares %s candidate identity and quota across rail and rows without a per-entry opt-in', async (providerId) => {
     reads.codex.mockReturnValue({ snapshot: null });
     reads.claude.mockImplementation(enabled => enabled ? { sevenDay: { utilization: 93 }, subscriptionType: 'pro' } : null);
@@ -587,8 +590,6 @@ describe('provider weekly quota identity and windows', () => {
     ]);
   });
 
-  // Unit: task bindings override pool previews; the official display name must follow that account,
-  // and must disappear when another task's host only reports the legacy machine plan.
   it('keeps the bound Claude display name with its task through the picker projection', async () => {
     const command = vi.fn().mockResolvedValue({ providerId: 'anthropic', configured: true, accounts: [
       { id: 'default', identity: 'default@example.test', plan: 'pro', planDisplayName: 'Preview Plan',
@@ -620,9 +621,6 @@ describe('provider weekly quota identity and windows', () => {
     expect(view.container.textContent).not.toContain('Preview Plan');
   });
 
-  // #8010 merge regression / unit: main added Kimi after self-source normalization.
-  // Run the real quota + account hooks; existing tests only covered other vendors.
-  // Minimum input: A's explicit device ID and a Kimi provider read from B's catalog.
   it('reads controller-owned Kimi quota locally and keeps other computers remote', async () => {
     reads.codex.mockReturnValue({ snapshot: null });
     const value = (usedPercent: number) => ({ status: 'ready', stale: false,
@@ -682,7 +680,6 @@ describe('provider weekly quota identity and windows', () => {
         Date.now(),
       )?.usedPercent,
     ).toBe(44);
-    // Older hosts only send the top-level compatibility snapshot.
     expect(
       codexWeeklyQuota(
         remoteCodexQuotaView({ limitId: 'codex', secondary: weekly(12), webSnapshot: null }),
@@ -711,8 +708,6 @@ describe('provider weekly quota identity and windows', () => {
       ),
     ).toBe('codex');
     expect(providerWeeklyQuotaSource(provider('anthropic'))).toBe('claude');
-    // Providers Cindy creates for one subscription account copy the built-in entry (same source
-    // and auth) under a new id; only subscriptionPool marks them.
     expect(providerWeeklyQuotaSource(provider('anthropic-sub-0000abcd', { subscriptionPool: 'anthropic' }))).toBe('claude');
     expect(providerWeeklyQuotaSource(provider('openai-sub-0000abcd', { subscriptionPool: 'openai' }))).toBe('codex');
     expect(providerWeeklyQuotaSource(provider('xai'))).toBe('xai');
@@ -917,7 +912,6 @@ describe('provider rail weekly remaining bars', () => {
       providerUsage: { deviceId: null },
     };
     const { container, rerender } = render(<UnifiedModelRail {...props} />);
-    // Healthy 5h (5% left) stays on weekly 60% with no dashed cycle layer.
     expect(
       [...container.querySelectorAll('[data-weekly-remaining]')].map((el) =>
         el.getAttribute('data-weekly-remaining'),
@@ -926,7 +920,6 @@ describe('provider rail weekly remaining bars', () => {
     expect(
       container.querySelector('[data-weekly-remaining="60"]')?.getAttribute('data-cycle-remaining'),
     ).toBeNull();
-    // Exhausted 5h (0% left) switches to 0% with upper cycleRemaining=60.
     fiveHourUsed = 100;
     rerender(<UnifiedModelRail {...props} />);
     expect(
@@ -974,9 +967,6 @@ describe('provider rail weekly remaining bars', () => {
     for (const read of [reads.codex, reads.claude, reads.xai])
       expect(read.mock.calls.some(([enabled]) => enabled)).toBe(false);
   });
-  // #10561 / unit: real rail tooltips must retain a legacy single account's reset.
-  // Existing mirror tests only checked percentages; pool tests had account details.
-  // Minimal input: one weekly window with a future reset, without an account pool.
   it.each([
     { id: 'anthropic', deviceId: null },
     { id: 'anthropic', deviceId: 'device-1' },
@@ -1092,9 +1082,6 @@ describe('provider rail weekly remaining bars', () => {
   );
 });
 
-// 测试价值：通过真实 UnifiedModelRail 检查 §7.5（2026-10-22）的单账号条、只读请求与生命周期。
-// 原覆盖只有本机/同账号镜像；最小输入为 share:shared 的格位 + 一个授权周窗口。
-// unit：IPC 使用内存 fake，轮询用假时钟；不需要真实设备或历史账本。
 describe('shared provider rail weekly quota', () => {
   const command = vi.fn();
   const listeners = new Set<(shares: ProviderShareReceived[]) => void>();
@@ -1303,7 +1290,6 @@ describe('shared provider rail weekly quota', () => {
     expect(command.mock.calls.every(([cmd]) => cmd.includeUsage === false)).toBe(true);
   });
 
-  // E2E: changing directory remounted the rail 1.2s after its last read.
   it('reuses quota across directory remounts and shares in-flight reads', async () => {
     let finishFirst!: (value: ProviderShareInsights) => void;
     command.mockImplementationOnce(() => new Promise<ProviderShareInsights>((done) => { finishFirst = done; }));
@@ -1488,6 +1474,51 @@ describe('shared provider rail weekly quota', () => {
     } finally {
       random.mockRestore();
     }
+  });
+
+  it('scopes shared Antigravity weekly and short windows to Gemini without cross-pool throttling', async () => {
+    const now = Date.now();
+    const agyShare: ProviderShareReceived = {
+      ...share,
+      providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+      providerLabel: 'Google Gemini',
+    };
+    sharing.received = [agyShare];
+    const agyInsight = (windows: NonNullable<ProviderShareInsights['quota']>['accounts'][number]['windows']): ProviderShareInsights => ({
+      ...insight(),
+      quota: {
+        group: false,
+        partial: false,
+        accounts: [{ state: 'ready', updatedAt: now, balance: null, windows }],
+      },
+    });
+    command.mockResolvedValue(agyInsight([
+      { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 10, resetsAt: now + 5 * 86_400_000, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 3_600_000, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'week', label: 'Gemini Models · weekly', remainingPercent: 88, resetsAt: now + 6 * 86_400_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+      { kind: 'session', label: 'Gemini Models · 5h', remainingPercent: 75, resetsAt: now + 2 * 3_600_000, windowMinutes: 300, models: ['gemini-4-neon'] },
+    ]));
+    render(<Rail />);
+    await act(async () => {});
+    expect(bar()?.getAttribute('data-weekly-remaining')).toBe('88');
+    expect(bar()?.getAttribute('data-cycle-remaining')).toBeNull();
+
+    command.mockResolvedValue(agyInsight([
+      { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 90, resetsAt: now + 5 * 86_400_000, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'week', label: 'Gemini Models · weekly', remainingPercent: 88, resetsAt: now + 6 * 86_400_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+      { kind: 'session', label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: now + 2 * 3_600_000, windowMinutes: 300, models: ['gemini-4-neon'] },
+    ]));
+    await tick();
+    expect(bar()?.getAttribute('data-weekly-remaining')).toBe('0');
+    expect(bar()?.getAttribute('data-cycle-remaining')).toBe('88');
+
+    command.mockResolvedValue(agyInsight([
+      { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 15, resetsAt: now + 5 * 86_400_000, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 3_600_000, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+    ]));
+    await tick();
+    expect(bar()).toBeNull();
   });
 });
 

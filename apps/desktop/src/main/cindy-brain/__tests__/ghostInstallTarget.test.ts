@@ -1,5 +1,3 @@
-// Unit regression: Forge used the current organization and silently installed
-// an enabled duplicate instead of updating an existing root instance.
 import { expect, it } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import {

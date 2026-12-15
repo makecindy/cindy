@@ -1,4 +1,3 @@
-/** A session's actual tools/list contract, independent of release version strings. */
 export interface ComputerDriverToolSchema {
   properties?: Record<string, unknown>;
   required?: string[];
@@ -13,11 +12,6 @@ export class ComputerSnapshotRequiredError extends Error {
   readonly code = 'STALE_SNAPSHOT';
 }
 
-/**
- * Negotiate arguments for an optional driver decoration. Missing tools or a
- * closed schema with no compatible Cindy fields mean the decoration is not
- * available; they must not become rejected driver calls.
- */
 export function selectAdvertisedComputerDriverArgs(
   name: string,
   input: Record<string, unknown>,
@@ -33,7 +27,6 @@ export function selectAdvertisedComputerDriverArgs(
   return Object.keys(args).length > 0 ? args : null;
 }
 
-/** Fields Cindy may advertise after an older installed driver froze its schema. */
 const DRIVER_COMPAT_OPTIONAL_FIELDS = new Set(['delivery_mode']);
 
 export function adaptComputerDriverArgs(
@@ -53,9 +46,6 @@ export function adaptComputerDriverArgs(
     if (!('target' in props))
       throw new ComputerContractError('Installed driver does not advertise capture-bound desktop input; no action was dispatched.');
     if (!('capture_id' in props)) {
-      // 0.47 drag uses the session's latest desktop capture but has no capture_id
-      // field. Only the serialized host path that checked our latest, unused
-      // credential may adapt it; never weaken target scope or window guards.
       if (name !== 'drag' || !options.desktopCaptureValidated || !('session' in props)
         || !schemas.has('get_desktop_state'))
         throw new ComputerContractError('Installed driver does not advertise capture-bound desktop input; no action was dispatched.');
@@ -69,7 +59,7 @@ export function adaptComputerDriverArgs(
         : args.capture_mode !== 'ax';
     if ('include_screenshot' in props) {
       args.include_screenshot = screenshot;
-      delete args.capture_mode; // New drivers ignore this legacy option.
+      delete args.capture_mode;
     } else {
       delete args.include_screenshot;
       args.capture_mode =
@@ -79,18 +69,13 @@ export function adaptComputerDriverArgs(
             : 'ax'
           : (input.capture_mode ?? 'vision');
     }
-    // Bound the actual AX walk, not a lossy re-indexing of its response.
     if ('max_elements' in props) args.max_elements ??= 200;
     if ('max_depth' in props) args.max_depth ??= 15;
-    // Drivers since 0.35 default to Markdown only; Cindy needs the structured
-    // elements to register tokens and frames, and trims them from the model view.
     if ('tree_format' in props) args.tree_format ??= 'both';
     else delete args.tree_format;
-    // Evidence reads may use compact diffs; older drivers simply return full state.
     if (!('since' in props)) delete args.since;
   }
   if (args.element_index !== undefined && !('element_index' in props) && 'element_token' in props) {
-    // Newer drivers address an observed row only as `<snapshot_id>:<row>`.
     if (args.element_token === undefined) {
       if (typeof args.snapshot_id !== 'string')
         throw new ComputerSnapshotRequiredError(
@@ -100,13 +85,10 @@ export function adaptComputerDriverArgs(
     }
     delete args.element_index;
   }
-  // Cindy has already checked freshness; drivers without the field never see it.
   if (!('snapshot_id' in props)) delete args.snapshot_id;
   for (const key of Object.keys(args)) {
     if (args[key] === undefined) delete args[key];
     else if (schema.additionalProperties === false && !(key in props)) {
-      // Only strip fields Cindy added after older drivers froze their schema.
-      // Unknown keys still fail closed so a misspelled target cannot dispatch.
       if (DRIVER_COMPAT_OPTIONAL_FIELDS.has(key)) {
         delete args[key];
         continue;

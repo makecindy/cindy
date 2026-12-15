@@ -3,13 +3,9 @@ import type { AppStateStatus } from 'react-native';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import type { NativeBackgroundWork, NativeForegroundState } from '@/notifications/backgroundWork';
 
-/** Ignore touches still draining across the bridge right after a real foreground->background transition. */
 export const BACKGROUND_TOUCH_SETTLE_MS = 500;
-/** Wall-clock gap during a reconciled-active override that proves the OS suspended the process. */
 export const RECONCILED_SUSPENSION_GAP_MS = 15_000;
-/** Watchdog tick interval while a foreground reconciliation override is active (zero timers otherwise). */
 export const RECONCILED_WATCHDOG_INTERVAL_MS = 5_000;
-/** Minimum interval between passive native foreground probes while raw AppState stays "background". */
 export const NATIVE_PROBE_THROTTLE_MS = 5_000;
 
 export type AppForegroundListener = (state: AppStateStatus) => void;
@@ -22,11 +18,6 @@ export interface AppForegroundStateDeps {
   log?: (event: string, data?: Record<string, unknown>) => void;
 }
 
-/**
- * Only explicit active application/window-scene states prove foreground passively.
- * Window visibility/key flags remain true on iOS while a connected scene is backgrounded,
- * so they are recorded for diagnostics only and never used as passive foreground proof.
- */
 export function isNativeForegroundActive(
   snapshot: NativeForegroundState | null | undefined,
 ): boolean {
@@ -52,6 +43,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
   const log = deps.log ?? ((event, data) => mobileDebugLog('info', 'lifecycle', event, data));
 
   let reconciledActive = false;
+  let reconciliationSuspectedSuspended = false;
   let reconciledGeneration = 0;
   let lastRawState: AppStateStatus = deps.getRawState();
   let backgroundEnteredFromForegroundAt = -Infinity;
@@ -74,6 +66,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
   const clearReconciliation = () => {
     reconciledGeneration += 1;
     reconciledActive = false;
+    reconciliationSuspectedSuspended = false;
     pendingSuspensionGapMs = 0;
     verifyingGeneration = null;
     stopWatchdog();
@@ -96,7 +89,6 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
       backgroundEnteredFromForegroundAt = now();
     }
     lastRawState = next;
-    // Any fresh OS lifecycle transition reclaims authority from a synthetic override.
     if (reconciledActive) {
       clearReconciliation();
     } else if (next !== 'background') {
@@ -142,7 +134,10 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
     const suspended = gapMs > RECONCILED_SUSPENSION_GAP_MS
       && now() - lastInteractionAt > RECONCILED_SUSPENSION_GAP_MS
       && !isNativeForegroundActive(snapshot);
-    if (!nativeBackground && !suspended) return;
+    if (!nativeBackground && !suspended) {
+      reconciliationSuspectedSuspended = false;
+      return;
+    }
 
     if (nativeBackground) backgroundEnteredFromForegroundAt = now();
     clearReconciliation();
@@ -172,6 +167,9 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
       }
       if (gapMs > RECONCILED_SUSPENSION_GAP_MS) {
         pendingSuspensionGapMs = Math.max(pendingSuspensionGapMs, gapMs);
+        if (current - lastInteractionAt > RECONCILED_SUSPENSION_GAP_MS) {
+          reconciliationSuspectedSuspended = true;
+        }
       }
       void verifyReconciliation('watchdog');
     }, RECONCILED_WATCHDOG_INTERVAL_MS);
@@ -182,10 +180,12 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
     syncRawState(raw);
     if (raw !== 'background') return false;
     if (reconciledActive) {
+      reconciliationSuspectedSuspended = false;
       lastInteractionAt = now();
       return false;
     }
     reconciledActive = true;
+    reconciliationSuspectedSuspended = false;
     reconciledGeneration += 1;
     lastInteractionAt = now();
     startWatchdog();
@@ -201,7 +201,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
   const getEffectiveState = (): AppStateStatus => {
     const raw = deps.getRawState();
     syncRawState(raw);
-    if (raw === 'background' && reconciledActive) {
+    if (raw === 'background' && reconciledActive && !reconciliationSuspectedSuspended) {
       return 'active';
     }
     return raw;
@@ -301,8 +301,6 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
 let cachedNativeBackgroundWork: NativeBackgroundWork | null | undefined;
 
 async function readDefaultNativeForegroundState(): Promise<NativeForegroundState | null> {
-  // Only iOS defines `getForegroundState` on CindyBackgroundWork; load expo-modules-core
-  // lazily so pure-JS environments and Android/older iOS binaries degrade cleanly to null.
   if (cachedNativeBackgroundWork === undefined) {
     try {
       const expoCore = await import('expo-modules-core');

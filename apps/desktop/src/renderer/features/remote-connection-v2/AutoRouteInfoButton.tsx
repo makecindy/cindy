@@ -1,8 +1,3 @@
-/**
- * AutoRouteInfoButton —— 「线路选择」旁边的轻量 (i) 按钮，点开展示自动选路规则。
- * 设备连接拓扑（DeviceNodePopover）与远程供应商拓扑（RemoteProviderTopology）共用一份。
- */
-
 import { Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 

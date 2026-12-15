@@ -9,8 +9,6 @@ import { CodexCredentialModeSwitchBusyError } from '../../maker-host/codex-crede
 beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
 afterEach(() => vi.useRealTimers());
 
-// Execute the production writer with boundary/IO fixtures, without initializing
-// Electron or the model catalog. No copied implementation or source assertions.
 const source = ts.createSourceFile('index.ts', readFileSync(path.resolve(__dirname, '../index.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
 const writer = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'writeXdKeyWithCodexSideEffect')!;
 const compiled = ts.transpileModule(writer.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;

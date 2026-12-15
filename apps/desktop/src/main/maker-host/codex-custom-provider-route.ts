@@ -22,42 +22,29 @@ import { getProviderRouteCredentialRevision } from './provider-route.js';
 export const CODEX_IMAGE_GENERATION_ACTOR_HEADER = 'x-openai-actor-authorization';
 export const CODEX_IMAGE_GENERATION_ACTOR_VALUE = 'local-image-extension';
 export const CODEX_CUSTOM_PROVIDER_ROUTE_ROOT = '/_cindy/custom-provider';
-// The capability-specific prototype shipped only on the closed feature branch. Claim it solely to
-// fail closed if a locally retained thread races this refactor; it is never emitted as a route.
 const RETIRED_IMAGE_GENERATION_ROUTE_ROOT = '/_cindy/imagegen';
 const RETIRED_IMAGE_GENERATION_PROVIDER_PREFIX = 'cindy_imagegen_';
 
 export interface CodexCustomProviderCapabilities {
   readonly imageGeneration?: boolean;
-  /** Future provider-level capabilities share this provider identity and route snapshot. */
   readonly [capability: string]: boolean | undefined;
 }
 
 export interface CodexCustomProviderRoute {
-  /** Runtime catalog id (legacy xAI rows may be projected as custom:xai). */
   providerId: string;
-  /** Stable, non-sensitive handle derived only from the stored custom Provider id. */
   routeId: string;
   modelProviderId: string;
-  /** Provider-level capabilities frozen into this Host generation. */
   capabilities: CodexCustomProviderCapabilities;
-  /** Models that can use this generic Responses identity. This is not a capability list. */
   responseModels: readonly string[];
-  /** Host-spawn snapshot used only inside Desktop's loopback routing boundary. */
   routing: RoutingDescriptor;
-  /** Per-model Responses routes frozen with the same Host snapshot. */
   responseRoutingByModel: Readonly<Record<string, RoutingDescriptor>>;
-  /** Model capabilities belong to the same Host generation as the upstream routes. */
   responseEffortsByModel: Readonly<Record<string, readonly Effort[]>>;
-  /** Non-sensitive route/capability/credential dispatch generation frozen with this Host snapshot. */
   credentialRevision: number;
 }
 
-/** Routes actually frozen into the currently running local Codex Host. */
 let appliedCustomProviderRoutes: readonly CodexCustomProviderRoute[] = [];
 const scopedAppliedCustomProviderRoutes = new Map<string, readonly CodexCustomProviderRoute[]>();
 
-/** Publish capability snapshots for independently owned Hosts without changing proxy dispatch. */
 export function registerCodexScopedCustomProviderRoutes(
   scopeKey: string,
   routes: readonly CodexCustomProviderRoute[],
@@ -115,12 +102,8 @@ function frozenRoutingDescriptor(
     ...(keepImageModel && routing.imageModel ? { imageModel: { ...routing.imageModel } } : {}),
   };
   if (!keepImageModel) delete frozen.imageModel;
-  // Custom headers are credentials. Keep them out of the Host snapshot; values are read at request
-  // time behind provider-route's credential generation gate.
   delete frozen.headerOverride;
-  // Capabilities have one structured source in this snapshot, separate from transport routing.
   delete frozen.supportsImageGeneration;
-  // Model discovery is not part of request routing or the Codex provider table.
   delete frozen.modelsUrl;
   return frozen;
 }
@@ -170,10 +153,6 @@ function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
   };
 }
 
-/**
- * Non-sensitive spawn-config signature for one stored custom Provider. Credential generations are
- * handled separately by the Main mutation transaction; header values are stripped by routeForProvider.
- */
 export function codexCustomProviderConfigSignature(config: CustomProviderConfig): string {
   const route = routeForProvider(buildUserProvider(config));
   if (!route) return '';
@@ -203,7 +182,6 @@ export function codexCustomProviderConfigSignature(config: CustomProviderConfig)
     .digest('hex');
 }
 
-/** Strip Desktop-only routing data before the snapshot crosses into maker-core. */
 export function toCodexCustomProviderHostRoutes(
   routes: readonly CodexCustomProviderRoute[],
 ): Array<
@@ -272,10 +250,6 @@ export interface CodexAppliedCustomProviderIdentityInput {
   targetModel?: string | null;
 }
 
-/**
- * Whether a local Codex thread would cross the custom Provider identity frozen into its Host.
- * Membership in the applied snapshot is the authority: do not infer private identities from ids.
- */
 export function crossesCodexAppliedCustomProviderIdentity(
   input: CodexAppliedCustomProviderIdentityInput,
 ): boolean {
@@ -301,7 +275,6 @@ export function crossesCodexAppliedCustomProviderIdentity(
     : actualIsAppliedCustomProviderIdentity || actualIsRetiredPrototypeIdentity;
 }
 
-/** Whether a thread provider id belongs to the currently applied dynamic route set. */
 export function isAppliedCodexCustomProviderIdentity(providerId: string | null | undefined): boolean {
   const actual = providerId?.trim() || null;
   return actual !== null && appliedCustomProviderRoutes.some(
@@ -340,8 +313,6 @@ export function buildCodexCustomProviderArgs(
   }
   return {
     extraArgs,
-    // OAuth hosts normally do not need the gateway env key. Dynamic custom identities do:
-    // the value is only a loopback placeholder and is replaced by the Provider route boundary.
     extraEnv:
       authMode === 'oauth-bearer'
         ? { [CODEX_GATEWAY_ENV_KEY]: CODEX_PROVIDER_OAUTH_PLACEHOLDER_KEY }
@@ -360,7 +331,6 @@ interface RawRequestTarget {
   hasFragment: boolean;
 }
 
-/** Split origin-form or absolute-form HTTP request targets without URL normalization/decoding. */
 function splitRawRequestTarget(rawUrl: string): RawRequestTarget | null {
   let target = rawUrl;
   const absoluteMatch = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(target);
@@ -396,11 +366,6 @@ function beginsWithCustomProviderNamespace(segments: readonly string[]): boolean
   );
 }
 
-/**
- * Match ownership of the private loopback namespace before content-type parsing.
- * Encoded slashes deliberately count as owned-but-invalid so they can never fall through to the
- * default Gateway/ChatGPT route.
- */
 export function isCodexCustomProviderNamespacePath(rawUrl: string): boolean {
   const target = splitRawRequestTarget(rawUrl);
   if (!target) return false;
@@ -445,7 +410,6 @@ export function parseCodexCustomProviderPath(rawUrl: string): ParsedCodexCustomP
   return { kind: 'route', routeId, upstreamPath: `${upstreamPath}${search}`, pathKind };
 }
 
-/** Convert an absolute Provider requestPath into a path relative to its upstream base. */
 export function relativeProviderRequestPath(upstream: string, requestPath: string): string | null {
   let basePath: string;
   try {

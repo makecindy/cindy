@@ -1,23 +1,5 @@
-/**
- * librarySlot.ts — library 持久作品库的协议分派层(2026-08-20)。
- * ---------------------------------------------------------------------------
- * 与 fsSlot 平级,信任边界同源:
- *   - ghostId 一律 webContents 反查(IPC 层),槽内 getGhost 再核资格
- *     (manifest 声明 'library' + 启用态);
- *   - ownerId 插件接触不到:根目录解析走 LibraryBindingStore(默认根 =
- *     ownerScopedUserDataPath('libraries', id);自定义根按 binding 漂移判定),
- *     会话绑定 ownerScopeKey,每请求比对——切换后旧会话作废重解,
- *     在途写入不会跨 owner 落盘;
- *   - 所有路径只是**相对键**(validateLibraryRelPath),宿主解析;dbPath 同纪律;
- *   - db.migrate 前自动在线备份进 .cindy-library/backups/(宿主命名空间,
- *     插件路径语法写不进);
- *   - 结果统一 GhostPipeLibraryResult(结构化 errorCode,对沙箱永不 reject)。
- *
- * 依赖注入(规则 14):binding/vault/sql 工厂、owner scope 捕获、worker 路径
- * 全部经 deps,单测拿 tmpdir + 进程内 core 直测,零 Electron。
- */
-
-import { createHash, randomBytes } from 'node:crypto';
+import { LibraryWindowRootUnavailable, type AuthorizedLibraryWindow, type LibraryWindowTarget } from './libraryWindowRoute.js';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { crc32 } from 'node:zlib';
@@ -37,6 +19,7 @@ import {
   LibraryVault,
   validateLibraryRelPath,
   DEFAULT_LIBRARY_LIMITS,
+  type LibraryFailure,
   type LibraryOverviewSnapshot,
   type LibraryVaultDeps,
 } from './libraryVault.js';
@@ -51,22 +34,15 @@ import {
   type LibraryStagingFailure,
 } from './libraryStaging.js';
 
-/** 正本相对键:assets/<hash 前 2 位>/<64-hex>/blob.<ext>(不是 <hash>.<ext>)。 */
 const LIBRARY_BLOB_REL_RE = /^assets\/([0-9a-f]{2})\/([0-9a-f]{64})\/blob\.([A-Za-z0-9]+)$/i;
 const LIBRARY_SIDECAR_BASENAME = new Set(['meta.json', 'preview.webp']);
-/**
- * clipboardWrite 单次 PNG 上限:十进制 20MB(20,000,000 字节,不是 20MiB),必须是有限整数。
- * 只管剪贴板;library 单次 write 的 16MiB 分块阈值独立,不随此变。
- */
 export const LIBRARY_CLIPBOARD_WRITE_MAX_BYTES = 20_000_000;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PNG_IHDR = Buffer.from('IHDR', 'ascii');
 const PNG_IEND = Buffer.from('IEND', 'ascii');
-/** 签名(8) + 完整 IHDR 块(4+4+13+4=25) = 33。缺 IHDR 数据/CRC 的截断头不得写剪贴板。 */
 const PNG_IHDR_DATA_BYTES = 13;
 const PNG_IHDR_CHUNK_BYTES = 4 + 4 + PNG_IHDR_DATA_BYTES + 4;
 const PNG_MIN_BYTES = 8 + PNG_IHDR_CHUNK_BYTES;
-/** 与 getGhostLibrarySlot 生产接线同文案:无可见主壳窗时抛出,槽内映射 UNSUPPORTED。 */
 const CLIPBOARD_NO_HOST_WINDOW = '没有可挂靠的宿主窗口';
 
 function decodeStrictBase64(content: string): Buffer | null {
@@ -133,12 +109,6 @@ export function isLibraryBlobRelPath(relPath: string): boolean {
   return m[1] === m[2].slice(0, 2);
 }
 
-/**
- * 插件回执 available 引用:协议形状不动,只改值。
- * 已授权 + confirmed → library:assets/<2>/<hash>/blob.<ext>;
- * 未授权维持 cindy-media://;SVG 未授权无备胎(返回 null);
- * writing/unconfirmed/unavailable 不放开直读。
- */
 export function libraryAvailableRef(input: {
   authorized: boolean;
   hash: string;
@@ -155,7 +125,6 @@ export function libraryAvailableRef(input: {
 export { parseLibraryAssetRef, resolveLibraryAssetPath } from '@cindy/maker-core';
 const LIBRARY_EPOCH_IDENTITY_NS = 'cindy-library-epoch-v1';
 
-/** opaque 库身份:区分 owner / 迁根 / A→B→A,回执不出现 owner 原值或绝对根。 */
 export function mintLibraryEpochIdentity(input: {
   ghostId: string;
   ownerScopeKey: string | null;
@@ -173,76 +142,65 @@ export function mintLibraryEpochIdentity(input: {
   ].join('\0')).digest('hex');
 }
 
-/** 单插件的库会话(vault + sql 绑定到同一根与 owner scope)。 */
 interface GhostLibrarySession {
   ghostId: string;
   requestTarget: GhostLibraryRequestTarget;
   vault: LibraryVault;
   sql: LibrarySqlService;
-  /** 会话创建时捕获的 owner scope key;每请求比对,变了就整会话作废。 */
   ownerScopeKey: string | null;
   locationKind: 'default' | 'custom';
-  /** 自定义位置漂移(binding-moved/disk-missing):全部操作 unavailable。 */
   drift: 'binding-moved' | 'disk-missing' | null;
-  /** bind/unbind 代次;默认根为 0。不含绝对路径。 */
   generation: number;
-  /** opaque 库身份(64-hex),区分 owner/迁根/A→B→A,不暴露 owner 原值或绝对根。 */
   identity: string;
+  readonlyEpoch: LibraryReadonlyEpoch;
 }
+
+type LibraryReadonlyEpoch = Readonly<{ id: string; state: 'active' | 'invalidated' | 'closing' }>;
+type LibraryAvailabilityObservation = { ok: true; state?: string } | { ok: false; errorCode: string; rootUnavailable?: true } | null;
 
 interface GhostLibraryRequestTarget {
   relocationGeneration: number;
   ownerScopeKey: string | null;
-  ghostTarget: string | null;
+  ghostTarget: GhostLibraryPluginTarget | null;
+}
+
+interface GhostLibraryPluginTarget {
+  readonly key: string;
+  readonly installation: string;
+  readonly approval: string;
 }
 
 class GhostLibraryRequestCancelled extends Error {}
 
 export interface GhostLibrarySlotDeps {
   getGhost(id: string): InstalledGhost | null;
-  /** Host work that must settle before this plugin's library request opens a root; undefined when none is due. */
+  routedWindows?: boolean;
+  invalidateLibraryReadonly?(sessionId: string): void;
+  assertAdmitted?(ghostId: string): void;
   prepareRequest?(ghostId: string): Promise<void> | undefined;
-  /** 自定义位置 binding 存储(owner-scoped;生产注入)。 */
   bindingStore: LibraryBindingStore;
-  /** 系统默认库根(生产 = ownerScopedUserDataPath('libraries', ghostId))。 */
   getDefaultRoot(ghostId: string): string;
-  /** owner scope key(生产 = activeOwnerScopeKey;null = 无 owner 上下文)。 */
   captureOwnerScope(): string | null;
-  /** vault 工厂(测试可换内存实现;默认真 LibraryVault)。 */
   createVault(deps: LibraryVaultDeps): LibraryVault;
-  /** sql 服务工厂(测试注入进程内 core;默认真 worker 服务)。 */
   createSqlService(deps: LibrarySqlServiceDeps): LibrarySqlService;
   getDiskFreeBytes?(root: string): Promise<number | null>;
   workerScriptPath(): string;
   betterSqliteModulePath(): string;
-  /** Host-selected Electron ABI binding; never supplied by the plugin. */
   betterSqliteNativeBinding?(): string | undefined;
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
     warn: (msg: string, meta?: Record<string, unknown>) => void;
   };
-  /** 在 Finder/Explorer 显示库内已有文件(生产接 shell.showItemInFolder)。 */
   showItemInFolder?(absPath: string): void;
-  /** 系统另存为(生产接 dialog.showSaveDialog;标题/正文由主机拼装并带已核验插件名)。 */
   showSaveDialog?(opts: { defaultPath: string; ghostName: string }): Promise<{ canceled: boolean; filePath?: string }>;
-  /** 写系统剪贴板 PNG 位图(生产接 nativeImage + clipboard.writeImage;零 Electron 单测注入 fake)。 */
   writeClipboardPng?(pngBytes: Buffer): Promise<void> | void;
-  /** 可注入时钟(单测限速);默认 Date.now。 */
   now?(): number;
-  /**
-   * 库根 realpath 变化后同步当前 Mivo 会话 extraDirs。
-   * root 为 null 则撤槽。失败只记日志,不挡 library 主路径。
-   * 返回 granted = extraDirs 已挂上该库根;not-granted = 确定没挂上;
-   * superseded = 被更新一轮取代,不等于拆槽。void 仅留给旧单测 mock。
-   */
   syncAgentReadonlyExtraDir?(
     ghostId: string,
     root: string | null,
   ): Promise<boolean | 'granted' | 'not-granted' | 'superseded' | void>;
-  /** owner-scoped staging 根(生产 = ownerScopedUserDataPath('library-staging', ghostId))。 */
   getStagingRoot?(ghostId: string): string;
   createStagingStore?(deps: LibraryStagingDeps): LibraryStagingStore;
-  /** Capture owner before staging awaits; beginMutation holds the lease across verify+release. */
   captureMutationOwner?(): unknown;
   beginMutation?(expected?: unknown): () => void;
 }
@@ -260,12 +218,7 @@ const fail = (
   ...(retryable !== undefined ? { retryable } : {}),
 });
 
-const vaultFail = (r: {
-  errorCode: string;
-  message: string;
-  reason?: GhostLibraryErrorReason;
-  retryable?: boolean;
-}): GhostPipeLibraryResult => {
+const vaultFail = (r: LibraryFailure): GhostPipeLibraryResult => {
   const reason = r.reason ?? (r.errorCode === 'LIBRARY_UNAVAILABLE' ? 'LIBRARY_UNAVAILABLE' : undefined);
   return fail(r.errorCode, r.message, reason, r.retryable);
 };
@@ -281,40 +234,26 @@ export class GhostLibrarySlot {
   private readonly sessions = new Map<string, GhostLibrarySession>();
   private readonly sessionTeardowns = new Map<string, Promise<void>>();
   private closing = false;
-  /** 迁移进行中的插件:全部写操作只读化(切换与 grace 前不再有写入落旧根)。 */
   private readonly relocating = new Set<string>();
   private readonly relocationGenerations = new Map<string, number>();
-  /** 插件 id → 上次 reveal 尝试时刻(按尝试记账;对齐 pick/confirm 骚扰钳制)。 */
   private readonly lastRevealAttemptAt = new Map<string, number>();
-  /** 插件 id → 上次 saveAs 尝试时刻(按尝试记账;对齐 pick/confirm 骚扰钳制)。 */
   private readonly lastSaveAsAttemptAt = new Map<string, number>();
-  /** 插件 id → 上次 clipboardWrite 尝试时刻(按尝试记账;对齐 pick/confirm 骚扰钳制)。 */
   private readonly lastClipboardWriteAttemptAt = new Map<string, number>();
-  /** 全局另存为对话框在场标记(系统弹窗一次一个,不排队)。 */
   private saveAsDialogInFlight = false;
-  /**
-   * extraDirs 注入成功才握手 authorizedReadonly。系统槽同一时刻只有一个根,
-   * 所以只记当前 {ghostId, root};别人挂上或撤槽成功都要清掉这份记录。
-   */
   private extraDirGrant: { ghostId: string; root: string } | null = null;
-  /** 最近一次显式 open 的插件;status 只给它复挂,别人 status 不得抢槽。 */
   private extraDirOpenerGhostId: string | null = null;
-  /** writeBegin 时按 streamId 捕获的写入 epoch,commit 不得事后拼当前全局身份。 */
   private readonly writeEpochByStream = new Map<string, {
     ghostId: string;
     libraryGeneration: number;
     libraryIdentity: string;
   }>();
-  /** owner-scoped staging,独立于可迁移 Library 根;按 owner×ghost 隔离,根捕获后不漂移。 */
   private readonly stagingStores = new Map<string, LibraryStagingStore>();
-  /** In-flight staging.release per ghost. disposeGhost drains these so bind/relocate cannot cut the Library mid-transaction. */
+  private readonly pendingStrictDisposals = new Map<string, Set<(signal?: AbortSignal) => Promise<void>>>();
   private readonly stagingReleaseInflight = new Map<string, { count: number; drain: Promise<void> | null; resolveDrain: (() => void) | null }>();
-  /** Mutating Library ops and staging.release share one chain per ghost so hash-then-delete cannot race a concurrent write/delete/rename. */
   private readonly ghostExclusive = new Map<string, Promise<unknown>>();
 
   constructor(private readonly deps: GhostLibrarySlotDeps) {}
 
-  /** 迁移期只读闸(设置页迁移在 copying 前置位、结束后清除)。 */
   setRelocating(ghostId: string, on: boolean): void {
     if (on) {
       this.advanceRelocationGeneration(ghostId);
@@ -326,11 +265,13 @@ export class GhostLibrarySlot {
     this.relocationGenerations.set(ghostId, (this.relocationGenerations.get(ghostId) ?? 0) + 1);
   }
 
-  private ghostRequestTarget(ghost: InstalledGhost | null): string | null {
-    return ghost ? JSON.stringify([
-      ghost.manifest.id, ghost.dir, ghost.namespace ?? null, ghost.enabled !== false,
-      ghostInstallApprovalToken(ghost.approval),
-    ]) : null;
+  private ghostRequestTarget(ghost: InstalledGhost | null): GhostLibraryPluginTarget | null {
+    if (!ghost) return null;
+    const installation = ghost.dir;
+    const approval = ghostInstallApprovalToken(ghost.approval);
+    return { installation, approval, key: JSON.stringify([
+      ghost.manifest.id, installation, ghost.namespace ?? null, ghost.enabled !== false, approval,
+    ]) };
   }
 
   private captureRequestTarget(
@@ -343,16 +284,16 @@ export class GhostLibrarySlot {
     return { relocationGeneration, ownerScopeKey, ghostTarget };
   }
 
-  private isRequestCurrent(ghostId: string, target: GhostLibraryRequestTarget, checkedGhostTarget?: string | null): boolean {
+  private isRequestCurrent(ghostId: string, target: GhostLibraryRequestTarget, checkedGhostTarget?: GhostLibraryPluginTarget | null): boolean {
     if (this.closing) return false;
     return !this.relocating.has(ghostId)
       && target.relocationGeneration === this.relocationGenerations.get(ghostId)
       && target.ownerScopeKey === this.deps.captureOwnerScope()
       && target.ghostTarget !== null
-      && target.ghostTarget === (checkedGhostTarget === undefined ? this.eligibleGhostTarget(ghostId) : checkedGhostTarget);
+      && target.ghostTarget.key === (checkedGhostTarget === undefined ? this.eligibleGhostTarget(ghostId) : checkedGhostTarget)?.key;
   }
 
-  private eligibleGhostTarget(ghostId: string): string | null {
+  private eligibleGhostTarget(ghostId: string): GhostLibraryPluginTarget | null {
     const ghost = this.deps.getGhost(ghostId);
     return this.checkEligibility(ghost) ? this.ghostRequestTarget(ghost) : null;
   }
@@ -361,9 +302,10 @@ export class GhostLibrarySlot {
     ghostId: string,
     target: GhostLibraryRequestTarget,
     session?: GhostLibrarySession,
-    checkedGhostTarget?: string | null,
+    checkedGhostTarget?: GhostLibraryPluginTarget | null,
   ): void {
-    if (!this.isRequestCurrent(ghostId, target, checkedGhostTarget) || (session && this.sessions.get(ghostId) !== session)) {
+    if (this.pendingStrictDisposals.has(ghostId) || !this.isRequestCurrent(ghostId, target, checkedGhostTarget) ||
+      (session && this.sessions.get(ghostId) !== session)) {
       throw new GhostLibraryRequestCancelled('Library 请求目标已变化,操作已取消');
     }
   }
@@ -426,14 +368,13 @@ export class GhostLibrarySlot {
     ) {
       return { ok: false, errorCode: 'ACK_MISMATCH', message: 'Library epoch 已变化,原件已保留' };
     }
-    const hashed = await session.vault.hashFile(ack.path);
+    const hashed = await this.observeVaultOperation(session, () => session.vault.hashFile(ack.path));
     if (!hashed.ok || hashed.sha256 !== ack.sha256 || hashed.bytes !== ack.bytes) {
       return { ok: false, errorCode: 'ACK_MISMATCH', message: 'Library 正本已变化,原件已保留' };
     }
     return null;
   }
 
-  /** Relocate/delete/account-boundary gate: reject new release, drain inflight, then teardown. */
   async invalidateGhost(ghostId: string): Promise<void> {
     this.setRelocating(ghostId, true);
     try {
@@ -443,10 +384,9 @@ export class GhostLibrarySlot {
     }
   }
 
-  /** 处理一条 library-request(ghost-pipe:send 的 invoke 返回值即本结果)。 */
-  async handleLibraryRequest(ghostId: string, payload: unknown): Promise<GhostPipeLibraryResult> {
+  async handleLibraryRequest(ghostId: string, payload: unknown, window?: AuthorizedLibraryWindow): Promise<GhostPipeLibraryResult> {
     try {
-      return await this.dispatch(ghostId, payload);
+      return await this.dispatch(ghostId, payload, window);
     } catch (err) {
       if (err instanceof GhostLibraryRequestCancelled) {
         return fail('LIBRARY_UNAVAILABLE', err.message, 'CANCELLED');
@@ -459,7 +399,7 @@ export class GhostLibrarySlot {
     }
   }
 
-  private async dispatch(ghostId: string, payload: unknown): Promise<GhostPipeLibraryResult> {
+  private async dispatch(ghostId: string, payload: unknown, window?: AuthorizedLibraryWindow): Promise<GhostPipeLibraryResult> {
     let ghostTarget = this.eligibleGhostTarget(ghostId);
     if (ghostTarget === null) {
       return fail('NOT_DECLARED', '插件未装入、已停用或未声明 "library" 能力', 'PERMISSION_DENIED');
@@ -469,8 +409,6 @@ export class GhostLibrarySlot {
     if (!GHOST_LIBRARY_OPS.includes(op as never)) {
       return fail('PATH_INVALID', `op 必须是 ${GHOST_LIBRARY_OPS.join(' / ')}`, 'INVALID_REQUEST');
     }
-    // 只读能力查询:资格审与 op 合法性之后、会话创建之前返回。
-    // 不捕获 owner、不解析库根、不 open vault、不弹窗、不碰剪贴板。
     if (op === 'capabilities') {
       return {
         ok: true,
@@ -482,11 +420,10 @@ export class GhostLibrarySlot {
         },
       };
     }
-    // Host work such as an unfinished reattach settles only for a request that
-    // will really open the library.
     const preparing = this.deps.prepareRequest?.(ghostId);
     if (preparing) {
       await preparing;
+      this.deps.assertAdmitted?.(ghostId);
       ghostTarget = this.eligibleGhostTarget(ghostId);
       if (ghostTarget === null) {
         return fail('NOT_DECLARED', '插件未装入、已停用或未声明 "library" 能力', 'PERMISSION_DENIED');
@@ -501,7 +438,6 @@ export class GhostLibrarySlot {
       }
       return this.dispatchStaging(ghostId, op, req);
     }
-    // 迁移期只读:写类操作在 copying 全程拒绝。
     const writeOps: ReadonlySet<string> = new Set([
       'write', 'writeBegin', 'writeChunk', 'writeCommit', 'writeAbort',
       'mkdir', 'delete', 'rename',
@@ -514,11 +450,11 @@ export class GhostLibrarySlot {
     }
 
     const target = this.captureRequestTarget(ghostId, this.deps.captureOwnerScope(), ghostTarget);
-    const runSessionOp = async (checkedGhostTarget?: string): Promise<GhostPipeLibraryResult> => {
+    const runSessionOp = async (checkedGhostTarget?: GhostLibraryPluginTarget): Promise<GhostPipeLibraryResult> => {
       const session = await this.getOrCreateSession(ghostId, target.ownerScopeKey, target, checkedGhostTarget);
       this.assertRequestCurrent(ghostId, target, session);
       this.assertRequestCurrent(ghostId, session.requestTarget, session, target.ghostTarget);
-      const result = await this.runOp(ghostId, session, op, req, target);
+      const result = await this.runOp(ghostId, session, op, req, target, window);
       this.assertRequestCurrent(ghostId, target, session);
       return result;
     };
@@ -530,7 +466,7 @@ export class GhostLibrarySlot {
     ghostId: string,
     scopeKey: string | null,
     target = this.captureRequestTarget(ghostId, scopeKey),
-    checkedGhostTarget?: string,
+    checkedGhostTarget?: GhostLibraryPluginTarget,
   ): Promise<GhostLibrarySession> {
     this.assertRequestCurrent(ghostId, target, undefined, checkedGhostTarget);
     let session = this.sessions.get(ghostId);
@@ -565,13 +501,12 @@ export class GhostLibrarySlot {
       session = this.sessions.get(ghostId);
       if (session === staleRoot) session = undefined;
     }
+    this.deps.assertAdmitted?.(ghostId);
     if (!session) {
       session = this.createSession(ghostId, resolution, scopeKey, target);
       this.sessions.set(ghostId, session);
-      // 会话建立即自动 open vault(幂等):消除"write 前忘 open"的脚枪。
-      // extraDirs 只在显式 open 时挂,status / 首次任意请求不得抢槽。
       if (session.drift === null) {
-        const opened = await session.vault.open();
+        const opened = await this.openSessionVault(session);
         this.assertRequestCurrent(ghostId, target, session);
         if (
           opened.ok
@@ -586,9 +521,7 @@ export class GhostLibrarySlot {
             this.assertRequestCurrent(ghostId, target, session);
           }
           if (session.vault.getMeta()?.orphaned) {
-            // 重装自愈:能走到这里 = 插件已装入且启用,清掉卸载时留的 orphaned
-            // 标记(best-effort,失败不影响使用)。
-            await session.vault.clearOrphaned().catch(() => {});
+            await this.observeVaultOperation(session, vault => vault.clearOrphaned().catch(() => null));
             this.assertRequestCurrent(ghostId, target, session);
           }
         }
@@ -600,12 +533,6 @@ export class GhostLibrarySlot {
     return session;
   }
 
-  /**
-   * 面板投影(cindy-ghost://<id>/library/<relPath>)的宿主侧解析:返回已存在
-   * 普通文件的绝对路径,或 null(折叠 404)。经 binding 现解 + vault 路径纪律,
-   * 与 read 同源校验——面板与电子脑看到同一个库。
-   */
-  /** 资格审:装入 + 启用 + 声明 library 能力(dispatch 与面板投影共用)。 */
   private checkEligibility(ghost: InstalledGhost | null): boolean {
     if (!ghost) return false;
     if (ghost.enabled === false) return false;
@@ -613,11 +540,6 @@ export class GhostLibrarySlot {
     return ghost.manifest.library === true;
   }
 
-  /**
-   * 面板投影(cindy-ghost://<id>/library/<relPath>)的宿主侧解析:返回已存在
-   * 普通文件的绝对路径,或 null(折叠 404)。资格审与 dispatch 同源——插件
-   * 停用或更新后移除能力时投影一并熄灭(review:面板路由不复查授权)。
-   */
   async resolvePanelFilePath(ghostId: string, relPath: string): Promise<string | null> {
     try {
       if (!this.checkEligibility(this.deps.getGhost(ghostId))) return null;
@@ -626,7 +548,8 @@ export class GhostLibrarySlot {
       if (!this.checkEligibility(this.deps.getGhost(ghostId))) return null;
       const session = await this.getOrCreateSession(ghostId, this.deps.captureOwnerScope());
       if (session.drift !== null) return null;
-      const resolved = await session.vault.resolveExistingFile(relPath);
+      if (this.deps.routedWindows && await this.probeSessionRoot(session)) return null;
+      const resolved = await this.resolveSessionFile(session, relPath);
       this.assertRequestCurrent(ghostId, session.requestTarget, session);
       return resolved;
     } catch {
@@ -634,7 +557,6 @@ export class GhostLibrarySlot {
     }
   }
 
-  /** Host file selection / network download share the normal Library session and epoch. */
   async importStream(ghostId: string, input: {
     path: string;
     source: AsyncIterable<Uint8Array>;
@@ -648,8 +570,6 @@ export class GhostLibrarySlot {
     const target = this.captureRequestTarget(ghostId);
     const preparing = this.deps.prepareRequest?.(ghostId);
     if (preparing) await preparing;
-    // Release verifies a canonical copy before deleting staging. Host imports
-    // must not overwrite that copy between its final hash and deletion.
     return this.runGhostExclusive(ghostId, async () => {
       input.assertCurrent();
       const session = await this.getOrCreateSession(ghostId, target.ownerScopeKey, target);
@@ -658,7 +578,12 @@ export class GhostLibrarySlot {
         this.assertRequestCurrent(ghostId, target, session);
       };
       assertCurrent();
-      const result = await session.vault.importStream({ ...input, assertCurrent });
+      if (this.deps.routedWindows) {
+        const failure = await this.probeSessionRoot(session);
+        assertCurrent();
+        if (failure) return failure;
+      }
+      const result = await this.observeVaultOperation(session, () => session.vault.importStream({ ...input, assertCurrent }));
       assertCurrent();
       if (!result.ok) return result;
       return { ...result, ref: `library:${result.path}`,
@@ -666,7 +591,6 @@ export class GhostLibrarySlot {
     });
   }
 
-  /** Stale custom resolution after the user parent vanished or was replaced must not open/mkdir. */
   private async confirmLiveCustomRoot(
     resolution: LibraryLocationResolution,
   ): Promise<LibraryLocationResolution> {
@@ -706,7 +630,6 @@ export class GhostLibrarySlot {
     await this.syncAgentReadonlyExtraDir(ghostId, null);
   }
 
-  /** Cached sessions must re-check the live binding; a missing custom root is unavailable, not an empty mkdir. */
   private sessionMatchesResolution(
     session: GhostLibrarySession,
     resolution: LibraryLocationResolution,
@@ -779,6 +702,7 @@ export class GhostLibrarySlot {
       drift,
       generation,
       identity,
+      readonlyEpoch: { id: randomUUID(), state: 'active' },
     };
     return createdSession;
   }
@@ -788,7 +712,6 @@ export class GhostLibrarySlot {
     return this.extraDirGrant.ghostId === ghostId && this.extraDirGrant.root === root;
   }
 
-  /** open/status 握手:已授权只读布尔 + 库代次/身份。谁问谁得,不回绝对路径。 */
   private handshakeFields(
     session: GhostLibrarySession,
     state: 'ready' | 'readonly' | 'unavailable',
@@ -802,7 +725,76 @@ export class GhostLibrarySlot {
     };
   }
 
-  /** 实际写入 session 的 epoch;必须在 await vault 之前捕获。 */
+  private libraryWindowTarget(session: GhostLibrarySession): LibraryWindowTarget | null {
+    const target = session.requestTarget.ghostTarget;
+    return target ? { pluginId: session.ghostId, owner: session.ownerScopeKey,
+      installation: target.installation, approval: target.approval, ...this.epochFields(session) } : null;
+  }
+
+  private invalidateRoutedReadonly(session: GhostLibrarySession, closing = false): void {
+    const { id, state } = session.readonlyEpoch;
+    session.readonlyEpoch = { id, state: closing || state === 'closing' ? 'closing' : 'invalidated' };
+    this.deps.invalidateLibraryReadonly?.(id);
+  }
+
+  private observeLibraryAvailability<Result extends LibraryAvailabilityObservation>(
+    session: GhostLibrarySession, observedId: string, result: Result,
+  ): Result {
+    if (result && this.sessions.get(session.ghostId) === session && session.readonlyEpoch.id === observedId &&
+        (result.ok ? result.state === 'unavailable' : result.errorCode === 'LIBRARY_UNAVAILABLE')) {
+      if (!result.ok && result.rootUnavailable) session.vault.invalidateRootAvailability();
+      this.invalidateRoutedReadonly(session);
+    }
+    return result;
+  }
+
+  private async observeVaultOperation<Result extends LibraryAvailabilityObservation>(
+    session: GhostLibrarySession, run: (vault: LibraryVault) => Promise<Result>,
+  ): Promise<Result> {
+    const { id } = session.readonlyEpoch;
+    return this.observeLibraryAvailability(session, id, await run(session.vault));
+  }
+
+  private openSessionVault(session: GhostLibrarySession) {
+    return this.observeVaultOperation(session, () => session.vault.open());
+  }
+
+  private probeSessionRoot(session: GhostLibrarySession, requireOpenedIdentity = false) {
+    return this.observeVaultOperation(session, vault => vault.probeRoot(requireOpenedIdentity));
+  }
+
+  private resolveSessionFile(session: GhostLibrarySession, relative: string) {
+    const { id } = session.readonlyEpoch;
+    return session.vault.resolveExistingFile(relative, failure => this.observeLibraryAvailability(session, id, failure));
+  }
+
+  private vaultFailure(session: GhostLibrarySession, observedId: string, failure: LibraryFailure) {
+    return vaultFail(this.observeLibraryAvailability(session, observedId, failure));
+  }
+
+  private async grantRoutedReadonly(session: GhostLibrarySession, captured: LibraryReadonlyEpoch,
+    window: AuthorizedLibraryWindow | undefined, state: string, mayReopen: boolean, assertCurrent: () => void) {
+    if (state === 'unavailable' || session.readonlyEpoch !== captured || captured.state === 'closing' ||
+        (captured.state === 'invalidated' && !mayReopen)) return false;
+    const failure = await this.probeSessionRoot(session, true);
+    if (failure) return failure;
+    assertCurrent();
+    if (session.readonlyEpoch !== captured) return false;
+    const epoch = captured.state === 'active' ? captured : { id: randomUUID(), state: 'active' as const };
+    session.readonlyEpoch = epoch;
+    if (!window || !this.deps.invalidateLibraryReadonly) return false;
+    const granted = await window.readonly(session.vault.getRootDir(), epoch.id);
+    assertCurrent();
+    if (!granted || session.readonlyEpoch !== epoch) return false;
+    const afterGrant = await this.probeSessionRoot(session, true);
+    assertCurrent();
+    return afterGrant ?? (session.readonlyEpoch === epoch);
+  }
+
+  private handshakeState(session: GhostLibrarySession, state: 'ready' | 'readonly' | 'unavailable') {
+    return this.deps.routedWindows && session.readonlyEpoch.state !== 'active' ? 'unavailable' : state;
+  }
+
   private epochFields(
     session: GhostLibrarySession,
   ): { libraryGeneration: number; libraryIdentity: string } {
@@ -822,7 +814,9 @@ export class GhostLibrarySlot {
     }
   }
 
-  private async syncAgentReadonlyExtraDir(ghostId: string, root: string | null): Promise<void> {
+  private async syncAgentReadonlyExtraDir(
+    ghostId: string, root: string | null, expectedGrant?: { ghostId: string; root: string },
+  ): Promise<void> {
     if (!this.deps.syncAgentReadonlyExtraDir) {
       if (root === null) this.clearExtraDirGrant(ghostId);
       else this.rememberExtraDirGrant(ghostId, root);
@@ -831,7 +825,11 @@ export class GhostLibrarySlot {
     try {
       const granted = await this.deps.syncAgentReadonlyExtraDir(ghostId, root);
       if (root === null) {
-        if (granted === 'superseded') return;
+        if (expectedGrant && this.extraDirGrant !== expectedGrant) return;
+        if (granted === 'superseded') {
+          if (expectedGrant) throw new Error('Library extra-dir revocation was superseded');
+          return;
+        }
         this.clearExtraDirGrant(ghostId);
         return;
       }
@@ -847,9 +845,9 @@ export class GhostLibrarySlot {
         this.clearExtraDirGrant(ghostId);
         return;
       }
-      // void:单测 mock 没回结果时,按 root 非空视为已实写。
       this.rememberExtraDirGrant(ghostId, root);
     } catch (error) {
+      if (expectedGrant) throw error;
       this.clearExtraDirGrant(ghostId);
       this.deps.log?.warn('library extraDirs sync failed', {
         ghostId,
@@ -863,6 +861,8 @@ export class GhostLibrarySlot {
   }
 
   private getOrCreateStagingStore(ghostId: string, ownerScopeKey: string): LibraryStagingStore {
+    this.deps.assertAdmitted?.(ghostId);
+    if (this.pendingStrictDisposals.has(ghostId)) throw new GhostLibraryRequestCancelled('Library 严格关闭尚未完成');
     const key = this.stagingStoreKey(ownerScopeKey, ghostId);
     const existing = this.stagingStores.get(key);
     if (existing) return existing;
@@ -918,7 +918,11 @@ export class GhostLibrarySlot {
     if (session.identity !== libraryIdentity || session.generation !== libraryGeneration) {
       return { ok: false, errorCode: 'ACK_MISMATCH', message: 'Library epoch 与当前库不一致,原件已保留' };
     }
-    const opened = await session.vault.open();
+    if (this.deps.routedWindows) {
+      const failure = await this.probeSessionRoot(session);
+      if (failure) return { ok: false, errorCode: 'LIBRARY_UNAVAILABLE', message: failure.message };
+    }
+    const opened = await this.openSessionVault(session);
     if (this.deps.captureOwnerScope() !== scopeKey) {
       return { ok: false, errorCode: 'OWNER_CHANGED', message: '账号已切换,staging 操作已取消' };
     }
@@ -926,7 +930,7 @@ export class GhostLibrarySlot {
     if (opened.state === 'unavailable') {
       return { ok: false, errorCode: 'LIBRARY_UNAVAILABLE', message: `Library 不可用(${opened.reason ?? 'io'})` };
     }
-    const hashed = await session.vault.hashFile(pathRel);
+    const hashed = await this.observeVaultOperation(session, () => session.vault.hashFile(pathRel));
     if (this.deps.captureOwnerScope() !== scopeKey) {
       return { ok: false, errorCode: 'OWNER_CHANGED', message: '账号已切换,staging 操作已取消' };
     }
@@ -1076,11 +1080,18 @@ export class GhostLibrarySlot {
     const session = this.sessions.get(ghostId);
     if (!session) return;
     if (expected && session !== expected) return;
+    if (this.deps.assertAdmitted) {
+      const work = this.closeSessionStrict(ghostId, session);
+      this.sessionTeardowns.set(ghostId, work);
+      try { await work; } finally { this.sessionTeardowns.delete(ghostId); }
+      return;
+    }
     this.sessions.delete(ghostId);
     for (const [streamId, epoch] of this.writeEpochByStream) {
       if (epoch.ghostId === ghostId) this.writeEpochByStream.delete(streamId);
     }
     const teardown = (async () => {
+      this.invalidateRoutedReadonly(session, true);
       const sqlClosed = await session.sql.dispose().then(() => true, () => false);
       await session.vault.invalidate(sqlClosed).catch(() => {});
       if (this.extraDirGrant?.ghostId === ghostId) {
@@ -1096,7 +1107,85 @@ export class GhostLibrarySlot {
     }
   }
 
-  /** 停用/卸载/owner 切换收口:作废全部会话(commit 5 的生命周期接线点)。 */
+  private async disposeStrictly(id: string, dispose: (signal?: AbortSignal) => Promise<void>, signal?: AbortSignal) {
+    try {
+      await dispose(signal);
+    } catch (error) {
+      const retries = this.pendingStrictDisposals.get(id) ?? new Set();
+      retries.add(dispose);
+      this.pendingStrictDisposals.set(id,retries);
+      throw error;
+    }
+  }
+
+  private async retryStrictDisposals(id: string, signal?: AbortSignal) {
+    const pending = this.pendingStrictDisposals.get(id);
+    if (!pending?.size) return;
+    for (const retry of pending) {
+      await retry(signal);
+      pending.delete(retry);
+    }
+    this.pendingStrictDisposals.delete(id);
+  }
+
+  private async closeSessionStrict(id: string, session: GhostLibrarySession, signal?: AbortSignal, assertCurrent?: () => void) {
+    const assertSession = () => {
+      assertCurrent?.();
+      if (this.sessions.get(id) !== session) throw new Error('Library session changed during close');
+    };
+    assertSession();
+    this.invalidateRoutedReadonly(session, true);
+    try {
+      await this.disposeStrictly(id,async closeSignal => {
+        await session.sql.disposeStrict(closeSignal);
+        await session.vault.invalidateStrict();
+      },signal);
+      assertSession();
+      if (this.extraDirGrant?.ghostId === id) {
+        await this.syncAgentReadonlyExtraDir(id, null, this.extraDirGrant);
+        assertSession();
+      }
+    } finally {
+      if (this.sessions.get(id) === session) {
+        if (this.extraDirOpenerGhostId === id) this.extraDirOpenerGhostId = null;
+        for (const [stream, epoch] of this.writeEpochByStream) {
+          if (epoch.ghostId === id) this.writeEpochByStream.delete(stream);
+        }
+        this.sessions.delete(id);
+      }
+    }
+  }
+
+  async closeForMaintenance(id: string, signal?: AbortSignal, assertHeld?: () => void) {
+    const generation = this.relocationGenerations.get(id) ?? 0;
+    const assertCurrent = () => {
+      assertHeld?.();
+      if ((this.relocationGenerations.get(id) ?? 0) !== generation) throw new Error('Library generation changed during close');
+    };
+    const stores = [...this.stagingStores].filter(([key]) => key.split('\0')[1] === id);
+    await this.sessionTeardowns.get(id);
+    assertCurrent();
+    await this.retryStrictDisposals(id,signal);
+    assertCurrent();
+    const session = this.sessions.get(id);
+    if (session) await this.closeSessionStrict(id, session, signal, assertCurrent);
+    if (this.extraDirGrant?.ghostId === id) {
+      await this.syncAgentReadonlyExtraDir(id, null, this.extraDirGrant);
+      assertCurrent();
+    }
+    for (const [key, store] of stores) {
+      assertCurrent();
+      try {
+        await this.disposeStrictly(id,() => store.disposeStrict(),signal);
+        assertCurrent();
+      } finally {
+        if (this.stagingStores.get(key) === store) this.stagingStores.delete(key);
+      }
+    }
+    assertCurrent();
+    this.advanceRelocationGeneration(id);
+  }
+
   async disposeGhost(ghostId: string): Promise<void> {
     this.advanceRelocationGeneration(ghostId);
     await this.waitForStagingReleases(ghostId);
@@ -1141,11 +1230,14 @@ export class GhostLibrarySlot {
     ) {
       return null;
     }
+    if (await this.probeSessionRoot(session)) return null;
+    const { id } = session.readonlyEpoch;
     const snapshot = await session.vault.readOverviewSnapshot();
     if (this.sessions.get(ghostId) !== session || !this.isRequestCurrent(ghostId, session.requestTarget)) {
       return null;
     }
-    return snapshot;
+    if (snapshot) this.observeLibraryAvailability(session, id, { ok: true, state: snapshot.state });
+    return snapshot && { ...snapshot, state: this.handshakeState(session, snapshot.state) };
   }
 
   private async disposeStagingStores(ghostId?: string): Promise<void> {
@@ -1159,11 +1251,6 @@ export class GhostLibrarySlot {
     }
   }
 
-  /**
-   * 慢 IO / 系统对话框之后再核一次:停用、切账号、disposeAll 都会让这次
-   * 请求作废。reveal 的 resolveExistingFile 与 saveAs 的 copyFile 都不走
-   * vault.invalidated,不能把切换前解析的路径继续交给 Finder 或 rename。
-   */
   private rejectIfSessionStale(
     ghostId: string,
     session: GhostLibrarySession,
@@ -1182,7 +1269,6 @@ export class GhostLibrarySlot {
     return null;
   }
 
-  /** dbPath 相对键 → 库内绝对路径;经 vault 收敛校验(库内 symlink 指根外拒)。 */
   private async resolveDbPath(
     session: GhostLibrarySession,
     dbPath: unknown,
@@ -1190,14 +1276,14 @@ export class GhostLibrarySlot {
   ): Promise<{ abs: string } | GhostPipeLibraryResult> {
     const reason = validateLibraryRelPath(dbPath);
     if (reason) return fail('PATH_INVALID', `dbPath 非法:${reason}`, 'INVALID_REQUEST');
-    const abs = await session.vault.resolveDbTarget(dbPath as string);
+    const { id } = session.readonlyEpoch;
+    const abs = await session.vault.resolveDbTarget(dbPath as string, failure => this.observeLibraryAvailability(session, id, failure));
     if (abs === null) return fail('PATH_INVALID', 'dbPath 越界或目标不可用作数据库', 'INVALID_REQUEST');
     const gate = await session.vault.prepareExternalMutation(abs, assertCurrent, dbPath as string);
-    if (gate) return vaultFail(gate);
+    if (gate) return this.vaultFailure(session, id, gate);
     return { abs };
   }
 
-  /** SQLite 写路径的磁盘保留水位(绕过 vault.write 的写也要受同一硬闸)。 */
   private async dbDiskGate(session: GhostLibrarySession): Promise<GhostPipeLibraryResult | null> {
     if (!this.deps.getDiskFreeBytes) return null;
     let free: number | null = null;
@@ -1212,7 +1298,6 @@ export class GhostLibrarySlot {
     return null;
   }
 
-  /** core 结果 → 管道类型(按 op 定形;check 的 ok_check 归一为 healthy)。 */
   private dbResultToPipe(op: string, r: LibraryDbResult<Record<string, unknown>>): GhostPipeLibraryResult {
     if (!r.ok) return { ok: false, errorCode: r.code, message: r.message };
     const rest: Record<string, unknown> = { ...r };
@@ -1229,9 +1314,14 @@ export class GhostLibrarySlot {
     op: string,
     req: Record<string, unknown>,
     requestTarget: GhostLibraryRequestTarget = session.requestTarget,
+    window?: AuthorizedLibraryWindow,
   ): Promise<GhostPipeLibraryResult> {
-    // 漂移占位会话:open/status 如实报 unavailable+reason,其余操作全拒
-    // (绝不当空库、绝不落默认根冒充)。
+    if (window) {
+      this.assertRequestCurrent(ghostId, session.requestTarget, session);
+      const target = this.libraryWindowTarget(session);
+      if (!target) throw new GhostLibraryRequestCancelled('Library 插件已变化');
+      window.assertTarget(target);
+    }
     if (session.drift !== null && op !== 'open' && op !== 'status') {
       return fail(
         'LIBRARY_UNAVAILABLE',
@@ -1247,13 +1337,19 @@ export class GhostLibrarySlot {
       return { ...drifted, ...this.handshakeFields(session, 'unavailable') } as GhostPipeLibraryResult;
     }
     const vault = session.vault;
+    const readonlyEpoch = session.readonlyEpoch;
     const assertCurrent = () => {
       this.assertRequestCurrent(ghostId, requestTarget, session);
       this.assertRequestCurrent(ghostId, session.requestTarget, session);
     };
+    if (this.deps.routedWindows && op !== 'status' && op !== 'clipboardWrite') {
+      const failure = await this.probeSessionRoot(session);
+      assertCurrent();
+      if (failure) return vaultFail(failure);
+    }
     switch (op) {
       case 'open': {
-        const r = await vault.open();
+        const r = await this.openSessionVault(session);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!r.ok) return vaultFail(r);
         if (r.state === 'unavailable' && (r.reason === 'disk-missing' || r.reason === 'binding-moved')) {
@@ -1273,6 +1369,7 @@ export class GhostLibrarySlot {
             const reason = live.kind === 'custom' && live.root === null && live.drift === 'binding-moved'
               ? 'binding-moved'
               : 'disk-missing';
+            if (r.state !== 'unavailable') this.observeLibraryAvailability(session, readonlyEpoch.id, { ok: true, state: 'unavailable' });
             await this.latchCustomUnavailable(session, ghostId, reason);
             const drifted = {
               ok: true as const, op: 'open' as const, state: 'unavailable' as const,
@@ -1282,31 +1379,45 @@ export class GhostLibrarySlot {
           }
         }
         this.extraDirOpenerGhostId = ghostId;
-        await this.syncAgentReadonlyExtraDir(ghostId, vault.getRootDir());
+        let authorizedReadonly: boolean | undefined;
+        if (this.deps.routedWindows) {
+          const grant = await this.grantRoutedReadonly(session, readonlyEpoch, window, r.state, true, assertCurrent);
+          if (typeof grant !== 'boolean') return vaultFail(grant);
+          authorizedReadonly = grant;
+        } else await this.syncAgentReadonlyExtraDir(ghostId, vault.getRootDir());
+        const state = this.handshakeState(session, r.state);
         const body = {
-          ok: true as const, op: 'open' as const, state: r.state, reason: r.reason ?? undefined,
+          ok: true as const, op: 'open' as const, state, reason: r.reason ?? (state === 'unavailable' ? 'io' : undefined),
           usedBytes: r.usedBytes, fileCount: r.fileCount, location: session.locationKind,
         };
-        return { ...body, ...this.handshakeFields(session, r.state) } as GhostPipeLibraryResult;
+        return { ...body, ...this.handshakeFields(session, state),
+          ...(authorizedReadonly === undefined ? {} : { authorizedReadonly }) } as GhostPipeLibraryResult;
       }
       case 'status': {
-        const r = await vault.status();
+        const r = await this.observeVaultOperation(session, () => vault.status());
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!r.ok) return vaultFail(r);
+        let authorizedReadonly: boolean | undefined = this.deps.routedWindows ? false : undefined;
         if (this.extraDirOpenerGhostId === ghostId) {
-          await this.syncAgentReadonlyExtraDir(ghostId, vault.getRootDir());
+          if (this.deps.routedWindows) {
+            const grant = await this.grantRoutedReadonly(session, readonlyEpoch, window, r.state, false, assertCurrent);
+            if (typeof grant !== 'boolean') return vaultFail(grant);
+            authorizedReadonly = grant;
+          } else await this.syncAgentReadonlyExtraDir(ghostId, vault.getRootDir());
         }
+        const state = this.handshakeState(session, r.state);
         const body = {
-          ok: true as const, op: 'status' as const, state: r.state, reason: r.reason ?? undefined,
+          ok: true as const, op: 'status' as const, state, reason: r.reason ?? (state === 'unavailable' ? 'io' : undefined),
           usedBytes: r.usedBytes, fileCount: r.fileCount,
           diskFreeBytes: r.diskFreeBytes, softLimitBytes: r.softLimitBytes,
           softLimitExceeded: r.softLimitExceeded, location: r.location,
         };
-        return { ...body, ...this.handshakeFields(session, r.state) } as GhostPipeLibraryResult;
+        return { ...body, ...this.handshakeFields(session, state),
+          ...(authorizedReadonly === undefined ? {} : { authorizedReadonly }) } as GhostPipeLibraryResult;
       }
       case 'read': {
         const r = await vault.read({ path: req.path, encoding: req.encoding, offset: req.offset, length: req.length });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, readonlyEpoch.id, r);
         return { ok: true, op: 'read', path: r.path, content: r.content, encoding: r.encoding, bytes: r.bytes, sha256: r.sha256 };
       }
       case 'write': {
@@ -1318,19 +1429,19 @@ export class GhostLibrarySlot {
           ifNotExists: req.ifNotExists,
           assertCurrent,
         });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, readonlyEpoch.id, r);
         return { ok: true, op: 'write', path: r.path, bytes: r.bytes, sha256: r.sha256, ...epoch };
       }
       case 'writeBegin': {
         const epoch = this.epochFields(session);
         const r = await vault.writeBegin({ path: req.path, totalBytes: req.totalBytes, sha256: req.sha256 });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, readonlyEpoch.id, r);
         this.writeEpochByStream.set(r.streamId, { ghostId, ...epoch });
         return { ok: true, op: 'writeBegin', streamId: r.streamId };
       }
       case 'writeChunk': {
         const r = await vault.writeChunk({ streamId: req.streamId, seq: req.seq, content: req.content, encoding: req.encoding });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, readonlyEpoch.id, r);
         return { ok: true, op: 'writeChunk', accepted: r.accepted };
       }
       case 'writeCommit': {
@@ -1344,54 +1455,51 @@ export class GhostLibrarySlot {
           libraryIdentity: captured.libraryIdentity,
         };
         const r = await vault.writeCommit({ streamId: req.streamId, assertCurrent });
-        // 可重试失败（如 usage-checkpoint-io）不会中止流；仅在成功或非可重试失败时兜底移除 epoch，
-        // 若流已在 vault 侧中止则 onStreamClosed 回调已先移除，避免破坏后续 writeCommit 重试。
         if (r.ok || r.retryable !== true) this.writeEpochByStream.delete(streamId);
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, readonlyEpoch.id, r);
         return { ok: true, op: 'writeCommit', path: r.path, bytes: r.bytes, sha256: r.sha256, ...epoch };
       }
       case 'writeAbort': {
         if (typeof req.streamId === 'string') this.writeEpochByStream.delete(req.streamId);
         const r = await vault.writeAbort({ streamId: req.streamId });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, readonlyEpoch.id, r);
         return { ok: true, op: 'writeAbort', aborted: r.aborted };
       }
       case 'list': {
         const r = await vault.list({ path: req.path, recursive: req.recursive, cursor: req.cursor, limit: req.limit });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, readonlyEpoch.id, r);
         return { ok: true, op: 'list', entries: r.entries, hasMore: r.hasMore, nextCursor: r.nextCursor };
       }
       case 'stat': {
         const r = await vault.stat({ path: req.path });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, readonlyEpoch.id, r);
         return { ok: true, op: 'stat', path: r.path, kind: r.kind, bytes: r.bytes, mtime: r.mtime };
       }
       case 'mkdir': {
         const r = await vault.mkdir({ path: req.path, assertCurrent });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, readonlyEpoch.id, r);
         return { ok: true, op: 'mkdir', path: r.path, existed: r.existed };
       }
       case 'delete': {
         const r = await vault.delete({ path: req.path, recursive: req.recursiveDelete, assertCurrent });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, readonlyEpoch.id, r);
         return { ok: true, op: 'delete', path: r.path, existed: r.existed };
       }
       case 'rename': {
         const r = await vault.rename({ from: req.from, to: req.to, overwrite: req.overwrite, assertCurrent });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, readonlyEpoch.id, r);
         return { ok: true, op: 'rename', from: r.from, to: r.to };
       }
       case 'reveal': {
         if (typeof req.path !== 'string' || !req.path) {
           return fail('PATH_INVALID', 'reveal 需要库内相对路径', 'INVALID_REQUEST');
         }
-        const abs = await vault.resolveExistingFile(req.path);
+        const abs = await this.resolveSessionFile(session, req.path);
         if (!abs) return fail('NOT_FOUND', `库内没有这个文件:${req.path}`);
-        if (!this.deps.showItemInFolder) {
+        if (this.deps.routedWindows ? !window : !this.deps.showItemInFolder) {
           return fail('UNSUPPORTED', '当前宿主不能在文件夹中显示', 'IMPLEMENTATION_UNSUPPORTED');
         }
 
-        // 骚扰钳制:限速按尝试记账(spam 顺延窗口),PATH_INVALID/NOT_FOUND/UNSUPPORTED 不记账。
         const now = this.deps.now?.() ?? Date.now();
         const last = this.lastRevealAttemptAt.get(ghostId);
         this.lastRevealAttemptAt.set(ghostId, now);
@@ -1404,7 +1512,15 @@ export class GhostLibrarySlot {
           '账号已切换,在文件夹中显示已取消',
         );
         if (stale) return stale;
-        this.deps.showItemInFolder(abs);
+        try {
+          if (window) await window.reveal(abs, req.path, vault.getRootDir());
+          else this.deps.showItemInFolder!(abs);
+        } catch (error) {
+          if (error instanceof LibraryWindowRootUnavailable) {
+            return this.vaultFailure(session, readonlyEpoch.id, { ok: false, errorCode: 'LIBRARY_UNAVAILABLE', message: error.message, rootUnavailable: true });
+          }
+          throw error;
+        }
         return { ok: true, op: 'reveal', path: req.path };
       }
       case 'saveAs': {
@@ -1412,9 +1528,9 @@ export class GhostLibrarySlot {
           return fail('PATH_INVALID', 'saveAs 需要库内相对路径', 'INVALID_REQUEST');
         }
         const relPath = req.path;
-        const abs = await vault.resolveExistingFile(relPath);
+        const abs = await this.resolveSessionFile(session, relPath);
         if (!abs) return fail('NOT_FOUND', `库内没有这个文件:${relPath}`);
-        if (!this.deps.showSaveDialog) {
+        if (this.deps.routedWindows ? !window : !this.deps.showSaveDialog) {
           return fail('UNSUPPORTED', '当前宿主不能弹出另存为', 'IMPLEMENTATION_UNSUPPORTED');
         }
         const ghost = this.deps.getGhost(ghostId);
@@ -1422,7 +1538,6 @@ export class GhostLibrarySlot {
           return fail('NOT_DECLARED', '插件未装入、已停用或未声明 "library" 能力', 'PERMISSION_DENIED');
         }
 
-        // 骚扰钳制:限速按尝试记账(spam 顺延窗口),再看全局在场标记。
         const now = this.deps.now?.() ?? Date.now();
         const last = this.lastSaveAsAttemptAt.get(ghostId);
         this.lastSaveAsAttemptAt.set(ghostId, now);
@@ -1438,11 +1553,15 @@ export class GhostLibrarySlot {
         this.saveAsDialogInFlight = true;
         let picked: { canceled: boolean; filePath?: string };
         try {
-          picked = await this.deps.showSaveDialog({
+          if (window) return await window.saveAs(abs, relPath, base, ghost.manifest.name, vault.getRootDir());
+          picked = await this.deps.showSaveDialog!({
             defaultPath: base,
             ghostName: ghost.manifest.name,
           });
         } catch (error) {
+          if (error instanceof LibraryWindowRootUnavailable) {
+            return this.vaultFailure(session, readonlyEpoch.id, { ok: false, errorCode: 'LIBRARY_UNAVAILABLE', message: error.message, rootUnavailable: true });
+          }
           const message = error instanceof Error ? error.message : String(error);
           this.deps.log?.warn('ghost library saveAs dialog failed', {
             ghostId,
@@ -1459,8 +1578,6 @@ export class GhostLibrarySlot {
           return { ok: true, op: 'saveAs', cancelled: true };
         }
 
-        // 对话框可能挂很久:期间账号切换会 disposeAll 作废旧 vault,但源文件
-        // 仍在磁盘。不得用切换前解析的 abs 拷贝,也不得把用户所选绝对路径回沙箱。
         const afterDialog = this.rejectIfSessionStale(
           ghostId,
           session,
@@ -1469,20 +1586,15 @@ export class GhostLibrarySlot {
         if (afterDialog) return afterDialog;
         const live = this.sessions.get(ghostId);
         if (!live) return fail('LIBRARY_UNAVAILABLE', '账号已切换,另存为已取消', 'CANCELLED');
-        const freshAbs = await live.vault.resolveExistingFile(relPath);
+        const freshAbs = await this.resolveSessionFile(live, relPath);
         if (!freshAbs) return fail('NOT_FOUND', `库内没有这个文件:${relPath}`);
         const dest = picked.filePath;
-        // 先拷到目标旁临时文件,成功后再 rename 替换。copyFile 直接写 dest
-        // 会在磁盘满/中断时截断用户已有文件;同目录 rename 在 POSIX 原子,
-        // Windows 经 libuv MoveFileEx REPLACE_EXISTING。失败清 tmp、不碰原文件
-        // (不走先删目标再 rename:那条 Windows 退化会在第二步失败时毁掉原文件)。
         const tmpDest = path.join(
           path.dirname(dest),
           `.cindy-saveas-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
         );
         try {
           await fs.promises.copyFile(freshAbs, tmpDest);
-          // copy 可能很慢:期间 disposeAll 不会取消这份 Node 拷贝,替换前再核一次。
           const afterCopy = this.rejectIfSessionStale(
             ghostId,
             session,
@@ -1525,7 +1637,7 @@ export class GhostLibrarySlot {
         if (!isPngBuffer(pngBytes)) {
           return fail('PATH_INVALID', 'clipboardWrite 只接受 PNG 字节', 'INVALID_REQUEST');
         }
-        if (!this.deps.writeClipboardPng) {
+        if (this.deps.routedWindows ? !window : !this.deps.writeClipboardPng) {
           return fail('UNSUPPORTED', '当前宿主不能写入系统剪贴板', 'IMPLEMENTATION_UNSUPPORTED');
         }
 
@@ -1542,7 +1654,8 @@ export class GhostLibrarySlot {
         );
         if (stale) return stale;
         try {
-          await this.deps.writeClipboardPng(pngBytes);
+          if (window) await window.clipboardWrite(pngBytes);
+          else await this.deps.writeClipboardPng!(pngBytes);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           this.deps.log?.warn('ghost library clipboardWrite failed', { ghostId, err: message });
@@ -1567,7 +1680,6 @@ export class GhostLibrarySlot {
         const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!('abs' in resolved)) return resolved;
-        // 父目录由宿主建好(better-sqlite3 只建文件不建目录)。
         await fs.promises.mkdir(path.dirname(resolved.abs), { recursive: true }).catch(() => {});
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         const r = await session.sql.open(resolved.abs);
@@ -1597,8 +1709,6 @@ export class GhostLibrarySlot {
         const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!('abs' in resolved)) return resolved;
-        // 迁移前自动在线备份(宿主命名空间,插件路径语法写不进);备份失败
-        // 是硬前置——报错中止,不带伤迁移。
         const backupDest = path.join(
           session.vault.getRootDir(), '.cindy-library', 'backups',
           `pre-migrate-${Date.now()}-${Math.floor(Math.random() * 1e6)}.db`,

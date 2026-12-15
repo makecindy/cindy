@@ -34,14 +34,10 @@ export interface PluginSettingsSession {
 }
 export interface PluginSettingsClientOptions {
   identity: PluginSettingsIdentity;
-  /** Returns the direct mobile RemoteInvoke result, not a Desktop {ok,result} envelope. */
   invokeTarget(channel: string, args: unknown[]): Promise<unknown>;
-  /** Use openMobilePluginOauthSession with this exact target and captured owner/connection. */
   openSession(action: PluginOauthAction): Promise<PluginSettingsSession>;
   assertCurrent(): void;
-  /** Owner/connection guard only, so a hidden/closed document can release its own old lease. */
   assertCleanupCurrent?(): void;
-  /** Trusted native browser/device-code flow. The Host still exchanges tokens and saves them. */
   onAuthorize?(action: PluginOauthAction): Promise<void>;
   now?(): number;
 }
@@ -96,7 +92,6 @@ export function parsePluginSettingsDocument(
     )
   )
     throw unavailable();
-  // Copy the Host declaration so callers cannot change the asset/instance binding later.
   return {
     pageId: doc.pageId,
     pluginId: doc.pluginId,
@@ -109,7 +104,6 @@ export function parsePluginSettingsDocument(
   };
 }
 
-/** Same endpoint boundary as the target's original settings executor, never a general HTTP proxy. */
 export function isPluginSettingsFetch(path: string, method: string): boolean {
   if (!path.startsWith("/") || path.startsWith("//")) return false;
   const url = new URL(path, "https://plugin.invalid");
@@ -124,7 +118,6 @@ export function isPluginSettingsFetch(path: string, method: string): boolean {
   );
 }
 
-/** One original settings lease. Commands are never retried after a possibly committed request. */
 export async function openPluginSettingsClient(
   options: PluginSettingsClientOptions,
 ) {
@@ -230,7 +223,6 @@ export async function openPluginSettingsClient(
       current();
       return result;
     } catch (error) {
-      // Only a mutation handed to the encrypted transport can have an unknown result.
       const mutation =
         (command.kind === "fetch" && command.method !== "GET") ||
         command.kind === "post" ||
@@ -296,11 +288,9 @@ export async function openPluginSettingsClient(
         ...(body === undefined ? {} : { body }),
       });
     },
-    /** Only trusted native callers may answer prompts or read package assets. */
     send,
     async close() {
       if (closed) return;
-      // Start best-effort lease cleanup before closing the local guard. Never reauthenticate to close.
       let cleanup: Promise<unknown> | undefined;
       try {
         (options.assertCleanupCurrent ?? options.assertCurrent)();
@@ -311,13 +301,11 @@ export async function openPluginSettingsClient(
             command: { kind: "close" },
           });
       } catch {
-        /* Owner/connection changes already revoke the Host lease. */
       }
       closed = true;
       try {
         await cleanup;
       } catch {
-        /* Expiry is the fallback; a lost close is never replayed. */
       } finally {
         for (const exchange of sessions) exchange.session.dispose();
         sessions.clear();

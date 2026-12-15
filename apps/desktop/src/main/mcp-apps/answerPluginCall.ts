@@ -3,18 +3,6 @@ import type { Tool, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { RICH_ANSWER_CALL_CHANNEL, type RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import type { PluginPageCall } from './pluginPageCall.js';
 
-/**
- * Answer-component buttons ("call") run a plugin tool for the user who clicked it.
- *
- * Boundaries, in order:
- *  - the task's own computer executes (device-link callers reach this same handler);
- *    SSH-remote tasks and shared-task viewers are refused, as for plugin pages;
- *  - only a tool the task's Agent could call with ghost_call (approved instance visible in
- *    the task's workdir, model-visible tool) — no new manifest field or approval;
- *  - the task's permission path decides each click (plan denies, plugin approval policy,
- *    Auto reviewer, otherwise a confirmation card);
- *  - the result goes back to the clicking surface only, never into the model's context.
- */
 export interface AnswerPluginCallPorts<Session extends { remoteHostId?: string | null; workingDir?: string | null; clearedAt?: unknown }> {
   assertSession(sessionId: string): Promise<{ owner: unknown; session: Session }>;
   resolveTool(input: { ghostId: string; namespace?: string; tool: string; workingDir: string | null }):
@@ -58,7 +46,6 @@ export function parseAnswerPluginCall(raw: unknown):
   return { plugin: input.plugin, ...(input.namespace ? { namespace: input.namespace as string } : {}), tool: input.tool, args: args as Record<string, unknown> };
 }
 
-/** The plugin's own JSON, unwrapped from the page executor's MCP envelope. */
 export function answerCallOutcome(result: CallToolResult): RichPluginCallResult {
   const text = result.content?.find((item) => item.type === 'text');
   let data: unknown = result.structuredContent;
@@ -99,7 +86,6 @@ export function createAnswerPluginCall<Session extends { remoteHostId?: string |
         const pluginCall = { ghost_id: target.ghostId, ...(target.namespace ? { namespace: target.namespace } : {}), tool: request.tool, args: request.args };
         await ports.authorize({
           sessionId,
-          // The confirmation names the plugin the user knows, then the tool it runs.
           tool: { name: target.tool.name, title: `${target.name ?? target.ghostId} · ${target.tool.name}`, description: target.tool.description,
             inputSchema: (target.tool.parameters ?? { type: 'object' }) as Tool['inputSchema'] },
           args: request.args,

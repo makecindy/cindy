@@ -17,6 +17,7 @@ export interface PersistedUpgradeRecord {
   pendingCommitVersion: string | null;
   applyAttempts: number;
   lastRollbackAt: number | null;
+  rolledBackRelease: { version: string; sha256: string } | null;
 }
 
 const DEFAULT_UPGRADE_RECORD: PersistedUpgradeRecord = {
@@ -28,12 +29,9 @@ const DEFAULT_UPGRADE_RECORD: PersistedUpgradeRecord = {
   pendingCommitVersion: null,
   applyAttempts: 0,
   lastRollbackAt: null,
+  rolledBackRelease: null,
 };
 
-/**
- * Compare dotted semantic versions (e.g. "0.1.0" vs "0.2.0" or "0.1.10-beta.1").
- * Returns 1 if a > b, -1 if a < b, 0 if equal.
- */
 export function compareSemver(a: string, b: string): -1 | 0 | 1 {
   const split = (v: string) => {
     const [core, pre = ''] = v.trim().replace(/^v/i, '').split('-', 2);
@@ -53,16 +51,11 @@ export function compareSemver(a: string, b: string): -1 | 0 | 1 {
     if (na < nb) return -1;
   }
   if (va.pre === vb.pre) return 0;
-  // Release beats pre-release of the same core version.
   if (!va.pre && vb.pre) return 1;
   if (va.pre && !vb.pre) return -1;
   return va.pre > vb.pre ? 1 : -1;
 }
 
-/**
- * Deterministic SHA-256 digest of a directory tree (relative POSIX paths + file contents).
- * Rejects symlinks inside release payloads so a staged release cannot escape its version root.
- */
 export async function computeDirectorySha256(dirPath: string): Promise<string> {
   const root = path.resolve(dirPath);
   const entries: string[] = [];
@@ -130,8 +123,6 @@ async function swapSymlinkAtomic(linkPath: string, targetPath: string): Promise<
   try {
     await fs.rename(tmpLink, linkPath);
   } catch (err) {
-    // On Windows fs.rename cannot replace an existing directory junction atomically;
-    // unlink ONLY the junction reparse point (never recursive rm!) and retry rename cleanly.
     if (process.platform === 'win32') {
       try {
         await fs.unlink(linkPath).catch(() => fs.rmdir(linkPath).catch(() => {}));
@@ -183,7 +174,6 @@ export class VersionedDaemonStore {
         return parsed.version;
       }
     } catch {
-      /* fallback to symlink */
     }
     try {
       const resolved = await fs.readlink(this.paths.currentLink);
@@ -194,10 +184,6 @@ export class VersionedDaemonStore {
     }
   }
 
-  /**
-   * Stage a new release into `versions/<version>` after SHA-256 verification.
-   * Never mutates the currently running version directory.
-   */
   async stageVersion(params: {
     version: string;
     sourceDir: string;
@@ -218,11 +204,15 @@ export class VersionedDaemonStore {
       throw new Error(`NON_UPGRADE_VERSION: running=${runningVersion} candidate=${version}`);
     }
 
+    const record = await this.readUpgradeRecord();
+    const failed = record.rolledBackRelease;
+    if (failed?.version === version && failed.sha256 === expectedSha) {
+      throw new Error('RELEASE_PREVIOUSLY_ROLLED_BACK');
+    }
+
     await this.ensureLayout();
     const targetDir = versionDirectoryFor(this.paths, version);
 
-    // Verify source before copying, and verify again inside our private staging dir
-    // before atomic publish so a TOCTOU swap in sourceDir cannot slip past verification.
     const stagingDir = path.join(
       this.paths.versionsDir,
       `.staging-${process.pid}-${crypto.randomUUID()}`,
@@ -241,7 +231,6 @@ export class VersionedDaemonStore {
         throw new Error(`SHA256_MISMATCH: expected=${expectedSha} actual=${actualSha}`);
       }
 
-      // If an earlier copy of this exact version already exists, replace it only if not running.
       if (version === runningVersion) {
         throw new Error('CANNOT_OVERWRITE_RUNNING_VERSION');
       }
@@ -265,7 +254,6 @@ export class VersionedDaemonStore {
       throw err;
     }
 
-    const record = await this.readUpgradeRecord();
     const next: PersistedUpgradeRecord = {
       ...record,
       activeVersion: record.activeVersion ?? runningVersion,
@@ -278,12 +266,6 @@ export class VersionedDaemonStore {
     return next;
   }
 
-  /**
-   * Atomically switch `current` -> `versions/<targetVersion>` and record `previous`
-   * for automatic rollback if the new daemon fails its startup health check.
-   * Accepts an optional synchronous `canActivate` gate checked AFTER SHA-256 verification
-   * and immediately BEFORE mutating `current`/`upgrade-state.json`.
-   */
   async activateStagedVersion(
     runningVersion: string,
     canActivate?: () => boolean,
@@ -335,7 +317,6 @@ export class VersionedDaemonStore {
       activeVersion: targetVersion,
       previousVersion: prevExists ? prevVersion : record.previousVersion,
       pendingCommitVersion: targetVersion,
-      // Reset boot attempt counter on activation; `evaluateStartupRollback` counts actual boot attempts.
       applyAttempts: 0,
     };
     await this.writeUpgradeRecord(next);
@@ -347,10 +328,6 @@ export class VersionedDaemonStore {
     };
   }
 
-  /**
-   * Revert an un-restarted activation back to `runningVersion` if activity arrived
-   * right after `current` was flipped. Preserves `stagedVersion` so it can retry when idle.
-   */
   async revertPendingActivation(runningVersion: string): Promise<void> {
     if (!isSafeVersionString(runningVersion)) return;
     const runningDir = versionDirectoryFor(this.paths, runningVersion);
@@ -370,10 +347,6 @@ export class VersionedDaemonStore {
     });
   }
 
-  /**
-   * Called once a newly launched daemon passes its startup self-checks.
-   * Commits the upgrade and garbage-collects versions other than `current` and `previous`.
-   */
   async commitRunningVersion(runningVersion: string): Promise<PersistedUpgradeRecord> {
     const record = await this.readUpgradeRecord();
     const next: PersistedUpgradeRecord = {
@@ -394,10 +367,6 @@ export class VersionedDaemonStore {
     return next;
   }
 
-  /**
-   * Startup watchdog: if a newly activated version failed to commit after
-   * `maxAttempts` launches, roll `current` back to `previous` automatically.
-   */
   async evaluateStartupRollback(params: {
     maxAttempts?: number;
     nowMs?: number;
@@ -408,7 +377,6 @@ export class VersionedDaemonStore {
       return { rolledBack: false, restoredVersion: null };
     }
     if (record.applyAttempts < maxAttempts) {
-      // Count this startup attempt before health check commits.
       await this.writeUpgradeRecord({
         ...record,
         applyAttempts: record.applyAttempts + 1,
@@ -439,6 +407,9 @@ export class VersionedDaemonStore {
       pendingCommitVersion: null,
       applyAttempts: 0,
       lastRollbackAt: params.nowMs ?? Date.now(),
+      rolledBackRelease: record.stagedVersion === record.pendingCommitVersion && record.stagedSha256
+        ? { version: record.pendingCommitVersion, sha256: record.stagedSha256 }
+        : null,
     });
     return { rolledBack: true, restoredVersion: fallback };
   }

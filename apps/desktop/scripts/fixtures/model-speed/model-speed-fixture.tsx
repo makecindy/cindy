@@ -44,8 +44,6 @@ function Fixture({ variant }: { variant: string }) {
 }
 void mountPage({
   host: ctx => ({
-    // The remote model preview must come from its native endpoint, not the
-    // controller's deliberately different 272K configuration below (#4477).
     deviceLink: { invoke: async (deviceId, channel) => {
       if (deviceId !== 'remote-computer' || channel !== 'maker:model-context-limit:get') {
         throw new Error('Unexpected remote context read');

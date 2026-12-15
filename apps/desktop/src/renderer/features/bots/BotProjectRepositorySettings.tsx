@@ -6,7 +6,6 @@ import type { BotProjectRepositoryStatus } from '../../../shared/botProjectMode'
 import { useBotTranslation } from './botPronounContext';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
 
-/** Reads only while this page is open; retry is an explicit write on the buddy's computer. */
 export function BotProjectRepositorySettings({ botId }: { botId: string }) {
   const { t } = useBotTranslation();
   const { projectRepository } = useBotSettingsTarget();

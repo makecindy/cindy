@@ -155,8 +155,6 @@ describe('cloud hook authorization lifecycle', () => {
     windows.dispose();
     await settle();
   });
-  // Unit: Feishu used the untracked shell path, leaving its cloud browser behind after
-  // confirmation/cancellation. Exercise the same ownership and cleanup as Telegram/X.
   it.each(['telegram', 'x', 'feishu'] as const)('keeps %s windows while awaiting the user confirmation', async (provider) => {
     const close = vi.fn(async () => {}),
       windows = new HookAuthorizationWindows({ open: async () => close }, vi.fn());

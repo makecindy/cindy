@@ -1,9 +1,3 @@
-/**
- * 远程 Agent × 真实 Codex 端到端：
- *   控制端(任务、项目文件、本机 codex exec-server) ⇄ 被控端运行服务 ⇄ 真 Codex app-server ⇄ 假 Responses 网关
- * 被控端的 Codex 把控制端注册成 exec-server 执行环境(Codex 原生机制)，命令与补丁都在控制端执行。
- * 依赖 apps/codex-package-bin；缺失时跳过。
- */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -174,11 +168,9 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     const { project, hostRoot } = await run('bypassPermissions');
     expect(fs.readFileSync(path.join(project, 'made-by-codex.txt'), 'utf8')).toBe('hello codex\n');
     const last = bodies.at(-1)!;
-    // 命令在控制端的项目目录执行。
     expect(last).not.toContain(project);
     expect(last).toContain(hostRoot);
     expect(last).toContain('hello.txt');
-    // 模型看到的工作目录与项目说明都来自控制端。
     expect(bodies[0]).not.toContain(project);
     expect(bodies[0]).toContain(hostRoot);
     expect(bodies[0]).toContain('Keep answers short.');
@@ -211,17 +203,14 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
       fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n---\n\n${description}-BODY\n`);
       return dir;
     };
-    // 这台电脑(任务所在)的 Cindy 托管 Skill：GitHub 插件的 pr 与内置的 learn。
     const ownPr = skill(path.join(root, 'controller-plugins', 'github', 'pr'), 'pr', 'CONTROLLER-PR');
     const ownLearn = skill(path.join(root, 'controller-builtin', 'learn'), 'learn', 'CONTROLLER-LEARN');
-    // Agent 所在电脑自己装的同名 pr：共用的 CODEX_HOME 里有，对这个任务停用。
     const runnerPr = skill(path.join(root, 'runner-plugins', 'github', 'pr'), 'pr', 'RUNNER-PR');
     const runnerHome = path.join(root, `codex-home-managed-skills-${layout}`);
     fs.mkdirSync(path.join(runnerHome, 'skills'), { recursive: true });
     fs.symlinkSync(runnerPr, path.join(runnerHome, 'skills', 'cindy-cindy-plugin-cindy-github%3Apr'));
     const project = path.join(root, `project-managed-skills-${layout}`);
     const hostRoot = path.join(root, `host-managed-skills-${layout}`);
-    // 项目自己的 Skill 照常列出。
     const projectSkillRoot = layout === 'symlink' ? '.claude' : '.agents';
     skill(path.join(project, projectSkillRoot, 'skills', 'release-notes'), 'release-notes', 'PROJECT-SKILL');
     if (layout === 'symlink') {
@@ -242,18 +231,23 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
       isOwnerCurrent: () => true,
       runsRoot: hostRoot,
     });
-    // 模型照首轮清单里的位置逐条读 SKILL.md(命令在这台电脑执行)。
-    steps = (['pr', 'learn'] as const).map((name) => ({
+    const expectedSkills = [
+      ['pr', 'CONTROLLER-PR'],
+      ['learn', 'CONTROLLER-LEARN'],
+      ['release-notes', 'PROJECT-SKILL'],
+    ] as const;
+    const skillList = (body: string) => body.slice(body.indexOf('### Available skills'), body.indexOf('### How to use skills'));
+    steps = expectedSkills.map(([name, description]) => ({
       kind: 'exec',
       cmd: () => {
         const first = bodies[0];
-        const listed = new RegExp(`- ${name}: CONTROLLER-${name.toUpperCase()} \\(file: (r\\d+)\\/([^)]+)\\)`).exec(first);
+        const listed = new RegExp(`- ${name}: (?:${description} )?\\(file: (r\\d+)/([\\w-]+/SKILL\\.md)\\)`).exec(skillList(first));
         const dir = [...first.matchAll(/- `(r\d+)` = `([^`]+)`/g)].find((match) => match[1] === listed?.[1])?.[2];
-        return dir && listed ? `cat '${dir}/${listed[2]}'` : 'true';
+        if (!listed || !dir?.startsWith(hostRoot + '/') || !dir.endsWith('/.agents/skills')) return 'false';
+        return `cat '${dir.replaceAll("'", "'\\''")}/${listed[2]}'`;
       },
     }));
     bodies.length = 0;
-    // The fixture task explicitly grants access to its .claude directory before thread/start.
     const handle = await startRemoteAgentSession('codex', {
       sessionId: `codex-hosted-managed-skills-${layout}`, workingDir: project, model: 'gpt-5.5', permissionMode: 'bypassPermissions',
     }, {
@@ -289,19 +283,18 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     host.dispose();
 
     const first = bodies[0];
-    const listed = first.slice(first.indexOf('### Available skills'), first.indexOf('### How to use skills'));
-    expect(listed).toContain('- release-notes: PROJECT-SKILL');
-    expect((listed.match(/- pr: /g) ?? []).length).toBe(1);
-    expect((listed.match(/- learn: /g) ?? []).length).toBe(1);
-    expect(listed).toContain('- pr: CONTROLLER-PR');
-    expect(listed).toContain('- learn: CONTROLLER-LEARN');
+    const listed = skillList(first);
+    const last = JSON.parse(bodies.at(-1)!) as { input: Array<{ type: string; output?: string }> };
+    const reads = last.input.filter(item => item.type === 'function_call_output');
+    expect(reads).toHaveLength(expectedSkills.length);
+    for (const [index, [name, description]] of expectedSkills.entries()) {
+      expect(listed.match(new RegExp(`- ${name}: `, 'g'))).toHaveLength(1);
+      expect(reads[index].output).toContain(`name: ${name}\ndescription: ${description}\n---\n\n${description}-BODY`);
+    }
     expect(first).not.toContain('RUNNER-PR');
-    // 清单里的位置在对方的影子目录里，不是这台电脑的路径。
+    expect(bodies.at(-1)).not.toContain('RUNNER-PR');
     const managedRoot = /- `r\d+` = `([^`]+\/\.agents\/skills)`/.exec(first)?.[1] ?? '';
     expect(managedRoot.startsWith(hostRoot) || managedRoot.startsWith(fs.realpathSync(hostRoot))).toBe(true);
-    // 读到的是这台电脑上 GitHub 插件的那份，读取不要本机确认。
-    expect(bodies.at(-1)).toContain('CONTROLLER-PR-BODY');
-    expect(bodies.at(-1)).toContain('CONTROLLER-LEARN-BODY');
     expect(asked).toEqual([]);
   });
 

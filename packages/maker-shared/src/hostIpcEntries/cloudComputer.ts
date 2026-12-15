@@ -47,6 +47,11 @@ const machine: HostIpcSchema = {
 
 const localRenderer = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer' } as const;
 
+const hostUpdateStatus = {
+  type: 'string',
+  enum: ['queued', 'running', 'updated', 'already_current', 'busy', 'not_changed', 'rolled_back', 'failed', 'unreachable'],
+} as const;
+
 export const CLOUD_COMPUTER_IPC: readonly HostIpcEntry[] = [
   {
     ...localRenderer, channel: 'device-link:cloud-computer-entry', access: 'read', params: [],
@@ -56,6 +61,32 @@ export const CLOUD_COMPUTER_IPC: readonly HostIpcEntry[] = [
         enabled: boolean, membershipId: optionalText, organizationId: optionalText, url: optionalText,
         canAdd: { ...boolean, optional: true },
         computer: { type: 'object', optional: true, nullable: true, properties: { status: text } },
+      },
+    },
+  },
+  {
+    ...localRenderer, channel: 'device-link:cloud-computer-host-update', access: 'write', awaitsAcceptedWork: true,
+    params: [{ type: 'object', properties: { computerId: text, operationId: text, force: boolean } }],
+    result: { type: 'object', properties: { id: text, status: hostUpdateStatus } },
+  },
+  {
+    ...localRenderer, channel: 'device-link:cloud-computer-host-update-status', access: 'read',
+    params: [{ type: 'object', properties: { computerId: text } }],
+    result: {
+      type: 'object',
+      properties: {
+        supported: boolean, available: boolean,
+        reason: {
+          ...nullableText,
+          enum: ['disabled', 'not_host', 'not_running', 'unsupported_provider', 'release_unavailable', 'not_delivered', 'expired'],
+        },
+        latest: { type: 'object', nullable: true, properties: { version: text } },
+        operation: {
+          type: 'object', nullable: true, properties: {
+            id: text, status: hostUpdateStatus, fromVersion: nullableText, toVersion: nullableText,
+            message: nullableText, requestedAt: nullableText, finishedAt: nullableText,
+          },
+        },
       },
     },
   },

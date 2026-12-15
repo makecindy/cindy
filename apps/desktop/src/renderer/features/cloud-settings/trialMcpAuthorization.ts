@@ -11,7 +11,6 @@ interface TrialServer {
   transport: string;
   headers: string[];
 }
-/** In-memory preview: retain presence and header names only, never the entered credential. */
 export function createTrialMcpAuthorization() {
   const servers: TrialServer[] = [
     {
@@ -167,7 +166,6 @@ export function createTrialMcpAuthorization() {
       if (!server) return finish(command.operationId, phase);
       if (label === 'management.actions.edit') {
         const url = values.url?.trim() || server.url;
-        // Like the instance: credentials are never sent to a changed endpoint.
         if (url !== server.url && (server.token || server.headers.length)) phase = 'failed';
         else Object.assign(server, { name: values.name, url, transport: values.transport });
       }

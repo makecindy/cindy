@@ -1,13 +1,3 @@
-/**
- * Suggestions for the sender formats in maker-scheduler/webhook-formats.ts.
- * These are common events, not an allowlist: unknown saved filters stay editable.
- * Match the extracted event/action, not the sender's webhook subscription label.
- * Sources: https://docs.github.com/en/webhooks/webhook-events-and-payloads
- * https://docs.gitea.com/usage/repository/webhooks/
- * https://docs.gitlab.com/user/project/integrations/webhook_events/
- * https://support.atlassian.com/bitbucket-cloud/docs/event-payloads/
- * https://linear.app/developers/webhooks · https://docs.stripe.com/api/events/types
- */
 export interface WebhookEventOption {
   value: string;
   label: string;

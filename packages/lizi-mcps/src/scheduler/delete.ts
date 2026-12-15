@@ -1,18 +1,3 @@
-/**
- * scheduler/delete.ts — schedule_delete tool
- *
- * 不加二次确认参数：已有删除授权或达到自身自动跟进的既定清理条件时直接执行；
- * 其他不可撤销的删除仍需先确认目标与授权。
- *
- * caller-ownership 豁免：agent 在任务 run 内删除**自己的** schedule（心跳任务
- * merge 后收口的标准动作）时，engine 的 delete 会先 abort 该 schedule 名下所有
- * in-flight run —— 包括发起删除的这轮 run 自己，等于自杀：turn 被强杀、收尾汇报
- * 被掐断、delete 工具调用本身被 SDK 以 rejection 收场（尽管删除已成功）。这里从
- * MCP 会话上下文解析调用方 session 当前 in-flight 的 runId，传给 engine 豁免，
- * 让发起方 run 自然跑完。解析不到（非任务内调用，如用户聊天里手动删）时不传，
- * 行为与原来完全一致（全部 abort）。
- */
-
 import { z } from 'zod';
 
 import { runOnDevice, writeDeviceShape } from './_devices.js';
@@ -36,9 +21,6 @@ export function registerScheduleDeleteTool(
     },
     handler: async ({ id, device }) =>
       runOnDevice(deps, device, async (scheduler) => {
-        // 与 silenceCurrentRun 同源的 caller-ownership 解析:按调用方 session(或插件
-        // 在途工具调用的宿主验身 session)反查 in-flight runId。若命中的 runId 属于
-        // 别的 schedule,它不在被删 schedule 的 inflight set 里,豁免天然不命中。
         const exemptOpts = resolveScheduleStopExemptOptions(scheduler, deps, getSessionContext?.());
         const previousFailure = await scheduler.delete(id, exemptOpts);
         return { deleted: id, ...(previousFailure ? { previousFailure } : {}) };

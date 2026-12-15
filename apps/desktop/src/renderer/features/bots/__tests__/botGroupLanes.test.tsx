@@ -120,7 +120,6 @@ describe('IM channel lanes stay out of a teammate’s own surfaces', () => {
     expect(isBotChannelLaneSession(channelLane)).toBe(true);
     expect(isBotChannelLaneSession({ kind: 'channel' })).toBe(true);
     expect(isBotChannelLaneSession(lane)).toBe(false);
-    // The group-chat sidebar must not pick up IM lanes.
     expect(isBotGroupLaneSession(channelLane)).toBe(false);
     expect(isBotHiddenLaneSession(channelLane)).toBe(true);
     expect(isBotHiddenLaneSession(lane)).toBe(true);

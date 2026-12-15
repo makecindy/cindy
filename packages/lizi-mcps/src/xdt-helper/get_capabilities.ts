@@ -1,16 +1,4 @@
 import { controlQueryShape, type ControlQuery } from './control-catalog.js';
-/**
- * xdt-helper/get_capabilities.ts — get_capabilities tool
- *
- * 渐进式发现:
- *  - 不传 key  → 返回全部 {key, title, oneLiner} 索引,模型挑感兴趣的再细查
- *  - 传 key   → 返回单条 {key, title, oneLiner, detail}
- *  - key 不存在 → 返回可用 key 列表 + UNKNOWN_KEY 错误码,让模型自纠
- *  - scope=help → 宿主注入的产品帮助文档(与设置页帮助助手同一份):不传 key 返回目录,
- *    传 key 返回整篇。回答「X 在哪 / 怎么操作」这类界面问题用。
- *
- * 故意不支持批量 keys:简单优先,模型多调几次成本极低,且分次拉取也省 token。
- */
 
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';

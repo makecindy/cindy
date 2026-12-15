@@ -1,4 +1,5 @@
-/** Desktop wiring for the shared Device Link dispatcher. */
+import { admitMobileBoundByokSelection, projectMobileBoundByokCatalog } from '../maker-ipc/mobileBoundByok.js';
+import { captureMemberWrite } from './memberWriteFence.js';
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
 import { prepareShareAvailability } from './providerShareAvailability.js';
@@ -9,10 +10,13 @@ import { requestFilePeer, stopFilePeers } from './filePeer';
 import { requestTaskMigration } from '../task-migration/service';
 import { delegatedProviderShareGuestAccess, delegatedProviderShareLeases, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation } from './providerShareDelegatedAccess.js';
 import { app } from 'electron';
-import { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
+import { cancelPendingRemoteDesktopStart, remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
+import { requestAiVirtualDisplay } from '../ai-virtual-display';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
 import { readDeviceLinkSettings } from './settings-store.desktop';
-import { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import { deviceAccessGeneration, remoteControlAccessGeneration, isControllerAccessAllowed, noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
 import { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import { dispatchLocalInvoke } from './invoke-registry';
 import {
@@ -41,25 +45,18 @@ import {
   remoteWorkingDirRejectionToIpcError,
   type RemoteWorkingDirGuard,
 } from './remote-workdir-guard';
-import { currentSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
+import { currentSshAccessTarget, currentSshTunnelTarget } from '../ssh-access/sshAccessTarget.desktop.js';
 import { getRemoteVoiceCallBridge } from '../voice-conversation/index.js';
 import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalService.desktop.js';
 import { createInboundDispatch } from "./dispatch.js";
 export type * from "./dispatch.js";
 
-// The quota service itself uses Device Link. Bootstrap supplies this port after
-// both modules load, avoiding a dispatcher → quota → Device Link startup cycle.
 let usageWidgetReader: typeof readUsageWidgetSnapshot | undefined;
 export function setUsageWidgetSnapshotReader(reader: typeof readUsageWidgetSnapshot): void {
   usageWidgetReader = reader;
 }
 
 const controllerReleasedListeners = new Set<(peer?: string) => void>();
-/**
- * Subscribe to permanent Device Link controller release notifications on Desktop
- * (explicit link-close, offline deactivation, revocation, toggle-off, shutdown).
- * Transient `transport-timeout` resets do not trigger this hook.
- */
 export function onDeviceLinkControllerReleased(listener: (peer?: string) => void): () => void {
   controllerReleasedListeners.add(listener);
   return () => {
@@ -119,6 +116,9 @@ export const {
   pushSessionActivityToController,
   pushToTopicSubscribers,
   dropAllControllers,
+  dropControllersBeforeRevocation,
+  getTrackedControllerIds,
+  isControllerLinkBeforeRevocation,
   deactivateController,
   deactivateAllControllers,
   handleControllerOffline,
@@ -137,6 +137,24 @@ export const {
   __testing,
   remoteAgentLimitUsage
 } = createInboundDispatch({
+  mobileBoundByok: { project: projectMobileBoundByokCatalog, admit: admitMobileBoundByokSelection },
+  supportsOwnedWorkerWorktree: true,
+  captureMemberNotification() {
+    const db = getCurrentDbClientSnapshot();
+    const scope = broadcastTap.captureDataOwnerBroadcastScope();
+    return { scope, current: () => !!db && db === getCurrentDbClientSnapshot() && broadcastTap.isDataOwnerBroadcastScopeCurrent(scope) };
+  },
+  captureMemberAccess(peer, write) {
+    const owner = getCurrentDbClientSnapshot();
+    const globalGeneration = remoteControlAccessGeneration();
+    const deviceGeneration = deviceAccessGeneration(peer);
+    const check = () => {
+      if (!owner || owner !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending() ||
+        globalGeneration !== remoteControlAccessGeneration() || deviceGeneration !== deviceAccessGeneration(peer) ||
+        !isControllerAccessAllowed(peer)) throw new Error('[PERMISSION_DENIED] Member authority changed');
+    };
+    return write ? captureMemberWrite(peer, check, readDeviceLinkSettings) : check;
+  },
   readUsageWidgetSnapshot: () => {
     if (!usageWidgetReader) throw new Error('Usage overview is not initialized');
     return usageWidgetReader();
@@ -161,10 +179,17 @@ export const {
   invalidateProviderShareDelegation,
   app,
   remoteDesktop: {
-    stop: (...args) => remoteDesktop.stop(...args),
-    signalingLost: (...args) => remoteDesktop.signalingLost(...args),
+    stop: (...args) => {
+      cancelPendingRemoteDesktopStart(args[0]);
+      return remoteDesktop.stop(...args);
+    },
+    signalingLost: (...args) => {
+      cancelPendingRemoteDesktopStart(args[0]);
+      return remoteDesktop.signalingLost(...args);
+    },
   },
   requestRemoteDesktop: (...args) => requestRemoteDesktop(...args),
+  requestAiVirtualDisplay: (...args) => requestAiVirtualDisplay(...args),
   remoteCredentialHost: {
     close: (...args) => remoteCredentialHost.close(...args),
     closeAll: (...args) => remoteCredentialHost.closeAll(...args),
@@ -205,8 +230,8 @@ export const {
   projectInteractionDismissedForRemote: (...args) => projectInteractionDismissedForRemote(...args),
   projectInteractionRequestForRemote: (...args) => projectInteractionRequestForRemote(...args),
   remoteWorkingDirRejectionToIpcError: (...args) => remoteWorkingDirRejectionToIpcError(...args),
-  // Created by the device-link service once it starts; read per request.
   sshAccessTarget: () => currentSshAccessTarget(),
+  sshTunnel: () => currentSshTunnelTarget(),
   remoteVoiceCall: () => getRemoteVoiceCallBridge(),
   remoteTerminal: () => getDesktopRemoteTerminalService(),
 });

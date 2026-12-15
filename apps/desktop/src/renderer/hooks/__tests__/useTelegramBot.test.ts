@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Personal Telegram settings card hook.
- *
- * Maintainer review on #11994: when a new binding's handshake only timed out, the card keeps
- * both typed values (the transport rolled the saved owner back, which used to blank the owner
- * field), says "connection timed out, try again", and the next connect retries the same input
- * to connected without re-entering anything.
- */
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -80,8 +72,6 @@ describe('useTelegramBot', () => {
     expect(result.current.status).toEqual({ kind: 'connected', appId: '123456' });
   });
 
-  // Unit: disconnect can return an error status without rejecting its promise.
-  // The real settings hook must preserve the bound account in that case.
   it('keeps the Telegram binding when disconnect did not clear its credentials', async () => {
     toast.error.mockClear();
     toast.success.mockClear();

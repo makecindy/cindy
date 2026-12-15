@@ -1,7 +1,7 @@
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { resolveWechatWorkingDir } from './channelSettings';
 import { ui } from './uiText';
-import { sessionIdFor, type WechatIM } from './WechatIM';
+import { sessionIdFor, type WechatIM } from './WechatIMCore.js';
 
 function ensureWorkingDir(botId: string): string {
   return resolveWechatWorkingDir(botId);
@@ -24,8 +24,6 @@ export function buildWechatAdapter(
     companionLane: (userId) => wechatIm.isOwner(userId)
       ? { kind: 'owner-dm' }
       : { kind: 'guest-dm', userId },
-    // 用户在微信显式选择「完全访问」时遵守 bypassPermissions，不再静默降回 Auto 或拒跑；
-    // 非本人访客轮次仍保留策略。
     turnPolicyOptionalForMode: (mode, policy) =>
       mode === 'bypassPermissions' && policy.autoReviewContext?.requesterAuthority === 'owner',
     sessions: {

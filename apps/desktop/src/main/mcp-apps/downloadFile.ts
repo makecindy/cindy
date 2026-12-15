@@ -11,7 +11,6 @@ export function appDownloadName(value: string): string {
   return !name || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ? 'download' : name;
 }
 
-/** Save dialog is the user's confirmation. Only the Host can provide the destination. */
 export async function saveAppDownload(input: {
   content: AppDownloadContent;
   showSaveDialog(name: string): Promise<string | null>;
@@ -22,7 +21,6 @@ export async function saveAppDownload(input: {
   const check = async () => { input.signal.throwIfAborted(); await input.assertCurrent(); input.signal.throwIfAborted(); };
   await check();
   const content = input.content;
-  // Recheck grants before presenting a dialog. No arbitrary external ResourceLink downloads.
   const name = appDownloadName(content.type === 'resource_link' ? content.name : content.resource.uri);
   const destination = await input.showSaveDialog(name);
   await check();

@@ -1,10 +1,3 @@
-/**
- * Native scroll events can arrive one paint after a script writes scrollTop in
- * rAF. Observe writes on this owned element (never a DOM prototype) so the
- * virtualizer can commit its destination at the current microtask checkpoint.
- * Waiting until the writer's stack finishes also avoids flushSync inside a
- * React render/commit when layout effects themselves adjust the scroll offset.
- */
 export function observeProgrammaticScroll(
   root: HTMLElement,
   onChange: () => void,
@@ -44,8 +37,6 @@ export function observeProgrammaticScroll(
   });
   return () => {
     active = false;
-    // Do not undo another owner's later descriptor. Its saved setter can still
-    // delegate to ours, which becomes an ordinary native write after cleanup.
     if (Object.getOwnPropertyDescriptor(root, 'scrollTop')?.set !== setter) return;
     if (originalOwn) Object.defineProperty(root, 'scrollTop', originalOwn);
     else delete (root as unknown as { scrollTop?: number }).scrollTop;

@@ -26,7 +26,6 @@ describe('IM 群历史时间格式', () => {
   it('跨夏令时切换(偏移与当前不同)的消息后补该消息自己的偏移', () => {
     const now = new Date(2026, 11, 1, 12, 0).getTime();
     const summer = new Date(2026, 6, 1, 12, 0).getTime();
-    // 模拟纽约: 夏季 UTC-04:00, 冬季 UTC-05:00(与运行机器的真实时区无关)。
     vi.spyOn(Date.prototype, 'getTimezoneOffset').mockImplementation(function (this: Date) {
       return this.getTime() === summer ? 240 : 300;
     });

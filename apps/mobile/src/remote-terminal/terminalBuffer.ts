@@ -1,11 +1,3 @@
-/**
- * Bounded pure-TypeScript ANSI terminal buffer & mobile key encoder.
- *
- * Designed for zero native dependencies on Mobile (Expo OTA safe) and fast,
- * deterministic rendering in both Light and Dark themes using semantic tones
- * instead of hardcoded hex colors.
- */
-
 export type AnsiTone =
   | 'default'
   | 'muted'
@@ -50,15 +42,10 @@ export const TERMINAL_SHORTCUT_SEQUENCES = {
   enter: '\r',
 } as const;
 
-/**
- * Map a single typed character while the sticky Ctrl modifier is armed into
- * its ASCII control byte (e.g. 'c'/'C' → '\x03', 'd' → '\x04', '[' → '\x1b').
- */
 export function encodeCtrlKey(input: string): string | null {
   if (!input || input.length !== 1) return null;
   const upper = input.toUpperCase();
   const code = upper.charCodeAt(0);
-  // '@' (64) .. '_' (95) → 0x00 .. 0x1F; standard Ctrl+A..Z and Ctrl+[ \ ] ^ _
   if (code >= 65 && code <= 95) {
     return String.fromCharCode(code - 64);
   }
@@ -88,7 +75,6 @@ const DEFAULT_STYLE: TextStyle = {
 interface Cell {
   ch: string;
   style: TextStyle;
-  /** Trailing display column placeholder for a 2-column CJK / fullwidth / emoji glyph. */
   continuation?: boolean;
 }
 
@@ -120,6 +106,7 @@ interface MutableLine {
   id: number;
   cells: Cell[];
   wrapped?: boolean;
+  snapshotSpans?: TerminalSpan[];
 }
 
 function sameStyle(a: TextStyle, b: TextStyle): boolean {
@@ -131,6 +118,28 @@ function sameStyle(a: TextStyle, b: TextStyle): boolean {
     a.underline === b.underline &&
     a.inverse === b.inverse
   );
+}
+
+function projectLineSpans(line: MutableLine): TerminalSpan[] {
+  const spans: TerminalSpan[] = [];
+  for (const cell of line.cells) {
+    if (cell.continuation) continue;
+    const last = spans[spans.length - 1];
+    if (last && sameStyle(last, cell.style)) {
+      last.text += cell.ch;
+    } else {
+      spans.push({
+        text: cell.ch,
+        tone: cell.style.tone,
+        bold: cell.style.bold,
+        dim: cell.style.dim,
+        italic: cell.style.italic,
+        underline: cell.style.underline,
+        inverse: cell.style.inverse,
+      });
+    }
+  }
+  return spans;
 }
 
 function ansiColorToTone(code: number): AnsiTone {
@@ -294,14 +303,12 @@ export class AnsiTerminalBuffer {
       const code = text.charCodeAt(i);
 
       if (code === 0x1b) {
-        // ESC sequence
         if (i + 1 >= text.length) {
           this.pendingEscape = text.slice(i);
           break;
         }
         const next = text[i + 1];
         if (next === '[') {
-          // CSI sequence: ESC [ <params> <final byte 0x40..0x7E>
           let j = i + 2;
           while (j < text.length) {
             const c = text.charCodeAt(j);
@@ -309,7 +316,6 @@ export class AnsiTerminalBuffer {
             j += 1;
           }
           if (j >= text.length) {
-            // Incomplete CSI across chunk boundary (cap at 64 chars to avoid memory abuse)
             if (text.length - i <= 64) {
               this.pendingEscape = text.slice(i);
               break;
@@ -324,7 +330,6 @@ export class AnsiTerminalBuffer {
           continue;
         }
         if (next === ']') {
-          // OSC sequence: ESC ] ... (BEL or ESC \)
           let j = i + 2;
           let foundEnd = -1;
           while (j < text.length) {
@@ -349,7 +354,6 @@ export class AnsiTerminalBuffer {
           i = foundEnd;
           continue;
         }
-        // Two-byte ESC sequence (e.g. ESC ( B charset selection or ESC =)
         if (next === '(' || next === ')' || next === '*' || next === '+') {
           if (i + 2 >= text.length) {
             this.pendingEscape = text.slice(i);
@@ -363,37 +367,31 @@ export class AnsiTerminalBuffer {
       }
 
       if (code === 0x0d) {
-        // CR
         this.cursorCol = 0;
         i += 1;
         continue;
       }
       if (code === 0x0a) {
-        // LF
         this.newLine();
         i += 1;
         continue;
       }
       if (code === 0x08) {
-        // BS
         if (this.cursorCol > 0) this.cursorCol -= 1;
         i += 1;
         continue;
       }
       if (code === 0x09) {
-        // TAB to 8-col stop
         const spaces = 8 - (this.cursorCol % 8);
         for (let s = 0; s < spaces; s += 1) this.writeChar(' ');
         i += 1;
         continue;
       }
       if (code < 0x20 || code === 0x7f) {
-        // Ignore other non-printable C0 controls (BEL, etc.)
         i += 1;
         continue;
       }
 
-      // Preserve UTF-16 surrogate pairs (emoji / CJK ext) as a single cell
       if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
         const low = text.charCodeAt(i + 1);
         if (low >= 0xdc00 && low <= 0xdfff) {
@@ -411,25 +409,8 @@ export class AnsiTerminalBuffer {
 
   snapshot(): TerminalBufferSnapshot {
     const out: TerminalLine[] = this.lines.map((line) => {
-      const spans: TerminalSpan[] = [];
-      for (const cell of line.cells) {
-        if (cell.continuation) continue;
-        const last = spans[spans.length - 1];
-        if (last && sameStyle(last, cell.style)) {
-          last.text += cell.ch;
-        } else {
-          spans.push({
-            text: cell.ch,
-            tone: cell.style.tone,
-            bold: cell.style.bold,
-            dim: cell.style.dim,
-            italic: cell.style.italic,
-            underline: cell.style.underline,
-            inverse: cell.style.inverse,
-          });
-        }
-      }
-      return { id: line.id, spans };
+      const spans = line.snapshotSpans ??= projectLineSpans(line);
+      return { id: line.id, spans: spans.map((span) => ({ ...span })) };
     });
     return {
       lines: out,
@@ -452,6 +433,12 @@ export class AnsiTerminalBuffer {
     if (this.cursorRow < 0) this.cursorRow = 0;
     if (this.cursorRow >= this.lines.length) this.cursorRow = this.lines.length - 1;
     return this.lines[this.cursorRow]!;
+  }
+
+  private editCurrentLine(): MutableLine {
+    const line = this.currentLine();
+    if (line.snapshotSpans) line.snapshotSpans = undefined;
+    return line;
   }
 
   private newLine(): void {
@@ -490,7 +477,7 @@ export class AnsiTerminalBuffer {
       }
       this.cursorCol = 0;
     }
-    const line = this.currentLine();
+    const line = this.editCurrentLine();
     if (this.cursorCol > line.cells.length && this.cursorCol > this.maxLineCells) {
       this.cursorCol = Math.max(line.cells.length, this.maxLineCells);
     }
@@ -534,7 +521,7 @@ export class AnsiTerminalBuffer {
     if (cmd === 'J') {
       const mode = params === '' ? 0 : Number.parseInt(params, 10);
       if (mode === 0) {
-        const line = this.currentLine();
+        const line = this.editCurrentLine();
         if (this.cursorCol < line.cells.length && line.cells[this.cursorCol]?.continuation) {
           this.clearOverlappedWideCell(line, this.cursorCol);
         }
@@ -551,7 +538,7 @@ export class AnsiTerminalBuffer {
       return;
     }
     if (cmd === 'K') {
-      const line = this.currentLine();
+      const line = this.editCurrentLine();
       const mode = params === '' ? 0 : Number.parseInt(params, 10);
       if (mode === 0) {
         if (this.cursorCol < line.cells.length && line.cells[this.cursorCol]?.continuation) {
@@ -578,9 +565,8 @@ export class AnsiTerminalBuffer {
       return;
     }
     if (cmd === '@') {
-      // ICH — Insert Character: shift cells from cursorCol right by n display columns within the current row.
       const n = Math.max(1, Number.parseInt(params || '1', 10) || 1);
-      const line = this.currentLine();
+      const line = this.editCurrentLine();
       const colCap = this.cols !== null ? this.cols : this.maxLineCells;
       if (this.cursorCol < colCap && this.cursorCol < line.cells.length) {
         const insertCount = Math.min(n, colCap - this.cursorCol);
@@ -604,11 +590,8 @@ export class AnsiTerminalBuffer {
       return;
     }
     if (cmd === 'P') {
-      // DCH — Delete Character: remove n display columns at cursorCol, shift remaining cells left,
-      // and on a soft-wrapped row preserve the vacated rightmost display column(s) as blanks so
-      // subsequent resize reflow matches xterm instead of pulling the wrapped continuation left.
       const n = Math.max(1, Number.parseInt(params || '1', 10) || 1);
-      const line = this.currentLine();
+      const line = this.editCurrentLine();
       if (this.cursorCol < line.cells.length) {
         const deleteCount = Math.min(n, line.cells.length - this.cursorCol);
         if (line.cells[this.cursorCol]?.continuation) {
@@ -630,9 +613,8 @@ export class AnsiTerminalBuffer {
       return;
     }
     if (cmd === 'X') {
-      // ECH — Erase Character: replace n display columns from cursorCol with spaces without moving cursor.
       const n = Math.max(1, Number.parseInt(params || '1', 10) || 1);
-      const line = this.currentLine();
+      const line = this.editCurrentLine();
       const colCap = this.cols !== null ? this.cols : this.maxLineCells;
       const end = Math.min(colCap, line.cells.length, this.cursorCol + n);
       for (let idx = this.cursorCol; idx < end; idx += 1) {
@@ -717,7 +699,6 @@ export class AnsiTerminalBuffer {
       } else if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97) || code === 39) {
         this.style.tone = ansiColorToTone(code);
       } else if (code === 38 || code === 48) {
-        // Extended 256-color (38;5;n) or truecolor (38;2;r;g;b)
         const mode = parts[idx + 1];
         if (mode === 5 && idx + 2 < parts.length) {
           if (code === 38) {
@@ -758,6 +739,7 @@ export class AnsiTerminalBuffer {
       dropCount += 1;
     }
     if (dropCount > 0) {
+      line.snapshotSpans = undefined;
       line.cells.splice(0, dropCount);
       this.totalChars = Math.max(0, this.totalChars - removedChars);
       this.cursorCol = Math.max(0, this.cursorCol - dropCount);

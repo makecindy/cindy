@@ -171,25 +171,6 @@ describe('BARE_HTTP_URL_RE_SOURCE', () => {
   });
 });
 
-/*
- * 测试价值（fix 历史 → 性质）
- * - 生产入口与可观察结果：Desktop userMessageLinkify / remark autolink 与 Mobile messageMarkdown
- *   都是「BARE_HTTP_URL_RE_SOURCE 匹配 → clipBareHttpAutolink(prefix=匹配前正文)」，用户点到的
- *   href 就是 `extractHref` 的结果。
- * - Bug 依据：同一 PR 的 12 个 fix 都是「某类正文尾巴被并进 href / 某类合法 URL 被切短」：
- *   351cbb9aca9 7146c6c3af0 c6f5e49f149 9d70eb3456d b2f07e71382 78923dd8cf1 b7a4a6e88be
- *   eb94fee1367 10cc8fe942d 4f01f4a04e4 e03b68b69c1 3f83fda0c5a。
- * - 现有覆盖缺口：上面的表驱动用例逐个钉住 review 报出的样本；这里把它们一般化为
- *   「合法 URL + 任意正文边界尾巴 ⇒ href 恰为 URL」「clip 幂等」两条律，覆盖未枚举的组合。
- * - 回退验证：把 7146c6c3af0 c6f5e49f149 9d70eb3456d b2f07e71382 b7a4a6e88be 10cc8fe942d
- *   4f01f4a04e4 e03b68b69c1 eb94fee1367 3f83fda0c5a 各自的父版本换进来，性质均失败，且同一反例在
- *   修复版本上通过（如 9d70eb3456d 前 `http://[::1]:1/ｘaa` 被切掉全角字母；b7a4a6e88be 前
- *   `http://例.例—` 把破折号并进 href）。78923dd8cf1 的父版本先撞上同 PR 里后修的 `・` 问题，未单独区分。
- * - 最小失败输入（本次新发现，同提交修复）：`看 (http://例．例)后面` 只链到 `http://例`；
- *   `http://a．[` 切一次得 `http://a．`、再切得 `http://a`（不幂等）。根因是主机标签把 ASCII
- *   `)` `[` `_` 等当成标签字符，使 CJK 末级标签超过 3 字而整段被当成正文切掉。
- * - tier：unit（纯函数，固定 seed）；单文件实测约 0.4 秒。
- */
 describe('properties from fix history', () => {
   const lower = 'abcdefghijklmnopqrstuvwxyz'.split('');
   const digits = '0123456789'.split('');
@@ -202,13 +183,11 @@ describe('properties from fix history', () => {
   const cjkLabel = fc
     .array(fc.constantFrom(...cjk, ...'ファッションテスト'.split('')), { minLength: 1, maxLength: 6 })
     .map((chars) => chars.join(''));
-  // 纯汉字 TLD 只认 1–3 字（3f83fda0c5a：裸主机后的 `。四个汉字` 按句子说明切掉）。
   const cjkTld = fc
     .array(fc.constantFrom(...cjk), { minLength: 1, maxLength: 3 })
     .map((chars) => chars.join(''));
   const idnDot = fc.constantFrom('.', '。', '．', '｡');
 
-  // 主机：ASCII 域名、混合脚本 IDN（多标签）、localhost:port、IPv6 字面量。
   const host = fc.oneof(
     fc
       .tuple(fc.array(asciiLabel, { minLength: 1, maxLength: 3 }), fc.constantFrom('com', 'io', 'cn', 'org'))
@@ -231,12 +210,10 @@ describe('properties from fix history', () => {
         maxLength: 8,
       })
       .map((chars) => chars.join('')),
-    // Wikipedia 式配对括号必须整体保留。
     asciiLabel.map((label) => `Foo_(${label})`),
   );
   const safeLastChar = fc.constantFrom(...lower, ...digits, ...cjk, '/');
 
-  // 合法 URL：path/query/fragment 都以字母数字、CJK 或 `/` 结尾，避开故意含糊的 GFM 尾标点。
   const cleanUrl = fc
     .tuple(
       fc.constantFrom('http://', 'https://'),
@@ -250,13 +227,11 @@ describe('properties from fix history', () => {
       const path = segments.length > 0 || query || fragment ? `/${segments.join('/')}` : '';
       return `${scheme}${h}${path}${query}${fragment}${path || query || fragment ? last : ''}`;
     });
-  // 有 path 时 IDN 末级标签不受 1–3 字上限约束（3f83fda0c5a：`https://例子。ファッション/path`）。
   const idnUrlWithPath = fc
     .tuple(fc.constantFrom('http://', 'https://'), cjkLabel, idnDot, cjkLabel, pathSegment)
     .map(([scheme, label, dot, tld, segment]) => `${scheme}${label}${dot}${tld}/${segment}`);
   const anyCleanUrl = fc.oneof(cleanUrl, idnUrlWithPath);
 
-  // 正文边界：Unicode 空白、真正的全角/CJK 标点、破折号、省略号、引号、英文句读+空格。
   const boundary = fc.constantFrom(
     ' ', '\u00A0', '\u202F', '\u3000', '\t', '\n',
     '。', '，', '、', '；', '：', '！', '？', '（', '）', '「', '」', '【', '】', '《', '》',
@@ -267,7 +242,6 @@ describe('properties from fix history', () => {
     fc
       .tuple(boundary, fc.array(fc.constantFrom(...cjk, 'a', 'b', ' ', '说', '明'), { maxLength: 6 }))
       .map(([b, rest]) => b + rest.join('')),
-    // 句号后的整句说明（e03b68b69c1：`https://example.com。这是说明`）。
     fc
       .tuple(idnDot.filter((dot) => dot !== '.'), fc.array(fc.constantFrom(...cjk), { minLength: 4, maxLength: 8 }))
       .map(([dot, rest]) => dot + rest.join('')),
@@ -282,7 +256,6 @@ describe('properties from fix history', () => {
     return clipBareHttpAutolinkText(match[0], { prefix: text.slice(0, match.index) });
   }
 
-  // 纯汉字 IDN 尾标签 ≤3 字且主机裸露时按 TLD 收（3f83fda0c5a 有意的歧义规则），生成器避开这一种。
   function isAmbiguousBareIdnTail(url: string, tail: string): boolean {
     const bareHost = !/^https?:\/\/[^/?#]*[/?#]/.test(url);
     return bareHost && /^[。．｡][\u3040-\u30FF\u4E00-\u9FFF]{1,3}(?![\u3040-\u30FF\u4E00-\u9FFF])/.test(tail);
@@ -327,8 +300,6 @@ describe('properties from fix history', () => {
       .map(([scheme, label, chars]) => scheme + label + chars.join(''));
     fc.assert(
       fc.property(noisy, prosePrefix, (raw, prefix) => {
-        // 已知例外：path 方括号切点落在一对半角括号中间时会留下悬空 `(`，再切一次才剥掉
-        // （`http://a(a])` → `http://a(a` → `http://a`）。不影响合法 URL，报告里单列。
         fc.pre(!(/[()]/.test(raw) && /[[\]]/.test(raw)));
         const once = clipBareHttpAutolinkText(raw, { prefix });
         expect(raw.startsWith(once)).toBe(true);

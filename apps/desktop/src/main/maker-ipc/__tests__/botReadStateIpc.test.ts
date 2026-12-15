@@ -1,5 +1,3 @@
-// R5/W1 boundary: execute the new IPC adapter and complete-app filter with the existing
-// trusted-renderer predicate, real isolated read-state files, and actual window object identity.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -37,7 +35,6 @@ beforeEach(() => {
   root = mkdtempSync(path.join(tmpdir(), 'cindy-bot-read-ipc-'));
   owner = { dataOwnerId: 'account-a', generation: 1 };
   main = makeWindow(); secondary = makeWindow(); utility = makeWindow();
-  // Detached utility panels really are app-content too; that alone must not grant this protocol.
   for (const window of [main, secondary, utility]) markAppContentWindow(window);
   const windows = new Map<WebContents, BrowserWindow>([main, secondary, utility].map(window => [window.webContents, window]));
   electron.from.mockImplementation((sender: WebContents) => windows.get(sender) ?? null);

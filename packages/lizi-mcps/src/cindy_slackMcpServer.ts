@@ -1,23 +1,3 @@
-/**
- * cindy_slackMcpServer.ts
- * ---------------------------------------------------------------------------
- * In-process MCP server for Slack tools over the hook channel. Attached to
- * every session once the user's Slack hook binding is confirmed (isEnabled in
- * providers.ts), so "帮我搜下 Slack 上周的讨论" works from any desktop chat.
- *
- * 架构(2026-07 Slack 能力并轨, 接替退役的 cindy-slack 意识):
- *   - 本 server 是纯网关: 三个工具(slack_status / slack_list_tools /
- *     slack_call_tool)全部经 SlackToolBridge -> hook-control manager ->
- *     tool.request 帧 -> slack-hook-server, 由 server 以托管 user token 调
- *     Slack 官方 MCP。工具清单动态来自 Slack 官方, 本地零硬编码。
- *   - 工具面固定 3 个、描述构建期一次确定 —— 会话内字节稳定, 不影响
- *     prompt cache(规则 10)。
- *   - 大结果泄洪: 超过上限或显式 out_file 时写会话工作目录(路径经
- *     resolvePathInsideRoot 钳制), 只交路径 —— 与意识时代同一套语义。
- *   - 错误结构化: bridge 的 {code, message} 1:1 映射为 errorCode + hint,
- *     agent 按 code 分支提示用户(规则 9)。
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -36,10 +16,8 @@ import descStatus from './prompts/cindy_slack/tools/slack_status.md?raw';
 import descListTools from './prompts/cindy_slack/tools/slack_list_tools.md?raw';
 import descCallTool from './prompts/cindy_slack/tools/slack_call_tool.md?raw';
 
-/** 交卷体量护栏: 超过即落盘工作目录只交路径(写盘不可用才回落截断)。 */
 const RESULT_MAX_CHARS = 50_000;
 
-/** 工具结果形状(MCP content block; 索引签名对齐 SDK CallToolResult)。 */
 interface SlackToolResult {
   [key: string]: unknown;
   content: Array<
@@ -55,7 +33,6 @@ function jsonResult(payload: unknown, isError = false): SlackToolResult {
   };
 }
 
-/** 错误码 -> 面向 agent 的行动指引(桥/服务端 message 原样附带)。 */
 const CODE_HINTS: Record<string, string> = {
   NOT_BOUND: '请让用户到 设置 → Slack 打开开关完成绑定后重试',
   NO_USER_TOKEN: '请让用户到 设置 → Slack 关闭再打开开关, 重新完成一次授权(旧版绑定没有工具权限)',
@@ -81,10 +58,6 @@ function errorResult(code: string, message: string, hint = CODE_HINTS[code]): Sl
   );
 }
 
-/**
- * 取桥并做调用期 fail-closed 复查: isEnabled 只在会话构建期评估一次, 会话
- * 存续期间用户可能解绑/断线(Codex 共享 bridge 场景同理), 每次调用现查。
- */
 function requireBridge(deps: SlackHookMcpDeps): SlackToolBridgeLike | { err: SlackToolResult } {
   const bridge = deps.getBridge();
   if (bridge === null) {
@@ -93,10 +66,6 @@ function requireBridge(deps: SlackHookMcpDeps): SlackToolBridgeLike | { err: Sla
   return bridge;
 }
 
-/**
- * 交卷: 超限或显式 out_file 时写进会话工作目录(路径钳制), 只交路径;
- * 写盘失败回落截断预览。data 为网关工具的成功 result。
- */
 async function deliver(
   data: unknown,
   outFile: string | undefined,
@@ -104,7 +73,6 @@ async function deliver(
   assertCurrent: () => Promise<void>,
   compressInlineImage?: CompressInlineImageFn,
 ): Promise<SlackToolResult> {
-  // MCP images must reach the model as image blocks, not base64 JSON spilled to a file.
   if (
     outFile === undefined &&
     data &&
@@ -153,7 +121,6 @@ async function deliver(
         ...summary,
         content: [
           ...summary.content,
-          // Keep omissions visible even if the text metadata spills to a file.
           ...(imageReport.unavailable
             ? [{ type: 'text' as const, text: JSON.stringify(imageReport) }]
             : []),
@@ -191,9 +158,6 @@ async function deliver(
         hint: '完整结果已写入会话工作目录的该相对路径, 用文件工具读取或交给脚本处理',
       });
     } catch (err) {
-      // 只有模型显式指定 out_file 才把越界当错误返回; 自动泄洪撞上不可用的
-      // workingDir(会话目录被删 / SSH 远程路径在本机不存在)时按普通落盘
-      // 失败降级为截断预览 —— 数据已经拿到了, 不能因落盘失败整体报错。
       if (outFile !== undefined && err instanceof PathBoundaryError) {
         return errorResult('PATH_NOT_ALLOWED', err.message);
       }
@@ -216,11 +180,8 @@ async function deliver(
 export function createSlackMcpGatewayServer(deps: SlackHookMcpDeps): McpServer {
   const server = new McpServer({ name: 'cindy_slack', version: '1.0.0' });
 
-  // Coalesce concurrent requests while the consent card is open. Completed
-  // and uncertain shares use the durable receipt on the owning device.
   const sends = new Map<string, Promise<SlackToolResult>>();
 
-  /** team_id 入参的统一描述(multi-team 语境下 3 个工具共用口径)。 */
   const TEAM_ID_DESC =
     '可选: 以哪个 Slack workspace 的绑定身份执行(bindings 列表见 slack_status)。设备绑定了多个 workspace 时必须传, 否则 server 拒绝猜测(AMBIGUOUS_TEAM); 只绑一个时可省略';
 
@@ -228,8 +189,6 @@ export function createSlackMcpGatewayServer(deps: SlackHookMcpDeps): McpServer {
     const bridge = requireBridge(deps);
     if ('err' in bridge) return bridge.err;
     const local = bridge.availability();
-    // 本地不通时直接给本地视角(server 侧 status 反正问不到); multi-team 的
-    // 绑定清单本地就有, 一并带上供 agent 决定 team_id
     if (!local.connected || !local.bound || !local.serverSupportsTools) {
       return jsonResult({
         ok: true,
@@ -244,7 +203,6 @@ export function createSlackMcpGatewayServer(deps: SlackHookMcpDeps): McpServer {
             : '服务端暂不支持 Slack 工具(版本过旧)',
       });
     }
-    // 不带 teamId 的 status: 多绑定时 server 返回 { multiTeam, bindings } 总览
     const r = await bridge.callTool('status');
     if (!r.ok) return errorResult(r.error.code, r.error.message);
     return jsonResult({ ok: true, connected: true, ...(r.result as object) });
@@ -321,7 +279,6 @@ export function createSlackMcpGatewayServer(deps: SlackHookMcpDeps): McpServer {
         return result;
       }
       const r = await bridge.callTool('callTool', { name, ...(toolArgs !== undefined ? { arguments: toolArgs } : {}) }, team_id ?? null);
-      // Recheck before returning private bytes or spilling them to the workdir.
       await assertCurrent();
       if (!r.ok) return errorResult(r.error.code, r.error.message);
       return deliver(r.result, out_file, deps.workingDir, assertCurrent, deps.compressInlineImage);

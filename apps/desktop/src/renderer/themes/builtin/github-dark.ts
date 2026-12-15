@@ -1,17 +1,5 @@
 import type { Theme } from '../types';
 
-/*
- * GitHub Dark — Primer/github-vscode-theme 暗色变体。signature 色:
- *   canvas.default #0d1117 (主背景)
- *   canvas.subtle  #161b22 (elevated)
- *   border.default #30363d
- *   fg.default     #e6edf3
- *   accent.fg      #2f81f7 (Primer blue)
- * 色板取自 https://github.com/primer/github-vscode-theme + @primer/primitives
- * 的 dark scale。
- */
-// 既有分组/对比度/否决依据：docs/design-rules/design-decision-log.md
-// 「2026-09-11 DS-8 内置主题依据迁移」→ github-dark（生成区外保留）。
 // BEGIN GENERATED DS-8: theme
 const GENERATED_OVERRIDES = {
   "surface": "#0d1117",

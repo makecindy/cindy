@@ -36,7 +36,6 @@ export function formatPluginMarketMetric(metric: PluginMarketMetric, value: Plug
   };
 }
 
-/** Shared counters from the authorized server catalog; personal/custom sources never grant access. */
 export function PluginSharedUsage({
   detail,
   variant = 'detail',
@@ -46,7 +45,6 @@ export function PluginSharedUsage({
 }: {
   detail: PluginMarketItem;
   variant?: 'detail' | 'list';
-  /** Forward clicks when metadata sits above a sibling card-detail button. */
   onClick?: () => void;
   onRatingClick?: () => void;
   leadingSeparator?: boolean;
@@ -66,10 +64,6 @@ export function PluginSharedUsage({
   );
 }
 
-/**
- * Download / use counters with their shared explanations. Counts are decimal strings from the
- * server; a missing count is unavailable and is not shown as zero.
- */
 export function PluginUsageCounters({
   downloadCount,
   usageCount,
@@ -85,7 +79,6 @@ export function PluginUsageCounters({
   variant?: 'detail' | 'list';
   onClick?: () => void;
   onRatingClick?: () => void;
-  /** False when the counters start a line: no dot before the first one. */
   leadingSeparator?: boolean;
 }) {
   const { t, i18n } = useTranslation();

@@ -29,8 +29,6 @@ export type NativeWatchVoice = {
   ): { remove(): void };
 };
 
-// Keep Expo's native module lookup out of Android/Web and gracefully degrade to
-// null on older iOS binaries installed before CindyWatchVoice shipped.
 export const native: NativeWatchVoice | null =
   Platform.OS === 'ios'
     ? (require('expo-modules-core') as typeof import('expo-modules-core')).requireOptionalNativeModule<NativeWatchVoice>(

@@ -25,20 +25,35 @@ import java.util.concurrent.TimeUnit
 
 internal data class ChatConnection(val owner: String, val actor: String, val base: String, val token: String,
   val title: String, val stopLabel: String, val preview: Boolean, val language: String = "en",
-  val taskBase: String = "", val taskUser: String = "")
+  val taskBase: String = "", val taskUser: String = "") {
+  fun sameTransport(other: ChatConnection) =
+    owner == other.owner && base == other.base && actor == other.actor && token == other.token
+}
 
-/** User-visible, opt-in socket. No boot receiver, hidden restart or stored access token. */
 class ChatConnectionService : Service() {
   companion object {
     @Volatile private var configuration: ChatConnection? = null
     @Volatile var running = false; private set
-    @Volatile var refreshRequested: (() -> Unit)? = null
+    @Volatile var refreshRequested: ((Boolean) -> Unit)? = null
+    @Volatile private var authParked = false
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var configurationChanged: (() -> Unit)? = null
+    internal fun requestRefresh(force: Boolean) {
+      if (force) authParked = true
+      mainHandler.post { refreshRequested?.invoke(force) }
+    }
+    internal fun markAuthParked() {
+      authParked = true
+    }
+    internal fun onRefreshListenerAttached() {
+      if (authParked) requestRefresh(true)
+    }
     internal fun configure(value: ChatConnection) {
       if (configuration == value) return
+      if (configuration?.token != value.token) authParked = false
       configuration = value; configurationChanged?.invoke()
     }
-    fun clear() { configuration = null; running = false }
+    fun clear() { configuration = null; running = false; authParked = false }
     private const val CHANNEL = "chat-background"
     private const val ID = 7041
     private const val STOP = "app.cindy.notifications.STOP"
@@ -51,6 +66,7 @@ class ChatConnectionService : Service() {
   private val tasks by lazy { TaskNotificationConnection(this) }
   @Volatile private var active: ChatConnection? = null
   @Volatile private var stopped = false
+  @Volatile private var failedAuthToken: String? = null
   private var retry = 1000L
   private var cursor = Instant.now().minusSeconds(60).toString()
   private var cursorId = "00000000-0000-0000-0000-000000000000"
@@ -59,8 +75,6 @@ class ChatConnectionService : Service() {
     handler.post {
       if (stopped || drainPending) return@post
       drainPending = true
-      // Match cloud delivery's grace period: a device reading this chat can
-      // acknowledge the message before the inbox rechecks eligibility.
       handler.postDelayed({
         drainPending = false
         active?.takeIf { current(it) }?.let { config ->
@@ -72,10 +86,14 @@ class ChatConnectionService : Service() {
   private val refresh = object : Runnable {
     override fun run() {
       if (stopped) return
-      refreshRequested?.invoke() // JS AuthContext owns rotation and secure credential storage.
+      refreshRequested?.invoke(false)
       val next = configuration
       if (next == null) { stopSelf(); return }
-      if (next != active) { tasks.configure(next); executor.execute { connect(next) } }
+      if (next != active) {
+        if (failedAuthToken != null && failedAuthToken != next.token) failedAuthToken = null
+        tasks.configure(next)
+        executor.execute { connect(next) }
+      }
       handler.postDelayed(this, 60000)
     }
   }
@@ -108,22 +126,23 @@ class ChatConnectionService : Service() {
     return START_NOT_STICKY
   }
   override fun onDestroy() {
-    // stopService and a new foreground configure can be queued together. The old
-    // instance must not erase the replacement account/configuration.
     stopped = true; running = false; active = null; configurationChanged = null; tasks.close()
     handler.removeCallbacksAndMessages(null); socket?.cancel(); socket = null
     http.dispatcher.cancelAll(); executor.shutdownNow()
     stopForeground(STOP_FOREGROUND_REMOVE)
     super.onDestroy()
   }
-  private fun current(config: ChatConnection) = !stopped && active === config && configuration?.owner == config.owner
+  private fun current(config: ChatConnection) = !stopped && configuration?.owner == config.owner &&
+    active?.sameTransport(config) == true
   private fun get(config: ChatConnection, path: String): String {
     check(current(config))
     http.newCall(Request.Builder().url(config.base + "/v1" + path).header("Authorization", "Bearer ${config.token}").header("Accept-Language", config.language).build()).execute().use { response ->
-      if (response.code == 401) handler.post { refreshRequested?.invoke() }
+      if (response.code == 401) {
+        failedAuthToken = config.token
+        requestRefresh(true)
+      }
       check(response.isSuccessful) { "CHAT_REQUEST_FAILED" }
       val body = response.body ?: throw Exception("CHAT_EMPTY_RESPONSE")
-      // Bound responses independently of Content-Length, including chunked bodies.
       val output = java.io.ByteArrayOutputStream()
       val input = body.byteStream(); val buffer = ByteArray(8192)
       while (true) {
@@ -138,8 +157,20 @@ class ChatConnectionService : Service() {
   }
   private fun connect(config: ChatConnection) {
     if (stopped || configuration?.owner != config.owner) return
-    val old = active; active = config; socket?.cancel()
+    val old = active
+    val sameTransport = old != null && socket != null && old.sameTransport(config)
+    if (sameTransport) {
+      active = config
+      return
+    }
+    active = config
+    socket?.cancel()
+    socket = null
     if (config.base.isEmpty() || config.actor.isEmpty()) return
+    if (failedAuthToken == config.token) {
+      markAuthParked()
+      return
+    }
     if (old?.owner != config.owner) { cursor = Instant.now().minusSeconds(60).toString(); cursorId = "00000000-0000-0000-0000-000000000000" }
     val request = Request.Builder().url(config.base.replaceFirst("https:", "wss:") + "/v1/ws").build()
     socket = http.newWebSocket(request, object : WebSocketListener() {
@@ -156,8 +187,7 @@ class ChatConnectionService : Service() {
             when (frame.optString("type")) {
               "ready" -> {
                 check(frame.getString("actorId") == config.actor)
-                // A compacted actor scope responds with scope_error/head; the inbox is the
-                // durable source, so neither a fresh connection nor replay can lose notices.
+                failedAuthToken = null
                 ws.send(JSONObject().put("type", "subscribe").put("scope", "actor:${config.actor}").put("after", "0").toString())
                 retry = 1000; scheduleDrain()
               }
@@ -172,17 +202,38 @@ class ChatConnectionService : Service() {
                   ws.send(JSONObject().put("type", "subscribe").put("scope", "actor:${config.actor}").put("after", head).toString())
                 } else ws.close(1000, "Reconnect")
               }
-              "error" -> ws.close(1000, "Reconnect")
+              "error" -> {
+                val errCode = frame.optJSONObject("error")?.optString("code") ?: ""
+                if (errCode.contains("AUTH", ignoreCase = true) || errCode.contains("TOKEN", ignoreCase = true) || errCode.contains("UNAUTH", ignoreCase = true)) {
+                  failedAuthToken = config.token
+                }
+                requestRefresh(true)
+                ws.close(1000, "Reconnect")
+              }
             }
           } catch (_: Exception) { ws.close(1000, "Reconnect") }
         }
       }
-      override fun onClosed(ws: WebSocket, code: Int, reason: String) = reconnect(config)
-      override fun onFailure(ws: WebSocket, error: Throwable, response: Response?) = reconnect(config)
+      override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+        if (socket === ws) socket = null
+        reconnect(config)
+      }
+      override fun onFailure(ws: WebSocket, error: Throwable, response: Response?) {
+        if (socket === ws) socket = null
+        if (response?.code == 401) {
+          failedAuthToken = config.token
+          requestRefresh(true)
+        }
+        reconnect(config)
+      }
     })
   }
   private fun reconnect(config: ChatConnection) {
     if (!current(config)) return
+    if (failedAuthToken == config.token) {
+      markAuthParked()
+      return
+    }
     val delay = retry; retry = minOf(retry * 2, 30000)
     handler.postDelayed({ configuration?.takeIf { current(config) }?.let { next -> executor.execute { connect(next) } } }, delay)
   }

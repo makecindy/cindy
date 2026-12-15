@@ -4,7 +4,6 @@ import { getCodexProviderSubscriptionValuePrice, getReferenceModelPricing, readM
 import { computePriceQuoteTurnMoney, normalizeModelIdForPricing, normalizeTurnUsageSegments, sumTurnUsageSegments } from '../../usage/turnCostCalculator.js';
 import type { SharedTurnValue } from '../sharedTurnValue.js';
 
-/** Runs only on a bound OpenAI subscription. Price each native request once, including cache and tier. */
 export function sharedCodexTurnValue(providerId: string, engineProviderId: string, event: AgentEvent): SharedTurnValue | undefined {
   const usage = (event.data as { usage?: {
     execution?: { providerId?: string; credentialMode?: string; model?: string };

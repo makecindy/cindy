@@ -1,4 +1,3 @@
-// Real Chromium, isolated temporary profile, local fixture only. No real-site writes.
 import assert from "node:assert/strict";
 import { mkdtemp, rm, readFile, mkdir, writeFile } from "node:fs/promises";
 import { readFileSync, openSync } from 'node:fs';
@@ -94,8 +93,6 @@ try {
     url,
   );
   await page.goto(url);
-  // #6822 accepts labels/prefixes; adapter CDP must select the same canonical
-  // target before its first command, then keep that scope through disposal.
   const labelled = await runtime.call({ action: 'open', profile: 'recipe-test', url, label: 'recipe-fixture-alias' });
   assert.equal(labelled.ok, true);
   for (const targetId of ['recipe-fixture-alias', labelled.data.targetId.slice(0, 8)]) {
@@ -193,8 +190,6 @@ try {
       ],
     }),
   );
-  // Opt-in integration tier: read-only requests against public services. This
-  // exercises the shipped JSON through runRecipe and the real browser runtime.
   if (process.argv.includes('--public-recipes')) {
     const { loadRecipes } = await vite.ssrLoadModule('/packages/lizi-mcps/src/browser/recipe-loader.ts');
     const { runRecipe } = await vite.ssrLoadModule('/packages/lizi-mcps/src/browser/recipe-runner.ts');

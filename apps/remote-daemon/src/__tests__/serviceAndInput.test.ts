@@ -1,23 +1,13 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证独立守护进程的跨平台 OS 服务安装/卸载管理（macOS LaunchAgent
- *   含独立 CindyRemoteDaemon.app 入口、Linux systemd --user、Windows Scheduled Task）、首次原子版本化安装
- *   且不覆盖已有运行版本，以及零 Electron 的 `NativeInputBridge` 真实子进程 stdin/stdout 协议（`--check`、
- *   `--lock-state`、`--lock-screen`、归一化坐标映射与 `ok` ACK 闭环）。
- * - Bug／规则依据：docs/remote-daemon-architecture.md（独立安装目录 + OS 服务拉起 current + 零 Electron 输入桥接）。
- * - 现有覆盖缺口：serviceManager 与 nativeInputBridge 为新增关键交付，此前无独立单测。
- * - 最小失败输入：installPlatformService 若直接覆写已运行版本或 NativeInputBridge 未归一化坐标即破坏升级安全/远控精度。
- * - tier：unit（本地临时目录 + 注入 command runner + 轻量 mock helper 子进程，无 sleep，运行 < 1s）。
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   installPlatformService,
   uninstallPlatformService,
 } from '../service/serviceManager.js';
 import { NativeInputBridge } from '../platform/nativeInputBridge.js';
+import { RemoteDesktopService } from '../remoteDesktopService.js';
 
 describe('OS service manager & NativeInputBridge', () => {
   let tmpRoot = '';
@@ -43,7 +33,6 @@ describe('OS service manager & NativeInputBridge', () => {
       return { stdout: '', stderr: '' };
     };
 
-    // 1. macOS with independent CindyRemoteDaemon.app bundle executable
     const macBundleExec = path.posix.join(
       daemonRoot,
       'current',
@@ -69,7 +58,6 @@ describe('OS service manager & NativeInputBridge', () => {
     expect(writtenPlist).toContain('app.cindy.remote-daemon');
     expect(calls.some((c) => c.file === 'launchctl' && c.args[0] === 'bootstrap')).toBe(true);
 
-    // Calling installPlatformService again with v0.2.0 must NOT overwrite active v0.1.0 in place!
     const release2Dir = path.join(tmpRoot, 'rel-0.2.0');
     await fs.mkdir(release2Dir, { recursive: true });
     await fs.writeFile(path.join(release2Dir, 'daemon.mjs'), '// v0.2.0\n', 'utf8');
@@ -92,7 +80,6 @@ describe('OS service manager & NativeInputBridge', () => {
     });
     await expect(fs.access(macInstall.spec.unitPath)).rejects.toThrow();
 
-    // 2. Linux systemd --user
     calls.length = 0;
     const linuxInstall = await installPlatformService({
       daemonRoot,
@@ -107,7 +94,6 @@ describe('OS service manager & NativeInputBridge', () => {
       { file: 'systemctl', args: ['--user', 'enable', '--now', 'cindy-remote-daemon.service'] },
     ]);
 
-    // 3. Windows Scheduled Task
     calls.length = 0;
     const winInstall = await installPlatformService({
       daemonRoot,
@@ -122,7 +108,6 @@ describe('OS service manager & NativeInputBridge', () => {
   });
 
   it('maps input on a negative-origin display, releases before EOF, and rejects unknown bounds (#15119)', async () => {
-    // Write a lightweight POSIX/Node mock helper speaking the exact native input binary contract.
     if (process.platform === 'win32') return;
     const logFile = path.join(tmpRoot, 'received-input.jsonl');
     const helperBin = path.join(tmpRoot, 'mock-native-input');
@@ -184,6 +169,154 @@ rl.on('close', () => fs.appendFileSync(${JSON.stringify(logFile)}, 'eof\\n'));
       await expect(bridge.start('invalid')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
       await expect(bridge.inject([{ kind: 'move', x: 0.5, y: 0.5 }])).resolves.toBe(false);
     } finally {
+      await bridge.release();
+    }
+  });
+
+  it('checks darwin post-events permission, awaits ready handshake, and reports inject errors and timeouts', async () => {
+    if (process.platform === 'win32') return;
+    const argsLog = path.join(tmpRoot, 'check-args.jsonl');
+    const modeFile = path.join(tmpRoot, 'helper-mode.txt');
+    const helperBin = path.join(tmpRoot, 'mock-handshake-input');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+const args = process.argv.slice(2);
+if (args[0] === '--check') {
+  fs.appendFileSync(${JSON.stringify(argsLog)}, JSON.stringify(args) + '\\n');
+  process.stdout.write(args.includes('--post-events') ? 'ready\\n' : 'permission\\n');
+  process.exit(0);
+}
+const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
+if (mode === 'permission') {
+  process.stdout.write('permission\\n');
+  process.exit(0);
+}
+if (mode === 'early-exit') {
+  process.exit(1);
+}
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', () => {
+  if (mode === 'ack-error') process.stdout.write('error\\n');
+  else if (mode === 'ack-hang') return;
+  else process.stdout.write('ok\\n');
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+
+    const resolveDisplay = async (id: string) => ({
+      id,
+      name: 'Main',
+      x: 0,
+      y: 0,
+      width: 1920,
+      height: 1080,
+    });
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'darwin',
+      startTimeoutMs: 500,
+      ackTimeoutMs: 120,
+      resolveDisplay,
+    });
+
+    expect(await bridge.canControl()).toBe(true);
+    const recordedCheckArgs = JSON.parse((await fs.readFile(argsLog, 'utf8')).trim()) as string[];
+    expect(recordedCheckArgs).toEqual(['--check', '--post-events']);
+
+    const onPermissionFailure = vi.fn();
+    await fs.writeFile(modeFile, 'permission', 'utf8');
+    await expect(bridge.start('1', onPermissionFailure)).rejects.toThrow(
+      'DESKTOP_ACCESSIBILITY_REQUIRED',
+    );
+    expect(onPermissionFailure).not.toHaveBeenCalled();
+
+    const onExitFailure = vi.fn();
+    await fs.writeFile(modeFile, 'early-exit', 'utf8');
+    await expect(bridge.start('1', onExitFailure)).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    expect(onExitFailure).not.toHaveBeenCalled();
+
+    const onAckError = vi.fn();
+    await fs.writeFile(modeFile, 'ack-error', 'utf8');
+    await bridge.start('1', onAckError);
+    await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }])).resolves.toBe(false);
+    expect(onAckError).toHaveBeenCalledOnce();
+    await bridge.release();
+
+    const onAckTimeout = vi.fn();
+    await fs.writeFile(modeFile, 'ack-hang', 'utf8');
+    await bridge.start('1', onAckTimeout);
+    await expect(bridge.inject([{ kind: 'key', code: 'KeyB', down: true }])).resolves.toBe(false);
+    expect(onAckTimeout).toHaveBeenCalledOnce();
+    await bridge.release();
+  });
+
+  it('releases remote-daemon control on inject ack error so the viewer can cleanly reacquire', async () => {
+    if (process.platform === 'win32') return;
+    const modeFile = path.join(tmpRoot, 'service-helper-mode.txt');
+    const helperBin = path.join(tmpRoot, 'mock-service-input');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+if (process.argv[2] === '--check') {
+  process.stdout.write('ready\\n');
+  process.exit(0);
+}
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', () => {
+  const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
+  process.stdout.write(mode === 'fail' ? 'error\\n' : 'ok\\n');
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    await fs.writeFile(modeFile, 'fail', 'utf8');
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'darwin',
+      resolveDisplay: async (id) => ({ id, name: 'Main', x: 0, y: 0, width: 1920, height: 1080 }),
+    });
+    const service = new RemoteDesktopService({
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
+        canControl: () => bridge.canControl(),
+        startInput: (displayId, onFailure) => bridge.start(displayId, onFailure),
+        stopInput: () => bridge.stop(),
+        releaseInput: () => bridge.release(),
+        injectInput: (events) => bridge.inject(events),
+      },
+      getSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+    });
+    try {
+      const started = (await service.handleRequest('viewer', {
+        op: 'start',
+        displayId: '1',
+        control: true,
+      })) as { lease: string; controlling: boolean };
+      expect(started.controlling).toBe(true);
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }])).resolves.toBe(false);
+      await expect(
+        service.handleRequest('viewer', { op: 'heartbeat', lease: started.lease }),
+      ).resolves.toEqual({ controlling: false });
+      await fs.writeFile(modeFile, 'ok', 'utf8');
+      await expect(
+        service.handleRequest('viewer', { op: 'control', lease: started.lease, enabled: true }),
+      ).resolves.toEqual({ controlling: true });
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: false }])).resolves.toBe(true);
+    } finally {
+      service.dispose();
       await bridge.release();
     }
   });

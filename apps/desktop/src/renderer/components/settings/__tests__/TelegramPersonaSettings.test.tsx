@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// 人格请求失败时这一节不能卡住：同步按钮显示失败后恢复可点，读取失败保持空白且不产生未处理的 rejection。
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';

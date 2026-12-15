@@ -256,7 +256,6 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         platform.os.pidfd_open.assert_not_called()
 
     async def test_lock_state_requires_both_logind_and_known_locker(self):
-        # Exercise the real composition rather than the unlock operation fixture.
         self.patches[1].stop()
         target = (123, "456", (1, 2))
         for hint, found, expected in [(False, [], "unlocked"), (True, [target], "locked"),

@@ -1,4 +1,3 @@
-/** Per owner/device circuit breaker. No timers, polling or cross-device failures. */
 export function createPeerTransferCooldown(now = Date.now) {
   const states = new Map<string, { failures: number; until: number }>();
   return {

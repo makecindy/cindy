@@ -9,6 +9,7 @@ export default {
   stubs: companion.stubs,
   cases: {
     default: { about: 'Queue bubbles: reorder, edit lock and cancel from the status menu' },
+    letters: { about: 'Three task reports arrive during a companion turn, alongside a user message' },
     'hold-none': { about: 'Queue with nothing paused: no standing marker, no dimmed rows', viewport: { width: 880, height: 620 } },
     'hold-menu': { about: 'Same queue without pausing: the status menu carries 暂停发送 and no standing row mark', viewport: { width: 880, height: 620 } },
     hold: { about: 'Queue after pausing from the menu: mark on the paused row, hover hint, dimmed tail and 继续发送 back in the menu', viewport: { width: 880, height: 620 } },
@@ -34,8 +35,6 @@ export default {
     const menu = () => page.getByRole('menu');
     const action = async (key) =>
       page.getByRole('menuitem', { name: await ui.t(`newChat.pendingQueue.${key}`), exact: true });
-    // Worker messages must expose steering and reorder directions, without editing
-    // or a bogus moveUp across the hidden leading item.
     const trigger = async (id) =>
       row(id)
         .getByRole('button', { name: await ui.t('newChat.pendingQueue.queued'), exact: true });
@@ -44,7 +43,39 @@ export default {
       await menu().waitFor();
     };
     const holdAttr = (id) => row(id).getAttribute('data-queue-hold');
-    // Nothing paused: no mark and no dimming, so the queue reads as before this feature.
+    if (ui.case === 'letters') {
+      await ui.capture('queued');
+      if (ui.role === 'before') return;
+      const pill = (id) => row(id).getByRole('button', { name: /已完成/ });
+      for (const id of ['letter-0', 'letter-1', 'letter-2']) {
+        assert.equal(await pill(id).getAttribute('aria-expanded'), 'false');
+        assert.equal(await row(id).getByText(/明细/).count(), 0);
+        const status = await trigger(id);
+        assert.ok(await status.isVisible());
+        const a = await pill(id).boundingBox();
+        const b = await status.boundingBox();
+        assert.ok(Math.abs(a.y + a.height / 2 - b.y - b.height / 2) < 2);
+      }
+      assert.ok(await row('mine').getByText('请把三项结果汇总给我。').isVisible());
+      const middle = row('letter-1').getByRole('button', { name: /接口回归/ });
+      await middle.click();
+      assert.equal(await page.getByText(/明细/).count(), 1);
+      assert.ok(await row('letter-1').getByText(/接口回归明细 8/).isVisible());
+      assert.ok(await (await trigger('letter-1')).isVisible());
+      await ui.capture('expanded');
+      await middle.click();
+      assert.equal(await page.getByText(/明细/).count(), 0);
+      await openMenu('letter-1');
+      assert.equal(await (await action('editAction')).count(), 0);
+      await (await action('moveUp')).click();
+      assert.deepEqual(await visibleOrder(), ['letter-1', 'letter-0', 'letter-2', 'mine']);
+      await openMenu('letter-0');
+      await (await action('steerAction')).click();
+      await openMenu('letter-2');
+      await (await action('cancelSend')).click();
+      assert.deepEqual(await visibleOrder(), ['letter-1', 'mine']);
+      return;
+    }
     if (ui.case === 'hold-none') {
       assert.equal(await holdAttr('before-a'), null);
       assert.equal(await holdAttr('stop'), null);
@@ -52,7 +83,6 @@ export default {
       await ui.capture('none');
       return;
     }
-    // Nothing paused: 暂停 is a menu item, so it adds no standing element to the row.
     if (ui.case === 'hold-menu') {
       assert.equal(await holdAttr('stop'), null);
       await ui.capture('hover');
@@ -60,7 +90,6 @@ export default {
       assert.equal(await (await action('holdAction')).count(), 1);
       assert.equal(await (await action('steerAction')).count(), 1);
       assert.equal(await (await action('releaseHoldAction')).count(), 0);
-      // 暂停 sits right after 插话, before edit / reorder / cancel.
       assert.deepEqual(
         (await menu().getByRole('menuitem').allTextContents())
           .slice(0, 3)
@@ -75,7 +104,6 @@ export default {
       return;
     }
     if (ui.case === 'hold') {
-      // 1) Pausing is a menu item on the row's own status menu.
       assert.equal(await holdAttr('before-a'), null);
       assert.equal(await holdAttr('stop'), null);
       assert.equal(await holdAttr('after-a'), null);
@@ -86,7 +114,6 @@ export default {
       assert.equal(await holdAttr('after-a'), 'after-stop');
       const label = row('stop').getByText(await ui.t('newChat.pendingQueue.heldRowLabel'), { exact: true });
       await label.waitFor();
-      // Long locales must wrap the label instead of running past the column edge.
       const bounds = await label.evaluate((el) => {
         const b = el.getBoundingClientRect();
         return { left: b.left, right: b.right, documentWidth: document.documentElement.clientWidth };
@@ -97,7 +124,6 @@ export default {
         `held label ends inside the column (${bounds.right} > ${bounds.documentWidth})`,
       );
       await ui.capture('hold-held');
-      // 4) The longer explanation only appears on hover, so the row itself stays one line.
       await label.hover();
       await page.getByRole('tooltip').waitFor();
       assert.equal(
@@ -105,13 +131,11 @@ export default {
         await ui.t('newChat.pendingQueue.heldHint'),
       );
       await ui.capture('hold-hint');
-      // 5) The paused row offers exactly one way back: 继续 in the same menu.
       await ui.capture('hold-resume');
       await openMenu('stop');
       assert.equal(await (await action('releaseHoldAction')).count(), 1);
       assert.equal(await (await action('holdAction')).count(), 0);
       await ui.capture('hold-resume-menu');
-      // 6) Resuming restores the normal row: steering back, no stale 继续.
       await (await action('releaseHoldAction')).click();
       assert.equal(await holdAttr('before-a'), null);
       assert.equal(await holdAttr('stop'), null);
@@ -120,7 +144,6 @@ export default {
       assert.equal(await (await action('steerAction')).count(), 1);
       assert.equal(await (await action('releaseHoldAction')).count(), 0);
       await page.keyboard.press('Escape');
-      // 7) Pause again so this case ends in the paused state its screenshots describe.
       await openMenu('stop');
       await (await action('holdAction')).click();
       assert.equal(await holdAttr('stop'), 'stop');
@@ -128,7 +151,6 @@ export default {
       await ui.capture('hold-final');
       return;
     }
-    // Worker messages must expose steering and both reorder directions, without editing.
     await row('worker')
       .getByRole('button', { name: await ui.t('newChat.pendingQueue.queued'), exact: true })
       .click();

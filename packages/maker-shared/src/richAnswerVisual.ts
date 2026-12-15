@@ -1,6 +1,5 @@
 import type { RichNode } from "./richAnswer";
 
-/** Cross-client visual values. Only declarative values; no CSS URLs, handlers or code. */
 export type RichVisualStyle = Record<string, string | number>;
 const lengths = new Set([
   "width",
@@ -42,10 +41,6 @@ const enums: Record<string, readonly string[]> = {
   textDecorationLine: ["none", "underline", "line-through"],
   borderStyle: ["solid", "dashed", "dotted"],
 };
-/**
- * Colors are Cindy's, not the model's: answers may only name a role, and each client maps
- * roles to its theme tokens so both modes and every device stay consistent and calm.
- */
 export const RICH_COLOR_ROLES = [
   "primary",
   "secondary",
@@ -55,7 +50,6 @@ export const RICH_COLOR_ROLES = [
   "danger",
 ] as const;
 export type RichColorRole = (typeof RICH_COLOR_ROLES)[number];
-/** Host values for each role plus the host border; values are theme tokens or theme colors. */
 export type RichPalette = Record<RichColorRole | "border", string>;
 export function richColor(
   value: unknown,
@@ -66,7 +60,6 @@ export function richColor(
     ? palette[value as RichColorRole]
     : undefined;
 }
-/** Without a palette (layout-only callers) colors and borders are omitted. */
 export function richVisualStyle(
   node: RichNode,
   palette?: RichPalette,
@@ -76,7 +69,6 @@ export function richVisualStyle(
   const style = raw as Record<string, unknown>;
   const out: RichVisualStyle = {};
   for (const [key, value] of Object.entries(style)) {
-    // Backgrounds and border colors stay with the host; text uses a named role only.
     if (key === "color") {
       const color = palette && richColor(value, palette);
       if (color) out[key] = color;
@@ -139,7 +131,9 @@ export type RichVectorShape = {
     | "text";
   props: Record<string, string | number>;
   text?: string;
+  runs?: { text: string; fill?: string }[];
 };
+const RAW_COLOR = /^#[0-9a-f]{6}$/i;
 const shapeTypes = new Set([
   "path",
   "rect",
@@ -174,7 +168,15 @@ const numbers = new Set([
 export function richVector(
   node: RichNode,
   palette: RichPalette,
+  options: { rawColors?: boolean } = {},
 ): { viewBox: string; shapes: RichVectorShape[] } {
+  const paint = (value: unknown): string | undefined =>
+    value === "none"
+      ? "none"
+      : (richColor(value, palette) ??
+        (options.rawColors && typeof value === "string" && RAW_COLOR.test(value)
+          ? value.toLowerCase()
+          : undefined));
   const vb = Array.isArray(node.props.viewBox)
     ? node.props.viewBox
     : String(node.props.viewBox ?? "")
@@ -197,7 +199,7 @@ export function richVector(
       if (numbers.has(k) && typeof v === "number" && Number.isFinite(v))
         props[k] = v;
       else if (["fill", "stroke"].includes(k)) {
-        const c = v === "none" ? "none" : richColor(v, palette);
+        const c = paint(v);
         if (c) props[k] = c;
       } else if (
         k === "d" &&
@@ -240,10 +242,21 @@ export function richVector(
       )
         props[k] = String(v);
     }
+    const runs =
+      options.rawColors && raw.type === "text" && Array.isArray(raw.runs)
+        ? (raw.runs as unknown[]).slice(0, 64).flatMap((run) => {
+            if (!run || typeof run !== "object") return [];
+            const { text, fill } = run as { text?: unknown; fill?: unknown };
+            if (typeof text !== "string") return [];
+            const color = paint(fill);
+            return [color ? { text, fill: color } : { text }];
+          })
+        : undefined;
     shapes.push({
       type: raw.type,
       props,
       text: raw.type === "text" ? String(raw.text ?? "") : undefined,
+      ...(runs?.length ? { runs } : {}),
     });
   }
   return { viewBox, shapes };

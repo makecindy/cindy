@@ -5,11 +5,6 @@ const API = 'https://api.github.com/repos/makecindy/cindy';
 export type Channel = MakeSourceLatestVersion['channel'];
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
-/**
- * The managed checkout records the official line a personal version came
- * from. A packaged Dev build still has app.isPackaged set, so the Electron
- * packaging state cannot choose the source update channel reliably.
- */
 export function sourceChannel(
   source: Pick<MakeSourceStatus, 'channel' | 'ref'>,
   fallback: Channel,
@@ -23,7 +18,6 @@ const record = (value: unknown): Record<string, unknown> =>
     ? (value as Record<string, unknown>)
     : {};
 
-/** Read-only public version lookup, shared across Settings windows for one minute. */
 export function createLatestSourceVersionReader(fetch: Fetch) {
   const cache = new Map<
     Channel,
@@ -62,7 +56,6 @@ export function createLatestSourceVersionReader(fetch: Fetch) {
       let ref: string | undefined = channel === 'dev' ? 'main' : undefined;
       if (channel === 'release') ref = releaseTag(await read('releases/latest'));
       if (channel === 'beta') {
-        // GitHub's latest endpoint excludes prereleases. Never fall back to stable.
         for (let page = 1; page <= 3 && !ref; page++) {
           const releases = await read(`releases?per_page=100&page=${page}`);
           if (!Array.isArray(releases)) break;
@@ -71,7 +64,6 @@ export function createLatestSourceVersionReader(fetch: Fetch) {
         }
       }
       if (!ref) return { status: 'unavailable', channel };
-      // Resolve the tag to its commit, not target_commitish (which can be "main").
       const commit = record(await read(`commits/${encodeURIComponent(ref)}`)).sha;
       if (!isCommit(commit)) return { status: 'unavailable', channel };
       const latest: MakeSourceLatestVersion = { status: 'ready', channel, ref, commit };
@@ -93,7 +85,6 @@ export function createLatestSourceVersionReader(fetch: Fetch) {
             latest.behind = behind;
           }
         } catch {
-          // A local-only commit cannot be compared on GitHub; keep the verified latest hash.
         }
       }
       return latest;

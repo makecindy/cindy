@@ -55,7 +55,6 @@ describe('host dispatch fact ledger', () => {
 
   it('keeps the current ledger when a late fact from an older turn lands', () => {
     noteLeadDispatchFact('lead-1', fact({ dispatchId: 'mq-1', turnGeneration: 4 }));
-    // 投递落地晚于所属轮次收口：迟到的旧凭据不改账本轮次，也不抹掉现有凭据。
     noteLeadDispatchFact('lead-1', fact({ dispatchId: 'mq-2', turnGeneration: 2 }));
 
     expect(dispatchFactsForTurn('lead-1', 4).map((entry) => entry.dispatchId)).toEqual([
@@ -81,8 +80,6 @@ describe('host dispatch fact ledger', () => {
   });
 
   it('misses an ASCII-paren receipt on purpose — pinned as a known gap, not a bug', () => {
-    // 中文叙述用全角括号（上面的用例）；ASCII `(` 紧跟 wake_kind 前面会被当作代码语境放行。
-    // 这是已知取舍：宁可放行不可误标（维护者口径：查不到就纠是红线）。
     expect(findUnbackedDispatchClaim('(wake_kind=dispatched) 纯 ASCII 括号')).toBeNull();
   });
 
@@ -117,14 +114,12 @@ describe('unbacked dispatch claim detection', () => {
   });
 
   it('flags a protocol-external value in a later reference', () => {
-    // 只看第一处会漏检：第一处合法就放行，后面的假值再也没人看。
     expect(
       findUnbackedDispatchClaim('A: wake_kind=queued；B: wake_kind=dispatched'),
     ).toMatchObject({ kind: 'wake-kind', token: 'dispatched' });
   });
 
   it('reads the whole value before checking it', () => {
-    // 值要读到分隔符为止：`queued_v2` 不是闭集里的值，不能被截成 `queued` 而放行。
     expect(findUnbackedDispatchClaim('已派（wake_kind=queued_v2），在跑。')).toMatchObject({
       kind: 'wake-kind',
       token: 'queued_v2',
@@ -141,7 +136,6 @@ describe('unbacked dispatch claim detection', () => {
   });
 
   it('accepts every wake_kind value the protocol can return', () => {
-    // provisioning = send_to_session 的 worktree 后台准备；accepted = 共享任务投递被接受。
     for (const token of [
       'resumed',
       'already-active',
@@ -175,7 +169,6 @@ describe('unbacked dispatch claim detection', () => {
   });
 
   it('leaves code discussion alone — identifier references are not dispatch claims', () => {
-    // 值后紧跟代码标点 = 谈论代码里的标识符，不是一条派发主张。
     expect(findUnbackedDispatchClaim('wake_kind: result.wakeKind')).toBeNull();
     expect(findUnbackedDispatchClaim('getWakeKind(wake_kind: steer) 返回什么？')).toBeNull();
     expect(findUnbackedDispatchClaim("const allowed = ['queued', 'dispatcheds'];")).toBeNull();
@@ -183,8 +176,6 @@ describe('unbacked dispatch claim detection', () => {
   });
 
   it('never misreads the boundary by backtracking into the value', () => {
-    // 值读完先断言真正的边界（后随非标识符字符）再查代码标点：贪婪捕获不许回溯，
-    // 否则 `queued)` 会被截成 `queu` 而误标合法值。
     expect(findUnbackedDispatchClaim('wake_kind: queued) 闭集值+右括号')).toBeNull();
     expect(findUnbackedDispatchClaim('wake_kind: queued_v2, 逗号后值完整')).toMatchObject({
       kind: 'wake-kind',
@@ -193,8 +184,6 @@ describe('unbacked dispatch claim detection', () => {
   });
 
   it('reads a sentence-ending dot as a claim, a member access as code', () => {
-    // `.` 只有后面还跟着标识符字符才算成员访问；句末/换行前的 `dispatched.`
-    // 是一条派发主张，不能漏检（2026-12-06 评审观察）。
     expect(findUnbackedDispatchClaim('两个任务已派给 research，wake_kind=dispatched.')).toMatchObject({
       kind: 'wake-kind',
       token: 'dispatched',
@@ -217,7 +206,6 @@ describe('unbacked dispatch claim detection', () => {
   });
 
   it('still flags a fabricated receipt written as a code block', () => {
-    // 围栏不豁免：真实的捾造回执恰恰以代码块形态出现（2026-11-28 本机会话实录）。
     expect(
       findUnbackedDispatchClaim(
         '三张单子已合并派给 dev1（引擎侧）：\n```\ntarget_session_id: 867cad72\nwake_kind: already-dispatched\nsteered=true\n```',
@@ -236,10 +224,8 @@ describe('claim reminder budget', () => {
   it('does not repeat the same claim when the turn generation advances', () => {
     const claim = { kind: 'id', token: 'fakeidfakeidfakeid34' };
     expect(consumeDispatchClaimReminder('lead-1', 5, claim)).toBe(true);
-    // 纠正会开启新一轮，轮次号前进；同一条假凭据不该再提醒一次。
     expect(consumeDispatchClaimReminder('lead-1', 6, claim)).toBe(false);
     expect(consumeDispatchClaimReminder('lead-1', 7, claim)).toBe(false);
-    // 换一条凭据仍然可以提醒。
     expect(
       consumeDispatchClaimReminder('lead-1', 8, { kind: 'id', token: 'otheridotheridother8' }),
     ).toBe(true);
@@ -249,18 +235,14 @@ describe('claim reminder budget', () => {
     expect(consumeDispatchClaimReminder('lead-1', 9)).toBe(true);
     expect(consumeDispatchClaimReminder('lead-1', 9)).toBe(false);
 
-    // 重建实例后轮次从 1 重来：旧实例的提醒额度不能压住新实例。
     expect(consumeDispatchClaimReminder('lead-1', 1)).toBe(true);
   });
 
   it('keeps claim-level silence across a session instance rebuild (correction loop)', () => {
     const claim = { kind: 'wake-kind', token: 'dispatched' };
     expect(consumeDispatchClaimReminder('lead-b', 5, claim)).toBe(true);
-    // 纠正开启新一轮、轮次回退（重建实例）都不复活同一条假凭据的额度：
-    // 只按轮次去重，纠正循环会在换实例后从头再来。
     expect(consumeDispatchClaimReminder('lead-b', 6, claim)).toBe(false);
     expect(consumeDispatchClaimReminder('lead-b', 1, claim)).toBe(false);
-    // 但新凭据的额度照常。
     expect(
       consumeDispatchClaimReminder('lead-b', 1, { kind: 'wake-kind', token: 'verified' }),
     ).toBe(true);

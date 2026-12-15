@@ -19,6 +19,7 @@ import type {
   MobileCodexRateLimitAccount,
   MobileCodexRateLimitsResult,
 } from '@cindy/maker-shared/device-link-contract';
+import { createDeviceAnswer, type DeviceAnswerBinding } from './agent/wave4/plugin43/deviceAnswer.js';
 import { RICH_ANSWER_CALL_CHANNEL } from '@cindy/maker-shared/rich-answer';
 import { matchScopedWindowForModel } from '@cindy/maker-shared/subscription-usage';
 import { CLAUDE_QUOTA_STATE_READ, type ClaudeQuotaClear } from '../../desktop/src/shared/claudeQuotaState.js';
@@ -49,6 +50,7 @@ import {
   finishRemoteGhostComposerList,
   prepareRemoteGhostComposerListRequest,
 } from '../../desktop/src/main/cindy-brain/ghostComposerIpcCore.js';
+import { readGhostComposerOrderHints } from '../../desktop/src/main/cindy-brain/ghostOrderMetadata.js';
 import { listDisabledGhostIdsForWorkdir } from '../../desktop/src/main/cindy-brain/ghostWorkdirPrefs.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, type DeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import type { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
@@ -167,6 +169,7 @@ export interface HostSubscriptionAccountsPorts {
 }
 
 export interface HostModelCatalogPorts {
+  assertReceivedShareNotRemoved(shareId: string): void;
   locations?(): Promise<{ status: 'complete' | 'degraded'; locations: ControlledModelLocation[] }>;
   retryShareDirectory?(agentDeviceId: string): Promise<{ receivedChangeSequence?: number }>;
   invoke?(deviceId: string, channel: string, args: unknown[], assertOwner: () => void): Promise<InvokeResultPayload>;
@@ -199,12 +202,6 @@ export interface HostDefaultClaudeSubscriptionUsageDeps {
   triggerRefresh(options: { manual?: boolean; activity?: boolean }): void;
 }
 
-/**
- * Production guard for default Claude subscription usage reads & refreshes on Node Host.
- * While Desktop holds the profile (`profileHold`), reads fail closed (`null`) if the Claude
- * login disconnected, switched account, or the cached snapshot lacks a matching fingerprint,
- * and defer `syncForCredentialChange()` until hold release.
- */
 export function createHostDefaultClaudeSubscriptionUsagePort(
   deps: HostDefaultClaudeSubscriptionUsageDeps,
 ) {
@@ -294,9 +291,7 @@ export interface HostUsageAndPluginsRegisterArgs {
   current(): boolean;
   assertCurrent(): void;
   refuseWhileHeld(): void;
-  /** Coexistence plan A: true while a desktop holds this profile. */
   isProfileHeld(): boolean;
-  /** Live controller authorization check (false once remote control is off or the controller is revoked). */
   isControllerAuthorized(controllerDeviceId: string): boolean;
   emitScoped(channel: string, payload: unknown): void;
   defaultCatalogLocations(): Promise<{ status: 'complete' | 'degraded'; locations: ControlledModelLocation[] }>;
@@ -313,6 +308,7 @@ export interface HostUsageAndPluginsRegisterArgs {
   modelFavorites?: HostModelFavoritesPorts;
   composerPlugins?: HostComposerPluginsPorts;
   pluginList?: HostPluginListPorts;
+  deviceAnswer?: DeviceAnswerBinding;
   answerPluginCall?(caller: string, sessionId: string, raw: unknown): Promise<unknown>;
   setRemoteSubscriptionUsageReaders(readers: {
     claude: ((providerId?: string, options?: { fresh?: boolean }) => Promise<unknown>) | null;
@@ -500,7 +496,7 @@ export async function readDefaultSubscriptionPoolView(
       ? preview && ref.kind === 'openai' ? codexPreview?.authSource === 'oauth' : !accountDisconnected && nativeBound
       : Boolean(account.linkedLogin || account.lastConfirmedIdentity || usage);
     let directory = '';
-    try { directory = accountDirectory(ref.kind, account.id); } catch { /* empty */ }
+    try { directory = accountDirectory(ref.kind, account.id); } catch { }
     const {
       lastConfirmedIdentity: _lci,
       reloginIdentity: _ri,
@@ -589,8 +585,6 @@ export async function readDefaultSubscriptionUsage(providerId?: string): Promise
     const pool = readPool(provider) ?? defaultPool();
     for (const account of pool.accounts) {
       const targetProviderId = accountProviderId(provider, account.id);
-      // Disconnecting the built-in provider affects only accounts still placed in that built-in provider;
-      // independent created providers stay visible and usable.
       if (pool.disconnected && targetProviderId === provider) continue;
       if (providerId && targetProviderId !== providerId) continue;
       if (account.id === 'default' && !isNativeProviderAuthBound(provider, { repair: false })) continue;
@@ -713,13 +707,6 @@ interface ProjectedPoolUsage {
   codexUsage?: ProviderGroupCodexUsageSnapshot | null;
 }
 
-/**
- * Read-only subscription-pool quota projection for `providerId` (built-in or created
- * `anthropic-sub-*` / `openai-sub-*`), returning Desktop's protocol shape
- * (`{ claudeUsage }` or `{ codexUsage: { appServerBuckets, webSnapshot, nativeAccountPool: true } }`).
- * Returns `undefined` if `providerId` is not a configured pool, or `null` if the pool is
- * off/has no cached member usage.
- */
 export async function readDefaultSubscriptionPoolUsage(
   providerId: string,
 ): Promise<ProjectedPoolUsage | null | undefined> {
@@ -840,13 +827,6 @@ async function readSingleAccountProjectedUsage(
   return codexUsage ? { codexUsage } : null;
 }
 
-/**
- * Native-session-scoped account usage for `{ subscriptionSessionId }` queries
- * (matching Desktop `readSubscriptionSessionUsage` in `subscription-accounts/runtime.ts:2267-2283`).
- * - Returns `undefined` when unbound (retains legacy reader on built-in provider; fails closed to
- *   `null` on created providers via `legacyQuota.ts`).
- * - Returns `null` when bound account was removed, disconnected, or unbound from native auth.
- */
 async function readDefaultSubscriptionSessionUsage(
   provider: SubscriptionProvider,
   nativeSessionId: string,
@@ -866,14 +846,6 @@ async function readDefaultSubscriptionSessionUsage(
   return readSingleAccountProjectedUsage(provider, binding.accountId);
 }
 
-/**
- * Legacy-controller pool quota routing (matching Desktop `readLegacySubscriptionPoolUsage` +
- * `provider-multi-subscription-accounts.md#L218-L230`).
- * - Unconfigured pool or single unpaused default account on built-in provider -> `undefined` (fall back to handler).
- * - Disconnected built-in pool -> `null` (never revive stale default snapshot).
- * - Created provider with pinned account -> that account's projected usage.
- * - Multi-account / non-default pool -> pool-available projected usage.
- */
 async function readDefaultLegacySubscriptionPoolUsage(
   provider: SubscriptionProvider,
   providerId?: string,
@@ -902,14 +874,6 @@ async function readDefaultLegacySubscriptionPoolUsage(
   return readDefaultSubscriptionPoolUsage(target);
 }
 
-/**
- * Registers PR D Device Link channels on the Node Host:
- * - Usage reads & Codex reset control plane (excluding model-pricing channels already in HOST_CONTRACT_CHANNELS)
- * - Subscription accounts & pool quota
- * - Controlled model catalog & model favorites
- * - Composer plugins (`ghosts:composer-list`), built-in plugin list (`maker:plugins:list`, excluding
- *   `maker:plugins:get-state` registered by Orca), and answer-component plugin calls (`maker:answer-plugin-call:v1`).
- */
 export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegisterArgs): { dispose(): void } {
   const { registry, current, assertCurrent, refuseWhileHeld, isProfileHeld, emitScoped } = args;
   const readRemoteSubscription = async <Result>(read: () => Promise<Result>): Promise<Result> => {
@@ -933,7 +897,6 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     readSubscriptionPoolUsage: readDefaultSubscriptionPoolUsage,
   });
 
-  // ── 1. Usage reads, Codex reset control plane, session route & API key presence ──
   registry.register(MAKER_INVOKE.USAGE_TODAY, async ([agentKind]) => usageService.readToday(agentKind));
 
   registry.register(MAKER_INVOKE.USAGE_ACCOUNT, async ([agentKind, providerId]) =>
@@ -989,7 +952,6 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     xai: (providerId, options) => usageService.readXaiSubscription(providerId, options),
   });
 
-  // ── 2. Subscription accounts & pool quota ──
   const subPorts = args.subscriptionAccounts;
   const offPluginEngineAccounts = onPluginEngineAccountsChanged((providerId, change) => {
     emitScoped(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId, ...(change ? { change } : {}) });
@@ -1095,9 +1057,6 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
           command.action === 'read' ? { taskId: command.taskId } : undefined,
         ));
       }
-      // Node Host does not yet dispatch Claude/Codex tasks through multi-account pools;
-      // reject pool-scheduling and login mutations truthfully instead of accepting paused,
-      // strategy, order, or placement changes that would not take effect on Host.
       throwIpcError(
         'UNSUPPORTED_CAPABILITY',
         'Subscription account pool changes are unavailable on Node Host',
@@ -1114,7 +1073,6 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     }
   });
 
-  // ── 3. Controlled model catalog & model favorites ──
   const catalogOwner = activeOwnerScopeKey();
   let controlledLocationsRead: {
     owner: string;
@@ -1122,6 +1080,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
   } | undefined;
 
   const readControlledCatalog = createControlledModelCatalogReader({
+    assertReceivedShareNotRemoved: args.modelCatalog ? shareId => args.modelCatalog!.assertReceivedShareNotRemoved(shareId) : null,
     assertCaller: () => {
       const caller = getDeviceLinkInvokeContext();
       if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId)) {
@@ -1186,18 +1145,15 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     return result;
   });
 
-  // ── 4. Composer plugins, built-in plugin list & answer-component plugin calls ──
   registry.register(GHOST_COMPOSER_LIST_CHANNEL, async ([workingDir, options]) => {
     assertCurrent();
     const request = prepareRemoteGhostComposerListRequest(workingDir, options);
     const ghosts = args.composerPlugins ? await args.composerPlugins.listAvailableGhosts() : [];
     assertCurrent();
     const disabledIds = args.composerPlugins?.disabledIds ?? listDisabledGhostIdsForWorkdir;
-    return finishRemoteGhostComposerList(ghosts, request, disabledIds);
+    return finishRemoteGhostComposerList(ghosts, request, disabledIds, readGhostComposerOrderHints(ghosts));
   });
 
-  // Note: `maker:plugins:get-state` is already registered by `apps/host/src/agent/orca.ts`.
-  // Register only `maker:plugins:list` here to avoid double-registration.
   registerPluginListHandler(
     {
       handle: (channel, handler) => {
@@ -1220,26 +1176,12 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     },
   );
 
-  if (args.answerPluginCall) {
-    const answerPluginCall = args.answerPluginCall;
-    registry.register(RICH_ANSWER_CALL_CHANNEL, async ([sessionId, raw]) => {
-      refuseWhileHeld();
-      assertCurrent();
-      const source = getDeviceLinkInvokeContext();
-      if (!source || source.sharedTask || isScopedPeer(source.controllerDeviceId)) {
-        throwIpcError('PRECONDITION_FAILED', 'ANSWER_CALL_OWNER_ONLY');
-      }
-      if (typeof sessionId !== 'string') {
-        throwIpcError('INVALID_PARAMS', 'ANSWER_CALL_INVALID_REQUEST');
-      }
-      const result = await answerPluginCall(`device:${source.controllerDeviceId}`, sessionId, raw);
-      assertCurrent();
-      return result;
-    });
-  }
+  const answer = args.deviceAnswer !== undefined || args.answerPluginCall ? createDeviceAnswer(args) : null;
+  if (answer) registry.register(RICH_ANSWER_CALL_CHANNEL, answer.invoke);
 
   return {
     dispose() {
+      answer?.dispose();
       offClaudeSessionRoute();
       offPluginEngineAccounts();
       args.setRemoteSubscriptionPoolQuotaReader?.(null);

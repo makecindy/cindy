@@ -1,20 +1,8 @@
-/**
- * PtyManager 单测 —— 用 fake PtySpawnFn + fake WebContents 完全替代 node-pty / Electron。
- *
- * 覆盖：
- *   1. create 生命周期：spawn 调用 + emitData 转发 + emitExit 转发 + 保留 exitState
- *   2. write 微任务批处理：连续多次 write → 一次 pty.write
- *   3. resize：合法值转发 + 非法值忽略 + cols/rows 同值短路
- *   4. dispose：未 exit 时 kill + 解订阅 + 移出 Map；已 exit 时只清理状态
- *   5. restart：必须先 exit；新 PTY 接管同 id
- *   6. owner destroyed：自动 dispose 该 owner 全部 session
- *   7. exit 后再 write 静默忽略
- *
- * 也覆盖 shellResolver 的真集成（不 mock）：要求 process.env.SHELL 兜底链能跑通。
- */
-
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IPty } from 'node-pty';
 import type { WebContents } from 'electron';
@@ -26,7 +14,7 @@ import * as appSessionState from '../../appSessionState';
 import { createTerminalToolExecutor } from '../terminalToolAccess';
 import type { InstalledGhost } from '../../../shared/ghost';
 
-// ---------- Fake IPty ----------
+const execFileAsync = promisify(execFile);
 
 interface FakePty extends IPty {
   __triggerData: (chunk: string) => void;
@@ -100,8 +88,6 @@ function makeFakePty(spawnArgs: { command: string; args: string[]; cols?: number
   return fake;
 }
 
-// ---------- Fake WebContents ----------
-
 interface FakeWC {
   isDestroyed: () => boolean;
   once: (event: string, cb: () => void) => void;
@@ -124,8 +110,6 @@ function makeFakeWebContents(): FakeWC {
   };
   return wc;
 }
-
-// ---------- Test setup ----------
 
 let lastSpawn: FakePty | null = null;
 let allSpawns: FakePty[] = [];
@@ -167,7 +151,6 @@ beforeEach(() => {
   allSpawns = [];
   dataPayloads = [];
   exitPayloads = [];
-  // 确保 shell auto-detect 在 *nix 上能拿到 zsh / bash / sh 之一（CI 环境）
   if (!process.env.SHELL) process.env.SHELL = '/bin/sh';
 });
 
@@ -212,7 +195,7 @@ describe('PtyManager.create', () => {
 
     expect(exitPayloads).toHaveLength(1);
     expect(exitPayloads[0].payload).toEqual({ id: 't1', exit: { code: 42, signal: null } });
-    expect(mgr.has('t1')).toBe(true); // 仍在 Map 里，等 dispose
+    expect(mgr.has('t1')).toBe(true);
   });
 
   it('同 id 第二次 create(运行中)是幂等的,返回现有 metadata 不重 spawn', () => {
@@ -221,9 +204,8 @@ describe('PtyManager.create', () => {
     const first = mgr.create({ id: 't1', cwd: '/tmp', cols: 80, rows: 24, owner });
     expect(allSpawns).toHaveLength(1);
 
-    // 模拟 session 切换后重新 mount:同 id 再 create,**不应** spawn 第二次
     const second = mgr.create({ id: 't1', cwd: '/elsewhere', cols: 120, rows: 40, owner });
-    expect(allSpawns).toHaveLength(1); // 没有新 spawn
+    expect(allSpawns).toHaveLength(1);
     expect(second.pid).toBe(first.pid);
     expect(second.shellId).toBe(first.shellId);
   });
@@ -235,7 +217,6 @@ describe('PtyManager.create', () => {
     mgr.create({ id: 't1', cwd: '/tmp', owner: ownerOld });
     mgr.create({ id: 't1', cwd: '/tmp', owner: ownerNew });
 
-    // 触发 onData → emit 应推到 ownerNew 而不是 ownerOld
     lastSpawn!.__triggerData('hello');
     expect(dataPayloads).toHaveLength(1);
     expect(dataPayloads[0].target).toBe(ownerNew);
@@ -250,21 +231,13 @@ describe('PtyManager.create', () => {
   });
 });
 
-// 生产入口与价值：复用界面 PTY 的 create/read/list/stop，允许断开后凭游标续读。
-// 需求 22 要求宿主托管命令与作业；旧覆盖只有窗口推送，未覆盖续读、内存上限或无窗口 owner。
-// 最小失败输入：两次读取同一游标、缓冲溢出、replace 环境及停止后写入；tier: unit，注入 fake PTY。
 describe('PtyManager host process lifecycle', () => {
-  // Unused-capability cleanup must not allocate the singleton or subscribe to
-  // account changes. Minimal input: cache miss during cleanup; unit, no PTY.
   it('does not create a Desktop terminal service just to clean an unused plugin', () => {
     const subscribe = vi.spyOn(appSessionState, 'onAppSessionInvalidated');
     expect(getDesktopHostTerminalService(false)).toBeUndefined();
     expect(subscribe).not.toHaveBeenCalled();
   });
 
-  // Performance contract for #9825: ordinary UI terminals must keep their old
-  // push-only path. The existing managed-job tests do not cover an unused reader.
-  // Minimal input: one UI PTY emitting a 32 KiB frame; unit, injected fake PTY.
   it('does not retain or measure UI output when no managed reader was requested', () => {
     const mgr = makeManager();
     const owner = makeFakeWebContents() as unknown as WebContents;
@@ -355,11 +328,8 @@ describe('PtyManager host process lifecycle', () => {
   });
 });
 
-// 需求 22 的作用域与断开恢复不能仅由 UI 推送测试覆盖；同一生产服务、fake PTY、unit。
 describe('HostTerminalService caller ownership', () => {
-  // start() realpaths the cwd. A literal POSIX tmp path resolves to <drive>:\tmp on Windows, which
-  // exists only when an earlier test in the same shard happened to create it; use a real directory.
-  const terminalCwd = realpathSync(tmpdir());
+  const terminalCwd = realpathSync.native(tmpdir());
   function scope(key: string, current: () => boolean = () => true): HostTerminalScope {
     return { key, revision: 'r1', pluginId: key, defaultCwd: terminalCwd, environment: { PATH: '/usr/bin' },
       assertCurrent: () => { if (!current()) throw new Error('TERMINAL_SCOPE_CHANGED'); } };
@@ -370,9 +340,6 @@ describe('HostTerminalService caller ownership', () => {
       lastSpawn = fake; allSpawns.push(fake); return fake;
     } });
   }
-  // Performance contract: HostTerminalService is new in this PR; UI create is
-  // covered separately. Unit fake PTYs expose admission, settlement and cleanup
-  // without starting processes. Previous ownership cases never reached capacity.
   it('rejects the eleventh concurrent start with capacity details and releases a slot only on exit', async () => {
     const host = service(), a = scope('quota');
     const results = await Promise.allSettled(Array.from({ length: 11 }, () => host.start(a, {})));
@@ -546,9 +513,7 @@ describe('PtyManager.write batching', () => {
     mgr.write('t1', 'a');
     mgr.write('t1', 'b');
     mgr.write('t1', 'c');
-    // microtask 还没 flush
     expect(lastSpawn!.__writes).toEqual([]);
-    // 让 microtask 跑
     await Promise.resolve();
     expect(lastSpawn!.__writes).toEqual(['abc']);
   });
@@ -569,7 +534,6 @@ describe('PtyManager.write batching', () => {
     const mgr = makeManager();
     mgr.write('nope', 'data');
     await Promise.resolve();
-    // 没有任何 spawn 被调用
     expect(allSpawns).toHaveLength(0);
   });
 
@@ -633,14 +597,48 @@ describe('PtyManager.dispose', () => {
     expect(mgr.has('t1')).toBe(false);
   });
 
-  it('已 exit 时不再 kill', () => {
-    const mgr = makeManager();
+  it('已 exit 时不再 kill (POSIX)', () => {
+    const mgr = makeManager({ platform: 'darwin' });
     const owner = makeFakeWebContents() as unknown as WebContents;
     mgr.create({ id: 't1', cwd: '/tmp', owner });
     lastSpawn!.__triggerExit({ exitCode: 0 });
     mgr.dispose('t1');
     expect(lastSpawn!.__killed).toBe(false);
     expect(mgr.has('t1')).toBe(false);
+  });
+
+  it.each(['stop', 'dispose'] as const)('Windows %s before readiness runs kill before releasing the input pipe', action => {
+    const events: string[] = [];
+    const inDestroy = vi.fn(() => { events.push('input destroyed'); });
+    const outDestroy = vi.fn();
+    const workerDispose = vi.fn();
+    const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+      _isReady: false,
+      _deferreds: [] as Array<{ run: () => void }>,
+      _agent: {
+        _useConpty: true,
+        _useConptyDll: true,
+        inSocket: { destroy: inDestroy },
+        outSocket: { destroy: outDestroy },
+        _conoutSocketWorker: { dispose: workerDispose },
+      },
+    });
+    vi.mocked(pty.kill).mockImplementation(() => {
+      const run = () => { events.push('native kill'); };
+      if (pty._isReady) run();
+      else pty._deferreds.push({ run });
+    });
+    const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData: vi.fn(), emitExit: vi.fn() } });
+    manager.create({ id: 'early', owner: makeFakeWebContents(), cwd: tmpdir() });
+    expect(pty._isReady).toBe(false);
+    manager[action]('early');
+    expect(pty._deferreds).toHaveLength(0);
+    pty.__triggerExit({ exitCode: 1 });
+    manager.dispose('early');
+    expect(events).toEqual(['native kill', 'input destroyed']);
+    expect(pty.kill).toHaveBeenCalledExactlyOnceWith();
+    expect(outDestroy).toHaveBeenCalledTimes(1);
+    expect(workerDispose).toHaveBeenCalledTimes(1);
   });
 
   it('未知 id dispose 是 no-op', () => {
@@ -661,7 +659,7 @@ describe('PtyManager.restart', () => {
 
     expect(allSpawns).toHaveLength(2);
     expect(lastSpawn).not.toBe(oldPty);
-    expect(lastSpawn!.cols).toBe(100); // 沿用旧 cols/rows
+    expect(lastSpawn!.cols).toBe(100);
     expect(lastSpawn!.rows).toBe(30);
     expect(result.pid).toBe(12345);
     expect(mgr.has('t1')).toBe(true);
@@ -683,8 +681,6 @@ describe('PtyManager.restart', () => {
 });
 
 describe('PtyManager.spawn env scrubbing', () => {
-  // 跟 ENV_KEYS_TO_STRIP 名单同步,任何一项被遗漏都意味着 shell startup script 可能
-  // 误以为是 iTerm / VSCode terminal 走错代码路径,导致 OSC 序列乱码渲染。
   const STRIPPED_KEYS = [
     'TERMINFO',
     'TERMINFO_DIRS',
@@ -709,9 +705,8 @@ describe('PtyManager.spawn env scrubbing', () => {
   ];
 
   it('父进程的 terminal app / shell integration 标记必须被剥掉', () => {
-    // 模拟从 iTerm/Code dev 启动 Electron 时继承的脏 env
     for (const k of STRIPPED_KEYS) process.env[k] = `mock-${k}`;
-    process.env.PATH = '/usr/bin:/bin';
+    vi.stubEnv('PATH', '/usr/bin:/bin');
 
     const mgr = makeManager();
     const owner = makeFakeWebContents() as unknown as WebContents;
@@ -723,7 +718,7 @@ describe('PtyManager.spawn env scrubbing', () => {
   });
 
   it('TERM 一定被设为 xterm-256color(覆盖父进程旧值)', () => {
-    process.env.TERM = 'screen-256color'; // 模拟父 terminal 是 screen
+    process.env.TERM = 'screen-256color';
     const mgr = makeManager();
     const owner = makeFakeWebContents() as unknown as WebContents;
     mgr.create({ id: 't1', cwd: '/tmp', owner });
@@ -731,7 +726,7 @@ describe('PtyManager.spawn env scrubbing', () => {
   });
 
   it('其它无关 env(PATH / HOME / 用户自定义)透传', () => {
-    process.env.PATH = '/usr/bin:/bin:/custom';
+    vi.stubEnv('PATH', '/usr/bin:/bin:/custom');
     process.env.HOME = '/Users/test';
     process.env.MY_CUSTOM_VAR = 'value';
     const mgr = makeManager();
@@ -743,18 +738,15 @@ describe('PtyManager.spawn env scrubbing', () => {
   });
 
   it('opts.env 可以塞回某个被剥的变量(显式覆盖)', () => {
-    process.env.TERM_PROGRAM = 'Apple_Terminal'; // 父进程注入
+    process.env.TERM_PROGRAM = 'Apple_Terminal';
     const mgr = makeManager();
     const owner = makeFakeWebContents() as unknown as WebContents;
     mgr.create({
       id: 't1',
       cwd: '/tmp',
       owner,
-      env: { TERM_PROGRAM: 'xdt-maker' }, // 调用方显式塞回
+      env: { TERM_PROGRAM: 'xdt-maker' },
     });
-    // ENV_KEYS_TO_STRIP 在 opts.env 之后执行 —— 所以即使 opts.env 显式塞回,
-    // 仍会被剥。这是有意设计:不让调用方意外引入 host 标记。
-    // 这条 case 验证"剥永远生效",不是"opts.env 能塞回"。
     expect(lastSpawn!.__spawnEnv.TERM_PROGRAM).toBeUndefined();
   });
 
@@ -871,6 +863,466 @@ describe('PtyManager.spawn env scrubbing', () => {
   });
 });
 
+describe('terminal resources after shell exit', () => {
+  it.each(['win32', 'darwin', 'linux'] as const)('enables useConptyDll only on win32 (%s)', platform => {
+    let capturedOptions: Record<string, unknown> | undefined;
+    const manager = new PtyManager({
+      platform,
+      spawn: (command, args, options) => {
+        capturedOptions = options as unknown as Record<string, unknown>;
+        return makeFakePty({ command, args, cols: options.cols, rows: options.rows });
+      },
+      sink: { emitData: vi.fn(), emitExit: vi.fn() },
+    });
+    const owner = makeFakeWebContents();
+    manager.create({ id: 'term', owner, cwd: tmpdir() });
+    expect(capturedOptions?.useConptyDll).toBe(platform === 'win32' ? true : undefined);
+  });
+
+  it.each([
+    ['win32', true],
+    ['win32', false],
+    ['darwin', true],
+    ['linux', false],
+  ] as const)('retains output and releases ConPTY resources once on %s (useConptyDll=%s)', (platform, useConptyDll) => {
+    const dispose = vi.fn();
+    const terminate = vi.fn(() => Promise.resolve(0));
+    const inDestroy = vi.fn();
+    const outDestroy = vi.fn();
+    const onReadyListeners = [() => {}];
+    const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+      _agent: {
+        _useConpty: true,
+        _useConptyDll: useConptyDll,
+        inSocket: { destroy: inDestroy },
+        outSocket: { destroy: outDestroy },
+        _conoutSocketWorker: {
+          dispose,
+          _onReady: { _listeners: onReadyListeners },
+          _worker: { terminate },
+        },
+      },
+    });
+    const manager = new PtyManager({ platform, spawn: () => pty, sink: { emitData: vi.fn(), emitExit: vi.fn() } });
+    const owner = makeFakeWebContents();
+    manager.create({ id: 'term', owner, cwd: tmpdir(), retainOutput: true });
+    pty.__triggerData('final output');
+    pty.__triggerExit({ exitCode: 0 });
+    expect(manager.read('term').chunks[0]?.data).toBe('final output');
+    const expectedCalls = platform === 'win32' ? 1 : 0;
+    expect(dispose).toHaveBeenCalledTimes(expectedCalls);
+    expect(terminate).toHaveBeenCalledTimes(expectedCalls);
+    expect(inDestroy).toHaveBeenCalledTimes(expectedCalls);
+    expect(outDestroy).toHaveBeenCalledTimes(expectedCalls);
+    expect(onReadyListeners).toHaveLength(platform === 'win32' ? 0 : 1);
+    pty.__triggerExit({ exitCode: 0 });
+    manager.dispose('term');
+    expect(dispose).toHaveBeenCalledTimes(expectedCalls);
+    expect(terminate).toHaveBeenCalledTimes(expectedCalls);
+    expect(inDestroy).toHaveBeenCalledTimes(expectedCalls);
+    expect(outDestroy).toHaveBeenCalledTimes(expectedCalls);
+    expect(pty.kill).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('kills and releases pre-ready Windows ConPTY on early dispose (useConptyDll=%s)', (useConptyDll) => {
+    const dispose = vi.fn();
+    const terminate = vi.fn(() => Promise.resolve(0));
+    const inDestroy = vi.fn();
+    const outDestroy = vi.fn();
+    const outOn = vi.fn();
+    const onReadyListeners = [() => {}];
+    const deferreds = [{ run: vi.fn() }];
+    const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+      _isReady: false,
+      _deferreds: deferreds,
+      _agent: {
+        _useConpty: true,
+        _useConptyDll: useConptyDll,
+        inSocket: { destroy: inDestroy },
+        outSocket: {
+          destroy: outDestroy,
+          listenerCount: () => 0,
+          on: outOn,
+          once: vi.fn(),
+        },
+        _conoutSocketWorker: {
+          dispose,
+          _onReady: { _listeners: onReadyListeners },
+          _worker: { terminate },
+        },
+      },
+    });
+    const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData: vi.fn(), emitExit: vi.fn() } });
+    const owner = makeFakeWebContents();
+    manager.create({ id: 'early', owner, cwd: tmpdir() });
+    manager.dispose('early');
+
+    expect(pty._isReady).toBe(true);
+    expect(deferreds).toHaveLength(0);
+    expect(pty.kill).toHaveBeenCalledExactlyOnceWith();
+    expect(outOn).toHaveBeenCalledWith('error', expect.any(Function));
+    expect(inDestroy).toHaveBeenCalledTimes(1);
+    expect(outDestroy).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(onReadyListeners).toHaveLength(0);
+
+    pty.__triggerExit({ exitCode: 1 });
+    expect(inDestroy).toHaveBeenCalledTimes(1);
+    expect(outDestroy).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('unblocks pre-ready stop and releases resources cleanly when ready_datapipe arrives', async () => {
+    const dispose = vi.fn();
+    const terminate = vi.fn(() => Promise.resolve(0));
+    const inDestroy = vi.fn();
+    let readyDatapipeHandler: (() => void) | undefined;
+    const outDestroy = vi.fn(() => {
+      pty.__triggerExit({ exitCode: 1 });
+    });
+    const deferreds = [{ run: vi.fn() }];
+    const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+      _isReady: false,
+      _deferreds: deferreds,
+      _agent: {
+        _useConpty: true,
+        _useConptyDll: true,
+        inSocket: { destroy: inDestroy },
+        outSocket: {
+          destroy: outDestroy,
+          listenerCount: () => 0,
+          on: vi.fn(),
+          once: vi.fn((event: string, listener: () => void) => {
+            if (event === 'ready_datapipe') readyDatapipeHandler = listener;
+          }),
+        },
+        _conoutSocketWorker: {
+          dispose,
+          _worker: { terminate },
+        },
+      },
+    });
+    const emitExit = vi.fn();
+    const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData: vi.fn(), emitExit } });
+    const owner = makeFakeWebContents();
+    manager.create({ id: 'pre-stop', owner, cwd: tmpdir() });
+
+    manager.stop('pre-stop');
+    expect(pty._isReady).toBe(true);
+    expect(deferreds).toHaveLength(0);
+    expect(pty.kill).toHaveBeenCalledExactlyOnceWith();
+    expect(outDestroy).not.toHaveBeenCalled();
+
+    readyDatapipeHandler?.();
+    await Promise.resolve();
+
+    expect(outDestroy).toHaveBeenCalledTimes(1);
+    expect(inDestroy).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(emitExit).toHaveBeenCalledTimes(1);
+
+    manager.dispose('pre-stop');
+    expect(outDestroy).toHaveBeenCalledTimes(1);
+    expect(inDestroy).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(pty.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases Windows ConPTY resources when dispose follows stop before exit fires', () => {
+    const dispose = vi.fn();
+    const terminate = vi.fn(() => Promise.resolve(0));
+    const inDestroy = vi.fn();
+    const outDestroy = vi.fn();
+    const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+      _isReady: true,
+      _agent: {
+        _useConpty: true,
+        _useConptyDll: true,
+        inSocket: { destroy: inDestroy },
+        outSocket: {
+          destroy: outDestroy,
+          listenerCount: () => 1,
+          on: vi.fn(),
+          once: vi.fn(),
+        },
+        _conoutSocketWorker: {
+          dispose,
+          _worker: { terminate },
+        },
+      },
+    });
+    const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData: vi.fn(), emitExit: vi.fn() } });
+    const owner = makeFakeWebContents();
+    manager.create({ id: 'stop-then-dispose', owner, cwd: tmpdir() });
+
+    manager.stop('stop-then-dispose');
+    expect(pty.kill).toHaveBeenCalledTimes(1);
+    expect(outDestroy).toHaveBeenCalledTimes(1);
+
+    manager.dispose('stop-then-dispose');
+    expect(pty.kill).toHaveBeenCalledTimes(1);
+    expect(outDestroy).toHaveBeenCalledTimes(1);
+    expect(inDestroy).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for native process exit before closing outSocket on Windows dispose', async () => {
+    const dispose = vi.fn();
+    const terminate = vi.fn(() => Promise.resolve(0));
+    const inDestroy = vi.fn();
+    const outOn = vi.fn();
+    let capturedExitCode: number | undefined;
+    const outDestroy = vi.fn(() => {
+      pty.__triggerExit({ exitCode: pty._agent.exitCode ?? 0 });
+    });
+    const agent = {
+      _useConpty: true,
+      _useConptyDll: true,
+      exitCode: undefined as number | undefined,
+      _$onProcessExit(code: number) {
+        this.exitCode = code;
+      },
+      inSocket: { destroy: inDestroy },
+      outSocket: {
+        destroy: outDestroy,
+        listenerCount: () => 1,
+        on: outOn,
+        once: vi.fn(),
+      },
+      _conoutSocketWorker: {
+        dispose,
+        _worker: { terminate, once: vi.fn() },
+      },
+    };
+    const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+      _isReady: true,
+      _agent: agent,
+    });
+    pty.onExit(({ exitCode }) => {
+      capturedExitCode = exitCode;
+    });
+    const emitExit = vi.fn();
+    const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData: vi.fn(), emitExit } });
+    const owner = makeFakeWebContents();
+    manager.create({ id: 'native-dispose', owner, cwd: tmpdir() });
+
+    expect(outOn).toHaveBeenCalledTimes(1);
+    expect(outOn).toHaveBeenCalledWith('error', expect.any(Function));
+
+    manager.dispose('native-dispose');
+    expect(pty.kill).toHaveBeenCalledTimes(1);
+    expect(outDestroy).not.toHaveBeenCalled();
+    expect(terminate).not.toHaveBeenCalled();
+
+    agent._$onProcessExit(1);
+    await Promise.resolve();
+
+    expect(outOn).toHaveBeenCalledTimes(1);
+    expect(outDestroy).toHaveBeenCalledTimes(1);
+    expect(inDestroy).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(capturedExitCode).toBe(1);
+    expect(emitExit).not.toHaveBeenCalled();
+  });
+
+  it('emits exit and releases resources if conout worker stops before ready_datapipe on pre-ready stop', async () => {
+    const dispose = vi.fn();
+    const terminate = vi.fn(() => Promise.resolve(0));
+    const inDestroy = vi.fn();
+    const outDestroy = vi.fn();
+    const onReadyListeners = [() => {}];
+    const workerListeners = new Map<string, () => void>();
+    const agent = {
+      _useConpty: true,
+      _useConptyDll: true,
+      exitCode: undefined as number | undefined,
+      _$onProcessExit(code: number) {
+        this.exitCode = code;
+      },
+      inSocket: { destroy: inDestroy },
+      outSocket: {
+        destroy: outDestroy,
+        listenerCount: () => 0,
+        on: vi.fn(),
+        once: vi.fn(),
+      },
+      _conoutSocketWorker: {
+        dispose,
+        _onReady: { _listeners: onReadyListeners },
+        _worker: {
+          terminate,
+          once: vi.fn((event: string, listener: () => void) => {
+            workerListeners.set(event, listener);
+          }),
+        },
+      },
+    };
+    const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+      _isReady: false,
+      _deferreds: [{ run: vi.fn() }],
+      _agent: agent,
+      emit(event: string, exitCode?: number) {
+        if (event === 'exit') pty.__triggerExit({ exitCode: exitCode ?? 1 });
+        return true;
+      },
+    });
+    const emitExit = vi.fn();
+    const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData: vi.fn(), emitExit } });
+    const owner = makeFakeWebContents();
+    manager.create({ id: 'worker-stop', owner, cwd: tmpdir() });
+
+    manager.stop('worker-stop');
+    workerListeners.get('error')?.();
+    expect(emitExit).not.toHaveBeenCalled();
+
+    agent._$onProcessExit(1);
+    await Promise.resolve();
+
+    expect(onReadyListeners).toHaveLength(0);
+    expect(inDestroy).toHaveBeenCalledTimes(1);
+    expect(outDestroy).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(emitExit).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to releasing resources and emitting exit when ready_datapipe never arrives after process exit', async () => {
+    vi.useFakeTimers();
+    try {
+      const dispose = vi.fn();
+      const terminate = vi.fn(() => Promise.resolve(0));
+      const inDestroy = vi.fn();
+      const outDestroy = vi.fn();
+      const agent = {
+        _useConpty: true,
+        _useConptyDll: true,
+        exitCode: undefined as number | undefined,
+        _$onProcessExit(code: number) {
+          this.exitCode = code;
+        },
+        inSocket: { destroy: inDestroy },
+        outSocket: {
+          destroy: outDestroy,
+          listenerCount: () => 0,
+          on: vi.fn(),
+          once: vi.fn(),
+        },
+        _conoutSocketWorker: {
+          dispose,
+          _worker: { terminate, once: vi.fn() },
+        },
+      };
+      const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+        _isReady: false,
+        _deferreds: [],
+        _agent: agent,
+        emit(event: string, exitCode?: number) {
+          if (event === 'exit') pty.__triggerExit({ exitCode: exitCode ?? 1 });
+          return true;
+        },
+      });
+      const emitExit = vi.fn();
+      const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData: vi.fn(), emitExit } });
+      const owner = makeFakeWebContents();
+      manager.create({ id: 'fallback-stop', owner, cwd: tmpdir() });
+
+      manager.stop('fallback-stop');
+      agent._$onProcessExit(1);
+      expect(emitExit).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(250);
+
+      expect(inDestroy).toHaveBeenCalledTimes(1);
+      expect(outDestroy).toHaveBeenCalledTimes(1);
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(terminate).toHaveBeenCalledTimes(1);
+      expect(emitExit).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('drains final output after natural ConPTY exit within a fixed deadline (continuous output: %s)', async (continuousOutput) => {
+    vi.useFakeTimers();
+    try {
+      const outSocket = {
+        destroyed: false,
+        destroy: vi.fn(() => { outSocket.destroyed = true; }),
+        listenerCount: (event: string) => event === 'close' ? 1 : 0,
+        on: vi.fn(),
+      };
+      const agent = {
+        _useConpty: true,
+        _useConptyDll: true,
+        exitCode: undefined as number | undefined,
+        _$onProcessExit(code: number) {
+          this.exitCode = code;
+        },
+        outSocket,
+      };
+      const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+        _agent: agent,
+        emit(event: string, exitCode?: number) {
+          if (event === 'exit') pty.__triggerExit({ exitCode: exitCode ?? 1 });
+          return true;
+        },
+      });
+      const emitData = vi.fn();
+      const emitExit = vi.fn();
+      const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData, emitExit } });
+      const owner = makeFakeWebContents();
+      manager.create({ id: 'drain', owner, cwd: tmpdir() });
+
+      agent._$onProcessExit(7);
+      const outputCount = continuousOutput ? 3 : 1;
+      for (let index = 0; index < outputCount; index++) {
+        await vi.advanceTimersByTimeAsync(750);
+        pty.__triggerData('final output');
+      }
+      await vi.advanceTimersByTimeAsync(continuousOutput ? 749 : 999);
+      expect(emitExit).not.toHaveBeenCalled();
+      expect(emitData).toHaveBeenCalledTimes(outputCount);
+      expect(emitData).toHaveBeenLastCalledWith(owner, { id: 'drain', chunk: 'final output' });
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outSocket.destroy).toHaveBeenCalledTimes(1);
+      expect(pty.kill).not.toHaveBeenCalled();
+      manager.stop('drain');
+      await Promise.resolve();
+      expect(emitExit).not.toHaveBeenCalled();
+
+      pty.__triggerExit({ exitCode: agent.exitCode! });
+      expect(emitExit).toHaveBeenCalledExactlyOnceWith(owner, { id: 'drain', exit: { code: 7, signal: null } });
+      expect(outSocket.destroy).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')('lets Node exit naturally after cmd closes, early stop, or dispose', async () => {
+    const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
+    for (const args of [[], ['--dispose'], ['--early-dispose'], ['--early-stop'], ['--ready-dispose']]) {
+      await execFileAsync(process.execPath, ['--import', 'tsx', fixture, ...args], {
+        encoding: 'utf8', timeout: 10_000, windowsHide: true,
+      });
+    }
+  }, 55_000);
+
+  it.skipIf(process.platform !== 'win32')('reports PowerShell exit with a same-console background child and lets the terminal restart', async () => {
+    const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
+    await execFileAsync(process.execPath, ['--import', 'tsx', fixture, '--background-child'], {
+      encoding: 'utf8', timeout: 20_000, windowsHide: true,
+    });
+  }, 22_000);
+});
+
 describe('PtyManager.disposeOwner (webContents destroyed)', () => {
   it('owner destroyed 时自动 dispose 该 owner 的全部 session', () => {
     const mgr = makeManager();
@@ -898,7 +1350,7 @@ describe('PtyManager.disposeOwner (webContents destroyed)', () => {
     const owner = makeFakeWebContents();
     mgr.create({ id: 't1', cwd: '/tmp', owner: owner as unknown as WebContents });
     const captured = lastSpawn!;
-    owner.__destroyed = true; // 模拟已经销毁但还没触发 'destroyed'
+    owner.__destroyed = true;
     captured.__triggerData('late data');
     expect(dataPayloads).toHaveLength(0);
   });
@@ -994,7 +1446,7 @@ describe('PtyManager fallback owner transfer (RSB 子窗口销毁不杀 PTY)', (
     sidebar.__triggerDestroyed();
     expect(pty.__killed).toBe(false);
 
-    fallback = null; // app 退出:主窗销毁时已无接管者
+    fallback = null;
     mainWin.__triggerDestroyed();
     expect(pty.__killed).toBe(true);
     expect(mgr.has('t1')).toBe(false);

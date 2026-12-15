@@ -17,8 +17,6 @@ describe('currentBuddyName', () => {
     expect(currentBuddyName('remote-mac::session-1', true, bots)).toBe('Muffin');
   });
 
-  // A remote copy can share the bare id with the local buddy's canonical chat.
-  // Borrowing the local name there would label the remote task with the wrong buddy.
   it('keeps the remote title when the session belongs to another computer', () => {
     expect(currentBuddyName('remote-mac::session-1', false, bots)).toBeNull();
     expect(currentBuddyName('session-1', false, bots)).toBeNull();
@@ -30,8 +28,6 @@ describe('currentBuddyName', () => {
   });
 });
 
-// P1-1 unit: receipts returning wake_kind='provisioning' represent newly created tasks
-// whose worktree is preparing in the background; the buddy task strip must mark them created.
 describe('collectBotStartedTasks', () => {
   it('marks wake_kind=provisioning receipts as created tasks', () => {
     const turn = [

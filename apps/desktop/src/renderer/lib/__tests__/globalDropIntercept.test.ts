@@ -1,7 +1,3 @@
-/**
- * 全窗拖入拦截契约测试(lib/globalDropIntercept.ts):
- * 扩展名路由判定(大小写 / 旧扩展名)+ drop 事件标记的读写语义。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -25,7 +21,6 @@ describe('classifyGlobalDropPath', () => {
   it('returns null for anything else', () => {
     expect(classifyGlobalDropPath('/tmp/readme.md')).toBeNull();
     expect(classifyGlobalDropPath('/tmp/dir')).toBeNull();
-    // 扩展名必须是后缀,不能只是路径中段出现
     expect(classifyGlobalDropPath('/tmp/a.cindy.txt')).toBeNull();
     expect(classifyGlobalDropPath('/tmp/a.cshare.bak')).toBeNull();
   });

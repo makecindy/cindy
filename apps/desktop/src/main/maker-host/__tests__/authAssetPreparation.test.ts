@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PreparationCache } from '../preparation-cache.js';
-import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -79,8 +79,36 @@ beforeEach(() => {
 });
 
 describe('asset preparation boundaries', () => {
-  // #14841: previous unit cases kept the fingerprint fixed during projection.
-  // A fresh home creates the real shared root on the first adapter call.
+  it('projects skills and instructions from each linked profile to its own private home', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-linked-codex-assets-'));
+    const { prepareCodexGlobalSkillsLinks } = await vi.importActual<typeof import('../codex-global-skills.js')>('../codex-global-skills.js');
+    state.codexLinks.mockImplementation((home, options) => prepareCodexGlobalSkillsLinks(home, { ...options, homeDir: root }));
+    const adapter = new DesktopCodexAuthAdapter();
+    try {
+      const profiles = ['work', 'personal'].map(id => {
+        const configDir = path.join(root, `.codex-${id}`);
+        const historyDir = path.join(root, 'private', id);
+        mkdirSync(path.join(configDir, 'skills', id), { recursive: true });
+        writeFileSync(path.join(configDir, 'skills', id, 'SKILL.md'), id);
+        writeFileSync(path.join(configDir, 'AGENTS.md'), `Use ${id} instructions.`);
+        return {
+          id, configDir, historyDir, defaultProfile: false, assertCurrent() {},
+          readState: async () => ({ authenticated: true }),
+        };
+      });
+      await Promise.all(profiles.map(async nativeSubscriptionAccount => {
+        const { id, configDir, historyDir } = nativeSubscriptionAccount;
+        expect(await adapter.getAuthEnv({ nativeSubscriptionAccount })).toEqual({ CODEX_HOME: configDir });
+        expect(readFileSync(path.join(historyDir, 'AGENTS.md'), 'utf8')).toBe(`Use ${id} instructions.`);
+        const { legacyCodexSkillsLink } = (await import('../codex-global-skills.js')).codexGlobalSkillsPaths(historyDir);
+        expect(readFileSync(path.join(legacyCodexSkillsLink, id, 'SKILL.md'), 'utf8')).toBe(id);
+        expect(state.bridge).toHaveBeenCalledWith(historyDir, expect.objectContaining({ sourceCodexHome: configDir }));
+      }));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('reuses preparation after checking the newly created shared root', async () => {
     const actual = await vi.importActual<typeof import('../shared-global-skills.js')>('../shared-global-skills.js');
     const homeDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-cache-'));
@@ -101,7 +129,6 @@ describe('asset preparation boundaries', () => {
     }
   });
 
-  // #14841, unit: two changing projection passes cannot establish a reusable result.
   it('retries full preparation when the roots keep changing during reconciliation', async () => {
     let revision = 0;
     state.links.mockImplementation(async () => {
@@ -115,8 +142,6 @@ describe('asset preparation boundaries', () => {
     expect(state.builtIns).toHaveBeenCalledTimes(2);
   });
 
-  // Unit regression: startup must not initialize unused Codex runtime assets.
-  // Existing coverage exercised launch preparation only, not the startup entry.
   it('reconciles existing login at startup without preparing runtime assets', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-lazy-assets-'));
     const home = path.join(root, 'codex-home');
@@ -140,7 +165,6 @@ describe('asset preparation boundaries', () => {
 
   it('rechecks plugin capability revocation and Skill projections at each launch', async () => {
     const skills = vi.fn(async () => true);
-    // Avoid constructor credential reconciliation; exercise the real preparation entry points.
     const adapter = Object.assign(Object.create(DesktopCodexAuthAdapter.prototype), {
       pendingAssetsPrep: new PreparationCache(0),
       runEnsureGlobalCodexSkills: skills,
@@ -155,8 +179,6 @@ describe('asset preparation boundaries', () => {
     await expect(adapter.ensureGlobalCodexAssets()).rejects.toThrow('unreadable');
   });
 
-  // Startup perf regression: Codex skills/rules prep and plugins bridge touch disjoint paths
-  // and must start concurrently while keeping skill-catalog failures higher priority. Unit tier.
   it('runs Codex skills and plugins preparation concurrently and prioritizes skill failures', async () => {
     let releaseSkills!: () => void;
     let releasePlugins!: () => void;
@@ -193,8 +215,6 @@ describe('asset preparation boundaries', () => {
   });
 
   it('does not reuse a completion across owner generations or an in-progress boundary', async () => {
-    // The preparation moved into sharedGlobalSkillsPreparationCore.ts (shared with the Host); count
-    // its runs through the shared-link step it always reaches, on the real adapter entry.
     const prepare = state.links.mockResolvedValue({ warnings: [], persistentWarnings: [] });
     const adapter = new DesktopClaudeAuthAdapter();
     await adapter.ensureSharedGlobalSkills();
@@ -209,9 +229,6 @@ describe('asset preparation boundaries', () => {
     expect(prepare).toHaveBeenCalledTimes(4);
   });
 
-  // Regression (idle CPU): the default sync opt-out and user-owned conflicting paths were
-  // returned as warnings, so the 30s completion cache never held and every agent env build
-  // re-ran the whole projection and re-logged the same lines. Unit tier, in-process fakes.
   it('caches past persistent projection warnings, reports them once, and reruns on input changes', async () => {
     const conflict = 'cannot link skill x from a to b: path exists and is not a managed symlink/junction';
     const persistent = [SHARED_GLOBAL_SKILL_SYNC_DISABLED_NOTICE, conflict];
@@ -226,14 +243,11 @@ describe('asset preparation boundaries', () => {
       { level: 'warn', scope: 'auth-adapters:asset-prep', warning: conflict },
     ]);
 
-    // A settings toggle or root listing change must not be hidden by the cache;
-    // the unchanged persistent set is not reported again.
     state.fingerprint = 'fp-2';
     await adapter.ensureSharedGlobalSkills();
     expect(state.links).toHaveBeenCalledTimes(2);
     expect(reported()).toHaveLength(2);
 
-    // A retryable failure still defeats the cache and is reported every run.
     state.fingerprint = 'fp-3';
     state.links.mockResolvedValue({ warnings: ['cannot link skill y: EACCES'], persistentWarnings: [] });
     await adapter.ensureSharedGlobalSkills();
@@ -245,8 +259,6 @@ describe('asset preparation boundaries', () => {
     ]);
   });
 
-  // Regression (idle CPU / log spam): keeping a newer installed built-in Skill bundle on an older
-  // build is stable state; returning it only as a transient warning defeated the 30s completion cache.
   it('caches past persistent built-in Skill bundle warnings and logs them once', async () => {
     const kept = 'kept built-in Skill bundle 237; this build only carries older bundle 228';
     state.builtIns.mockResolvedValue({
@@ -264,16 +276,12 @@ describe('asset preparation boundaries', () => {
     const reported = () => state.logs.filter((entry) => entry.scope === 'auth-adapters:asset-prep');
     expect(reported()).toEqual([{ level: 'warn', scope: 'auth-adapters:asset-prep', warning: kept }]);
 
-    // Even when a fingerprint change triggers a rerun, the unchanged persistent warning is not logged again.
     state.fingerprint = 'fp-2';
     await adapter.ensureSharedGlobalSkills();
     expect(state.builtIns).toHaveBeenCalledTimes(2);
     expect(reported()).toHaveLength(1);
   });
 
-  // Unit regression (maker:list-agent-skills Codex global-assets perf): palette listing
-  // caches Codex global skill-link projection while roots and managed skills are unchanged,
-  // and immediately re-projects when a managed skill or owner generation changes.
   it('caches Codex listing skill projection across unchanged reads and invalidates on managed skill or owner change', async () => {
     state.links.mockResolvedValue({ warnings: [], persistentWarnings: [] });
     state.managedSkills = [{ claudeCommandName: 'cindy:learn', path: '/skills/learn/SKILL.md' }];
@@ -287,7 +295,6 @@ describe('asset preparation boundaries', () => {
     expect(state.codexLinks).toHaveBeenCalledTimes(1);
     expect(state.bridge).not.toHaveBeenCalled();
 
-    // New managed skill -> immediate cache invalidation.
     state.managedSkills = [
       { claudeCommandName: 'cindy:learn', path: '/skills/learn/SKILL.md' },
       { claudeCommandName: 'cindy-plugin-a:demo', path: '/skills/demo/SKILL.md' },
@@ -295,7 +302,6 @@ describe('asset preparation boundaries', () => {
     await adapter.ensureGlobalCodexSkillsForListing();
     expect(state.codexLinks).toHaveBeenCalledTimes(2);
 
-    // Owner generation change -> immediate cache invalidation.
     state.owner.generation += 1;
     await adapter.ensureGlobalCodexSkillsForListing();
     expect(state.codexLinks).toHaveBeenCalledTimes(3);

@@ -1,8 +1,3 @@
-/**
- * settings-store 多实例语义测试:缓存按文件 mtime 失效——另一实例(此处用直接写盘
- * 模拟)改写共享 device-link-settings.json 后,本实例下一次 read 能看到新值;
- * 且本实例后续 write 以盘上最新内容为基线合并,不丢外部改动。
- */
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,7 +6,6 @@ import path from 'node:path';
 let userDataDir = '';
 
 vi.mock('electron', () => ({ app: { getPath: () => userDataDir } }));
-// Keep policy locking and settings I/O real, but scope all files to this fake owner.
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'settings-test-owner',
   isAppSessionBoundaryPending: () => false,
@@ -30,7 +24,6 @@ import {
 
 const FILE = 'device-link-settings.json';
 
-/** 模拟另一实例写盘:直接覆盖文件并强制 mtime 前进(规避文件系统 mtime 粒度)。 */
 function externalWrite(content: Record<string, unknown>, mtimeOffsetMs: number): void {
   const file = path.join(userDataDir, FILE);
   fs.writeFileSync(file, JSON.stringify(content), 'utf-8');
@@ -47,8 +40,6 @@ afterAll(() => {
 });
 
 describe('settings-store 多实例 mtime 失效', () => {
-  // Unit, real shared settings: the share hot path may defer external revocation for one
-  // minute, without a stat per call. Local writes and uncached readers remain immediate.
   it('bounds opted-in shared-control checks and observes local disable immediately', async () => {
     let at = 1_000_000;
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => at);
@@ -99,8 +90,6 @@ describe('settings-store 多实例 mtime 失效', () => {
     expect(readDeviceLinkSettings()).toMatchObject({ agentNetEnabled: true, agentNetOnlyEncrypted: true });
   });
 
-  // #10095 discussion_r4546229095：恢复中的记录需经过真实设置存储保留，否则重启后会接受已取消的确认。
-  // 原测试没有待确认记录的写盘/重载；最小输入为 restoring:true 的 pending。tier:unit，复用现有临时目录。
   it('保留远程切换恢复中的标记，写盘和外部重载都不丢失', async () => {
     const pending = { switchId: 'switch-recover', controllerId: 'controller', previous: false,
       deadlineAt: Date.now() + 60_000, pid: 123, restoring: true };
@@ -124,7 +113,6 @@ describe('settings-store 多实例 mtime 失效', () => {
     await writeDeviceLinkSetting('remoteControlEnabled', false);
     const file = path.join(userDataDir, FILE);
     const { mtime } = fs.statSync(file);
-    // 模拟另一实例在本进程 rename 与 stat 之间替换文件且 mtime 恰好相同
     fs.writeFileSync(
       file,
       JSON.stringify({ remoteControlEnabled: true, revokedControllers: ['dev-t'] }),
@@ -142,7 +130,6 @@ describe('settings-store 多实例 mtime 失效', () => {
   });
 
   it('updateDeviceLinkSetting:updater 基于盘上最新值合并,不覆盖外部实例刚写入的元素', async () => {
-    // 外部实例先撤销了 dev-first(模拟"调用方在锁外基于旧读预计算整数组"要防的场景)
     externalWrite({ remoteControlEnabled: true, revokedControllers: ['dev-first'] }, 6_000);
     const result = await updateDeviceLinkSetting('revokedControllers', (latest) =>
       latest.includes('dev-second') ? latest : [...latest, 'dev-second'],
@@ -154,7 +141,7 @@ describe('settings-store 多实例 mtime 失效', () => {
   it('陈旧写锁(持有者崩溃遗留)被回收,写入正常完成且锁文件被清理', async () => {
     const lock = path.join(userDataDir, `${FILE}.lock`);
     fs.writeFileSync(lock, '99999', 'utf-8');
-    const old = new Date(Date.now() - 30_000); // 远超 10s 陈旧阈值
+    const old = new Date(Date.now() - 30_000);
     fs.utimesSync(lock, old, old);
     await writeDeviceLinkSetting('remoteControlEnabled', true);
     expect(readDeviceLinkSettings().remoteControlEnabled).toBe(true);
@@ -163,7 +150,6 @@ describe('settings-store 多实例 mtime 失效', () => {
 
   it('新鲜外部锁占用时异步等待,越过陈旧阈值后回收并完成写入(不做无锁写)', async () => {
     const lock = path.join(userDataDir, `${FILE}.lock`);
-    // mtime 已接近陈旧阈值:等待 ~剩余时间后被回收,写入在锁内完成
     fs.writeFileSync(lock, '99999', 'utf-8');
     const nearStale = new Date(Date.now() - 9_900);
     fs.utimesSync(lock, nearStale, nearStale);
@@ -179,18 +165,10 @@ describe('settings-store 多实例 mtime 失效', () => {
   });
 });
 
-/**
- * The process-wide default for unreadable settings files (override-settings-file.ts): the desktop
- * never sets it and deletes an unreadable file as before; the Host sets it at boot, and then the
- * file stays, reads as the defaults (everything off) and refuses writes until it changes.
- */
 describe('an unreadable device-link-settings.json', () => {
   const malformed = '{"remoteControlEnabled":true,"revokedControllers":["dev-revoked"],';
   const file = () => path.join(userDataDir, FILE);
 
-  // Windows regression: the store treated UNKNOWN on open as corrupt JSON.
-  // Existing tests only cover malformed bytes. Inject a filesystem error for the real settings
-  // file and check fail-closed reads, write refusal, and recovery with the original revocations (unit).
   it.each(['statSync', 'readFileSync'] as const)(
     'preserves settings when %s fails and reloads after access recovers', async (operation) => {
       const settings = { remoteControlEnabled: true, revokedControllers: ['dev-revoked'] };

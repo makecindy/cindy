@@ -1,14 +1,13 @@
-// #8356 r4436061999. Execute the production WebView document in a VM and observe
-// page dimensions. Existing route/source tests never run the reader script.
-// Unit tier: injected PDF engine, no native WebView/network/canvas startup.
 import { createContext, runInContext } from "node:vm";
 import { expect, it, vi } from "vitest";
 import { buildPdfWebViewHtml } from "@/session/pdfWebViewHtml";
 
-vi.mock("@/session/documentPreviewAssets.generated", () => ({
-  MOBILE_PDF_JS: "",
-  MOBILE_PDF_CSS: "",
-  MOBILE_PDF_BINARY_ASSETS: {},
+vi.mock("@/session/webviewRuntimeAssets", () => ({
+  getCachedPdfRuntime: () => ({
+    js: "",
+    css: "",
+    binaryAssets: {},
+  }),
 }));
 
 it.each([
@@ -83,8 +82,6 @@ it.each([
   },
 );
 
-// 手机去掉缩放按钮后,缩放只靠阅读器自己的手势:松手后按新倍率重新排版(而非 WebView
-// 把已画好的 canvas 拉大发糊),双击在适应与放大之间切换。
 it("zooms by pinch and double tap, re-laying out pages at the new scale", async () => {
   const elements: Array<{ style: Record<string, string>; dataset: Record<string, unknown>; replaceChildren: () => void; getBoundingClientRect: () => DOMRect }> = [];
   const listeners = new Map<string, (event: unknown) => void>();
@@ -139,21 +136,19 @@ it("zooms by pinch and double tap, re-laying out pages at the new scale", async 
   touch("touchstart", [[150, 200], [250, 200]]);
   touch("touchmove", [[100, 200], [300, 200]]);
   expect(pagesStyle.transform).toBe("translate(0px,0px) scale(2)");
-  expect(height()).toBe(fit); // 捏合中只做预览缩放,不重排。
+  expect(height()).toBe(fit);
   touch("touchend", [[100, 200]]);
   expect(pagesStyle.transform).toBe("");
   expect(height()).toBeCloseTo(fit * 2);
-  expect(scrollBy).toHaveBeenCalled(); // 手指下的内容留在原处。
+  expect(scrollBy).toHaveBeenCalled();
 
-  // 双指边捏合边平移:预览跟着两指中点走,松手后以最后的中点为锚点补滚动。
   scrollBy.mockClear();
   touch("touchstart", [[150, 200], [250, 200]]);
   touch("touchmove", [[150, 260], [250, 260]]);
   expect(pagesStyle.transform).toBe("translate(0px,60px) scale(1)");
   touch("touchend", [[150, 260]]);
-  expect(scrollBy).toHaveBeenCalledWith(-0, -60); // 倍率没变:不重排,只按两指移动的距离补滚动。
+  expect(scrollBy).toHaveBeenCalledWith(-0, -60);
 
-  // 双击回到适应,再双击放大。
   for (let i = 0; i < 2; i++) {
     touch("touchstart", [[200, 300]]);
     touch("touchend", []);
@@ -164,4 +159,260 @@ it("zooms by pinch and double tap, re-laying out pages at the new scale", async 
     touch("touchend", []);
   }
   expect(height()).toBeCloseTo(fit * 2.5);
+});
+
+it("polyfills ReadableStream async iteration for WebKit when missing without clobbering existing support", async () => {
+  const released: string[] = [];
+  const cancelled: string[] = [];
+
+  class FakeReadableStream<T> {
+    constructor(
+      private readonly id: string,
+      private readonly chunks: T[],
+    ) {}
+
+    getReader() {
+      let index = 0;
+      return {
+        read: async () =>
+          index < this.chunks.length
+            ? { done: false, value: this.chunks[index++] }
+            : { done: true, value: undefined },
+        cancel: async () => {
+          cancelled.push(this.id);
+        },
+        releaseLock: () => {
+          released.push(this.id);
+        },
+      };
+    }
+  }
+
+  const context = createContext({
+    Symbol,
+    ReadableStream: FakeReadableStream,
+    innerWidth: 390,
+    innerHeight: 640,
+    atob: () => "",
+    window: {
+      document: {
+        createElement: () => ({ style: {}, dataset: {}, replaceChildren: () => {} }),
+      },
+    },
+    document: { getElementById: () => ({ append: () => {} }) },
+    addEventListener: () => {},
+    IntersectionObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    pdfjsLib: {
+      getDocument: () => ({
+        promise: Promise.resolve({
+          numPages: 0,
+          getPage: async () => ({ getViewport: () => ({ width: 612, height: 792 }) }),
+        }),
+      }),
+    },
+  });
+
+  const html = buildPdfWebViewHtml("", { surface: "#fff", textPrimary: "#000" });
+  runInContext(
+    html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>")),
+    context,
+  );
+
+  const fullStream = new FakeReadableStream("full", ["alpha", "beta"]);
+  const valuesDescriptor = Object.getOwnPropertyDescriptor(
+    FakeReadableStream.prototype,
+    "values",
+  );
+  const asyncIterDescriptor = Object.getOwnPropertyDescriptor(
+    FakeReadableStream.prototype,
+    Symbol.asyncIterator,
+  );
+  expect(valuesDescriptor?.enumerable).toBe(false);
+  expect(asyncIterDescriptor?.enumerable).toBe(false);
+  const collected: string[] = [];
+  for await (const item of fullStream as unknown as AsyncIterable<string>) {
+    collected.push(item);
+  }
+  expect(collected).toEqual(["alpha", "beta"]);
+  expect(released).toEqual(["full"]);
+  expect(cancelled).toEqual([]);
+
+  const earlyBreakStream = new FakeReadableStream("early", ["one", "two", "three"]);
+  const partial: string[] = [];
+  for await (const item of earlyBreakStream as unknown as AsyncIterable<string>) {
+    partial.push(item);
+    break;
+  }
+  expect(partial).toEqual(["one"]);
+  expect(cancelled).toEqual(["early"]);
+  expect(released).toEqual(["full", "early"]);
+
+  const existingIterator = vi.fn();
+  class NativeReadableStream {}
+  Object.defineProperty(NativeReadableStream.prototype, Symbol.asyncIterator, {
+    value: existingIterator,
+    configurable: true,
+    writable: true,
+  });
+  const nativeContext = createContext({
+    Symbol,
+    ReadableStream: NativeReadableStream,
+    innerWidth: 390,
+    innerHeight: 640,
+    atob: () => "",
+    window: {
+      document: {
+        createElement: () => ({ style: {}, dataset: {}, replaceChildren: () => {} }),
+      },
+    },
+    document: { getElementById: () => ({ append: () => {} }) },
+    addEventListener: () => {},
+    IntersectionObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    pdfjsLib: {
+      getDocument: () => ({
+        promise: Promise.resolve({
+          numPages: 0,
+          getPage: async () => ({ getViewport: () => ({ width: 612, height: 792 }) }),
+        }),
+      }),
+    },
+  });
+  runInContext(
+    html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>")),
+    nativeContext,
+  );
+  expect(
+    Reflect.get(NativeReadableStream.prototype, Symbol.asyncIterator),
+  ).toBe(existingIterator);
+});
+
+type PreviewStatus = { type: string; page: number; pages: number; zoom: number };
+
+async function loadPdfRectFixture(heights: readonly number[]) {
+  const tops: number[] = [];
+  const bottoms: number[] = [];
+  let top = 12;
+  for (const height of heights) {
+    tops.push(top);
+    bottoms.push(top + height);
+    top += height + 12;
+  }
+  let offset = 0;
+  let reads = 0;
+  let index = 0;
+  const events: PreviewStatus[] = [];
+  const frames: FrameRequestCallback[] = [];
+  const listeners = new Map<string, (event: unknown) => void>();
+  let signalReady!: () => void;
+  const ready = new Promise<void>((resolve) => { signalReady = resolve; });
+  const context = createContext({
+    innerWidth: 390,
+    innerHeight: 640,
+    scrollX: 0,
+    scrollY: 0,
+    atob: () => "",
+    document: { getElementById: () => ({ append() {}, style: {} }) },
+    requestAnimationFrame: (callback: FrameRequestCallback) => frames.push(callback),
+    addEventListener: (name: string, callback: (event: unknown) => void) => listeners.set(name, callback),
+    IntersectionObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    pdfjsLib: {
+      getDocument: () => ({
+        promise: Promise.resolve({
+          numPages: heights.length,
+          getPage: async () => ({ getViewport: () => ({ width: 612, height: 792 }) }),
+        }),
+      }),
+    },
+    window: {
+      document: {
+        createElement: () => {
+          const i = index++;
+          return {
+            style: {},
+            dataset: {},
+            replaceChildren() {},
+            scrollIntoView() {},
+            getBoundingClientRect() {
+              reads++;
+              return { left: 12, top: tops[i]! - offset, width: 366, height: heights[i]!, bottom: bottoms[i]! - offset };
+            },
+          };
+        },
+      },
+      ReactNativeWebView: {
+        postMessage(raw: string) {
+          events.push(JSON.parse(raw));
+          signalReady();
+        },
+      },
+    },
+  });
+  const html = buildPdfWebViewHtml("", { surface: "#fff", textPrimary: "#000" });
+  runInContext(html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>")), context);
+  await ready;
+  return {
+    bottoms,
+    scroll(nextOffset: number) {
+      offset = nextOffset;
+      reads = 0;
+      const before = events.length;
+      listeners.get("scroll")!(null);
+      for (const frame of frames.splice(0)) frame(0);
+      return { page: events.at(-1)?.page, count: events.length - before, reads };
+    },
+    pinch(nextOffset: number, y: number) {
+      offset = nextOffset;
+      reads = 0;
+      listeners.get("touchstart")!({
+        touches: [{ clientX: 150, clientY: y }, { clientX: 250, clientY: y }],
+        preventDefault() {},
+      });
+      const page = runInContext("pinch.anchor?.entry.number", context);
+      listeners.get("touchcancel")!(null);
+      return { page, reads };
+    },
+  };
+}
+
+it("keeps page labels and pinch anchors at their own exact viewport boundaries", async () => {
+  const pdf = await loadPdfRectFixture([70, 84, 110, 90]);
+  const endOfSecond = pdf.bottoms[1]!;
+  expect(pdf.scroll(endOfSecond - 24.5)).toMatchObject({ page: 2, count: 1 });
+  expect(pdf.scroll(endOfSecond - 24)).toMatchObject({ page: 3, count: 1 });
+  expect(pdf.scroll(endOfSecond - 23.5)).toMatchObject({ page: 3, count: 0 });
+
+  expect(pdf.pinch(endOfSecond - 200, 200).page).toBe(2);
+  expect(pdf.pinch(endOfSecond - 199.5, 200).page).toBe(3);
+  expect(pdf.pinch(pdf.bottoms[3]! + 70, 200).page).toBe(4);
+  expect(pdf.scroll(pdf.bottoms[3]! + 70)).toMatchObject({ page: 3, count: 0 });
+});
+
+it("reads only nearby or logarithmically many page rectangles while scrolling or pinching a long PDF", async () => {
+  const total = 1_200;
+  const pdf = await loadPdfRectFixture(Array.from({ length: total }, (_, i) => 120 + (i % 19) * 11));
+  expect(pdf.scroll(0)).toEqual({ page: 1, count: 0, reads: 1 });
+  const deepOffset = pdf.bottoms[971]! - 70;
+  const deepJump = pdf.scroll(deepOffset);
+  expect(deepJump).toMatchObject({ page: 972, count: 1 });
+  expect(deepJump.reads).toBeLessThanOrEqual(16);
+  expect(pdf.scroll(deepOffset + 10)).toEqual({ page: 972, count: 0, reads: 2 });
+  expect(pdf.scroll(pdf.bottoms[971]! - 24)).toEqual({ page: 973, count: 1, reads: 2 });
+  expect(pdf.scroll(deepOffset)).toEqual({ page: 972, count: 1, reads: 3 });
+  const otherDeepOffset = pdf.bottoms[1076]! - 200;
+  const pinch = pdf.pinch(otherDeepOffset, 200);
+  expect(pinch.page).toBe(1077);
+  expect(pinch.reads).toBeLessThanOrEqual(17);
+
+  const reverse = pdf.scroll(pdf.bottoms[24]! - 40);
+  expect(reverse).toMatchObject({ page: 25, count: 1 });
+  expect(reverse.reads).toBeLessThanOrEqual(17);
 });

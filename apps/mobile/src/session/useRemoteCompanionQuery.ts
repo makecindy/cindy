@@ -45,18 +45,15 @@ function rememberPersistedMemory(key: string, value: unknown) {
   }
 }
 
-/** Share concurrent list reads between cards; responses never outlive their account/link. */
 export function useRemoteCompanionQuery<T>(
   deviceId: string,
   channel: string,
   args: unknown[],
   options: {
     enabled?: boolean;
-    /** Pause requests/subscriptions while retaining the known presentation value. */
     active?: boolean;
     refreshIntervalMs?: number;
     refreshKey?: number;
-    /** Optional account- and device-scoped disk persistence for viewed companion conversations. */
     persist?: {
       key: string;
       validate?: (value: unknown) => value is T;
@@ -130,7 +127,6 @@ export function useRemoteCompanionQuery<T>(
     void readConversationDisk(authority, validate).then((cached) => {
       if (cancelled || cached === null || !authority.current()) return;
       syncPersistedMemoryOwner();
-      // Live memory or invalidation moved past this disk read; never clobber newer data.
       if (persistedMemory.has(persistMemKey) || (persistedMemoryVersions.get(persistMemKey) ?? 0) !== versionAtRead) return;
       rememberPersistedMemory(persistMemKey, cached);
       setState((previous) => {
@@ -201,7 +197,6 @@ export function useRemoteCompanionQuery<T>(
         void entry.promise
           .then((value) => {
             if (!disposed && generation === expected && currentBinding.current === binding) {
-              // A transport or logical failure is not an empty successful snapshot.
               const failed =
                 value && typeof value === 'object' && 'ok' in value && value.ok === false;
               if (persistMemKey && persistDiskId) {

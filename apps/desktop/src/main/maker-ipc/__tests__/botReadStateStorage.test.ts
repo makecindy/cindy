@@ -1,16 +1,14 @@
-// Test value: R1/R2/R5/R6 of the approved secondary-window restart plan.
-// Public Main storage entry, real isolated atomic files: prior chatPersistence tests cover only
-// outbox/display snapshots, not min(seed)/max(ack), pagination, or failed read-position commits.
-// Minimal failures: reverse two windows' acknowledgements; late earlier seed; one ENOSPC commit.
-// Tier: unit (temporary local files, no database/network/process). Runtime recorded in task evidence.
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { botReadIdentityKey, effectiveBotReadAt, type BotReadIdentity, type BotReadStateChanged } from '../../../shared/botReadStateStorage.js';
 import * as atomic from '../../utils/atomicWriteFile.js';
 import { createBotReadStateStorage } from '../botReadStateStorage.js';
+
+const log = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => log }));
 
 let root: string;
 let owner: { dataOwnerId: string | null; generation: number };
@@ -31,6 +29,7 @@ beforeEach(() => {
   owner = { dataOwnerId: 'account-a', generation: 1 };
   boundary = false;
   pushes = [];
+  log.warn.mockClear();
 });
 afterEach(() => { vi.restoreAllMocks(); rmSync(root, { recursive: true, force: true }); });
 
@@ -132,14 +131,33 @@ it('does not reinterpret corrupt files or a mismatched identity as an empty read
   const storage = create();
   const scope = requestOwner();
   await storage.access({ action: 'merge', owner: scope, positions: [{ identity: bot, ackAt: 300 }] });
-  for (const content of ['{broken', JSON.stringify({ schemaVersion: 1, position: { identity: group, ackAt: 300 } })]) {
+  for (const [content, reason] of [
+    ['FIXTURE_PRIVATE_RECORD_BODY', 'SyntaxError'],
+    ['{"FIXTURE_PRIVATE_SCHEMA_FIELD":true}', 'INVALID_SCHEMA'],
+    [JSON.stringify({ schemaVersion: 1, position: { identity: group, ackAt: 300 } }), 'IDENTITY_MISMATCH'],
+  ]) {
+    log.warn.mockClear();
     writeFileSync(filename(bot), content);
     const restarted = create();
-    await expect(restarted.access({ action: 'snapshot', owner: scope })).rejects.toThrow('BOT_READ_STATE_READ_FAILED');
+    await expect(restarted.access({ action: 'snapshot', owner: scope })).rejects.toMatchObject({
+      code: 'INTERNAL', message: '[INTERNAL] BOT_READ_STATE_READ_FAILED',
+    });
     await expect(restarted.access({ action: 'merge', owner: scope, positions: [{ identity: bot, initialAt: 500 }] }))
       .rejects.toThrow('BOT_READ_STATE_READ_FAILED');
+    expect(log.warn.mock.calls).toEqual(Array.from({ length: 2 }, () => ['read state record failed', 'code=' + reason]));
     expect(readFileSync(filename(bot), 'utf8')).toBe(content);
   }
+});
+
+it('reports a filesystem read failure by code without logging the record path', async () => {
+  const scope = requestOwner();
+  await create().access({ action: 'merge', owner: scope, positions: [{ identity: bot, ackAt: 300 }] });
+  const file = filename(bot);
+  renameSync(file, `${file}.fixture`);
+  mkdirSync(file);
+
+  await expect(create().access({ action: 'snapshot', owner: scope })).rejects.toThrow('[INTERNAL] BOT_READ_STATE_READ_FAILED');
+  expect(log.warn.mock.calls).toEqual([['read state record failed', 'code=EISDIR']]);
 });
 
 it('recovers an atomic backup rather than seeding over the only saved acknowledgement', async () => {
@@ -177,7 +195,6 @@ it('keeps a successful commit successful when event delivery fails', async () =>
 it('paginates all remote identities beyond 200 within the byte budget and invalidates stale cursors', async () => {
   const scope = requestOwner();
   const writer = create();
-  // Multi-byte IDs make the transmission budget observable, not just a row-count assertion.
   const positions = Array.from({ length: 512 }, (_, i) => ({
     identity: { kind: 'remote-bot' as const, deviceId: `${'设'.repeat(185)}-${i % 3}`, botId: `${'伴'.repeat(185)}-${i}` }, ackAt: i,
   }));
@@ -215,4 +232,21 @@ it.each([
 ])('rejects malformed facts without creating files: %j', async position => {
   await expect(create().access({ action: 'merge', owner: requestOwner(), positions: [position] })).rejects.toThrow('INVALID_BOT_READ_STATE_REQUEST');
   expect(readdirSync(root)).toEqual([]);
+});
+
+it('drains admitted acknowledgements before a replacement storage reads and publishes', async () => {
+  const old = create();
+  const merge = (storage: typeof old, ackAt: number) => storage.access({
+    action: 'merge', owner: requestOwner(), positions: [{ identity: bot, ackAt }],
+  });
+  const admitted = merge(old, 20);
+  const drained = old.retire();
+  await expect(merge(old, 10)).rejects.toThrow('BOT_READ_STORAGE_RETIRED');
+  await Promise.all([drained, admitted]);
+  const current = create();
+  expect(await current.readPosition(requestOwner(), bot)).toBe(20);
+  await merge(current, 30);
+  await expect(merge(old, 20)).rejects.toThrow('BOT_READ_STORAGE_RETIRED');
+  expect(await create().readPosition(requestOwner(), bot)).toBe(30);
+  expect(pushes).toHaveLength(2);
 });

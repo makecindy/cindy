@@ -1,13 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：createAnswerPluginCall().call —— 组件按钮点击后执行端返回给查看端的
- *   结果，以及是否真的执行了插件工具。
- * - 依据：插件安全 §3「对话组件按钮」：只调用 Agent 可见的工具、先过任务权限、SSH 远程任务拒绝、
- *   插件撤权或换版本后不得执行；协议记录 plugin-answer-component-call.md。
- * - 覆盖缺口：新增执行端，原有交互页面测试不经过这条入口。
- * - 最小失败输入：remoteHostId 会话、模型不可见的工具、权限拒绝、授权后插件版本变化、畸形参数。
- * - tier：unit（端口全部为内存替身，无 Electron / 数据库）。
- */
 import { describe, expect, it, vi } from 'vitest';
 import { createAnswerPluginCall } from '../answerPluginCall.js';
 

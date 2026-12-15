@@ -7,7 +7,6 @@ import type { ManualLogUploadOptions } from '../../../shared/logUpload';
 
 export type ManualLogUploadOutcome = 'uploaded' | 'preview-expired' | 'failed';
 
-/** Owned by the surface host so dismissing its dialog does not discard an upload or its code. */
 export function useManualLogUpload() {
   const { t } = useTranslation();
   const [uploading, setUploading] = useState(false);
@@ -25,11 +24,9 @@ export function useManualLogUpload() {
         : await window.electronAPI.uploadLogsNow();
       setUploadCode(result.uploadCode);
       toast.success(t('logSupport.uploaded', { code: result.uploadCode }));
-      // 编号是这次上报唯一的可报凭据,顺手放进剪贴板,省得用户从 toast 里抄。
       try {
         await navigator.clipboard.writeText(result.uploadCode);
       } catch {
-        // 剪贴板不可用不影响主流程 —— 编号保留在界面上，可手动选择复制。
       }
       return 'uploaded';
     } catch (err) {

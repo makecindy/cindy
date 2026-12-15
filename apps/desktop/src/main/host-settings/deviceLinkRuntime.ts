@@ -1,11 +1,3 @@
-/**
- * Device Link adapter for remote device settings (`device-link:remote-settings:v1`).
- *
- * Serves same-account controllers on any Cindy Desktop (Mac, Windows, Linux desktop,
- * or cloud host) over Device Link without depending on CIS. Reuses the exact same
- * host-settings domain/revision/operationId journal and management ticket engine as
- * Cloud Cindy's web transport, fenced by both owner generation and remote-control access.
- */
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import {
@@ -13,12 +5,15 @@ import {
   parseDeviceRemoteSettingsRequest,
   type DeviceRemoteSettingsOpenReply,
 } from '@cindy/device-link';
+import { auxiliaryRouteRefId } from '../../shared/auxiliaryModelChain.js';
 import { HOST_SETTINGS_DOMAINS, type SettingsOwnerStamp } from '../../shared/hostSettings.js';
 import { settingsWebCommandSchema, type SettingsWebCommand, type SettingsWebResult } from '../../shared/settingsWeb.js';
 import type { DeviceRemoteSettingsRemoteHandler } from '../device-link/dispatch.js';
+import { inspectRemoteModelGroupName } from '../model-groups/store.js';
+import { readModelSettings } from './additionalModels.js';
 import type { HostSettingsCaller } from './index.js';
 import { executeDeviceManagement } from './managementRuntime.js';
-import { assertSettingsOwner, currentSettingsOwner } from './personalization.js';
+import { assertSettingsOwner, currentSettingsOwner, isManagedCloudInstance } from './personalization.js';
 import { executeHostSettingsCoreCommand } from './webRuntime.js';
 
 export interface DeviceRemoteSettingsPorts {
@@ -83,7 +78,6 @@ export function createDeviceRemoteSettingsHandler(
         return { ok: false, code: 'INVALID_PARAMS' } satisfies SettingsWebResult;
       }
       const command = parsed.data;
-      // Channel / remote-desktop / ICE commands travel over native Device Link channels directly.
       if (command.kind === 'channel' || command.kind === 'desktop' || command.kind === 'desktopIce') {
         return { ok: false, code: 'UNSUPPORTED_CAPABILITY' } satisfies SettingsWebResult;
       }
@@ -111,6 +105,18 @@ export function createDeviceRemoteSettingsHandler(
   };
 }
 
+const readDesktopModel: NonNullable<HostSettingsCaller['readDesktopModel']> = async (domain) => {
+  const state = await readModelSettings(domain);
+  if (domain !== 'subagentModel' || state.status !== 'ready') return state;
+  const value = state.value.claudeCode;
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || value.providerId !== null || typeof value.modelId !== 'string') return state;
+  const id = auxiliaryRouteRefId(value.modelId);
+  if (!id) return state;
+  const label = inspectRemoteModelGroupName(id);
+  return { ...state, choices: { claudeCode: label ? [{ value, label }] : [] } };
+};
+
 export function createDesktopDeviceRemoteSettingsHandler(): DeviceRemoteSettingsRemoteHandler {
   return createDeviceRemoteSettingsHandler({
     runtimeId: randomUUID(),
@@ -120,7 +126,11 @@ export function createDesktopDeviceRemoteSettingsHandler(): DeviceRemoteSettings
     cpuCores: () => os.cpus().length,
     currentOwner: currentSettingsOwner,
     assertOwner: assertSettingsOwner,
-    executeCore: executeHostSettingsCoreCommand,
+    executeCore: isManagedCloudInstance()
+      ? executeHostSettingsCoreCommand
+      : (caller, command, assertCurrent) => executeHostSettingsCoreCommand(
+        { ...caller, readDesktopModel }, command, assertCurrent,
+      ),
     executeManage: (controllerDeviceId, command, assertCurrent) =>
       executeDeviceManagement(controllerDeviceId, command, assertCurrent),
   });

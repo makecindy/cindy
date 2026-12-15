@@ -6,7 +6,6 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 
-/** 首页零模型单行动卡:未登录走 states.html B,已登录无来源走开通官方服务。 */
 export function HomeZeroModelAction({
   authMode,
   narrow,

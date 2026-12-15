@@ -87,7 +87,6 @@ describe('RightSidebar width guard', () => {
     renderSidebar({ isMac: false });
 
     const spacer = screen.getByTestId('right-sidebar-titlebar-spacer');
-    // 46px:随 #650 全局 chrome 行高 50→46(该改动当时漏更本断言,长期红着)。
     expect(spacer.className).toContain('h-[46px]');
     expect(spacer.className).toContain('shrink-0');
     expect(spacer.className).toContain('flex-none');

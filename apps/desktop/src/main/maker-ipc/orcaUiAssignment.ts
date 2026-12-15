@@ -1,7 +1,3 @@
-/**
- * UI 直接创建 Worker 时，Lead 没有参与派单 turn；把按需回查线索放进同一条 initial task，
- * 既不唤醒 Lead，也不改变 MCP create_worker 已由 Lead 写好上下文的任务正文。
- */
 export function buildUiAssignmentInitialTask(params: {
   leadSessionId: string;
   initialTask: string;

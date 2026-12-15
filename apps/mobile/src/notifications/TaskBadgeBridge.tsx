@@ -8,7 +8,6 @@ import { applyTaskBadge, setTaskBadgeIdentity } from './nativeTaskBadge';
 import { createServerTaskBadgeSync, parseTaskBadgeSnapshot, readNotificationTaskBadge } from './taskBadgeSync';
 import { isPushSupported, readPushEnabled, subscribePushPreferences } from './pushNotifications';
 
-/** Account totals only. Home pagination, filters and device selection never write a badge. */
 export function TaskBadgeBridge() {
   const auth = useAuth();
   const accountId = auth.user?.id;
@@ -38,7 +37,7 @@ export function TaskBadgeBridge() {
         return parseTaskBadgeSnapshot(data, accountId);
       } catch (error) {
         const status = (error as { status?: number }).status;
-        if (status === 404 || status === 405) { unavailable = true; return; }
+        if (status === 403 || status === 404 || status === 405) { unavailable = true; return; }
         throw error;
       }
     }, current, accountId, applyTaskBadge);

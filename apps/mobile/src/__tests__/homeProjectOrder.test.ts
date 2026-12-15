@@ -85,19 +85,14 @@ describe('projectDropIndexFromY', () => {
 });
 
 describe('resolveVirtualizedDropIndex', () => {
-  const visible = ['a', 'b', 'c', 'd', 'e']; // 完整可见项目序
+  const visible = ['a', 'b', 'c', 'd', 'e'];
 
   it('passes the drop index through when every visible row is mounted', () => {
-    // 全挂载:mounted(含源) = 全量;拖 e 到子集去掉源后的第 1 位。
     expect(resolveVirtualizedDropIndex(visible, visible, 'e', 1)).toBe(1);
   });
 
   it('adds the scrolled-past prefix so a drop does not jump to the front', () => {
-    // 只挂载 c/d/e(a、b 滚过未挂载),拖 e。已挂载去掉源 = [c, d],
-    // mountedDropIndex=0 表示落在 c 之前。完整去掉源 = [a, b, c, d],
-    // c 的真实位置是 2 —— 必须回 2,而不是 0(旧 bug 会甩到最前)。
     expect(resolveVirtualizedDropIndex(visible, ['c', 'd', 'e'], 'e', 0)).toBe(2);
-    // 落在已挂载子集末尾(d 之后)→ 紧跟 d,即完整去掉源里的 index 3+1=4? d 在 [a,b,c,d] 的 index 是 3,末尾插入 → 4。
     expect(resolveVirtualizedDropIndex(visible, ['c', 'd', 'e'], 'e', 2)).toBe(4);
   });
 
@@ -107,9 +102,6 @@ describe('resolveVirtualizedDropIndex', () => {
 });
 
 
-// Production loader completion is the refresh barrier (PR #10550 / r4573293672).
-// Existing pure reorder cases do not cover backoff or cancellation; fake timers keep
-// these unit cases deterministic without network requests or real sleeps.
 describe('host project order refresh completion', () => {
   afterEach(() => vi.useRealTimers());
 
@@ -162,8 +154,6 @@ describe('host project order refresh completion', () => {
   });
 });
 
-// Unit regression: Home and the drawer used to issue the same sidebar read while
-// reconnecting. An old completion must not release the new connection's read.
 it('joins pending order reads only until device or account evidence changes', async () => {
   const replies: (() => void)[] = [];
   const invoke = vi.fn(() => new Promise<unknown>(resolve => replies.push(() => resolve({}))));
@@ -191,13 +181,11 @@ it('reuses a settled order read inside the freshness window and invalidates on p
     const second = await fetchHostProjectOrder(invoke, 'pc', 1, 1);
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(second).toEqual(first);
-    // Live push invalidates the fresh cache immediately.
     expect(applyRemoteProjectOrderPush('pc', { projectOrder: 'activity', manualProjectOrder: [] }, {
       controllerDataOwnerId: 'owner-1',
     })).toBe(true);
     await fetchHostProjectOrder(invoke, 'pc', 1, 1);
     expect(invoke).toHaveBeenCalledTimes(2);
-    // Advancing past TTL triggers a fresh read.
     vi.advanceTimersByTime(HOST_PROJECT_ORDER_FRESH_MS + 1);
     await fetchHostProjectOrder(invoke, 'pc', 1, 1);
     expect(invoke).toHaveBeenCalledTimes(3);

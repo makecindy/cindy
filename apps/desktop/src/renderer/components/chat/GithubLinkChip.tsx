@@ -1,21 +1,3 @@
-/**
- * Inline chip for a bare GitHub URL in a chat message (group, task reply, companion).
- *
- * The chip lives inside the ordinary message link (MarkdownTargetLink), so opening, middle
- * click, the right-click menu and the PR hover popover keep their existing behaviour.
- *
- * - A PR whose status is known reads `[state icon] Title #12`. Status comes from the existing
- *   PR status cache (PrRefsContext): the task's own PR list when the link sits in a task, or
- *   an on-demand read through this computer's GitHub sign-in (60s TTL, in-flight de-duplication,
- *   main-process cache). The read starts only once the chip has been on screen.
- * - A task running on another computer never triggers a read from here (that would go through
- *   the relay on every scroll); the chip shows whatever the task's PR list already has.
- * - Everything else (issue, commit, file, repository, unknown PR state) reads as its type icon
- *   and GitHub's short reference, e.g. `owner/repo#12`, built from the URL alone.
- * - Pill geometry follows InlineReferenceChip (12px, surface-chip, 1px border); clickable, so it
- *   carries the underline signal of DESIGN.md §14.5.
- */
-
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -39,7 +21,6 @@ import { usePrLinkContext } from './PrLinkHoverPopover';
 
 export type GithubLinkInfo = Extract<ExternalLinkInfo, { kind: 'github' }>;
 
-/** Anchor classes for the chip form; MarkdownTargetLink swaps these in for the plain link class. */
 export const GITHUB_LINK_CHIP_CLASS = [
   'relative top-[-1px] -my-px inline-flex min-w-0 max-w-[min(480px,100%)] items-center gap-1.5 align-middle',
   'rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] px-2 py-0.5',
@@ -59,7 +40,6 @@ const TYPE_ICON: Record<GithubLinkInfo['type'], LucideIcon> = {
   repo: BookMarked,
 };
 
-/** Becomes true once the element has been on screen; stays true. */
 function useSeenOnScreen(enabled: boolean) {
   const ref = useRef<HTMLSpanElement>(null);
   const [seen, setSeen] = useState(false);

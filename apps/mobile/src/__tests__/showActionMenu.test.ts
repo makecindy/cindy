@@ -38,7 +38,6 @@ beforeEach(() => {
 
 describe("iOS action menu presentation", () => {
   it("keeps one menu for repeated long-press callbacks and executes the action once", async () => {
-    // The native promise settles after dismissal, not when an item starts closing it.
     const dismissal = deferred<number>();
     native.show.mockReturnValue(dismissal.promise);
     const action = vi.fn();
@@ -48,7 +47,6 @@ describe("iOS action menu presentation", () => {
     });
     const first = open();
     const repeated = [open(), open(), open()];
-    // Let all requests finish even on the broken implementation (no hanging test).
     dismissal.resolve(0);
     const results = await Promise.all([first, ...repeated]);
 

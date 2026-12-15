@@ -1,18 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Regression coverage for `usePluginModelPickerEngines` remote/shared discovery when editing a
- * plugin on a controlled computer (`hostDeviceId`).
- *
- * Test value:
- * - Production entrypoint: `usePluginModelPickerEngines`.
- * - Bug fixed: when `hostDeviceId` was set and `allowRemote` was true, the hook only listed the
- *   controlled computer's own engines plus an already-selected remote engine, making first-time
- *   selection of another computer's or shared plugin engine impossible while on a built-in model.
- * - Minimal failing input: `hostDeviceId = 'mac-mini'`, `allowRemote = true`, built-in `active`
- *   route, controlled host reports another computer (`studio`) and a plugin-engine share
- *   (`share:s1`). Both must be queried via `modelCatalogKey(id, 'mac-mini')` and offered as choices.
- * - Tier: unit (jsdom).
- */
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';

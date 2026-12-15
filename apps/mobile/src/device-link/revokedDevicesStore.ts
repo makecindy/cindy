@@ -10,11 +10,6 @@ function emit(): void {
   for (const listener of listeners) listener();
 }
 
-/**
- * Controller-side mirror of targets that revoked this phone's access. The
- * host remains authoritative; a later successful open/subscribe/invoke clears
- * the marker.
- */
 export const revokedDevicesStore = {
   markRevoked(deviceId: string): void {
     if (deviceId) revocationTokens.set(deviceId, {});
@@ -24,8 +19,6 @@ export const revokedDevicesStore = {
   },
 
   clearRevoked(deviceId: string): void {
-    // A new grant clears the revoked status, while operations captured under
-    // the previous grant must still observe that it ended.
     if (!revoked.delete(deviceId)) return;
     emit();
   },

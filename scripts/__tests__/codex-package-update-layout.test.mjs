@@ -166,7 +166,6 @@ test('standalone Codex CLI install keeps the committed pin when live release ass
   const pinFile = new URL('../../tools/codex/latest.json', import.meta.url);
   const committed = fs.readFileSync(pinFile, 'utf8');
   const pin = JSON.parse(committed);
-  // The gate installs linux-x64; a wrong record for it or for a platform the gate never runs must both fail.
   for (const changedPlatform of ['linux-x64', 'linux-arm64']) {
     const downloads = [];
     t.mock.method(globalThis, 'fetch', async (url) => {

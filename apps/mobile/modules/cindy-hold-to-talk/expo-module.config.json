@@ -1,0 +1,17 @@
+{
+  "platforms": [
+    "apple",
+    "android"
+  ],
+  "apple": {
+    "podspecPath": "./ios/CindyHoldToTalk.podspec",
+    "modules": [
+      "CindyHoldToTalkModule"
+    ]
+  },
+  "android": {
+    "modules": [
+      "com.xd.cindy.holdtotalk.CindyHoldToTalkModule"
+    ]
+  }
+}

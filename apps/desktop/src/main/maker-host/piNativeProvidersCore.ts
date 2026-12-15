@@ -1,10 +1,3 @@
-/**
- * Pi native providers without Electron: the version-matched Pi catalog probe, the subscription
- * and xAI projections, the Cindy gateway block's API and compat, and resolvePiNativeProviders.
- * Moved verbatim from pi-host.ts; the desktop binds the factory once with its own ports
- * (pi-host.ts) and the Node Host with its own (apps/host/src/agent/pi-native-providers.ts).
- * The probe state below is module-level, one per process, as it was in pi-host.ts.
- */
 import { execFile, spawn } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -57,18 +50,10 @@ export function listedPiModelIds(
 }
 
 
-/**
- * PI's native ChatGPT adapter extracts account_id from its API key before it
- * sends a request. This unsigned placeholder contains no credential; the
- * authenticated loopback proxy replaces it with the real host-owned token and
- * account id before forwarding upstream.
- */
 function piOpenaiProxyPlaceholderJwt(providerId = 'openai'): string {
   const encode = (value: unknown): string =>
     Buffer.from(JSON.stringify(value)).toString('base64url');
   return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({
-    // Pi caches sockets by native session + account id, without comparing headers.
-    // Separate logical accounts must therefore have separate placeholder identities.
     'https://api.openai.com/auth': { chatgpt_account_id: providerId === 'openai' ? 'cindy-pi-proxy' : `cindy-pi-proxy:${providerId}` },
   })}.`;
 }
@@ -272,9 +257,6 @@ async function readPiCatalogProbeEnv(binaryPath: string): Promise<Record<string,
     }
     return env;
   } catch {
-    // Single-file PI distributions may omit docs. The explicit provider
-    // overrides below still give subscriptions a safe baseline; models absent
-    // from that reduced probe require a daily piApi annotation.
     return {};
   }
 }
@@ -294,15 +276,11 @@ export async function readPiBundledModels(
     }
     return catalog;
   }
-  // A model-switch preview may inspect a live task without launching another Pi
-  // process. Its startup already attempted this exact binary's offline probe.
   if (options.cachedOnly) return null;
   const pending = (async () => {
     let configDir: string | undefined;
     try {
       configDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-catalog-'));
-      // Placeholder keys only make bundled providers visible to the offline
-      // catalog commands; no credential or network request is involved.
       await fsp.writeFile(
         path.join(configDir, 'models.json'),
         JSON.stringify({
@@ -377,8 +355,6 @@ export async function readPiBundledModels(
   const catalog = await pending;
   if (catalog) resolvedPiBundledModelsByBinary.set(binaryPath, catalog);
   latestPiBundledModelCatalog = catalog;
-  // A temp-dir/timeout/parse failure is transient evidence, not a permanent property of this
-  // binary. Keep successful probes cached, but let the next session retry a null result.
   if (catalog === null) {
     piBundledModelsByBinary.delete(binaryPath);
     resolvedPiBundledModelsByBinary.delete(binaryPath);
@@ -387,41 +363,15 @@ export async function readPiBundledModels(
 }
 
 
-/**
- * #12298: 订阅来源的连接态判定(供启动器接到 AgentDeps.isNativeProviderSourceConnected)。
- *
- * 断开的订阅仍留在会话目录里(重连后父会话可直接切换),但子代理路由不能列它:
- * 按这些名字派发的子任务会在首次上游请求时必败(空 runId + 噪声失败通知)。
- *
- * 判定口径与「设置 → 模型供应商」列表一致,且是纯读(不触发绑定自愈、不写凭证文件):
- *  · xAI 家族(内置 SuperGrok 与独立账号)读 Grok OAuth 登录态;
- *  · Codex 家族账号读该账号自己的登录态(bridge 对非 'openai' 的 providerId 也用这一条);
- *  · 'openai'(ChatGPT 订阅)两条凭证路径任一可用即算连接 —— 本机 Codex 登录与账号池,
- *    bridge 实际按会话绑定的账号取凭证,只判一条会把仍可用的来源误删。
- *
- * 读不到结论的来源一律按「连接」处理:只在确知断开时剔除,宁可多列也不误伤可用来源。
- *
- * 桌面与 Node Host 各接各的凭证读数(port 注入),但判定规则共用这一份;连接态不进入
- * provider 清单本身 —— 清单是桌面与 Host 的逐字节契约(host↔desktop parity)。
- */
 export interface PiSubscriptionConnectionPorts {
-  /** 当前生效目录(判断来源属于哪个订阅家族)。 */
   getActiveCatalog: () => Catalog;
-  /** SuperGrok OAuth 登录态(providerId 缺省即内置 'xai')。 */
   hasGrokOAuthLogin: (providerId?: string) => boolean;
-  /** 独立 Codex 账号的登录态。 */
   codexAccountState: (providerId: string) => { authenticated: boolean };
-  /** 本机 Codex(ChatGPT 订阅)登录态,纯读版。 */
   hasCodexOAuthLoginReadOnly: () => boolean;
-  /**
-   * ChatGPT 账号池里是否还有已连接的账号。桌面有这个账号池;Node Host 的订阅账号以
-   * 独立来源出现(各自判自己的登录态),没有池可读 → 缺省即不读这一条。
-   */
   hasConnectedSubscriptionPool?: (
     providerId: string,
     options?: { includeBoundAccounts?: boolean },
   ) => boolean;
-  /** 读取结论失败时的兜底日志。 */
   onReadFailure?: (providerId: string, error: unknown) => void;
 }
 
@@ -453,12 +403,6 @@ export function createPiSubscriptionConnectionReader(
   };
 }
 
-/**
- * Overlay Cindy's host-managed subscription endpoints onto PI's bundled
- * provider catalog. Resolved catalog metadata is authoritative for all subscription
- * models; the version-matched PI binary remains authoritative for native API and
- * compat details that Cindy must preserve when materializing the overlay.
- */
 export function buildPiSubscriptionNativeProviders(
   catalog: Catalog,
   endpoint: string,
@@ -493,10 +437,6 @@ export function buildPiSubscriptionNativeProviders(
       retainedOpenAiModel?.id.startsWith('chatgpt/') &&
       !models.some((model) => model.id === retainedOpenAiModel.id)
     ) {
-      // A retired context profile is intentionally absent from the public Pi catalog, but a
-      // persisted session still needs the exact alias in the ChatGPT native provider. Keeping the
-      // alias here preserves both its canonical identity and its subscription endpoint; it remains
-      // private to this one resume and never re-enters availableModels.
       models.push({
         id: retainedOpenAiModel.id,
         name: retainedOpenAiModel.displayName,
@@ -523,8 +463,6 @@ export function buildPiSubscriptionNativeProviders(
         const namespaced = sourceProviderId === 'xai' && !model.id.startsWith('xai/')
           ? `xai/${wireId}`
           : undefined;
-        // alias 必须落到 spec.models[].id,不能落到 wireId。否则 ChatGPT 的
-        // chatgpt/gpt-* 会被收成 gpt-*,和 namespaced candidate.id 对不上。
         return [
           [model.id, model.id],
           ...(wireId !== model.id ? [[wireId, model.id] as const] : []),
@@ -535,7 +473,6 @@ export function buildPiSubscriptionNativeProviders(
       }),
     );
     if (sourceProviderId === 'openai') {
-      // A saved ChatGPT selection may include the namespace even when the catalog uses wire IDs.
       for (const model of models) {
         if (!model.id.includes('/')) modelIdAliases[`chatgpt/${model.id}`] ??= model.id;
       }
@@ -561,9 +498,6 @@ export function buildPiSubscriptionNativeProviders(
           sourceProviderId === 'openai' && wireId.endsWith('[1m]')
             ? bundledModels?.get(wireId.slice(0, -'[1m]'.length))
             : undefined;
-        // A runtime probe supplies serializer details, not permission or membership.
-        // Every server-declared model with a known transport gets a materialized
-        // entry, including models absent from this version's native catalog.
         const officialModel = sourceProviderId === 'openai'
           ? officialOpenAiById.get(wireId)
           : sourceProviderId === 'xai' ? officialXaiById.get(wireId) : undefined;
@@ -604,7 +538,6 @@ export function buildPiSubscriptionNativeProviders(
             : model.supportsImageInput ? ['text', 'image'] : ['text'],
           thinkingLevelMap: catalogThinkingLevelMap(model.efforts, thinking),
           ...(cost ? { cost: { ...cost } } : {}),
-          // Never reuse compatibility fields across different serializers.
           ...(template?.headers ? { headers: { ...template.headers } } : {}),
           ...(compat ? { compat: structuredClone(compat) } : {}),
           ...(template?.samplingParams
@@ -614,16 +547,10 @@ export function buildPiSubscriptionNativeProviders(
       }),
     });
   };
-  // Claude 订阅不给 Pi:它只供内置 Claude Code CLI 用自己的登录使用(Pi 原生 /login 不受影响)。
   add('openai', 'openai-codex', 'OpenAI (ChatGPT)', endpoint, 'chatgpt/');
   add('xai', 'xai', 'xAI (SuperGrok)', appendEndpointPath(endpoint, 'v1'), 'xai/');
-  // Named OpenAI pools have subscriptionPool rather than auth.native. Both they
-  // and legacy independent connections need their own Pi runtime identity.
-  // Claude subscriptions remain exclusive to the native Claude Code harness.
   for (const account of catalog.providers.filter((provider) => provider.subscriptionPool === 'openai'
     || (provider.auth.native && provider.auth.native !== 'claude'))) {
-    // Reuse the native subscription projection with this account's catalog. Unique provider IDs
-    // have no bundled registry entry, so materialize native model metadata instead of inheriting it.
     const brand = account.auth.native === 'xai' ? 'xai' : 'openai';
     const api = brand === 'xai' ? 'openai-responses' as const : 'openai-codex-responses' as const;
     const accountCatalog = {
@@ -656,24 +583,11 @@ export function buildPiSubscriptionNativeProviders(
   }
   return { providers, env };
 }
-/** Dedicated exact remote port for the Desktop-owned xAI compat proxy. */
 export const PI_XAI_COMPAT_FORWARD_PORT = 47989;
 
-/**
- * 订阅 OAuth provider:网关 `cindy` 块经 compat proxy 用安全存储里的 OAuth 服务这些模型,
- * models.json 的 $CINDY_PI_API_KEY 只需占位(真凭证由 proxy 按 session-id 注入)。
- * xAI/BYOM provider **不在此列** —— 它们走各自原生块 + 独立 key,而网关块仍需真网关 key
- * 以便会话中途切回网关模型可用,故原生 provider 会话不能写占位符毒化网关块。
- */
 const PI_OAUTH_SUBSCRIPTION_PROVIDERS = new Set(['openai']);
 const PI_BUNDLED_RESERVED_PROVIDER_IDS = ['anthropic', 'openai-codex', 'xai'] as const;
 
-/**
- * Inspect the protocol already known by the exact bundled PI build. This helper
- * is intentionally global and therefore only suitable for diagnostics/tests;
- * BYOM routing must additionally prove that the candidate belongs to the same
- * upstream origin before inheriting any protocol or metadata.
- */
 export function resolvePiBundledApiByModelId(
   catalog: PiBundledModelCatalog | undefined,
   modelId: string,
@@ -693,7 +607,6 @@ export function resolvePiBundledApiByModelId(
 
 
 
-/** Keep Cindy's historical xai/ ids while Pi's official native provider uses bare model ids. */
 export function piNativeModelId(providerId: string, model: string): string {
   return providerId === 'xai' && model.startsWith('xai/') ? model.slice('xai/'.length) : model;
 }
@@ -709,15 +622,6 @@ function thinkingMapsDiffer(
   return PI_REASONING_EFFORTS.some((level) => (left?.[level] ?? null) !== (right?.[level] ?? null));
 }
 
-/**
- * Publish a full inheritModels replacement when Pi's bundled row is behind the
- * official xAI ladder. Overlay rows without `api` are dropped (writeModelsJson
- * only serializes api / catalogAddition); keeping bundled.api preserves protocol
- * while replacing thinkingLevelMap and supportsReasoningEffort.
- *
- * Source: https://docs.x.ai/developers/model-capabilities/text/reasoning (2026-08-16)
- * Grok 4.6 = low | medium | high (default) | xhigh.
- */
 function officialXaiThinkingSpec(
   official: PiNativeModelSpec | undefined,
 ): Pick<PiNativeModelSpec, 'reasoning' | 'thinkingLevelMap' | 'compat'> | null {
@@ -757,17 +661,6 @@ function xaiOfficialCapabilityCorrection(
   };
 }
 
-/**
- * 裁剪网关链路 Anthropic Messages 的 Pi compat 能力位(#4982)。
- * Pi 目录探测把 Anthropic 直连的新格式能力位(tool `strict`、消息内 `tool_removal` 块、
- * 逐轮 effort)原样带进网关链路的 models.json,而 xd 网关的 Anthropic-Messages schema
- * 尚不接受 `tools[].strict` 与 `tool_removal`,Opus 5 / 5.5 每条消息 400。
- * `supportsMidConvoSystemMessages` 网关接受,保留。
- * Cindy 不再给 Pi 投影 Claude 订阅链路(订阅只归内置 Claude Code CLI);Pi 原生 /login 的
- * Anthropic 由 Pi 自己的目录决定,不经这里。
- * 恢复条件:网关 schema 补齐 `strict` / `tool_removal` 后去掉本裁剪。只改客户端生成的
- * models.json,不改代理与上游。
- */
 const GATEWAY_UNSUPPORTED_ANTHROPIC_COMPAT: readonly string[] = [
   'supportsStrictTools',
   'supportsMidConvoToolChanges',
@@ -819,14 +712,6 @@ function configuredPiModel(model: {
 }
 
 
-/**
- * Combine host subscriptions with user providers without changing persisted
- * custom-provider IDs. PI's bundled provider IDs (notably `openai-codex`) are
- * runtime implementation details and may legally match an existing BYOM ID.
- * In that case only the generated models.json key is namespaced; routing and
- * auth continue to use sourceProviderId, so no DB or safeStorage migration is
- * required.
- */
 export function mergePiNativeProviderResults(
   subscriptions: PiNativeProvidersResult,
   custom: PiNativeProvidersResult,
@@ -891,8 +776,6 @@ function resolveProbedPiGatewayModel(
     const matched = catalog?.get(identity.provider)?.get(identity.modelId);
     if (matched) return matched;
   }
-  // Future namespaced models may use Pi's exact provider/model identity without a client alias.
-  // This is an exact pair lookup, never a bare-id or family guess.
   const slash = normalized.indexOf('/');
   if (slash <= 0) return undefined;
   return catalog
@@ -905,22 +788,16 @@ export function resolvePiCindyGatewayModelApi(
   modelId: string,
   context?: { remote: boolean; runtimeBinaryPath?: string },
 ): PiModelApi | null | undefined {
-  // Gateway membership remains the account-availability gate, but its protocol is the last hint.
   const gatewayApi = resolveXdPiGatewayHintApi(modelId);
   if (gatewayApi === undefined) return undefined;
   const serverApi = resolveXdPiGatewayServerApi(modelId);
   if (serverApi !== undefined) return serverApi;
-  // The Desktop binary is not evidence about a different Pi executable on an SSH host. Remote
-  // sessions skip that probe but still use this client version's explicit static configuration
-  // before the last-priority Gateway hint.
   if (context?.remote) return resolveBundledPiGatewayModelProfile(modelId)?.api ?? gatewayApi;
   const probed = resolveProbedPiGatewayModel(modelId, context?.runtimeBinaryPath);
   if (probed) return isPiGatewayModelApi(probed.api) ? probed.api : null;
   return resolveBundledPiGatewayModelProfile(modelId)?.api ?? gatewayApi;
 }
 
-// #7296: these exact CindyAI Chat routes accept an empty reasoning_content fallback.
-// Keep this Gateway policy independent of whether a Pi catalog version lists the model.
 const PI_GATEWAY_DEEPSEEK_REASONING_REPLAY_MODELS = new Set([
   'deepseek/deepseek-v4.1-flash',
   'deepseek/deepseek-flash',
@@ -954,13 +831,9 @@ export function resolvePiCindyGatewayModelSpec(
     compat = { ...compat, requiresReasoningContentOnAssistantMessages: true };
   }
   if (api === 'anthropic-messages') compat = pruneAnthropicCompatForGateway(compat);
-  // Gateway routing needs Pi's native session identity on every Chat/Messages request.
-  // This is a Gateway transport policy, not a change to direct BYOM/subscription providers.
   if (api === 'openai-completions' || api === 'anthropic-messages') {
     compat = { ...compat, sendSessionAffinityHeaders: true };
   }
-  // Remote execution never receives metadata from the Desktop binary probe. The version-matched
-  // static client profile remains the second authority and is injected only when its API matches.
   if (context?.remote) {
     return {
       api,
@@ -973,9 +846,6 @@ export function resolvePiCindyGatewayModelSpec(
         : {}),
     };
   }
-  // Provider quirks are API-specific. Local metadata may fill omissions only when it agrees with
-  // the final API; never apply stale compat across a protocol change. The exact current binary
-  // probe takes precedence over the checked-in snapshot when both match that API.
   return {
     api,
     ...(compat ? { compat: structuredClone(compat) } : {}),
@@ -996,10 +866,6 @@ export function resolvePiCindyGatewayModelSpec(
   };
 }
 
-/** baseUrl 是否指向本机 loopback(与本机 proxy 同判定,远端会话不可达)。
- *  轮 24 CRITICAL-1:startsWith('127.') 会误杀 127.example.com 等合法域名
- *  —— 改为精确 IPv4 loopback 正则(/^127\.\d+\.\d+\.\d+$/)。URL.hostname 已
- *  去括号, ::1 无需再匹配 '[::1]'(保留兼容)。 */
 function isLoopbackUrl(baseUrl: string): boolean {
   try {
     const host = new URL(baseUrl).hostname.toLowerCase();
@@ -1014,11 +880,8 @@ function isLoopbackUrl(baseUrl: string): boolean {
   }
 }
 
-/** What resolvePiNativeProviders and the xAI projection read from their host. */
 export interface PiNativeProviderPorts {
-  /** Live account-aware routing membership, including bound historical models. */
   getCatalog(): Catalog;
-  /** Loopback endpoint of the compat proxy (desktop: anthropic-compat-proxy-host.ts). */
   getClaudeEndpoint(): string;
   isAnthropicCompatProxyHandleReady(): boolean;
   ensureAnthropicCompatProxyReady?(): Promise<void>;
@@ -1027,11 +890,8 @@ export interface PiNativeProviderPorts {
   hasGrokOAuthLogin(providerId?: string): boolean;
   listCustomProvidersWithSecureHeaders(): Promise<CustomProviderConfig[]>;
   readCustomProviderKey: Parameters<typeof buildPiNativeProvidersFromConfigs>[1];
-  /** Refresh the global Skill projection before a local Pi startup (desktop: the Claude auth adapter). */
   ensureSharedGlobalSkills(): Promise<void>;
-  /** Start the managed local model runtime a session selected (desktop: local-model-runtime/preflight.ts). */
   ensureManagedOllamaReadyForSession(input: { providerId: string; remoteHostId: string | null; userDataDir: string }): Promise<unknown>;
-  /** Offline Pi binary catalog probe bound by each launcher (pi-host.ts / apps/host). */
   readPiBundledModels: typeof readPiBundledModels;
   getUserDataDir(): string;
 }
@@ -1054,8 +914,6 @@ async function buildXaiPiNativeProvider(
   const catalog = getCatalog();
   const catalogModels =
     catalog.providers.find((provider) => provider.id === providerId)?.models.pi ?? [];
-  // Reuse the subscription projection so SSH and local xAI receive identical
-  // capacity, reasoning and input metadata, including newly discovered models.
   const projected = buildPiSubscriptionNativeProviders(catalog, getClaudeEndpoint())
     .providers.find(provider => provider.sourceProviderId === providerId);
   const models: PiNativeModelSpec[] = (projected?.models ?? []).map(model => ({
@@ -1075,8 +933,6 @@ async function buildXaiPiNativeProvider(
       if (!allowHistoricalResume) {
         throw new Error(`Pi official xAI catalog does not contain model '${model}'`);
       }
-      // Resume compatibility only: preserve the historical id and route it through the same
-      // proxy without asserting unverified vision/reasoning capabilities or publishing it.
       models.push({
         id: namespacedModel,
         wireId: piNativeModelId('xai', namespacedModel),
@@ -1124,22 +980,17 @@ async function buildXaiPiNativeProvider(
   };
 }
 
-/** BYOM:读 DB 自定义 provider + safeStorage key → pi 原生 provider spec。IO 外壳,逻辑在上面。 */
 async function resolvePiNativeProviders(ctx: {
   sessionId?: string;
   workingDir: string;
   remoteHostId?: string | null;
   providerId?: string | null;
   model: string;
-  /** Local Pi binary frozen by maker-core for this session. */
   runtimeBinaryPath?: string;
   resumeSessionId?: string;
   purpose?: 'startup' | 'preview' | 'live-refresh';
 }): Promise<PiNativeProvidersResult> {
   if (!ctx.remoteHostId && (ctx.purpose === undefined || ctx.purpose === 'startup')) {
-    // Pi scans the local ~/.agents/skills root when it starts. This hook is awaited by every
-    // Desktop Pi startSession caller, so refresh Codex-only projections added after app startup
-    // before the process snapshots its global skills. Remote Pi has a different HOME/root.
     await ensureSharedGlobalSkills();
   }
   const selectedOfficialXai =
@@ -1157,7 +1008,6 @@ async function resolvePiNativeProviders(ctx: {
     throw new PiNativeProviderProxyNotReadyError();
   }
   const piBinaryPath = ctx.runtimeBinaryPath ?? resolvePiBinaryPath();
-  // Never treat the Desktop executable as the catalog of a different remote Pi binary.
   const bundledModels = !ctx.remoteHostId && piBinaryPath
     ? await readBundledModels(piBinaryPath, { cachedOnly: ctx.purpose === 'preview' })
     : null;
@@ -1185,11 +1035,6 @@ async function resolvePiNativeProviders(ctx: {
       userDataDir: getUserDataDir(),
     });
   }
-  // 远端会话:本地 loopback 端点(本机 Ollama/vLLM)远端够不到。
-  // 轮 42 P2(codex-connector):**不再 pre-filter 掉** —— 让 PiAgent 的
-  // [REMOTE_LOCAL_ONLY_PROVIDER] guard 显式拒绝, 用户才能拿到带行动指引的
-  // 可行动错误码(换网关/远端可达 BYOM)。pre-filter 会让显式选择落到通用
-  // 「BYOM provider cannot serve model」路径, renderer 收不到指引文案。
   if (isRemote) {
     for (const c of configs) {
       const baseUrl = c.runtimes.pi?.baseUrl;
@@ -1224,8 +1069,6 @@ async function resolvePiNativeProviders(ctx: {
     !isRemote && compatProxyReady ? getClaudeEndpoint() : undefined,
   );
   let custom = buildCustom();
-  // Match the final runtime namespace and PiAgent's null/undefined semantics.
-  // A usable native BYOM must not wait for an unrelated in-flight proxy startup.
   const hasSelectedNativeProvider = (providers: PiNativeProviderSpec[]) => providers.some(provider => {
     if (ctx.providerId === null) return false;
     if (ctx.providerId && ctx.providerId !== (provider.sourceProviderId ?? provider.id)) return false;
@@ -1259,12 +1102,6 @@ async function resolvePiNativeProviders(ctx: {
       ctx.providerId ?? 'openai',
     );
   }
-  // Remote PI cannot use the local native overlay. Preserve upstream's exact
-  // SuperGrok provenance/forwarding path there; locally the version-matched PI
-  // native provider above remains the protocol authority.
-  // inheritModels xai 现在带占位 apiKey,Pi getAvailable() 才能看见 grok-4.6。
-  // 不要再塞一份 overlay xai:reserved id 会被改名成 cindy-byom-xai；
-  // 请求打到 PI native handler 会走错误的 provider 身份并返回 404。
   const xaiProviderId = isXaiSubscriptionProviderId(ctx.providerId) ? ctx.providerId! : 'xai';
   if (
     compatProxyReady &&
@@ -1285,8 +1122,6 @@ async function resolvePiNativeProviders(ctx: {
       providers: custom.providers,
       env: {
         ...custom.env,
-        // 会话启动时即使还没登录 SuperGrok,也预埋占位 env。登录后热写 models.json
-        // 才能引用 $CINDY_PI_XAI_PROXY_API_KEY,不必为注入 env 整进程重启。
         [PI_XAI_PROXY_API_KEY_ENV]:
           custom.env[PI_XAI_PROXY_API_KEY_ENV] ?? PI_PROVIDER_AUTH_PLACEHOLDER_KEY,
       },
@@ -1298,9 +1133,6 @@ async function resolvePiNativeProviders(ctx: {
       });
     },
   );
-  // Native API/keyless providers retain their own endpoints. Gateway,
-  // subscription and OAuth routes must never silently become direct routes.
-  // Preview remains read-only and does not start the proxy.
   if (!isRemote && !compatProxyReady && ctx.purpose !== 'preview') {
     if (!hasSelectedNativeProvider(result.providers)) {
       throw new PiNativeProviderProxyNotReadyError('Pi model route requires the local compatibility proxy, but it is not ready');

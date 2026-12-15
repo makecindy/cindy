@@ -14,9 +14,7 @@ export interface RemoteRecentWorkdirRow {
 }
 
 export interface MergedWorkspaceOption extends RecentWorkspaceOption {
-  /** Whether the directory exists on the controlled computer (undefined when unknown). */
   exists?: boolean;
-  /** True when this entry came from host recent_workdirs and can be removed remotely. */
   removable?: boolean;
 }
 
@@ -55,12 +53,6 @@ export const EMPTY_HOST_RECENT_WORKDIRS_STATE: HostRecentWorkdirsState = {
   rows: [],
 };
 
-/**
- * Reconcile cached host recent-workdirs state with a probe result.
- * On `unsupported`, clears any previously loaded cache for the same device so
- * the picker downgrades cleanly to session-derived workspaces instead of
- * treating stale rows as authoritative or offering remote removal.
- */
 export function applyRemoteRecentWorkdirsResult(
   prev: HostRecentWorkdirsState,
   deviceId: string,
@@ -111,16 +103,9 @@ export async function removeRemoteRecentWorkdir(
   }
 }
 
-/**
- * Merge session-derived workspaces with the controlled host's recent_workdirs table.
- * Preserves order from session activity first, then appends host recent directories
- * that have no active sessions yet (e.g. archived/empty projects), marking host-backed
- * rows as removable and propagating host `exists` status.
- */
 export function mergeRecentWorkspaceOptions(input: {
   sessionWorkspaces: readonly RecentWorkspaceOption[];
   hostRecentWorkdirs: readonly RemoteRecentWorkdirRow[];
-  /** True once the controlled host's `local-db:recent-workdirs:list` has loaded; entries removed from the host table are omitted instead of resurrected by session history. */
   hostAuthoritative?: boolean;
   deviceId: string;
   projectAliases?: ProjectAliasesByDevice;

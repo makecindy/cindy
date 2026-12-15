@@ -15,7 +15,6 @@ beforeAll(async () => {
     fs.mkdirSync(path.join(bundledRoot, name), { recursive: true });
     fs.writeFileSync(path.join(bundledRoot, name, 'SKILL.md'), `# ${name}\n`);
   }
-  // The bundle version is counted from its record files; a bundle without one is refused.
   fs.mkdirSync(path.join(bundledRoot, '_versions'));
   fs.writeFileSync(path.join(bundledRoot, '_versions', 'fixture.md'), 'fixture bundle\n');
   const { prepareBuiltInSkills } = await import('../../maker-host/built-in-skills');
@@ -28,9 +27,6 @@ beforeAll(async () => {
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('Skill activation preferences', () => {
-  // Unit regression: a listing already verifies its descriptor snapshot. Reading
-  // activation intent must preserve live toggles/aliases without hashing that same
-  // bundle again for each item. Existing tests only cover standalone readers.
   it('uses a verified listing snapshot while still reading current activation preferences', async () => {
     const prefs = await import('../activationPreferences');
     const descriptors = (await import('../../maker-host/built-in-skills')).builtInSkillDescriptors(root, root);
@@ -49,9 +45,6 @@ describe('Skill activation preferences', () => {
     }
   });
 
-  // Startup perf regression: when any Skill is disabled, isCindyLearnSkillEnabled()
-  // must pass its verified descriptors into readDisabledSkillPaths(descriptors) instead
-  // of re-verifying (hashing) all built-in Skills a second time synchronously. Unit tier.
   it('verifies built-in Skill descriptors only once in isCindyLearnSkillEnabled when another Skill is disabled', async () => {
     const prefs = await import('../activationPreferences');
     const descriptors = (await import('../../maker-host/built-in-skills')).builtInSkillDescriptors(root, root);
@@ -149,8 +142,6 @@ describe('Skill activation preferences', () => {
     expect(prefs.isCindyLearnSkillEnabled()).toBe(true);
     expect(prefs.isCindyLearnSkillEnabledForCommandListing()).toBe(true);
   });
-  // Unit regression: the command listing must follow the current Learn toggle.
-  // Existing toggle coverage had no historical profile key alongside shared Learn.
   it('shows reenabled shared Learn despite a historical profile disable', async () => {
     const prefs = await import('../activationPreferences');
     const descriptors = (await import('../../maker-host/built-in-skills')).builtInSkillDescriptors(root, root);
@@ -169,8 +160,6 @@ describe('Skill activation preferences', () => {
       await prefs.setCindySkillEnabled(learn.absolutePath, true);
     }
   });
-  // Unit: listing is a preference projection; only execution checks Skill bytes.
-  // The toggle-only cases cannot distinguish this from a full integrity scan.
   it('defers built-in Learn validity checks until execution', async () => {
     const prefs = await import('../activationPreferences');
     const descriptors = (await import('../../maker-host/built-in-skills')).builtInSkillDescriptors(root, root);

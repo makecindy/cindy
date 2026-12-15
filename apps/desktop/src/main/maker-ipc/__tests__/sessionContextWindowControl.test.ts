@@ -60,6 +60,24 @@ describe('projectSessionContextWindow', () => {
   it('is unavailable without bounds', () => {
     expect(projectSessionContextWindow(source(null))).toMatchObject({ available: false, options: [], currentWindow: null });
   });
+
+  it('reports the running window when this computer cannot resolve the route', () => {
+    const remote: SessionContextWindowBounds = {
+      providerId: null, defaultWindow: null, maxWindow: null, modelLimit: null, budget: 1_000_000, budgetCustomized: true,
+      defaultEffectiveWindow: null, maxEffectiveWindow: null, effectiveWindowsReported: true,
+    };
+    expect(projectSessionContextWindow({ ...source(remote), runtimeWindow: 800_000 }))
+      .toMatchObject({ available: false, currentWindow: 800_000, budget: 1_000_000, customized: true });
+    expect(projectSessionContextWindow(source(remote)).currentWindow).toBe(1_000_000);
+    expect(projectSessionContextWindow({ ...source(remote), runtimeWindow: 0 }).currentWindow).toBe(1_000_000);
+  });
+
+  it('keeps the selected tier when this computer resolves the route', () => {
+    const view = projectSessionContextWindow({
+      ...source(bounds(400_000, 1_000_000, { budget: 700_000, budgetCustomized: true })), runtimeWindow: 400_000,
+    });
+    expect(view.currentWindow).toBe(700_000);
+  });
 });
 
 describe('resolveSessionContextWindowBudget', () => {
@@ -110,20 +128,33 @@ function service(overrides: Partial<SessionControlServiceDeps> = {}) {
   });
   let generation = 3;
   const profile = { agentKind: 'claude-code' as const, model: 'model-1', providerId: 'anthropic', effort: null, fastMode: false };
+  const setSessionRuntime = vi.fn(async ({ targetSessionId, patch }: { targetSessionId: string; patch: { model?: string } }) => ({
+    ok: true as const,
+    status: 'applied' as const,
+    generation,
+    effectiveProfile: {
+      ...profile,
+      agentKind: targetSessionId === 'acp' ? ('acp' as const) : profile.agentKind,
+      model: patch.model ?? profile.model,
+    },
+    pendingMutation: null,
+  }));
   const deps = {
     sessionExists: async (id: string) => id !== 'missing',
     isPluginEngineTask: async (id: string) => id === 'acp',
     getLiveSession: () => null,
+    readQueueBlock: async () => undefined,
     getSessionRuntimeDetails: async (id: string) => {
       const effective = id === 'acp' ? { ...profile, agentKind: 'acp', providerId: 'plugin-engine:fixture' } : profile;
       return { runtimeGeneration: generation, effectiveProfile: effective, baselineProfile: effective, pendingMutation: null };
     },
+    setSessionRuntime,
     readSessionContextWindow: async () => source(stored),
     commitSessionContextWindowBudget: commit,
     detachSessionModelGroup: detach,
     ...overrides,
   } as unknown as SessionControlServiceDeps;
-  return { svc: createSessionControlService(deps), commit, detach, afterGuard, bump: () => { generation += 1; } };
+  return { svc: createSessionControlService(deps), commit, detach, setSessionRuntime, afterGuard, bump: () => { generation += 1; } };
 }
 
 describe('session control service: context window', () => {
@@ -146,6 +177,19 @@ describe('session control service: context window', () => {
     const beforeMutation = vi.fn(async () => { throw new Error('revoked'); });
     await expect(svc.setSessionContextWindow({ targetSessionId: 't', window: 700_000, beforeMutation })).rejects.toThrow('revoked');
     expect(commit).not.toHaveBeenCalled();
+  });
+
+  it('reads the live engine window for the view', async () => {
+    const remote: SessionContextWindowBounds = {
+      providerId: null, defaultWindow: null, maxWindow: null, modelLimit: null, budget: 1_000_000, budgetCustomized: true,
+      defaultEffectiveWindow: null, maxEffectiveWindow: null, effectiveWindowsReported: true,
+    };
+    const { svc } = service({
+      readSessionContextWindow: async () => source(remote),
+      getLiveSession: (() => ({ getUsageSnapshot: () => ({ contextWindow: 1_000_000 }) })) as never,
+    });
+    expect(await svc.getSessionContextWindow({ targetSessionId: 't' }))
+      .toMatchObject({ ok: true, contextWindow: { available: false, currentWindow: 1_000_000 } });
   });
 
   it('rejects out-of-range values, plugin-engine tasks, missing tasks and routes without a window', async () => {
@@ -176,13 +220,17 @@ describe('session control service: leaving smart routing (model_group=null)', ()
     expect(afterGuard).not.toHaveBeenCalled();
   });
 
-  it('detaches an ACP task without permitting ordinary runtime changes', async () => {
-    const { svc, detach } = service();
+  it('detaches an ACP task, delegates ordinary runtime changes, and keeps builtinSourceOnly blocked', async () => {
+    const { svc, detach, setSessionRuntime } = service();
     const targetSessionId = 'acp';
     expect(await svc.setSessionRuntime({ targetSessionId, expectedGeneration: 3, patch: { modelGroup: null } }))
       .toMatchObject({ ok: true, detached: true, effectiveProfile: { agentKind: 'acp', model: 'model-1', providerId: 'plugin-engine:fixture' } });
-    expect(await svc.setSessionRuntime({ targetSessionId, expectedGeneration: 3, patch: { model: 'different' } }))
+    expect(await svc.setSessionRuntime({ targetSessionId, expectedGeneration: 3, builtinSourceOnly: true, patch: { model: 'different' } }))
       .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(setSessionRuntime).not.toHaveBeenCalled();
+    expect(await svc.setSessionRuntime({ targetSessionId, expectedGeneration: 3, patch: { model: 'different' } }))
+      .toMatchObject({ ok: true, status: 'applied', effectiveProfile: { agentKind: 'acp', model: 'different' } });
+    expect(setSessionRuntime).toHaveBeenCalledTimes(1);
     expect(detach).toHaveBeenCalledTimes(1);
   });
 
@@ -190,6 +238,7 @@ describe('session control service: leaving smart routing (model_group=null)', ()
     let authorized = true;
     const clear = vi.fn();
     const handlers = createModelGroupHandlers({
+      readTaskAccount: () => undefined,
       runtime: () => { throw new Error('unexpected route lookup'); },
       routeNotePorts: {} as Parameters<typeof createModelGroupHandlers>[0]['routeNotePorts'],
       isDeviceLink: () => false,

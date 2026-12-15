@@ -286,7 +286,6 @@ export function PluginDirectoryView(p: PluginDirectoryViewProps) {
     >
       <List
         modifiers={[
-          // Ordinary title rows scroll with the list and have no section boundary.
           listStyle("plain"),
           scrollContentBackground("hidden"),
           background(colors.surface),
@@ -308,7 +307,6 @@ export function PluginDirectoryView(p: PluginDirectoryViewProps) {
           </VStack>
         ) : null}
         {!searching ? (
-          // Native segmented control as an ordinary list row, like the computer range row.
           <Picker
             testID="plugins.segment"
             label={t("plugins.market.segmentsLabel")}

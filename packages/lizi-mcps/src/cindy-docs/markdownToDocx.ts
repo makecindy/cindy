@@ -1,18 +1,3 @@
-/**
- * cindy-docs/markdownToDocx.ts —— Markdown → docx 文档树。
- *
- * 链路:marked 只做词法解析(lexer,不生成 HTML),我们自己把 token 映射成 docx
- * 的段落/表格对象。不走「markdown → HTML → docx」是因为中间那层 HTML 会把
- * 结构信息压扁成样式,再还原回 Word 的语义样式(标题级别、列表编号、表格)就只能靠猜。
- *
- * 覆盖:标题(h1-h6)、段落、粗体/斜体/删除线、行内代码、链接、代码块、
- * 有序/无序列表(含嵌套)、表格、引用、分隔线,以及显式分页符约定
- * `<!-- pagebreak -->`(独占一行)。
- *
- * 未覆盖(有意):图片、脚注、HTML 内联。这些要么需要外部资源解析(与路径边界
- * 冲突),要么在 Word 里没有对应的语义结构;遇到时降级成纯文本,不静默丢内容。
- */
-
 import {
   AlignmentType,
   BorderStyle,
@@ -49,7 +34,6 @@ import {
   type DocsThemeName,
 } from './themes.js';
 
-/** 有序列表 numbering reference 的前缀;每个列表独立配置起始数字并重新编号。 */
 const ORDERED_REF_PREFIX = 'cindy-docs-ordered';
 const MONO_FONT = 'Courier New';
 
@@ -62,7 +46,6 @@ const HEADING_BY_DEPTH = [
   HeadingLevel.HEADING_6,
 ] as const;
 
-/** 独占一行的分页符约定。大小写不敏感,允许注释内前后空格。 */
 const PAGE_BREAK_RE = /^<!--\s*pagebreak\s*-->$/i;
 
 interface InlineStyle {
@@ -72,7 +55,6 @@ interface InlineStyle {
   color?: string;
 }
 
-/** 把 marked 的 inline token 递归摊成 docx run。未知类型降级为纯文本,不丢内容。 */
 function inlineRuns(
   tokens: Token[] | undefined,
   theme: DocsTheme,
@@ -134,8 +116,6 @@ function inlineRuns(
         out.push(new TextRun({ text: '', break: 1 }));
         break;
       case 'image': {
-        // 图片不内嵌(要读外部字节,与路径边界冲突),降级成「alt (url)」文本,
-        // 让用户至少知道这里原本有张图、图在哪。
         const image = token as Tokens.Image;
         const label = image.text && image.text.length > 0 ? image.text : image.href;
         out.push(new TextRun({ text: `[图片: ${label}]`, italics: true, ...style }));
@@ -157,7 +137,6 @@ function inlineRuns(
   return out;
 }
 
-/** 跨整篇文档共享的编号配置状态;每个有序列表保留自己的起始数字与编号引用。 */
 interface BlockContext {
   theme: DocsTheme;
   nextOrderedListId: number;
@@ -207,7 +186,6 @@ function listParagraphs(
     for (const child of item.tokens ?? []) {
       if (child.type === 'space') continue;
       if (child.type === 'list') {
-        // 极端输入可以让列表项直接从子列表开始；仍需保留父级项目符号。
         if (!markerWritten) writeMarker([]);
         out.push(...listParagraphs(child as Tokens.List, depth + 1, ctx));
         continue;
@@ -223,7 +201,6 @@ function listParagraphs(
         continue;
       }
       if (!markerWritten) writeMarker([]);
-      // 后续正文块各自保持独立段落，并留在嵌套列表前后的原始位置。
       out.push(...blocksFromTokens([child], ctx));
     }
     if (!markerWritten) writeMarker([]);
@@ -238,7 +215,6 @@ function codeParagraphs(code: Tokens.Code, theme: DocsTheme): Paragraph[] {
       new Paragraph({
         children: [
           new TextRun({
-            // Word 会把空段落压成零高,补一个空格让代码块的空行仍然可见。
             text: line.length > 0 ? line : ' ',
             font: MONO_FONT,
             size: 20,
@@ -262,7 +238,6 @@ function alignmentFor(
   return undefined;
 }
 
-/** 估算一格占多宽:CJK 与全角记两格,其余一格。与 make_xlsx 的口径一致。 */
 function cellDisplayWidth(text: string): number {
   let width = 0;
   for (const ch of text) {
@@ -304,10 +279,6 @@ function tableBlock(table: Tokens.Table, theme: DocsTheme): Table {
         ),
       }),
   );
-  /*
-    列宽按这一列真正要放的字数分。量的是**纯文本**长度(CJK 记两格),不含加粗、
-    链接这些不影响占位的修饰;表头也算进去,免得一个长表头被自己那列挤成两行。
-  */
   const columnTextWidths = table.header.map((cell, col) => {
     const widths = [cellDisplayWidth(cell.text)];
     for (const row of table.rows) widths.push(cellDisplayWidth(row[col]?.text ?? ''));
@@ -316,7 +287,6 @@ function tableBlock(table: Tokens.Table, theme: DocsTheme): Table {
   return styledDocxTable(theme, [headerRow, ...bodyRows], columnPercents(columnTextWidths));
 }
 
-/** inQuote 单独传参而不是塞进 ctx:它是随递归深度变化的位置信息,不是文档级状态。 */
 function blocksFromTokens(
   tokens: Token[],
   ctx: BlockContext,
@@ -341,8 +311,6 @@ function blocksFromTokens(
       }
       case 'paragraph':
       case 'text': {
-        // blockquote 内的单行会被 marked 归成 'text' 而不是 'paragraph',
-        // 两者同构处理,否则引用块只剩空段。
         const paragraph = token as Tokens.Paragraph;
         const children = inlineRuns(paragraph.tokens, ctx.theme);
         out.push(
@@ -370,7 +338,6 @@ function blocksFromTokens(
         break;
       case 'table':
         out.push(tableBlock(token as Tokens.Table, ctx.theme));
-        // Word 里表格紧跟正文会粘在一起,补一个空段落当间距。
         out.push(new Paragraph({ children: [], spacing: { after: 120 } }));
         break;
       case 'blockquote':
@@ -397,7 +364,6 @@ function blocksFromTokens(
         if (PAGE_BREAK_RE.test(raw)) {
           out.push(new Paragraph({ children: [new PageBreak()] }));
         } else if (raw.length > 0) {
-          // 其它 HTML 不解释,原样落成文本,避免静默吞掉用户写的内容。
           out.push(new Paragraph({ children: [new TextRun({ text: raw })] }));
         }
         break;
@@ -417,16 +383,12 @@ function blocksFromTokens(
 }
 
 export interface MarkdownToDocxOptions {
-  /** 文档标题:写进 core properties;cover=true 时做独立封面,否则插在正文最前。 */
   title?: string;
-  /** 封面副题 / 密级 / 来源一行。 */
   subtitle?: string;
-  /** 是否生成独立封面页。给了 title 时默认 true。 */
   cover?: boolean;
   theme?: DocsThemeName;
 }
 
-/** 把 Markdown 编成 .docx 字节。纯函数,不碰文件系统。 */
 export async function markdownToDocxBuffer(
   markdown: string,
   options: MarkdownToDocxOptions = {},

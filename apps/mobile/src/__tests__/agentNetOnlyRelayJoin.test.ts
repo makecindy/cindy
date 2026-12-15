@@ -1,9 +1,3 @@
-/** Unit + real relay: a phone joins a network that exists only on Agent-Net V2 — the network another
- * account shared with this account (self-hosted-relay-plan.md §5.5), created by this account's computer.
- * There is no V1 credential, so the V2 certificate is the only trust anchor. Minimal failures: a relay that
- * returns a certificate from another root, or one issued to another account, must not be saved; and such a
- * route must never fall back to the unencrypted V1 connection. The relay kernel and SDK signing are real
- * (127.0.0.1); only the native engine, secure storage and AsyncStorage are memory fakes. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -25,7 +19,6 @@ vi.mock('expo-crypto', () => ({ randomUUID: () => randomUUID(), getRandomBytes: 
 vi.mock('@/device-link/agentNetNative', () => ({ MobileAgentNetEngine: class {
   identity: ReturnType<typeof identityFromSeed>; assertCurrent: () => void;
   constructor(options: { context: string; seed: string; deviceId: string }, guard: () => void) {
-    // The native engine keeps the paired signing key (legacySigning): same as identityFromSeed + the seed's own key.
     this.identity = identityFromSeed(options.context, options.seed, options.deviceId); this.assertCurrent = guard;
   }
   static available() { return true; }
@@ -47,7 +40,6 @@ afterEach(async () => {
   routing.reset(); setMobileAuthOwner(null); vi.unstubAllGlobals();
 });
 
-/** This account's own network on a shared relay, owned by its computer (root held there). */
 async function sharedNetwork() {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'cindy-mobile-v2only-'));
   const root = generateKeyPairSync('ed25519').privateKey, rootPublicKey = publicBytes(root);
@@ -74,7 +66,6 @@ it('joins this account’s V2-only network with only an owner-signed certificate
   expect(buildRelayJoinLink({ ...link, app: 'cindy' })).toContain('r=' + link.relayId);
   const onWaiting = vi.fn();
   const joining = join(link, onWaiting);
-  // The owner computer sees the request and approves it as this account's member.
   let requests: Array<{ requestId: string; pairingProof: string }> = [];
   await vi.waitFor(async () => {
     requests = (await owner.request<{ requests: typeof requests }>('GET', '/join-requests')).requests;
@@ -111,7 +102,6 @@ it('refuses a certificate from another root or for another account even when the
 
 it('never allows the unencrypted V1 connection on a V2-only route, whatever the Agent-Net switch says', async () => {
   await waitForMobileAgentNetPreferences();
-  // 未保存偏好的新安装和旧版升级均默认关闭，主动加入的 V2-only 网络另按自己的授权运行。
   expect(getMobileAgentNetPreferences()).toMatchObject({ ready: true, enabled: false, onlyEncrypted: false });
   expect(mobileAgentNetAllowsLegacy()).toBe(true);
   setActiveSelfHostedRelay({ relayId: randomUUID(), name: 'Shared', baseUrl: 'https://relay.example.test', credential: null,
@@ -120,8 +110,6 @@ it('never allows the unencrypted V1 connection on a V2-only route, whatever the 
   expect(mobileAgentNetAllowsLegacy()).toBe(false);
 });
 
-// 2026-11-26「被删后默认关掉，再打开就重新加入」（agentNetRuntime.ts）：「被移除」只随关掉一起存，设置里据此提示；人一改开关就清掉。
-// 真实偏好存储（AsyncStorage 内存替身）；缺口：新字段。最小输入：关掉并记下被移除，再由人打开。只在为真时写进记录，旧版读到同一份。tier:unit。
 it('keeps the removed note with the switch off until the person changes it, stored only while true', async () => {
   await waitForMobileAgentNetPreferences();
   const stored = () => JSON.parse(fake.storage.get('cindy.mobile.agent-net.preferences.v1')!);

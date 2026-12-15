@@ -1,8 +1,15 @@
+import type Database from 'better-sqlite3';
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { wechatSyncState } from '../../localDb/schema.js';
+import * as transactions from '../../localDb/worker/opHandlers/wechatTx.js';
+import type { DbTxArgsByName, DbTxResultByName } from '../../localDb/client/tx/types.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { WECHAT_CONTEXT_BATCH_SIZE, WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL } from '../../localDb/client/tx/types.js';
 import type {
   WechatActivateBindingEpochResult,
   WechatCancelForCommandResult,
+  WechatCommitPollBatchArgs,
   WechatCommitPollBatchResult,
   WechatCommitTerminalResult,
   WechatMarkOutboxDeliveredResult,
@@ -40,7 +47,6 @@ export interface WechatInboundTaskInput {
 }
 
 export interface WechatCommitBatchInput {
-  /** Set for a nonempty poll, including batches containing only interaction replies. */
   expiryNotice?: string;
   bindingEpoch: string;
   expectedCursor: string;
@@ -75,7 +81,6 @@ export interface WechatOutboxRecord {
   text: string;
   mediaJson: string;
   createdAt: number;
-  /** Original platform message time, falling back to local ingestion for legacy rows. */
   receivedAt: number;
   taskPayloadJson: string;
   attempts: number;
@@ -86,8 +91,7 @@ export interface WechatActiveBinding {
   cursor: string;
 }
 
-/** Queue metadata is available even when policy prevents loading credentials. */
-export async function countQueuedWechatTasks(db: DbClient, bindingEpoch: string): Promise<number> {
+export async function countQueuedWechatTasks(db: Pick<DbClient, 'queryOne'>, bindingEpoch: string): Promise<number> {
   const row = await db.queryOne<{ count: number }>(
     `SELECT COUNT(*) AS count
      FROM wechat_inbox
@@ -98,14 +102,65 @@ export async function countQueuedWechatTasks(db: DbClient, bindingEpoch: string)
   return row?.count ?? 0;
 }
 
+export function runWechatWrite<T>(client: DbClient, check: () => void, operation: (db: Database.Database) => T, epoch?: string): T {
+  check();
+  if (!client.withMemberDatabase) throw new Error('[UNSUPPORTED_CAPABILITY] Guarded WeChat binding database unavailable');
+  return client.withMemberDatabase(db => db.transaction(() => {
+    check();
+    if (epoch && drizzle(db).select({ epoch: wechatSyncState.bindingEpoch }).from(wechatSyncState)
+      .where(eq(wechatSyncState.isActive, true)).get()?.epoch !== epoch) {
+      throw new Error('WECHAT_BINDING_EPOCH_STALE');
+    }
+    const result = operation(db);
+    check();
+    return result;
+  }).immediate());
+}
+
+type Transaction = keyof typeof transactions & keyof DbTxArgsByName & keyof DbTxResultByName;
+
+const settlementTransactions = new Set<Transaction>([
+  'wechatReleaseDispatch',
+  'wechatCommitInterrupted',
+  'wechatCommitPreDispatchFailure',
+  'wechatCommitTerminal',
+  'wechatMarkOutboxDelivered',
+  'wechatRecordOutboxFailure',
+]);
+
+function taskDatabase(client: DbClient, check?: () => void, checkAdmission?: () => void) {
+  const admit = () => {
+    check?.();
+    checkAdmission?.();
+  };
+  return {
+    query: <T>(sql: string, params?: unknown[]) => client.query<T>(sql, params),
+    queryOne: <T>(sql: string, params?: unknown[]) => client.queryOne<T>(sql, params),
+    async tx<N extends Transaction>(name: N, args: DbTxArgsByName[N]): Promise<DbTxResultByName[N]> {
+      if (!check) return client.tx(name, args);
+      const epoch = name === 'wechatActivateBindingEpoch' || name === 'wechatUnbindCleanup' ? undefined : args.bindingEpoch;
+      const guard = settlementTransactions.has(name) ? check : admit;
+      return runWechatWrite(client, guard, db => transactions[name](db, args) as DbTxResultByName[N], epoch);
+    },
+    async exec(sql: string, params: unknown[], epoch: string) {
+      if (!check) return client.exec(sql, params);
+      return runWechatWrite(client, admit, db => db.prepare(sql).run(...params), epoch);
+    },
+  };
+}
+
 export class WechatTaskStore {
-  readonly #db: DbClient;
+  readonly #db: ReturnType<typeof taskDatabase>;
   readonly #dataKey: Buffer;
 
-  constructor(db: DbClient, dataKey: Uint8Array) {
+  constructor(db: DbClient, dataKey: Uint8Array, private readonly check?: () => void, checkAdmission?: () => void) {
     if (dataKey.byteLength !== 32) throw new Error('WeChat data key must be 32 bytes.');
-    this.#db = db;
+    this.#db = taskDatabase(db, check, checkAdmission);
     this.#dataKey = Buffer.from(dataKey);
+  }
+
+  expirePendingTasks(args: DbTxArgsByName['wechatExpirePendingTasks']) {
+    return this.#db.tx('wechatExpirePendingTasks', args);
   }
 
   destroy(): void {
@@ -132,12 +187,6 @@ export class WechatTaskStore {
     return row?.conversationEpoch ?? 0;
   }
 
-  /**
-   * Return the most recently received context for a peer. Context tokens are
-   * encrypted at rest and are intentionally only addressable through the
-   * currently active binding epoch, so proactive sends cannot target an
-   * arbitrary WeChat id or a stale binding.
-   */
   async getLatestPeerContext(args: {
     bindingEpoch: string;
     peerId: string;
@@ -199,7 +248,7 @@ export class WechatTaskStore {
       `UPDATE wechat_inbox
        SET conversation_epoch = ?
        WHERE binding_epoch = ? AND id = ? AND peer_id = ?`,
-      [next, bindingEpoch, taskId, peerId],
+      [next, bindingEpoch, taskId, peerId], bindingEpoch,
     );
     if (result.changes !== 1) throw new Error('WECHAT_CONVERSATION_EPOCH_STALE');
     return next;
@@ -223,8 +272,11 @@ export class WechatTaskStore {
     });
   }
 
-  commitPollBatch(input: WechatCommitBatchInput): Promise<WechatCommitPollBatchResult> {
-    return this.#db.tx('wechatCommitPollBatch', {
+  async commitPollBatch(
+    input: WechatCommitBatchInput,
+    guardedCommit?: (args: WechatCommitPollBatchArgs) => WechatCommitPollBatchResult,
+  ): Promise<WechatCommitPollBatchResult> {
+    const args: WechatCommitPollBatchArgs = {
       bindingEpoch: input.bindingEpoch,
       expectedCursor: input.expectedCursor,
       nextCursor: input.nextCursor,
@@ -253,7 +305,8 @@ export class WechatTaskStore {
       mediaRefs: input.mediaRefs ?? [],
       fileAttachments: input.fileAttachments ?? [],
       maxQueuedTasks: input.maxQueuedTasks,
-    });
+    };
+    return guardedCommit && !this.check ? guardedCommit(args) : this.#db.tx('wechatCommitPollBatch', args);
   }
 
   async leaseNextTask(args: {
@@ -420,7 +473,6 @@ export class WechatTaskStore {
     );
   }
 
-  /** Read after claiming: a fresh inbound token may arrive during a previous send. */
   async getOutboxTarget(bindingEpoch: string, taskId: string): Promise<{ peerId: string; contextToken: string }> {
     const row = await this.#db.queryOne<{ peerId: string; nonce: string; ciphertext: string; tag: string }>(
       `SELECT peer_id AS peerId, context_nonce AS nonce, context_ciphertext AS ciphertext, context_tag AS tag
@@ -436,7 +488,7 @@ export class WechatTaskStore {
       `UPDATE wechat_outbox
        SET status = 'sending', attempts = attempts + 1
        WHERE binding_epoch = ? AND id = ? AND status = 'pending'`,
-      [bindingEpoch, outboxId],
+      [bindingEpoch, outboxId], bindingEpoch,
     );
     return result.changes === 1;
   }

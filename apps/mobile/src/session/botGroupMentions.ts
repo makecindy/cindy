@@ -2,14 +2,28 @@ import type { BotGroupMemberView, BotGroupMention } from '@cindy/maker-shared/bo
 import { chatGroupHumanDisplayName, chatGroupMentionRoster, chatGroupOwnedCompanionLabels } from '@cindy/maker-shared/botGroupPresentation';
 import { botGroupMentionRanges, resolveBotGroupMentions, splitBotGroupMentionSegments, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
 
-// Sent text keeps its original locale and wording across product renames.
-// Share historical labels with segmentation so a shorter member name cannot split them.
+export function chatMessageMentions(message: { mentionAudience?: 'humans' | 'bots' | 'everyone'; mentions?: string[] }): BotGroupMention {
+  return { all: message.mentionAudience === 'humans' || message.mentionAudience === 'everyone',
+    ...(message.mentionAudience === 'bots' || message.mentionAudience === 'everyone' ? { allBots: true } : {}),
+    botIds: message.mentions ?? [] };
+}
+
 export const LEGACY_BOT_GROUP_ALL_BOTS_LABELS = [
   'All teammates', '모든 동료', 'Alle Teammitglieder', 'Tous les coéquipiers',
   'Todos los compañeros', 'Todos os colegas', '诸同僚', '諸同僚',
 ] as const;
 
-// Same display and identity rules as Desktop BotGroupMentionCard / TimelineModel.
+export const KNOWN_BOT_GROUP_ALL_LABELS = [
+  '所有人', 'Everyone', '全員', '모두', 'Todos', 'Tout le monde',
+  'Alle', 'Semua orang', '眾人', '众人',
+] as const;
+
+export const KNOWN_BOT_GROUP_ALL_BOTS_LABELS = [
+  '所有伙伴', '所有夥伴', 'All buddies', 'すべての仲間', '모든 동반자',
+  'Todos los amigos', 'Tous les amis', 'Alle Freunde', 'Todos os amigos',
+  'Semua Rekan', '諸同伴', '诸同伴',
+] as const;
+
 export function botGroupMentionDisplayName(member: BotGroupMemberView): string {
   if (member.actorKind === 'human') return chatGroupHumanDisplayName(member);
   const name = member.name.trim();
@@ -30,14 +44,13 @@ export interface BotGroupMentionContext {
   onPress(member: BotGroupMemberView, anchor?: BotGroupMentionPoint): void;
 }
 
-function memberMentionLabels(member: BotGroupMemberView) {
+export function botGroupMemberMentionLabels(member: BotGroupMemberView) {
   return [member.name, botGroupMentionDisplayName(member), member.nickname || member.displayName || member.name, ...chatGroupOwnedCompanionLabels(member)];
 }
 
 type MentionRange = { start: number; end: number };
 const overlaps = (a: MentionRange, b: MentionRange) => a.start < b.end && b.start < a.end;
 
-/** Collapse one recipient's nested aliases at the same `@` (e.g. `Alice` and `Alice · Acme`) to the longest span. */
 function mergeNestedAliases(ranges: readonly MentionRange[]): MentionRange[] {
   const longestByStart = new Map<number, MentionRange>();
   for (const range of ranges) {
@@ -47,31 +60,24 @@ function mergeNestedAliases(ranges: readonly MentionRange[]): MentionRange[] {
   return [...longestByStart.values()];
 }
 
-/** Each saved recipient must occur somewhere. Highlight only a unique occurrence
- * with no competing possible range. Broadcasts also occupy their known spans. */
 function confirmedMobileMentionRanges(text: string, context: BotGroupMentionContext): MentionRange[] {
   const { members, mentions, allLabels, allBotsLabels } = context;
   const rangesFor = (labels: readonly string[]) => [...new Set(labels.map(label => label.trim()))]
     .flatMap(label => botGroupMentionRanges(text, label));
   const broadcasts = [mentions.all ? rangesFor(allLabels) : [], mentions.allBots ? rangesFor(allBotsLabels) : []];
   const memberRanges = broadcasts.some(ranges => ranges.length > 1)
-    ? rangesFor(members.flatMap(memberMentionLabels)) : [];
+    ? rangesFor(members.flatMap(botGroupMemberMentionLabels)) : [];
   const fixedBroadcasts = broadcasts.flatMap(ranges => ranges.length === 1 ? ranges : ranges.filter(range =>
     !memberRanges.some(other => overlaps(other, range))
     && !broadcasts.some(group => group.some(other => other !== range && overlaps(other, range)))));
   const groups = mentions.botIds.map(id => {
     const member = members.find(candidate => candidate.botId === id);
     return member
-      ? mergeNestedAliases(rangesFor(memberMentionLabels(member)))
+      ? mergeNestedAliases(rangesFor(botGroupMemberMentionLabels(member)))
         .filter(range => !fixedBroadcasts.some(broadcast => overlaps(range, broadcast)))
       : [];
   });
-  // Replies and shares can have implicit recipients. A missing range for one
-  // recipient doesn't remove another recipient's independently matched range.
   const candidates = groups.flat();
-  // An isolated occurrence of an unambiguous typed name would address that
-  // member even without a pick. Check all labels, including unaddressed names,
-  // so a longer match cannot explain away this occurrence.
   const roster = groups.some(ranges => ranges.length > 1) ? chatGroupMentionRoster(members) : [];
   const typedLabels = roster.flatMap(member => [member.name, member.nickname || member.displayName || member.name, ...(member.aliases ?? [])]);
   const possibleRanges = roster.length ? rangesFor([...context.labels, ...typedLabels, ...allLabels, ...allBotsLabels]) : [];
@@ -114,7 +120,7 @@ export function botGroupMentionMember(label: string, context: BotGroupMentionCon
   const botBroadcast = [...allBotsLabels, ...LEGACY_BOT_GROUP_ALL_BOTS_LABELS, '所有伙伴', '所有夥伴', 'すべての仲間', '모든 동반자', 'all buddies', 'bots'].some(label => label.toLowerCase() === name.toLowerCase());
   if ((mentions.allBots || fallback) && botBroadcast) return undefined;
   const matches = members.filter(member => (fallback || mentions.botIds.includes(member.botId))
-    && memberMentionLabels(member)
+    && botGroupMemberMentionLabels(member)
       .some(candidate => candidate?.trim() === name));
   return matches.length === 1 ? matches[0] : undefined;
 }

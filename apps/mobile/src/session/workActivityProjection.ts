@@ -1,8 +1,9 @@
-/** Mobile adapter for the shared desktop/mobile work activity projection. */
 import {
+  MAX_LIVE_WORK_ACTIVITIES,
   buildWorkRhythm,
   mergeWorkPhaseSummaries,
   projectLiveWorkPreview,
+  projectRunningToolActivities,
   projectWorkActivities,
   summarizeWorkPhase,
   type ProjectableWorkChild,
@@ -13,6 +14,7 @@ import {
   type WorkActivityProjection,
   type WorkPhaseSummary,
 } from '@cindy/maker-shared/work-activity-projection';
+import type { DeferredHistoryWork, HistoryWorkLine } from '@cindy/maker-shared/message-window';
 
 import { readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
@@ -27,7 +29,6 @@ export type MobileProjectedThinkingActivity = ProjectedThinkingActivity;
 export type MobileProjectedWorkActivity = ProjectedWorkActivity<MobileWorkActivityMessage>;
 export type MobileWorkActivityProjection = WorkActivityProjection<MobileWorkActivityMessage>;
 
-/** Compare the data consumed by WorkToolActivityRow, not projection wrappers. */
 export function sameMobileWorkToolActivity(
   previous: MobileProjectedToolActivity,
   next: MobileProjectedToolActivity,
@@ -96,16 +97,54 @@ function projectableChild(
       message: activityMessage(child.message, child.redacted),
     };
   }
+  if (child.type === 'work_group') {
+    return {
+      kind: 'group',
+      key: child.key,
+      childItems: child.children.map(projectableChild),
+    };
+  }
   return { kind: child.type, key: child.key };
 }
 
-/** Folded running preview shared with Desktop and Host lines: the latest three activities,
- * with an older call that is still running pinned to the first row. */
 export function projectLiveMobileWorkActivities(
   children: readonly MobileWorkChildItem[],
   isStreaming: boolean,
 ): MobileProjectedWorkActivity[] {
   return projectLiveWorkPreview(children.map(projectableChild), isStreaming).activities;
+}
+
+export function projectRunningMobileToolActivities(
+  children: readonly MobileWorkChildItem[],
+): MobileProjectedToolActivity[] {
+  return projectRunningToolActivities(children.map(projectableChild));
+}
+
+export function collectDeferredRunningMobileToolLines(
+  children: readonly MobileWorkChildItem[],
+  deferred?: DeferredHistoryWork,
+  limit = MAX_LIVE_WORK_ACTIVITIES,
+): Extract<HistoryWorkLine, { kind: 'tool' }>[] {
+  const seen = new Set<string>();
+  const running: Extract<HistoryWorkLine, { kind: 'tool' }>[] = [];
+  const pushLines = (source?: DeferredHistoryWork) => {
+    if (!source?.hasRunningTools || !source.lines?.length) return;
+    for (const line of source.lines) {
+      if (line.kind !== 'tool' || line.status !== 'running' || seen.has(line.key)) continue;
+      seen.add(line.key);
+      running.push(line);
+    }
+  };
+  pushLines(deferred);
+  const visit = (items: readonly MobileWorkChildItem[]) => {
+    for (const child of items) {
+      if (child.type !== 'work_group') continue;
+      pushLines(child.deferred);
+      visit(child.children);
+    }
+  };
+  visit(children);
+  return running.length > limit ? running.slice(-limit) : running;
 }
 
 export function projectMobileWorkActivities(
@@ -116,14 +155,11 @@ export function projectMobileWorkActivities(
   return projectWorkActivities(children.map(projectableChild), isStreaming, preserveRepeatedReads);
 }
 
-/** Reconciled render items keep their identity while unchanged, so a streaming summary only
- *  classifies the steps of the group that is still growing. */
 const summaryByGroup = new WeakMap<MobileWorkGroupItem, WorkPhaseSummary>();
 
 function mobileGroupSummary(group: MobileWorkGroupItem): WorkPhaseSummary {
   let summary = summaryByGroup.get(group);
   if (!summary) {
-    // A remote running group may carry only the Host's latest lines before its details load.
     const lines = group.isStreaming ? group.deferred?.lines : undefined;
     summary = summarizeWorkPhase(
       lines?.length ? lines : projectMobileWorkActivities(group.children, group.isStreaming === true).activities,
@@ -137,21 +173,12 @@ function mobilePhaseSummaries(children: readonly MobileWorkChildItem[]): WorkPha
   return children.flatMap((child) => (child.type === 'work_group' ? [mobileGroupSummary(child)] : []));
 }
 
-/**
- * Serialised rhythm bar of a work summary (`2341|13e2`: digit = tick height, `e` = failed step,
- * `|` between groups). A string lets the strip skip re-rendering until a tick changes.
- */
 export function mobileWorkFoldRhythm(children: readonly MobileWorkChildItem[]): string {
   return buildWorkRhythm(mobilePhaseSummaries(children).map((phase) => phase.beats))
     .map((cluster) => cluster.map((beat) => `${beat.level}${beat.error ? 'e' : ''}`).join(''))
     .join('|');
 }
 
-/**
- * Step counts of a work summary, in the order its overview line lists them: thinking, looking,
- * acting, editing, failed. Counted from the same steps as the ticks, so the line doubles as
- * their legend.
- */
 export function mobileWorkFoldCounts(children: readonly MobileWorkChildItem[]): number[] {
   const { counts, failedCount } = mergeWorkPhaseSummaries(mobilePhaseSummaries(children));
   return [counts[1], counts[2], counts[3], counts[4], failedCount];

@@ -4,18 +4,13 @@ import { isPathInsideDir } from '../cindy-brain/dirDeposit.js';
 import { PluginTaskError } from './pluginTaskService.js';
 
 function localDirectory(directory: string): string {
-  // Preserve the supported local-drive long-path spelling, never UNC devices.
   if (process.platform === 'win32') directory = directory.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, '');
-  // Reject UNC, Win32 device and NT namespace paths before filesystem APIs can
-  // open an SMB/WebDAV connection (including slash/mixed-separator spellings).
   if (!path.isAbsolute(directory) || directory.includes('\0') || /^(?:[\\/]{2}|[\\/]\?\?[\\/])/.test(directory)) {
     throw new PluginTaskError('PERMISSION_DENIED', 'Plugin task directory must be a local absolute path');
   }
   return path.normalize(directory);
 }
 
-// Inspect each Windows link before any API follows it. This handles existing
-// network links, not concurrent directory replacement or mapped network drives.
 async function localRealpath(directory: string): Promise<string> {
   if (process.platform !== 'win32') return localDirectory(await realpath(directory));
   let remaining = localDirectory(directory);
@@ -28,8 +23,6 @@ async function localRealpath(directory: string): Promise<string> {
       current = path.join(current, parts[index]!);
       if (!(await lstat(current)).isSymbolicLink()) continue;
       const target = await readlink(current);
-      // Absolute link targets pass the raw namespace check before normalization.
-      // Drive-relative targets depend on process state rather than this directory.
       if (/^[A-Za-z]:/.test(target) && !path.isAbsolute(target)) {
         throw new PluginTaskError('PERMISSION_DENIED', 'Plugin task link must have a local unambiguous target');
       }
@@ -51,7 +44,6 @@ type DirectoryScope = {
   isPickedDirectory: (directory: string) => boolean;
 };
 
-/** Synchronous Host grant check, also used after the last asynchronous admission read. */
 export function assertPluginWorkerDirectoryScope(input: DirectoryScope): void {
   const candidate = localDirectory(input.requested);
   const lead = input.leadDirectory ? localDirectory(input.leadDirectory) : undefined;
@@ -63,7 +55,6 @@ export function assertPluginWorkerDirectoryScope(input: DirectoryScope): void {
   }
 }
 
-/** Plans describe work; only host directory facts authorize it. */
 export async function resolvePluginWorkerDirectory(input: DirectoryScope & {
   assertCurrent: () => void;
 }): Promise<string> {
@@ -79,7 +70,6 @@ export async function resolvePluginWorkerDirectory(input: DirectoryScope & {
   assertPluginWorkerDirectoryScope(input);
   const resolved = await localRealpath(candidate);
   if (!(await stat(resolved)).isDirectory()) throw deny();
-  // Stored Host roots are canonical identities, not aliases to resolve into new grants.
   const unchangedRoot = async (stored: string) => {
     const current = await localRealpath(stored);
     return sameDirectory(stored, current) ? current : null;
@@ -93,7 +83,6 @@ export async function resolvePluginWorkerDirectory(input: DirectoryScope & {
     const configured = await unchangedRoot(configuredRoot);
     allowed = configured !== null && sameDirectory(configured, resolved);
   }
-  // Pick grants are exact-directory grants, not permission for an arbitrary Library root.
   if (!allowed) allowed = input.isPickedDirectory(resolved);
   input.assertCurrent();
   if (!allowed) throw deny();

@@ -1,8 +1,8 @@
-import { access, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   installOfficialSidecar,
@@ -13,9 +13,20 @@ import { OLLAMA_GITHUB_API_LATEST } from '../ollamaRelease.js';
 import { DownloadError } from '../../downloader/index.js';
 import { findOllamaBinary } from '../ollamaSidecar.js';
 
+const tempDirs: string[] = [];
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
 describe('installOfficialSidecar', () => {
   it('writes a sidecar manifest after extract', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'ollama-install-'));
+    const dir = await makeTempDir('ollama-install-');
     const binary = path.join(dir, 'ollama');
     await writeFile(binary, '#!/bin/sh\n');
     const result = await installOfficialSidecar(dir, {
@@ -43,15 +54,8 @@ describe('installOfficialSidecar', () => {
     ).rejects.toThrow();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：installOfficialSidecar 推给 maker:local-model:install-progress 的
-  //   进度；设置页 Ollama 安装进度条据此显示重试原因、校验与安装阶段。
-  // - Bug／规则依据：verified-downloads.md「下载进度与界面」——重试与校验不能看起来像卡住。
-  // - 现有覆盖缺口：此前没有任何用例断言安装进度；旧实现丢弃了重试与校验回调。
-  // - 最小失败输入：下载中途一次龟速重试，随后完成。
-  // - tier：unit（注入下载与解压，临时目录）。
   it('reports retries, verifying and unpacking in the standard download progress', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'ollama-install-'));
+    const dir = await makeTempDir('ollama-install-');
     const seen: Array<{ phase: string; download?: { phase: string; retryReason?: string } }> = [];
     await installOfficialSidecar(dir, {
       platform: 'darwin',
@@ -77,7 +81,7 @@ describe('installOfficialSidecar', () => {
     });
     expect(seen.map((p) => [p.phase, p.download?.phase])).toEqual([
       ['resolving', 'preparing'],
-      ['downloading', 'downloading'], // 40% falls inside the throttle window after the reset
+      ['downloading', 'downloading'],
       ['downloading', 'retrying'],
       ['downloading', 'downloading'],
       ['verifying', 'verifying'],
@@ -87,7 +91,7 @@ describe('installOfficialSidecar', () => {
   });
 
   it('removes a leftover archive after a failed extract', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'ollama-install-fail-'));
+    const dir = await makeTempDir('ollama-install-fail-');
     await expect(
       installOfficialSidecar(dir, {
         platform: 'darwin',
@@ -113,7 +117,7 @@ describe('installOfficialSidecar', () => {
   });
 
   it('accepts a windows zip asset name', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'ollama-install-win-'));
+    const dir = await makeTempDir('ollama-install-win-');
     const binary = path.join(dir, 'ollama.exe');
     await writeFile(binary, 'MZ');
     const result = await installOfficialSidecar(dir, {
@@ -133,7 +137,7 @@ describe('installOfficialSidecar', () => {
   });
 
   it('finds ollama.exe in an extracted windows tree', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'ollama-find-'));
+    const dir = await makeTempDir('ollama-find-');
     const nested = path.join(dir, 'bin');
     await mkdir(nested);
     const binary = path.join(nested, 'ollama.exe');
@@ -142,7 +146,7 @@ describe('installOfficialSidecar', () => {
   });
 
   it('aborts extraction and does not write the sidecar manifest', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'ollama-install-abort-'));
+    const dir = await makeTempDir('ollama-install-abort-');
     const abort = new AbortController();
     const pending = installOfficialSidecar(dir, {
       platform: 'darwin',
@@ -172,7 +176,7 @@ describe('installOfficialSidecar', () => {
   });
 
   it('aborts a hanging GitHub release lookup when cancelled', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'ollama-install-resolve-abort-'));
+    const dir = await makeTempDir('ollama-install-resolve-abort-');
     const abort = new AbortController();
     const pending = installOfficialSidecar(dir, {
       platform: 'darwin',

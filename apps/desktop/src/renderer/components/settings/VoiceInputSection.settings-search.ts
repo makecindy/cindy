@@ -8,7 +8,6 @@ const isByokVisible = ({ mode, voiceInput }: SettingsSearchContext) =>
 const isCustomAsrVisible = (context: SettingsSearchContext) =>
   isByokVisible(context) && context.voiceInput?.asrProvider === 'custom-realtime-asr';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const voiceInputSettings = defineSettings({
   voiceInput: {
     id: 'voiceInput',
@@ -263,9 +262,27 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.shortcut.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.shortcut.hint',
-    descriptionKeyForContext: ({ platform, voiceGlobalShortcutSupported }) => {
+    keywordKeys: [
+      'settings.voiceInput.shortcut.waylandPortalHyprlandHint',
+    ],
+    descriptionKeyForContext: ({ platform, voiceGlobalShortcutSupported, waylandGlobalShortcuts }) => {
       const supported = voiceGlobalShortcutSupported ?? (platform !== 'linux');
-      return supported ? undefined : 'settings.voiceInput.shortcut.linuxUnsupported';
+      if (supported) return undefined;
+      if (waylandGlobalShortcuts?.isWayland) {
+        if (waylandGlobalShortcuts.portalAvailable) {
+          return waylandGlobalShortcuts.isHyprland
+            ? 'settings.voiceInput.shortcut.waylandPortalHyprlandAvailable'
+            : 'settings.voiceInput.shortcut.waylandPortalAvailable';
+        }
+        if (waylandGlobalShortcuts.unavailableReason === 'app-id-required') {
+          return 'settings.voiceInput.shortcut.waylandPortalAppIdRequired';
+        }
+        if (waylandGlobalShortcuts.unavailableReason === 'helper-dependency-missing') {
+          return 'settings.voiceInput.shortcut.waylandPortalHelperDependencyMissing';
+        }
+        return 'settings.voiceInput.shortcut.waylandPortalUnavailable';
+      }
+      return 'settings.voiceInput.shortcut.linuxUnsupported';
     },
   },
   serviceSource: {
@@ -277,8 +294,6 @@ export const voiceInputSettings = defineSettings({
     descriptionKey: 'settings.voiceInput.serviceSource.hint',
     descriptionKeyForContext: ({ mode }) => mode === 'local'
       ? 'settings.voiceInput.serviceSource.localHint' : undefined,
-    // The local hint only appears in local mode; it is indexed through
-    // descriptionKeyForContext so cloud search never matches hidden copy.
     keywordKeys: [
       'settings.voiceInput.serviceSource.activeDefaultHint',
       'settings.voiceInput.serviceSource.optionDescriptions.cindyWithModel',

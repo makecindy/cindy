@@ -8,7 +8,6 @@ import type { QuestionControls } from '../maker-ipc/interactionRouter';
 
 const TELEGRAM_HTML_MAX_CHARS = 4096;
 
-/** Shared question transport; blocking closure drains with the turn, async cards remain alive. */
 export function createTelegramNoticePublisher(deps: {
   connectionId: string;
   requestId: string;
@@ -48,8 +47,6 @@ export function createTelegramNoticePublisher(deps: {
             text: html, tier: 'html', buttons: rows.map(row => row.map(({ button, text }) => ({ token: button.id, label: text }))) },
         });
         let result = await deps.router.request(deps.connectionId, send, frame, opId, 10_000);
-        // Only edits reconcile unknown outcomes. Never duplicate an initial
-        // question, change its contents/opId, or replay onto a new connection.
         for (let replay = 0; messageId && isMsgOpOutcomeUnknown(result)
           && replay < MSG_OP_UNKNOWN_REPLAYS && deps.getSend() === send; replay += 1) {
           result = await deps.router.request(deps.connectionId, send, frame, opId, 10_000);

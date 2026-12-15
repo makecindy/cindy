@@ -12,10 +12,6 @@ import {
 import * as Art from './joyConSilhouette';
 import type { XboxGamepadLayoutProps } from './XboxGamepadLayout';
 
-/**
- * Bindings stay on Apple/Xbox positions (A=bottom, B=right, X=left, Y=top).
- * Joy-Con prints Nintendo letters, so physical B/A/Y/X map onto a/b/x/y.
- */
 export function JoyConGamepadLayout({
   disabled = false,
   hintFor,

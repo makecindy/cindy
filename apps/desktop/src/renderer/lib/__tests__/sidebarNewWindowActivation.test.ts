@@ -51,7 +51,6 @@ describe('sidebarNewWindowActivation', () => {
   it('preserves new-window gestures in collapsed rail panels while suppressing panel multi-select', () => {
     const macNewWin = resolveRailPanelClickModifiers({ metaKey: true, button: 0 }, 'darwin');
     expect(macNewWin).toEqual({ shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, button: 1 });
-    // Even if expanded sidebar selection is non-empty, panel new-window click opens in a new window.
     expect(
       resolveSidebarSessionClickAction({
         id: 's2',

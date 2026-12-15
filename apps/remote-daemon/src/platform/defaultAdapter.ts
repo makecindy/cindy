@@ -61,12 +61,6 @@ export function resolveMacOsH264CaptureBinary(): string | null {
   return null;
 }
 
-/**
- * Resolve the platform's native desktop capture executable (zero Electron):
- * - macOS: `cindy-macos-h264-capture`
- * - Windows: `cindy-windows-desktop-host.exe` (optional SYSTEM broker) or `cindy-remote-media.exe`
- * - Linux: `cindy-linux-gnome-capture` (GNOME Wayland) or `cindy-linux-desktop-capture` (X11 / Hyprland)
- */
 export function resolveNativePlatformCaptureBinary(
   platform: NodeJS.Platform = process.platform,
 ): string | null {
@@ -95,12 +89,6 @@ export function resolveNativePlatformCaptureBinary(
   return null;
 }
 
-/**
- * Shared stationary-frame & cursor-cache resolver matching PR #15068 (`windows-host` /
- * `linux-capture`) and PR #15027 (`macos-capture`). When a native helper emits
- * `{ same: true }` (and optionally omits unchanged `cursor`), reuses the previously
- * encoded JPEG and cached cursor without re-encoding or dropping cursor overlay state.
- */
 export class StaticFrameCache {
   private lastJpeg = '';
   private lastCursor: RemoteDesktopCursor | null = null;
@@ -167,10 +155,6 @@ async function readMacSnapshot(executable: string | null, displayId: string): Pr
   }
 }
 
-/**
- * Build macOS `cindy-macos-h264-capture` CLI arguments incorporating PR #15027
- * cursor overlay and post-unlock settle delay parameters.
- */
 export function buildMacOsH264CaptureArgs(
   displayId: string,
   settings?: RemoteDesktopVideoSettings,
@@ -205,17 +189,11 @@ export interface DefaultPlatformAdapterOptions {
   macCaptureBinaryPath?: string;
   linuxCaptureBinaryPath?: string;
   linuxGnomeCaptureBinaryPath?: string;
-  /** Optional display probe override for deterministic cross-platform tests. */
   probeDisplaysOverride?: () => Promise<
     Array<NativeInputDisplayBounds | WindowsNativeDisplay | LinuxNativeDisplay>
   >;
 }
 
-/**
- * Default OS platform adapter for Cindy Remote Daemon (zero Electron imports).
- * Supports real native screen capture, display bounds, cursor overlays, and input
- * injection across macOS, Windows, and Linux (X11 / GNOME Wayland / Hyprland).
- */
 export function createDefaultPlatformAdapter(
   options: DefaultPlatformAdapterOptions = {},
 ): PlatformDesktopAdapter {
@@ -311,6 +289,29 @@ export function createDefaultPlatformAdapter(
 
   return {
     platform,
+    canCapture: async () => {
+      if (platform === 'darwin') {
+        const binary = resolveMacCapture();
+        if (!binary) return false;
+        return execFileAsync(binary, ['--check'], { timeout: 5000 }).then(() => true, () => false);
+      }
+      if (platform === 'win32') {
+        if (!mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) return false;
+        return (await resolveDisplays()).length > 0;
+      }
+      if (platform === 'linux' && linuxCapture) {
+        const displays = (await resolveDisplays()) as LinuxNativeDisplay[];
+        return displays.some((display) =>
+          Boolean(
+            buildLinuxCaptureSpawnSpec(display, {
+              captureBinaryPath: options.linuxCaptureBinaryPath,
+              gnomeCaptureBinaryPath: options.linuxGnomeCaptureBinaryPath,
+            }),
+          ),
+        );
+      }
+      return false;
+    },
     async listDisplays() {
       return (await resolveDisplays()).map(({ id, name, width, height }) => ({
         id,

@@ -1,17 +1,6 @@
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-/**
- * Android stall regression (v0.1.150): history page revisions carried `total_changes()`, a
- * connection-wide write counter, so any write anywhere (another task, usage accounting) made an
- * unchanged history look changed — phones re-projected pages and re-fetched expanded details on
- * every read, and the settled page cache missed while busy.
- *
- * Production entry: installHistorySessionWriteCounters (as connection setup calls it, after the
- * temp_store pragma) and readHistorySessionRevision over a real SQLite connection.
- * Minimal failure: write to task B, read task A's revision -> it changed.
- * Tier: unit (in-memory SQLite, same as cjkTempTriggersSurvival).
- */
 const h = vi.hoisted(() => ({ db: null as Database.Database | null }));
 vi.mock('../client/current', () => ({
   getCurrentDbClientSnapshot: () => ({
@@ -68,7 +57,6 @@ it('moves a task revision only for writes to that task, and falls back without t
     previous = next;
   }
 
-  // Changing temp_store drops TEMP objects (#3841): the revision must not freeze.
   db.exec('PRAGMA temp_store = FILE');
   const dropped = await readHistorySessionRevision('a');
   db.exec("INSERT INTO messages VALUES ('b3', 'b', 'other task')");

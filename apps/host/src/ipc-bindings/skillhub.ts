@@ -81,13 +81,10 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
     'skillhub:uninstall': ([input], ctx) => service.uninstall(ctx, input as NativeUninstallInput),
     'skillhub:retry-uninstall-cleanup': ([token], ctx) => service.retryUninstall(ctx, token as string),
     'skillhub:cancel-publish': (_, ctx) => { publishing().cancel(ctx); return { success: true }; },
-    'skillhub:delete-published': ([input], ctx) => {
-      if (ctx.callerDocument) throwIpcError('UNSUPPORTED_CAPABILITY', 'Client mode does not support deleting published Skills yet');
-      return marketWrite(ctx, () => publishing().remove(ctx, (input as Published).name));
-    },
+    'skillhub:delete-published': ([input], ctx) =>
+      marketWrite(ctx, () => publishing().remove(ctx, (input as Published).name)),
     'skillhub:publish': ([input], ctx) => publishing().publish(ctx, input as Parameters<Publication['publish']>[1]),
     'skillhub:set-published-visibility': ([input], ctx) => {
-      if (ctx.callerDocument) throwIpcError('UNSUPPORTED_CAPABILITY', 'Client mode does not support changing Skill visibility yet');
       const { previousCatalogScope, ...fields } = input as Parameters<Publication['visibility']>[1];
       return marketWrite(ctx, () => publishing().visibility(ctx, {
         ...fields, ...(isSkillhubCatalogScope(previousCatalogScope) && { previousCatalogScope }),
@@ -176,9 +173,6 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
     'skillhub:read-skill': read(async ({ mdPath }: { mdPath: string }, ctx) => readSkillContent({ mdPath, ...await attested(ctx, mdPath) })),
     'skillhub:registry:get-by-name': read(async ({ name }: { name: string }) => ({ success: true, manifest: await registryService.readManifest(name, { readOnly: true }) })),
     'skillhub:scan': read(async (input: Parameters<typeof service.scan>[1], ctx) => {
-      // Remote publication proof is bounded in the foreground. A slow Hub must
-      // never consume the scan's IPC budget, while the same per-owner recovery
-      // flight continues and will publish the snapshot on a later scan.
       await publication?.recover(ctx, 100);
       return service.scan(ctx, input);
     }),

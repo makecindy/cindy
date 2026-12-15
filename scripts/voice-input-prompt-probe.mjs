@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// Offline probe: replay a voice recording through OpenAI realtime whisper,
-// optionally with a `prompt` field, and print the resulting transcript.
-// Lets us A/B test if `prompt` actually influences output without going
-// through the flaky F16-via-osascript scenario benchmark.
-//
-// Usage:
-//   node scripts/voice-input-prompt-probe.mjs <audio.wav> [--prompt "text"]
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -147,7 +140,6 @@ async function main() {
 
   console.error('server echoed transcription:', JSON.stringify(sessionConfig));
 
-  // Stream audio in chunks
   const chunkSamples = Math.round(TARGET_RATE * CHUNK_MS / 1000);
   const completed = new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('completed timeout')), Math.round(durationMs) + 30_000);
@@ -164,7 +156,6 @@ async function main() {
     });
   });
 
-  // Send audio at real-time pace to mimic live streaming
   for (let off = 0; off < samples24k.length; off += chunkSamples) {
     const slice = samples24k.subarray(off, Math.min(samples24k.length, off + chunkSamples));
     ws.send(JSON.stringify({

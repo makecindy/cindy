@@ -201,10 +201,6 @@ function setMockStore(next: UsageWidgetStore | null) {
   for (const listener of storeMock.listeners) listener();
 }
 
-// Pure aggregation & AllComputersUsageDashboard rendering (unit): verifies per-device plan
-// isolation (distinct OAuth accounts sharing a providerId are never merged), remote mirror
-// deduplication, cloud-shared dedup, single best Token card selection, balance dedup/disambiguation,
-// and per-device stale notices alongside non-blocking outdated/waiting hints.
 describe('buildAllComputersUsageView & AllComputersUsageDashboard', () => {
   it('keeps distinct per-computer plans, drops redundant remote mirrors, picks freshest all-scope token card, and handles balances', () => {
     const now = Date.now();
@@ -270,14 +266,11 @@ describe('buildAllComputersUsageView & AllComputersUsageDashboard', () => {
 
     const view = buildAllComputersUsageView(store);
     expect(view.snapshotCount).toBe(3);
-    // Mac keeps its local Claude Work + offline-box remote mirror, drops pc remote mirror and older share:team-1.
     expect(view.planSections.map(s => [s.deviceId, s.sources.map(src => src.id)])).toEqual([
       ['mac', ['anthropic', 'remote:offline-box:openai']],
       ['pc', ['anthropic', 'kimi-coding', 'share:team-1']],
     ]);
-    // Token card prefers scope === 'all' (Office PC, 42K) over newer scope === 'local' (99K) and older scope === 'all' (10K).
     expect(view.tokenCard?.deviceId).toBe('pc');
-    // Cindy balance deduplicated to freshest ($15.50); OpenRouter kept per computer with disambiguation.
     expect(view.balances.map(b => [b.key, b.source.value, b.disambiguateDevice])).toEqual([
       ['cindy', '$15.50', false],
       ['mac:openrouter', '$5.00', true],
@@ -290,17 +283,14 @@ describe('buildAllComputersUsageView & AllComputersUsageDashboard', () => {
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const macSection = doc.querySelector('[data-testid="usage.all.device.mac"]')!;
     const pcSection = doc.querySelector('[data-testid="usage.all.device.pc"]')!;
-    // Mac section shows stale notice and faded tubes; PC section is fresh with full opacity.
     expect(macSection.textContent).toContain('Updated 3h ago');
     expect(macSection.querySelector('[data-tube-opacity]')?.getAttribute('data-tube-opacity')).toBe('0.45');
     expect(pcSection.textContent).not.toContain('Updated');
     expect(pcSection.querySelector('[data-tube-opacity]')?.getAttribute('data-tube-opacity')).toBe('1');
-    // Both distinct Anthropic accounts render, plus only one token card (42K, not 10K or 99K).
     expect(doc.body.textContent).toContain('Claude Work');
     expect(doc.body.textContent).toContain('Claude Personal');
     expect(doc.body.textContent).toContain('42K');
     expect(doc.body.textContent).not.toContain('99K');
-    // Balance deduplication + disambiguation + non-blocking notices.
     expect(doc.body.textContent).toContain('$15.50');
     expect(doc.body.textContent).not.toContain('$12.00');
     expect(doc.body.textContent).toContain('OpenRouter · Mac Studio');
@@ -309,10 +299,6 @@ describe('buildAllComputersUsageView & AllComputersUsageDashboard', () => {
     expect(doc.querySelector('[data-testid="usage.all.waitingNotice"]')?.textContent).toContain('Sleeping Mini');
   });
 
-  // Regression (review P1): a stale cached snapshot on peer B might predate a newly added plan
-  // on B. If B's direct refresh fails while A returns `remote:B:anthropic`, keep the uncovered
-  // mirror so the newly added plan is not dropped; still drop mirrors already present on B, and
-  // deduplicate identical uncovered mirrors across multiple peers by freshest reading.
   it('retains remote mirror plans missing from a stale peer snapshot while dropping covered or duplicate mirrors', () => {
     const now = Date.now();
     const stalePc = makeSnapshot({
@@ -355,9 +341,6 @@ describe('buildAllComputersUsageView & AllComputersUsageDashboard', () => {
     ]);
   });
 
-  // Regression (review P2): when two computers mirror the same remote plan (or account-wide
-  // balance), a live (`!stale`) reading must win over a retained `stale: true` copy even when
-  // the stale copy sits inside a parent snapshot with a newer overall `updatedAtMs`.
   it('prefers live remote mirrors and balances over retained stale copies from newer parent snapshots', () => {
     const now = Date.now();
     const newerParentWithStaleMirror = makeSnapshot({
@@ -397,9 +380,6 @@ describe('buildAllComputersUsageView & AllComputersUsageDashboard', () => {
     ]);
   });
 
-  // Regression (review P2): Token cards must rank by timezone-independent UTC snapshot freshness
-  // (`generatedAtMs` / `receivedAtMs`), not quota `updatedAtMs` or desktop-local `usage.days`
-  // labels (e.g. a stale Tokyo '2026-12-06' snapshot must not beat a fresh LA '2026-12-05' one).
   it('ranks Token cards by timezone-independent generation time instead of quota updatedAtMs or local day labels', () => {
     const now = Date.now();
     const staleTokyoSnapshot = makeSnapshot({
@@ -439,9 +419,6 @@ describe('buildAllComputersUsageView & AllComputersUsageDashboard', () => {
   });
 });
 
-// UsageScreen interactive tests (unit, jsdom): verifies single-computer hides the switcher,
-// multi-computer defaults to "All computers", switching to a specific computer renders its
-// snapshot / update-desktop / waiting state, and foreground mount triggers multi-computer refresh.
 describe('UsageScreen scope switching', () => {
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
@@ -510,27 +487,23 @@ describe('UsageScreen scope switching', () => {
     expect(container.querySelector('[data-testid="usage.scope.all"]')?.getAttribute('aria-selected')).toBe('true');
     expect(container.querySelector('[data-testid="usage.all.dashboard"]')).not.toBeNull();
 
-    // Switch to Old PC -> shows update-desktop empty state.
     act(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="usage.scope.legacy"]')?.click();
     });
     expect(container.querySelector('[data-testid="usage.scope.legacy"]')?.getAttribute('aria-selected')).toBe('true');
     expect(container.querySelector('[data-testid="usage.updateDesktop"]')).not.toBeNull();
 
-    // Switch to Sleeping Mini -> shows waiting empty state.
     act(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="usage.scope.offline"]')?.click();
     });
     expect(container.querySelector('[data-testid="usage.waiting"]')).not.toBeNull();
 
-    // Switch to Mac Studio -> shows single-computer UsageDashboard.
     act(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="usage.scope.mac"]')?.click();
     });
     expect(container.querySelector('[data-testid="usage.all.dashboard"]')).toBeNull();
     expect(container.textContent).toContain('Claude Mac');
 
-    // Account switch resets selection back to All computers and drops prior account data.
     auth.accountGeneration = 2;
     auth.user = { id: 'user-b', membershipKind: 'personal' };
     act(() => { root.render(<UsageScreen />); });
@@ -539,9 +512,6 @@ describe('UsageScreen scope switching', () => {
     expect(container.textContent).not.toContain('Claude Mac');
   });
 
-  // Regression (review P2): returning to the foreground while DeviceLink stayed online must
-  // trigger a fresh silent all-computer refresh when this screen is focused, and moving to the
-  // background or blurring the screen must invalidate any in-flight refresh.
   it('refreshes on foreground resume while focused and invalidates in-flight refreshes on background or blur', () => {
     const activeChecks: (() => boolean)[] = [];
     storeMock.refreshAll.mockImplementation(async (...args: unknown[]) => {
@@ -553,16 +523,13 @@ describe('UsageScreen scope switching', () => {
     expect(storeMock.refreshAll).toHaveBeenCalledTimes(1);
     expect(activeChecks[0]!()).toBe(true);
 
-    // Backgrounding invalidates the in-flight refresh.
     act(() => { appStateMock.emit('background'); });
     expect(activeChecks[0]!()).toBe(false);
 
-    // Returning to foreground while still online & focused triggers a new silent refresh.
     act(() => { appStateMock.emit('active'); });
     expect(storeMock.refreshAll).toHaveBeenCalledTimes(2);
     expect(activeChecks[1]!()).toBe(true);
 
-    // Navigating away (blur) invalidates in-flight refresh and suppresses foreground resumes.
     navState.focused = false;
     act(() => { root.render(<UsageScreen />); });
     expect(activeChecks[1]!()).toBe(false);
@@ -571,9 +538,6 @@ describe('UsageScreen scope switching', () => {
     expect(storeMock.refreshAll).toHaveBeenCalledTimes(2);
   });
 
-  // Regression (review P2): when cached automatic device A stays on the account (e.g. remote
-  // control temporarily off) while B is the only controllable computer and has no snapshot yet,
-  // falling back to A's automatic snapshot must label it with A's own name — never B's name.
   it('labels an automatic fallback snapshot with its own computer name rather than an unsynced controllable computer', () => {
     const snapA = makeSnapshot({
       sources: [makeSource({ id: 'anthropic', name: 'Claude On A', value: '77', fill: 0.77 })],

@@ -1,13 +1,4 @@
-/**
- * Lead 所在电脑：协同远端 Worker 的宿主装配。
- *
- *  - 可选运行设备：同账号、在线、对方开启远程控制、本机允许控制的桌面电脑；逐台探测能力，
- *    旧版本标为需要更新(只读，控制端也经 `maker:orca:execution-devices` 读同一份)；
- *  - 创建：在运行设备上 open 任务，本机写一条不跑 Agent 的代理任务行，登记到运行时轮询；
- *  - 运行：把 OrcaTeamService 的会话依赖按「是否远端 Worker」分流——派活、停止、存活查询
- *    走运行设备，其余(计槽、回报、状态机)沿用现有实现；
- *  - 结束：归档或结束团队时通知运行设备 release，失败的留待重连后补发。
- */
+import { isOwnedWorkerReply, ownedWorkerRequestSignature, ownedWorkerRetainedPath, parseOwnedWorkerReady, readOwnedWorkerCreationFailure, type LeadOwnedWorker, type OwnedWorkerLedger } from './orcaRemoteWorkerWorktreeCore.js';
 import { createId } from '@paralleldrive/cuid2';
 import { readInputDeliveryReceipts } from '../localDb/agentInputQueueSnapshots.js';
 import {
@@ -17,12 +8,14 @@ import {
   ORCA_REMOTE_WORKER_CAPS_CHANNEL,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_CHANNEL,
+  ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
   type InvokeResultPayload,
   type OrcaExecutionDeviceView,
   type OrcaRemoteWorkerCaps,
   type OrcaRemoteWorkerModelsRequest,
   type OrcaRemoteWorkerModelsResult,
   type OrcaRemoteWorkerOpenResult as DeviceOpenResult,
+  type OrcaRemoteWorkerWorktreeRequest,
 } from '@cindy/device-link';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { EngineKind } from '@cindy/maker-core';
@@ -31,6 +24,10 @@ import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
 import {
   archiveSingleWorkerSession,
   getRemoteWorkerByProxySession,
+  getActiveTeamByLead,
+  getTeamById,
+  settleOwnedRemoteWorkerRegistration,
+  readOwnedRemoteWorkerRegistration,
   listActiveRemoteWorkers,
   listUnreleasedEndedRemoteWorkers,
   markWorkerRemoteReleased,
@@ -66,7 +63,7 @@ import {
 
 const CAPS_PROBE_TIMEOUT_MS = 5_000;
 const RELEASE_RETRY_MS = 5 * 60_000;
-const EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 const REMOTE_DIR_ERRORS = new Set([
   'REMOTE_WORKDIR_NOT_FOUND',
   'REMOTE_WORKDIR_NOT_DIRECTORY',
@@ -76,11 +73,15 @@ const REMOTE_DIR_ERRORS = new Set([
 
 export interface OrcaRemoteWorkersDeps {
   getOwnerToken?(): unknown;
-  /** Restore and poll as the current owner, outside the request that started the work. */
+  ownedWorktrees?: {
+    ledger(): OwnedWorkerLedger;
+    captureWrite(): () => void;
+    withLeadLock<T>(id: string, run: () => Promise<T>): Promise<T>;
+    invoke(deviceId: string, request: OrcaRemoteWorkerWorktreeRequest, preSend: () => void): Promise<InvokeResultPayload>;
+  };
   runInBackground?<T>(run: () => T): T;
   remoteInvoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
-  listDevices(): Promise<{ devices: DeviceLinkDeviceView[]; stale?: boolean; partial?: boolean }>;
-  /** 事件回调需要的团队服务；创建顺序上晚于本模块，按需取。 */
+  listDevices(): Promise<{ devices: DeviceLinkDeviceView[]; stale?: boolean; partial?: boolean; accountDirectory?: boolean }>;
   getTeamService(): OrcaTeamService | null;
   notifyBlockedInput: OrcaRemoteWorkerRuntimeDeps['notifyBlockedInput'];
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
@@ -97,7 +98,6 @@ export interface OrcaExecutionDirectory {
   authoritative: boolean;
 }
 
-/** 把隧道结果统一成「成功返回值 / 抛出带 `[CODE]` 的错误」，保留 inFlight 标记。 */
 export async function invokeDeviceValue(
   remoteInvoke: OrcaRemoteWorkersDeps['remoteInvoke'],
   deviceId: string,
@@ -129,6 +129,22 @@ function codeOf(err: unknown): string | null {
   return /^\[([A-Z_]+)\]/.exec(message)?.[1] ?? null;
 }
 
+class OwnedWorkerArchiveError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
+export function workerArchiveFailure(err: unknown) {
+  const code = err instanceof OwnedWorkerArchiveError ? codeOf(err) : null;
+  const errorCode = code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED' || code === 'DEVICE_LINK_CONTROL_DISABLED' ? 'PERMISSION_DENIED'
+    : code === 'PERMISSION_DENIED' || code === 'DELIVERY_UNKNOWN' || code === 'UNSUPPORTED_CAPABILITY' ? code : 'INTERNAL';
+  return {
+    ok: false as const, errorCode,
+    message: err instanceof Error ? err.message : String(err),
+  };
+}
+
 export function isExecutionDeviceCandidate(device: DeviceLinkDeviceView): boolean {
   return (
     device.online &&
@@ -142,6 +158,7 @@ export function isExecutionDeviceCandidate(device: DeviceLinkDeviceView): boolea
 export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
   const deviceNames = new Map<string, string>();
   const opening = new Set<string>();
+  const endedWithoutLedgerUpdate = new Map<string, unknown>();
   const releases = new Map<string, Promise<void>>();
   const creationOwners = new Map<string, unknown>();
   const openLocks = new Map<string, Promise<unknown>>();
@@ -281,24 +298,29 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     deviceId: string;
     remoteSessionId: string;
     remoteStopConfirmedAt?: number | null;
-  }): Promise<void> {
+  }, check?: () => void): Promise<void> {
+    if ('worktreeBranch' in row && row.worktreeBranch) return Promise.resolve();
     const existing = releases.get(row.workerId);
     if (existing) return existing;
     const owner = ownerToken();
+    const allowed = () => {
+      if (owner !== ownerToken()) return false;
+      check?.();
+      return true;
+    };
     const operation = (async () => {
-      if (!ownerCurrent()) return;
-      // 归档与重连补发共用单飞入口；在入口内读最新阶段，不能沿用排队前的行快照。
+      if (!ownerCurrent() || !allowed()) return;
       const phase = await getWorkerRemoteReleaseState(row.workerId);
-      if (!phase || phase.remoteReleasedAt || owner !== ownerToken()) return;
+      if (!phase || phase.remoteReleasedAt || !allowed()) return;
       if (!phase.remoteStopConfirmedAt) {
-        if (!(await runtime.abortRemote(row)) || owner !== ownerToken()) return;
+        if (!(await runtime.abortRemote(row)) || !allowed()) return;
         await markWorkerRemoteStopConfirmed(row.workerId);
       }
-      if (owner !== ownerToken()) return;
+      if (!allowed()) return;
       if (await runtime.release(row)) {
-        if (owner === ownerToken()) {
+        if (allowed()) {
           await markWorkerRemoteReleased(row.workerId);
-          if (phase.removeAfterRelease && owner === ownerToken()) await removeWorker(row.workerId);
+          if (phase.removeAfterRelease && allowed()) await removeWorker(row.workerId);
         }
       }
     })();
@@ -308,12 +330,168 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     });
   }
 
-  async function retryPendingReleases(): Promise<void> {
+  function openedWorkerResult(
+    input: Parameters<NonNullable<OrcaWorkerCreationDeps['openRemoteWorker']>>[0],
+    opened: DeviceOpenResult, remoteSessionId: string, owner: unknown, ownedEntry?: LeadOwnedWorker, recovered = false,
+  ): OrcaRemoteWorkerOpenResult {
+    const proxySessionId = ownedEntry?.proxySessionId ?? createId();
+    const agent: EngineKind = opened.agentKind ?? input.agent;
+    assertOwner(owner);
+    const proxySession = {
+      title: input.title,
+      agentKind: agent === 'claude-code' ? 'cc' : agent,
+      model: opened.model || input.model || '',
+      effort: opened.effort !== undefined
+        ? opened.effort
+        : input.effort && EFFORTS.has(input.effort) ? input.effort : null,
+      permissionMode: input.permissionMode,
+      fastMode: opened.fastMode ?? (input.fast ?? false),
+      ...(opened.providerId !== undefined || input.providerId ? { providerId: opened.providerId ?? input.providerId ?? null } : {}),
+      ...(opened.agentDeviceId !== undefined ? { agentDeviceId: opened.agentDeviceId } : {}),
+    };
+    creationOwners.set(proxySessionId, owner);
+    return {
+      ok: true,
+      proxySessionId,
+      proxySession,
+      ...(ownedEntry?.ready ? { worktree: { branch: ownedEntry.ready.branch, path: opened.workingDir }, recovered } : {}),
+      remoteSessionId: opened.sessionId || remoteSessionId,
+      agent,
+      model: opened.model,
+      workingDir: opened.workingDir,
+      ...(opened.agentDeviceId !== undefined ? { agentDeviceId: opened.agentDeviceId } : {}),
+      ...(opened.providerId !== undefined ? { providerId: opened.providerId } : {}),
+      ...(opened.companion ? { companion: opened.companion } : {}),
+    };
+  }
+
+  function readOwnedByProxy(proxySessionId: string, required = true): LeadOwnedWorker | undefined {
+    const records = required ? deps.ownedWorktrees?.ledger().read().lead : readOwnedRecordsForCleanup();
+    return records && Object.values(records).find(entry => entry.proxySessionId === proxySessionId);
+  }
+
+  function findPendingOwnedWorker(input: { teamId: string; label: string }, required = true): LeadOwnedWorker | undefined {
+    try {
+      const ledger = deps.ownedWorktrees?.ledger().read();
+      return ledger && Object.values(ledger.lead).find(entry =>
+        (entry.phase === 'opening' || entry.phase === 'archiving') && entry.teamId === input.teamId && entry.label === input.label);
+    } catch (error) {
+      if (required) throw error;
+    }
+  }
+
+  function unconfirmedWorker(entry: LeadOwnedWorker, context?: string) {
+    return { ok: false as const, errorCode: 'DELIVERY_UNKNOWN' as const,
+      message: `${context ? context + ' ' : ''}原 Worker ${entry.workerId} 的结果仍未确认。请按原编号核对或归档，尚未派发首条任务。` };
+  }
+
+  function readOwnedRecordsForCleanup() {
+    try {
+      return deps.ownedWorktrees?.ledger().read().lead;
+    } catch (error) {
+      deps.log.warn('Worker worktree ledger unavailable for cleanup', { code: codeOf(error) });
+    }
+  }
+
+  async function settleOwnedWorker(
+    entry: LeadOwnedWorker,
+    beforeMutation?: () => Promise<void>,
+    finishRegisteredArchive?: (check: () => void) => Promise<number>,
+  ) {
+    try {
+      return await withOpenLock(entry.sessionId, () => settleOwnedWorkerLocked(entry, beforeMutation, finishRegisteredArchive));
+    } catch (error) {
+      throw new OwnedWorkerArchiveError(error);
+    }
+  }
+
+  async function settleOwnedWorkerLocked(
+    entry: LeadOwnedWorker,
+    beforeMutation?: () => Promise<void>,
+    finishRegisteredArchive?: (check: () => void) => Promise<number>,
+  ) {
+    const ports = deps.ownedWorktrees;
+    if (!ports) throw new Error('[UNSUPPORTED_CAPABILITY] Worker worktree cleanup is unavailable');
+    const ledger = ports.ledger();
+    const check = ports.captureWrite();
+    const current = ledger.read().lead[entry.sessionId];
+    if (!current || current.workerId !== entry.workerId || current.teamId !== entry.teamId ||
+        current.proxySessionId !== entry.proxySessionId || current.deviceId !== entry.deviceId)
+      throw new Error('[PRECONDITION_FAILED] Worker worktree registration changed');
+    if (current.phase === 'archived') {
+      let withdrawn = 0;
+      if (current.ready && finishRegisteredArchive) {
+        const local = await readOwnedRemoteWorkerRegistration(current);
+        if (local !== 'missing' && local !== 'archived') {
+          throw new Error('[PRECONDITION_FAILED] Local Worker registration changed');
+        }
+        if (local === 'archived') {
+          await beforeMutation?.();
+          check();
+          withdrawn = await finishRegisteredArchive(check);
+          check();
+        }
+      }
+      return { retainedWorktreePath: current.retainedWorktreePath, withdrawn };
+    }
+    entry = current;
+    await beforeMutation?.();
+    check();
+    const next: LeadOwnedWorker = { ...entry, phase: 'archiving' };
+    ledger.update(draft => { draft.lead[entry.sessionId] = next; }, check);
+    const { sessionId, workerId, leadSessionId, teamId } = entry;
+    const receipt = await invokeDeviceValue((device, _channel, args) =>
+      ports.invoke(device, args[0] as OrcaRemoteWorkerWorktreeRequest, check), entry.deviceId,
+      ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, [{ action: entry.ready ? 'archive' : 'abandon', sessionId, workerId, leadSessionId, teamId }])
+      .catch(error => {
+        const code = codeOf(error);
+        if (code === 'INVOKE_TIMEOUT' || code === 'LINK_NOT_OPEN' || code === 'PEER_RESET' || code === 'DEVICE_OFFLINE' ||
+            code === 'NOT_CONNECTED' || code === 'DEVICE_LINK_NOT_CONNECTED') {
+          throw new Error(`[DELIVERY_UNKNOWN] 原 Worker ${workerId} 的清理结果尚未确认，请用原编号重试。`, { cause: error });
+        }
+        throw error;
+      });
+    check();
+    if (isOwnedWorkerReply(receipt, entry) && receipt.state === 'pending' && receipt.reason === 'checkout-identity-unconfirmed') {
+      throw new Error(`[DELIVERY_UNKNOWN] 原 Worker ${workerId} 的检出身份无法确认，目录已保留待确认。`);
+    }
+    if (!isOwnedWorkerReply(receipt, entry) || (receipt.state !== 'archived' && receipt.state !== 'abandoned')) {
+      throw new Error('[DELIVERY_UNKNOWN] Worker worktree cleanup not confirmed. Check the original Worker ID.');
+    }
+    const retainedWorktreePath = receipt.state === 'abandoned' && receipt.retainedWorktreePath !== undefined
+      ? ownedWorkerRetainedPath(receipt.retainedWorktreePath) ?? null : undefined;
+    const local = await readOwnedRemoteWorkerRegistration(entry);
+    check();
+    if (local === 'changed') throw new Error('[PRECONDITION_FAILED] Local Worker registration changed');
+    let withdrawn = 0;
+    if (local !== 'missing') {
+      await settleOwnedRemoteWorkerRegistration(entry, check);
+      check();
+      if (finishRegisteredArchive) {
+        await beforeMutation?.();
+        check();
+        withdrawn = await finishRegisteredArchive(check);
+        check();
+      }
+    }
+    runtime.untrack(entry.proxySessionId);
+    ledger.update(draft => { draft.lead[entry.sessionId] = { ...next, phase: 'archived', leadTitle: undefined, retainedWorktreePath }; }, check);
+    return { retainedWorktreePath, withdrawn };
+  }
+
+  async function retryPendingReleases(
+    directoryRead?: Promise<Awaited<ReturnType<OrcaRemoteWorkersDeps['listDevices']>> | null>,
+  ): Promise<void> {
     const owner = ownerToken();
-    const rows = await listUnreleasedEndedRemoteWorkers().catch(() => []);
-    if (owner !== ownerToken()) return;
+    const rows = (await listUnreleasedEndedRemoteWorkers().catch(() => [])).filter(row => !row.worktreeBranch);
+    if (owner !== ownerToken() || !ownerCurrent()) return;
+    const directory = rows.length > 0
+      ? await (directoryRead ?? deps.listDevices().catch(() => null)) : null;
+    if (owner !== ownerToken() || !ownerCurrent()) return;
+    const listedDeviceIds = directory?.accountDirectory === true && !directory.stale && !directory.partial
+      ? new Set(directory.devices.map(device => device.deviceId)) : null;
     await Promise.all(
-      rows.map((row) =>
+      rows.filter(row => !listedDeviceIds || listedDeviceIds.has(row.deviceId)).map((row) =>
         releaseAndMark(row).catch((err) =>
           deps.log.warn('orca remote worker: release retry failed', {
             workerId: row.workerId,
@@ -330,7 +508,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         await withOpenLock(row.remoteSessionId, async () => {
           assertOwner(owner);
           if (opening.has(row.remoteSessionId)) return;
-          // 查询结果可能早于 record，锁内重新核对，且与关联操作共用同一把锁。
           const [candidate] = await listOrphanRemoteWorkerOpens(row.remoteSessionId);
           assertOwner(owner);
           if (!candidate) return;
@@ -338,17 +515,14 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             row.remoteSessionId,
           ]);
           if (session) {
-            // 未关联的 open 从未由 Lead 派活，仅解除标记，保留用户可能已启动的普通工作。
             if (await runtime.release(row)) {
               if (owner === ownerToken()) await removeRemoteWorkerOpen(row.remoteSessionId);
             }
           } else if (Date.now() - row.createdAt > 24 * 60 * 60_000) {
-            // 未发出请求的预写身份也会残留；在线核对一天仍不存在后才删除。
             if (owner === ownerToken()) await removeRemoteWorkerOpen(row.remoteSessionId);
           }
         });
       } catch {
-        /* 设备恢复后再核对，不把超时当作未创建。 */
       }
     }
   }
@@ -369,9 +543,8 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         deps.getTeamService()?.restoreWorkerPendingReport(row.proxySessionId, row);
       runtime.track(row);
     }
-    void refreshDeviceNames().catch(() => undefined);
-    void retryPendingReleases();
-    // 结束通知在运行设备离线时发不出去；低频补发，送达即记账，不重复。
+    const directoryRead = refreshDirectory().catch(() => null);
+    void retryPendingReleases(directoryRead);
     releaseRetryTimer = setInterval(() => void retryPendingReleases(), RELEASE_RETRY_MS);
     releaseRetryTimer.unref?.();
   }
@@ -390,9 +563,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       };
     },
 
-    /**
-     * 按当前账号恢复待回报与结束通知；同一数据库 owner 重入不清除现有派活。
-     */
     start,
     isRemoteWorker,
 
@@ -438,25 +608,115 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       if (!devices.some(device => device.deviceId === deviceId && isExecutionDeviceCandidate(device))) {
         throw new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] Worker execution computer is unavailable');
       }
+      if (request.snapshotOnly || request.omitLocations) {
+        const caps = await probeSupported(deviceId);
+        assertOwner(owner);
+        if (!caps || caps.modelCatalogSnapshot !== true)
+          throw new Error('[UNSUPPORTED_CAPABILITY] The execution computer does not support model catalog snapshots');
+      }
       try {
         const result = await invoke(deviceId, ORCA_REMOTE_WORKER_MODELS_CHANNEL, [request]) as OrcaRemoteWorkerModelsResult;
         assertOwner(owner);
+        const requestedSource = request.agentDeviceId === 'local' || request.agentDeviceId === deviceId ? null : request.agentDeviceId;
+        if (!result || typeof result !== 'object' || Array.isArray(result)
+          || (result.agentDeviceId ?? null) !== (requestedSource ?? null)) {
+          throw new Error('[UNSUPPORTED_CAPABILITY] The execution computer did not confirm the requested model source');
+        }
         return result;
       } catch (error) {
         if (codeOf(error) === 'CHANNEL_NOT_ALLOWED') throw new Error('[UNSUPPORTED_CAPABILITY] Update the Worker execution computer to select its remote providers');
         throw error;
       }
     },
+    async findPendingOwnedWorker(input: { teamId: string; label: string; required?: boolean }) {
+      const entry = findPendingOwnedWorker(input, input.required);
+      if (!entry) return undefined;
+      if (entry.phase === 'archiving' || input.required === false) throw new Error(unconfirmedWorker(entry).message);
+      const local = await readOwnedRemoteWorkerRegistration(entry);
+      if (local === 'changed' || local === 'archived') {
+        throw new Error(`[DELIVERY_UNKNOWN] Check original Worker ${entry.workerId} before creating again`);
+      }
+      return { workerId: entry.workerId, attached: local === 'attached' };
+    },
+
+    async retryOwnedArchive(leadSessionId: string, workerRef: string, beforeMutation: () => Promise<void>) {
+      const entries = readOwnedRecordsForCleanup();
+      const entry = entries && Object.values(entries).find(value => value.leadSessionId === leadSessionId
+        && (value.phase === 'opening' || value.phase === 'archiving' || value.phase === 'archived')
+        && (value.workerId === workerRef || value.proxySessionId === workerRef));
+      if (!entry) return undefined;
+      const { retainedWorktreePath, withdrawn } = await settleOwnedWorker(entry, beforeMutation, check => {
+        const service = deps.getTeamService();
+        if (!service) throw new Error('[PRECONDITION_FAILED] Worker team service is unavailable');
+        return service.completeSettledRemoteWorkerArchive({
+          leadSessionId, teamId: entry.teamId, workerId: entry.workerId, workerSessionId: entry.proxySessionId,
+        }, check);
+      });
+      return { ok: true as const, workerId: entry.workerId, retainedWorktreePath,
+        ...(withdrawn > 0 ? { withdrawnFailureNotices: withdrawn } : {}) };
+    },
+
+    async endTeamWithOwnedWorkers(teamId: string, ending: (check?: () => void) => Promise<void>, check?: () => void) {
+      const ports = deps.ownedWorktrees;
+      if (!ports) return ending(check);
+      const owner = ownerToken();
+      const team = await getTeamById(teamId);
+      const assertCurrent = () => { assertOwner(owner); check?.(); };
+      assertCurrent();
+      if (!team) return ending(assertCurrent);
+      await ports.withLeadLock(team.leadSessionId, async () => {
+        assertCurrent();
+        try {
+          const ledger = ports.ledger();
+          if (Object.values(ledger.read().lead).some(entry => entry.teamId === teamId && entry.phase !== 'archived')) {
+            const write = ports.captureWrite();
+            ledger.update(draft => {
+              for (const entry of Object.values(draft.lead)) {
+                if (entry.teamId === teamId && entry.phase !== 'archived') {
+                  draft.lead[entry.sessionId] = { ...entry, phase: 'archiving' };
+                }
+              }
+            }, () => { assertCurrent(); write(); });
+          }
+        } catch (error) {
+          endedWithoutLedgerUpdate.set(teamId, owner);
+          deps.log.warn('Worker worktree archive ownership remains pending', { teamId, code: codeOf(error) });
+        }
+        await ending(assertCurrent);
+      });
+    },
+
     async openRemoteWorker(
       input: Parameters<NonNullable<OrcaWorkerCreationDeps['openRemoteWorker']>>[0],
       beforeOpen?: () => void,
     ): Promise<OrcaRemoteWorkerOpenResult> {
       const owner = ownerToken();
       assertOwner(owner);
+      const owned = input.worktree !== undefined;
+      const pending = findPendingOwnedWorker(input, owned);
+      if (pending && (!owned || pending.phase === 'archiving')) return unconfirmedWorker(pending);
+      if (pending?.ready) {
+        let registration: Awaited<ReturnType<typeof readOwnedRemoteWorkerRegistration>>;
+        try {
+          registration = await readOwnedRemoteWorkerRegistration(pending);
+        } catch {
+          return unconfirmedWorker(pending, '无法读取原 Worker 记录。');
+        }
+        assertOwner(owner);
+        if (registration === 'attached') {
+          if (pending.workerId !== input.workerId || pending.deviceId !== input.deviceId ||
+              pending.leadSessionId !== input.leadSessionId) return unconfirmedWorker(pending);
+          beforeOpen?.();
+          input.assertLease?.();
+          return openedWorkerResult(input, pending.ready.worker, pending.sessionId, owner, pending, true);
+        }
+        if (registration !== 'missing') return unconfirmedWorker(pending);
+      }
       const devices = await refreshDeviceNames().catch(() => null);
       assertOwner(owner);
       const device = devices?.find((item) => item.deviceId === input.deviceId);
       if (devices && (!device || !isExecutionDeviceCandidate(device))) {
+        if (pending) return unconfirmedWorker(pending, '指定电脑当前不可用。');
         return {
           ok: false,
           errorCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
@@ -467,6 +727,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       const supported = await probeSupported(input.deviceId);
       assertOwner(owner);
       if (supported === false) {
+        if (pending) return unconfirmedWorker(pending, '指定电脑当前不支持该请求。');
         return {
           ok: false,
           errorCode: 'UNSUPPORTED_CAPABILITY',
@@ -474,11 +735,16 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         };
       }
       if (supported === null) {
+        if (pending) return unconfirmedWorker(pending, '指定电脑当前不可达。');
         return {
           ok: false,
           errorCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
           message: `${name} 当前不可达，Worker 没有创建。`,
         };
+      }
+      if (owned && (!deps.ownedWorktrees || supported.ownedWorktree !== 1)) {
+        if (pending) return unconfirmedWorker(pending, '指定电脑当前不支持远程 Worker worktree。');
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: `${name} 不支持为远程 Worker 新建 worktree。` };
       }
       const nonLocalAgent = input.agentDeviceId && input.agentDeviceId !== input.deviceId && input.agentDeviceId !== 'local';
       if (nonLocalAgent && supported.agentDevice !== true) {
@@ -499,11 +765,13 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           message: `${name} 的 Cindy 版本过旧，需要更新后才能拉取这台电脑上的伙伴参与协同。`,
         };
       }
-      const remoteSessionId = createId();
+      const remoteSessionId = pending?.sessionId ?? createId();
       let opened: DeviceOpenResult | undefined;
+      let ownedEntry = pending;
+      let recovered = false;
       let uncertainOpen = false;
       beforeOpen?.();
-      await saveRemoteWorkerOpen(input.deviceId, remoteSessionId);
+      if (!owned) await saveRemoteWorkerOpen(input.deviceId, remoteSessionId);
       assertOwner(owner);
       opening.add(remoteSessionId);
       try {
@@ -523,21 +791,91 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             permissionMode: input.permissionMode,
             ...(input.workingDir ? { workingDir: input.workingDir } : {}),
             title: input.title,
+            ...(input.hidden === true ? { hidden: true } : {}),
             lead: {
               leadSessionId: input.leadSessionId,
-              leadTitle: await deps.readLeadTitle(input.leadSessionId).catch(() => ''),
+              leadTitle: pending?.leadTitle ?? await deps.readLeadTitle(input.leadSessionId).catch(() => ''),
               workerLabel: input.label,
             },
           },
         ];
         assertOwner(owner);
         try {
-          opened = (await invoke(
-            input.deviceId,
-            ORCA_REMOTE_WORKER_OPEN_CHANNEL,
-            openArgs,
-          )) as DeviceOpenResult;
+          if (owned) {
+            const ports = deps.ownedWorktrees!;
+            const ledger = ports.ledger();
+            const writable = ports.captureWrite();
+            const check = () => { assertOwner(owner); writable(); beforeOpen?.(); input.assertLease?.(); };
+            const { entry, request } = await ports.withLeadLock(input.leadSessionId, async () => {
+              const team = await getActiveTeamByLead(input.leadSessionId);
+              check();
+              if (team?.id !== input.teamId) throw new Error('[PRECONDITION_FAILED] Worker team ended');
+              const current = findPendingOwnedWorker(input);
+              const leadTitle = current?.leadTitle ?? openArgs[0]!.lead.leadTitle.trim();
+              const request: OrcaRemoteWorkerWorktreeRequest = {
+                ...openArgs[0]!, agentKind: input.agent, workingDir: input.workingDir!, action: 'open',
+                teamId: input.teamId, workerId: input.workerId, leadSessionId: input.leadSessionId,
+                lead: { ...openArgs[0]!.lead, leadTitle },
+                ...(input.worktree?.sourceBranch ? { sourceRef: input.worktree.sourceBranch } : {}),
+              };
+              const signature = ownedWorkerRequestSignature(request);
+              if (current && (current.phase !== 'opening' || current.sessionId !== request.sessionId || current.signature !== signature ||
+                  current.workerId !== request.workerId || current.deviceId !== input.deviceId))
+                throw new Error(`[DELIVERY_UNKNOWN] Check original Worker ${current.workerId} before creating again`);
+              if (current) return { entry: current, request };
+              const entry: LeadOwnedWorker = {
+                sessionId: request.sessionId, workerId: input.workerId, leadSessionId: input.leadSessionId,
+                teamId: input.teamId, deviceId: input.deviceId, proxySessionId: createId(), label: input.label,
+                signature, leadTitle, phase: 'opening',
+              };
+              ledger.update(draft => { draft.lead[entry.sessionId] = entry; }, check);
+              return { entry, request };
+            });
+            ownedEntry = entry;
+            const stillOpening = () => {
+              check();
+              if ((endedWithoutLedgerUpdate.has(entry.teamId) && endedWithoutLedgerUpdate.get(entry.teamId) === owner) || ledger.read().lead[entry.sessionId]?.phase !== 'opening')
+                throw new Error('[PRECONDITION_FAILED] Worker team ended');
+            };
+            const registration = await readOwnedRemoteWorkerRegistration(entry);
+            stillOpening();
+            if (registration === 'changed' || registration === 'archived')
+              throw new Error(`[DELIVERY_UNKNOWN] Check original Worker ${entry.workerId} before creating again`);
+            if (registration === 'attached') {
+              opened = entry.ready!.worker;
+              recovered = true;
+            } else {
+              const receipt = await invokeDeviceValue((device, _channel, args) =>
+                ports.invoke(device, args[0] as OrcaRemoteWorkerWorktreeRequest, stillOpening), input.deviceId,
+                ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, [request]);
+              stillOpening();
+              const creationFailure = readOwnedWorkerCreationFailure(receipt, entry);
+              if (creationFailure) {
+                await ports.withLeadLock(input.leadSessionId, async () => {
+                  stillOpening();
+                  ledger.update(draft => {
+                    const current = draft.lead[entry.sessionId];
+                    if (current?.signature !== entry.signature || current.ready) {
+                      throw new Error('[PRECONDITION_FAILED] Worker worktree registration changed');
+                    }
+                    draft.lead[entry.sessionId] = { ...current, phase: 'archived', leadTitle: undefined };
+                  }, stillOpening);
+                });
+                check();
+                return { ok: false, errorCode: 'WORKTREE_CREATION_FAILED',
+                  message: `远程 Worker 的 worktree 创建失败，已清理。原因：${creationFailure}。可以在修正后用同名重试。` };
+              }
+              const ready = parseOwnedWorkerReady(receipt, entry);
+              if (!ready) throw new Error(`[DELIVERY_UNKNOWN] Check original Worker ${entry.workerId} before creating again`);
+              ownedEntry = { ...entry, ready };
+              ledger.update(draft => { draft.lead[entry.sessionId] = ownedEntry!; }, stillOpening);
+              opened = ready.worker;
+            }
+          } else {
+            opened = (await invoke(input.deviceId, ORCA_REMOTE_WORKER_OPEN_CHANNEL, openArgs)) as DeviceOpenResult;
+          }
         } catch (err) {
+          if (owned) throw err;
           if (codeOf(err) === 'DELIVERY_UNKNOWN') {
             uncertainOpen = true;
             throw err;
@@ -545,7 +883,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           if (codeOf(err) !== 'INVOKE_TIMEOUT' && (err as { inFlight?: boolean }).inFlight !== true)
             throw err;
           uncertainOpen = true;
-          // open 以 sessionId 幂等：丢失回执时复用同一身份，不创建第二个远端任务。
           opened = (await invoke(
             input.deviceId,
             ORCA_REMOTE_WORKER_OPEN_CHANNEL,
@@ -554,14 +891,18 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         }
       } catch (err) {
         const code = codeOf(err);
+        if (owned) {
+          return {
+            ok: false, errorCode: ownedEntry ? 'DELIVERY_UNKNOWN' : 'UNSUPPORTED_CAPABILITY',
+            message: `${err instanceof Error ? err.message : String(err)}${ownedEntry ? ` 核对原 Worker ${ownedEntry.workerId} 后再继续；也可以用 archive_worker 按原编号取消。尚未派活。` : ''}`,
+          };
+        }
         if (
           !uncertainOpen &&
           owner === ownerToken() &&
           (code === 'CHANNEL_NOT_ALLOWED' || code === 'ALREADY_EXISTS') &&
           (err as { inFlight?: boolean }).inFlight !== true
         ) {
-          // 仅未进入 open 的通道拒绝或已存在的其他任务可直接清理。
-          // 普通启动错误可能发生在 INSERT 之后，保留收据供恢复核对并解除标记。
           await removeRemoteWorkerOpen(remoteSessionId);
         }
         if (code === 'CHANNEL_NOT_ALLOWED' && input.workingDir) {
@@ -598,8 +939,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         }
         const agentFailure = agentDeviceCatalogFailure(err);
         if (!uncertainOpen && (code?.startsWith('DEVICE_LINK_') || code === agentFailure.errorCode)) {
-          // The execution host answered; its nested Agent route owns this failure.
-          // A lost open ACK still takes the uncertain-result path below.
           return agentFailure;
         }
         deps.log.warn('orca remote worker: open failed', { deviceId: input.deviceId, code });
@@ -621,35 +960,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       } finally {
         if (!opened) opening.delete(remoteSessionId);
       }
-      const proxySessionId = createId();
-      const agent: EngineKind = opened.agentKind ?? input.agent;
-      // open 与关联之间尚未创建本机代理，退出后只需按持久 open 身份解除远端标记。
-      assertOwner(owner);
-      const proxySession = {
-        title: input.title,
-        agentKind: agent === 'claude-code' ? 'cc' : agent,
-        model: opened.model || input.model || '',
-        effort: opened.effort !== undefined
-          ? opened.effort
-          : input.effort && EFFORTS.has(input.effort) ? input.effort : null,
-        permissionMode: input.permissionMode,
-        fastMode: opened.fastMode ?? (input.fast ?? false),
-        ...(opened.providerId !== undefined || input.providerId ? { providerId: opened.providerId ?? input.providerId ?? null } : {}),
-        ...(opened.agentDeviceId !== undefined ? { agentDeviceId: opened.agentDeviceId } : {}),
-      };
-      creationOwners.set(proxySessionId, owner);
-      return {
-        ok: true,
-        proxySessionId,
-        proxySession,
-        remoteSessionId: opened.sessionId || remoteSessionId,
-        agent,
-        model: opened.model,
-        workingDir: opened.workingDir,
-        ...(opened.agentDeviceId !== undefined ? { agentDeviceId: opened.agentDeviceId } : {}),
-        ...(opened.providerId !== undefined ? { providerId: opened.providerId } : {}),
-        ...(opened.companion ? { companion: opened.companion } : {}),
-      };
+      return openedWorkerResult(input, opened, remoteSessionId, owner, ownedEntry, recovered);
     },
 
     async recordRemoteWorker(
@@ -660,9 +971,39 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         : deps.getOwnerToken
           ? Symbol('unknown creation')
           : ownerToken();
-      await withOpenLock(input.remoteSessionId, async () => {
+      return withOpenLock(input.remoteSessionId, async () => {
+        let recovered = false;
         assertOwner(owner);
-        await addRemoteWorker(input);
+        if (input.worktree) {
+          const ports = deps.ownedWorktrees!;
+          const ledger = ports.ledger();
+          const write = ports.captureWrite();
+          const entry = ledger.read().lead[input.remoteSessionId];
+          if (!entry?.ready || entry.proxySessionId !== input.proxySessionId || entry.workerId !== input.workerId
+            || entry.deviceId !== input.deviceId || entry.teamId !== input.teamId || entry.leadSessionId !== input.leadSessionId
+            || entry.ready.branch !== input.worktree.branch) throw new Error('[PRECONDITION_FAILED] Worker worktree registration changed');
+          const check = () => {
+            write(); input.assertLease?.(); assertOwner(owner);
+            if ((endedWithoutLedgerUpdate.has(entry.teamId) && endedWithoutLedgerUpdate.get(entry.teamId) === owner) || ledger.read().lead[entry.sessionId]?.phase !== 'opening')
+                throw new Error('[PRECONDITION_FAILED] Worker team ended');
+          };
+          await ports.withLeadLock(input.leadSessionId, async () => {
+            const recorded = await readOwnedRemoteWorkerRegistration(entry);
+            check();
+            if (recorded === 'missing' && !input.recovered) {
+              await addRemoteWorker({ ...input, ownedWorktree: { branch: entry.ready!.branch, leadSessionId: entry.leadSessionId, assertCurrent: check } });
+            } else if (recorded === 'attached') {
+              recovered = true;
+            } else {
+              throw new Error('[PRECONDITION_FAILED] Worker worktree registration changed');
+            }
+            if (await readOwnedRemoteWorkerRegistration(entry) !== 'attached') throw new Error('[DELIVERY_UNKNOWN] Worker worktree registration unconfirmed');
+            check();
+            ledger.update(draft => { draft.lead[entry.sessionId] = { ...entry, phase: 'attached', leadTitle: undefined }; }, check);
+          });
+        } else {
+          await addRemoteWorker(input);
+        }
         assertOwner(owner);
         if (input.companion) {
           saveRemoteWorkerCompanion(input.proxySessionId, {
@@ -671,10 +1012,12 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           });
         }
         opening.delete(input.remoteSessionId);
-        const { workingDir, proxySession: _proxySession, label: _label, role: _role, companion: _companion, ...ref } = input;
+        const { workingDir, proxySession: _proxySession, label: _label, role: _role, companion: _companion,
+          worktree: _worktree, assertLease: _assertLease, ...ref } = input;
         runtime.track({ ...ref, lastBridgedMessageId: null }, { workingDir });
         deps.broadcastOrcaWorkerChanged(input.leadSessionId);
         creationOwners.delete(input.proxySessionId);
+        return recovered ? { recovered: true as const } : undefined;
       });
     },
 
@@ -683,6 +1026,18 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       deviceId: string;
       remoteSessionId: string;
     }) {
+      const before = ownerToken();
+      const registered = await getRemoteWorkerByProxySession(input.proxySessionId);
+      const ordinaryOpen = !registered && (await listOrphanRemoteWorkerOpens(input.remoteSessionId))
+        .some(entry => entry.remoteSessionId === input.remoteSessionId && entry.deviceId === input.deviceId);
+      assertOwner(before);
+      const owned = (!registered || registered.worktreeBranch) && !ordinaryOpen ? readOwnedByProxy(input.proxySessionId) : undefined;
+      if (owned) {
+        if (owned.deviceId !== input.deviceId || owned.sessionId !== input.remoteSessionId)
+          throw new Error('[PRECONDITION_FAILED] Worker worktree registration changed');
+        await settleOwnedWorker(owned);
+        return;
+      }
       const owner = creationOwners.has(input.proxySessionId)
         ? creationOwners.get(input.proxySessionId)
         : deps.getOwnerToken
@@ -696,6 +1051,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         const row = await getRemoteWorkerByProxySession(input.proxySessionId);
         assertOwner(owner);
         if (row && row.deviceId === input.deviceId && row.remoteSessionId === input.remoteSessionId) {
+          if (row.worktreeBranch) throw new Error('[DELIVERY_UNKNOWN] Worker worktree ledger is unavailable');
           await removeWorker(row.workerId);
           assertOwner(owner);
           runtime.untrack(input.proxySessionId);
@@ -703,7 +1059,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           creationOwners.delete(input.proxySessionId);
           return;
         }
-        // 关联事务失败时没有新代理；ID 冲突也不能归档或取消已有任务的路由。
         if (await runtime.release(input)) {
           assertOwner(owner);
           await removeRemoteWorkerOpen(input.remoteSessionId);
@@ -715,25 +1070,62 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
 
     archive,
     wrapTeamDeps,
-    async rollbackCreatedWorker(proxySessionId: string): Promise<boolean> {
+    async rollbackCreatedWorker(proxySessionId: string, check?: () => void): Promise<boolean> {
       const owner = ownerToken();
       assertOwner(owner);
       const row = await getRemoteWorkerByProxySession(proxySessionId);
       assertOwner(owner);
+      const owned = !row || row.worktreeBranch ? readOwnedByProxy(proxySessionId, !!row?.worktreeBranch) : undefined;
+      if (owned) {
+        await settleOwnedWorker(owned, check && (async () => check()));
+        return true;
+      }
       if (!row) return false;
-      // removeWorker 的事务保留未释放路由；重连补发成功后才删除回滚行。
-      await removeWorker(row.workerId);
+      if (row.worktreeBranch) throw new Error('[DELIVERY_UNKNOWN] Worker worktree ledger is unavailable');
+      check?.();
+      await removeWorker(row.workerId, check);
       assertOwner(owner);
+      check?.();
       runtime.untrack(proxySessionId);
-      await releaseAndMark(row);
+      await releaseAndMark(row, check);
       return true;
     },
 
-    /** 团队结束后：停掉仍在跑的远端 Worker，并补发全部未送达的结束通知。 */
     async releaseEnded(proxySessionIds: readonly string[]): Promise<void> {
       assertOwner(ownerToken());
       for (const id of proxySessionIds) runtime.untrack(id);
       await retryPendingReleases();
+    },
+
+    async archiveEndedOwnedWorkers(scope: { teamId?: string; leadSessionId?: string }, beforeMutation?: () => Promise<void>) {
+      const owner = ownerToken();
+      const records = readOwnedRecordsForCleanup();
+      const pending = new Set<string>();
+      let attempted = false;
+      if (!records) {
+        const rows = await listUnreleasedEndedRemoteWorkers();
+        assertOwner(owner);
+        for (const row of rows) {
+          if (row.worktreeBranch && (!scope.leadSessionId || row.leadSessionId === scope.leadSessionId) && (!scope.teamId || row.teamId === scope.teamId))
+            pending.add(row.workerId);
+        }
+      } else {
+        for (const entry of Object.values(records)) {
+          if ((scope.leadSessionId && entry.leadSessionId !== scope.leadSessionId) || entry.phase === 'archived' ||
+              (scope.teamId && scope.teamId !== entry.teamId)) continue;
+          const team = await getTeamById(entry.teamId);
+          assertOwner(owner);
+          if (!team || team.status === 'active') continue;
+          attempted = true;
+          try {
+            await settleOwnedWorker(entry, beforeMutation);
+          } catch (error) {
+            pending.add(entry.workerId);
+            deps.log.warn('Worker worktree archive remains pending', { workerId: entry.workerId, code: codeOf(error) });
+          }
+        }
+      }
+      return { attempted: attempted || pending.size > 0, pendingWorkerArchives: [...pending].map(workerId => ({ workerId, status: 'archive_pending' as const })) };
     },
   };
 
@@ -750,7 +1142,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     }
   }
 
-  /** 恢复尚未完成或查询失败时不得把未知代理回退到本机。 */
   async function isRemoteWorker(sessionId: string): Promise<boolean> {
     const owner = ownerToken();
     if (!runtime.isRemote(sessionId) || !ownerCurrent()) await start();
@@ -761,7 +1152,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     return row !== null;
   }
 
-  /** 归档或结束团队：通知运行设备结束协同(任务保留)，本机归档代理行。 */
   async function archive(
     proxySessionId: string,
     beforeMutation?: () => Promise<void>,
@@ -771,6 +1161,12 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     const row = await getRemoteWorkerByProxySession(proxySessionId);
     assertOwner(owner);
     if (!row) throw new Error('Remote Worker route unavailable');
+    if (row.worktreeBranch) {
+      const owned = readOwnedByProxy(proxySessionId);
+      if (!owned) throw new OwnedWorkerArchiveError('[DELIVERY_UNKNOWN] Worker worktree ledger is unavailable');
+      await settleOwnedWorker(owned, beforeMutation);
+      return;
+    }
     const request = async (payload: object) => {
       await beforeMutation?.();
       assertOwner(owner);
@@ -781,11 +1177,15 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         if (codeOf(err) === 'CHANNEL_NOT_ALLOWED') {
           throw new Error('[UNSUPPORTED_CAPABILITY] 请更新 Worker 所在电脑上的 Cindy 后重试归档。');
         }
+        if (codeOf(err) === 'UNSUPPORTED_CAPABILITY' && err instanceof Error) {
+          const caps = await probeSupported(row.deviceId);
+          if (caps && caps.archiveReasons !== true) {
+            throw new Error(`${err.message} 若 Worker 所在电脑上的 Cindy 不是最新版本，请先更新它后重试归档。`);
+          }
+        }
         throw err;
       }
     };
-    // Older peers perform their existing archive on the first call and return its receipt.
-    // A peer that supplies a target accepts a second, generation-bound confirmation.
     let receipt = await request({ prepare: true });
     if (receipt && typeof receipt === 'object' && 'target' in receipt) {
       if (!('sessionId' in receipt) || receipt.sessionId !== row.remoteSessionId) throw new Error('Worker archive target changed');
@@ -808,10 +1208,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     runtime.untrack(proxySessionId);
   }
 
-  /**
-   * 包装 OrcaTeamService 的会话依赖：远端 Worker 的代理任务在本机永远不跑 Agent，
-   * 涉及会话的操作改走运行设备；其余依赖原样透传。
-   */
   function wrapTeamDeps(base: OrcaTeamServiceDeps): OrcaTeamServiceDeps {
     const unsupportedQueue = {
       ok: false,
@@ -838,8 +1234,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           : reportClientId
             ? base.sendAutoBridgeToLead(lead, message, workerId, undefined, reportClientId)
             : base.sendAutoBridgeToLead(lead, message, workerId),
-      // 远端 Worker 在本机永远没有活会话；只有运行设备正在跑时才视为在线，
-      // 否则按「已恢复」派发(恢复本身是空操作)，wake_kind 与实际一致。
       getLiveSession: (sessionId) =>
         remote(sessionId)
           ? runtime.isTurnRunning(sessionId)
@@ -853,15 +1247,10 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       closeWorkerSession: async (sessionId, beforeClose, intent) => {
         if (!(await isRemoteWorker(sessionId))) return base.closeWorkerSession(sessionId, beforeClose);
         await beforeClose?.();
-        // Archive closes under the execution host’s ownership check and send lock.
         if (intent !== 'archive') await runtime.abort(sessionId);
       },
       closeWorkerSessionIfIdle: async (sessionId, sendLockHeld, options) =>
         (await isRemoteWorker(sessionId))
-          // Remote foreground status cannot prove background tasks or wake
-          // continuations are idle. Keep automatic done acknowledgement pending
-          // until that evidence exists. Explicit release retains its foreground
-          // idle gate and then follows archive's guarded abort/release path.
           ? options?.intent === 'explicit-release' && !runtime.isTurnRunning(sessionId)
           : base.closeWorkerSessionIfIdle(sessionId, sendLockHeld),
       hasPendingWorkerInput: async (sessionId) =>
@@ -874,7 +1263,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       },
       dispatchWorkerMessage: async (params) => {
         if (!(await isRemoteWorker(params.targetSessionId))) return base.dispatchWorkerMessage(params);
-        // 图片是 Lead 本机文件, 运行设备上的 Agent 读不到; 跨设备通道只传文本, 必须显式拒绝而不是静默丢图。
         if (params.imagePaths?.length) {
           return {
             ok: false,
@@ -889,7 +1277,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             },
           };
         }
-        // 与本机派发复用同一会话锁，保持 enqueue 与 accepted/commit 身份的顺序一致。
         return base.withSessionSendLock(params.targetSessionId, async () => {
           const dispatchOwner = ownerToken();
           const clientId = params.initialTaskClientId ?? createId();
@@ -901,10 +1288,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
               rollbackDidRun = true;
               await runAcceptedRollback(params.onAcceptedRollback, params.targetSessionId, clientId, deps.log);
             }
-            // A may have reported while B was prepared. Runtime pruned A from B's
-            // rollback chain; after Team rollback, reconcile its restored A as well.
-            // The send lock excludes a newer dispatch, and the capture protects the
-            // Team identity across its async status write. Local Workers never enter here.
             if (dispatchOwner !== ownerToken() || !ownerCurrent()
               || !runtime.isRemote(params.targetSessionId)
               || runtime.hasPendingReport(params.targetSessionId)) return;
@@ -994,9 +1377,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       },
       reserveWorkerMessage: async (params) => {
         if (!(await isRemoteWorker(params.targetSessionId))) return base.reserveWorkerMessage(params);
-        // 打断改派：先停远端当前一轮，再把新指令作为下一条派过去。
         await params.beforeReserve?.();
-        // TeamService 的 onReserved 已发起停止；等待同一次请求，不能再发第二次 abort。
         if (params.onReserved) await params.onReserved();
         else await runtime.abort(params.targetSessionId);
         return wrapped.dispatchWorkerMessage({
@@ -1016,7 +1397,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       },
       getWorkerQueuePaused: (sessionId) =>
         remote(sessionId) ? false : base.getWorkerQueuePaused(sessionId),
-      // 远端 Worker 的队列本机不可编辑,也没有本机停点:一律当未挂起。
       getWorkerQueueHeld: (sessionId) =>
         remote(sessionId) ? false : base.getWorkerQueueHeld(sessionId),
       getSessionQueueSnapshot: async (sessionId) =>

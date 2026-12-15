@@ -14,6 +14,23 @@ export function useRemoteSidebarWaitingRows(): ReadonlySet<string> {
   return useMemo(() => new Set([...failedRuns, ...pendingQuestions]), [failedRuns, pendingQuestions]);
 }
 
+export function buildRunningActivityAtByRow(
+  localRunningActivityAt: ReadonlyMap<string, number>,
+  remoteRunningActivityAtByRow: ReadonlyMap<string, number>,
+): ReadonlyMap<string, number> | undefined {
+  if (localRunningActivityAt.size === 0 && remoteRunningActivityAtByRow.size === 0) {
+    return undefined;
+  }
+  const combined = new Map<string, number>();
+  for (const [sessionId, ts] of localRunningActivityAt) {
+    if (Number.isFinite(ts) && ts > 0) combined.set(`:${sessionId}`, ts);
+  }
+  for (const [rowKey, ts] of remoteRunningActivityAtByRow) {
+    if (Number.isFinite(ts) && ts > 0) combined.set(rowKey, ts);
+  }
+  return combined.size > 0 ? combined : undefined;
+}
+
 export function isRemoteTaskRunning(phase: RemoteSessionActivityPhase | undefined, starting: boolean): boolean {
   return phase === 'running' || (!phase && starting);
 }
@@ -26,14 +43,12 @@ export function remoteSidebarPriorityRank(
 ) {
   const rowKey = sessionRowKey(session);
   return liveTaskPriorityRank({
-    // Preserve a new send before its first host push; terminal evidence still ends the old turn.
     running: isRemoteTaskRunning(phase, starting.has(session.id)),
     waiting: phase === 'needs-interaction' || phase === 'error' || ctx.remoteWaitingRows?.has(rowKey) === true,
     unread: phase === 'completed' || ctx.remoteUnreadScheduleRows?.has(rowKey) === true,
   });
 }
 
-/** Click capture and list sorting must see the same local and remote activity. */
 export function sidebarPriorityContext(
   ctx: MainListPriorityContext,
   sessions: Iterable<Session>,
@@ -45,10 +60,17 @@ export function sidebarPriorityContext(
   const attention = new Set(ctx.attentionSessionIds);
   const waiting = new Set(ctx.waitingSessionIds);
   const remotePriorityByRow = new Map(ctx.remotePriorityByRow);
+  const remoteRunningRows = new Set(ctx.remoteRunningRows);
   for (const session of sessions) {
     const phase = remotePhaseOf(session);
     if (session.deviceLinkDeviceId) {
-      remotePriorityByRow.set(sessionRowKey(session), remoteSidebarPriorityRank(session, phase, ctx, starting));
+      const rowKey = sessionRowKey(session);
+      remotePriorityByRow.set(rowKey, remoteSidebarPriorityRank(session, phase, ctx, starting));
+      if (isRemoteTaskRunning(phase, starting.has(session.id))) {
+        remoteRunningRows.add(rowKey);
+      } else {
+        remoteRunningRows.delete(rowKey);
+      }
     }
     if (!phase || !projectRemotePhasesById) continue;
     if (phase === 'running') {
@@ -60,6 +82,7 @@ export function sidebarPriorityContext(
   }
   return {
     ...ctx,
+    remoteRunningRows,
     remotePriorityByRow,
     runningSessionIds: running,
     attentionSessionIds: attention,

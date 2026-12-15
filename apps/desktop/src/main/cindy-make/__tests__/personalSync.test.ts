@@ -43,7 +43,6 @@ function harness(
   let operation = options.operation;
   const release = vi.fn();
   const states: CindyMakeSyncState[] = [];
-  // The shared lifecycle keeps the latest operation; every mock result becomes it.
   const track = (state: CindyMakeMergeState | undefined) => {
     operation = state;
     return state;
@@ -108,11 +107,9 @@ describe('the single Sync', () => {
       { agentKind: 'codex' },
     );
     expect(h.deps.combine).not.toHaveBeenCalled();
-    // Nothing retained: no "continuing" flash.
     expect(h.deps.resume).not.toHaveBeenCalled();
     expect(h.states.map((state) => state.step).filter(Boolean)).toEqual(['official']);
     expect(h.last()).toEqual({ done: { at: 42, ref: 'v1.2.0', held: 'v1.3.0' } });
-    // The result survives a restart.
     expect(h.record()).toEqual({ done: { at: 42, ref: 'v1.2.0', held: 'v1.3.0' } });
   });
 
@@ -217,7 +214,6 @@ describe('the single Sync', () => {
     [{ needsInput: true, status: 'conflict' as const }, 'input'],
     [{ status: 'conflict' as const, sessionId: undefined }, 'paused'],
     [{ status: 'failed' as const, error: 'startFailed' as const, sessionId: undefined }, 'paused'],
-    // Its task was removed: Continue opens a new one for the same work.
     [{ status: 'failed' as const, error: 'unavailable' as const }, 'paused'],
     [{ status: 'failed' as const, error: 'interrupted' as const }, 'interrupted'],
     [
@@ -237,7 +233,6 @@ describe('the single Sync', () => {
     expect(h.last()).toEqual({
       waiting: { kind: 'official', reason: 'input', sessionId: 'resolver' },
     });
-    // Using it anyway adopts it on the user's behalf; Sync then continues.
     h.setOperation(
       conflict('task-prep', {
         status: 'failed',
@@ -260,7 +255,6 @@ describe('the single Sync', () => {
     await h.sync.settled();
     expect(h.record().waiting).toBe('stuck');
     vi.mocked(h.deps.abandon).mockImplementationOnce(async (id) => {
-      // The lifecycle publishes its persisted decision before the candidate is gone.
       h.setOperation(conflict(id, { cancellationRequested: true }));
       expect(h.last()?.waiting).toMatchObject({ abandoning: true });
       return h.track({ ...conflict(id), status: 'cancelled', hasWorkspace: false });
@@ -278,7 +272,6 @@ describe('the single Sync', () => {
     h.setOperation({ ...conflict('mine'), ownedByAnotherAccount: true, sessionId: undefined });
     expect(h.last()).toEqual({ waiting: { kind: 'official', reason: 'otherAccount' } });
     expect(h.record().waiting).toBe('mine');
-    // Neither Sync nor Abandon touches it under this account.
     h.sync.sync();
     await h.sync.settled();
     await h.sync.abandon();
@@ -327,7 +320,6 @@ describe('the single Sync', () => {
       h.sync.sync();
       await h.sync.settled();
       expect(h.deps.update).toHaveBeenCalledOnce();
-      // Nothing is uploaded after a failed GitHub step.
       expect(remote.sync).toHaveBeenCalledOnce();
       expect(h.last()).toEqual({ error, done: { at: 42, ref: 'v1.2.0' } });
     },
@@ -360,7 +352,6 @@ describe('the single Sync', () => {
     const h = harness({ remote });
     h.sync.sync();
     await h.sync.settled();
-    // The official step still runs; nothing is uploaded.
     expect(h.deps.update).toHaveBeenCalledOnce();
     expect(remote.sync).toHaveBeenCalledOnce();
     expect(h.last()).toEqual({ done: { at: 42, ref: 'v1.2.0', buildFirst: true } });
@@ -440,7 +431,6 @@ describe('the single Sync', () => {
       sync: vi.fn().mockResolvedValueOnce('diverged').mockResolvedValue('synced'),
     };
     const h = harness({ remote });
-    // Only offered after unrelated versions or an abandoned combine.
     h.sync.keep('github');
     await h.sync.settled();
     expect(remote.keep).not.toHaveBeenCalled();

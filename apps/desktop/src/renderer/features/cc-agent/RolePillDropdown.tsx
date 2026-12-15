@@ -1,12 +1,9 @@
 import { isRunningWorkerStatus } from '../../../shared/orca-worker-status';
-import { isRemoteSessionSticky } from '@/lib/makerTransport';
+import { getSessionOnDevice } from '@/lib/makerTransport';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-/**
- * RolePillDropdown — worker pane header 的 role pill + popover dropdown。
- *
- * Trigger pill: ● {role} ({agent} · {model} · {effort}) ▾
- * Popover: WORKERS header + worker rows + Create new worker 行。
- */
+import { projectDirectoryName } from '@cindy/maker-shared/project-alias-sync';
+import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 
 import {
   createContext,
@@ -23,7 +20,7 @@ import {
   type WheelEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Plus, X, EllipsisVertical, Pencil, WifiOff } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Folder, Monitor, Plus, X, EllipsisVertical, Pencil, WifiOff } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
@@ -43,6 +40,7 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
 import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
 import { useProviders } from '@/hooks/useProviders';
+import { useRemoteSessionsPhaseMap } from '@/features/device-link/remoteSessionActivityStore';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { getModel } from '@cindy/model-providers';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
@@ -52,16 +50,16 @@ import { usePluginEngineIdentity, useRemotePluginEngines } from '@/hooks/usePlug
 import type { WorkerInfo } from './hooks/useWorkers';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
 import { orcaAgentLabel } from './lib/orcaAgentDisplay';
-import { shouldShowWorkerLabel } from './workerLabel';
+import { getWorkerDisplayIdentity, shouldShowWorkerLabel } from './workerLabel';
+import { useWorkerModelName } from './workerModelName';
+import { BUILTIN_WORKER_ROLES } from './workerTemplates';
+import { confirmWorkerArchive, getWorkerArchiveDisplayName, workerDeviceName } from './workerArchive';
 import { clearWorkerAttention, useWorkerAttentionSnapshot } from './lib/workerAttentionStore';
 
-/**
- * 插件引擎 Worker 跑在 Lead 所在电脑：Device Link 控制端从那台电脑的引擎目录取图标，
- * 不拿本机同名插件的图标。undefined = Lead 在本机。
- */
+export { workerDeviceName } from './workerArchive';
+
 const WorkerEngineDeviceContext = createContext<string | undefined>(undefined);
 
-/** 本机错误只跟任务提醒；无法读取本机提醒的 Worker 才用运行态 error。 */
 export function resolveWorkerListAttention(
   worker: Pick<WorkerInfo, 'status' | 'sessionId' | 'executionDevice'>,
   taskKind: AttentionKind | undefined,
@@ -76,87 +74,132 @@ export function resolveWorkerListAttention(
   return !focused && hasUnread ? 'done' : undefined;
 }
 
-/** 只订阅本列表本机任务的子映射：底层以 primitive key 比较，其他任务的广播不会重渲染列表。 */
 function useWorkerTaskAttention(workers: readonly WorkerInfo[], leadSessionId?: string) {
   return useOrcaWorkerTaskAttentionKinds(localOrcaWorkerSessionIds(workers, leadSessionId));
 }
 
-// Strip provider prefix: 'deepseek/deepseek-v4-pro' → 'deepseek-v4-pro'.
-// 通用代理网关返回的 model id 经常带 'provider/model' 形式, UI 里只显末段更清爽.
-function simplifyModelName(model: string): string {
-  const slash = model.lastIndexOf('/');
-  return slash >= 0 ? model.slice(slash + 1) : model;
-}
-
-// 各模型档位集合不同,信号条没有稳定含义。已知档才写词表里的短文案,
-// 未知值不显示,也不再默默掉回 medium。
-const WORKER_EFFORT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const WORKER_EFFORT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 
 function workerEffortLabel(t: (key: string) => string, effort: string | null): string | null {
   if (!effort || !WORKER_EFFORT_LEVELS.has(effort)) return null;
   return t(`effortLevels.${effort}`);
 }
 
-/** 在另一台电脑运行的 Worker 沿用设备名称及未知设备的回退文案。 */
-export function workerDeviceName(
-  t: (key: string) => string,
-  device: WorkerExecutionDevice,
-): string {
-  return device.deviceName ?? t('orca.rolePill.unknownDevice');
+type WorkerProjectLabel = { name: string; path: string };
+const WORKER_PROJECT_LABEL_MAX = 200;
+const pendingProjectLabels = new Map<string, Promise<WorkerProjectLabel | null>>();
+const cachedProjectLabelsByApi = new WeakMap<object, Map<string, WorkerProjectLabel | null>>();
+
+function getCachedProjectLabels(): Map<string, WorkerProjectLabel | null> | null {
+  const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
+  if (!api) return null;
+  let cache = cachedProjectLabelsByApi.get(api);
+  if (!cache) {
+    cache = new Map();
+    cachedProjectLabelsByApi.set(api, cache);
+  }
+  return cache;
 }
 
-type WorkerProjectLabel = { name: string; path: string };
-const pendingProjectLabels = new Map<string, Promise<WorkerProjectLabel | null>>();
+function readCachedWorkerProjectLabel(key: string): { hit: boolean; value: WorkerProjectLabel | null } {
+  const cache = getCachedProjectLabels();
+  if (!cache || !cache.has(key)) return { hit: false, value: null };
+  return { hit: true, value: cache.get(key) ?? null };
+}
+
+function writeCachedWorkerProjectLabel(key: string, value: WorkerProjectLabel | null): void {
+  const cache = getCachedProjectLabels();
+  if (!cache) return;
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > WORKER_PROJECT_LABEL_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
+function workerProjectFromDirectory(directory: string | null): WorkerProjectLabel | null {
+  return directory ? { name: projectDirectoryName(directory), path: directory } : null;
+}
 
 function useWorkerProjectLabel(worker: WorkerInfo): WorkerProjectLabel | null {
-  const { sessionId, executionDevice } = worker;
-  const local = !executionDevice && !isRemoteSessionSticky(sessionId);
-  const [project, setProject] = useState<WorkerProjectLabel | null>(null);
+  const { executionDevice } = worker;
+  const sessionId = executionDevice?.remoteSessionId ?? worker.sessionId;
+  const deviceId = executionDevice?.deviceId ?? getStickySessionDeviceId(sessionId);
+  const readProject = executionDevice?.reachable !== false;
+  const owner = getDataOwnerGeneration();
+  const cacheKey = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, sessionId]);
+  const initialCached = readProject ? readCachedWorkerProjectLabel(cacheKey) : { hit: false, value: null };
+  const [resolved, setResolved] = useState<{
+    key: string;
+    project: WorkerProjectLabel | null;
+  } | null>(() => (initialCached.hit ? { key: cacheKey, project: initialCached.value } : null));
   useEffect(() => {
-    setProject(null);
-    if (!local) return;
-    const owner = getDataOwnerGeneration();
-    const key = JSON.stringify([owner.dataOwnerId, owner.generation, sessionId]);
-    let pending = pendingProjectLabels.get(key);
+    if (!readProject) return;
+    const requestOwner = getDataOwnerGeneration();
+    let pending = pendingProjectLabels.get(cacheKey);
     if (!pending) {
-      const request = window.electronAPI?.localDb?.orcaWorkflows?.projectLabel?.(sessionId);
+      const request = deviceId
+        ? window.electronAPI?.deviceLink && getSessionOnDevice(sessionId, deviceId).then((session) => {
+          if (session?.id !== sessionId) return null;
+          return workerProjectFromDirectory(sessionTaskProjectIconDirectory(session));
+        })
+        : window.electronAPI?.localDb?.orcaWorkflows?.projectLabel?.(sessionId);
       if (!request) return;
-      pending = request.finally(() => pendingProjectLabels.delete(key));
-      pendingProjectLabels.set(key, pending);
+      pending = request
+        .then((value) => {
+          if (isDataOwnerGenerationCurrent(requestOwner) && (deviceId || !getStickySessionDeviceId(sessionId))) {
+            writeCachedWorkerProjectLabel(cacheKey, value);
+          }
+          return value;
+        })
+        .finally(() => pendingProjectLabels.delete(cacheKey));
+      pendingProjectLabels.set(cacheKey, pending);
     }
     let cancelled = false;
     void pending.then((value) => {
-      if (!cancelled && !isRemoteSessionSticky(sessionId) && isDataOwnerGenerationCurrent(owner)) {
-        setProject(value);
+      if (!cancelled && isDataOwnerGenerationCurrent(requestOwner)
+        && (deviceId || !getStickySessionDeviceId(sessionId))) {
+        setResolved({ key: cacheKey, project: value });
       }
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [local, sessionId]);
-  return local ? project : null;
+  }, [cacheKey, deviceId, readProject, sessionId]);
+  if (!readProject) return null;
+  if (resolved?.key === cacheKey) return resolved.project;
+  return initialCached.hit ? initialCached.value : null;
 }
 
 function useWorkerMetadata(worker: WorkerInfo) {
   const { t } = useTranslation();
   const project = useWorkerProjectLabel(worker);
   const device = worker.executionDevice;
-  const model = device?.reachable === false ? null : simplifyModelName(worker.model);
+  const leadDeviceId = useContext(WorkerEngineDeviceContext);
+  const model = useWorkerModelName({
+    ...worker, modelId: worker.model, executionDeviceId: device?.deviceId,
+  }, leadDeviceId, device?.reachable !== false);
   const effort = model ? workerEffortLabel(t, worker.effort) : null;
-  const location = device ? workerDeviceName(t, device) : project?.name;
+  const deviceName = device ? workerDeviceName(t, device) : null;
   const modelLine = model ? (
     <span><span>{model}</span>{effort && `\u00a0·\u00a0${effort}`}</span>
   ) : null;
 
-  return { location, path: project?.path, modelLine, model, effort };
+  return { project, deviceName, modelLine, model, effort };
 }
 
 function WorkerMetadata({ worker }: { worker: WorkerInfo }) {
   const { t } = useTranslation();
-  const { location, path, modelLine } = useWorkerMetadata(worker);
+  const { project, deviceName, modelLine } = useWorkerMetadata(worker);
   return (
     <>
-      {location && (
-        <WorkerDetailField label={t(worker.executionDevice ? 'orca.rolePill.deviceLabel' : 'orca.workerProject.label')}>
-          <span title={path}>{location}</span>
+      {project && (
+        <WorkerDetailField label={t('orca.workerProject.label')}>
+          <WorkerLocationLine icon={Folder}><span title={project.path}>{project.name}</span></WorkerLocationLine>
+        </WorkerDetailField>
+      )}
+      {deviceName && (
+        <WorkerDetailField label={t('orca.rolePill.deviceLabel')}>
+          <WorkerLocationLine icon={Monitor}>{deviceName}</WorkerLocationLine>
         </WorkerDetailField>
       )}
       {modelLine && <WorkerDetailField label={t('orca.rolePill.modelLabel')}>
@@ -166,6 +209,15 @@ function WorkerMetadata({ worker }: { worker: WorkerInfo }) {
         <WorkerEngineMark worker={worker} withName />
       </WorkerDetailField>
     </>
+  );
+}
+
+function WorkerLocationLine({ icon: Icon, children }: { icon: typeof Folder; children: ReactNode }) {
+  return (
+    <span className="flex min-w-0 items-baseline gap-1.5">
+      <Icon size={12} aria-hidden className="relative top-0.5 shrink-0" />
+      {children}
+    </span>
   );
 }
 
@@ -181,8 +233,6 @@ function WorkerDetailField({ label, children }: { label: string; children: React
 function useWorkerCatalogDeviceId(worker: WorkerInfo): string | undefined {
   const leadDeviceId = useContext(WorkerEngineDeviceContext);
   const taskDeviceId = worker.executionDevice?.deviceId ?? leadDeviceId;
-  // A provider id belongs to the computer running the Agent, not necessarily
-  // the task computer. Use the same routed catalogue key as the composer.
   return modelCatalogKey(worker.agentDeviceId ?? taskDeviceId, taskDeviceId);
 }
 
@@ -209,9 +259,6 @@ function WorkerEngineMark({ worker, withName = false }: { worker: WorkerInfo; wi
   );
 }
 
-// Same source artwork and corner marks as the composer model trigger. Only the
-// Worker status changes its colour and breathing; the corner mark wraps the logo
-// itself rather than the fixed-width list column.
 function WorkerAvatar({
   worker,
   isError = false,
@@ -238,7 +285,6 @@ function WorkerAvatar({
   const color = !unreachable && isError ? 'text-[var(--error-flat)]'
     : running ? 'text-[var(--warning-accent)]'
       : selected ? 'text-[var(--surface-on-card)]' : 'text-[var(--model-trigger-text)]';
-  // Match the model selector's dense artwork in the 24px pills only.
   const markSize = compact ? 12.3 : 13;
   const routeMarkSize = compact ? markSize : 14;
   const hasRemoteMark = Boolean(agentDeviceId || executionDevice);
@@ -270,7 +316,7 @@ function WorkerAvatar({
   const icon = agent === 'acp' && providerId ? (
     <PluginEngineIcon size={markSize} iconDataUrl={plugin.providerIconDataUrl} className="text-current" />
   ) : providerId && agent !== 'acp' && (provider || hasProviderLogo(providerId)) ? (
-    <ModelIconMark icon={provider ? getModel(provider, worker.model, agent)?.icon : undefined}
+    <ModelIconMark icon={provider && worker.model ? getModel(provider, worker.model, agent)?.icon : undefined}
       providerId={providerId} name={provider?.name} routing={provider?.routing}
       logoKind={provider?.logoKind} customIcon={provider?.customIcon}
       colorClass="text-current" withMargin={false} dense={compact} />
@@ -279,9 +325,6 @@ function WorkerAvatar({
     <>
       <span ref={mark} data-worker-source-mark className={cn(
         'inline-flex shrink-0 items-center justify-center',
-        // Catalog artwork has a different ink centre than the legacy VendorIcon.
-        // 2× Desktop measurements at both 13px and 12.3px keep the source logo optically aligned; the
-        // legacy engine glyph retains its original geometric centring.
         icon && 'translate-y-[0.5px]',
         listRow ? 'h-[18px] w-[15px]' : statusLabel ? 'size-[15px]' : 'size-[18px]',
         compact && (modelGroupRouteName || hasRemoteMark) && 'mr-0.5',
@@ -317,7 +360,6 @@ const WORKER_ATTENTION_LABELS = {
   error: 'orca.rolePill.errorBadgeAria',
 } as const;
 
-// All three reminders use the same dot. The Agent icon also marks failures in red.
 function WorkerAttentionDot({ kind, className, size = 7 }: {
   kind?: AttentionKind;
   className?: string;
@@ -363,7 +405,6 @@ function ensureChildHorizontallyVisible(container: HTMLElement, child: HTMLEleme
   }
 }
 
-/** Distance for one overflow nudge. Exported for unit tests. */
 export function workerTabsScrollStep(clientWidth: number): number {
   return Math.max(80, Math.floor(clientWidth * 0.7));
 }
@@ -371,7 +412,6 @@ export function workerTabsScrollStep(clientWidth: number): number {
 type WorkerListLayout = 'tabs' | 'dropdown';
 type DropdownOpenMode = 'transient' | 'pinned' | null;
 
-// Exported for direct unit testing of the default-layout fallback matrix.
 export function readStoredWorkerListLayout(): WorkerListLayout {
   if (typeof window === 'undefined') return 'tabs';
   try {
@@ -388,48 +428,16 @@ function storeWorkerListLayout(layout: WorkerListLayout): void {
   try {
     window.localStorage.setItem(WORKER_LIST_LAYOUT_KEY, layout);
   } catch {
-    // UI preference only; keep the in-memory state if persistence is unavailable.
   }
 }
 
-function getWorkerArchiveDisplayName(worker: WorkerInfo): string {
-  return shouldShowWorkerLabel(worker.role, worker.label)
-    ? `${worker.role} #${worker.label}`
-    : worker.role;
-}
-
-function useRequestArchiveWorker(onArchiveWorker: (workerId: string) => void) {
+function useRequestArchiveWorker(onArchiveWorker: (workerId: string) => void, workers: readonly WorkerInfo[]) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
 
-  return useCallback(
-    async (target: WorkerInfo) => {
-      const displayName = getWorkerArchiveDisplayName(target);
-      const ok = await confirm({
-        title: t('newChat.collaboration.archiveWorkerConfirmTitleName', {
-          name: displayName,
-          defaultValue: 'Archive worker {{name}}?',
-        }),
-        // 在另一台电脑运行的 Worker：任务和文件留在那台，说清楚不会被删。
-        description: target.executionDevice
-          ? t('orca.rolePill.archiveRemoteWorkerConfirmDesc', {
-              device: workerDeviceName(t, target.executionDevice),
-            })
-          : t('newChat.collaboration.archiveWorkerConfirmDesc', {
-              defaultValue:
-                'This stops the worker SDK session and hides it from the sidebar. History is kept as archived. There is no restore action in the current UI; create a new worker if you archived it by mistake.',
-            }),
-        confirmText: t('newChat.collaboration.archiveWorkerConfirmConfirm', {
-          defaultValue: 'Archive worker',
-        }),
-        cancelText: t('newChat.collaboration.archiveWorkerConfirmCancel', {
-          defaultValue: 'Cancel',
-        }),
-      });
-      if (ok) onArchiveWorker(target.workerId);
-    },
-    [confirm, onArchiveWorker, t],
-  );
+  return useCallback(async (target: WorkerInfo) => {
+    if (await confirmWorkerArchive(confirm, t, target, workers)) onArchiveWorker(target.workerId);
+  }, [confirm, onArchiveWorker, t, workers]);
 }
 
 function clearTimerRef(ref: { current: number | null }): void {
@@ -491,8 +499,6 @@ function WorkerMenuRows({
   onArchive: (worker: WorkerInfo) => void;
   onEdit?: (workerId: string) => void;
 }) {
-  const roleCounts = countWorkerRoles(workers);
-
   return (
     <div className="flex shrink-0 flex-col gap-0.5 px-1.5 pb-1.5">
       {workers.map((worker) => {
@@ -504,10 +510,10 @@ function WorkerMenuRows({
           <WorkerMenuRow
             key={worker.workerId}
             worker={worker}
+            workers={workers}
             compact={compact}
             current={current}
             kind={kind}
-            label={(roleCounts.get(worker.role) ?? 0) > 1 ? worker.label : null}
             onSelect={onSelect}
             onArchive={onArchive}
             onEdit={onEdit}
@@ -519,19 +525,22 @@ function WorkerMenuRows({
 }
 
 function WorkerMenuRow({
-  worker, compact, current, kind, label, onSelect, onArchive, onEdit,
+  worker, workers, compact, current, kind, onSelect, onArchive, onEdit,
 }: {
   worker: WorkerInfo;
+  workers: readonly WorkerInfo[];
   compact: boolean;
   current: boolean;
   kind?: AttentionKind;
-  label: string | null;
   onSelect: (workerId: string) => void;
   onArchive: (worker: WorkerInfo) => void;
   onEdit?: (workerId: string) => void;
 }) {
   const { t } = useTranslation();
-  const { location, path, modelLine, model, effort } = useWorkerMetadata(worker);
+  const { displayName, label, role, name: ariaName } = getWorkerDisplayIdentity(worker, workers, t);
+  const builtinRole = BUILTIN_WORKER_ROLES.includes(worker.role);
+  const identifier = builtinRole ? worker.label : label;
+  const { project, deviceName, modelLine, model, effort } = useWorkerMetadata(worker);
   const offline = worker.executionDevice?.reachable === false;
   const unavailableLabel = offline ? t('orca.rolePill.deviceUnreachable') : null;
   const summary = unavailableLabel ?? (model ? (
@@ -541,27 +550,34 @@ function WorkerMenuRow({
       {effort && <span className="shrink-0 whitespace-nowrap">{` ${effort}`}</span>}
     </span>
   ) : modelLine);
-  const hasMetadata = Boolean(location || summary);
-  const locationSeparator = location && summary ? '\u00a0· ' : '';
+  const hasMetadata = Boolean(project || deviceName || summary);
   const isError = kind === 'error';
-  const ariaName = label ? `${worker.role} #${label}` : worker.role;
   const editLabel = t('orca.rolePill.editWorkerAria', { name: ariaName });
   const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: ariaName });
-  // Preserve the allocated suffix when workers share a long identifier prefix.
   const [identifierBase, identifierSuffix = ''] = label?.split(/(-\d+)$/) ?? [];
   const roleRef = useRef<HTMLSpanElement>(null);
   const identifierRef = useRef<HTMLSpanElement>(null);
+  const roleIdentifierRef = useRef<HTMLSpanElement>(null);
+  const projectRef = useRef<HTMLSpanElement>(null);
+  const deviceRef = useRef<HTMLSpanElement>(null);
   const metadataRef = useRef<HTMLSpanElement>(null);
   const [clipped, setClipped] = useState(false);
   const [actionHovered, setActionHovered] = useState(false);
   const actionClearance = onEdit ? 'w-12' : 'w-[22px]';
-  // Compact rows share the dot's 12px with the actions, borrowing the rest from the title only.
   const compactActionMargin = onEdit
     ? (kind ? 'group-hover/worker:mr-9 group-focus-within/worker:mr-9' : 'group-hover/worker:mr-12 group-focus-within/worker:mr-12')
     : (kind ? 'group-hover/worker:mr-2.5 group-focus-within/worker:mr-2.5' : 'group-hover/worker:mr-[22px] group-focus-within/worker:mr-[22px]');
 
   useLayoutEffect(() => {
-    const fields = [roleRef.current, identifierRef.current, metadataRef.current, metadataRef.current?.querySelector<HTMLElement>('[data-worker-model-name]')];
+    const fields = [
+      roleRef.current,
+      identifierRef.current,
+      roleIdentifierRef.current,
+      projectRef.current,
+      deviceRef.current,
+      metadataRef.current?.querySelector<HTMLElement>('[data-worker-model-name]'),
+      metadataRef.current?.querySelector<HTMLElement>('[data-worker-unavailable]'),
+    ];
     const measure = () => setClipped(fields.some((field) =>
       field && (field.scrollWidth > field.clientWidth || field.scrollHeight > field.clientHeight),
     ));
@@ -576,18 +592,21 @@ function WorkerMenuRow({
       observer.disconnect();
       document.fonts?.removeEventListener('loadingdone', measure);
     };
-  }, [worker.role, label, location, model, effort, unavailableLabel]);
+  }, [displayName, label, role, project?.name, deviceName, model, effort, unavailableLabel]);
 
   return (
     <div className="group/worker relative">
       <Tip
         text={<div className="max-w-[calc(100vw-32px)] space-y-0.5 [overflow-wrap:anywhere]">
-          <div>{worker.role}</div>
-          {label && <div>#{label}</div>}
-          {hasMetadata && <div>{location}{locationSeparator}{unavailableLabel ?? modelLine}</div>}
-          {path && path !== location && <div>{path}</div>}
+          <div>{displayName}</div>
+          {identifier && <div>#{identifier}</div>}
+          {role && <div>{role}</div>}
+          {project && <WorkerLocationLine icon={Folder}><span>{project.name}</span></WorkerLocationLine>}
+          {deviceName && <WorkerLocationLine icon={Monitor}><span>{deviceName}</span></WorkerLocationLine>}
+          {(unavailableLabel || modelLine) && <div>{unavailableLabel ?? modelLine}</div>}
+          {project && project.path !== project.name && <div>{project.path}</div>}
         </div>}
-        controlledOpen={clipped && !actionHovered ? undefined : false}
+        controlledOpen={(clipped || (builtinRole && identifier)) && !actionHovered ? undefined : false}
         resetHoverOnControlChange
         side="left"
         delay={650}
@@ -605,7 +624,7 @@ function WorkerMenuRow({
               'min-h-[18px] truncate text-13 font-medium leading-[1.4] text-[var(--text-primary)]',
               compact && compactActionMargin,
             )}>
-              {worker.role}
+              {displayName}
             </span>
             {label && (
               <span className="flex min-w-0">
@@ -614,12 +633,17 @@ function WorkerMenuRow({
                 <span className="sr-only">#{label}</span>
               </span>
             )}
+            {role && <span ref={roleIdentifierRef} className="truncate">{role}</span>}
             {hasMetadata && (
-              <span ref={metadataRef} className="line-clamp-2 [overflow-wrap:anywhere]">
-                {location && <span title={clipped ? undefined : path}>{location}</span>}
-                {locationSeparator}
+              <span ref={metadataRef} data-worker-metadata className="grid min-w-0 gap-0.5">
+                {project && <WorkerLocationLine icon={Folder}>
+                  <span ref={projectRef} className="truncate" title={clipped ? undefined : project.path}>{project.name}</span>
+                </WorkerLocationLine>}
+                {deviceName && <WorkerLocationLine icon={Monitor}>
+                  <span ref={deviceRef} className="truncate">{deviceName}</span>
+                </WorkerLocationLine>}
                 {offline ? (
-                  <span className="text-[var(--warning-fg)]">
+                  <span data-worker-unavailable className="block truncate text-[var(--warning-fg)]">
                     <WifiOff size={11} aria-hidden className="mr-1 inline" />{summary}
                   </span>
                 ) : summary}
@@ -682,13 +706,10 @@ export interface RolePillDropdownProps {
   worker: WorkerInfo | null;
   workers: WorkerInfo[];
   selectedWorkerId: string | null;
-  /** 未归档、占槽的 Worker 数，仅用于创建上限；标题的运行数另按 status 计算。 */
   activeWorkerCount: number;
   onSwitchFocus: (workerId: string) => void;
   onArchiveWorker: (workerId: string) => void;
-  /** 打开「编辑 Worker」表单；undefined 表示当前入口不支持（如远程旧版被控端）。 */
   onEditWorker?: (workerId: string) => void;
-  /** false 时,选中的 worker 不会仅因组件挂载/刷新而自动清 attention。 */
   clearAttentionWhenVisible?: boolean;
   className?: string;
 }
@@ -698,14 +719,10 @@ export interface WorkerListToolbarProps extends RolePillDropdownProps {
   hardLimit: number;
   onOpenCreate: () => void;
   trailingActions?: ReactNode;
-  /** 硬上限时 + 按钮跳转协同设置的逃生口；分离侧栏窗口无法导航到设置路由，传 undefined 表示不接线。 */
   onOpenSettings?: () => void;
-  /** Device Link 控制端：Lead 所在电脑。插件引擎 Worker 的图标从那台电脑的引擎目录取。 */
   pluginEngineDeviceId?: string;
 }
 
-// 菜单经 absolute 定位且未走 portal 渲染，会被最近的 overflow 非 visible 祖先裁剪。
-// 找到该裁剪祖先元素（overflow 非 visible 的最近祖先）；找不到返回 null。
 function findClippingContainer(el: HTMLElement): HTMLElement | null {
   let container: HTMLElement | null = el.parentElement;
   while (container) {
@@ -718,8 +735,6 @@ function findClippingContainer(el: HTMLElement): HTMLElement | null {
 
 const WORKER_MENU_WIDTH = 360;
 
-// Keep the menu in the same scrolling pane. Slide it past the anchor's edge when there is
-// space on the other side, and prefer the larger vertical space for the scrollable list.
 function useWorkerMenuPlacement(
   anchorRef: { current: HTMLElement | null },
   open: boolean,
@@ -754,7 +769,6 @@ function useWorkerMenuPlacement(
     };
     update();
     window.addEventListener('resize', update);
-    // Sidebar dragging changes the pane and sometimes the anchor without resizing the window.
     const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
     if (container) resizeObserver?.observe(container);
     resizeObserver?.observe(anchor);
@@ -788,15 +802,13 @@ function WorkerLayoutMenu({
   clearAttentionWhenVisible?: boolean;
 }) {
   const { t } = useTranslation();
-  // 与 dropdown (RolePillDropdown) 对齐展开交互：hover 临时展开 (transient)、
-  // 点击固定 (pinned)、移出后延迟关闭 —— 两种布局下 ⋮ 的操作体感一致。
   const [openMode, setOpenMode] = useState<DropdownOpenMode>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const hoverOpenTimerRef = useRef<number | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
   const attention = useWorkerAttentionSnapshot();
   const taskAttention = useWorkerTaskAttention(workers, leadSessionId);
-  const requestArchiveWorker = useRequestArchiveWorker(onArchiveWorker);
+  const requestArchiveWorker = useRequestArchiveWorker(onArchiveWorker, workers);
   const totalWorkerCount = workers.length;
   const runningCount = countRunningWorkers(workers);
   const open = openMode !== null;
@@ -907,7 +919,6 @@ function WorkerLayoutMenu({
             right: menuPlacement?.offset,
           }}
         >
-          {/* Header: WORKERS + count */}
           {layout === 'tabs' && (
             <>
               <WorkerMenuHeader total={totalWorkerCount} running={runningCount} compact={(menuPlacement?.width ?? WORKER_MENU_WIDTH) < 240} />
@@ -924,12 +935,10 @@ function WorkerLayoutMenu({
                 onEdit={onEditWorker && ((id) => { closeMenu(); onEditWorker(id); })}
               />
 
-              {/* Separator */}
               <div className="mx-3.5 h-px shrink-0 bg-[var(--border-default)]" />
             </>
           )}
 
-          {/* Layout options */}
           <div className="shrink-0 p-1">
             <div className="select-none px-2.5 py-1.5 text-10 font-medium leading-snug text-[var(--text-tertiary)]">
               {t('orca.rolePill.layoutMenuLabel')}
@@ -976,8 +985,6 @@ function CreateWorkerTabButton({
   const { t } = useTranslation();
   const shortcutKey = useAppShortcutDisplay('new-maker');
   const hardDisabled = activeCount >= hardLimit;
-  // 硬上限时 + 按钮提供「跳转协同设置」逃生口；但分离侧栏窗口无法导航到设置路由
-  // （onOpenSettings 未接线），此时退回旧的 disabled 行为，避免呈现一个点了没反应的按钮。
   const hardSettingsAction = hardDisabled && !!onOpenSettings;
   const hardBlocked = hardDisabled && !onOpenSettings;
   const softWarn = !hardDisabled && activeCount >= softLimit;
@@ -1027,8 +1034,30 @@ function CreateWorkerTabButton({
 const WORKER_DETAILS_OPEN_DELAY_MS = 250;
 const WORKER_DETAILS_CLOSE_DELAY_MS = 180;
 
+function WorkerPillName({ identity, className, title }: {
+  identity: ReturnType<typeof getWorkerDisplayIdentity>;
+  className?: string;
+  title?: string;
+}) {
+  const { qualifier } = identity;
+  return (
+    <span className={cn('min-w-0 truncate font-medium', className)} title={qualifier ? identity.name : title}>
+      {qualifier ? (
+        <>
+          <span className="sr-only">{identity.name}</span>
+          <span aria-hidden className="flex min-w-0 items-baseline gap-1">
+            <span className="min-w-0 truncate">{identity.displayName}</span>
+            <span className="max-w-[60%] shrink-0 truncate">{qualifier}</span>
+          </span>
+        </>
+      ) : identity.name}
+    </span>
+  );
+}
+
 function WorkerTab({
   worker,
+  workers,
   selected,
   selectedRef,
   duplicateRole,
@@ -1039,6 +1068,7 @@ function WorkerTab({
   onArchive,
 }: {
   worker: WorkerInfo;
+  workers: readonly WorkerInfo[];
   selected: boolean;
   selectedRef: RefObject<HTMLButtonElement | null>;
   duplicateRole: boolean;
@@ -1058,8 +1088,10 @@ function WorkerTab({
   const cardHovered = useRef(false);
   const returningFocus = useRef(false);
   const detailsId = useId();
-  const label = duplicateRole || shouldShowWorkerLabel(worker.role, worker.label) ? worker.label : null;
-  const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: getWorkerArchiveDisplayName(worker) });
+  const identity = getWorkerDisplayIdentity(worker, workers, t);
+  const label = BUILTIN_WORKER_ROLES.includes(worker.role) || duplicateRole || shouldShowWorkerLabel(worker.role, worker.label)
+    ? worker.label : null;
+  const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: getWorkerArchiveDisplayName(worker, workers, t) });
   const copyLabel = t('orca.rolePill.copyIdentifier');
   const isError = attentionKind === 'error';
   const unreachable = worker.executionDevice?.reachable === false;
@@ -1165,9 +1197,8 @@ function WorkerTab({
               selected={selected}
               compact
             />
-            <span className={cn('min-w-0 truncate font-medium', selected && 'text-[var(--surface-on-card)]')}>
-              {worker.bot?.name ?? worker.role}
-            </span>
+            <WorkerPillName identity={identity}
+              className={selected ? 'text-[var(--surface-on-card)]' : undefined} />
             <WorkerAttentionDot
               kind={attentionKind}
               className="absolute inset-y-0 right-[3px] w-[18px] group-hover:opacity-0 group-focus-within:opacity-0"
@@ -1232,7 +1263,7 @@ function WorkerTab({
           <WorkerAttentionDot kind={attentionKind} />
         </div>
         <h2 id={`${detailsId}-role`} className="mt-1.5 text-16 font-medium leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">
-          {worker.bot?.name ?? worker.role}
+          {identity.name}
         </h2>
         <dl className="mt-[13px] grid gap-2 border-t border-[var(--border-default)] pt-3 text-13 leading-[1.45] empty:hidden">
           <WorkerMetadata worker={worker} />
@@ -1296,7 +1327,7 @@ function WorkerTabsList({
   const attention = useWorkerAttentionSnapshot();
   const taskAttention = useWorkerTaskAttention(workers, leadSessionId);
   const reducedMotion = useReducedMotion();
-  const requestArchiveWorker = useRequestArchiveWorker(onArchiveWorker);
+  const requestArchiveWorker = useRequestArchiveWorker(onArchiveWorker, workers);
   const focusedWorkerId =
     selectedWorkerId ?? workers.find((worker) => worker.focused)?.workerId ?? null;
 
@@ -1349,9 +1380,6 @@ function WorkerTabsList({
 
   return (
     <div className="relative flex min-w-0 flex-1 items-center">
-      {/* 箭头放在滚动区域外, 两侧常驻等宽占位: 既不覆盖 tab 点击区, 也避免
-          箭头出现/隐藏时改变 scroller 宽度造成边缘状态来回抖动。 到边后按钮只
-          禁用不卸载并移出 Tab 顺序; 已持有的焦点不强制转移, 名称与 Tip 改为到边说明。 */}
       <div className="h-6 w-5 shrink-0">
         <Tip
           text={
@@ -1408,6 +1436,7 @@ function WorkerTabsList({
             <WorkerTab
               key={worker.workerId}
               worker={worker}
+              workers={workers}
               selected={selected}
               selectedRef={focusedTabRef}
               duplicateRole={(roleCounts.get(worker.role) ?? 0) > 1}
@@ -1477,17 +1506,23 @@ function WorkerTabsList({
 }
 
 export function WorkerListToolbar({ pluginEngineDeviceId, ...props }: WorkerListToolbarProps) {
-  // 有插件引擎 Worker、还没读过 Lead 所在电脑的引擎目录时读一次(同一台电脑共用结果)；
-  // 内置 Worker 或本机 Lead 不读。
-  const { engines: remoteEngines, read: readRemoteEngines } = useRemotePluginEngines(
+  const phases = useRemoteSessionsPhaseMap(props.workers.map(worker => ({
+    id: worker.executionDevice?.remoteSessionId ?? worker.sessionId,
+    deviceLinkDeviceId: worker.executionDevice?.deviceId ?? pluginEngineDeviceId,
+  })));
+  const displayedWorkers = useMemo(() => props.workers.map(worker => {
+    const phase = phases.get(worker.executionDevice?.remoteSessionId ?? worker.sessionId);
+    if (phase !== 'running' || worker.status === 'running') return worker;
+    return { ...worker, status: 'running' as const };
+  }), [props.workers, phases]);
+  const displayedWorker = displayedWorkers.find(worker => worker.workerId === props.worker?.workerId) ?? props.worker;
+  useRemotePluginEngines(
     pluginEngineDeviceId && props.workers.some((item) => item.agent === 'acp') ? pluginEngineDeviceId : undefined,
+    'once',
   );
-  useEffect(() => {
-    if (remoteEngines === null) readRemoteEngines();
-  }, [remoteEngines, readRemoteEngines]);
   return (
     <WorkerEngineDeviceContext.Provider value={pluginEngineDeviceId}>
-      <WorkerListToolbarContent {...props} />
+      <WorkerListToolbarContent {...props} workers={displayedWorkers} worker={displayedWorker} />
     </WorkerEngineDeviceContext.Provider>
   );
 }
@@ -1626,7 +1661,7 @@ export function RolePillDropdown({
   const hoverCloseTimerRef = useRef<number | null>(null);
   const attention = useWorkerAttentionSnapshot();
   const taskAttention = useWorkerTaskAttention(workers, leadSessionId);
-  const requestArchiveWorker = useRequestArchiveWorker(onArchiveWorker);
+  const requestArchiveWorker = useRequestArchiveWorker(onArchiveWorker, workers);
   const open = openMode !== null;
   const menuPlacement = useWorkerMenuPlacement(triggerRef, open, 'left');
 
@@ -1674,7 +1709,6 @@ export function RolePillDropdown({
     return () => clearHoverTimers();
   }, [clearHoverTimers]);
 
-  // click outside → close
   useEffect(() => {
     if (!open) return;
     const onMouseDown = (e: MouseEvent) => {
@@ -1716,15 +1750,11 @@ export function RolePillDropdown({
     ),
   );
   const currentAttention = workerAttention[workers.findIndex((item) => item.workerId === worker.workerId)];
-  // The collapsed trigger surfaces urgent attention; completed unread stays on the Worker.
   const triggerAttention = (['error', 'awaiting'] as const).find((kind) => workerAttention.includes(kind));
+  const identity = getWorkerDisplayIdentity(worker, workers, t);
 
   return (
     <div className="relative" onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
-      {/* ── Trigger: 单 chip [avatar 含 status + role + caret].
-            model / effort 不在这里展示 — focused worker 的 model 在输入框那边自然
-            可见, dropdown 列表里 worker rows 第二行还展示简化 model + 档位文字
-            供切换时对比, 这里只用 role 标识 "当前活跃的 worker". ── */}
       <button
         ref={triggerRef}
         type="button"
@@ -1745,7 +1775,8 @@ export function RolePillDropdown({
           isError={currentAttention === 'error'}
           compact
         />
-        <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">{worker.role}</span>
+        <WorkerPillName identity={identity}
+          className="text-[var(--text-primary)]" title={worker.label || undefined} />
         <WorkerAttentionDot kind={triggerAttention} />
         {open ? (
           <ChevronUp size={11} className="text-[var(--text-tertiary)]" />
@@ -1754,7 +1785,6 @@ export function RolePillDropdown({
         )}
       </button>
 
-      {/* ── Popover ── */}
       {open && (
         <div
           ref={popoverRef}

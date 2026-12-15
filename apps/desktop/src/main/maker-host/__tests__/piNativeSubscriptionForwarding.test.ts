@@ -14,8 +14,6 @@ const { ownerState } = vi.hoisted(() => ({
   },
 }));
 
-// Install before the bridge captures its default ports. A bare-fetch regression
-// must fail locally, including when the core captures fetch at module load time.
 const desktopTransport = vi.hoisted(() => {
   const realFetch = globalThis.fetch;
   const loopbackOrigins = new Set<string>();
@@ -47,8 +45,6 @@ vi.mock('../../usageBroadcaster.js', () => ({ recordXaiRateLimitSnapshot: deskto
 
 afterAll(() => vi.unstubAllGlobals());
 
-// Measure actual asynchronous zstd work on the production HTTP path. The
-// synchronous fixture encoder/decoder remains untouched.
 vi.mock('node:zlib', async importOriginal => {
   const actual = await importOriginal<typeof import('node:zlib')>();
   return { ...actual, zstdCompress: vi.fn(actual.zstdCompress), zstdDecompress: vi.fn(actual.zstdDecompress) };
@@ -58,8 +54,6 @@ vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/cindy-pi-native-forwarding-test' },
 }));
 
-// The HTTP transport fixture injects account readers below. Global Skill
-// projection has its own tests and must not start Desktop services here.
 vi.mock('../managed-skills.js', () => ({
   listCindyManagedSkills: async () => [],
   cindyManagedSkillRoots: async () => [],
@@ -166,9 +160,6 @@ function deps(overrides: Partial<PiNativeSubscriptionHandlerDeps> = {}): PiNativ
 }
 
 describe('PI native subscription forwarding', () => {
-  // #8667: injected deps and the Host assembly do not protect Desktop's default
-  // outbound port. Exercise the real Desktop wrapper/core with synthetic auth;
-  // assert the forwarded stream or readable network failure, never real cloud I/O.
   it.each(['xai', 'openai'].flatMap(provider => [false, true].map(networkFailure => ({ provider, networkFailure }))))(
     'uses the default Desktop transport for $provider (networkFailure=$networkFailure)', async ({ provider, networkFailure }) => {
       desktopTransport.fetch.mockReset();
@@ -218,8 +209,6 @@ describe('PI native subscription forwarding', () => {
     },
   );
 
-  // Unit regression from the shared-task log: a migrated OpenAI id and an
-  // account-pool lease must reach the real auth reader, not a mocked success.
   it.each(['openai', 'openai-migrated-fixture'])('uses the selected pool account for %s', async providerId => {
     if (providerId !== 'openai') setCustomProviders([buildUserProvider({
       id: providerId, name: 'Migrated fixture', auth: { method: 'oauth', native: 'codex' }, runtimes: {},
@@ -278,7 +267,6 @@ describe('PI native subscription forwarding', () => {
     expect(readState).not.toHaveBeenCalled();
   });
 
-  // Standard: exercise the real account bridge without reading an on-disk credential.
   it('reads and refreshes only the selected profile and fences its dispatch proof', async () => {
     let current = true;
     const read = vi.fn(async () => ({ accessToken: 'fixture-access-b', chatgptAccountId: 'fixture-account-b', canDispatch: () => current }));
@@ -310,8 +298,6 @@ describe('PI native subscription forwarding', () => {
     expect(injected.getChatgptAuth).toHaveBeenCalledWith('openai', account);
     expect(injected.invalidateChatgpt).toHaveBeenCalledWith(expect.objectContaining({ failedAccessToken: 'host-openai-token' }), 'openai', account);
   });
-  // provider-sharing §12: decoding cannot bypass exact model grants. The earlier
-  // forwarding tests had no hosted binding, while routing tests only sent plain JSON.
   it.each(['guest', 'owner'].flatMap(trust => [false, true].map(compressed => ({ trust, compressed }))))(
     'checks the decoded model for $trust subscriptions (zstd: $compressed)', async ({ trust, compressed }) => {
       const providerId = 'openai-codec-fixture';
@@ -360,17 +346,12 @@ describe('PI native subscription forwarding', () => {
           binding.release();
           return { accessToken: 'fixture-token', accountId: 'fixture-account' };
         });
-        // Removing the hosted binding during an async auth read must not turn
-        // the in-flight request into an unrestricted local request.
         expect((await request('gpt-6.1-sol[1m]')).status).toBe(403);
         expect(injected.fetch).not.toHaveBeenCalled();
       } finally { binding.release(); }
     },
   );
 
-  // Unit / provider-groups §6.1: the real native HTTP handler must distinguish
-  // a foreign provider from catalog loss. Existing grant tests only used the
-  // registered provider, so a scope refusal could still relocate the task.
   it.each([
     { providerId: 'openai', compressed: false },
     { providerId: 'openai', compressed: true },
@@ -418,16 +399,12 @@ describe('PI native subscription forwarding', () => {
     vi.mocked(zstdDecompress).mockClear();
   });
 
-  // The same HTTP request used to decode twice and discard
-  // compression when the final Fast restriction applied. Assert real bytes,
-  // semantics and codec calls, rather than helper return values.
   it.each(['openai', 'openai-account-fixture'].flatMap(provider => [false, true].flatMap(compressed =>
     [false, true].flatMap(profile => [false, true].map(fastAllowed => ({ provider, compressed, profile, fastAllowed }))))))(
     'preserves encoding and applies both rewrites once: %j', async ({ provider, compressed, profile, fastAllowed }) => {
       setCustomProviders([buildUserProvider({ id: 'openai-account-fixture', name: 'Fixture account',
         auth: { method: 'oauth', native: 'codex' }, runtimes: {} })]);
       ownerState.fastAllowed = fastAllowed;
-      // Exercise the combined compressed rewrite with a 10 MiB history too.
       const repeats = compressed && profile && !fastAllowed ? 655360 : 4096;
       const payload = { model: 'gpt-6.1-sol' + (profile ? '[1m]' : ''), service_tier: 'priority',
         input: [{ role: 'user', content: 'fixture-history-'.repeat(repeats) }] };
@@ -470,8 +447,6 @@ describe('PI native subscription forwarding', () => {
     expect(zstdDecompress).toHaveBeenCalledTimes(compressed ? 1 : 0);
   });
 
-  // Credential refresh and the final guest grant check can both suspend while
-  // the provider/group closes Fast. The outgoing bytes must reflect that change.
   it.each(['auth', 'final-grant'].flatMap(timing => [false, true].map(compressed => ({ timing, compressed }))))(
     'rechecks Fast after $timing, compressed=$compressed', async ({ timing, compressed }) => {
       const providerId = 'openai-fast-race-fixture';
@@ -1184,8 +1159,6 @@ describe('PI native subscription forwarding', () => {
     },
   );
 
-  // #9469: capture bytes at the native forwarding fetch boundary. Previous
-  // ModelInput fixtures exercised only text/reasoning, missing image-only results.
   it('sanitizes native xAI Responses input and forwards Pi tool images', async () => {
     const fetchMock = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response('event: done\n\n', {
       status: 200,
@@ -1492,8 +1465,6 @@ it.each([false, true])('scopes independent Grok limits and drops stale token pus
   } finally { setCustomProviderConfigs([]); }
 });
 
-// The production native handler must meter a child model before forwarding its final bytes.
-// This covers the path the turn-summary tests cannot observe. Tier: unit; injected HTTP response.
 it('records a shared native request once by its requested model and preserves streaming bytes', async () => {
   const record = vi.fn();
   const providerId = 'openai-meter-fixture';

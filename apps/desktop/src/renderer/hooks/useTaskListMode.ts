@@ -28,7 +28,7 @@ function subscribe(listener: () => void) {
 }
 function setMode(mode: TaskListMode) {
   memory = mode;
-  try { localStorage.setItem(key, mode); } catch { /* Keep the in-memory selection. */ }
+  try { localStorage.setItem(key, mode); } catch { }
   listeners.forEach(listener => listener());
 }
 export function useTaskListMode() {

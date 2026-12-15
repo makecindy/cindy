@@ -67,4 +67,43 @@ describe('PDF preview native source', () => {
     download.mockRejectedValue(new Error('PREVIEW_CACHE_FAILED'));
     await expect(preparePdfPreviewSource('data:application/pdf;base64,JVBERg==')).rejects.toThrow('PREVIEW_CACHE_FAILED');
   });
+  it('releases the retained preview copy when aborted during remote retention', async () => {
+    const controller = new AbortController();
+    let resolveRetain!: (value: { uri: string; release: () => void }) => void;
+    download.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRetain = resolve;
+        }),
+    );
+    bounded.mockImplementation(async (_url, _mime, _limit, consume, signal) => {
+      const value = await consume({ uri: 'file:///download/report.pdf' });
+      return signal?.aborted ? null : value;
+    });
+    const pending = preparePdfPreviewSource(
+      'https://example.com/report.pdf',
+      controller.signal,
+    );
+    await Promise.resolve();
+    controller.abort();
+    resolveRetain({ uri: 'file:///retained/report.pdf', release: remove });
+    await expect(pending).rejects.toThrow('ABORTED');
+    expect(remove).toHaveBeenCalledOnce();
+  });
+  it('releases the retained preview copy when aborted after retention before wrapper return', async () => {
+    const controller = new AbortController();
+    download.mockResolvedValue({
+      uri: 'file:///retained/report.pdf',
+      release: remove,
+    });
+    bounded.mockImplementation(async (_url, _mime, _limit, consume, signal) => {
+      const value = await consume({ uri: 'file:///download/report.pdf' });
+      controller.abort();
+      return signal?.aborted ? null : value;
+    });
+    await expect(
+      preparePdfPreviewSource('https://example.com/report.pdf', controller.signal),
+    ).rejects.toThrow('ABORTED');
+    expect(remove).toHaveBeenCalledOnce();
+  });
 });

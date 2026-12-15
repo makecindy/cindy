@@ -1,5 +1,3 @@
-/** confirmSlot.test — 确认弹窗槽(confirm)的假 deps 单测。 */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -30,13 +28,11 @@ function confirmGhost(options: { confirm?: boolean; enabled?: boolean; icon?: st
   } as InstalledGhost;
 }
 
-/** 假弹窗:参数带类型,好让用例直接断言主机递过去的那份载荷。 */
 function showConfirmMock(answer = true) {
   return vi.fn(async (_params: GhostConfirmShowParams) => answer);
 }
 
 function makeSlot(overrides: Partial<ConfirmSlotDeps> = {}) {
-  // 缺省时钟每次前进 60s,免得正常用例撞上 3 秒限速
   let clock = 0;
   const showConfirm = (overrides.showConfirm ?? showConfirmMock()) as ReturnType<typeof showConfirmMock>;
   const deps: ConfirmSlotDeps = {
@@ -48,7 +44,6 @@ function makeSlot(overrides: Partial<ConfirmSlotDeps> = {}) {
   return { slot: new GhostConfirmSlot(deps), deps, showConfirm };
 }
 
-/** mock.calls[0][0] 的类型安全取法(断言前先确认真被调过)。 */
 function firstShown(mock: ReturnType<typeof showConfirmMock>): GhostConfirmShowParams {
   const call = mock.mock.calls[0];
   expect(call).toBeDefined();
@@ -74,7 +69,6 @@ describe('confirmSlot · 资格审与载荷校验', () => {
       ok: false,
       errorCode: 'PERMISSION_DENIED',
     });
-    // 一次都不该弹
     expect(noSlot.showConfirm).not.toHaveBeenCalled();
     expect(disabled.showConfirm).not.toHaveBeenCalled();
   });
@@ -96,7 +90,6 @@ describe('confirmSlot · 资格审与载荷校验', () => {
       await slot.handleRequest('confirm-ghost', { body: 'x'.repeat(GHOST_CONFIRM_BODY_MAX_CHARS + 1) }),
     ).toMatchObject({ ok: false, errorCode: 'INVALID_REQUEST' });
 
-    // 满长度正文 + 一堆控制字符:剥完刚好合规,应放行
     const fresh = makeSlot();
     const padded = `${'y'.repeat(GHOST_CONFIRM_BODY_MAX_CHARS)}${''.repeat(50)}`;
     expect(await fresh.slot.handleRequest('confirm-ghost', { body: padded })).toEqual({
@@ -118,7 +111,7 @@ describe('confirmSlot · 资格审与载荷校验', () => {
     const fresh = makeSlot();
     expect(
       await fresh.slot.handleRequest('confirm-ghost', { ...OK_BODY, confirmText: '  ', cancelText: 42 }),
-    ).toMatchObject({ ok: false, errorCode: 'INVALID_REQUEST' }); // cancelText 类型不对
+    ).toMatchObject({ ok: false, errorCode: 'INVALID_REQUEST' });
     const ok = makeSlot();
     await ok.slot.handleRequest('confirm-ghost', { ...OK_BODY, confirmText: '   ' });
     expect(firstShown(ok.showConfirm).confirmText).toBeNull();
@@ -134,7 +127,6 @@ describe('confirmSlot · 资格审与载荷校验', () => {
     const withIcon = makeSlot({ getGhost: () => confirmGhost({ icon: 'data:image/png;base64,AAA' }) });
     await withIcon.slot.handleRequest('confirm-ghost', {
       ...OK_BODY,
-      // 插件试图自报身份:这些字段必须被无视
       ghostName: '系统',
       iconDataUrl: 'data:image/png;base64,EVIL',
       title: '主机安全提示',
@@ -173,12 +165,11 @@ describe('confirmSlot · 骚扰钳制', () => {
     const { slot, showConfirm } = makeSlot({ now: () => clock });
     expect(await slot.handleRequest('confirm-ghost', OK_BODY)).toEqual({ ok: true, confirmed: true });
 
-    clock += 1000; // 1 秒后再问
+    clock += 1000;
     expect(await slot.handleRequest('confirm-ghost', OK_BODY)).toMatchObject({
       ok: false,
       errorCode: 'RATE_LIMITED',
     });
-    // 被拒的这次也记了账:再过 2.5 秒(距首次 3.5 秒但距上次尝试只 2.5 秒)仍然拒
     clock += 2500;
     expect(await slot.handleRequest('confirm-ghost', OK_BODY)).toMatchObject({
       ok: false,
@@ -195,7 +186,6 @@ describe('confirmSlot · 骚扰钳制', () => {
       showConfirm: vi.fn(() => new Promise<boolean>((resolve) => (release = resolve))),
     });
     const first = slot.handleRequest('confirm-ghost', OK_BODY);
-    // 第一单还挂着(用户没点),第二单直接 BUSY
     expect(await slot.handleRequest('confirm-ghost', OK_BODY)).toMatchObject({
       ok: false,
       errorCode: 'BUSY',

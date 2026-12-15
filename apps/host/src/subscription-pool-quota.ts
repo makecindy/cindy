@@ -1,17 +1,9 @@
-/**
- * Local and device-link callers share one conservative subscription-pool quota
- * reader. The Host does not run the Desktop account allocator, so scheduling and
- * per-model availability answer null (unknown) instead of fabricated capacity;
- * the usage branch reads the same pool projection the device-link channel uses.
- */
 import { isSubscriptionPoolProviderIdShape } from '../../desktop/src/shared/subscriptionAccounts.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 
 export interface SubscriptionPoolQuotaDeps {
   readUsage(providerId: string): Promise<unknown | null | undefined>;
-  /** Re-checked before every answer so a caller that lost the account gets no data. */
   assertCurrent?(): void;
-  /** Device-link callers pass false for a shared-task guest; local windows are the owner. */
   schedulingAllowed?: boolean;
 }
 

@@ -19,18 +19,31 @@ const REMOTE_STAT_REASONS = new Map([
   ['STAT_UNKNOWN', 'unrecognized stat error'],
 ]);
 
-// A path component can contain private data, including the final filename.
 const REMOTE_STAT_TARGET_NAMES = new Set([
   'AGENTS.override.md', 'AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD', 'SKILL.md', '.git',
 ]);
 
-/**
- * 远端 pi agentHome 文件操作原语(host 侧 SSH 实现)。
- *
- * 所有路径都是远端机器上的绝对路径。文件内容经 SSH stdin 管道写(cat > 原子写 +
- * chmod,内容绝不进命令行 —— 与 cc-manager bundle 上传同模式),stat 走 bash 脚本,
- * 删走 rm。pi 进程在远端读这些文件,host 侧必须把写/读/删落到远端机器。
- */
+const REMOTE_PERMISSION_WRITER_RE = /^[A-Za-z0-9:_-]{1,64}$/;
+
+function expandRemoteHomeVar(varName: string, file: string): string {
+  return `${varName}=${shellQuote(file)}\ncase "$${varName}" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${${varName}#\\\$HOME}" != "$${varName}" ] && ${varName}="\${H}\${${varName}#\\\$HOME}";; esac`;
+}
+
+function acquireRemoteFileLockLines(allowMissingParent: boolean): string[] {
+  return [
+    ...(allowMissingParent ? ['if [ ! -e "$(dirname "$P")" ]; then printf \'SKIPPED\\n\'; exit 0; fi'] : []),
+    'LOCK="${P}.lock.guard"',
+    'umask 077',
+    '[ ! -L "$LOCK" ] && { [ -f "$LOCK" ] || [ ! -e "$LOCK" ]; } || exit 1',
+    'exec 9>>"$LOCK" || exit 1',
+    'case "$(uname -s 9>&-)" in',
+    '  Linux) flock -w 5 9 || exit 1 ;;',
+    '  Darwin) lockf -s -t 5 9 || exit 1 ;;',
+    '  *) printf \'remote file locking is unsupported\\n\' >&2; exit 1 ;;',
+    'esac',
+  ];
+}
+
 export function createRemoteAgentFileOps(remoteHost: RemoteHost, assertCurrent?: () => void): PiRemoteFileOps {
   const exec = async (...args: Parameters<RemoteHost['exec']>) => {
     assertCurrent?.();
@@ -52,8 +65,6 @@ export function createRemoteAgentFileOps(remoteHost: RemoteHost, assertCurrent?:
   }
 
   async function inspectPath(file: string, operation: 'stat' | 'lstat') {
-    // First launch cannot assume Node is installed, and shell -f/-e can't
-    // distinguish a missing path from one that can't be searched.
     const follow = operation === 'stat' ? '-L ' : '';
     const script = `
 P=${shellQuote(file)}
@@ -93,8 +104,6 @@ fi
       label: `pi-remote-${operation}`,
     });
     if (result.exitCode !== 0) {
-      // The remote host may write arbitrary text to stderr. Only expose the
-      // diagnostics we explicitly recognize, along with a safe target name.
       const code = result.stderr.trim();
       const reason = REMOTE_STAT_REASONS.get(code);
       const name = posix.basename(file);
@@ -109,14 +118,6 @@ fi
 
   return {
     async mkdirp(dir: string): Promise<void> {
-      // 轮 22 CRITICAL:远端 agentHome 是字面 $HOME/... —— 必须用**远端** HOME
-      // 展开。bash 双引号只展开一次参数(值里的 $HOME 不再递归展开), 且
-      // ${P/#$HOME/$HOME} 右侧在单引号内不展开 —— 本地 JS 插值会把 Windows
-      // 本地 HOME 拼进去(建出 /c/Users/... 字面目录), 字面 \$HOME 又得不到
-      // 远端值。
-      // 轮 43 P1(codex-connector):eval "P=$P" 对路径内 shell 语法(如 $(...)/反引号)
-      // 无防护, 会执行命令替换。改用 H=\$(printf ...) 取远端 HOME + 参数替换
-      // ${P#\$HOME} 剥离前缀(无 eval, 无注入风险)。
       const script = `P=${shellQuote(dir)}; case "$P" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${P#\\\$HOME}" != "$P" ] && P="\${H}\${P#\\\$HOME}";; esac; mkdir -p "$P"`;
       const result = await exec(`bash -c ${shellQuote(script)}`, {
         timeoutMs: 15_000,
@@ -130,13 +131,8 @@ fi
     async writeFile(file: string, content: string, mode?: number): Promise<void> {
       const script = [
         `REMOTE_PATH=${shellQuote(file)}`,
-        // 轮 43 P1(codex-connector):eval 换 H=$(printf) + 参数替换, 无注入风险。
         `case "$REMOTE_PATH" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${REMOTE_PATH#\\\$HOME}" != "$REMOTE_PATH" ] && REMOTE_PATH="\${H}\${REMOTE_PATH#\\\$HOME}";; esac`,
         `mkdir -p "$(dirname "$REMOTE_PATH")"`,
-        // 原子写:内容只经 stdin 进入,不进 argv(ps / ssh audit log / 错误消息都看不到)。
-        // (umask 077 && cat >) 而非 cat > + chmod:后者在 chmod 执行前文件已按
-        // 默认 umask(常见 022)创建,同机其他用户存在短暂读取窗口(R5 安全审计 H-1)。
-        // umask 077 让文件从创建那一刻起就是 600。
         `(umask 077 && cat > "$REMOTE_PATH")`,
         mode !== undefined ? `chmod ${mode.toString(8)} "$REMOTE_PATH"` : '',
       ].join('\n');
@@ -150,9 +146,110 @@ fi
       }
     },
 
+    async writeFileAtomic(
+      file: string,
+      content: string,
+      opts?: { mode?: number; expectedWriter?: string },
+    ): Promise<boolean> {
+      const expectedWriter = opts?.expectedWriter;
+      if (expectedWriter !== undefined && !REMOTE_PERMISSION_WRITER_RE.test(expectedWriter)) {
+        throw new Error('remote atomic write rejected invalid expectedWriter');
+      }
+      if (opts?.mode !== undefined && (!Number.isInteger(opts.mode) || opts.mode < 0 || opts.mode > 0o777)) {
+        throw new Error('remote atomic write rejected invalid file mode');
+      }
+      const script = [
+        expandRemoteHomeVar('P', file),
+        'mkdir -p "$(dirname "$P")" || exit 1',
+        'TMP=$(mktemp "${P}.tmp.XXXXXXXX") || exit 1',
+        'trap \'if [ -n "$TMP" ]; then rm -f "$TMP"; fi\' EXIT',
+        'trap \'exit 1\' INT TERM HUP',
+        'cat > "$TMP" || exit 1',
+        ...(opts?.mode !== undefined ? [`chmod ${opts.mode.toString(8)} "$TMP" || exit 1`] : []),
+        ...acquireRemoteFileLockLines(false),
+        ...(expectedWriter !== undefined
+          ? [
+              `EXPECTED=${shellQuote(expectedWriter)}`,
+              'if [ -L "$P" ] || [ ! -f "$P" ]; then',
+              "  printf 'SKIPPED\\n'",
+              '  exit 0',
+              'fi',
+              'if ! CUR=$(<"$P"); then',
+              '  exit 1',
+              'fi',
+              'case "$CUR" in',
+              `  *',"_writer":"'"$EXPECTED"'"}' | '{"_writer":"'"$EXPECTED"'"}') ;;`,
+              '  *)',
+              "    printf 'SKIPPED\\n'",
+              '    exit 0',
+              '    ;;',
+              'esac',
+            ]
+          : []),
+        'mv -f "$TMP" "$P" || exit 1',
+        'TMP=""',
+        "printf 'APPLIED\\n'",
+      ].join('\n');
+      const result = await exec(`bash -c ${shellQuote(script)}`, {
+        input: content,
+        timeoutMs: 30_000,
+        label: 'pi-remote-write-file-atomic',
+      });
+      if (result.exitCode !== 0) {
+        const msg = result.stderr.trim().slice(0, 200);
+        throw new Error(
+          msg ? `remote write failed (exit ${result.exitCode}): ${msg}` : `remote write failed (exit ${result.exitCode})`,
+        );
+      }
+      const status = result.stdout.trim();
+      if (status === 'APPLIED') return true;
+      if (status === 'SKIPPED') return false;
+      throw new Error('remote atomic write returned an invalid response');
+    },
+
+    async rmFileIfWriterMatches(file: string, expectedWriter: string): Promise<boolean> {
+      if (!REMOTE_PERMISSION_WRITER_RE.test(expectedWriter)) {
+        throw new Error('remote conditional rm rejected invalid expectedWriter');
+      }
+      const script = [
+        expandRemoteHomeVar('P', file),
+        ...acquireRemoteFileLockLines(true),
+        `EXPECTED=${shellQuote(expectedWriter)}`,
+        'if [ -L "$P" ] || [ ! -f "$P" ]; then',
+        "  printf 'SKIPPED\\n'",
+        '  exit 0',
+        'fi',
+        'if ! CUR=$(<"$P"); then',
+        '  exit 1',
+        'fi',
+        'case "$CUR" in',
+        `  *',"_writer":"'"$EXPECTED"'"}' | '{"_writer":"'"$EXPECTED"'"}') ;;`,
+        '  *)',
+        "    printf 'SKIPPED\\n'",
+        '    exit 0',
+        '    ;;',
+        'esac',
+        'rm -f "$P" || exit 1',
+        "printf 'REMOVED\\n'",
+      ].join('\n');
+      const result = await exec(`bash -c ${shellQuote(script)}`, {
+        timeoutMs: 15_000,
+        label: 'pi-remote-rm-file-cas',
+      });
+      if (result.exitCode !== 0) {
+        const msg = result.stderr.trim().slice(0, 200);
+        throw new Error(
+          msg ? `remote rm failed (exit ${result.exitCode}): ${msg}` : `remote rm failed (exit ${result.exitCode})`,
+        );
+      }
+      const status = result.stdout.trim();
+      if (status === 'REMOVED') return true;
+      if (status === 'SKIPPED') return false;
+      throw new Error('remote conditional rm returned an invalid response');
+    },
+
     async stat(file: string): Promise<{ isFile: boolean } | null> {
       const kind = await inspectPath(file, 'stat');
-      // BSD stat -L falls back to lstat when the link target is missing.
       if (kind === 'MISSING' || kind === 'SYMLINK') return null;
       return { isFile: kind === 'FILE' };
     },
@@ -186,21 +283,20 @@ fi
 
     async rm(fileOrDir: string, opts?: { recursive?: boolean }): Promise<void> {
       const flag = opts?.recursive === true ? ' -rf' : ' -f';
-      // 轮 43 P1(codex-connector):eval 换 H=$(printf) + 参数替换, 无注入风险。
       const script = `P=${shellQuote(fileOrDir)}; case "$P" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${P#\\\$HOME}" != "$P" ] && P="\${H}\${P#\\\$HOME}";; esac; rm${flag} "$P"`;
       const result = await exec(`bash -c ${shellQuote(script)}`, {
         timeoutMs: 10_000,
         label: 'pi-remote-rm',
       });
       if (result.exitCode !== 0) {
-        // rm -f 对不存在路径不报错;这里只对真正异常(权限等)抛。
         const msg = result.stderr.trim().slice(0, 200);
-        if (msg) throw new Error(`remote rm failed (exit ${result.exitCode}): ${msg}`);
+        throw new Error(
+          msg ? `remote rm failed (exit ${result.exitCode}): ${msg}` : `remote rm failed (exit ${result.exitCode})`,
+        );
       }
     },
 
     async listDir(dir: string): Promise<string[]> {
-      // 轮 43 P1(codex-connector):eval 换 H=$(printf) + 参数替换, 无注入风险。
       const script = `P=${shellQuote(dir)}; case "$P" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${P#\\\$HOME}" != "$P" ] && P="\${H}\${P#\\\$HOME}";; esac; ls -1 "$P" 2>/dev/null || true`;
       const result = await exec(`bash -c ${shellQuote(script)}`, {
         timeoutMs: 10_000,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import type { DeviceView } from '@cindy/device-link';
 import type { DeviceListItem } from '@cindy/maker-shared/device-list';
 import { useDeviceLink } from './DeviceLinkContext';
@@ -14,7 +14,10 @@ import {
   canProbeMobilePeerUpdate,
   peerAppUpdateStore,
   probeMobilePeerUpdate,
+  saveMobilePeerUpdatePolicy,
+  type MobilePeerUpdatePolicyPatch,
   startMobilePeerUpdate,
+  suspendMobilePeerUpdateVerification,
   syncMobilePeerUpdateVersion,
   type PeerUpdateEntry,
   type StartPeerUpdateResult,
@@ -28,11 +31,11 @@ import {
   type MobileWolWakeResult,
 } from './wolStore';
 
-/** Single-device detail live telemetry refresh cadence while screen is focused and active. */
 const DETAIL_LIVE_STATUS_INTERVAL_MS = 15_000;
 
 const selectMachineStatuses = () => machineStatusStore.getSnapshot().entries;
 const selectPeerUpdates = () => peerAppUpdateStore.getSnapshot().entries;
+const selectPeerPolicies = () => peerAppUpdateStore.getSnapshot().policies;
 const selectWolSnapshot = () => mobileWolStore.getSnapshot();
 
 function useAppForeground(): boolean {
@@ -46,16 +49,9 @@ function useAppForeground(): boolean {
   return foreground;
 }
 
-/**
- * Multi-computer list monitoring: probes online controllable desktop devices once
- * on focus (respecting 15s cooldown and one shared 4-way concurrency cap across the status and
- * update batches) and on explicit pull-to-refresh.
- * No background interval timer on the list screen.
- */
 export function useMultiDeviceLiveMonitoring(
   rows: readonly DeviceListItem<DeviceView>[],
   focused: boolean,
-  /** True once `rows` comes from a list read from the server, not the empty list a screen starts with. */
   directoryLoaded: boolean,
 ) {
   const link = useDeviceLink();
@@ -115,12 +111,9 @@ export function useMultiDeviceLiveMonitoring(
   }, [rows, directoryLoaded]);
 
   const canProbeNow = focused && foreground && link.status === 'online';
-  // 批量探测每领取下一台设备前读一次:页面失焦、切后台或断线后,剩余设备不再发请求。
   const canProbeNowRef = useRef(canProbeNow);
   canProbeNowRef.current = canProbeNow;
 
-  // 状态与更新两批合成一轮、先后执行,共用 4 路并发上限。只有更新目标变化(例如版本号变了)时,
-  // 状态批次全部命中 15s 冷却,不会重复发请求。
   useEffect(() => {
     if (!canProbeNow) return;
     let active = true;
@@ -152,7 +145,6 @@ export function useMultiDeviceLiveMonitoring(
     const nextWolProxyTargets = nextHasOfflineDesktop ? nextStatusTargets : [];
     if (overrideRows) {
       for (const row of overrideRows) syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
-      // Rows handed in here come from a refresh that just read the list from the server.
       syncMobileWolOnlineDevices(overrideRows.map((row) => row.device), { loaded: true });
     }
     await probeDeviceListLive(link.invoke, nextStatusTargets, nextUpdateTargets, {
@@ -195,27 +187,26 @@ export function useMultiDeviceLiveMonitoring(
   };
 }
 
-/**
- * Single-device detail monitoring: reuses fresh list cache immediately, supports manual refresh,
- * and gently refreshes live status every 15s while focused in foreground (single-flight guarded).
- */
 export function useSingleDeviceLiveMonitoring(
   device: DeviceView | undefined,
   canOpen: boolean,
   focused: boolean,
 ) {
-  const link = useDeviceLink();
+  const link = useDeviceLink(device?.deviceId);
   const foreground = useAppForeground();
   const statuses = useSyncExternalStore(machineStatusStore.subscribe, selectMachineStatuses, selectMachineStatuses);
   const updates = useSyncExternalStore(peerAppUpdateStore.subscribe, selectPeerUpdates, selectPeerUpdates);
+  const policies = useSyncExternalStore(peerAppUpdateStore.subscribe, selectPeerPolicies, selectPeerPolicies);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
 
   const deviceId = device?.deviceId ?? '';
+  const peerAvailable = !deviceId || link.getPresenceAvailability?.(deviceId) !== false;
+  const peerEpoch = deviceId ? link.getDevicePresenceEpoch?.(deviceId) : undefined;
   const statusEligible = Boolean(device && device.online && canOpen && isDesktopDevicePlatform(device.platform));
-  const updateEligible = Boolean(device && canProbeMobilePeerUpdate(device, canOpen));
-  // 与列表一致:设备离线或不再可控时不展示缓存的实时状态与更新入口。
+  const updateEligible = Boolean(device && canProbeMobilePeerUpdate(device, canOpen) && peerAvailable);
   const statusEntry: MachineStatusEntry | undefined = deviceId && statusEligible ? statuses.get(deviceId) : undefined;
-  const updateEntry: PeerUpdateEntry | undefined = deviceId && updateEligible ? updates.get(deviceId) : undefined;
+  const updateEntry: PeerUpdateEntry | undefined = deviceId && updateEligible && link.status === 'online'
+    ? updates.get(deviceId) : undefined;
 
   useEffect(() => {
     if (deviceId) syncMobilePeerUpdateVersion(deviceId, device?.appVersion);
@@ -230,8 +221,6 @@ export function useSingleDeviceLiveMonitoring(
     void probeMachineStatus(link.invoke, deviceId);
   }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, statusEligible]);
 
-  // Bounded single-device live refresh while viewing details; pauses on blur, background,
-  // or when target desktop does not support machine status yet.
   const statusKind = statusEntry?.kind;
   useEffect(() => {
     if (!activeOnline || !statusEligible || !deviceId || statusKind === 'update-required') return;
@@ -241,10 +230,35 @@ export function useSingleDeviceLiveMonitoring(
     return () => clearInterval(timer);
   }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, statusEligible, statusKind]);
 
+  const verificationOnline = link.status === 'online' && updateEligible;
+  const lastVerificationConnection = useRef<{
+    deviceId: string;
+    connectionEpoch: number;
+    peerEpoch: number | undefined;
+    online: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS !== 'ios' || !deviceId) return;
+    const previous = lastVerificationConnection.current;
+    if (previous?.deviceId === deviceId && previous.online && (
+      !verificationOnline || previous.connectionEpoch !== link.connectionEpoch || previous.peerEpoch !== peerEpoch
+    )) {
+      suspendMobilePeerUpdateVerification(deviceId);
+    }
+    lastVerificationConnection.current = {
+      deviceId, connectionEpoch: link.connectionEpoch, peerEpoch, online: verificationOnline,
+    };
+  }, [deviceId, link.connectionEpoch, peerEpoch, verificationOnline]);
+
   useEffect(() => {
     if (!activeOnline || !updateEligible || !deviceId) return;
-    void probeMobilePeerUpdate(link.invoke, deviceId, { observedVersion: device?.appVersion });
-  }, [activeOnline, device?.appVersion, deviceId, link.connectionEpoch, link.invoke, updateEligible]);
+    void probeMobilePeerUpdate(link.invoke, deviceId, {
+      force: Platform.OS === 'ios',
+      silent: true,
+      observedVersion: device?.appVersion,
+    });
+  }, [activeOnline, device?.appVersion, deviceId, link.connectionEpoch, link.invoke, peerEpoch, updateEligible]);
 
   const refreshStatus = useCallback(async () => {
     if (!statusEligible || !deviceId || link.status !== 'online') return;
@@ -275,7 +289,8 @@ export function useSingleDeviceLiveMonitoring(
     const nextStatusEligible = Boolean(
       targetDevice && targetDevice.online && targetCanOpen && isDesktopDevicePlatform(targetDevice.platform),
     );
-    const nextUpdateEligible = Boolean(targetDevice && canProbeMobilePeerUpdate(targetDevice, targetCanOpen));
+    const nextUpdateEligible = Boolean(targetDevice && canProbeMobilePeerUpdate(targetDevice, targetCanOpen)
+      && link.getPresenceAvailability?.(targetDeviceId) !== false);
     await Promise.all([
       nextStatusEligible ? probeMachineStatus(link.invoke, targetDeviceId, { force: true }) : Promise.resolve(),
       nextUpdateEligible
@@ -285,7 +300,7 @@ export function useSingleDeviceLiveMonitoring(
           })
         : Promise.resolve(),
     ]);
-  }, [canOpen, device, deviceId, link.invoke]);
+  }, [canOpen, device, deviceId, link.getPresenceAvailability, link.invoke]);
 
   const startUpdate = useCallback(
     (
@@ -293,17 +308,27 @@ export function useSingleDeviceLiveMonitoring(
       currentVersion: string,
       onBackgroundError?: (errorCode: string) => void,
     ): Promise<StartPeerUpdateResult> => {
-      if (!deviceId) return Promise.resolve({ ok: false, code: 'UNREACHABLE' });
+      if (!deviceId || !updateEligible || !activeOnlineRef.current) {
+        return Promise.resolve({ ok: false, code: 'UNREACHABLE' });
+      }
       return startMobilePeerUpdate(link.invoke, deviceId, expectedVersion, currentVersion, onBackgroundError);
     },
-    [deviceId, link.invoke],
+    [deviceId, link.invoke, updateEligible],
   );
+
+  const saveUpdatePolicy = useCallback((patch: MobilePeerUpdatePolicyPatch) => {
+    if (!deviceId || !updateEligible || !activeOnlineRef.current) return Promise.resolve(false);
+    return saveMobilePeerUpdatePolicy(link.invoke, deviceId, patch);
+  }, [deviceId, link.invoke, updateEligible]);
 
   return {
     statusEligible,
     updateEligible,
+    peerAvailable,
     statusEntry,
     updateEntry,
+    updatePolicy: updateEligible && activeOnline ? policies.get(deviceId) : undefined,
+    saveUpdatePolicy,
     refreshingStatus,
     refreshStatus,
     checkUpdate,

@@ -5,7 +5,6 @@ import { GithubConnectButton } from './GithubConnectButton';
 import { GithubAppCard } from './GithubAppCard';
 import type { GithubConnectionState } from '../../../shared/githubSetup';
 
-/** Account verification belongs to the trusted host, not the plugin webview. */
 export function GithubAccountCard({
   onConnected,
   includeEvents = false,

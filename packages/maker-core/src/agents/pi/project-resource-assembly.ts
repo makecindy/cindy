@@ -31,13 +31,9 @@ export interface PiProjectResourceAssemblyDiagnostic {
 
 export interface PiProjectResourceAssemblySnapshot {
   readonly decision: PiProjectTrustDecision | null;
-  /** Canonical project paths represented by the host approval snapshot. */
   readonly skillPaths: readonly string[];
-  /** Per-session immutable copies that are safe to pass to Pi. */
   readonly launchSkillPaths: readonly string[];
-  /** Content fingerprints for the immutable launch copies, index-aligned with skillPaths. */
   readonly launchSkillDigests: readonly string[];
-  /** Launch-time source-tree identities used to detect stale palette entries without hashing assets. */
   readonly launchSkillSourceFingerprints: readonly string[];
   readonly diagnostic: PiProjectResourceAssemblyDiagnostic;
 }
@@ -78,8 +74,6 @@ async function findNearestGitRoot(
       if (marker.isDirectory() || marker.isFile()) return current;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      // Match project discovery: an unreadable marker is a conservative
-      // boundary, while a genuinely absent marker permits walking upward.
       if (code !== 'ENOENT' && code !== 'ENOTDIR') return current;
     }
     const parent = pathApi.dirname(current);
@@ -154,12 +148,6 @@ async function validateSkillPathsImmediatelyBeforeLaunch(
   }
 }
 
-/**
- * Convert one host-owned approval snapshot into a frozen, skills-only launch
- * snapshot. The caller's actual workingDir is rebound to that snapshot here;
- * a missing/changed path invalidates the whole approved set so a partial or
- * cross-project launch cannot silently diverge from the audited evidence.
- */
 export async function assembleApprovedPiProjectResources(
   input: PiProjectTrustInputSnapshot | null,
   requestedWorkingDir: string,
@@ -472,7 +460,6 @@ async function fingerprintSkillTreeStateOnce(
   return hash.digest('hex');
 }
 
-/** Fail-closed SKILL.md identity used when projecting a live session into the palette. */
 export async function fingerprintPiProjectSkillEntrypoint(
   rootPath: string,
   canonicalRepoRoot: string,
@@ -641,11 +628,6 @@ async function assertMaterializedTreeContainsNoLinksOrSpecialFiles(root: string)
   }
 }
 
-/**
- * Materialize every approved directory into this session's isolated configHome.
- * Pi never receives a mutable project path: the whole set is staged off-path,
- * audited, and atomically published only after every skill succeeds.
- */
 export async function stageApprovedPiProjectResources(
   assembly: PiProjectResourceAssemblySnapshot,
   configHome: string,
@@ -771,17 +753,9 @@ export async function stageApprovedPiProjectResources(
 }
 
 function comparableRuntimePath(value: string): string {
-  // Explicit --skill provenance normally echoes the canonical argv path. Keep
-  // comparison case-sensitive here: a conservative false-negative is safer
-  // than claiming loaded on a case-sensitive Windows directory.
   return path.resolve(value);
 }
 
-/**
- * Reconcile the approved launch snapshot with this runtime's exact command
- * catalog. Approval alone never upgrades a skill to loaded; missing commands
- * remain diagnosable even when get_commands itself succeeded.
- */
 export function reconcilePiProjectResourceRuntime(
   assembly: PiProjectResourceAssemblySnapshot,
   manifest: PiRuntimeCapabilityManifest,

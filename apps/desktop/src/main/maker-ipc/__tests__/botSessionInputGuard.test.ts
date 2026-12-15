@@ -38,7 +38,6 @@ describe('Bot task input guard', () => {
 
 describe('shadowed companion guard', () => {
   const shadowed = (botId: string) => botId === 'bot_mia';
-  // #7256: routine history must not restart a companion on its old computer.
   it.each(['canonical', 'routine'])('blocks the %s task of a demoted copy', (role) => {
     expect(isShadowedCompanionSession({ role, botId: 'bot_mia' }, shadowed)).toBe(
       true,

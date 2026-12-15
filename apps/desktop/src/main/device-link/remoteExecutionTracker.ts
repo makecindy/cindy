@@ -1,14 +1,4 @@
-/**
- * remoteExecutionTracker —— 被控端区分「查看本机」与「正在本机执行命令/任务」的纯状态机。
- * ---------------------------------------------------------------------------
- * 背景：仅订阅 `session:<id>` 只代表远端窗口打开了该任务页面（可能在看，甚至只是停在后台）；
- * 只有当远端确实向本机发起了执行类命令且该任务/操作正在本机运行，或远端正通过远程桌面操控本机时，
- * 才属于高提示强度的 `executing` 状态；其余受控订阅归为温和的 `viewing`。
- *
- * 本模块无 Electron / socket 依赖，Desktop 与 Node Host 共用且易于单测。
- */
-
-import { DL_SESSION_HANDOFF_CHANNEL, SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
+import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
 import { isTerminalAgentErrorEvent } from '@cindy/maker-core';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
@@ -21,6 +11,7 @@ const REMOTE_EXECUTION_CHANNELS: ReadonlySet<string> = new Set([
   'maker:send',
   'maker:steer',
   'maker:input:enqueue',
+  CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   'maker:input:steer',
   'maker:input:resume',
   'maker:input:retry-last-error',
@@ -114,6 +105,11 @@ export function extractRemoteCommandSessionId(
       ?? nonEmptyString(res?.sessionId)
       ?? nonEmptyString(req?.sessionId)
       ?? nonEmptyString(req?.targetSessionId);
+  }
+  if (channel === CREATE_SESSION_AND_ENQUEUE_CHANNEL) {
+    const res = recordOf(result);
+    const req = recordOf(args[0]);
+    return nonEmptyString(res?.sessionId) ?? nonEmptyString(req?.id);
   }
   if (channel === 'maker:resolve-interaction') {
     const requestId = nonEmptyString(args[0]);
@@ -304,7 +300,9 @@ export function createRemoteExecutionTracker(options: {
       const token = Symbol(channel);
       const inputClientId = sessionId && (channel === 'maker:input:enqueue' || channel === 'maker:input:steer')
         ? nonEmptyString(recordOf(args[1])?.clientId)
-        : undefined;
+        : sessionId && channel === CREATE_SESSION_AND_ENQUEUE_CHANNEL
+          ? nonEmptyString(recordOf(recordOf(args[0])?.firstMessage)?.clientId)
+          : undefined;
       if (sessionId && inputClientId) {
         let owners = inputOwners.get(sessionId);
         if (!owners) inputOwners.set(sessionId, owners = new Map());

@@ -34,12 +34,6 @@ async function refreshMicrophonePermissionSnapshot(): Promise<VoiceInputPermissi
   return permissions.microphone;
 }
 
-/**
- * Request microphone access from the renderer process because Electron captures
- * audio from renderer/helper processes. This makes macOS TCC register the same
- * executable that will later call getUserMedia for real dictation, while main's
- * `askForMediaAccess` remains a fallback/status refresh path.
- */
 export async function requestRendererMicrophonePermission(): Promise<VoiceInputPermissionResult> {
   if (!navigator.mediaDevices?.getUserMedia) {
     return window.electronAPI.voiceInput.requestMicrophonePermission();
@@ -71,29 +65,17 @@ export async function requestRendererMicrophonePermission(): Promise<VoiceInputP
     };
   }
   stream.getTracks().forEach((track) => track.stop());
-  // A successful capture is direct evidence even if the status bridge is
-  // temporarily unavailable. A later explicit OS denial still takes precedence.
   await window.electronAPI.voiceInput.setRendererMicrophonePermissionVerified(true).catch(() => {});
   const refreshed = await refreshMicrophonePermissionSnapshot().catch(() => null);
   if (refreshed?.status === 'denied' || refreshed?.status === 'restricted') return refreshed;
   return refreshed?.ok ? refreshed : { ok: true, status: 'granted' };
 }
 
-/**
- * Check service/accessibility readiness alongside local capture.
- *
- * The capture engine's getUserMedia is the microphone permission request and
- * authoritative check, including first use and revocation. Never open a probe
- * stream here: closing it then reopening capture costs a second device startup
- * and loses anything spoken into the probe. Main still verifies service auth.
- */
 export async function resolveVoiceInputStartGuards(
   options: VoiceInputStartGuardsOptions = {},
 ): Promise<VoiceInputStartGuardsResult> {
   const voiceInput = window.electronAPI.voiceInput;
   const cachedPermission = voiceInput.getMicrophonePermissionCached();
-  // Reuse Main's warm provider snapshot and sample live Accessibility in the
-  // same call. The full system query also spawns a macOS Input Monitoring probe.
   const overlayChecks = options.requireAccessibility
     ? await voiceInput.getOverlayStartChecks?.()
     : undefined;

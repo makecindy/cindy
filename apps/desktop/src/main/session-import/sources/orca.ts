@@ -1,12 +1,3 @@
-/**
- * Orca（Stably AI 桌面端）来源适配器（换引擎续做，支持底层原生会话跨源去重）。
- *
- * - 通过 Orca worktree 跑的 Claude / Codex / OpenCode / Pi CLI 会话已直接落盘在原生目录；
- *   本适配器补充读取 Orca 桌面端内部 SQLite（`agent-session-journal.db`、`agent-session-domain.db`、
- *   `ai-vault/session-search.sqlite`），只读快照访问，不与运行中的 Orca 抢锁；
- * - 提取底层 provider/session ID 填入 `underlyingNativeKey`，由扫描层自动跨源去重，只补录 Orca 独有会话或借用其干净标题。
- */
-
 import path from 'node:path';
 
 import type Database from 'better-sqlite3';

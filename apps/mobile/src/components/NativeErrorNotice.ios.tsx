@@ -9,7 +9,6 @@ import { View } from 'react-native';
 import { CircleAlert } from 'lucide-react-native';
 import { iconSize, iconStroke, spacing, typeScale, useTheme } from '@/theme';
 
-/** Error row inside an existing SwiftUI section; the section owns its card surface. */
 export function NativeErrorNotice({
   message,
   testID,

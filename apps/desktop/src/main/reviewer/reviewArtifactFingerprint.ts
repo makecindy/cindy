@@ -33,13 +33,9 @@ function isPathWithin(root: string, candidate: string): boolean {
 }
 
 export interface ReviewArtifactFingerprintOptions {
-  /** Test seam; production uses the bounded fail-closed default. */
   maxDirectoryEntries?: number;
-  /** Test seam; production hashes at most the bounded total before failing closed. */
   maxContentBytes?: number;
-  /** Test seam for deterministic lstat/open replacement coverage. */
   openFile?: ReviewArtifactFileOpener;
-  /** Workspace root used only to validate confined pnpm hard-link mirrors. */
   linkConfinementRoot?: string;
 }
 
@@ -158,9 +154,6 @@ async function addFile(
     );
   }
 
-  // Content, path, size and mode define the reusable result. Mutable file
-  // timestamps are checked for TOCTOU below, but are intentionally omitted
-  // from the digest so the regression exercises the complete content hash.
   addRecord(state, 'file', relativePath, stat.size, stat.mode);
   let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
   try {
@@ -243,8 +236,6 @@ async function walk(
     return;
   }
   if (stat.isFile() || stat.isDirectory()) {
-    // Reject an intermediate directory that became a symlink after its parent
-    // was enumerated; O_NOFOLLOW only protects the final path component.
     await assertCanonicalReviewArtifactPath(absolutePath);
   }
   if (stat.isFile()) {
@@ -277,12 +268,6 @@ async function walk(
   }
 }
 
-/**
- * Build a local-only identity for explicit review artifacts. The manifest is
- * deliberately bounded, ignores credential paths, and hashes every readable
- * file byte. Exceeding the byte budget fails closed instead of degrading to a
- * sampled or metadata-only identity that could reuse a stale Review result.
- */
 export async function fingerprintReviewArtifacts(
   paths: readonly string[],
   options: ReviewArtifactFingerprintOptions = {},
@@ -326,11 +311,6 @@ export async function fingerprintReviewArtifacts(
 
 export class ReviewArtifactChangedDuringPreparationError extends Error {}
 
-/**
- * Brackets evidence extraction with the same content fingerprint. This closes
- * the window where an old excerpt could otherwise be paired with a new first
- * baseline and later be reported as a fresh completed review.
- */
 export async function prepareWithStableReviewArtifacts<T>(
   paths: readonly string[],
   prepare: () => Promise<T>,

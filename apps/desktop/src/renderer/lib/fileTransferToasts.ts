@@ -2,7 +2,6 @@ import type { ToastItem } from './toast';
 
 export type FileTransferToast = ToastItem & { name: string };
 
-// Transfers share one notification, independent of the ordinary toast queue's limit.
 let items: readonly FileTransferToast[] = [];
 const listeners = new Set<() => void>();
 

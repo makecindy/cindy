@@ -13,10 +13,8 @@ export interface WorkspacePickerFrame {
   maxHeight: number;
 }
 
-// Includes the two action rows, separators and the usual recent-project viewport.
 export const WORKSPACE_PICKER_MAX_HEIGHT = 336;
 
-/** Host is the visible content area below the top bar and above the keyboard. */
 export function resolveWorkspacePickerFrame(
   anchor: WindowRect,
   host: WindowRect,
@@ -36,8 +34,6 @@ export function resolveWorkspacePickerFrame(
   if (below >= maxHeight) {
     return { ...horizontal, top: anchorBottom + gap };
   }
-  // Neither side fits: shift within the visible host, rather than shrinking to
-  // the sliver above the anchor. All options share one scrollable viewport.
   return {
     ...horizontal,
     top: Math.max(gap, Math.min(anchorTop - gap - maxHeight, host.height - gap - maxHeight)),

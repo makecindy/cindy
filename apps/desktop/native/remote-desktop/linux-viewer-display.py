@@ -50,13 +50,9 @@ class ViewerDisplay:
         if "vrr" in monitor:
             value += ",vrr," + ("1" if monitor["vrr"] else "0")
         if self.lua:
-            # Every string here is an enumerated/validated output or a generated
-            # numeric mode. No remote code or arbitrary Lua is accepted.
             fields = {"output": monitor["name"], "mode": f"{monitor['width']}x{monitor['height']}@{monitor['refreshRate']}",
                       "position": f"{monitor['x']}x{monitor['y']}", "scale": monitor["scale"],
                       "transform": monitor["transform"], "mirror": mirror or ""}
-            # hl.monitor merges an existing named rule. Omit unrelated color,
-            # HDR and VRR fields so a temporary mirror never replaces them.
             code = "hl.monitor({" + ",".join(k + "=" + json.dumps(v) for k, v in fields.items()) + "})"
             result = self.run("eval", code)
         else:
@@ -94,8 +90,6 @@ class ViewerDisplay:
             if self.original.get("mirrorOf", "none") != "none" or self.original.get("specialWorkspace", {}).get("id", 0):
                 raise RuntimeError("source unavailable")
         if not self.created:
-            # Record intent before invoking the compositor: an interrupted reply
-            # must still remove this unique output during cleanup.
             self.created = True
             if self.run("output", "create", "headless", self.name).strip() != "ok":
                 raise RuntimeError("output rejected")
@@ -155,15 +149,12 @@ def main():
                 result = owner.resize(value.get("width"), value.get("height"))
                 print(json.dumps(result), flush=True)
     except Exception:
-        # Diagnostics may contain compositor state. Return a fixed error only.
         try:
             print('{"error":"DESKTOP_VIEWER_DISPLAY_UNAVAILABLE"}', flush=True)
         except BrokenPipeError:
             pass
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        # Keep the in-memory snapshot alive through temporary compositor errors.
-        # A vanished compositor socket means its temporary outputs vanished too.
         socket = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), "hypr",
                               os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""), ".socket.sock")
         attempt = 0

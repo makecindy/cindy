@@ -1,13 +1,3 @@
-/**
- * RemoteFileBrowserManager 状态机单测:依赖全 fake(内存 stream 直连真
- * runFileService),覆盖——
- *   1. 懒建 + 并发去重(两次并发请求只建一条链)
- *   2. 未安装 → install → 成功
- *   3. schema 过期 → 重推 → 成功
- *   4. node 缺失 → NODE_MISSING 错误
- *   5. 断链 → 自动重建一次
- */
-
 import { PassThrough } from 'node:stream';
 import { mkdtemp, readFile, rm, writeFile as fsWriteFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -34,7 +24,6 @@ const silent = {
   fatal: () => {},
 };
 
-/** 每次 execStream 起一个真的 in-process file-service,返回 client 侧 stream。 */
 function makeFakeExecStream(onSpawn?: () => void) {
   const alive: PassThrough[] = [];
   const execStream = async (): Promise<FileServiceStream> => {
@@ -84,7 +73,6 @@ function makeDeps(overrides: {
     getHost: () => ({ execStream }),
     probe: async () => {
       calls.probe += 1;
-      // 队列耗尽后重复最后一个(安装后复 probe 的常见形态)。
       return probeQueue.length > 1 ? probeQueue.shift()! : probeQueue[0]!;
     },
     install: async () => {
@@ -192,8 +180,6 @@ describe('RemoteFileBrowserManager', () => {
   });
 
   it('upgrades the previous 0.2.8 daemon and returns naturally ordered entries', async () => {
-    // #7064 / #10882, unit: a generic stale-version fixture misses a forgotten
-    // bundle bump. The previous 0.2.8 exposes aliases into case variants of .git.
     await fsWriteFile(path.join(workdir, '3.md'), 'three');
     await fsWriteFile(path.join(workdir, '10.md'), 'ten');
     const { deps, calls } = makeDeps({
@@ -240,7 +226,6 @@ describe('RemoteFileBrowserManager', () => {
     const mgr = new RemoteFileBrowserManager(deps);
     await mgr.request('h1', 'stat', { workdir, relPath: 'hello.txt' });
     expect(calls.spawn).toBe(1);
-    // 模拟断链:dispose 当前 host 的 client(等价 daemon 进程死掉)。
     await mgr.disposeHost('h1');
     const { entries } = await mgr.request('h1', 'listDir', { workdir });
     expect(entries.map((e) => e.name)).toContain('hello.txt');

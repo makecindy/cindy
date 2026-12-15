@@ -28,7 +28,6 @@ const A = { commit: 'a'.repeat(40), tree: '1'.repeat(40) };
 const B = { commit: 'b'.repeat(40), tree: '2'.repeat(40) };
 const C = { commit: 'c'.repeat(40), tree: '3'.repeat(40) };
 
-/** The account that integrated `changes`, as `recordAppliedMerge` records them. */
 function account(directory: string, changes: Array<{ id: string; head: typeof A }>) {
   const store = new CindyMakeHistoryStore(path.join(directory, 'history'));
   store.seed({
@@ -91,7 +90,6 @@ it.each(['integration', 'rewrite'] as const)(
     if (operation === 'integration') {
       for (const snapshot of later) recordPendingBuild(dir, snapshot);
     } else {
-      // A readable older ledger can exceed the current bound as well.
       writeFileSync(path.join(dir, 'pending-build.json'), JSON.stringify({
         schema: 1, snapshots: [A, ...later], trusted: true,
       }));
@@ -163,7 +161,6 @@ it.each(['missing', 'corrupt'] as const)(
     expect(hasPendingBuild(dir, A)).toBeUndefined();
     dropPendingBuild(dir, C);
     expect(hasPendingBuild(dir, C)).toBeUndefined();
-    // Rolling back the new work must not hide another account's older work.
     expect(hasUnbuiltPersonalChanges(otherAccount, dir, A, () => false)).toBe(true);
 
     settlePendingBuilds(dir);
@@ -228,24 +225,17 @@ it('an adopted rewrite carries the fact to the result that contains it', () => {
 describe('the unbuilt-changes decision', () => {
   it('does not read the shared source through one account: another account still sees pending', () => {
     const dir = root();
-    // Account A integrated `A`; the source carries it and no version covers it.
     const accountA = account(dir, [{ id: 'first', head: A }]);
     const accountB = new CindyMakeHistoryStore(path.join(dir, 'other-owner'));
-    // The account that made the change sees it through its own receipts…
     expect(hasUnbuiltPersonalChanges(accountA, dir, A, () => false)).toBe(true);
-    // …and another account of the same device must not conclude "nothing is
-    // pending" just because its own history has no receipts for it.
     expect(hasUnbuiltPersonalChanges(accountB, dir, A, () => false)).toBe(true);
   });
 
   it('a snapshot fetched from another computer is pending until this one generates it', () => {
     const dir = root();
-    // The adoption hook records the fetched snapshot (see `recordUnbuilt`): the
-    // device has no build history for it at all.
     recordPendingBuild(dir, B);
     const empty = new CindyMakeHistoryStore(path.join(dir, 'history'));
     expect(hasUnbuiltPersonalChanges(empty, dir, B, () => false)).toBe(true);
-    // This computer generated its own application from it: settled.
     expect(hasUnbuiltPersonalChanges(empty, dir, B, (commit) => commit === B.commit)).toBe(false);
   });
 
@@ -274,8 +264,8 @@ describe('the unbuilt-changes decision', () => {
         },
       },
     ]);
-    dropPendingBuild(dir, A); // even with the device record gone…
-    expect(hasUnbuiltPersonalChanges(store, dir, A, () => true)).toBe(true); // …the rollback counts.
+    dropPendingBuild(dir, A);
+    expect(hasUnbuiltPersonalChanges(store, dir, A, () => true)).toBe(true);
   });
 
   it('an unreadable record proves nothing: pending unless a version covers the snapshot', () => {

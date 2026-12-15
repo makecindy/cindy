@@ -9,7 +9,6 @@ import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 import type { ModelContextLimitView } from '../../shared/modelContextLimit';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 
-// 仅用于同一窗口首次探测未知对端时串行化并发请求（能力缺失记忆统一由 preload `remoteReadBridge` 持有，不在此重复缓存）。
 let observedDeviceLink: unknown = undefined;
 let detachLinkWatch: (() => void) | null = null;
 let globalLinkEpoch = 0;
@@ -97,7 +96,6 @@ export function resetCodexContextWindowProbesForTests(): void {
   resetProbeEpochs();
 }
 
-/** Native read-only facts. Missing/old hosts stay unknown, never fall back to a model catalog. */
 export function useCodexContextWindow(options: {
   enabled: boolean;
   providerId?: string | null;
@@ -110,15 +108,12 @@ export function useCodexContextWindow(options: {
   const { enabled, providerId, modelId, sessionId, deviceId, reportedWindow, refreshKey } = options;
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const key = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, providerId, modelId, sessionId, reportedWindow]);
-  // Inspection refreshes share one in-flight read for the same task/model.
-  // Changing the target or owner starts an independent generation immediately.
   const schedule = useMemo(() => createCoalescedRefresh<void>(), [key]);
   const [state, setState] = useState<{
     key: string; info: CodexContextWindowInfo | null; peerGeneration?: number;
   }>({ key: '', info: null });
   useEffect(() => {
     if (!enabled || (!providerId && !sessionId) || !modelId) return;
-    // A forwarded catalog, shared task, or shared provider is not an owner-controlled peer with native context reads.
     if (
       deviceId &&
       (!owner.dataOwnerId ||
@@ -167,7 +162,6 @@ export function useCodexContextWindow(options: {
               const pendingGate = inflightFirstProbeByScope.get(scopeKey);
               if (!pendingGate) break;
               await pendingGate;
-              // 切号、重连、对端目录失效或当前组件取消/切换目标后立即终止，绝不把旧 sessionId 发往新连接。
               if (!current()) return;
             }
             if (!current()) return;
@@ -210,8 +204,6 @@ export function useCodexContextWindow(options: {
     const unsubscribe = deviceId ? subscribeDeviceProviders(deviceId, event => {
       ++revision;
       setState({ key, info: null });
-      // Existing directory recovery owns reconnects and permission changes.
-      // Never retry from a disconnect/error notification or reset a shared link.
       if (event.status === 'ready') refresh();
     }) : undefined;
     const onVisibility = () => {

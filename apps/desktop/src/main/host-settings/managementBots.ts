@@ -72,7 +72,6 @@ export function listWechatManagement(caller: ManagementCaller): ManagementEntry[
   ];
 }
 
-/** Official connections use the existing device-bound Hook manager, not a new bot client. */
 export function listOfficialBotManagement(caller: ManagementCaller): ManagementEntry[] {
   caller.assertCurrent();
   if (!hookManager) return [];
@@ -260,8 +259,6 @@ export function listOfficialBotManagement(caller: ManagementCaller): ManagementE
                           execution.prompt({ kind: 'browser', url: authorizationUrl, expiresAt });
                         }
                       }
-                      // A displaced row must actually become active. A cleared pending
-                      // operation alone can also mean native cancellation or timeout.
                       if (
                         !pending &&
                         view.bindings.some(
@@ -351,8 +348,6 @@ export function listOfficialBotManagement(caller: ManagementCaller): ManagementE
                   return current.available;
                 }, execution);
                 const ready = manager.snapshot()[provider].binding;
-                // Enabling the native lane already starts its first bind. Follow that one
-                // attempt so its URL/code is not immediately superseded by a second start.
                 if (ready?.state === 'confirmed') return;
                 if (
                   (!enabling || !['pending', 'awaiting_confirmation'].includes(ready?.state ?? '')) &&

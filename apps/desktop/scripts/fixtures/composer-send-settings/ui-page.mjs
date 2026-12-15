@@ -16,7 +16,6 @@ export default {
     const queue = page.getByRole('radio', { name: await ui.t('settings.composer.followUp.options.queue'), exact: true });
     const steer = page.getByRole('radio', { name: await ui.t('settings.composer.followUp.options.steer'), exact: true });
     const stored = () => page.evaluate(() => localStorage.getItem('chat.followUpBehavior'));
-    // Neither row shows an override badge or a restore control.
     assert.equal(await page.getByRole('button', { name: await ui.t('settings.defaults.restore'), exact: true }).count(), 0);
     assert.equal(await page.getByText(await ui.t('settings.defaults.customizedBadge'), { exact: true }).count(), 0);
     if (ui.case === 'default') {
@@ -31,7 +30,6 @@ export default {
       return;
     }
     assert.equal(await steer.getAttribute('aria-checked'), 'true');
-    // Only the configured send key is named; no other key appears for the other mode.
     const text = await page.locator('body').innerText();
     if (ui.case === 'modifier-send') assert.ok(!text.includes('Shift+Enter'), 'no reverse key is advertised');
   },

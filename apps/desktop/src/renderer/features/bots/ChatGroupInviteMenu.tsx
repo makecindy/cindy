@@ -1,10 +1,3 @@
-/**
- * 群聊唯一的「邀请」入口：群头和群设置里是同一个下拉菜单，每位成员看到的都一样。
- * 「邀请朋友」生成链接（ChatInviteDialog），群主／管理员及群设置允许的成员能用，其他人看到灰色原因；
- * 「邀请伙伴」在同一个菜单里展开自己的伙伴，搜索 + 虚拟列表，上万位也只渲染看得见的
- * 几行，点一下直接加入。能用哪几项跟着服务端：链接看 `canInvite`，带自己的伙伴所有已
- * 加入成员都可以（bot-group-chat.md §5）。
- */
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Bot, ChevronDown, ChevronLeft, ChevronRight, Link2, Plus, UserPlus } from 'lucide-react';
@@ -28,10 +21,8 @@ import { refreshBotGroups } from './botGroupStore';
 import { useBotProfiles } from './botStore';
 
 const key = (name: string) => `bots.groupChat.server.settings.${name}`;
-// Only opened when the account has no teammate yet, so it loads on demand.
 const BotRosterView = lazy(() => import('./BotRosterView').then(module => ({ default: module.BotRosterView })));
 const api = () => window.electronAPI.maker.chatServer;
-/** A search field appears once the list no longer fits at a glance. */
 const SEARCH_FROM = 7;
 const ROW_HEIGHT = 32;
 
@@ -40,9 +31,7 @@ type OwnedBots = { status: 'loading' } | { status: 'failed' } | { status: 'ready
 
 export function ChatGroupInviteMenu({ group, variant, consumeAutoOpen }: {
   group: Pick<BotGroupSummary, 'id' | 'members' | 'canInvite'>;
-  /** `pill` in the settings hero, `icon` in the group header. */
   variant: 'pill' | 'icon';
-  /** Consume the new-group entry request once this header menu is mounted. */
   consumeAutoOpen?: () => boolean;
 }) {
   const { t } = useTranslation();
@@ -62,7 +51,6 @@ export function ChatGroupInviteMenu({ group, variant, consumeAutoOpen }: {
     setOpen(true);
   }, [consumeAutoOpen]);
 
-  // Read the account's teammates each time the menu opens; they change outside this group.
   useEffect(() => {
     if (!open) return;
     let stale = false;
@@ -95,7 +83,6 @@ export function ChatGroupInviteMenu({ group, variant, consumeAutoOpen }: {
       if (isDataOwnerGenerationCurrent(generation)) toast.error(t(chatErrorKey('REQUEST_FAILED')));
     } finally { adding.current = false; }
   }
-  // Typing stays in the search field: the menu's typeahead would move focus to a row.
   function searchKeys(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === 'Escape') return;
     if (event.key === 'ArrowDown') {
@@ -176,7 +163,6 @@ export function ChatGroupInviteMenu({ group, variant, consumeAutoOpen }: {
   </>;
 }
 
-/** Only the rows in view are mounted, so ten thousand teammates scroll like ten. */
 function InviteBotList({ bots, avatarFor, onAdd, listRef }: {
   bots: readonly OwnedBot[];
   avatarFor: (bot: OwnedBot) => { name: string; avatar?: string | null; avatarColor?: string | null; avatarUrl?: string | null } | undefined;

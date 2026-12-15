@@ -8,14 +8,14 @@ import { formatToolRowText } from '@cindy/maker-shared/message-presentation';
 import { WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from '@/session/WorkTimeline';
 import { ToolActivityRow } from '@/session/ToolActivityRow';
 import { useTranslation } from 'react-i18next';
-import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { i18n } from '@/i18n';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { mobileToolRowWording } from '@/i18n/toolWording';
 import { useFoldableExpandedState, __test_internals } from '@/session/expandedBlockMemory';
 import { summarizeToolRowPresentation, summarizeWorkGroupPresentation } from '@/session/messagePresentation';
-import { mobileWorkActivityKey, projectLiveMobileWorkActivities, projectMobileWorkActivities } from '@/session/workActivityProjection';
+import { collectDeferredRunningMobileToolLines, mobileWorkActivityKey, mobileWorkFoldCounts, mobileWorkFoldRhythm, projectLiveMobileWorkActivities, projectMobileWorkActivities, projectRunningMobileToolActivities } from '@/session/workActivityProjection';
 import { buildMessageHierarchyLayout } from '@/session/messageHierarchyLayout';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
@@ -24,11 +24,7 @@ import type { RemoteMessage } from '@/session/types';
 import { iconSize, iconStroke, lightColors } from '@/theme/tokens';
 import { executeRenderer, rendererFunction, rendererSource } from './fixtures/messageRendererComponents';
 
-// §3.2: actual component bodies, React hooks and shared folding memory protect
-// lazy work-detail reads, retained pending lines and generic tool input fallback.
-// The prior source/geometry scans never exercised these visible transitions.
 function View({ children, testID, onPress, disabled, accessibilityValue, onLayout, style }: any) {
-  // A laid-out box reports a width, which the live step's beam needs before it starts.
   const ref = onLayout && motion.layout !== false ? () => onLayout({ nativeEvent: { layout: { width: 120 } } }) : undefined;
   const flatten = (value: any): Record<string, unknown> => Array.isArray(value)
     ? Object.assign({}, ...value.map(flatten))
@@ -78,7 +74,8 @@ const mediaPreview = vi.fn(({ media, onOpen }: any) => React.createElement(
 const source = ['ToolActionRow', 'ToolResultPreview', 'WorkToolActivityRow', 'WorkGroupCard', 'WorkLineRow', 'mediaLabel'].map(name => rendererFunction(name).getText(rendererSource)).join(String.fromCharCode(10));
 const components = executeRenderer<Record<string, React.ComponentType<any>>>(source + '; return { ToolActionRow, WorkGroupCard, WorkStepText };', {
   useState: React.useState, useRef: React.useRef, useEffect: React.useEffect, useLayoutEffect: React.useLayoutEffect, useMemo: React.useMemo,
-  useCallback: React.useCallback, useContext: React.useContext, CompanionChatContext: React.createContext({ active: false }),
+  useCallback: React.useCallback, useContext: React.useContext, TurnTopAnchorReleaseContext: React.createContext(null), CompanionChatContext: React.createContext({ active: false }),
+  GeneratedImagesShownOutsideContext: React.createContext(false), generatedImageStepImages,
   useTranslation, useFoldableExpandedState, summarizeWorkGroupPresentation, summarizeToolRowPresentation, mobileToolRowWording,
   mobilePresentationLocalizer, buildMessageHierarchyLayout, buildMessageContentLayout,
   readFailedImageDelivery, readToolProcessMedia, readToolProcessText, formatCollabToolResultText,
@@ -88,9 +85,10 @@ const components = executeRenderer<Record<string, React.ComponentType<any>>>(sou
   useThemedStyles: () => ({}), makeStyles: leaf, iconSize, iconStroke,
   ChevronDown: leaf, ChevronRight: leaf, Layers: leaf, ToolRowStatusIcon: leaf,
   CompactActivityIndicator: leaf, WorkGroupElapsed: leaf, PluginInvocationHeader: leaf,
+  WorkRhythmBar: leaf, WorkOverviewLine: leaf,
   Rail: View, RenderItemView: child, ExpandedWorkThinkingRow: child,
   MessageContentOpenButton: View,
-  projectWorkTimeline, pickLiveWorkPreview, mobileWorkActivityKey, projectMobileWorkActivities, projectLiveMobileWorkActivities,
+  projectWorkTimeline, pickLiveWorkPreview, mobileWorkActivityKey, mobileWorkFoldCounts, mobileWorkFoldRhythm, projectMobileWorkActivities, projectLiveMobileWorkActivities, projectRunningMobileToolActivities, collectDeferredRunningMobileToolLines,
   WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey, formatToolRowText,
   ThinkingInlineText: ({ content }: { content: string }) => content,
   FoldablePanel: ({ children, collapsedBody, controlledExpanded, onControlledToggle, testID, heading }: any) =>
@@ -118,9 +116,6 @@ beforeEach(async () => {
   await i18n.changeLanguage('zh-CN');
 });
 
-// Basis: the live step's text darkens to leave room for the beam once motion is allowed.
-// Gap: width arrives after the first render, so keying the tone off it flashed textPrimary.
-// Minimum: motion enabled, live text, layout held back → textSecondary and no beam. Tier: unit.
 it('keeps a live step on its motion tone before layout starts the beam', () => {
   setReducedMotion(false);
   motion.layout = false;
@@ -137,7 +132,6 @@ it('keeps a live step on its motion tone before layout starts the beam', () => {
   } finally { h.unmount(); }
 });
 const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
-/** A Read call whose saved history result carries one desktop-held image. */
 function decodedReadImageTool() {
   const base = { sessionId: 'image-task', toolUseId: 'read-image', agentMeta: null,
     createdAt: '2026-01-01T00:00:00.000Z' };
@@ -152,10 +146,6 @@ function decodedReadImageTool() {
   return normalizeRemoteMessages(rows)[0];
 }
 describe('message detail lifecycle', () => {
-  // Basis: the live marker follows execution through a fast result; reduced motion still shows its position.
-  // P4-1: only the heading ring and the live step's text beam loop (no title sweep, no dot halo).
-  // Gap: a projection-only test cannot see a stale memoized row or a loop surviving a setting change.
-  // Minimum: a running line before a completed tail, then the first result arrives. Tier: unit.
   it('moves the visible live marker, stops its two native cycles, and lands only on witnessed completion', () => {
     const tool = (key: string, status: 'done' | 'running') => ({
       kind: 'tool', key, toolName: 'Read', descriptor: { kind: 'file', action: 'read', filePath: key, fileName: key }, status,
@@ -194,10 +184,6 @@ describe('message detail lifecycle', () => {
     try { expect(motion.land).toHaveBeenCalledOnce(); } finally { history.unmount(); }
   });
 
-  // Phone preview regression / unit: the actual tool row must render a decoded
-  // saved image result and open the existing media viewer. Prior fixtures used
-  // string results or supplied normalized media directly, missing text unwrapping.
-  // Single-file Vitest run on Windows: 3.91s (including module collection).
   it('opens a saved tool image from a decoded history result', () => {
     const tool = decodedReadImageTool();
     const onOpenPayload = vi.fn(), onResolveRemoteMedia = vi.fn();
@@ -216,12 +202,6 @@ describe('message detail lifecycle', () => {
     } finally { h.unmount(); }
   });
 
-  // Phone regression / unit: images under a work group's tool rows showed
-  // "需要从电脑端取回媒体" until tapped, because WorkGroupCard narrowed actions
-  // for its rows without onResolveRemoteMedia, so thumbnails never auto-fetched.
-  // The row case above receives actions directly and never crossed this group.
-  // Minimal input: one expanded work group holding a Read image result.
-  // Single-file run on the same busy Windows host: 5.6s, 5.5s before this case.
   it('lets images in expanded work details fetch their thumbnails without a tap', () => {
     const onResolveRemoteMedia = vi.fn();
     const item: any = { type: 'work_group', key: 'work-media', isStreaming: false, durationMs: 0,
@@ -268,8 +248,6 @@ describe('message detail lifecycle', () => {
     try { expect(h.host.textContent).toContain('original input summary'); } finally { h.unmount(); }
   });
 
-  // The group supplies its full-input action separately from the clipped row
-  // detail. Exercise the real row's disclosure and button, not a JSX scan.
   it('offers the group full-input action only inside the expanded tool row', () => {
     const onOpenInput = vi.fn();
     const props = { actions: {}, onOpenInput, contentLayout: {},
@@ -319,5 +297,118 @@ describe('message detail lifecycle', () => {
       }));
       expect(onOpenPayload.mock.calls[0]?.[0]?.body).not.toContain(uuid);
     } finally { h.unmount(); }
+  });
+
+  it('keeps folded running tools visible on WorkGroupCard even when deferred lines are empty and avoids tail duplication', () => {
+    const runningTool = {
+      key: 'bg-grep',
+      kind: 'tool',
+      role: 'tool_use',
+      label: 'Bash',
+      body: 'grep -rn "timeout" .',
+      toolSettled: false,
+      source: { id: 'bg-grep', clientId: 'bg-grep', sessionId: 's', role: 'tool_use',
+        content: { toolUseId: 'bg-grep', toolName: 'Bash', input: { command: 'grep -rn "timeout" .' } },
+        toolUseId: 'bg-grep', agentMeta: null, createdAt: '2026-01-01T00:00:01.000Z' },
+    };
+    const doneTool = {
+      key: 'done-read',
+      kind: 'tool',
+      role: 'tool_use',
+      label: 'Read',
+      body: 'main.ts',
+      secondaryBody: 'ok',
+      toolSettled: true,
+      source: { id: 'done-read', clientId: 'done-read', sessionId: 's', role: 'tool_use',
+        content: { toolUseId: 'done-read', toolName: 'Read', input: { file_path: 'main.ts' } },
+        toolUseId: 'done-read', agentMeta: null, createdAt: '2026-01-01T00:00:00.000Z' },
+    };
+    const tailTool = {
+      key: 'tail-cmd',
+      kind: 'tool',
+      role: 'tool_use',
+      label: 'Bash',
+      body: 'pnpm test',
+      toolSettled: false,
+      source: { id: 'tail-cmd', clientId: 'tail-cmd', sessionId: 's', role: 'tool_use',
+        content: { toolUseId: 'tail-cmd', toolName: 'Bash', input: { command: 'pnpm test' } },
+        toolUseId: 'tail-cmd', agentMeta: null, createdAt: '2026-01-01T00:00:02.000Z' },
+    };
+
+    const item: any = {
+      type: 'work_group',
+      key: 'work-running',
+      isStreaming: false,
+      hasRunningTools: true,
+      durationMs: 5000,
+      deferred: { owner: 'host', key: 'work-running', lines: [] },
+      children: [{ type: 'tool_group', key: 'tg-1', tools: [doneTool, runningTool] }],
+    };
+    const h = mount('WorkGroupCard', { item, actions: {} });
+    try {
+      expect(h.host.textContent).toContain('搜索 timeout');
+      expect(h.host.textContent).not.toContain('main.ts');
+      act(() => h.host.querySelector<HTMLButtonElement>('[data-testid="message.workGroupToggle"]')!.click());
+      expect(h.host.textContent).toContain('main.ts');
+      expect(h.host.textContent?.match(/搜索 timeout/g)?.length).toBe(1);
+    } finally { h.unmount(); }
+
+    const summaryItem: any = {
+      type: 'work_group',
+      key: 'work-summary-running',
+      isStreaming: true,
+      hasRunningTools: true,
+      openTail: 1,
+      durationMs: 8000,
+      deferred: { owner: 'host', key: 'work-summary-running', lines: [] },
+      children: [
+        {
+          type: 'work_group',
+          key: 'work-phase-1',
+          isStreaming: false,
+          hasRunningTools: true,
+          durationMs: 3000,
+          children: [{ type: 'tool_group', key: 'tg-phase-1', tools: [runningTool] }],
+        },
+        {
+          type: 'work_group',
+          key: 'work-phase-2',
+          isStreaming: true,
+          durationMs: 1000,
+          children: [{ type: 'tool_group', key: 'tg-phase-2', tools: [tailTool] }],
+        },
+      ],
+    };
+    const s = mount('WorkGroupCard', { item: summaryItem, actions: {} });
+    try {
+      expect(s.host.textContent).toContain('搜索 timeout');
+      expect(s.host.querySelector('[data-testid="message.workFoldTail"]')?.textContent).toContain('运行测试');
+      expect(s.host.textContent?.match(/运行测试/g)?.length).toBe(1);
+    } finally { s.unmount(); }
+
+    const unloadedDeferredItem: any = {
+      type: 'work_group',
+      key: 'work-unloaded-running',
+      isStreaming: false,
+      hasRunningTools: true,
+      durationMs: 5000,
+      deferred: {
+        owner: 'host',
+        key: 'work-unloaded-running',
+        hasRunningTools: true,
+        lines: [{
+          kind: 'tool',
+          key: 'bg-line',
+          toolName: 'Bash',
+          descriptor: { kind: 'command', toolName: 'Bash', command: 'grep -rn "timeout" .', intent: { action: 'search', target: 'timeout' } },
+          status: 'running',
+        }],
+      },
+      children: [],
+    };
+    const u = mount('WorkGroupCard', { item: unloadedDeferredItem, actions: {} });
+    try {
+      expect(u.host.textContent).toContain('搜索 timeout');
+    } finally { u.unmount(); }
   });
 });

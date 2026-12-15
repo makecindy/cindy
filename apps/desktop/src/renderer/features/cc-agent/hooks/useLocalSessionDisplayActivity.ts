@@ -4,7 +4,6 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { useSessionDisplayRunningState } from './useSessionDisplayRunningState';
 
-/** Cache-only display projection for settings surfaces, including activity restored after reload. */
 export function useLocalSessionDisplayActivity(sessions: readonly Session[]) {
   const running = useSyncExternalStore(makerChatStore.subscribeAll, makerChatStore.getRunningSnapshot, makerChatStore.getRunningSnapshot);
   const localActivities = useAgentIslandActivityMap();

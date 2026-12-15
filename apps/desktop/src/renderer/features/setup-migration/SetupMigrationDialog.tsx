@@ -1,14 +1,4 @@
 import { deviceDisplayName } from '@/lib/deviceName';
-/**
- * New-computer setup wizard (docs/product-rules/new-device-setup-migration.md).
- *
- * 1. Pick another computer on this account. 2. Review what will be copied; values this
- * computer already changed are kept. 3. Confirm plugin permissions once, then apply:
- * Main installs plugins/skills, writes settings files and, when chosen, asks the other computer
- * to copy keys and authorize this computer's new SSH key (a person there allows it); this window
- * applies what its settings pages already own. 4. Show the result and what must still be done
- * here once (sign-ins, OS permissions), which can be walked one by one.
- */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -23,6 +13,10 @@ import { Spinner } from '@/components/ui/spinner';
 import { GhostInstallConsentContent } from '@/cindy-brain/GhostInstallConsentHost';
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  isDeviceLinkDirectoryStopped,
+  isDeviceLinkPermissionDeniedError,
+} from '@/features/device-link/deviceLinkDirectoryGuard';
 import { closeFirstRunGuide, getFirstRunGuideState } from '@/features/first-run-guide/firstRunGuideStore';
 import { createCustomProvider } from '@/lib/customProviders';
 import { cn } from '@/lib/utils';
@@ -157,8 +151,6 @@ function SetupMigrationDialogBody({
 }) {
   const { t } = useTranslation();
   const dialog = useDialogExit();
-  // One bridge object for this dialog's lifetime; effects must not re-run when the
-  // host hands back a fresh wrapper on each property read.
   const api = useMemo(() => window.electronAPI.setupMigration, []);
   const [phase, setPhase] = useState<Phase>('source');
   const [sources, setSources] = useState<SetupMigrationSource[] | null>(null);
@@ -178,7 +170,6 @@ function SetupMigrationDialogBody({
   const [prefsChanged, setPrefsChanged] = useState(false);
   const [retryingFailed, setRetryingFailed] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
-  /** Code the other computer shows while it is asked to allow keys / SSH. */
   const [confirm, setConfirm] = useState<{ key: string; code: string; deadlineAt?: number } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const busy = phase === 'reading' || phase === 'running' || retryingFailed;
@@ -237,13 +228,22 @@ function SetupMigrationDialogBody({
         if (!mountedRef.current || loadSeqRef.current !== seq) return;
         setSourcesFailed(true);
       });
-    void window.electronAPI.deviceLink
-      .listDevices()
-      .then(({ devices }) => {
+    void isDeviceLinkDirectoryStopped()
+      .then((stopped) => {
         if (!mountedRef.current || loadSeqRef.current !== seq) return;
-        setDirectory(devices);
+        if (stopped) {
+          setDirectory([]);
+          return;
+        }
+        return window.electronAPI.deviceLink.listDevices().then(({ devices }) => {
+          if (!mountedRef.current || loadSeqRef.current !== seq) return;
+          setDirectory(devices);
+        });
       })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        if (!mountedRef.current || loadSeqRef.current !== seq) return;
+        if (isDeviceLinkPermissionDeniedError(error)) setDirectory([]);
+      });
   }, [api]);
 
   const read = useCallback(
@@ -252,7 +252,6 @@ function SetupMigrationDialogBody({
       if (!options?.skipSourceCheck && !sources?.some((source) => source.deviceId === target && !source.unavailable)) {
         return;
       }
-      // Lock immediately: a second activation can arrive before React disables Next.
       busyRef.current = true;
       const seq = ++readSeqRef.current;
       setPhase('reading');
@@ -283,8 +282,6 @@ function SetupMigrationDialogBody({
             sourceName: fallbackName,
           });
           if (sourceUnavailable) {
-            // Main already checked the current directory. Only refresh on failure;
-            // require another explicit choice and never substitute another device.
             setDeviceId(null);
             loadSources();
           }
@@ -440,8 +437,6 @@ function SetupMigrationDialogBody({
         mark(progress.key, progress.phase);
         setConfirm({ key: progress.key, code: progress.confirmCode, deadlineAt: progress.confirmDeadlineAt });
       } else if (progress.phase === 'running' && activeConfirmKey === progress.key) {
-        // Pre-authorized transfer confirmation finished; reset deferred transfer key to pending
-        // until Phase 2 (after plugin installs) actually writes its secrets / checks SSH.
         activeConfirmKey = null;
         mark(progress.key, 'pending');
         setConfirm((current) => (current?.key === progress.key ? null : current));
@@ -454,17 +449,12 @@ function SetupMigrationDialogBody({
     const collected: SetupMigrationResult[] = [];
     let nextChecklist = activePlan.checklist;
     let handledKeys: ReadonlySet<string> = new Set();
-    // The dialog lives outside the owner-scoped routes, so the account it previewed for is
-    // pinned here; Main re-checks the same plan (account, window, expiry, single use).
     const owner = getDataOwnerGeneration();
     let planRejected: string | null = null;
     try {
-      // Always through Main, even for renderer-only items: it is the one check that this
-      // plan is still valid for this account and window.
       const response = await api.apply({ planId: activePlan.planId, keys, approvedPluginKeys });
       collected.push(...response.results);
       nextChecklist = response.checklist;
-      // Connections Main already created with their copied keys.
       handledKeys = new Set(response.handledKeys ?? []);
     } catch (error) {
       planRejected = extractIpcError(error)?.code ?? 'FAILED';
@@ -474,7 +464,6 @@ function SetupMigrationDialogBody({
       setConfirm(null);
     }
     if (planRejected) {
-      // Nothing else is written from a plan Main refused; preserve any prefsChanged from an earlier run.
       for (const key of keys) collected.push({ key, outcome: 'failed', code: planRejected });
       setResults(collected);
       setChecklist(nextChecklist);
@@ -1147,7 +1136,6 @@ function SetupMigrationDialogBody({
                   variant="cta"
                   size="lg"
                   type="button"
-                  // A checklist alone still continues, so it reaches the done page and Settings.
                   disabled={selectedCount === 0 && reviewChecklist.length === 0}
                   onClick={startApply}
                 >

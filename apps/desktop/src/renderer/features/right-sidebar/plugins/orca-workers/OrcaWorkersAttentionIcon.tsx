@@ -14,11 +14,6 @@ import {
   useOrcaWorkerTaskAttentionKinds,
 } from '@/features/cc-agent/lib/orcaWorkerTaskAttention';
 
-/**
- * 多个 Worker 时取最高一档:出错(红)> 等待确认(蓝)> 完成未读(绿)。
- * 出错跟随任务 attention，等待确认同时读取 Worker 未处理交互,tab 激活时同样显示(与侧栏 Lead 行同口径);
- * 完成未读沿用原语义,tab 激活即视为看到。
- */
 export function resolveOrcaWorkersTabTone({
   urgentKind,
   hasDoneAttention,
@@ -55,10 +50,6 @@ function useOrcaWorkersUrgentKind(
   return taskAttention.size > 0 ? 'awaiting' : undefined;
 }
 
-/**
- * 仅汇总需要用户介入的协同状态（出错 > 等待确认），不订阅也不显示完成未读绿点。
- * 用于右侧栏收起时的展开按钮提醒，避免 Worker 正常完成回报时产生多余绿点打扰。
- */
 export function useOrcaWorkersUrgentAttentionTone(
   sessionId: string | null,
 ): 'error' | 'awaiting' | null {

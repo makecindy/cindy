@@ -1,8 +1,3 @@
-/**
- * Organization plugin author IPC: colleague / department picker for the visibility audience and
- * the author's own plugin management (#1541). Desktop-only: these screens live in desktop
- * dialogs and pages, so the channels are not on the device-link allowlist.
- */
 import { ipcMain } from 'electron';
 import { z } from 'zod';
 

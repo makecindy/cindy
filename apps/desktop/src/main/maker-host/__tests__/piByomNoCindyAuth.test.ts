@@ -110,8 +110,6 @@ describe('Pi pure BYOM auth without a Cindy account', () => {
     })).rejects.toThrow('local compatibility proxy is not ready');
   });
 
-  // #10523, unit: actual desktop Pi resolver must wait for warmup, reject a
-  // gateway without the proxy, and preserve independently usable BYOM routes.
   it('waits for proxy warmup and recovers a gateway route on a later attempt', async () => {
     state.proxyReady = false;
     const ctx = { workingDir: process.cwd(), providerId: 'xd', model: 'fixture-model' };

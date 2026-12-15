@@ -156,20 +156,12 @@ const MOTION_CSS = {
 };
 // END GENERATED DS-8: tailwind
 
-/**
- * HSL 槽位颜色。槽位值可以自带透明度(`h s% l% / a`,如 CINDY 的墨水文字与交互态,
- * DESIGN.md §15.6);Tailwind 默认把 `/40` 这类透明度修饰写成 `hsl(var(--x) / 0.4)`,
- * 遇到自带透明度的值就成了两个斜杠的非法颜色,整条声明作废(边框会退成文字色)。
- * 带透明度修饰时改用 color-mix 按比例降低不透明度:不透明的值结果与原写法相同;
- * 不带修饰时输出 `hsl(var(--x))`,与原写法一致。
- */
 function hslVar(name: string): string {
   const color = `hsl(var(--${name}))`;
   const withOpacity = ({ opacityValue }: { opacityValue?: string } = {}) =>
     opacityValue === undefined || opacityValue.startsWith('var(')
       ? color
       : `color-mix(in srgb, ${color} calc(${opacityValue} * 100%), transparent)`;
-  // Tailwind 3 运行时按透明度修饰调用函数颜色,但它的类型只声明了字符串。
   return withOpacity as unknown as string;
 }
 
@@ -230,12 +222,10 @@ const config: Config = {
       fontFamily: {
         mono: ['var(--app-font-code, var(--app-font-code-default))'],
       },
-      // Generated static values; font scaling and user radius remain runtime adapters.
       fontSize: TAILWIND_FONT_SIZE,
       spacing: TAILWIND_SPACING,
       borderRadius: TAILWIND_RADIUS,
       fontWeight: TAILWIND_FONT_WEIGHT,
-      // 层级刻度（DESIGN.md §6 层级刻度）：z-modal 等类名读 tokens.css 的 --z-* 变量。
       zIndex: TAILWIND_Z_INDEX,
       transitionDuration: { DEFAULT: MOTION_CSS.fast },
       transitionTimingFunction: { DEFAULT: MOTION_CSS['ease-move'] },
@@ -243,14 +233,10 @@ const config: Config = {
         10: '10',
       },
       keyframes: {
-        // 浮层通用入退场(时长/曲线走 globals.css 的 --motion-* token,规范见
-        // DESIGN.md §14.4)。只允许 opacity / transform,保证 compositor-only。
         'float-in': {
           from: { opacity: '0', transform: 'scale(0.97)' },
           to: { opacity: '1', transform: 'scale(1)' },
         },
-        // float-out 故意不写 from:省略时浏览器从属性当前计算值起插,
-        // 入场进行到一半就关闭时不会先跳到 1 再淡出(review 反馈的闪变)。
         'float-out': {
           to: { opacity: '0' },
         },
@@ -266,11 +252,6 @@ const config: Config = {
           from: { opacity: '1' },
           to: { opacity: '0' },
         },
-        // 共享 confirm-content-in/out:存量弹窗仍是 left-1/2 top-1/2 +
-        // -translate-x/y-1/2 的 transform 居中,动画期间 keyframes 的 transform
-        // 会整体覆盖 Tailwind 的 translate —— 不把 translate(-50%, -50%) 烘进
-        // 每一帧,弹窗入退场时会跳到视口左上角(位移一半宽高)。故共享动画
-        // 保持 translate + scale,不得删除。
         'confirm-content-in': {
           from: { opacity: '0', transform: 'translate(-50%, -50%) scale(0.95)' },
           to: { opacity: '1', transform: 'translate(-50%, -50%) scale(1)' },
@@ -279,10 +260,6 @@ const config: Config = {
           from: { opacity: '1', transform: 'translate(-50%, -50%) scale(1)' },
           to: { opacity: '0', transform: 'translate(-50%, -50%) scale(0.95)' },
         },
-        // 布局居中弹窗专用(ConfirmDialog 的 inset-0 + m-auto 方案,confirm-dialog.tsx):
-        // keyframes 里不得再带回 translate —— app-region 命中区不跟随 transform,
-        // 入场/退场期间 translate 会把弹窗甩出 no-drag 挖洞。fade + scale 仍按
-        // DESIGN.md §14.4 的 heavy-overlay 规格(250ms in / 150ms out)。
         'confirm-content-layout-in': {
           from: { opacity: '0', transform: 'scale(0.95)' },
           to: { opacity: '1', transform: 'scale(1)' },
@@ -293,19 +270,13 @@ const config: Config = {
         },
       },
       animation: {
-        // 功能性 loading spinner 使用 DESIGN.md §14.4 明确登记的语义循环 token；
-        // 不复用 Tailwind animate-spin 的硬编码 1s,也不耦合 enter/exit 交互档位。
         spinner: `spin ${MOTION_CSS['spinner-cycle']} linear infinite`,
-        // float-out 需要 forwards:Radix 等 animationend 才卸载,fill 不驻留
-        // 会在动画结束到卸载之间闪回原状。
         'float-in':
           `float-in ${MOTION_CSS['fast']} ${MOTION_CSS['ease-out']}`,
         'float-out':
           `float-out ${MOTION_CSS['instant']} ${MOTION_CSS['ease-in']} forwards`,
         'fade-in':
           `fade-in ${MOTION_CSS['fast']} ${MOTION_CSS['ease-out']}`,
-        // 时长接 motion token(值与原 250/150ms 一致,曲线不变):reduced-motion
-        // 经 token 归零即可覆盖 data-[state=*]: 变体形态的用法。
         'confirm-overlay-in':
           `confirm-overlay-in ${MOTION_CSS['enter']} cubic-bezier(0, 0, 0.2, 1)`,
         'confirm-overlay-out':

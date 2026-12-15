@@ -93,8 +93,6 @@ async function setup(options: { customized?: boolean; empty?: boolean; pending?:
   void store.ensureBotProfilesLoaded();
   await waitFor(() => expect(getModelChainSettings).toHaveBeenCalledOnce());
   if (!options.pending) await waitFor(() => expect(list).toHaveBeenCalledOnce());
-  // The global editor is retired. Keep exercising the real roster hook used
-  // by teammate creation/settings and the retained default/override store.
   renderHook(() => useAvailableAgents());
   await waitFor(() => expect(listAvailableAgents).toHaveBeenCalledOnce());
   const agents = await import('@/hooks/useAvailableAgents');
@@ -118,10 +116,6 @@ afterEach(() => cleanup());
 
 describe('live derived Bot defaults', () => {
   beforeEach(() => { visibility.enabled = true; visibility.version = 0; Object.assign(selection, gateway); });
-  // Unit regression: removing the global editor must not drop coverage of
-  // defaults, saved overrides, or stale hydration after provider/roster changes.
-  // A provider connection change is the minimal input; assert the chain used
-  // by teammate creation/restoration through the production store.
   it('ignores new-task selections in derived defaults and new teammate creation', async () => {
     const api = await setup();
     Object.assign(selection, { ...openai, effort: 'high', fastMode: true });
@@ -223,8 +217,6 @@ describe('live derived Bot defaults', () => {
     expect(api.store.getEffectiveBotModelChain()).toEqual([openai]);
   });
 
-  // 依据：capabilitiesWithModelChain / capabilitiesFollowingDefault 展开 ...primary 把 modelGroup 泄漏到 capabilities 顶层，
-  // 远程保存触发 BOT_SETTINGS_CAPABILITY_FIELDS 白名单拒绝。最小失败输入（unit）：带 modelGroup 的默认/独立路由。
   it('keeps modelGroup inside modelChain without leaking a top-level capability key', () => {
     const grouped: BotModelRoute = { ...gateway, modelGroup: 'buddy-group' };
     const current = {
@@ -258,9 +250,6 @@ describe('live derived Bot defaults', () => {
     }
   });
 
-  // 依据：合并供应商路由(onUnifiedSelect + onAttach)同 tick 连发两次、选模型组两步保存并发撞上 profile CAS 导致弹「没有保存」。
-  // 覆盖缺口：BuddyModelSettings / RemoteBuddyModelsPage 此前直接并发调 update。最小失败输入（unit）：
-  // 同 tick 连入两次 enqueue + 在途保存未结束时再入一次 enqueue。
   it('coalesces same-tick updates and serializes in-flight saves per buddy', async () => {
     const calls: Array<{ id: string; chain: BotModelRoute[] | null }> = [];
     const finishers: Array<() => void> = [];
@@ -278,7 +267,6 @@ describe('live derived Bot defaults', () => {
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]).toEqual({ id: 'filo', chain: [attached] });
 
-    // Second save arrives while first is in flight: waits until first settles rather than racing CAS.
     queue.enqueue('filo', null);
     await Promise.resolve();
     expect(calls).toHaveLength(1);
@@ -306,7 +294,6 @@ describe('live derived Bot defaults', () => {
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(onBusyChange).toHaveBeenCalledWith(true);
 
-    // Queued behind the slow in-flight save, then the page unmounts before it can start.
     queue.enqueue('filo', null);
     queue.dispose();
     queue.enqueue('filo', [openai]);

@@ -321,36 +321,29 @@ describe('QuotaTray routing UI parity with macOS', () => {
     const { container } = render(<QuotaTray/>);
     act(() => publishView?.(makeView()));
 
-    // Top-level shows 4 aggregated provider tubes instead of flat account list.
     expect(screen.getByText('Grok')).toBeTruthy();
     expect(screen.getByText('Anthropic')).toBeTruthy();
     expect(screen.getByText('×8')).toBeTruthy();
     expect(screen.getByText('×2')).toBeTruthy();
     expect(screen.getByText('×4')).toBeTruthy();
 
-    // Stack echoes: 0 for 1 account, 1 for 2 accounts, 2 for 3+ accounts.
     const stages = [...container.querySelectorAll('.tube-stage')];
     expect(stages.map(el => el.getAttribute('data-stack'))).toEqual(['0', '2', '1', '2']);
-    // Outer echo mask rect must stay solid black (no .tube-echo-shape fill/opacity override).
     const echo1MaskRect = stages[1]?.querySelector('mask rect.tube-echo-1');
     expect(echo1MaskRect?.getAttribute('fill')).toBe('black');
     expect(echo1MaskRect?.classList.contains('tube-echo-shape')).toBe(false);
-    // Error tube shows ambient bottom glow.
     expect(stages[3]?.querySelector('.tube-glow')).toBeTruthy();
 
-    // Drill down into Anthropic: shows breadcrumb + branch rail + child accounts.
     fireEvent.click(screen.getByRole('button', { name: 'Anthropic' }));
     expect(container.querySelector('.branch-rail')).toBeTruthy();
     expect(screen.getByText('lizi-1')).toBeTruthy();
     expect(screen.getByText('lizi-2')).toBeTruthy();
     expect(screen.getByText('32%')).toBeTruthy();
 
-    // Clicking leaf with detailGroupId opens Detail with that group tab selected.
     fireEvent.click(screen.getByRole('button', { name: 'lizi-1' }));
     const opusTab = screen.getByRole('tab', { name: /Opus/ });
     expect(opusTab.getAttribute('aria-selected')).toBe('true');
 
-    // Return to main, then pop breadcrumb back to top-level providers.
     fireEvent.click(screen.getByRole('button', { name: '返回' }));
     fireEvent.click(screen.getByRole('button', { name: '供应商' }));
     expect(screen.getByText('Grok')).toBeTruthy();
@@ -360,20 +353,16 @@ describe('QuotaTray routing UI parity with macOS', () => {
     render(<QuotaTray/>);
     act(() => publishView?.(makeView()));
 
-    // Switch to All models tab.
     fireEvent.click(screen.getByRole('tab', { name: '所有模型' }));
     expect(updateSettings).toHaveBeenCalledWith({ routingScope: 'all' });
     expect(screen.getByText('lizi-2 快见底')).toBeTruthy();
-    // Folded pool shows low account lizi-2, hides healthy lizi-1/lizi-3.
     expect(screen.getByText('lizi-2')).toBeTruthy();
     expect(screen.queryByText('lizi-3')).toBeNull();
 
-    // Expand Claude pool row.
     const poolBtn = screen.getByRole('button', { name: 'Claude 3 accounts' });
     fireEvent.click(poolBtn);
     expect(screen.getByText('lizi-3')).toBeTruthy();
 
-    // Hiding and reopening resets expanded pools and returns to defaultScope.
     act(() => notifyHidden?.(true));
     act(() => notifyHidden?.(false));
     expect(screen.getByText('×8')).toBeTruthy();
@@ -387,7 +376,6 @@ describe('QuotaTray routing UI parity with macOS', () => {
     expect(screen.getByText('尽情用')).toBeTruthy();
     expect(screen.getByText('Anthropic · lizi-2')).toBeTruthy();
 
-    // Click expiring tube -> opens Detail preselected to opus.
     fireEvent.click(screen.getByRole('button', { name: 'lizi-2' }));
     expect(screen.getByRole('tab', { name: /Opus/ }).getAttribute('aria-selected')).toBe('true');
   });

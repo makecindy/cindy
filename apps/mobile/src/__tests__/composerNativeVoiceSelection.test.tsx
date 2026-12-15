@@ -60,17 +60,14 @@ it('keeps the final dictated caret across render and stale native selection echo
 
 it('allows the stop callback to restore the caret after the final transcript renders', () => {
   const { input, render } = mount('开头');
-  // finishVoiceRecording retains this handle across await controller.stop().
   const inputBeforeStop = input.current!;
   const final = '开头，最后一句话。';
   inputBeforeStop.rememberSelection(final, { start: final.length, end: final.length });
   const document = render(final);
   const end = input.current!.getSelection(final).end;
-  // This is the screen's unmount/replacement guard before restoring the caret.
   if (input.current === inputBeforeStop) {
     inputBeforeStop.applyDocumentAndSetSelection(document, end);
   }
-  // Dictation ending must not raise the keyboard on its own.
   expect(bridge.setDocument).toHaveBeenCalledWith(expect.anything(), final.length, false);
 });
 
@@ -95,9 +92,6 @@ it('lets subsequent native editing own the caret instead of reusing dictation me
   expect(input.current!.getSelection('别的草稿').end).toBe(4);
 });
 
-// PR #9242 r4500592029, unit: native iOS can reject an oversized clipboard as
-// images:[] without creating a placeholder. It must not settle an older accepted
-// batch. Existing native-input tests did not exercise async image delivery.
 it.each([{ images: [] }, { images: ['eA=='] }])('does not let a rejected native image batch release an accepted batch placeholder ($images)', async ({ images }) => {
   let finishWrite!: () => void;
   bridge.writeImage.mockReturnValue(new Promise<void>((resolve) => { finishWrite = resolve; }));
@@ -113,7 +107,6 @@ it.each([{ images: [] }, { images: ['eA=='] }])('does not let a rejected native 
   const { render } = mount('draft with an image', props);
   act(() => bridge.props.onPasteImages({ nativeEvent: { images: ['eA=='] } }));
   expect(placeholders).toBe(1);
-  // Send removes only new-image entry callbacks; the first file write is pending.
   render('draft with an image', [], { ...props, onPasteImages: undefined, onPasteImagesLoading: undefined });
   act(() => bridge.props.onPasteImages({ nativeEvent: { images } }));
   expect(placeholders).toBe(1);
@@ -131,9 +124,7 @@ it('hands native the dictation insertion point so it can scroll to new text', ()
   const partial = '前语音内容后';
   input.current!.rememberSelection(partial, { start: 5, end: 5 });
   render(partial, [{ type: 'quote', quote: { text: '引用' } }]);
-  // Native offsets count the quote atom as one character.
   expect(bridge.props.document.caret).toBe(6);
-  // A draft the dictation did not produce keeps native's own selection.
   render('别的草稿');
   expect(bridge.props.document.caret).toBeUndefined();
 });

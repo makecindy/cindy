@@ -1,5 +1,3 @@
-/** Registered business handlers. Caller identity and channel admission remain
- * in the shared Device Link dispatcher; this registry grants no permissions. */
 export function createInvokeRegistry() {
   const handlers = new Map<string, (args: unknown[]) => unknown>();
   return {

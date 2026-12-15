@@ -24,23 +24,25 @@ import {
   type NativeVideoSource,
 } from './media/nativeMediaClient.js';
 
-/** Default macOS ScreenCaptureKit settle delay after OS unlock (aligned with PR #15027). */
 export const POST_UNLOCK_CAPTURE_SETTLE_MS = 750;
 const RECENT_UNLOCK_WINDOW_MS = 2500;
 
-function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string): DesktopIceServer[] {
-  const { iceServers } = selectDesktopAnswerIce(config, region);
+function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string, route?: Parameters<typeof selectDesktopAnswerIce>[2]) {
+  const { iceServers, iceTransportPolicy } = selectDesktopAnswerIce(config, region, route);
   const compatible = iceServers.flatMap((server) => {
     const urls = server.urls.filter((url) => url.startsWith('stun:') ||
       (url.startsWith('turn:') && !url.endsWith('?transport=tcp')));
     return urls.length ? [{ ...server, urls }] : [];
   });
-  return compatible.length ? compatible : desktopStunServers();
+  const relayOnly = route === 'relay' || iceTransportPolicy === 'relay';
+  if (relayOnly && !compatible.some(server => server.urls.some(url => url.startsWith('turn:')))) {
+    throw new Error('DESKTOP_RELAY_UNAVAILABLE');
+  }
+  return { iceServers: compatible.length ? compatible : desktopStunServers(), relayOnly };
 }
 
 export interface ResolveVideoSourceContext {
   cursorOverlay?: boolean;
-  /** Non-zero immediately after an OS auto-unlock so SCStream lets WindowServer settle. */
   postUnlockDelayMs?: number;
 }
 
@@ -48,9 +50,12 @@ export interface ExternalVideoSink {
   pushJpegFrame(lease: string, jpegBase64: string, durationMs?: number, cursor?: unknown): boolean;
   pushH264Frame(lease: string, data: Buffer | Uint8Array, durationMs?: number, cursor?: unknown): void;
   updateCursor(lease: string, cursor: unknown): boolean;
+  canAcceptVideoUpdate?(): boolean;
+  onVideoDrain?(listener: () => void): () => void;
 }
 
 export interface PlatformDesktopAdapter {
+  canCapture?: () => Promise<boolean>;
   readonly platform: NodeJS.Platform;
   listDisplays(): Promise<RemoteDesktopDisplay[]>;
   canControl(): Promise<boolean>;
@@ -65,11 +70,6 @@ export interface PlatformDesktopAdapter {
     settings?: RemoteDesktopVideoSettings,
     context?: ResolveVideoSourceContext,
   ): Promise<NativeVideoSource>;
-  /**
-   * Optional producer started when `resolveVideoSource` returns `{ kind: 'external' }`
-   * (e.g., Linux `cindy-linux-desktop-capture` / `cindy-linux-gnome-capture` pumping frames
-   * into `cindy-remote-media`'s OpenH264 WebRTC pipeline).
-   */
   startVideoPump?(
     lease: RemoteDesktopLease,
     sink: ExternalVideoSink,
@@ -108,18 +108,6 @@ function isCredentialRequest(value: unknown): value is { op: 'credential'; versi
   );
 }
 
-/**
- * Pure Node + Native Rust Remote Desktop service for the independent daemon.
- * Reuses Cindy's exact Electron-free `RemoteDesktopController` state machine
- * (lease ownership, 12s heartbeat expiry, takeover, resume, idle protection,
- * signalingContinuity media heartbeats, and `authenticationSession` auto-unlock
- * gate) and backs video/DataChannel with `cindy-remote-media`.
- *
- * Tick lifecycle (aligned with PR #15021):
- * - Runs ZERO background 1s timers while idle (0 active sessions and no away cover).
- * - Automatically arms the 1s `controller.tick()` interval when a session starts
- *   and clears it the moment the session ends.
- */
 export class RemoteDesktopService {
   readonly controller: RemoteDesktopController;
   readonly media: NativeMediaClient;
@@ -150,11 +138,13 @@ export class RemoteDesktopService {
             try {
               this.controller.input(lease, sequence, events);
             } catch {
-              // Controller handles lease/view-only rejection cleanly.
             }
           },
           onViewHeartbeat: (lease) => {
             this.controller.viewHeartbeat(lease);
+          },
+          onConnectionState: (lease, state) => {
+            if (state === 'connected') this.controller.viewHeartbeat(lease);
           },
           onChannelRequest: (lease, id, request) => {
             void this.handleMediaChannelRequest(lease, id, request);
@@ -197,6 +187,8 @@ export class RemoteDesktopService {
           idleLock: typeof this.adapter.lockScreen === 'function',
           videoSettings: true,
           trickleIce: true,
+          iceRegion: true,
+          iceTransportPolicy: true,
           backgroundViewing: true,
           cursorOverlay: true,
           channelRequests: true,
@@ -231,6 +223,7 @@ export class RemoteDesktopService {
         if (this.pendingOffer?.lease === lease.lease) throw new Error('DESKTOP_VIDEO_BUSY');
         const offer = { lease: lease.lease };
         this.pendingOffer = offer;
+        let replacedNativeLease: string | null = null;
         const requireCurrentLease = () => {
           if (!this.controller.hasLease(offer.lease) || this.pendingOffer !== offer ||
             (ice && !this.isAuthorized(ice.peerDeviceId))) {
@@ -238,13 +231,15 @@ export class RemoteDesktopService {
           }
         };
         try {
-          const iceServers = this.adapter.loadIceServers
-            ? await this.adapter.loadIceServers()
-            : options.loadDesktopVideoIce && ice
-              ? await options.loadDesktopVideoIce(ice.peerDeviceId)
-                .then((config) => nativeDesktopIceServers(config, ice.region))
-                .catch(() => desktopStunServers())
-              : desktopStunServers();
+          const resolveTransport = async () => {
+            if (ice?.route === 'direct') return { iceServers: desktopStunServers(), relayOnly: false };
+            if (this.adapter.loadIceServers) return { iceServers: await this.adapter.loadIceServers(), relayOnly: ice?.route === 'relay' };
+            const config = options.loadDesktopVideoIce && ice
+              ? await options.loadDesktopVideoIce(ice.peerDeviceId).catch(() => ({ kind: 'stun' as const }))
+              : { kind: 'stun' as const };
+            return nativeDesktopIceServers(config, ice?.region, ice?.route);
+          };
+          const transport = await resolveTransport();
           requireCurrentLease();
           const lastUnlockedAt = this.credentialProvider?.getLastUnlockedAt?.() ?? null;
           const recentlyUnlocked =
@@ -257,7 +252,10 @@ export class RemoteDesktopService {
             ? await this.adapter.resolveVideoSource(lease, settings, videoContext)
             : { kind: 'external' as const };
           requireCurrentLease();
-          if (this.mediaOffer) this.retireMedia(this.mediaOffer, false);
+          if (this.mediaOffer) {
+            replacedNativeLease = this.mediaOffer.lease;
+            this.retireMedia(this.mediaOffer, false);
+          }
           this.mediaOffer = offer;
           const requireCurrentMedia = () => {
             requireCurrentLease();
@@ -267,11 +265,12 @@ export class RemoteDesktopService {
             lease: offer.lease,
             attemptId,
             sdp,
-            iceServers,
+            ...transport,
             settings,
             cursorOverlay: cursorOverlay === true,
             videoSource,
           }, requireCurrentMedia);
+          replacedNativeLease = null;
           requireCurrentMedia();
           if (videoSource.kind === 'external' && this.adapter.startVideoPump) {
             const sink: ExternalVideoSink = {
@@ -280,12 +279,17 @@ export class RemoteDesktopService {
               pushH264Frame: (targetLease, data, durationMs, cursor) =>
                 this.media.pushH264Frame(targetLease, data, durationMs, cursor),
               updateCursor: (targetLease, cursor) => this.media.updateCursor(targetLease, cursor),
+              canAcceptVideoUpdate: () => this.media.canAcceptVideoUpdate(),
+              onVideoDrain: (listener) => this.media.onVideoDrain(listener),
             };
             this.adapter.startVideoPump(lease, sink, settings, videoContext);
           }
           return answer;
         } catch (error) {
           this.retireMedia(offer);
+          if (replacedNativeLease && replacedNativeLease !== offer.lease && this.mediaOffer === null) {
+            void this.media.stop(replacedNativeLease).catch(() => {});
+          }
           throw error;
         } finally {
           if (this.pendingOffer === offer) this.pendingOffer = null;
@@ -321,10 +325,6 @@ export class RemoteDesktopService {
     });
   }
 
-  /**
-   * Enable lifecycle tick management. Does NOT arm a 1s interval until an active
-   * session or away privacy cover actually exists (zero idle wakeups).
-   */
   start(): void {
     this.started = true;
     this.syncTickTimer();
@@ -461,6 +461,11 @@ export class RemoteDesktopService {
     this.mediaOffer = null;
     this.adapter.stopVideoPump?.(offer.lease);
     if (stopNative) void this.media.stop(offer.lease);
+  }
+
+  async permissions() {
+    const [capture, control] = await Promise.all([this.adapter.canCapture?.() ?? true, this.adapter.canControl()]);
+    return { capture, control };
   }
 
   hasActiveSession(): boolean {

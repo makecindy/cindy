@@ -1,18 +1,5 @@
-/**
- * 移动推送注册的纯逻辑模型(无 expo / RN 依赖,可直接单测)。
- *
- * 链路:手机拿 APNs device token → PUT device-link server /push-token 注册;
- * 桌面端任务终态发 notify 帧 → server 查账号 token → APNs 下发。
- * 契约见本仓 packages/device-link-protocol 与 cindy-server docs/device-link-server.md。
- */
-
 export type PushAppVariant = 'cn' | 'global';
 
-/**
- * 构建线 → server 侧 appVariant(决定 APNs topic/bundleId)。
- * dev 是内部开发身份且行为语义归 cn 系：开发环境用 APNS_TOPIC_CN
- * 配置 com.xd.cindydev，因此注册时复用 appVariant='cn'。
- */
 export function resolvePushAppVariant(region: 'cn' | 'global' | 'dev'): PushAppVariant {
   return region === 'global' ? 'global' : 'cn';
 }
@@ -25,11 +12,6 @@ export interface PushTokenRegistrationBody {
   apnsEnv?: 'prod' | 'sandbox';
 }
 
-/**
- * 组装 PUT /push-token 的 body；空 token 返回 null。
- * APNs 环境来自原生签名；Release 也可能使用 development 签名。
- * iOS 无法识别签名环境时拒绝注册，不猜测生产环境。Android 不使用 APNs。
- */
 export function buildPushTokenRegistrationBody(opts: {
   token: string;
   region: 'cn' | 'global' | 'dev';
@@ -70,11 +52,6 @@ function decodedDeepLinkId(value: string): string | null {
   }
 }
 
-/**
- * 分工一步停下时的群聊提醒(bot-group-chat.md §8.3):`/companions/groups/<groupId>?deviceId=<id>`。
- * 云端群消息可不带电脑，但必须带规范消息 ID；旧分工通知继续接受 deviceId。
- * 通过后按规范形式重建,绝不原样转发。
- */
 function parseBotGroupDeepLink(deepLink: string): string | null {
   const match = BOT_GROUP_DEEP_LINK.exec(deepLink);
   if (!match) return null;
@@ -98,10 +75,6 @@ function parseBotGroupDeepLink(deepLink: string): string | null {
   return `/companions/groups/${encodeURIComponent(groupId)}?${clean}`;
 }
 
-/**
- * 从通知 data 中解析深链。只接受桌面端契约内的应用内路径(/sessions/... 与群聊
- * /companions/groups/...),拒绝任意 URL / 其它路径 —— 推送 payload 经第三方通道,按不可信输入对待。
- */
 export function parseNotificationDeepLink(data: unknown): string | null {
   if (!data || typeof data !== 'object') return null;
   const deepLink = (data as Record<string, unknown>).deepLink;
@@ -117,12 +90,9 @@ function parseNotificationPayloadDeepLink(data: unknown): string | null {
   if (direct) return direct;
   if (!data || typeof data !== 'object') return null;
   const record = data as Record<string, unknown>;
-  // APNs relay implementations may wrap custom fields under `body` or `data`.
-  // Keep the fallback explicit rather than recursively walking untrusted payloads.
   return parseNotificationDeepLink(record.body) ?? parseNotificationDeepLink(record.data);
 }
 
-/** Local navigation hint only; neither the push payload nor the device-link protocol changes. */
 export function notificationRecoveryRoute(deepLink: string, responseKey: string): string {
   const hashIndex = deepLink.indexOf('#');
   const path = hashIndex < 0 ? deepLink : deepLink.slice(0, hashIndex);
@@ -134,14 +104,6 @@ export function notificationRecoveryRoute(deepLink: string, responseKey: string)
   return `${pathname}?${query.toString()}${fragment}`;
 }
 
-/**
- * 从 expo-notifications 的点击响应中解析任务深链。
- *
- * iOS 远程通知在 Expo 56 有两条数据出口：`content.data` 通常来自 APNs
- * userInfo 的 `body` 字段，而完整的 APNs userInfo 保存在
- * `request.trigger.payload`。两者都支持，避免 relay 的 payload 包装方式
- * 让点击事件静默失效。
- */
 export function parseNotificationResponseDeepLink(response: unknown): string | null {
   if (!response || typeof response !== 'object') return null;
   const notification = (response as Record<string, unknown>).notification;

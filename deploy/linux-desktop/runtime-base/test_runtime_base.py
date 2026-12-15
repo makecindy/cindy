@@ -99,8 +99,6 @@ class LockTest(unittest.TestCase):
         self.assertEqual(rows[("google-chrome-stable", "amd64")], ("155.0.8059.84-1", "manual"))
         self.assertEqual(rows[("libc6", "amd64")][0], "2.36-9+deb12u14")
         dockerfile = (HERE / "Dockerfile").read_text()
-        # Files extracted without installing must not also be locked packages,
-        # and every downloaded package needs its own checksum line.
         command = re.search(r"apt-get [^\n]*\bdownload (.*?)\nsha256sum", dockerfile, re.S).group(1)
         names = re.findall(r"\b([a-z0-9][a-z0-9.+-]+)=[0-9][^ \\\n]*", command)
         self.assertEqual(len(names), 6)
@@ -109,7 +107,6 @@ class LockTest(unittest.TestCase):
             self.assertNotIn((name, "all"), rows)
             self.assertNotIn((name, "amd64"), rows)
             self.assertRegex(sums, rf"\n[0-9a-f]{{64}}  {re.escape(name)}_")
-        # The extracted locale sources must match the locked C library.
         self.assertIn("locales=" + rows[("libc6", "amd64")][0], dockerfile)
 
 

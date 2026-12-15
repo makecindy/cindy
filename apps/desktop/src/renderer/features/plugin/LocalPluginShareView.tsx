@@ -18,7 +18,6 @@ import { pluginMarketErrorKey } from './lib/pluginMarketErrorKey';
 import { PluginDevicePicker, type CatalogDeviceControl } from './PluginDevicePicker';
 import { hasPluginManagement, invokePluginManagement, parsePluginManagementSnapshot, parsePluginManagementReceipt } from './remotePluginManagementClient';
 
-/** A shared local package is a fixed manual import, with no marketplace/update identity. */
 export function LocalPluginShareView({ snapshotId, onBack, onInstalled, deviceControl }: {
   snapshotId: string; onBack: () => void; onInstalled: (ghost?: InstalledGhost) => void;
   deviceControl?: CatalogDeviceControl;
@@ -98,7 +97,6 @@ export function LocalPluginShareView({ snapshotId, onBack, onInstalled, deviceCo
   </main>;
 }
 
-/** Projects the original Host receipt; a reconnect only reads the same operation. */
 function RemoteShareInstall({ snapshot, device, online, onBusy, onError, onInstalled }: {
   snapshot: LocalPluginShareSnapshot; device: { deviceId: string; name: string }; online: boolean;
   onBusy: (busy: boolean) => void; onError: (key: string | null) => void; onInstalled: () => void;
@@ -200,7 +198,6 @@ function RemoteShareInstall({ snapshot, device, online, onBusy, onError, onInsta
     setBusy(true); onBusy(true); onError(null); setStatus(null);
     try {
       await acceptReceipt(parsePluginManagementReceipt(await invoke('begin', {
-        // Icons are presentation only; keep the action within device-link's size bound.
         operationId: id, kind: 'install-share', expectedSnapshot: { ...snapshot, icon: null },
       }), id));
     } catch (cause) {

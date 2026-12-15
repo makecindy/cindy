@@ -1,8 +1,3 @@
-/** Native-keyboard smoke test for a verified isolated --mock Desktop, not a signed-in instance.
- * node apps/desktop/scripts/check-mock-message-tab.cjs [cdp-port]
- * Imports the production viewport through the running Vite server; fixture rows
- * are temporary DOM only, with no database writes. This is not an end-to-end performance benchmark.
- */
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { createRequire } = require('node:module');

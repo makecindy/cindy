@@ -1,6 +1,5 @@
 import { TASK_ARCHIVE_DAY_MS } from '../../shared/taskManagement.js';
 
-/** Background maintenance starts only after the mounted UI has had time to settle. */
 export function createTaskArchiveScheduler(ports: {
   check(force: boolean): Promise<void>;
   settled(): Promise<void>;

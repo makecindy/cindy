@@ -59,7 +59,7 @@ describe('git-context remote IPC security contract', () => {
     expect(ipcSource).toContain('onDeviceLinkControllerReleased');
     expect(ipcSource).toContain('gitContextCore?.releaseController(peer)');
     expect(ipcSource).toContain('gitContextCore?.releaseAllControllers()');
-    expect(ipcSource.indexOf('watchForController(controllerId, workdir)', watchHandler)).toBeGreaterThan(watchHandler);
-    expect(ipcSource.indexOf('unwatchForController(controllerId, workdir)', unwatchHandler)).toBeGreaterThan(unwatchHandler);
+    expect(ipcSource.indexOf('watchForController(controllerId, workdir, consumer)', watchHandler)).toBeGreaterThan(watchHandler);
+    expect(ipcSource.indexOf('unwatchForController(controllerId, workdir, consumer)', unwatchHandler)).toBeGreaterThan(unwatchHandler);
   });
 });

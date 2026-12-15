@@ -17,8 +17,6 @@ struct WatchCaptionItem: Identifiable, Equatable {
   let text: String
 }
 
-/// Main-actor coordinator for the watchOS Companion App: binds `WCSession`,
-/// `CindyWatchSessionCore`, and `WatchVoiceAudioEngine`.
 @MainActor
 final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate {
   @Published private(set) var snapshot = CindyWatchSessionSnapshot()
@@ -149,7 +147,6 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     } else if !session.isCompanionAppInstalled {
       next = .appNotInstalled
     } else {
-      // Paired iPhone is out of immediate Bluetooth/WatchConnectivity reach (e.g. Watch standalone on Wi-Fi/Cellular).
       next = .awayStandalone
     }
     let actions = core.handleProximityChanged(next)
@@ -417,8 +414,6 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     )
     syncState(actions)
   }
-
-  // MARK: - WCSessionDelegate
 
   nonisolated func session(
     _ session: WCSession,

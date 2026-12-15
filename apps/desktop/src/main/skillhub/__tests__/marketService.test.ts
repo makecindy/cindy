@@ -306,6 +306,13 @@ describe('SkillhubMarketService', () => {
     });
   });
 
+  it('does not turn a live skill with a false deletion flag into a tombstone', async () => {
+    const { fetch } = makeFetch([{ ...makeHubSkill('demo'), deleted: false }]);
+    const service = new SkillhubMarketService({ fetch });
+
+    await expect(service.info('demo')).resolves.toMatchObject({ success: true, info: { name: 'demo' } });
+  });
+
   it('builds management mutation routes and bodies', async () => {
     const { fetch, calls } = makeFetch([
       { updated: true },

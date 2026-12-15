@@ -14,11 +14,6 @@ interface Replacement {
   replacement: '<identity-agent>' | '<identity-file>';
 }
 
-/**
- * Remove local credential paths immediately before text crosses a trusted
- * boundary. Resolved Agent endpoints are deliberately computed on demand and
- * never stored on HostConfig or HostSnapshot.
- */
 export function redactSshSensitiveText(
   config: SensitiveSshConfig,
   text: string,
@@ -31,11 +26,6 @@ export function redactSshSensitiveText(
   return redacted;
 }
 
-/**
- * `redactSshSensitiveText` applied field by field to a structured auth failure
- * before it crosses IPC, so it is redacted exactly like the `lastError` text
- * it mirrors (#4201).
- */
 export function redactAuthFailureDetail(
   config: SensitiveSshConfig,
   detail: AuthFailureDetail,
@@ -55,8 +45,6 @@ function credentialReplacements(
   const byValue = new Map<string, Replacement['replacement']>();
   const add = (value: string | undefined, replacement: Replacement['replacement']): void => {
     if (!value || value.trim() === '') return;
-    // OpenSSH's lowercase sentinel is behavior, not a sensitive endpoint, and
-    // replacing the ordinary word "none" would corrupt unrelated diagnostics.
     if (replacement === '<identity-agent>' && value === 'none') return;
     const previous = byValue.get(value);
     if (previous === undefined || replacement === '<identity-agent>') {

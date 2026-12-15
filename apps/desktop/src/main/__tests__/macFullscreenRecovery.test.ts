@@ -193,8 +193,6 @@ describe('classifyMacFullscreenDesync', () => {
       'cg-bounds-mismatch',
     );
 
-    // An explicit empty list ([]) means WindowServer reported zero spaces
-    // (ordered-out/transitioning) and must not fall back to cgBounds.
     const emptySpacesWithDivergedBounds = createHealthyInspection({
       spaceTypes: [],
       cgOnScreen: true,
@@ -289,28 +287,23 @@ describe('installMacFullscreenDesyncRecovery', () => {
       log,
     });
 
-    // Enter fullscreen; probes during the 2s settle window must be ignored.
     fake.setFullScreenState(true);
     fake.emitter.emit('enter-full-screen');
     fake.emitter.emit('focus');
     env.screenEmitter.emit('display-removed');
     expect(inspect).not.toHaveBeenCalled();
 
-    // Settle elapses: probe 1 arms the 1s confirmation timer, does not recover yet.
     vi.advanceTimersByTime(2_000);
     expect(inspect).toHaveBeenCalledTimes(1);
     expect(fake.setFullScreen).not.toHaveBeenCalled();
 
-    // Rapid intermediate events do not reset or duplicate confirmation.
     vi.advanceTimersByTime(500);
     fake.emitter.emit('focus');
     expect(fake.setFullScreen).not.toHaveBeenCalled();
 
-    // Confirmation elapses: probe 2 confirms desync and exits fullscreen.
     vi.advanceTimersByTime(500);
     expect(fake.setFullScreen).toHaveBeenCalledWith(false);
 
-    // Native leave-full-screen arrives while bounds are still oversized/off-screen.
     fake.setBoundsState({ x: 96, y: 112, width: 1736, height: 1088 });
     fake.emitter.emit('leave-full-screen');
 
@@ -340,7 +333,6 @@ describe('installMacFullscreenDesyncRecovery', () => {
     vi.advanceTimersByTime(2_000);
     expect(fake.setFullScreen).not.toHaveBeenCalled();
 
-    // Normal exit finishes after 400ms before the 1s confirmation fires.
     vi.advanceTimersByTime(400);
     fake.setFullScreenState(false);
     fake.emitter.emit('leave-full-screen');
@@ -397,7 +389,6 @@ describe('installMacFullscreenDesyncRecovery', () => {
     expect(fake.setFullScreen).toHaveBeenCalledWith(false);
     expect(fake.win.isFullScreen()).toBe(false);
 
-    // No leave-full-screen event arrives; timeout finishes recovery and syncs renderer.
     vi.advanceTimersByTime(1_500);
     expect(fake.setWindowButtonVisibility).toHaveBeenCalledWith(true);
     expect(fake.setWindowButtonPosition).toHaveBeenCalledWith({ x: 12, y: 16 });
@@ -408,7 +399,6 @@ describe('installMacFullscreenDesyncRecovery', () => {
   it('still finalizes traffic lights and bounds when leave-full-screen arrives after the 1.5s timeout', () => {
     vi.useFakeTimers();
     const fake = createFakeWindow({ fullScreen: true });
-    // Simulate a slow native fullscreen exit where isFullScreen() stays true past 1.5s.
     fake.setFullScreen.mockImplementation(() => {});
     const env = createEnv();
     const inspect = vi.fn(() => createHealthyInspection({ spaceTypes: [CGS_SPACE_TYPE_USER] }));
@@ -425,15 +415,12 @@ describe('installMacFullscreenDesyncRecovery', () => {
       log,
     });
 
-    // Confirmation triggers setFullScreen(false) at t = 3s.
     vi.advanceTimersByTime(3_000);
     expect(fake.setFullScreen).toHaveBeenCalledTimes(1);
 
-    // Timeout elapses at t = 4.5s while AppKit is still exiting.
     vi.advanceTimersByTime(1_500);
     expect(fake.setWindowButtonVisibility).not.toHaveBeenCalled();
 
-    // Delayed leave-full-screen finally arrives at t = 5.2s with off-screen bounds.
     vi.advanceTimersByTime(700);
     fake.setFullScreenState(false);
     fake.setBoundsState({ x: 96, y: 112, width: 1736, height: 1088 });
@@ -450,7 +437,6 @@ describe('installMacFullscreenDesyncRecovery', () => {
     vi.useFakeTimers();
     const fake = createFakeWindow({ fullScreen: true });
     fake.setFullScreen.mockImplementation(() => {
-      // Simulate AppKit ignoring setFullScreen(false).
     });
     const env = createEnv();
     const inspect = vi.fn(() => createHealthyInspection({ spaceTypes: [CGS_SPACE_TYPE_USER] }));
@@ -467,23 +453,19 @@ describe('installMacFullscreenDesyncRecovery', () => {
       recoveryCooldownMs: 10_000,
     });
 
-    // Attempt 1 at t = 3s.
     vi.advanceTimersByTime(3_000);
     expect(fake.setFullScreen).toHaveBeenCalledTimes(1);
 
-    // Recovery times out at t = 4.5s, cooldown prevents immediate retry.
     vi.advanceTimersByTime(6_000);
     fake.emitter.emit('focus');
     vi.advanceTimersByTime(2_000);
     expect(fake.setFullScreen).toHaveBeenCalledTimes(1);
 
-    // Cooldown expires after t = 13s; focus triggers attempt 2 + 1s confirmation.
     vi.advanceTimersByTime(3_000);
     fake.emitter.emit('focus');
     vi.advanceTimersByTime(1_000);
     expect(fake.setFullScreen).toHaveBeenCalledTimes(2);
 
-    // Exhausted budget: further events/polls do not loop.
     vi.advanceTimersByTime(30_000);
     fake.emitter.emit('focus');
     vi.advanceTimersByTime(5_000);
@@ -527,16 +509,13 @@ describe('installMacFullscreenDesyncRecovery', () => {
       log: { info: vi.fn(), warn: vi.fn() },
     });
 
-    // Settle healthy.
     vi.advanceTimersByTime(2_000);
     expect(fake.setFullScreen).not.toHaveBeenCalled();
 
-    // WindowServer drops the window onto Desktop Space while still focused.
     inspection = createHealthyInspection({ spaceTypes: [CGS_SPACE_TYPE_USER] });
     vi.advanceTimersByTime(5_000);
     expect(fake.setFullScreen).not.toHaveBeenCalled();
 
-    // Confirmation finishes 1s later.
     vi.advanceTimersByTime(1_000);
     expect(fake.setFullScreen).toHaveBeenCalledWith(false);
   });
@@ -562,7 +541,6 @@ describe('installMacFullscreenDesyncRecovery', () => {
     expect(env.powerEmitter.listenerCount('unlock-screen')).toBe(1);
     expect(env.appEmitter.listenerCount('activate')).toBe(1);
 
-    // Electron marks the native window destroyed before emitting 'closed'.
     fake.setDestroyed(true);
     expect(() => fake.emitter.emit('closed')).not.toThrow();
 
@@ -574,10 +552,6 @@ describe('installMacFullscreenDesyncRecovery', () => {
     expect(env.appEmitter.listenerCount('activate')).toBe(0);
   });
 
-  // Regression: each window used to add its own app-wide listeners, so the main
-  // window plus a few secondary windows tripped Node's MaxListenersExceededWarning
-  // ("11 unlock-screen listeners added to [PowerMonitor]"). Windows now share one
-  // listener per event while every open window still gets probed.
   it('shares one app-wide listener per event across windows and keeps probing each', () => {
     vi.useFakeTimers();
     const env = createEnv();

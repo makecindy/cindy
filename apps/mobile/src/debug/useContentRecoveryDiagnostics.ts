@@ -5,7 +5,6 @@ import { mobileDebugLog } from './mobileDebugLog';
 
 type RecoveryState = 'syncing' | 'recovered';
 
-/** Measure only the time the user can see this page; keep total time separately. */
 export function useContentRecoveryDiagnostics(state: RecoveryState, identity: string): void {
   const active = useRef(false);
   const pending = useRef<{

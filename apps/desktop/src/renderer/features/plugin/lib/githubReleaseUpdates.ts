@@ -1,22 +1,3 @@
-/**
- * Window-level GitHub Release update facts for confirmed local plugins whose manifest declares
- * `githubRelease`.
- *
- * Inputs: the installed ghost snapshot and Main's `ghosts:github-release` check / update replies.
- * Outputs: the available updates the Plugin page banner, card badges and the update-all batch
- * offer, plus the shared check entry used by the plugin settings release row.
- *
- * Request budget: one GitHub API read per plugin and installed version. The Plugin page asks only
- * while the window is visible, one plugin at a time, and reuses a completed result for
- * GITHUB_RELEASE_CHECK_TTL_MS; the settings row forces a fresh read when it opens. Concurrent
- * asks for the same plugin share one request. "Not signed in" is decided by Main without a network
- * read, so it is asked again on the next trigger. Main re-checks the release before downloading,
- * so a cached fact only decides what is offered, never what is installed.
- *
- * Every fact belongs to the data owner generation that read it; a switch hides the old ones.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { getGhostGithubReleaseRepository } from '@cindy/plugin-protocol';
 
@@ -38,7 +19,6 @@ import { reportPluginInstallProgress } from './pluginInstallProgress';
 
 export const GITHUB_RELEASE_CHECK_TTL_MS = 30 * 60_000;
 
-/** The installed instance Main checks; the same gate Main applies before any GitHub read. */
 export interface GithubReleaseTarget {
   instanceId: string;
   repository: string;
@@ -50,7 +30,6 @@ export interface GithubReleaseUpdate {
   ghostId: string;
   fromVersion: string;
   version: string;
-  /** The checked asset; Main installs only when its fresh check still points at it. */
   assetId: number;
 }
 
@@ -71,7 +50,6 @@ export function githubReleaseTarget(ghost: GhostLike): GithubReleaseTarget | nul
 }
 
 interface Fact {
-  /** null when the check itself failed (IPC error); retried after the TTL like any result. */
   result: GithubPluginReleaseCheck | null;
   checkedAt: number;
 }
@@ -100,7 +78,6 @@ function setFact(owner: DataOwnerGeneration, target: GithubReleaseTarget, fact: 
   if (!isDataOwnerGenerationCurrent(owner)) return;
   const prefix = JSON.stringify([owner.dataOwnerId, owner.generation]).slice(0, -1) + ',';
   const next = new Map<string, Fact>();
-  // Keep only the current owner's facts so the map cannot grow across account switches.
   for (const [key, value] of facts) if (key.startsWith(prefix)) next.set(key, value);
   next.set(factKey(owner, target), fact);
   facts = next;
@@ -111,7 +88,6 @@ function isCheck(reply: GithubPluginReleaseResult | boolean): reply is GithubPlu
   return typeof reply === 'object' && reply !== null && reply.status !== 'updated';
 }
 
-/** Record whatever Main answered for this installed version (check or update action). */
 function recordGithubReleaseReply(
   owner: DataOwnerGeneration,
   target: GithubReleaseTarget,
@@ -120,7 +96,6 @@ function recordGithubReleaseReply(
 ): void {
   const checkedAt = Date.now();
   if (typeof reply === 'object' && reply?.status === 'updated') {
-    // The new version is current against the release just installed; no extra read needed.
     if (installedRelease?.version === reply.version) {
       setFact(owner, { ...target, installedVersion: reply.version }, {
         result: { status: 'current', release: installedRelease },
@@ -132,7 +107,6 @@ function recordGithubReleaseReply(
   setFact(owner, target, { result: isCheck(reply) ? reply : null, checkedAt });
 }
 
-/** A failed install does not invalidate the last offer, so the user can retry. */
 export function recordGithubReleaseUpdateReply(
   owner: DataOwnerGeneration,
   target: GithubReleaseTarget,
@@ -154,10 +128,6 @@ function isFresh(fact: Fact | undefined, now: number): boolean {
   return now - fact.checkedAt < GITHUB_RELEASE_CHECK_TTL_MS;
 }
 
-/**
- * Ask Main for the latest release of this installed version. `force` skips a fresh result (the
- * settings row reads on open); a request already in flight is always shared.
- */
 export function checkGithubRelease(
   target: GithubReleaseTarget,
   options: { force?: boolean } = {},
@@ -185,7 +155,6 @@ export function checkGithubRelease(
   return request;
 }
 
-/** Check stale targets one at a time; the Plugin page calls this while the window is visible. */
 export function ensureGithubReleaseChecks(
   targets: readonly GithubReleaseTarget[],
   isActive: () => boolean = () => true,
@@ -208,7 +177,6 @@ async function drain(): Promise<void> {
   draining = true;
   try {
     for (let item = queue.shift(); item; item = queue.shift()) {
-      // A check queued for a previous account or generation is not this owner's question.
       if (!item.isActive() || !isDataOwnerGenerationCurrent(item.owner)) continue;
       const key = factKey(item.owner, item.target);
       if (pending.has(key) || isFresh(facts.get(key), Date.now())) continue;
@@ -219,11 +187,6 @@ async function drain(): Promise<void> {
   }
 }
 
-/**
- * Update through Main with progress forwarded to the shared install progress entry `progressKey`
- * (the runner begins and ends it). Main re-checks the offered asset. A different asset refreshes
- * the offer for the next update attempt.
- */
 export async function runGithubReleaseUpdate(input: {
   target: GithubReleaseTarget;
   assetId: number;
@@ -265,7 +228,6 @@ function getFacts(): ReadonlyMap<string, Fact> {
   return facts;
 }
 
-/** Available GitHub updates for these installed ghosts, from the current owner's facts. */
 export function githubReleaseUpdatesFor(
   ghosts: readonly GhostLike[],
   current: ReadonlyMap<string, Fact> = facts,
@@ -285,11 +247,6 @@ export function githubReleaseUpdatesFor(
   });
 }
 
-/**
- * Plugin page hook: keeps the release checks of installed plugins fresh while the window is
- * visible and returns the updates found so far. Re-runs only when the set of targets changes or
- * the window becomes visible again — never on a timer.
- */
 export function useGithubReleaseUpdates(
   ghosts: readonly InstalledGhost[],
   active: boolean,
@@ -335,7 +292,6 @@ export function useGithubReleaseUpdates(
   );
 }
 
-/** Test only: drop every fact, queued check and in-flight share. */
 export function __resetGithubReleaseUpdatesForTest(): void {
   facts = new Map();
   pending.clear();

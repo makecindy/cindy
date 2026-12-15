@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react';
 
-/** Windows conversation actions share the row below the title bar with the panel shortcuts. */
 export function BotChatContentActions({ children }: { children: ReactNode }) {
   return (
     <div

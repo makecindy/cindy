@@ -27,8 +27,6 @@ function message(patch: Partial<FixtureMessage> & Pick<FixtureMessage, 'id' | 'r
 }
 
 describe('message normalize shared model', () => {
-  // #11339, unit: live and native-history consumers share this projection.
-  // Old coverage only handled MCP wrappers; a namespaced spawn lost its card.
   it.each(['subagent', 'cindy_subagent'])('preserves the existing Pi task card for %s history', toolName => {
     const input = { agent: 'scout', task: 'inspect', async: true };
     const raw = message({ id: 'spawn', role: 'tool_use', toolUseId: 'child-call', content: { toolName, input } });
@@ -154,11 +152,6 @@ describe('message normalize shared model', () => {
   });
 
   it('结束时刻只认 toolUseId 精确配对，不吃邻接兜底', () => {
-    // 回归(#1210 review):邻接兜底按"紧邻的下一条 tool_result"猜归属,在稀疏窗口里会猜错 ——
-    // 孤岛窗口的旧段末尾 tool_use 恰好与新段开头某条不相关的 tool_result 相邻时,若结束时刻也
-    // 吃这份兜底,旧工具的 settledAt 会变成几小时后那条结果的时刻,渲染层 tool_group 的结束锚点
-    // 被推过去,真实的窗口空洞不再触发切组 —— 兜底正好在最需要它的场景失效。
-    // 内容与 settled 状态照旧走邻接(猜错最坏是显示串了,live 中按 id 到达即自愈);时刻不猜。
     const sorted = sortMessagesByCreatedAt([
       message({
         id: 'island-tail-tool',
@@ -243,8 +236,6 @@ describe('message normalize shared model', () => {
     expect(pairing.resultContentFor(sorted[2], parseMessageToolUse(sorted[2]))).toBe(
       JSON.stringify({ ok: true, message: 'Lead replied: continue' }),
     );
-    // 内容被隐藏 ≠ 未完成:状态判定(hasResultFor)必须计入被隐藏的 orca 空结果,
-    // 否则这类工具行会永久显示进行中(桌面 #454 settledIds 的同款回归)。
     expect(pairing.hasResultFor(sorted[0], parseMessageToolUse(sorted[0]))).toBe(true);
   });
 
@@ -291,9 +282,6 @@ describe('message normalize shared model', () => {
   });
 
   it('adjacency-pairs secondary tools of a merged multi-id result (PR #495 review)', () => {
-    // desktop 持久层把一条 tool_result 归并多个 toolUseId 时只存 primary id:
-    // secondary 工具(带自己的 id、byId 配不到)靠邻接兜底拿共享结果与 settled,
-    // 与 desktop MessageStream Pass 2 口径一致。
     const sorted = sortMessagesByCreatedAt([
       message({
         id: 'use-a',
@@ -307,7 +295,6 @@ describe('message normalize shared model', () => {
         content: { toolUseId: 'tu_b', toolName: 'Read', input: { file_path: '/repo/b.ts' } },
         createdAt: '2026-01-01T00:00:02.000Z',
       }),
-      // 合并行:代表 tu_a + tu_b,持久层只写 primary id tu_a。
       message({
         id: 'merged-result',
         role: 'tool_result',
@@ -320,16 +307,12 @@ describe('message normalize shared model', () => {
     const pairing = buildMessageToolResultPairing(sorted);
     const secondaryB = parseMessageToolUse(sorted[1]);
 
-    // primary 按 id 配对。
     expect(pairing.resultContentFor(sorted[0], parseMessageToolUse(sorted[0]))).toBe('merged contents of a and b');
-    // secondary 靠邻接兜底:拿到共享内容,且计入 settled(不转圈)。
     expect(pairing.resultContentFor(sorted[1], secondaryB)).toBe('merged contents of a and b');
     expect(pairing.hasResultFor(sorted[1], secondaryB)).toBe(true);
   });
 
   it('does not let adjacency override a tool already settled by id, including hidden results', () => {
-    // byId 已 settled(结果被 orca 空结果滤网隐藏)的工具,不得再被相邻其它
-    // 工具的 result 邻接覆盖 —— 否则会展示别人的内容。
     const sorted = sortMessagesByCreatedAt([
       message({
         id: 'orca-tool',
@@ -356,7 +339,6 @@ describe('message normalize shared model', () => {
     const pairing = buildMessageToolResultPairing(sorted);
     const orcaTool = parseMessageToolUse(sorted[0]);
 
-    // 内容保持隐藏(不借用相邻行),settled 仍成立。
     expect(pairing.resultContentFor(sorted[0], orcaTool)).toBeUndefined();
     expect(pairing.hasResultFor(sorted[0], orcaTool)).toBe(true);
   });

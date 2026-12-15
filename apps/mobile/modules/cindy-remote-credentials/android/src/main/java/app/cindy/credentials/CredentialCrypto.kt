@@ -28,13 +28,6 @@ internal fun decode64(value: String): ByteArray = try {
   Base64URL(value).decode().also { requireCredential(url64(it) == value) }
 } catch (_: IllegalArgumentException) { throw CredentialFailure("CREDENTIAL_INVALID_MESSAGE") }
 internal fun digest(bytes: ByteArray): String = url64(MessageDigest.getInstance("SHA-256").digest(bytes))
-/**
- * The exact string escaping of Swift's JSONEncoder and Python's `ensure_ascii=False`:
- * only quote, backslash and C0 controls are escaped (lowercase `\u00xx`). Peers hash
- * these bytes for the session id; org.json escapes differ between Android and the JVM
- * (for example U+2028 and `/`), which would break the handshake for such identifiers.
- * Swift's default encoder, used for public descriptors, additionally escapes `/`.
- */
 internal fun jsonString(value: String, escapeSlash: Boolean = false): String = buildString(value.length + 2) {
   append('"')
   for (character in value) when (character) {
@@ -75,7 +68,6 @@ internal data class VerifiedIdentity(val id: String, val membership: String, val
   val thumbprint: String get() = validatedJwk(publicKey).computeThumbprint().toString()
 }
 
-/** All keys, password buffers and decrypted credential packets stay native. */
 internal class CredentialChannel(private val local: VerifiedIdentity, private val remote: VerifiedIdentity,
   private val signingKey: KeyPair, private val monotonic: () -> Long) {
   private var ephemeral: KeyPair? = KeyPairGenerator.getInstance("EC").run {
@@ -123,7 +115,6 @@ internal class CredentialChannel(private val local: VerifiedIdentity, private va
       value.getString("from") == remote.id && value.getString("to") == local.id && validId(value.getString("nonce")) &&
       value.getLong("expiresAt") - now in 1..120_000 && localOffer.getLong("expiresAt") > now, "CREDENTIAL_INVALID_IDENTITY")
     validatedJwk(value.getJSONObject("ephemeral"))
-    // Discard unrecognized fields exactly as Swift's Codable offer does.
     val normalized = json(*listOf("domain", "realm", "membership", "from", "to", "nonce", "ephemeral", "expiresAt")
       .map { it to value.get(it) }.toTypedArray())
     session = digest(canonical(JSONArray(listOf(localOffer, normalized).sortedBy { it.getString("from") })).toByteArray())

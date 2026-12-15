@@ -1,13 +1,3 @@
-/**
- * 模型选择器里收藏的自定义智能路由(model-groups.md §5)。
- *
- * 唯一真相是既有 `modelFavorites` 跨端同步通道（`providerId = "model-group-favorite:"`, `modelId = routeId`），
- * 与手机端实时双向同步；模式被删后显示时按现有配置过滤，不报错。
- *
- * 旧版按账号存在本机 localStorage(`cindy:modelGroupFavorites:v1:<owner>`)的记录只做一次性迁移：
- * 有人订阅或切换收藏时搬进同步通道并删掉旧键。迁移前显示时并上旧记录，避免升级瞬间收藏消失；
- * 迁移后不再读旧键 —— 否则手机上取消的收藏会被这台电脑的旧记录一直顶回来。
- */
 import { useSyncExternalStore } from 'react';
 import {
   isModelGroupFavoriteProviderId,
@@ -61,9 +51,7 @@ function addSynced(id: string): void {
 
 let migrating = false;
 
-/** 把本账号的旧本机收藏搬进同步通道，确认落盘后再删旧键；写不动(存储不可用)就留着下次再试。 */
 function migrateLegacy(): void {
-  // 写失败时同步通道仍会同步通知订阅者；不挡重入，迁移会在自己的通知里反复重迁直到爆栈。
   if (migrating) return;
   migrating = true;
   try {
@@ -96,7 +84,6 @@ function migrateLegacyOnce(): void {
     }
     localStorage.removeItem(key);
   } catch {
-    // 留着旧键，显示时照样并上，下次订阅再迁。
   }
 }
 
@@ -113,7 +100,6 @@ function emit(): void {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  // 同步通道自己常驻监听其它窗口和账号切换；收到通知时顺手检查新账号是否有旧本机键待迁(常规仅一次空读)。
   const onSyncedChange = () => {
     migrateLegacy();
     listener();
@@ -126,7 +112,6 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/** 收藏或取消收藏一个模式；写进跨端同步的收藏，写失败不影响选择器。 */
 export function toggleModelGroupFavorite(id: string): void {
   migrateLegacy();
   const current = snapshot();
@@ -141,12 +126,10 @@ export function toggleModelGroupFavorite(id: string): void {
       addSynced(id);
     }
   } catch {
-    // 存储不可用时这次改动不生效，选择器照常可用。
   }
   emit();
 }
 
-/** 收藏的模式 id，按收藏的先后。 */
 export function useModelGroupFavorites(): readonly string[] {
   return useSyncExternalStore(subscribe, snapshot, () => []);
 }

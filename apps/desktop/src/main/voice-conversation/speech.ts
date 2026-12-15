@@ -14,15 +14,11 @@ export type SpeechDiagnostic = {
   elapsedMs: number;
   bytes: number;
   httpStatus?: number;
-  /** Resolved PCM rate once the response headers are known. */
   sampleRate?: number;
   code?: SpeechError['code'] | 'headers_timeout' | 'read_timeout';
 };
-/** PCM contract for providers that declare no rate of their own. */
 const DEFAULT_PCM_SAMPLE_RATE = 24_000;
-/** Longest reply the transport accepts: 600 s of 16-bit mono PCM. */
 const MAX_PCM_SECONDS = 600;
-/** Provider speech transport: pull-driven PCM or a bounded, complete MP3 segment. */
 export class SpeechSynthesisSession {
   private epoch = 0;
   private controller: AbortController | null = null;
@@ -30,8 +26,6 @@ export class SpeechSynthesisSession {
   private requestId: string | null = null;
   private totalBytes = 0;
   private reading = false;
-  /** Resolved once from the first response headers so a multi-segment reply
-   * cannot change pitch between sentences. */
   private sampleRate: number | null = null;
   private diagnostic?: (
     stage: SpeechDiagnostic['stage'],
@@ -111,8 +105,6 @@ export class SpeechSynthesisSession {
         const contentTypes = encoded ? ['audio/mpeg'] : adapter.contentTypes;
         if (!contentType || !contentTypes.includes(contentType))
           throw new SpeechError('format');
-        // The declared rate is part of the PCM contract: the first response
-        // fixes it for the whole reply, later segments cannot change pitch.
         if (!encoded && this.sampleRate === null)
           this.sampleRate = adapter.declaredSampleRate?.(rawContentType) ?? DEFAULT_PCM_SAMPLE_RATE;
         return encoded ? response.body : adapter.pcm(response.body);
@@ -121,8 +113,6 @@ export class SpeechSynthesisSession {
           void response.body.cancel().catch(() => undefined);
         if (timedOut && epoch === this.epoch) {
           this.diagnostic?.('error', { code: 'headers_timeout' });
-          // Let start/read own cancellation so a pending read receives the
-          // timeout error before cancellation can resolve it as stream EOF.
           throw new SpeechError('timeout');
         }
         throw error instanceof SpeechError ? error : new SpeechError('request');
@@ -132,8 +122,6 @@ export class SpeechSynthesisSession {
     };
     try {
       const first = await open(0);
-      // open() validates before returning; cancel/start can still happen at this
-      // await boundary. Never install a stale reader over a replacement request.
       if (epoch !== this.epoch || controller.signal.aborted) {
         void first.cancel().catch(() => undefined);
         throw new SpeechError('cancelled');
@@ -142,8 +130,6 @@ export class SpeechSynthesisSession {
         if (epoch === this.epoch) this.diagnostic?.('error', { code: 'read_timeout' });
       }, !encoded).getReader();
       if (encoded) {
-        // Finish this sentence during the existing one-segment lookahead. MP3
-        // decoding needs the complete segment, never an unbounded full reply.
         const reader = this.reader;
         const chunks: Uint8Array[] = [];
         for (;;) {
@@ -171,7 +157,6 @@ export class SpeechSynthesisSession {
       return { sampleRate: this.sampleRate ?? DEFAULT_PCM_SAMPLE_RATE };
     } catch (error) {
       if (epoch === this.epoch) {
-        // Timeouts already identify their phase in diagnostics.
         if (!(error instanceof SpeechError && error.code === 'timeout'))
           this.diagnostic?.('error', {
             code: error instanceof SpeechError ? error.code : 'request',
@@ -242,14 +227,10 @@ export class SpeechSynthesisSession {
   }
 }
 
-/** 16-bit mono PCM ceiling for one reply, scaled by the rate actually played so
- * a 44.1 kHz response is not cut short at the 24 kHz duration. */
 function maxPcmBytes(sampleRate: number | null): number {
   return (sampleRate ?? DEFAULT_PCM_SAMPLE_RATE) * 2 * MAX_PCM_SECONDS;
 }
 
-/** Open the next segment only after the current audio is consumed. Cancelling a
- * preview/call aborts its fetch and prevents any remaining billable requests. */
 function sequentialAudio(
   first: ReadableStream<Uint8Array>,
   count: number,
@@ -261,8 +242,6 @@ function sequentialAudio(
   let index = 0;
   let bytes = 0;
   let cancelled = false;
-  // Only body reads consume this deadline. Opening a later segment has its own
-  // headers deadline, and its first body read starts a fresh 15-second budget.
   const read = async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

@@ -152,8 +152,6 @@ describe('buildModelRows', () => {
   });
 
   it('同一模型的 api / subscription 两个计费维度合并成一行', () => {
-    // main 侧按带 #billing= 后缀的原始 model 聚合, 到 payload 时后缀已被剥掉 ——
-    // 不合并会渲染出两行同名模型 + 重复 React key, 并让模型数多算。
     const rows = buildModelRows(
       payload({
         models: [
@@ -166,7 +164,6 @@ describe('buildModelRows', () => {
     expect(rows[0].tokens).toBe(470);
     expect(rows[0].inputTokens).toBe(150);
     expect(rows[0].share).toBe(1);
-    // 命中率按合并后的分子分母算: 300 / (150 + 300 + 0)
     expect(rows[0].cacheHitRate).toBeCloseTo(300 / 450);
   });
 
@@ -237,7 +234,6 @@ describe('buildAgentRows', () => {
 
   it('命中率分子分母各自加总, 不是对各模型命中率取平均', () => {
     const claude = buildAgentRows(sample).find((r) => r.agentKind === 'claude-code');
-    // (900 + 100) / (200 + 1000) = 0.8333…；按模型平均会得到 (0.9 + 0.5) / 2 = 0.7
     expect(claude?.cacheHitRate).toBeCloseTo(1000 / 1200);
   });
 
@@ -313,8 +309,6 @@ describe('filterUsageHistoryPayload', () => {
     ],
   });
 
-  // #12433 (unit): the selected-range model table must show a reported zero;
-  // a model with no daily report has no corresponding table row.
   it('keeps explicitly reported zero ACP usage in the selected range', () => {
     const history = payload({
       modelDaily: [daily({ agentKind: 'acp', model: 'reported-zero' })],
@@ -347,6 +341,40 @@ describe('filterUsageHistoryPayload', () => {
     expect(result?.totals.todayTokens).toBe(60);
     expect(result?.totals.last30DaysTokens).toBe(60);
     expect(result?.streak).toEqual({ current: 1, longest: 1 });
+  });
+
+  it('resolves the relative range once and retains nonpositive daily rows in order', () => {
+    const selected = [
+      daily({ day: '2026-08-16', tokens: 8 }),
+      daily({ model: 'legacy-negative', tokens: -4 }),
+      daily({ agentKind: 'acp', model: 'reported-zero' }),
+      daily({ tokens: 6 }),
+    ];
+    const history = payload({
+      modelDaily: [
+        daily({ day: '2026-08-15', tokens: 99 }),
+        ...selected,
+        daily({ day: '2026-08-23', tokens: 100 }),
+      ],
+    });
+
+    const getMonth = Date.prototype.getMonth;
+    let dateShifts = 0;
+    try {
+      Date.prototype.getMonth = function (this: Date) {
+        dateShifts += 1;
+        return getMonth.call(this);
+      };
+      const result = filterUsageHistoryPayload(history, '7d')!;
+      expect(dateShifts).toBe(1);
+      expect(result.modelDaily).toEqual(selected);
+      selected.forEach((row, index) => expect(result.modelDaily[index]).toBe(row));
+      expect(result.totals.todayTokens).toBe(2);
+      expect(result.totals.last30DaysTokens).toBe(14);
+      expect(result.models.map((row) => row.model)).toEqual(['gpt-5.5', 'reported-zero']);
+    } finally {
+      Date.prototype.getMonth = getMonth;
+    }
   });
 
   it('图表保留固定窗口，不随表格筛选范围变化', () => {

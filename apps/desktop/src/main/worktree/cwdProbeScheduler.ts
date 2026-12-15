@@ -1,13 +1,5 @@
 import path from 'node:path';
 
-/**
- * Bound native process creation and share pending probes; never cache completed Git state.
- * The probe must bound its Git commands and await cleanup before settling.
- *
- * Callers may pass their own abort signal. Each waiter unsubscribes independently; the shared
- * probe is aborted only once the last waiter has left, so one cancelled window cannot fail the
- * request another window is still waiting on.
- */
 export function createCwdProbeScheduler<T, O = undefined>(
   probe: (cwd: string, signal: AbortSignal, opts: O | undefined) => Promise<T>,
 ) {
@@ -31,8 +23,6 @@ export function createCwdProbeScheduler<T, O = undefined>(
   };
 
   return (cwd: string, signal?: AbortSignal, opts?: O): Promise<T> => {
-    // Refuse before creating or queueing work: an already-cancelled caller must not leave an
-    // internal promise that nobody observes (an unhandled rejection can end the Host process).
     if (signal?.aborted) return Promise.reject(signal.reason);
     const key = path.resolve(cwd);
     let entry = pending.get(key);
@@ -44,7 +34,6 @@ export function createCwdProbeScheduler<T, O = undefined>(
         resolve = res;
         reject = rej;
       });
-      // The stored promise may end up unobserved when every waiter aborts; keep it handled.
       result.catch(() => undefined);
       const created: PendingEntry = { promise: result, controller, waiters: 0 };
       pending.set(key, created);
@@ -80,8 +69,6 @@ export function createCwdProbeScheduler<T, O = undefined>(
     const abortEntry = (reason: unknown) => {
       current.waiters--;
       if (current.waiters === 0) {
-        // Leave the map before aborting so a later caller starts a fresh probe instead of
-        // joining the one it just cancelled.
         retire(key, current);
         current.controller.abort(reason);
       }

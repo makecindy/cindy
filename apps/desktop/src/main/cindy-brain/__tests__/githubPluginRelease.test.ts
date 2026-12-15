@@ -20,11 +20,7 @@ function release(version: string, draft = false) {
   };
 }
 
-// Isolated network/filesystem integration: guard the private-release path against
-// downgrades and sending the GitHub credential to arbitrary redirect destinations.
 describe('GitHub plugin release', () => {
-  // Unit regression for the update entry point: an SSO 403 used to hide a public update
-  // and show a login button. The earlier fallback tests only exercised initial installation.
   it.each(['fixture', null])('finds a public update without a working credential (%s)', async (token) => {
     const fetch = vi.fn<typeof globalThis.fetch>();
     if (token) fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
@@ -90,8 +86,6 @@ describe('GitHub plugin release', () => {
     expect(await findGithubPluginInstall(fetch, 'fixture', source)).toEqual({ status: 'ambiguous' });
   });
 
-  // Unit regression for the install lookup: existing public coverage only had no token.
-  // A rejected credential followed by a public release should still produce a downloadable package.
   it.each([401, 403, 404])('falls back to a public download when the authenticated lookup returns %i', async (status) => {
     const repository = 'example/plugin';
     const fetch = vi.fn<typeof globalThis.fetch>()

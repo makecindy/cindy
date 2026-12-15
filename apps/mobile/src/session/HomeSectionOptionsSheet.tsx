@@ -35,7 +35,6 @@ export interface HomeSectionOptionsSheetProps {
   onClosed?(): void;
 }
 
-/** Shared Android (Compose bottom sheet) and non-iOS options sheet for Home section headers. */
 export function HomeSectionOptionsSheet({
   visible,
   title,
@@ -51,7 +50,7 @@ export function HomeSectionOptionsSheet({
   const visibleSections = sections.filter((section) => section.items.length > 0);
 
   return (
-    <SessionActionSheetFrame visible={visible} onClose={onClose} onClosed={onClosed}>
+    <SessionActionSheetFrame scrollContent visible={visible} onClose={onClose} onClosed={onClosed}>
       <View style={[styles.card, nativeSheet && styles.nativeCard]} testID={testID}>
         <Text style={styles.title} numberOfLines={1}>{title}</Text>
         {header ? (

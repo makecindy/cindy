@@ -1,21 +1,15 @@
 import { collaborationSettings } from './CollaborationSection.settings-search';
-/**
- * CollaborationSection — multi-worker 协同设置 (softLimit / hardLimit / idleReleaseMinutes)。
- */
 
 import { useState, useEffect, useId } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DEFAULT_ORCA_COLLABORATION_SETTINGS, type OrcaCollaborationSettings, type OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
+import { RemoteWorkerModelField } from './RemoteWorkerModelField';
 import { toast } from '@/lib/toast';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { SettingsTextInput } from './SettingsTextInput';
 
-/** 数字输入复用标准 Input md 档，设置封装保留旧局部主题覆盖，原生步进器不自绘。 */
-
-interface CollaborationSettings {
-  workerSoftLimit: number;
-  workerHardLimit: number;
-  workerIdleReleaseMinutes: number;
+interface CollaborationSettings extends OrcaCollaborationSettings {
   isCustomized?: boolean;
 }
 
@@ -26,15 +20,17 @@ export function CollaborationSection() {
   const [settings, setSettings] = useState<CollaborationSettings | null>(null);
 
   useEffect(() => {
+    let current = true;
     void window.electronAPI.localDb.orcaWorkflows
       .getCollaborationSettings?.()
       .then((s) => {
         const c = s as CollaborationSettings;
-        if (c && typeof c.workerSoftLimit === 'number') setSettings(c);
+        if (current && c && typeof c.workerSoftLimit === 'number') setSettings(c);
       })
       .catch(() => {
-        setSettings({ workerSoftLimit: 5, workerHardLimit: 8, workerIdleReleaseMinutes: 0 });
+        if (current) setSettings({ ...DEFAULT_ORCA_COLLABORATION_SETTINGS });
       });
+    return () => { current = false; };
   }, []);
 
   const persist = (key: CollaborationSettingKey, value: number) => {
@@ -57,6 +53,21 @@ export function CollaborationSection() {
     <CollaborationSectionView
       settings={settings}
       persist={persist}
+      modelField={
+        <RemoteWorkerModelField
+          value={settings.remoteWorkerModel}
+          onChange={async (choice: OrcaRemoteWorkerDefault | null) => {
+            try {
+              const next = await window.electronAPI.localDb.orcaWorkflows.setCollaborationSetting('remoteWorkerModel', choice);
+              setSettings(next as CollaborationSettings);
+              return true;
+            } catch {
+              toast.error(t('localAgent.saveFailed'));
+              return false;
+            }
+          }}
+        />
+      }
       reset={() => {
         void window.electronAPI.localDb.orcaWorkflows
           .resetCollaborationSettings?.()
@@ -70,18 +81,18 @@ export function CollaborationSection() {
   );
 }
 
-/** Shared native view. Local and cloud controllers provide the same state/actions. */
 export function CollaborationSectionView({
   settings,
   persist,
   reset,
   headingStatus,
+  modelField,
 }: {
   settings: CollaborationSettings;
   persist: (key: CollaborationSettingKey, value: number) => void;
   reset: () => void;
-  /** Cloud settings: a group that could not be read says so here, in place of the heading's action. */
   headingStatus?: React.ReactNode;
+  modelField?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const idPrefix = useId();
@@ -91,8 +102,6 @@ export function CollaborationSectionView({
       title={t('settings.collaboration.title')}
       action={
         headingStatus ??
-        // min-h 锁住标题行高度:DefaultOverrideControls 未自定义时返回 null,若不预留
-        // 高度,首次改动让「已自定义」+ 恢复按钮(30px)出现会把整段往下顶,列表抖一下。
         <div className="flex min-h-[30px] items-center">
           <DefaultOverrideControls
             isCustomized={Boolean(settings.isCustomized)}
@@ -102,7 +111,12 @@ export function CollaborationSectionView({
       }
     >
       <SettingsCard>
-        {/* Worker Soft Limit */}
+        {modelField && <SettingsRow
+          title={<span id={collaborationSettings.remoteWorkerModel.targetId}>{t(collaborationSettings.remoteWorkerModel.titleKey)}</span>}
+          hint={t(collaborationSettings.remoteWorkerModel.descriptionKey)}
+          wrap
+          trailing={modelField}
+        />}
         <SettingsRow
           title={
             <label id={collaborationSettings.workerSoftLimit.targetId} htmlFor={`${idPrefix}-soft`}>
@@ -128,7 +142,6 @@ export function CollaborationSectionView({
           }
         />
 
-        {/* Worker Hard Limit */}
         <SettingsRow
           title={
             <label id={collaborationSettings.workerHardLimit.targetId} htmlFor={`${idPrefix}-hard`}>
@@ -157,7 +170,6 @@ export function CollaborationSectionView({
           }
         />
 
-        {/* Idle Release Minutes */}
         <SettingsRow
           title={
             <label id={collaborationSettings.idleRelease.targetId} htmlFor={`${idPrefix}-idle`}>

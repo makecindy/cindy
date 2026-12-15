@@ -24,6 +24,7 @@ use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::interceptor::registry::Registry;
 use webrtc::media::Sample;
 use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::policy::bundle_policy::RTCBundlePolicy;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
@@ -172,6 +173,7 @@ impl MediaHost {
         attempt_id: Option<String>,
         sdp: String,
         ice_servers: Vec<IceServerConfig>,
+        relay_only: bool,
         settings: VideoSettings,
         cursor_overlay: bool,
         background: bool,
@@ -191,8 +193,6 @@ impl MediaHost {
             .context("register default interceptors")?;
 
         let mut setting_engine = SettingEngine::default();
-        // Gate loopback ICE candidates behind test/opt-in env so WAN sessions do not
-        // advertise 127.0.0.1 / ::1 candidates unnecessarily.
         if cfg!(test)
             || std::env::var("CINDY_REMOTE_MEDIA_ALLOW_LOOPBACK_ICE").as_deref() == Ok("1")
         {
@@ -217,6 +217,11 @@ impl MediaHost {
 
         let config = RTCConfiguration {
             ice_servers: rtc_ice_servers,
+            ice_transport_policy: if relay_only {
+                RTCIceTransportPolicy::Relay
+            } else {
+                RTCIceTransportPolicy::All
+            },
             bundle_policy: RTCBundlePolicy::MaxBundle,
             ..Default::default()
         };
@@ -264,7 +269,6 @@ impl MediaHost {
         let disconnect_task: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
         let tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
 
-        // Watch RTCP packets from the viewer (PLI/FIR) so we immediately produce an IDR keyframe.
         {
             let encoder_ref = Arc::clone(&encoder);
             let h264_stdin_ref = Arc::clone(&h264_stdin);
@@ -298,7 +302,6 @@ impl MediaHost {
             }));
         }
 
-        // Collect local trickle ICE candidates with link-local filtering and 128-candidate cap.
         {
             let local_candidates_ref = Arc::clone(&local_candidates);
             let stopped_ref = Arc::clone(&stopped);
@@ -347,7 +350,6 @@ impl MediaHost {
             }));
         }
 
-        // Connection state tracking with 5s transient disconnect grace window.
         {
             let events_tx = self.events_tx.clone();
             let failure_tx = self.failure_tx.clone();
@@ -389,8 +391,6 @@ impl MediaHost {
                         if let Some(handle) = disconnect_task.lock().await.take() {
                             handle.abort();
                         }
-                        // Force an immediate keyframe as soon as DTLS/SRTP becomes active so
-                        // viewers render their first frame in <100ms without waiting for PLI.
                         request_video_keyframe(&encoder_ref, &keyframe_ref).await;
                         send_h264_child_cmd(&h264_stdin_ref, b'k').await;
                         let _ = events_tx.send(HostEvent::KeyframeNeeded {
@@ -430,7 +430,6 @@ impl MediaHost {
             }));
         }
 
-        // Wire incoming `input-v1` DataChannel with exact Cindy viewer wire parity.
         {
             let events_tx = self.events_tx.clone();
             let lease_ref = lease.clone();
@@ -463,7 +462,6 @@ impl MediaHost {
                     }
                     let challenge_slot: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
 
-                    // Start viewPing + optional cursor push once open.
                     {
                         let dc_open = Arc::clone(&dc);
                         let challenge_open = Arc::clone(&challenge_slot);
@@ -490,7 +488,6 @@ impl MediaHost {
                                     lease: lease_open,
                                 });
 
-                                // Periodic viewPing heartbeat challenge (2s, 1 outstanding at a time).
                                 let dc_ping = Arc::clone(&dc_open);
                                 let challenge_ping = Arc::clone(&challenge_open);
                                 let stopped_ping = Arc::clone(&stopped_open);
@@ -522,7 +519,6 @@ impl MediaHost {
                                 });
                                 tasks_open.lock().await.push(ping_handle);
 
-                                // Periodic cursor updates when cursorOverlay is enabled (up to 20Hz).
                                 if cursor_overlay {
                                     let dc_cursor = Arc::clone(&dc_open);
                                     let stopped_cursor = Arc::clone(&stopped_open);
@@ -559,7 +555,6 @@ impl MediaHost {
                         }));
                     }
 
-                    // Handle incoming messages on `input-v1`.
                     {
                         let dc_msg = Arc::clone(&dc);
                         let challenge_msg = Arc::clone(&challenge_slot);
@@ -582,7 +577,6 @@ impl MediaHost {
                                     return;
                                 };
 
-                                // 1. Exact viewPing challenge echo -> ViewHeartbeat.
                                 {
                                     let mut guard = challenge_msg.lock().await;
                                     if !guard.is_empty() && text == guard.as_str() {
@@ -604,7 +598,6 @@ impl MediaHost {
                                     return;
                                 };
 
-                                // 2. Channel control requests (e.g. signalingContinuity heartbeat).
                                 if parsed.get("type").and_then(Value::as_str) == Some("request") {
                                     if let Some(req_id) =
                                         parsed.get("id").and_then(Value::as_str)
@@ -637,7 +630,6 @@ impl MediaHost {
                                     }
                                 }
 
-                                // 3. Ordered remote desktop input batches.
                                 let Some(sequence) = parsed.get("sequence").and_then(Value::as_i64)
                                 else {
                                     return;
@@ -663,7 +655,6 @@ impl MediaHost {
             }));
         }
 
-        // Set remote offer & create answer; clean up pc + spawned tasks on any failure.
         let answer_result: Result<String> = async {
             let offer = RTCSessionDescription::offer(sdp).context("parse remote offer SDP")?;
             pc.set_remote_description(offer)
@@ -685,8 +676,6 @@ impl MediaHost {
                 .await
                 .context("set local description")?;
 
-            // Legacy full-SDP mode waits for candidate gathering (bounded by 5s);
-            // trickle ICE returns the answer immediately.
             if attempt_id.is_none() {
                 let _ = tokio::time::timeout(
                     Duration::from_millis(LEGACY_GATHER_MS),
@@ -718,7 +707,6 @@ impl MediaHost {
             }
         };
 
-        // Start optional built-in video pump (synthetic source or native H.264 child helper).
         if let Some(source) = video_source {
             match source {
                 VideoSourceConfig::External => {}
@@ -1126,10 +1114,8 @@ impl MediaHost {
         }
         session.viewer_hidden.store(hidden, Ordering::SeqCst);
         if hidden {
-            // Pause upstream native H.264 capture (e.g. cindy-macos-h264-capture) to save CPU/GPU.
             send_h264_child_cmd(&session.h264_stdin, b'p').await;
         } else {
-            // Resume upstream capture AND force an immediate IDR keyframe for instant paint.
             send_h264_child_cmd(&session.h264_stdin, b'r').await;
             request_video_keyframe(&session.encoder, &session.keyframe_needed).await;
             let _ = self.events_tx.send(HostEvent::KeyframeNeeded {
@@ -1199,7 +1185,6 @@ mod tests {
         let (failure_tx, mut failures) = mpsc::unbounded_channel();
         let mut host = MediaHost::new(events_tx, failure_tx.clone());
 
-        // Build a viewer PeerConnection mirroring Cindy's viewerRuntime.js.
         let mut viewer_me = MediaEngine::default();
         viewer_me.register_default_codecs().unwrap();
         let mut viewer_reg = Registry::new();
@@ -1299,6 +1284,7 @@ mod tests {
                 None,
                 offer_sdp,
                 vec![],
+                false,
                 VideoSettings {
                     fps: 15,
                     quality: "saver".to_string(),
@@ -1349,7 +1335,6 @@ mod tests {
             .expect("DataChannel opens")
             .expect("open signal");
 
-        // Verify real H.264 RTP packets arrive at the viewer!
         let mut received_packets = 0usize;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while received_packets < 3 && tokio::time::Instant::now() < deadline {
@@ -1365,7 +1350,6 @@ mod tests {
             "expected at least 3 H.264 RTP packets, got {received_packets}"
         );
 
-        // Verify viewer input arrives at host!
         viewer_dc
             .send_text(
                 json!({
@@ -1377,7 +1361,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Verify channel request + reply round-trip (signalingContinuity heartbeat)!
         viewer_dc
             .send_text(
                 json!({

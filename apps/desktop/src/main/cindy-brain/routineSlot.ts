@@ -13,23 +13,12 @@ import {
 
 const log = createLogger('routines:plugin');
 
-/*
- * Plugin events (`routineEvents` declaration, `routine-request` pipe). Teammate routines were removed;
- * since 2026-11-23 published events wake the automations whose trigger chose this plugin
- * (docs/product-rules/plugin-event-triggers.md). Validation and bounds are unchanged, so plugins built
- * for routines keep working without reinstalling or re-approving.
- */
-
-// Publishing and status reports have separate per-plugin and host-wide rate budgets;
-// reading subscriptions shares the status budget.
 const publishAdmission = new RoutineEventAdmission();
 const statusAdmission = new RoutineEventAdmission();
 
-// Host-wide: status and publish share these slots.
 const pendingByPlugin = new Map<string, number>();
 let totalPending = 0;
 
-/** Bound the whole JSON envelope, including ignored fields, without serializing a huge value. */
 function validateRequestSize(payload: unknown): void {
   let remaining = 128 * 1024;
   let nodes = 4096;
@@ -56,7 +45,6 @@ function validateRequestSize(payload: unknown): void {
       const prototype = Object.getPrototypeOf(value);
       if (prototype !== Object.prototype && prototype !== null) invalid();
     }
-    // Include enumerable array properties too: structured clone retains them even though JSON ignores them.
     for (const key in value) {
       if (!Object.hasOwn(value, key)) continue;
       text(key);
@@ -82,7 +70,6 @@ function reserveRequest(pluginId: string): () => void {
   };
 }
 
-// Exact host-authored rejections only. Never echo arbitrary errors across the plugin boundary.
 const PUBLIC_REJECTIONS = [
   'Routine request is too large or invalid',
   'Routine request intake is busy; retry later',
@@ -99,7 +86,6 @@ const PUBLIC_REJECTIONS = [
   'Expected nonempty text of at most 1000 characters',
 ] as const;
 
-/** A plugin may only report or publish its own declared events; the host derives the source from its identity. */
 export async function handleRoutineRequest(
   ghost: InstalledGhost | undefined,
   payload: unknown,
@@ -126,11 +112,9 @@ export async function handleRoutineRequest(
       return { ok: false, message: 'Unknown routine operation' };
     if (request.action === 'status' && (typeof request.status !== 'string' || !['listening', 'disconnected', 'error'].includes(request.status)))
       return { ok: false, message: 'Invalid source status' };
-    // Rate limits apply before parsing the event and before durable writes; repeated status counts too.
     releaseRate = (request.action === 'publish' ? publishAdmission : statusAdmission).acquire(plugin, Date.now());
     if (request.action === 'subscriptions') {
       if (!isCurrent()) return { ok: false, message: 'Plugin owner or installation changed' };
-      // Only the event types and conditions automations chose for this plugin; no automation identity or prompt.
       return { ok: true, subscriptions: pluginEventSubscriptionsFor(plugin) };
     }
     if (request.action === 'status') {
@@ -142,7 +126,6 @@ export async function handleRoutineRequest(
     if (!ghost.manifest.routineEvents.events.some((declared) => declared.type === event.type))
       return { ok: false, message: 'Event type is undeclared' };
     if (!isCurrent()) return { ok: false, message: 'Plugin owner or installation changed' };
-    // accepted counts automations that durably queued it; it does not mean a run succeeded.
     const { accepted, duplicate } = await publishPluginEvent(plugin, {
       id: event.id,
       type: event.type,

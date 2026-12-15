@@ -26,8 +26,6 @@ export function ExistingSubscriptionLogins({ provider, disabled, children }: {
     const started = Date.now();
     const result = await api({ action, providerId: provider });
     if (result.canceled) return null;
-    // Manual selection mints its receipt after the native picker closes. Discovery can
-    // mint several while probing, so age those from the start and allow for transport.
     const reviewed = action === 'pick-login' ? Date.now() : started;
     return { ...result, action, validUntil: reviewed + EXISTING_LOGIN_REVIEW_TTL_MS - 5000 };
   }, [api, provider]);
@@ -81,7 +79,6 @@ export function ExistingSubscriptionLogins({ provider, disabled, children }: {
 
   async function attach(candidate: ExistingLogin) {
     if (!api || !found || busy) return;
-    // A suspended renderer may resume on a click before its expiry timer fires.
     if (found.validUntil <= Date.now()) return load(found.action);
     const generation = ++operation.current;
     setBusy(true);
@@ -92,7 +89,6 @@ export function ExistingSubscriptionLogins({ provider, disabled, children }: {
       setOpen(false);
     } catch (error) {
       if (generation === operation.current) {
-        // The host can consume or invalidate a receipt before our local deadline.
         setFound(previous => previous && ({ ...previous, validUntil: 0 }));
         showLoginError(error);
       }

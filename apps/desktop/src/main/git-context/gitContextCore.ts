@@ -1,22 +1,11 @@
-/**
- * Electron-free Git context core (`get`, `get-for-session`, `watch`, `unwatch`).
- *
- * Shared by Desktop (`git-context/ipc.ts`) and the Node Host (`apps/host`).
- * Intentionally excludes PR badges (`pr-refs`, `pr-status`, `mr-status`) and
- * GitHub/GitLab token chains so Host never loads `electron`, `BrowserWindow`,
- * `githubToken.desktop`, or `outbound-fetch.desktop`.
- */
-
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 
-import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
-import type { DataOwnerBroadcastScope } from '../device-link/broadcastTapCore.js';
 import { createLogger } from '../logger.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
-import { optionalNullableString, requireString } from '../utils/ipcValidate.js';
+import { optionalNullableString, requireBoundedString, requireString } from '../utils/ipcValidate.js';
 import * as worktreeStore from '../worktree/worktreeStore.js';
 import {
   GitContextService,
@@ -46,23 +35,12 @@ export const GIT_CONTEXT_CORE_INVOKE = {
 
 export const GIT_CONTEXT_CHANGED_CHANNEL = 'git-context:changed';
 
-export interface GitContextWatchOwnerScopePort {
-  capture(): DataOwnerBroadcastScope;
-  isCurrent(scope: DataOwnerBroadcastScope): boolean;
-}
-
 export interface GitContextCoreDeps {
-  onChanged: (snapshot: GitContextSnapshot, ownerStamp?: DataOwnerPushStamp) => void;
+  onChanged: (snapshot: GitContextSnapshot) => void;
   subscribeFn?: GitWatchSubscribeFn;
   unwatchGraceMs?: number;
   resolveRemoteGitHost?: (remoteHostId: string) => Promise<RemoteGitHost | null>;
   isDeviceLinkInvoke?: () => boolean;
-  /**
-   * Optional account-scope binding for long-lived Desktop watchers.
-   * When supplied, each watch captures the active account push stamp and
-   * late events from invalidated accounts are dropped before broadcasting.
-   */
-  watchOwnerScope?: GitContextWatchOwnerScopePort;
 }
 
 export interface ParsedGetForSessionInput {
@@ -72,7 +50,6 @@ export interface ParsedGetForSessionInput {
   requestedRemoteHostId: string | null;
 }
 
-/** Validate and normalize the `git-context:get-for-session` IPC payload. */
 export function parseGetForSessionPayload(payload: unknown): ParsedGetForSessionInput {
   const obj = payload as {
     sessionId?: unknown;
@@ -89,10 +66,6 @@ export function parseGetForSessionPayload(payload: unknown): ParsedGetForSession
   return { sessionId, fallbackWorkingDir, fallbackWorktreePath, requestedRemoteHostId };
 }
 
-/**
- * Resolve the authoritative local/SSH git target from DB session state.
- * Fails closed (`null`) when the session row is missing, mismatched, or DB lookup fails.
- */
 export async function lookupAuthoritativeSessionGitTarget(
   sessionId: string,
   requestedRemoteHostId: string | null,
@@ -125,7 +98,6 @@ export async function lookupAuthoritativeSessionGitTarget(
   }
 }
 
-/** Resolve git context for an already-authorized local or SSH session target. */
 export async function resolveSessionGitContextTarget(
   input: {
     sessionId: string;
@@ -139,13 +111,7 @@ export async function resolveSessionGitContextTarget(
     if (!resolveRemoteGitHost) return { workdir: null, head: null, source: null };
     const host = await resolveRemoteGitHost(input.remoteHostId);
     if (!host) return { workdir: null, head: null, source: null };
-    const telemetryPath = await getSessionGitTelemetryCandidateLive(
-      input.sessionId,
-      // SSH sessions run through the bash-based remote runtime; a
-      // device-link session without nested SSH probes its controlled
-      // host filesystem and must retain that process platform.
-      'linux',
-    );
+    const telemetryPath = await getSessionGitTelemetryCandidateLive(input.sessionId, 'linux');
     return resolveRemoteSessionGitDir({
       telemetryPath,
       fallbackWorktreePath: input.fallbackWorktreePath,
@@ -160,75 +126,63 @@ export async function resolveSessionGitContextTarget(
   });
 }
 
-/**
- * Create Electron-free handlers for `git-context:get`, `get-for-session`,
- * `watch`, and `unwatch`, backed by a dedicated `GitContextService` instance.
- */
 export function createGitContextCore(deps: GitContextCoreDeps) {
-  const watchedScopes = new Map<string, DataOwnerBroadcastScope>();
-  interface ControllerWatchToken {
-    workdir: string;
-    released: boolean;
-  }
-  const controllerWatches = new Map<string, Map<string, ControllerWatchToken[]>>();
+  const anonWatches = new Map<string, Map<string, string[]>>();
+  const namedWatches = new Map<string, Map<string, Set<string>>>();
+  let watchSeq = 0;
   let ownerEpoch = 0;
   let disposed = false;
 
   const service = new GitContextService({
-    onChanged: (snapshot) => {
-      if (deps.watchOwnerScope) {
-        const scope = watchedScopes.get(snapshot.workdir);
-        if (!scope || !deps.watchOwnerScope.isCurrent(scope)) return;
-        deps.onChanged(snapshot, scope.ownerStamp);
-        return;
-      }
-      deps.onChanged(snapshot);
-    },
+    onChanged: deps.onChanged,
     subscribeFn: deps.subscribeFn,
     unwatchGraceMs: deps.unwatchGraceMs,
   });
   const checkDeviceLink = deps.isDeviceLinkInvoke ?? isDeviceLinkInvoke;
 
-  function removeControllerToken(controllerId: string, key: string, token: ControllerWatchToken): void {
-    const map = controllerWatches.get(controllerId);
+  function removeAnonConsumer(controllerId: string, key: string, consumerId: string): void {
+    const map = anonWatches.get(controllerId);
     const list = map?.get(key);
     if (!map || !list) return;
-    const idx = list.indexOf(token);
+    const idx = list.indexOf(consumerId);
     if (idx !== -1) list.splice(idx, 1);
     if (list.length === 0) map.delete(key);
-    if (map.size === 0) controllerWatches.delete(controllerId);
+    if (map.size === 0) anonWatches.delete(controllerId);
   }
 
-  function releaseControllerToken(token: ControllerWatchToken, callUnwatch: boolean): void {
-    if (token.released) return;
-    token.released = true;
-    if (callUnwatch) {
-      void service.unwatch(token.workdir).catch(() => undefined);
-    }
-  }
-
-  function clearAllControllerTokens(): void {
-    for (const entries of controllerWatches.values()) {
-      for (const tokens of entries.values()) {
-        for (const token of tokens) token.released = true;
-      }
-    }
-    controllerWatches.clear();
+  function removeNamedConsumer(controllerId: string, key: string, consumerId: string): void {
+    const map = namedWatches.get(controllerId);
+    const set = map?.get(key);
+    if (!map || !set) return;
+    set.delete(consumerId);
+    if (set.size === 0) map.delete(key);
+    if (map.size === 0) namedWatches.delete(controllerId);
   }
 
   function releaseController(controllerId: string): void {
-    const entries = controllerWatches.get(controllerId);
-    if (!entries) return;
-    controllerWatches.delete(controllerId);
-    for (const tokens of entries.values()) {
-      for (const token of tokens) {
-        releaseControllerToken(token, true);
+    const anon = anonWatches.get(controllerId);
+    if (anon) {
+      anonWatches.delete(controllerId);
+      for (const [key, consumers] of anon) {
+        for (const consumerId of consumers) {
+          void service.unwatch(key, consumerId).catch(() => undefined);
+        }
+      }
+    }
+    const named = namedWatches.get(controllerId);
+    if (named) {
+      namedWatches.delete(controllerId);
+      for (const [key, consumers] of named) {
+        for (const consumerId of consumers) {
+          void service.unwatch(key, consumerId).catch(() => undefined);
+        }
       }
     }
   }
 
   function releaseAllControllers(keep?: (controllerId: string) => boolean): void {
-    for (const controllerId of [...controllerWatches.keys()]) {
+    const ids = new Set<string>([...anonWatches.keys(), ...namedWatches.keys()]);
+    for (const controllerId of ids) {
       if (keep?.(controllerId)) continue;
       releaseController(controllerId);
     }
@@ -268,106 +222,99 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
         deps.resolveRemoteGitHost,
       );
     },
-    async watch(workdir: unknown): Promise<void> {
-      if (disposed) return;
-      const dir = requireString(workdir, 'workdir');
-      const key = path.resolve(dir);
-      if (deps.watchOwnerScope) {
-        const epoch = ownerEpoch;
-        const scope = deps.watchOwnerScope.capture();
-        if (!deps.watchOwnerScope.isCurrent(scope)) return;
-        watchedScopes.set(key, scope);
-        await service.watch(key);
-        // If invalidateOwnerWatches()/dispose() ran while `service.watch` awaited,
-        // `service.dispose()` already tore down our entry; avoid calling `unwatch`
-        // on a replacement watch registered by the next account for the same dir.
-        if (epoch === ownerEpoch && !deps.watchOwnerScope.isCurrent(scope)) {
-          if (watchedScopes.get(key) === scope) watchedScopes.delete(key);
-          await service.unwatch(key).catch(() => undefined);
-        }
-        return;
-      }
-      await service.watch(key);
-    },
-    async unwatch(workdir: unknown): Promise<void> {
-      const dir = requireString(workdir, 'workdir');
-      await service.unwatch(dir);
-    },
-    /**
-     * Controller-isolated watch with single-release tokens so remote controllers
-     * cannot decrement local window or sibling controller refcounts, and permanent
-     * disconnects or in-flight watch races settle each reference strictly once.
-     */
-    async watchForController(controllerId: string, workdir: unknown): Promise<void> {
+    async watchForController(controllerId: string, workdir: unknown, consumer?: unknown): Promise<void> {
       if (disposed) return;
       const dir = requireString(workdir, 'workdir');
       const key = path.resolve(dir);
       const epoch = ownerEpoch;
-      let scope: DataOwnerBroadcastScope | undefined;
-      if (deps.watchOwnerScope) {
-        scope = deps.watchOwnerScope.capture();
-        if (!deps.watchOwnerScope.isCurrent(scope)) return;
-        watchedScopes.set(key, scope);
+      const hasExplicitConsumer = consumer !== undefined && consumer !== null && consumer !== '';
+
+      if (hasExplicitConsumer) {
+        const label = requireBoundedString(consumer, 'watch consumer', 128);
+        const consumerId = `remote:${controllerId}:c:${label}`;
+        let map = namedWatches.get(controllerId);
+        if (!map) {
+          map = new Map<string, Set<string>>();
+          namedWatches.set(controllerId, map);
+        }
+        let set = map.get(key);
+        if (!set) {
+          set = new Set<string>();
+          map.set(key, set);
+        }
+        set.add(consumerId);
+        try {
+          await service.watch(key, consumerId);
+        } catch (error) {
+          removeNamedConsumer(controllerId, key, consumerId);
+          throw error;
+        }
+        if (disposed || epoch !== ownerEpoch) {
+          removeNamedConsumer(controllerId, key, consumerId);
+        }
+        return;
       }
-      const token: ControllerWatchToken = { workdir: key, released: false };
-      let map = controllerWatches.get(controllerId);
+
+      const consumerId = `remote:${controllerId}#${++watchSeq}`;
+      let map = anonWatches.get(controllerId);
       if (!map) {
-        map = new Map<string, ControllerWatchToken[]>();
-        controllerWatches.set(controllerId, map);
+        map = new Map<string, string[]>();
+        anonWatches.set(controllerId, map);
       }
       let list = map.get(key);
       if (!list) {
         list = [];
         map.set(key, list);
       }
-      list.push(token);
-
+      list.push(consumerId);
       try {
-        await service.watch(key);
+        await service.watch(key, consumerId);
       } catch (error) {
-        removeControllerToken(controllerId, key, token);
-        releaseControllerToken(token, false);
+        removeAnonConsumer(controllerId, key, consumerId);
         throw error;
       }
-
       if (disposed || epoch !== ownerEpoch) {
-        removeControllerToken(controllerId, key, token);
-        token.released = true;
-        return;
-      }
-      if (scope && !deps.watchOwnerScope!.isCurrent(scope)) {
-        if (watchedScopes.get(key) === scope) watchedScopes.delete(key);
-        removeControllerToken(controllerId, key, token);
-        releaseControllerToken(token, true);
+        removeAnonConsumer(controllerId, key, consumerId);
       }
     },
-    async unwatchForController(controllerId: string, workdir: unknown): Promise<void> {
+    async unwatchForController(controllerId: string, workdir: unknown, consumer?: unknown): Promise<void> {
       const dir = requireString(workdir, 'workdir');
       const key = path.resolve(dir);
-      const map = controllerWatches.get(controllerId);
+      const hasExplicitConsumer = consumer !== undefined && consumer !== null && consumer !== '';
+
+      if (hasExplicitConsumer) {
+        const label = requireBoundedString(consumer, 'watch consumer', 128);
+        const consumerId = `remote:${controllerId}:c:${label}`;
+        const map = namedWatches.get(controllerId);
+        const set = map?.get(key);
+        if (!map || !set || !set.delete(consumerId)) return;
+        if (set.size === 0) map.delete(key);
+        if (map.size === 0) namedWatches.delete(controllerId);
+        await service.unwatch(key, consumerId);
+        return;
+      }
+
+      const map = anonWatches.get(controllerId);
       const list = map?.get(key);
       if (!map || !list || list.length === 0) return;
-      const token = list.pop()!;
+      const consumerId = list.pop()!;
       if (list.length === 0) map.delete(key);
-      if (map.size === 0) controllerWatches.delete(controllerId);
-      if (!token.released) {
-        token.released = true;
-        await service.unwatch(key);
-      }
+      if (map.size === 0) anonWatches.delete(controllerId);
+      await service.unwatch(key, consumerId);
     },
     releaseController,
     releaseAllControllers,
     invalidateOwnerWatches(): Promise<void> {
       ownerEpoch += 1;
-      clearAllControllerTokens();
-      watchedScopes.clear();
+      anonWatches.clear();
+      namedWatches.clear();
       return service.dispose();
     },
     dispose(): Promise<void> {
       disposed = true;
       ownerEpoch += 1;
-      clearAllControllerTokens();
-      watchedScopes.clear();
+      anonWatches.clear();
+      namedWatches.clear();
       return service.dispose();
     },
   };

@@ -88,7 +88,6 @@ export interface CindyMakeOperationHandle<T = unknown> {
   unsubscribe: () => void;
 }
 
-/** Main-owned lifecycle for Cindy Make operations; renderer lifetime is never part of it. */
 export class CindyMakeManager {
   private readonly active = new Map<string, ActiveOperation>();
   private readonly aliases = new Map<string, ActiveOperation>();
@@ -98,7 +97,6 @@ export class CindyMakeManager {
   private readonly sourceJobs = new Map<string, SharedSourceJob>();
   private readonly projectJobs = new Map<string, Promise<unknown>>();
   private readonly projectUsers = new Map<string, number>();
-  /** Fork synchronization reading the checkout outside the project queue (network phases). */
   private readonly sourceReaders = new Map<string, number>();
   private personalBuild: { sessionIds: string[]; isCurrent: () => boolean } | undefined;
   private manualSourceSync = false;
@@ -107,7 +105,6 @@ export class CindyMakeManager {
     { report: MakeDoctorReport; isCurrent: () => boolean }
   >();
   private readonly tasks = new Map<string, ActiveTask>();
-  // Retained reports are history; only unsettled work owns the application lock.
   private readonly preparingTasks = new Set<ActiveTask>();
   private readonly taskActions = new Map<string, TaskAction>();
   private readonly runningTaskActions = new Set<TaskAction>();
@@ -152,7 +149,6 @@ export class CindyMakeManager {
       this.hasPendingUpstreamMerge()
     );
   }
-  /** Active preparation/cleanup must finish before a local application version switch. */
   hasActiveWork(): boolean {
     return (
       this.active.size > 0 ||
@@ -170,8 +166,6 @@ export class CindyMakeManager {
     return !!this.personalBuild;
   }
 
-  /** Nothing else may move `cindy-personal`: no build, manual sync, open merge or source job. */
-  /** `ownManualSync`: the caller runs inside the manual source sync that holds the reservation. */
   isSourceSettled(root: string, ownManualSync = false): boolean {
     return (
       !this.personalBuild &&
@@ -181,7 +175,6 @@ export class CindyMakeManager {
     );
   }
 
-  /** Reserve a manual source update before its first asynchronous step. */
   claimManualSourceSync(): () => void {
     if (this.personalBuild || this.manualSourceSync)
       throw Object.assign(new Error('personal build or source sync is running'), { code: 'busy' });
@@ -197,7 +190,6 @@ export class CindyMakeManager {
     return this.manualSourceSync;
   }
 
-  /** Resolves once no Sync or manual source update holds the source. */
   whenManualSourceSyncIdle(signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
     if (!this.manualSourceSync) return Promise.resolve();
@@ -217,7 +209,6 @@ export class CindyMakeManager {
     });
   }
 
-  /** Both entry points reserve synchronously, before any asynchronous build work. */
   claimPersonalBuild(
     sessionIds: readonly string[] = [],
     isCurrent: () => boolean = () => true,
@@ -261,10 +252,6 @@ export class CindyMakeManager {
     this.notify();
   }
 
-  /**
-   * Keep the checkout from being cleared while Git reads it outside the project queue.
-   * Unlike withProjectUse this does not block personal builds, which only need the queue.
-   */
   async withSourceReader<T>(root: string, run: () => Promise<T>): Promise<T> {
     if (this.sourceJobs.get(root)?.clearOnly)
       throw Object.assign(new Error('project is being cleared'), { code: 'busy' });
@@ -330,8 +317,6 @@ export class CindyMakeManager {
     read: (publish: (status: MakeSourceStatus) => boolean) => Promise<MakeSourceStatus>,
   ): Promise<MakeSourceStatus> {
     let revision = ++this.sourceRevision;
-    // One revision guard spans every stage, including our own intermediate writes.
-    // A preparation/clear or another refresh invalidates all remaining stages.
     const publish = (status: MakeSourceStatus): boolean => {
       if (revision !== this.sourceRevision) return false;
       revision += 1;
@@ -470,8 +455,6 @@ export class CindyMakeManager {
     const existing = previous?.lifecycle.isCurrent() ? previous : undefined;
     if (previous && !existing) previous.controller.abort('owner-changed');
     if (existing) {
-      // History retry callers need only the run identity. Explicit conflicting origins
-      // still fail; an omitted origin comes from the Main-owned preparation.
       input = {
         ...input,
         originSessionId: input.originSessionId ?? existing.input.originSessionId,
@@ -546,7 +529,6 @@ export class CindyMakeManager {
     );
   }
 
-  /** Owns cleanup from dispatch through completion, including when every view unmounts. */
   runTaskAction(
     sessionId: string,
     action: CindyMakeTaskActionState['action'],
@@ -558,10 +540,7 @@ export class CindyMakeManager {
       return Promise.reject(Object.assign(new Error('owner changed'), { code: 'unavailable' }));
     const existing = this.taskActions.get(sessionId);
     if (existing?.isCurrent() && existing.state.status === 'running') {
-      // The canonical terminal-session hook runs inside the outer Settings action.
-      // It must not await its own parent's promise or overwrite its progress.
       if (nestedRecycle) return run();
-      // A later explicit action waits for the existing background recycle to settle.
       if (existing.recycleOnly)
         return existing.promise
           .catch(() => undefined)
@@ -645,7 +624,6 @@ export class CindyMakeManager {
       report.status === 'running' ? { ...report, status: 'cancelled' as const } : report;
     const previous = this.restoredTasks.get(report.runId);
     if (previous?.isCurrent()) {
-      // Runtime execution is projected separately from the persisted preparation.
       restored.task = {
         ...restored.task!,
         executing: previous.report.task?.executing,

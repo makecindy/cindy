@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * userMessageEditBox.test.ts
- * ---------------------------------------------------------------------------
- * edit-last-message: 编辑框「发送时中断 → 等 idle 接力提交 → 超时兜底 →
- * 取消零副作用」状态机的组件级契约。提交编排本身(rewind/重发/草稿兜底)
- * 由 editLastUserMessage.test.ts 覆盖,这里 mock 掉,只测组件时序。
- */
-
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
@@ -351,7 +343,6 @@ describe('UserMessageEditBox — idle 发送', () => {
       expect(toast.error).toHaveBeenCalledWith('chat.userMessage.editFailed'),
     );
     expect(props.onSent).not.toHaveBeenCalled();
-    // 失败后守卫复位,可再次发送
     fireEvent.click(sendBtn);
     await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(2));
   });
@@ -365,7 +356,6 @@ describe('UserMessageEditBox — 运行中发送(停止时机在发送时刻)', 
     expect(props.onRequestStop).toHaveBeenCalledTimes(1);
     expect(commitMock).not.toHaveBeenCalled();
 
-    // stop 完成 → renderer 观察到 idle → effect 接力提交
     rerender(createElement(UserMessageEditBox, { ...props, sessionRunning: false }));
     await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
@@ -383,7 +373,6 @@ describe('UserMessageEditBox — 运行中发送(停止时机在发送时刻)', 
     expect(toast.error).toHaveBeenCalledWith('chat.userMessage.editStopTimeout');
     expect(commitMock).not.toHaveBeenCalled();
     expect(props.onSent).not.toHaveBeenCalled();
-    // 兜底后守卫复位:发送按钮回到可用态
     expect(sendBtn.disabled).toBe(false);
   });
 
@@ -475,12 +464,10 @@ describe('UserMessageEditBox — 未落库消息(isPendingPersist)等待接力',
     expect(props.onRequestStop).not.toHaveBeenCalled();
     expect(commitMock).not.toHaveBeenCalled();
 
-    // 落库完成且 turn 正在跑 → 此时才发一次 stop,仍不提交
     rerender(createElement(UserMessageEditBox, { ...props, isPendingPersist: false, sessionRunning: true }));
     expect(props.onRequestStop).toHaveBeenCalledTimes(1);
     expect(commitMock).not.toHaveBeenCalled();
 
-    // stop 完成 → idle → 接力提交(已触发过 stop,不再透传 onSessionRunning)
     rerender(createElement(UserMessageEditBox, { ...props, isPendingPersist: false, sessionRunning: false }));
     await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
     expect(commitMock.mock.calls[0][0]).toMatchObject({
@@ -533,7 +520,6 @@ describe('UserMessageEditBox — 未落库消息(isPendingPersist)等待接力',
     fireEvent.click(sendBtn);
     expect(commitMock).not.toHaveBeenCalled();
 
-    // 创建完成后 sessionId 切到真实子会话 ID,消息仍在落库中
     rerender(createElement(UserMessageEditBox, {
       ...props,
       sessionId: 'real-child-session-1',
@@ -542,7 +528,6 @@ describe('UserMessageEditBox — 未落库消息(isPendingPersist)等待接力',
     }));
     expect(commitMock).not.toHaveBeenCalled();
 
-    // 复用同一 clientId 落库完成 → 自动用真实 sessionId 接力提交
     rerender(createElement(UserMessageEditBox, {
       ...props,
       sessionId: 'real-child-session-1',

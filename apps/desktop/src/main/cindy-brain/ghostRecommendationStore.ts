@@ -9,8 +9,8 @@ interface Entry {
   id: string;
   items?: GhostRecommendation[];
   installedAt?: number;
-  /** Durable successful first-install time; independent of consumed recommendation priority. */
   addedAt?: number;
+  updatedAt?: number;
 }
 interface Shape {
   entries: Entry[];
@@ -36,6 +36,9 @@ function normalizeEntries(raw: unknown): Entry[] {
         ...(typeof (entry.addedAt ?? entry.installedAt) === 'number' && Number.isFinite(entry.addedAt ?? entry.installedAt)
           ? { addedAt: entry.addedAt ?? entry.installedAt }
           : {}),
+        ...(typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt)
+          ? { updatedAt: entry.updatedAt }
+          : {}),
       },
     ];
   });
@@ -50,7 +53,6 @@ const store = createOverrideSettingsFile<Shape>({
   log,
   label: 'ghost-recommendations',
   preserveUnreadableFile: true,
-  // Recommendation prompts are user-visible content; keep only load metadata.
   logLoadedValue: false,
   logReadErrorDetails: false,
 });
@@ -68,11 +70,11 @@ function update(id: string, patch: Partial<Entry>): void {
   const merged: Entry = { ...previous, ...patch, id };
   if (merged.installedAt === undefined) delete merged.installedAt;
   if (merged.addedAt === undefined) delete merged.addedAt;
+  if (merged.updatedAt === undefined) delete merged.updatedAt;
   if (merged.items === undefined) delete merged.items;
   store.writePatch({ entries: [...entries.filter((e) => e.id !== id), merged] }, { preserveDefaults: true });
 }
 
-/** Caller derives identity from the live sandbox binding, never from author payload. */
 export function replaceGhostRecommendations(
   id: string,
   value: unknown,
@@ -87,17 +89,19 @@ export function replaceGhostRecommendations(
   return { ok: true };
 }
 
-/** Explicit first installs only. Updates/default installs must not call this. */
 export function markGhostRecommendationInstalled(id: string): void {
   const now = Date.now();
   const existing = readGhostRecommendationEntries().find(entry => entry.id === id);
   update(id, { installedAt: now, addedAt: existing?.addedAt ?? now });
 }
 
-/** New installation only. Updates never overwrite chronology or grant recommendation priority. */
 export function recordGhostAdded(id: string): void {
   const existing = readGhostRecommendationEntries().find(entry => entry.id === id);
   if (existing?.addedAt === undefined) update(id, { addedAt: Date.now() });
+}
+
+export function recordGhostUpdated(id: string): void {
+  update(id, { updatedAt: Date.now() });
 }
 
 export function consumeGhostRecommendationPriority(id: string): void {
@@ -115,7 +119,6 @@ function isStoredPluginIdentity(id: string): boolean {
   return isGhostInstanceId(id) || isArchiveInstanceKey(id);
 }
 
-/** Move publisher recommendations onto the archived instance key. */
 export function relocateGhostRecommendations(fromId: string, toId: string): void {
   if (fromId === toId) return;
   if (!isStoredPluginIdentity(fromId) || !isStoredPluginIdentity(toId)) {

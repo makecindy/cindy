@@ -49,8 +49,66 @@ async function drain(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>): Pr
   return events;
 }
 
+describe('Claude session sign-in refusal', () => {
+  const firstLine = "Nothing was sent: this session can't continue on your current sign-in.";
+  const full = firstLine + ' To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session.';
+  const withFork = full.slice(0, -1) + ", or run /fork to continue in a copy. The copy sends this session's earlier messages with your current sign-in.";
+  const native = { apiError: 'stored_login_refused', apiErrorParams: { refusal: 'session_owner_profile' } };
+  const envelope = (text: string, extra = {}) => ({
+    type: 'assistant', error: 'invalid_request', parent_tool_use_id: null,
+    message: { content: [{ type: 'text', text }] }, ...extra,
+  });
+
+  it.each([envelope(firstLine), envelope(full), envelope(withFork), envelope('private-account', native)])(
+    'settles the original refusal without exposing account details %#', async assistant => {
+      const queue = createAsyncQueue<AgentEvent>();
+      const ctx = createCtx(new UsageTracker());
+      translateSdkMessage(assistant, queue, ctx);
+      translateSdkMessage({ type: 'result', is_error: true, result: 'private-account', errors: ['private-org'] }, queue, ctx);
+      const events = await drain(queue);
+      expect(events.filter(e => e.type === 'error').map(e => e.data)).toEqual([{
+        reason: 'claude-session-login-mismatch', sdkError: 'invalid_request', isTerminal: true,
+        message: expect.stringContaining('original account or API key'),
+      }]);
+      expect(JSON.stringify(events)).not.toContain('private-');
+      expect(JSON.stringify(events)).not.toContain('/fork');
+      expect(events.at(-1)?.type).toBe('done');
+    },
+  );
+
+  it.each([
+    envelope('messages: field required'), envelope('Quoted: ' + full), envelope(firstLine + ' Another reason.'),
+    envelope(firstLine + " ANTHROPIC_PROFILE or a workload identity sets that sign-in, so a claude.ai login won't take its place."),
+    envelope(full, { apiError: 'stored_login_refused' }),
+    envelope(full, { ...native, apiErrorParams: { refusal: 'session_owner_moved' } }),
+    envelope(full, { ...native, parent_tool_use_id: 'tool-child' }),
+    envelope(full, { ...native, error: 'authentication_failed' }),
+    envelope(full, { error: undefined }),
+  ])('does not infer the session identity from other errors or conversation content %#', async assistant => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker());
+    translateSdkMessage(assistant, queue, ctx);
+    translateSdkMessage({ type: 'result', is_error: true, result: full }, queue, ctx);
+    expect(JSON.stringify(await drain(queue))).not.toContain('claude-session-login-mismatch');
+  });
+
+  it('clears provisional evidence on a replacement error or successful recovery', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker());
+    translateSdkMessage(envelope(full), queue, ctx);
+    translateSdkMessage(envelope('quota', { error: 'rate_limit' }), queue, ctx);
+    translateSdkMessage({ type: 'result', is_error: true }, queue, ctx);
+    translateSdkMessage(envelope(full), queue, ctx);
+    translateSdkMessage({ type: 'result', is_error: false, result: 'Recovered' }, queue, ctx);
+    const events = await drain(queue);
+    expect(events.filter(e => e.type === 'error').map(e => e.data)).toEqual([
+      expect.objectContaining({ sdkError: 'rate_limit' }),
+    ]);
+    expect(JSON.stringify(events)).not.toContain('claude-session-login-mismatch');
+  });
+});
+
 describe('Claude Code translator is_error result guard', () => {
-  // #9836: a provider access failure stays classified even when redaction removes the original phrase.
   it('preserves provider 403 from an assistant error through result settlement', async () => {
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(new UsageTracker(), 'custom-provider');
@@ -154,7 +212,6 @@ describe('Claude Code translator is_error result guard', () => {
   ])('does not turn a different failure into model access denial: %s', async (message) => {
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(new UsageTracker(), 'custom-provider');
-    // A later error envelope replaces the earlier diagnosis in the same turn.
     translateSdkMessage({ type: 'assistant', error: 'authentication_failed',
       message: { content: [{ type: 'text', text: 'API Error: 403 user not allowed to access model' }] },
     }, queue, ctx);
@@ -203,10 +260,6 @@ describe('Claude Code translator is_error result guard', () => {
   });
 
   it('surfaces a terminal error AND keeps the Done/done tail when is_error arrives without a prior envelope', async () => {
-    // 原 bug 路径②: result.is_error 但 turn 内没有任何 API-error envelope → 旧实现只发
-    // status Done + done, renderer 的 state.error 不置位, 失败被通知成"已完成"。
-    // 修复后序列 = error → status Done → done, 与 envelope 场景既有失败序列同构;
-    // done 不能砍: main 的花费记账只从 done 的 result payload 读数(Codex review P2)。
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(tracker);
@@ -235,14 +288,11 @@ describe('Claude Code translator is_error result guard', () => {
     const doneIdx = events.findIndex((e) => e.type === 'done');
     expect(errIdx, 'is_error result must surface a terminal error').toBeGreaterThanOrEqual(0);
     expect(events[errIdx]?.data).toMatchObject({ message: 'API request failed: model not available', isTerminal: true });
-    // done 尾巴保留(usage 记账依赖), 且在 error 之后。
     expect(doneIdx, 'done must still be emitted for usage accounting').toBeGreaterThan(errIdx);
     expect(
       events.some((e) => e.type === 'status' && (e.data as { status?: string }).status === 'Done'),
       'Done status preserved',
     ).toBe(true);
-    // 错误文本只走 error banner: text fallback 的 full 计算源头排除 is_error
-    // (full = !msg.is_error && ...), msg.result 不会被补推成正文气泡 / 落库。
     expect(events.some((e) => e.type === 'text'), 'error detail must NOT be duplicated as a text event').toBe(false);
   });
 
@@ -448,7 +498,6 @@ describe('Claude Code translator is_error result guard', () => {
       const resetsAtSec = Math.floor(Date.now() / 1000) + 3600;
       rateLimitEvent(ctx, 'rejected', 'five_hour', resetsAtSec);
       expect((await limitTurn(ctx))?.data).toMatchObject({ sdkError: 'rate_limit', usageResetAt: resetsAtSec * 1000 });
-      // CLI 已知被拒后本地短路的下一轮不再发事件,仍带同一重置时刻。
       expect((await limitTurn(ctx))?.data).toMatchObject({ usageResetAt: resetsAtSec * 1000 });
 
       rateLimitEvent(ctx, 'allowed', 'five_hour', resetsAtSec);
@@ -471,7 +520,6 @@ describe('Claude Code translator is_error result guard', () => {
       const pastSec = Math.floor(Date.now() / 1000) - 60;
       rateLimitEvent(ctx, 'rejected', 'five_hour', pastSec);
       expect((await limitTurn(ctx))?.data).toMatchObject({ usageResetAt: pastSec * 1000 });
-      // 到点后仍被本地短路拒绝、没有新事件:不再带同一个过期时刻。
       expect((await limitTurn(ctx))?.data).not.toHaveProperty('usageResetAt');
     });
   });
@@ -503,7 +551,6 @@ describe('Claude Code translator is_error result guard', () => {
     const err = events.find((e) => e.type === 'error');
     expect(err).toBeDefined();
     expect(err?.data).toMatchObject({ reason: 'turn-failed', isTerminal: true });
-    // done 尾巴保留(usage 记账依赖)。
     expect(events.some((e) => e.type === 'done')).toBe(true);
   });
 
@@ -570,8 +617,6 @@ describe('Claude Code translator is_error result guard', () => {
   });
 
   it('surfaces one detailed terminal error when an API-error envelope ends in an error result', async () => {
-    // envelope 先暂存，最终 is_error result 才推一次 terminal error；Done/done 继续
-    // 保留给下游收口与 usage 记账。
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(tracker);
@@ -582,7 +627,6 @@ describe('Claude Code translator is_error result guard', () => {
       ctx,
     );
     const pendingBeforeEnvelope = queue.pending;
-    // API-error envelope: assistant 消息带 error tag。
     translateSdkMessage(
       {
         type: 'assistant',
@@ -686,9 +730,6 @@ describe('Claude Code translator is_error result guard', () => {
     expect(events.some((e) => e.type === 'done'), 'done tail remains available for usage accounting').toBe(true);
   });
 
-  // SDK 自带退避重试（529 overloaded / 429 / 连接错误都走它）。这组用例锁住
-  // "透出进度但绝不自己重投"：客户端再叠一层重试会把一次上游过载放大成指数级
-  // 请求，而失败请求照扣额度。
   it('reports the first SDK retry as progress while the turn remains active', async () => {
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
@@ -738,9 +779,6 @@ describe('Claude Code translator is_error result guard', () => {
     expect(events.map(e => e.data)).toEqual([expect.objectContaining({ isTerminal: false, willRetry: true, retryAttempt: 3, maxRetries: 10 })]);
   });
 
-  // #8642: production translator must expose repeated HTTP failures without ending
-  // the turn. Existing overload coverage did not cover gateway/server failures.
-  // Unit tier: synthetic SDK input, real translator/queue; no network or waiting.
   it.each([500, 502, 503, 504])('surfaces HTTP %i retries and preserves recovery', async (errorStatus) => {
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(new UsageTracker());
@@ -805,23 +843,16 @@ describe('Claude Code translator is_error result guard', () => {
     const errors = events.filter((e) => e.type === 'error');
     expect(errors).toHaveLength(1);
     expect(errors[0]?.data).toMatchObject({
-      // errorStatus 必须透出：renderer 靠它把 529 判成过载而不是普通网络错误。
       errorStatus: 529,
       isTerminal: false,
       willRetry: true,
     });
-    // 进度后缀与 Codex 侧同一套跨 agent 协议，renderer 只需一份解析。
     expect((errors[0]?.data as { message: string }).message).toContain('(auto-retry 2/10)');
     expect((errors[0]?.data as { message: string }).message).toContain('HTTP 529');
-    // 非终止 → 不得让上层收口本轮。
     expect(events.some((e) => e.type === 'done')).toBe(false);
   });
 
   it('does NOT emit a fallback error for an interrupted turn (user stop / watchdog)', async () => {
-    // 用户点停止(handle.abort)与 watchdog 都走 q.interrupt(), SDK 随后 drain 出
-    // error_during_execution 的 is_error result——这不是上游失败, 不能补 terminal
-    // error, 否则"用户点停止"被误报成"执行失败"通知、watchdog 场景双发 banner
-    // (review P1)。interrupt 发起处已置 interruptRequested。
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(tracker);
@@ -831,7 +862,7 @@ describe('Claude Code translator is_error result guard', () => {
       queue,
       ctx,
     );
-    ctx.turn.interruptRequested = true; // abort()/watchdog 在 q.interrupt() 前置位
+    ctx.turn.interruptRequested = true;
     translateSdkMessage(
       {
         type: 'result',
@@ -848,24 +879,18 @@ describe('Claude Code translator is_error result guard', () => {
 
     const events = await drain(queue);
     expect(events.some((e) => e.type === 'error'), 'interrupted turn must stay quiet (no fallback error)').toBe(false);
-    // 收尾与改动前一致: status Done + done 照发(usage 记账也保留)。
     expect(events.some((e) => e.type === 'done')).toBe(true);
-    // 标记随 turn 收尾复位, 不污染下一轮。
     expect(ctx.turn.interruptRequested).toBe(false);
   });
 
   it('drops a stale interrupted result entirely when a newer send has taken over', async () => {
-    // interrupt 后用户立刻发新消息(beginNewTurn 代际前进), 被打断 turn 的
-    // error_during_execution result 迟到 drain: 不能发 error(误报), 也不能发
-    // status Done/done(会被 main 当作**当前** turn 边界, 提前终结新 turn),
-    // 必须整条丢弃并消费标记(review P2)。
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(tracker);
 
     ctx.turn.interruptRequested = true;
-    ctx.turn.interruptGeneration = 0; // interrupt 发生在第 0 代
-    ctx.turn.generation = 1; // 新 send 已接管(beginNewTurn 自增)
+    ctx.turn.interruptGeneration = 0;
+    ctx.turn.generation = 1;
     translateSdkMessage(
       {
         type: 'result',
@@ -881,7 +906,6 @@ describe('Claude Code translator is_error result guard', () => {
 
     const events = await drain(queue);
     expect(events, 'stale interrupted result must be dropped entirely').toEqual([]);
-    // 标记随消费清除, 新 turn 的真实 is_error 兜底不受影响。
     expect(ctx.turn.interruptRequested).toBe(false);
   });
 
@@ -913,9 +937,6 @@ describe('Claude Code translator is_error result guard', () => {
     expect(events.some((e) => e.type === 'done')).toBe(true);
   });
 
-  // 测试价值：依据线上真实 Claude 安全拒绝原例 `This request was flagged for possible cybersecurity risk.` 的补充审阅要求；
-  // 此前仅测 stop_reason='refusal'，漏测 Claude is_error 入口（assistant envelope + result 终态）对该原例的分类与本地插件引用反例；
-  // 生产入口 translateSdkMessage；最小失败输入为该原例的裸文本、API Error JSON 包装及插件引用反例；tier: unit。
   it.each([
     ['bare upstream text', 'This request was flagged for possible cybersecurity risk.'],
     [
@@ -1173,7 +1194,6 @@ describe('Claude Code translator is_error result guard', () => {
   it('ignores subagent assistant messages when tracking root pendingRefusal state', async () => {
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(new UsageTracker(), 'anthropic');
-    // Root receives model_refusal_no_fallback; an interleaved subagent assistant message must not clear it.
     translateSdkMessage(
       {
         type: 'system',

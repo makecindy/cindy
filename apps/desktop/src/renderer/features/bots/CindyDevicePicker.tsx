@@ -5,7 +5,6 @@ import { cn } from '@/lib/utils';
 import type { CindyDeviceOption } from './cindyDeviceRoster';
 import { isBotKnownOffline } from './BotConnectionStatus';
 
-/** Device menu for the single sidebar Cindy entry (the chat header lists computers in 近况). */
 export function CindyDevicePicker({
   options,
   current,

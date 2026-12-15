@@ -346,6 +346,7 @@ export function detectDefaultHandlerFromOs(options?: {
 }
 
 export function resolveSourceBrowserFromOs(options?: {
+  preferredKind?: ChromiumKind;
   platform?: NodeJS.Platform;
   home?: string;
   env?: NodeJS.ProcessEnv;
@@ -360,6 +361,8 @@ export function resolveSourceBrowserFromOs(options?: {
     env: options?.env,
     exists: options?.exists,
   });
+  const preferred = installed.find(browser => browser.kind === options?.preferredKind);
+  if (preferred) return preferred;
   const defaultKind = detectDefaultHandlerFromOs({ platform, run: options?.run });
   return resolveSourceBrowser({ defaultKind, installed });
 }
@@ -448,12 +451,6 @@ export async function detectDefaultHandlerFromOsAsync(options?: {
   return parseDefaultHandler(platform, await run('/usr/bin/xdg-settings', ['get', 'default-web-browser']));
 }
 
-/**
- * Async equivalent of `resolveSourceBrowserFromOs` for IPC handlers so main
- * never blocks on sync I/O while computing the browser real-profile mode will
- * actually launch. Follows the exact same `CHROMIUM_KINDS` and default-handler
- * precedence as `launch.ts`.
- */
 export async function resolveSourceBrowserFromOsAsync(options?: {
   platform?: NodeJS.Platform;
   home?: string;

@@ -1,9 +1,3 @@
-/**
- * Desktop assembly of the SSH access target (sshAccessTargetCore.ts): binds the profile, owner, device-link settings and
- * real-machine ports. The device-link service (device-link/index.ts) creates it once with its peer and revoke ports and
- * drives its lifecycle; the dispatcher (dispatch.desktop.ts) and the settings IPC (ipc.desktop.ts) read it through
- * `currentSshAccessTarget()`.
- */
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import type { SshAccessAnnounce } from '@cindy/device-link';
@@ -16,23 +10,27 @@ import { activeDataOwnerId } from '../ownerContext.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { createSshAccessTarget, type SshAccessTarget } from './sshAccessTargetCore.js';
 import { createNodeSshAccessSystem } from './sshAccessSystem.js';
+import { connectSshTunnelLoopback } from './sshTunnelLoopback.js';
+import { createSshTunnelTarget, type SshTunnelTarget } from './sshTunnelTarget.js';
 
-/** What the device-link service provides: peers, pushes, revocation and the device list. */
 export interface DesktopSshAccessLinkPorts {
   onlineDesktopPeers(): readonly string[];
   sendAnnounce(deviceId: string, payload: SshAccessAnnounce): void;
-  revokeDevice(deviceId: string): Promise<void>;
+  revokeDevice(deviceId: string): Promise<void | string>;
   deviceName(deviceId: string): string | undefined;
   readDeviceDirectory(): Promise<readonly string[] | null>;
-  /** Tell this computer's windows to read the state again. */
   notifyChanged(): void;
 }
 
 let target: SshAccessTarget | null = null;
+let tunnels: SshTunnelTarget | null = null;
 
-/** The running target, or null before the device-link service created it. */
 export function currentSshAccessTarget(): SshAccessTarget | null {
   return target;
+}
+
+export function currentSshTunnelTarget(): SshTunnelTarget | null {
+  return tunnels;
 }
 
 export function createDesktopSshAccessTarget(link: DesktopSshAccessLinkPorts): SshAccessTarget {
@@ -41,7 +39,6 @@ export function createDesktopSshAccessTarget(link: DesktopSshAccessLinkPorts): S
   target = createSshAccessTarget({
     platform: process.platform,
     homeDir: () => os.homedir(),
-    // One block per profile: a release and a development profile on the same account never overwrite each other.
     profileKey: createHash('sha256').update(getUserDataDir()).digest('hex').slice(0, 12),
     ownerScope: () => (owner() ? activeOwnerScopeKey() : null),
     recordPath: () => {
@@ -63,5 +60,7 @@ export function createDesktopSshAccessTarget(link: DesktopSshAccessLinkPorts): S
     log,
     ...createNodeSshAccessSystem(process.platform),
   });
+  tunnels?.dispose();
+  tunnels = createSshTunnelTarget({ access: target, connect: connectSshTunnelLoopback, log: createLogger('ssh-tunnel') });
   return target;
 }

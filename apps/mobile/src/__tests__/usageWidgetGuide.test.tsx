@@ -106,7 +106,6 @@ it.each([
     expect(guide.textContent).toContain(text);
   }
   expect(guide.querySelector('[role=img]')?.getAttribute('aria-label')).toBe(zh.widgetGuideExample);
-  // Only iOS offers these widgets on the Lock Screen.
   for (const text of [zh.widgetGuideLock, zh.widgetGuideLockIOS]) {
     expect(guide.textContent?.includes(text)).toBe(OS === 'ios');
   }

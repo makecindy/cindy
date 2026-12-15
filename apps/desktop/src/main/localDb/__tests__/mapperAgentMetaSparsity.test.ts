@@ -10,13 +10,6 @@ import {
 } from '../mapper';
 import { patchMessageAgentMetaWithResultRow } from '../messageMutations';
 
-// 测试价值（engineering-conventions.md §3.2）：
-// 1. 依据：sessionEventPreparation 在活跃轮次子事件上附带默认 botPrivateReply:false 与
-//    botTaskCoordination:false；持久层查询与旧版本历史读取对缺省/NULL 与 false 语义一致。
-// 2. 覆盖缺口：验证新写入行收敛为 NULL/精简 JSON、显式终态 false（samplingAttemptPending/turnCompleted）保留、
-//    以及旧版本遗留含 false 的行在回读、SQL 过滤和补丁更新下的向后/降级兼容性。
-// 3. 最小失败输入：{ botPrivateReply: false, botTaskCoordination: false } 落库，及对含该旧格式的行执行 patchMessageAgentMetaWithResultRow。
-// 4. tier：unit（内存合成 SQLite，耗时 < 50ms）。
 describe('messageCreateToRow & patchMessageAgentMetaWithResultRow — lossless agent_meta sparsification', () => {
   it('collapses default-false bot routing flags to null when no other metadata exists', () => {
     const row = messageCreateToRow(
@@ -81,6 +74,51 @@ describe('messageCreateToRow & patchMessageAgentMetaWithResultRow — lossless a
     );
   });
 
+  it('preserves concurrent metadata updates and reports each committed transition', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(`
+        CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, agent_meta TEXT);
+        INSERT INTO messages VALUES ('msg', 's1', 'c1', NULL);
+      `);
+      const client = { drizzle: drizzle(sqlite) } as unknown as DbClient;
+      const changes = await Promise.all([
+        patchMessageAgentMetaWithResultRow(client, 's1', 'c1', { turnCompleted: true }),
+        patchMessageAgentMetaWithResultRow(client, 's1', 'c1', { piEntryId: 'entry' }),
+        patchMessageAgentMetaWithResultRow(client, 's1', 'c1', { samplingAttemptPending: false }),
+      ]);
+
+      const stored = sqlite.prepare('SELECT agent_meta FROM messages').pluck().get() as string;
+      expect(JSON.parse(stored)).toEqual({ turnCompleted: true, piEntryId: 'entry', samplingAttemptPending: false });
+      expect(changes.map(change => Object.keys(change!.previous).length).sort()).toEqual([0, 1, 2]);
+      expect(changes.find(change => Object.keys(change!.next).length === 3)?.next).toEqual(JSON.parse(stored));
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('does not apply an old metadata update to a replacement with the same client ID', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(`
+        CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, agent_meta TEXT);
+        INSERT INTO messages VALUES ('old', 's1', 'c1', NULL);
+      `);
+      const client = { drizzle: drizzle(sqlite, { logger: {
+        logQuery(query) {
+          if (query.startsWith('update ')) sqlite.exec("UPDATE messages SET id = 'replacement' WHERE id = 'old'");
+        },
+      } }) } as unknown as DbClient;
+
+      const result = await patchMessageAgentMetaWithResultRow(client, 's1', 'c1', { turnCompleted: true });
+
+      expect(result).toBeNull();
+      expect(sqlite.prepare('SELECT id, agent_meta FROM messages').get()).toEqual({ id: 'replacement', agent_meta: null });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('maintains SQL predicate parity with legacy rows and compacts legacy false flags on patch', async () => {
     const sqlite = new Database(':memory:');
     try {
@@ -100,7 +138,6 @@ describe('messageCreateToRow & patchMessageAgentMetaWithResultRow — lossless a
         );
         INSERT INTO sessions VALUES ('s1', 'active', NULL);
       `);
-      // Legacy row written by older version with explicit false flags, new sparse NULL row, and private-reply row.
       sqlite
         .prepare(
           'INSERT INTO messages VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, NULL)',
@@ -142,7 +179,6 @@ describe('messageCreateToRow & patchMessageAgentMetaWithResultRow — lossless a
         .prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, NULL)')
         .run('priv', 'c-priv', 's1', 'assistant', '"private"', '{"botPrivateReply":true}', 1002);
 
-      // Exact predicate from localDb/ipc/bots.ts: public visibility matches both legacy false and sparse NULL.
       const publicIds = sqlite
         .prepare(
           `SELECT id FROM messages

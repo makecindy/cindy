@@ -131,14 +131,6 @@ function buildSessionDeepLink(deviceId: string, sessionId: string): string {
   });
 }
 
-/**
- * Headless root bridge inside `DeviceLinkProvider` (renders nothing):
- * 1. Keeps the App Group shortcuts catalog (`cindy-shortcuts-catalog.json`) updated for
- *    Siri, Apple Shortcuts pickers, and iOS 18+ Action Button / Control Center Controls.
- * 2. Clears the catalog on sign-out or account switch so no previous account leaks.
- * 3. Executes background `AppIntent` RPC requests (`send_task`, `message_companion`,
- *    `get_task_status`, `get_quota_summary`) while holding a temporary background connection.
- */
 export function ShortcutsRuntimeBridge() {
   const auth = useAuth();
   const deviceLink = useDeviceLink();
@@ -157,7 +149,6 @@ export function ShortcutsRuntimeBridge() {
   });
   const inFlightRequestsRef = useRef(new Map<string, AbortController>());
 
-  // Clear App Group catalog immediately on sign-out or account switch.
   useEffect(() => {
     if (!auth.initialized) return;
     const catalogData = catalogDataRef.current;
@@ -190,7 +181,6 @@ export function ShortcutsRuntimeBridge() {
     }
   }, [auth.initialized, auth.isAuthenticated, accountId, auth.accountGeneration]);
 
-  // Sync non-sensitive computers, buddies, and task status into App Group while foreground/active.
   useEffect(() => {
     if (!shortcutsNativeSupported || !auth.initialized || !auth.isAuthenticated || !accountId) {
       return;
@@ -276,7 +266,6 @@ export function ShortcutsRuntimeBridge() {
     chatApi.enabled,
   ]);
 
-  // Background App Intent RPC handler (`send_task`, `message_companion`, `get_task_status`, `get_quota_summary`).
   useEffect(() => {
     if (!auth.initialized || !shortcutsNativeSupported || !shortcutsNative) return;
     let mounted = true;
@@ -421,11 +410,6 @@ export function ShortcutsRuntimeBridge() {
   return null;
 }
 
-/**
- * Navigation-aware bridge mounted inside `NavigationGate` (renders nothing).
- * Drains foreground actions from both native `AppIntents` (`onForegroundAction`) and
- * iOS 18+ Action Button / Control Center Controls (`<scheme>://shortcut/...` via `+native-intent.ts`).
- */
 export function ShortcutsForegroundBridge() {
   const auth = useAuth();
   const deviceLink = useDeviceLink();
@@ -436,7 +420,6 @@ export function ShortcutsForegroundBridge() {
   const latestRef = useRef({ auth, deviceLink, chatApi, router, segments });
   latestRef.current = { auth, deviceLink, chatApi, router, segments };
 
-  // Forward native foreground AppIntent launches into the unified action queue.
   useEffect(() => {
     if (!shortcutsNativeSupported || !shortcutsNative) return;
     const receive = (raw: Record<string, unknown>) => {
@@ -452,7 +435,6 @@ export function ShortcutsForegroundBridge() {
     };
   }, []);
 
-  // Also capture warm URL-scheme triggers (`<scheme>://shortcut/...`) if Expo Linking delivers one.
   useEffect(() => {
     if (Platform.OS === 'web') return;
     const sub = Linking.addEventListener('url', ({ url }) => {
@@ -489,7 +471,6 @@ export function ShortcutsForegroundBridge() {
               if (!current()) return;
               const currentPath = `/${latestRef.current.segments.join('/')}`;
               const hasParams = params && Object.keys(params).length > 0;
-              // Avoid stacking duplicate screens when pressing the Action Button repeatedly.
               if (currentPath === pathname && !hasParams) return;
               if (pathname === '/devices' || pathname === '/usage' || pathname === '/automations') {
                 cur.router.navigate({ pathname: pathname as never, params: params as never });

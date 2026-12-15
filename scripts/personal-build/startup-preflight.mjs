@@ -17,7 +17,6 @@ export function startupApproval(directory) {
   return {path:recordPath, sha256:digest(bytes)};
 }
 
-/** Calls the candidate's actual shared policy without launching or opening its database. */
 export function preflightSharedStartup(c, release, plan) {
   if (c.runtime.mode !== 'shared') return {mode:c.runtime.mode, shared:false};
   if (plan?.migrationSource?.kind === 'frozen-pr') {
@@ -36,9 +35,6 @@ export function preflightSharedStartup(c, release, plan) {
   return {shared:true, head:release.head, startupApproval:plan?.startupApproval ?? null};
 }
 
-/** Inspect the candidate's launch policy with the same redirected stdout as a real switch.
- * Import by file URL so a legacy wrapper cannot enter its CLI (or stop an app).
- */
 export function preflightPersonalLauncher(node, directory, fixedApp) {
   const module = pathToFileURL(path.join(directory, 'scripts/restart-desktop-remote.mjs')).href;
   let policy;

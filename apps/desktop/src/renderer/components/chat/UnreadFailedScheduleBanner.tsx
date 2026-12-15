@@ -12,6 +12,7 @@ import {
   localizeScheduleSubscriptionError,
   scheduleFailureMessageKey,
   scheduleFailureMessageParams,
+  precheckDescription,
   scheduleFailureDetails,
   type ScheduleMissingPlugin,
 } from '@cindy/maker-shared/schedule-model';
@@ -30,7 +31,6 @@ interface BannerProps {
   dataOwnerId: string | null;
   sessionId: string;
   latestFailedRun: FailedScheduleRunSnapshot;
-  /** Remote tasks run on another computer; the plugin pages here would act on this one. */
   remote?: boolean;
   allowAiResolve?: boolean;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
@@ -38,7 +38,6 @@ interface BannerProps {
   style?: CSSProperties;
 }
 
-/** 历史定时失败看过即已读；需要重试或继续的错误仍由各自的操作横幅负责。 */
 export function UnreadFailedScheduleBanner(props: BannerProps) {
   return (
     <FailedScheduleNotice
@@ -61,7 +60,6 @@ function FailedScheduleNotice({
   const { t, i18n } = useTranslation();
   const inRouter = useInRouterContext();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
-  // 关闭是本机 UI 偏好，不修改运行记录或已读回执。
   const prefix = dataOwnerId ? failedScheduleDismissalPrefix(dataOwnerId, sessionId) : null;
   const [dismissedRun, setDismissedRun] = useState(() =>
     readLatestDismissedScheduleFailure(prefix),
@@ -75,7 +73,6 @@ function FailedScheduleNotice({
         event.storageArea === localStorage
       ) {
         const stored = readLatestDismissedScheduleFailure(prefix);
-        // 回收旧 key 的事件不能撤销本窗口在写失败时的临时关闭；显式 clear 仍重置。
         setDismissedRun((previous) =>
           event.key !== null &&
           previous &&
@@ -92,12 +89,12 @@ function FailedScheduleNotice({
   if (dismissedRun && compareFailedScheduleRuns(dismissedRun, latestFailedRun) >= 0) return null;
 
   const dismiss = () => {
+    setDismissedRun(latestFailedRun);
     try {
       if (prefix) dismissScheduleFailure(prefix, latestFailedRun);
     } catch {
-      // 偏好保存失败仍允许关闭当前提示；失败历史和未读记录保持不变。
+      return;
     }
-    setDismissedRun(latestFailedRun);
   };
 
   const missingPlugin = latestFailedRun.failureKind === 'precheck' ? latestFailedRun.missingPlugin : undefined;
@@ -107,6 +104,7 @@ function FailedScheduleNotice({
   const message = subscriptionMessage ?? t(`chat.unreadFailedScheduleBanner.${messageKey}`,
     scheduleFailureMessageParams(latestFailedRun, locale));
 
+  const description = precheckDescription(latestFailedRun, failures => t('chat.unreadFailedScheduleBanner.checkStreak', { failures }));
   const canResolveWithAi =
     allowAiResolve && inRouter && !remote && !missingPlugin && Boolean(latestFailedRun.errorMsg || latestFailedRun.scheduleId);
 
@@ -117,6 +115,7 @@ function FailedScheduleNotice({
       data-testid="unread-failed-schedule-banner"
       data-banner-kind="unread-failed-schedule"
       message={message}
+      description={description && <span className="whitespace-pre-line break-words">{description}</span>}
       actions={
         missingPlugin && !remote ? (
           <MissingPluginAction plugin={missingPlugin} onReady={dismiss} />
@@ -152,7 +151,10 @@ function ResolveWithAiAction({
     openAutomationAiResolve({
       failures: [
         {
+          deviceId: null,
           scheduleId: latestFailedRun.scheduleId,
+          scheduleName: latestFailedRun.scheduleName,
+          precheckContext: latestFailedRun.precheckContext,
           runId: latestFailedRun.runId,
           firedAt: latestFailedRun.firedAt,
           finishedAt: latestFailedRun.finishedAt,
@@ -185,20 +187,15 @@ function ResolveWithAiAction({
   );
 }
 
-/**
- * Installs or turns on the plugin right here; the check recovers on its next run,
- * so the notice closes once the plugin is usable. A plugin that is already on is
- * looked at on its page.
- */
 function MissingPluginAction({ plugin, onReady }: { plugin: ScheduleMissingPlugin; onReady: () => void }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { run, isBusy } = usePluginInPlace();
   const resolved = resolvePluginInstanceQuery(readInstalledGhostsSnapshot(), plugin.ghostId, plugin.namespace ?? null);
   const installed = resolved.status === 'unique' ? resolved.ghost : null;
-  // A record without a namespace names the root source, never "any source".
   const target = {
     ghostId: plugin.ghostId,
+    installSource: 'schedule_recovery_guide' as const,
     namespace: plugin.namespace ?? null,
     ...(plugin.pluginId ? { marketPluginId: plugin.pluginId } : {}),
   };

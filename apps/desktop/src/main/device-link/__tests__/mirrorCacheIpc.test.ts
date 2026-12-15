@@ -1,10 +1,3 @@
-/**
- * mirrorCacheIpc.test.ts —— 镜像冷缓存 IPC handler 的入参校验与裁剪。
- *
- * IPC payload 一律不可信:缺 id / 非数组要确定性拒掉(而不是把垃圾写进缓存目录);
- * 数组长度、单条字节、总字节、结构深度与节点数都要在 main 侧就地卡住(只限长度挡不住
- * 「一条里塞任意大字符串」)。`clear` 只接受非空 deviceId、绝不触发整体清,也在这里钉住。
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 
@@ -82,11 +75,9 @@ function fakeCache() {
 }
 
 let cache: ReturnType<typeof fakeCache>;
-/** 由 mock 的 pendingPurgeCount 读取:>0 表示队列里还有删不掉的东西。 */
 let pendingPurges = 0;
 let purgeChecks = 0;
 let onPurgeCheck: ((call: number) => void) | null = null;
-/** 由 mock 的 appSessionState 读取:模拟账号边界推进(owner / generation 变化)。 */
 let ownerKey = 'owner-a';
 let ownerGeneration = 1;
 
@@ -202,7 +193,6 @@ describe('messages get / put', () => {
       3,
     );
 
-    // 绝对路径不是合法 token:即使 renderer 猜到路径也只能落到 fail-closed。
     cache.writeMessages.mockClear();
     await handleMirrorCachePutMessages(
       cache,
@@ -219,8 +209,6 @@ describe('messages get / put', () => {
 });
 
 describe('payload 有界校验', () => {
-  // review(codex P1):只限数组长度挡不住「一条消息里塞任意大字符串 / 深嵌套」——
-  // main 会先遍历 + 反复 stringify 才撞上 512KB 输出上限,那时内存已经吃进去了。
   it('单条超字节上限 → 丢弃那一条,其余照常写入', async () => {
     const fat = { id: 'fat', clientId: 'c-fat', content: 'x'.repeat(600 * 1024) };
     const slim = { id: 'slim', clientId: 'c-slim', content: 'ok' };
@@ -230,7 +218,6 @@ describe('payload 有界校验', () => {
   });
 
   it('整批超总字节预算 → 到顶即停,不继续吃后面的条目', async () => {
-    // 每条 ~400KB,总预算 4MB → 大约 10 条封顶
     const items = Array.from({ length: 40 }, (_, i) => ({
       id: `m${i}`,
       clientId: `c-${i}`,
@@ -267,9 +254,6 @@ describe('payload 有界校验', () => {
     expect(cache.writeMessages.mock.calls[0]?.[2]).toEqual([]);
   });
 
-  // review(codex P1):`devices.map(...)` 必须在外层截断**之后**跑 —— 否则一次超长数组会让
-  // main 同步遍历全量并再分配一份等长新数组,64 台的上限要等 boundedItems 才生效。
-  // 用「上限之外的元素一旦被读 sessions 就抛」把顺序钉死。
   it('外层设备数组先截断再 map:上限之外的元素完全不被触碰', async () => {
     const devices: unknown[] = Array.from({ length: 64 }, (_, i) => ({
       deviceId: `dev-${i}`,
@@ -309,8 +293,6 @@ describe('payload 有界校验', () => {
 });
 
 describe('待清未清时读路径不命中', () => {
-  // review(codex P1):drain 是 best-effort,可能返回 pending > 0(某个文件删不掉)。那份内容
-  // 还在盘上,照读就把本该消失的正文交回 renderer —— 而 renderer 画上去就收不回了。
   it('purge 队列仍有待清条目 → 读消息 / 读列表都返回空,不碰 store', async () => {
     pendingPurges = 1;
     await expect(handleMirrorCacheGetMessages(cache, 'dev-1', 'sess-1')).resolves.toEqual({
@@ -333,8 +315,6 @@ describe('待清未清时读路径不命中', () => {
 });
 
 describe('标量体积在序列化之前就被卡住', () => {
-  // review(codex P1):结构预检把一个超大字符串只算作**一个节点**,于是 JSON.stringify 要先
-  // 把整份分配 + 走完才撞上 512KB 上限 —— 那时内存已经吃进去了。
   it('单条里的超大字符串被丢弃(不进序列化)', async () => {
     const stringifySpy = vi.spyOn(JSON, 'stringify');
     try {
@@ -343,7 +323,6 @@ describe('标量体积在序列化之前就被卡住', () => {
       await handleMirrorCachePutMessages(cache, 'dev-1', 'sess-1', [fat, slim]);
       const passed = cache.writeMessages.mock.calls[0]?.[2] as Array<{ id: string }>;
       expect(passed.map((m) => m.id)).toEqual(['slim']);
-      // 那条超大项从未被 stringify 过(只有 slim 会)。
       const stringified = stringifySpy.mock.calls.map(([arg]) => arg);
       expect(stringified).not.toContain(fat);
     } finally {
@@ -366,11 +345,9 @@ describe('标量体积在序列化之前就被卡住', () => {
 });
 
 describe('读完成之后又有待清记录', () => {
-  // review(codex P1):预检之后、读完成之前另一个实例可能刚登记待清 —— 那份正文已经被标记
-  // 为"必须删掉",不能再交出去。
   it('读期间被登记待清 → 丢弃结果', async () => {
     cache.readMessagesWithInvalidation.mockImplementationOnce(async () => {
-      pendingPurges = 1; // 读的过程中有人登记了待清
+      pendingPurges = 1;
       return { messages: [{ id: 'm1' }], invalidation: 3 };
     });
     await expect(handleMirrorCacheGetMessages(cache, 'dev-1', 'sess-1')).resolves.toEqual({
@@ -392,11 +369,9 @@ describe('读完成之后又有待清记录', () => {
 });
 
 describe('读期间账号边界推进', () => {
-  // review(codex P1):闸门等待 / 文件读期间账号边界可能已经走完 —— 那时返回的既可能是上一个
-  // 账号的明文,也可能是新账号的快照被交给旧账号发起的那次请求。
   it('读消息期间 owner 变了 → 丢弃结果,返回空', async () => {
     cache.readMessagesWithInvalidation.mockImplementationOnce(async () => {
-      ownerKey = 'owner-b'; // 读的过程中账号边界推进
+      ownerKey = 'owner-b';
       return { messages: [{ id: 'm1' }], invalidation: 3 };
     });
     await expect(handleMirrorCacheGetMessages(cache, 'dev-1', 'sess-1')).resolves.toEqual({
@@ -528,7 +503,7 @@ describe('标量 id 长度上界', () => {
 
   it.each([
     'x'.repeat(300),
-    longPeers[0] + '~', // Non-canonical padding must not grant a larger budget.
+    longPeers[0] + '~',
     longPeers[0].padEnd(2049, '~'),
   ])('invalid or oversized device key %# stays rejected by every cache entry point', async (deviceId) => {
     await expect(handleMirrorCacheGetMessages(cache, deviceId, 'sess-1')).rejects.toThrow(/INVALID_PARAMS/);
@@ -543,8 +518,6 @@ describe('标量 id 长度上界', () => {
     );
   });
 
-  // review(codex P1):数组与单条字节预算管不到标量字段,而 store 会对**完整字符串**做
-  // trim + 正则改写 + sha256(同步)—— 一次调用就能拖住 main。
   it('超长 deviceId / sessionId → INVALID_PARAMS,不碰 store', async () => {
     const long = 'x'.repeat(300);
     await expect(handleMirrorCacheGetMessages(cache, long, 'sess-1')).rejects.toThrow(
@@ -576,8 +549,6 @@ describe('清理失败登记重试', () => {
       handleMirrorCachePutMessages(cache, 'dev-1', 'sess-1', [], enqueue),
     ).resolves.toEqual({ ok: true });
 
-    // 第三、四个参数是待补自增的作废屏障 key 与待退役的墓碑 scope(见 MirrorCachePurgeError);
-    // 这些用例造的错误两者都没带,于是传空数组。
     expect(enqueue).toHaveBeenCalledWith('/data/owners/x/device-link-mirror-cache', stuck, [], []);
   });
 
@@ -592,8 +563,6 @@ describe('清理失败登记重试', () => {
       ok: true,
     });
 
-    // 第三、四个参数是待补自增的作废屏障 key 与待退役的墓碑 scope(见 MirrorCachePurgeError);
-    // 这些用例造的错误两者都没带,于是传空数组。
     expect(enqueue).toHaveBeenCalledWith('/data/owners/x/device-link-mirror-cache', stuck, [], []);
   });
 
@@ -735,8 +704,6 @@ describe('session list get / put', () => {
     expect(cache.writeSessionList).toHaveBeenCalledWith(devices, owner, 3);
   });
 
-  // Regression (fingerprint 072f4ca10574bfad): 500 real-sized sessions (~1.1 KB each, >512 KB total)
-  // previously exceeded MIRROR_CACHE_MAX_ITEM_BYTES as a single device item and dropped the whole device.
   it('500 条真实体量乱序会话总计超 512KB 时不整台丢弃，按活跃度收敛保留最新 100 条且不触发告警', async () => {
     const archived = Array.from({ length: 400 }, (_, i) => ({
       id: `archived-${i}`,
@@ -937,7 +904,6 @@ describe('session list get / put', () => {
     const stringifySpy = vi.spyOn(JSON, 'stringify');
     try {
       await handleMirrorCachePutSessionList(cache, escapedDevices);
-      // 8MB 扫描预算下每条 ~192KB 最多序列化 ~50 条，绝不会扫满 64×500=32,000 次。
       expect(stringifySpy.mock.calls.length).toBeLessThan(120);
       expect(loggerWarn.mock.calls.length).toBeGreaterThan(0);
       expect(loggerWarn.mock.calls.length).toBeLessThanOrEqual(4);
@@ -959,7 +925,6 @@ describe('session list get / put', () => {
       }));
 
       await handleMirrorCachePutSessionList(cache, asciiDevices);
-      // 8MB 扫描预算下每条 ~32KB 最多序列化 ~270 条，远低于 32,000 次，且输出严格 <= 4MB。
       expect(stringifySpy.mock.calls.length).toBeLessThan(350);
       expect(loggerWarn.mock.calls.length).toBeLessThanOrEqual(4);
       const passed = cache.writeSessionList.mock.calls[0]?.[0] as unknown[];
@@ -969,7 +934,6 @@ describe('session list get / put', () => {
       loggerWarn.mockClear();
       cache.writeSessionList.mockClear();
 
-      // 变体 C：64×500 条均超字符预算，结构预检拒绝同样消耗扫描预算并在达顶后早停，不序列化任何 session。
       const sharedOversized = 'x'.repeat(40_000);
       const oversizedSessions = Array.from({ length: 500 }, (_, i) => ({
         id: `ov-${i}`,
@@ -994,9 +958,6 @@ describe('session list get / put', () => {
     }
   });
 
-  // Regression (PR #14624 Greptile P1): pre-parse sanitization (createdBySession / orcaRemoteLead)
-  // and structurally rejected sessions must both consume the cumulative scan budget so shared-ref
-  // 64x500 payloads cannot amplify synchronous main-thread CPU work past the 8 MB scan cap.
   it('64×500 共享 createdBySession 清洗与 JSON 解析在解析前计入总预算（含结构拒绝分支，防 CPU 放大）', async () => {
     const maxName = 'a'.repeat(8 * 1024);
     const sharedCreatedBy = {
@@ -1060,7 +1021,6 @@ describe('session list get / put', () => {
     const parseSpy = vi.spyOn(JSON, 'parse');
     const stringifySpy = vi.spyOn(JSON, 'stringify');
     try {
-      // 1) Greptile exact PoC: 3×8KB createdBySession names + 40KB userId rejected by structural budget
       await handleMirrorCachePutSessionList(cache, rejectedComboDevices);
       const rejectedSanitizeCalls = arrayFromSpy.mock.calls.filter(
         ([arg]) => typeof arg === 'string' && arg.length === 8 * 1024,
@@ -1078,7 +1038,6 @@ describe('session list get / put', () => {
       loggerWarn.mockClear();
       cache.writeSessionList.mockClear();
 
-      // 2) Same 3×8KB createdBySession without oversized userId (passes structural check with ~300B JSON)
       await handleMirrorCachePutSessionList(cache, validComboDevices);
       const validSanitizeCalls = arrayFromSpy.mock.calls.filter(
         ([arg]) => typeof arg === 'string' && arg.length === 8 * 1024,
@@ -1095,7 +1054,6 @@ describe('session list get / put', () => {
       loggerWarn.mockClear();
       cache.writeSessionList.mockClear();
 
-      // 3) JSON-string orcaRemoteLead + createdBySession combined with structural rejection
       await handleMirrorCachePutSessionList(cache, jsonStringDevices);
       expect(parseSpy.mock.calls.length).toBeLessThan(800);
       expect(stringifySpy.mock.calls.length).toBeLessThanOrEqual(4);
@@ -1106,7 +1064,6 @@ describe('session list get / put', () => {
       loggerWarn.mockClear();
       cache.writeSessionList.mockClear();
 
-      // 4) Single-session isolation: one combo-rejected session does not wipe out sibling valid sessions
       await handleMirrorCachePutSessionList(cache, [
         {
           deviceId: 'dev-isolated',
@@ -1127,8 +1084,6 @@ describe('session list get / put', () => {
       loggerWarn.mockClear();
       cache.writeSessionList.mockClear();
 
-      // 5) Accepted structural pass with undefined-valued keys (preserved by structuredClone, omitted by JSON.stringify):
-      // structural node & key-char work must still be reserved against the 8 MB scan budget.
       const hollowLongKeys: Record<string, unknown> = {};
       const hollowShortKeys: Record<string, unknown> = {};
       for (let i = 0; i < 120; i += 1) {
@@ -1173,7 +1128,6 @@ describe('session list get / put', () => {
       loggerWarn.mockClear();
       cache.writeSessionList.mockClear();
 
-      // 6) Legitimate heavy input (8 devices × 500 realistic ~1.1 KB sessions) still completes with zero warnings
       const realisticDevices = Array.from({ length: 8 }, (_, d) => ({
         deviceId: `dev-real-${d}`,
         deviceName: `MacBook ${d}`,
@@ -1249,8 +1203,6 @@ describe('clear', () => {
     expect(cache.clearAll).not.toHaveBeenCalled();
   });
 
-  // review(codex P1):缺 deviceId 曾被当成「清整个 owner 缓存」的授权。renderer 没有任何
-  // 合法的无参调用方(登出是 main 内部直接调 clearAll),这个入口不该带那种破坏力。
   it('缺 deviceId / 空白 / 非字符串 → INVALID_PARAMS,且绝不触发整体清', async () => {
     for (const bad of [undefined, null, '', '   ', 42, {}]) {
       await expect(handleMirrorCacheClear(cache, bad)).rejects.toThrow(/INVALID_PARAMS/);
@@ -1259,8 +1211,6 @@ describe('clear', () => {
     expect(cache.clearDevice).not.toHaveBeenCalled();
   });
 
-  // review(codex P1):renderer 侧的清理是 fire-and-forget,没人重试 —— 文件删不掉时
-  // 必须由 main 登记到 purge 队列,否则被撤销对端的正文留到本账号生命周期结束。
   it('文件删不掉时把失败路径登记进重试队列,并照常返回 ok', async () => {
     const stuck = ['/data/owners/x/device-link-mirror-cache/messages/a.json'];
     cache.clearDevice.mockRejectedValueOnce(
@@ -1270,8 +1220,6 @@ describe('clear', () => {
 
     await expect(handleMirrorCacheClear(cache, 'dev-1', enqueue)).resolves.toEqual({ ok: true });
 
-    // 第三、四个参数是待补自增的作废屏障 key 与待退役的墓碑 scope(见 MirrorCachePurgeError);
-    // 这些用例造的错误两者都没带,于是传空数组。
     expect(enqueue).toHaveBeenCalledWith('/data/owners/x/device-link-mirror-cache', stuck, [], []);
   });
 

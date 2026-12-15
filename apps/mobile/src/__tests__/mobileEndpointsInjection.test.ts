@@ -90,7 +90,6 @@ describe('EAS endpoint injection', () => {
     mkdirSync(reclaimPath, { recursive: true });
     writeFileSync(
       `${reclaimPath}/owner.json`,
-      // Use the current PID to cover PID reuse / false-liveness detection.
       JSON.stringify({ pid: process.pid, token: 'stale-reclaim', createdAt: 0 }),
     );
 

@@ -91,7 +91,6 @@ export default {
     const copy = page
       .locator('[data-answer]')
       .getByRole('button', { name: await ui.t('chat.messageActionBar.copy'), exact: true });
-    // Let the existing hover-enter reset commit before testing the next copy feedback.
     await copy.hover();
     await page.evaluate(
       () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),

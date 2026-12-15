@@ -29,7 +29,6 @@ function sessionTarget(
   return { deviceId, assertCurrent };
 }
 
-/** Verify exactly the requested owner/session pair before handing it to native navigation. */
 export async function openPluginSession(
   ports: NavigationPorts,
   sessionId: string,
@@ -91,7 +90,6 @@ function remoteStatusError(error: unknown): Error {
   return new Error('REMOTE_UNAVAILABLE');
 }
 
-/** Read a single physical device. Missing/hidden ids have no entry; transport failures have no statuses. */
 export async function readPluginSessionStatuses(
   ports: StatusPorts, ids: string[], device: string | undefined, assertAuthorized: () => void,
 ): Promise<PluginSessionStatus[]> {

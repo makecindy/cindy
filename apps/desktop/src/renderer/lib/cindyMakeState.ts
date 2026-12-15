@@ -58,8 +58,6 @@ export const cindyMakeState = {
     const generation = getDataOwnerGeneration();
     await window.electronAPI.manageCindyMakeTask(sessionId, action);
     if (!isDataOwnerGenerationCurrent(generation)) return;
-    // Main only acknowledges success after cleanup and its completion marker.
-    // Apply that fact immediately; a delayed snapshot must not keep the task spinning.
     const tasks = Object.fromEntries(
       Object.entries(state.tasks ?? {}).filter(
         ([, report]) => report.task?.sessionId !== sessionId,
@@ -124,7 +122,6 @@ export const cindyMakeState = {
   },
 };
 
-/** Display activity only: native Make work must not synthesize Agent turn transitions. */
 export function useCindyMakeRunningSessionIds(): ReadonlySet<string> {
   const generation = getDataOwnerGeneration();
   const subscribe = useCallback(

@@ -39,7 +39,6 @@ const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const empty = (): State => ({ sources: {}, bindings: {}, outgoing: {} });
 
-/** Per-owner durable constraints. A reconnect cannot erase a prohibition or reuse another guest's binding. */
 export function createGroupFastPolicyStore(options: {
   filePath(): string; scopeKey(): string;
   clock?: { wall(): number; mono(): number };
@@ -47,10 +46,6 @@ export function createGroupFastPolicyStore(options: {
   const lifetime = 30 * 60_000;
   const wallNow = () => options.clock?.wall() ?? Date.now();
   const monoNow = () => options.clock?.mono() ?? performance.now();
-  // Wall time survives a restart; monotonic time prevents a clock rollback from
-  // extending trust in this process. Bind/read operations never renew a source.
-  // The singleton can load before account initialization. Bind each empty
-  // in-memory map to the current owner on its first use, not during import.
   let deadlineOwner: string | undefined;
   const deadlines = new Map<string, { confirmedAt: number; wall: number; mono: number; expired: boolean }>();
   let suppressionOwner: string | undefined;
@@ -82,9 +77,6 @@ export function createGroupFastPolicyStore(options: {
     deadline.expired ||= wallNow() >= deadline.wall || monoNow() >= deadline.mono;
     return !deadline.expired;
   };
-  // Keep resumable tasks' constraints without putting every task in one bounded
-  // settings file. Shards use the same atomic/owner-guarded writer as policies.
-  // Legacy bindings remain readable; no age-based eviction can restore Fast.
   const shards = new Map<string, OverrideSettingsFile<BindingShard>>();
   const bindingShard = (sessionId: string) => {
     const key = createHash('sha256').update(sessionId).digest('hex').slice(0, 2);
@@ -212,8 +204,6 @@ export function createGroupFastPolicyStore(options: {
         !value.unreadable &&
         !bindings.unreadable &&
         !suppression().get(sessionId)?.size &&
-        // M's own live permission is a ceiling, not evidence that O has
-        // confirmed this group task. A local default cannot fill a missing O.
         (!required || sources.some(source => !!value.sources[source] && value.sources[source].local !== true
           && (!prefix || source.startsWith(prefix)))) &&
         sources.every(
@@ -245,7 +235,6 @@ export function createGroupFastPolicyStore(options: {
       if (command.binding) {
         const peer = parseProviderSharePeer(origin);
         const device = command.binding.controllerDeviceId;
-        // A guest cannot choose another member's or the owner's task namespace.
         const controller = device
           ? peer?.role === 'guest'
             ? providerShareGuestPeer(peer.shareId, peer.memberId, device)
@@ -260,8 +249,6 @@ export function createGroupFastPolicyStore(options: {
             ? command.binding.sessionId
             : hostSessionIdFor(scope, command.binding.sessionId));
         boundTask = task;
-        // Persist the binding first. A missing/uncommitted source is denied by
-        // allows(), and an ACK is returned only after both writes are durable.
         const shard = bindingShard(task);
         try {
           assertCurrent();
@@ -297,7 +284,6 @@ export function createGroupFastPolicyStore(options: {
             ...(markLocal ? { local: true } : {}),
           };
         } else if (command.revision === previous.revision && !command.allowFast) {
-          // Equal revisions with conflicting values may only tighten, never loosen.
           next = { ...previous, allowFast: false, confirmedAt: receivedAt };
         } else if (command.revision === previous.revision) {
           next = { ...previous, confirmedAt: receivedAt };
@@ -345,9 +331,6 @@ export function createGroupFastPolicyStore(options: {
           entries.get(boundTask)?.delete(source);
           if (!entries.get(boundTask)?.size) entries.delete(boundTask);
         } else {
-          // Every binding entry shares this confirmation rule, including
-          // independent fast-policy/relay and delegated grants. A stale ACK
-          // cannot authorize Fast, even when its sender continues best-effort.
           suppressSource(boundTask, source);
         }
       }
@@ -370,9 +353,6 @@ export function createGroupFastPolicyStore(options: {
       writable(snapshot);
       const previous = snapshot.outgoing[group];
       const members = replaceMembers ? [...new Set(destinations)].sort() : undefined;
-      // Retrying an unacknowledged revision is a read, not a mutation. Avoid
-      // updateAtomic's forced cache invalidation and disk write in this case.
-      // Real changes still recompute from the latest snapshot under its lock.
       if (
         previous &&
         previous.allowFast === allowFast &&
@@ -437,8 +417,6 @@ export function createGroupFastPolicyStore(options: {
           return null;
         }
         const targets = { ...current.targets, [device]: revision };
-        // Retain an offline member until its release is confirmed. Once it has
-        // acknowledged the release, future group changes no longer concern it.
         if (remove) delete targets[device];
         return {
           outgoing: {
@@ -448,7 +426,6 @@ export function createGroupFastPolicyStore(options: {
         };
       });
     },
-    /** Only after permanent guest-history purge; never on ordinary close/idle. */
     async forgetSessions(sessionIds: readonly string[], assertCurrent: () => void): Promise<void> {
       assertCurrent();
       for (const id of sessionIds) { suppression().delete(id); requiredOrigins.delete(id); }

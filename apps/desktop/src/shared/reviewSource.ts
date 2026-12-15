@@ -8,7 +8,6 @@ export type ReviewSourceDescriptor =
   | { kind: 'last-turn' }
   | { kind: 'turn-set'; targetSessionId: string | null; changeSetIds: string[] };
 
-/** Entry-point positioning is independent from the selected review data source. */
 export interface ReviewJumpTarget {
   diffId: string | null;
   path: string | null;
@@ -106,7 +105,6 @@ export function parseReviewJumpTarget(value: unknown): ReviewJumpTarget | null {
   return { diffId, path, nonce };
 }
 
-/** Maps persisted pre-descriptor state without mutating the stored legacy payload. */
 export function migrateLegacyTurnTarget(value: unknown): MigratedLegacyTurnTarget | null {
   if (!value || typeof value !== 'object') return null;
   const obj = value as Record<string, unknown>;

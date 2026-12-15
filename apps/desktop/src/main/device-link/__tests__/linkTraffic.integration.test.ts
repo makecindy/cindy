@@ -1,9 +1,3 @@
-/**
- * 依据：按本机实际传输的字节比较两种连接，重启后保留、换账号隔离。
- * 覆盖缺口：纯计数器无法发现 WebSocket 压缩后字节数取错或旧连接结算到新账号。
- * 最小失败输入：同一份可压缩内容分别经两个 relay socket 传输，然后带着未关闭的 socket 换账号。
- * tier：integration；回环 WebSocket 和独立临时目录，完全绕开外部账号、代理与网络。
- */
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -45,7 +39,7 @@ it('counts encoded relay bytes once, pins late close bytes to their owner and re
     }
     session.owner = 'b';
     const other = currentLinkTraffic();
-    await flushLinkTraffic(); // Finish the sign-out checkpoint before the old socket's final bytes.
+    await flushLinkTraffic();
     const lateReply = once(clients[0], 'message');
     clients[0].send('late'.repeat(512));
     await lateReply;
@@ -54,7 +48,7 @@ it('counts encoded relay bytes once, pins late close bytes to their owner and re
       ws.close();
       await closed;
     }
-    await flushLinkTraffic(); // The quit hook only has the global entry point.
+    await flushLinkTraffic();
     const a = source.snapshot()!.lastDay, b = other.snapshot()!.lastDay;
     expect(a['device-link'].sent).toBeGreaterThan(Buffer.byteLength(body) + 2048);
     expect(a['agent-net'].sent).toBeGreaterThan(0);
@@ -82,8 +76,6 @@ it('counts encoded relay bytes once, pins late close bytes to their owner and re
   }
 });
 
-// Two isolated module instances share only the on-disk owner directory, as two desktop processes do.
-// A truncated hour used to stop all subsequent writes to that rotating slot.
 it('repairs a malformed hour and refreshes its committed bytes in a running standby instance', async () => {
   session.directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-link-traffic-'));
   session.owner = 'shared-owner';
@@ -101,7 +93,7 @@ it('repairs a malformed hour and refreshes its committed bytes in a running stan
     writer.record('agent-net', 32_768, 3);
     await writer.flush();
     clock.mockReturnValue(now + 60_001);
-    standby.snapshot(); // Schedules the bounded refresh without blocking the panel.
+    standby.snapshot();
     await standby.flush();
     expect(standby.snapshot()?.lastDay['agent-net']).toEqual({ sent: 32_768, received: 3 });
     standby.record('agent-net', 1, 0);

@@ -19,17 +19,9 @@ import { groupFastPolicyStore } from './fastPolicyStore.js';
 import { captureProviderManagementScope } from './managementScope.js';
 import { onProviderGroupChanged, readProviderGroup } from './store.js';
 
-/**
- * Reserve a conservative delivery allowance using the current client's 10s
- * first-write and 30s response budgets. Publishing also checks the actual
- * wall/monotonic elapsed time from the first encoding anchor; delayed timeout
- * callbacks cannot extend that allowance. Encoding may precede the socket write.
- * Late unpublished prepares are revoked best-effort and keep M's own expiry.
- */
 export const GROUP_CONTINUITY_DELIVERY_BUDGET_MS = 40_000;
 
 
-/** Wiring lives here; the routing client never imports the server-side handler/runtime. */
 export function createGroupContinuityRuntime(readRunning: () => Promise<ReadonlyMap<string, number> | null>) {
   const capture = (origin: string, controller: string, providerId?: string) => {
     const assertOwner = captureProviderManagementScope();
@@ -43,11 +35,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
         && (!providerId || permission === remoteProviderAccessEpoch(providerId));
     };
   };
-  /**
-   * Executor captures also bind the local control switch generation. This is
-   * intentionally separate from the O-side capture: C's own control switch
-   * governs who may control C, not C's outbound group routing.
-   */
   const captureExecutor = (origin: string, controller: string, providerId: string) => {
     const base = capture(origin, controller, providerId);
     const controlGeneration = remoteControlAccessGeneration();
@@ -66,7 +53,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
       assertOwner();
       const provider = providers.find(candidate => candidate.id === grant.providerId);
       const found = provider ? findCatalogModel(provider, grant.model, grant.agentKind) : null;
-      // 续用只发给同账号控制端(grant 不收受邀者)，与直接启动任务用同一条判断。
       if (!provider?.connected || provider.suspended || !isRemoteProviderInvocationAllowed(grant.providerId)
         || !found || !isModelSelectableForNewRoute(found, { userProvider: provider.source === 'user' })) {
         throw new Error('[ACCESS_REVOKED] The executor no longer offers this provider/model');
@@ -122,9 +108,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
   };
   const transientFailure = (error: unknown): boolean => {
     const code = errorCode(error);
-    // Dispatch reports an executor whose provider-group handler has not
-    // registered yet as [UNAVAILABLE]; this is the same temporary not-ready
-    // condition the pick path treats as retryable.
     return isTemporaryProviderMetadataFailure(error) || code === 'REMOTE_AGENT_UNAVAILABLE'
       || code === 'UNAVAILABLE'
       || (typeof (error as { message?: unknown })?.message === 'string'
@@ -144,15 +127,9 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
   onRemoteProviderAccessChanged(invalidateGroup);
   onRemoteControlAccessChanged(scope => {
     if (scope === 'all') {
-      // The switch is a permission boundary for every context retained by this
-      // executor. Retire them before the next request, even if the controller
-      // never receives the link-close.
       executor.invalidate(() => true);
       const self = getSelfDeviceId();
       if (!self) return;
-      // A local member's O-side prepared row is the same authorization this
-      // executor just retired. Remote members are not this machine's switch
-      // scope and will be resolved by their own link-close/permission change.
       for (const [key, row] of prepared) {
         if (row.target === self) prepared.delete(key);
       }
@@ -161,9 +138,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
     const deviceId = scope.deviceId;
     executor.invalidate(entry => entry.origin === deviceId || entry.grant.controller === deviceId);
     for (const [key, row] of prepared) {
-      // Only the revoked device's controller role ends its route. Revoking a
-      // device as a controller must not retire another controller's task on
-      // that same device as executor.
       if (row.grant.controller !== deviceId) continue;
       prepared.delete(key);
       revoke(row);
@@ -171,7 +145,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
   });
 
   const prepare: NonNullable<ProviderGroupRemoteHandlerDeps['prepareContinuity']> = async (controller, request, member: ProviderGroupMember) => {
-    // Never turn a third-party share/reshare or a cross-account guest into a same-account context.
     if (isScopedPeer(controller) || member.kind !== 'device' || !member.agentDeviceId || isScopedPeer(member.agentDeviceId)) return undefined;
     const group = request.providerId;
     const config = readProviderGroup(group);
@@ -184,10 +157,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
     const currentScope = capture(controller, member.agentDeviceId, group);
     const controlGeneration = member.agentDeviceId === getSelfDeviceId()
       ? remoteControlAccessGeneration() : undefined;
-    // A controller revocation observed by dispatch or the settings poll must
-    // fence an in-flight caps/prepare even when the explicit link-close epoch
-    // has not advanced yet; otherwise a late grant could outlive the revocation
-    // on M, which only knows its own permission list.
     const controllerAccess = deviceAccessGeneration(controller);
     const controllerAllowed = () => isControllerAccessAllowed(controller);
     const attemptGeneration = generation(group);
@@ -199,9 +168,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
     const key = JSON.stringify([owner, controller, group, member.agentDeviceId, member.providerId, request.agentKind, request.model]);
     for (const [key, row] of prepared) {
       if (Date.now() >= row.wall || performance.now() >= row.mono) { prepared.delete(key); continue; }
-      // Another instance can change the shared group file without notifying this
-      // process. Dropping a still-open row here would lose the only id we could
-      // revoke; M would keep admitting it until its own deadline.
       if (!row.current()) { prepared.delete(key); revoke(row); }
     }
     let row = prepared.get(key);
@@ -213,12 +179,9 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
         current: captureProviderMetadataContinuityScope(member.agentDeviceId!) });
     };
     let verified = false;
-    // Age alone does not end a healthy ACK; verify every still-valid row.
     if (row && !row.missing) {
       const self = getSelfDeviceId();
       if (!self) {
-        // No local device identity: preserve the acknowledged row; a restart
-        // cannot be distinguished without contacting M.
         verified = true;
       } else {
         let reply: Awaited<ReturnType<typeof remoteBackgroundInvoke>> | undefined;
@@ -237,8 +200,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
             action: 'continuity-inspect', id: row.grant.id, ownerDeviceId: self,
             sessionId: 'continuity-verify',
           }], { preSend: () => { if (!current()) throw new Error('Group routing context changed'); } }).then(result => {
-            // Missing is authoritative even after the soft timeout returned an
-            // older ACK. Keep its deadlines for retry, but never deliver it again.
             if (result.ok && missingContext(result.result) && current() && prepared.get(key) === checked) {
               checked.missing = true;
             }
@@ -248,8 +209,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
             if (isProviderAccessDeniedError(error)) retireChecked();
             throw error;
           });
-          // A failed verification must not delay the normal offline fallback by
-          // the full remote RPC timeout. Keep the acknowledged row on timeout.
           void request.catch(() => undefined);
           reply = await Promise.race([request, new Promise<undefined>(resolve => {
             timer = setTimeout(() => resolve(undefined), 2_000);
@@ -275,7 +234,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
               checked.mono = Math.min(checked.mono, verifyMono + ack.remainingMs);
               verified = true;
             } else {
-              // Only the issuer's missing-context response permits re-authorization.
               if (!missingContext(reply.result)) {
                 retireChecked(); return undefined;
               }
@@ -284,10 +242,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
         }
       }
     }
-    // M keeps continuity grants in memory. A still-fresh O row can therefore
-    // outlive a restarted M, so a reused row must be re-ACKed by M before it is
-    // handed to C. A missing row only caps the replacement's wall/mono budget;
-    // it cannot be an offline fallback while replacement has no M ACK.
     if (!verified) {
       let pending = preparing.get(key);
       if (!pending) {
@@ -333,8 +287,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
             return { refused: true };
           }
           if (!parsedCaps.agents.some(agent => agent.kind === request.agentKind && agent.available)) return { transient: true };
-          // Do not send an authorization from a flight that was superseded while
-          // its capability probe was in flight.
           if (!owns()) return { transient: true };
           const remainingWindowMs = () => Math.min(
             requestedWall + GROUP_CONTINUITY_MS - Date.now(),
@@ -351,13 +303,7 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
             fastPolicyRequired: supportsSubscriptionFastPolicy(getActiveCatalog().providers.find(row => row.id === group)) };
           const grant = { ...grantFields,
             remainingMs: initialRemainingMs - GROUP_CONTINUITY_DELIVERY_BUDGET_MS,
-            // Freeze the first conservative encoding anchor. A caller's preSend
-            // can also run after the response and must not move that anchor.
             toJSON(): GroupContinuityGrant {
-              // The SDK encodes the same logical request more than once (cache key,
-              // reservation measurement and reliable replays). Freeze the first
-              // conservative payload so those re-encodes cannot move the anchor or
-              // change the remaining value sent to M.
               if (frozenGrant) return frozenGrant;
               const remaining = remainingWindowMs() - GROUP_CONTINUITY_DELIVERY_BUDGET_MS;
               if (remaining <= 0) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Group continuity window expired before send');
@@ -376,7 +322,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
             result = await remoteBackgroundInvoke(member.agentDeviceId!, PROVIDER_GROUP_REMOTE_CHANNEL,
               [{ action: 'continuity-prepare', grant }], { preSend: () => {
                 if (!current()) throw new Error('Group routing context changed');
-                // Check after admission/open/retry waits; serialization records the final anchor.
                 if (remainingWindowMs() - GROUP_CONTINUITY_DELIVERY_BUDGET_MS <= 0) {
                   throw new Error('[REMOTE_AGENT_UNAVAILABLE] Group continuity window expired before send');
                 }
@@ -397,8 +342,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
           }
           const ack = parseGroupContinuityAck(result.result, grant.id);
           const ackRemainingMs = ack?.remainingMs ?? 0;
-          // Anchor the ack remaining at the final send, not at ack receipt: the return
-          // trip must not lengthen O's prepared deadline beyond M's installed deadline.
           const created: Prepared = { owner, target: member.agentDeviceId!, grant, fingerprint,
             wall: Math.min(previous?.wall ?? requestedWall + GROUP_CONTINUITY_MS, sent.wall + ackRemainingMs),
             mono: Math.min(previous?.mono ?? requestedMono + GROUP_CONTINUITY_MS, sent.mono + ackRemainingMs), current };
@@ -406,15 +349,10 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
             revoke(created);
             return { transient: true };
           }
-          // A superseded attempt must not overwrite a context prepared by a newer
-          // flight, even if the old command eventually returns success.
           if (!owns()) { revoke(created); return { transient: true }; }
           const latest = prepared.get(key);
           if (latest && latest !== previous) { revoke(created); return { transient: true }; }
           prepared.set(key, created);
-          // The replacement is the only route C may keep. Retiring the old id
-          // also covers a previous pick already held by C; failure is bounded by
-          // that old row's original deadline.
           if (previous && previous.grant.id !== created.grant.id) revoke(previous);
           return { row: created };
         })();
@@ -424,7 +362,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
         const cleanup = () => { if (preparing.get(key) === flight) preparing.delete(key); };
         void createdFlight.then(cleanup, cleanup);
       }
-      // Optional preparation must not add a full RPC timeout to normal task startup.
       let timer: ReturnType<typeof setTimeout> | undefined;
       let timedOut = false;
       let outcome: PrepareAttempt | undefined;
@@ -433,9 +370,6 @@ export function createGroupContinuityRuntime(readRunning: () => Promise<Readonly
           timer = setTimeout(() => { timedOut = true; resolve(undefined); }, 2_000);
         })]);
       } finally { if (timer) clearTimeout(timer); }
-      // A timed-out probe must not be joined forever. A later pick starts a
-      // fresh attempt; a late success from the superseded flight is discarded
-      // and revoked, while its current/config checks still fence that work.
       if (timedOut && preparing.get(key) === pending) preparing.delete(key);
       if (outcome?.row) row = outcome.row;
       else if (!outcome || outcome.transient) row = prepared.get(key);

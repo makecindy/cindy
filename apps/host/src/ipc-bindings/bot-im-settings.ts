@@ -1,16 +1,3 @@
-/**
- * Host handlers for the `bot-im-settings` family:
- * - `local-db:bots:model-chain-settings-{get,set,reset}`
- * - `local-db:bots:read-state:{get,update}`
- * - `maker:im-default-settings:{get,set,reset}`
- *
- * These are the same owner-scoped files the desktop main process uses, reached through the
- * zero-Electron cores (`bot-model-chain-settingsCore`, `botReadStateStoreCore`,
- * `defaultSettingsStoreCore`, `defaultSettingsProjectionCore`). The Host owns the read positions
- * of a window connected in client mode, so a write there must be fenced like any other Host write:
- * profile hold, account boundaries and client disconnects are rechecked immediately before the
- * file is touched, and a write is never replayed by the proxy (registry access: `write`).
- */
 import path from 'node:path';
 
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
@@ -46,7 +33,6 @@ import {
 } from '../../../desktop/src/shared/imDefaultSettings.js';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 
-/** Owner stamp shape used by the route and by every push that must name its account. */
 export interface BotImOwnerStamp {
   readonly dataOwnerId: string | null;
   readonly ownerGeneration: number;
@@ -129,42 +115,26 @@ export const BOT_IM_SETTINGS_RESULT_FIELDS = {
 } as const satisfies HostIpcResultFields;
 
 export interface BotImSettingsDeps {
-  /** The Host's single bot model chain store (created in main.ts). */
   readonly getBotModelChain: () => ReturnType<typeof createBotModelChainStore>;
-  /** Catalog snapshot and capability probe for the IM defaults projection. */
   readonly getImProjectionPorts: () => Promise<ImDefaultProjectionPorts>;
-  /** Blocking legacy-route backfill before an IM default route change is saved. */
   readonly prepareImDefaultSettingsChange: (
     channel: ImDefaultSettingsChannel | undefined,
     options?: { assertWrite?: () => void },
   ) => Promise<PreparedImDefaultSettingsChange | null>;
   readonly isOwnerCurrent: (owner: BotImOwnerStamp) => boolean;
   readonly isOwnerBoundaryPending: () => boolean;
-  /** Profile-writability guard (holds the profile for a desktop handover). */
   readonly assertWritable: () => void;
-  /**
-   * The hold generation at the moment a write started. A write that waited for a lock or a
-   * backfill across a whole hold cycle (release -> desktop write -> hold again) must refuse:
-   * it was admitted for the profile as it was, not as the desktop left it.
-   */
   readonly profileHoldGeneration: () => number;
-  /** Host-authoritative stamp captured before a read-state write, reused for its push. */
   readonly capturePushStamp: () => BotImOwnerStamp | undefined;
   readonly broadcastBotReadStateChanged: (payload: BotReadStateWire, ownerStamp: BotImOwnerStamp | undefined) => void;
 }
 
-/** Thrown inside the store guards when the account moved while a write was queued. */
 class OwnerMovedDuringWrite extends Error {}
 
 function ownerStillCurrent(ctx: HostIpcHandlerContext, deps: BotImSettingsDeps): boolean {
   return !deps.isOwnerBoundaryPending() && deps.isOwnerCurrent(ctx.owner);
 }
 
-/**
- * Refuse before touching the profile. A hold/abort is a typed refusal the client can show; an
- * account move returns `undefined` so the route's egress check answers `owner_scope_changed`,
- * which makes the desktop proxy refresh the owner instead of reporting an internal failure.
- */
 function assertWritableHere(
   ctx: HostIpcHandlerContext,
   deps: BotImSettingsDeps,
@@ -181,11 +151,6 @@ function assertWritableHere(
   deps.assertWritable();
 }
 
-/**
- * The same admission for the backfill's own SQL writes. It runs after every await of the
- * backfill and right before each UPDATE, so a hold that starts while the settings save waits
- * cannot leave a follow record behind a refused save.
- */
 function prepareWriteGuard(
   ctx: HostIpcHandlerContext,
   deps: BotImSettingsDeps,
@@ -203,8 +168,6 @@ async function guarded<T>(
     return await run();
   } catch (error) {
     if (error instanceof OwnerMovedDuringWrite) return undefined;
-    // The override store also refuses a write whose scope key moved while it queued for the
-    // file lock; report it the same way instead of letting it become an internal error.
     if (!ownerStillCurrent(ctx, deps) && error instanceof Error) return undefined;
     throw error;
   }
@@ -219,12 +182,6 @@ function modelChainWire(state: {
 
 type PreparePorts = Parameters<typeof prepareImDefaultSettingsChangeWith>[0];
 
-/**
- * Bind the shared blocking backfill to this Host process. The Host wires its personal channels
- * (Telegram, Feishu, Discord) into the same shared orchestrator registry, so the live adapter config
- * is what migrates old tasks; the shared core owns the owner-epoch capture and the failure that
- * must abort the save.
- */
 export function createHostImDefaultSettingsPrepare(deps: {
   readOrchestratorConfig: PreparePorts['readOrchestratorConfig'];
   getDbClient: PreparePorts['getDbClient'];
@@ -243,7 +200,6 @@ export function createHostImDefaultSettingsPrepare(deps: {
   }, channel);
 }
 
-/** Registry family `bot-im-settings`. */
 export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string, HostIpcBinding> {
   const imStore = createHostOwnerImDefaultSettingsStore({
     userDataDir: getUserDataDir,
@@ -262,15 +218,9 @@ export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string
     return { ownerId, ...readBotReadStateSnapshotAt(dir) };
   };
 
-  /** The wire allows null for "global"; normalize it once, exactly as the desktop parser does. */
   const channelArg = (raw: unknown): ImDefaultSettingsChannel | undefined =>
     (raw ?? undefined) as ImDefaultSettingsChannel | undefined;
 
-  /**
-   * Route-change test from one fresh disk snapshot: both sides of the comparison come from the
-   * same read, so a concurrent channel edit cannot make a permission-only save look like a
-   * route change (and trigger the blocking backfill against an unrelated table).
-   */
   const routeChangedByPatch = (
     patch: Parameters<typeof imStore.previewImDefaultSettingsChange>[0],
     channel: ImDefaultSettingsChannel | undefined,
@@ -294,11 +244,6 @@ export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string
     };
   };
 
-  /**
-   * The backfill runs before the save and may span several awaits. A failed backfill must block
-   * the save (old tasks would lose their follow record); an account that moved underneath it is
-   * reported as an owner change so the window refreshes and retries under the new account.
-   */
   const prepareBeforeSave = async (
     ctx: HostIpcHandlerContext,
     channel: ImDefaultSettingsChannel | undefined,
@@ -312,8 +257,6 @@ export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string
       if (!ownerStillCurrent(ctx, deps)) return false;
       if (ctx.signal.aborted) throw new Error('request aborted');
       if (error instanceof OwnerMovedDuringWrite) return false;
-      // A guard refusal (desktop hold, crossed hold cycle) keeps its typed reply; only an
-      // untyped backfill failure becomes the save refusal the window already shows.
       if (isIpcError(error)) throw error;
       throwIpcError(
         'INTERNAL',
@@ -330,8 +273,6 @@ export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string
       const holdGeneration = deps.profileHoldGeneration();
       const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
       return guarded(ctx, deps, async () => {
-        // The desktop normalizes the submitted routes; an edit that leaves no usable route is
-        // rejected as invalid input rather than surfacing a store exception as INTERNAL.
         if (normalizeBotModelChain(body.modelChain).length === 0) {
           throwIpcError('INVALID_PARAMS', 'partner model chain must contain at least one usable route');
         }
@@ -358,8 +299,6 @@ export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string
     'local-db:bots:read-state:update': async ([raw], ctx) => {
       const holdGeneration = deps.profileHoldGeneration();
       const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-      // A window that has not caught up with the account switch reads the current ledger and
-      // writes nothing, exactly as the embedded handler does.
       const before = readStateSnapshot(ctx);
       if (typeof body.ownerId !== 'string' || !before.ownerId || body.ownerId !== before.ownerId) return before;
       try {
@@ -369,12 +308,8 @@ export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string
         throw error;
       }
       const stamp = deps.capturePushStamp();
-      // A damaged or unreadable ledger makes this throw before any write; the caller then keeps
-      // the original file and no window is woken.
       const changed = applyBotReadStateUpdateAt(readStateDir(), body);
       const next = readStateSnapshot(ctx);
-      // A repeat mark, an existing seed or an empty prune changes nothing; windows already
-      // re-read on mount, so only a real change may wake every window.
       if (changed.length > 0 && ownerStillCurrent(ctx, deps)) deps.broadcastBotReadStateChanged(next, stamp);
       return next;
     },
@@ -387,8 +322,6 @@ export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string
       return guarded(ctx, deps, async () => {
         const channel = channelArg(rawChannel);
         const patch = parseImDefaultSettingsPatch(raw);
-        // Only an actual route change needs the blocking backfill (PR #5155 P2): a permission-only
-        // save must not be held hostage by an unrelated provider-catalog failure.
         const routeDefaultChanged = routeChangedByPatch(patch, channel);
         let prepared: PreparedImDefaultSettingsChange | null = null;
         if (routeDefaultChanged) {
@@ -397,11 +330,7 @@ export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string
           prepared = result;
         }
         assertWritableHere(ctx, deps, holdGeneration);
-        // The backfill crossed awaits; the account and the exact database it wrote through must
-        // still be the ones this save commits against, right now and inside the file lock.
         prepared?.assertStillCurrent();
-        // The lock re-reads the on-disk document and merges this patch into the current channel:
-        // a desktop write during the backfill (Slack, say) survives a queued Discord save.
         await imStore.writeImDefaultSettingsPatchAtomic(patch, channel, {
           assertWritable: () => { assertWritableHere(ctx, deps, holdGeneration); prepared?.assertStillCurrent(); },
         });

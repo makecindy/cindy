@@ -50,12 +50,13 @@ let epoch: number;
 function Harness({
   addAccount = false,
   credentialStoreUnavailable = false,
+  recoveringSession = false,
   hostUnavailableReason,
   initialState = null,
 }: {
   addAccount?: boolean;
   credentialStoreUnavailable?: boolean;
-  /** Left undefined as before this field existed: the context of a desktop that does not serve a Host. */
+  recoveringSession?: boolean;
   hostUnavailableReason?: HostStartFailureReason | null;
   initialState?: DesktopLoginState | null;
 }) {
@@ -64,6 +65,7 @@ function Harness({
   auth.value = {
     loginState,
     credentialStoreUnavailable,
+    recoveringSession,
     ...(hostUnavailableReason !== undefined
       ? { hostUnavailableReason }
       : {}),
@@ -95,7 +97,6 @@ beforeEach(async () => {
   }).getProviders();
   identifierState = reduceAuthFlow(null, { type: 'providers-loaded', providers });
 
-  // Model main's epoch contract: beginAddAccount invalidates any earlier provider load.
   auth.loadLoginState.mockImplementation(async () => {
     const loadEpoch = epoch;
     await Promise.resolve();
@@ -162,7 +163,6 @@ describe('login initialization ownership', () => {
         publishState(state);
         return { success: false, code: state.code, state };
       });
-      // Navigation remains local even though no provider config was loaded.
       auth.dispatchLoginAction.mockImplementation(async (action) => {
         if (action.type !== 'back') throw new Error('back must not retry');
         const state = { step: 'entry' } as const;
@@ -270,16 +270,83 @@ describe('login initialization ownership', () => {
     );
     expect(auth.loadLoginState).not.toHaveBeenCalled();
   });
+
+  it('holds the recovering screen without auto-loading providers until recovery ends or user switches to manual sign-in', async () => {
+    const { rerender } = render(<Harness recoveringSession />);
+
+    expect(screen.getByTestId('login-panel-recovering')).toBeTruthy();
+    expect(auth.loadLoginState).not.toHaveBeenCalled();
+
+    rerender(<Harness recoveringSession={false} />);
+    await screen.findByTestId('login-panel-identifier');
+    expect(auth.loadLoginState).toHaveBeenCalledOnce();
+  });
+
+  it('switches from recovering screen to ordinary sign-in when user chooses Sign in another way', async () => {
+    auth.dispatchLoginAction.mockImplementationOnce(async () => ({
+      success: true,
+      state: { step: 'entry' },
+    }));
+    const { rerender } = render(<Harness recoveringSession />);
+
+    expect(screen.getByTestId('login-panel-recovering')).toBeTruthy();
+    expect(auth.loadLoginState).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('login-recovering-manual'));
+    await waitFor(() =>
+      expect(auth.dispatchLoginAction).toHaveBeenCalledWith({ type: 'back' }),
+    );
+    await waitFor(() => expect(auth.loadLoginState).toHaveBeenCalledOnce());
+
+    rerender(<Harness recoveringSession={false} />);
+    await screen.findByTestId('login-panel-identifier');
+  });
+
+  it('allows switching to another account while a recovery retry is pending and ignores its late failure', async () => {
+    let settleRetry!: (result: DesktopLoginActionResult) => void;
+    auth.dispatchLoginAction.mockImplementation(async (action) => {
+      if (action.type === 'reset') {
+        return new Promise<DesktopLoginActionResult>((resolve) => {
+          settleRetry = resolve;
+        });
+      }
+      if (action.type === 'back') {
+        return { success: true, state: { step: 'entry' } };
+      }
+      return { success: true, state: identifierState };
+    });
+
+    const { rerender } = render(<Harness recoveringSession />);
+    fireEvent.click(screen.getByTestId('login-recovering-retry'));
+    await waitFor(() =>
+      expect(auth.dispatchLoginAction).toHaveBeenCalledWith({ type: 'reset' }),
+    );
+    expect((screen.getByTestId('login-recovering-retry') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('login-recovering-manual') as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(screen.getByTestId('login-recovering-manual'));
+    await waitFor(() =>
+      expect(auth.dispatchLoginAction).toHaveBeenCalledWith({ type: 'back' }),
+    );
+    await waitFor(() => expect(auth.loadLoginState).toHaveBeenCalledOnce());
+
+    rerender(<Harness recoveringSession={false} />);
+    await screen.findByTestId('login-panel-identifier');
+
+    await act(async () => {
+      settleRetry({
+        success: false,
+        code: 'AUTH_SERVICE_UNAVAILABLE',
+        state: { step: 'error', code: 'AUTH_SERVICE_UNAVAILABLE', recoverTo: 'identifier' },
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('login-panel-identifier')).toBeTruthy();
+    expect(screen.queryByTestId('login-error-text')).toBeNull();
+  });
 });
 
-/*
- * Test value (unit, real LoginPage + useLogin): client mode, the Host serving this window did not start
- * (release table 甲, 2026-11-17). Before this, the window showed the ordinary sign-in form, whose sign-in
- * and Skip Sign-In run in the window itself: the testing-period limit's "do not" path (a local session,
- * saved accounts and owner beside a Host that stays down). Minimal input: a context with or without the
- * Host's reason. Rule: the reason shows the shared error panel and no form or Skip Sign-In; without it
- * (every desktop that does not serve a Host) nothing changes.
- */
 describe('login while the Host serving this window did not start', () => {
   it('keeps the sign-in form and Skip Sign-In when the context has no Host reason', async () => {
     render(<Harness />);
@@ -303,7 +370,6 @@ describe('login while the Host serving this window did not start', () => {
     expect(screen.queryByTestId('login-local-mode')).toBeNull();
     expect(screen.queryByTestId('login-skip-entry')).toBeNull();
 
-    // Desktop holds the profile: Host refuses sign-in until the other desktop quits.
     expect(within(panel).queryAllByRole('button')).toEqual([]);
     expect(auth.dispatchLoginAction).not.toHaveBeenCalled();
     expect(auth.enterLocalMode).not.toHaveBeenCalled();
@@ -324,7 +390,6 @@ describe('login while the Host serving this window did not start', () => {
       expect(screen.queryByTestId('login-local-mode')).toBeNull();
       expect(screen.queryByTestId('login-skip-entry')).toBeNull();
 
-      // Clicking Sign In enters the delegated Host login flow while keeping Skip Sign-In hidden.
       const signInBtn = within(panel).getByTestId('login-host-recovery-sign-in');
       fireEvent.click(signInBtn);
       await screen.findByTestId('login-panel-identifier');

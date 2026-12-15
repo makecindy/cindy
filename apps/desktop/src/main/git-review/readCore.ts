@@ -1,32 +1,28 @@
-/**
- * Electron-free read operations and payload parsers for git-review.
- *
- * Shared between Desktop `git-review/ipc.ts` and the Node Host `git-review:remote-op`
- * handler so Host never loads `electron`, `ipcMain`, or `shell`.
- */
+import { promises as fs } from 'node:fs';
 
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { isSafeBranchBaseRef, readBranchDiff, readBranchFileDiff } from './branchReader.js';
 import { listBranchCommits, readCommitDiff, readCommitFileDiff } from './commitReader.js';
-import { readCappedFileDiff, readDiffs } from './diffReader.js';
+import { readCappedFileDiff } from './diffReader.js';
+import { RepoContainedPathError, resolveRepoContainedRealPath } from './fsPathGuard.js';
 import { isSafeGitObjectOid, isSafeGitPath, normalizeGitDiffIndexOid } from './gitPath.js';
 import { readImagePreview } from './imageReader.js';
 import { readMarkdownPreview } from './markdownReader.js';
-import { resolveReviewScope } from './scopeResolver.js';
-import { createSshPreviewReaderDeps } from './sshReviewBackend.js';
-import { readSvnStatus, readSvnDiffs, readSvnFileDiff } from './svnReader.js';
-import { readStatus } from './statusReader.js';
+import type { SshPreviewReaderDeps } from './sshReviewBackendCore.js';
+import { readFileStatus } from './statusReader.js';
+import { readSvnFileDiff } from './svnReader.js';
 import type {
   FileDiff,
   GitReviewDeps,
-  ReviewBranchDiffData,
   ReviewCommitDiffData,
   ReviewCommitListData,
+  ReviewBranchDiffData,
   ReviewData,
   ReviewDiffReadOptions,
   ReviewDirtySummary,
   ReviewFileDiffData,
   ReviewFileDiffRequest,
+  ReviewFileTarget,
   ReviewImagePreviewData,
   ReviewImagePreviewRequest,
   ReviewMarkdownPreviewData,
@@ -35,11 +31,13 @@ import type {
   ReviewStatus,
 } from './types.js';
 
-export function buildDirtySummary(
-  sessionId: string,
-  scope: ReviewScope,
-  status: ReviewStatus | null,
-): ReviewDirtySummary {
+export type ReviewScopeDeps = Pick<GitReviewDeps, 'resolveScope'>;
+
+export interface ReviewPreviewDeps extends ReviewScopeDeps {
+  createRemotePreviewDeps: (scope: ReviewScope) => SshPreviewReaderDeps;
+}
+
+export function buildDirtySummary(sessionId: string, scope: ReviewScope, status: ReviewStatus | null): ReviewDirtySummary {
   if (!status) {
     return {
       sessionId,
@@ -66,46 +64,11 @@ export function buildDirtySummary(
   };
 }
 
-export const defaultGitReviewDeps: GitReviewDeps = {
-  resolveScope: resolveReviewScope,
-  readStatus,
-  readDiffs,
-};
-
-// Only panel reads opt into SVN. Git writes and Reviewer evidence keep their
-// original Git-only resolver, even if an older controller requests a write.
-export const panelReadDeps: GitReviewDeps = {
-  resolveScope: (id) => resolveReviewScope(id, undefined, 'git-and-svn'),
-  readStatus: (scope) => (scope.vcs === 'svn' ? readSvnStatus(scope) : readStatus(scope)),
-  readDiffs: (scope, status, options) =>
-    scope.vcs === 'svn' ? readSvnDiffs(scope, status, options) : readDiffs(scope, status, options),
-};
-
-function isGitReviewDeps(value: unknown): value is GitReviewDeps {
-  return (
-    Boolean(value) &&
-    typeof value === 'object' &&
-    typeof (value as GitReviewDeps).resolveScope === 'function' &&
-    typeof (value as GitReviewDeps).readStatus === 'function' &&
-    typeof (value as GitReviewDeps).readDiffs === 'function'
-  );
-}
-
-function isResolveScopeDeps(value: unknown): value is Pick<GitReviewDeps, 'resolveScope'> {
-  return (
-    Boolean(value) &&
-    typeof value === 'object' &&
-    typeof (value as Pick<GitReviewDeps, 'resolveScope'>).resolveScope === 'function'
-  );
-}
-
 export async function readReviewData(
   sessionId: string,
-  optionsOrDeps: ReviewDiffReadOptions | GitReviewDeps = {},
-  maybeDeps?: GitReviewDeps,
+  options: ReviewDiffReadOptions,
+  deps: GitReviewDeps,
 ): Promise<ReviewData> {
-  const deps = isGitReviewDeps(optionsOrDeps) ? optionsOrDeps : maybeDeps ?? defaultGitReviewDeps;
-  const options = isGitReviewDeps(optionsOrDeps) ? {} : optionsOrDeps;
   const scope = await deps.resolveScope(sessionId);
   if (scope.disabledReason || !scope.repoRoot) {
     return {
@@ -127,7 +90,7 @@ export async function readReviewData(
 
 export async function readReviewSummary(
   sessionId: string,
-  deps: Pick<GitReviewDeps, 'resolveScope' | 'readStatus'> = panelReadDeps,
+  deps: Pick<GitReviewDeps, 'resolveScope' | 'readStatus'>,
 ): Promise<ReviewDirtySummary> {
   const scope = await deps.resolveScope(sessionId);
   if (scope.disabledReason || !scope.repoRoot) return buildDirtySummary(sessionId, scope, null);
@@ -138,9 +101,7 @@ export async function readReviewSummary(
 export async function readReviewCommits(
   sessionId: string,
   baseRef: string | null,
-  deps: Pick<GitReviewDeps, 'resolveScope'> = {
-    resolveScope: resolveReviewScope,
-  },
+  deps: ReviewScopeDeps,
 ): Promise<ReviewCommitListData> {
   const scope = await deps.resolveScope(sessionId);
   return listBranchCommits(scope, baseRef);
@@ -149,13 +110,9 @@ export async function readReviewCommits(
 export async function readReviewCommitDiff(
   sessionId: string,
   oid: string,
-  optionsOrDeps: ReviewDiffReadOptions | Pick<GitReviewDeps, 'resolveScope'> = {},
-  maybeDeps?: Pick<GitReviewDeps, 'resolveScope'>,
+  options: ReviewDiffReadOptions,
+  deps: ReviewScopeDeps,
 ): Promise<ReviewCommitDiffData> {
-  const deps = isResolveScopeDeps(optionsOrDeps)
-    ? optionsOrDeps
-    : maybeDeps ?? { resolveScope: resolveReviewScope };
-  const options = isResolveScopeDeps(optionsOrDeps) ? {} : optionsOrDeps;
   const scope = await deps.resolveScope(sessionId);
   if (scope.disabledReason || !scope.repoRoot) return { scope, commitOid: oid, diffs: [], capped: null };
   const { commitOid, diffs, capped } = await readCommitDiff(scope, oid, options);
@@ -165,13 +122,9 @@ export async function readReviewCommitDiff(
 export async function readReviewBranchDiff(
   sessionId: string,
   baseRef: string | null,
-  optionsOrDeps: ReviewDiffReadOptions | Pick<GitReviewDeps, 'resolveScope'> = {},
-  maybeDeps?: Pick<GitReviewDeps, 'resolveScope'>,
+  options: ReviewDiffReadOptions,
+  deps: ReviewScopeDeps,
 ): Promise<ReviewBranchDiffData> {
-  const deps = isResolveScopeDeps(optionsOrDeps)
-    ? optionsOrDeps
-    : maybeDeps ?? { resolveScope: resolveReviewScope };
-  const options = isResolveScopeDeps(optionsOrDeps) ? {} : optionsOrDeps;
   const scope = await deps.resolveScope(sessionId);
   if (scope.disabledReason || !scope.repoRoot) {
     return {
@@ -192,74 +145,85 @@ export async function readReviewBranchDiff(
 export async function readReviewFileDiff(
   sessionId: string,
   request: ReviewFileDiffRequest,
-  deps: GitReviewDeps = panelReadDeps,
+  deps: Pick<GitReviewDeps, 'resolveScope' | 'readStatus'>,
 ): Promise<ReviewFileDiffData> {
   const scope = await deps.resolveScope(sessionId);
   if (scope.disabledReason || !scope.repoRoot) return { scope, diff: null };
   if (scope.vcs === 'svn') {
     if (request.source !== 'unstaged') return { scope, diff: null };
     const status = await deps.readStatus(scope);
-    const file = status.files.find((item) => item.path === request.path);
+    const file = status.files.find(item => item.path === request.path);
     return { scope, diff: file ? await readSvnFileDiff(scope, file, request) : null };
   }
   if (request.source === 'staged' || request.source === 'unstaged') {
-    const status = await deps.readStatus(scope);
-    const diff = await readCappedFileDiff(
-      status.scope,
-      status,
-      request.source,
-      {
-        path: request.path,
-        oldPath: request.oldPath ?? null,
-      },
-      request,
-    );
+    const target = {
+      path: request.path,
+      oldPath: request.oldPath ?? null,
+    };
+    const status = await readFileStatus(scope, target);
+    const diff = await readCappedFileDiff(status.scope, status, request.source, target, request);
     return { scope: status.scope, diff };
   }
   if (request.source === 'commit') {
     if (!request.commitOid) throwIpcError('INVALID_PARAMS', 'commitOid is required for commit file diff');
-    const { diff } = await readCommitFileDiff(
-      scope,
-      request.commitOid,
-      {
-        path: request.path,
-        oldPath: request.oldPath ?? null,
-      },
-      request,
-    );
+    const { diff } = await readCommitFileDiff(scope, request.commitOid, {
+      path: request.path,
+      oldPath: request.oldPath ?? null,
+    }, request);
     return { scope, diff };
   }
   if (request.source === 'branch') {
-    const diff = await readBranchFileDiff(
-      scope,
-      request.branchBaseRef ?? null,
-      {
-        path: request.path,
-        oldPath: request.oldPath ?? null,
-      },
-      request,
-    );
+    const diff = await readBranchFileDiff(scope, request.branchBaseRef ?? null, {
+      path: request.path,
+      oldPath: request.oldPath ?? null,
+    }, request);
     return { scope, diff };
   }
   throwIpcError('INVALID_PARAMS', 'source must be staged, unstaged, commit, or branch');
 }
 
+export async function resolveReviewOpenTarget(
+  sessionId: string,
+  gitPath: string,
+  deps: ReviewScopeDeps,
+): Promise<string> {
+  const scope = await deps.resolveScope(sessionId);
+  if (scope.disabledReason || !scope.repoRoot) {
+    throwIpcError('PRECONDITION_FAILED', 'No git repository is available for this session');
+  }
+  if (scope.source === 'remote') {
+    throwIpcError('PRECONDITION_FAILED', 'Opening files is unavailable for SSH workspace review');
+  }
+  let targetReal: string;
+  try {
+    targetReal = (await resolveRepoContainedRealPath(scope.repoRoot, gitPath)).targetReal;
+  } catch (err) {
+    if (err instanceof RepoContainedPathError) throwIpcError('PRECONDITION_FAILED', err.message);
+    throw err;
+  }
+  const stat = await fs.stat(targetReal);
+  if (!stat.isFile()) {
+    throwIpcError('PRECONDITION_FAILED', 'Path is not a file');
+  }
+  return targetReal;
+}
+
 export async function readReviewImagePreview(
   sessionId: string,
   request: ReviewImagePreviewRequest,
-  deps: Pick<GitReviewDeps, 'resolveScope'> = { resolveScope: resolveReviewScope },
+  deps: ReviewPreviewDeps,
 ): Promise<ReviewImagePreviewData> {
   const scope = await deps.resolveScope(sessionId);
   if (scope.disabledReason || !scope.repoRoot) {
     throwIpcError('PRECONDITION_FAILED', scope.disabledMessage ?? 'git review is unavailable');
   }
-  return readImagePreview(scope, request, scope.source === 'remote' ? createSshPreviewReaderDeps(scope) : {});
+  return readImagePreview(scope, request, scope.source === 'remote' ? deps.createRemotePreviewDeps(scope) : {});
 }
 
 export async function readReviewMarkdownPreview(
   sessionId: string,
   request: ReviewMarkdownPreviewRequest,
-  deps: Pick<GitReviewDeps, 'resolveScope'> = { resolveScope: resolveReviewScope },
+  deps: ReviewPreviewDeps,
 ): Promise<ReviewMarkdownPreviewData> {
   const scope = await deps.resolveScope(sessionId);
   if (scope.disabledReason || !scope.repoRoot) {
@@ -268,12 +232,8 @@ export async function readReviewMarkdownPreview(
   const preview = await readMarkdownPreview(
     scope,
     request,
-    scope.source === 'remote' ? createSshPreviewReaderDeps(scope) : {},
+    scope.source === 'remote' ? deps.createRemotePreviewDeps(scope) : {},
   );
-  // Repository Markdown is rendered with privileged links disabled in the
-  // renderer. Clearing a controlled-side baseDir is an additional boundary:
-  // future renderer changes cannot reinterpret an SSH path as a controller
-  // local file origin.
   return scope.source === 'remote' ? { ...preview, baseDir: null } : preview;
 }
 
@@ -282,14 +242,14 @@ export function parseSessionId(payload: unknown): string {
   return requireString(obj.sessionId, 'sessionId');
 }
 
-export function readOptionalBoolean(obj: Record<string, unknown>, key: string): boolean | undefined {
+function readOptionalBoolean(obj: Record<string, unknown>, key: string): boolean | undefined {
   const value = obj[key];
   if (value === undefined) return undefined;
   if (typeof value !== 'boolean') throwIpcError('INVALID_PARAMS', `${key} must be a boolean`);
   return value;
 }
 
-export function readDiffOptions(obj: Record<string, unknown>): ReviewDiffReadOptions {
+function readDiffOptions(obj: Record<string, unknown>): ReviewDiffReadOptions {
   return { ignoreWhitespace: readOptionalBoolean(obj, 'ignoreWhitespace') === true };
 }
 
@@ -301,11 +261,7 @@ export function parseReviewDataPayload(payload: unknown): { sessionId: string; o
   };
 }
 
-export function parseCommitDiffPayload(payload: unknown): {
-  sessionId: string;
-  oid: string;
-  options: ReviewDiffReadOptions;
-} {
+export function parseCommitDiffPayload(payload: unknown): { sessionId: string; oid: string; options: ReviewDiffReadOptions } {
   const obj = requireObject(payload);
   const oid = requireString(obj.oid, 'oid');
   if (!isSafeGitObjectOid(oid)) throwIpcError('INVALID_PARAMS', 'oid must be a commit hash');
@@ -328,11 +284,7 @@ export function parseCommitsPayload(payload: unknown): { sessionId: string; base
   };
 }
 
-export function parseBranchDiffPayload(payload: unknown): {
-  sessionId: string;
-  baseRef: string | null;
-  options: ReviewDiffReadOptions;
-} {
+export function parseBranchDiffPayload(payload: unknown): { sessionId: string; baseRef: string | null; options: ReviewDiffReadOptions } {
   const obj = requireObject(payload);
   const rawBaseRef = typeof obj.baseRef === 'string' && obj.baseRef.trim() ? obj.baseRef.trim() : null;
   if (rawBaseRef && !isSafeBranchBaseRef(rawBaseRef)) {
@@ -345,28 +297,13 @@ export function parseBranchDiffPayload(payload: unknown): {
   };
 }
 
-export function requireSafeGitPath(value: unknown, name: string): string {
-  const gitPath = requireString(value, name);
-  if (!isSafeGitPath(gitPath)) throwIpcError('INVALID_PARAMS', `${name} is invalid`);
-  return gitPath;
-}
-
-export function readOptionalSafeGitPath(value: unknown, name: string): string | null {
-  if (value === null || value === undefined || value === '') return null;
-  if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', `${name} must be a string`);
-  if (!isSafeGitPath(value)) throwIpcError('INVALID_PARAMS', `${name} is invalid`);
-  return value;
-}
-
 export function parseFileDiffPayload(payload: unknown): { sessionId: string; request: ReviewFileDiffRequest } {
   const obj = requireObject(payload);
-  const source =
-    obj.source === 'staged' || obj.source === 'unstaged' || obj.source === 'commit' || obj.source === 'branch'
-      ? obj.source
-      : throwIpcError('INVALID_PARAMS', 'source must be staged, unstaged, commit, or branch');
+  const source = obj.source === 'staged' || obj.source === 'unstaged' || obj.source === 'commit' || obj.source === 'branch'
+    ? obj.source
+    : throwIpcError('INVALID_PARAMS', 'source must be staged, unstaged, commit, or branch');
   const commitOid = typeof obj.commitOid === 'string' && obj.commitOid ? obj.commitOid : null;
-  const branchBaseRef =
-    typeof obj.branchBaseRef === 'string' && obj.branchBaseRef.trim() ? obj.branchBaseRef.trim() : null;
+  const branchBaseRef = typeof obj.branchBaseRef === 'string' && obj.branchBaseRef.trim() ? obj.branchBaseRef.trim() : null;
   if (source === 'commit') {
     if (!commitOid) throwIpcError('INVALID_PARAMS', 'commitOid is required for commit file diff');
     if (!isSafeGitObjectOid(commitOid)) throwIpcError('INVALID_PARAMS', 'commitOid must be a commit hash');
@@ -395,7 +332,7 @@ export function parseOpenFilePayload(payload: unknown): { sessionId: string; pat
   };
 }
 
-export function parsePreviewDiffPayload(value: unknown): FileDiff {
+function parsePreviewDiffPayload(value: unknown): FileDiff {
   const diff = requireObject(value, 'diff') as unknown as FileDiff;
   if (diff.source !== 'staged' && diff.source !== 'unstaged' && diff.source !== 'commit' && diff.source !== 'branch') {
     throwIpcError('INVALID_PARAMS', 'diff.source must be staged, unstaged, commit, or branch');
@@ -403,8 +340,9 @@ export function parsePreviewDiffPayload(value: unknown): FileDiff {
   if (typeof diff.id !== 'string' || !diff.id) throwIpcError('INVALID_PARAMS', 'diff.id is required');
   const pathValue = requireSafeGitPath(diff.path, 'diff.path');
   const oldPath = readOptionalSafeGitPath(diff.oldPath, 'diff.oldPath');
-  const rawIndex =
-    diff.index && typeof diff.index === 'object' ? (diff.index as { oldOid?: unknown; newOid?: unknown }) : {};
+  const rawIndex = diff.index && typeof diff.index === 'object'
+    ? diff.index as { oldOid?: unknown; newOid?: unknown }
+    : {};
   return {
     ...diff,
     path: pathValue,
@@ -416,19 +354,21 @@ export function parsePreviewDiffPayload(value: unknown): FileDiff {
   };
 }
 
-export function parseImagePreviewPayload(payload: unknown): {
-  sessionId: string;
-  request: ReviewImagePreviewRequest;
-} {
+function parseWritableDiffPayload(value: unknown): FileDiff {
+  const diff = parsePreviewDiffPayload(value);
+  if (diff.source !== 'staged' && diff.source !== 'unstaged') {
+    throwIpcError('INVALID_PARAMS', 'diff.source must be staged or unstaged');
+  }
+  return diff;
+}
+
+export function parseImagePreviewPayload(payload: unknown): { sessionId: string; request: ReviewImagePreviewRequest } {
   const obj = requireObject(payload);
   const diff = parsePreviewDiffPayload(obj.diff);
   const commitOid = typeof obj.commitOid === 'string' && obj.commitOid ? obj.commitOid : null;
-  const branchBaseRef =
-    typeof obj.branchBaseRef === 'string' && obj.branchBaseRef.trim() ? obj.branchBaseRef.trim() : null;
+  const branchBaseRef = typeof obj.branchBaseRef === 'string' && obj.branchBaseRef.trim() ? obj.branchBaseRef.trim() : null;
   if (commitOid && !isSafeGitObjectOid(commitOid)) throwIpcError('INVALID_PARAMS', 'commitOid must be a commit hash');
-  if (diff.source === 'commit' && !commitOid) {
-    throwIpcError('INVALID_PARAMS', 'commitOid is required for commit image preview');
-  }
+  if (diff.source === 'commit' && !commitOid) throwIpcError('INVALID_PARAMS', 'commitOid is required for commit image preview');
   if (diff.source === 'branch') {
     if (!branchBaseRef) throwIpcError('INVALID_PARAMS', 'branchBaseRef is required for branch image preview');
     if (!isSafeBranchBaseRef(branchBaseRef)) throwIpcError('INVALID_PARAMS', 'branchBaseRef is invalid');
@@ -443,19 +383,13 @@ export function parseImagePreviewPayload(payload: unknown): {
   };
 }
 
-export function parseMarkdownPreviewPayload(payload: unknown): {
-  sessionId: string;
-  request: ReviewMarkdownPreviewRequest;
-} {
+export function parseMarkdownPreviewPayload(payload: unknown): { sessionId: string; request: ReviewMarkdownPreviewRequest } {
   const obj = requireObject(payload);
   const diff = parsePreviewDiffPayload(obj.diff);
   const commitOid = typeof obj.commitOid === 'string' && obj.commitOid ? obj.commitOid : null;
-  const branchBaseRef =
-    typeof obj.branchBaseRef === 'string' && obj.branchBaseRef.trim() ? obj.branchBaseRef.trim() : null;
+  const branchBaseRef = typeof obj.branchBaseRef === 'string' && obj.branchBaseRef.trim() ? obj.branchBaseRef.trim() : null;
   if (commitOid && !isSafeGitObjectOid(commitOid)) throwIpcError('INVALID_PARAMS', 'commitOid must be a commit hash');
-  if (diff.source === 'commit' && !commitOid) {
-    throwIpcError('INVALID_PARAMS', 'commitOid is required for markdown preview');
-  }
+  if (diff.source === 'commit' && !commitOid) throwIpcError('INVALID_PARAMS', 'commitOid is required for markdown preview');
   if (diff.source === 'branch') {
     if (!branchBaseRef) throwIpcError('INVALID_PARAMS', 'branchBaseRef is required for markdown preview');
     if (!isSafeBranchBaseRef(branchBaseRef)) throwIpcError('INVALID_PARAMS', 'branchBaseRef is invalid');
@@ -467,5 +401,44 @@ export function parseMarkdownPreviewPayload(payload: unknown): {
       commitOid,
       branchBaseRef,
     },
+  };
+}
+
+function requireSafeGitPath(value: unknown, name: string): string {
+  const gitPath = requireString(value, name);
+  if (!isSafeGitPath(gitPath)) throwIpcError('INVALID_PARAMS', `${name} is invalid`);
+  return gitPath;
+}
+
+function readOptionalSafeGitPath(value: unknown, name: string): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', `${name} must be a string`);
+  if (!isSafeGitPath(value)) throwIpcError('INVALID_PARAMS', `${name} is invalid`);
+  return value;
+}
+
+export function parseTarget(value: unknown): ReviewFileTarget {
+  const obj = requireObject(value, 'target');
+  const source = obj.source === 'staged' || obj.source === 'unstaged'
+    ? obj.source
+    : throwIpcError('INVALID_PARAMS', 'target.source must be staged or unstaged');
+  return {
+    path: requireSafeGitPath(obj.path, 'target.path'),
+    oldPath: readOptionalSafeGitPath(obj.oldPath, 'target.oldPath'),
+    source,
+  };
+}
+
+export function parseHunkPayload(payload: unknown): { sessionId: string; diff: FileDiff; hunkIndex: number; options: ReviewDiffReadOptions } {
+  const obj = requireObject(payload);
+  const diff = parseWritableDiffPayload(obj.diff);
+  if (typeof obj.hunkIndex !== 'number' || !Number.isInteger(obj.hunkIndex) || obj.hunkIndex < 0) {
+    throwIpcError('INVALID_PARAMS', 'hunkIndex must be a non-negative integer');
+  }
+  return {
+    sessionId: requireString(obj.sessionId, 'sessionId'),
+    diff,
+    hunkIndex: obj.hunkIndex,
+    options: readDiffOptions(obj),
   };
 }

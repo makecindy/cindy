@@ -1,21 +1,11 @@
-/**
- * worktree-parallel-sessions: 把 git/fs 错误映射到 6 类已知 + unknown。
- *
- * 规则按顺序匹配, 先 match 先返回(顺序就是优先级)。unknown 是最终兜底。
- *
- * 与 tech_spec M2 表对齐:
- *   git-not-installed | not-a-git-repo | dubious-ownership | permission-denied
- *   | git-crypt-locked | lfs-error | unknown
- */
-
+import path from 'node:path';
+import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
 import type { WorktreeError, WorktreeErrorKind } from './types';
 
 export interface ClassifyInput {
-  /** 失败命令的 stderr 文本(可能为空)。 */
+  gitArgs?: readonly string[];
   stderr?: string;
-  /** 子进程 exit code, spawn 失败为 null。 */
   exitCode?: number | null;
-  /** 原始 Error 对象, ENOENT/EACCES 等 errno 用得上。 */
   cause?: unknown;
 }
 
@@ -33,10 +23,6 @@ function getErrno(cause: unknown): NodeErrno | null {
   return c;
 }
 
-/**
- * 从 stderr 里抠出来的路径 / 文件名 / token(用于 message 拼接)。
- * 当前不在 message 里展示具体路径, 保持简洁; 调试用 raw stderr 看完整。
- */
 function summarize(stderr: string, max = 200): string {
   return stderr.trim().slice(0, max);
 }
@@ -45,8 +31,23 @@ export function classifyError(input: ClassifyInput): WorktreeError {
   const stderr = input.stderr ?? '';
   const errno = getErrno(input.cause);
 
-  // 1. git-not-installed: spawn ENOENT (errno.code === 'ENOENT' 且原命令是 git)
-  //    我们的 gitExec 包装层会把 spawn 失败的 errno 透传到 cause; classifier 仅靠 errno 判断
+  const hookAt = input.gitArgs?.indexOf('hook') ?? -1;
+  if (hookAt >= 0 && input.gitArgs?.slice(hookAt, hookAt + 4).join(' ') === 'hook run --ignore-missing post-checkout'
+    && typeof input.exitCode === 'number' && input.exitCode > 0) {
+    return {
+      kind: 'unknown',
+      message: `Git post-checkout 钩子执行失败（退出码 ${input.exitCode}）`,
+      hint: '请检查执行电脑上的仓库钩子后重试',
+    };
+  }
+
+  if (typeof errno?.path === 'string' && (
+    (errno.code === 'EEXIST' && errno.syscall === 'mkdir' && path.basename(errno.path) === MANAGED_WORKTREE_DIR_NAME)
+    || (errno.code === 'ENOTDIR' && errno.syscall === 'realpath' && path.basename(path.dirname(errno.path)) === MANAGED_WORKTREE_DIR_NAME)
+  )) {
+    return { kind: 'unknown', message: `项目中的 ${MANAGED_WORKTREE_DIR_NAME} 已被占用，无法创建工作树目录` };
+  }
+
   if (errno?.code === 'ENOENT' && (errno.syscall === 'spawn git' || stderr === '')) {
     return {
       kind: 'git-not-installed',
@@ -55,7 +56,6 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  // 2. not-a-git-repo
   if (/not a git repository/i.test(stderr)) {
     return {
       kind: 'not-a-git-repo',
@@ -64,7 +64,6 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  // 3. dubious-ownership(gitExec 已经自动重试过仍失败 → 抛到这层)
   if (/dubious ownership|safe\.directory/i.test(stderr)) {
     return {
       kind: 'dubious-ownership',
@@ -73,7 +72,6 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  // 4. git-crypt-locked: 必须在 lfs 之前, 关键词组合保证不误伤
   if (/git-crypt|encrypted/i.test(stderr) && /unable to|locked|cannot/i.test(stderr)) {
     return {
       kind: 'git-crypt-locked',
@@ -82,7 +80,6 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  // 5. lfs-error
   if (/git-lfs|smudge error|lfs:/i.test(stderr)) {
     return {
       kind: 'lfs-error',
@@ -91,7 +88,6 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  // 6. permission-denied: errno 优先, 其次 stderr 关键词
   if (
     errno?.code === 'EACCES' ||
     errno?.code === 'EPERM' ||
@@ -105,7 +101,6 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  // 兜底: unknown — UI 直接展示原始 stderr
   return {
     kind: 'unknown',
     message: '操作失败',
@@ -113,7 +108,6 @@ export function classifyError(input: ClassifyInput): WorktreeError {
   };
 }
 
-/** 仅供测试 / 调试: 返回当前已知的 kind 全集。 */
 export const ALL_ERROR_KINDS: readonly WorktreeErrorKind[] = [
   'git-not-installed',
   'not-a-git-repo',

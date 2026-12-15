@@ -1,14 +1,5 @@
 import fs from 'node:fs/promises';
 
-/**
- * Check whether `dirPath` currently exists and resolves to a directory.
- *
- * Node's `child_process.spawn` / `execFile` reports an ambiguous `ENOENT`
- * (`syscall: 'spawn'`) when `cwd` does not exist or is not a directory,
- * indistinguishable from a missing `git` binary. Pre-flighting `fs.stat`
- * prevents doomed spawns while remaining immediately fresh if the directory
- * is recreated.
- */
 export async function isExistingDirectory(dirPath: string): Promise<boolean> {
   try {
     const stat = await fs.stat(dirPath);
@@ -18,11 +9,6 @@ export async function isExistingDirectory(dirPath: string): Promise<boolean> {
   }
 }
 
-/**
- * Resolve `dirPath` to its physical path only when it currently exists as a
- * directory. Returns `null` when missing, non-directory, broken symlink, or
- * inaccessible.
- */
 export async function resolveExistingDirectory(
   dirPath: string,
   realpathFn: (p: string) => Promise<string> = (p) => fs.realpath(p),
@@ -42,16 +28,6 @@ export function currentPathEnv(): string {
     : (process.env.PATH ?? '');
 }
 
-/**
- * Whether `PATH` resolves executables identically regardless of child `cwd`.
- *
- * - POSIX `execvp`: empty segments (`""`, leading/trailing/double `:`) and any
- *   non-`/` segment resolve relative to `cwd`.
- * - Windows `libuv` `search_path`: skips empty `;` segments (trailing `;` is
- *   common on Windows), while relative segments (`.`, `.\bin`), drive-relative
- *   segments (`\bin`, `C:bin`), or quoted empty/relative segments depend on
- *   `cwd` or its drive. Only drive-rooted and UNC entries are cwd-independent.
- */
 export function isPathEnvCwdIndependent(
   pathEnv: string,
   platform: NodeJS.Platform = process.platform,

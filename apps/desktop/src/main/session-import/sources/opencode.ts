@@ -1,15 +1,3 @@
-/**
- * OpenCode 来源适配器（换引擎续做）。
- *
- * - 数据目录：`$XDG_DATA_HOME/opencode`，缺省 `~/.local/share/opencode`；
- * - 新版存 SQLite：`$OPENCODE_DB`，否则目录里的 `opencode*.db`（按发布渠道分库）。表：
- *   session / message / part（v1），session_v2 / session_message / session_part（v2）；
- * - 旧版存 JSON：`storage/session/<项目>/<会话>.json`、`storage/message/<会话>/*.json`、
- *   `storage/part/<消息>/*.json`；同一会话两边都有时以数据库为准；
- * - 子任务会话（parent_id 有值）只计数；`session.revert` 之后的内容视为已撤回。
- * - 数据库先拷快照再读（snapshotSqlite），不和正在运行的 OpenCode 抢锁。
- */
-
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 
@@ -21,6 +9,7 @@ import {
   envDir,
   firstNonEmpty,
   isRecord,
+  localFileUriToPath,
   makeTitle,
   num,
   parseDataUrl,
@@ -77,7 +66,6 @@ interface SharedSnapshot {
   timer: NodeJS.Timeout | null;
 }
 
-/** 同一个库在一次扫描、多条导入之间共用一份快照；库有变化或闲置两分钟后丢弃。 */
 const snapshots = new Map<string, SharedSnapshot>();
 const SNAPSHOT_IDLE_MS = 2 * 60_000;
 
@@ -117,7 +105,6 @@ async function acquire(dbPath: string): Promise<SharedSnapshot | null> {
   }
   const snap = await snapshotSqlite(dbPath);
   if (!snap) return null;
-  // 把快照里的 WAL 合进主文件并改成普通日志模式，之后可以只读打开、多处同时读。
   const db = createBetterSqliteDatabase(snap.file);
   try {
     db.pragma('journal_mode = DELETE');
@@ -144,7 +131,7 @@ async function withDb<T>(dbPath: string, fn: (db: Database.Database) => T): Prom
     db = createBetterSqliteDatabase(snap.file, { readonly: true, fileMustExist: true });
     return fn(db);
   } finally {
-    try { db?.close(); } catch { /* ignore */ }
+    try { db?.close(); } catch { }
     release(dbPath, snap);
   }
 }
@@ -248,7 +235,6 @@ function loadDbMessages(db: Database.Database, id: string, table: 'v1' | 'v2'): 
   if (table === 'v1') {
     const session = db.prepare('SELECT * FROM session WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     const msgs = db.prepare('SELECT id, time_created AS created, data FROM message WHERE session_id = ? ORDER BY time_created, id').all(id) as Array<Record<string, unknown>>;
-    // v1.19 起新会话可能只写 session_message：老表里没有这条会话的消息时改读新表。
     if (msgs.length === 0 && tableExists(db, 'session_message')) return { ...loadDbMessages(db, id, 'v2'), revert: parseJson(session?.revert) };
     const parts = db.prepare('SELECT id, message_id AS mid, data FROM part WHERE session_id = ? ORDER BY id').all(id) as Array<Record<string, unknown>>;
     const byMessage = new Map<string, Array<Record<string, unknown>>>();
@@ -311,18 +297,17 @@ async function loadJsonMessages(storage: string, id: string): Promise<{ messages
   return { messages, revert };
 }
 
-function fileImage(part: Record<string, unknown>): NormalizedImage | null {
+function fileImage(part: Record<string, unknown>, fileUrlOptions?: { windows?: boolean }): NormalizedImage | null {
   const mime = firstNonEmpty(part.mime, part.mimeType);
   const url = str(part.url);
   if (!mime.startsWith('image/') || !url) return null;
   const parsed = parseDataUrl(url);
   if (parsed) return parsed;
-  if (url.startsWith('file://')) return { mimeType: mime, filePath: decodeURIComponent(url.slice('file://'.length)) };
-  return null;
+  const filePath = localFileUriToPath(url, fileUrlOptions);
+  return filePath ? { mimeType: mime, filePath } : null;
 }
 
-/** 一条 OpenCode 消息（含 parts）→ 统一消息。 */
-export function parseOpenCodeMessage(m: OcMessage): NormalizedMessage[] {
+export function parseOpenCodeMessage(m: OcMessage, fileUrlOptions?: { windows?: boolean }): NormalizedMessage[] {
   const out: NormalizedMessage[] = [];
   const createdAt = m.createdAt;
   let i = 0;
@@ -333,7 +318,7 @@ export function parseOpenCodeMessage(m: OcMessage): NormalizedMessage[] {
       const type = str(p.type);
       if (type === 'text' && p.synthetic !== true && p.ignored !== true && typeof p.text === 'string') texts.push(p.text);
       else if (type === 'file') {
-        const image = fileImage(p);
+        const image = fileImage(p, fileUrlOptions);
         if (image) images.push(image);
       }
     }
@@ -371,7 +356,6 @@ export function parseOpenCodeMessage(m: OcMessage): NormalizedMessage[] {
   return out;
 }
 
-/** session.revert 指向的消息（及其后的一切）已撤回。 */
 function applyRevert(messages: OcMessage[], revert: Record<string, unknown>): OcMessage[] {
   const at = str(revert.messageID);
   if (!at) return messages;

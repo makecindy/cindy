@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { Session } from '@/lib/ccAgent.types';
 import {
@@ -16,16 +17,30 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import {
+  isDeviceLinkDirectoryStopped,
+  isDeviceLinkPermissionDeniedError,
+} from '@/features/device-link/deviceLinkDirectoryGuard';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
 import { SessionProjectMoveSubmenu } from './SessionProjectMoveSubmenu';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
+import {
+  askRunningTaskMove,
+  isTaskTurnRunning,
+  moveTaskAfterTurn,
+  taskMoveTargetName,
+} from './runningTaskMove';
+import { moveTaskNow } from './taskMoveDispatch';
+import {
+  continueElsewhereBlockedReason as resolveContinueElsewhereBlockedReason,
+  type TaskMoveElsewhereBlockedReason,
+} from './taskMoveClient';
 
-// Static (non-focusable) loading line laid out like a menu row.
 const LOADING_ROW_CLASS = 'flex h-8 select-none items-center gap-2 px-2 text-14 leading-[1.43]';
 
-/** Same source-host business operation for recent projects, dialogue, and the folder picker. */
-export async function moveRemoteTaskProject(session: Session, workingDir: string | null) {
+async function performRemoteTaskProjectMove(session: Session, workingDir: string | null) {
   const device = session.deviceLinkDeviceId;
   if (!device) throw new Error('MIGRATION_FAILED');
   const owner = getDataOwnerGeneration();
@@ -42,7 +57,6 @@ export async function moveRemoteTaskProject(session: Session, workingDir: string
     });
   if (!isDataOwnerGenerationCurrent(owner)) return;
   if (result.projectMove?.sessionId !== session.id) throw new Error('MIGRATION_FAILED');
-  // Refresh through the existing remote projection, retaining its push-vs-read race guard.
   const valid = remoteProjectsStore.captureSessionRead(device, session.id);
   const row = (await window.electronAPI.deviceLink.invoke(device, 'local-db:sessions:get', [
     session.id,
@@ -56,25 +70,64 @@ export async function moveRemoteTaskProject(session: Session, workingDir: string
   );
 }
 
-/**
- * Moves the task: to another project on the computer it is on, or (with `onContinueElsewhere`) to
- * another computer, where picking one opens TaskMoveDialog with that computer chosen.
- */
+export function moveRemoteTaskProject(session: Session, workingDir: string | null): Promise<void> {
+  return moveTaskNow(session.id, session.deviceLinkDeviceId, () => performRemoteTaskProjectMove(session, workingDir));
+}
+
+export async function moveRemoteTaskProjectWhenIdle(
+  session: Session,
+  workingDir: string | null,
+  projects: readonly { path: string; name: string }[],
+  confirmThree: Parameters<typeof askRunningTaskMove>[0] | undefined,
+  t: TFunction,
+): Promise<void> {
+  const owner = getDataOwnerGeneration();
+  const move = async () => {
+    await performRemoteTaskProjectMove(session, workingDir);
+    if (isDataOwnerGenerationCurrent(owner)) toast.success(t('taskMove.moved'));
+  };
+  const reportFailure = (error: unknown) => {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    const code = /MIGRATION_[A-Z_]+/.exec(String(error))?.[0];
+    toast.error(t(`taskMigration.errors.${code}`, { defaultValue: t('taskMove.failed') }));
+  };
+  const device = session.deviceLinkDeviceId;
+  if (device && confirmThree && isTaskTurnRunning([session.id], device)) {
+    const name = taskMoveTargetName(t, workingDir, projects);
+    const choice = await askRunningTaskMove(confirmThree, t, name);
+    if (!choice || !isDataOwnerGenerationCurrent(owner)) return;
+    moveTaskAfterTurn({
+      sessionId: session.id,
+      deviceId: device,
+      memberIds: [session.id],
+      choice,
+      name,
+      t,
+      move,
+      onFailed: reportFailure,
+    });
+    return;
+  }
+  await moveTaskNow(session.id, device, move).catch(reportFailure);
+}
+
 export function TaskMoveSubmenu({
   session,
   disabled,
   localProjects,
   onBrowseRemote,
   onContinueElsewhere,
+  continueElsewhereBlockedReason,
 }: {
   session: Session;
   disabled: boolean;
   localProjects: ReactNode;
   onBrowseRemote(): void;
-  /** Set when the task can continue on another computer. */
   onContinueElsewhere?(deviceId: string): void;
+  continueElsewhereBlockedReason?: TaskMoveElsewhereBlockedReason | null;
 }) {
   const { t } = useTranslation();
+  const confirmThree = useOptionalConfirmDialog()?.confirmThree;
   const [open, setOpen] = useState(false);
   const [projects, setProjects] = useState<FolderPickerOption[]>([]);
   const [loading, setLoading] = useState(false);
@@ -83,6 +136,11 @@ export function TaskMoveSubmenu({
   const [deviceError, setDeviceError] = useState(false);
   const [retry, setRetry] = useState(0);
   const otherComputers = !!onContinueElsewhere;
+  const blockedReason = otherComputers
+    ? null
+    : continueElsewhereBlockedReason === undefined
+      ? resolveContinueElsewhereBlockedReason(session)
+      : continueElsewhereBlockedReason;
   useEffect(() => {
     if (!open) return;
     let disposed = false;
@@ -93,24 +151,30 @@ export function TaskMoveSubmenu({
     setProjectError(false);
     setDevices(null);
     setDeviceError(false);
-    // The task's own computer is not a destination; phones never run tasks.
     const source = session.deviceLinkDeviceId;
     void Promise.allSettled([
       otherComputers
-        ? window.electronAPI.deviceLink
-            .listDevices()
-            .then(({ devices: list }) => {
-              if (current())
-                setDevices(
-                  list.filter(
-                    (d) =>
-                      (source ? d.deviceId !== source : !d.isSelf) &&
-                      !['ios', 'android'].includes(d.platform ?? ''),
-                  ),
-                );
+        ? isDeviceLinkDirectoryStopped()
+            .then((stopped) => {
+              if (stopped) {
+                if (current()) setDevices([]);
+                return;
+              }
+              return window.electronAPI.deviceLink.listDevices().then(({ devices: list }) => {
+                if (current())
+                  setDevices(
+                    list.filter(
+                      (d) =>
+                        (source ? d.deviceId !== source : !d.isSelf) &&
+                        !['ios', 'android'].includes(d.platform ?? ''),
+                    ),
+                  );
+              });
             })
-            .catch(() => {
-              if (current()) setDeviceError(true);
+            .catch((err) => {
+              if (!current()) return;
+              if (isDeviceLinkPermissionDeniedError(err)) setDevices([]);
+              else setDeviceError(true);
             })
         : Promise.resolve(),
       session.deviceLinkDeviceId
@@ -134,18 +198,8 @@ export function TaskMoveSubmenu({
       disposed = true;
     };
   }, [open, session.deviceLinkDeviceId, retry, otherComputers]);
-  const move = (path: string | null) => {
-    const owner = getDataOwnerGeneration();
-    void moveRemoteTaskProject(session, path)
-      .then(() => {
-        if (isDataOwnerGenerationCurrent(owner)) toast.success(t('taskMove.moved'));
-      })
-      .catch((error) => {
-        if (!isDataOwnerGenerationCurrent(owner)) return;
-        const code = /MIGRATION_[A-Z_]+/.exec(String(error))?.[0];
-        toast.error(t(`taskMigration.errors.${code}`, { defaultValue: t('taskMove.failed') }));
-      });
-  };
+  const move = (path: string | null) =>
+    void moveRemoteTaskProjectWhenIdle(session, path, projects, confirmThree, t);
   return (
     <DropdownMenuSub open={open} onOpenChange={setOpen}>
       <DropdownMenuSubTrigger disabled={disabled} className={MENU_ROW_CLASS}>
@@ -180,13 +234,17 @@ export function TaskMoveSubmenu({
         ) : (
           localProjects
         )}
-        {otherComputers && (
+        {(otherComputers || blockedReason) && (
           <>
             <DropdownMenuSeparator />
             <div className="px-3 py-1.5 text-xs text-[var(--cmd-palette-item-meta)]">
               {t('taskMove.otherComputers')}
             </div>
-            {deviceError ? (
+            {blockedReason === 'remote-agent' ? (
+              <div className="px-3 py-2 text-sm text-[var(--cmd-palette-item-meta)]">
+                {t('taskMove.remoteAgentUnavailable')}
+              </div>
+            ) : deviceError ? (
               <DropdownMenuItem
                 className={MENU_ITEM_CLASS}
                 onSelect={(e) => {
@@ -225,7 +283,6 @@ export function TaskMoveSubmenu({
                       size={14}
                     />
                   </span>
-                  {/* The dialog that follows says what moves along and how the task arrives. */}
                   <span className="min-w-0 flex-1 truncate">
                     {t('taskMove.toComputer', { name: device.name })}
                   </span>

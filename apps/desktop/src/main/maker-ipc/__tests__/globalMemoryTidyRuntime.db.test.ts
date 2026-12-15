@@ -1,8 +1,3 @@
-// #13656 / unit (in-memory SQLite): real startup caller, projection, loader,
-// Scheduler and mappers; local files, no native app or migration replay.
-// Missing workspace files previously made saved custom reviews look disposable.
-// Generate untouched counterexamples through production creation, preserve paused
-// definitions/history, and verify receipt/restart behavior without running jobs.
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +7,7 @@ import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { Scheduler } from '@cindy/maker-scheduler';
+import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths.js';
 import * as schema from '../../localDb/schema.js';
 import { DrizzleScheduleStorage } from '../../scheduler-host/storage.js';
 import { ProjectAutomationLoader, type ProjectScheduleConfig } from '../../scheduler-host/project-automation-loader.js';
@@ -38,11 +34,9 @@ vi.mock('../../maker-host/index.js', () => ({}));
 vi.mock('../../maker-host/newMakerDefaultsCache.js', () => ({}));
 vi.mock('../appDefaultModelControl.js', () => ({}));
 
-it('preserves customized orphan definitions through startup while retiring production-created defaults', async () => {
+it('preserves custom orphans and explicitly saved worktree reviews with old reconciliation hashes through startup', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tidy13656-'));
   const sqlite = new Database(':memory:');
-  // Only the tables touched by this caller; use real column names/types rather
-  // than a hand-maintained saved-definition seed. No migration behavior is claimed.
   for (const table of [schema.schedules, schema.scheduleRuns, schema.sessions,
     schema.botProfiles, schema.botSessionLinks, schema.messages, schema.projectAutomationConsents]) {
     const { name, columns } = getTableConfig(table);
@@ -91,7 +85,6 @@ it('preserves customized orphan definitions through startup while retiring produ
       await scheduler.pause(saved.id);
       await scheduler.update(saved.id, { targetSessionId: `history-${key}` });
       db.insert(schema.sessions).values({ id: `history-${key}`, status: 'active' } as typeof schema.sessions.$inferInsert).run();
-      // A human message in the default orphan's target must survive retirement too.
       db.insert(schema.messages).values({ id: `message-${key}`, sessionId: `history-${key}`,
         role: 'user', content: 'Saved history', agentMeta: key === 'reported' || key === 'default-present'
           ? JSON.stringify({ origin: { kind: 'scheduler' } }) : null } as typeof schema.messages.$inferInsert).run();
@@ -101,12 +94,24 @@ it('preserves customized orphan definitions through startup while retiring produ
       if (key === 'custom-script') await fs.writeFile(path.join(workingDir, '..', MEMORY_REVIEW_CHECK_FILENAME), '// custom script');
       rows.set(key, db.select().from(schema.schedules).where(eq(schema.schedules.id, saved.id)).get()!);
     }
-    // The resolved engine exists even on untouched production-created defaults.
     expect(rows.get('default-orphan')?.agentKind).toBe('claude-code');
     expect(rows.get('default-orphan')?.notifyDesktop).toBe(true);
     expect(rows.get('desktop-opt-out')?.notifyDesktop).toBe(false);
     expect(rows.get('engine-codex')?.agentKind).toBe('codex');
     expect(rows.get('engine-pi')?.agentKind).toBe('pi');
+    const explicitIds: string[] = [];
+    for (const container of ['.cindy-worktrees', '.xdt-worktrees']) {
+      const dir = path.join(root, 'owners', 'old-owner', 'bots', 'default-present', 'workspace', container, 'review');
+      const loader = newLoader();
+      await loader.upsertSchedule(dir, { ...makeConfig('default-present'), followTeammateModel: true });
+      const saved = (await storage.list()).find(s => s.workingDir === dir)!;
+      const file = await fs.readFile(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS), 'utf8');
+      db.insert(schema.projectAutomationConsents).values({
+        workingDir: dir, consentedAt: saved.updatedAt + 1, configHash: loader.computeHash(file),
+      }).run();
+      if (container === '.cindy-worktrees') await fs.rm(dir, { recursive: true });
+      explicitIds.push(saved.id);
+    }
     const historyBefore = db.select().from(schema.messages).all();
     runtime.loader = newLoader();
     const summary = await runLegacyTeammateMemoryReviewCleanup(root, () => {});
@@ -126,7 +131,8 @@ it('preserves customized orphan definitions through startup while retiring produ
     expect(fire).not.toHaveBeenCalled();
     runtime.loader = newLoader();
     expect(await runLegacyTeammateMemoryReviewCleanup(root, () => {})).toMatchObject({ skipped: true });
-    expect(await storage.list()).toHaveLength(rows.size - 2);
+    expect(await storage.list()).toHaveLength(rows.size - 2 + explicitIds.length);
+    for (const id of explicitIds) expect(await storage.get(id)).toMatchObject({ status: 'active' });
   } finally {
     sqlite.close();
     runtime.db = null;

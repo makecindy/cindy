@@ -14,13 +14,11 @@ function between(start: string, end: string) {
   if (from < 0 || to < 0) throw new Error('Missing production scroll block');
   return source.slice(from, to);
 }
-// Run the production restoration callbacks and history effect against measured
-// geometry. Remote details can change total height independently of the anchor.
 const compiled = ts.transpileModule(
   between('  const scrollKeyToViewportTop =', '  const restoreViewportSnapshotOrRebuildWindow =') +
     between(
       '  useEffect(() => {\n    const el = scrollRef.current;\n    if (!el || isLoadingMore) return;',
-      '\n  // ── 删除靠前 message',
+      '\n  useLayoutEffect(() => {\n    const prevVisibleItems = prevVisibleItemsRef.current;',
     ),
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;

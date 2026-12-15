@@ -4,8 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ResolveRemoteMediaFn } from '@/session/remoteMedia';
 import { openBrowserAsync } from 'expo-web-browser';
+import { Alert, Platform } from 'react-native';
 
-// The shared renderer imports site-video; replace only its native surface.
 vi.mock('react-native-reanimated', async () => ({
   default: { View: (await import('react-native')).View },
 }));
@@ -20,8 +20,6 @@ vi.mock('expo-modules-core', () => ({
   requireNativeViewManager: () => () => null,
 }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
-// Assertions read English copy. Keep the real i18n initializer and English catalog
-// without collecting the eleven unused locale catalogs (most of this file's import time).
 vi.mock('@/i18n/locales/es', () => ({ default: {} }));
 vi.mock('@/i18n/locales/fr', () => ({ default: {} }));
 vi.mock('@/i18n/locales/de', () => ({ default: {} }));
@@ -34,10 +32,7 @@ vi.mock('@/i18n/locales/zh-TW', () => ({ default: {} }));
 vi.mock('@/i18n/locales/ja', () => ({ default: {} }));
 vi.mock('@/i18n/locales/ko', () => ({ default: {} }));
 
-// Keep the real group attachment, AttachmentStrip, MediaPreview and LegendList hooks.
-// Only native surfaces and unrelated viewers are replaced for Node rendering.
 const imageEvents = vi.hoisted(() => new Map<string, { onLoad: (event: unknown) => void; onError: () => void; onDisplay: () => void; transition: number }>());
-// expo-image disk cache contents by cacheKey (what an earlier launch left behind).
 const cachedImagePaths = vi.hoisted(() => new Map<string, string>());
 const nativeTextRoots = vi.hoisted(() => new Map<string, {
   selectable: boolean;
@@ -67,7 +62,7 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'ios', select: (s: any) => s.ios ?? s.default },
     StyleSheet: { create: (s: any) => s, flatten: (s: any) => s, hairlineWidth: 1 },
     Easing: { linear: (n: number) => n, bezier: () => (n: number) => n },
-    AccessibilityInfo: {}, Alert: {}, Linking: {}, StatusBar: {}, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+    AccessibilityInfo: {}, Alert: { alert: vi.fn() }, Linking: {}, StatusBar: {}, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
     Dimensions: { get: () => ({ width: 402, height: 874, scale: 3, fontScale: 1 }), addEventListener: () => ({ remove() {} }) },
     useWindowDimensions: () => ({ width: 402, height: 874, scale: 3, fontScale: 1 }),
   };
@@ -152,21 +147,19 @@ vi.mock('@/session/AuthorizationMessageCard', () => ({ AuthorizationMessageCard:
 vi.mock('@/session/CompanionMessageActions', () => ({ CompanionMessageActions: () => null }));
 vi.mock('@/session/CompanionMessageCard', () => ({ CompanionMessageCard: () => null }));
 vi.mock('@/session/PendingSendBubble', () => ({ PendingSendBubble: () => null }));
-// Stores and cards these attachment/Markdown bodies never reach; real imports dominate collection.
 vi.mock('@/session/remoteSessionStore', () => ({
   useRemoteDeviceIdentity: () => null, useRemoteSessionMessages: () => [], useRemoteSessionTitles: () => undefined,
 }));
 vi.mock('@/device-link/remoteStatus', () => ({ describeAgentAuthError: () => null }));
 vi.mock('@/plugins/PluginCardActions', () => ({ PluginCardActions: () => null }));
 vi.mock('@/session/sessionOutbox', () => ({ outboxItemAttachments: () => [] }));
-// The package barrel re-exports ~70 transport modules. Keep the production helpers these
-// attachment and Markdown paths call, loaded from their dependency-light source files.
 vi.mock('@cindy/device-link', async () => ({
   ...await import('../../../../packages/device-link/src/attachmentOssRef'),
   ...await import('../../../../packages/device-link/src/peerAttachment'),
   ...await import('../../../../packages/device-link/src/sharedTaskPeer'),
   ...await import('../../../../packages/device-link/src/filePeer'),
   ...await import('../../../../packages/device-link/src/fileTransferPolicy'),
+  ...await import('../../../../packages/device-link/src/remoteResources'),
 }));
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
@@ -179,6 +172,8 @@ import { MessageContentLongPressContext } from '@/session/messageContentLongPres
 import { SelectionQuoteContext } from '@/session/selectionQuote';
 import { __testing as mediaCacheTesting } from '@/chat/chatServerMediaCache';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getActiveNativeModalCount, hasActiveNativeModal } from '@/session/nativeModalPresentation';
+import { presentNativeInformationalAlert } from '@/session/nativeInformationalAlert';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -192,7 +187,7 @@ const resolveMedia = vi.fn<ResolveRemoteMediaFn>(async (_media, options) => ({
   ossKey: 'thumbnail', size: 10, expiresAt: '',
 }));
 
-beforeEach(() => { resolveMedia.mockClear(); imageEvents.clear(); cachedImagePaths.clear(); nativeTextRoots.clear(); vi.mocked(openBrowserAsync).mockClear(); });
+beforeEach(() => { resolveMedia.mockClear(); imageEvents.clear(); cachedImagePaths.clear(); nativeTextRoots.clear(); vi.mocked(openBrowserAsync).mockClear(); vi.mocked(Alert.alert).mockReset(); });
 
 async function renderAttachment(messageId: string) {
   host = document.createElement('div');
@@ -322,15 +317,10 @@ describe('group image attachments outside LegendList (#5278)', () => {
   });
 });
 
-// #9650: group and cloud-companion rich answers render MarkdownBody in a plain ScrollView.
-// Before the fix, LegendList row state read a null list store and Android crashed on entry.
-// Direct-server group images: the timeline used to download each multi-MB original after a
-// per-image authorization, on every visit and launch.
 describe('direct-server group image previews', () => {
   const photo = { id: 'photo', name: 'photo.jpg', category: 'image' as const, mimeType: 'image/jpeg', size: 4_000_000, url: null, path: null };
   const original = { ...photo, url: 'https://example.invalid/signed/original' };
   const thumbnail = { ...photo, mimeType: 'image/webp', url: 'https://example.invalid/signed/thumbnail', thumbnail: true as const };
-  // Each case uses its own room: the in-memory authorized-URL cache is per room and module-wide.
   const renderServer = async (resolveServerMedia: any, roomId: string, historyRevision?: string) => {
     host = document.createElement('div');
     document.body.append(host);
@@ -351,9 +341,6 @@ describe('direct-server group image previews', () => {
     expect(view.querySelector('img')?.getAttribute('src')).toBe(original.url);
   });
 
-  // Unit regression for PR #13705: the mocked decoder records the actual write key.
-  // Reopen with the same persisted history and the cold-start auth generation;
-  // the old test used the same process generation for both sides of the cache hit.
   it('uses the image from the prior launch, but never from a previous history revision', async () => {
     auth.user = { id: 'group-test-user' };
     setMobileAuthOwner(auth.user.id);
@@ -379,7 +366,6 @@ describe('direct-server group image previews', () => {
       expect(resolveServerMedia).toHaveBeenCalledExactlyOnceWith('photo', expect.any(AbortSignal));
       expect(view.querySelector('[data-testid="lightbox"]')?.getAttribute('data-url')).toBe(original.url);
 
-      // Also leave a freshly authorized thumbnail in memory before the history changes.
       act(() => root!.unmount());
       host!.remove();
       cachedImagePaths.delete(diskKey);
@@ -398,8 +384,6 @@ describe('direct-server group image previews', () => {
     }
   });
 
-  // Unit regression for PR #13705: a local decode error used to consume the one
-  // attempt reserved for a failed server thumbnail, even with the original accessible.
   it('tries the original when a stale local thumbnail and its remote replacement both fail', async () => {
     auth.user = { id: 'group-test-user' };
     setMobileAuthOwner(auth.user.id);
@@ -528,7 +512,6 @@ describe('group attachments the computer has not fetched yet', () => {
   });
 
   it('never hands a strip both a picture and a file, since a strip draws pictures first', () => {
-    // [report.pdf, photo.png] must not become [photo.png, report.pdf].
     expect(summary(botGroupAttachmentRuns([ready('r', 'report.pdf'), picture('p', 'photo.png')]))).toEqual(['r', 'p']);
     expect(summary(botGroupAttachmentRuns([picture('p', 'a.png'), picture('q', 'b.png'), ready('r', 'r.pdf'), ready('s', 's.md'), picture('t', 't.png')])))
       .toEqual(['p+q', 'r+s', 't']);
@@ -542,12 +525,55 @@ describe('group attachments the computer has not fetched yet', () => {
       messageId: 'm', align: 'left', onResolveRemoteMedia: resolveMedia,
       attachments: [pending('late', 'late.png', 'loading'), pending('gone', 'gone.md', 'unavailable')],
     })));
-    // The real English copy: a status word under each name, never the "open it on your computer" file.
     expect(host.querySelector('[aria-label="late.png, Loading…"]')).not.toBeNull();
     expect(host.querySelector('[aria-label="gone.md, Unavailable right now"]')).not.toBeNull();
     expect(host.textContent).toContain('Loading…');
     expect(host.textContent).toContain('Unavailable right now');
     expect(resolveMedia).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['device file without URL or path', 'ios', ready('local', 'local.txt'), 'button'],
+    ['loading attachment', 'android', pending('late', 'late.png', 'loading'), 'dismiss'],
+    ['unavailable attachment', 'android', pending('gone', 'gone.md', 'unavailable'), 'button'],
+  ] as const)('covers the timeline from the native %s alert until dismissal', async (_, os, attachment, close) => {
+    const originalOS = Platform.OS;
+    Platform.OS = os;
+    host = document.createElement('div');
+    root = createRoot(host);
+    vi.mocked(Alert.alert).mockImplementationOnce(() => expect(hasActiveNativeModal()).toBe(true));
+    try {
+      await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+        messageId: 'm', align: 'left', onResolveRemoteMedia: resolveMedia,
+        attachments: [attachment],
+      })));
+      const chip = host.querySelector<HTMLElement>('[data-testid^="message.filePreviewButton"]')!;
+      expect(chip).not.toBeNull();
+
+      act(() => chip.click());
+      const [title, , buttons, options] = vi.mocked(Alert.alert).mock.calls[0]!;
+      expect(title).toBe(attachment.name);
+      expect(hasActiveNativeModal()).toBe(true);
+
+      if (close === 'button') buttons?.[0]?.onPress?.();
+      else options?.onDismiss?.();
+      expect(hasActiveNativeModal()).toBe(false);
+    } finally {
+      Platform.OS = originalOS;
+    }
+  });
+
+  it('a late dismissal of one informational alert cannot uncover another', () => {
+    presentNativeInformationalAlert('first');
+    presentNativeInformationalAlert('second');
+    const [, , firstButtons, firstOptions] = vi.mocked(Alert.alert).mock.calls[0]!;
+    const [, , secondButtons] = vi.mocked(Alert.alert).mock.calls[1]!;
+    expect(getActiveNativeModalCount()).toBe(2);
+    firstButtons?.[0]?.onPress?.();
+    firstOptions?.onDismiss?.();
+    expect(getActiveNativeModalCount()).toBe(1);
+    secondButtons?.[0]?.onPress?.();
+    expect(hasActiveNativeModal()).toBe(false);
   });
 });
 
@@ -557,8 +583,6 @@ vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 
-// #8603 / unit: mount the real MarkdownBody on native host substitutes. The
-// parser-only tests cannot catch a renderer that still emits identical bullets.
 it('renders nested reply levels inside one selectable text run', async () => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   await act(async () => root!.render(createElement(MarkdownBody, {
@@ -569,9 +593,6 @@ it('renders nested reply levels inside one selectable text run', async () => {
   expect(host.querySelectorAll('[data-testid="message.markdownTextRun"]')).toHaveLength(1);
 });
 
-// #10103 / unit: existing rendering tests never dispatch a selection after
-// streaming completes. UITextView does not re-emit layout when only selectable
-// changes: unchanged text/frame keeps its cached layout and native text tree.
 it('quotes across nested items after streaming completes without another native layout', async () => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   const commitQuote = vi.fn();
@@ -612,8 +633,6 @@ it('retains nesting when an inline image puts a reply item on the single-block p
   expect(marker!.parentElement!.textContent).toContain('B');
 });
 
-// #10103: real text-run output must carry native paragraph layout, including
-// continuation chunks. DOM substitutes verify the native contract, not wrapping.
 it.each([true, false])('keeps paragraph indentation on long nested text and its bounded continuation (selectable=%s)', async (selectable) => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   const child = 'child 😀 **bold** '.repeat(200);
@@ -629,8 +648,6 @@ it.each([true, false])('keeps paragraph indentation on long nested text and its 
   expect(paragraphs.at(-1)!.textContent).toBe('\u2003◦ sibling');
 });
 
-// Native span families must match their root even when nested list text runs
-// use UIKit but streaming/fallback quote and highlighted-code blocks do not.
 it.each([
   { selectable: false, allowIosUITextView: true },
   { selectable: true, allowIosUITextView: false },

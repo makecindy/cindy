@@ -13,7 +13,6 @@ import {
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import type { RemoteMoney, RemoteMoneyCurrency } from '@/session/remoteMoney';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -56,7 +55,6 @@ describe('messageActions', () => {
       isTurnFinalAssistant: false,
     };
 
-    // user 消息与本轮收尾正文照常挂。
     expect(mobileMessageShowsActionBar({ ...base, role: 'user', kind: 'user' })).toBe(true);
     expect(mobileMessageShowsActionBar({
       ...base,
@@ -64,7 +62,6 @@ describe('messageActions', () => {
       isTurnFinalAssistant: true,
     })).toBe(true);
 
-    // turn 中间句与流式 assistant 都不挂操作行。
     expect(mobileMessageShowsActionBar({ ...base, kind: 'assistant' })).toBe(false);
     expect(mobileMessageShowsActionBar({
       ...base,
@@ -73,8 +70,6 @@ describe('messageActions', () => {
       isTurnFinalAssistant: true,
     })).toBe(false);
 
-    // 系统边界卡整行不挂:跨 Agent 切换分隔线(kind='system')、goal 卡(role
-    // assistant 派生),以及「user 行渲染系统卡」被渲染层降级前后的 auto-resume 行。
     expect(mobileMessageShowsActionBar({ ...base, role: 'system', hasSystemCard: true, kind: 'system' })).toBe(false);
     expect(mobileMessageShowsActionBar({
       ...base,
@@ -85,8 +80,6 @@ describe('messageActions', () => {
     expect(mobileMessageShowsActionBar({ ...base, role: 'user', hasSystemCard: true, kind: 'user' })).toBe(false);
   });
 
-  // unit regression: persisted errors normalize to kind=system without a system card.
-  // Boundary-card coverage above missed the copy/reply/more bar under these notices.
   it('omits completed-message actions on error notices, matching desktop', () => {
     expect(mobileMessageShowsActionBar({
       kind: 'system',
@@ -137,9 +130,6 @@ describe('messageActions', () => {
     }))).toBe('Tool input\n\nTool output');
   });
 
-  // Batfree feedback: range selection stops at native table boundaries. The
-  // whole-message production copy path must still write both paragraphs and
-  // every Markdown table cell. Existing cases contain no table (unit tier).
   it('copies the complete body before, inside and after a table', async () => {
     const body = ['Before', '', '| A | B |', '| --- | --- |', '| 1 | 2 |', '| 3 | 4 |', '', 'After'].join('\n');
     let clipboard = '';
@@ -220,12 +210,10 @@ describe('messageActions', () => {
     expect(formatMessageTurnCost(money(0))).toBe('');
   });
 
-  // 金额缺席时(桌面算不出模型报价)操作行退回显示本轮 token,数字口径与桌面同源。
   it('formats the per-turn token fallback like the desktop action bar', () => {
     expect(formatMessageTurnTokens(2_107_700)).toBe('2.1M tokens');
     expect(formatMessageTurnTokens(12_400)).toBe('12.4k tokens');
     expect(formatMessageTurnTokens(842)).toBe('842 tokens');
-    // 没有可展示的事实时给空串,由调用方决定不渲染那一格。
     expect(formatMessageTurnTokens(0)).toBe('');
     expect(formatMessageTurnTokens(-1)).toBe('');
     expect(formatMessageTurnTokens(undefined)).toBe('');

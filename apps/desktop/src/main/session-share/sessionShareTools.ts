@@ -11,7 +11,6 @@ import type { CommitShareImportOptions, CommitShareImportResult, InspectResult }
 
 const COPY_CHUNK_BYTES = 1024 * 1024;
 
-/** Streams `source` into `target` in bounded chunks, so a large package is never buffered whole again. */
 async function copyFileHandle(source: FileHandle, target: FileHandle): Promise<void> {
   const chunk = Buffer.allocUnsafe(COPY_CHUNK_BYTES);
   for (let position = 0; ;) {
@@ -24,10 +23,6 @@ async function copyFileHandle(source: FileHandle, target: FileHandle): Promise<v
   }
 }
 
-/**
- * Case-preserving comparison of canonical paths; only a Windows drive letter is normalised (as in
- * readBoundedFile.ts), because directories with per-directory case sensitivity can differ by case.
- */
 function sameRealPathExactCase(a: string, b: string): boolean {
   const drive = (value: string) => process.platform === 'win32'
     ? value.replace(/^([A-Za-z]):/, (_, letter: string) => `${letter.toLowerCase()}:`)
@@ -43,16 +38,10 @@ function dedupeExportName(fileName: string, n: number): string {
   return `${fileName.slice(0, fileName.length - ext.length)} (${n})${ext}`;
 }
 
-/** dev/ino of 0 (some SMB/FUSE volumes) cannot prove a path still names our file. */
 function hasVerifiableIdentity(stat: BigIntStats): boolean {
   return stat.dev !== 0n && stat.ino !== 0n;
 }
 
-/**
- * The single cleanup path. While our handle is open, empty the file through it (that reaches the
- * created file even if its folder was moved), then close. Remove the path only when it still
- * provably names our file; with an unverifiable identity, remove it only if it is still empty.
- */
 async function discardExportFile(handle: FileHandle | null, target: string, created: BigIntStats | null): Promise<void> {
   if (handle) {
     if (created) await handle.truncate(0).catch(() => {});
@@ -67,17 +56,6 @@ async function discardExportFile(handle: FileHandle | null, target: string, crea
   if (ours) await fs.unlink(target).catch(() => {});
 }
 
-/**
- * Writes an export into the owner-approved folder. Invariants (#12461):
- * - creates a new file directly in `directory` (O_EXCL, no link following); never overwrites, adds " (n)";
- * - async I/O only, so a slow volume never blocks Main;
- * - fails closed where file identity cannot be verified (dev/ino of 0);
- * - while still holding the handle, after writing: the path names the created file and `directory`
- *   still resolves to itself (case preserved); otherwise the bytes are emptied through the handle;
- * - the caller's authorization is checked again after close, immediately before success.
- * Out of scope: the folder being moved by the same user in the instant between close and that
- * last check while authorization is also revoked (they could move the finished file anyway).
- */
 export async function writeExportFileExclusive(
   directory: string, fileName: string, source: FileHandle, assertCurrent: () => void,
 ): Promise<string | null> {
@@ -118,7 +96,6 @@ export async function writeExportFileExclusive(
   return null;
 }
 
-/** The two callers share native package services; only their file handoff differs. */
 export function createSessionShareToolCallbacks(ports: {
   capture(context: LiziMcpSessionContext): Promise<{ pluginId?: string; assertCurrent(): void }>;
   exportShare(options: SessionShareExportOptions): Promise<SessionShareExportOutcome>;
@@ -126,11 +103,6 @@ export function createSessionShareToolCallbacks(ports: {
   commitShare(options: CommitShareImportOptions, assertCurrent: () => void): Promise<CommitShareImportResult>;
   cancelDraft(draftId: string): void;
   chooseExportPath(sessionId: string): Promise<string | null>;
-  /**
-   * Owner-chosen folder for Agent exports — the canonical path recorded when it was approved — and
-   * the file name to use; null = ask with the dialog. Throws EXPORT_DIRECTORY_UNAVAILABLE when the
-   * setting exists but cannot be used.
-   */
   presetExportDestination(sessionId: string): Promise<{ directory: string; fileName: string } | null>;
   openImportWizard(filePath: string): void;
   handoff(): {
@@ -168,13 +140,8 @@ export function createSessionShareToolCallbacks(ports: {
         scope.assertCurrent();
         if (context.remoteHostId || params.sessionId.includes('::')) throw new Error('UNSUPPORTED_CAPABILITY');
         let targetPath: string | null;
-        // An owner-chosen folder skips the dialog. The packer still writes only into a
-        // private temporary folder; the result is then created in the chosen folder
-        // without overwriting or following links (#9979 kept caller paths out).
         const preset = scope.pluginId ? null : await ports.presetExportDestination(params.sessionId);
         scope.assertCurrent();
-        // The approved location must still be its own canonical path: a folder or ancestor later
-        // replaced by a symlink or junction would otherwise redirect the export.
         if (preset && !sameRealPathExactCase(await fs.realpath(preset.directory).catch(() => ''), preset.directory)) {
           throw new Error('EXPORT_DIRECTORY_UNAVAILABLE');
         }
@@ -192,7 +159,6 @@ export function createSessionShareToolCallbacks(ports: {
           unpacked_bytes: result.unpackedBytes, missing_transcript_count: result.missingTranscripts.length,
           media_missing: result.mediaMissing, media_dropped: result.mediaDropped, orca_workers: result.orcaWorkers };
         if (preset) {
-          // The package sits in our private temporary folder; stream it instead of reading it back whole.
           const packed = await fs.open(targetPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0))
             .catch(() => { throw new Error('SHARE_EXPORT_FAILED'); });
           let written: string | null;
