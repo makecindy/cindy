@@ -24991,6 +24991,8 @@
         "error": "Error"
       },
       "worker": "Worker",
+      "reorderWorker": "Cambiar el orden de {{name}}",
+      "reorderListHint": "Arrastra para reordenar.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} en ejecución",
       "workerCountSummary_other": "{{totalCount}} Workers · {{activeCount}} en ejecución",
@@ -25004,6 +25006,7 @@
       "layoutMenuLabel": "Diseño de la lista de Workers",
       "layoutTabs": "Pestañas",
       "layoutDropdown": "Menú desplegable",
+      "reorderHint": "Arrastra para reordenar. El orden se guarda en este ordenador.",
       "scrollWorkersLeft": "Desplazarse a los Workers anteriores",
       "scrollWorkersRight": "Desplazarse a más Workers",
       "scrollWorkersLeftEdge": "Ya estás en el primer Worker",

@@ -24991,6 +24991,8 @@
         "error": "Erro"
       },
       "worker": "Worker",
+      "reorderWorker": "Reordenar {{name}}",
+      "reorderListHint": "Arraste para ordenar.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} em execução",
       "workerCountSummary_other": "{{totalCount}} Workers · {{activeCount}} em execução",
@@ -25004,6 +25006,7 @@
       "layoutMenuLabel": "Disposição da lista de Workers",
       "layoutTabs": "Separadores",
       "layoutDropdown": "Lista pendente",
+      "reorderHint": "Arraste para ordenar. A ordem fica guardada neste computador.",
       "scrollWorkersLeft": "Deslocar para Workers anteriores",
       "scrollWorkersRight": "Deslocar para mais Workers",
       "scrollWorkersLeftEdge": "Já está no primeiro Worker",
