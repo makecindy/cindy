@@ -9927,7 +9927,6 @@
         "chatAria": "Mit {{name}} chatten",
         "manageAction": "Verwalten",
         "manageAria": "{{name}} verwalten",
-        "agentInvoked": "Vom Agent aufgerufen",
         "oauthAuthorizationExpired": "Autorisierung abgelaufen — erneute Verbindung erforderlich",
         "installAria": "{{name}} installieren"
       },

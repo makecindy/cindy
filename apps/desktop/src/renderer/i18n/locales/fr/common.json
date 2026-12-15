@@ -10022,7 +10022,6 @@
         "chatAria": "Discuter avec {{name}}",
         "manageAction": "Gérer",
         "manageAria": "Gérer {{name}}",
-        "agentInvoked": "Appelé par l'Agent",
         "oauthAuthorizationExpired": "Autorisation expirée : reconnexion requise",
         "installAria": "Installer {{name}}"
       },

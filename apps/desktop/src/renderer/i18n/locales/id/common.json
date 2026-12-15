@@ -9912,7 +9912,6 @@
         "chatAria": "Obrolan dengan {{name}}",
         "manageAction": "Kelola",
         "manageAria": "Kelola {{name}}",
-        "agentInvoked": "Dipanggil otomatis oleh Agent",
         "oauthAuthorizationExpired": "Otorisasi sudah tidak berlaku, perlu menghubungkan ulang",
         "installAria": "Pasang {{name}}"
       },
