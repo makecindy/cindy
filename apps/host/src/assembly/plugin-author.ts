@@ -17,8 +17,11 @@ export const pluginAuthorFamily = {
   bind: ctx => pluginAuthorIpcBindings({
     pluginAuthor: {
       ...ctx.pluginAuthor, ...ctx.ownerIngress,
-      readTransfer: ctx.pluginAuthor.transfers?.readTransfer ??
-        ((method, id, request) => request.platformClient?.readPluginTransfer(method, id, request.signal)),
+      readTransfer: (method, id, request) => {
+        const transfers = ctx.pluginAuthor?.transfers;
+        return transfers ? transfers.readTransfer(method, id, request)
+          : request.platformClient?.readPluginTransfer(method, id, request.signal);
+      },
     },
     assertWritable: ctx.assertWritable,
     profileHoldGeneration: ctx.profileHoldGeneration,
