@@ -39,6 +39,25 @@ function failed() {
   suspend();
 }
 
+let retiring = false;
+let retiredWindow: { destroy(): void; finished: Promise<void> } | undefined;
+const executions = new Map<string, { sender: Electron.WebContents; frame: Electron.WebFrameMain; peer: string }>();
+
+export async function retireDesktopDirectRuntime(stop: () => Promise<void>) {
+  if (retiring) throw new Error('DIRECT_RUNTIME_CLOSED');
+  retiring = true;
+  try {
+    await stop();
+    if (executions.size) throw new Error('DISCONNECT_UNVERIFIED');
+    await retiredWindow?.finished;
+  } finally {
+    suspend();
+    retiredWindow?.destroy();
+    retiredWindow = undefined;
+    executions.clear();
+  }
+}
+
 function suspend() {
   epoch += 1;
   clearTimeout(stableTimer);
@@ -47,9 +66,16 @@ function suspend() {
   detachAgentNetRtc?.();
   detachAgentNetRtc = undefined;
   starting = undefined;
-  host.dispose(finishDataTraffic);
+  if (!retiring) executions.clear();
+  const finish = finishDataTraffic;
+  host.dispose(retiring && finish ? (contents, destroy) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    retiredWindow = { destroy, finished: promise };
+    finish(contents, resolve);
+  } : finish);
 }
 function ensureStarted(): Promise<void> {
+  if (retiring) return Promise.reject(new Error('DIRECT_RUNTIME_CLOSED'));
   if (detach) return Promise.resolve();
   if (starting) return starting;
   if (crashes >= 2 && performance.now() < retryAt) return Promise.reject(new Error('DIRECT_RUNTIME_UNAVAILABLE'));
@@ -60,12 +86,22 @@ function ensureStarted(): Promise<void> {
       AGENT_NET_TRAFFIC: AGENT_NET_RTC_LOCAL.TRAFFIC,
     });
     ipcMain.handle(DIRECT_LINK_LOCAL.EVENT, (event, payload: unknown) => {
-      if (host.retiringSender(event)) return;
-      host.assertSender(event);
-      finishDataTraffic!.receive(event.sender, () => bridge.receive(payload));
+      if (host.retiringSender(event)) {
+        if (!retiring) return;
+      } else host.assertSender(event);
+      const receipt = payload as { type?: unknown; id?: unknown; connection?: unknown };
+      if (receipt?.type === 'executor-close') {
+        if (typeof receipt.id !== 'string') return;
+        const original = executions.get(receipt.id);
+        if (!original || original.sender !== event.sender || original.frame !== event.senderFrame ||
+            original.peer !== receipt.connection) return;
+        executions.delete(receipt.id);
+        if (retiring) bridge.receive(payload);
+        else finishDataTraffic!.receive(event.sender, () => bridge.receive(payload));
+      } else if (!retiring) finishDataTraffic!.receive(event.sender, () => bridge.receive(payload));
     });
     ipcMain.handle(AGENT_NET_RTC_LOCAL.EVENT, (event, payload: unknown) => {
-      if (host.retiringSender(event)) return;
+      if (retiring || host.retiringSender(event)) return;
       host.assertSender(event);
       finishDataTraffic!.receive(event.sender, () => agentNetRtcBridge.receive(payload));
     });
@@ -76,6 +112,8 @@ function ensureStarted(): Promise<void> {
     detach = bridge.attach((command) => {
       const contents = host.contents;
       if (!contents || contents.isDestroyed()) throw new Error('DIRECT_RUNTIME_CLOSED');
+      if (executions.size < DIRECT_LINK_DESKTOP_MAX_PEERS * 2 && (command.action === 'offer' || command.action === 'accept'))
+        executions.set(command.id, { sender: contents, frame: contents.mainFrame, peer: command.connection });
       contents.send(DIRECT_LINK_LOCAL.COMMAND, command);
     });
     detachAgentNetRtc = agentNetRtcBridge.attach((command) => {
@@ -93,9 +131,11 @@ function ensureStarted(): Promise<void> {
   return work;
 }
 
-export const desktopDirectRuntime: DirectRuntime = {
+export const desktopDirectRuntime: DirectRuntime & { confirmExecutorStopped(): Promise<void> } = {
+  confirmExecutorStopped: () => bridge.runtime.confirmExecutorStopped!(),
   capacity: bridge.runtime.capacity,
   create(id: string, events: DirectRuntimeEvents, options): DirectRuntimeSession {
+    if (retiring) throw new Error('DIRECT_RUNTIME_CLOSED');
     const generation = epoch;
     let session: DirectRuntimeSession | undefined = detach ? bridge.runtime.create(id, events, options) : undefined;
     let closed = false;
@@ -119,6 +159,7 @@ export const desktopDirectRuntime: DirectRuntime = {
 
 export const desktopAgentNetRtcRuntime: AgentNetRtcRuntime = {
   create(id: string, events: AgentNetRtcSessionEvents): AgentNetRtcSession {
+    if (retiring) throw new Error('DIRECT_RUNTIME_CLOSED');
     const generation = epoch;
     let session: AgentNetRtcSession | undefined = detachAgentNetRtc ? agentNetRtcBridge.runtime.create(id, events) : undefined;
     let closed = false;
