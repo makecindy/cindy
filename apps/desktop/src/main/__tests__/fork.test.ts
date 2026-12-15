@@ -691,6 +691,40 @@ describe('recoverable fork requests', () => {
     });
   });
 
+  it('preserves an IPC-wrapped remote offline failure through the v1 fork handler', async () => {
+    const { registerMakerForkIpc } = await import('../maker-ipc/fork');
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'codex', agentDeviceId: 'device-b', sdkSessionId: 'remote-source' }).run();
+      remoteInvokeMock.mockResolvedValue({ ok: false, error: {
+        code: 'IPC_ERROR', message: '[REMOTE_AGENT_OFFLINE] execution computer is offline',
+      } });
+      registerMakerForkIpc();
+      const handler = ipcHandlers.get(MAKER_INVOKE.FORK)!;
+      const request = receiptRequest();
+      const failure = await runDeviceLinkInvokeContext({ channel: MAKER_INVOKE.FORK, controllerDeviceId: 'phone' },
+        () => handler({}, request)).catch(error => error);
+      expect(failure).toBeInstanceOf(Error);
+      expect(extractIpcError(new Error((failure as Error).message))).toEqual({
+        code: 'PRECONDITION_FAILED',
+        message: expect.stringContaining('[SHARED_TASK_RECOVERY_offline]'),
+      });
+      expect(await runDeviceLinkInvokeContext({ channel: MAKER_INVOKE.FORK, controllerDeviceId: 'phone' },
+        () => handler({}, { ...request, action: 'status' }))).toMatchObject({ state: 'failed' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      const recovered = await runDeviceLinkInvokeContext({ channel: MAKER_INVOKE.FORK, controllerDeviceId: 'phone' },
+        () => handler({}, { ...request, requestId: randomUUID(), target: {
+          agentKind: 'pi', model: 'chosen-model', providerId: 'chosen-provider', agentDeviceId: null,
+        } }));
+      expect(recovered).toMatchObject({ state: 'complete', outcome: 'history-handoff', session: {
+        parentSessionId: 'src-session', agentKind: 'pi', model: 'chosen-model', agentDeviceId: null,
+      } });
+      expect(db.select().from(sessions).all()).toHaveLength(2);
+      expect(db.select().from(sessions).where(eq(sessions.id, 'src-session')).get())
+        .toMatchObject({ sdkSessionId: 'remote-source', agentDeviceId: 'device-b' });
+    });
+  });
+
   it('serializes archived Codex fork with the session route lock and checks live DB state before re-archiving', async () => {
     await withForkReceiptDb(async db => {
       db.update(sessions).set({ agentKind: 'codex', status: 'archived', sdkSessionId: 'codex-archived-1' }).run();

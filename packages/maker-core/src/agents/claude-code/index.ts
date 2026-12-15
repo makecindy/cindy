@@ -26,7 +26,7 @@ import type {
   Settings,
 } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { permitsProjectQuery, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { resolveProjectQueryToolInput, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { discoverSubagentDefinitions } from './subagent-definitions.js';
 import { spawnObservedClaudeProcess } from './local-process-spawn.js';
 import { ClaudeProcessExitDiagnostics } from './process-exit-diagnostics.js';
@@ -1695,6 +1695,20 @@ export class ClaudeCodeAgent extends BaseAgent {
       fingerprint: string;
     };
     let appliedHostMcpServers = new Map<string, AppliedClaudeMcpEntry>();
+    const closeSdkMcpConfig = (config: McpServerConfig | undefined): void => {
+      const sdkConfig = config as { type?: unknown; instance?: { close?: () => Promise<void> | void } } | undefined;
+      if (sdkConfig?.type !== 'sdk' || typeof sdkConfig.instance?.close !== 'function') return;
+      try {
+        void Promise.resolve(sdkConfig.instance.close()).catch(() => undefined);
+      } catch {
+      }
+    };
+    const closeAllAppliedHostMcpServers = (): void => {
+      for (const entry of appliedHostMcpServers.values()) {
+        closeSdkMcpConfig(entry.config);
+      }
+      appliedHostMcpServers.clear();
+    };
     const providerIdentityTokens = new WeakMap<McpProvider, number>();
     let nextProviderIdentityToken = 1;
     const providerIdentity = (provider: McpProvider): number => {
@@ -1961,8 +1975,19 @@ export class ClaudeCodeAgent extends BaseAgent {
           (imQuery.snapshot && toolName === 'mcp__cindy_project__cindy_project_query'))) {
         return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
       }
-      if (imQuery && permitsProjectQuery(toolName, pre.tool_input, hostMcpServerNames)) {
-        return { continue: true };
+      const projectQueryMatch = imQuery
+        ? resolveProjectQueryToolInput(toolName, pre.tool_input, hostMcpServerNames)
+        : null;
+      if (projectQueryMatch) {
+        return projectQueryMatch.updatedInput
+          ? {
+              continue: true,
+              hookSpecificOutput: {
+                hookEventName: 'PreToolUse',
+                updatedInput: projectQueryMatch.updatedInput,
+              },
+            }
+          : { continue: true };
       }
       const updatedInput = isReadOnlyClaudeTool(toolName)
         ? await resolveReviewReadToolInput({
@@ -6658,6 +6683,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           clearPendingBashContinuations();
           terminalBackgroundTaskIds.clear();
           releaseFlagSettingsFile();
+          closeAllAppliedHostMcpServers();
         } catch (e) {
           log.warn('close threw', { error: String(e) });
         }
@@ -6691,6 +6717,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 runningBackgroundTasks.clear();
                 clearPendingBashContinuations();
                 terminalBackgroundTaskIds.clear();
+                closeAllAppliedHostMcpServers();
               } catch (e) {
                 log.warn('detach threw', { error: String(e) });
               }
@@ -6826,6 +6853,11 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         duplicateMcpChoices = nextDuplicateChoices;
         const previousHostNames = hostMcpServerNames;
+        const retainedConfigs = new Set<McpServerConfig>();
+        for (const entry of appliedNextEntries.values()) retainedConfigs.add(entry.config);
+        for (const entry of appliedHostMcpServers.values()) {
+          if (!retainedConfigs.has(entry.config)) closeSdkMcpConfig(entry.config);
+        }
         appliedHostMcpServers = appliedNextEntries;
         hostMcpServerNames = new Set(appliedNextEntries.keys());
         const retainedNonHostNames = [...registeredMcpServerNames].filter((name) => !previousHostNames.has(name));

@@ -947,6 +947,25 @@ describe('team favorites', () => {
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
   });
 
+  it('describes a changed favorite as a one-time adjustment when appending members', async () => {
+    setUpFavoriteStorage();
+    const favorite = await makeFavorite('Review team');
+    const user = userEvent.setup();
+    render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} initiallyEmpty
+      existingMembers={[{ id: 'existing', name: 'Existing', executionDeviceId: null }]}
+      favoritesContext={localFavoriteContext} />);
+    await user.click(screen.getByRole('button', { name: 'Open planner' }));
+    const saved = await screen.findByRole('button', { name: favorite.name });
+    await user.click(saved);
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    await user.click(canvas.getByRole('button', { name: 'orca.teamView.addMember' }));
+    await user.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    expect(within(saved).getByText('orca.teamView.favorites.adjustedForThisRun')).toBeTruthy();
+    expect(within(saved).queryByText('orca.teamView.favorites.modified')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'orca.teamView.favorites.saveNew' })).toBeNull();
+    expect(listOrcaTeamFavorites(ownerId)).toEqual([favorite]);
+  });
+
   it('explains the append hard limit while allowing templates above the soft limit', async () => {
     setUpFavoriteStorage();
     await makeFavorite('One reviewer');

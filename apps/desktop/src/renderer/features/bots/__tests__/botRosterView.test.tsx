@@ -561,4 +561,22 @@ describe('creating on another computer', () => {
     expect(sends[1][2][0].input).toEqual(sends[0][2][0].input);
     expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
   });
+  it('hides the target computer selector when other computers are offline or have remote control disabled', () => {
+    mocks.devices = [
+      { ...peer, deviceId: 'desk-off', name: 'Offline Desk', online: false },
+      { ...peer, deviceId: 'desk-ctrl', name: 'No Control Desk', remoteControlEnabled: false },
+    ];
+    render(<BotRosterView inline />);
+    expect(screen.queryByRole('combobox', { name: 'bots.cloud.homeLabel' })).toBeNull();
+  });
+  it('explains when the selected remote host does not support remote buddy creation', async () => {
+    const invoke = vi.fn().mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] Unsupported'));
+    Object.defineProperty(window.electronAPI, 'deviceLink', { configurable: true, value: { invoke, openLink: vi.fn().mockResolvedValue({}) } });
+    open();
+    const button = screen.getByRole('button', { name: 'bots.guided.generate' }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('remoteCreateUnsupported'));
+    expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
+  });
 });
