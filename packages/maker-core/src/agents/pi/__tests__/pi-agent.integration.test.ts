@@ -3431,6 +3431,11 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       };
       const readTools = ['read', 'grep', 'find', 'ls'];
       const names = (request: { tools: Array<{ name: string }> }) => request.tools.map(tool => tool.name).sort();
+      if (mode === 'snapshot') {
+        const active = await handle.callNativeToolCatalog!('setActiveTools',
+          [[...readTools, 'cindy_project_query', 'cindy_request_worktree']]) as string[];
+        expect(active.sort()).toEqual(['cindy_project_query', 'cindy_request_worktree'].sort());
+      }
       if (mode === 'review') {
         const [request] = await turn(false);
         expect(names(request)).toEqual(readTools.sort());
