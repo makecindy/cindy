@@ -420,7 +420,8 @@ function hostChild(input: Installation, resources: string, phase: Phase, binding
   return spawn(node, args, { detached: true, windowsHide: true, stdio: 'ignore', env });
 }
 
-let retirement: { input: Installation; resources: string; scope: string; owner?: Owner } | undefined;
+let retirement: { input: Installation; resources: string; scope: string; owner?: Owner; check: () => void } | undefined;
+export function hasManagedRetirement() { return !!retirement; }
 export function requestManagedRetirement(owner: Owner) {
   if (!retirement || retirement.owner || !owner.dataOwnerId?.trim() || !Number.isSafeInteger(owner.generation)) return false;
   retirement.owner = { ...owner };
@@ -428,9 +429,11 @@ export function requestManagedRetirement(owner: Owner) {
 }
 export function pendingManagedRetirement(profile: string, owner: Owner) {
   if (!retirement?.owner || retirement.owner.dataOwnerId !== owner.dataOwnerId || retirement.owner.generation !== owner.generation) return;
-  const { input, resources, scope } = retirement;
+  const { input, resources, scope, check } = retirement;
+  check();
   requireMatch(input.source === profile && physical(profile) === scope);
   return async () => {
+    check();
     requireMatch(physical(profile) === scope);
     const child = hostChild(input, resources, 'coordinate', managedBinding(input));
     await once(child, 'spawn');
@@ -438,13 +441,15 @@ export function pendingManagedRetirement(profile: string, owner: Owner) {
   };
 }
 
-export async function enterManagedDesktop(input: Installation, resources: string, result?: string) {
+export async function enterManagedDesktop(input: Installation, resources: string, verify: () => Promise<() => void>, result?: string) {
   try {
+    const check = await verify();
     const route = await managedRoute(input, result);
+    check();
     if (route === 'attach') return route;
     requireMatch(bundle(resources, input).desktop === process.execPath);
     if (route === 'retire') {
-      retirement = { input, resources, scope: physical(input.source) };
+      retirement = { input, resources, scope: physical(input.source), check };
       return route;
     }
     const child = hostChild(input, resources, 'coordinate', managedBinding(input));

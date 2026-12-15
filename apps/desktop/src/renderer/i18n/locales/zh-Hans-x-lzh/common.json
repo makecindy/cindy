@@ -9865,7 +9865,6 @@
         "chatAria": "与 {{name}} 言谈",
         "manageAction": "理",
         "manageAria": "理 {{name}}",
-        "agentInvoked": "Agent 自召",
         "oauthAuthorizationExpired": "授权已失效，须重新连接",
         "installAria": "纳 {{name}}"
       },
@@ -27767,9 +27766,12 @@
         "off": "未用",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsAmount": "{{credits}} credits",
         "creditsDisabled": "{{left}}% · {{credits}} credits 未启用",
+        "creditsAmountDisabled": "{{credits}} credits 未启用",
         "creditsDisabledHint": "智能择路不耗此 credits，可于路由中勾选启用",
-        "creditsUnlimited": "{{left}}% · credits 无限"
+        "creditsUnlimited": "{{left}}% · credits 无限",
+        "creditsAmountUnlimited": "credits 无限"
       },
       "recentTitle": "近日所择",
       "recentEmpty": "尚无差事用过路。",
@@ -28304,5 +28306,31 @@
         "countPrefix": "冠数以重行多次"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI 独立虚屏",
+    "description": "另辟虚屏以行 Agent 览器与桌面之务，不夺主屏焦点。",
+    "statusRunning": "运行中",
+    "statusIdle": "未启",
+    "statusUnsupported": "未及支应",
+    "start": "启虚屏",
+    "stop": "止",
+    "routeBrowser": "移 Agent 览器入屏",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics 扩展虚屏",
+      "linux-hyprland-headless": "Linux Hyprland 无头虚屏",
+      "linux-xvfb": "Linux Xvfb 无头虚屏",
+      "windows-unsupported": "Windows（未及支应）",
+      "unsupported": "不可用"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows 须具署名虚屏驱动，今版未及，俟后别立更新。",
+    "linuxDependencyHint": "请先装 Xvfb（如 xvfb 或 xorg-server-xvfb），或于 Hyprland 中启之。",
+    "errorGeneric": "未能治 AI 独立虚屏，请核系统权限或所依后复试。",
+    "routeBrowserSuccess": "已移 Agent 览器入 AI 独立虚屏，主屏焦点无扰。",
+    "routeBrowserXvfbHint": "请以 DISPLAY {{display}} 启无头览器而附此虚屏。",
+    "routeBrowserMissing": "未见运行中之 Cindy 托管览器，请先启之。",
+    "permissionRequired": "请于系统设置授辅助功能权，俾移窗而不夺焦点。"
   }
 }

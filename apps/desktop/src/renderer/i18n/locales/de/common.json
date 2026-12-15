@@ -9927,7 +9927,6 @@
         "chatAria": "Mit {{name}} chatten",
         "manageAction": "Verwalten",
         "manageAria": "{{name}} verwalten",
-        "agentInvoked": "Vom Agent aufgerufen",
         "oauthAuthorizationExpired": "Autorisierung abgelaufen — erneute Verbindung erforderlich",
         "installAria": "{{name}} installieren"
       },
@@ -27935,9 +27934,12 @@
         "off": "Nicht in Verwendung",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} Credits",
+        "creditsAmount": "{{credits}} Credits",
         "creditsDisabled": "{{left}} % · {{credits}} credits nicht aktiviert",
+        "creditsAmountDisabled": "{{credits}} credits nicht aktiviert",
         "creditsDisabledHint": "Das intelligente Routing nutzt diese credits nicht. Du kannst sie in der Route aktivieren.",
-        "creditsUnlimited": "{{left}}% · Credits unbegrenzt"
+        "creditsUnlimited": "{{left}}% · Credits unbegrenzt",
+        "creditsAmountUnlimited": "Credits unbegrenzt"
       },
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",
@@ -28474,5 +28476,31 @@
         "countPrefix": "Aktion N-mal wiederholen"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "Virtuelles AI-Display",
+    "description": "Führe Browser-Automatisierung und Desktop-Arbeit des Agent auf einem isolierten Display aus, ohne dem Hauptbildschirm den Fokus zu entziehen.",
+    "statusRunning": "Läuft",
+    "statusIdle": "Aus",
+    "statusUnsupported": "Nicht verfügbar",
+    "start": "Virtuelles Display starten",
+    "stop": "Stoppen",
+    "routeBrowser": "Agent-Browser hierher verschieben",
+    "backend": {
+      "macos-cg-virtual-display": "Erweitertes macOS-CoreGraphics-Display",
+      "linux-hyprland-headless": "Headless-Display unter Linux Hyprland",
+      "linux-xvfb": "Headless-Display unter Linux Xvfb",
+      "windows-unsupported": "Windows (noch nicht unterstützt)",
+      "unsupported": "Nicht verfügbar"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows benötigt einen signierten virtuellen Anzeigetreiber und ist für ein separates Update geplant.",
+    "linuxDependencyHint": "Installiere Xvfb (z. B. xvfb oder xorg-server-xvfb) oder starte Cindy unter Hyprland, um das virtuelle AI-Display zu aktivieren.",
+    "errorGeneric": "Das virtuelle AI-Display konnte nicht aktualisiert werden. Prüfe Systemberechtigungen oder Abhängigkeiten und versuche es erneut.",
+    "routeBrowserSuccess": "Der Agent-Browser wurde ohne Fokuswechsel auf das virtuelle AI-Display verschoben.",
+    "routeBrowserXvfbHint": "Verwende DISPLAY {{display}}, um Headless-Browsersitzungen auf diesem virtuellen Display zu starten.",
+    "routeBrowserMissing": "Kein laufender von Cindy verwalteter Browser gefunden. Starte zuerst die Browser-Automatisierung.",
+    "permissionRequired": "Erteile in den Systemeinstellungen die Bedienungshilfen-Berechtigung, um Fenster ohne Fokusverlust zu verschieben."
   }
 }

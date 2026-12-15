@@ -393,7 +393,7 @@ async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botI
       inArray(botSessionLinks.role, ['canonical', 'history', 'thread']),
       or(ne(botSessionLinks.role, 'thread'), isNull(botSessionLinks.archivedAt)),
       ne(sessions.status, 'deleted'),
-    ));
+    )).orderBy(desc(sessions.updatedAt));
   owner.assertCurrent();
   const { hiddenAt: _hiddenAt, ...visibleProfile } = profile;
   return {

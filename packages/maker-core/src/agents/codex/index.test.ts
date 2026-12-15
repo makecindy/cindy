@@ -34809,6 +34809,51 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     }
   });
 
+  it.each([false, true])('retains a confirmed server error only for an uninterrupted reconnect streak (progress: %s)', async progress => {
+    vi.useFakeTimers();
+    try {
+      const observed = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+      const agent = new CodexAgent(createDeps({}, { hasCodexUpstreamServerError: observed }));
+      const { handle, handlers, seen } = await startReconnectTurn(agent, 'upstream-failure');
+      emitReconnect(handlers, 1);
+      expect(observed).toHaveBeenCalledWith('upstream-failure', 'start-thread-id', 'turn-1');
+      await vi.advanceTimersByTimeAsync(31_000);
+      if (progress) {
+        handlers.agentMessageDelta?.({ threadId: 'start-thread-id', turnId: 'turn-1', itemId: 'answer', delta: 'Recovered' });
+      }
+      emitReconnect(handlers, 2);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      const terminal = seen.find(e => e.type === 'error' && (e.data as { reason?: string }).reason === 'codex_reconnect_stalled');
+      expect(terminal?.data).toMatchObject({
+        isTerminal: true, idleMs: RECONNECT_STALL_MS,
+        message: progress ? expect.not.stringContaining('server_error') : expect.stringContaining('server_error'),
+      });
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not attribute a reconnect without a turn ID to the latest upstream failure', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps({}, { hasCodexUpstreamServerError: () => true }));
+      const { handle, handlers, seen } = await startReconnectTurn(agent, 'unscoped-reconnect');
+      handlers.error?.({
+        threadId: 'start-thread-id', turnId: '', willRetry: true, error: { message: 'Reconnecting... 1/5' },
+      } as never);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({
+          reason: 'codex_reconnect_stalled', isTerminal: true, message: expect.not.stringContaining('server_error'),
+        }),
+      }));
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['enforce', 'shadow'] as const)('accounts for sleep in the reconnect watchdog only in %s', async mode => {
     vi.useFakeTimers();
     const enforcing = mode === 'enforce';
@@ -35114,7 +35159,9 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     vi.useFakeTimers();
     try {
       const ack = deferred<unknown>();
-      const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'stop-diagnostics', ack.promise);
+      const observed = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+      const agent = new CodexAgent(createDeps({}, { hasCodexUpstreamServerError: observed }));
+      const { host, handle, handlers, seen } = await startReconnectTurn(agent, 'stop-diagnostics', ack.promise);
       const reconnect = (status?: number) => handlers.error?.({
         threadId: 'start-thread-id', turnId: 'turn-1', willRetry: true,
         error: { message: 'Reconnecting... 1/5',
@@ -35131,6 +35178,7 @@ describe('CodexAgent reconnect-stall watchdog', () => {
       const terminal = seen.find(e => e.type === 'error' && (e.data as { reason?: string }).reason === 'codex_reconnect_stalled');
       expect(terminal).toBeDefined();
       expect((terminal!.data as { errorStatus?: number }).errorStatus).toBe(scenario.expected);
+      expect((terminal!.data as { message: string }).message.includes('server_error')).toBe(scenario.during === null);
       await handle.close();
     } finally { vi.useRealTimers(); }
   });

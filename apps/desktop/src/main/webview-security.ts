@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { trackNoopenerPopups } from './rsb-browser-bridge/noopener.js';
 import { installNativeTrackpad } from './nativeTrackpad';
 import {
   installBrowserGuestNavigationGestures,
@@ -624,8 +625,17 @@ export function installBrowserGuestHandlers(
       ? BrowserWindow.fromWebContents(hostContents)
       : null;
   installBrowserGuestNavigationGestures(guestContents, ownerWindow);
+  const isNoopenerPopup = trackNoopenerPopups(guestContents);
   guestContents.setWindowOpenHandler((details) => {
-    if (!isRoutablePopupUrl(details.url) && !isInitialBlankPopupUrl(details.url)) {
+    const routable = isRoutablePopupUrl(details.url);
+    if (!routable && !isInitialBlankPopupUrl(details.url)) return { action: 'deny' };
+    if (isNoopenerPopup(details)) {
+      if (routable) {
+        routeBrowserPopup(hostContents, guestContents.id, {
+          url: details.url,
+          disposition: details.disposition,
+        });
+      }
       return { action: 'deny' };
     }
     return {

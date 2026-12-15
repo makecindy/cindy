@@ -21,8 +21,9 @@ export default {
     const project = button(await ui.t('orca.workerProject.label'));
     const worktree = page.getByRole('checkbox', { name: await ui.t('orca.workerProject.newWorktree'), exact: true });
     const branchPicker = button(await ui.t('newChat.branchChip.label'));
-    await project.getByText(await ui.t('orca.teamView.followLeadProject'), { exact: true }).waitFor();
-    assert.equal(await project.locator('[title]').getAttribute('title'), '/projects/cindy/.cindy-worktrees/lead');
+    await project.getByText(await ui.t('orca.workerProject.current'), { exact: true }).waitFor();
+    const sharedProject = await ui.t('orca.workerProject.shared', { project: 'cindy (lead)', branch: 'lead-preview' });
+    assert.equal(await page.getByText(sharedProject, { exact: true }).getAttribute('title'), '/projects/cindy/.cindy-worktrees/lead');
     await worktree.waitFor();
     await ui.capture('follow-lead');
     await project.click();

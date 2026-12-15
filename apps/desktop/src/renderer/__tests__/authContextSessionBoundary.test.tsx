@@ -89,9 +89,10 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translate }),
   initReactI18next: { type: '3rdParty', init: vi.fn() },
 }));
+const unsupportedToast = vi.hoisted(() => vi.fn());
 const restoredToast = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/toast', () => ({
-  toast: { success: restoredToast },
+  toast: { success: restoredToast, error: unsupportedToast },
 }));
 
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
@@ -771,6 +772,18 @@ describe('AuthContext session cache boundaries', () => {
 
     expect(view.result.current.isCanary).toBe(true);
     expect(mocks.reset).not.toHaveBeenCalled();
+  });
+
+  it('keeps the login page and reports a Host without local mode support', async () => {
+    mocks.service.initialize.mockResolvedValue(authState(null));
+    const view = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(view.result.current.mode).toBe('signed-out'));
+    mocks.service.enterLocalMode.mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] The Host request failed'));
+    await act(async () => {
+      await expect(view.result.current.enterLocalMode!()).rejects.toThrow('UNSUPPORTED_CAPABILITY');
+    });
+    expect(unsupportedToast).toHaveBeenCalledWith('logic.errors.remoteCapabilityUnavailable');
+    expect(view.result.current.mode).toBe('signed-out');
   });
 
   it('clears an in-progress login flow when entering local mode', async () => {

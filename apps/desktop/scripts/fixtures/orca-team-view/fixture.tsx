@@ -150,8 +150,8 @@ Object.assign(window, { orcaTeamView: {
 } });
 
 const existingLocalMembers = [
-  { id: 'current-review', name: '审查', executionDeviceId: null, agent: 'codex' as const, modelId: 'Fixture Fast', projectLabel: '跟随 Lead' },
-  { id: 'current-test', name: '测试', executionDeviceId: null, agent: 'codex' as const, modelId: 'Fixture Model', projectLabel: '跟随 Lead' },
+  { id: 'current-review', name: '审查', executionDeviceId: null, agent: 'codex' as const, modelId: 'Fixture Fast' },
+  { id: 'current-test', name: '测试', executionDeviceId: null, agent: 'codex' as const, modelId: 'Fixture Model' },
 ];
 
 function Fixture({ scenario }: { scenario: string }) {
@@ -238,7 +238,10 @@ function Fixture({ scenario }: { scenario: string }) {
             : undefined,
         }}
         autoOpenAddMember={scenario === 'v5-add' || scenario === 'single-empty'}
-        existingMembers={scenario === 'single-append' ? existingLocalMembers : undefined}
+        existingMembers={scenario === 'single-append' ? existingLocalMembers.map((member) => ({
+          ...member,
+          projectLabel: t('orca.teamView.followLeadProject'),
+        })) : undefined}
         title={scenario === 'single-append' ? t('orca.teamView.appendTitle') : undefined}
         draft={draft}
         onDraftChange={setDraft}
