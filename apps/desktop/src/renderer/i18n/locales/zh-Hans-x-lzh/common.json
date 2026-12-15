@@ -432,6 +432,7 @@
     "joinedTab": "吾所入者",
     "reconnecting": "方重连…",
     "ownedLoadFailed": "暂不能取",
+    "statusUnconfirmed": "共享之状未明，请重载。",
     "loadingOwned": "方取…",
     "retryAction": "重载",
     "invitationCopyFailed": "不能录邀请链接，请再试",
@@ -9865,7 +9866,6 @@
         "chatAria": "与 {{name}} 言谈",
         "manageAction": "理",
         "manageAria": "理 {{name}}",
-        "agentInvoked": "Agent 自召",
         "oauthAuthorizationExpired": "授权已失效，须重新连接",
         "installAria": "纳 {{name}}"
       },
@@ -14198,7 +14198,11 @@
         "removeTopicTitle": "去题名",
         "topicPostManagersOnly": "唯群长与管事可启新题，可入既有之题与议。",
         "newTopic": "新启一题",
-        "closeNewTopic": "敛此撰框"
+        "closeNewTopic": "敛此撰框",
+        "slowmodeActive": "缓发：每 {{duration}} 发一言",
+        "slowmodeTopicActive": "缓发：每 {{duration}} 启一题",
+        "slowmodeCooldown": "缓发 · 尚须 {{duration}} 方可发言",
+        "slowmodeTopicCooldown": "缓发 · 尚须 {{duration}} 方可启新题"
       },
       "outbox": {
         "sending": "方遣…",
@@ -14240,7 +14244,14 @@
         "deleteMessage": "删去",
         "deleteMessageTitle": "删去此言？",
         "deleteMessageHint": "删后合群皆不见此言。",
-        "deleteMessageFailed": "删言未果。"
+        "deleteMessageFailed": "删言未果。",
+        "lockTopic": "封此话题",
+        "unlockTopic": "启此话题",
+        "lockTopicFailed": "封启话题未果。",
+        "chatModeSwitchedToTopic": "自此始行话题之制",
+        "chatModeSwitchedToStandard": "自此复归常言",
+        "chatModeSwitchedToTopicBy": "{{name}} 启话题之式 · 嗣后新言以话题陈列",
+        "chatModeSwitchedToStandardBy": "{{name}} 复归常言"
       },
       "notice": {
         "memberJoined": "{{name}}入群议",
@@ -14374,7 +14385,10 @@
         "topicPostForbidden": "唯群长与管事可启新题。",
         "threadShareForbidden": "既为话题之制，不可复贴回主堂。",
         "topicRootDeleted": "原题已删，不可续言。",
-        "messageDeleteForbidden": "无权删此一言。"
+        "messageDeleteForbidden": "无权删此一言。",
+        "slowmodeLimited": "缓发之制已启，须俟冷却毕再发。",
+        "topicLocked": "此话题已封，不可复答。",
+        "topicLockForbidden": "唯群主与执事可封启话题。"
       },
       "organizer": "主事",
       "plan": {
@@ -14868,7 +14882,17 @@
           "transferLeaveLabel": "将群主让渡予",
           "transferLeaveConfirm": "让渡并退出",
           "transferLeaveRowHint": "择新群主一步让渡并退出",
-          "hideQuiet": "仅自吾录隐去"
+          "hideQuiet": "仅自吾录隐去",
+          "slowmodeOff": "停用",
+          "slowmodeSeconds": "{{count}} 秒",
+          "slowmodeMinutes": "{{count}} 分",
+          "slowmodeHours": "{{count}} 时",
+          "messageSlowmode": "缓发间隔",
+          "messageSlowmodeHint": "限常员连发之最小间隔；群主、执事与同伴不在此限。",
+          "topicPostSlowmode": "启新题间隔",
+          "topicPostSlowmodeHint": "限常员立新话题之最小间隔；群主、执事与同伴不在此限。",
+          "topicReplySlowmode": "题内答复间隔",
+          "topicReplySlowmodeHint": "限常员话题内连答之最小间隔；群主、执事与同伴不在此限。"
         },
         "edit": {
           "bannerTitle": "改订此言",
@@ -14930,7 +14954,9 @@
       "topicCard": {
         "replyTopic": "续议此题",
         "expand": "展阅",
-        "collapse": "收卷"
+        "collapse": "收卷",
+        "lockedBadge": "已封",
+        "viewTopic": "观此话题"
       }
     },
     "joined": {
@@ -15849,6 +15875,7 @@
         "remoteUnsupported": "「{{device}}」所行 Cindy 版本尚旧，未能跨机录置，请更版本后再试。",
         "remoteOffline": "「{{device}}」已离网，请俟在网后再试。",
         "remoteControlOff": "「{{device}}」未开遥驭。",
+        "remoteMainTaskUnavailable": "此同伴之主差事暂不可用。请于「{{device}}」启「{{target}}」后再试。",
         "remoteModelUnavailable": "请先于「{{device}}」定可用之常模，再试。",
         "cindyBlocked": "常设 Cindy 本身不可跨机复录。",
         "failed": "未能录「{{name}}」之置至「{{device}}」，请再试。",
@@ -18717,6 +18744,7 @@
       "sharedTurnBusy": "此信未发：行 Agent 之机尚理前信。请稍候再试。",
       "sharedTurnStopped": "此信未发：行 Agent 之机于发前止之。",
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本轮中断。重启后，可于原任务续行。",
+      "acpExecutorStepInterrupted": "法器引擎内部执行状态有异，本轮回复中断。于此差事重试或续行，Cindy 自当重建引擎进程。",
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
       "acpModelNotOffered": "上次启动，法器引擎未备所选模型。",
@@ -21626,6 +21654,12 @@
       "infoGit": "仅清已合或已推且无改动之闲置副本，不动未归档或有本地改动之差事。",
       "infoMacOsNote": "macOS APFS 共享块下所占为上限之估。",
       "loadingTip": "方稽 worktree 所占…",
+      "notChecked": "未查",
+      "nextBatch": "次批",
+      "cleanBatch": "清此批",
+      "retryScanLater": "此批未查，稍后再试。",
+      "measurementProgress": "此批已計 {{measured}}/{{total}}",
+      "notCounted": "未计",
       "notMeasured": "未计",
       "lastMeasured": "前次计于 {{time}}",
       "diskLowSummary": "磁盘余 {{free}}（{{percent}}%）",
@@ -24183,7 +24217,9 @@
     "newTaskTeam": {
       "plannerTitle": "新立差事 · 团队编排",
       "lead": "Lead",
-      "writeToLead": "致 Lead",
+      "writeToLead": "撰首条消息",
+      "cancelTeam": "撤队，归撰消息",
+      "reviewChanges": "请先确认队员之变，方可发送。",
       "createTogether": "首言既发，差事与团队同建",
       "recheckTeam": "差事之机已更，先核团队成员之设。",
       "recheckMember": "请核此成员在差事之机上的设置。",
@@ -24305,7 +24341,9 @@
           "worktree": "请选择可用之 worktree 分支。"
         },
         "blank": "空白团队",
+        "restoreDraft": "复前稿",
         "modified": "有改未存",
+        "adjustedForThisRun": "仅此番调整",
         "restore": "复所存团队之旧",
         "removeConfirmTitle": "移常用团队乎？",
         "removeConfirmBody": "「{{name}}」将移出常用团队，已立之团队与成员无碍。",
@@ -24346,9 +24384,9 @@
       "limitsUnavailable": "暂不可知人数之限。",
       "applyHardLimit": "用之将逾 {{count}} 人之限。有余额则逐一增之，或先归档旧员以腾其位。",
       "hardLimit": "已至 {{count}} 员之限。",
-      "hardLimitWithResolution": "今有 {{active}} 员，以 {{limit}} 员为限。可归档一员，或于设置中调高其限。",
-      "reachesHardLimit": "既添，则至 {{count}} 员之限。",
-      "overHardLimit": "尚可添 {{available}} 员，请减 {{excess}} 员。可归档一员，或于设置中调高其限。",
+      "hardLimitWithResolution": "已至 {{limit}} 员之限，今有 {{active}} 员。可归档一员，或于设置中调高其限。",
+      "reachesHardLimit": "既添，则至 {{count}} 员之限。若欲添员，可于设置中调高其限。",
+      "overHardLimit": "若添则逾 {{limit}} 员之限。尚可添 {{available}} 员，请减 {{excess}} 员。可归档一员，或于设置中调高其限。",
       "submitDeviceOffline": "{{name}} 已离线",
       "submitDeviceNeedsUpdate": "{{name}} 须更新",
       "lead": "Lead · {{name}}",
@@ -24510,7 +24548,7 @@
       "from": "自",
       "fromSuffix": "立之（可易）",
       "splitWarning": "将自 {{branch}} 最新之提交立新分支。Lead 未提交之变更不随之往，此后双方变更互不相见，须再合并。",
-      "dialogue": "今之差事未指定案，无从新立 worktree。Worker 将于 {{directory}} 作业。",
+      "dialogue": "今之差事未指定案，无从新立 worktree。",
       "notGit": "此目录非 Git 仓库，无从新立 worktree。Worker 将于 {{directory}} 作业。",
       "emptyRepo": "仓库尚无任何提交，无从新立 worktree。Worker 将于 {{directory}} 作业。",
       "detachedHead": "分离 HEAD · {{sha}}",
@@ -27653,6 +27691,7 @@
       "allowCredits": "额尽则以 credits 续之",
       "poolCreditsNote": "账号组循组规使用 credits，此处不可另设",
       "useSource": "令此路用 {{name}}",
+      "sourceOffAlignmentHint": "闭则新事不用；旧事待调齐而换。源不可用，则仍自换。",
       "sourceOffHint": "闭之，则新差事不复用之；正用之差事不中辍，自下一言起自易他源。",
       "sourceOffHintNoAlternative": "今无他源可代之。闭之，则正用之差事姑仍用之，待他源可用乃自易之；新差事用君初择之模型。",
       "try": {
@@ -27730,9 +27769,12 @@
         "off": "未用",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsAmount": "{{credits}} credits",
         "creditsDisabled": "{{left}}% · {{credits}} credits 未启用",
+        "creditsAmountDisabled": "{{credits}} credits 未启用",
         "creditsDisabledHint": "智能择路不耗此 credits，可于路由中勾选启用",
-        "creditsUnlimited": "{{left}}% · credits 无限"
+        "creditsUnlimited": "{{left}}% · credits 无限",
+        "creditsAmountUnlimited": "credits 无限"
       },
       "recentTitle": "近日所择",
       "recentEmpty": "尚无差事用过路。",
@@ -27934,6 +27976,8 @@
     "useExistingFolder": "用既有目录",
     "createNamedFolder": "新建 {{name}}",
     "checkLocationFailed": "未能查此处，请重试。",
+    "chooseImportParent": "择上层目录",
+    "thisImport": "此次导入所择",
     "automaticMain": "拟建于此。若已有同名目录，则于名末依次缀 -2、-3 等。",
     "source_local": "本地文件夹",
     "sourceShort_local": "本地文件夹",
@@ -28265,5 +28309,31 @@
         "countPrefix": "冠数以重行多次"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI 独立虚屏",
+    "description": "另辟虚屏以行 Agent 览器与桌面之务，不夺主屏焦点。",
+    "statusRunning": "运行中",
+    "statusIdle": "未启",
+    "statusUnsupported": "未及支应",
+    "start": "启虚屏",
+    "stop": "止",
+    "routeBrowser": "移 Agent 览器入屏",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics 扩展虚屏",
+      "linux-hyprland-headless": "Linux Hyprland 无头虚屏",
+      "linux-xvfb": "Linux Xvfb 无头虚屏",
+      "windows-unsupported": "Windows（未及支应）",
+      "unsupported": "不可用"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows 须具署名虚屏驱动，今版未及，俟后别立更新。",
+    "linuxDependencyHint": "请先装 Xvfb（如 xvfb 或 xorg-server-xvfb），或于 Hyprland 中启之。",
+    "errorGeneric": "未能治 AI 独立虚屏，请核系统权限或所依后复试。",
+    "routeBrowserSuccess": "已移 Agent 览器入 AI 独立虚屏，主屏焦点无扰。",
+    "routeBrowserXvfbHint": "请以 DISPLAY {{display}} 启无头览器而附此虚屏。",
+    "routeBrowserMissing": "未见运行中之 Cindy 托管览器，请先启之。",
+    "permissionRequired": "请于系统设置授辅助功能权，俾移窗而不夺焦点。"
   }
 }

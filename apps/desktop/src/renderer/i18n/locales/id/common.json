@@ -432,6 +432,7 @@
     "joinedTab": "Yang kamu ikuti",
     "reconnecting": "Menyambung ulang…",
     "ownedLoadFailed": "Tidak bisa memuat",
+    "statusUnconfirmed": "Status berbagi belum dapat dikonfirmasi. Muat ulang.",
     "loadingOwned": "Sedang memuat…",
     "retryAction": "Muat ulang",
     "invitationCopyFailed": "Gagal menyalin tautan undangan. Coba lagi.",
@@ -9912,7 +9913,6 @@
         "chatAria": "Obrolan dengan {{name}}",
         "manageAction": "Kelola",
         "manageAria": "Kelola {{name}}",
-        "agentInvoked": "Dipanggil otomatis oleh Agent",
         "oauthAuthorizationExpired": "Otorisasi sudah tidak berlaku, perlu menghubungkan ulang",
         "installAria": "Pasang {{name}}"
       },
@@ -14251,7 +14251,11 @@
         "removeTopicTitle": "Hapus judul topik",
         "topicPostManagersOnly": "Hanya pemilik grup dan admin yang dapat membuat topik baru. Buka topik yang ada untuk ikut berdiskusi.",
         "newTopic": "Topik baru",
-        "closeNewTopic": "Tutup kolom topik"
+        "closeNewTopic": "Tutup kolom topik",
+        "slowmodeActive": "Mode lambat: 1 pesan setiap {{duration}}",
+        "slowmodeTopicActive": "Mode lambat: 1 topik baru setiap {{duration}}",
+        "slowmodeCooldown": "Mode lambat · tunggu {{duration}} untuk mengirim",
+        "slowmodeTopicCooldown": "Mode lambat · tunggu {{duration}} untuk membuat topik"
       },
       "outbox": {
         "sending": "Mengirim…",
@@ -14293,7 +14297,14 @@
         "deleteMessage": "Hapus",
         "deleteMessageTitle": "Hapus pesan ini?",
         "deleteMessageHint": "Pesan ini akan dihapus untuk semua anggota grup.",
-        "deleteMessageFailed": "Gagal menghapus pesan."
+        "deleteMessageFailed": "Gagal menghapus pesan.",
+        "lockTopic": "Kunci topik",
+        "unlockTopic": "Buka kunci topik",
+        "lockTopicFailed": "Gagal memperbarui status kunci topik.",
+        "chatModeSwitchedToTopic": "Mode topik dimulai di sini",
+        "chatModeSwitchedToStandard": "Obrolan standar dilanjutkan di sini",
+        "chatModeSwitchedToTopicBy": "{{name}} mengaktifkan mode topik · pesan baru tampil sebagai topik",
+        "chatModeSwitchedToStandardBy": "{{name}} beralih ke obrolan standar"
       },
       "notice": {
         "memberJoined": "{{name}} bergabung ke obrolan grup",
@@ -14427,7 +14438,10 @@
         "topicPostForbidden": "Hanya pemilik grup dan admin yang dapat membuat topik baru.",
         "threadShareForbidden": "Dalam mode topik, balasan tidak dapat dibagikan ke linimasa utama.",
         "topicRootDeleted": "Topik ini telah dihapus. Balasan baru dinonaktifkan.",
-        "messageDeleteForbidden": "Anda tidak memiliki izin untuk menghapus pesan ini."
+        "messageDeleteForbidden": "Anda tidak memiliki izin untuk menghapus pesan ini.",
+        "slowmodeLimited": "Mode lambat aktif. Tunggu jeda selesai sebelum mengirim lagi.",
+        "topicLocked": "Topik ini dikunci dan tidak menerima balasan baru.",
+        "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka topik."
       },
       "organizer": "Koordinator",
       "plan": {
@@ -14921,7 +14935,17 @@
           "transferLeaveLabel": "Pemilik grup baru",
           "transferLeaveConfirm": "Alihkan dan keluar",
           "transferLeaveRowHint": "Pilih pemilik baru dan keluar dalam satu langkah",
-          "hideQuiet": "Hanya sembunyikan dari daftarku"
+          "hideQuiet": "Hanya sembunyikan dari daftarku",
+          "slowmodeOff": "Nonaktif",
+          "slowmodeSeconds": "{{count}} dtk",
+          "slowmodeMinutes": "{{count}} mnt",
+          "slowmodeHours": "{{count}} jam",
+          "messageSlowmode": "Mode lambat pesan",
+          "messageSlowmodeHint": "Jeda minimum antar pesan bagi anggota. Pemilik grup, admin, dan rekan tidak dibatasi.",
+          "topicPostSlowmode": "Jeda topik baru",
+          "topicPostSlowmodeHint": "Jeda minimum untuk membuat topik baru bagi anggota. Pemilik grup, admin, dan rekan tidak dibatasi.",
+          "topicReplySlowmode": "Jeda balasan topik",
+          "topicReplySlowmodeHint": "Jeda minimum antar balasan di dalam topik. Pemilik grup, admin, dan rekan tidak dibatasi."
         },
         "edit": {
           "bannerTitle": "Edit pesan",
@@ -14983,7 +15007,9 @@
       "topicCard": {
         "replyTopic": "Balas topik",
         "expand": "Luaskan",
-        "collapse": "Ciutkan"
+        "collapse": "Ciutkan",
+        "lockedBadge": "Dikunci",
+        "viewTopic": "Lihat topik"
       }
     },
     "joined": {
@@ -15910,6 +15936,7 @@
         "remoteUnsupported": "{{device}} memerlukan versi Cindy yang lebih baru untuk menyalin konfigurasi.",
         "remoteOffline": "{{device}} sedang offline. Online-kan lalu coba lagi.",
         "remoteControlOff": "{{device}} tidak mengizinkan kontrol jarak jauh.",
+        "remoteMainTaskUnavailable": "Tugas utama rekan tujuan tidak tersedia. Buka {{target}} di {{device}}, lalu coba lagi.",
         "remoteModelUnavailable": "Atur model default rekan yang tersedia di {{device}}, lalu coba lagi.",
         "cindyBlocked": "Identitas Cindy default tidak dapat disalin ke komputer lain.",
         "failed": "Gagal menyalin konfigurasi “{{name}}” ke {{device}}.",
@@ -18810,6 +18837,7 @@
       "sharedTurnBusy": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent masih memproses pesan sebelumnya. Coba lagi sebentar lagi.",
       "sharedTurnStopped": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent menghentikannya sebelum dikirim.",
       "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
+      "acpExecutorStepInterrupted": "Mesin Plugin mengalami kesalahan status eksekusi internal sehingga balasan ini terputus. Coba lagi atau lanjutkan di tugas ini untuk memulai proses mesin yang baru.",
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
       "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih saat dimulai.",
@@ -21725,6 +21753,12 @@
       "infoGit": "Hanya menghapus worktree menganggur yang bersih dan sudah digabung atau di-push. Tugas aktif dan perubahan lokal tetap dilindungi.",
       "infoMacOsNote": "Di macOS APFS, ukuran merupakan estimasi batas atas karena blok bersama.",
       "loadingTip": "Memeriksa ruang worktree…",
+      "notChecked": "Belum diperiksa",
+      "nextBatch": "Batch berikutnya",
+      "cleanBatch": "Bersihkan batch ini",
+      "retryScanLater": "Pemindaian belum berjalan. Coba lagi nanti.",
+      "measurementProgress": "Diukur dalam batch ini {{measured}}/{{total}}",
+      "notCounted": "Belum diukur",
       "notMeasured": "Belum diestimasi",
       "lastMeasured": "Estimasi terakhir {{time}}",
       "diskLowSummary": "Sisa disk: {{free}} ({{percent}}%)",
@@ -24283,7 +24317,9 @@
     "newTaskTeam": {
       "plannerTitle": "Tugas baru · Susun tim",
       "lead": "Lead",
-      "writeToLead": "Tulis ke Lead",
+      "writeToLead": "Tulis pesan pertama",
+      "cancelTeam": "Batalkan tim dan kembali ke pesan",
+      "reviewChanges": "Konfirmasi perubahan tim sebelum mengirim.",
       "createTogether": "Pesan pertama membuat tugas dan tim sekaligus",
       "recheckTeam": "Periksa pengaturan tim sebelum mengirim dari komputer baru.",
       "recheckMember": "Periksa pengaturan anggota ini untuk komputer baru.",
@@ -24405,7 +24441,9 @@
           "worktree": "Pilih cabang worktree yang tersedia."
         },
         "blank": "Tim kosong",
+        "restoreDraft": "Pulihkan draf sebelumnya",
         "modified": "Belum disimpan",
+        "adjustedForThisRun": "Hanya kali ini",
         "restore": "Pulihkan tim tersimpan",
         "removeConfirmTitle": "Hapus tim tersimpan?",
         "removeConfirmBody": "“{{name}}” akan dihapus dari daftar tim tersimpan. Tim dan anggota yang sudah dibuat tidak akan terpengaruh.",
@@ -24446,9 +24484,9 @@
       "limitsUnavailable": "Batas anggota tim tidak tersedia.",
       "applyHardLimit": "Menerapkan ini akan melebihi batas {{count}} anggota. Tambahkan satu per satu jika masih ada tempat, atau arsipkan anggota yang ada.",
       "hardLimit": "Batas tim tercapai ({{count}}).",
-      "hardLimitWithResolution": "Tim memiliki {{active}} anggota dengan batas {{limit}} anggota. Arsipkan anggota atau naikkan batas di Pengaturan.",
-      "reachesHardLimit": "Penambahan ini akan mencapai batas {{count}} anggota.",
-      "overHardLimit": "Anda dapat menambahkan {{available}} lagi. Kurangi {{excess}} dari draf ini. Arsipkan anggota atau naikkan batas di Pengaturan.",
+      "hardLimitWithResolution": "Batas {{limit}} anggota telah tercapai. Tim saat ini memiliki {{active}} anggota. Arsipkan anggota atau naikkan batas di Pengaturan.",
+      "reachesHardLimit": "Penambahan ini akan mencapai batas {{count}} anggota. Untuk menambahkan lebih banyak anggota, naikkan batas di Pengaturan.",
+      "overHardLimit": "Penambahan ini akan melampaui batas {{limit}} anggota. Anda masih dapat menambahkan {{available}} anggota. Kurangi {{excess}} dari draf, arsipkan anggota, atau naikkan batas di Pengaturan.",
       "submitDeviceOffline": "{{name}} sedang offline",
       "submitDeviceNeedsUpdate": "{{name}} perlu diperbarui",
       "lead": "Lead · {{name}}",
@@ -24611,7 +24649,7 @@
       "from": "Branch dari",
       "fromSuffix": "(bisa diganti)",
       "splitWarning": "Branch baru akan dimulai dari commit terbaru di {{branch}}. Perubahan Lead yang belum di-commit tidak ikut terbawa. Setelah itu perubahan kedua pihak tidak saling terlihat sampai digabungkan.",
-      "dialogue": "Tugas saat ini tidak terhubung ke proyek, jadi worktree tidak bisa dibuat. Worker akan bekerja di {{directory}}.",
+      "dialogue": "Tugas saat ini tidak terhubung ke proyek, jadi worktree tidak bisa dibuat.",
       "notGit": "Direktori ini bukan repositori Git, jadi worktree tidak bisa dibuat. Worker akan bekerja di {{directory}}.",
       "emptyRepo": "Repositori ini belum punya commit, jadi worktree tidak bisa dibuat. Worker akan bekerja di {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
@@ -27772,6 +27810,7 @@
       "allowCredits": "Lanjutkan dengan credits saat kuota habis",
       "poolCreditsNote": "Grup akun menggunakan credits sesuai aturan grup. Pengaturan ini tidak dapat diubah secara terpisah di sini.",
       "useSource": "Biarkan mode ini memakai {{name}}",
+      "sourceOffAlignmentHint": "Tugas baru melewati sumber ini. Tugas yang sudah ada tetap menggunakannya sampai penyelarasan diterapkan, kecuali jika sumber tidak tersedia.",
       "sourceOffHint": "Jika dimatikan, tugas baru tidak lagi memakainya. Tugas yang sedang memakainya tidak terganggu dan otomatis berpindah ke sumber lain mulai pesan berikutnya.",
       "sourceOffHintNoAlternative": "Saat ini tidak ada sumber lain yang bisa menggantikannya. Jika dimatikan, tugas yang sedang memakainya tetap memakainya untuk sementara dan otomatis berpindah saat ada sumber lain yang tersedia; tugas baru memakai model yang kamu pilih semula.",
       "try": {
@@ -27849,9 +27888,12 @@
         "off": "Tidak dipakai",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} kredit",
+        "creditsAmount": "{{credits}} kredit",
         "creditsDisabled": "{{left}}% · {{credits}} credits belum diaktifkan",
+        "creditsAmountDisabled": "{{credits}} credits belum diaktifkan",
         "creditsDisabledHint": "Perutean pintar tidak akan menggunakan credits ini. Aktifkan di pengaturan rute.",
-        "creditsUnlimited": "{{left}}% · kredit tanpa batas"
+        "creditsUnlimited": "{{left}}% · kredit tanpa batas",
+        "creditsAmountUnlimited": "kredit tanpa batas"
       },
       "recentTitle": "Pilihan terakhir",
       "recentEmpty": "Belum ada tugas yang memakai mode.",
@@ -28055,6 +28097,8 @@
     "useExistingFolder": "Gunakan folder yang ada",
     "createNamedFolder": "Buat {{name}}",
     "checkLocationFailed": "Lokasi tidak dapat diperiksa. Coba lagi.",
+    "chooseImportParent": "Pilih folder induk",
+    "thisImport": "Dipilih untuk impor ini",
     "automaticMain": "Perkiraan lokasi. Jika folder sudah ada, Cindy menambahkan -2, -3, dan seterusnya pada namanya.",
     "source_local": "Folder lokal",
     "sourceShort_local": "Folder lokal",
@@ -28386,5 +28430,31 @@
         "countPrefix": "Ulangi tindakan N kali"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "Layar virtual AI",
+    "description": "Jalankan Otomasi peramban dan pekerjaan desktop Agent di layar terisolasi tanpa merebut fokus dari layar utama Anda.",
+    "statusRunning": "Berjalan",
+    "statusIdle": "Mati",
+    "statusUnsupported": "Tidak tersedia",
+    "start": "Mulai layar virtual",
+    "stop": "Hentikan",
+    "routeBrowser": "Pindahkan peramban Agent ke sini",
+    "backend": {
+      "macos-cg-virtual-display": "Layar ekstensi macOS CoreGraphics",
+      "linux-hyprland-headless": "Layar headless Linux Hyprland",
+      "linux-xvfb": "Layar headless Linux Xvfb",
+      "windows-unsupported": "Windows (belum didukung)",
+      "unsupported": "Tidak tersedia"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows memerlukan driver tampilan virtual bertanda tangan dan direncanakan untuk pembaruan terpisah.",
+    "linuxDependencyHint": "Pasang Xvfb (misalnya xvfb atau xorg-server-xvfb) atau jalankan Cindy di Hyprland untuk mengaktifkan layar virtual AI.",
+    "errorGeneric": "Tidak dapat memperbarui layar virtual AI. Periksa izin sistem atau dependensi lalu coba lagi.",
+    "routeBrowserSuccess": "Peramban Agent dipindahkan ke layar virtual AI tanpa merebut fokus.",
+    "routeBrowserXvfbHint": "Gunakan DISPLAY {{display}} untuk menjalankan sesi peramban headless di layar virtual ini.",
+    "routeBrowserMissing": "Tidak ada peramban terkelola Cindy yang berjalan. Mulai Otomasi peramban terlebih dahulu.",
+    "permissionRequired": "Berikan izin Aksesibilitas di Pengaturan Sistem untuk memindahkan jendela tanpa merebut fokus."
   }
 }

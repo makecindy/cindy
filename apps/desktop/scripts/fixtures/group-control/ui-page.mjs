@@ -49,6 +49,10 @@ export default {
       viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 发布大群', sidebar: false, topicMode: 'open', threadPanel: true } },
     'topic-mode-readonly': { about: 'Topic Mode with managers-only topic posting shows a read-only composer banner to ordinary members',
       viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 公告话题群', sidebar: false, topicMode: 'managers-only', threadPanel: true } },
+    'topic-mode-v2': { about: 'Topic Mode v2: legacy boundary divider, locked topic badge & unlock flow, and left-pane active thread selected highlight',
+      viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 话题二期群', sidebar: false, topicMode: 'v2-manager', threadPanel: true } },
+    'topic-mode-v2-slowmode': { about: 'Topic Mode v2 slowmode hints and live countdown for ordinary members',
+      viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 限频大群', sidebar: false, topicMode: 'v2-slowmode', threadPanel: true } },
     'reply-composer': {
       about: 'Real thread reply composer with microphone and editable draft at narrow width',
       viewport: { width: 420, height: 600 },
@@ -282,6 +286,54 @@ export default {
       await page.getByText(await ui.t('bots.groupChat.composer.topicPostManagersOnly')).waitFor();
       assert.equal(await page.getByTestId('bot-group-new-topic-button').count(), 0, 'new topic button is hidden for non-managers');
       await ui.capture('topic-mode-readonly');
+      return;
+    }
+    if (ui.case === 'topic-mode-v2') {
+      await page.getByTestId('bot-group-chat-mode-divider').waitFor();
+      await page.getByText('话题模式二期上线验收清单').waitFor();
+      await page.getByTestId('bot-group-topic-locked-badge').waitFor();
+      assert.equal(await page.getByTestId('bot-group-topic-card').count(), 2, 'only post-switch messages render as topic cards');
+      const timeline = page.getByTestId('bot-group-timeline');
+      const topic1Row = timeline.locator('[data-bot-group-message-id="t1"]');
+      const topic2Row = timeline.locator('[data-bot-group-message-id="t2"]');
+      const legacyRow = timeline.locator('[data-bot-group-message-id="legacy-1"]');
+      await topic1Row.getByTestId('bot-group-topic-reply-bar').click();
+      await page.getByText('已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', { exact: true }).waitFor();
+      assert.equal(await topic1Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), 'true');
+      assert.equal(await topic2Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), null);
+      await ui.capture('v2-active-topic');
+      await topic2Row.getByTestId('bot-group-topic-reply-bar').click();
+      await page.getByTestId('bot-group-thread-locked-notice').waitFor();
+      assert.equal(await topic2Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), 'true');
+      assert.equal(await topic1Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), null);
+      await ui.capture('v2-locked-topic');
+      await page.getByTestId('bot-group-thread-locked-notice').getByRole('button', { name: await ui.t('bots.groupChat.timeline.unlockTopic'), exact: true }).click();
+      await page.getByTestId('bot-group-thread-locked-notice').waitFor({ state: 'detached' });
+      assert.equal(await page.getByTestId('bot-group-topic-locked-badge').count(), 0);
+      await legacyRow.locator('[data-thread-preview="legacy-1"]').click();
+      await page.getByText('历史普通消息下的已有话题回复仍可完整打开。', { exact: true }).waitFor();
+      assert.equal(await legacyRow.getAttribute('data-thread-active'), 'true');
+      assert.equal(await topic2Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), null);
+      await ui.capture('v2-legacy-active');
+      await page.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
+      assert.equal(await legacyRow.getAttribute('data-thread-active'), null);
+      return;
+    }
+    if (ui.case === 'topic-mode-v2-slowmode') {
+      await page.getByTestId('bot-group-slowmode-hint').waitFor();
+      await page.getByTestId('bot-group-new-topic-button').click();
+      await page.getByTestId('bot-group-topic-title-input').fill('限频测试话题');
+      await page.getByRole('textbox').last().fill('发帖后应立即进入慢速冷却倒计时。');
+      await page.getByRole('button', { name: await ui.t('bots.send'), exact: true }).click();
+      await page.getByTestId('bot-group-timeline').getByText('限频测试话题').waitFor();
+      await page.locator('[data-bot-group-message-id="t1"]').getByTestId('bot-group-topic-reply-bar').click();
+      await page.getByText('已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', { exact: true }).waitFor();
+      const threadPanel = page.locator('aside');
+      await threadPanel.getByTestId('bot-group-slowmode-hint').waitFor();
+      await threadPanel.locator('textarea').fill('在话题内回复并触发 30 秒慢速冷却。');
+      await threadPanel.getByRole('button', { name: await ui.t('bots.groupChat.server.sendReply'), exact: true }).click();
+      await threadPanel.getByText('在话题内回复并触发 30 秒慢速冷却。', { exact: true }).waitFor();
+      await ui.capture('v2-slowmode-cooldown');
       return;
     }
     if (ui.case === 'topic-preview') {

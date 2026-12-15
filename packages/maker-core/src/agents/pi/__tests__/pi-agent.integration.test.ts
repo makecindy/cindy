@@ -253,7 +253,7 @@ function responsesStreamBody(text: string, model: string, usage = {
   ]);
 }
 
-function chatCompletionsStreamBody(text: string, model: string): string {
+function chatCompletionsStreamBody(text: string, model: string, promptTokens = 1): string {
   return [
     `data: ${JSON.stringify({
       id: 'chatcmpl_pi_native_1',
@@ -275,7 +275,7 @@ function chatCompletionsStreamBody(text: string, model: string): string {
       created: 1,
       model,
       choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      usage: { prompt_tokens: promptTokens, completion_tokens: 1, total_tokens: promptTokens + 1 },
     })}\n\n`,
     'data: [DONE]\n\n',
   ].join('');
@@ -985,6 +985,21 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  async function sendCompletedTurn(handle: AgentSessionHandle, content: string) {
+    const events: AgentEvent[] = [];
+    const done = (async () => {
+      for await (const event of handle.events()) {
+        events.push(event);
+        if (event.type === 'done') break;
+      }
+    })();
+    await handle.send({ type: 'user', content });
+    await done;
+    expect(events.filter(event => event.type === 'error')).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } });
+    return events;
+  }
+
   it('publishes native automatic compaction usage before continuing tools and resumes compacted history',
     { timeout: 30_000 }, async () => {
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-compact-usage-'));
@@ -998,24 +1013,10 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       let handle: AgentSessionHandle | undefined;
       const options = { sessionId: 'native-compact-usage', workingDir,
         model: 'pi-test-model', permissionMode: 'bypassPermissions' as const };
-      const send = async (content: string) => {
-        const events: AgentEvent[] = [];
-        const done = (async () => {
-          for await (const event of handle!.events()) {
-            events.push(event);
-            if (event.type === 'done') break;
-          }
-        })();
-        await handle!.send({ type: 'user', content });
-        await done;
-        expect(events.filter(event => event.type === 'error')).toEqual([]);
-        expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } });
-        return events;
-      };
       try {
         handle = await agent.startSession(options);
-        await send('OLD_HISTORY_TO_SUMMARIZE '.repeat(1_920));
-        await send('RECENT_HISTORY '.repeat(3_200));
+        await sendCompletedTurn(handle, 'OLD_HISTORY_TO_SUMMARIZE '.repeat(1_920));
+        await sendCompletedTurn(handle, 'RECENT_HISTORY '.repeat(3_200));
         const summary = '## Goal\nCOMPACT_HISTORY_CANARY: read fixture.txt, then write continued.txt.';
         const before = seenRequests.length;
         scriptedResponses.push(
@@ -1025,7 +1026,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             { toolCallId: 'toolu_after_compaction' }),
           anthropicStreamBody('finished after compaction'),
         );
-        const events = await send('Read fixture.txt, then write continued.txt.');
+        const events = await sendCompletedTurn(handle, 'Read fixture.txt, then write continued.txt.');
         const boundaryIndex = events.findIndex(event => event.type === 'compact_boundary');
         expect(boundaryIndex).toBeGreaterThanOrEqual(0);
         const boundary = events[boundaryIndex]!;
@@ -1053,7 +1054,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(handle.id).toBe(nativeId);
         expect(handle.getUsageSnapshot().contextWindow).toBe(32_000);
         const resumedRequest = seenRequests.length;
-        await send('Continue using the saved summary.');
+        await sendCompletedTurn(handle, 'Continue using the saved summary.');
         expect(seenRequests[resumedRequest]!.body).toContain('COMPACT_HISTORY_CANARY');
         expect(seenRequests[resumedRequest]!.body).not.toContain('OLD_HISTORY_TO_SUMMARIZE');
       } finally {
@@ -1470,6 +1471,49 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const children = requests.filter(request => JSON.stringify(request.messages).includes('You are a scout subagent.'));
       expect(children).toHaveLength(2);
       expect(requests.every(request => !('store' in request))).toBe(true);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it('compacts a small native window between a large read and the next model request', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-small-window-'));
+    const file = path.join(workingDir, 'fixture.txt');
+    writeFileSync(file, 'tool payload '.repeat(2_747));
+    const model = 'small-model';
+    const deps = buildDeps();
+    deps.runtimeConfig.piAutoCompactThresholdPct = 60;
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'small-window', name: 'Small Window', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_SMALL_TEST_KEY',
+        models: [{ id: model, name: 'Small Model', reasoning: false, contextWindow: 32_768 }],
+      }],
+      env: { CINDY_PI_SMALL_TEST_KEY: 'test-only-key' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'small-window', workingDir,
+        model, providerId: 'small-window', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(chatCompletionsStreamBody('ok', model, 11_500), chatCompletionsStreamBody('ok', model, 17_300));
+      await sendCompletedTurn(handle, 'EARLY_CANARY ' + 'first message '.repeat(2_000));
+      await sendCompletedTurn(handle, 'last message '.repeat(1_800));
+      const read = [
+        { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{
+          index: 0, id: 'call_read', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: file }) },
+        }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+          usage: { prompt_tokens: 18_200, completion_tokens: 15, total_tokens: 18_215 } },
+      ].map(chunk => `data: ${JSON.stringify({ id: 'read', object: 'chat.completion.chunk', created: 1, model, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n';
+      scriptedResponses.push(read, chatCompletionsStreamBody('SUMMARY_CANARY', model), chatCompletionsStreamBody('finished', model));
+      const events = await sendCompletedTurn(handle, 'Read the last payload');
+      expect(events.filter(event => event.type === 'compact_boundary')).toHaveLength(1);
+      const request = JSON.parse(seenRequests.at(-1)!.body);
+      expect(request.messages.at(-1)).toMatchObject({ role: 'tool', content: expect.stringContaining('tool payload') });
+      expect(JSON.stringify(request.messages)).toContain('SUMMARY_CANARY');
+      expect(JSON.stringify(request.messages)).not.toContain('EARLY_CANARY');
+      expect(request.max_tokens ?? request.max_completion_tokens).toBeGreaterThan(2_000);
     } finally {
       await handle?.close();
       scriptedResponses.length = 0;

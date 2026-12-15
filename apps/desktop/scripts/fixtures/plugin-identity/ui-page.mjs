@@ -33,13 +33,10 @@ export default {
       const teamRow = page.getByRole('button', { name: '团队查询工具', exact: true });
       const managed = await ui.t('newChat.pluginEngines.byokEnterpriseManaged');
       const team = await ui.t('settings.ghosts.page.origin.organization');
-      const agentInvoked = await ui.t('settings.ghosts.page.agentInvoked');
       if (ui.role !== 'before') {
         assert.equal(await row.getByText(managed, { exact: true }).isVisible(), true);
         assert.equal(await row.getByText(team, { exact: true }).count(), 0);
-        assert.equal(await row.getByText(agentInvoked, { exact: true }).count(), 0);
         assert.equal(await teamRow.getByText(team, { exact: true }).isVisible(), true);
-        assert.equal(await teamRow.getByText(agentInvoked, { exact: true }).isVisible(), true);
       }
       await row.click();
       await page.getByRole('heading', { name: 'BYOK 联调插件', exact: true }).waitFor();

@@ -71,6 +71,7 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
 
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => mocks.islandActivity,
+  useAgentIslandActivitiesFor: () => mocks.islandActivity,
   useLocalTurnInboxPolicies: () => new Map(),
 }));
 vi.mock('@/hooks/useSessionRunningStatus', () => ({

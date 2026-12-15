@@ -23,6 +23,7 @@ import {
   replaceGhostRecommendations,
   markGhostRecommendationInstalled,
   recordGhostAdded,
+  recordGhostUpdated,
   consumeGhostRecommendationPriority,
   forgetGhostRecommendations,
 } from '../ghostRecommendationStore';
@@ -156,4 +157,29 @@ it('preserves an existing real install timestamp without fabricating legacy chro
   consumeGhostRecommendationPriority('example');
   expect(readGhostRecommendationEntries().find(item => item.id === 'example')?.addedAt).toBe(1234);
   expect(readGhostRecommendationEntries().find(item => item.id === 'older')?.addedAt).toBeUndefined();
+});
+
+it('tracks update timestamps without overwriting addedAt and projects the latest timestamp in snapshots', () => {
+  vi.spyOn(Date, 'now').mockReturnValue(1000);
+  recordGhostAdded('example');
+  vi.mocked(Date.now).mockReturnValue(3000);
+  recordGhostUpdated('example');
+  const entry = readGhostRecommendationEntries().find(item => item.id === 'example');
+  expect(entry).toEqual({ id: 'example', addedAt: 1000, updatedAt: 3000 });
+  const withoutMarket = buildGhostRecommendationSnapshot(
+    'owner-a',
+    [ghost],
+    readGhostRecommendationEntries(),
+    [],
+  );
+  expect(withoutMarket.sources[0].updatedAt).toBe(3000);
+  const withNewerMarket = buildGhostRecommendationSnapshot(
+    'owner-a',
+    [ghost],
+    readGhostRecommendationEntries(),
+    [],
+    new Map([['example', 5000]]),
+  );
+  expect(withNewerMarket.sources[0].updatedAt).toBe(5000);
+  vi.restoreAllMocks();
 });

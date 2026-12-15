@@ -116,6 +116,32 @@ describe('ProjectSettingsDialog', () => {
     return view;
   }
 
+  it('keeps a cancelled picker on the default and submits a one-time numbered import path', async () => {
+    const root = '/default';
+    const parent = '/picked';
+    const snap: HostProjectAliasesSnapshot = { ...makeSnapshot(), creationRoot: root, creationRootSource: 'default' };
+    vi.mocked(window.electronAPI.localDb.projectAliases.snapshot).mockImplementation(async (input) => ({
+      ...snap, ...(input && { folderAvailability: { requestedPath: root + '/Demo', availablePath: root + '/Demo', existingKind: null } }),
+    }));
+    vi.mocked(window.electronAPI.dialog.showOpenDirectory)
+      .mockResolvedValueOnce({ success: true, path: null })
+      .mockResolvedValueOnce({ success: true, path: parent });
+    window.electronAPI.dialog.previewProjectImport = vi.fn().mockResolvedValue(parent + '/Demo-2');
+    const project = makeProject({ deviceLinkDeviceId: null, workingDir: '', displayName: '' });
+    const view = render(<ProjectSettingsDialog project={project} create onClose={vi.fn()} />);
+    fireEvent.click(await view.findByRole('radio', { name: 'projectSettings.source_repository' }));
+    fireEvent.change(view.getByLabelText('projectSettings.repository'), { target: { value: 'https://example.com/team/Demo.git' } });
+    const choose = view.getByRole('button', { name: 'projectSettings.chooseImportParent' });
+    fireEvent.click(choose);
+    expect(await view.findByText(root + '/Demo')).toBeTruthy();
+    fireEvent.click(choose);
+    expect(await view.findByText(parent + '/Demo-2')).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createAction' }));
+    await waitFor(() => expect(updateLocalInfo).toHaveBeenCalledWith(expect.objectContaining({
+      projectKey: 'local:', importParent: parent, previewPath: parent + '/Demo-2',
+    })));
+  });
+
   it('previews the target location and opens the actual directory from the remote creation receipt', async () => {
     const snap = { ...makeSnapshot(), platform: 'win32', settingsVersion: 8, creationRoot: 'D:\\Projects\\' };
     const candidate = 'D:\\Projects\\Demo-3';

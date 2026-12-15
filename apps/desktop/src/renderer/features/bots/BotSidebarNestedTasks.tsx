@@ -1,4 +1,4 @@
-import { useCallback, useState, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, Users } from 'lucide-react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -486,7 +486,44 @@ export interface IconStripPartnerTaskEntry {
   item: BotWorkspaceTaskItem;
 }
 
-export function BotIconStripActiveTasks({
+function sameShallowRecord(left: object | null | undefined, right: object | null | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const keys = Object.keys(leftRecord);
+  if (keys.length !== Object.keys(rightRecord).length) return false;
+  return keys.every((key) => Object.prototype.hasOwnProperty.call(rightRecord, key) && Object.is(leftRecord[key], rightRecord[key]));
+}
+
+function sameIconStripEntry(left: IconStripPartnerTaskEntry, right: IconStripPartnerTaskEntry): boolean {
+  return left.partnerKey === right.partnerKey
+    && left.groupName === right.groupName
+    && left.partnerRoute === right.partnerRoute
+    && left.partnerRouteState === right.partnerRouteState
+    && left.partnerSelected === right.partnerSelected
+    && left.cloudHome === right.cloudHome
+    && sameShallowRecord(left.bot, right.bot)
+    && sameShallowRecord(left.item, right.item);
+}
+
+export function sameIconStripEntries(
+  left: readonly IconStripPartnerTaskEntry[],
+  right: readonly IconStripPartnerTaskEntry[],
+): boolean {
+  return left === right
+    || (left.length === right.length && left.every((entry, index) => sameIconStripEntry(entry, right[index]!)));
+}
+
+export function useStableIconStripEntries(
+  entries: readonly IconStripPartnerTaskEntry[],
+): readonly IconStripPartnerTaskEntry[] {
+  const stable = useRef(entries);
+  if (!sameIconStripEntries(stable.current, entries)) stable.current = entries;
+  return stable.current;
+}
+
+export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
   entries,
   expanded,
   activeTaskId,
@@ -657,4 +694,4 @@ export function BotIconStripActiveTasks({
       />
     </div>
   );
-}
+});

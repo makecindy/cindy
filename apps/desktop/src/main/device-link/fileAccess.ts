@@ -47,6 +47,7 @@ export function readRemoteDeviceFile(
     preview?: FilePeerPreview;
     workdir?: string;
     relPath?: string;
+    previewBaseDir?: string;
     fallback?: () => Promise<DeviceFileResult>;
     assertCacheCurrent?: () => void;
   } = {},
@@ -208,9 +209,10 @@ export function readRemoteDeviceFile(
         if (!reference.ok || !file?.ok || !file.url)
           throw new Error(file?.message ?? 'FILE_READ_FAILED');
         url = file.url;
-        if (options.maxBytes !== undefined) {
+        if (options.maxBytes !== undefined || options.previewBaseDir) {
           const bounded = new URL(url);
-          bounded.searchParams.set('maxBytes', String(options.maxBytes));
+          if (options.previewBaseDir) bounded.searchParams.set('baseDir', options.previewBaseDir);
+          if (options.maxBytes !== undefined) bounded.searchParams.set('maxBytes', String(options.maxBytes));
           url = bounded.toString();
         }
       }
