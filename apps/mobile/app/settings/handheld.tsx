@@ -47,7 +47,8 @@ export default function HandheldSettingsScreen() {
   }, [t]);
 
   const stopCapture = useCallback(() => {
-    if (captureTimerRef.current) clearTimeout(captureTimerRef.current);
+    if (captureTimerRef.current === null) return;
+    clearTimeout(captureTimerRef.current);
     captureTimerRef.current = null;
     setCapturing(false);
     if (supported) void cindyHandheld!.setCapturing(false).catch(() => undefined);
@@ -56,6 +57,7 @@ export default function HandheldSettingsScreen() {
   useEffect(() => {
     if (!supported) return undefined;
     const subscription = cindyHandheld!.addListener('onKeyCaptured', (event) => {
+      if (captureTimerRef.current === null) return;
       stopCapture();
       save({ voiceKeyCode: event.keyCode, voiceKeyName: handheldKeyLabel(event.keyCode, event.name) });
     });
@@ -66,11 +68,15 @@ export default function HandheldSettingsScreen() {
   }, [save, stopCapture, supported]);
 
   const startCapture = useCallback(() => {
-    if (!supported || capturing) return;
+    if (!supported || captureTimerRef.current !== null) return;
+    const stopIfCurrent = () => {
+      if (captureTimerRef.current === timer) stopCapture();
+    };
+    const timer = setTimeout(stopIfCurrent, CAPTURE_TIMEOUT_MS);
+    captureTimerRef.current = timer;
     setCapturing(true);
-    void cindyHandheld!.setCapturing(true).catch(() => setCapturing(false));
-    captureTimerRef.current = setTimeout(stopCapture, CAPTURE_TIMEOUT_MS);
-  }, [capturing, stopCapture, supported]);
+    void cindyHandheld!.setCapturing(true).catch(stopIfCurrent);
+  }, [stopCapture, supported]);
 
   const voiceKeyLabel = settings.voiceKeyName ?? handheldKeyLabel(settings.voiceKeyCode);
   const customKey = !HANDHELD_VOICE_KEY_OPTIONS.includes(settings.voiceKeyCode);
@@ -88,7 +94,10 @@ export default function HandheldSettingsScreen() {
           <ToggleRow
             disabled={!supported || !hydrated}
             label={t('settings.handheld.label')}
-            onValueChange={(enabled) => save({ enabled })}
+            onValueChange={(enabled) => {
+              if (!enabled) stopCapture();
+              save({ enabled });
+            }}
             testID="settings.handheld.toggle"
             value={settings.enabled}
           />
@@ -107,13 +116,16 @@ export default function HandheldSettingsScreen() {
                 value={capturing ? '' : voiceKeyLabel}
               />,
               ...(customKey ? [
-                <KeyOptionRow key={`custom-${settings.voiceKeyCode}`} label={voiceKeyLabel} onPress={() => undefined} selected />,
+                <KeyOptionRow key={`custom-${settings.voiceKeyCode}`} label={voiceKeyLabel} onPress={stopCapture} selected />,
               ] : []),
               ...HANDHELD_VOICE_KEY_OPTIONS.map((keyCode) => (
                 <KeyOptionRow
                   key={keyCode}
                   label={handheldKeyLabel(keyCode)}
-                  onPress={() => save({ voiceKeyCode: keyCode })}
+                  onPress={() => {
+                    stopCapture();
+                    save({ voiceKeyCode: keyCode });
+                  }}
                   selected={settings.voiceKeyCode === keyCode}
                 />
               )),
