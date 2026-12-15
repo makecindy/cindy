@@ -10741,6 +10741,68 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
     controller.stop();
   }, 10_000);
 
+  it('新确认阶段:控制器对已建立同 stream 上迟到的自发 link-accept 回发一次性确认 ACK 解除对端 awaiting-confirm', async () => {
+    const relay = new MemoryRelay();
+    const host = makeRelayClient(relay, 'desktop');
+    const controller = makeRelayClient(relay, 'ios');
+    const receivedInvokes: Envelope[] = [];
+    const heldLinkOpens: Envelope[] = [];
+    const offHost = host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        if (heldLinkOpens.length === 0) {
+          heldLinkOpens.push(env);
+          return;
+        }
+        host.sendLinkAccept(env.src, env.id, { appVersion: '1', allowlistHash: 'hash' });
+      }
+    });
+    const offController = controller.onFrame((env) => {
+      if (env.kind === 'invoke' && env.src && env.id) {
+        receivedInvokes.push(env);
+        controller.sendInvokeResult(env.src, env.id, { ok: true, result: 'unblocked' });
+      }
+    });
+    host.start();
+    controller.start();
+    await relay.settleUntil(() => host.getStatus() === 'online' && controller.getStatus() === 'online');
+
+    const timedOutOpen = controller.openLink('desktop', {
+      controllerName: 'iPhone',
+      protocolVersion: 1,
+      appVersion: '1',
+    }, 50);
+    const timedOutRejection = expect(timedOutOpen).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+    await relay.settle();
+    await timedOutRejection;
+    expect(heldLinkOpens).toHaveLength(1);
+
+    const activeOpen = controller.openLink('desktop', {
+      controllerName: 'iPhone',
+      protocolVersion: 1,
+      appVersion: '1',
+    }, 500);
+    await relay.settle();
+    await activeOpen;
+    await relay.settleUntil(() => host.isLinkReady('ios'));
+
+    const lateOpen = heldLinkOpens[0]!;
+    host.sendLinkAccept(lateOpen.src!, lateOpen.id!, { appVersion: '1', allowlistHash: 'hash' });
+    await relay.settleUntil(() => host.isLinkReady('ios'));
+
+    const liveInvoke = host.invoke('ios', {
+      channel: 'maker:post-late-accept',
+      args: [],
+    }, 1_000);
+    await relay.settleUntil(() => receivedInvokes.length === 1);
+    await expect(liveInvoke).resolves.toEqual({ ok: true, result: 'unblocked' });
+    expect(receivedInvokes).toHaveLength(1);
+
+    offHost();
+    offController();
+    host.stop();
+    controller.stop();
+  }, 10_000);
+
   it('新确认阶段:同 stream 可靠业务帧不能替代当前代确认 ACK', async () => {
     const relay = new MemoryRelay();
     const host = makeRelayClient(relay, 'desktop', {

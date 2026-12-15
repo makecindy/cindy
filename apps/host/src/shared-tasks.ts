@@ -147,7 +147,9 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
         for (const id of page.unavailableSharedTaskIds ?? []) unavailable.add(id);
         const member = origin && !origin.memberId && !origin.guest ? pinnedMember(origin) : null;
         const subject = origin?.v === 3 ? member?.certificate.subject : origin && agentNetSharingSubject(owner, net.realm, origin.region);
+        const originIds = new Set<string>();
         for (const row of page) {
+          originIds.add(row.sharedTaskId);
           const existing = known.find(r => r.resourceId === row.sharedTaskId);
           if (existing && (!origin || !sameOrigin(existing, { ...origin, hostDeviceId: row.hostDeviceId }))) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
           const owned = !!subject && row.ownerAccountId === subject;
@@ -158,6 +160,14 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
             if (!owned) continue;
           }
           byId.set(row.sharedTaskId, { origin, owned, row });
+        }
+        if (origin && !page.authorityIncomplete) {
+          for (const existing of known) {
+            if (!existing.guest || existing.retired || originKey(existing) !== originKey(origin)) continue;
+            if (!originIds.has(existing.resourceId)) {
+              remember({ ...existing, retired: true });
+            }
+          }
         }
       }
       if (!succeeded) throw new Error('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
