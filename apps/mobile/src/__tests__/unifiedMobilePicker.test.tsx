@@ -247,10 +247,25 @@ it('does not save an engine override when applying the selected row is cancelled
   await act(async()=>test.view.options.onChange({...test.view.options.row.config,agent:'claude-code',modelId:'model'}));
   expect(test.save).not.toHaveBeenCalled();
 });
-it('surfaces write errors and leaves the sheet open',async()=>{
-  const {onClose}=await mount(vi.fn(async()=>{throw new Error('offline');}));
-  await act(async()=>test.view.onSelect(test.view.groups[0].rows[0]));
-  expect(test.view.error).toBe('models.unified.saveFailed');expect(onClose).not.toHaveBeenCalled();
+it('marks the pending model, leaves the sheet open on failure and allows a retry', async () => {
+  let fail!: (error: Error) => void;
+  const select = vi.fn(async () => true).mockImplementationOnce(() =>
+    new Promise<boolean>((_, reject) => { fail = reject; }));
+  const { onClose } = await mount(select);
+  const row = test.view.groups[0].rows[0];
+  await act(async () => test.view.onSelect(row));
+  expect(test.view.selectingModelKey).toBe(row.key);
+  expect(test.view.busy).toBe(true);
+  await act(async () => test.view.onSelect(row));
+  expect(select).toHaveBeenCalledOnce();
+  await act(async () => fail(new Error('offline')));
+  expect(test.view.error).toBe('models.switchOutcome.failed');
+  expect(test.view.busy).toBe(false);
+  expect(test.view.selectingModelKey).toBeUndefined();
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => test.view.onSelect(row));
+  expect(test.view.error).toBeNull();
+  expect(onClose).toHaveBeenCalledOnce();
 });
 it('search spans all sources and clearing preserves the selected filter',async()=>{
   await mount();
