@@ -6,8 +6,9 @@ import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import { readWorkerCreationPrefs, readWorkerRolePrefs, workerPermissionOverride } from '@/state/workerCreationPrefs';
 import { orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import { createTeamSubmissionRecorder } from '../workerSubmissionMemory';
-import { getAgentDeviceModelFast, setAgentDeviceModelFast } from '@/state/agentDeviceModelMemory';
+import * as deviceMemory from '@/state/agentDeviceModelMemory';
 import { createWorkerDraft, type CreateWorkerForm } from '../workerFormDraft';
+import { deferWorkerModelMemory, workerModelMemoryFor, writeWorkerModelMemoryEdits, type WorkerModelMemoryEdit } from '../workerModelMemory';
 
 const first: CreateWorkerForm = {
   role: 'reviewer', initialTask: 'First actual task', workerPermissionMode: 'auto',
@@ -18,9 +19,58 @@ const second: CreateWorkerForm = {
 };
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   setDataOwnerGeneration(null);
+});
+
+it('keeps the model picker capabilities of the original location', () => {
+  const record = vi.fn();
+  const local = deferWorkerModelMemory(null, () => [], record);
+  for (const method of ['getThinking', 'setThinking', 'clearThinking', 'clearEffort', 'clearFast', 'supportsAgent', 'editMany'] as const) {
+    expect(local[method]).toBeUndefined();
+    expect(workerModelMemoryFor(null)[method]).toBeUndefined();
+  }
+
+  const device = 'single-thinking-device';
+  const single = workerModelMemoryFor(device);
+  expect(single).toBe(deviceMemory.agentDeviceModelMemoryAccessors(device));
+  single.setThinking!('pi', 'provider', 'pi-model', false);
+  expect(deviceMemory.getAgentDeviceModelThinking(device, 'pi', 'provider', 'pi-model')).toBe(false);
+  const deferred = deferWorkerModelMemory(device, () => [], record);
+  expect(deferred.getThinking!('pi', 'provider', 'pi-model')).toBe(false);
+  expect(deferred.setThinking).toBeTypeOf('function');
+  expect(deferred.supportsAgent).toBeUndefined();
+  expect(deferred.editMany).toBeUndefined();
+  expect(record).not.toHaveBeenCalled();
+});
+
+it('keeps a supported batch intact and reads pending edits in order', () => {
+  const device = 'batch-device';
+  const original = deviceMemory.agentDeviceModelMemoryAccessors(device);
+  const editMany = vi.fn(() => true);
+  vi.spyOn(deviceMemory, 'agentDeviceModelMemoryAccessors').mockReturnValue({
+    ...original, supportsAgent: agent => agent === 'pi', editMany,
+  });
+  const edits: WorkerModelMemoryEdit[] = [];
+  const memory = deferWorkerModelMemory(device, () => edits, edit => edits.push(edit));
+  const key = ['pi', 'provider', 'pi-model'] as const;
+  const slot = { agent: key[0], providerId: key[1], model: key[2] };
+  memory.setEffort(...key, 'low');
+  expect(memory.supportsAgent!('pi')).toBe(true);
+  expect(memory.supportsAgent!('codex')).toBe(false);
+  expect(memory.editMany!([{ ...slot, providerId: '', kind: 'clear-effort' }])).toBe(false);
+  const batch = [{ ...slot, kind: 'clear-effort' }, { ...slot, kind: 'set-fast', enabled: false }] as const;
+  expect(memory.editMany!(batch)).toBe(true);
+  expect(memory.getEffort(...key)).toBeUndefined();
+  expect(memory.getFast(...key)).toBe(false);
+  memory.setEffort(...key, 'high');
+  expect(memory.getEffort(...key)).toBe('high');
+  expect(editMany).not.toHaveBeenCalled();
+  writeWorkerModelMemoryEdits(edits);
+  expect(editMany).toHaveBeenCalledExactlyOnceWith(batch);
+  expect(original.getEffort(...key)).toBe('high');
 });
 
 it.each(['failed GET', 'newer agent after first receipt'] as const)('preserves the remote default engine after %s', async (scenario) => {
@@ -95,12 +145,31 @@ it('remembers a Worker once when the roster confirms a lost creation receipt', a
   const members = [{ id: 'reviewer', form: first, displayName: 'Reviewer' }];
   const provider = 'receipt-provider';
   const device = 'receipt-execution-computer';
-  const readFast = () => getAgentDeviceModelFast(device, 'codex', provider, first.model);
+  const original = workerModelMemoryFor(device);
+  const edits: WorkerModelMemoryEdit[] = [];
+  const deferred = deferWorkerModelMemory(device, () => edits, edit => edits.push(edit));
+  const readFast = () => original.getFast('codex', provider, first.model);
+  const thinking = ['pi', provider, 'thinking-model'] as const;
+  const reset = ['pi', provider, 'reset-model'] as const;
+  original.setThinking!(...thinking, false);
+  original.setThinking!(...reset, false);
+  original.setEffort(...reset, 'high');
+  original.setFast(...reset, true);
+  expect(deferred.getThinking!(...thinking)).toBe(false);
+  deferred.setThinking!(...thinking, true);
+  deferred.setThinking!(...reset, true);
+  deferred.clearThinking!(...reset);
+  deferred.clearEffort!(...reset);
+  deferred.clearFast!(...reset);
+  deferred.setFast('codex', provider, first.model, true);
+  expect(deferred.getThinking!(...thinking)).toBe(true);
+  expect(deferred.getThinking!(...reset)).toBeUndefined();
+  expect(deferred.getEffort(...reset)).toBeUndefined();
+  expect(deferred.getFast(...reset)).toBeUndefined();
+  dispatchEvent.mockClear();
   const draft = { pinnedDevices: [], customRoles: [], members: [{
     id: 'reviewer',
-    values: { ...createWorkerDraft(false), initialTask: first.initialTask, pendingModelMemoryEdits: [{
-      deviceId: device, kind: 'fast' as const, args: ['codex', provider, first.model, true],
-    }] },
+    values: { ...createWorkerDraft(false), initialTask: first.initialTask, pendingModelMemoryEdits: edits },
   }] } satisfies import('../workerTeamDraft').WorkerTeamDraft;
   const run = orcaTeamEnableRuns.start({
     translate: key => key,
@@ -119,6 +188,10 @@ it('remembers a Worker once when the roster confirms a lost creation receipt', a
   expect(readWorkerCreationPrefs()).toEqual(previous);
   expect(dispatchEvent).not.toHaveBeenCalled();
   expect(readFast()).toBeUndefined();
+  expect(original.getThinking!(...thinking)).toBe(false);
+  expect(original.getThinking!(...reset)).toBe(false);
+  expect(original.getEffort(...reset)).toBe('high');
+  expect(original.getFast(...reset)).toBe(true);
   await expect(run!.queue.reconcileUncertain()).resolves.toEqual([{ memberId: 'reviewer', worker }]);
   const saved = readWorkerCreationPrefs();
   expect(readWorkerRolePrefs(saved, owner).memory.reviewer).toEqual({ task: first.initialTask, permission: 'auto' });
@@ -126,7 +199,11 @@ it('remembers a Worker once when the roster confirms a lost creation receipt', a
   expect(saved.lastAgent).toBe(previous.lastAgent);
   expect(dispatchEvent).toHaveBeenCalledOnce();
   expect(readFast()).toBe(true);
-  setAgentDeviceModelFast(device, 'codex', provider, first.model, false);
+  expect(original.getThinking!(...thinking)).toBe(true);
+  expect(original.getThinking!(...reset)).toBeUndefined();
+  expect(original.getEffort(...reset)).toBeUndefined();
+  expect(original.getFast(...reset)).toBeUndefined();
+  original.setFast('codex', provider, first.model, false);
   await expect(run!.queue.reconcileUncertain()).resolves.toEqual([{ memberId: 'reviewer', worker }]);
   expect(dispatchEvent).toHaveBeenCalledOnce();
   expect(readFast()).toBe(false);
