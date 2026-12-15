@@ -1321,6 +1321,8 @@ export interface StartSessionOptions {
   readOnlyTools?: true;
   imProjectQuery?: {
     requested: boolean;
+    allowGroupHistory?: boolean;
+    imLazyWorktree?: boolean;
     snapshot?: {
       commit: string;
       activated?: boolean;
