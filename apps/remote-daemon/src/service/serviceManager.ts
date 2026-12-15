@@ -13,6 +13,7 @@ import {
 import {
   buildPlatformServiceSpec,
   WINDOWS_LAUNCHER,
+  WINDOWS_TASK_LAUNCHER,
   type PlatformServiceSpec,
 } from './platformService.js';
 
@@ -96,7 +97,7 @@ export async function installSupervisorRuntime(store: VersionedDaemonStore): Pro
 }
 
 async function installWindowsLauncher(store: VersionedDaemonStore, release?: InstallServiceOptions['release']) {
-  const target = path.join(store.paths.stateDir, WINDOWS_LAUNCHER);
+  const target = path.join(store.paths.stateDir, WINDOWS_TASK_LAUNCHER);
   const installed = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
     return null;
