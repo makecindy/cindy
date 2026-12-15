@@ -817,7 +817,7 @@ function themeNodes(parsed: DefaultTreeAdapterTypes.Document): DefaultTreeAdapte
   return head.childNodes.filter((node): node is DefaultTreeAdapterTypes.Element => 'attrs' in node
     && node.tagName === 'script' && node.attrs.some(attr => attr.name === 'data-cindy-theme'));
 }
-async function suppliedThemeHtml(html: string, context: { theme?: string } = { theme: 'dark' }): Promise<string> {
+async function suppliedThemeHtml(html: string, context: { theme?: string; cindy?: { composerPet: boolean } } = { theme: 'dark' }): Promise<string> {
   let handler!: (request: Request) => Promise<Response> | Response;
   vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
   registerMcpAppProtocol();
@@ -831,4 +831,20 @@ it.each([{}, { theme: 'dark' }])('removes the prepared marker without changing s
   const parsed = parse(supplied);
   expect(parsed.mode).toBe('no-quirks');
   expect(themeNodes(parsed)).toHaveLength(0);
+});
+
+it.each(['normal', 'light'])('matches the host scheme for transparent %s pet resources', async scheme => {
+  const html = await suppliedThemeHtml(`<!doctype html><head><style>:root{color-scheme:${scheme}}</style></head>`,
+    { theme: 'dark', cindy: { composerPet: true } });
+  const style = { colorScheme: scheme };
+  const parent = {};
+  const listen = vi.fn();
+  const script = themeNodes(parse(html))[0].childNodes.map(child => 'value' in child ? child.value : '').join('');
+  runInNewContext(script, { document: { documentElement: { style }, querySelectorAll: () => [] },
+    getComputedStyle: () => style, addEventListener: listen, parent });
+  expect(style.colorScheme).toBe('dark');
+  listen.mock.calls[0][1]({ source: parent, data: {
+    jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { theme: 'light' },
+  } });
+  expect(style.colorScheme).toBe('light');
 });

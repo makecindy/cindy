@@ -3193,8 +3193,8 @@
       },
       "linuxUpdates": {
         "title": "Instalasi dan pembaruan Linux",
-        "description": "Ubuntu memakai paket .deb sistem. Arch Linux dan Omarchy memakai penginstal direktori pengguna terkelola dengan payload .deb terverifikasi yang sama, tanpa manajer paket Debian.",
-        "item1": "Ubuntu: gunakan sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy: ikuti panduan instalasi direktori pengguna di docs/linux.md.",
+        "description": "Ubuntu memakai paket .deb sistem. Arch Linux, Omarchy, dan Fedora memakai penginstal direktori pengguna terkelola dengan payload .deb terverifikasi yang sama, tanpa manajer paket Debian.",
+        "item1": "Ubuntu: gunakan sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy/Fedora: ikuti panduan instalasi direktori pengguna di docs/linux.md.",
         "item2": "Setelah memilih pembaruan, instalasi .deb sistem memerlukan otorisasi; instalasi direktori pengguna dapat berganti versi tanpa kata sandi sistem. Versi dari manajer paket lain diperbarui melalui manajer paketnya.",
         "item3": "Linux x64 dan arm64 mendukung kanal Beta. Pembaruan Linux hanya diterapkan ketika kamu memilih mulai ulang, tidak pernah otomatis ketika idle."
       },
@@ -3740,6 +3740,7 @@
         },
         "waylandPortalUnavailable": "Desktop Wayland ini tidak menyediakan portal GlobalShortcuts, sehingga pintasan input suara global tidak tersedia. Pilih desktop X11 (Xorg) saat masuk, atau pakai tombol input suara di dalam aplikasi.",
         "waylandPortalAvailable": "Tahan untuk bicara melalui portal GlobalShortcuts sistem. Di Wayland, teks hasil pengenalan disalin ke papan klip — tekan Ctrl+V untuk menempel.",
+        "waylandPortalHyprlandAvailable": "Tahan untuk bicara melalui portal GlobalShortcuts sistem. Di Hyprland, teks hasil pengenalan otomatis ditempel ke aplikasi aktif, atau disalin ke papan klip jika tempel otomatis tidak tersedia.",
         "waylandPortalAppIdRequired": "Sistem tidak dapat mengenali Cindy, sehingga pintasan input suara global tidak dapat didaftarkan lewat GlobalShortcuts. Buka Cindy versi terpasang dari menu aplikasi, atau pakai tombol input suara di dalam aplikasi.",
         "waylandPortalHelperDependencyMissing": "Pintasan input suara global di Wayland memerlukan PyGObject, yang belum terpasang di sistem ini. Pasang lalu mulai ulang Cindy (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject), atau pakai tombol input suara di dalam aplikasi.",
         "waylandPortalBound": "Terikat",
@@ -10543,6 +10544,7 @@
         "uiHost": "Menyediakan antarmuka dan aksi Host di Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "Tampilkan hewan di atas kotak input. Hewan menerima gerakan relatif penunjuk dalam obrolan, aktivitas mengetik, posisi kursor, dan status tugas tanpa teks pesan.",
           "viewScope": "Tampilkan halaman Plugin ({{scope}})",
           "view": "Tampilkan halaman {{scope}} memakai sumber daya “{{name}}”",
           "resource": "Memakai sumber daya {{kind}} “{{name}}”",

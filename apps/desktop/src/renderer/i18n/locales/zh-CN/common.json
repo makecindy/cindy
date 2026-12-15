@@ -3158,8 +3158,8 @@
       },
       "linuxUpdates": {
         "title": "Linux 安装与更新",
-        "description": "Ubuntu 使用系统 .deb 安装包。Arch Linux 和 Omarchy 使用受管理的用户目录安装器，复用同一份经过校验的 .deb 内容，无需 Debian 包管理器。",
-        "item1": "Ubuntu：使用 sudo apt install ./cindy-<version>-<arch>.deb。Arch/Omarchy：请按 docs/linux.md 中的用户目录安装指南操作。",
+        "description": "Ubuntu 使用系统 .deb 安装包。Arch Linux、Omarchy 和 Fedora 使用受管理的用户目录安装器，复用同一份经过校验的 .deb 内容，无需 Debian 包管理器。",
+        "item1": "Ubuntu：使用 sudo apt install ./cindy-<version>-<arch>.deb。Arch/Omarchy/Fedora：请按 docs/linux.md 中的用户目录安装指南操作。",
         "item2": "点击更新后，系统 .deb 安装需要授权；用户目录安装无需系统密码即可切换版本。其他包管理器安装的版本请通过对应包管理器更新。",
         "item3": "Linux x64 和 arm64 支持 Beta 渠道。用户目录安装可在空闲时自动安装更新；已配置免密授权的系统 .deb 安装也可在空闲时自动安装更新，其他系统 .deb 安装仅在你选择重启时应用更新。"
       },
@@ -3705,6 +3705,7 @@
         },
         "waylandPortalUnavailable": "当前 Wayland 桌面未提供系统全局快捷键接口（GlobalShortcuts），无法注册全局语音快捷键。可在登录时切换为 X11（Xorg），或改用应用内的语音输入按钮。",
         "waylandPortalAvailable": "通过系统全局快捷键接口（GlobalShortcuts）按住说话。在 Wayland 下，识别结果会复制到剪贴板，请按 Ctrl+V 粘贴。",
+        "waylandPortalHyprlandAvailable": "通过系统全局快捷键接口（GlobalShortcuts）按住说话。在 Hyprland 下会自动粘贴到当前应用，不可用时改为复制到剪贴板。",
         "waylandPortalAppIdRequired": "系统未能识别 Cindy，无法通过 GlobalShortcuts 注册全局语音快捷键。请从桌面应用菜单启动安装版 Cindy，或改用应用内的语音输入按钮。",
         "waylandPortalHelperDependencyMissing": "Wayland 下的全局语音快捷键需要 PyGObject，但当前系统尚未安装。请安装后重启 Cindy（Ubuntu/Debian：sudo apt install python3-gi；Arch：sudo pacman -S python-gobject；Fedora：sudo dnf install python3-gobject），或改用应用内的语音输入按钮。",
         "waylandPortalBound": "已绑定",
@@ -10496,6 +10497,7 @@
         "uiHost": "在 Cindy 中提供界面和宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "composerPet": "在输入框上方显示宠物，感知对话区域内的鼠标相对移动、打字状态、光标位置和任务状态，不含消息正文。",
           "viewScope": "提供插件页面（{{scope}}）",
           "view": "显示{{scope}}页面，使用资源「{{name}}」",
           "resource": "使用{{kind}}资源「{{name}}」",
