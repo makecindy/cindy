@@ -22333,24 +22333,55 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return await withSendToSessionLock(targetSessionId, async () => {
             await beforeMutation?.();
             assertGenerationCurrent();
-            const boundAccountId = !resolvedIsAcp && !resolvedDeviceId && resolved.route.accountId
-              ? readSessionBoundSubscriptionAccount(targetSessionId, resolved.route.providerId)
+            const boundAccountId = !resolvedDeviceId && resolved.route.accountId
+              ? readDesktopModelGroupTaskAccount(targetSessionId, resolved.route.providerId)
               : undefined;
             const accountChanges = Boolean(
-              !resolvedIsAcp && resolved.route.accountId && boundAccountId && boundAccountId !== resolved.route.accountId,
+              resolved.route.accountId && boundAccountId && boundAccountId !== resolved.route.accountId,
             );
-            if (accountChanges && resolvedHarness !== 'acp') {
-              const providers = await getDesktopProviderService().listProviders({
-                allowSideEffects: false, catalog: getActiveCatalog(),
-              });
-              await beforeMutation?.();
-              assertGenerationCurrent();
-              const axes = resolveCatalogRuntimeAxes(
-                providers.find((provider) => provider.id === resolved.route.providerId),
-                { agentKind: resolvedHarness, model: resolved.route.model, effort: effort ?? null, fastMode: fastMode ?? false },
-                { effort: requestedEffort !== undefined, fast: requestedFastMode !== undefined },
-              );
-              if (!axes.ok) return { ok: false, errorCode: 'INVALID_ARGS', message: axes.message } as const;
+            if (accountChanges) {
+              let resolvedModel = resolved.route.model;
+              let resolvedEffort: Effort | null = null;
+              let resolvedFastMode: boolean | 'ultrafast' = false;
+              if (resolvedHarness === 'acp') {
+                if (!agentSwitchDeps.admitPluginEngineTarget) {
+                  return {
+                    ok: false,
+                    errorCode: 'UNSUPPORTED_CAPABILITY',
+                    message: 'Plugin engines are unavailable on this host',
+                  } as const;
+                }
+                try {
+                  const admitted = agentSwitchDeps.admitPluginEngineTarget({
+                    providerId: resolved.route.providerId,
+                    model: resolved.route.model,
+                    effort: effort ?? '',
+                  });
+                  resolvedModel = admitted.model;
+                  resolvedEffort = isPluginEngineEffort(admitted.effort) ? (admitted.effort as Effort) : null;
+                  resolvedFastMode = false;
+                } catch (error) {
+                  return {
+                    ok: false,
+                    errorCode: 'INVALID_ARGS',
+                    message: error instanceof Error ? error.message : String(error),
+                  } as const;
+                }
+              } else {
+                const providers = await getDesktopProviderService().listProviders({
+                  allowSideEffects: false, catalog: getActiveCatalog(),
+                });
+                await beforeMutation?.();
+                assertGenerationCurrent();
+                const axes = resolveCatalogRuntimeAxes(
+                  providers.find((provider) => provider.id === resolved.route.providerId),
+                  { agentKind: resolvedHarness, model: resolved.route.model, effort: effort ?? null, fastMode: fastMode ?? false },
+                  { effort: requestedEffort !== undefined, fast: requestedFastMode !== undefined },
+                );
+                if (!axes.ok) return { ok: false, errorCode: 'INVALID_ARGS', message: axes.message } as const;
+                resolvedEffort = axes.effort;
+                resolvedFastMode = axes.fastMode;
+              }
               const live = getMaker().getSession(targetSessionId);
               if (isSessionInTurn(targetSessionId) || live?.isTurnRunning() || (live?.listBackgroundTasks().length ?? 0) > 0) {
                 return {
@@ -22375,10 +22406,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 sessionId: targetSessionId,
                 targetAgentKind: resolvedHarness,
                 agentDeviceId: resolvedDeviceId,
-                model: resolved.route.model,
+                model: resolvedModel,
                 providerId: resolved.route.providerId,
-                effort: axes.effort,
-                fastMode: axes.fastMode,
+                effort: resolvedEffort,
+                fastMode: resolvedFastMode,
                 applyNow: true,
                 supersedePendingSelection: true,
                 modelChoiceCommit,
@@ -22416,10 +22447,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 effectiveProfile: {
                   agentKind: resolvedHarness,
                   agentDeviceId: resolvedDeviceId,
-                  model: resolved.route.model,
+                  model: resolvedModel,
                   providerId: resolved.route.providerId,
-                  effort: axes.effort,
-                  fastMode: axes.fastMode,
+                  effort: resolvedEffort,
+                  fastMode: resolvedFastMode,
                 },
                 pendingMutation: null,
                 modelGroup,
@@ -22453,7 +22484,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             try {
               if (resolved.decisionId) desktopModelGroupRuntime.resolver.commit(resolved.decisionId);
             } catch {}
-            if (!resolvedIsAcp && !resolved.route.agentDeviceId) {
+            if (!resolved.route.agentDeviceId) {
               await pinRoutedLocalSource(
                 targetSessionId,
                 resolved.route.providerId,

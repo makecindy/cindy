@@ -82,7 +82,7 @@ export type SessionStopResult =
   | Failure<'NOT_FOUND' | 'UNSUPPORTED_CAPABILITY'>;
 
 export type SessionRuntimePendingProjection<Kind extends EngineKind = EngineKind> =
-  | PendingSessionRuntimeMutation
+  | (Omit<PendingSessionRuntimeMutation, 'profile'> & { profile: ToolRuntimeProfile<Kind> })
   | { generation: number; source: 'agent' | 'user'; profile: ToolRuntimeProfile<Kind> };
 
 export interface SessionRuntimeRouteSource {

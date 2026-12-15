@@ -823,7 +823,7 @@ describe('runtime harness selection', () => {
       },
     });
 
-    const appliedSameAcp = await writer({
+    const stagedSameAcp = await writer({
       targetSessionId: 'acp-s1',
       expectedGeneration: 0,
       patch: {
@@ -833,22 +833,57 @@ describe('runtime harness selection', () => {
         model: 'gemini-4-carbon',
       },
     });
-    expect(appliedSameAcp).toMatchObject({
+    expect(stagedSameAcp).toMatchObject({
       ok: true,
-      status: 'applied',
-      effectiveProfile: {
-        agentKind: 'acp',
-        agentDeviceId: 'offline-mini',
-        model: 'gemini-4-carbon',
-        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      effectiveProfile: acpEffective,
+      pendingMutation: {
+        profile: {
+          agentKind: 'acp',
+          agentDeviceId: 'offline-mini',
+          model: 'gemini-4-carbon',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          fastMode: false,
+        },
       },
-      pendingMutation: null,
     });
-    expect(pending.get('acp-s1')).toBeUndefined();
+    expect(pending.get('acp-s1')).toMatchObject({
+      sameAgentSelection: true,
+      targetAgentKind: 'acp',
+      model: 'gemini-4-carbon',
+    });
+    await pending.clear('acp-s1');
     expect(admitRemotePluginEngineTarget).toHaveBeenCalledWith('offline-mini', expect.objectContaining({
       providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
       model: 'gemini-4-carbon',
     }));
+
+    const hostRoutedAcp = await writer({
+      targetSessionId: 'acp-s1',
+      expectedGeneration: 0,
+      patch: {
+        harness: 'acp',
+        providerId: 'acp-plugin:_root__grok-acp:grok@byok-example',
+        agentDeviceId: 'self-mac',
+        model: 'grok-4',
+      },
+    });
+    expect(hostRoutedAcp).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      pendingMutation: {
+        profile: {
+          agentKind: 'acp',
+          agentDeviceId: null,
+          providerId: 'acp-plugin:_root__grok-acp:grok@byok-example',
+          model: 'grok-4',
+          fastMode: false,
+        },
+      },
+    });
+    await pending.clear('acp-s1');
 
     expect(await writer({
       targetSessionId: 'acp-s1',

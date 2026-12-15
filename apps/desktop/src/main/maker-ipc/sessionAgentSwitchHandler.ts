@@ -1374,6 +1374,35 @@ export async function performSessionAgentSwitch(
         ...(result.superseded ? { sameEngineSuperseded: true } : {}),
       };
     }
+    if (toDbKind === 'acp' && !params.applyNow && params.runtimeSource === 'agent' && deps.pendingSwitches) {
+      const stagedEffort = pluginTarget?.effort ?? params.effort;
+      const intent: PendingAgentSwitchIntent = {
+        runtimeSource: 'agent',
+        sameAgentSelection: true,
+        ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
+        ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
+        ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
+        targetAgentKind: 'acp',
+        model: pluginTarget?.model ?? model,
+        providerId: normalizedProviderId,
+        ...(typeof stagedEffort === 'string' && stagedEffort ? { effort: stagedEffort } : {}),
+        fastMode: false,
+        ...(targetAgentDeviceId !== null ? { targetAgentDeviceId } : {}),
+      };
+      await deps.pendingSwitches.set(sessionId, intent, params);
+      if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
+        unbindModelGroupSession(sessionId);
+      }
+      deps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
+      return {
+        switched: false,
+        agentKind: targetAgentKind,
+        model: intent.model,
+        engineReady: true,
+        deferred: true,
+        pendingSwitchRevision: deps.pendingSwitches.revision?.(sessionId),
+      };
+    }
     let sameEngineRevision: number | undefined;
     if (deps.pendingSwitches?.clearIfRevision && pendingRevisionAtStart !== undefined) {
       const clearedRevision = await deps.pendingSwitches.clearIfRevision(
@@ -2290,7 +2319,7 @@ export function applyPendingAgentSwitchIfIdle(
           assertSelectionCurrent();
           if (!row || row.status === 'deleted' || (row.agentDeviceId ?? null) !== intent.targetAgentDeviceId ||
               (intent.rememberLocalSelection && !!row.remoteHostId) ||
-              normalizeDbAgentKind(row.agentKind) !== makerToDbEngineKind(intent.targetAgentKind)) {
+              normalizeDbEngineKind(row.agentKind) !== makerToDbEngineKind(intent.targetAgentKind)) {
             throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The task location changed; select a model again');
           }
           if (row.agentDeviceId && intent.targetAgentKind !== 'acp') {

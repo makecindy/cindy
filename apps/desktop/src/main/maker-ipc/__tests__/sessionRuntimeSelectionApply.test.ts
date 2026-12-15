@@ -8,9 +8,22 @@ import { createSessionContextBudget } from '../../maker-host/sessionContextBudge
 import { createModelContextProviderResolver } from '../../maker-host/modelContextProvider.js';
 import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
-import { createPendingAgentSwitchRegistry } from '../sessionAgentSwitchHandler.js';
+import {
+  applyPendingAgentSwitchIfIdle,
+  createPendingAgentSwitchRegistry,
+  type MakerSessionAgentSwitchHandlerDeps,
+} from '../sessionAgentSwitchHandler.js';
 import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
-import { clearSessionRuntimeControlState } from '../sessionRuntimeControl.js';
+import {
+  clearSessionRuntimeControlState,
+  getPendingSessionRuntimeMutation,
+} from '../sessionRuntimeControl.js';
+import { createPendingSessionRuntimeControlSettlement } from '../pendingSessionRuntimeControlSettlement.js';
+import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter.js';
+import {
+  createCanApplyAutomaticRuntimeSelection,
+  createSelectSameAgentModel,
+} from '../sessionRuntimeSelectionLanding.js';
 import { createHandleSetModel, type SessionRuntimeSelectionPorts } from '../sessionRuntimeSelectionApply.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 
@@ -28,6 +41,7 @@ afterEach(() => {
   clearCurrentDbClient();
   clearSessionProvider('pi-pool-window');
   clearSessionRuntimeControlState('pi-pool-window');
+  clearSessionRuntimeControlState('acp-busy-session');
   setDiscoveredCodexModels([]);
   setActiveCatalog(BUNDLED_CATALOG);
   limits.target = 272_000;
@@ -222,5 +236,288 @@ describe('Pi account-pool model window selection', () => {
     await expect(fixture.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
     expect(fixture.live.setModel).not.toHaveBeenCalled();
     expect(fixture.closeSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('busy ACP session runtime deferral and settlement', () => {
+  function setupBusyAcp(options: { providerId: string; initialModel: string }) {
+    const id = 'acp-busy-session';
+    let inTurn = true;
+    const row = {
+      id,
+      source: 'desktop',
+      status: 'active',
+      agentKind: 'acp',
+      agentDeviceId: null as string | null,
+      model: options.initialModel,
+      providerId: options.providerId,
+      effort: 'medium',
+      fastMode: false,
+      remoteHostId: null as string | null,
+      orcaRole: null as string | null,
+      sdkSessionId: 'native-acp-busy-1',
+      scheduledModelBaseline: null,
+    };
+    const setModel = vi.fn(async (model: string) => { live.model = model; });
+    const live = {
+      id,
+      agentKind: 'acp' as const,
+      model: options.initialModel,
+      isTurnRunning: () => inTurn,
+      setModel,
+    };
+    const closeSessionIfCurrent = vi.fn(async () => true);
+    const persistSessionFields = vi.fn(async (_sid: string, patch: Partial<typeof row>) => {
+      Object.assign(row, patch);
+    });
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown }) => ({
+      model: target.model,
+      effort: typeof target.effort === 'string' ? target.effort : '',
+      permissionMode: 'ask',
+      engineName: 'Plugin Engine',
+    }));
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+    const switchDeps = {
+      getSessionRow: vi.fn(async () => ({ ...row })),
+      getLiveSession: () => live,
+      admitPluginEngineTarget,
+      pendingSwitches,
+      onPendingSwitchChanged: vi.fn(),
+      closeSession: vi.fn(),
+      applyAgentSwitchToDb: vi.fn(),
+      supersedePendingCredentialSwitch: vi.fn(),
+      log,
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const handleSetModel = createHandleSetModel(() => ({
+      maker: {
+        getSession: () => live,
+        getSessionMeta: async () => row,
+        closeSession: vi.fn(),
+        closeSessionIfCurrent,
+      },
+      agentSwitchPending: pendingSwitches,
+      agentSwitchDeps: switchDeps,
+      canApplyAutomaticRuntimeSelection: createCanApplyAutomaticRuntimeSelection({
+        agentSwitchPending: pendingSwitches,
+      }),
+      log,
+      assertReviewSettingsUnlocked: vi.fn(),
+      assertModelRouteUsable: vi.fn(),
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'acp',
+      isSessionInTurn: () => inTurn,
+      getCodexProxyAuthInjectionState: () => null,
+      readStoredSessionContextWindowBudget: async () => null,
+      resolveConfiguredContextWindow: () => null,
+      getDesktopProviderService: () => ({ listProviders: async () => [] }),
+      localModelWindowSwitchErrorCode: (code: string) => code,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      getPendingCredentialSwitchTarget: vi.fn(),
+      recordSessionContextSnapshot: vi.fn(async () => {}),
+      contextOverflowRolloverHolder: { prepareModelWindowSwitch: vi.fn(async () => 'not-needed' as const) },
+      persistSessionFields,
+      updateScheduledPreference: vi.fn(async () => true),
+      broadcastSessionPatched: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+    } as unknown as SessionRuntimeSelectionPorts));
+    const applySessionRuntimeSelection: Parameters<typeof createSessionControlRuntimeWriter>[0]['applySessionRuntimeSelection'] =
+      (sessionId, model, providerId, selection, internalOptions) =>
+        handleSetModel(sessionId, model, providerId, undefined, selection, internalOptions);
+    switchDeps.selectSameAgentModel = createSelectSameAgentModel({ applySessionRuntimeSelection });
+    const settlementWorks: Promise<void>[] = [];
+    const settlePendingSessionRuntimeControl = createPendingSessionRuntimeControlSettlement({
+      onSettlementWork: (_sid, work) => { settlementWorks.push(work); },
+      applySessionRuntimeSelection,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      onTurnErrorEvent: vi.fn(),
+      getSessionDbAgentKind: () => 'acp',
+      broadcastToAllWindows: vi.fn(),
+      log,
+    });
+    const writer = createSessionControlRuntimeWriter({
+      agentSwitchPending: pendingSwitches,
+      agentSwitchDeps: switchDeps,
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      getDesktopProviderService: () => ({ listProviders: vi.fn(async () => [] as never) }),
+      keepSessionTaskChoice: createKeepSessionTaskChoice({
+        reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => undefined) },
+        updateScheduledPreference: vi.fn(async () => true),
+      }),
+      readSessionRuntimeProfiles: vi.fn(async () => null),
+      readAcpSessionRuntimeProfiles: vi.fn(async () => ({
+        effective: {
+          agentKind: 'acp' as const,
+          agentDeviceId: row.agentDeviceId,
+          model: row.model,
+          providerId: row.providerId,
+          effort: (row.effort || null) as 'medium' | 'high' | null,
+          fastMode: false,
+        },
+      })),
+      readUsableAgentDeviceProviders: vi.fn(async () => [] as never),
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      settlePendingRuntimeControlIfIdle: (sid) => {
+        if (!inTurn) settlePendingSessionRuntimeControl(sid, 'agent-change-after-turn-end');
+      },
+    });
+    setCurrentDbClient({
+      drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ ...row }] }) }) }) },
+    } as never, 'fixture-owner');
+    return {
+      id,
+      row,
+      live,
+      setModel,
+      closeSessionIfCurrent,
+      persistSessionFields,
+      admitPluginEngineTarget,
+      pendingSwitches,
+      switchDeps,
+      writer,
+      setBusy: (busy: boolean) => { inTurn = busy; },
+      settleTurnEnd: async () => {
+        settlePendingSessionRuntimeControl(id, 'event:done');
+        await Promise.all(settlementWorks.splice(0));
+      },
+    };
+  }
+
+  it('defers local ACP model and effort updates while busy and applies exactly once at turn end', async () => {
+    const f = setupBusyAcp({
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      initialModel: 'gemini-4-neon',
+    });
+
+    const deferred = await f.writer({
+      targetSessionId: f.id,
+      expectedGeneration: 0,
+      patch: { model: 'gemini-4-carbon', effort: 'high' },
+    });
+    expect(deferred).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      generation: 1,
+      effectiveProfile: { agentKind: 'acp', model: 'gemini-4-neon', effort: 'medium' },
+      pendingMutation: {
+        generation: 1,
+        source: 'agent',
+        profile: {
+          agentKind: 'acp',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          model: 'gemini-4-carbon',
+          effort: 'high',
+          fastMode: false,
+        },
+      },
+    });
+    expect(f.setModel).not.toHaveBeenCalled();
+    expect(f.persistSessionFields).not.toHaveBeenCalled();
+    expect(f.closeSessionIfCurrent).not.toHaveBeenCalled();
+    expect(f.row.model).toBe('gemini-4-neon');
+
+    f.setBusy(false);
+    await f.settleTurnEnd();
+    await f.settleTurnEnd();
+
+    expect(f.setModel).toHaveBeenCalledTimes(1);
+    expect(f.setModel).toHaveBeenCalledWith('gemini-4-carbon', { effort: 'high' });
+    expect(f.persistSessionFields).toHaveBeenCalledTimes(1);
+    expect(f.persistSessionFields).toHaveBeenCalledWith(f.id, { model: 'gemini-4-carbon', effort: 'high' }, expect.any(Object));
+    expect(f.closeSessionIfCurrent).not.toHaveBeenCalled();
+    expect(getPendingSessionRuntimeMutation(f.id)).toBeNull();
+  });
+
+  it('defers host-routed ACP model updates while busy without closing the live session and closes once at turn end', async () => {
+    const f = setupBusyAcp({
+      providerId: 'acp-plugin:_root__grok-acp:grok@byok-example',
+      initialModel: 'grok-4',
+    });
+
+    const deferred = await f.writer({
+      targetSessionId: f.id,
+      expectedGeneration: 0,
+      patch: { model: 'grok-4-fast' },
+    });
+    expect(deferred).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      generation: 1,
+      effectiveProfile: { agentKind: 'acp', model: 'grok-4' },
+      pendingMutation: {
+        generation: 1,
+        profile: {
+          agentKind: 'acp',
+          providerId: 'acp-plugin:_root__grok-acp:grok@byok-example',
+          model: 'grok-4-fast',
+        },
+      },
+    });
+    expect(f.setModel).not.toHaveBeenCalled();
+    expect(f.persistSessionFields).not.toHaveBeenCalled();
+    expect(f.closeSessionIfCurrent).not.toHaveBeenCalled();
+
+    f.setBusy(false);
+    await f.settleTurnEnd();
+    await f.settleTurnEnd();
+
+    expect(f.setModel).not.toHaveBeenCalled();
+    expect(f.persistSessionFields).toHaveBeenCalledTimes(1);
+    expect(f.closeSessionIfCurrent).toHaveBeenCalledTimes(1);
+    expect(f.row.model).toBe('grok-4-fast');
+    expect(getPendingSessionRuntimeMutation(f.id)).toBeNull();
+  });
+
+  it('stages explicit same-ACP harness selection (including host-routed @provider) until next send and applies once when idle', async () => {
+    const f = setupBusyAcp({
+      providerId: 'acp-plugin:_root__grok-acp:grok@byok-example',
+      initialModel: 'grok-4',
+    });
+
+    const staged = await f.writer({
+      targetSessionId: f.id,
+      expectedGeneration: 0,
+      patch: {
+        harness: 'acp',
+        providerId: 'acp-plugin:_root__grok-acp:grok@byok-example',
+        model: 'grok-4-fast',
+      },
+    });
+    expect(staged).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      effectiveProfile: { agentKind: 'acp', model: 'grok-4' },
+      pendingMutation: {
+        source: 'agent',
+        profile: {
+          agentKind: 'acp',
+          providerId: 'acp-plugin:_root__grok-acp:grok@byok-example',
+          model: 'grok-4-fast',
+          fastMode: false,
+        },
+      },
+    });
+    expect(f.setModel).not.toHaveBeenCalled();
+    expect(f.persistSessionFields).not.toHaveBeenCalled();
+    expect(f.closeSessionIfCurrent).not.toHaveBeenCalled();
+
+    await applyPendingAgentSwitchIfIdle(f.switchDeps, f.id);
+    expect(f.persistSessionFields).not.toHaveBeenCalled();
+    expect(f.closeSessionIfCurrent).not.toHaveBeenCalled();
+
+    f.setBusy(false);
+    await applyPendingAgentSwitchIfIdle(f.switchDeps, f.id);
+    await applyPendingAgentSwitchIfIdle(f.switchDeps, f.id);
+
+    expect(f.persistSessionFields).toHaveBeenCalledTimes(1);
+    expect(f.closeSessionIfCurrent).toHaveBeenCalledTimes(1);
+    expect(f.row.model).toBe('grok-4-fast');
+    expect(f.pendingSwitches.get(f.id)).toBeUndefined();
   });
 });

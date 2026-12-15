@@ -486,7 +486,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
         const target = engineElsewhere
-          ? (internalOptions.source === 'agent' && agentSwitchDeps.admitRemotePluginEngineTarget
+          ? ((internalOptions.source === 'agent' || internalOptions.runtimeSource === 'agent') && agentSwitchDeps.admitRemotePluginEngineTarget
               ? await agentSwitchDeps.admitRemotePluginEngineTarget(runtimeStatus.agentDeviceId!, {
                   providerId: runtimeStatus.providerId,
                   model,
@@ -504,9 +504,41 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
         const effort = isPluginEngineEffort(target.effort) ? target.effort : undefined;
+        if (internalOptions.deferWhileRunning && isSessionInTurn(sessionId)) {
+          const generation = acceptSessionRuntimeMutation({
+            sessionId,
+            source: internalOptions.source === 'fallback' ? 'fallback' : 'agent',
+            deferred: true,
+            previousProfile: internalOptions.previousProfile,
+            ...(internalOptions.routeChangeAttribution
+              ? { routeChangeAttribution: internalOptions.routeChangeAttribution }
+              : {}),
+            profile: {
+              agentKind: 'acp',
+              agentDeviceId: runtimeStatus.agentDeviceId ?? null,
+              providerId: runtimeStatus.providerId,
+              model: target.model,
+              effort: effort ?? null,
+              fastMode: false,
+            },
+          });
+          await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
+            log.debug('deferred acp runtime projection broadcast failed', {
+              sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+          return {
+            deferred: true,
+            superseded: false,
+            generation,
+            effectiveModelId: target.model,
+            effectiveProviderId: runtimeStatus.providerId,
+          };
+        }
         const sameAcpModelOnly = atomicSelection?.taskChoice === true && target.model === runtimeStatus.model
           && (providerId == null || providerId === runtimeStatus.providerId);
-        const userSelection = internalOptions.source === 'user' && internalOptions.configStaged !== true;
+        const userSelection = internalOptions.source === 'user' && internalOptions.configStaged !== true && internalOptions.runtimeSource !== 'agent';
         if (userSelection && sameAcpModelOnly && effort && await updateRouteEffort?.(sessionId, effort, () => {
           assertRuntimeOwnerCurrent();
           assertSharedTaskCurrent.admit();
@@ -558,13 +590,20 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           }
         }
         assertPostCommitOwnerCurrent();
-        const generation = internalOptions.source === 'fallback'
-          ? acceptSessionRuntimeMutation({
+        const generation = (() => {
+          if (internalOptions.applyingPendingGeneration !== undefined) {
+            settlePendingSessionRuntimeMutation(sessionId, internalOptions.applyingPendingGeneration);
+            return getSessionRuntimeControlSnapshot(sessionId).generation;
+          }
+          if (internalOptions.source === 'fallback') {
+            return acceptSessionRuntimeMutation({
               sessionId, source: 'fallback', deferred: false, previousProfile: internalOptions.previousProfile,
               profile: { agentKind: 'acp', agentDeviceId: runtimeStatus.agentDeviceId, providerId: runtimeStatus.providerId,
                 model: target.model, effort: effort ?? null, fastMode: false },
-            })
-          : recordUserSessionRuntimeMutation(sessionId);
+            });
+          }
+          return recordUserSessionRuntimeMutation(sessionId);
+        })();
         recordSessionRuntimeRouteChange(sessionId, {
           by:
             internalOptions.routeChangeAttribution?.by ??

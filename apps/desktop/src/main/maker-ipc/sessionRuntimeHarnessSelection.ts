@@ -1,6 +1,6 @@
 import type { Effort, EngineKind } from '@cindy/maker-core';
 import type { SessionRuntimeProfile as ToolRuntimeProfile } from '@cindy/mcps';
-import type { SessionRuntimeSetResult } from './sessionControlService.js';
+import type { SessionRuntimePendingProjection, SessionRuntimeSetResult } from './sessionControlService.js';
 import { isUserPendingAgentSwitchIntent, type PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 
 export function pendingHarnessRuntimeMutation(
@@ -88,6 +88,7 @@ export interface HarnessRuntimeSelectionDeps<Kind extends EngineKind = EngineKin
     deferred?: boolean;
     sameEngineSuperseded?: boolean;
     effectiveProfile?: ToolRuntimeProfile<EngineKind>;
+    pendingMutation?: SessionRuntimePendingProjection<EngineKind> | null;
   }>;
   pending(sessionId: string): PendingAgentSwitchIntent | undefined;
 }
@@ -227,7 +228,8 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
         effectiveBoundary: 'next_send',
         generation,
         effectiveProfile: effective,
-        pendingMutation: (pendingHarnessRuntimeMutation(deps.pending(id), generation, effective.agentDeviceId)
+        pendingMutation: (result.pendingMutation
+          ?? pendingHarnessRuntimeMutation(deps.pending(id), generation, effective.agentDeviceId)
           ?? userStagedSelectionProjection(deps.pending(id), generation, effective.agentDeviceId)) as SessionRuntimeSetResult<Kind> extends infer R
           ? R extends { ok: true; pendingMutation: infer P }
             ? P
