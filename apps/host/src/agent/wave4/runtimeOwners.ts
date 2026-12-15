@@ -36,6 +36,9 @@ import { createWallpaperRuntime, type WallpaperRuntimePorts } from './wallpaperR
 import { createModelExecutionRuntime, type ExecutionOwnerPorts } from './modelExecutionRuntime.js';
 import { createBotCommitRuntime } from './botCommitRuntime.js';
 import { createSessionWriteRuntime, type SessionWriteRuntimePorts } from './sessionWriteRuntime.js';
+import { getActiveAppSession, onAppSessionCommitted } from '../../../../desktop/src/main/appSessionState.js';
+import { createDeletionReplyOwner } from '../../ipc/document-lifetime.js';
+import { createAccountDeletionCommit } from './accountDeletionCommit.js';
 import { realpathSync } from 'node:fs';
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
@@ -116,8 +119,18 @@ function retired(): never {
   throw new Error('[PRECONDITION_FAILED] Original Host runtime unavailable');
 }
 
+type DeletionPorts = Parameters<typeof createDeletionReplyOwner>[0];
+export interface DeletionRetirement {
+  store: DeletionPorts['store'];
+  busy(): boolean;
+  handoff(): Promise<void>;
+  suspend(account: Parameters<DeletionPorts['suspend']>[0]): ReturnType<DeletionPorts['suspend']> & {
+    committed(): void;
+    finished(): void;
+  };
+}
 type AccountInputs = Omit<AccountRuntimePorts, 'profileDir' | 'nativeInstance' | 'registeredDocument' |
-  'signedOutDocument' | 'admission' | 'profileHoldGeneration' | 'assertWritable'>;
+  'signedOutDocument' | 'admission' | 'profileHoldGeneration' | 'assertWritable'> & { deletion?: DeletionRetirement };
 interface WindowBinding {
   role: 'main' | 'secondary';
   progress?(document: string, event: Parameters<WallpaperRuntimePorts['progress']>[1], downloadId: string): void;
@@ -296,6 +309,68 @@ function accountOwner(input: AccountInputs, ports: OwnerPorts, requests: Request
       deliver();
     }),
   });
+  const retirement = input.deletion;
+  const deletion = retirement && createDeletionReplyOwner({
+    ...input, nativeInstance: ports.instanceId, profileDir: ports.profileDir, admission: ports.admission,
+    profileHoldGeneration: ports.profileHoldGeneration, assertWritable: ports.assertWritable,
+    store: retirement.store,
+    registeredDocument(req) {
+      const grant = requests.get(req) ?? retired();
+      if (pending !== req) grant.assertCurrent();
+      return documents.get(grant.registration) ?? null;
+    },
+    suspend(account) {
+      const req = confirming.getStore() ?? retired();
+      const grant = requests.get(req) ?? retired();
+      grant.assertBeforeCommit();
+      if (retirement.busy()) retired();
+      const steps = retirement.suspend(account);
+      return {
+        async drain(check) {
+          await steps.drain(check);
+          check();
+          await retirement.handoff();
+          check();
+        },
+        restore: () => steps.restore(),
+        detach() {
+          grant.assertBeforeCommit();
+          if (pending || steps.detach() !== undefined) retired();
+          const off = onAppSessionCommitted(() => {
+            off();
+            const next = getActiveAppSession();
+            if (next.mode !== 'signed-out' || next.dataOwnerId !== null || next.generation !== account.epoch + 1) return;
+            pending = req;
+            req.onReplyFinished!(() => {
+              signedOut.committed.delete(req);
+              pending = undefined;
+              if (closing) deletion?.close();
+              steps.finished();
+            });
+            steps.committed();
+          });
+          queueMicrotask(off);
+        },
+      };
+    },
+  }, createAccountDeletionCommit);
+  async function confirm(req: Request, arg: unknown) {
+    const connection = signedOut.connections.get(req) ?? retired();
+    const result = await deletion!.confirm(req, arg);
+    if (pending === req) {
+      const deliver = () => {
+        const owner = ports.readOwnerStamp();
+        if (pending !== req || ports.admission() !== lease || ports.isOwnerBoundaryPending() ||
+            owner.dataOwnerId !== null || owner.ownerGeneration !== req.owner.ownerGeneration + 1) retired();
+        req.signal.throwIfAborted();
+        connection.throwIfAborted();
+        (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
+      };
+      deliver();
+      signedOut.committed.set(req, deliver);
+    }
+    return result;
+  }
   return {
     invoke(channel: Parameters<typeof runtime.invoke>[0], args: readonly unknown[], req: Request) {
       if (channel === 'auth:account-deletion:request-challenge' || channel === confirmDeletion) {
@@ -305,6 +380,8 @@ function accountOwner(input: AccountInputs, ports: OwnerPorts, requests: Request
         const prior = documents.get(original);
         if (prior && prior.signal !== signal) retired();
         if (!prior) documents.set(original, { ...original, signal });
+        if (deletion) return channel === confirmDeletion
+          ? confirming.run(req, () => confirm(req, args[0])) : deletion.requestChallenge(req);
         deletionRequests.add(req);
       }
       const invoke = () => runtime.invoke(channel, args, req);
@@ -312,7 +389,8 @@ function accountOwner(input: AccountInputs, ports: OwnerPorts, requests: Request
     },
     close() {
       closing = true;
-      if (!pending) runtime.close();
+      if (!pending) deletion?.close();
+      if (deletion || !pending) runtime.close();
     },
   };
 }
