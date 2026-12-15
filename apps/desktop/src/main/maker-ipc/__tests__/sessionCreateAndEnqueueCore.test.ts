@@ -78,6 +78,21 @@ describe('runSessionCreateAndEnqueue', () => {
     );
   });
 
+  it('forwards on-demand source and profile with the actual session engine', async () => {
+    const beginWorktreeProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
+    const ports = makePorts({
+      detectWorktreeCwd: vi.fn(async () => ({ isGitRepo: true, baseRepo: '/repo' })),
+      beginWorktreeProvisioning,
+    });
+    await runSessionCreateAndEnqueue(baseRequest({
+      agentKind: 'claude-code',
+      worktree: { workingDir: '/repo', onDemand: true, agentKind: 'pi', sourceBranch: 'topic', sparseProfile: 'client' },
+    }), ports);
+    expect(beginWorktreeProvisioning).toHaveBeenCalledWith(expect.objectContaining({
+      onDemand: true, agentKind: 'claude-code', sourceRef: 'topic', sparseProfile: 'client',
+    }));
+  });
+
   it('starts async worktree provisioning without blocking acceptance', async () => {
     const beginWorktreeProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
     const ports = makePorts({
@@ -104,6 +119,18 @@ describe('runSessionCreateAndEnqueue', () => {
       assertCurrent: ports.assertOwnerCurrent,
     });
     expect(ports.enqueueInput).toHaveBeenCalledOnce();
+  });
+
+  it('does not fall back to the main directory if the selected project becomes unavailable', async () => {
+    const ports = makePorts({
+      detectWorktreeCwd: vi.fn(async () => ({ isGitRepo: false })),
+      beginWorktreeProvisioning: vi.fn(async () => ({ state: 'provisioning' as const })),
+    });
+    await expect(runSessionCreateAndEnqueue(baseRequest({
+      worktree: { workingDir: '/repo', baseRepo: '/repo', onDemand: true },
+    }), ports)).rejects.toThrow('WORKTREE_UNAVAILABLE');
+    expect(ports.createSession).not.toHaveBeenCalled();
+    expect(ports.enqueueInput).not.toHaveBeenCalled();
   });
 
   it('falls back to base dir when worktree directory is not a git repo', async () => {
@@ -1170,6 +1197,97 @@ describe('runSessionCreateAndEnqueue', () => {
       ),
     ).rejects.toThrow('[WORKTREE_UNAVAILABLE] Worktree directory does not match existing session');
     expect(failedMovedRetry).not.toHaveBeenCalled();
+  });
+
+  it('binds a routed ACP model group before creating the session and commits only after create succeeds', async () => {
+    const order: string[] = [];
+    let failCreate = false;
+    const dispatchLocal = vi.fn(async (channel: string, args: unknown[]) => {
+      order.push(channel);
+      if (channel === 'model-groups:resolve') {
+        return {
+          outcome: 'routed',
+          decisionId: 'dec-acp-1',
+          route: {
+            agentKind: 'acp',
+            providerId: 'acp-plugin:test:engine',
+            model: 'dsh-v1',
+            accountId: 'acct-b',
+          },
+        };
+      }
+      if (channel === 'maker:create-session') {
+        if (failCreate) throw new Error('start failed');
+        const opts = args[0] as { id: string; workingDir?: string };
+        return {
+          sessionId: opts.id,
+          agentKind: 'acp',
+          workDir: opts.workingDir ?? '/workspace/repo',
+          session: { id: opts.id, status: 'active', agentKind: 'acp' },
+        };
+      }
+      if (channel === 'maker:input:enqueue') {
+        return { sessionId: String(args[0]), pendingQueue: [] };
+      }
+      return undefined;
+    });
+    const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      assertOwnerCurrent: vi.fn(),
+      getExistingSession: vi.fn(async () => null),
+      dispatchLocal,
+      getWorktreeProvisioning: () => null,
+      hasAcceptedInput: vi.fn(async () => false),
+    });
+
+    await runSessionCreateAndEnqueue(
+      baseRequest({
+        agentKind: 'acp',
+        model: 'dsh-v1',
+        providerId: 'acp-plugin:test:engine',
+        modelRoute: { routeId: 'daily', isSourceRoute: false },
+      }),
+      ports,
+    );
+
+    expect(order).toEqual([
+      'model-groups:resolve',
+      'model-groups:bind-session',
+      'maker:create-session',
+      'model-groups:commit',
+      'maker:input:enqueue',
+    ]);
+    expect(dispatchLocal).toHaveBeenCalledWith('model-groups:bind-session', [
+      expect.objectContaining({
+        sessionId: 'session-atomic-1',
+        selection: { type: 'route', id: 'daily' },
+        route: expect.objectContaining({
+          agentKind: 'acp',
+          providerId: 'acp-plugin:test:engine',
+          model: 'dsh-v1',
+          accountId: 'acct-b',
+        }),
+      }),
+    ]);
+
+    order.length = 0;
+    failCreate = true;
+    await expect(
+      runSessionCreateAndEnqueue(
+        baseRequest({
+          id: 'session-atomic-2',
+          agentKind: 'acp',
+          model: 'dsh-v1',
+          providerId: 'acp-plugin:test:engine',
+          modelRoute: { routeId: 'daily', isSourceRoute: false },
+        }),
+        ports,
+      ),
+    ).rejects.toThrow('start failed');
+    expect(order).toEqual([
+      'model-groups:resolve',
+      'model-groups:bind-session',
+      'maker:create-session',
+    ]);
   });
 });
 

@@ -1,3 +1,13 @@
+import { createBotLanePermissionPolicy } from '@cindy/maker-shared/botGroupChat';
+import { normalizeBotName } from '../../../shared/botCreation.js';
+import {
+  BOT_TEMPLATE_PRESET_IDS, BOT_TEMPLATE_PRESET_IDENTITIES, CINDY_DEFAULT_IDENTITY, PREVIOUS_CINDY_DEFAULT_IDENTITY,
+  createBotTemplatePresetInference,
+} from '../../../shared/botTemplatePreset.js';
+import { createScheduledModelBaselineParser, SCHEDULED_BASELINE_PERMISSION_MODES } from '../../../shared/scheduledModelBaseline.js';
+import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccounts.js';
+import { createBotLanePermissionTransactions } from '../worker/opHandlers/botLanePermissionTx.js';
+import { createBotProfileTransactions } from '../worker/opHandlers/botCreateProfileTx.js';
 import { applyManualAcpRebuild, pendingAcpRebuild } from '../manualAcpRebuild.js';
 import { assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from '../worker/opHandlers/orcaMemberTx.js';
@@ -19,6 +29,8 @@ import { commitGoalEdit } from '../../goal-host/goalEditCore.js';
 import { runGoalEditTransaction } from '../worker/opHandlers/goalEditTx.js';
 import { runTaskTagsTransaction } from '../worker/opHandlers/taskTagsTx.js';
 import { recordMediaSpend } from '../worker/opHandlers/mediaSpendTx.js';
+import { writeVideoSettlement, updateVideoSettlementTurn, videoSettlementFromRow } from '../worker/opHandlers/videoSettlementTx.js';
+import { planGatewayVideoSettlementWrite } from '../../usage/gatewayVideoSettlementRecord.js';
 import { writeModelUsage } from '../worker/opHandlers/modelUsageTx.js';
 import { recordPiUsage } from '../worker/opHandlers/piUsageTx.js';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
@@ -41,6 +53,28 @@ function buildInlineDbWorkerCode(): string {
   return `
 const readSqliteMemoryLimits = ${readSqliteMemoryLimits.toString()};
 const __name = (fn, name) => Object.defineProperty(fn, "name", { configurable: true, value: name });
+const createBotLanePermissionPolicy = ${createBotLanePermissionPolicy.toString()};
+const createScheduledModelBaselineParser = ${createScheduledModelBaselineParser.toString()};
+const isPluginEngineProviderIdShape = ${isPluginEngineProviderIdShape.toString()};
+const SCHEDULED_BASELINE_PERMISSION_MODES = ${JSON.stringify(SCHEDULED_BASELINE_PERMISSION_MODES)};
+const createBotLanePermissionTransactions = ${createBotLanePermissionTransactions.toString()};
+const { parseScheduledModelBaseline } = createScheduledModelBaselineParser(isPluginEngineProviderIdShape, SCHEDULED_BASELINE_PERMISSION_MODES);
+const { botsReconcileLanePermission } = createBotLanePermissionTransactions({
+  asRecord, expectString, parseScheduledModelBaseline, ...createBotLanePermissionPolicy(),
+});
+const normalizeBotName = ${normalizeBotName.toString()};
+const createBotTemplatePresetInference = ${createBotTemplatePresetInference.toString()};
+const BOT_TEMPLATE_PRESET_IDS = ${JSON.stringify(BOT_TEMPLATE_PRESET_IDS)};
+const BOT_TEMPLATE_PRESET_IDENTITIES = ${JSON.stringify(BOT_TEMPLATE_PRESET_IDENTITIES)};
+const CINDY_DEFAULT_IDENTITY = ${JSON.stringify(CINDY_DEFAULT_IDENTITY)};
+const PREVIOUS_CINDY_DEFAULT_IDENTITY = ${JSON.stringify(PREVIOUS_CINDY_DEFAULT_IDENTITY)};
+const inferBotTemplatePresetId = createBotTemplatePresetInference(
+  BOT_TEMPLATE_PRESET_IDS, BOT_TEMPLATE_PRESET_IDENTITIES, CINDY_DEFAULT_IDENTITY, PREVIOUS_CINDY_DEFAULT_IDENTITY,
+);
+const createBotProfileTransactions = ${createBotProfileTransactions.toString()};
+const { botsCreateProfile } = createBotProfileTransactions({
+  asRecord, expectString, expectNumber, invalidArgs, normalizeBotName, inferBotTemplatePresetId,
+});
 const pendingAcpRebuild = ${pendingAcpRebuild.toString()};
 const applyManualAcpRebuild = ${applyManualAcpRebuild.toString()};
 const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
@@ -90,6 +124,10 @@ const runPluginUsageTransaction = ${runPluginUsageTransaction.toString()};
 const runSessionImportTransaction = ${runSessionImportTransaction.toString()};
 const runTaskTagsTransaction = ${runTaskTagsTransaction.toString()};
 const recordMediaSpend = ${recordMediaSpend.toString()};
+const planGatewayVideoSettlementWrite = ${planGatewayVideoSettlementWrite.toString()};
+const videoSettlementFromRow = ${videoSettlementFromRow.toString()};
+const updateVideoSettlementTurn = ${updateVideoSettlementTurn.toString()};
+const writeVideoSettlement = ${writeVideoSettlement.toString()};
 const writeModelUsage = ${writeModelUsage.toString()};
 const recordPiUsage = ${recordPiUsage.toString()};
 const fastModeToStorage = ${fastModeToStorage.toString()};
@@ -165,6 +203,7 @@ function applyPragmas(nextDb) {
   nextDb.pragma('synchronous = NORMAL');
   nextDb.pragma('temp_store = FILE');
   nextDb.pragma('journal_size_limit = 67108864');
+  nextDb.pragma('wal_autocheckpoint = 4000');
   nextDb.pragma('mmap_size = 268435456');
   nextDb.pragma('cache_size = -65536');
   nextDb.pragma('busy_timeout = 5000');
@@ -515,6 +554,8 @@ function dispatchTransaction(readyDb, payload, admitted) {
   const request = asRecord(payload, 'tx args');
   const name = expectString(request.name, 'name');
   switch (name) {
+    case 'usage.writeVideoSettlement':
+      return writeVideoSettlement(readyDb, request.args, { plan: planGatewayVideoSettlementWrite, fromRow: videoSettlementFromRow, updateTurn: updateVideoSettlementTurn, recordSpend: recordMediaSpend });
     case 'usage.recordMediaSpend':
       return recordMediaSpend(readyDb, request.args);
     case 'usage.recordModelUsage':
@@ -586,6 +627,10 @@ function dispatchTransaction(readyDb, payload, admitted) {
       return updatePluginPage(readyDb, request.args);
     case 'mcpApps.viewState.save':
       return saveMcpAppViewState(readyDb, request.args);
+    case 'bots.createProfile':
+      return botsCreateProfile(readyDb, request.args);
+    case 'bots.reconcileLanePermission':
+      return botsReconcileLanePermission(readyDb, request.args);
     case 'goal.edit':
       return runGoalEditTransaction(readyDb, request.args, commitGoalEdit, messageInsert);
     case 'message.insert':
@@ -2755,6 +2800,9 @@ parentPort.on('message', async (req) => {
   const startedAt = performance.timeOrigin + performance.now();
   const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now() });
   try {
+    if (workerData?.corruptionFlag && Atomics.load(workerData.corruptionFlag, 0)) {
+      corruptionError ??= new Error('database corruption reported by another connection');
+    }
     if (corruptionError && req.op !== 'closeDb') throw createCorruptDbUnavailableError(corruptionError);
     startDbRequest(req.startState);
     const result = req.memberAdmission ? requireReadyDb().transaction(() => {

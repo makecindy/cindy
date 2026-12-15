@@ -716,6 +716,23 @@ describe("PiAgent native auto-compaction ownership", () => {
     });
   }
 
+  it("bounds recent history per model when the full working threshold fits inside Pi's default retention", async () => {
+    const deps = buildDeps();
+    deps.resolveModelContextLimit = (_provider, model) => model === 'm' ? 32_768 : null;
+    deps.resolveModelCompactionPct = (_provider, model) => model === 'm' ? 60 : null;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'small-budget', workingDir: cwd, model: 'm',
+    });
+    try {
+      const overrides = readLatestPiSettings().compaction?.modelOverrides;
+      expect(overrides?.['cindy/m']).toEqual({ reserveTokens: 180_340, keepRecentTokens: 9_830 });
+      expect(overrides?.['cindy/n']).toEqual({ reserveTokens: 25_000 });
+      expect(knobs.compactCalls).toHaveLength(0);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it("writes the task budget into every selectable model's reserve at startup", async () => {
     const handle = await startWithBudget(50_000);
     try {

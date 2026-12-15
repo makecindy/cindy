@@ -90,7 +90,7 @@ test('CER, term-hit scoring, and percentile metrics handle punctuation and spaci
   assert.equal(percentile([40, 10, 30, 20], 0.95), 30);
 });
 
-test('ASR hints wire payloads include provider-specific corpus/prompt fields and keep OpenAI prompt hotword-only by default', () => {
+test('ASR hints wire payloads include provider-specific corpus/prompt fields and keep Qwen/OpenAI prompts hotword-only by default', () => {
   const hints = {
     hotwords: ['LiteLLM', '飞书多维表格'],
     recentHistory: ['昨天把 LiteLLM 切到了新路由。'],
@@ -106,10 +106,13 @@ test('ASR hints wire payloads include provider-specific corpus/prompt fields and
   assert.equal(buildVolcengineCorpusContextFromHints(undefined), undefined);
 
   const qwenWith = buildQwenSessionUpdate('zh', 16_000, hints);
+  assert.equal(qwenWith.session.input_audio_transcription.corpus.text, 'LiteLLM, 飞书多维表格');
+  assert.ok(!qwenWith.session.input_audio_transcription.corpus.text.includes('昨天把'));
   assert.equal(
-    qwenWith.session.input_audio_transcription.corpus.text,
-    buildQwenCorpusTextFromHints(hints),
+    buildQwenSessionUpdate('zh', 16_000, { recentHistory: hints.recentHistory }).session.input_audio_transcription.corpus,
+    undefined,
   );
+  assert.ok(buildQwenCorpusTextFromHints(hints, { includeRecentContext: true }).includes('昨天把'));
   assert.equal(buildQwenSessionUpdate('zh', 16_000, undefined).session.input_audio_transcription.corpus, undefined);
 
   const openAiDefault = buildOpenAiTranscriptionSessionUpdate('gpt-4o-transcribe', 'zh', 24_000, hints);

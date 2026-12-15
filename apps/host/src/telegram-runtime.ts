@@ -1,4 +1,6 @@
 import { createId } from '@paralleldrive/cuid2';
+import { captureDomainAdmission, type DomainAdmissionLease } from './assembly/domain-admission.js';
+import type { OfficialBindingManager } from '../../desktop/src/main/hook-control/officialBindingControlCore.js';
 import type { ImControlScope } from './im-control.js';
 import { createHostFeishuCompanionRoutes, type FeishuCompanionPorts } from './feishu-companion-routes.js';
 import { bindFeishuCardInput } from '../../desktop/src/main/im/feishu/taskCards.js';
@@ -13,16 +15,16 @@ import { createIntegrationCache } from '../../desktop/src/main/cindy-media/integ
 import { createTaskImageDelivery } from '../../desktop/src/main/cindy-media/taskImageDeliveryCore.js';
 import { pinBlob } from '../../desktop/src/main/cindy-media/ledger.js';
 import { createImageCacheStore } from '../../desktop/src/main/imageCacheStore.js';
-import {
-  activateImAccountBoundary, captureImAccountGeneration, deactivateImAccountBoundary,
-  waitForImAccountGenerationIdle,
-} from '../../desktop/src/main/im/accountBoundary.js';
+import { waitForImAccountGenerationIdle } from '../../desktop/src/main/im/accountBoundary.js';
+import { holdImAccountBoundary, imAccountBoundaryKey } from './agent/wave4/imAccountBoundaryOwners.js';
 import { bindingStore } from '../../desktop/src/main/im/binding.js';
 import { createHostOwnerImDefaultSettingsStore } from '../../desktop/src/main/im/defaultSettingsStoreCore.js';
 import { createImUserMessagePersistence } from '../../desktop/src/main/im/messagePersistenceCore.js';
 import { createAmbientReplyJudge } from '../../desktop/src/main/im/shared/ambientReplyJudge.js';
+import { hasCustomProviderKey } from '../../desktop/src/main/maker-host/provider-route.js';
+import type { ImAuthCheckDeps } from '../../desktop/src/main/im/shared/authCheck.js';
 import { createImMediaCache } from '../../desktop/src/main/im/shared/imMediaCache.js';
-import { inboundFileStaging } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
+import { stageInboundFile } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 import { clearPersonalChannelChoice, readPersonalChannelChoice } from '../../desktop/src/main/im/shared/personalChannelStore.js';
 import { bindImRuntimePorts, type ImRuntimePorts } from '../../desktop/src/main/im/shared/runtimePorts.js';
 import { TELEGRAM_ORCHESTRATOR_CONFIG, wireTelegramOrchestrator } from '../../desktop/src/main/im/telegram/index.js';
@@ -37,7 +39,7 @@ import { createDiscordUiText } from '../../desktop/src/main/im/discord/uiTextCor
 import { getImOrchestrator, type ImOrchestrator } from '../../desktop/src/main/im/shared/orchestrator.js';
 import { imText } from '../../desktop/src/main/im/shared/imText.js';
 import '../../desktop/src/main/im/transportText.js';
-import type { CurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
+import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
 import { patchMessageAgentMetaWithResultRow } from '../../desktop/src/main/localDb/messageMutations.js';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.js';
 import { imBindings, messages } from '../../desktop/src/main/localDb/schema.js';
@@ -105,6 +107,68 @@ function safeInitializationFailure(error: unknown): string {
 export const hostImModelVisibilityPort = async (
 ): Promise<typeof readHostModelVisibility> => readHostModelVisibility;
 
+type OfficialConnection = Pick<ReturnType<typeof createHostOfficialTelegramRuntime>, 'officialSettings' | 'projectsChanged'>;
+
+function checkedMethods<T extends object>(target: T & { [K in keyof T]: (...args: never[]) => unknown }, check: () => void): T {
+  return Object.fromEntries(Object.keys(target).map(key => [key, (...args: unknown[]) => {
+    check();
+    const result = Reflect.apply(Reflect.get(target, key as keyof T)!, target, args);
+    return result instanceof Promise ? result.then(value => { check(); return value; }) : result;
+  }])) as T;
+}
+
+type ActiveOfficialConnection = OfficialConnection & Pick<ReturnType<typeof createHostOfficialTelegramRuntime>, 'inboxScope'>;
+
+export function createOfficialConnectionProjection(connection: ActiveOfficialConnection | null, profileDir: string,
+  assertOwner: () => void, holdGeneration: () => number) {
+  let active: object | null = null;
+  function capture(runtime: ActiveOfficialConnection, lease: DomainAdmissionLease, epoch: object, hold: number) {
+    const assertLease = captureDomainAdmission(profileDir, lease);
+    assertOwner();
+    const original = runtime.officialSettings();
+    const check = () => {
+      if (epoch !== active || hold !== holdGeneration()) throwIpcError('PRECONDITION_FAILED', 'Official IM writer retired');
+      assertOwner();
+      assertLease();
+      const current = runtime.officialSettings();
+      if (current.store !== original.store || current.manager !== original.manager || !runtime.inboxScope()) {
+        throwIpcError('PRECONDITION_FAILED', 'Official IM connection changed');
+      }
+      current.assertCurrent();
+    };
+    check();
+    const store = checkedMethods(original.store, check);
+    const manager = checkedMethods(original.manager, check);
+    const revoke = manager.revokeTeam;
+    manager.revokeTeam = (team, assertRequest, ...rest) => revoke(team, () => { check(); assertRequest?.(); }, ...rest);
+    const settings = { store, manager, assertCurrent: check };
+    return {
+      officialSettings() { check(); return settings; },
+      projectsChanged(change: Parameters<OfficialConnection['projectsChanged']>[0]) { check(); runtime.projectsChanged(change); },
+      manager(): OfficialBindingManager { check(); return manager; },
+    } satisfies OfficialConnection & { manager(): OfficialBindingManager };
+  }
+  let cached: { lease: DomainAdmissionLease; hold: number; projection: ReturnType<typeof capture> } | undefined;
+  return {
+    start() { active ??= {}; },
+    stop() { active = null; cached = undefined; },
+    connection(lease: DomainAdmissionLease | null) {
+      if (!connection || !active || !lease) return null;
+      const hold = holdGeneration();
+      if (cached && cached.hold === hold && cached.lease !== lease) {
+        let retired = false;
+        try { cached.lease.assertCurrent(); } catch { retired = true; }
+        if (!retired) throwIpcError('PRECONDITION_FAILED', 'Another official IM writer is active');
+      }
+      if (!cached || cached.hold !== hold || cached.lease !== lease) {
+        cached = { lease, hold, projection: capture(connection, lease, active, hold) };
+      }
+      cached.projection.officialSettings();
+      return cached.projection;
+    },
+  };
+}
+
 export async function initializeHostTelegramRuntime(
   ports: HostTelegramRuntimePorts,
   logger: Pick<ReturnType<typeof createLogger>, 'warn'>,
@@ -117,9 +181,27 @@ export async function initializeHostTelegramRuntime(
   }
 }
 
+export function regionalInboundFiles(check: () => void): NonNullable<HostTelegramPorts['files']> {
+  return {
+    async stage(params) {
+      const staged = await stageInboundFile(params, check);
+      try {
+        check();
+        return staged;
+      } catch (error) {
+        await staged.discard();
+        throw error;
+      }
+    },
+  };
+}
+
 export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts) {
   const { input, selection, maker, owner } = ports;
+  const stamp = getActiveDataOwnerPushStamp();
+  let boundary: ReturnType<typeof holdImAccountBoundary> | undefined;
   const assertCurrent = () => {
+    boundary?.assertCurrent();
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
     ports.assertWritable();
   };
@@ -191,6 +273,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     ...ports.feishuCompanions, owner, root: ports.ownerRoot, maker, check: assertCurrent, created: ports.sessionCreated,
     patch: (id, fields) => ports.publish({ type: 'session_changed', sessionId: id, patch: fields }),
   });
+  const accountKey = imAccountBoundaryKey(ports.profileDir, stamp);
   const unbindCardInput = bindFeishuCardInput(async (id, clientId, text, check, botId, guestScope, reply) => {
     const home = botId ? await ports.feishuCompanions?.cardHome(botId) : null;
     if (home === 'elsewhere') throw new Error('CARD_HOME_MOVED');
@@ -283,7 +366,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     translate: key => t(key),
     sessionCreated: id => ports.sessionCreated(id),
     sessionPatched: (sessionId, patch) => ports.publish({ type: 'session_changed', sessionId, patch }),
-  });
+  }, { key: accountKey, onUnbind: () => bindingStore.resetRuntime() });
   const log = createLogger('host:telegram-runtime');
   let official: ReturnType<typeof createHostOfficialTelegramRuntime> | null = null;
   if (ports.official) {
@@ -299,6 +382,8 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       log.warn('Official Telegram runtime initialization failed', { type: safeInitializationFailure(error) });
     }
   }
+  const officialProjection = createOfficialConnectionProjection(official, ports.profileDir, assertCurrent, () => input.profileHoldGeneration());
+  let closed = false;
   let officialPause: Promise<void> | null = null;
   let closingGeneration: number | null = null;
   let feishu: ReturnType<typeof createHostFeishu> | null = null;
@@ -318,26 +403,23 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     holdGeneration: input.profileHoldGeneration, warn: message => log.warn(message),
   });
   const stopIngress = () => {
+    officialProjection.stop();
     bindingWrites.stop();
-    closingGeneration ??= captureImAccountGeneration();
-    deactivateImAccountBoundary();
+    if (boundary) {
+      closingGeneration = boundary.release();
+      boundary = undefined;
+    }
     officialPause ??= official?.pause().catch(() => log.warn('Official Telegram could not drain')) ?? null;
   };
   try {
-    const imMedia = createImMediaCache({
-      put: params => mediaCache.integrationCachePut({ ...params, assertStillValid: assertCurrent }, owner.client.drizzle),
-      get: async key => { assertCurrent(); return mediaCache.integrationCacheGet(key, owner.client.drizzle); },
-      pin: hash => { assertCurrent(); return pinBlob(hash, owner.client.drizzle); },
-      resolveImage,
+    const makeMedia = (check: () => void, readOnly: boolean) => createImMediaCache({
+      put: params => mediaCache.integrationCachePut({ ...params, assertStillValid: check }, owner.client.drizzle),
+      get: async key => { check(); return mediaCache.integrationCacheGet(key, owner.client.drizzle, check, { readOnly }); },
+      pin: hash => { check(); return pinBlob(hash, owner.client.drizzle); },
+      resolveImage: url => { check(); return resolveImage(url); },
     });
-    const imFiles = {
-      async stage(params: Parameters<typeof inboundFileStaging.stage>[0]) {
-        assertCurrent();
-        const staged = await inboundFileStaging.stage(params);
-        try { assertCurrent(); return staged; }
-        catch (error) { await staged.discard(); throw error; }
-      },
-    };
+    const imMedia = makeMedia(assertCurrent, false);
+    const imFiles = regionalInboundFiles(assertCurrent);
     const telegram = createHostTelegram({
       ...ports,
       onStatusInvalidated: ports.onStatusInvalidated && (() => ports.onStatusInvalidated?.('telegram')),
@@ -353,7 +435,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
             if (closingGeneration !== null) await waitForImAccountGenerationIdle(closingGeneration);
             await orchestrator.disposeAllSessions();
           },
-          unregister() { orchestrator.unregister(); bindingStore.resetRuntime(); unbind(); unbindCardInput(); },
+          unregister() { orchestrator.unregister(); unbind(); unbindCardInput(); },
         };
       },
     });
@@ -433,7 +515,80 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       cleanup: (identity, previous) => getImOrchestrator(identity.channel)?.detachFromSession(previous),
     });
     return {
-      ...telegram,
+      source: telegram.source,
+      captureRegionalResources(checkRound: () => void) {
+        const original = boundary;
+        const hold = input.profileHoldGeneration();
+        const check = () => {
+          if (!original || original !== boundary || closed || hold !== input.profileHoldGeneration() || getCurrentDbClientSnapshot() !== owner)
+            throwIpcError('PRECONDITION_FAILED', 'Regional IM runtime retired');
+          assertCurrent();
+          checkRound();
+        };
+        check();
+        const forOperation = (validate: () => void) => () => { check(); validate(); };
+        const busy = (channel: 'telegram' | 'discord' | 'feishu') => () => {
+          const orchestrator = getImOrchestrator(channel);
+          if (!orchestrator) throwIpcError('PRECONDITION_FAILED', 'Personal IM is unavailable');
+          return orchestrator.turnRunner.hasActiveWork();
+        };
+        const auth: ImAuthCheckDeps = {
+          readXdGatewayApiKey: ports.readGatewayKey,
+          hasCustomProviderKey,
+          getAgentAuthState: agent => maker.getAgentAuthState(agent),
+          listProviders: () => ports.listProviders(true),
+          warn: message => log.warn(message),
+        };
+        return {
+          media(validate: () => void) {
+            const guard = forOperation(validate);
+            guard();
+            const cache = makeMedia(guard, true);
+            const deliver = async <T extends { discard?: () => Promise<void> }>(pending: Promise<T>) => {
+              const staged = await pending;
+              try { guard(); return staged; }
+              catch (error) { await staged.discard?.(); throw error; }
+            };
+            return {
+              ...cache,
+              cacheImage(params: Parameters<typeof cache.cacheImage>[0]) { guard(); return deliver(cache.cacheImage(params)); },
+              cacheMedia(params: Parameters<NonNullable<typeof cache.cacheMedia>>[0]) { guard(); return deliver(cache.cacheMedia!(params)); },
+              async getCachedImage(...args: Parameters<typeof cache.getCachedImage>) {
+                guard();
+                const result = await cache.getCachedImage(...args);
+                guard();
+                return result;
+              },
+              resolveMediaUrl(url: string) { guard(); return cache.resolveMediaUrl(url); },
+            };
+          },
+          files(validate: () => void) { check(); return regionalInboundFiles(forOperation(validate)); },
+          async reportDeliveryFailure(id: string, text: string, validate: () => void) {
+            const guard = forOperation(validate);
+            guard();
+            await writeBehind(id, 'im-delivery-unconfirmed', async () => {
+              guard();
+              await ports.createMessage(id, { clientId: createId(), role: 'assistant', content: text,
+                agentMeta: { imDelivery: { state: 'unconfirmed', channel: 'feishu' } } },
+              { assertCommit: guard, shouldBroadcast: () => { guard(); return true; } });
+            });
+            guard();
+          },
+          telegramContextId: () => telegram.telegramContextId(check),
+          authDeps: checkedMethods(auth, check),
+          personal: {
+            telegram: telegram.regionalPersonal(check, busy('telegram')),
+            discord: discord?.regionalPersonal(check, busy('discord')),
+            feishu: feishu?.regionalPersonal(check, busy('feishu')),
+          },
+          personalFeishuIm() { check(); return feishu?.personalFeishuIm(check) ?? null; },
+          feishuRegistration(status: (payload: unknown) => void) {
+            check();
+            return feishu?.regionalRegistration(check, status) ?? null;
+          },
+        };
+      },
+      captureOfficialConnection: officialProjection.connection,
       bindingWrites,
       hasFeishuConnection: () => ports.isCurrent() && (feishu?.isConnected() === true || official?.hasFeishuConnection() === true),
       feishuControl(input: Record<string, unknown>, scope?: ImControlScope) {
@@ -474,14 +629,24 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         return ports.official?.isCurrent() ? official?.status() : undefined;
       },
       start() {
+        if (closed) return Promise.resolve();
         return bindingWrites.start(() => {
-          activateImAccountBoundary();
-          telegram.start();
-          feishu?.start();
-          discord?.start();
-          officialPause = null;
-          official?.start();
-          bindingChanges.refresh();
+          const current = getActiveDataOwnerPushStamp();
+          if (closed || stamp.dataOwnerId !== ports.ownerId || current.dataOwnerId !== stamp.dataOwnerId ||
+              current.ownerGeneration !== stamp.ownerGeneration) return bindingWrites.stop();
+          try {
+            boundary = holdImAccountBoundary(ports.profileDir, stamp);
+            telegram.start();
+            feishu?.start();
+            discord?.start();
+            officialPause = null;
+            official?.start();
+            officialProjection.start();
+            bindingChanges.refresh();
+          } catch (error) {
+            stopIngress();
+            throw error;
+          }
         });
       },
       stopIngress,
@@ -491,6 +656,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         closingGeneration = null;
       },
       async close() {
+        closed = true;
         stopIngress();
         bindingChanges.close();
         await officialPause;
@@ -501,7 +667,6 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
   } catch (error) {
     try { official?.close(); } catch { log.warn('Official Telegram could not close'); }
     unbind(); unbindCardInput();
-    bindingStore.resetRuntime();
     throw error;
   }
 }

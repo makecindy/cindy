@@ -206,6 +206,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       internalOptions.applyingUserSelectionOnSend === true;
     const verifyWindowOnSend = orcaSelectionOnSend || ownerWindowRebuild;
     let wireModelId: string | undefined;
+    let verifiedCurrentWindow: number | undefined;
     const recheckExecutor = (verifyExecutionRouteOnApply || orcaSelectionOnSend || (ownerWindowRebuild && agentKind !== 'codex')) && runtimeStatus.agentDeviceId;
     if (recheckExecutor) {
       const catalog = await readUsableAgentDeviceCatalog(
@@ -227,6 +228,12 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         targetFastMode = axes.fastMode;
       }
       targetContextWindow = resolveDeviceHandoffWindow(catalog, recheckExecutor, agentKind, model, targetProviderId) ?? undefined;
+      verifiedCurrentWindow =
+        runtimeStatus.model === model && (currentProviderId === targetProviderId || currentProviderId === null) && targetContextWindow !== undefined
+          ? targetContextWindow
+          : runtimeStatus.model
+            ? (resolveDeviceHandoffWindow(catalog, recheckExecutor, agentKind, runtimeStatus.model, currentProviderId) ?? undefined)
+            : undefined;
     }
     let live = maker.getSession(sessionId);
     if (ownerWindowRebuild && agentKind !== 'codex') {
@@ -247,6 +254,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     if ((live || verifyWindowOnSend) && targetContextWindow && contextOverflowRolloverHolder) {
       const prepared = await contextOverflowRolloverHolder.prepareModelWindowSwitch(sessionId, {
         contextWindow: targetContextWindow,
+        ...(verifiedCurrentWindow !== undefined ? { verifiedCurrentWindow } : {}),
         verifiedHandoffWindow: recheckExecutor
           ? targetContextWindow
           : await resolveHandoffWindow(sessionId, {

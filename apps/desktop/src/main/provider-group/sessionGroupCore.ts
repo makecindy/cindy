@@ -20,6 +20,7 @@ export interface ProviderGroupSessionRow {
   agentDeviceId: string | null;
   remoteHostId: string | null;
   sdkSessionId: string | null;
+  lastTurnEndedAt?: number | null;
 }
 
 export type ProviderGroupSessionRouteRow = ProviderGroupSessionRow | PluginGroupSessionRow;
@@ -124,6 +125,7 @@ export async function readProviderGroupSessionRow(
       agentDeviceId: sessions.agentDeviceId,
       remoteHostId: sessions.remoteHostId,
       sdkSessionId: sessions.sdkSessionId,
+      lastTurnEndedAt: sessions.lastTurnEndedAt,
       source: sessions.source,
     })
     .from(sessions)
@@ -143,6 +145,7 @@ export async function readProviderGroupSessionRow(
     agentDeviceId: row.agentDeviceId ?? null,
     remoteHostId: row.remoteHostId ?? null,
     sdkSessionId: row.sdkSessionId ?? null,
+    lastTurnEndedAt: row.lastTurnEndedAt ?? null,
   };
 }
 

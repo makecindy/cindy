@@ -626,4 +626,47 @@ describe('session group bulk lifecycle', () => {
       discardDraft('project');
     }
   });
+
+  it.each(['active', 'archived'] as const)(
+    'logs refreshSessions timeout and still completes post-write cleanup in %s group mode',
+    async (status) => {
+      const logToMain = vi.fn();
+      Object.assign(window.electronAPI, { logToMain });
+      const target = session('eligible', { status });
+      const view = mount([target], status);
+      if (status === 'archived') {
+        vi.mocked(sessionService.restoreIfArchived).mockResolvedValueOnce({ ...target, status: 'active' });
+      }
+      view.options.refreshSessions.mockRejectedValueOnce(
+        new Error("Error invoking remote method 'local-db:sessions:list': Error: db worker RPC timeout"),
+      );
+
+      await act(async () => {
+        await view.result.current({ kind: 'dialogue', sessions: [target] });
+      });
+
+      if (status === 'archived') {
+        expect(emitRefresh).toHaveBeenCalledOnce();
+        expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.unarchiveAll.unarchived:{"count":1}');
+        expect(logToMain).toHaveBeenCalledWith(
+          'error',
+          'SessionGroupArchive',
+          expect.stringContaining('[unarchive all] refresh sessions failed'),
+        );
+      } else {
+        expect(view.options.navigate).toHaveBeenCalledWith('/cc-agent');
+        expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
+        expect(logToMain).toHaveBeenCalledWith(
+          'error',
+          'SessionGroupArchive',
+          expect.stringContaining('[archive all] refresh sessions failed'),
+        );
+      }
+      expect(logToMain).toHaveBeenCalledWith(
+        'error',
+        'SessionGroupArchive',
+        expect.stringContaining('db worker RPC timeout'),
+      );
+    },
+  );
 });

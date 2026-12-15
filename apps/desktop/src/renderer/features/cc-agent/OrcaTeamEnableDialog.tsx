@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { JSONContent } from '@tiptap/core';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useCachedLocalWorkerHostCapabilities } from '@/hooks/useAgentCapabilities';
@@ -9,7 +10,6 @@ import {
   getDraft,
   hasPendingDraftAttachments,
 } from '@/lib/composerDraftStore';
-import { createLogger } from '@/lib/logger';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { CreateWorkerPopover, type CreateWorkerPopoverProps } from './CreateWorkerPopover';
 import { useOrcaTeamCanvasProgress } from './OrcaTeamEnableProgress';
@@ -22,8 +22,6 @@ import type { CreateWorkerForm } from './workerFormDraft';
 import type { WorkerTeamDraft } from './workerTeamDraft';
 import { clearWorkerTeamDraftMemory, workerTeamDraftScope } from './workerTeamDraftMemory';
 import type { WorkerTeamFavoritesContext } from './workerTeamFavoriteDraft';
-
-const log = createLogger('OrcaTeamEnableDialog');
 
 export function useOrcaTeamEnableRun(sessionId: string | undefined, viewId: string) {
   const { runs, viewing } = useSyncExternalStore(orcaTeamEnableRuns.subscribe, orcaTeamEnableRuns.getSnapshot, orcaTeamEnableRuns.getSnapshot);
@@ -62,7 +60,7 @@ function captureAdoptedDraft(draftKey: string, submittedTask: string | undefined
 
 export function OrcaTeamEnableDialog({
   eligible, leadName, taskTitle, enableFirst, onFirstCreated, onSwitchToSingle, companionDraftKey, favoritesContext, viewId, viewVisible = true, ...popover
-}: Omit<CreateWorkerPopoverProps, 'teamEnable' | 'teamProgress' | 'favoritesContext'> & {
+}: Omit<CreateWorkerPopoverProps, 'teamEnable' | 'teamProgress' | 'favoritesContext' | 'onSingleSubmit'> & {
   eligible: boolean;
   viewId: string;
   viewVisible?: boolean;
@@ -74,8 +72,17 @@ export function OrcaTeamEnableDialog({
   favoritesContext?: Omit<WorkerTeamFavoritesContext, 'capabilities'>;
   onFirstCreated: (result: Extract<OrcaMemberCreationResult, { status: 'created' }>, form: CreateWorkerForm) => void;
 }) {
+  const { t } = useTranslation();
   const { leadSessionId, open, onClose } = popover;
   const { run, blockingRun, viewing } = useOrcaTeamEnableRun(leadSessionId, viewId);
+  const singleCardAllowed = eligible && isOrcaTeamModeEnabled() && !popover.companionLaunchContext;
+  const singleLeadId = viewVisible && open && singleCardAllowed && !viewing ? leadSessionId : undefined;
+  const singleScope = useMemo(() => singleLeadId ? { leadSessionId: singleLeadId } : undefined, [singleLeadId]);
+  const currentSingleScope = useRef(singleScope);
+  useLayoutEffect(() => {
+    currentSingleScope.current = singleScope;
+    return () => { currentSingleScope.current = undefined; };
+  }, [singleScope]);
   useEffect(() => () => orcaTeamEnableRuns.background(viewId), [viewId]);
   useLayoutEffect(() => {
     if (!viewVisible || !viewing) orcaTeamEnableRuns.background(viewId);
@@ -93,12 +100,13 @@ export function OrcaTeamEnableDialog({
   const background = () => orcaTeamEnableRuns.background(viewId);
   const teamProgress = useOrcaTeamCanvasProgress(viewVisible && viewing ? run : undefined, {
     leadTitle: taskTitle,
+    appending: !!run?.appendTeam,
     onBackground: background,
     onSwitchToSingle: () => {
       if (!run) return;
       const current = run.queue.getSnapshot();
       if (current.status !== 'finished') return;
-      const hasTeam = current.members[0]?.progress.status === 'created';
+      const hasTeam = !!run.appendTeam || current.members[0]?.progress.status === 'created';
       if (!hasTeam && isTeamEnableRunBlocking(run)) return;
       background();
       onSwitchToSingle?.(hasTeam ? current.leadSessionId : null);
@@ -106,7 +114,7 @@ export function OrcaTeamEnableDialog({
     onClose: background,
     onEscape: background,
     onDone: async () => { if (run) await orcaTeamEnableRuns.complete(run, viewId); },
-    onEdit: eligible && run && leadSessionId === run.sourceSessionId ? () => {
+    onEdit: eligible && run && !run.single && !run.appendTeam && leadSessionId === run.sourceSessionId ? () => {
       if (!run.queue.canEditFailedEnable()) return;
       orcaTeamEnableRuns.dismiss(run, viewId);
       run.queue.stop();
@@ -120,7 +128,21 @@ export function OrcaTeamEnableDialog({
       favoritesContext={favoritesContext ? { ...favoritesContext, capabilities: favoriteHostCapabilities } : undefined}
       open={(open && !viewing) || Boolean(canPlan && editDraft)}
       onClose={closeDialog}
+      onSingleSubmit={singleCardAllowed ? (member, draft) => {
+        if (!singleScope || currentSingleScope.current !== singleScope) return false;
+        const started = orcaTeamEnableRuns.start({
+          translate: t,
+          leadSessionId: singleScope.leadSessionId,
+          single: true,
+          members: [member],
+          enableFirst,
+          append: request => requestCreateOrcaMember(request, 'single'),
+        }, draft, onFirstCreated, { leadTitle: taskTitle || leadName });
+        if (started) closeDialog();
+        return Boolean(started);
+      } : undefined}
       teamProgress={teamProgress}
+      appendTeam={viewing ? run?.appendTeam : undefined}
       teamEnable={canPlan ? {
         leadName: taskTitle || leadName,
         editDraft,
@@ -132,6 +154,7 @@ export function OrcaTeamEnableDialog({
             ? captureAdoptedDraft(companionDraftKey, task)
             : undefined;
           const started = orcaTeamEnableRuns.start({
+            translate: t,
             leadSessionId,
             members,
             enableFirst,
@@ -139,9 +162,7 @@ export function OrcaTeamEnableDialog({
           }, draft, (result, form, foreground) => {
             clearWorkerTeamDraftMemory(draftScope);
             if (!foreground) {
-              void sessionsStore.forceRefresh('active').catch(error => {
-                log.warn('Could not refresh sessions after team creation', error);
-              });
+              sessionsStore.refreshInBackground('active', 'orca-team-created-background');
               return;
             }
             if (result.dispatched === true) clearAdoptedDraft?.();

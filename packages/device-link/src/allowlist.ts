@@ -49,8 +49,14 @@ import {
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   RECENT_WORKDIRS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
 } from './topics.js';
 import { REMOTE_DESKTOP_INVOKE_MS } from './remoteDesktopIce.js';
+import {
+  AI_VIRTUAL_DISPLAY_CHANNEL,
+  AI_VIRTUAL_DISPLAY_TIMEOUT_MS,
+} from './aiVirtualDisplay.js';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_CHANNELS,
@@ -170,6 +176,9 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'sidebar-settings:apply-project-order',
   'sidebar-settings:get-project-aliases',
   'sidebar-settings:set-project-info',
+  'sidebar-settings:list-project-imports',
+  'sidebar-settings:cancel-project-import',
+  'sidebar-settings:dismiss-project-import',
   'sidebar-settings:get-project-icon-image',
   'sidebar-settings:get-project-auto-icon',
   'maker:provider:list',
@@ -425,6 +434,7 @@ export const REMOTE_INVOKE_ALLOWLIST: ReadonlySet<string> = new Set([
   'maker:shared-task',
   'device-link:plugin-oauth:v3',
   'device-link:remote-desktop:v1',
+  AI_VIRTUAL_DISPLAY_CHANNEL,
   ...CORE_INVOKE_CHANNELS,
   ...EXTENDED_INVOKE_CHANNELS,
 ]);
@@ -480,8 +490,11 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   'local-db:subagent-runs:changed',
   'local-db:session:error-persisted',
   'sidebar-settings:project-order-changed',
+  'sidebar-settings:project-imports-changed',
   'local-db:project-aliases:changed',
   RECENT_WORKDIRS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
   'maker:new-maker-draft:changed',
   COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',
@@ -496,6 +509,7 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   [FILE_PEER_CHANNEL]: 30_000,
   [COMPOSER_DRAFT_MUTATE_CHANNEL]: COMPOSER_DRAFT_MUTATE_TIMEOUT_MS,
   "device-link:remote-desktop:v1": REMOTE_DESKTOP_INVOKE_MS,
+  [AI_VIRTUAL_DISPLAY_CHANNEL]: AI_VIRTUAL_DISPLAY_TIMEOUT_MS,
   'desktop-cmd:run': 40_000,
   'worktree:create': 300_000,
   'worktree:restore-for-session': 300_000,

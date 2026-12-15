@@ -6,7 +6,10 @@ import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, values?: { port?: number }) =>
+      key === 'settings.remoteControl.relay.errors.PORT_IN_USE' ? `${key}:${values?.port}` : key,
+  }),
 }));
 
 const { deviceLinkSettings } = vi.hoisted(() => ({
@@ -271,6 +274,33 @@ describe('RemoteControlSection with Agent-Net on', () => {
     expect(screen.getByTestId('my-devices-panel-self')).toBeTruthy();
     expect(screen.getByTestId('my-devices-panel-others')).toBeTruthy();
     expect(screen.getByRole('button', { name: /^Pixel/ })).toBeTruthy();
+  });
+
+  it('reports the conflicting port from the failed protocol switch instead of the loaded relay port', async () => {
+    const state = (port: number) => ({
+      agentNetEnabled: true,
+      available: true,
+      mode: 'self-hosted',
+      relay: { origin: 'host', role: 'owner', name: 'Studio Mac', baseUrl: `http://127.0.0.1:${port}` },
+      host: { enabled: true, running: true, port, suggestedUrls: [] },
+      deployments: [],
+      pendingRequests: [],
+      join: { status: 'idle' },
+    });
+    const command = vi.fn(async ({ type }: { type: string }) =>
+      type === 'set-agent-net' ? { error: 'PORT_IN_USE', state: state(17443) } : { state: state(18443) },
+    );
+    Object.assign(window.electronAPI, { selfHostedRelay: { command, onChanged: () => vi.fn() } });
+    const error = vi.spyOn(toast, 'error');
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=remote-control']}>
+        <RemoteControlSection />
+      </MemoryRouter>,
+    );
+    await screen.findByText('settings.remoteControl.relay.host.running');
+    fireEvent.click(screen.getByRole('radio', { name: 'settings.remoteControl.v2.protocol.deviceLink' }));
+    expect(command).toHaveBeenCalledWith({ type: 'set-agent-net', enabled: false });
+    await waitFor(() => expect(error).toHaveBeenCalledWith('settings.remoteControl.relay.errors.PORT_IN_USE:17443'));
   });
 
   it('shows recent activity behind an icon instead of a separate card', async () => {

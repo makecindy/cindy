@@ -40,7 +40,10 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { bindLinkedProviderShares, ensureLinkedProviderShares, linkedProviderShareRouteViews,
   linkedProviderShareSessionSocket, stopLinkedProviderShares } from './agentNetLinkedShares.js';
 import { createProviderShareApi, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
-import { isTransientProviderListFailure, remainingAuthorityGraceMs } from './providerShareListAuthority.js';
+import {
+  isTransientProviderListFailure, providerListConfirmationAfterFailure, providerListTime,
+  remainingAuthorityGraceMs, type ProviderListConfirmed, type ProviderListTime,
+} from './providerShareListAuthority.js';
 import { createLogger } from '../logger.js';
 import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
 import { wakeProviderShareDelegationRechecks } from './providerShareDelegationChecks.js';
@@ -84,7 +87,7 @@ interface ProviderListHealth {
   revision: number;
   evidenceRevision?: number;
   invalidatedRevision?: number;
-  confirmed?: { wall: number; mono: number; expired?: true };
+  confirmed?: ProviderListConfirmed;
   failed?: { wall: number; mono: number };
   failures: number;
 }
@@ -1307,7 +1310,7 @@ export function captureAgentNetProviderShareMemberCommit(memberId: string, route
 async function listLegacyProviderSharesWithoutVault(
   received: boolean,
   legacy: () => Promise<unknown>,
-  requested: { wall: number; mono: number },
+  requested: ProviderListTime,
 ): Promise<unknown> {
   const account = getCurrentUserId(), key = activeOwnerScopeKey(), auth = getClientEndpoint('authApiBaseUrl');
   const selection = agentNetSelectionKey(), endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
@@ -1394,7 +1397,7 @@ async function listLegacyProviderSharesWithoutVault(
   }
   const health: ProviderListHealth = { ...latestHealth };
   if (result.status === 'fulfilled') {
-    health.confirmed = { wall: requested.wall, mono: requested.mono };
+    health.confirmed = { ...requested };
     health.failed = undefined;
     health.failures = 0;
     health.evidenceRevision = revision;
@@ -1402,10 +1405,8 @@ async function listLegacyProviderSharesWithoutVault(
   } else {
     health.failed ??= requested;
     health.failures++;
-    if (!isTransientProviderListFailure(result.reason)) {
-      health.confirmed = undefined;
-      health.evidenceRevision = revision;
-    }
+    health.confirmed = providerListConfirmationAfterFailure(health.confirmed, result.reason);
+    if (!isTransientProviderListFailure(result.reason)) health.evidenceRevision = revision;
     providerListLog.warn('provider share authority read failed', {
       source: 'device-link',
       received,
@@ -1506,7 +1507,7 @@ export function takePendingAgentNetProviderShareDiscovery(): boolean {
 }
 
 export async function listAgentNetProviderShares(received: boolean, legacy: () => Promise<unknown>): Promise<unknown> {
-  const requested = { wall: Date.now(), mono: performance.now() };
+  const requested = providerListTime(received);
   let state: Session;
   try {
     state = owner();
@@ -1649,14 +1650,12 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     const health = { ...currentHealth };
     if (result.status === 'fulfilled') {
       health.directoryScope = directoryScope;
-      health.confirmed = { wall: requested.wall, mono: requested.mono }; health.failed = undefined; health.failures = 0;
+      health.confirmed = { ...requested }; health.failed = undefined; health.failures = 0;
       health.evidenceRevision = revisions[i];
     } else {
       health.failed ??= requested; health.failures++;
-      if (!isTransientProviderListFailure(result.reason)) {
-        health.confirmed = undefined;
-        health.evidenceRevision = revisions[i];
-      }
+      health.confirmed = providerListConfirmationAfterFailure(health.confirmed, result.reason);
+      if (!isTransientProviderListFailure(result.reason)) health.evidenceRevision = revisions[i];
       providerListLog.warn('provider share authority read failed', {
         source: source.route ? 'agent-net' : 'device-link', received,
         failureDurationMs: Math.max(0, Date.now() - health.failed.wall, performance.now() - health.failed.mono),
