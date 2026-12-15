@@ -805,7 +805,12 @@ import {
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
 import { useModelPickerCapabilities, type ModelSelectionCapabilities } from '@/session/useModelPickerCapabilities';
-import { useSessionCapabilitiesRefreshNonce } from '@/session/sessionCapabilitiesRecovery';
+import {
+  getCachedHostCapabilitiesForDevice,
+  loadHostCapabilitiesWithFallback,
+  resolveHostCapabilityProbeAgents,
+  useSessionCapabilitiesRefreshNonce,
+} from '@/session/sessionCapabilitiesRecovery';
 import {
   insertVoiceTranscriptDraftWithRange,
   isMobileVoiceMicPermissionError,
@@ -2026,12 +2031,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setCodexResetRetryKey(null);
   }, [sessionId]);
   const initialCapabilityAgentKind = currentSession ? agentKindForSession(currentSession) : null;
-  const [hostCapabilities, setCapabilities] = useState<MobileAgentCapabilities | null>(() => (
-    deviceId && initialCapabilityAgentKind
-      ? getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, initialCapabilityAgentKind))
-      : null
-  ));
   const pluginEngineTask = isPluginEngineSessionKind(currentSession?.agentKind);
+  const [hostCapabilitiesState, setHostCapabilitiesState] = useState<{
+    capabilities: MobileAgentCapabilities | null;
+    agentKind: MobileSessionAgentKind | null;
+  }>(() => {
+    if (!deviceId || !initialCapabilityAgentKind) {
+      return { capabilities: null, agentKind: null };
+    }
+    const cached = getCachedHostCapabilitiesForDevice(
+      deviceId,
+      initialCapabilityAgentKind,
+      pluginEngineTask,
+    );
+    return cached
+      ? { capabilities: cached.capabilities, agentKind: cached.agentKind }
+      : { capabilities: null, agentKind: null };
+  });
+  const hostCapabilities = hostCapabilitiesState.capabilities;
+  const hostCapabilitiesAgentKind = hostCapabilitiesState.agentKind;
   const pluginEngineSwitchIntent = currentSession?.pluginEngineSwitchIntent ?? null;
   const currentPluginEngineIsRemote = !!currentSession?.agentDeviceId && currentSession.agentDeviceId !== deviceId;
   const pluginEngineTargetId = pluginEngineExecutionDeviceId(currentSession?.agentDeviceId, pluginEngineSwitchIntent);
@@ -3050,10 +3068,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerDisplayCapabilities = !agentSwitchIntent
     ? capabilities
     : agentSwitchIntent.targetAgentKind === sessionAgentKind
-    ? (pluginEngineTask ? hostCapabilities : capabilities)
-    : alternateCapabilitiesAgentKind === agentSwitchIntent.targetAgentKind
-      ? alternateCapabilities
-      : null;
+      ? (pluginEngineTask
+          ? (hostCapabilitiesAgentKind === sessionAgentKind ? hostCapabilities : null)
+          : capabilities)
+      : alternateCapabilitiesAgentKind === agentSwitchIntent.targetAgentKind
+        ? alternateCapabilities
+        : null;
   const composerDisplayRuntimeOptions = useMemo(
     () => composerDisplaySession
       ? buildSessionRuntimeOptions(composerDisplaySession, composerDisplayCapabilities)
@@ -3115,7 +3135,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   const modelSheetIntent = modelSheetUsesIntent ? agentSwitchIntent : null;
   const modelSheetCapabilities = modelSheetAgentKind === sessionAgentKind
-    ? (pluginEngineTask ? hostCapabilities : capabilities)
+    ? (pluginEngineTask
+        ? (hostCapabilitiesAgentKind === sessionAgentKind ? hostCapabilities : null)
+        : capabilities)
     : alternateCapabilitiesAgentKind === modelSheetAgentKind
       ? alternateCapabilities
       : null;
@@ -4024,57 +4046,90 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useEffect(() => {
     if (!currentAgentKind || !deviceId) {
       capabilitiesLoadSeqRef.current += 1;
-      setCapabilities(null);
+      setHostCapabilitiesState({ capabilities: null, agentKind: null });
       setCapabilitiesLoading(false);
       setCapabilitiesError(null);
       return;
     }
     const seq = ++capabilitiesLoadSeqRef.current;
     let cancelled = false;
-    const capabilitiesCacheKey = buildAgentCapabilitiesCacheKey(deviceId, currentAgentKind);
+    const probeAgents = resolveHostCapabilityProbeAgents(currentAgentKind, pluginEngineTask);
     const generation = getAgentCapabilitiesGeneration(deviceId);
-    const unsubscribe = subscribeAgentCapabilities(deviceId, currentAgentKind, (next) => {
+    const unsubscribes = probeAgents.map((agentKind) => subscribeAgentCapabilities(deviceId, agentKind, (next) => {
       if (cancelled) return;
-      setCapabilities(next);
+      if (next) {
+        setHostCapabilitiesState((current) => {
+          if (
+            current.capabilities
+            && current.agentKind === currentAgentKind
+            && agentKind !== currentAgentKind
+          ) {
+            return current;
+          }
+          return { capabilities: next, agentKind };
+        });
+        setCapabilitiesLoading(false);
+        setCapabilitiesError(null);
+        return;
+      }
+      const fallback = getCachedHostCapabilitiesForDevice(deviceId, currentAgentKind, pluginEngineTask);
+      setHostCapabilitiesState(
+        fallback
+          ? { capabilities: fallback.capabilities, agentKind: fallback.agentKind }
+          : { capabilities: null, agentKind: null },
+      );
       setCapabilitiesLoading(false);
       setCapabilitiesError(null);
-    });
-    const cachedCapabilities = getCachedAgentCapabilities(capabilitiesCacheKey);
-    if (cachedCapabilities) {
-      setCapabilities(cachedCapabilities);
+    }));
+    const cachedMatch = getCachedHostCapabilitiesForDevice(deviceId, currentAgentKind, pluginEngineTask);
+    if (cachedMatch) {
+      setHostCapabilitiesState({
+        capabilities: cachedMatch.capabilities,
+        agentKind: cachedMatch.agentKind,
+      });
       setCapabilitiesLoading(false);
-      if (capabilitiesRefreshNonce === 0 && isAgentCapabilitiesFresh(capabilitiesCacheKey)) {
+      if (capabilitiesRefreshNonce === 0 && cachedMatch.fresh) {
         setCapabilitiesError(null);
         return () => {
           cancelled = true;
-          unsubscribe();
+          for (const unsubscribe of unsubscribes) unsubscribe();
         };
       }
     } else {
-      setCapabilities(null);
+      setHostCapabilitiesState({ capabilities: null, agentKind: null });
       setCapabilitiesLoading(true);
     }
     setCapabilitiesError(null);
-    void withTransientRemoteRetry(async () => {
-      await openLink(deviceId);
-      return maker.getCapabilities(currentAgentKind);
+    void loadHostCapabilitiesWithFallback({
+      preferredAgentKind: currentAgentKind,
+      pluginEngineTask,
+      fetchCapabilities: (agentKind) => withTransientRemoteRetry(async () => {
+        await openLink(deviceId);
+        return maker.getCapabilities(agentKind);
+      }),
+      normalize: normalizeMobileAgentCapabilities,
+      isCancelled: () => cancelled || capabilitiesLoadSeqRef.current !== seq,
+      shouldStopOnError: isTransientRemoteError,
     })
-      .then((result) => {
+      .then((outcome) => {
         if (capabilitiesLoadSeqRef.current !== seq) return;
-        const normalized = normalizeMobileAgentCapabilities(result);
-        if (normalized) {
-          commitAgentCapabilities(deviceId, currentAgentKind, generation, normalized, result);
-        } else {
-          if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)) return;
-          if (!cachedCapabilities) setCapabilities(null);
+        if (outcome.result) {
+          commitAgentCapabilities(
+            deviceId,
+            outcome.result.agentKind,
+            generation,
+            outcome.result.capabilities,
+            outcome.result.raw,
+          );
+          return;
+        }
+        if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)) return;
+        if (!cachedMatch) setHostCapabilitiesState({ capabilities: null, agentKind: null });
+        if (outcome.lastError) {
+          setCapabilitiesError(formatRemoteError(outcome.lastError));
+        } else if (outcome.unsupported) {
           setCapabilitiesError(t('session.common.capabilitiesUnsupported'));
         }
-      })
-      .catch((err) => {
-        if (capabilitiesLoadSeqRef.current !== seq) return;
-        if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)) return;
-        if (!cachedCapabilities) setCapabilities(null);
-        setCapabilitiesError(formatRemoteError(err));
       })
       .finally(() => {
         if (
@@ -4084,20 +4139,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       });
     return () => {
       cancelled = true;
-      unsubscribe();
+      for (const unsubscribe of unsubscribes) unsubscribe();
     };
-  }, [capabilitiesRefreshNonce, currentAgentKind, deviceId, maker, openLink]);
+  }, [capabilitiesRefreshNonce, currentAgentKind, deviceId, maker, openLink, pluginEngineTask]);
 
   useEffect(() => {
     if (
       !deviceId
       || !currentSession
-      || !capabilities
+      || !hostCapabilities
       || agentSwitchIntent === null
       || supportsMobileSessionAgentSwitch(currentSession, capabilities)
     ) return;
     remoteSessionStore.applySessionPatch(deviceId, sessionId, { agentSwitchIntent: null });
-  }, [agentSwitchIntent, capabilities, currentSession, deviceId, sessionId]);
+  }, [agentSwitchIntent, capabilities, currentSession, deviceId, hostCapabilities, sessionId]);
 
   useEffect(() => {
     if (!deviceId || !sessionAgentSwitchSupported) {
