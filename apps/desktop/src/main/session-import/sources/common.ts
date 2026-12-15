@@ -162,7 +162,6 @@ export async function walkFiles(
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        // Finish this run of files before descending, preserving the original DFS order.
         if (pending.length > 0) await flush();
         if (opts.skipDir?.(entry.name)) continue;
         await visit(full, depth + 1);
