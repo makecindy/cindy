@@ -23,6 +23,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 import {
   __clearMemoryScopeKeyCacheForTests,
+  findMemoryScopeMatch,
   resolveMemoryScopeKey,
   type GitProbe,
 } from './scope-resolver.js';
@@ -36,6 +37,35 @@ function gitAvailable(): boolean {
     return false;
   }
 }
+
+describe('findMemoryScopeMatch', () => {
+  it('uses Windows path identity for a unique fallback and keeps exact matches ahead of aliases', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const stored = { scopeKey: '/work/Tests/Project' };
+      const alias = { scopeKey: '/work/tests/project' };
+      expect(findMemoryScopeMatch([stored], '/WORK/TESTS/PROJECT')).toBe(stored);
+      expect(findMemoryScopeMatch([stored, alias], stored.scopeKey)).toBe(stored);
+      expect(findMemoryScopeMatch([stored, alias], '/WORK/TESTS/PROJECT')).toBeNull();
+      expect(findMemoryScopeMatch([{ scopeKey: 'ssh:build:/work/Tests/Project' }], 'ssh:build:/work/tests/project')).toBeNull();
+      expect(findMemoryScopeMatch([{ scopeKey: 'bot:Ops' }], 'bot:ops')).toBeNull();
+      Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+      expect(findMemoryScopeMatch([stored], alias.scopeKey)).toBeNull();
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it('keeps drive identities separate and only normalizes drive paths on Windows', () => {
+    const projects = [
+      { scopeKey: 'C:\\Repo\\Project' },
+      { scopeKey: 'D:\\Repo\\Project' },
+    ];
+    expect(findMemoryScopeMatch(projects, 'c:/repo/project')).toBe(process.platform === 'win32' ? projects[0] : null);
+    expect(findMemoryScopeMatch(projects, 'E:\\Repo\\Project')).toBeNull();
+  });
+});
 
 beforeEach(() => {
   __clearMemoryScopeKeyCacheForTests();

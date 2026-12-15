@@ -654,6 +654,31 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
       ]);
     });
 
+    it('Windows 当前项目路径大小写不同于已保存路径时仍标记为 current', async () => {
+      await session.cleanup();
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      const savedProject = path.join(root, 'RepoCase');
+      const currentProject = savedProject.toLowerCase();
+      try {
+        const projectStore = await manager.getStore(savedProject);
+        await projectStore.write(entry('feedback', 'windows-current') as never);
+        session = await connectBotSession({
+          agentKind: 'codex',
+          sessionId: 'windows-project-case',
+          workingDir: currentProject,
+          memoryScopeKey: currentProject,
+        });
+
+        expect(data(await call('memory_scopes', {}))).toEqual([
+          { kind: 'user', project: null, count: 0, current: false },
+          { kind: 'project', project: savedProject, count: 1, current: true },
+        ]);
+      } finally {
+        Object.defineProperty(process, 'platform', platform);
+      }
+    });
+
     it('列出、读取、把一条通用偏好并进「关于你」、删除, 都落在指定的那个项目上', async () => {
       await seedOther();
       await call('memory_write', entry('feedback', 'repo-style'));

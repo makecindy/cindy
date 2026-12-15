@@ -2,6 +2,7 @@ import path from 'node:path';
 
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
 import {
+  findMemoryScopeMatch,
   type MakerMemoryManager,
   type MakerMemoryStore,
 } from '@cindy/maker-core';
@@ -113,7 +114,10 @@ export function createMakerMemoryEntriesService(deps: MakerMemoryEntriesDeps) {
         const resolved = task
           ? await deps.resolveTaskScopeKey(task.workingDir, task.remoteHostId).catch(() => null)
           : null;
-        const match = scopes.find((scope) => scope.kind === 'project' && scope.scopeKey === resolved);
+        const match = findMemoryScopeMatch(
+          scopes.filter((scope) => scope.kind === 'project'),
+          resolved,
+        );
         return { scopes, taskScopeKey: match?.scopeKey ?? null };
       });
     },

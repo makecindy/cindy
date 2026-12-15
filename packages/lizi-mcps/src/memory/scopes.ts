@@ -1,3 +1,5 @@
+import { findMemoryScopeMatch } from '@cindy/maker-core';
+
 import { withStore } from './_shared.js';
 import type { MemoryMcpDeps } from '../types.js';
 import type { MemoryToolRegistry } from '../cindy_memoryToolRegistry.js';
@@ -13,12 +15,18 @@ export function registerMemoryScopesTool(registry: MemoryToolRegistry, deps: Mem
       ' memory 工具的 project 参数。伙伴的记忆不在此列。',
     inputShape: {},
     handler: async () =>
-      withStore(deps, async (_store, ctx) =>
-        (await ctx.manager.listScopes()).map((scope) => ({
+      withStore(deps, async (_store, ctx) => {
+        const scopes = await ctx.manager.listScopes();
+        const currentScope = findMemoryScopeMatch(
+          scopes.filter((scope) => scope.kind === 'project'),
+          ctx.scopes.project,
+        );
+        return scopes.map((scope) => ({
           kind: scope.kind,
           project: scope.kind === 'project' ? scope.scopeKey : null,
           count: scope.count,
-          current: scope.kind === 'project' && scope.scopeKey === ctx.scopes.project,
-        })), { accountWide: true, createIfMissing: false }),
+          current: scope === currentScope,
+        }));
+      }, { accountWide: true, createIfMissing: false }),
   });
 }
