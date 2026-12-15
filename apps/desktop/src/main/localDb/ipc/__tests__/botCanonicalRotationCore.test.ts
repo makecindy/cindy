@@ -491,6 +491,10 @@ describe('restoreRotatedBotCanonicalSessions', () => {
       sqlite.prepare(
         "INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at) VALUES ('ev-2', 'bot-legacy', 'sess-3', 'canonical-rotated', ?, 20000)",
       ).run(JSON.stringify({ previousCanonicalSessionId: 'sess-2' }));
+      sqlite.prepare("UPDATE sessions SET permission_mode = 'bypassPermissions' WHERE id = 'sess-1'").run();
+      tx(sqlite, { name: 'bots.updateProfile', args: {
+        id: 'bot-legacy', expectedCurrentVersion: 1, canonicalPermissionMode: 'ask', now: 24_000,
+      } });
 
       sqlite.prepare(
         "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES ('m-s2', 'c-s2', 'sess-2', 'user', 'mid message', 12000, NULL), ('m-s3', 'c-s3', 'sess-3', 'user', 'latest message', 22000, NULL)",
@@ -529,6 +533,7 @@ describe('restoreRotatedBotCanonicalSessions', () => {
       expect(onSessionPatched).toHaveBeenCalledTimes(1);
       expect(onSessionPatched).toHaveBeenCalledWith('sess-1', expect.objectContaining({
         status: 'active',
+        permissionMode: 'ask',
         sdkSessionId: null,
         contextTokens: 0,
         updatedAt: new Date(30_000).toISOString(),
@@ -542,6 +547,11 @@ describe('restoreRotatedBotCanonicalSessions', () => {
         now: () => 31_000,
       });
       expect(secondPass).toEqual([]);
+      expect(tx(sqlite, { name: 'bots.reconcileLanePermission', args: { sessionId: 'sess-1' } }))
+        .toMatchObject({ mode: 'ask', changed: false });
+      expect(sqlite.prepare(`SELECT l.session_id, l.profile_version, s.permission_mode, s.sdk_session_id
+        FROM bot_session_links l JOIN sessions s ON s.id = l.session_id WHERE l.bot_id = 'bot-legacy'`).all())
+        .toEqual([{ session_id: 'sess-1', profile_version: 2, permission_mode: 'ask', sdk_session_id: null }]);
     } finally {
       sqlite.close();
     }

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { ReactNode } from 'react';
@@ -627,5 +628,46 @@ describe('MessageNavRail', () => {
     fireEvent.click(buttons[2]);
     expect(onJump).toHaveBeenLastCalledWith('u3');
     expect(onJump).toHaveBeenCalledTimes(2);
+  });
+
+  it('预览气泡上色与主聊天共用归属判定：共享访客看房主不染、看自己染、本人 IM Hook 不染', async () => {
+    const sharedPeer = sharedTaskHostPeer('host-device-1', 'task-share-1');
+    const row = { role: 'user' as const, createdAt: '2026-12-15T10:30:00Z' };
+    const entries = deriveNavRailEntries([
+      { ...row, clientId: 'host-q', content: '房主提问' },
+      { ...row, clientId: 'guest-self', content: '访客自己的提问', sharedAuthorName: 'Me', sharedAuthorAccountId: 'acct-guest' },
+      { ...row, clientId: 'guest-other', content: '其他访客提问', sharedAuthorName: 'Other', sharedAuthorAccountId: 'acct-other' },
+      { ...row, clientId: 'own-im', content: '本人飞书消息', hookSource: { im: 'feishu', origin: { sender: { name: 'Me', isOwner: true } } } },
+    ]);
+    const root = buildScrollContainer(1000, []);
+    render(
+      <MemoryRouter>
+        <MessageNavRail
+          entries={entries}
+          scrollRef={{ current: root }}
+          contentMaxWidth={880}
+          bottomOffset={200}
+          onJump={vi.fn()}
+          viewerAccountId="acct-guest"
+          remoteDeviceId={sharedPeer}
+        />
+      </MemoryRouter>,
+    );
+    await screen.findAllByRole('tooltip');
+
+    const hostPreview = screen.getByText('房主提问').closest('[class*="rounded"]');
+    expect(hostPreview?.className).toContain('--msg-user-bg');
+    expect(hostPreview?.className).not.toContain('chat-own-bubble');
+
+    const guestSelfPreview = screen.getByText('访客自己的提问').closest('[class*="rounded"]');
+    expect(guestSelfPreview?.className).toContain('--msg-user-bg');
+    expect(guestSelfPreview?.className).toContain('chat-own-bubble');
+
+    const guestOtherPreview = screen.getByText('其他访客提问').closest('[class*="rounded"]');
+    expect(guestOtherPreview).toBeNull();
+
+    const ownImPreview = screen.getByText('本人飞书消息').closest('[class*="rounded"]');
+    expect(ownImPreview?.className).toContain('--msg-user-bg');
+    expect(ownImPreview?.className).not.toContain('chat-own-bubble');
   });
 });

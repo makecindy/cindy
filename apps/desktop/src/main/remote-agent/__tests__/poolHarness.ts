@@ -327,6 +327,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     isAppSessionBoundaryPending: () => false,
     providerShareAccessEpoch: () => 0,
     findReceivedShare: () => ({ status: 'active' }),
+    retainGuardedProviderShareInvoke: () => () => {},
     withRehydrateCloseSuppressed: (_id: string, run: () => unknown) => run(),
     createSessionStartTimer: () => ({ lap: noop, attempt: noop, finish: noop }),
     logSessionStartTiming: noop,

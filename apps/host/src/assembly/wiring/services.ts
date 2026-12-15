@@ -50,7 +50,7 @@ import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import type { createHostDeviceLink } from '../../device-link.js';
 import type { createHostPluginGateway } from '../../plugins/gateway.js';
-import { createDbMaintenanceSources } from '../../agent/wave4/maintenanceDbSourcesCore.js';
+import { createDbMaintenanceSources, type DbMaintenanceSourceDeps } from '../../agent/wave4/maintenanceDbSourcesCore.js';
 import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
@@ -714,6 +714,8 @@ function sessionImportPin(profile: string, current: () => boolean, write: () => 
 export function batchThreeSources(s: BatchSource, source: {
   layout: ReturnType<typeof hostRuntimeLayout>;
   current(): boolean;
+  credentials?: DbMaintenanceSourceDeps['credentials'];
+  recycleMaintenance?: DbMaintenanceSourceDeps['recycleMaintenance'];
   plugins(): Awaited<ReturnType<typeof createHostPluginRuntime>> | null;
   market: ReturnType<ReturnType<BatchThreePorts['plugin']>['marketApi']>;
   refresh(): Promise<boolean>;
@@ -747,6 +749,17 @@ export function batchThreeSources(s: BatchSource, source: {
     inputQueue: () => s.inputQueue,
     background: source.background,
     companionAssembly: () => s.companionAssembly,
+    credentials: source.credentials,
+    recycleMaintenance: source.recycleMaintenance,
+    publishWorktreeChanged: () => {
+      if (!source.current()) missing();
+      s.eventHub.publish({
+        type: 'plugin_push',
+        channel: 'worktree:changed',
+        payload: { sessionId: '' },
+        ownerStamp: getActiveDataOwnerPushStamp(),
+      });
+    },
   });
   const untitledAttachment = () => 'Attachment';
   return {
