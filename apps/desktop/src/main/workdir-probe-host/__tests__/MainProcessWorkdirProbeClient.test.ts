@@ -105,18 +105,46 @@ describe('MainProcessWorkdirProbeClient', () => {
     await expect(firstError).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
     const retryWhileIoPending = client.probe('/slow', '/slow', 100);
     const retryWhileIoPendingError = retryWhileIoPending.catch((error) => error);
-    expect(retryWhileIoPending).toBe(first);
+    expect(retryWhileIoPending).not.toBe(first);
+    const settled = vi.fn();
+    void retryWhileIoPendingError.then(settled);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(settled).not.toHaveBeenCalled();
     expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
     await expect(retryWhileIoPendingError).resolves.toMatchObject({
       code: 'WORKDIR_PROBE_TIMEOUT',
     });
 
     resolveSlow({ isDirectory: () => true });
     await vi.runAllTimersAsync();
+    expect(log.warn).toHaveBeenCalledTimes(1);
     const retryAfterIoSettles = client.probe('/slow', '/slow', 100);
     expect(retryAfterIoSettles).not.toBe(first);
     expect(calls).toBe(2);
     await expect(retryAfterIoSettles).resolves.toMatchObject({ ok: true, isDirectory: true });
+    client.dispose();
+  });
+
+  it('accepts a new probe caller after all previous callers expired while stat was running', async () => {
+    vi.useFakeTimers();
+    const slow = Promise.withResolvers<{ isDirectory(): boolean }>();
+    const stat = vi.fn(async () => slow.promise);
+    const client = new MainProcessWorkdirProbeClient({
+      log,
+      fs: { stat, mkdir: async () => undefined, realpath: async (dir) => dir, readdir: async () => [] },
+    });
+    const first = client.probe('/slow', '/slow', 20).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(25);
+    await expect(first).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+
+    const retry = client.probe('/slow', '/slow', 100);
+    const result = retry.catch((error) => error);
+    await vi.advanceTimersByTimeAsync(90);
+    slow.resolve({ isDirectory: () => true });
+    await expect(result).resolves.toMatchObject({ ok: true, isDirectory: true });
+    expect(stat).toHaveBeenCalledExactlyOnceWith('/slow');
+    expect(log.warn).toHaveBeenCalledTimes(1);
     client.dispose();
   });
 

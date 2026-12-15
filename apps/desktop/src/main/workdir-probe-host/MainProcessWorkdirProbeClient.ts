@@ -119,7 +119,7 @@ export class MainProcessWorkdirProbeClient {
   private enqueue<T>(operation: ProbeOperation, timeoutMs: number): Promise<T> {
     if (timeoutMs <= 0) return Promise.reject(this.timeout('directory probe deadline elapsed'));
     const existing = this.inFlightByPath.get(operation.key);
-    if (existing && (existing.kind !== 'probe' || existing.customWork || !existing.callers.size)) {
+    if (existing && (existing.kind !== 'probe' || existing.customWork)) {
       return existing.inFlightPromise as Promise<T>;
     }
     if (!existing && this.queue.length >= this.maxQueued) {
