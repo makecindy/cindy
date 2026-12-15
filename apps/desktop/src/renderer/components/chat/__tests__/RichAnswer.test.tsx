@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: Record<string, string>) =>
+  key === 'richAnswer.rejection.line' ? `Line ${values?.line}` :
+  key === 'richAnswer.rejection.missing' ? `Missing ${values?.field}` :
   key === 'richAnswer.requestImageAgainMessage' ? `Show the existing image ${values?.name} (${values?.source}) again without generating a new image.` : key,
 }) }));
 import { RichAnswer } from '../RichAnswer';
@@ -32,6 +34,18 @@ vi.stubGlobal(
   },
 );
 const line = (seq: number, op: Record<string, unknown>) => JSON.stringify({ seq, ...op }) + '\n';
+it('locates a rejected create between readable components without enabling actions', () => {
+  const source =
+    line(1, { op: 'create', id: 'a', kind: 'text', props: { text: 'Visible first' } }) +
+    line(2, { op: 'create', id: 'bad', props: { text: 'Dropped' } }) +
+    line(3, { op: 'create', id: 'b', kind: 'text', props: { text: 'Visible last' } });
+  render(<RichAnswer source={source} stateKey="line-diagnostic" complete renderMarkdown={text => text} />);
+  expect(screen.getByText('Visible first')).toBeTruthy();
+  expect(screen.getByText('Visible last')).toBeTruthy();
+  expect(screen.queryByText('Dropped')).toBeNull();
+  expect(screen.getByRole('status').textContent).toContain('Line 2 · seq=2 · id=bad · Missing kind');
+  expect(screen.queryByRole('button')).toBeNull();
+});
 
 it('renders CSS-wrapped choices once and still measures their folding previews', () => {
   vi.useFakeTimers();

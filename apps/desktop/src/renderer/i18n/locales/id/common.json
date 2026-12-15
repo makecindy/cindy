@@ -26728,6 +26728,14 @@
     "fullscreen": "Layar penuh"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Baris {{line}}",
+      "invalid": "{{field}} tidak valid",
+      "missing": "{{field}} tidak ada",
+      "limit": "Batas {{field}} terlampaui",
+      "duplicate": "{{field}} duplikat",
+      "more": "Baris lain yang ditolak: {{count}}"
+    },
     "invalidImageReference": "Referensi gambar tidak valid, jadi tidak bisa ditampilkan.",
     "requestImageAgain": "Minta tampilkan gambar lagi",
     "requestImageAgainMessage": "Tampilkan lagi gambar yang sudah ada ini ({{name}}, referensi: {{source}}). Periksa hasil alat asli atau berkas aslinya dan pakai alamat yang benar, jangan membuat gambar baru; tanyakan dulu jika tidak yakin gambar mana yang dimaksud.",

@@ -26770,6 +26770,14 @@
     "fullscreen": "Vollbild"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Zeile {{line}}",
+      "invalid": "{{field}} ungültig",
+      "missing": "{{field}} fehlt",
+      "limit": "Limit für {{field}} überschritten",
+      "duplicate": "{{field}} doppelt",
+      "more": "Weitere verworfene Zeilen: {{count}}"
+    },
     "invalidImageReference": "Dieser Bildverweis ist ungültig.",
     "requestImageAgain": "Erneute Anzeige anfordern",
     "requestImageAgainMessage": "Zeige dieses vorhandene Bild erneut an ({{name}}, Verweis: {{source}}). Prüfe das ursprüngliche Werkzeugergebnis oder die Datei und verwende die tatsächliche Adresse. Erzeuge kein neues Bild; frage mich zuerst, falls du das Bild nicht eindeutig zuordnen kannst.",

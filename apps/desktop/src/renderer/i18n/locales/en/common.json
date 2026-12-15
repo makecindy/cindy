@@ -26768,6 +26768,14 @@
     "fullscreen": "Fullscreen"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Line {{line}}",
+      "invalid": "Invalid {{field}}",
+      "missing": "Missing {{field}}",
+      "limit": "{{field}} limit exceeded",
+      "duplicate": "Duplicate {{field}}",
+      "more": "Additional rejected lines: {{count}}"
+    },
     "invalidImageReference": "This image reference is invalid.",
     "requestImageAgain": "Ask to show image again",
     "requestImageAgainMessage": "Show this existing image again ({{name}}, reference: {{source}}). Check the original tool result or file and use its real address. Do not generate a new image; ask me first if you cannot identify the image.",

@@ -26616,6 +26616,14 @@
     "fullscreen": "全螢幕"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "第 {{line}} 行",
+      "invalid": "{{field}} 無效",
+      "missing": "缺少 {{field}}",
+      "limit": "超出 {{field}} 限制",
+      "duplicate": "{{field}} 重複",
+      "more": "另有 {{count}} 行無法解析"
+    },
     "invalidImageReference": "圖片引用無效，無法顯示。",
     "requestImageAgain": "請助手重新顯示",
     "requestImageAgainMessage": "請重新顯示這張既有圖片（{{name}}，引用：{{source}}）。請核對原工具結果或原始檔案並使用真實位址，不要重新產生；無法確認是哪張圖片時先問我。",

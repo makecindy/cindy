@@ -26616,6 +26616,14 @@
     "fullscreen": "全画面"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "{{line}} 行目",
+      "invalid": "{{field}} が無効です",
+      "missing": "{{field}} がありません",
+      "limit": "{{field}} の上限を超えています",
+      "duplicate": "{{field}} が重複しています",
+      "more": "その他の無効な行数：{{count}}"
+    },
     "invalidImageReference": "画像の参照先が無効なため、表示できません。",
     "requestImageAgain": "画像の再表示を依頼",
     "requestImageAgainMessage": "この既存の画像（{{name}}、参照先：{{source}}）をもう一度表示してください。元のツール結果またはファイルを確認し、実際のアドレスを使ってください。画像を新たに生成せず、どの画像か特定できない場合は先に私に確認してください。",
