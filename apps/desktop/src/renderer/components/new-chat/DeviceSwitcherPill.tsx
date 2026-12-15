@@ -45,7 +45,6 @@ export function DeviceSwitcherPill({
     [devices, lastUsedAtByDeviceId],
   );
 
-  // A restored remote draft still needs a way back to this computer while the roster loads.
   if (devices.length === 0 && value == null) return null;
 
   const localLabel = t('ccAgent.sidebar.machineSwitcher.localMachine');
