@@ -319,7 +319,6 @@ function parseHumanGroupBody(content: string): MobileMarkdownBlock[] {
   return body;
 }
 
-// Plain paragraphs reflow natively; only rich answers need this screen-wide layout.
 function ResponsiveGroupRichAnswer(props: Omit<ComponentProps<typeof MarkdownBody>, 'layout'>) {
   const screenWidth = useWindowWidth();
   const layout = useMemo(() => buildMessageContentLayout({ screenWidth }), [screenWidth]);

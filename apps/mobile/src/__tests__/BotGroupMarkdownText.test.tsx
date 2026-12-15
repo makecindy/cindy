@@ -592,7 +592,6 @@ it.each([5, 60])('does not rebuild width layouts for %s plain messages on Androi
     expect(selectable()).toBe(count);
   }
   const repeatedLayouts = viewport.layouts.length;
-  // Font scaling still updates the selectable text independently of width.
   act(() => {
     viewport.size = { ...viewport.size, fontScale: 1.2 };
     viewport.listeners.forEach(listener => listener());
