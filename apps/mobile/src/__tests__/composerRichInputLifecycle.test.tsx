@@ -26,7 +26,7 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText);
   }
-  if (ts.isVariableDeclaration(node) && ['restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession'].includes(node.name.getText(sourceFile))
+  if (ts.isVariableDeclaration(node) && ['restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession', 'selectDevice'].includes(node.name.getText(sourceFile))
     && node.initializer && (ts.isCallExpression(node.initializer) || ts.isArrowFunction(node.initializer))) {
     const callback = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
     pageCallbacks.set(node.name.getText(sourceFile), ts.transpileModule(`(${callback.getText(sourceFile)})`, {
@@ -813,6 +813,62 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
       expect(onChangeDocument).not.toHaveBeenCalled();
     }
   }
+});
+
+it('keeps a recovered first message on its original computer until the draft is cleared', () => {
+  const outboxRecoveryRef: { current: { deviceId: string } | null } = { current: { deviceId: 'pc-a' } };
+  const selectedDeviceIdRef = { current: 'pc-a' };
+  const setSelectedDeviceId = vi.fn();
+  const saveNewSessionPreferences = vi.fn();
+  const setDevicePickerOpen = vi.fn();
+  const setError = vi.fn();
+  const setDraft = vi.fn();
+  const clearNewSessionAttachmentsForDeviceChange = vi.fn();
+  const cancelVoiceForDeviceSwitch = vi.fn();
+  const runtimeActionSeqRef = { current: 1 };
+  const attachments = [{ id: 'saved-photo' }];
+  const noop = () => {};
+  const selectDevice = pageCallback('selectDevice', {
+    outboxRecoveryRef, selectedDeviceIdRef, setSelectedDeviceId, saveNewSessionPreferences,
+    setDevicePickerOpen, setError, setDraft, clearNewSessionAttachmentsForDeviceChange, attachments,
+    creating: false, t: (key: string) => key, draft: { agentKind: 'codex' },
+    voicePermissionRequestInFlightRef: {}, voiceStopInFlightRef: {}, voiceIsProcessing: false,
+    voiceStartupInFlightRef: {}, voiceRecordingActiveRef: { current: true }, cancelVoiceForDeviceSwitch,
+    userTouchedDeviceRef: {}, explicitProviderModelSelectionRef: {}, browseSeqRef: { current: 1 },
+    userTouchedRuntimeRef: {}, autoDefaultDeviceRef: {}, pluginEngineRestoreDeviceRef: {},
+    remoteAgentRestoreKeyRef: {}, modelGroupRestoreDeviceRef: {}, hostModelGroupSyncKeyRef: {},
+    runtimeActionSeqRef, initialWorkspaceKeyRef: {}, pendingImportRef: {}, setRuntimeSettledDeviceId: noop,
+    setRemoteAgentChoice: noop, setPluginEngineChoice: noop, setModelGroupChoice: noop,
+    setAttachedSourceRouteChoice: noop, setPinnedSourceDeviceId: noop, setSelectedDeviceName: noop,
+    deviceDisplayName: (_id: string, name: string) => name, buildAgentCapabilitiesCacheKey: noop,
+    setCapabilities: noop, setBrowseOpen: noop, setShowHiddenDirectories: noop, setBrowsePath: noop,
+    setBrowseParent: noop, setBrowseEntries: noop, setBrowseDrives: noop, setBrowseLoading: noop,
+    setBrowseError: noop, setContextSheetOpen: noop, discardAllPendingUploads: noop,
+    releaseUploadedSources: noop, setAttachments: noop, setMediaAssetAttachments: noop,
+    setAttachmentPreviews: noop, setAttachmentError: noop,
+  });
+
+  const other = { deviceId: 'pc-b', name: 'Laptop' };
+  selectDevice(other);
+  expect(selectedDeviceIdRef.current).toBe('pc-a');
+  expect(setSelectedDeviceId).not.toHaveBeenCalled();
+  expect(saveNewSessionPreferences).not.toHaveBeenCalled();
+  expect(clearNewSessionAttachmentsForDeviceChange).not.toHaveBeenCalled();
+  expect(cancelVoiceForDeviceSwitch).not.toHaveBeenCalled();
+  expect(setDraft).not.toHaveBeenCalled();
+  expect(runtimeActionSeqRef.current).toBe(1);
+  expect(setDevicePickerOpen).toHaveBeenCalledWith(false);
+  expect(setError).toHaveBeenCalledWith('session.outbox.recoveryTarget');
+
+  outboxRecoveryRef.current = null;
+  selectDevice(other);
+  expect(selectedDeviceIdRef.current).toBe('pc-b');
+  expect(saveNewSessionPreferences).toHaveBeenCalledWith({ device: other });
+  expect(clearNewSessionAttachmentsForDeviceChange).toHaveBeenCalledWith(
+    expect.objectContaining({ previousDeviceId: 'pc-a', nextDeviceId: 'pc-b', attachments }),
+  );
+  expect(cancelVoiceForDeviceSwitch).toHaveBeenCalledOnce();
+  expect(setError).toHaveBeenLastCalledWith(null);
 });
 
 it('dismisses the new-task keyboard on Send before async preparation finishes', async () => {

@@ -2418,6 +2418,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       || voiceStopInFlightRef.current
       || voiceIsProcessing
     ) return;
+    const recovery = outboxRecoveryRef.current;
+    if (recovery && option.deviceId !== recovery.deviceId) {
+      setDevicePickerOpen(false);
+      setError(t('session.outbox.recoveryTarget'));
+      return;
+    }
     if (voiceStartupInFlightRef.current || voiceRecordingActiveRef.current || voiceState === 'listening') {
       cancelVoiceForDeviceSwitch();
     }
@@ -2487,7 +2493,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ...(deviceChanged ? { model: '', providerId: null, effort: '', fastMode: false } : {}),
       };
     });
-  }, [attachments, auth, cancelVoiceForDeviceSwitch, creating, discardAllPendingUploads, voiceIsProcessing, voiceState]);
+  }, [attachments, auth, cancelVoiceForDeviceSwitch, creating, discardAllPendingUploads, t, voiceIsProcessing, voiceState]);
 
   const incomingShareDeviceSettled = !!selectedDeviceId
     && (userTouchedDeviceRef.current || !preferredDefaultDevice || selectedDeviceId === preferredDefaultDevice.deviceId);
