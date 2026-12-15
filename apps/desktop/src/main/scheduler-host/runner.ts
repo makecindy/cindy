@@ -1,3 +1,4 @@
+import { pendingTurnEndSnapshot } from '../git-snapshot/turnEndSnapshot.js';
 import { isSilencedTurnEvent } from '../maker-ipc/turnNotificationState.js';
 import { effectiveScheduledTargetModel, hasScheduledModelOverride } from '../../shared/scheduledCompanionModel';
 import { scheduledBillingHold, rejectScheduledBilling, claimScheduledBillingNotice } from './billingHolds.js';
@@ -508,6 +509,7 @@ interface TurnCompletionWaiterOptions {
   requireTurnOrigin?: boolean;
   skipStoppedDispatch?: boolean;
   onTurnSettled?: () => void;
+  onCompletedTurn: (session: Session, generation: number) => void;
 }
 
 interface SchedulerRunContextOwner {
@@ -1005,6 +1007,46 @@ export class MakerScheduleRunner implements ScheduleRunner {
     return questions.some(question => question.status === 'answer_in_flight') ? 'in_flight' : 'pending';
   }
 
+  private isCurrentEphemeralSession(holder: EphemeralSessionHolder, session: Session): boolean {
+    if (holder.ownerScope && !isDataOwnerBroadcastScopeCurrent(holder.ownerScope)) return false;
+    try {
+      holder.assertOwner?.();
+    } catch {
+      return false;
+    }
+    return this.deps.maker.getSession(session.id) === session && !session.hasStartedClosing()
+      && session.getStatus() !== 'closed' && session.getStatus() !== 'error';
+  }
+
+  private async closeEphemeralSession(holder: EphemeralSessionHolder, sessionId: string): Promise<void> {
+    if (holder.closeOnAbort) return this.deps.maker.closeSession(sessionId);
+    const turn = holder.completedTurn;
+    const canClose = () => {
+      if (turn && (!this.isCurrentEphemeralSession(holder, turn.session)
+        || turn.session.getTurnGeneration() !== turn.generation)) return false;
+      return !this.deferEphemeralClose(holder, sessionId)
+        && !this.runtime.isSessionInTurn(sessionId)
+        && !this.deps.schedulerQueue?.hasPendingInput?.(sessionId);
+    };
+    if (!canClose()) return;
+    const pending = turn && pendingTurnEndSnapshot(turn.session, turn.generation);
+    if (!turn || !pending) return this.deps.maker.closeSession(sessionId);
+
+    void pending.then(() => {
+      if (canClose() && turn.session.getStatus() === 'active' && !turn.session.isTurnRunning()
+        && !pendingTurnEndSnapshot(turn.session, turn.generation)) {
+        return this.deps.maker.closeSession(sessionId);
+      }
+    }).catch(error => this.warnEphemeralCloseFailure(sessionId, error));
+  }
+
+  private warnEphemeralCloseFailure(sessionId: string, error: unknown): void {
+    this.deps.logger.warn?.('[runner] ephemeral session close failed (non-fatal)', {
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
   private deferEphemeralClose(holder: EphemeralSessionHolder, sessionId: string): boolean {
     const session = this.deps.maker.getSession(sessionId);
     if (!session || (!this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
@@ -1013,10 +1055,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const ASYNC_ONLY_POLL_MS = 30_000;
     const ASYNC_ONLY_MAX_HOLD_MS = 120 * 60_000;
     let asyncOnlySinceMs: number | null = null;
-    const current = () => {
-      const status = session.getStatus();
-      return this.deps.maker.getSession(sessionId) === session && status !== 'closed' && status !== 'error';
-    };
+    const current = () => this.isCurrentEphemeralSession(holder, session);
     const coreBusy = () => session.getStatus() !== 'active'
       || this.runtime.isSessionInTurn(sessionId)
       || this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
@@ -1032,7 +1071,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const poll = async (): Promise<void> => {
       let nextDelayMs = 1_000;
       try {
-        holder.assertOwner?.();
         if (!current()) return;
         const isCoreBusy = coreBusy();
         const qState = isCoreBusy ? 'none' : this.getEphemeralAsyncQuestionState(session);
@@ -1047,10 +1085,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         if (!busy()) {
           const generation = session.getTurnGeneration();
+          const pending = holder.completedTurn && pendingTurnEndSnapshot(session, generation);
+          if (pending) {
+            await pending;
+            if (!current()) return;
+            if (session.getTurnGeneration() !== generation || busy()) return arm(nextDelayMs);
+          }
           const backgroundWork = await session.hasLiveBackgroundWork();
-          holder.assertOwner?.();
           if (!current()) return;
-          if (!backgroundWork && session.getTurnGeneration() === generation && !busy()) {
+          if (!backgroundWork && session.getTurnGeneration() === generation && !busy()
+            && !(holder.completedTurn && pendingTurnEndSnapshot(session, generation))) {
             const result = await this.deps.maker.closeSessionIfCurrent(session, 'requested', { onlyIfIdle: true });
             if (result === 'closed') return;
           }
@@ -1158,6 +1202,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throwIfFireAborted(ctx.signal, 'runner entry');
       return await withScheduledModelDispatch({ signal: ctx.signal, assertCurrent: ctx.assertFireContext },
         () => this.fireInner(schedule, ctx, holder, enqueuePrompt, savedDefinition));
+    } catch (error) {
+      holder.completedTurn = undefined;
+      throw error;
     } finally {
       holder.feishuDelivery?.release();
       this.rejectedBillingProviders.delete(ctx.runId);
@@ -1169,23 +1216,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
       holder.headlessGhostSetupTurn?.close();
       holder.releaseUnattendedTurn?.();
       holder.releaseUnattendedTurn = undefined;
-      if (
-        holder.sessionId &&
-        !holder.keepAlive &&
-        (holder.closeOnAbort || (
-          !this.deferEphemeralClose(holder, holder.sessionId) &&
-          !this.runtime.isSessionInTurn(holder.sessionId) &&
-          !this.deps.schedulerQueue?.hasPendingInput?.(holder.sessionId)
-        ))
-      ) {
-        try {
-          await this.deps.maker.closeSession(holder.sessionId);
-        } catch (err) {
-          this.deps.logger.warn?.('[runner] ephemeral session close failed (non-fatal)', {
-            sessionId: holder.sessionId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
+      if (holder.sessionId && !holder.keepAlive) {
+        if (ctx.signal.aborted) holder.completedTurn = undefined;
+        const sessionId = holder.sessionId;
+        await this.closeEphemeralSession(holder, sessionId).catch(error => this.warnEphemeralCloseFailure(sessionId, error));
       }
       if (holder.worktreeSessionId && !holder.sessionId) {
         await this.runtime.releaseWorktree(holder.worktreeSessionId).catch((err) => {
@@ -2803,6 +2837,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const waiter = this.createTurnCompletionWaiter(session, {
       onProgress: ctx.onProgress, onQueueWaitStart: ctx.onQueueWaitStart, endQueueWait: ctx.endQueueWait, origin,
       onTurnSettled: () => holder.releaseUnattendedTurn?.(),
+      onCompletedTurn: (session, generation) => { holder.completedTurn = { session, generation }; },
     });
     const turnFinished = waiter.turnFinished;
 
@@ -3786,6 +3821,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             requireTurnOrigin: true,
             skipStoppedDispatch: schedule.source !== 'bot',
             onTurnSettled: () => holder.releaseUnattendedTurn?.(),
+            onCompletedTurn: (session, generation) => { holder.completedTurn = { session, generation }; },
           });
         }
         if (acceptingReplacement) return;
@@ -4831,6 +4867,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             );
             return;
           }
+          const generation = ev.sessionTurnGeneration ?? owner.getTurnGeneration?.();
+          if (generation !== undefined) options.onCompletedTurn(owner, generation);
           silentCompletion = isSilencedTurnEvent(sessionId, ev);
           if (isSilentStopDone) {
             this.deps.logger.info?.(
@@ -5186,6 +5224,7 @@ interface EphemeralSessionHolder {
   preRunHookResult?: ScheduleRun['preRunHookResult'];
   sessionId?: string;
   headlessGhostSetupTurn?: HeadlessGhostSetupTurnGuard;
+  completedTurn?: { session: Session; generation: number };
   closeOnAbort?: boolean;
   worktreeSessionId?: string;
   keepAlive?: boolean;
