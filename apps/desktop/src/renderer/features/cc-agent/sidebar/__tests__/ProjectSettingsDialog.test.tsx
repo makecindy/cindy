@@ -612,6 +612,7 @@ describe('ProjectSettingsDialog', () => {
       <ProjectSettingsDialog
         project={makeProject({ workingDir: '/home/ubuntu/source/smg', displayName: '' })}
         create
+        navigate={vi.fn()}
         initialProjectGrantScope="prefilled-grant-scope"
         onClose={onClose}
       />,
@@ -641,6 +642,7 @@ describe('ProjectSettingsDialog', () => {
           displayName: '',
         })}
         create
+        navigate={vi.fn()}
         initialProjectGrantScope="local-picker-scope"
         onClose={localOnClose}
         onCreated={localOnCreated}
@@ -671,6 +673,7 @@ describe('ProjectSettingsDialog', () => {
       <ProjectSettingsDialog
         project={makeProject({ workingDir: '/home/ubuntu/source/smg', displayName: '' })}
         create
+        navigate={vi.fn()}
         onClose={onClose}
       />,
     );
@@ -700,6 +703,7 @@ describe('ProjectSettingsDialog', () => {
       <ProjectSettingsDialog
         project={makeProject({ workingDir: '/home/ubuntu/source/smg', displayName: '' })}
         create
+        navigate={vi.fn()}
         onClose={discardOnClose}
       />,
     );
@@ -717,6 +721,7 @@ describe('ProjectSettingsDialog', () => {
       <ProjectSettingsDialog
         project={makeProject({ workingDir: '/home/ubuntu/source/smg', displayName: '' })}
         create
+        navigate={vi.fn()}
         onClose={saveOnClose}
       />,
     );
@@ -743,6 +748,7 @@ describe('ProjectSettingsDialog', () => {
       <ProjectSettingsDialog
         project={makeProject({ workingDir: '/home/ubuntu/source/plain-folder', displayName: '' })}
         create
+        navigate={vi.fn()}
         onClose={plainOnClose}
       />,
     );

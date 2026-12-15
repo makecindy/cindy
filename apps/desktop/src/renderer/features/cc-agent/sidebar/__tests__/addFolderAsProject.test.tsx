@@ -245,6 +245,7 @@ describe('Add folder as project (#14756)', () => {
     const view = render(
       <ProjectSettingsDialog
         create
+        navigate={vi.fn()}
         initialProjectGrantScope={prepared!.projectGrantScope}
         project={{
           ...project,
@@ -325,6 +326,7 @@ describe('Add folder as project (#14756)', () => {
     const view = render(
       <ProjectSettingsDialog
         create
+        navigate={vi.fn()}
         project={{
           ...remoteProject,
           displayName: '',
@@ -357,6 +359,7 @@ describe('Add folder as project (#14756)', () => {
     const view = render(
       <ProjectSettingsDialog
         create
+        navigate={vi.fn()}
         project={makeProject({
           projectKey: 'local:',
           workingDir: '',
