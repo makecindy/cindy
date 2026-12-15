@@ -4,7 +4,7 @@ import { createBailianPersonalAccountUsage, hasBailianPersonalUsageRoute, withBa
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 
-import { createHmac, randomUUID, scryptSync } from 'node:crypto';
+import { createHash, createHmac, randomUUID, scryptSync } from 'node:crypto';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
@@ -402,26 +402,29 @@ function internUsageIdentity(identities: Map<string, string>, value: string): st
   return id;
 }
 
+const credentialFingerprints = new Map<string, string>();
+
 function syncCacheOwner(ownerStamp: ReturnType<OwnerStampReader>): void {
   const key = `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}`;
   if (key !== cacheOwnerStampKey) {
     cacheOwnerStampKey = key;
     cache.clear();
+    credentialFingerprints.clear();
   }
 }
 
-const credentialFingerprints = new Map<string, string>();
 const CREDENTIAL_FINGERPRINT_SALT = 'cindy.provider-usage.persisted-key.v1';
 
 function credentialFingerprint(key: string): string {
-  const cached = credentialFingerprints.get(key);
+  const memoKey = createHash('sha256').update(key).digest('hex');
+  const cached = credentialFingerprints.get(memoKey);
   if (cached !== undefined) {
-    credentialFingerprints.delete(key);
-    credentialFingerprints.set(key, cached);
+    credentialFingerprints.delete(memoKey);
+    credentialFingerprints.set(memoKey, cached);
     return cached;
   }
   const fingerprint = scryptSync(key, CREDENTIAL_FINGERPRINT_SALT, 16, { N: 1024, r: 8, p: 1 }).toString('hex');
-  credentialFingerprints.set(key, fingerprint);
+  credentialFingerprints.set(memoKey, fingerprint);
   if (credentialFingerprints.size > MAX_CACHE_ENTRIES) {
     const oldest = credentialFingerprints.keys().next().value;
     if (oldest !== undefined) credentialFingerprints.delete(oldest);
@@ -447,12 +450,24 @@ function extractSnapshotResetTimes(snapshot: ProviderAccountUsageSnapshot, now: 
   return raw.filter((time): time is number => time != null && Number.isFinite(time) && time > 0);
 }
 
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 function isPersistedProviderUsageSnapshot(
   value: unknown,
   expectedKind: ProviderAccountUsageSnapshot['kind'],
 ): value is ProviderAccountUsageSnapshot {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value)
-    && (value as { kind?: unknown }).kind === expectedKind);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const snapshot = value as { kind?: unknown; windows?: unknown; buckets?: unknown };
+  if (snapshot.kind !== expectedKind) return false;
+  if (expectedKind === 'kimi-coding-quota' || expectedKind === 'opencode-go-quota' || expectedKind === 'command-code-quota') {
+    return Array.isArray(snapshot.windows) && snapshot.windows.every(isObjectRecord);
+  }
+  if (expectedKind === 'stepfun-plan-quota') {
+    return Array.isArray(snapshot.buckets) && snapshot.buckets.every(isObjectRecord);
+  }
+  return true;
 }
 
 function setCacheRecord(cacheKey: string, record: CacheRecord): void {
@@ -1176,6 +1191,7 @@ async function readResolvedAccountUsage(
 export function resetProviderAccountUsageForTest(): void {
   cache.clear();
   cacheOwnerStampKey = '';
+  credentialFingerprints.clear();
   usageIdentities.clear();
   codingBindingIdentities.clear();
   providerActivitySeq.clear();

@@ -984,7 +984,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       if (!snapshot.stale) {
         rosterDeniedRef.current = false;
         if (rosterRequestGenerationRef.current === generation) apply?.(rawDevices);
-        if (isMobileAuthOwnerCurrent(authOwner) && getSelfHostedRelayRouteGeneration() === route) {
+        if (snapshot.value.partial !== true && isMobileAuthOwnerCurrent(authOwner) && getSelfHostedRelayRouteGeneration() === route) {
           putCachedDeviceDirectory(authOwner, route, rawDevices);
         }
       }

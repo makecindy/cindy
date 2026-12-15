@@ -249,23 +249,21 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
         if (!isCurrent() || epoch !== readEpoch.current) return;
         setLoadError(null);
         if (page.supported && Array.isArray(page.entries)) {
-          let nextEntries: SubagentTranscriptEntry[] = entriesRef.current;
-          setEntries(current => {
-            if (detail.provider === 'acp' || detail.provider === 'codex') {
-              const byId = new Map((cursor ? current : []).map(entry => [entry.id, entry]));
-              for (const entry of page.entries) byId.set(entry.id, entry);
-              nextEntries = Array.from(byId.values()).sort((a, b) => a.sequence - b.sequence);
-              return nextEntries;
-            }
-            if (!cursor) {
-              nextEntries = page.entries;
-              return nextEntries;
-            }
+          const current = entriesRef.current;
+          let nextEntries: SubagentTranscriptEntry[];
+          if (detail.provider === 'acp' || detail.provider === 'codex') {
+            const byId = new Map((cursor ? current : []).map(entry => [entry.id, entry]));
+            for (const entry of page.entries) byId.set(entry.id, entry);
+            nextEntries = Array.from(byId.values()).sort((a, b) => a.sequence - b.sequence);
+          } else if (!cursor) {
+            nextEntries = page.entries;
+          } else {
             const seen = new Set(current.map(entry => entry.id));
             const added = page.entries.filter(entry => !seen.has(entry.id));
             nextEntries = added.length ? [...current, ...added] : current;
-            return nextEntries;
-          });
+          }
+          entriesRef.current = nextEntries;
+          setEntries(nextEntries);
           const nextHasMore = Boolean(page.nextCursor);
           setHasMore(nextHasMore);
           const nextPosition: SubagentPosition = {

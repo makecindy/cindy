@@ -51,8 +51,12 @@ export function createPluginHarnessUsageReader() {
             const raw = await request();
             if (scope.get(engine) !== read) return null;
             const parsed = parseGhostHarnessUsage(raw) ?? null;
+            if (!parsed) {
+              read.freshUntil = Date.now() + PLUGIN_USAGE_ERROR_RETRY_MS;
+              return read.value;
+            }
             read.value = parsed;
-            read.freshUntil = Date.now() + (parsed ? PLUGIN_USAGE_READ_INTERVAL_MS : PLUGIN_USAGE_ERROR_RETRY_MS);
+            read.freshUntil = Date.now() + PLUGIN_USAGE_READ_INTERVAL_MS;
             return parsed;
           })
           .catch(() => {

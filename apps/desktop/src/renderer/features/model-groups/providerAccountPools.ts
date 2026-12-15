@@ -110,8 +110,7 @@ export function accountResetSoon(
 type AccountPoolSource = { api: Window['electronAPI']['subscriptionAccounts'] };
 
 const emptyAccountPools: ReadonlyMap<string, SubscriptionPoolView> = new Map();
-const localAccountPoolsCache = createOwnerScopedLruCache<string, SubscriptionPoolView>(128);
-const sourcedAccountPoolsCache = new WeakMap<AccountPoolSource, Map<string, SubscriptionPoolView>>();
+const accountPoolsCache = createOwnerScopedLruCache<string, SubscriptionPoolView>(128);
 
 function readCachedAccountPools(
   ids: readonly string[],
@@ -119,18 +118,9 @@ function readCachedAccountPools(
 ): ReadonlyMap<string, SubscriptionPoolView> {
   if (ids.length === 0) return emptyAccountPools;
   const out = new Map<string, SubscriptionPoolView>();
-  if (source) {
-    const scoped = sourcedAccountPoolsCache.get(source);
-    if (!scoped) return emptyAccountPools;
-    for (const id of ids) {
-      const value = scoped.get(id);
-      if (value) out.set(id, value);
-    }
-    return out.size > 0 ? out : emptyAccountPools;
-  }
   const owner = getDataOwnerGeneration();
   for (const id of ids) {
-    const value = localAccountPoolsCache.get(id, owner);
+    const value = accountPoolsCache.get(id, owner, source);
     if (value) out.set(id, value);
   }
   return out.size > 0 ? out : emptyAccountPools;
@@ -142,18 +132,8 @@ function writeCachedAccountPool(
   source: AccountPoolSource | undefined,
   owner: ReturnType<typeof getDataOwnerGeneration>,
 ): void {
-  if (source) {
-    let scoped = sourcedAccountPoolsCache.get(source);
-    if (!scoped) {
-      scoped = new Map<string, SubscriptionPoolView>();
-      sourcedAccountPoolsCache.set(source, scoped);
-    }
-    if (value) scoped.set(providerId, value);
-    else scoped.delete(providerId);
-    return;
-  }
-  if (value) localAccountPoolsCache.set(providerId, value, owner);
-  else localAccountPoolsCache.delete(providerId, owner);
+  if (value) accountPoolsCache.set(providerId, value, owner, undefined, source);
+  else accountPoolsCache.delete(providerId, owner, source);
 }
 
 export function useProviderAccountPools(
@@ -247,7 +227,7 @@ function rememberSharedRead<T>(reads: Map<string, SharedRead<T>>, key: string, r
 export function resetSharedQuotaReadsForTest(): void {
   sharedRemotePoolReads.clear();
   sharedShareQuotaReads.clear();
-  localAccountPoolsCache.clear();
+  accountPoolsCache.clear();
 }
 
 function hydrateRemotePools(list: readonly RemoteAccountPoolTarget[]): ReadonlyMap<string, SubscriptionPoolView> {

@@ -47,4 +47,14 @@ describe('plugin engine usage reads', () => {
     reader.invalidate(owner, null, ENGINE);
     expect(reader.peek(owner, null, ENGINE)).toBeNull();
   });
+
+  it.each([null, {}, { balances: 'broken' }])('keeps the last good reading when a refresh answers %j', async (empty) => {
+    const reader = createPluginHarnessUsageReader();
+    const owner = {};
+    expect(await reader.read(owner, null, ENGINE, async () => usage).result).toEqual(usage);
+
+    const refreshed = reader.read(owner, null, ENGINE, async () => empty, { force: true });
+    expect(await refreshed.result).toEqual(usage);
+    expect(reader.peek(owner, null, ENGINE)).toEqual(usage);
+  });
 });
