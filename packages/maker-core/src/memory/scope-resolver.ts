@@ -310,6 +310,23 @@ export function localMemoryPathIdentity(value: string): string {
   return process.platform === 'win32' && path.isAbsolute(value) ? normalizeLocalMemoryPath(value).toLowerCase() : value;
 }
 
+export function findMemoryScopeMatch<T extends { scopeKey: string }>(
+  scopes: readonly T[],
+  scopeKey: string | null | undefined,
+): T | null {
+  if (!scopeKey) return null;
+  const exact = scopes.find((scope) => scope.scopeKey === scopeKey);
+  if (exact) return exact;
+  const identity = localMemoryPathIdentity(scopeKey);
+  let match: T | null = null;
+  for (const scope of scopes) {
+    if (localMemoryPathIdentity(scope.scopeKey) !== identity) continue;
+    if (match) return null;
+    match = scope;
+  }
+  return match;
+}
+
 function samePath(a: string, b: string): boolean {
   return localMemoryPathIdentity(a) === localMemoryPathIdentity(b);
 }

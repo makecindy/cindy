@@ -10,6 +10,7 @@ import {
   MakerMemoryManager,
   MemoryError,
   MemoryStorage,
+  resolveMemoryScopeKey,
   type Logger,
   type MakerMemoryStore,
   type SearchHit,
@@ -350,6 +351,51 @@ describe('Cindy memory entries service', () => {
     const unlisted = path.join(os.tmpdir(), 'no-memories-yet');
     expect((await setupEntries({ taskScopeKey: unlisted }).service.scopes(task)).taskScopeKey).toBeNull();
     await expect(setupEntries().service.scopes({ workingDir: 'relative/dir' })).rejects.toThrow('[INVALID_PARAMS]');
+  });
+
+  it('points a Windows task at a stored project scope despite path casing differences', async () => {
+    const project = path.join(dir, 'RepoCase');
+    await fs.mkdir(project);
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    const manager = new MakerMemoryManager({
+      basePath: dir,
+      sqliteFactory: file => new Database(file),
+      agents: {},
+      logger,
+      initialEnabled: true,
+    });
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      const currentTaskPath = project.toLowerCase();
+      const resolved = await resolveMemoryScopeKey(currentTaskPath);
+      const savedStore = await manager.getStore(project);
+      await savedStore.write({
+        type: 'project',
+        name: 'windows-scope',
+        title: 'Windows scope',
+        description: 'Existing project memory',
+        body: 'Existing body',
+      });
+      const scopes = await manager.listScopes();
+      expect(scopes).toContainEqual({ scopeKey: project, kind: 'project', count: 1 });
+      expect(await manager.getStore(currentTaskPath)).toBe(savedStore);
+      const service = createMakerMemoryEntriesService({
+        getManager: () => manager,
+        resolveTaskScopeKey: async workingDir => resolveMemoryScopeKey(workingDir),
+        captureOwner: () => ({ assertCurrent: () => {} }),
+      });
+
+      expect(resolved).toBe(currentTaskPath);
+      const { taskScopeKey } = await service.scopes({ workingDir: currentTaskPath });
+      expect(taskScopeKey).toBe(project);
+      expect(await service.read(taskScopeKey, 'project_windows-scope.md')).toMatchObject({ body: 'Existing body' });
+    } finally {
+      manager.dispose();
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 
   it('reads, edits and deletes a memory of a listed scope even while memory is switched off', async () => {

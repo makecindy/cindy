@@ -122,6 +122,7 @@ export {
 } from './memory/storage.js';
 export {
   resolveMemoryScopeKey,
+  findMemoryScopeMatch,
   __clearMemoryScopeKeyCacheForTests,
   type GitProbe,
   type ResolveMemoryScopeKeyDeps,
