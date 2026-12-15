@@ -210,6 +210,30 @@ function createOrcaDeps(overrides: Partial<OrcaMcpDeps> = {}): OrcaMcpDeps {
 }
 
 describe('dynamic lizi MCP session context', () => {
+  it('shows the remote default and lets the Lead defer single and batch assignments to it', async () => {
+    const deps = createOrcaDeps({
+      getWorkspaceInfo: async () => ({
+        ok: true, workflow: null, ui_capacity: 2, worker_count: 0, workers: [],
+        remote_worker_default: { agent: 'codex', model: 'remote', effort: 'low' },
+      }),
+    });
+    const api = tools(createOrcaMcpServer(deps, {
+      agentKind: 'codex', workingDir: '/repo', sessionId: 'lead-1', vendorOptions: { orcaRole: 'lead' },
+    }));
+    const workspace = parse(await api.get_workspace_info.handler({}) as never);
+    expect(workspace.remote_worker_default).toEqual({ agent: 'codex', model: 'remote', effort: 'low' });
+    const worker = { role: 'developer', label: 'build', execution_device_id: 'other' };
+    await api.create_worker.handler(worker);
+    await api.create_workers.handler({ workers: [
+      { ...worker, label: 'test' }, { ...worker, label: 'review', agent: 'pi', model: 'other', effort: 'high' },
+    ] });
+    expect(vi.mocked(deps.createWorker).mock.calls.map(([request]) => request)).toMatchObject([
+      { executionDeviceId: 'other', label: 'build', agent: undefined, model: undefined, effort: undefined },
+      { executionDeviceId: 'other', label: 'test', agent: undefined, model: undefined, effort: undefined },
+      { executionDeviceId: 'other', label: 'review', agent: 'pi', model: 'other', effort: 'high' },
+    ]);
+  });
+
   it('keeps the 22-tool Orca manifest order stable across server construction', () => {
     const context = {
       agentKind: 'codex' as const,
@@ -2195,5 +2219,36 @@ describe('dynamic lizi MCP session context', () => {
       leadSessionId: 'codex-lead-session',
       workerId: 'worker-1',
     });
+  });
+
+  it('isolates concurrent shared Orca servers on the same deps across distinct sessions', async () => {
+    const deps = createOrcaDeps({
+      getWorkspaceInfo: vi.fn(async ({ leadSessionId }) => ({
+        ok: true,
+        team_id: `team-${leadSessionId}`,
+        status: 'active',
+        worker_count: leadSessionId === 'lead-a' ? 1 : 2,
+        workers: [],
+      })),
+    });
+    const serverA = createOrcaMcpServer(deps, {
+      agentKind: 'claude-code',
+      workingDir: '/repo-a',
+      sessionId: 'lead-a',
+    });
+    const serverB = createOrcaMcpServer(deps, {
+      agentKind: 'codex',
+      workingDir: '/repo-b',
+      sessionId: 'lead-b',
+    });
+
+    const [resA, resB] = await Promise.all([
+      tools(serverA).get_workspace_info.handler({}) as Promise<never>,
+      tools(serverB).get_workspace_info.handler({}) as Promise<never>,
+    ]);
+    expect(parse(resA)).toMatchObject({ ok: true, worker_count: 1 });
+    expect(parse(resB)).toMatchObject({ ok: true, worker_count: 2 });
+    expect(deps.getWorkspaceInfo).toHaveBeenCalledWith({ leadSessionId: 'lead-a' });
+    expect(deps.getWorkspaceInfo).toHaveBeenCalledWith({ leadSessionId: 'lead-b' });
   });
 });

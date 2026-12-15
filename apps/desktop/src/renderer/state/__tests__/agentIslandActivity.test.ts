@@ -1,7 +1,22 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  applyAgentIslandEvent,
+  applyAgentIslandUserPrompt,
+  buildAllSessionActivitySnapshots,
+  createAgentIslandState,
+} from '../../../main/agent-island/state';
+import { toSessionActivity } from '../../../main/agent-island/sessionActivitySnapshot';
+import { SessionActivityRelay } from '../../../main/agent-island/sessionActivityRelay';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
+import {
+  applyRemoteSessionActivity,
+  clearRemoteSessionActivity,
+  getRemoteRunningActivityAtByRow,
+} from '../../features/device-link/remoteSessionActivityStore';
+import { sortSessionsForMainList } from '../../features/cc-agent/lib/mainListModel';
+import { buildRunningActivityAtByRow } from '../../features/cc-agent/lib/sidebarPriorityContext';
 
 type ActivityListener = (list: AgentIslandSessionActivity[]) => void;
 
@@ -108,6 +123,45 @@ describe('isSessionCompletionHeldByAgentIsland', () => {
     expect(result.current).toEqual([]);
   });
 
+  it('rerenders a scoped activity consumer only when its own sessions change', async () => {
+    const { renderHook, act } = await import('@testing-library/react');
+    const store = await import('../agentIslandActivity');
+    let renders = 0;
+    const { result, rerender } = renderHook(
+      (ids: readonly string[]) => {
+        renders++;
+        return store.useAgentIslandActivitiesFor(ids);
+      },
+      { initialProps: ['mine', 'lane'] as readonly string[] },
+    );
+    const empty = result.current;
+    expect(empty.size).toBe(0);
+
+    act(() => pushActivity?.([activity('other', 'running')]));
+    act(() => pushActivity?.([{ ...activity('other', 'running'), compactDetail: 'next step' }]));
+    expect(renders).toBe(1);
+    expect(result.current).toBe(empty);
+
+    act(() => pushActivity?.([activity('other', 'running'), activity('mine', 'running')]));
+    expect(renders).toBe(2);
+    const running = result.current;
+    expect([...running.keys()]).toEqual(['mine']);
+
+    act(() => pushActivity?.([{ ...activity('other', 'running'), compactDetail: 'later' }, activity('mine', 'running')]));
+    expect(renders).toBe(2);
+    expect(result.current).toBe(running);
+
+    rerender(['mine', 'lane']);
+    expect(result.current).toBe(running);
+
+    act(() => pushActivity?.([activity('mine', 'running'), activity('lane', 'needs-interaction')]));
+    expect([...result.current.keys()].sort()).toEqual(['lane', 'mine']);
+    expect(result.current.get('mine')).toBe(running.get('mine'));
+
+    rerender(['lane']);
+    expect([...result.current.keys()]).toEqual(['lane']);
+  });
+
   it('keeps actionable waiting/error activity map stable across running updates and updates on waiting/error transitions', async () => {
     const { renderHook, act } = await import('@testing-library/react');
     const store = await import('../agentIslandActivity');
@@ -150,5 +204,132 @@ describe('isSessionCompletionHeldByAgentIsland', () => {
       ]);
     });
     expect(result.current.size).toBe(0);
+  });
+
+  it('tracks throttled running lastActivityAtMs for running sessions and clears on terminal or stalled transitions', async () => {
+    const { renderHook, act } = await import('@testing-library/react');
+    const store = await import('../agentIslandActivity');
+    const enabled = renderHook(() => store.useLocalRunningActivityAtMap(true));
+    const disabled = renderHook(() => store.useLocalRunningActivityAtMap(false));
+
+    expect(enabled.result.current.size).toBe(0);
+    expect(disabled.result.current.size).toBe(0);
+
+    act(() => {
+      pushActivity?.([
+        { sessionId: 'run-1', phase: 'running', attention: false, lastActivityAtMs: 10_000 } as AgentIslandSessionActivity,
+        { sessionId: 'done-1', phase: 'completed', attention: true, lastActivityAtMs: 20_000 } as AgentIslandSessionActivity,
+      ]);
+    });
+    const first = enabled.result.current;
+    expect(first.get('run-1')).toBe(10_000);
+    expect(first.has('done-1')).toBe(false);
+    expect(disabled.result.current.size).toBe(0);
+
+    act(() => {
+      pushActivity?.([
+        { sessionId: 'run-1', phase: 'running', attention: false, lastActivityAtMs: 10_400, compactDetail: 'tick' } as AgentIslandSessionActivity,
+      ]);
+    });
+    expect(enabled.result.current).toBe(first);
+    expect(enabled.result.current.get('run-1')).toBe(10_000);
+
+    act(() => {
+      pushActivity?.([
+        { sessionId: 'run-1', phase: 'running', attention: false, lastActivityAtMs: 11_200, compactDetail: 'step 2' } as AgentIslandSessionActivity,
+      ]);
+    });
+    expect(enabled.result.current.get('run-1')).toBe(11_200);
+
+    act(() => {
+      pushActivity?.([
+        { sessionId: 'run-1', phase: 'needs-interaction', attention: true, lastActivityAtMs: 12_000 } as AgentIslandSessionActivity,
+      ]);
+    });
+    expect(enabled.result.current.size).toBe(0);
+  });
+
+  it('propagates contentful thinking progress from main producer through local and remote pipelines into recency sort', async () => {
+    const store = await import('../agentIslandActivity');
+
+    store.ensureAgentIslandActivitySubscribed();
+    clearRemoteSessionActivity();
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'think-run', agentKind: 'pi' as const };
+    const startMs = Date.parse('2026-12-01T00:00:00.000Z');
+    const idleMs = Date.parse('2026-12-02T00:00:00.000Z');
+    const reasoningMs = Date.parse('2026-12-03T00:00:00.000Z');
+    const relay = new SessionActivityRelay(
+      (payload) => applyRemoteSessionActivity('dev-1', payload),
+      { minIntervalMs: 0, now: () => reasoningMs },
+    );
+
+    try {
+      applyAgentIslandUserPrompt(state, meta, 'Reason deeply', startMs);
+      const initialActivities = buildAllSessionActivitySnapshots(state).map(toSessionActivity);
+      pushActivity?.(initialActivities);
+      relay.publish(initialActivities);
+
+      expect(
+        applyAgentIslandEvent(
+          state,
+          meta,
+          { type: 'thinking', data: { stage: 'delta', text: 'evaluating tradeoffs' } },
+          reasoningMs,
+        ),
+      ).toBe(true);
+      const updatedActivities = buildAllSessionActivitySnapshots(state).map(toSessionActivity);
+      pushActivity?.(updatedActivities);
+      relay.publish(updatedActivities);
+
+      const runningActivityAtByRow = buildRunningActivityAtByRow(
+        store.getLocalRunningActivityAtMap(),
+        getRemoteRunningActivityAtByRow(),
+      );
+      expect(runningActivityAtByRow?.get(':think-run')).toBe(reasoningMs);
+      expect(runningActivityAtByRow?.get('dev-1:think-run')).toBe(reasoningMs);
+
+      const localReasoning = {
+        id: 'think-run',
+        updatedAt: new Date(startMs).toISOString(),
+        userSendAt: new Date(startMs).toISOString(),
+      } as Parameters<typeof sortSessionsForMainList>[0][number];
+      const localIdle = {
+        id: 'newer-idle',
+        updatedAt: new Date(idleMs).toISOString(),
+        userSendAt: new Date(idleMs).toISOString(),
+      } as Parameters<typeof sortSessionsForMainList>[0][number];
+      expect(
+        sortSessionsForMainList([localIdle, localReasoning], 'recency', {
+          runningSessionIds: new Set(['think-run']),
+          attentionSessionIds: new Set(),
+          runningActivityAtByRow,
+        }).map((s) => s.id),
+      ).toEqual(['think-run', 'newer-idle']);
+
+      const remoteReasoning = {
+        id: 'think-run',
+        deviceLinkDeviceId: 'dev-1',
+        updatedAt: new Date(startMs).toISOString(),
+        userSendAt: new Date(startMs).toISOString(),
+      } as Parameters<typeof sortSessionsForMainList>[0][number];
+      const remoteIdle = {
+        id: 'remote-idle',
+        deviceLinkDeviceId: 'dev-1',
+        updatedAt: new Date(idleMs).toISOString(),
+        userSendAt: new Date(idleMs).toISOString(),
+      } as Parameters<typeof sortSessionsForMainList>[0][number];
+      expect(
+        sortSessionsForMainList([remoteIdle, remoteReasoning], 'recency', {
+          runningSessionIds: new Set(),
+          remoteRunningRows: new Set(['dev-1:think-run']),
+          attentionSessionIds: new Set(),
+          runningActivityAtByRow,
+        }).map((s) => s.id),
+      ).toEqual(['think-run', 'remote-idle']);
+    } finally {
+      relay.dispose();
+      clearRemoteSessionActivity();
+    }
   });
 });

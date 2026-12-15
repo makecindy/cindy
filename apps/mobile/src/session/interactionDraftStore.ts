@@ -1,3 +1,4 @@
+import type { AudienceDraft } from '@cindy/plugin-protocol/audience-draft';
 import type { AskQuestion } from '@cindy/maker-shared/interaction';
 
 export interface AskUserDraft {
@@ -15,6 +16,27 @@ export interface PlanReviewDraft {
   feedback: string;
   feedbackOpen: boolean;
   planText: string;
+}
+
+const publishDrafts = new Map<string, { sessionId: string; draft: AudienceDraft }>();
+
+export function readPluginPublishDraft(sessionId: string, requestId: string): AudienceDraft | undefined {
+  const entry = publishDrafts.get(requestId);
+  return entry?.sessionId === sessionId ? entry.draft : undefined;
+}
+
+export function savePluginPublishDraft(sessionId: string, requestId: string, draft: AudienceDraft): void {
+  publishDrafts.set(requestId, { sessionId, draft });
+}
+
+export function clearPluginPublishDraft(requestId: string): void {
+  publishDrafts.delete(requestId);
+}
+
+export function prunePluginPublishDrafts(sessionId: string, presentIds?: ReadonlySet<string>): void {
+  for (const [id, entry] of publishDrafts) {
+    if (entry.sessionId === sessionId && !presentIds?.has(id)) publishDrafts.delete(id);
+  }
 }
 
 const askUserDrafts = new Map<string, AskUserDraft>();
@@ -86,6 +108,7 @@ export function clearAllInteractionDrafts(): void {
   askUserDrafts.clear();
   planReviewDrafts.clear();
   issueConfirmDrafts.clear();
+  publishDrafts.clear();
 }
 
 function cloneDraft(draft: AskUserDraft): AskUserDraft {

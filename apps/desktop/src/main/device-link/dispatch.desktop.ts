@@ -9,7 +9,8 @@ import { requestFilePeer, stopFilePeers } from './filePeer';
 import { requestTaskMigration } from '../task-migration/service';
 import { delegatedProviderShareGuestAccess, delegatedProviderShareLeases, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation } from './providerShareDelegatedAccess.js';
 import { app } from 'electron';
-import { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
+import { cancelPendingRemoteDesktopStart, remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
+import { requestAiVirtualDisplay } from '../ai-virtual-display';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
 import { readDeviceLinkSettings } from './settings-store.desktop';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
@@ -106,6 +107,9 @@ export const {
   pushSessionActivityToController,
   pushToTopicSubscribers,
   dropAllControllers,
+  dropControllersBeforeRevocation,
+  getTrackedControllerIds,
+  isControllerLinkBeforeRevocation,
   deactivateController,
   deactivateAllControllers,
   handleControllerOffline,
@@ -161,10 +165,17 @@ export const {
   invalidateProviderShareDelegation,
   app,
   remoteDesktop: {
-    stop: (...args) => remoteDesktop.stop(...args),
-    signalingLost: (...args) => remoteDesktop.signalingLost(...args),
+    stop: (...args) => {
+      cancelPendingRemoteDesktopStart(args[0]);
+      return remoteDesktop.stop(...args);
+    },
+    signalingLost: (...args) => {
+      cancelPendingRemoteDesktopStart(args[0]);
+      return remoteDesktop.signalingLost(...args);
+    },
   },
   requestRemoteDesktop: (...args) => requestRemoteDesktop(...args),
+  requestAiVirtualDisplay: (...args) => requestAiVirtualDisplay(...args),
   remoteCredentialHost: {
     close: (...args) => remoteCredentialHost.close(...args),
     closeAll: (...args) => remoteCredentialHost.closeAll(...args),

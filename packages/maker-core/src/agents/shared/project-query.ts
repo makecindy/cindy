@@ -4,7 +4,7 @@ import type { McpProviderContext } from '../../interfaces/mcp-provider.js';
 import type { InteractionResolver } from '../../types/events.js';
 import type { AgentDeps, StartSessionOptions, TurnPermissionPolicy } from '../base-agent.js';
 
-const githubQueries = new Set([
+export const GITHUB_READ_ONLY_QUERIES: ReadonlySet<string> = new Set([
   'get_pull_request', 'list_pull_requests', 'list_pull_request_files', 'list_pull_request_commits',
   'list_pull_request_reviews', 'list_pull_request_review_comments', 'list_pull_request_review_threads',
   'list_pull_request_requested_reviewers', 'get_issue', 'list_issues', 'list_issue_comments',
@@ -19,6 +19,12 @@ const githubQueries = new Set([
   'list_workflows', 'list_workflow_runs', 'get_workflow_run', 'list_workflow_run_jobs',
   'list_workflow_run_artifacts', 'list_check_runs_for_ref', 'list_notifications',
 ]);
+
+export function isReadOnlyGithubQueryArgs(input: unknown): boolean {
+  return queryArgs(input, githubFields);
+}
+
+const githubQueries = GITHUB_READ_ONLY_QUERIES;
 
 const githubRemoteActions = new Set([
   'add_issue_comment', 'add_issue_labels', 'remove_issue_label', 'update_issue_labels',
@@ -212,13 +218,18 @@ export async function runProjectQuery(input: unknown, options: {
     const provider = deps.mcpProviders?.find(entry => entry.name === serverName);
     if (!provider?.toClaudeSdkConfig || (provider.capability && provider.capability.source !== 'builtin')
       || (!business && !permitsProjectQuery(fullName, toolParams, new Set([provider.name])))) return;
-    const current = () => !query.requested && isCurrent() && deps.mcpProviders?.includes(provider) === true
+    let fullAccessCurrent: (() => boolean) | undefined;
+    const active = () => isCurrent() && (!fullAccessCurrent || fullAccessCurrent());
+    const current = () => !query.requested && active() && deps.mcpProviders?.includes(provider) === true
       && provider.isEnabled?.(scope) !== false;
     const scope: McpProviderContext = { ...context, mcpCallerKind: 'root', mcpCallerAttested: true,
-      getSessionContext: () => isCurrent() ? scope : undefined };
+      getSessionContext: () => active() ? scope : undefined };
     if (!current()) return;
     const classification = deps.getMcpToolApprovalPolicy?.(call);
-    if (classification !== 'auto-approve' || policy?.forceConfirmToolCall(fullName, toolParams)) {
+    if (classification === 'prompt' && !policy && context.sessionInstanceId) {
+      fullAccessCurrent = query.snapshot?.captureFullAccess?.(context.sessionId, context.sessionInstanceId);
+    }
+    if ((classification !== 'auto-approve' && !fullAccessCurrent) || policy?.forceConfirmToolCall(fullName, toolParams)) {
       if (!resolve) return;
       const decision = await resolve({ kind: 'permission', requestId: 'im-query-' + randomUUID(),
         toolName: fullName, input: structuredClone(toolParams) });

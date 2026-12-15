@@ -20,8 +20,10 @@ describe('project query promotion', () => {
   });
   afterEach(() => sqlite.close());
 
-  const promote = (check: () => void | Promise<void> = () => {}) =>
+  const promote = (check: () => void = () => {}) =>
     bindHookWorktree('a', '/scratch', '/project', '/checkout', check);
+  const promoteAsync = (authorize: () => Promise<void>) =>
+    bindHookWorktree('a', '/scratch', '/project', '/checkout', () => {}, { authorize });
   const read = () => sqlite.prepare('SELECT * FROM sessions').get();
 
   it('moves both path fields exactly once, keeping the project and dropping the prior runtime id', async () => {
@@ -40,14 +42,14 @@ describe('project query promotion', () => {
 
   it('does not touch the row when the dispatch scope expired', async () => {
     await expect(promote(() => { throw new Error('cancelled'); })).rejects.toThrow('cancelled');
-    await expect(promote(async () => { throw new Error('expired'); })).rejects.toThrow('expired');
+    await expect(promoteAsync(async () => { throw new Error('expired'); })).rejects.toThrow('expired');
     expect(read()).toMatchObject({ working_dir: '/scratch', sdk_session_id: 'old' });
   });
 
   it('refuses a replacement snapshot queued by the final authorization check', async () => {
     const previous = read();
     const replacement = { client: { drizzle: drizzle(sqlite) } };
-    await expect(promote(async () => {
+    await expect(promoteAsync(async () => {
       queueMicrotask(() => { snapshot = replacement; });
     })).rejects.toThrow('Project account changed');
     expect(snapshot).toBe(replacement);

@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DbClient } from '../../localDb/client/DbClient.js';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import { rawGet } from '../../localDb/worker/opHandlers/rawGet.js';
 import { run } from '../../localDb/worker/opHandlers/run.js';
@@ -7,9 +8,9 @@ import { promoteProjectQuery } from '../promoteProjectQuery.js';
 import { registerPersistedInboxBinding } from '../inboxBinding.js';
 
 let sqlite: Database.Database;
-let owner: { client: { drizzle: ReturnType<typeof createDrizzleProxy> } } | undefined;
-const afterRead = vi.fn();
-const beforeWrite = vi.fn();
+let owner: { client: Pick<DbClient, 'drizzle' | 'drizzleWithPreSend'> } | undefined;
+let afterRead: (() => void) | undefined;
+let beforeWrite: (() => void) | undefined;
 const prepare = vi.hoisted(() => vi.fn());
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => owner }));
 vi.mock('../../localDb/agentHandoffHistory.js', () => ({ listMessagesForAgentHandoff: async () => [{ text: 'previous' }] }));
@@ -27,7 +28,7 @@ function fixture(warm = true, workDir = from) {
   const activated = vi.fn();
   const beforeDiscard = vi.fn();
   const removed = vi.fn();
-  const discard = vi.fn(async (directory: string, canRemove: () => Promise<boolean>) => {
+  const discard = vi.fn(async (directory: string, { canRemove }: { canRemove(): Promise<boolean> }) => {
     beforeDiscard();
     if (await canRemove()) removed(directory);
   });
@@ -43,23 +44,22 @@ function fixture(warm = true, workDir = from) {
 describe('regular task input after an IM project query', () => {
   beforeEach(() => {
     sqlite = new Database(':memory:');
-    afterRead.mockReset();
-    beforeWrite.mockReset();
+    afterRead = beforeWrite = undefined;
     const proxy = (preSend?: () => void) => createDrizzleProxy({
-      async send<T>(op: string, args: unknown) {
-        if (op === 'run') {
-          beforeWrite();
-          preSend?.();
-          return run(sqlite, args) as T;
+      async send<R>(op: string, args?: unknown) {
+        if (op === 'rawGet') {
+          const row = rawGet(sqlite, args);
+          await Promise.resolve();
+          afterRead?.();
+          return row as R;
         }
-        if (op !== 'rawGet') throw new Error(`Unexpected operation: ${op}`);
-        const row = rawGet(sqlite, args);
-        afterRead();
-        return row as T;
+        if (op !== 'run') throw new Error(op);
+        beforeWrite?.();
+        preSend?.();
+        return run(sqlite, args) as R;
       },
     });
-    const client = { drizzle: proxy(), drizzleWithPreSend: proxy };
-    owner = { client };
+    owner = { client: { drizzle: proxy(), drizzleWithPreSend: proxy } };
     sqlite.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, working_dir TEXT, project_dir TEXT,
       remote_host_id TEXT, worktree_path TEXT, sdk_session_id TEXT, updated_at INTEGER, status TEXT,
       source TEXT, workspace_kind TEXT, orca_role TEXT, orca_remote_lead TEXT, im_channel TEXT, im_bot_context_id TEXT,
@@ -82,6 +82,92 @@ describe('regular task input after an IM project query', () => {
     expect(read()).toMatchObject({ working_dir: to, project_dir: '/project', worktree_path: to, sdk_session_id: null });
     await expect(h.run()).resolves.toBe(to);
     expect(prepare).toHaveBeenCalledOnce();
+    expect(h.pending.set).toHaveBeenCalledOnce();
+    expect(h.activated).toHaveBeenCalledOnce();
+  });
+
+  it('does not infer a missing project from a live scratch directory', async () => {
+    sqlite.exec('UPDATE sessions SET project_dir = NULL');
+    const h = fixture();
+    await expect(h.run()).rejects.toThrow('binding changed');
+    expect(h.close).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'cancel'])('rechecks %s after a cold lookup before returning a stale path', async reason => {
+    sqlite.prepare('UPDATE sessions SET working_dir = ?, worktree_path = ?').run(to, to);
+    const h = fixture(false);
+    afterRead = () => {
+      if (reason === 'owner') owner = undefined;
+      else h.controller.abort(new Error('cancel'));
+    };
+    await expect(h.run()).rejects.toThrow(reason === 'owner' ? 'account changed' : 'cancel');
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it.each(['revoke', 'project', 'remote'])('does not reuse a stale checkout after %s', async reason => {
+    sqlite.prepare("UPDATE sessions SET working_dir = ?, worktree_path = ?, feishu_bot_app_id = 'app', feishu_open_id = 'user'")
+      .run(to, to);
+    if (reason === 'revoke') allowed = false;
+    if (reason === 'project') sqlite.exec("UPDATE sessions SET project_dir = '/other'");
+    if (reason === 'remote') sqlite.exec("UPDATE sessions SET remote_host_id = 'elsewhere'");
+    await expect(fixture(false).run()).rejects.toThrow('authorization changed');
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('refuses a connection change during checkout', async () => {
+    prepare.mockImplementationOnce(async () => {
+      sqlite.exec("UPDATE sessions SET feishu_bot_app_id = 'another'");
+      return { ok: true, sessionId: 'a', meta: { path: to } };
+    });
+    const h = fixture();
+    await expect(h.run()).rejects.toThrow('authorization changed');
+    expect(h.activated).not.toHaveBeenCalled();
+    expect(h.removed).toHaveBeenCalledWith(to);
+  });
+
+  it.each(['working_dir', 'worktree_path'])('preserves a checkout claimed via %s at bind time', async column => {
+    const h = fixture();
+    beforeWrite = () => sqlite.prepare('UPDATE sessions SET ' + column + ' = ?').run(to);
+    await expect(h.run()).rejects.toThrow('workspace changed');
+    expect(h.discard).toHaveBeenCalledOnce();
+    expect(h.removed).not.toHaveBeenCalled();
+    expect(h.activated).not.toHaveBeenCalled();
+  });
+
+  it('preserves a checkout if the account changes during the cleanup lookup', async () => {
+    const h = fixture();
+    beforeWrite = () => {
+      sqlite.exec("UPDATE sessions SET status = 'archived'");
+      afterRead = () => { owner = undefined; };
+    };
+    await expect(h.run()).rejects.toThrow('workspace changed');
+    expect(h.discard).toHaveBeenCalledOnce();
+    expect(h.removed).not.toHaveBeenCalled();
+  });
+
+  it.each(['revoke', 'owner', 'cancel', 'reopen'])('checks for %s when the queued write is dispatched', async reason => {
+    const h = fixture();
+    beforeWrite = vi.fn(() => {
+      if (reason === 'revoke') allowed = false;
+      if (reason === 'owner') owner = undefined;
+      if (reason === 'cancel') h.controller.abort();
+      if (reason === 'reopen' && owner) owner = { ...owner };
+    });
+    await expect(h.run()).rejects.toThrow();
+    expect(beforeWrite).toHaveBeenCalledOnce();
+    expect(h.activated).not.toHaveBeenCalled();
+    expect(h.pending.set).not.toHaveBeenCalled();
+    expect(h.removed).toHaveBeenCalledTimes(reason === 'owner' || reason === 'reopen' ? 0 : 1);
+    expect(read()).toMatchObject({ working_dir: from, worktree_path: null, sdk_session_id: 'old' });
+  });
+
+  it('compares the original IM route in the conditional write', async () => {
+    const h = fixture();
+    beforeWrite = () => sqlite.exec("UPDATE sessions SET im_bot_context_id = 'other'");
+    await expect(h.run()).rejects.toThrow('workspace changed');
+    expect(h.activated).not.toHaveBeenCalled();
+    expect(read()).toMatchObject({ working_dir: from, worktree_path: null });
   });
 
   it('does not intercept queries already running in a managed project workspace', async () => {
@@ -150,27 +236,6 @@ describe('regular task input after an IM project query', () => {
     expect(prepare).not.toHaveBeenCalled();
   });
 
-  it('rejects a stale lookup even when the row already points to a checkout', async () => {
-    sqlite.prepare('UPDATE sessions SET working_dir = ?, worktree_path = ?').run(to, to);
-    afterRead.mockImplementationOnce(() => { owner = undefined; });
-    await expect(fixture(false).run()).rejects.toThrow('Project account changed');
-    expect(prepare).not.toHaveBeenCalled();
-  });
-
-  it.each(['cancel', 'revoke', 'reopen'])('checks for %s before the worker receives the write', async reason => {
-    const h = fixture();
-    beforeWrite.mockImplementationOnce(() => {
-      if (reason === 'cancel') h.controller.abort();
-      if (reason === 'revoke') allowed = false;
-      if (reason === 'reopen' && owner) owner = { ...owner };
-    });
-    await expect(h.run()).rejects.toThrow();
-    expect(beforeWrite).toHaveBeenCalledOnce();
-    expect(h.activated).not.toHaveBeenCalled();
-    expect(h.removed).toHaveBeenCalledTimes(reason === 'reopen' ? 0 : 1);
-    expect(read()).toMatchObject({ working_dir: from, worktree_path: null, sdk_session_id: 'old' });
-  });
-
   it.each(['claimed', 'reopened'])('preserves the checkout when %s during cleanup', async reason => {
     const h = fixture();
     prepare.mockImplementationOnce(async () => {
@@ -179,7 +244,7 @@ describe('regular task input after an IM project query', () => {
     });
     h.beforeDiscard.mockImplementationOnce(() => {
       if (reason === 'claimed') sqlite.prepare('UPDATE sessions SET working_dir = ?, worktree_path = ?').run(to, to);
-      else afterRead.mockImplementationOnce(() => { owner = undefined; });
+      else afterRead = () => { owner = undefined; };
     });
     await expect(h.run()).rejects.toThrow('Project authorization changed');
     expect(h.discard).toHaveBeenCalledOnce();
