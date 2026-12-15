@@ -15,6 +15,9 @@ import { runDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../../
 import { createDbClientForHandle } from '../../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../../../desktop/src/main/localDb/client/current.js';
 import { openOwnerDatabase } from '../../../../../desktop/src/main/localDb/startupCore.js';
+import { AppConnection } from '../../../../../desktop/src/main/mcp-apps/connection.js';
+import { MCP_APPS_INVOKE, type McpAppDocument } from '../../../../../desktop/src/shared/mcpApps.js';
+import { MCP_APP_REVISION_KEY_STORAGE_KEY } from '../../../../../desktop/src/shared/providerSecrets.js';
 import { pagePermissionGrants } from '../../../../../desktop/src/main/mcp-apps/pagePermissions.js';
 import { createMcpAppsService, type McpAppsServicePorts } from '../../../../../desktop/src/main/mcp-apps/service.js';
 import { configureAppDataDir } from '../../../../../desktop/src/main/userDataPath.js';
@@ -80,7 +83,7 @@ before(async () => { host = await openProfile(); });
 after(async () => { await host?.close(); });
 
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, readCredential: Options['credentials']['read'] = unexpected) {
   const { dir, profile, lease, db, ownerId, credentials } = host;
   const id = randomUUID();
   const file = join(dir, id + '.delivered');
@@ -138,7 +141,7 @@ function fixture(t: TestContext) {
   const getSession = (value: string) => value === id ? session as unknown as ReturnType<Options['getSession']> : undefined;
   const real = createHostPluginGateway({
     runtime, cards, profileDir: profile, ownerId, version: 'test', getSession,
-    credentials: { encrypt: unexpected, decrypt: unexpected, read: unexpected },
+    credentials: { encrypt: unexpected, decrypt: unexpected, read: readCredential },
     requestHostPermission: unexpected, fileConfirmation: new GhostGrantConfirmBridge({ broadcast: unexpected }),
     pluginDevices: { getLocalDeviceId: unexpected, deviceLabel: unexpected, captureCaller: unexpected,
       captureTarget: unexpected, invoke: unexpected, withAccountAccess: unexpected },
@@ -202,11 +205,56 @@ function fixture(t: TestContext) {
     return { stream, request, remote, local: (raw: unknown = input) => source.local(request, id, raw),
       valid: () => checks.length > 0 && checks.every(check => check()), finish: () => done.forEach(fn => fn()) };
   }
-  return { request, source, owner, window, state, hooks, session, ghost, hold, observed, pipe, cards, id, ports,
+  return { gateway: real, request, source, owner, window, state, hooks, session, ghost, hold, observed, pipe, cards, id, ports,
     clear: () => db.prepare('UPDATE sessions SET cleared_at=2 WHERE id=?').run(id),
     delivered: () => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '',
     useRoute(fn: typeof route) { route = fn; } };
 }
+
+test('the Node view gateway refuses same-account session pages and withholds an in-flight read after revocation', async t => {
+  const f = fixture(t, name => name.endsWith(`_${MCP_APP_REVISION_KEY_STORAGE_KEY}`) ? 'a'.repeat(64) : null);
+  const invoke = (input: unknown) => runDeviceLinkInvokeContext({ ...context, channel: MCP_APPS_INVOKE },
+    () => f.gateway.invoke('device:origin', f.id, input));
+  await assert.rejects(invoke({ op: 'open-session' }), { message: 'MCP_APP_SESSION_UNAVAILABLE' });
+
+  const server = { id: 'gateway_view_fixture', name: 'Gateway view fixture', transport: 'http' as const, url: 'https://gateway.example.invalid/mcp' };
+  await f.gateway.customMcp.createCustomMcpServer({ ...server, headers: {} });
+  await f.gateway.prepareMcpProviders([]);
+  const uri = 'ui://gateway/form';
+  const tool = { name: 'form', inputSchema: { type: 'object' as const }, _meta: { ui: { resourceUri: uri } } };
+  const content = { version: 1, serverId: server.id, serverRevision: f.gateway.host.serverRevision(server),
+    resourceUri: uri, tool, arguments: {}, result: { content: [] } };
+  host.db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)')
+    .run(randomUUID(), 'card', f.id, 'assistant', JSON.stringify({ mcpApp: content }), JSON.stringify({ mcpApp: true }), 2);
+
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let pause = false;
+  const read = async () => {
+    if (pause) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return { contents: [{ uri, mimeType: 'text/html;profile=mcp-app', text: '<p>Private view</p>' }] };
+  };
+  t.mock.method(AppConnection.prototype, 'getClient', async () => ({
+    getServerCapabilities: () => ({ tools: {}, resources: {} }),
+    listTools: async () => ({ tools: [tool] }),
+    readResource: read,
+  }));
+  const opened = await invoke({ op: 'open', clientId: 'card' }) as McpAppDocument;
+  assert.equal(opened.html, '<p>Private view</p>');
+  await invoke({ op: 'teardown', viewId: opened.viewId, alreadyNotified: true });
+
+  pause = true;
+  const late = assert.rejects(invoke({ op: 'open', clientId: 'card' }), { message: 'MCP_APP_OWNER_CHANGED' });
+  await Promise.race([entered.promise, late.then(() => assert.fail('open ended before reading the resource'))]);
+  f.state.boundary = true;
+  try {
+    resume.resolve();
+    await late;
+  } finally { f.state.boundary = false; }
+});
 
 for (const path of ['local', 'remote'] as const) {
   test(`${path} approved delivery survives only a post-commit hold`, async t => {

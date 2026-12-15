@@ -17,6 +17,7 @@ export default {
     'append-composer-limit': { about: 'View the existing team when all Worker slots are occupied' },
     'append-composer-permission': { about: 'Append explicit Full access from the Lead composer without confirmation' },
     'append-hard-limit': { about: 'Explain why teams that exceed the available slots are disabled' },
+    'append-clear': { about: 'Clear the pending append roster and restore the previous draft explicitly' },
     'append-plan': { about: 'Plan additions beside existing read-only members of an active team' },
     'append-creating': { about: 'Show running append progress with the mode switch disabled' },
     'append-partial': { about: 'Keep the active roster visible while offering retry for a failed addition' },
@@ -26,6 +27,7 @@ export default {
     'append-permission-retry': { about: 'Retry a member with the same default permission captured on submission' },
     default: { about: 'Open the team planner, switch modes without losing the draft, then let progress continue in the background' },
     partial: { about: 'Show a partial result and retry only the failed member from the chat card' },
+    'new-task-cancel': { about: 'Remove the last member and return to the ordinary composer' },
     'new-task': { about: 'Configure a team, save it to the Lead composer, then send and show its creation progress on the canvas' },
     'progress-focus': { about: 'Reopen creation progress with the pointer, then focus its close button from the keyboard' },
     'single-progress': { about: 'Show real creation progress for three members on one computer', viewport: { width: 1440, height: 900 } },
@@ -83,7 +85,10 @@ export default {
         const developer = await ui.t('orca.createWorker.templates.developer.name');
         const confirmText = await ui.t('newChat.collaboration.archiveWorkerConfirmConfirm');
         const remote = await archive('调研');
-        await remote.getByText(await ui.t('orca.rolePill.archiveRemoteWorkerConfirmDesc', { device: 'Mac Studio' }), { exact: true }).waitFor();
+        const remoteDescriptionKey = ui.role === 'before'
+          ? 'orca.rolePill.archiveRemoteWorkerConfirmDesc'
+          : 'orca.rolePill.archiveRemoteOwnedWorktreeConfirmDesc';
+        await remote.getByText(await ui.t(remoteDescriptionKey, { device: 'Mac Studio' }), { exact: true }).waitFor();
         await ui.capture('archive-confirmation');
         await remote.getByRole('button', { name: confirmText, exact: true }).click();
         await page.waitForFunction(() => document.querySelectorAll('[data-existing-team-member]').length === 1);
@@ -169,6 +174,30 @@ export default {
         await dialog.getByRole('button', { name: templateLabel, exact: true }).click();
       }
       const developer = canvas.getByRole('button', { name: `${await ui.t('orca.createWorker.templates.developer.name')} 2`, exact: true });
+      if (ui.case === 'append-clear') {
+        const reviewerName = await ui.t('orca.createWorker.templates.reviewer.name');
+        const developerName = await ui.t('orca.createWorker.templates.developer.name');
+        const reviewer = canvas.getByRole('button', { name: reviewerName, exact: true });
+        const task = '核对交付清单。';
+        await developer.click();
+        await canvas.getByRole('button', { name: await ui.t('orca.teamView.removeMember', { name: `${developerName} 2` }), exact: true }).click();
+        await reviewer.click();
+        await dialog.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel'), exact: true }).fill(task);
+        await dialog.getByRole('button', { name: await ui.t('orca.teamView.developmentTest'), exact: true }).click();
+        await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.blank'), exact: true }).click();
+        assert.equal(await existing.count(), 2);
+        await ui.capture('comparison');
+        if (ui.role === 'before') return;
+        assert.equal(await allCards.count(), 2);
+        assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.appendMembers', { count: 0 }), exact: true }).isDisabled(), true);
+        await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.restoreDraft'), exact: true }).click();
+        assert.equal(await allCards.count(), 3);
+        await reviewer.click();
+        assert.equal(await dialog.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel'), exact: true }).inputValue(), task);
+        assert.deepEqual(await page.evaluate(() => window.collabStart.appendWrites()), []);
+        await ui.capture('restored');
+        return;
+      }
       await developer.click();
       await dialog.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel'), exact: true }).waitFor();
       assert.equal(await existing.count(), 2);
@@ -509,7 +538,7 @@ export default {
       assert.equal(await team.getAttribute('aria-checked'), 'true');
       return;
     }
-    if (ui.case === 'new-task') {
+    if (ui.case === 'new-task' || ui.case === 'new-task-cancel') {
       const title = await ui.t('orca.createWorker.enableCollabTitle');
       const open = page.getByRole('button', { name: title, exact: true });
       const team = page.getByRole('radio', { name: await ui.t('orca.teamMode.team'), exact: true });
@@ -544,6 +573,27 @@ export default {
       await planner.waitFor({ state: 'hidden' });
       await teamChip.waitFor();
       await page.locator('[contenteditable="true"]').fill('请先列出交付前要核对的事项。');
+      if (ui.case === 'new-task-cancel') {
+        await teamChip.click();
+        for (const [member, role] of [[developer, 'developer'], [reviewer, 'reviewer']]) {
+          await member.click();
+          const name = await ui.t(`orca.createWorker.templates.${role}.name`);
+          await canvas.getByRole('button', { name: await ui.t('orca.teamView.removeMember', { name }), exact: true }).click();
+        }
+        assert.equal(await device.locator('.worker-team-device-members button[aria-pressed]').count(), 0);
+        await ui.capture('comparison');
+        if (ui.role === 'before') {
+          await planner.getByRole('button', { name: await ui.t('orca.teamView.close'), exact: true }).click();
+          await teamChip.waitFor();
+        } else {
+          await planner.getByRole('button', { name: await ui.t('orca.newTaskTeam.cancelTeam'), exact: true }).click();
+          await teamChip.waitFor({ state: 'hidden' });
+          assert.equal(await page.getByRole('button', { name: await ui.t('orca.newTaskTeam.sendAndEnable'), exact: true }).count(), 0);
+        }
+        assert.match(await page.locator('[contenteditable="true"]').innerText(), /请先列出交付前要核对的事项/);
+        await ui.capture('composer');
+        return;
+      }
       await ui.capture('new-task-composer');
       await page.getByRole('button', { name: await ui.t('orca.newTaskTeam.sendAndEnable'), exact: true }).click();
       const progress = page.getByRole('complementary', { name: await ui.t('orca.teamProgress.title'), exact: true });

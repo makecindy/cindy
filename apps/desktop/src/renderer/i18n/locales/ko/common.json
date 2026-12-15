@@ -432,6 +432,7 @@
     "joinedTab": "참여한 공유",
     "reconnecting": "다시 연결 중…",
     "ownedLoadFailed": "불러올 수 없음",
+    "statusUnconfirmed": "공유 상태를 확인할 수 없습니다. 다시 불러오세요.",
     "loadingOwned": "불러오는 중…",
     "retryAction": "새로고침",
     "invitationCopyFailed": "초대 링크를 복사하지 못했습니다. 다시 시도하세요.",
@@ -9871,7 +9872,6 @@
         "chatAria": "{{name}}과(와) 대화",
         "manageAction": "관리",
         "manageAria": "{{name}} 관리",
-        "agentInvoked": "Agent가 자동 호출",
         "oauthAuthorizationExpired": "인증 만료 · 다시 연결 필요",
         "installAria": "{{name}} 설치"
       },
@@ -15437,6 +15437,41 @@
           "always": "항상"
         }
       },
+      "plugin": {
+        "disabled": "플러그인 비활성화됨",
+        "uninstalled": "플러그인 제거됨",
+        "settings": "플러그인 설정",
+        "find": "플러그인 찾기",
+        "removeDescription": "플러그인과 {{name}}의 연결을 끊습니다. 기존 대화 기록은 유지됩니다.",
+        "platforms": "플러그인 플랫폼",
+        "privateChatConfigured": "개인 대화 권한 켜짐",
+        "privateChatUnconfigured": "개인 대화 권한 꺼짐",
+        "bind": {
+          "action": "연결",
+          "title": "{{platform}}을(를) {{name}}에 연결할까요?",
+          "description": "연결하면 플러그인이 {{name}}에게 메시지를 전달하고 원래 대화에서 답장할 수 있습니다.",
+          "privateAccess": "선택 사항입니다. 본인의 개인 대화 정보만 입력하세요. 해당 대화에서 {{name}}이 개인 메모리와 이 기기의 기능을 사용할 수 있습니다. 다른 개인 대화와 그룹 대화는 계속 제한됩니다.",
+          "senderLabel": "내 계정 ID",
+          "senderPlaceholder": "플러그인 설정에 표시된 계정 ID",
+          "routeLabel": "개인 대화 ID",
+          "routePlaceholder": "플러그인 설정에서 복사한 개인 대화 ID",
+          "pairRequired": "두 항목을 모두 입력하거나 모두 비워 두세요.",
+          "invalid": "계정 ID와 개인 대화 ID 형식을 확인하세요.",
+          "failed": "{{platform}}을(를) 연결할 수 없습니다.",
+          "unavailable": "이 플러그인은 더 이상 연결할 수 없습니다.",
+          "openSettings": "플러그인 설정 열기",
+          "candidatesLabel": "권한을 부여할 1:1 대화 선택",
+          "noPrivateAccess": "개인 대화 권한 부여 안 함",
+          "manualToggle": "직접 입력",
+          "hideManualToggle": "직접 입력 숨기기"
+        },
+        "edit": {
+          "title": "{{platform}} 연결 편집",
+          "description": "두 항목을 모두 비우면 개인 대화 권한이 해제됩니다.",
+          "action": "저장",
+          "failed": "{{platform}} 설정을 저장하지 못했습니다."
+        }
+      },
       "lanes": {
         "title": "{{platform}} 작업",
         "expand": "{{platform}} 작업 펼치기",
@@ -15881,6 +15916,7 @@
         "remoteUnsupported": "{{device}}의 Cindy 버전이 낮아 설정을 복사할 수 없습니다. 업데이트 후 다시 시도하세요.",
         "remoteOffline": "{{device}}이(가) 오프라인입니다. 온라인 상태에서 다시 시도하세요.",
         "remoteControlOff": "{{device}}에서 원격 제어가 꺼져 있습니다.",
+        "remoteMainTaskUnavailable": "대상 동반자의 기본 작업을 사용할 수 없습니다. {{device}}에서 {{target}}을 열고 다시 시도하세요.",
         "remoteModelUnavailable": "{{device}}에서 사용 가능한 기본 모델을 설정한 뒤 다시 시도하세요.",
         "cindyBlocked": "기본 Cindy 정체성은 다른 컴퓨터로 복사할 수 없습니다.",
         "failed": "“{{name}}” 설정을 {{device}}(으)로 복사하지 못했습니다. 다시 시도하세요.",
@@ -24222,7 +24258,9 @@
     "newTaskTeam": {
       "plannerTitle": "새 작업 · 팀 구성",
       "lead": "Lead",
-      "writeToLead": "Lead에게 메시지 쓰기",
+      "writeToLead": "첫 메시지 쓰기",
+      "cancelTeam": "팀을 취소하고 메시지 작성으로 돌아가기",
+      "reviewChanges": "보내기 전에 팀 변경 사항을 확인하세요.",
       "createTogether": "첫 메시지를 보내면 작업과 팀이 함께 생성됩니다",
       "recheckTeam": "새 컴퓨터에서 보내기 전에 팀 설정을 확인하세요.",
       "recheckMember": "새 컴퓨터에서 이 멤버의 설정을 확인하세요.",
@@ -24344,7 +24382,9 @@
           "worktree": "사용할 수 있는 작업 트리 브랜치를 선택하세요."
         },
         "blank": "빈 팀",
+        "restoreDraft": "이전 초안 복원",
         "modified": "미저장",
+        "adjustedForThisRun": "이번에만 적용",
         "restore": "저장한 팀으로 복원",
         "removeConfirmTitle": "저장한 팀을 제거할까요?",
         "removeConfirmBody": "“{{name}}” 팀이 저장한 팀 목록에서 제거돼요. 이미 만든 팀과 멤버에는 영향이 없어요.",
@@ -24385,12 +24425,13 @@
       "limitsUnavailable": "팀 인원 제한을 가져올 수 없습니다.",
       "applyHardLimit": "적용하면 {{count}}명 제한을 초과합니다. 자리가 있으면 한 명씩 추가하거나 기존 구성원을 보관해 자리를 확보하세요.",
       "hardLimit": "팀 인원 한도인 {{count}}명에 도달했습니다.",
-      "hardLimitWithResolution": "현재 팀 인원은 {{active}}명이고, 한도는 {{limit}}명입니다. 멤버를 보관하거나 설정에서 인원 한도를 높이세요.",
-      "reachesHardLimit": "추가하면 팀 인원 한도인 {{count}}명에 도달합니다.",
-      "overHardLimit": "{{available}}명을 더 추가할 수 있습니다. 이 초안에서 {{excess}}명을 줄이세요. 멤버를 보관하거나 설정에서 인원 한도를 높이세요.",
+      "hardLimitWithResolution": "팀 인원 한도인 {{limit}}명에 도달했습니다. 현재 팀 인원은 {{active}}명입니다. 멤버를 보관하거나 설정에서 인원 한도를 높이세요.",
+      "reachesHardLimit": "추가하면 팀 인원 한도인 {{count}}명에 도달합니다. 멤버를 더 추가하려면 설정에서 인원 한도를 높이세요.",
+      "overHardLimit": "추가하면 팀 인원 한도인 {{limit}}명을 초과합니다. {{available}}명을 더 추가할 수 있습니다. 이 초안에서 {{excess}}명을 줄이거나, 멤버를 보관하거나, 설정에서 인원 한도를 높이세요.",
       "submitDeviceOffline": "{{name}}이(가) 오프라인 상태입니다",
       "submitDeviceNeedsUpdate": "{{name}}을(를) 업데이트해야 합니다",
       "lead": "Lead · {{name}}",
+      "chooseRole": "역할 선택",
       "changeRole": "{{name}}의 역할 변경",
       "start_one": "협업 시작 · {{count}}명",
       "start_other": "협업 시작 · {{count}}명",
@@ -24443,6 +24484,7 @@
         "cancel": "취소"
       },
       "addRole": "역할 추가",
+      "useCustomRole": "이 역할 사용",
       "moreSettings": "추가 설정",
       "executionDeviceLabel": "실행 기기",
       "thisComputer": "이 기기",
@@ -24517,6 +24559,7 @@
       "deviceUnreachable": "상태를 가져올 수 없음",
       "unknownDevice": "다른 컴퓨터",
       "archiveRemoteWorkerConfirmDesc": "이 협업에서 제거하고 {{device}}에서 진행 중인 라운드를 중지합니다. {{device}}의 작업, 기록, 파일은 유지되며 「협업 종료됨」으로 표시되어 그 컴퓨터에서 계속 볼 수 있습니다.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "이 Worker를 협업에서 제외하고 {{device}}에서 진행 중인 라운드를 중지합니다. worktree의 커밋되지 않은 변경 사항을 스냅샷으로 저장한 다음 디렉터리를 삭제합니다. {{device}}에서 일반 작업으로 복원할 수 있습니다.",
       "editWorkerAria": "Worker {{name}} 편집"
     },
     "split": {
@@ -24549,7 +24592,7 @@
       "from": "분기 시작점",
       "fromSuffix": "(변경 가능)",
       "splitWarning": "{{branch}}의 최신 커밋에서 새 브랜치를 만듭니다. Lead가 커밋하지 않은 변경 사항은 가져오지 않습니다. 이후 양쪽 변경 사항은 서로 반영되지 않으므로 병합해야 합니다.",
-      "dialogue": "현재 작업에 프로젝트가 없어 worktree를 만들 수 없습니다. Worker는 {{directory}}에서 작업합니다.",
+      "dialogue": "현재 작업에 프로젝트가 없어 worktree를 만들 수 없습니다.",
       "notGit": "이 디렉터리는 Git 저장소가 아니므로 worktree를 만들 수 없습니다. Worker는 {{directory}}에서 작업합니다.",
       "emptyRepo": "이 저장소에는 아직 커밋이 없어 worktree를 만들 수 없습니다. Worker는 {{directory}}에서 작업합니다.",
       "detachedHead": "Detached HEAD · {{sha}}",
@@ -25197,7 +25240,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "위챗페이"
     },
     "currentSubscription": {
       "title": "현재 구독",
@@ -27475,6 +27519,9 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "새 설정에 맞춰 작업 조정",
+      "activityWindow": "작업을 사용한 기간",
+      "activityDays_other": "{{count}}일",
       "entry_other": "새 설정에 맞춰 조정할 수 있는 작업 {{count}}개 · 보기",
       "title_other": "새 설정에 맞춰 작업 {{count}}개 조정",
       "applyDescription": "적용하면 각 작업이 다음 메시지부터 소스를 바꿉니다. 캐시가 만료된 작업과 대화가 짧은 작업을 우선합니다. 실행 중인 작업은 그대로 둡니다.",
@@ -27676,7 +27723,7 @@
       "billingRecovery": "잔액이 부족합니다. 연결 테스트에 성공하면 재개됩니다",
       "quotaResetOn": "한도를 모두 사용했습니다. {{time}}에 초기화됩니다",
       "quotaResetTime": "한도를 모두 사용했습니다. {{time}}에 초기화됩니다",
-      "weightHint": "비율대로 배분할 때 숫자가 클수록 작업을 더 많이 받습니다. 1–1000.",
+      "weightHint": "비율대로 배분할 때 숫자가 클수록 작업을 더 많이 받습니다. 1\u2060–\u20601000.",
       "sources": "쓸 수 있는 소스",
       "sourcesEmpty": "서로 다른 모델을 함께 넣을 수 있습니다 · 실제로 쓴 모델은 작업에 표시됩니다 · 아래에서 연결된 모델 추가",
       "sourcesEmptyMerged": "아직 소스가 없습니다. 아래에서 연결된 제공자를 추가하세요.",
@@ -27692,6 +27739,8 @@
       "allowCredits": "한도를 다 쓰면 credits로 계속 사용",
       "poolCreditsNote": "계정 그룹은 그룹 내 규칙에 따라 credits를 사용해요. 여기서는 따로 설정할 수 없어요.",
       "useSource": "이 라우트에서 {{name}} 사용",
+      "sourceOffAlignmentHint": "새 작업은 이 소스를 건너뜁니다. 기존 작업은 분배를 적용할 때까지 유지되지만, 소스를 사용할 수 없으면 자동으로 전환합니다.",
+      "sourceOffAlignmentManualHint": "새 작업은 이 소스를 건너뜁니다. 소스를 사용할 수 있는 동안에는 분배를 적용할 때까지 기존 작업이 이 소스를 계속 사용합니다.",
       "sourceOffHint": "끄면 새 작업에서는 더 이상 쓰지 않습니다. 이 소스를 쓰던 작업은 중단되지 않고 다음 메시지부터 자동으로 다른 소스로 바뀝니다.",
       "sourceOffHintNoAlternative": "지금은 이 소스를 대신할 다른 소스가 없습니다. 끄면 이 소스를 쓰던 작업은 우선 계속 쓰다가, 다른 소스를 쓸 수 있게 되면 자동으로 바뀝니다. 새 작업은 원래 선택한 모델을 사용합니다.",
       "try": {
@@ -27769,9 +27818,12 @@
         "off": "사용 안 함",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsAmount": "{{credits}} credits",
         "creditsDisabled": "{{left}}% · {{credits}} credits 사용 안 함",
+        "creditsAmountDisabled": "{{credits}} credits 사용 안 함",
         "creditsDisabledHint": "스마트 라우팅은 이 credits를 사용하지 않아요. 경로 설정에서 사용을 켤 수 있어요.",
-        "creditsUnlimited": "{{left}}% · credits 무제한"
+        "creditsUnlimited": "{{left}}% · credits 무제한",
+        "creditsAmountUnlimited": "credits 무제한"
       },
       "recentTitle": "최근 선택",
       "recentEmpty": "아직 라우트를 사용한 작업이 없습니다.",
@@ -27973,6 +28025,8 @@
     "useExistingFolder": "기존 폴더 사용",
     "createNamedFolder": "{{name}} 만들기",
     "checkLocationFailed": "위치를 확인할 수 없습니다. 다시 시도하세요.",
+    "chooseImportParent": "상위 폴더 선택",
+    "thisImport": "이번 가져오기에 선택됨",
     "automaticMain": "예상 위치입니다. 같은 이름의 폴더가 있으면 이름 뒤에 -2, -3 등의 번호가 붙습니다.",
     "source_local": "로컬 폴더",
     "sourceShort_local": "로컬 폴더",
@@ -28304,5 +28358,31 @@
         "countPrefix": "숫자 접두사로 N회 반복"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI 가상 디스플레이",
+    "description": "메인 화면의 포커스를 빼앗지 않고 독립된 디스플레이에서 Agent 브라우저 자동화와 데스크톱 작업을 실행합니다.",
+    "statusRunning": "실행 중",
+    "statusIdle": "꺼짐",
+    "statusUnsupported": "사용 불가",
+    "start": "가상 디스플레이 시작",
+    "stop": "중지",
+    "routeBrowser": "Agent 브라우저 이동",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics 확장 디스플레이",
+      "linux-hyprland-headless": "Linux Hyprland 헤드리스 디스플레이",
+      "linux-xvfb": "Linux Xvfb 헤드리스 디스플레이",
+      "windows-unsupported": "Windows(아직 미지원)",
+      "unsupported": "사용 불가"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows는 서명된 가상 디스플레이 드라이버가 필요하여 별도 업데이트로 지원할 예정입니다.",
+    "linuxDependencyHint": "AI 가상 디스플레이를 사용하려면 Xvfb(예: xvfb 또는 xorg-server-xvfb)를 설치하거나 Hyprland 환경에서 Cindy를 실행하세요.",
+    "errorGeneric": "AI 가상 디스플레이를 업데이트할 수 없습니다. 시스템 권한이나 종속성을 확인한 뒤 다시 시도하세요.",
+    "routeBrowserSuccess": "포커스를 빼앗지 않고 Agent 브라우저를 AI 가상 디스플레이로 이동했습니다.",
+    "routeBrowserXvfbHint": "이 가상 디스플레이에서 헤드리스 브라우저를 실행하려면 DISPLAY {{display}}를 사용하세요.",
+    "routeBrowserMissing": "실행 중인 Cindy 관리 브라우저를 찾지 못했습니다. 먼저 브라우저 자동화를 시작하세요.",
+    "permissionRequired": "포커스를 빼앗지 않고 창을 이동하려면 시스템 설정에서 손쉬운 사용 권한을 허용하세요."
   }
 }

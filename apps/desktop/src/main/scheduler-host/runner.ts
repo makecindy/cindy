@@ -1,3 +1,4 @@
+import { pendingTurnEndSnapshot } from '../git-snapshot/turnEndSnapshot.js';
 import { isSilencedTurnEvent } from '../maker-ipc/turnNotificationState.js';
 import { effectiveScheduledTargetModel, hasScheduledModelOverride } from '../../shared/scheduledCompanionModel';
 import { scheduledBillingHold, rejectScheduledBilling, claimScheduledBillingNotice } from './billingHolds.js';
@@ -280,9 +281,10 @@ export interface SchedulerQueueDeps {
     sessionId: string;
     text: string;
     persistedContent: string;
+    explicitModelRoute?: boolean;
     inheritTargetPlanMode?: boolean;
     origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId: string; replyRequest?: ChannelReplyRequest };
-    onPreparing?: () => Promise<void>;
+    onPreparing?: (reason?: 'model-switched') => Promise<void>;
     onPreparationFailed?: (error: unknown) => void;
     onPersistedFailure?: (message: string, recovering: boolean) => void;
     onAccepted: (queuedPermissions?: {
@@ -296,7 +298,7 @@ export interface SchedulerQueueDeps {
   removeQueuedPrompt(sessionId: string, clientId: string): void;
   releasePrompt?(sessionId: string, clientId: string): void;
   isPromptTracked(sessionId: string, clientId: string): boolean;
-  isAutoResumePending?: (sessionId: string, runId: string) => boolean;
+  isAutoResumePending?: (sessionId: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number }) => boolean;
   isSharedReconnectPending?: (sessionId: string, runId: string) => boolean;
   onAutoResumeFailed?: (
     sessionId: string, runId: string, listener: (error?: string, stopped?: true) => void,
@@ -511,6 +513,7 @@ interface TurnCompletionWaiterOptions {
   requireTurnOrigin?: boolean;
   skipStoppedDispatch?: boolean;
   onTurnSettled?: () => void;
+  onCompletedTurn: (session: Session, generation: number) => void;
 }
 
 interface SchedulerRunContextOwner {
@@ -531,6 +534,7 @@ export interface SchedulerRunnerRuntime {
       finish(text: string, silent?: boolean): Promise<string | { needsConfirmation: true } | undefined>;
       advancePersistentBinding?(previous: Schedule, next: Schedule): Promise<void>;
     } | undefined>;
+  didSystemSuspendSince?(sinceMs: number): boolean | undefined;
   remotePiNotFoundHint(): string;
   billingWaitMessage?(): string;
   terminalErrorText(data: unknown): string;
@@ -1022,19 +1026,58 @@ export class MakerScheduleRunner implements ScheduleRunner {
     return questions.some(question => question.status === 'answer_in_flight') ? 'in_flight' : 'pending';
   }
 
-  private deferEphemeralClose(holder: EphemeralSessionHolder, sessionId: string): boolean {
-    const session = this.deps.maker.getSession(sessionId);
-    if (!session || (!this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
+  private isCurrentEphemeralSession(holder: EphemeralSessionHolder, session: Session): boolean {
+    if (holder.ownerScope && !isDataOwnerBroadcastScopeCurrent(holder.ownerScope)) return false;
+    try {
+      holder.assertOwner?.();
+    } catch {
+      return false;
+    }
+    return this.deps.maker.getSession(session.id) === session && !session.hasStartedClosing()
+      && session.getStatus() !== 'closed' && session.getStatus() !== 'error';
+  }
+
+  private async closeEphemeralSession(holder: EphemeralSessionHolder, sessionId: string): Promise<void> {
+    if (holder.closeOnAbort) return this.deps.maker.closeSession(sessionId);
+    const turn = holder.completedTurn;
+    const canClose = (afterSnapshot = false) => {
+      if (!turn) return !this.deferEphemeralClose(holder, sessionId)
+        && !this.runtime.isSessionInTurn(sessionId)
+        && !this.deps.schedulerQueue?.hasPendingInput?.(sessionId);
+      const { session, generation } = turn;
+      if (!this.isCurrentEphemeralSession(holder, session)) return false;
+      const needsIdleCheck = session.getTurnGeneration() !== generation || session.getStatus() !== 'active'
+        || session.isTurnRunning() || this.runtime.isSessionInTurn(sessionId)
+        || (afterSnapshot && !!pendingTurnEndSnapshot(session, generation));
+      return !this.deferEphemeralClose(holder, sessionId, needsIdleCheck);
+    };
+    if (!canClose()) return;
+    const pending = turn && pendingTurnEndSnapshot(turn.session, turn.generation);
+    if (!turn || !pending) return this.deps.maker.closeSession(sessionId);
+
+    void pending.then(() => {
+      if (canClose(true)) return this.deps.maker.closeSession(sessionId);
+    }).catch(error => this.warnEphemeralCloseFailure(sessionId, error));
+  }
+
+  private warnEphemeralCloseFailure(sessionId: string, error: unknown): void {
+    this.deps.logger.warn?.('[runner] ephemeral session close failed (non-fatal)', {
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  private deferEphemeralClose(holder: EphemeralSessionHolder, sessionId: string, needsIdleCheck = false): boolean {
+    const session = holder.completedTurn?.session ?? this.deps.maker.getSession(sessionId);
+    if (!session || (!needsIdleCheck && !this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
       && this.getEphemeralAsyncQuestionState(session) === 'none')) return false;
     const ASYNC_ONLY_BACKOFF_AFTER_MS = 5_000;
     const ASYNC_ONLY_POLL_MS = 30_000;
     const ASYNC_ONLY_MAX_HOLD_MS = 120 * 60_000;
     let asyncOnlySinceMs: number | null = null;
-    const current = () => {
-      const status = session.getStatus();
-      return this.deps.maker.getSession(sessionId) === session && status !== 'closed' && status !== 'error';
-    };
+    const current = () => this.isCurrentEphemeralSession(holder, session);
     const coreBusy = () => session.getStatus() !== 'active'
+      || (holder.completedTurn && session.isTurnRunning())
       || this.runtime.isSessionInTurn(sessionId)
       || this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
       || session.listBackgroundTasks().length > 0
@@ -1049,7 +1092,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const poll = async (): Promise<void> => {
       let nextDelayMs = 1_000;
       try {
-        holder.assertOwner?.();
         if (!current()) return;
         const isCoreBusy = coreBusy();
         const qState = isCoreBusy ? 'none' : this.getEphemeralAsyncQuestionState(session);
@@ -1064,10 +1106,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         if (!busy()) {
           const generation = session.getTurnGeneration();
+          const pending = holder.completedTurn && pendingTurnEndSnapshot(session, generation);
+          if (pending) {
+            await pending;
+            if (!current()) return;
+            if (session.getTurnGeneration() !== generation || busy()) return arm(nextDelayMs);
+          }
           const backgroundWork = await session.hasLiveBackgroundWork();
-          holder.assertOwner?.();
           if (!current()) return;
-          if (!backgroundWork && session.getTurnGeneration() === generation && !busy()) {
+          if (!backgroundWork && session.getTurnGeneration() === generation && !busy()
+            && !(holder.completedTurn && pendingTurnEndSnapshot(session, generation))) {
             const result = await this.deps.maker.closeSessionIfCurrent(session, 'requested', { onlyIfIdle: true });
             if (result === 'closed') return;
           }
@@ -1175,6 +1223,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throwIfFireAborted(ctx.signal, 'runner entry');
       return await withScheduledModelDispatch({ signal: ctx.signal, assertCurrent: ctx.assertFireContext },
         () => this.fireInner(schedule, ctx, holder, enqueuePrompt, savedDefinition));
+    } catch (error) {
+      holder.completedTurn = undefined;
+      throw error;
     } finally {
       holder.feishuDelivery?.release();
       this.rejectedBillingProviders.delete(ctx.runId);
@@ -1186,23 +1237,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
       holder.headlessGhostSetupTurn?.close();
       holder.releaseUnattendedTurn?.();
       holder.releaseUnattendedTurn = undefined;
-      if (
-        holder.sessionId &&
-        !holder.keepAlive &&
-        (holder.closeOnAbort || (
-          !this.deferEphemeralClose(holder, holder.sessionId) &&
-          !this.runtime.isSessionInTurn(holder.sessionId) &&
-          !this.deps.schedulerQueue?.hasPendingInput?.(holder.sessionId)
-        ))
-      ) {
-        try {
-          await this.deps.maker.closeSession(holder.sessionId);
-        } catch (err) {
-          this.deps.logger.warn?.('[runner] ephemeral session close failed (non-fatal)', {
-            sessionId: holder.sessionId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
+      if (holder.sessionId && !holder.keepAlive) {
+        if (ctx.signal.aborted) holder.completedTurn = undefined;
+        const sessionId = holder.sessionId;
+        await this.closeEphemeralSession(holder, sessionId).catch(error => this.warnEphemeralCloseFailure(sessionId, error));
       }
       if (holder.worktreeSessionId && !holder.sessionId) {
         await this.runtime.releaseWorktree(holder.worktreeSessionId).catch((err) => {
@@ -1287,51 +1325,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
     boundTarget = initialBound.target;
     confirmedBoundSessionId = initialBound.confirmedSessionId;
     if (initialBound.outcome) return initialBound.outcome;
-
-    if (savedDefinition.targetSessionId && this.scheduler && this.runtime.beginFeishuDelivery &&
-        savedDefinition.executionMode !== 'script') {
-      let matched: 'personal' | 'official' | undefined;
-      try {
-        const row = boundTarget ?? (savedDefinition.source === 'bot'
-          ? await this.runtime.getSessionRowSnapshot(savedDefinition.targetSessionId).catch(() => null) : null);
-        matched = this.runtime.scheduledFeishuTarget?.(savedDefinition, row);
-        if (matched) holder.feishuDelivery = await this.runtime.beginFeishuDelivery(savedDefinition, ctx.runId, ctx.signal,
-          () => this.scheduler!.get(savedDefinition.id), matched);
-      } catch {
-        this.deps.logger.warn?.('[runner] could not prepare scheduled Feishu delivery');
-        if (matched) holder.feishuDelivery = { release() {}, finish: async () => this.runtime.feishuDeliveryUnavailable?.() ?? 'Feishu delivery unavailable' };
-      }
-    }
-
-    if ((savedDefinition.groupDelivery || savedDefinition.targetSessionId) && this.scheduler && this.runtime.beginCindyGroupDelivery &&
-        savedDefinition.executionMode !== 'script') {
-      let matchedGroup = false;
-      try {
-        matchedGroup = savedDefinition.groupDelivery
-          ? true
-          : (await this.runtime.scheduledCindyGroupTarget?.(savedDefinition)) === true;
-        if (matchedGroup) {
-          holder.cindyGroupDelivery = await this.runtime.beginCindyGroupDelivery(
-            savedDefinition,
-            ctx.runId,
-            ctx.signal,
-            () => this.scheduler!.get(savedDefinition.id),
-          );
-        }
-      } catch {
-        this.deps.logger.warn?.('[runner] could not prepare scheduled Cindy group delivery');
-        if (matchedGroup) {
-          holder.cindyGroupDelivery = {
-            hasTarget: true,
-            finish: async () => this.runtime.cindyGroupDeliveryUnavailable?.() ?? 'Cindy group delivery unavailable',
-          };
-        }
-      }
-    }
-
-    if (holder.cindyGroupDelivery?.hasTarget) {
-      holder.closeGroupOutput = beginScheduledGroupOutput(schedule.id, ctx.runId);
-    }
 
     const deferBusyBoundTarget = async (): Promise<FireResult | undefined> => {
       if (schedule.source === 'bot' || !schedule.targetSessionId || !this.canDefer(schedule, ctx)) return;
@@ -1511,6 +1504,78 @@ export class MakerScheduleRunner implements ScheduleRunner {
       return this.deferFire(schedule, schedule.targetSessionId ?? '', 'concurrency-gate', 15_000);
     }
 
+    let preparedDelivery = false;
+    if (savedDefinition.targetSessionId && this.scheduler && this.runtime.beginFeishuDelivery &&
+        savedDefinition.executionMode !== 'script') {
+      preparedDelivery = true;
+      let matched: 'personal' | 'official' | undefined;
+      try {
+        const row = boundTarget ?? (savedDefinition.source === 'bot'
+          ? await awaitWithAbort(
+              this.runtime.getSessionRowSnapshot(savedDefinition.targetSessionId).catch(() => null),
+              ctx.signal,
+              'delivery preparation',
+            )
+          : null);
+        matched = this.runtime.scheduledFeishuTarget?.(savedDefinition, row);
+        if (matched) {
+          holder.feishuDelivery = await awaitWithAbort(
+            this.runtime.beginFeishuDelivery(savedDefinition, ctx.runId, ctx.signal,
+              () => this.scheduler!.get(savedDefinition.id), matched),
+            ctx.signal,
+            'delivery preparation',
+          );
+        }
+      } catch (error) {
+        if (ctx.signal.aborted) throw error;
+        this.deps.logger.warn?.('[runner] could not prepare scheduled Feishu delivery');
+        if (matched) holder.feishuDelivery = { release() {}, finish: async () => this.runtime.feishuDeliveryUnavailable?.() ?? 'Feishu delivery unavailable' };
+      }
+    }
+
+    if ((savedDefinition.groupDelivery || savedDefinition.targetSessionId) && this.scheduler && this.runtime.beginCindyGroupDelivery &&
+        savedDefinition.executionMode !== 'script') {
+      preparedDelivery = true;
+      let matchedGroup = false;
+      try {
+        matchedGroup = savedDefinition.groupDelivery
+          ? true
+          : (await awaitWithAbort(
+              Promise.resolve(this.runtime.scheduledCindyGroupTarget?.(savedDefinition)),
+              ctx.signal,
+              'delivery preparation',
+            )) === true;
+        if (matchedGroup) {
+          holder.cindyGroupDelivery = await awaitWithAbort(
+            this.runtime.beginCindyGroupDelivery(
+              savedDefinition,
+              ctx.runId,
+              ctx.signal,
+              () => this.scheduler!.get(savedDefinition.id),
+            ),
+            ctx.signal,
+            'delivery preparation',
+          );
+        }
+      } catch (error) {
+        if (ctx.signal.aborted) throw error;
+        this.deps.logger.warn?.('[runner] could not prepare scheduled Cindy group delivery');
+        if (matchedGroup) {
+          holder.cindyGroupDelivery = {
+            hasTarget: true,
+            finish: async () => this.runtime.cindyGroupDeliveryUnavailable?.() ?? 'Cindy group delivery unavailable',
+          };
+        }
+      }
+    }
+
+    if (holder.cindyGroupDelivery?.hasTarget) {
+      holder.closeGroupOutput = beginScheduledGroupOutput(schedule.id, ctx.runId);
+    }
+    if (preparedDelivery) {
+      throwIfFireAborted(ctx.signal, 'delivery preparation');
+    }
+
     if (!ctx.resumeSessionId && !schedule.model?.trim()) {
       const inherited = await this.deps.resolveInheritedModel?.(schedule);
       ctx.assertFireContext?.();
@@ -1560,6 +1625,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             holder.boundModelGroupAccountId = undefined;
           } else if (boundResolution?.kind === 'route') {
             schedule = this.applyResolvedModelGroupRoute(schedule, boundResolution.route);
+            holder.resolvedBoundModelGroupRoute = true;
             holder.boundModelGroupId = boundGroupId;
             holder.boundModelGroupDecisionId = boundResolution.decisionId;
             holder.boundModelGroupAccountId = !boundResolution.route.agentDeviceId
@@ -2825,6 +2891,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const waiter = this.createTurnCompletionWaiter(session, {
       onProgress: ctx.onProgress, onQueueWaitStart: ctx.onQueueWaitStart, endQueueWait: ctx.endQueueWait, origin,
       onTurnSettled: () => holder.releaseUnattendedTurn?.(),
+      onCompletedTurn: (session, generation) => { holder.completedTurn = { session, generation }; },
     });
     const turnFinished = waiter.turnFinished;
 
@@ -3480,13 +3547,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
       signal: ctx.signal,
       sessionId,
       text: promptToSend,
+      explicitModelRoute: !holder.modelGroupStart && !holder.resolvedBoundModelGroupRoute && Boolean(
+        schedule.modelAgentKind || schedule.modelAgentDeviceId !== undefined || hasScheduledRouteOverride(schedule),
+      ),
       inheritTargetPlanMode: true,
       persistedContent:
         schedule.source === 'bot'
           ? `${UI_ACTION_TRIGGER_PREFIX}${schedule.prompt}`
           : schedule.prompt,
       origin: { ...origin, ...(replyRequest ? { replyRequest } : {}) },
-      onPreparing: async () => {
+      onPreparing: async reason => {
         const preparingMoveBlock = this.readTaskMoveBlock(schedule);
         if (preparingMoveBlock) throw new TaskMoveDispatchBlocked(preparingMoveBlock);
         let appliedDeferredSelection = false;
@@ -3578,12 +3648,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
         } else if (live) {
           assertQueuedRoute(live, routingBaseline, selection ? getSessionProvider(sessionId) : null, false, true);
         }
-        if (!appliedDeferredSelection && schedule.targetSessionId && this.deps.prepareModelPreferences) {
+        if (!appliedDeferredSelection && schedule.targetSessionId && (this.deps.prepareModelPreferences || schedule.modelGroup || reason === 'model-switched')) {
           const hasOverride = hasScheduledModelOverride(schedule, routingBaseline.agentKind);
           if (hasOverride && holder.boundModelGroupId) {
-            await this.deps.prepareModelPreferences(sessionId, true, holder.boundModelGroupId);
+            await this.deps.prepareModelPreferences?.(sessionId, true, holder.boundModelGroupId);
           } else {
-            await this.deps.prepareModelPreferences(sessionId, hasOverride);
+            await this.deps.prepareModelPreferences?.(sessionId, hasOverride);
           }
           const meta = await this.deps.maker.getSessionMeta(sessionId);
           const rowSnapshot = !meta || getSessionProvider(sessionId) === undefined
@@ -3808,6 +3878,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             requireTurnOrigin: true,
             skipStoppedDispatch: schedule.source !== 'bot',
             onTurnSettled: () => holder.releaseUnattendedTurn?.(),
+            onCompletedTurn: (session, generation) => { holder.completedTurn = { session, generation }; },
           });
         }
         if (acceptingReplacement) return;
@@ -3919,17 +3990,27 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let lastTrackPollAt = Date.now();
     const trackPoll = setInterval(() => {
       const pollNow = Date.now();
-      const suspendGap = pollNow - lastTrackPollAt - QUEUED_DISPATCH_TRACK_POLL_MS;
+      const prevPollAt = lastTrackPollAt;
+      const suspendGap = pollNow - prevPollAt - QUEUED_DISPATCH_TRACK_POLL_MS;
       lastTrackPollAt = pollNow;
       if (suspendGap > QUEUED_DISPATCH_SUSPEND_GAP_MS) {
         queuedAt += suspendGap;
-        this.deps.logger.info?.('[runner] absorbed system-suspend gap into queued dispatch wait', {
+        const cause = this.runtime.didSystemSuspendSince?.(prevPollAt) === false
+          ? 'event-loop-stall'
+          : 'system-suspend';
+        const gapMeta = {
           scheduleId: schedule.id,
           runId: ctx.runId,
           sessionId,
           clientId,
           suspendGapMs: suspendGap,
-        });
+          cause,
+        };
+        if (cause === 'event-loop-stall') {
+          this.deps.logger.warn?.('[runner] absorbed event-loop stall gap into queued dispatch wait', gapMeta);
+        } else {
+          this.deps.logger.info?.('[runner] absorbed system-suspend gap into queued dispatch wait', gapMeta);
+        }
       }
       if (dispatched) return;
       const moveBlock = this.readTaskMoveBlock(schedule);
@@ -4662,8 +4743,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let stopped = false;
     let stopListeningTurn: (() => void) | undefined;
     const turnFinished = new Promise<void>((resolve, reject) => {
-      let interruptedDoneTimer: NodeJS.Timeout | undefined;
-      let ignorePairedInterruptedDone = false;
+      let interruptedTurn: { owner: Session; instanceId?: string; generation: number | undefined; timer: NodeJS.Timeout } | undefined;
       let pendingSettleUnsub: (() => void) | undefined;
       let pendingContinuationUnsub: (() => void) | undefined;
       let autoResumeFailureUnsub: (() => void) | undefined;
@@ -4674,17 +4754,19 @@ export class MakerScheduleRunner implements ScheduleRunner {
       let settled = false;
       let quotaWaiting = false;
       let lastTerminalError: string | undefined;
-      const clearInterruptedDoneTimer = (): void => {
-        if (interruptedDoneTimer) {
-          clearTimeout(interruptedDoneTimer);
-          interruptedDoneTimer = undefined;
-        }
+      const clearInterruptedTurn = (): void => {
+        if (!interruptedTurn) return;
+        clearTimeout(interruptedTurn.timer);
+        interruptedTurn = undefined;
       };
-      const isCurrentAutoResumePending = (): boolean =>
-        this.deps.schedulerQueue?.isAutoResumePending?.(sessionId, options.origin.runId) === true;
+      const isCurrentAutoResumePending = (owner?: Session, event?: AgentEvent): boolean =>
+        this.deps.schedulerQueue?.isAutoResumePending?.(sessionId, options.origin.runId, event && {
+          sessionInstanceId: event.sessionInstanceId ?? owner?.instanceId, turnGeneration: event.sessionTurnGeneration,
+        }) === true;
       const isSharedReconnectPending = (): boolean =>
         this.deps.schedulerQueue?.isSharedReconnectPending?.(sessionId, options.origin.runId) === true;
       const clearSessionListeners = (): void => {
+        clearInterruptedTurn();
         pendingContinuationUnsub?.();
         pendingContinuationUnsub = undefined;
         off();
@@ -4699,7 +4781,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
           quotaWaiting = false;
           options.endQueueWait?.(false);
         }
-        clearInterruptedDoneTimer();
         pendingSettleUnsub?.();
         pendingSettleUnsub = undefined;
         autoResumeFailureUnsub?.();
@@ -4799,12 +4880,15 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         if (ev.type === 'done') {
           if (owner === initialSession && isSharedReconnectPending()) return;
-          if (ignorePairedInterruptedDone) {
-            ignorePairedInterruptedDone = false;
-            clearInterruptedDoneTimer();
-            return;
+          if (interruptedTurn) {
+            const resumedTurn = interruptedTurn.owner !== owner ||
+              interruptedTurn.instanceId !== (ev.sessionInstanceId ?? owner.instanceId) ||
+              interruptedTurn.generation !== undefined &&
+              ev.sessionTurnGeneration !== undefined && ev.sessionTurnGeneration > interruptedTurn.generation;
+            clearInterruptedTurn();
+            if (!resumedTurn) return;
           }
-          if (isCurrentAutoResumePending()) return;
+          if (isCurrentAutoResumePending(owner, ev)) return;
           const terminalOutcome = ev.data as { status?: unknown; cancelled?: boolean } | null;
           const terminalStatus = terminalOutcome?.cancelled === true ? 'cancelled' : terminalOutcome?.status;
           if (['cancelled', 'aborted', 'interrupted', 'failed'].includes(String(terminalStatus))) {
@@ -4844,6 +4928,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             );
             return;
           }
+          const generation = ev.sessionTurnGeneration ?? owner.getTurnGeneration?.();
+          if (generation !== undefined) options.onCompletedTurn(owner, generation);
           silentCompletion = isSilencedTurnEvent(sessionId, ev);
           if (isSilentStopDone) {
             this.deps.logger.info?.(
@@ -4890,21 +4976,20 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }
           }
           lastTerminalError = error;
-          ignorePairedInterruptedDone = true;
-          clearInterruptedDoneTimer();
-          interruptedDoneTimer = setTimeout(() => {
-            ignorePairedInterruptedDone = false;
-            interruptedDoneTimer = undefined;
-          }, INTERRUPTED_ERROR_DONE_FALLBACK_MS);
-          interruptedDoneTimer.unref?.();
+          clearInterruptedTurn();
+          interruptedTurn = {
+            owner, instanceId: ev.sessionInstanceId ?? owner.instanceId,
+            generation: ev.sessionTurnGeneration,
+            timer: setTimeout(clearInterruptedTurn, INTERRUPTED_ERROR_DONE_FALLBACK_MS),
+          };
+          interruptedTurn.timer.unref?.();
           queueMicrotask(() => {
             if (settled) return;
             if (owner === initialSession && isSharedReconnectPending()) {
-              ignorePairedInterruptedDone = false;
-              clearInterruptedDoneTimer();
+              clearInterruptedTurn();
               return;
             }
-            if (!isCurrentAutoResumePending()) fail(new Error(error));
+            if (!isCurrentAutoResumePending(owner, ev)) fail(new Error(error));
           });
         }
       };
@@ -5145,6 +5230,7 @@ type FireAbortStage =
   | 'runner entry'
   | 'quota wait check'
   | 'bound target restoration'
+  | 'delivery preparation'
   | 'queue snapshot restore'
   | 'workspace allocation'
   | 'session creation'
@@ -5169,6 +5255,23 @@ function throwIfFireAborted(signal: AbortSignal, stage: FireAbortStage): void {
   }
 }
 
+async function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal, stage: FireAbortStage): Promise<T> {
+  throwIfFireAborted(signal, stage);
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(new Error(`schedule fire aborted before ${stage}`));
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+    void promise.catch(() => undefined);
+  }
+}
+
 interface EphemeralSessionHolder {
   feishuDelivery?: Awaited<ReturnType<NonNullable<SchedulerRunnerRuntime['beginFeishuDelivery']>>>;
   closeGroupOutput?: () => void;
@@ -5176,6 +5279,7 @@ interface EphemeralSessionHolder {
   assertOwner?: () => void;
   ownerScope?: ReturnType<typeof captureDataOwnerBroadcastScope>;
   modelGroupStart?: string;
+  resolvedBoundModelGroupRoute?: true;
   boundModelGroupId?: string;
   boundModelGroupDecisionId?: string;
   boundModelGroupAccountId?: string;
@@ -5183,6 +5287,7 @@ interface EphemeralSessionHolder {
   preRunHookResult?: ScheduleRun['preRunHookResult'];
   sessionId?: string;
   headlessGhostSetupTurn?: HeadlessGhostSetupTurnGuard;
+  completedTurn?: { session: Session; generation: number };
   closeOnAbort?: boolean;
   worktreeSessionId?: string;
   keepAlive?: boolean;

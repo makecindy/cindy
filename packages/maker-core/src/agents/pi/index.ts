@@ -1592,6 +1592,9 @@ export function buildPiSettingsJsonContent(
   }, null, 2) + '\n';
 }
 
+const PI_DEFAULT_KEEP_RECENT_TOKENS = 20_000;
+type PiCompactionModelOverrides = Record<string, { reserveTokens: number; keepRecentTokens?: number }>;
+
 const MAX_SUBAGENT_RUNNER_EXIT_ERRORS = 256;
 const MAX_INHERITED_NATIVE_CONTEXT_WINDOWS = 512;
 const EMPTY_PI_BACKGROUND_TASKS = Object.freeze([]) as unknown as ReturnType<
@@ -1945,7 +1948,7 @@ export class PiAgent extends BaseAgent {
       piCompactionPct?: number;
       packages?: readonly PiNativePackageEntry[];
       disabledSkills?: DisabledSkillLaunchSnapshot;
-      compactionModelOverrides?: Record<string, { reserveTokens: number }>;
+      compactionModelOverrides?: PiCompactionModelOverrides;
     },
   ): Promise<string> {
     let built = this.buildCurrentPiSettingsJson(
@@ -2234,13 +2237,20 @@ export class PiAgent extends BaseAgent {
     const modelsJsonPath = joinRemotePosixPath(agentHome, 'models.json');
     const modelsJsonContent = JSON.stringify({ providers }, null, 2) + '\n';
     const settingsJsonPath = joinRemotePosixPath(agentHome, 'settings.json');
-    const compactionModelOverrides: Record<string, { reserveTokens: number }> = {};
+    const compactionModelOverrides: PiCompactionModelOverrides = {};
     const addBudget = (provider: string, id: string, window: number, workingWindow?: number,
       source = provider, sourceModel = id) => {
       const effectiveWorkingWindow = opts.sessionContextWindowBudget ?? workingWindow;
       const pct = this.deps.resolveModelCompactionPct?.(source, sourceModel) ?? opts.piCompactionPct;
       const settings = JSON.parse(buildPiSettingsJsonContent(window, pct, [], effectiveWorkingWindow));
-      compactionModelOverrides[`${provider}/${id}`] = { reserveTokens: settings.compaction?.reserveTokens ?? 16_384 };
+      const reserveTokens = settings.compaction?.reserveTokens ?? 16_384;
+      const threshold = window - reserveTokens;
+      compactionModelOverrides[`${provider}/${id}`] = {
+        reserveTokens,
+        ...(threshold > 0 && threshold <= PI_DEFAULT_KEEP_RECENT_TOKENS
+          ? { keepRecentTokens: Math.floor(threshold / 2) }
+          : {}),
+      };
     };
     for (const model of models) addBudget(PI_PROVIDER_ID, model.id, model.contextWindow,
       this.deps.resolveModelContextLimit?.(gatewayProviderId ?? 'xd', model.id) ?? undefined,

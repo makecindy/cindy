@@ -142,6 +142,7 @@ export class SessionCreationCleanupPendingError extends Error {
 
 interface SessionCreationObserver {
   assertStartCurrent(): void;
+  onMetadataCreated?(session: Session): void;
   onCreated?(session: Session): void;
 }
 
@@ -1298,6 +1299,7 @@ export class Maker {
     if (isolatedBotProfile(startOpts.botRuntimeProfile)) this.isolatedBotSessionIds.add(meta.id);
     else this.isolatedBotSessionIds.delete(meta.id);
     this.emit({ type: 'session:created', session });
+    if (createdMetadata) observer?.onMetadataCreated?.(session);
     observer?.onCreated?.(session);
     const startupPromptRevisionNow = localUserPromptRevision !== null
       ? this.startupPromptRevision?.()

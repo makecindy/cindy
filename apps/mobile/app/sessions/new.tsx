@@ -256,7 +256,6 @@ import {
   buildAgentCapabilitiesCacheKey,
   commitAgentCapabilities,
   evictAgentCapabilitiesForDevice,
-  fetchAgentCapabilities,
   getAgentCapabilitiesGeneration,
   getCachedAgentCapabilities,
   isAgentCapabilitiesFresh,
@@ -527,6 +526,9 @@ import {
   usePluginEngines,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   type MobilePluginEngineSelection,
+  boundByokPickerEngines,
+  isBoundByokRoute,
+  isBoundByokSelectionAvailable,
 } from '@/session/pluginEngines';
 import { PluginEngineMark } from '@/session/PluginEngineMark';
 import { ComposerModelEffortPill, type ComposerEffortShortcut } from '@/session/ComposerModelEffortPill';
@@ -976,11 +978,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     keepDeviceIds: pluginEngineKeepDeviceIds,
     connectionEpoch,
   });
+  const deviceProviders = useDeviceProviders(
+    selectedDeviceId || undefined,
+    modelSheetOpen,
+  );
+  const boundByokEngines = useMemo(
+    () => boundByokPickerEngines(selectedDeviceId, deviceProviders.mobileBoundByok),
+    [selectedDeviceId, deviceProviders.mobileBoundByok],
+  );
   const allDraftPluginEnginesRaw = useMemo(
-    () => remotePluginEngines.engines.length
-      ? [...pluginEngines.engines, ...remotePluginEngines.engines]
-      : pluginEngines.engines,
-    [pluginEngines.engines, remotePluginEngines.engines],
+    () => [...pluginEngines.engines, ...boundByokEngines, ...remotePluginEngines.engines],
+    [pluginEngines.engines, boundByokEngines, remotePluginEngines.engines],
   );
   const activePluginEngineRaw = useMemo(() => {
     if (!pluginEngineChoice || pluginEngineChoice.controlledDeviceId !== selectedDeviceId) return null;
@@ -990,6 +998,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       pluginEngineChoice.permissionMode,
     );
   }, [allDraftPluginEnginesRaw, pluginEngineChoice, selectedDeviceId]);
+  const boundByokNeedsReselection = !!pluginEngineChoice && pluginEngineChoice.controlledDeviceId === selectedDeviceId
+    && isBoundByokRoute(pluginEngineChoice.selection.providerId)
+    && !activePluginEngineRaw;
   const pluginEnginePick = useMemo(() => activePluginEngineRaw
     ? {
         providerId: activePluginEngineRaw.providerId,
@@ -1481,10 +1492,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     () => buildSessionRuntimeOptions(draft, capabilities),
     [capabilities, draft.model],
   );
-  const deviceProviders = useDeviceProviders(
-    selectedDeviceId || undefined,
-    modelSheetOpen,
-  );
   const deviceModelPricing = useDeviceModelPricing(selectedDeviceId || undefined, modelSheetOpen);
   const deviceApiKeyStatus = useDeviceApiKeyStatus(selectedDeviceId || undefined, modelSheetOpen);
   const collabWorkerDeviceId = collabForm.form.executionDeviceId ?? selectedDeviceId;
@@ -1505,10 +1512,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const cached = getCachedAgentCapabilities(cacheKey);
       if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
       const generation = getAgentCapabilitiesGeneration(targetDeviceId);
-      const raw = await fetchAgentCapabilities(targetDeviceId, agent, async () => {
-        await openLink(targetDeviceId);
-        return maker.getCapabilities(agent);
-      });
+      await openLink(targetDeviceId);
+      const raw = await maker.getCapabilities(agent);
       const result = normalizeMobileAgentCapabilities(raw);
       if (!result) throw new Error('Capabilities unavailable');
       commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
@@ -1524,10 +1529,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const cached = getCachedAgentCapabilities(cacheKey);
       if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
       const generation = getAgentCapabilitiesGeneration(collabWorkerDeviceId);
-      const raw = await fetchAgentCapabilities(collabWorkerDeviceId, agent, async () => {
-        await openLink(collabWorkerDeviceId);
-        return collabForm.maker.getCapabilities(agent);
-      });
+      await openLink(collabWorkerDeviceId);
+      const raw = await collabForm.maker.getCapabilities(agent);
       const result = normalizeMobileAgentCapabilities(raw);
       if (!result) throw new Error('Capabilities unavailable');
       commitAgentCapabilities(collabWorkerDeviceId, agent, generation, result, raw);
@@ -1576,11 +1579,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     keepOnly: !modelSheetOpen,
   });
   const allDraftPluginEngines = useMemo(() => {
-    if (remotePluginEngines.engines.length === 0) return pluginEngines.engines;
+    if (remotePluginEngines.engines.length === 0) return allDraftPluginEnginesRaw;
     const byDevice = new Map(remoteAgentCatalogs.map((catalog) => [catalog.deviceId, catalog]));
     const keptDevices = new Set(pluginEngineKeepDeviceIds);
     return [
       ...pluginEngines.engines,
+      ...boundByokEngines,
       ...remotePluginEngines.engines.flatMap((engine) => {
         const catalog = engine.deviceId ? byDevice.get(engine.deviceId) : undefined;
         if (catalog?.offline && (!engine.deviceId || !keptDevices.has(engine.deviceId))) return [];
@@ -1592,7 +1596,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         }];
       }),
     ];
-  }, [pluginEngines.engines, remotePluginEngines.engines, remoteAgentCatalogs, pluginEngineKeepDeviceIds]);
+  }, [allDraftPluginEnginesRaw, boundByokEngines, pluginEngines.engines, remotePluginEngines.engines, remoteAgentCatalogs, pluginEngineKeepDeviceIds]);
   const activePluginEngine = useMemo(() => {
     if (!activePluginEngineRaw) return null;
     const enriched = findPluginEngine(
@@ -1707,6 +1711,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     [modelSections],
   );
   const draftModelWarning = useMemo(() => {
+    if (boundByokNeedsReselection && deviceProviders.ready) return t('session.common.boundByokReselect');
     if (
       !deviceProviders.ready
       || remoteAgentPick
@@ -1734,6 +1739,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     }
     return null;
   }, [
+    boundByokNeedsReselection,
     activeDraftSourceRouteId,
     effectiveModelGroupId,
     deviceProviders.error,
@@ -1926,7 +1932,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           : null,
       ].filter(Boolean).join(' · ')
     : null;
-  const basePillModelSummary = pluginEnginePillSummary ?? (remoteAgentPick
+  const basePillModelSummary = pluginEnginePillSummary
+    ?? (boundByokNeedsReselection ? pluginEngineChoice?.selection.modelId : null)
+    ?? (remoteAgentPick
     ? [
         composerModelLabel(remoteAgentPick.model, remoteAgentModelName),
         effortLabelFromRuntime({ currentModel: null, effortOptions: runtimeOptions.effortOptions }, remoteAgentPick.effort),
@@ -2545,10 +2553,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setCapabilitiesLoading(true);
     }
     setCapabilitiesError(null);
-    void fetchAgentCapabilities(selectedDeviceId, agentKind, () => withTransientRemoteRetry(async () => {
+    void withTransientRemoteRetry(async () => {
       await openLink(selectedDeviceId);
       return maker.getCapabilities(agentKind);
-    }))
+    })
       .then((result) => {
         if (capabilitiesSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
@@ -3015,6 +3023,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
 
   const selectPluginEngineForDraft = useCallback((selection: MobilePluginEngineSelection): boolean => {
     if (creating || !selectedDeviceId) return false;
+    if (isBoundByokRoute(selection.providerId) && (selection.deviceId
+      || !isBoundByokSelectionAvailable(findPluginEngine(boundByokEngines, selection.providerId), selection.modelId, selection.effort))) return false;
     userTouchedRuntimeRef.current = true;
     runtimeActionSeqRef.current += 1;
     setRemoteAgentChoice(null);
@@ -3036,13 +3046,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       modelGroupForDevice: { deviceId: selectedDeviceId, selection: null },
     });
     return true;
-  }, [creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.agentKind, draft.permissionMode, persistModelPreferences, writeHostModelGroupChoice]);
+  }, [boundByokEngines, creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.agentKind, draft.permissionMode, persistModelPreferences, writeHostModelGroupChoice]);
   const refreshDraftPluginEngines = useCallback(() => {
     pluginEngines.refresh();
     remotePluginEngines.refresh();
   }, [pluginEngines.refresh, remotePluginEngines.refresh]);
   const configurePluginEngineForDraft = useCallback((selection: MobilePluginEngineSelection): boolean => {
     if (creating || !selectedDeviceId) return false;
+    if (isBoundByokRoute(selection.providerId) && (selection.deviceId
+      || !isBoundByokSelectionAvailable(findPluginEngine(boundByokEngines, selection.providerId), selection.modelId, selection.effort))) return false;
     userTouchedRuntimeRef.current = true;
     runtimeActionSeqRef.current += 1;
     const carriedPermission = newSessionPreferences?.lastPermissionMode ?? draft.permissionMode;
@@ -3057,7 +3069,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       pluginEngineForDevice: { deviceId: selectedDeviceId, selection },
     });
     return true;
-  }, [creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.permissionMode, persistModelPreferences]);
+  }, [boundByokEngines, creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.permissionMode, persistModelPreferences]);
   const draftPluginEngineOptions = useMemo(() => (
     pluginEngineDraftEligible && allDraftPluginEngines.length
       ? {
@@ -4922,6 +4934,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setError(t('session.new.selectDeviceError'));
       return;
     }
+    if (boundByokNeedsReselection) {
+      setError(t('session.common.boundByokReselect'));
+      setModelSheetOpen(true);
+      return;
+    }
     if (runtimePendingRef.current) return;
     if (
       !pluginEnginePick
@@ -5903,6 +5920,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     selectedDeviceName,
     draft,
     remoteAgentPick,
+    boundByokNeedsReselection,
     pluginEnginePick,
     effectiveModelGroupId,
     effectiveModelGroupName,
@@ -5954,6 +5972,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     }
     if (draft.workspaceKind === 'project' && !draft.workingDir.trim()) {
       setGoalError(t('session.new.enterProjectPath'));
+      return;
+    }
+    if (boundByokNeedsReselection) {
+      setGoalError(t('session.common.boundByokReselect'));
+      setModelSheetOpen(true);
       return;
     }
     if (!effectiveModelGroupId && !(pluginEnginePick?.model ?? remoteAgentPick?.model ?? draft.model).trim()) {
@@ -6651,6 +6674,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     confirmAgentUnauthenticated,
     draft,
     remoteAgentPick,
+    boundByokNeedsReselection,
     pluginEnginePick,
     effectiveModelGroupId,
     effectiveModelGroupName,
