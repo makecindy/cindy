@@ -147,7 +147,12 @@ WantedBy=default.target
 $ErrorActionPreference = 'Stop'
 $action = New-ScheduledTaskAction -Execute ${psSingleQuote(launcher, 'launcher')} -Argument ${psSingleQuote(launcherArgs, 'launcherArgs')}
 if ($MigrateOnly) {
-  $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${psSingleQuote(serviceName, 'serviceName')} -ErrorAction SilentlyContinue
+  try {
+    $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${psSingleQuote(serviceName, 'serviceName')} -ErrorAction Stop
+  } catch {
+    if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return }
+    throw
+  }
   if ($task -and @($task.Actions).Count -eq 1 -and $task.Actions[0].Execute -eq ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -and $task.Actions[0].Arguments -eq ${psSingleQuote(taskArg, 'taskArg')}) {
     Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Action $action | Out-Null
   }
