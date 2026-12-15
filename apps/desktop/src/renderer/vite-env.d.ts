@@ -1319,6 +1319,7 @@ interface ElectronAPI {
   windowBackdropMaterial: import('../shared/windowBackdrop').WindowsBackdropMaterial;
   /** 硬件加速回退(软件渲染)模式标记：渲染进程据此关闭昂贵的 CSS backdrop-filter。 */
   gpuFallback?: boolean;
+  onSoftwareCompositingChanged?: (listener: (software: boolean) => void) => () => void;
   onWindowBackdropMaterialChanged?: (
     cb: (material: import('../shared/windowBackdrop').WindowsBackdropMaterial) => void,
   ) => () => void;
@@ -4824,6 +4825,7 @@ interface ElectronAPI {
   /** 只在设备终端窗口的 preload 里存在。 */
   deviceTerminal: import('../shared/deviceTerminal').DeviceTerminalApi;
   remoteDesktop: import('../shared/remoteDesktop').RemoteDesktopApi;
+  aiVirtualDisplay: import('../shared/aiVirtualDisplay').AiVirtualDisplayApi;
   localNetwork: import('../shared/localNetwork').LocalNetworkApi;
   selfHostedRelay: import('../shared/selfHostedRelay').SelfHostedRelayApi;
   sharedTask: {
@@ -6490,6 +6492,7 @@ interface ElectronAPI {
   // ── Dialog（v0.6 新增） ────────────────────────────────────────────────────
   dialog: {
     /** 打开系统目录选择对话框，返回用户选中的目录路径（取消时 path=null）。 */
+    previewProjectImport: (params: { parent: string; name: string; projectGrantScope: string }) => Promise<string>;
     showOpenDirectory: (params?: {
       defaultPath?: string;
       writableGrantScope?: string;
@@ -7239,6 +7242,7 @@ interface ElectronAPI {
     scanAtResources: (
       agentKind: 'claude-code' | 'codex' | 'pi',
       params: { workingDir: string; cap?: number; query?: string },
+      requestSource?: string,
     ) => Promise<{
       success: boolean;
       error?: string;

@@ -32,6 +32,7 @@ import type { MarketSourceManager } from '../../../desktop/src/main/plugin-marke
 import { inspectMarketCommit } from '../../../desktop/src/main/cindy-brain/pluginSourceReplacementCore.js';
 import { withPluginDeliveryInstallLock } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
 import { installApprovedGhostPackage } from '../../../desktop/src/main/cindy-brain/ghostPackageInstallCore.js';
+import { recordGhostAdded, recordGhostUpdated } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
 import { obtainGhostInstallConsent, type GhostInstallConsentPrompt } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import { authorizeGhostTokenBroker } from '../../../desktop/src/main/cindy-brain/ghostFirstPartyPrivilege.js';
 import { isReservedConnectionPluginSlug } from '../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
@@ -221,7 +222,17 @@ async function install(runtime: Runtime, owner: ActiveAppSession, check: () => v
             ...target, expectedPackageSha256: inspected.packageSha256, enable: true, registrySource: 'market', pluginId: next.pluginId,
             consent: { decision, manifest: inspected.manifest }, beforePackagePlacement: checkRoute, assertMutationCurrent: assertCurrent,
             marketRouteChange: change, manifestSource, trustOverride,
-          }, { reject: throwHostPluginInstallError, committed() {} });
+          }, {
+            reject: throwHostPluginInstallError,
+            committed(ghost, prior) {
+              const instanceKey = installedGhostStoragePart(ghost);
+              try {
+                if (prior) recordGhostUpdated(instanceKey);
+                else recordGhostAdded(instanceKey);
+              } catch {
+              }
+            },
+          });
         } finally { release(); }
       });
     checkRoute();

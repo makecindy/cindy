@@ -676,4 +676,13 @@ describe('远端电脑与设备互联终态错误本地化', () => {
     expect(terminalErrorText(unknown)).toBe(unknown);
     expect(terminalErrorText(unknown)).not.toContain('chat.remoteError.');
   });
+
+  it('localizes Antigravity executor missing-tool-step failures for IM channels', () => {
+    const raw =
+      'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED';
+    const localized = terminalErrorText({ reason: 'acp-request-failed', message: raw });
+    expect(localized).toContain('插件引擎内部执行状态异常');
+    expect(localized).not.toContain('CORTEX_STEP_TYPE_UNSPECIFIED');
+    expect(terminalErrorText({ reason: 'turn-failed', message: raw })).toBe(raw);
+  });
 });

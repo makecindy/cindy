@@ -25,30 +25,40 @@ export default {
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
     'credits-quota-ready': { about: 'Credits authorization does not displace an account with subscription quota', data: { mode: 'credits', firstAccountHasQuota: true } },
     'alignment-preview': { about: 'Alignment entry and confirmation with move reasons', data: { mode: 'alignment' } },
+    'alignment-retiring': { about: 'Tasks on a disabled source use the same entry and confirmation', data: { mode: 'alignment', alignmentState: 'retiring' } },
+    'alignment-note': { about: 'Conversation system card explains which source was changed', data: { mode: 'alignment-note' } },
     'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
+    'alignment-all-closed': { about: 'No move entry when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
+    'alignment-running': { about: 'No move entry when all tasks are running', data: { mode: 'alignment', alignmentState: 'running' } },
     'alignment-pending': { about: 'Apply and undo a pending alignment', data: { mode: 'alignment', alignmentState: 'pending' } },
     'mixed-tier': { about: 'Mixed billing defaults to primary and the user can select any of the three tiers', data: { mode: 'mixed-tier' } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'alignment-note') {
+      await page.getByText(/按路由比例调整，从 OpenAI-Codex 换到 OpenAI 订阅/).waitFor();
+      await ui.capture('switch-note');
+      return;
+    }
     if (ui.case.startsWith('alignment-')) {
       const entry = page.locator('[data-model-group-alignment-entry]');
-      if (ui.case === 'alignment-blocked') {
+      const count = ui.case === 'alignment-retiring' ? 2 : 3;
+      if (['alignment-blocked', 'alignment-all-closed', 'alignment-running'].includes(ui.case)) {
         await page.waitForFunction(() => window.alignmentFixtureReady);
         assert.equal(await entry.count(), 0);
         return;
       }
       await entry.waitFor();
-      assert.equal(await entry.textContent(), await ui.t('modelGroups.alignment.entry', { count: 3 }));
+      assert.equal(await entry.textContent(), await ui.t('modelGroups.alignment.entry', { count }));
       if (ui.case === 'alignment-preview') await ui.capture('entry');
       await entry.click();
       const dialog = page.getByRole('dialog');
-      await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count: 3 }) }).waitFor();
+      await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count }) }).waitFor();
       await dialog.getByText(await ui.t('modelGroups.alignment.applyDescription'), { exact: true }).waitFor();
       const planned = dialog.locator('[data-provider-task-planned-target]');
-      assert.equal(await planned.count(), 3);
+      assert.equal(await planned.count(), count);
       assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
-      assert.equal(await planned.filter({ hasText: 'GPT-6.2-Sol' }).count(), 3);
+      assert.equal(await planned.filter({ hasText: 'GPT-6.2-Sol' }).count(), count);
       assert.equal(await dialog.getByText(/目标 2|目标 6/).count(), 0);
       if (ui.case === 'alignment-pending') {
         await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();

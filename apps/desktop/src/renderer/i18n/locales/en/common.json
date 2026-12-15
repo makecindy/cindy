@@ -9926,7 +9926,6 @@
         "chatAria": "Chat with {{name}}",
         "manageAction": "Manage",
         "manageAria": "Manage {{name}}",
-        "agentInvoked": "Invoked by Agent",
         "oauthAuthorizationExpired": "Authorization expired — reconnect required",
         "installAria": "Install {{name}}"
       },
@@ -14266,7 +14265,11 @@
         "removeTopicTitle": "Remove topic title",
         "topicPostManagersOnly": "Only the group owner and admins can start new topics. Open any existing topic to join the discussion.",
         "newTopic": "New topic",
-        "closeNewTopic": "Close topic composer"
+        "closeNewTopic": "Close topic composer",
+        "slowmodeActive": "Slowmode: 1 message every {{duration}}",
+        "slowmodeTopicActive": "Slowmode: 1 new topic every {{duration}}",
+        "slowmodeCooldown": "Slowmode · wait {{duration}} to send",
+        "slowmodeTopicCooldown": "Slowmode · wait {{duration}} to start a topic"
       },
       "outbox": {
         "sending": "Sending…",
@@ -14308,7 +14311,14 @@
         "deleteMessage": "Delete",
         "deleteMessageTitle": "Delete this message?",
         "deleteMessageHint": "This removes the message for everyone in the group.",
-        "deleteMessageFailed": "Could not delete the message."
+        "deleteMessageFailed": "Could not delete the message.",
+        "lockTopic": "Lock topic",
+        "unlockTopic": "Unlock topic",
+        "lockTopicFailed": "Could not update topic lock status.",
+        "chatModeSwitchedToTopic": "Topic mode starts here",
+        "chatModeSwitchedToStandard": "Standard chat resumes here",
+        "chatModeSwitchedToTopicBy": "{{name}} turned on topic mode · new messages appear as topics",
+        "chatModeSwitchedToStandardBy": "{{name}} switched to standard chat"
       },
       "notice": {
         "memberJoined": "{{name}} joined the group",
@@ -14442,7 +14452,10 @@
         "topicPostForbidden": "Only the group owner and admins can start new topics.",
         "threadShareForbidden": "Topic replies cannot be shared to the main timeline in topic mode.",
         "topicRootDeleted": "This topic was deleted. New replies are disabled.",
-        "messageDeleteForbidden": "You cannot delete this message."
+        "messageDeleteForbidden": "You cannot delete this message.",
+        "slowmodeLimited": "Slowmode is active. Wait for the cooldown before sending again.",
+        "topicLocked": "This topic is locked and no longer accepts replies.",
+        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics."
       },
       "organizer": "Organizer",
       "plan": {
@@ -14936,7 +14949,17 @@
           "transferLeaveLabel": "New group owner",
           "transferLeaveConfirm": "Transfer and leave",
           "transferLeaveRowHint": "Pick a new group owner and leave in one step",
-          "hideQuiet": "Hide from my list only"
+          "hideQuiet": "Hide from my list only",
+          "slowmodeOff": "Off",
+          "slowmodeSeconds": "{{count}}s",
+          "slowmodeMinutes": "{{count}}m",
+          "slowmodeHours": "{{count}}h",
+          "messageSlowmode": "Message slowmode",
+          "messageSlowmodeHint": "Minimum wait between messages for members. Group owners, admins, and buddies are exempt.",
+          "topicPostSlowmode": "New topic slowmode",
+          "topicPostSlowmodeHint": "Minimum wait between starting new topics for members. Group owners, admins, and buddies are exempt.",
+          "topicReplySlowmode": "Topic reply slowmode",
+          "topicReplySlowmodeHint": "Minimum wait between replies inside topics for members. Group owners, admins, and buddies are exempt."
         },
         "edit": {
           "bannerTitle": "Edit message",
@@ -14998,7 +15021,9 @@
       "topicCard": {
         "replyTopic": "Reply to topic",
         "expand": "Expand",
-        "collapse": "Collapse"
+        "collapse": "Collapse",
+        "lockedBadge": "Locked",
+        "viewTopic": "View topic"
       }
     },
     "joined": {
@@ -18848,6 +18873,7 @@
       "sharedTurnBusy": "Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.",
       "sharedTurnStopped": "Your message was not sent. The computer running the Agent stopped it before sending.",
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
+      "acpExecutorStepInterrupted": "The plugin engine ran into an internal execution state error, interrupting this reply. Retry or continue in this session to start a fresh engine process.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
       "acpModelNotOffered": "The plugin engine didn’t offer the selected model at startup.",
@@ -24347,7 +24373,7 @@
     "newTaskTeam": {
       "plannerTitle": "New session · Team setup",
       "lead": "Lead",
-      "writeToLead": "Write to Lead",
+      "writeToLead": "Write the first message",
       "createTogether": "Sending the first message creates the session and team together",
       "members": "Team members: {{names}}",
       "sendAndEnable": "Send and start collaboration",
@@ -24474,6 +24500,7 @@
         },
         "blank": "Blank team",
         "modified": "Unsaved",
+        "adjustedForThisRun": "This time only",
         "restore": "Restore saved team",
         "removeConfirmTitle": "Remove saved team?",
         "removeConfirmBody": "“{{name}}” will be removed from saved teams. Existing teams and members won’t be affected.",
@@ -24514,9 +24541,9 @@
       "limitsUnavailable": "Team limits are unavailable.",
       "applyHardLimit": "Applying this would exceed the {{count}}-member limit. Add members individually if there is room, or archive existing members to free up space.",
       "hardLimit": "Team limit reached ({{count}}).",
-      "hardLimitWithResolution": "The team has {{active}} members; the limit is {{limit}}. Archive a member or raise the limit in Settings.",
-      "reachesHardLimit": "Adding these members will reach the {{count}}-member limit.",
-      "overHardLimit": "You can add {{available}} more. Remove {{excess}} from this draft. Archive an existing member or raise the limit in Settings.",
+      "hardLimitWithResolution": "The team has reached its limit of {{limit}}. The current team size is {{active}}. Archive a member or raise the limit in Settings.",
+      "reachesHardLimit": "Adding these members will reach the {{count}}-member limit. To add more members, raise the limit in Settings.",
+      "overHardLimit": "Adding these members would exceed the limit of {{limit}}. You can add {{available}} more. Remove {{excess}} from this draft, archive a member, or raise the limit in Settings.",
       "submitDeviceOffline": "{{name}} is offline",
       "submitDeviceNeedsUpdate": "{{name}} needs an update",
       "lead": "Lead · {{name}}",
@@ -24679,7 +24706,7 @@
       "from": "Branch from",
       "fromSuffix": "(changeable)",
       "splitWarning": "A new branch will start at the latest commit on {{branch}}. Lead’s uncommitted changes will not carry over. Later changes stay separate until merged.",
-      "dialogue": "The current session has no project, so a worktree cannot be created. The Worker will work in {{directory}}.",
+      "dialogue": "The current session has no project, so a worktree cannot be created.",
       "notGit": "This directory is not a Git repository, so a worktree cannot be created. The Worker will work in {{directory}}.",
       "emptyRepo": "This repository has no commits yet, so a worktree cannot be created. The Worker will work in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
@@ -27847,6 +27874,7 @@
       "allowCredits": "Continue with credits when quota runs out",
       "poolCreditsNote": "Account groups use credits according to their own rules. You can’t configure this here.",
       "useSource": "Let this route use {{name}}",
+      "sourceOffAlignmentHint": "New sessions skip this source. Existing sessions stay until you apply alignment, unless the source becomes unavailable.",
       "sourceOffHint": "When turned off, new sessions stop using it. Sessions already using it aren’t interrupted and switch to another source automatically from their next message.",
       "sourceOffHintNoAlternative": "No other source can take over right now. When turned off, sessions using it keep using it for now and switch away automatically once another source is available; new sessions use the model you originally chose.",
       "try": {
@@ -27924,9 +27952,12 @@
         "off": "Not in use",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsAmount": "{{credits}} credits",
         "creditsDisabled": "{{left}}% · {{credits}} credits not enabled",
+        "creditsAmountDisabled": "{{credits}} credits not enabled",
         "creditsDisabledHint": "Smart routing won’t use these credits. Enable them in the route settings.",
-        "creditsUnlimited": "{{left}}% · unlimited credits"
+        "creditsUnlimited": "{{left}}% · unlimited credits",
+        "creditsAmountUnlimited": "unlimited credits"
       },
       "recentTitle": "Recent choices",
       "recentEmpty": "No session has used a route yet.",
@@ -28130,6 +28161,8 @@
     "useExistingFolder": "Use existing folder",
     "createNamedFolder": "Create {{name}}",
     "checkLocationFailed": "Couldn’t check the folder name. Try again.",
+    "chooseImportParent": "Choose parent folder",
+    "thisImport": "Selected for this import",
     "automaticMain": "Expected location. If the folder already exists, Cindy adds -2, -3, and so on.",
     "source_local": "Local folder",
     "sourceShort_local": "Local folder",
@@ -28461,5 +28494,31 @@
         "countPrefix": "Repeat action N times"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI Virtual Display",
+    "description": "Run Agent browser automation and desktop work on an isolated display without stealing focus from your main screen.",
+    "statusRunning": "Running",
+    "statusIdle": "Off",
+    "statusUnsupported": "Unavailable",
+    "start": "Start virtual display",
+    "stop": "Stop",
+    "routeBrowser": "Move Agent browser here",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics extended display",
+      "linux-hyprland-headless": "Linux Hyprland headless display",
+      "linux-xvfb": "Linux Xvfb headless display",
+      "windows-unsupported": "Windows (not supported yet)",
+      "unsupported": "Unavailable"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows requires a signed Virtual Display Driver and is planned for a separate update.",
+    "linuxDependencyHint": "Install Xvfb and xauth (for example, xvfb and xauth, or xorg-server-xvfb and xorg-xauth) or run Cindy under Hyprland to enable the AI virtual display.",
+    "errorGeneric": "Could not update the AI virtual display. Check system permissions or dependencies and try again.",
+    "routeBrowserSuccess": "Agent browser moved to the AI virtual display without taking focus.",
+    "routeBrowserXvfbHint": "This virtual display runs headlessly (DISPLAY {{display}}); Cindy automatically configures display and auth when launching or restarting the Agent browser.",
+    "routeBrowserMissing": "No running Cindy managed browser was found. Start Browser Use first.",
+    "permissionRequired": "Grant Accessibility permission in System Settings to move windows without stealing focus."
   }
 }

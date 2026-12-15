@@ -1,4 +1,4 @@
-import { createAutoReviewIntentProjection, type AutoReviewUserIntent } from '@cindy/maker-shared/auto-review-intent';
+import { AUTO_REVIEW_LEAD_REVOKED, createAutoReviewIntentProjection, type AutoReviewUserIntent, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { EngineKind, UserMessage } from '../../types/common.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
@@ -255,6 +255,10 @@ export interface AutoReviewRequest {
     modelSourceConfirmed: true;
     revision: string;
   };
+  orcaLeadAuthorization?: {
+    revision: string;
+    revoked: boolean;
+  };
   delegatedTask?: {
     source: 'approved-plugin';
     pluginId: string;
@@ -390,7 +394,8 @@ export function classifyLocalAutoReviewTier(
   const verdict = reviewAction(
     request.action,
     request.workspaceRoots,
-    { platform: request.platform, writableRoots: request.writableRoots },
+    { platform: request.platform, writableRoots: request.writableRoots,
+      allowWorkspaceWrites: request.orcaLeadAuthorization?.revoked !== true },
   );
   return verdict === 'prompt' ? 'needs-review' : verdict;
 }
@@ -444,7 +449,8 @@ export async function resolveAutoReviewDecision(
   hostAutoApprove = false,
   hostShortcutOnly = false,
 ): Promise<AutoReviewDecision> {
-  if (hostAutoApprove && !request.delegatedTask) return { verdict: 'allow' };
+  const leadAuthorizationRevoked = request.orcaLeadAuthorization?.revoked === true;
+  if (hostAutoApprove && !request.delegatedTask && !leadAuthorizationRevoked) return { verdict: 'allow' };
   if (hostShortcutOnly) return { verdict: 'ask' };
   const oversizedEvidenceReason = oversizedReviewEvidence(request.action);
   if (oversizedEvidenceReason) {
@@ -460,6 +466,7 @@ export async function resolveAutoReviewDecision(
       policyReason: true,
     };
   }
+  if (leadAuthorizationRevoked) return { verdict: 'ask' };
   if (!delegate) {
     return {
       verdict: 'ask',
@@ -533,13 +540,28 @@ export function extractAutoReviewUserIntent(content: UserMessage['content']): st
   return compactCurrentUserIntent(userIntentText(content));
 }
 
-export const normalizeAutoReviewUserIntent = intentProjection.normalize;
+function leadAuthorizationRevoked(intent: AutoReviewUserIntent | undefined): intent is Exclude<AutoReviewUserIntent, string> & { [AUTO_REVIEW_LEAD_REVOKED]: OrcaLeadRevocation } {
+  return typeof intent === 'object' && intent[AUTO_REVIEW_LEAD_REVOKED] !== undefined;
+}
+
+export function normalizeAutoReviewUserIntent(intent: AutoReviewUserIntent): AutoReviewUserIntent {
+  if (!leadAuthorizationRevoked(intent)) return intentProjection.normalize(intent);
+  return {
+    earlierUserMessages: [],
+    currentUserMessage: '',
+    [AUTO_REVIEW_LEAD_REVOKED]: intent[AUTO_REVIEW_LEAD_REVOKED],
+  };
+}
 
 export function appendAutoReviewUserIntent(previous: AutoReviewUserIntent | undefined, content: UserMessage['content'], sendOpts?: SendOptions): AutoReviewUserIntent {
-  if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION] && previous !== undefined) return normalizeAutoReviewUserIntent(previous);
-  if (sendOpts?.[AUTO_REVIEW_USER_INTENT] !== undefined) {
+  const restored = sendOpts?.[AUTO_REVIEW_USER_INTENT];
+  if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]) {
+    if (leadAuthorizationRevoked(restored)) return restored;
+    if (previous !== undefined) return leadAuthorizationRevoked(previous) ? previous : normalizeAutoReviewUserIntent(previous);
+  }
+  if (restored !== undefined) {
     return intentProjection.withReferences(
-      normalizeAutoReviewUserIntent(sendOpts[AUTO_REVIEW_USER_INTENT]),
+      normalizeAutoReviewUserIntent(restored),
       sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences,
     );
   }
