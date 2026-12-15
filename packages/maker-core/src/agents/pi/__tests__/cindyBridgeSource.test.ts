@@ -2539,6 +2539,27 @@ describe('cindy-bridge extension source', () => {
     expect(JSON.stringify(out)).not.toContain('The previous');
   });
 
+  it('still treats an unmarked image-only user turn as resolving (codex P2)', async () => {
+    const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+      ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_bad', toolName: 'codemode',
+      result: { content: [{ type: 'text', text: validation }] } }, ctx);
+    const payload = { messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'call_bad', type: 'function', function: { name: 'codemode' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_bad', content: validation },
+      { role: 'user', content: [
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,BBBB' } },
+      ] },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    expect(JSON.stringify(out)).not.toContain('The previous');
+  });
+
   it('keeps Chat outcome positions when a malformed later call is removed (codex P2)', async () => {
     const rejectionText = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
     const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },

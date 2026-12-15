@@ -5735,9 +5735,10 @@ export default async function cindyBridge(piApi: any) {
     };
     const toolImageUserMessage = (message: any): boolean => {
       if (message?.role !== 'user' || !Array.isArray(message.content)) return false;
-      const hasMedia = message.content.some((block: any) =>
-        block?.type === 'image_url' || block?.type === 'image');
-      if (!hasMedia) return false;
+      const marked = message.content.some((block: any) =>
+        block?.type === 'text' && typeof block.text === 'string'
+        && block.text.startsWith('Attached image(s) from tool result:'));
+      if (!marked) return false;
       return message.content.every((block: any) =>
         block?.type === 'image_url' || block?.type === 'image'
         || (block?.type === 'text' && typeof block.text === 'string'
