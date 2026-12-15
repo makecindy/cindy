@@ -285,7 +285,7 @@ import {
   createPeerRestartNoticeTracker,
   reconcileReceivedShareRestartState,
 } from './peerRestartNotice.js';
-import { crossRegionInvoke, isCrossRegionProviderShareTarget, isCrossRegionShare } from './providerShareCrossRegion.js';
+import { canCancelCrossRegionInvokeBeforeWrite, crossRegionInvoke, isCrossRegionProviderShareTarget } from './providerShareCrossRegion.js';
 import { sharedTaskApi } from './sharedTaskApi.js';
 import {
   MobileNotifyDeduper,
@@ -1109,7 +1109,12 @@ function isDelegatedToLiveDaemon(): boolean {
 }
 
 export function canGuardProviderShareInvoke(shareId: string): boolean {
-  return !isDelegatedToLiveDaemon() || isCrossRegionShare(shareId);
+  const share = findReceivedShare(shareId);
+  if (share?.status !== 'active') return false;
+  const peer = providerShareHostPeer(shareId, share.hostDeviceId);
+  return isCrossRegionProviderShareTarget(peer)
+    ? canCancelCrossRegionInvokeBeforeWrite(peer)
+    : !isDelegatedToLiveDaemon() && client?.canCancelInvokeBeforeWrite?.(peer) === true;
 }
 
 const sendProcessPush = createProcessPushSender({
@@ -3593,7 +3598,7 @@ function notifyRemotePushChannel(deviceId: string, channel: string, payload?: un
 }
 
 type BackgroundInvokeOptions = ProviderMetadataReadOptions & {
-  preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; liveProviderMetadata?: true;
+  preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; liveProviderMetadata?: true;
 };
 
 export async function remoteBackgroundInvoke(

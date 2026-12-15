@@ -20,6 +20,7 @@ function setup(ownsSession = false) {
   };
   const links = {
     ownsOutbound: vi.fn(() => ownsSession), ownsInbound: vi.fn(() => ownsSession), ownsLinkOpen: vi.fn(() => ownsSession),
+    isLinkReady: vi.fn(() => ownsSession),
     noteDeviceLinkLink: vi.fn(),
     available: vi.fn(() => ownsSession), hasReliableSendProgress: vi.fn(() => false),
     sessionStreamId: vi.fn(() => ownsSession ? 'session' : undefined),
@@ -79,8 +80,11 @@ it('falls back for guarded reads and package readiness after the route changes',
   });
   const ready: InvokePayload = { channel, args: ['task', { op: 'package-ready', viewId: 'view', ticket: 'ticket' }] };
 
+  expect(router.canCancelInvokeBeforeWrite?.(peer)).toBe(true);
   await expect(router.invoke(peer, read, undefined, { cancelBeforeWrite: signal }))
     .rejects.toThrow('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+  expect(router.isLinkReady(peer)).toBe(true);
+  expect(router.canCancelInvokeBeforeWrite?.(peer)).toBe(false);
   await expect(router.invoke(peer, read, undefined, { cancelBeforeWrite: signal }))
     .rejects.toThrow('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
   await expect(router.invoke(peer, read)).resolves.toEqual(localOnly);

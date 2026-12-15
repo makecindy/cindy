@@ -14991,10 +14991,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ownerSignal: recovery.signal,
       isCurrent: () => {
         if (permissions?.signal.aborted) return false;
-        if (reopenQuota && !canGuardProviderShareInvoke(shareId)) {
-          logRecoveryFailure('unguarded-replacement-transport');
-          return false;
-        }
         if (!recovery.isCurrent()) { logRecoveryFailure('recovery-superseded'); return false; }
         if (!sessionRuntimeControlOwnerEpochMatches(owner)) { logRecoveryFailure('runtime-owner-changed'); return false; }
         if (getSessionRuntimeControlSnapshot(session.id).generation !== generation) { logRecoveryFailure('runtime-refreshed'); return false; }
@@ -15006,6 +15002,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return true;
       },
       close: async () => await withRehydrateCloseSuppressed(session.id, async () => {
+        if (reopenQuota && !canGuardProviderShareInvoke(shareId)) {
+          logRecoveryFailure('unguarded-replacement-transport');
+          return false;
+        }
         if (live.model !== model || getSessionProvider(session.id) !== provider || live.agentKind !== agent
           || live.agentDeviceId !== device || live.sdkSessionId !== nativeId) {
           return false;

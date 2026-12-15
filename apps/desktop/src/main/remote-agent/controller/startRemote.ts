@@ -521,6 +521,8 @@ async function prepareAndStartRemoteAgentSession(
   startupTiming: ReturnType<typeof remoteAgentStartupTiming>,
 ): Promise<AgentSessionHandle> {
   const applicationClient = opts[LOCAL_AGENT_CLIENT];
+  const startupHandoff = reconnectHandoff.getStore();
+  const assertQuotaReopenOffer = startupHandoff?.sessionId === opts.sessionId ? startupHandoff?.assertQuotaReopenOffer : undefined;
   const hostToolsOnly = applicationClient?.hostToolsOnly === true;
   const pluginEngine = kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
   const builtinKind: RemoteAgentKind = pluginEngine ? 'pi' : kind;
@@ -1104,17 +1106,13 @@ async function prepareAndStartRemoteAgentSession(
     latestRunId = client.runId;
     let remoteStarted = false;
     try {
-      const handoff = reconnect ? undefined : reconnectHandoff.getStore();
-      const assertOffer = handoff?.sessionId === opts.sessionId ? handoff?.assertQuotaReopenOffer : undefined;
-      const requireOpenRequest = assertOffer ? () => {
-        requireOpen();
-        assertOffer(payload.groupSwitchToken);
-      } : requireOpen;
-      const raw = await client.open(kind, payload, reconnect ? undefined : requireOpenRequest,
+      const assertOffer = reconnect ? undefined : assertQuotaReopenOffer;
+      const raw = await client.open(kind, payload, reconnect ? undefined : requireOpen,
         reconnect ? undefined : offerTrace && replacementTrace ? () => {
           deps.onStartupOpenRequest?.();
           offerTrace.handoffTo(replacementTrace);
-        } : deps.onStartupOpenRequest, !!assertOffer);
+        } : deps.onStartupOpenRequest, !!assertOffer,
+        assertOffer ? { signal, assertCurrent: () => assertOffer(payload.groupSwitchToken) } : undefined);
       remoteStarted = true;
       if (!reconnect) requireOpen();
       if (quotaProbe) throw new Error('Shared quota probe opened without a switch offer');
@@ -1399,7 +1397,9 @@ async function prepareAndStartRemoteAgentSession(
           if (linkState === 'closed') {
             throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
           }
-          return RemoteAgentRunClient.caps(deps.invoke);
+          return RemoteAgentRunClient.caps(!reconnect && assertQuotaReopenOffer
+            ? (args, options) => deps.invoke(args, { ...options, cancelBeforeWrite: signal })
+            : deps.invoke);
         }),
       );
       requireOpen();

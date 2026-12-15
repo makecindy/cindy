@@ -20,7 +20,7 @@ const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts
 const declarations = source.statements.filter((node): node is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(node) && ['remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
     'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'onRemoteLinkClosed',
-    'notifyRemoteLinkClosed'].includes(node.name?.text ?? ''));
+    'notifyRemoteLinkClosed', 'canGuardProviderShareInvoke'].includes(node.name?.text ?? ''));
 const compiled = ts.transpileModule(declarations.map(node => node.getText(source).replace(/^export /, '')).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
@@ -34,6 +34,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     parseProviderSharePeer, providerShareHostPeer,
     isLiveShareCatalogRead,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
+    findReceivedShare: () => null, canCancelCrossRegionInvokeBeforeWrite: () => false,
     findReceivedShareForExecution: () => null,
     activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
     getRemoteLinkCloseEpoch: (id: string) => epochs.get(id) ?? 0,
@@ -70,7 +71,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     ...overrides,
     client: { invoke: vi.fn(), closeLink: vi.fn(), isLinkReady: () => true, needsLinkRecovery: () => false, ...(overrides.client as object) },
   };
-  return new Function(...Object.keys(dependencies), compiled + '; return { remoteInvoke, remoteBackgroundInvoke, closeRemoteLink, onRemoteLinkClosed };')(...Object.values(dependencies));
+  return new Function(...Object.keys(dependencies), compiled + '; return { remoteInvoke, remoteBackgroundInvoke, closeRemoteLink, onRemoteLinkClosed, canGuardProviderShareInvoke };')(...Object.values(dependencies));
 }
 
 const loadRemoteInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteInvoke;
@@ -183,6 +184,52 @@ it('notifies only the explicitly closed peer after invalidating pending startup'
 
 const sharePeer = providerShareHostPeer('share', 'host');
 const receivedShare = { shareId: 'share', hostDeviceId: 'host', status: 'active', hostOnline: true, standbyOnline: true };
+
+it('queries write cancellation on the current share peer', () => {
+  const cancelOnPeer = vi.fn(() => true);
+  const { canGuardProviderShareInvoke } = loadAdapters({
+    findReceivedShare: () => receivedShare,
+    client: { canCancelInvokeBeforeWrite: cancelOnPeer },
+  });
+  expect(canGuardProviderShareInvoke('share')).toBe(true);
+  expect(cancelOnPeer).toHaveBeenCalledExactlyOnceWith(sharePeer);
+  cancelOnPeer.mockReturnValue(false);
+  expect(canGuardProviderShareInvoke('share')).toBe(false);
+});
+
+it('accepts a shared open reply after its write deadline has passed', async () => {
+  let expired = false;
+  const assertBeforeWrite = vi.fn(() => {
+    if (expired) throw new Error('The switch offer has expired');
+  });
+  const authorityAfterWrite = vi.fn();
+  const requireActive = () => { if (expired) authorityAfterWrite(); };
+  const invoke = vi.fn<DeviceLinkClient['invoke']>(async (_peer, payload, _timeout, options) => {
+    expect(payload.args?.[0]).toMatchObject({ op: 'open' });
+    options?.beforeDispatch?.();
+    options?.onRequestWritten?.();
+    expired = true;
+    options?.beforeDispatch?.();
+    return { ok: true, result: {} };
+  });
+  const remoteBackgroundInvoke = loadBackgroundInvoke({ getReceivedShares: () => [receivedShare], client: { invoke } });
+  const client = new RemoteAgentRunClient(randomUUID(), {
+    invoke: remoteAgentInvoker(sharePeer, remoteBackgroundInvoke),
+    register: (run: RemoteAgentRunClient) => run.onData(Buffer.from('{"t":"started","handle":{"id":"replacement"}}\n'), false),
+    unregister() {},
+  } as unknown as RemoteAgentPoller, {
+    onEvent() {}, onState() {}, onWs() {}, onClosed() {}, onRequest: async () => ({ type: 'callback', value: null }),
+  }, randomUUID);
+  await expect(client.open('claude-code', { sessionId: 'fixture' }, requireActive, undefined, true, {
+    signal: new AbortController().signal,
+    assertCurrent: assertBeforeWrite,
+  })).resolves.toEqual({ id: 'replacement' });
+  expect(assertBeforeWrite).toHaveBeenCalledOnce();
+  expect(authorityAfterWrite).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledOnce();
+  client.abandon('fixture-complete');
+});
+
 const standbyCatalog = { providers: [{ id: 'shared', agents: ['codex'], routing: {}, source: 'user',
   models: { codex: [{ id: 'model', name: 'Model', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high', supportsFastMode: true }] } }] };
 

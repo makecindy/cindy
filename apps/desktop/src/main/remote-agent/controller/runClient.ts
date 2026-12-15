@@ -280,7 +280,8 @@ export class RemoteAgentRunClient implements PolledRun {
   }
 
   async open(agentKind: RemoteAgentEngineKind, openPayload: unknown, requireActive?: () => void,
-    onOpenRequest?: () => void, checkAuthorityBeforeWrite = false): Promise<Record<string, unknown>> {
+    onOpenRequest?: () => void, checkAuthorityBeforeWrite = false,
+    writeGuard?: { signal: AbortSignal; assertCurrent(): void }): Promise<Record<string, unknown>> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
     requireActive?.();
     const sessionId =
@@ -299,7 +300,10 @@ export class RemoteAgentRunClient implements PolledRun {
     let status: 'ok' | 'failed' = 'failed';
     let payloadStats: StartupPayloadStats | undefined;
     const invoke = checkAuthorityBeforeWrite && requireActive
-      ? (args: unknown[]) => this.invoke(args, { preSend: requireActive })
+      ? (args: unknown[]) => this.invoke(args, {
+        preSend: requireActive,
+        ...(writeGuard ? { cancelBeforeWrite: writeGuard.signal } : {}),
+      })
       : this.invoke;
     try {
       const payload = await timing.measure('payload-upload', () =>
@@ -320,7 +324,15 @@ export class RemoteAgentRunClient implements PolledRun {
       try {
         await timing.measure('open-request', () => {
           onOpenRequest?.();
-          return invoke([{ op: 'open', runId: this.runId, agentKind, payload }]);
+          const args = [{ op: 'open', runId: this.runId, agentKind, payload }];
+          if (!writeGuard) return invoke(args);
+          let written = false;
+          return this.invoke(args, {
+            preSend: requireActive,
+            cancelBeforeWrite: writeGuard.signal,
+            beforeDispatch: () => { if (!written) writeGuard.assertCurrent(); },
+            onRequestWritten: () => { written = true; },
+          });
         });
       } catch (error) {
         this.started = null;

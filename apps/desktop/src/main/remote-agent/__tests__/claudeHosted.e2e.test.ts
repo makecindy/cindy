@@ -44,6 +44,8 @@ import { activeOwnerScopeKey, commitVolatileAppSession, getActiveAppSession } fr
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath';
 import { setRemoteProviderInvocationEnabled } from '../../maker-host/remote-provider-access-store';
 import { createProviderGroupGuestSwitch, PROVIDER_GROUP_SWITCH_OFFER_TTL_MS } from '../../provider-group/guestSwitch';
+import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
+import type { DeviceLinkClient } from '@cindy/device-link';
 import { RELAY_SWITCH_LOG_EVENT } from '../relaySwitchLogging';
 import { createProviderGroupExternalLoad } from '../../provider-group/externalLoad';
 import { createProviderGroupGuestRelay } from '../../provider-group/guestRelay';
@@ -624,8 +626,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       stopRecoveryAt, automaticOrigin, liveQuotaInput, liveQuotaBoundary, inputBeforeQuotaReply, quotaInputStage = 'call',
       quotaInvalidation, relayQuota = false, relayCold, relayAccountFailure = 'quota', namedPoolAccount, fallbackComputer = false, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false, publicationRace, pausedOriginal = false, relayLiveFailure, relayLiveCancel, reopenQuotaInput }: {
         reopenQuotaInput?: 'ui' | 'report' | 'report-race' | 'no-replacement' | 'paused' | 'revoked' | 'unknown-send' | 'ordinary'
-          | 'daemon' | 'daemon-before-write' | 'stop-before-write' | 'replacement-unknown'
-          | 'offer-near-expiry' | 'expired-in-flight' | 'expired-in-flight-no-account';
+          | 'daemon' | 'agent-net' | 'daemon-before-write' | 'stop-before-write' | 'replacement-unknown'
+          | 'offer-near-expiry' | 'offer-expires-after-write' | 'expired-in-flight' | 'expired-in-flight-no-account';
         relayLiveFailure?: 'paused' | 'removed' | 'login' | 'member';
         relayLiveCancel?: 'stop' | 'new-input';
         pausedOriginal?: boolean;
@@ -844,6 +846,11 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       return handle;
     } } as unknown as BaseAgent);
     const guestSwitch = createProviderGroupGuestSwitch();
+    const agentNetRoute = reopenQuotaInput === 'agent-net' ? routeSessionPeers({
+      onPresenceChanged: () => {}, isLinkReady: () => true, needsLinkRecovery: () => false,
+    } as unknown as DeviceLinkClient, {
+      ownsOutbound: () => true, available: () => true, isLinkReady: () => true,
+    } as unknown as AgentNetSessionLinks) : undefined;
     const order: string[] = [];
     const otherDevice = 'fixture-second-computer';
     const fixtureGroup: ProviderGroupConfig = { strategy: 'order', autoSwitch: true, members: [
@@ -1001,11 +1008,17 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           invoke: async (args, invokeOptions) => {
             const request = JSON.parse(JSON.stringify(args[0]));
             const quotaReplacementOpen = request.op === 'open' && opens.length === 2 && !!reopenQuotaInput;
-            if (quotaReplacementOpen && reopenQuotaInput === 'offer-near-expiry') {
-              const nearExpiry = Date.now() + PROVIDER_GROUP_SWITCH_OFFER_TTL_MS - 5_000;
-              const clock = vi.spyOn(Date, 'now').mockReturnValue(nearExpiry);
-              try { invokeOptions?.preSend?.(); } finally { clock.mockRestore(); }
-            } else invokeOptions?.preSend?.();
+            const checkBeforeWrite = () => {
+              invokeOptions?.preSend?.();
+              if (request.op === 'open') invokeOptions?.beforeDispatch?.();
+            };
+            const arrivalTime = Date.now() + PROVIDER_GROUP_SWITCH_OFFER_TTL_MS;
+            if (quotaReplacementOpen && (reopenQuotaInput === 'offer-near-expiry' || reopenQuotaInput === 'offer-expires-after-write')) {
+              const remaining = reopenQuotaInput === 'offer-near-expiry' ? 5_000 : 15_500;
+              const clock = vi.spyOn(Date, 'now').mockReturnValue(arrivalTime - remaining);
+              try { checkBeforeWrite(); } finally { clock.mockRestore(); }
+            } else checkBeforeWrite();
+            if (request.op === 'open') invokeOptions?.onRequestWritten?.();
             if (quotaReplacementOpen && (reopenQuotaInput === 'expired-in-flight' || reopenQuotaInput === 'expired-in-flight-no-account')) {
               expect(executingHost).toBe(host);
               expect(request.payload.json.groupSwitchToken).toBeTruthy();
@@ -1032,7 +1045,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             if (quotaReplacementSend && reopenQuotaInput === 'stop-before-write') orcaCoordinator!.stop(task);
             if (quotaReplacementSend && reopenQuotaInput === 'daemon-before-write') {
               if (invokeOptions?.cancelBeforeWrite) throw new Error('fixture cannot use a guarded invoke through the independent daemon');
-            } else invokeOptions?.beforeDispatch?.();
+            } else if (request.op !== 'open') invokeOptions?.beforeDispatch?.();
             if (quotaInputStage === 'upload' && request.op === 'upload' && sends === 1) {
               quotaUploadChunks++;
               deliverBeforeQuotaReply();
@@ -1071,6 +1084,13 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
               throw new Error('fixture ACK lost after replacement accepted');
             }
             const reply = await executingHost.handle(guest, request);
+            if (quotaReplacementOpen && reopenQuotaInput === 'offer-expires-after-write') {
+              const clock = vi.spyOn(Date, 'now').mockReturnValue(arrivalTime + 1);
+              try {
+                invokeOptions?.beforeDispatch?.();
+                invokeOptions?.preSend?.();
+              } finally { clock.mockRestore(); }
+            }
             if (request.op === 'poll') relayHarness?.recordGuestPoll(request.runs, reply);
             return JSON.parse(JSON.stringify(reply ?? null));
           },
@@ -1679,6 +1699,10 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         const wiring = sharedAccountRegisterWiring({
           canGuardProviderShareInvoke: (shareId: string) => {
             expect(shareRoute).toBe('share:' + shareId);
+            if (agentNetRoute) {
+              expect(agentNetRoute.isLinkReady(shareRoute)).toBe(true);
+              return agentNetRoute.canCancelInvokeBeforeWrite?.(shareRoute) === true;
+            }
             return reopenQuotaInput !== 'daemon';
           },
           maker: {
@@ -2108,14 +2132,14 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             orcaReportDelivery: { workerId: 'fixture-worker' },
           } : input, { manualUiSend: !report });
           await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
-          if (['no-replacement', 'paused', 'revoked', 'daemon', 'offer-near-expiry'].includes(reopenQuotaInput)) {
+          if (['no-replacement', 'paused', 'revoked', 'daemon', 'agent-net', 'offer-near-expiry'].includes(reopenQuotaInput)) {
             await expect(send.mock.results[0].value).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
             expect(opens).toHaveLength(2);
             expect(opens.at(-1)?.options.resumeSessionId).toBe(oldNative);
             expect(oldRequestsWithContinuation()).toBe(0);
             expect(writeHandoff).not.toHaveBeenCalled();
             expect(sends).toBe(1);
-            if (reopenQuotaInput === 'daemon') expect(live).toBe(originalSession);
+            if (reopenQuotaInput === 'daemon' || reopenQuotaInput === 'agent-net') expect(live).toBe(originalSession);
             return;
           }
           if (reopenQuotaInput === 'daemon-before-write' || reopenQuotaInput === 'stop-before-write'
@@ -2129,13 +2153,16 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             expect(send).toHaveBeenCalledOnce();
             return;
           }
-          if (reopenQuotaInput === 'replacement-unknown' || reopenQuotaInput === 'expired-in-flight') {
+          if (reopenQuotaInput === 'replacement-unknown' || reopenQuotaInput === 'expired-in-flight'
+            || reopenQuotaInput === 'offer-expires-after-write') {
             if (reopenQuotaInput === 'replacement-unknown') {
               await expect(send.mock.results[0].value).rejects.toMatchObject({ name: 'TurnDispatchUnconfirmedError' });
             } else {
               await expect(send.mock.results[0].value).resolves.toMatchObject({ dispatched: true });
               await vi.waitFor(() => expect(coordinator.getProjection(task)).toMatchObject({ error: null, pendingQueue: [] }));
-              expect(switchRows).not.toContainEqual(expect.objectContaining({ role: 'host', stage: 'redemption', outcome: 'accepted' }));
+              if (reopenQuotaInput === 'expired-in-flight') {
+                expect(switchRows).not.toContainEqual(expect.objectContaining({ role: 'host', stage: 'redemption', outcome: 'accepted' }));
+              }
             }
             expect(opens).toHaveLength(3);
             expect(opens.at(-1)?.options.resumeSessionId).toBeUndefined();
@@ -2144,6 +2171,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             expect(sends).toBe(2);
             expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
             expect(row.agentDeviceId).toBe(shareRoute);
+            if (reopenQuotaInput === 'offer-expires-after-write') {
+              expect(host.limitUsage().total).toBe(1);
+              expect(live?.sdkSessionId).toBeTruthy();
+              await live?.close();
+              await vi.waitFor(() => expect(host.limitUsage().total).toBe(0));
+            }
             return;
           }
           if (reopenQuotaInput === 'unknown-send') {
@@ -3008,8 +3041,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     await exercise('a', 'reconnect');
   });
   it.each(['ui', 'report', 'report-race', 'no-replacement', 'paused', 'revoked', 'unknown-send', 'ordinary',
-    'daemon', 'daemon-before-write', 'stop-before-write', 'replacement-unknown', 'offer-near-expiry',
-    'expired-in-flight', 'expired-in-flight-no-account'] as const)(
+    'daemon', 'agent-net', 'daemon-before-write', 'stop-before-write', 'replacement-unknown', 'offer-near-expiry',
+    'offer-expires-after-write', 'expired-in-flight', 'expired-in-flight-no-account'] as const)(
     'settles a quota rejection while reopening an idle shared Claude run (%s)', { timeout: 90_000 },
     async reopenQuotaInput => exercise('a', 'reconnect', { reopenQuotaInput }));
   it.each(['new-input', 'stopped-before-open', 'model-changed'] as const)(
