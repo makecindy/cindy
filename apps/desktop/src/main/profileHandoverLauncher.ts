@@ -7,12 +7,12 @@ import { lstatSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
 import { stageExclusiveFileSync } from './utils/atomicWriteFile.js';
-import { recoveryFailure, recoveryStage } from './profileHandoverRecovery.js';
+import { recoveryFailure, recoveryStage, unavailableHost } from './profileHandoverRecovery.js';
 import { AdmissionError, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
 import {
   authenticateCutoverClient, cutoverScope, retirementFileIdentity, type CutoverEndpoint,
 } from './host-cutover-launch.js';
-import { linuxCutoverPaths, linuxDesktopTarget, readLinuxCutover } from './linuxCutoverBinding.js';
+import { linuxCutoverPaths, linuxDesktopTarget, readLinuxCutover, type LinuxPaths } from './linuxCutoverBinding.js';
 
 type Context = Readonly<{
   packaged: boolean;
@@ -346,6 +346,17 @@ export function managedBinding(input: Installation) {
   return digest([input.platform, input.version, input.region, physical(input.source), physical(target), row.id, row.boot, row.owner, row.generation]);
 }
 
+function verifyLinuxTarget(paths: LinuxPaths, allowPending: boolean): 'sealed' | 'pending' {
+  try {
+    requireMatch(linuxDesktopTarget(paths, paths.source) === paths.target);
+    return 'sealed';
+  } catch (error) {
+    if (!allowPending || !(error instanceof AdmissionError) || error.code !== 'WRITER_RESTART_REQUIRED' ||
+        present(join(paths.target, 'host-endpoint.json')) || recoveryStage(unavailableHost(paths.target)) !== 'PENDING') throw error;
+    return 'pending';
+  }
+}
+
 export async function managedRoute(input: Installation, result?: string) {
   const { paths, target, file } = locations(input);
   if (result && result !== 'CLIENT') {
@@ -368,7 +379,7 @@ export async function managedRoute(input: Installation, result?: string) {
     throw recoveryFailure('VERIFY');
   }
   if (isHostProfileAdopted(target)) {
-    if (input.platform === 'linux') requireMatch(linuxDesktopTarget(paths, input.source) === target);
+    if (input.platform === 'linux' && verifyLinuxTarget(paths, !result) === 'pending') return 'coordinate';
     const probe = await probeHostEndpoint(target);
     if (probe.status === 'live') return 'attach';
     if (result) throw recoveryFailure('OFFLINE');
@@ -596,7 +607,7 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
     };
     if (isHostProfileAdopted(target)) {
       const plan = { ...input, target, sourceScope: physical(input.source), argument: '--handover-to-host' } as const;
-      if (input.platform === 'linux') requireMatch(linuxDesktopTarget(paths, input.source) === target);
+      if (input.platform === 'linux') verifyLinuxTarget(paths, probe.status === 'absent');
       if (probe.status === 'live') {
         check();
         result = 'CLIENT';
@@ -606,6 +617,7 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
         const endpoint = await ports.waitForAdmission(plan, signal);
         await authenticateCutoverClient(target, endpoint);
         endpointMatches(target, endpoint);
+        if (input.platform === 'linux') verifyLinuxTarget(paths, false);
         check();
         result = 'CLIENT';
       }
