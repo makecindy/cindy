@@ -2008,6 +2008,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             case 'archive':
             case 'delete':
               createSessionRuntimeCleanup({
+                cancelDeferredQuietArchive: () => {},
                 cancelPendingRemoteStart: id => {
                   coordinator.cancelLiveQuotaRecovery(id);
                   cancelPendingRemoteStart(id);

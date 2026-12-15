@@ -208,6 +208,8 @@ vi.mock('../../../maker-host/session-context-budget-store.js', async (importOrig
 });
 
 import { PendingCredentialSwitchService } from '../../../maker-ipc/pendingCredentialSwitch.js';
+import { createTurnNotificationRegistry } from '../../../maker-ipc/turnNotificationState.js';
+import { cleanupSessionRuntimeForTerminalStatus } from '../../sessionRuntimeCleanup.js';
 import {
   createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
@@ -3102,8 +3104,23 @@ describe('terminal intent during session creation', () => {
       expect(f.broadcast.mock.calls.map(call => call[0]).sort()).toEqual(['cc-local', 'codex-local']);
     } finally { oldHold.resolve(); for (const hold of f.holds.values()) hold.resolve(); await Promise.all([old, sibling, terminal]); }
   });
-  it.each(['archived', 'deleted'] as const)('%s retires a deferred credential selection without dispatch', async status => {
+  it.each(['archived', 'deleted'] as const)('%s retires deferred credential selection and quiet archive eligibility without dispatch', async status => {
     const sessionId = 'codex-local';
+    const siblingId = 'cc-local';
+    const registry = createTurnNotificationRegistry();
+    const handoff = {
+      mode: 'silent', presetSilent: true,
+      queuedInput: { origin: { kind: 'session', senderSessionId: 'dispatcher', displayText: 'quiet handoff' } },
+    } as const;
+    const policy = { startedAtMs: 1000, createdForSilentDispatch: true };
+    const deferQuietArchive = (id: string) => {
+      registry.beginTurn(id, { ...handoff, quietArchive: policy });
+      const attempt = registry.settleTurn(id, 'done').quietArchiveAttempt!;
+      attempt.finish('collaboration');
+      return attempt;
+    };
+    const attempt = deferQuietArchive(sessionId);
+    const siblingAttempt = deferQuietArchive(siblingId);
     const wake = vi.fn();
     const persistRoute = vi.fn(async () => {});
     const credential = new PendingCredentialSwitchService({
@@ -3111,9 +3128,13 @@ describe('terminal intent during session creation', () => {
       onApplied: wake,
       persistRoute,
     });
-    const onAdmission = vi.fn((id: string) => { expect(credential.has(id)).toBe(true); });
+    const onAdmission = vi.fn((id: string) => {
+      expect(credential.has(id)).toBe(true);
+      expect(attempt.isCurrent()).toBe(true);
+    });
     setSessionRuntimeCleanup(createSessionRuntimeCleanup({
-      cancelPendingRemoteStart: () => {},
+      cancelDeferredQuietArchive: id => registry.cancelDeferredQuietArchive(id),
+      cancelPendingRemoteStart: () => { expect(attempt.isCurrent()).toBe(false); },
       discardWorkingDirectoryRecovery: () => {},
       clearDeferredCredentialSelection: id => credential.clearDeferredSelection(id),
       broadcastSessionRuntimeProjection: async () => {},
@@ -3127,6 +3148,11 @@ describe('terminal intent during session creation', () => {
       expect((await patchSessionMetaInDb(sessionId, { status })).status).toBe(status);
       expect(onAdmission).toHaveBeenCalledExactlyOnceWith(sessionId);
       expect(credential.has(sessionId)).toBe(false);
+      cleanupSessionRuntimeForTerminalStatus(sessionId, status);
+      attempt.finish('collaboration');
+      expect(registry.beginTurn(sessionId, handoff).quietArchive).toBeUndefined();
+      expect(siblingAttempt.isCurrent()).toBe(true);
+      expect(registry.beginTurn(siblingId, handoff).quietArchive).toEqual(policy);
       await credential.onTurnSettled(sessionId);
       expect(persistRoute).not.toHaveBeenCalled();
       expect(wake).not.toHaveBeenCalled();

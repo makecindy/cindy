@@ -3265,13 +3265,7 @@ const hostSessionControl = createHostSessionControl({
     await orca.assertLocalExecution(id, row);
   },
 });
-bindHostSessionRuntimeHooks({
-  sessionRuntimeProjector: runtimeSelection.sessionRuntimeProjector,
-  sessionRuntimeCleanup(sessionId) {
-    inputQueue.cancelDeferredQuietArchive(sessionId);
-    runtimeSelection.sessionRuntimeCleanup(sessionId);
-  },
-});
+bindHostSessionRuntimeHooks(runtimeSelection);
 
 const subagentReads = createSubagentReadService({
   locateCodexChild: async (parent, child) => codexRuntime?.codexHistory.locateCodexChild(parent, child),
