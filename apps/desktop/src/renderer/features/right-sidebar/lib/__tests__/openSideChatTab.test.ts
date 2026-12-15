@@ -599,10 +599,32 @@ describe('side chat task entry', () => {
     });
 
     it('returns false when there is no follow-up to continue', async () => {
+      mocks.list.mockResolvedValue([]);
       mocks.tabs = [{ id: 'x', kind: 'terminal', state: null }, tab('t1', null), tab('t2', 'other', 'device-b')];
       expect(await continueSideChatTab('parent', 'quoted')).toBe(false);
       expect(mocks.quote).not.toHaveBeenCalled();
       expect(mocks.activate).not.toHaveBeenCalled();
+    });
+
+    it('restores a follow-up known to the host but missing from the bucket before falling back', async () => {
+      expect(await continueSideChatTab('parent', 'quoted')).toBe(true);
+      expect(mocks.list).toHaveBeenCalledExactlyOnceWith('parent');
+      expect(mocks.quote).toHaveBeenCalledExactlyOnceWith('child', { text: 'quoted' });
+      expect(mocks.activate).toHaveBeenCalledExactlyOnceWith('parent', 'tab-0');
+      expect(mocks.create).not.toHaveBeenCalled();
+    });
+
+    it('returns false without appending the quote when tab activation fails', async () => {
+      mocks.tabs = [tab('t1', 'child-1')];
+      mocks.activate.mockRejectedValueOnce(new Error('persist failed'));
+      expect(await continueSideChatTab('parent', 'quoted')).toBe(false);
+      expect(mocks.quote).not.toHaveBeenCalled();
+    });
+
+    it('activates the follow-up tab before appending the quote', async () => {
+      mocks.tabs = [tab('t1', 'child-1')];
+      expect(await continueSideChatTab('parent', 'quoted')).toBe(true);
+      expect(mocks.activate.mock.invocationCallOrder[0]).toBeLessThan(mocks.quote.mock.invocationCallOrder[0]);
     });
 
     it('skips a tab whose creation is still pending', async () => {

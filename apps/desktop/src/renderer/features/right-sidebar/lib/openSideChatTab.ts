@@ -394,12 +394,18 @@ export async function continueSideChatTab(sessionId: string, quote: string): Pro
     if (!isDataOwnerGenerationCurrent(owner)) return false;
     await ensureHydrated(sessionId);
     if (!isDataOwnerGenerationCurrent(owner)) return false;
-    const tab = findContinuableSideChatTab(sessionId, deviceId);
-    const childId = tab ? hydrateSideChatState(tab.state).sessionId : null;
-    if (!tab || !childId) return false;
-    appendQuoteToDraft(getPendingSideChat(tab.id)?.draftKey ?? childId, { text: quote });
+    let tab = findContinuableSideChatTab(sessionId, deviceId);
+    if (!tab) {
+      await restoreSideChatTabs(sessionId);
+      if (!isDataOwnerGenerationCurrent(owner)) return false;
+      tab = findContinuableSideChatTab(sessionId, deviceId);
+    }
+    if (!tab) return false;
+    const childId = hydrateSideChatState(tab.state).sessionId;
+    if (!childId) return false;
     await setActiveTab(sessionId, tab.id);
     if (!isDataOwnerGenerationCurrent(owner)) return false;
+    appendQuoteToDraft(getPendingSideChat(tab.id)?.draftKey ?? childId, { text: quote });
     requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
     return true;
   } catch (error) {
