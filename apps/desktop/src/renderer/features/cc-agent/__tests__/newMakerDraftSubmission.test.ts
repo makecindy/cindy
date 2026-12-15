@@ -46,7 +46,7 @@ import { create as createSessionViaIpc } from '@/lib/sessionService';
 import type { makerChatStore } from '@/lib/makerChatStore';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import type { AgentSkillCommand } from '@cindy/maker-core';
-import { containsComposerDraftSnapshot, areComposerDraftSnapshotsEqual, plainTextToTiptapDoc, type BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
+import { acceptFirstInputDraft, retainFirstInputDraft, getDraft as getActualDraft, saveDraft as saveActualDraft, clearDraft as clearActualDraft, containsComposerDraftSnapshot, areComposerDraftSnapshotsEqual, plainTextToTiptapDoc, type BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
 import { matchWindowSlashCommandName } from '@/lib/navigationCommands';
 import { findSelectedWindowCollision, loadAllCommands, commandsForHelpCard, type UnifiedCommand, leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend, reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch, rewriteAgentSkillInvocationForDispatch } from '@/lib/slashCommands';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -420,6 +420,7 @@ async function submit(options: {
   workingDir?: string;
   finishPluginCheckout?: (request: { name: string; sourceBranch: string }) => Promise<void>;
   onFirstSend?: () => void;
+  onDraftFlush?: (id: string, drafts: Map<string, Parameters<typeof import('@/lib/composerDraftStore').saveDraft>[1]>) => void;
   onWorktreeCreate?: (drafts: Map<string, Parameters<typeof import('@/lib/composerDraftStore').saveDraft>[1]>) => void;
   toastError?: ReturnType<typeof vi.fn>;
 } = {}) {
@@ -467,7 +468,10 @@ async function submit(options: {
     if (options.createFailure) throw new Error('fixture create failed');
     if (options.createLocal) return options.createLocal(body);
     if (options.activePluginEngine) {
-      if (body.localPluginWorktree) await options.finishPluginCheckout?.(body.localPluginWorktree);
+      if (body.localPluginWorktree) {
+        options.onWorktreeCreate?.(savedDrafts);
+        await options.finishPluginCheckout?.(body.localPluginWorktree);
+      }
       return { ...body, workingDir: body.localPluginWorktree ? worktreePath : body.workingDir ?? '/isolated/dialogue',
         worktreePath: body.localPluginWorktree ? worktreePath : null };
     }
@@ -590,7 +594,7 @@ async function submit(options: {
   const setPendingGoal = vi.fn();
   const toastError = options.toastError ?? vi.fn();
   const toastWarning = vi.fn();
-  const clearDraft = vi.fn((id: string) => { savedDrafts.delete(id); });
+  const clearDraft = vi.fn((id: string, _opts?: Parameters<typeof clearActualDraft>[1]) => { savedDrafts.delete(id); });
   const refreshDisplayedBranch = vi.fn();
   const setWtExistingWorktree = vi.fn();
   let started = false;
@@ -784,7 +788,7 @@ async function submit(options: {
     createRemoteSessionWithPrecreatedWorktree: async ({ invoke, createArgs }: {
       invoke: (channel: string, args: unknown[]) => Promise<{ sessionId: string }>; createArgs: unknown;
     }) => (await invoke('maker:create-session', [createArgs])).sessionId,
-    getDraft: () => ({}), flushDraft: noop, patchDraft: vi.fn(), remoteCreationRetryId: () => undefined, rememberRemoteCreationRetry: noop, updateRemoteCreationAttachments: noop, updateRemoteCreationPrecreatedWorktree, createRemoteSessionForPreview,
+    getDraft: () => ({}), flushDraft: (id: string) => options.onDraftFlush?.(id, savedDrafts), patchDraft: vi.fn(), remoteCreationRetryId: () => undefined, rememberRemoteCreationRetry: noop, updateRemoteCreationAttachments: noop, updateRemoteCreationPrecreatedWorktree, createRemoteSessionForPreview,
     previewRemoteCreation: async (...args: Parameters<typeof previewRemoteCreation>) => {
       await previewRemoteCreation(...args);
       options.onPreview?.(args[0], args[1], { ...args[2], createdAt: args[0].nowIso });
@@ -804,6 +808,29 @@ async function submit(options: {
     },
     areComposerDraftSnapshotsEqual,
     containsComposerDraftSnapshot,
+    retainFirstInputDraft: (id: string, fragment: Parameters<typeof retainFirstInputDraft>[1]) => {
+      options.onDraftFlush?.(id, savedDrafts);
+      const key = 'submission-fixture-recovery';
+      clearActualDraft(key);
+      const current = savedDrafts.get(id);
+      if (current) saveActualDraft(key, current, { silent: true });
+      const original = retainFirstInputDraft(key, fragment);
+      savedDrafts.set(id, getActualDraft(key)!);
+      clearActualDraft(key);
+      return original;
+    },
+    acceptFirstInputDraft: (id: string, submitted: Parameters<typeof acceptFirstInputDraft>[1]) => {
+      options.onDraftFlush?.(id, savedDrafts);
+      const key = 'submission-fixture-recovery';
+      clearActualDraft(key);
+      const current = savedDrafts.get(id);
+      if (current) saveActualDraft(key, current, { silent: true });
+      acceptFirstInputDraft(key, submitted);
+      const remaining = getActualDraft(key);
+      if (!remaining) clearDraft(id, { reason: 'sent' });
+      else if (JSON.stringify(remaining) !== JSON.stringify(current)) savedDrafts.set(id, remaining);
+      clearActualDraft(key);
+    },
     saveComposerDraft: vi.fn((id: string, draft: Parameters<typeof import('@/lib/composerDraftStore').saveDraft>[1]) => { savedDrafts.set(id, draft); }),
     setDraftPermissionMode: vi.fn(),
     setDraftPermissionOverride: vi.fn(),
@@ -973,6 +1000,16 @@ describe('local worktree first input recovery', () => {
     });
     expect(result.savedDrafts.get('created')?.text).toEqual(plainTextToTiptapDoc('hello with a follow-up'));
     expect(result.environment.restoreRemoteOptimisticDraft).not.toHaveBeenCalled();
+  });
+
+  it('removes an accepted inline prefix while preserving the appended input', async () => {
+    const result = await submit({
+      worktree: { enabled: true, sourceBranch: 'main' },
+      onWorktreeCreate: drafts => {
+        drafts.set('created', { ...drafts.get('created')!, text: plainTextToTiptapDoc('hello with a follow-up') });
+      },
+    });
+    expect(result.savedDrafts.get('created')?.text).toEqual(plainTextToTiptapDoc(' with a follow-up'));
   });
 
   it('retains the original draft after the first send is rejected', async () => {
@@ -4376,6 +4413,23 @@ describe('local plugin engine worktree submission', () => {
     expect(result.environment.worktreeCreationStore.clear).toHaveBeenCalledWith(created.id);
   });
 
+  it('flushes and preserves plugin preview input before transferring the first message', async () => {
+    let buffered = false;
+    const result = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      worktree: { enabled: true, sourceBranch: 'main' },
+      onWorktreeCreate: () => { buffered = true; },
+      onDraftFlush: (id, drafts) => {
+        if (id === 'remote-created' && buffered) {
+          drafts.set(id, { text: plainTextToTiptapDoc('next user input'), attachments: [] });
+          buffered = false;
+        }
+      },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.savedDrafts.get('remote-created')?.text).toEqual(plainTextToTiptapDoc('next user input'));
+  });
+
   it('durably retains the new-task input while plugin worktree creation waits', async () => {
     const result = await submit({
       activePluginEngine: syntheticPluginEngine,
@@ -4383,9 +4437,6 @@ describe('local plugin engine worktree submission', () => {
       finishPluginCheckout: async () => { throw new Error('interrupted before task exists'); },
     });
     expect(result.savedDrafts.get('fixture')?.text).toEqual(plainTextToTiptapDoc('hello'));
-    expect(result.environment.saveComposerDraft).toHaveBeenCalledWith('fixture',
-      expect.objectContaining({ text: plainTextToTiptapDoc('hello') }),
-      { silent: true, persistImmediately: true });
     expect(result.clearDraft).not.toHaveBeenCalledWith('fixture', expect.anything());
   });
 

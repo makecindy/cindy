@@ -224,6 +224,8 @@ import {
   setPendingGoal,
 } from '@/state/pendingFirstMessage';
 import {
+  acceptFirstInputDraft,
+  retainFirstInputDraft,
   areComposerDraftSnapshotsEqual,
   containsComposerDraftSnapshot,
   clearDraftAndNotify as clearComposerDraftAndNotify,
@@ -5912,15 +5914,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               });
             };
             let localRecoveryDraft: ReturnType<typeof getComposerDraft>;
-            if (!remoteDeviceId) {
-              saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
-                ...submittedDraft,
-                permissionModeOverride: enginePermissionMode,
-              }, { silent: true, persistImmediately: true });
-              localRecoveryDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
-            }
             const stillOnSubmittingPage =
               submittingPage !== null && activeDraftPage.current === submittingPage;
+            if (!remoteDeviceId) retainFirstInputDraft(NEW_MAKER_DRAFT_KEY, recoveryFragment());
             if (remoteDeviceId && (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft)) {
               clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
             }
@@ -5964,17 +5960,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 toastCreateSessionFailed();
                 return;
               }
-              saveComposerDraft(session.id, {
-                ...recoveryFragment(),
-                permissionModeOverride: enginePermissionMode,
-              }, { silent: true, persistImmediately: true });
-              localRecoveryDraft = getComposerDraft(session.id);
-              if (areComposerDraftSnapshotsEqual(getComposerDraft(NEW_MAKER_DRAFT_KEY), {
-                ...submittedDraft,
-                permissionModeOverride: enginePermissionMode,
-              })) {
-                clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-              }
+              localRecoveryDraft = retainFirstInputDraft(session.id, recoveryFragment());
+              acceptFirstInputDraft(NEW_MAKER_DRAFT_KEY, { ...submittedDraft });
               rememberCreatedWorkspace();
               if (shouldRememberPermission) setDraftPermissionMode(enginePermissionMode);
               failedPreview = () => {
@@ -6010,9 +5997,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 });
               if (!isCurrentDataOwner()) return;
               if (accepted) {
-                if (areComposerDraftSnapshotsEqual(getComposerDraft(session.id), localRecoveryDraft)) {
-                  clearComposerDraftAndNotify(session.id, { reason: 'sent' });
-                }
+                if (localRecoveryDraft) acceptFirstInputDraft(session.id, localRecoveryDraft);
                 sessionsStore.clearCreationPreview(session.id);
                 opts?.onAccepted?.();
               } else failedPreview();
@@ -7841,9 +7826,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   },
                 );
                 if (accepted) {
-                  if (isCurrentDataOwner() && recoveryDraft && areComposerDraftSnapshotsEqual(getComposerDraft(newSession.id), recoveryDraft)) {
-                    clearComposerDraftAndNotify(newSession.id, { reason: 'sent' });
-                  }
+                  if (isCurrentDataOwner() && recoveryDraft) acceptFirstInputDraft(newSession.id, recoveryDraft);
                   acceptTeamLeadInput?.();
                   opts?.onAccepted?.();
                   writePluginRouteNote(newSession.id);

@@ -170,9 +170,30 @@ export function containsComposerDraftSnapshot(
     (Boolean(text) || submitted.attachments.length > 0 || Boolean(submitted.browserComments?.length));
 }
 
+function removeParagraphPrefix(current: JSONContent | undefined, submitted: JSONContent | undefined): JSONContent | undefined {
+  if (!current || !submitted || current.type !== 'paragraph' || submitted.type !== 'paragraph') return;
+  const { content: currentContent = [], ...currentShape } = current;
+  const { content: submittedContent = [], ...submittedShape } = submitted;
+  if (JSON.stringify(currentShape) !== JSON.stringify(submittedShape) || !submittedContent.length ||
+    submittedContent.length > currentContent.length) return;
+  if (!submittedContent.slice(0, -1).every((node, index) => JSON.stringify(node) === JSON.stringify(currentContent[index]))) return;
+  const currentLast = currentContent[submittedContent.length - 1]!;
+  const submittedLast = submittedContent[submittedContent.length - 1]!;
+  const { text: currentText, ...currentNode } = currentLast;
+  const { text: submittedText, ...submittedNode } = submittedLast;
+  if (submittedLast.type !== 'text' || !submittedText || !currentText?.startsWith(submittedText) ||
+    JSON.stringify(currentNode) !== JSON.stringify(submittedNode)) return;
+  const suffix = currentText.slice(submittedText.length);
+  return { ...currentShape, content: [
+    ...(suffix ? [{ ...currentLast, text: suffix }] : []),
+    ...currentContent.slice(submittedContent.length),
+  ] };
+}
+
 export function removeRemoteOptimisticDraftFragment(
   current: RemoteOptimisticDraftSnapshot,
   fragment: RemoteOptimisticDraftSnapshot,
+  opts?: { removeInlinePrefix?: boolean },
 ): RemoteOptimisticDraftSnapshot {
   const currentDocument = current.text
     ? normalizeComposerDocumentJSON(current.text)
@@ -188,6 +209,11 @@ export function removeRemoteOptimisticDraftFragment(
     fragmentBlocks.every(
       (block, index) => JSON.stringify(currentBlocks[index]) === JSON.stringify(block),
     );
+  const lastPrefixIndex = fragmentBlocks.length - 1;
+  const partialPrefix = opts?.removeInlinePrefix && lastPrefixIndex >= 0 &&
+    fragmentBlocks.slice(0, -1).every((block, index) => JSON.stringify(block) === JSON.stringify(currentBlocks[index]))
+    ? removeParagraphPrefix(currentBlocks[lastPrefixIndex], fragmentBlocks[lastPrefixIndex])
+    : undefined;
   const nextText = prefixMatches
     ? (() => {
         const remaining = currentBlocks.slice(fragmentBlocks.length);
@@ -203,7 +229,9 @@ export function removeRemoteOptimisticDraftFragment(
           content: remaining.length > 0 ? remaining : [{ type: 'paragraph' as const }],
         };
       })()
-    : current.text;
+    : partialPrefix
+      ? { type: 'doc' as const, content: [partialPrefix, ...currentBlocks.slice(fragmentBlocks.length)] }
+      : current.text;
   const fragmentAttachmentsById = new Map(fragment.attachments.map((file) => [file.id, file]));
   const fragmentCommentIds = new Set(fragment.browserComments.map((comment) => comment.id));
   return {
@@ -1459,6 +1487,37 @@ export function restoreRemoteOptimisticDraft(
   const saved = drafts.get(key) ?? restored;
   rememberBatchSnapshot(saved);
   return saved;
+}
+
+export function retainFirstInputDraft(sessionId: string, fragment: RemoteOptimisticDraftFragment): ComposerDraft {
+  flushDraft(sessionId);
+  const original = { ...fragment, attachments: [...fragment.attachments], browserComments: [...fragment.browserComments] };
+  const current = getDraft(sessionId);
+  if (!draftHasContent(current)) saveDraft(sessionId, original, { silent: true });
+  else if (!containsComposerDraftSnapshot(current, original)) restoreRemoteOptimisticDraft(sessionId, fragment);
+  const retained = getDraft(sessionId) ?? original;
+  saveDraft(sessionId, retained, { silent: true, persistImmediately: true });
+  return original;
+}
+
+export function acceptFirstInputDraft(sessionId: string, submitted: ComposerDraft): void {
+  flushDraft(sessionId);
+  const current = getDraft(sessionId);
+  if (!current) return;
+  if (areComposerDraftSnapshotsEqual(current, submitted)) {
+    clearDraftAndNotify(sessionId, { reason: 'sent' });
+    return;
+  }
+  const remaining = removeRemoteOptimisticDraftFragment({
+    text: current.text, attachments: current.attachments, browserComments: current.browserComments ?? [],
+  }, {
+    text: submitted.text, attachments: submitted.attachments, browserComments: submitted.browserComments ?? [],
+  }, { removeInlinePrefix: true });
+  if (remaining.text === current.text && remaining.attachments.length === current.attachments.length &&
+    remaining.browserComments.length === (current.browserComments ?? []).length) return;
+  const next = { ...current, ...remaining, attachments: [...remaining.attachments], browserComments: [...remaining.browserComments] };
+  if (draftHasContent(next)) saveDraft(sessionId, next, { persistImmediately: true });
+  else clearDraftAndNotify(sessionId, { reason: 'sent' });
 }
 
 export function getAllDraftAttachmentUrls(): string[] {

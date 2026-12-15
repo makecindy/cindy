@@ -1269,7 +1269,12 @@ describe('restart persistence (text only)', () => {
     }
   });
 
-  it('recovers immediate text through Host hydration when the prior mutation never committed', async () => {
+  it.each([
+    { hasAttachmentRecord: false, rejectRecovery: false, replaceBackup: false },
+    { hasAttachmentRecord: true, rejectRecovery: false, replaceBackup: false },
+    { hasAttachmentRecord: true, rejectRecovery: true, replaceBackup: false },
+    { hasAttachmentRecord: true, rejectRecovery: false, replaceBackup: true },
+  ])('recovers immediate text through Host hydration after partial commit (%j)', async ({ hasAttachmentRecord, rejectRecovery, replaceBackup }) => {
     vi.useFakeTimers();
     const storage = new MemoryStorage();
     vi.stubGlobal('localStorage', storage);
@@ -1288,10 +1293,26 @@ describe('restart persistence (text only)', () => {
       expect(pendingMutation).toHaveBeenCalledWith(expect.objectContaining({ op: 'setText', sessionKey: 'host-task' }));
       const key = 'cindy.composerDraft.v1:owner:host-worktree-recovery:host-task';
       expect(JSON.parse(storage.getItem(key)!).text).toEqual(text);
-      const records: unknown[] = [];
-      const mutate = vi.fn(async (mutation: { op: string; entries?: Array<{ sessionKey: string; text: string; richDoc: unknown; updatedAt: number }> }) => {
-        for (const entry of mutation.entries ?? []) records.push({ ...entry, attachments: [], revision: 1 });
-        return { applied: true, draft: null, revision: 1 };
+      const records: Array<{ sessionKey: string; text: string; richDoc?: unknown; updatedAt: number; attachments: unknown[]; revision: number }> = hasAttachmentRecord ? [{
+        sessionKey: 'host-task', text: '', updatedAt: Date.now(), revision: 1,
+        attachments: [{ id: 'notes', name: 'notes.txt', ext: 'txt', category: 'text',
+          mimeType: 'text/plain', size: 1, localPath: '/fixture/notes.txt', addedAt: Date.now() }],
+      }] : [];
+      const mutate = vi.fn(async (mutation: { op: string; sessionKey?: string; text?: string; richDoc?: unknown; entries?: Array<{ sessionKey: string; text: string; richDoc: unknown; updatedAt: number }> }) => {
+        for (const entry of mutation.entries ?? []) {
+          if (!records.some(record => record.sessionKey === entry.sessionKey)) records.push({ ...entry, attachments: [], revision: 1 });
+        }
+        const existing = records.find(record => record.sessionKey === mutation.sessionKey);
+        if (mutation.op === 'setText' && rejectRecovery) throw new Error('recovery write unavailable');
+        if (mutation.op === 'setText' && replaceBackup) storage.setItem(key, JSON.stringify({
+          v: 1, text: plainTextToTiptapDoc('newer backup from another window'), updatedAt: Date.now() + 1,
+        }));
+        if (mutation.op === 'setText' && existing) {
+          existing.text = mutation.text ?? '';
+          existing.richDoc = mutation.richDoc;
+          existing.revision++;
+        }
+        return { applied: true, draft: existing ?? null, revision: existing?.revision ?? 1 };
       });
       vi.stubGlobal('window', { electronAPI: { composerDraft: {
         mutate, list: async () => ({ drafts: records, revision: 1, clearedBySessionKey: {} }),
@@ -1299,7 +1320,12 @@ describe('restart persistence (text only)', () => {
       } } });
       const fresh = await restart();
       fresh.setComposerDraftOwner('host-worktree-recovery');
-      await vi.waitFor(() => expect(fresh.getDraft('host-task')?.text).toEqual(text));
+      await fresh.waitForComposerDraftHydration();
+      expect(fresh.getDraft('host-task')?.text).toEqual(text);
+      if (hasAttachmentRecord) expect(fresh.getDraft('host-task')?.attachments).toHaveLength(1);
+      if (rejectRecovery) expect(JSON.parse(storage.getItem(key)!).text).toEqual(text);
+      else if (replaceBackup) expect(JSON.parse(storage.getItem(key)!).text).toEqual(plainTextToTiptapDoc('newer backup from another window'));
+      else expect(storage.getItem(key)).toBeNull();
       expect(mutate).toHaveBeenCalledWith(expect.objectContaining({ op: 'importLegacy' }));
       fresh.clearDraft('host-task', { reason: 'sent' });
       expect(storage.getItem(key)).toBeNull();

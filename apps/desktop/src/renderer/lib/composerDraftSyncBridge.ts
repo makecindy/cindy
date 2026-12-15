@@ -1184,6 +1184,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const generation = ownerGeneration;
     const localOwner = captureLocalDraftOwner(ownerId);
 
+    const localLegacy: ReturnType<typeof readPersistedComposerDrafts> = [];
     const scopedPeerSnapshots: PersistedRemoteComposerDraftEntry[] = [];
     for (const { localKey, snapshot } of readPersistedRemoteComposerDrafts(prefix)) {
       if (!isDraftSyncPeer(snapshot.deviceId)) {
@@ -1247,7 +1248,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     try {
       const legacy = readPersistedComposerDrafts(prefix);
       if (legacy.length > 0) {
-        const localLegacy: typeof legacy = [];
         const migratedRemoteIds: string[] = [];
         for (const item of legacy) {
           const localKey = item.sessionId;
@@ -1307,14 +1307,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             updatedAt: item.updatedAt,
           }));
           if (!isOwnerGenerationCurrent(ownerId, generation)) return;
-          const result = await invokeLocalDraftMutation(api, { op: 'importLegacy', entries }, localOwner);
-          if (result && isOwnerGenerationCurrent(ownerId, generation) &&
-            (!localOwner || isDataOwnerGenerationCurrent(localOwner))) {
-            clearMigratedPersistedComposerDrafts(
-              prefix,
-              localLegacy.map((item) => item.sessionId),
-            );
-          }
+          await invokeLocalDraftMutation(api, { op: 'importLegacy', entries }, localOwner);
         }
       }
     } catch (err) {
@@ -1324,7 +1317,36 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (scopedPeerSnapshots.length > 0) {
       await adoptScopedPeerSnapshots(api, prefix, scopedPeerSnapshots, ownerId, generation, localOwner);
     }
-    await refreshLocalProjection(ownerId, prefix, generation);
+    const refreshed = await refreshLocalProjection(ownerId, prefix, generation);
+    if (refreshed !== 'ok') return;
+    const confirmedLocalLegacy: typeof localLegacy = [];
+    for (const item of localLegacy) {
+      if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) return;
+      const revKey = hostRevisionKey(prefix + item.sessionId);
+      const cleared = consumedHostClearByRevKey.get(revKey);
+      const current = adapter.getDraftSnapshot(item.sessionId);
+      if (cleared && cleared.clearedAt >= item.updatedAt) {
+        confirmedLocalLegacy.push(item);
+        continue;
+      }
+      if (composerDocumentToPlainText(current.text).trim()) {
+        confirmedLocalLegacy.push(item);
+        continue;
+      }
+      adapter.applySyncedState(item.sessionId, { op: 'hydrate', text: item.text });
+      stageLocalTextEdit(item.sessionId, item.text);
+      await pushText(item.sessionId, item.text);
+      if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) return;
+      const synced = syncedTextByHostKey.get(revKey);
+      if (synced?.richKey === JSON.stringify(item.text)) {
+        confirmedLocalLegacy.push(item);
+      }
+    }
+    const latestLegacy = new Map(readPersistedComposerDrafts(prefix).map(item => [item.sessionId, item]));
+    clearMigratedPersistedComposerDrafts(prefix, confirmedLocalLegacy.filter(item => {
+      const latest = latestLegacy.get(item.sessionId);
+      return latest?.updatedAt === item.updatedAt && JSON.stringify(latest.text) === JSON.stringify(item.text);
+    }).map(item => item.sessionId));
   }
 
   async function adoptScopedPeerSnapshots(
