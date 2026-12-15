@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
 
+import { shouldBlockLegacyRemoteModelWindowSwitch } from '@cindy/maker-shared/agent-capabilities';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { normalizeSessionAgentSwitchIntent, resolveAgentLocationPick, sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
 import { remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
@@ -15,6 +16,7 @@ import {
   reconcileImmediateAgentSwitch,
   recoverOptimisticControlPatch,
   refreshAuthoritativeSessionModelState,
+  sameEngineReselectionRevision,
   SESSION_MODEL_SELECTION_FIELDS,
 } from '@/session/sessionModelSwitchControl';
 import { isSamePluginEngineChoice } from '@/session/pluginEngines';
@@ -76,6 +78,7 @@ function harness(
     agentLocationMovable:true,
     remoteAgentCatalogs:[{ deviceId:'device-studio-mac', name:'工作室 Mac', status:'ready', providers:studioProviders }],
     resolveAgentLocationPick,
+    shouldBlockLegacyRemoteModelWindowSwitch,
     canUseRemoteSessionControls:true,
     currentSession:{effort:'low',fastMode:false,agentKind:'codex',model:'current-model',providerId:null,agentDeviceId:null,...session},controlBusy:false,
     composerDeviceProviders:{providers:[]}, resolveAgentCapability,
@@ -275,6 +278,157 @@ function makeRemoteSession(id: string, patch: Partial<RemoteSession> = {}): Remo
   };
 }
 
+function switchEnvironment(deviceId: string, sessionId: string, maker: object, requestPostSettleModelSync = vi.fn()) {
+  return {
+    deviceId,
+    sessionId,
+    controlBusy: false,
+    canUseRemoteSessionControls: true,
+    isSharedTaskPeer: () => false,
+    getMobileAuthOwner,
+    isMobileAuthOwnerCurrent,
+    sameEngineReselectionRevision,
+    agentSwitchWriteSeqRef: { current: 0 },
+    remoteSessionStore,
+    normalizeSessionAgentSwitchIntent,
+    setControlBusy: vi.fn(),
+    outboxConnectionDispatchBlocked: false,
+    setError: vi.fn(),
+    sessionMetaWriteGuard,
+    SESSION_MODEL_SELECTION_FIELDS,
+    sessionPendingWrites,
+    maker,
+    requestPostSettleModelSync,
+    isAgentSwitchSuperseded,
+    reconcileFailedAgentSwitch,
+    reconcileImmediateAgentSwitch,
+    showTransientNotice: vi.fn(),
+    t: (key: string) => key,
+    formatRemoteError: (err: unknown) => String(err),
+  };
+}
+
+function sameEnginePicker(
+  ack: { switched: boolean; deferred?: boolean; sameEngineRevision?: number; sameEngineSuperseded?: boolean },
+  saved: { superseded?: boolean; deferred?: boolean } = {},
+  initial: Partial<RemoteSession> = {},
+) {
+  onTestFinished(() => remoteSessionStore.clear());
+  let row = makeRemoteSession('session', {
+    agentKind: 'codex', model: 'original', providerId: 'source', effort: 'max', ...initial,
+  });
+  remoteSessionStore.clear();
+  remoteSessionStore.setDeviceSessions('device', 'Computer', [row]);
+  const maker = {
+    switchSessionAgent: vi.fn(async () => ack),
+    setModel: vi.fn(async (_id: string, model: string, providerId: string, axes: Pick<RemoteSession, 'effort' | 'fastMode'>) => {
+      if (!saved.superseded && !saved.deferred) row = { ...row, model, providerId, ...axes };
+      return saved;
+    }),
+    getSession: vi.fn(async () => row),
+    getSessionAgentSwitchIntent: vi.fn(async () => null),
+  };
+  const env = switchEnvironment('device', 'session', maker);
+  const write = new Function(...Object.keys(env), writeSwitchJs)(...Object.values(env));
+  const picker = harness(true, { ...row }, {
+    hostSupportsRemoteModelWindowRebuild: true,
+    maker: { getCapabilities: async () => ({ hasFastMode: true, supportsModelWindowSwitchGuard: true }) },
+    modelSelectionUsesWindowIntent: true,
+    writeSessionAgentSwitchIntent: write,
+  });
+  return { maker, env, select: picker.render(), read: () => remoteSessionStore.getSessions()[0] };
+}
+
+const sameEnginePick = { agent: 'codex', modelId: 'other', providerId: 'source', effort: 'high', fast: false };
+
+it.each([
+  sameEnginePick,
+  { ...sameEnginePick, effort: 'max' },
+  { ...sameEnginePick, modelId: 'original' },
+  { ...sameEnginePick, modelId: 'original', effort: 'max', fast: true },
+  { ...sameEnginePick, modelId: 'original', effort: 'max', providerId: 'other-source' },
+])('saves an explicit same-engine pick before reading back the projected session %o', async (pick) => {
+  const { maker, select, read } = sameEnginePicker({ switched: false, sameEngineRevision: 0 });
+  expect(await select(pick)).toBe(true);
+  const axes = { effort: pick.effort, fastMode: pick.fast };
+  expect(maker.setModel).toHaveBeenCalledExactlyOnceWith('session', pick.modelId, pick.providerId, axes, 0);
+  expect(maker.setModel).toHaveBeenCalledBefore(maker.getSession);
+  expect(read()).toMatchObject({ model: pick.modelId, providerId: pick.providerId, ...axes, agentSwitchIntent: null });
+});
+
+it.each([
+  { switched: false, deferred: true, sameEngineRevision: 2 },
+  { switched: true, sameEngineRevision: 2 },
+  { switched: false },
+  { switched: false, sameEngineRevision: -1 },
+  { switched: false, sameEngineRevision: 4, sameEngineSuperseded: true },
+])('does not follow a non-reselection response with a second write %o', async (ack) => {
+  const { maker, select } = sameEnginePicker(ack);
+  expect(await select(sameEnginePick)).toBe(!ack.sameEngineSuperseded);
+  expect(maker.setModel).not.toHaveBeenCalled();
+});
+
+it('only cancels a pending switch when returning to the exact original selection', async () => {
+  const { maker, select, read } = sameEnginePicker({ switched: false, sameEngineRevision: 3 }, {}, {
+    agentSwitchIntent: { targetAgentKind: 'pi', model: 'pending', providerId: 'other-source' },
+  });
+  expect(await select({ ...sameEnginePick, modelId: 'original', effort: 'max' })).toBe(true);
+  expect(maker.setModel).not.toHaveBeenCalled();
+  expect(read()).toMatchObject({ model: 'original', agentSwitchIntent: null });
+});
+
+it('reports a superseded reselect and reads the host choice back', async () => {
+  const { maker, select, read, env } = sameEnginePicker({ switched: false, sameEngineRevision: 7 }, { superseded: true });
+  expect(await select(sameEnginePick)).toBe(false);
+  expect(maker.setModel).toHaveBeenCalledWith('session', 'other', 'source', { effort: 'high', fastMode: false }, 7);
+  expect(env.showTransientNotice).toHaveBeenCalledOnce();
+  expect(read()).toMatchObject({ model: 'original', agentSwitchIntent: null });
+});
+
+it.each([
+  { deviceId: 'other-device' },
+  { deviceId: null, preserveModelGroupBinding: true },
+])('never writes a local model over a relocation or a preserved group %o', async (source) => {
+  const { maker, select } = sameEnginePicker({ switched: false, sameEngineRevision: 3 });
+  expect(await select(sameEnginePick, source)).toBe(true);
+  expect(maker.switchSessionAgent).toHaveBeenCalledOnce();
+  expect(maker.setModel).not.toHaveBeenCalled();
+});
+
+it('recovers the authoritative selection on a failed guarded save', async () => {
+  const { maker, select, read, env } = sameEnginePicker({ switched: false, sameEngineRevision: 5 });
+  maker.setModel.mockRejectedValueOnce(new Error('offline'));
+  expect(await select(sameEnginePick)).toBe(false);
+  expect(env.setError).toHaveBeenCalledWith('Error: offline');
+  expect(read()).toMatchObject({ model: 'original', agentSwitchIntent: null });
+});
+
+it('drops a late reselect acknowledgement after a newer picker write', async () => {
+  const ack = { switched: false, sameEngineRevision: 5 };
+  const { maker, select, read } = sameEnginePicker(ack);
+  const waiting = createDeferred<typeof ack>();
+  const started = createDeferred<void>();
+  maker.switchSessionAgent.mockImplementationOnce(() => {
+    started.resolve();
+    return waiting.promise;
+  });
+  const stale = select(sameEnginePick);
+  await started.promise;
+  expect(await select({ ...sameEnginePick, modelId: 'latest' })).toBe(true);
+  waiting.resolve(ack);
+  await stale;
+  expect(maker.setModel).toHaveBeenCalledOnce();
+  expect(read()?.model).toBe('latest');
+});
+
+it('keeps a deferred guarded selection until send without reading back the previous model', async () => {
+  const { maker, select, read } = sameEnginePicker({ switched: false, sameEngineRevision: 5 }, { deferred: true });
+  expect(await select(sameEnginePick)).toBe(true);
+  expect(maker.setModel).toHaveBeenCalledOnce();
+  expect(maker.getSession).not.toHaveBeenCalled();
+  expect(read()?.agentSwitchIntent?.model).toBe('other');
+});
+
 it('requests post-settle reseed when a newer model push is masked during immediate built-in agent switch reconciliation', async () => {
   const deviceId = 'dev-immediate-builtin';
   const sessionId = 's-immediate-builtin';
@@ -330,30 +484,7 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     sessionPendingWrites,
     isMobileAuthOwnerCurrent,
   );
-  const env = {
-    deviceId,
-    sessionId,
-    controlBusy: false,
-    canUseRemoteSessionControls: true,
-    isSharedTaskPeer: () => false,
-    agentSwitchWriteSeqRef: { current: 0 },
-    remoteSessionStore,
-    normalizeSessionAgentSwitchIntent,
-    setControlBusy: vi.fn(),
-    outboxConnectionDispatchBlocked: false,
-    setError: vi.fn(),
-    sessionMetaWriteGuard,
-    SESSION_MODEL_SELECTION_FIELDS,
-    sessionPendingWrites,
-    maker,
-    requestPostSettleModelSync,
-    isAgentSwitchSuperseded,
-    reconcileFailedAgentSwitch,
-    reconcileImmediateAgentSwitch,
-    showTransientNotice: vi.fn(),
-    t: (key: string) => key,
-    formatRemoteError: (err: unknown) => String(err),
-  };
+  const env = switchEnvironment(deviceId, sessionId, maker, requestPostSettleModelSync);
 
   try {
     const writeSwitch = new Function(...Object.keys(env), writeSwitchJs)(...Object.values(env));
@@ -891,34 +1022,11 @@ it('drops stale immediate switch reconciliation from an unmounted instance after
 
   const firstGetSession = createDeferred<RemoteSession>();
   const firstGetIntent = createDeferred<unknown>();
-  const firstEnv = {
-    deviceId,
-    sessionId,
-    controlBusy: false,
-    canUseRemoteSessionControls: true,
-    isSharedTaskPeer: () => false,
-    agentSwitchWriteSeqRef: { current: 0 },
-    remoteSessionStore,
-    normalizeSessionAgentSwitchIntent,
-    setControlBusy: vi.fn(),
-    outboxConnectionDispatchBlocked: false,
-    setError: vi.fn(),
-    sessionMetaWriteGuard,
-    SESSION_MODEL_SELECTION_FIELDS,
-    sessionPendingWrites,
-    maker: {
-      switchSessionAgent: vi.fn(async () => ({ switched: true, deferred: false })),
-      getSession: vi.fn(() => firstGetSession.promise),
-      getSessionAgentSwitchIntent: vi.fn(() => firstGetIntent.promise),
-    },
-    requestPostSettleModelSync: vi.fn(),
-    isAgentSwitchSuperseded,
-    reconcileFailedAgentSwitch,
-    reconcileImmediateAgentSwitch,
-    showTransientNotice: vi.fn(),
-    t: (key: string) => key,
-    formatRemoteError: (err: unknown) => String(err),
-  };
+  const firstEnv = switchEnvironment(deviceId, sessionId, {
+    switchSessionAgent: vi.fn(async () => ({ switched: true, deferred: false })),
+    getSession: vi.fn(() => firstGetSession.promise),
+    getSessionAgentSwitchIntent: vi.fn(() => firstGetIntent.promise),
+  });
 
   const remountedEnv = {
     ...firstEnv,

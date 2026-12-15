@@ -344,6 +344,7 @@ export interface MobileSessionAgentSwitchResult {
   model: string;
   engineReady: boolean;
   deferred?: boolean;
+  sameEngineRevision?: number;
 }
 
 export const CREATE_SESSION_AND_ENQUEUE_CHANNEL = 'maker:session:create-and-enqueue';

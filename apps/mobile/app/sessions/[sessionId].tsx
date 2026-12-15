@@ -428,6 +428,7 @@ import {
   reconcileImmediateAgentSwitch,
   recoverOptimisticControlPatch,
   refreshAuthoritativeSessionModelState,
+  sameEngineReselectionRevision,
   SESSION_MODEL_SELECTION_FIELDS,
 } from '@/session/sessionModelSwitchControl';
 import type { AgentKind } from '@cindy/model-providers/types';
@@ -9761,6 +9762,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!deviceId || controlBusy || isSharedTaskPeer(deviceId)) return false;
     if (!canUseRemoteSessionControls) return false;
     const seq = ++agentSwitchWriteSeqRef.current;
+    const owner = getMobileAuthOwner();
     const existingSession = remoteSessionStore.getSessions().find((item) => item.id === sessionId);
     const previousIntent = normalizeSessionAgentSwitchIntent(existingSession?.agentSwitchIntent);
     const previousPluginEngineIntent = existingSession?.pluginEngineSwitchIntent ?? null;
@@ -9774,7 +9776,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setControlBusy(true);
     if (!outboxConnectionDispatchBlocked) setError(null);
     const writeGuard = sessionMetaWriteGuard.begin(sessionId, SESSION_MODEL_SELECTION_FIELDS);
-    const isCurrentWrite = () => agentSwitchWriteSeqRef.current === seq && writeGuard.isLatest();
+    const isCurrentWrite = () => agentSwitchWriteSeqRef.current === seq && writeGuard.isLatest()
+      && isMobileAuthOwnerCurrent(owner);
     remoteSessionStore.noteLocalSessionMutation(deviceId);
     const releasePending = sessionPendingWrites.track(sessionId, SESSION_MODEL_SELECTION_FIELDS);
     let needsPostSettleReseed = false;
@@ -9796,7 +9799,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           : undefined,
       );
       if (!isCurrentWrite()) return true;
-      if (isAgentSwitchSuperseded(result)) {
+      const revision = options?.preserveModelGroupBinding
+        ? undefined
+        : sameEngineReselectionRevision(result, existingSession, nextIntent);
+      const outcome = revision === undefined ? result : await maker.setModel(
+        sessionId,
+        nextIntent.model,
+        nextIntent.providerId ?? undefined,
+        { effort: nextIntent.effort || null, fastMode: nextIntent.fastMode ?? false },
+        revision,
+      );
+      if (!isCurrentWrite()) return true;
+      if (isAgentSwitchSuperseded(outcome)) {
         await reconcileFailedAgentSwitch({
           deviceId,
           sessionId,
@@ -9808,7 +9822,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
         return false;
       }
-      if (result.deferred !== true) {
+      if (outcome?.deferred !== true) {
         const reconciled = await reconcileImmediateAgentSwitch({
           deviceId,
           sessionId,
