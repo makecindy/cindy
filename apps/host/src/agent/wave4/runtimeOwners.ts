@@ -2,6 +2,8 @@ import { createPluginReviewSource } from './plugin43/reviews.js';
 import { captureContributionScope } from './pluginContributionScopeCore.js';
 import { z } from 'zod';
 import { visibilityAudienceSchema } from '../../../../desktop/src/shared/pluginAuthor.js';
+import { isChatInviteLink } from '../../../../desktop/src/shared/chatInvitation.js';
+import { invitePreviewFailure } from '../group-chat-request.js';
 import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { ChatOperationReceipts, createChatRoomOperations, type ChatRoomPorts } from '../../../../desktop/src/main/maker-ipc/chatRoomOperationsCore.js';
 import type { DbMaintenanceSources } from './maintenanceDbSourcesCore.js';
@@ -1130,6 +1132,13 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     },
   });
   const receipts = new ChatOperationReceipts();
+  const previewWarnings = new Map<string, number>();
+  function warnPreview(code: string) {
+    const now = Date.now();
+    if ((previewWarnings.get(code) ?? 0) > now) return;
+    previewWarnings.set(code, now + 30_000);
+    input.reads.log?.(`Chat invite preview failed during query: ${code}`, code);
+  }
   async function readChat(method: typeof reads[number], ctx: Request, raw: unknown) {
     const grant = rooms();
     const request = z.object({ groupId: z.string().min(1).optional() }).passthrough().parse(raw);
@@ -1145,12 +1154,19 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     };
     check();
     ctx.registerReplyCheck!(() => { try { check(); return true; } catch { return false; } });
+    if (method === 'previewInvite' && !isChatInviteLink(request.link)) return { ok: false, errorCode: 'INVALID_INPUT' };
     const state = roomCalls.getStore() ?? retired();
     state.identity = await input.readIdentity(() => { check(); grant.assertBeforeCommit(); }, grant.signal);
     check();
     const api = createChatRoomOperations(queries as ChatRoomPorts, authority, receipts);
     const query = api[method] as (input: unknown) => Promise<object>;
-    const result = await query(request);
+    let result: object;
+    try { result = await query(request); }
+    catch (error) {
+      if (method !== 'previewInvite') throw error;
+      check();
+      return invitePreviewFailure(error, warnPreview);
+    }
     check();
     return { ok: true, ...result };
   }
