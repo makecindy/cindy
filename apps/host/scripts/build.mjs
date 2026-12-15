@@ -4,7 +4,6 @@ import syncFs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire, isBuiltin } from 'node:module';
-import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { build } from 'esbuild';
@@ -22,6 +21,7 @@ const { releaseIdentity, stageSqliteVec, writeChecksums } = await tsImport('./ho
 const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
 
 const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
+const { stageWindowsAtomicRenameHelper } = await tsImport('./host-package-ci.ts', import.meta.url);
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const host = path.join(repo, 'apps/host');
@@ -217,18 +217,18 @@ try {
     });
   }
   if (process.platform === 'win32') {
-    const target = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : process.arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
-    if (!target) throw new Error(`Unsupported Windows atomic rename architecture: ${process.arch}`);
-    const rustc = path.join(os.homedir(), '.cargo', 'bin', 'rustc.exe');
     const { buildWindowsDirectoryPin } = createRequire(import.meta.url)(path.join(desktop, 'native/windows-directory-pin/build.cjs'));
     buildWindowsDirectoryPin(path.join(resources, 'tools/windows-directory-pin/directory_pin.node'));
     const helperRoot = path.join(resources, 'tools', 'windows-atomic-rename');
-    await fs.mkdir(helperRoot, { recursive: true });
-    execFileSync(syncFs.existsSync(rustc) ? rustc : 'rustc', [
-      path.join(desktop, 'native', 'windows-atomic-rename', 'main.rs'), '--edition=2021',
-      '-C', 'opt-level=s', '-C', 'panic=abort', '--target', target,
-      '-o', path.join(helperRoot, 'cindy-windows-atomic-rename.exe'),
-    ], { timeout: 180_000, windowsHide: true, stdio: 'inherit' });
+    const cacheDir = process.env.CINDY_HOST_ATOMIC_RENAME_CACHE_DIR
+      ? path.resolve(process.env.CINDY_HOST_ATOMIC_RENAME_CACHE_DIR)
+      : path.join(host, 'node_modules', '.cache', 'windows-atomic-rename');
+    await stageWindowsAtomicRenameHelper({
+      source: path.join(desktop, 'native', 'windows-atomic-rename', 'main.rs'),
+      destination: path.join(helperRoot, 'cindy-windows-atomic-rename.exe'),
+      cacheDir,
+      arch: process.arch,
+    });
   }
   const preserveBundles = process.platform === 'darwin' && process.env.CINDY_HOST_MAC_BUNDLE_LINKS === '1';
   const runtimeCopy = { recursive: true, dereference: !preserveBundles, verbatimSymlinks: preserveBundles };

@@ -6,15 +6,16 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
+import type { AccountSafetyOperation } from '../wave4-account-safety.js';
 import type { CoreServices } from './core.js';
 import type { SharedWiringServices } from './services.js';
 
 export type Wave4AccountSafetyServices = Pick<SharedWiringServices,
-  'captureDocument' | 'account' | 'accountUser' | 'runtime' | 'sessionControlAdmission' | 'captureOwnerCredentials' | 'hostWriteRefusal' | 'inputQueue'
+  'captureWave4' | 'captureDocument' | 'account' | 'accountUser' | 'runtime' | 'sessionControlAdmission' | 'captureOwnerCredentials' | 'hostWriteRefusal' | 'inputQueue'
 > & Pick<CoreServices, 'currentDeviceId' | 'currentSessionToken'>;
 
 function retired(): never {
-  throwIpcError('PRECONDITION_FAILED', 'Account availability request retired');
+  throwIpcError('PRECONDITION_FAILED', 'Account safety request retired');
 }
 
 export function wireWave4AccountSafety(ports: Wave4AccountSafetyServices) {
@@ -42,7 +43,11 @@ export function wireWave4AccountSafety(ports: Wave4AccountSafetyServices) {
     return { check, membershipId, epoch, passportId, realm, token, signal: doc.signal } as const;
   }
 
-  return { accountSafetyReads: {
+  function accountSafetyOperation(request: HostIpcHandlerContext, name: AccountSafetyOperation) {
+    return ports.captureWave4(request)?.operation('accountMarket', name) ?? retired();
+  }
+
+  return { accountSafetyOperation, accountSafetyReads: {
     async deletion(request: HostIpcHandlerContext) {
       const { check, realm, token, signal } = capture(request);
       if (!token) return { success: false, code: 'UNAUTHENTICATED' };
