@@ -18809,7 +18809,7 @@
       "acpImagePromptTooLarge": "Die Nachricht wurde nicht gesendet. Sende weniger Bilder auf einmal oder verkleinere sie und versuche es erneut.",
       "piRetryHistoryTooLarge": "Deine Nachricht wurde nicht gesendet. Beim Lesen des Verlaufs für den erneuten Versuch wurde das lokale Limit von 16 MiB für einen Datenrahmen überschritten. Du kannst in einer neuen Aufgabe fortfahren.",
       "piRetryHistoryUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte den Verlauf, der zum Senden nötig ist, nicht lesen. Du kannst es erneut versuchen oder in einer neuen Aufgabe fortfahren.",
-      "claudeSessionLoginMismatch": "Claude Code kann diese Sitzung mit der aktuellen Anmeldung nicht fortsetzen. Verwende das ursprüngliche Konto oder den ursprünglichen API-Schlüssel oder starte eine neue Sitzung.",
+      "claudeSessionLoginMismatch": "Claude Code kann diese Aufgabe mit der aktuellen Anmeldung nicht fortsetzen. Verwende das ursprüngliche Konto oder den ursprünglichen API-Schlüssel oder starte eine neue Aufgabe.",
       "requestBudgetExceeded": "Diese Anfrage überschreitet das verfügbare Budget.",
       "upstreamServerError": "Der Dienst des Modellanbieters meldete einen Fehler (server_error). Diese Antwort wurde nicht abgeschlossen.",
       "upstreamStatusError": "Der Dienst des Modellanbieters meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",

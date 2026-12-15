@@ -73,7 +73,7 @@ it('shows Claude sign-in recovery in both history and the live queue', async () 
   await i18n.changeLanguage('zh-CN');
   const reason = 'claude-session-login-mismatch';
   const message = 'Claude Code cannot resume this session with the current sign-in.';
-  const summary = '当前登录无法继续这个 Claude Code 会话。请切回创建会话时的账号或 API 密钥，或新建会话。';
+  const summary = '当前登录无法继续这个 Claude Code 任务。请切回创建任务时的账号或 API 密钥，或新建任务。';
   const [historical] = normalizeRemoteMessages([{ ...row(message), content: JSON.stringify({ message, reason }) }]);
   expect(historical.body).toBe(summary);
   expect(localizeAgentError(undefined, null, message)).not.toBe(summary);
