@@ -63,8 +63,23 @@ export function getOrCreatePresenceTrackedRequest<T>(
   options: {
     retainSuccessful?: boolean;
     refreshSettled?: boolean;
+    rejectBeforeReuse?: () => unknown;
   } = {},
 ): PresenceTrackedRequest<T> {
+  const precheckError = options.rejectBeforeReuse?.();
+  if (precheckError !== undefined && precheckError !== null) {
+    const request = Promise.reject(precheckError) as Promise<T>;
+    void request.catch(() => undefined);
+    return {
+      capturedPresenceEpoch: capturePresenceAvailabilityEpoch(epochs, deviceId),
+      capturedResponseEvidenceEpoch: capturePresenceAvailabilityEpoch(
+        responseEvidenceEpochs,
+        deviceId,
+      ),
+      request,
+      pending: false,
+    };
+  }
   const existing = inFlight.get(deviceId);
   if (existing && (!options.refreshSettled || existing.pending)) return existing;
   if (existing) inFlight.delete(deviceId);

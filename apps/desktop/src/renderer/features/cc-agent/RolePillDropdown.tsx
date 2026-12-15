@@ -51,6 +51,7 @@ import type { WorkerInfo } from './hooks/useWorkers';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
 import { orcaAgentLabel } from './lib/orcaAgentDisplay';
 import { getWorkerDisplayIdentity, shouldShowWorkerLabel } from './workerLabel';
+import { useWorkerModelName } from './workerModelName';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { confirmWorkerArchive, getWorkerArchiveDisplayName, workerDeviceName } from './workerArchive';
 import { clearWorkerAttention, useWorkerAttentionSnapshot } from './lib/workerAttentionStore';
@@ -75,11 +76,6 @@ export function resolveWorkerListAttention(
 
 function useWorkerTaskAttention(workers: readonly WorkerInfo[], leadSessionId?: string) {
   return useOrcaWorkerTaskAttentionKinds(localOrcaWorkerSessionIds(workers, leadSessionId));
-}
-
-function simplifyModelName(model: string): string {
-  const slash = model.lastIndexOf('/');
-  return slash >= 0 ? model.slice(slash + 1) : model;
 }
 
 const WORKER_EFFORT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
@@ -178,7 +174,10 @@ function useWorkerMetadata(worker: WorkerInfo) {
   const { t } = useTranslation();
   const project = useWorkerProjectLabel(worker);
   const device = worker.executionDevice;
-  const model = device?.reachable === false ? null : simplifyModelName(worker.model);
+  const leadDeviceId = useContext(WorkerEngineDeviceContext);
+  const model = useWorkerModelName({
+    ...worker, modelId: worker.model, executionDeviceId: device?.deviceId,
+  }, leadDeviceId, device?.reachable !== false);
   const effort = model ? workerEffortLabel(t, worker.effort) : null;
   const deviceName = device ? workerDeviceName(t, device) : null;
   const modelLine = model ? (
@@ -317,7 +316,7 @@ function WorkerAvatar({
   const icon = agent === 'acp' && providerId ? (
     <PluginEngineIcon size={markSize} iconDataUrl={plugin.providerIconDataUrl} className="text-current" />
   ) : providerId && agent !== 'acp' && (provider || hasProviderLogo(providerId)) ? (
-    <ModelIconMark icon={provider ? getModel(provider, worker.model, agent)?.icon : undefined}
+    <ModelIconMark icon={provider && worker.model ? getModel(provider, worker.model, agent)?.icon : undefined}
       providerId={providerId} name={provider?.name} routing={provider?.routing}
       logoKind={provider?.logoKind} customIcon={provider?.customIcon}
       colorClass="text-current" withMargin={false} dense={compact} />

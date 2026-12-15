@@ -36,6 +36,12 @@ export class WindowSnapshotTracker {
   private readonly aliasToId = new Map<string, string>();
   private seq = 0;
 
+  clear(): void {
+    this.latestByWindow.clear();
+    this.metaById.clear();
+    this.aliasToId.clear();
+  }
+
   private windowKey(sessionKey: string, pid: number, windowId: number): string {
     return `${sessionKey}\u0000${pid}\u0000${windowId}`;
   }

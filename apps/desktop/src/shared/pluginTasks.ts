@@ -152,7 +152,7 @@ export type PluginTaskRequest = (
   | { type: 'tasks-request'; kind: 'list'; after?: string; limit?: number }
   | { type: 'tasks-request'; kind: 'get'; taskId: string }
   | { type: 'tasks-request'; kind: 'startTeam'; taskId: string; workerPermissionMode?: PluginTeamWorkerPermissionMode }
-  | { type: 'tasks-request'; kind: 'getTeam'; taskId: string }
+  | { type: 'tasks-request'; kind: 'getTeam'; taskId: string; includeArchived?: boolean }
   | { type: 'tasks-request'; kind: 'setTeamPlan'; taskId: string; plan: PluginTeamPlan }
   | { type: 'tasks-request'; kind: 'releaseWorker'; taskId: string; workerId: string; completedAt: number }
   | { type: 'tasks-request'; kind: 'requestWriteAccess'; taskId: string; mode?: 'acceptEdits' | 'auto' | 'bypassPermissions' }

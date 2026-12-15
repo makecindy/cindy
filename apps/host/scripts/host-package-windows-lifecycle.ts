@@ -342,7 +342,6 @@ async function lifecycle(root: string, dir: string, region: 'global' | 'cn', own
 if (import.meta.main) {
   assert.equal(process.platform, 'win32'); assert.equal(process.arch, 'x64');
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'Cindy managed stop '));
   const artifact = process.env.LIFECYCLE_RECEIPT;
   assert.ok(artifact && path.isAbsolute(artifact));
   const candidate = JSON.parse(await readFile(artifact, 'utf8'));
@@ -352,6 +351,15 @@ if (import.meta.main) {
   assert.ok(['global','cn'].includes(candidate.region));
   assert.equal(candidate.region, process.env.DESKTOP_REGION);
   const dest = path.join(process.env.RUNNER_TEMP!, 'windows-lifecycle.json');
+  await runWindowsLifecycle(candidate, dest);
+}
+
+export async function runWindowsLifecycle(candidate: {
+  root: string; region: 'global' | 'cn'; commit: string; runId: string; target: 'win32-x64'; sha256: string;
+}, dest: string) {
+  assert.equal(process.platform, 'win32');
+  assert.equal(process.arch, 'x64');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'Cindy managed stop '));
   const timeline: { ms: number; stage: string; detail?: unknown }[] = [];
   const record = (stage: string, detail?: unknown) => timeline.push({ ms: Math.round(performance.now()), stage, detail });
   const metadata = { commit: candidate.commit, region: candidate.region, sha256: candidate.sha256,

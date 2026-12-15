@@ -30,6 +30,7 @@ import {
   MAX_TRANSPORT_CHUNK_BYTES,
   MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES,
   TRANSPORT_PENDING_PUSH_MAX_AGE_MS,
+  TRANSPORT_RETRY_INTERVAL_MS,
   TRANSPORT_RETRY_PASS_BUDGET,
   encodeReliableFrames,
   makeTransportSkipPayload,
@@ -38,6 +39,7 @@ import {
   parseTransportPayload,
 } from '../transport.js';
 import { PLUGIN_SYNC_CHANNEL } from '../pluginSyncProtocol.js';
+import { DL_REMOTE_TERMINAL_EVENT_CHANNEL } from '../remoteTerminal.js';
 import { deflateRawBase64Sync, inflateRawBase64TextBounded } from '../nodeCompression.js';
 import {
   DEVICE_LINK_CAPABILITY_PUSH_DEFLATE_V1,
@@ -13377,6 +13379,188 @@ describe('link-open lost with a replaced connection', () => {
       expect(await slept).toMatchObject({ code: 'INVOKE_TIMEOUT' });
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
+
+  it('re-sends link-open on bounded backoff and presence recovery while enforcing preSend and toggle-off fast-fail', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 30_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack(['provider-share-v1']); await vi.advanceTimersByTimeAsync(1);
+
+      const retried = h.client.openLink('desktop', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const firstId = opens(h).at(-1)!;
+      expect(opens(h).filter(id => id === firstId)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(opens(h).filter(id => id === firstId)).toHaveLength(2);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: firstId, src: 'desktop', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(retried).resolves.toMatchObject({ appVersion: '1' });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(opens(h).filter(id => id === firstId)).toHaveLength(2);
+
+      let allowed = true;
+      const guarded = h.client.openLink('desktop-guarded', payload, 30_000, {
+        preSend: () => { if (!allowed) throw new Error('REVOKED_DURING_HANDSHAKE'); },
+      }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const guardedId = opens(h).at(-1)!;
+      allowed = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await guarded).toMatchObject({ message: 'REVOKED_DURING_HANDSHAKE' });
+      expect(opens(h).filter(id => id === guardedId)).toHaveLength(1);
+
+      const presenceRecovered = h.client.openLink('desktop-sleep', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const sleepId = opens(h).at(-1)!;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-sleep', online: false, remoteControlEnabled: true } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-sleep', online: true, remoteControlEnabled: true } });
+      expect(opens(h).filter(id => id === sleepId)).toHaveLength(2);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: sleepId, src: 'desktop-sleep', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(presenceRecovered).resolves.toMatchObject({ appVersion: '1' });
+
+      const stalePresenceDisabled = h.client.openLink('desktop-off-presence', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const stalePresenceId = opens(h).at(-1)!;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-off-presence', online: true, remoteControlEnabled: false } });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(opens(h).filter(id => id === stalePresenceId)).toHaveLength(1);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: stalePresenceId, src: 'desktop-off-presence', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(stalePresenceDisabled).resolves.toMatchObject({ appVersion: '1' });
+
+      const disabledByClose = h.client.openLink('desktop-off-close', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'desktop-off-close', payload: { reason: 'toggle-off' } });
+      expect(await disabledByClose).toMatchObject({ code: 'REMOTE_DISABLED' });
+
+      const exhausted = h.client.openLink('desktop-dead', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const deadId = opens(h).at(-1)!;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await exhausted).toMatchObject({ code: 'INVOKE_TIMEOUT', message: 'no link-accept within 30000ms after first socket write' });
+      expect(opens(h).filter(id => id === deadId)).toHaveLength(3);
+
+      const busyFlap = h.client.openLink('desktop-busy-flap', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const busyId = opens(h).at(-1)!;
+      await vi.advanceTimersByTimeAsync(2_000);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-busy-flap', online: true, remoteControlEnabled: true, busy: true } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-busy-flap', online: true, remoteControlEnabled: true, busy: false } });
+      expect(opens(h).filter(id => id === busyId)).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(13_000);
+      expect(opens(h).filter(id => id === busyId)).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(await busyFlap).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+
+      const doubleOffline = h.client.openLink('desktop-double-flap', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const flapId = opens(h).at(-1)!;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-double-flap', online: false, remoteControlEnabled: true } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-double-flap', online: true, remoteControlEnabled: true } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-double-flap', online: false, remoteControlEnabled: true } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-double-flap', online: true, remoteControlEnabled: true } });
+      expect(opens(h).filter(id => id === flapId)).toHaveLength(2);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: flapId, src: 'desktop-double-flap', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(doubleOffline).resolves.toMatchObject({ appVersion: '1' });
+
+      const scopedPeer = providerShareHostPeer('share-1', 'host-1');
+      const scopedClose = h.client.openLink(scopedPeer, payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const scopedCloseId = opens(h).at(-1)!;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: scopedPeer, online: false, remoteControlEnabled: false } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: scopedPeer, online: true, remoteControlEnabled: false } });
+      expect(opens(h).filter(id => id === scopedCloseId)).toHaveLength(2);
+      h.current().push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-close',
+        src: 'host-1',
+        dst: 'dev-self',
+        providerShare: { shareId: 'share-1', source: { role: 'host' }, target: { role: 'guest', memberId: 'member-1' } },
+        payload: { reason: 'toggle-off' },
+      });
+      expect(await scopedClose).toMatchObject({ code: 'LINK_NOT_OPEN' });
+
+      const notedDisabled = h.client.openLink('desktop-noted-off', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const notedId = opens(h).at(-1)!;
+      h.client.noteRemoteControlDisabled('desktop-noted-off');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(opens(h).filter(id => id === notedId)).toHaveLength(1);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: notedId, src: 'desktop-noted-off', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(notedDisabled).resolves.toMatchObject({ appVersion: '1' });
+      h.client.noteRemoteControlEnabled('desktop-noted-off');
+
+      let releaseAsyncGate = () => {};
+      let preSendAsyncCalls = 0;
+      const asyncGuarded = h.client.openLink('desktop-async-lock', payload, 30_000, {
+        preSendAsync: () => {
+          preSendAsyncCalls += 1;
+          if (preSendAsyncCalls === 1) return Promise.resolve();
+          return new Promise<void>((resolve) => { releaseAsyncGate = resolve; });
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      const asyncId = opens(h).at(-1)!;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(preSendAsyncCalls).toBe(2);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-async-lock', online: false, remoteControlEnabled: true } });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'desktop-async-lock', online: true, remoteControlEnabled: true } });
+      expect(preSendAsyncCalls).toBe(2);
+      releaseAsyncGate();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(opens(h).filter(id => id === asyncId)).toHaveLength(2);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: asyncId, src: 'desktop-async-lock', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(asyncGuarded).resolves.toMatchObject({ appVersion: '1' });
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('rejects link-open resend when relay signing session rotates during preSendAsync and preserves outbound direct path on inbound closeLink', async () => {
+    vi.useFakeTimers();
+    let currentSession: object = { id: 1 };
+    let releaseGate = () => {};
+    let calls = 0;
+    const h = makeHarness({
+      timing: { pingIntervalMs: 600_000, requestTimeoutMs: 30_000 },
+      frameAuth: () => ({
+        sign: () => ({ signature: 'unit' }),
+        verify: () => true,
+        peerChallenge: {
+          session: currentSession,
+          state: () => 'ready' as const,
+        },
+      }),
+    });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack(['provider-share-v1']); await vi.advanceTimersByTimeAsync(1);
+      const opening = h.client.openLink('desktop-session', payload, 30_000, {
+        preSendAsync: () => {
+          calls += 1;
+          if (calls === 1) return Promise.resolve();
+          return new Promise<void>((resolve) => { releaseGate = resolve; });
+        },
+      }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      currentSession = { id: 2 };
+      releaseGate();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await opening).toMatchObject({ code: 'NOT_CONNECTED', message: 'relay signing identity changed' });
+
+      const activeOpen = h.client.openLink('desktop-bidir', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const bidirId = opens(h).at(-1)!;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: bidirId, src: 'desktop-bidir', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(activeOpen).resolves.toMatchObject({ appVersion: '1' });
+      expect(h.client.hasActiveOutboundLink('desktop-bidir')).toBe(true);
+      let directClosed = false;
+      h.client.attachDirectPath('desktop-bidir', {
+        send: () => {},
+        close: () => { directClosed = true; },
+      });
+      expect(h.client.getPeerPath('desktop-bidir')).toBe('direct');
+      h.client.closeLink('desktop-bidir', 'toggle-off', 'inbound');
+      expect(directClosed).toBe(false);
+      expect(h.client.getPeerPath('desktop-bidir')).toBe('direct');
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
 });
 
 describe('host-triggered recovery of previously reliable links', () => {
@@ -14457,6 +14641,117 @@ describe('直连优先、中继兜底(Device Link direct path)', () => {
       for (const result of sockets.mock.results) expect(result.value.closed).toBeNull();
     } finally {
       for (const client of [host, a, b]) client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  function makeGuardedRelayPair() {
+    const relay = new MemoryRelay();
+    const sockets = vi.spyOn(relay, 'makeWebSocket');
+    const timing = { transportRetryIntervalMs: TRANSPORT_RETRY_INTERVAL_MS };
+    const host = makeRelayClient(relay, 'desktop', timing);
+    const phone = makeRelayClient(relay, 'phone', timing, { remoteControlEnabled: false });
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const received: unknown[] = [];
+    host.onFrame(env => {
+      if (env.kind === 'link-open') host.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
+    });
+    phone.onFrame(env => { if (env.kind === 'push') received.push(env.payload); });
+    const open = async (): Promise<RelayWs> => {
+      host.start(); phone.start();
+      await pump();
+      const opening = phone.openLink('desktop', { controllerName: 'Phone', protocolVersion: 1, appVersion: '1' });
+      await pump(); await opening;
+      return sockets.mock.results.find(({ value }) => value.ownerId === 'desktop')!.value;
+    };
+    const output = { sessionId: 'term-test', generation: 'g1', event: { type: 'data', seq: 1, chunk: 'sample' } };
+    const dropPush = () => relay.dropNext((sender, env) => sender === 'desktop' && env.kind === 'push');
+    return { relay, host, phone, pump, received, open, output, dropPush };
+  }
+
+  it.each(['delivered', 'lost', 'mixed'])('preserves guarded relay retries on direct attach (%s)', async scenario => {
+    vi.useFakeTimers();
+    const { relay, host, phone, pump, received, open, output, dropPush } = makeGuardedRelayPair();
+    const attachAtMs = 50;
+    try {
+      const socket = await open();
+      if (scenario === 'lost') dropPush();
+      host.sendPush('phone', DL_REMOTE_TERMINAL_EVENT_CHANNEL, output, undefined, { isAuthorized: () => true });
+      await pump();
+      expect(received).toHaveLength(scenario === 'lost' ? 0 : 1);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(1);
+      if (scenario === 'mixed') {
+        dropPush();
+        host.sendPush('phone', 'ordinary', 'next');
+      }
+      const initialWrites = scenario === 'mixed' ? 2 : 1;
+      expect(reliableKinds(socket.sent, 'push')).toBe(initialWrites);
+      await vi.advanceTimersByTimeAsync(attachAtMs);
+      const direct = connectDirect({ id: 'desktop', client: host }, { id: 'phone', client: phone });
+      await pump();
+      expect(reliableKinds(socket.sent, 'push')).toBe(initialWrites);
+      if (scenario === 'lost') {
+        await vi.advanceTimersByTimeAsync(TRANSPORT_RETRY_INTERVAL_MS - attachAtMs - 1);
+        expect(reliableKinds(socket.sent, 'push')).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+        await pump();
+        expect(reliableKinds(socket.sent, 'push')).toBe(2);
+      }
+      await vi.advanceTimersByTimeAsync(TRANSPORT_DELAYED_ACK_MS);
+      await pump();
+      expect(reliableKinds(direct.frames.toRight, 'push')).toBe(scenario === 'mixed' ? 1 : 0);
+      expect(reliableKinds(relay.deliveredTo.get('phone'), 'push')).toBe(1);
+      expect(received).toEqual([
+        { channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: output },
+        ...(scenario === 'mixed' ? [{ channel: 'ordinary', payload: 'next' }] : []),
+      ]);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(0);
+    } finally {
+      host.stop(); phone.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('waits for a guarded relay gap before judging a migrated direct frame (direct lost=%s)', async directLost => {
+    vi.useFakeTimers();
+    const { relay, host, phone, pump, received, open, output, dropPush } = makeGuardedRelayPair();
+    try {
+      const socket = await open();
+      dropPush();
+      dropPush();
+      host.sendPush('phone', DL_REMOTE_TERMINAL_EVENT_CHANNEL, output, undefined, { isAuthorized: () => true });
+      await vi.advanceTimersByTimeAsync(TRANSPORT_RETRY_INTERVAL_MS);
+      dropPush();
+      host.sendPush('phone', 'ordinary', 'next');
+      const attachAtMs = 50;
+      await vi.advanceTimersByTimeAsync(attachAtMs);
+      const direct = connectDirect({ id: 'desktop', client: host }, { id: 'phone', client: phone });
+      direct.drop.toRight = directLost;
+      await pump();
+      expect(reliableKinds(direct.frames.toRight, 'push')).toBe(1);
+      expect(received).toEqual([]);
+      await vi.advanceTimersByTimeAsync(2 * TRANSPORT_RETRY_INTERVAL_MS - attachAtMs - 1);
+      expect(reliableKinds(socket.sent, 'push')).toBe(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(direct.isOpen()).toBe(true);
+      expect(reliableKinds(socket.sent, 'push')).toBe(4);
+      await pump();
+      await vi.advanceTimersByTimeAsync(TRANSPORT_DELAYED_ACK_MS);
+      await pump();
+      expect(host.getReliableSendQueueDepth('phone')).toBe(directLost ? 1 : 0);
+      await vi.advanceTimersByTimeAsync(TRANSPORT_RETRY_INTERVAL_MS);
+      await pump();
+      await vi.advanceTimersByTimeAsync(TRANSPORT_DELAYED_ACK_MS);
+      await pump();
+      expect(direct.closeReasons).toEqual(directLost ? ['ack-timeout', 'channel-closed'] : []);
+      expect(reliableKinds(relay.deliveredTo.get('phone'), 'push')).toBe(directLost ? 2 : 1);
+      expect(received).toEqual([
+        { channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: output },
+        { channel: 'ordinary', payload: 'next' },
+      ]);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(0);
+    } finally {
+      host.stop(); phone.stop();
       vi.useRealTimers();
     }
   });

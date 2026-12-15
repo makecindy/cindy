@@ -66,6 +66,7 @@ import {
   resolveEffectiveSparseProfile,
   writeWorktreeSparseProfilePref,
 } from '@/lib/worktreeSparseProfilePref';
+import type { DetectCwdResp } from '@/lib/worktree.types';
 import type { WorktreeSparseProfileOption } from '../../../shared/worktreeSparseProfile';
 
 export type FolderPickerMode = 'folder' | 'project';
@@ -81,6 +82,14 @@ export interface CheckoutBranchView {
   deviceId: string | null;
   displayedBranch: string | null;
   refresh: () => void;
+}
+
+export interface WorktreeDetectView {
+  cwd: string | null;
+  deviceId: string | null;
+  status: 'idle' | 'loading' | 'ready' | 'failed';
+  resolve: () => Promise<DetectCwdResp | null>;
+  retry: () => void;
 }
 
 export interface DivergedBranchResolveInfo {
@@ -154,6 +163,7 @@ export interface WorktreeChipsRowProps {
   branchPreferenceError?: boolean;
   onDefaultSourceBranchChange?: (value: WorktreeDefaultSource) => void;
   onCheckoutBranchViewChange?: (value: CheckoutBranchView | null) => void;
+  onDetectViewChange?: (value: WorktreeDetectView | null) => void;
   onCheckoutBusyChange?: (busy: boolean) => void;
   onBaseRepoChange?: (baseRepo: string | null) => void;
   onDemandSupportChange?: (supported: boolean) => void;
@@ -205,6 +215,7 @@ export function WorktreeChipsRow({
   onDefaultSourceBranchChange,
   onCheckoutBusyChange,
   onCheckoutBranchViewChange,
+  onDetectViewChange,
   onBaseRepoChange,
   onDemandSupportChange,
   onRecoveryKeyDiscardSupportChange,
@@ -295,6 +306,32 @@ export function WorktreeChipsRow({
     onRecoveryKeyDiscardSupportChange,
     onConfirmedIneligibleChange,
   ]);
+
+  const detectStatus: WorktreeDetectView['status'] =
+    !cwd || worktreeDisabled
+      ? 'idle'
+      : detect.loading
+        ? 'loading'
+        : detect.data
+          ? 'ready'
+          : detect.failed
+            ? 'failed'
+            : 'idle';
+
+  useLayoutEffect(() => {
+    if (!cwd || worktreeDisabled) {
+      onDetectViewChange?.(null);
+      return;
+    }
+    onDetectViewChange?.({
+      cwd,
+      deviceId: deviceLinkDeviceId ?? null,
+      status: detectStatus,
+      resolve: detect.resolve,
+      retry: detect.retry,
+    });
+    return () => onDetectViewChange?.(null);
+  }, [cwd, worktreeDisabled, deviceLinkDeviceId, detectStatus, detect.resolve, detect.retry, onDetectViewChange]);
 
   const cantUseReason = useMemo<string | null>(() => {
     if (detect.loading) return t('newChat.worktree.detecting');
@@ -713,6 +750,8 @@ export function WorktreeChipsRow({
           checkboxDisabled={switchDisabled || checkout.busy}
           exitDisabled={disabled || checkout.busy || preferenceSaving}
           cantUseReason={cantUseReason ?? undefined}
+          detectFailed={detect.failed}
+          onRetryDetect={detect.retry}
           sparseProfiles={sparseProfiles.profiles}
           selectedSparseProfile={resolvedSparseProfile}
           onSparseProfileChange={handleSparseProfileChange}
@@ -745,6 +784,9 @@ export function WorktreeChipsRow({
             branches.refetch();
           }}
           onOpenRequested={() => {
+            if (detect.failed) {
+              detect.retry();
+            }
             void checkout.refresh();
             setBranchListWanted(true);
             branches.refetch();
@@ -974,6 +1016,8 @@ export function BranchWorktreeChip({
   checkboxDisabled,
   exitDisabled = false,
   cantUseReason,
+  detectFailed = false,
+  onRetryDetect,
   sparseProfiles,
   selectedSparseProfile,
   onSparseProfileChange,
@@ -1036,6 +1080,8 @@ export function BranchWorktreeChip({
   checkboxDisabled?: boolean;
   exitDisabled?: boolean;
   cantUseReason?: string;
+  detectFailed?: boolean;
+  onRetryDetect?: () => void;
   sparseProfiles?: readonly WorktreeSparseProfileOption[];
   selectedSparseProfile?: string | null | undefined;
   onSparseProfileChange?: (profileId: string | null) => void;
@@ -1386,6 +1432,7 @@ export function BranchWorktreeChip({
 
   const capsuleTooltipText = (() => {
     if (!branchOnly && clutter.showRedDot && clutter.summary) {
+      if (clutter.summary.countsPartial) return t('newChat.workspaceCleanup.entrySuggestTitle');
       return t('newChat.workspaceCleanup.capsuleRedDotTooltip', {
         branches: clutter.summary.localBranchCount,
         worktrees: clutter.summary.idleWorktreeCount,
@@ -1699,6 +1746,8 @@ export function BranchWorktreeChip({
                   disabled={checkboxDisabled}
                   returnToMainDisabled={exitDisabled || checkoutBusy}
                   cantUseReason={cantUseReason}
+                  detectFailed={detectFailed}
+                  onRetryDetect={onRetryDetect}
                   sparseProfiles={sparseProfiles}
                   selectedSparseProfile={selectedSparseProfile}
                   onSparseProfileChange={onSparseProfileChange}

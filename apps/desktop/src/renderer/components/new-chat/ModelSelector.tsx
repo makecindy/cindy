@@ -12,7 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
-import { localizedModelName, matchesModelName } from '@/lib/modelDisplayNames';
+import { localizedModelName, matchesModelName, workerCatalogDisplayName } from '@/lib/modelDisplayNames';
 import {
   getModelDisplayNameCacheGeneration,
   readCachedModelDisplayName,
@@ -137,6 +137,7 @@ import {
   resolvePluginEngineEffort,
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
+import { parsePluginEngineProviderId } from '../../../shared/pluginEngineProviderId';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import { stopWheelPropagation } from '@/lib/stopWheelPropagation';
 import type { ProviderGroupUsageOf, ProviderUsageScope } from './useProviderWeeklyQuota';
@@ -4133,6 +4134,8 @@ export function ModelSelector({
   const openRef = useRef(false);
   const sshCodexRefresh = sshCodex?.refresh;
   const pluginEngineSessionActive = !!pluginEngineSession && !pluginEngines;
+  const localByokPluginSession = !pluginEngineSession?.agentDeviceId
+    && parsePluginEngineProviderId(pluginEngineSession?.providerId)?.hostProviderId?.startsWith('byok-') === true;
   const [keepOpenForAgentSwitch, setKeepOpenForAgentSwitch] = useState(false);
   const dismissGenerationRef = useRef(0);
   useProviderShareQuotaViewing(open || keepOpenForAgentSwitch);
@@ -4212,6 +4215,8 @@ export function ModelSelector({
         discovery.begin(() =>
           window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open'),
         );
+      } else if (nextOpen && !wasOpen && !deviceId && !providersOverride && localByokPluginSession) {
+        void window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open').catch(() => undefined);
       }
       if (!nextOpen) {
         discovery.reset();
@@ -4220,7 +4225,7 @@ export function ModelSelector({
       setOpen(nextOpen);
     },
     [deviceId, disabled, discovery, resetDiscoveryPresentation, providersOverride, providersOverrideState, sshCodexRefresh,
-      pluginEngineSessionActive],
+      pluginEngineSessionActive, localByokPluginSession],
   );
 
   const consumedOpenRequest = useRef(0);
@@ -4555,7 +4560,9 @@ export function ModelSelector({
     ? modelId : null;
   const triggerModelName = (nativeSourceRouteModelId ? sourceRouteCatalogName(nativeSourceRouteModelId) : undefined)
     ?? resolvedTriggerSource?.modelName ?? modelName;
-  const localizedName = triggerModelName ? localizedModelName(triggerModelName, t) : undefined;
+  const workerModelName = purpose === 'task-config' && modelId && triggerModelName
+    ? workerCatalogDisplayName(modelId, triggerModelName) : triggerModelName;
+  const localizedName = workerModelName ? localizedModelName(workerModelName, t) : undefined;
   const triggerRemoteModelLoading =
     remoteModelLoading && !(actualRoute && Boolean(modelId) && !draftModelPending && Boolean(localizedName));
   const unknownLabel = modelId && unknownModelLabel ? unknownModelLabel(modelId).trim() : '';
@@ -4836,7 +4843,7 @@ export function ModelSelector({
         current: `${agentOptionOf(currentAgentKind === 'claude-code' ? 'cc' : currentAgentKind).label} · ${displayLabel}`,
         next: `${silentSwitchAgent.label} · ${displayLabel}`,
       })
-    : currentSelection && agentIdentity?.state === 'pending' && currentAgentKind
+    : currentSelection && (agentIdentity?.state === 'pending' || selectionPreparation) && currentAgentKind
     ? t('newChat.modelSelector.trigger.currentAndNext', {
         current: describeSelection(currentSelection),
         next: describeSelection({ agentKind: currentAgentKind, model: modelId, providerId: currentProviderId ?? null, effort: showEffort ? effort : null, fastMode: triggerFastOn }),
@@ -5463,7 +5470,7 @@ export function ModelSelector({
   const effortShortcutLabel = effortShortcut?.kind === 'route' && !isManagedCustomRoute
     ? effortShortcut.title
     : `${effortMenuLabel} · ${effortShortcut?.title ?? ''}`;
-  const triggerAriaLabel = effortShortcut?.kind === 'model'
+  const triggerAriaLabel = effortShortcut?.kind === 'model' && !pendingSelectionTitle
     ? t('newChat.modelSelector.trigger.aria', { model: displayIdentityLabel })
     : ariaLabel;
   const toolbarPillChrome =

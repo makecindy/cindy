@@ -35,7 +35,8 @@ import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-grou
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
 import { resolveRemoteProviderRoute } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
-import { deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
+import { visibleDiscoveryProviders, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
 import { shouldApplyExclusiveProviderRerouteLive, verdictForModelRouteWithProviders } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
@@ -429,6 +430,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
               advancePersistentBinding: delivery.advancePersistentBinding,
             };
           },
+          didSystemSuspendSince: () => undefined,
           terminalErrorText,
           billingWaitMessage: () => i18n.t('scheduler.billingWait'),
           remotePiNotFoundHint: () => i18n.t('scheduler.remotePiNotFoundHint'),
@@ -481,6 +483,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           fireProviders.exit(() =>
             runOutsideDeviceLinkInvokeContext(work)))),
     canTick: () => !stopping && !ports.profileHold() && !ports.maintenance?.closed,
+    didSystemSuspendSince: () => undefined,
     wrapRunner: runner => {
       const assertOwner = captureScheduledOwnerGuard();
       const guarded = guardTeammateProject(runner);
@@ -627,7 +630,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       ...(routeDiscovery.mergedProviderRoutes.length > 0 ? { mergedProviderRoutes: routeDiscovery.mergedProviderRoutes } : {}),
     };
     if (agent === 'acp') return { ok: true, agentDeviceId: null, pluginEngines: [], ...routesPayload };
-    return { ok: true, agentDeviceId: null, locations, ...deviceAvailableModelCatalog(views, ports.agents(), agent), ...routesPayload };
+    return { ok: true, agentDeviceId: null, locations, ...deviceAvailableModelCatalog(visibleDiscoveryProviders(views, readHostModelVisibility), ports.agents(), agent), ...routesPayload };
   };
 
   const hookScript = {
