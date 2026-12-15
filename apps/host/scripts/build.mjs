@@ -22,6 +22,7 @@ const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM, isElectron
 
 const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
 const { stageWindowsAtomicRenameHelper } = await tsImport('./host-package-ci.ts', import.meta.url);
+const { pruneHostPackagedRuntime, shouldSkipHostRuntimeDependency } = await tsImport('./host-package-prune.ts', import.meta.url);
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const host = path.join(repo, 'apps/host');
@@ -109,6 +110,7 @@ async function copyPackage(source, parent, ancestors = new Map()) {
   const optional = new Set(Object.keys(manifest.optionalDependencies ?? {}));
   const peers = new Set(Object.keys(manifest.peerDependencies ?? {}));
   for (const name of new Set([...required, ...optional, ...peers])) {
+    if (shouldSkipHostRuntimeDependency(name, { isOptional: optional.has(name) && !required.has(name) })) continue;
     let dependency;
     try { dependency = packageRoot(name, require); }
     catch (error) {
@@ -306,6 +308,7 @@ try {
   for (const relative of dependencyRecords.keys()) {
     if (!syncFs.existsSync(path.join(staging, relative))) dependencyRecords.delete(relative);
   }
+  pruneHostPackagedRuntime(staging, { platform: process.platform, arch: process.arch });
   await fs.copyFile(process.execPath, path.join(bin, process.platform === 'win32' ? 'node.exe' : 'node'));
   await fs.copyFile(path.join(repo, 'LICENSE'), path.join(staging, 'LICENSE'));
   await fs.writeFile(path.join(staging, 'package.json'), JSON.stringify({ name: '@cindy/host-release', version: metadata.version, private: true, type: 'commonjs' }, null, 2) + '\n');

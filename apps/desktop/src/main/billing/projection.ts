@@ -89,7 +89,7 @@ const FULFILLMENT_STATUSES = new Set<BillingFulfillmentStatus>([
   'SUCCEEDED',
   'FAILED',
 ]);
-const SUPPORTED_PROVIDERS = new Set(['alipay', 'stripe']);
+const SUPPORTED_PROVIDERS = new Set(['alipay', 'stripe', 'wechat_pay']);
 const SUBSCRIPTION_CAPABILITIES = new Set([
   'MERCHANT_INITIATED_MANDATE',
   'PROVIDER_MANAGED_SUBSCRIPTION',

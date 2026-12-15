@@ -79,6 +79,13 @@ export function parsePackageArgs(argv, defaults = {}) {
     const a = argv[i];
     switch (a) {
       case '--': break;
+      case '--managed-host':
+      case '--managed-host-key': {
+        const field = a === '--managed-host' ? 'managedHost' : 'managedHostKey';
+        if (out[field]) throw new Error(`${a} 只能传一次`);
+        out[field] = path.resolve(takeValue(a, i++));
+        break;
+      }
       case '--platform': out.platform = takeValue(a, i); i++; break;
       case '--arch': archFlag = takeValue(a, i); i++; break;
       case '--region':
@@ -146,6 +153,12 @@ export function parsePackageArgs(argv, defaults = {}) {
     }
     if (out.versionSpec === null) throw new Error('--stage build 只用于有版本打包(版本无关包本就只做 ad-hoc 签名)');
     if (out.noSign) throw new Error('--stage build 与 --no-sign 不能同时使用');
+  }
+  if (out.managedHost || out.managedHostKey) {
+    if (!out.managedHost || !out.managedHostKey || !archFlag || !isCiArtifactVersion(out.versionSpec) ||
+        out.region === 'dev' || out.allowUnsigned || out.ciArtifact) {
+      throw new Error('--managed-host 与 --managed-host-key 要求正式版本、区域和单一架构，不接受未签名或 CI 测试包');
+    }
   }
   out.vendors ??= out.versionSpec !== null ? 'pinned' : null;
   if (out.ciArtifact && (!isCiArtifactVersion(out.versionSpec) || out.region === 'dev' || archFlag === null || !out.skipSmoke || !out.noSign || out.vendors !== 'pinned')) {

@@ -73,7 +73,7 @@ import { SidebarRailNavigation, SidebarTopNav } from '@/components/sidebar/Sideb
 import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/SidebarFilterPopover';
 import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
-import { useAgentIslandActivity, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
+import { useAgentIslandActivity, useLocalRunningActivityAtMap, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
 import { aggregateDeviceLamps } from './sidebar/deviceChips';
 import { DeviceLampsContext } from './sidebar/deviceLampsContext';
@@ -233,7 +233,7 @@ import {
 import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
-import { sidebarPriorityContext, useRemoteSidebarWaitingRows } from './lib/sidebarPriorityContext';
+import { buildRunningActivityAtByRow, sidebarPriorityContext, useRemoteSidebarWaitingRows } from './lib/sidebarPriorityContext';
 import {
   holdSidebarViewedPriority,
   ProjectsSection,
@@ -265,6 +265,7 @@ import {
 } from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
+  useRemoteRunningActivityAtByRow,
   useRemoteSessionActivity,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -2013,11 +2014,6 @@ function ExpandedView({
     return sortSessionsForSidebar(sessions, filter.sortBy);
   }, [groups.unclassified, vendorPredicate, filter.sortBy]);
 
-  const railUnclassified = useMemo(
-    () => (filter.projects === 'all' ? visibleUnclassified : EMPTY_SESSION_LIST),
-    [filter.projects, visibleUnclassified],
-  );
-
   const visibleDialogues = useMemo(() => {
     const sessions = vendorPredicate ? groups.dialogues.filter(vendorPredicate) : groups.dialogues;
     if (filter.projectsAsSet === null) return sessions;
@@ -2050,10 +2046,6 @@ function ExpandedView({
   }, [harnessOptionSessions, filter.vendor]);
 
   const [dialogueSortBy, setDialogueSortBy] = useState<DialogueSortBy>('recency');
-  const railDialogues = useMemo(
-    () => visibleDialogues.slice().sort((a, b) => compareDialogueSessions(a, b, dialogueSortBy)),
-    [visibleDialogues, dialogueSortBy],
-  );
 
   const hostProjectSort = useMemo(() => {
     const scope = projectOrderWriteScopeForSelection(selectedMachineId);
@@ -2084,6 +2076,17 @@ function ExpandedView({
     selectedMachineId,
   ]);
 
+  const trackRunningRecency =
+    filter.sortBy !== 'created' ||
+    taskListMode === 'inbox' ||
+    (dialogueSortBy === 'recency' && visibleDialogues.length > 0);
+  const localRunningActivityAt = useLocalRunningActivityAtMap(trackRunningRecency);
+  const remoteRunningActivityAtByRow = useRemoteRunningActivityAtByRow(trackRunningRecency);
+  const runningActivityAtByRow = useMemo(
+    () => buildRunningActivityAtByRow(localRunningActivityAt, remoteRunningActivityAtByRow),
+    [localRunningActivityAt, remoteRunningActivityAtByRow],
+  );
+
   const projectPriorityProjection = useMemo(() => {
     const waiting = new Set<string>(urgentSet);
     for (const [sessionId, kind] of attentionKinds) {
@@ -2091,6 +2094,7 @@ function ExpandedView({
     }
     const base = {
       runningSessionIds: displayRunningSessionIds,
+      runningActivityAtByRow,
       attentionSessionIds: sidebarNotifications,
       waitingSessionIds: waiting,
       remoteUnreadScheduleRows,
@@ -2128,6 +2132,7 @@ function ExpandedView({
     activeSessionId,
     attentionKinds,
     displayRunningSessionIds,
+    runningActivityAtByRow,
     remoteActivityRevision,
     remoteUnreadScheduleRows,
     remoteWaitingRows,
@@ -2139,7 +2144,32 @@ function ExpandedView({
     visibleUnclassified,
   ]);
   const projectPriorityContext = projectPriorityProjection.context;
-  const pinnedSortContext = filter.sortBy === 'priority' ? projectPriorityContext : undefined;
+  const railDialogues = useMemo(
+    () =>
+      visibleDialogues
+        .slice()
+        .sort((a, b) =>
+          compareDialogueSessions(
+            a,
+            b,
+            dialogueSortBy,
+            dialogueSortBy === 'recency' ? projectPriorityContext : undefined,
+          ),
+        ),
+    [visibleDialogues, dialogueSortBy, projectPriorityContext],
+  );
+  const railUnclassified = useMemo(
+    () =>
+      filter.projects === 'all' && visibleUnclassified.length > 0
+        ? sortSessionsForMainList(visibleUnclassified, filter.sortBy, projectPriorityContext)
+        : EMPTY_SESSION_LIST,
+    [filter.projects, filter.sortBy, visibleUnclassified, projectPriorityContext],
+  );
+  const pinnedSortContext =
+    filter.sortBy === 'priority' ||
+    (filter.sortBy === 'recency' && (projectPriorityContext.runningActivityAtByRow?.size ?? 0) > 0)
+      ? projectPriorityContext
+      : undefined;
   const sortedPinnedEntries = useMemo(
     () => sortPinnedSidebarEntries(visiblePinnedEntries, filter.pinnedSortBy).map((entry) =>
       entry.kind === 'project'
@@ -4616,22 +4646,34 @@ function RailPanels({
   );
 
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
+  const railLocalRunningActivityAt = useLocalRunningActivityAtMap(sortBy !== 'created');
+  const railRemoteRunningActivityAtByRow = useRemoteRunningActivityAtByRow(sortBy !== 'created');
+  const railRunningActivityAtByRow = useMemo(
+    () => buildRunningActivityAtByRow(railLocalRunningActivityAt, railRemoteRunningActivityAtByRow),
+    [railLocalRunningActivityAt, railRemoteRunningActivityAtByRow],
+  );
   const cindyMakeSessions = useMemo(() => {
     const running = new Set(runningSessionIds);
+    const remoteRunningRows = new Set<string>();
     const attention = new Set(notifications);
     const waiting = new Set(urgentSet);
     for (const session of cindyMake) {
       const remote = remoteLampOf(session.id, session.deviceLinkDeviceId);
-      if (remote?.running) running.add(session.id);
+      if (remote?.running) {
+        running.add(session.id);
+        if (session.deviceLinkDeviceId) remoteRunningRows.add(sessionRowKey(session));
+      }
       if (remote?.tone) attention.add(session.id);
       if (remote?.tone === 'error' || remote?.tone === 'awaiting') waiting.add(session.id);
     }
     return sortSessionsForMainList(cindyMake, sortBy, {
       runningSessionIds: running,
+      remoteRunningRows,
+      runningActivityAtByRow: railRunningActivityAtByRow,
       attentionSessionIds: attention,
       waitingSessionIds: waiting,
     });
-  }, [cindyMake, sortBy, runningSessionIds, notifications, urgentSet, remoteActivityRevision]);
+  }, [cindyMake, sortBy, runningSessionIds, railRunningActivityAtByRow, notifications, urgentSet, remoteActivityRevision]);
 
   const visibilityActiveId = activeSessionId ?? viewedSessionId;
 

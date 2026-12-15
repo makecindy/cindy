@@ -8,6 +8,8 @@ import {
   accountQuotaUnavailableReason,
   candidateStatus,
   quotaResetText,
+  sourceQuotaStatus,
+  sourceQuotaForDisplay,
   quotaWindowsExhaustedReason,
   wholeSourceStatus,
 } from '../sourceAvailability';
@@ -76,6 +78,21 @@ describe('local subscription accounts that still have credits', () => {
   it('leaves accounts on another computer unchanged', () => {
     const options = optionsFor(spentAccount({ hasCredits: true, unlimited: false, balance: '500' }), 'mac-2');
     expect(wholeSourceStatus(options, { providerId: 'openai', agentDeviceId: 'mac-2' }, t, true)).toMatch(/^modelGroups\.settings\.quotaReset/);
+  });
+});
+
+describe('sourceQuotaForDisplay', () => {
+  const credits = { unlimited: false, balance: 250 };
+  const resetReason = quotaResetText(Date.now() + 3600_000, t);
+  it('omits only the percentage when the reset reason and credits coexist', () => {
+    expect(sourceQuotaForDisplay({ left: 0, credits }, resetReason, t)).toEqual({ left: null, credits });
+    expect(sourceQuotaForDisplay({ left: 0, credits: null }, resetReason, t)).toBeNull();
+  });
+
+  it('keeps zero when a different reason is shown, and keeps a positive percentage', () => {
+    expect(sourceQuotaForDisplay({ left: 0, credits }, undefined, t)).toEqual({ left: 0, credits });
+    expect(sourceQuotaForDisplay({ left: 0, credits }, 'paused', t)).toEqual({ left: 0, credits });
+    expect(sourceQuotaForDisplay({ left: 2, credits }, resetReason, t)).toEqual({ left: 2, credits });
   });
 });
 
@@ -371,5 +388,64 @@ describe('quotaWindowsExhaustedReason and accountQuotaUnavailableReason', () => 
     expect(wholeSourceStatus(remoteOptions, { providerId: 'openai', agentDeviceId: 'mac-2' }, t, true)).toMatch(/^modelGroups\.settings\.quotaReset/);
 
     expect(accountQuotaUnavailableReason(spentAccount(null, { status: 'ready' }), t, { nowMs: now, locale: 'en' })).toBeUndefined();
+  });
+});
+
+describe('subscription quota in source rows', () => {
+  const credits = { hasCredits: true, unlimited: false, balance: '29000' };
+
+  function accountWithQuota(primaryUsed: number, secondaryUsed: number, balance: typeof credits | null) {
+    const account = spentAccount(balance);
+    const bucket = account.usage!.codex!.buckets.codex!;
+    bucket.primary!.usedPercent = primaryUsed;
+    bucket.secondary!.usedPercent = secondaryUsed;
+    return account;
+  }
+
+  it.each([null, { ...credits, balance: '0' }, credits])('shows the tighter window independently of the balance (%j)', balance => {
+    expect(sourceQuotaStatus(optionsFor(accountWithQuota(34, 20, balance)), SOURCE)).toEqual({
+      left: 66, credits: balance === credits ? { unlimited: false, balance: 29_000 } : null,
+      blocked: false, usingCredits: false,
+    });
+  });
+
+  it.each([true, undefined] as const)('highlights backup only when the exhausted source can use credits (%s)', allowCredits => {
+    expect(sourceQuotaStatus(optionsFor(accountWithQuota(30, 100, credits)), { ...SOURCE, allowCredits })).toEqual({
+      left: 0, credits: { unlimited: false, balance: 29_000 }, blocked: !allowCredits, usingCredits: !!allowCredits,
+    });
+  });
+
+  it.each([
+    { device: 'studio', allowCredits: true as const, data: 'ready', visible: true },
+    { device: 'studio', allowCredits: undefined, data: 'ready', visible: true },
+    { device: 'studio', allowCredits: true as const, data: 'missing', visible: false },
+    { device: 'share:demo', allowCredits: true as const, data: 'ready', visible: false },
+    { device: 'share:demo', allowCredits: true as const, data: 'missing', visible: false },
+  ])('shows credits only with readable quota from the same account ($device, $data, $allowCredits)', ({ device, allowCredits, data, visible }) => {
+    const source = { ...SOURCE, agentDeviceId: device, allowCredits };
+    const account = accountWithQuota(30, 100, credits);
+    if (data === 'missing') account.usage!.codex!.buckets = {};
+    const [base] = optionsFor(account, device);
+    const remote: SourceOption = {
+      ...base!, pool: undefined, remotePool: base!.pool,
+      provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' }, subscriptionPool: 'openai' } as SourceOption['provider'],
+    };
+    expect(sourceQuotaStatus([remote], source)).toEqual(visible
+      ? { left: 0, credits: { unlimited: false, balance: 29_000 }, blocked: !allowCredits, usingCredits: !!allowCredits }
+      : null);
+  });
+
+  it.each(['studio', 'share:demo'])('shows the remote zero-balance reading only for the same account (%s)', agentDeviceId => {
+    const source = { ...SOURCE, agentDeviceId };
+    const [base] = optionsFor(accountWithQuota(86, 98, { ...credits, balance: '0' }), agentDeviceId);
+    const remote = {
+      ...base!,
+      pool: undefined,
+      remotePool: base!.pool,
+      provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' }, subscriptionPool: 'openai' } as SourceOption['provider'],
+    };
+    expect(sourceQuotaStatus([remote], source)).toEqual(
+      agentDeviceId === 'studio' ? { left: 2, credits: null, blocked: false, usingCredits: false } : null,
+    );
   });
 });
