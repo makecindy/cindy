@@ -348,6 +348,62 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await head()).toBe(currentHead);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it('rejects legacy rewind of an implicit attribute source in a linked worktree before Git writes', async () => {
+    const attributesFile = 'config/attributes';
+    await writeFile(attributesFile, '*.dat filter=fixture\n');
+    await writeFile('asset.dat', 'original\n');
+    await gitExec(['add', '-A'], repoPath);
+    await gitExec(['commit', '--no-gpg-sign', '-m', 'seed implicit attributes'], repoPath);
+
+    const sourceRepoPath = repoPath;
+    const sourceInfoAttributes = await gitInternalPath('info/attributes');
+    const worktreeParent = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-codex-rewind-linked-'));
+    const linkedRepoPath = path.join(worktreeParent, 'linked');
+    try {
+      await gitExec(['worktree', 'add', '-b', 'linked-attributes-check', linkedRepoPath, await head()], sourceRepoPath);
+      repoPath = linkedRepoPath;
+      const infoAttributes = await gitInternalPath('info/attributes');
+      expect(infoAttributes).not.toBe(sourceInfoAttributes);
+      await fs.mkdir(path.dirname(infoAttributes), { recursive: true });
+      await fs.symlink(
+        path.relative(path.dirname(infoAttributes), path.join(repoPath, attributesFile)),
+        infoAttributes,
+        process.platform === 'win32' ? 'file' : undefined,
+      );
+
+      await writeFile('asset.dat', 'older edit\n');
+      const older = await snapshot();
+      await writeFile(attributesFile, '# cleared\n');
+      const newer = await snapshot();
+      const currentHead = await head();
+      await gitExec(['config', 'filter.fixture.required', 'true'], repoPath);
+      const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+      const commitThreadRollback = vi.fn();
+      const mutations: string[][] = [];
+      const observeGitExec = async (...args: Parameters<typeof isolatedGitExec>) => {
+        const command = args[0].find((arg) => ['restore', 'revert', 'update-ref'].includes(arg));
+        if (command) mutations.push([...args[0]]);
+        return isolatedGitExec(...args);
+      };
+
+      await expect(executeCodexFileRewindPlanWithThreadRollback(
+        await planFor([newer, older]), 'sess-1', { commitThreadRollback },
+        { createRollbackId: () => 'rb-implicit-attributes', gitExec: observeGitExec },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining(attributesFile) });
+
+      expect(mutations).toEqual([]);
+      expect(commitThreadRollback).not.toHaveBeenCalled();
+      expect(await refExists('refs/xdt/pre-rollback/rb-implicit-attributes')).toBe(false);
+      expect(await readFile(attributesFile)).toBe('# cleared\n');
+      expect(await readFile('asset.dat')).toBe('older edit\n');
+      expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+      expect(await head()).toBe(currentHead);
+    } finally {
+      repoPath = sourceRepoPath;
+      await fs.rm(worktreeParent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('isolates hostile filters and drivers during file rewind and fails closed on unsafe driver keys', async () => {
     await commitFile('other.bin', 'tracked unrelated\n', 'add unrelated');
     const savepoint = await editedSavepoint();

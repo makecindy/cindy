@@ -28,7 +28,7 @@ vi.mock('../../worktree/gitExec', async (importOriginal) => {
     ...actual,
     async gitExec(args: readonly string[], cwd?: string, options?: Parameters<typeof actual.gitExec>[2]) {
       const result = await actual.gitExec(args, cwd, options);
-      if (args[0] === 'restore') await testHooks.afterRestore?.();
+      if (args.includes('restore')) await testHooks.afterRestore?.();
       return result;
     },
   };
