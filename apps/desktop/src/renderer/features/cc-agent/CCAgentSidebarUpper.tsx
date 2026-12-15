@@ -210,6 +210,7 @@ import {
 import { isTaskListSession, isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   buildProjectKeyComparisonSet,
+  findProjectByKey,
   isProjectHidden,
   projectKeyComparisonSetHas,
   sidebarSessionsWithHiddenProjectsAsDialogues,
@@ -3704,7 +3705,7 @@ function ExpandedView({
   useEffect(() => () => setProjectSettings(null), []);
   const headerMenu = useHeaderProjectMenu();
   const headerProject = headerMenu && (
-    projectUniverse.projects.find(project => project.projectKey === headerMenu.project.projectKey)
+    findProjectByKey(projectUniverse.projects, headerMenu.project.projectKey, projectKeyScope)
       ?? headerMenu.project
   );
   const handleArchiveAllInProject = useStableCallback((project: ProjectNode) =>

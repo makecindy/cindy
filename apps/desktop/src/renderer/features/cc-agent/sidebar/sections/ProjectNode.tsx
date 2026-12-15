@@ -74,12 +74,17 @@ export interface AddFolderAsProjectRequest {
   projectGrantScope?: string;
 }
 
+function isBrowserHostClient(): boolean {
+  return typeof window !== 'undefined' && window.electronAPI?.hostConnection?.client === 'browser';
+}
+
 export function canAddFolderAsProject(project: ProjectNodeData): boolean {
   if (project.isRegisteredProject || project.isPersistentLocal || project.isPersistentRemote) return false;
   if (!project.workingDir.trim()) return false;
   if (project.remoteHostId) return false;
   if (project.scope === 'remote' && !project.deviceLinkDeviceId) return false;
   if (isDeviceLinkWriteBlocked(project)) return false;
+  if (!project.deviceLinkDeviceId && isBrowserHostClient()) return false;
   return projectHostKey(project).startsWith('local:');
 }
 

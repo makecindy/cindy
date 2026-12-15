@@ -15,11 +15,13 @@ import {
 import type { Session } from '@/lib/ccAgent.types';
 import {
   groupSessions,
+  projectIdentityKeyForSession,
   type PersistentLocalProject,
   type PersistentRemoteProject,
   type ProjectNode,
 } from '../../lib/projectGrouping';
 import { createProjectGroupsSelector } from '../../lib/projectGroupsSelector';
+import { findProjectByKey } from '../../lib/sidebarProjectVisibility';
 import { ProjectSettingsDialog } from '../ProjectSettingsDialog';
 import {
   canAddFolderAsProject,
@@ -471,5 +473,120 @@ describe('Add folder as project (#14756)', () => {
     });
     expect(after.projects[0]?.isRegisteredProject).toBe(true);
     expect(canAddFolderAsProject(after.projects[0]!)).toBe(false);
+  });
+
+  it('gates host-local add-folder action in Host browser client while preserving Electron native picker', async () => {
+    const localProject = makeProject();
+    const onlineRemoteProject = makeProject({
+      projectKey: `device:${REMOTE_DEVICE_ID}:/home/ubuntu/codex-repo`,
+      scope: 'remote',
+      workingDir: '/home/ubuntu/codex-repo',
+      deviceLinkDeviceId: REMOTE_DEVICE_ID,
+      deviceLinkDeviceName: 'Work Mac',
+      deviceLinkConnectionStatus: 'connected',
+      displayName: 'codex-repo',
+    });
+
+    Object.assign(window.electronAPI, { hostConnection: { client: 'browser' } });
+    expect(canAddFolderAsProject(localProject)).toBe(false);
+    expect(canAddFolderAsProject(onlineRemoteProject)).toBe(true);
+    const browserView = renderMenu(localProject, vi.fn());
+    expect(
+      browserView.queryByRole('menuitem', {
+        name: 'ccAgent.sidebar.projectAction.addFolderAsProject',
+      }),
+    ).toBeNull();
+    cleanup();
+    await expect(prepareAddFolderAsProject(localProject)).resolves.toBeNull();
+    expect(showOpenDirectory).not.toHaveBeenCalled();
+
+    Object.assign(window.electronAPI, { hostConnection: { client: 'desktop' } });
+    expect(canAddFolderAsProject(localProject)).toBe(true);
+    showOpenDirectory.mockResolvedValueOnce({
+      success: true,
+      path: '/Users/alice/imported-codex',
+    });
+    const prepared = await prepareAddFolderAsProject(localProject);
+    expect(prepared?.workingDir).toBe('/Users/alice/imported-codex');
+    expect(showOpenDirectory).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves title-bar header project with a platform-aware comparison key so Windows case variants stay registered', () => {
+    const winSession = {
+      id: 'win-1',
+      title: 'Windows task',
+      workingDir: 'D:\\AIWork\\Project-A',
+      workspaceKind: 'project',
+      status: 'active',
+      createdAt: '2026-10-01T00:00:00Z',
+      updatedAt: '2026-10-01T00:00:00Z',
+      _count: { messages: 1 },
+    } as Session;
+    const groupedWin = groupSessions([winSession], {
+      localPlatform: 'win32',
+      persistentLocalProjects: [
+        { workingDir: 'd:/aiwork/project-a', lastUsedAt: '2026-10-01T00:00:00Z', knownAgentKinds: ['cc'] },
+      ],
+    });
+    const fallbackKey = projectIdentityKeyForSession(winSession)!;
+    expect(fallbackKey).toBe('local:D:/AIWork/Project-A');
+    expect(groupedWin.projects[0]?.projectKey).toBe('local:d:/aiwork/project-a');
+
+    const winScope = { localPlatform: 'win32', remotePlatforms: new Map<string, { platform?: string }>() };
+    const resolvedWin = findProjectByKey(groupedWin.projects, fallbackKey, winScope);
+    expect(resolvedWin).toBe(groupedWin.projects[0]);
+    expect(resolvedWin?.isRegisteredProject).toBe(true);
+    expect(canAddFolderAsProject(resolvedWin!)).toBe(false);
+    const winMenuView = renderMenu(resolvedWin!, vi.fn());
+    expect(
+      winMenuView.queryByRole('menuitem', {
+        name: 'ccAgent.sidebar.projectAction.addFolderAsProject',
+      }),
+    ).toBeNull();
+    cleanup();
+
+    const remoteWinDrive = makeProject({
+      projectKey: `device:${REMOTE_DEVICE_ID}:d:/aiwork/project-a`,
+      scope: 'remote',
+      workingDir: 'd:/aiwork/project-a',
+      deviceLinkDeviceId: REMOTE_DEVICE_ID,
+      deviceLinkDeviceName: 'Win PC',
+      deviceLinkConnectionStatus: 'connected',
+      isRegisteredProject: true,
+      isPersistentRemote: true,
+    });
+    const remoteWinUnc = makeProject({
+      ...remoteWinDrive,
+      projectKey: `device:${REMOTE_DEVICE_ID}://server/share`,
+      workingDir: '//server/share',
+    });
+    const posixScope = {
+      localPlatform: 'darwin',
+      remotePlatforms: new Map([[REMOTE_DEVICE_ID, { platform: 'win32' }]]),
+    };
+    expect(
+      findProjectByKey(
+        [remoteWinDrive, remoteWinUnc],
+        `device:${REMOTE_DEVICE_ID}:D:/AIWork/Project-A`,
+        posixScope,
+      ),
+    ).toBe(remoteWinDrive);
+    expect(
+      findProjectByKey(
+        [remoteWinDrive, remoteWinUnc],
+        `device:${REMOTE_DEVICE_ID}://Server/Share`,
+        posixScope,
+      ),
+    ).toBe(remoteWinUnc);
+
+    const posixRegistered = makeProject({
+      projectKey: 'local:/Users/alice/repo',
+      workingDir: '/Users/alice/repo',
+      isRegisteredProject: true,
+      isPersistentLocal: true,
+    });
+    expect(
+      findProjectByKey([posixRegistered], 'local:/Users/Alice/Repo', posixScope),
+    ).toBeUndefined();
   });
 });

@@ -58,6 +58,20 @@ export function projectKeyComparisonSetHas(
   return comparisonKey != null && comparisonKeys.has(comparisonKey);
 }
 
+export function findProjectByKey<T extends Pick<ProjectNode, 'projectKey'>>(
+  projects: readonly T[],
+  projectKey: string,
+  localPlatform: ProjectKeyComparisonScope,
+): T | undefined {
+  const comparisonKey = projectKeyComparisonKey(projectKey, localPlatform);
+  return projects.find(
+    (project) =>
+      project.projectKey === projectKey ||
+      (comparisonKey != null &&
+        projectKeyComparisonKey(project.projectKey, localPlatform) === comparisonKey),
+  );
+}
+
 export function findProjectRepresentativeKey(
   projects: readonly Pick<ProjectNode, 'projectKey'>[],
   projectKey: string,
