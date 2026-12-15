@@ -789,7 +789,9 @@ describe('openAcpSession handshake', () => {
     });
     await expect(open(agent, { resumeSessionId: 'old-1', logger: { ...silentLogger, warn } }))
       .rejects.toBeInstanceOf(AcpAuthRequiredError);
-    expect(warn).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([['acp: sign-in required', {
+      method: 'session/load', code: -32000, reason: 'absent',
+    }]]);
   });
 
   it('refuses to silently start fresh when the agent cannot resume', async () => {

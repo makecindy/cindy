@@ -2,7 +2,7 @@ import { pluginSourceTooltip } from '@cindy/maker-shared/mcp-apps';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/core';
 import { useTranslation } from 'react-i18next';
-import { GHOST_COMPOSER_STATE_TOPIC, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
+import { GHOST_COMPOSER_STATE_TOPIC, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostComposerPet, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
 import { getApprovedGhostHostUi, ghostInstallApprovalToken, ghostTaskEventApproved, GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
@@ -78,6 +78,9 @@ export interface PluginUiLauncher {
   kind: 'view' | 'command'; view?: string; scope?: string; shortcut?: string;
   input?: Record<string, unknown>;
 }
+type ComposerPetEntry = { ghost: InstalledGhost; instanceId: string; pet: GhostComposerPet };
+const PetContext = createContext<ComposerPetEntry | null>(null);
+export const useComposerPet = () => useContext(PetContext);
 const LauncherContext = createContext<readonly PluginUiLauncher[]>([]);
 export const usePluginUiLaunchers = () => useContext(LauncherContext);
 export const usePluginUiHas = (position: GhostHostUiPosition) => !!useContext(DirectoryContext).get(position)?.length;
@@ -122,6 +125,7 @@ function compileDirectory(ghosts: readonly InstalledGhost[]) {
     const entries = new Map<GhostHostUiPosition, PluginUiEntry[]>();
     const launchers: PluginUiLauncher[] = [];
     const settings: InstalledGhost[] = [];
+    let pet: ComposerPetEntry | null = null;
     const composerSubscribers: string[] = [];
     let active = false;
     for (const ghost of ghosts) {
@@ -130,10 +134,11 @@ function compileDirectory(ghosts: readonly InstalledGhost[]) {
       if (host?.settings?.length || host?.contributions?.some(item => item.position === 'settings.section')) settings.push(ghost);
       if (host) active = true;
       const instanceId = installedGhostStoragePart(ghost);
+      if (host?.composerPet && (!pet || instanceId < pet.instanceId)) pet = { ghost, instanceId, pet: host.composerPet };
       if (ghostTaskEventApproved(ghost, GHOST_COMPOSER_STATE_TOPIC)) {
         composerSubscribers.push(JSON.stringify([instanceId, ghostInstallApprovalToken(ghost.approval)]));
       }
-      for (const view of host?.views ?? []) launchers.push({ ghost, instanceId, id: view.id, title: view.title,
+      for (const view of host?.views ?? []) if (view.id !== host?.composerPet?.view) launchers.push({ ghost, instanceId, id: view.id, title: view.title,
         kind: 'view', view: view.id, scope: view.scope ?? 'global' });
       for (const command of host?.commands ?? []) launchers.push({ ghost, instanceId, id: command.id, title: command.title,
         kind: 'command', view: command.view, input: command.arguments,
@@ -146,7 +151,7 @@ function compileDirectory(ghosts: readonly InstalledGhost[]) {
           ...(isInlineComposerAction(contribution, host?.views) ? { inlineComposerAction: true } : {}) });
       }
     }
-    return { entries: entries.size ? entries : EMPTY, launchers, settings: settings.length ? settings : NO_SETTINGS, active,
+    return { pet, entries: entries.size ? entries : EMPTY, launchers, settings: settings.length ? settings : NO_SETTINGS, active,
       composerSubscribers: composerSubscribers.sort().join('\n') };
 }
 function compiledDirectory(ghosts: readonly InstalledGhost[]) {
@@ -190,7 +195,7 @@ export function PluginUiProvider({ children, host: hostNode, enabled = true }: {
   return <DirectoryContext.Provider value={directory.entries}>
     <LauncherContext.Provider value={directory.launchers}>
       <ComposerSnapshotSubscribersContext.Provider value={directory.composerSubscribers}>
-        {directory.active && hostNode}{children}
+        <PetContext.Provider value={directory.pet}>{directory.active && hostNode}{children}</PetContext.Provider>
       </ComposerSnapshotSubscribersContext.Provider>
     </LauncherContext.Provider>
   </DirectoryContext.Provider>;
