@@ -38,7 +38,7 @@ import {
   startProviderShareCrossRegion,
   stopProviderShareCrossRegion,
 } from './providerShareCrossRegion.js';
-import { captureProviderShareGuestPrefsRemoval, isProviderShareCredentialConsentSkipped, pruneProviderShareGuestPrefs } from './providerShareGuestPrefs.js';
+import { captureProviderShareGuestPrefsRemoval, isProviderShareCredentialConsentSkipped, retryProviderShareGuestPrefsRemovals } from './providerShareGuestPrefs.js';
 import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
 import { invalidateProviderMetadataContinuity } from './providerMetadataContinuity.js';
 import { resetStandbyCatalogBackoff } from './providerShareAvailabilityBackoff.js';
@@ -100,9 +100,8 @@ const guest = createProviderShareGuestCore({
     stop: () => stopProviderShareCrossRegion(),
   },
   prefs: {
-    captureRemoval: shareId => captureProviderShareGuestPrefsRemoval(shareId),
     isCredentialConsentSkipped: (shareId, mode) => isProviderShareCredentialConsentSkipped(shareId, mode ?? 'quiet'),
-    prune: (present, regions) => pruneProviderShareGuestPrefs(present, regions),
+    retryRemovals: retryProviderShareGuestPrefsRemovals,
   },
   invalidateMetadata: (...args) => invalidateProviderMetadataContinuity(...args),
   resetStandbyBackoff: options => resetStandbyCatalogBackoff(options),

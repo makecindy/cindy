@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -1715,7 +1714,7 @@ describe('provider share guest routing', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     });
 
-    it('keeps credential consent strict as soon as its source becomes retained', async () => {
+    it('honors saved trust when the source becomes retained without allowing a new trust write', async () => {
       state.received = [received('active')];
       startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
       await refreshReceivedShares('loaded');
@@ -1724,7 +1723,7 @@ describe('provider share guest routing', () => {
       publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: true,
         retainedShareIds: new Set(['share-1']), isCurrent: () => true });
       expect(findReceivedShareForExecution('share-1')).not.toBeNull();
-      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(true);
       expect(receivedShareCredentialTrustInfo('share:share-1')).toBeNull();
       await expect(trustReceivedShareCredentialConsent('share:share-1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
@@ -1752,7 +1751,7 @@ describe('provider share guest routing', () => {
       await expect(trustReceivedShareCredentialConsent('not-a-share')).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
 
-    it('survives a failed refresh and a pause, and goes away once the owner removed the share', async () => {
+    it('keeps trust through refresh failure, pause and owner removal', async () => {
       state.received = [received('active')];
       startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
       await refreshReceivedShares('test');
@@ -1762,7 +1761,7 @@ describe('provider share guest routing', () => {
       state.receivedError = true;
       await refreshReceivedShares('test');
       expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(true);
-      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(true);
 
       state.receivedError = false;
       state.received = [received('paused')];
@@ -1771,11 +1770,12 @@ describe('provider share guest routing', () => {
 
       state.received = [];
       await refreshReceivedShares('test');
-      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
-      expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(true);
+      expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(true);
+      await expect(resolveRemoteAgentTargetWhenReady('share:share-1')).rejects.toThrow(/REMOTE_AGENT_SHARE_REMOVED/);
     });
 
-    it.each([[401, true], [403, true], [200, false]] as const)('preserves existing trust after %s only when membership was not confirmed (%s)', async (statusCode, retained) => {
+    it.each([401, 403, 200])('preserves existing trust after a %s response leaves the share absent', async (statusCode) => {
       const original = received('active');
       state.received = [original];
       startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
@@ -1791,28 +1791,41 @@ describe('provider share guest routing', () => {
       await refreshReceivedShares('temporary-unavailability');
       await flushProviderShareGuestPrefs();
       expect(getReceivedSharesSnapshot().received).toEqual([]);
-      expect(skipsReceivedShareCredentialConsent(`share:${original.shareId}`)).toBe(false);
+      expect(skipsReceivedShareCredentialConsent(`share:${original.shareId}`)).toBe(true);
 
       state.received = [original];
       await refreshReceivedShares('recovered');
       expect(getReceivedSharesSnapshot().received).toEqual([original]);
       const prefs = JSON.parse(fs.readFileSync(prefsFile(), 'utf8'));
       expect({ onDisk: prefs.shares[original.shareId], trusted: isProviderShareCredentialConsentSkipped(original.shareId) })
-        .toEqual({ onDisk: retained ? { region: original.owner.region, skipCredentialConsent: true } : undefined, trusted: retained });
+        .toEqual({ onDisk: { region: original.owner.region, skipCredentialConsent: true }, trusted: true });
     });
 
-    it('is forgotten when the guest leaves the share', async () => {
-      state.received = [received('active')];
-      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    it('requires consent after the guest leaves and rejoins the same share', async () => {
+      const original = received('active');
+      const events = { changed: vi.fn(), settled: vi.fn() };
+      state.received = [original];
+      startProviderShareGuest(events);
       await refreshReceivedShares('test');
       await setProviderShareCredentialConsent('share-1', 'global', true);
 
+      state.received = [];
       await leaveProviderShare('m1');
       expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
       expect(getReceivedSharesSnapshot().leftMemberIds).toEqual(['m1']);
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+
+      stopProviderShareGuest();
+      configureProviderShareGuestPrefs({ resolvePath: prefsFile });
+      state.received = [original];
+      startProviderShareGuest(events);
+      await refreshReceivedShares('rejoined-same-member');
+      expect(getReceivedSharesSnapshot().received).toEqual([original]);
+      expect(receivedShareCredentialTrustInfo('share:share-1')?.ownerName).toBe('Magi');
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
     });
 
-    it('keeps replacement member trust disabled and retries a failed removal on the next poll', async () => {
+    it('honors trust when the same share returns with a different member ID', async () => {
       const original = received('active');
       state.received = [original];
       startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
@@ -1821,13 +1834,12 @@ describe('provider share guest routing', () => {
       vi.spyOn(providerShareApi, 'listReceived').mockRejectedValueOnce(Object.assign(new Error('unauthorized'), { statusCode: 401 }));
       await refreshReceivedShares('denied');
       state.received = [{ ...original, memberId: 'replacement' }];
-      vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('disk unavailable'));
       await refreshReceivedShares('replacement');
       await flushProviderShareGuestPrefs();
-      expect(skipsReceivedShareCredentialConsent(`share:${original.shareId}`)).toBe(false);
+      expect(skipsReceivedShareCredentialConsent(`share:${original.shareId}`)).toBe(true);
       expect(JSON.parse(fs.readFileSync(prefsFile(), 'utf8')).shares).toHaveProperty(original.shareId);
       await refreshReceivedShares('poll');
-      expect(JSON.parse(fs.readFileSync(prefsFile(), 'utf8')).shares).toEqual({});
+      expect(skipsReceivedShareCredentialConsent(`share:${original.shareId}`)).toBe(true);
     });
 
     it('retains a denied share trust across runtime restart for the same account only', async () => {
@@ -1840,7 +1852,7 @@ describe('provider share guest routing', () => {
       await setProviderShareCredentialConsent(original.shareId, original.owner.region, true);
       vi.spyOn(providerShareApi, 'listReceived').mockRejectedValueOnce(Object.assign(new Error('unauthorized'), { statusCode: 401 }));
       await refreshReceivedShares('denied');
-      expect(skipsReceivedShareCredentialConsent(target)).toBe(false);
+      expect(skipsReceivedShareCredentialConsent(target)).toBe(true);
 
       stopProviderShareGuest();
       state.received = [{ ...original, memberId: 'replacement' }];
@@ -1848,8 +1860,16 @@ describe('provider share guest routing', () => {
       await refreshReceivedShares('same-account');
       expect(skipsReceivedShareCredentialConsent(target)).toBe(true);
 
-      stopProviderShareGuest();
+      state.boundaryPending = true;
+      expect(skipsReceivedShareCredentialConsent(target)).toBe(false);
       state.scope = 'cloud:other:2';
+      state.boundaryPending = false;
+      expect(skipsReceivedShareCredentialConsent(target)).toBe(false);
+      await setProviderShareCredentialConsent(original.shareId, original.owner.region, true);
+      expect(skipsReceivedShareCredentialConsent(target)).toBe(true);
+      await setProviderShareCredentialConsent(original.shareId, original.owner.region, false);
+
+      stopProviderShareGuest();
       startProviderShareGuest(events);
       await refreshReceivedShares('other-account');
       expect(skipsReceivedShareCredentialConsent(target)).toBe(false);

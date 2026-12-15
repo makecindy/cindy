@@ -24,7 +24,6 @@ const SHARE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,121}$/;
 interface PendingSetting {
   file: string | null;
   shareId: string;
-  region: Region;
   cancelled: boolean;
 }
 
@@ -34,7 +33,7 @@ let writes: Promise<void> = Promise.resolve();
 let pendingWrites = 0;
 let generation = 0;
 const pendingSettings = new Set<PendingSetting>();
-const revokedShares = new Map<string | null, Map<string, { generation: number }>>();
+const revokedShares = new Map<string | null, Map<string, symbol>>();
 
 export function configureProviderShareGuestPrefs(options: { resolvePath: (() => string) | null }): void {
   resolvePath = options.resolvePath;
@@ -145,7 +144,7 @@ export function isProviderShareCredentialConsentSkipped(shareId: string, mode?: 
 export async function setProviderShareCredentialConsent(shareId: string, region: Region, skip: boolean): Promise<void> {
   if (!SHARE_ID.test(shareId)) throw new Error('Invalid provider share id');
   const file = currentFile();
-  const setting: PendingSetting = { file, shareId, region, cancelled: false };
+  const setting: PendingSetting = { file, shareId, cancelled: false };
   pendingSettings.add(setting);
   try {
     await persist(file, (shares) => {
@@ -161,25 +160,19 @@ export async function setProviderShareCredentialConsent(shareId: string, region:
   }
 }
 
-function removePrefs(file: string | null, matches: (shareId: string, region: Region) => boolean, retry?: ReadonlySet<string>): Promise<void> {
+function removePrefs(file: string | null, shareIds: ReadonlySet<string>): Promise<void> {
   const revoked = revokedShares.get(file) ?? new Map();
   revokedShares.set(file, revoked);
-  const removal = { generation };
-  for (const shareId of retry ?? []) revoked.set(shareId, removal);
+  const removal = Symbol();
+  for (const shareId of shareIds) revoked.set(shareId, removal);
   for (const setting of pendingSettings) {
-    if (setting.file === file && matches(setting.shareId, setting.region)) {
+    if (setting.file === file && shareIds.has(setting.shareId)) {
       setting.cancelled = true;
-      revoked.set(setting.shareId, removal);
     }
-  }
-  for (const [shareId, record] of load(file)) {
-    if (matches(shareId, record.region)) revoked.set(shareId, removal);
   }
   return persist(file, (shares) => {
     const previousSize = shares.size;
-    for (const [shareId, record] of shares) {
-      if (matches(shareId, record.region)) shares.delete(shareId);
-    }
+    for (const shareId of shareIds) shares.delete(shareId);
     return shares.size !== previousSize;
   }).then(() => {
     for (const [shareId, token] of revoked) {
@@ -191,21 +184,18 @@ function removePrefs(file: string | null, matches: (shareId: string, region: Reg
 
 export function captureProviderShareGuestPrefsRemoval(shareId: string): () => Promise<void> {
   const file = currentFile();
-  return () => removePrefs(file, (id) => id === shareId);
+  return () => removePrefs(file, new Set([shareId]));
 }
 
 export function forgetProviderShareGuestPrefs(shareId: string): Promise<void> {
   return captureProviderShareGuestPrefsRemoval(shareId)();
 }
 
-export function pruneProviderShareGuestPrefs(present: ReadonlySet<string>, confirmedRegions: readonly Region[]): Promise<void> | void {
-  if (confirmedRegions.length === 0) return;
+export function retryProviderShareGuestPrefsRemovals(): Promise<void> | void {
+  if (pendingWrites > 0) return;
   const file = currentFile();
-  const retry = pendingWrites === 0 ? new Set([...revokedShares.get(file) ?? []]
-    .filter(([, removal]) => removal.generation === generation).map(([shareId]) => shareId)) : undefined;
-  const matches = (shareId: string, region: Region) => retry?.has(shareId) === true || (confirmedRegions.includes(region) && !present.has(shareId));
-  if (pendingWrites === 0 && !retry?.size && ![...load(file)].some(([shareId, record]) => matches(shareId, record.region))) return;
-  return removePrefs(file, matches, retry).catch(() => undefined);
+  const retry = new Set(revokedShares.get(file)?.keys());
+  if (retry.size > 0) return removePrefs(file, retry).catch(() => undefined);
 }
 
 export function flushProviderShareGuestPrefs(): Promise<void> {
