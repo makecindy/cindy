@@ -1,13 +1,16 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync } from 'node:fs';
+import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { LegacyGhostRecoveryStatus } from '../../../desktop/src/shared/legacyGhostRecovery.js';
 import type { MarketSourceSummary, MarketSource } from '../../../desktop/src/shared/pluginMarket.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { assertHostTaskOwner, captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 import { createHostPluginLifecycle } from './plugin-lifecycle-stage5.js';
+import type { RequestDocumentScope } from './request-document.js';
 
 type Environment = Omit<Parameters<typeof createHostPluginLifecycle>[0], 'admission'>;
 type MountContext = Pick<HostAssemblyContext, 'currentAdmission' | 'profileDir' | 'localDbAdmission' | 'pluginLifecycleEnvironment'>;
@@ -25,41 +28,88 @@ function resolveProfileDir(profileDir: string): string {
   }
 }
 
-function bindPlugins(ctx: MountContext) {
-  const leases = new AsyncLocalStorage<{ profile: string; assertCurrent(): void }>();
-  const services = new WeakMap<Environment['runtime'], Lifecycle>();
-
-  function capture(env: Environment, caller?: HostIpcHandlerContext) {
-    const lease = ctx.currentAdmission();
-    const profile = lease ? lease.profile : resolveProfileDir(ctx.profileDir);
-    const check = captureHostTaskWriteAdmission(ctx.localDbAdmission, caller);
-    return { profile, assertCurrent() {
-      check();
-      caller?.assertCallerAuthorized?.();
-      if (lease) lease.assertCurrent();
-      else if (ctx.currentAdmission() !== null) throwIpcError('PRECONDITION_FAILED', 'Plugin admission changed');
-      if (ctx.pluginLifecycleEnvironment?.()?.runtime !== env.runtime)
-        throwIpcError('OWNER_CHANGED', 'Plugin runtime changed');
-    } };
+function capture(ctx: MountContext, env: Environment, caller?: HostIpcHandlerContext, document?: RequestDocumentScope) {
+  const lease = ctx.currentAdmission();
+  const profile = lease ? lease.profile : resolveProfileDir(ctx.profileDir);
+  const db = getCurrentDbClientSnapshot();
+  const owner = caller?.owner ?? ctx.localDbAdmission.readOwnerStamp();
+  const check = captureHostTaskWriteAdmission(ctx.localDbAdmission, caller);
+  function assertDeliveryCurrent() {
+    document?.assertCurrent();
+    caller?.signal.throwIfAborted();
+    caller?.assertCallerAuthorized?.();
+    assertHostTaskOwner(ctx.localDbAdmission, owner);
+    if (lease && 'assertDeliveryCurrent' in lease && typeof lease.assertDeliveryCurrent === 'function')
+      lease.assertDeliveryCurrent();
+    else lease?.assertCurrent();
+    try {
+      if (ctx.currentAdmission() !== lease) throwIpcError('PRECONDITION_FAILED', 'Plugin admission changed');
+    } catch (error) {
+      if (!(error instanceof AdmissionError && error.code === 'WRITER_STILL_RUNNING' &&
+          lease && 'assertDeliveryCurrent' in lease && typeof lease.assertDeliveryCurrent === 'function')) throw error;
+      lease.assertDeliveryCurrent();
+    }
+    if (ctx.pluginLifecycleEnvironment?.()?.runtime !== env.runtime || !env.runtime.current() ||
+        owner.dataOwnerId !== env.runtime.ownerId || (db && db.userId !== env.runtime.ownerId) || getCurrentDbClientSnapshot() !== db)
+      throwIpcError('OWNER_CHANGED', 'Plugin runtime or database changed');
   }
+  function assertCurrent() {
+    check();
+    lease?.assertCurrent();
+    assertDeliveryCurrent();
+  }
+  return { profile, assertCurrent, assertDeliveryCurrent, lease, db, owner };
+}
 
+type Scope = ReturnType<typeof capture>;
+function mount(ctx: MountContext, env: Environment, { lease, db, owner }: Scope) {
+  const leases = new AsyncLocalStorage<Scope>();
+  function validate(scope: Scope) {
+    if (scope.lease !== lease || scope.db !== db || !matchesHostIpcOwnerStamp(owner, scope.owner))
+      throwIpcError('PRECONDITION_FAILED', 'Plugin service expired');
+    return scope;
+  }
+  const service = createHostPluginLifecycle({ ...env, admission: () => validate(leases.getStore() ?? capture(ctx, env)) });
+  return { run<T>(scope: Scope, action: (service: Lifecycle) => T) {
+    return leases.run(validate(scope), action, service);
+  } };
+}
+
+const services = new WeakMap<Environment['runtime'], ReturnType<typeof mount>>();
+
+export function withMountedPluginLifecycle<T>(ctx: MountContext, caller: HostIpcHandlerContext,
+  document: RequestDocumentScope, action: (service: Lifecycle) => T): T {
+  if (caller.caller !== 'local' || !caller.callerDocument || !caller.registerReplyCheck || !caller.assertCallerAuthorized ||
+      caller.callerDocument !== document.registration.document || !matchesHostIpcOwnerStamp(caller.owner, document.registration.owner))
+    throwIpcError('PRECONDITION_FAILED', 'Plugin request document changed');
+  return runMounted(ctx, caller, action, document);
+}
+
+function runMounted<T>(ctx: MountContext, caller: HostIpcHandlerContext,
+  action: (service: Lifecycle) => T, document?: RequestDocumentScope): T {
+  const env = ctx.pluginLifecycleEnvironment?.();
+  if (!env) throwIpcError('PRECONDITION_FAILED', 'Plugin runtime unavailable');
+  const scope = capture(ctx, env, caller, document);
+  if (document && (!scope.db || !scope.lease)) throwIpcError('PRECONDITION_FAILED', 'Plugin handover incomplete');
+  scope.assertCurrent();
+  caller.registerReplyCheck?.(() => {
+    if (!document) {
+      caller.assertCallerAuthorized?.();
+      return ctx.pluginLifecycleEnvironment?.()?.runtime === env.runtime;
+    }
+    try { scope.assertDeliveryCurrent(); return true; } catch { return false; }
+  });
+  let mounted = services.get(env.runtime);
+  if (!mounted) {
+    mounted = mount(ctx, env, scope);
+    services.set(env.runtime, mounted);
+  }
+  return mounted.run(scope, action);
+}
+
+function bindPlugins(ctx: MountContext) {
   function bind(run: (lifecycle: Lifecycle, args: readonly unknown[]) => unknown): HostIpcBinding {
-    return (args, caller) => {
-      const env = ctx.pluginLifecycleEnvironment?.();
-      if (!env) throwIpcError('PRECONDITION_FAILED', 'Plugin runtime unavailable');
-      const lease = capture(env, caller);
-      lease.assertCurrent();
-      caller.registerReplyCheck?.(() => {
-        caller.assertCallerAuthorized?.();
-        return ctx.pluginLifecycleEnvironment?.()?.runtime === env.runtime;
-      });
-      let service = services.get(env.runtime);
-      if (!service) {
-        service = createHostPluginLifecycle({ ...env, admission: () => leases.getStore() ?? capture(env) });
-        services.set(env.runtime, service);
-      }
-      return leases.run(lease, run, service, args);
-    };
+    return (args, caller) => runMounted(ctx, caller, service => run(service, args));
   }
   return {
     'ghosts:legacy-recovery-status': bind(service => service.recoveryStatus()),

@@ -266,6 +266,24 @@ describe('mobile native boundary contracts', () => {
     expect(expoUiPatch).toContain('!(props?.children ?? []).isEmpty');
     expect(expoUiPatch).toContain('transaction.animation = nil');
 
+    const expoSharingPatch = readFileSync(
+      resolve(process.cwd(), '../../dependency-patches/expo-sharing@58.0.22.patch'),
+      'utf8',
+    );
+    const workspaceManifest = readFileSync(
+      resolve(process.cwd(), '../../pnpm-workspace.yaml'),
+      'utf8',
+    );
+    expect(workspaceManifest).toContain(
+      'expo-sharing@58.0.22: dependency-patches/expo-sharing@58.0.22.patch',
+    );
+    expect(expoSharingPatch).toContain('resolvePresenterViewController');
+    expect(expoSharingPatch).toContain('UIDevice.current.userInterfaceIdiom == .pad');
+    expect(expoSharingPatch).toContain('viewController.viewIfLoaded?.window != nil');
+    expect(expoSharingPatch).toContain('SceneGeometry.keyWindow()');
+    expect(expoSharingPatch).toContain('sourceBounds.midX');
+    expect(expoSharingPatch).toContain('sourceBounds.maxY');
+
     const incomingShare = readFileSync(
       resolve(process.cwd(), 'modules/cindy-incoming-share/ios/CindyIncomingShareModule.swift'),
       'utf8',

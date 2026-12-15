@@ -21,11 +21,12 @@ import {
   type OrcaDiagnosticsDeps,
 } from '../../../desktop/src/main/maker-ipc/orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from '../../../desktop/src/main/maker-ipc/orcaTurnErrorQuery.js';
+import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
 import { dialogueWorkspaceRoots } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamWorkerPlacementReader } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsTools.js';
 import type { OrcaSavedTeamsService } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsCore.js';
 import { readOrcaReportRecord } from '../../../desktop/src/main/maker-ipc/orcaReportRecord.js';
-import { buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { visibleDiscoveryProviders, buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
@@ -146,7 +147,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     }
     const kinds: AgentKind[] = agent === 'acp' ? [] : agent ? [agent] : ['codex', 'claude-code', 'pi'];
     const views = await ports.readProviderViews(snapshotOnly);
-    const context = buildLocalProviderRoutingContext(views);
+    const context = buildLocalProviderRoutingContext(visibleDiscoveryProviders(views, readHostModelVisibility));
     const pluginEngineViews = listPluginEngineViews();
     const pluginEngines = pluginEngineDescriptors(pluginEngineViews);
     if (!snapshotOnly) await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
@@ -239,11 +240,13 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       return { ...result, errorCode: result.errorCode === 'WORKER_NOT_FOUND' ? 'WORKER_NOT_FOUND' as const : 'INTERNAL' as const };
     }),
     updateWorker: params => fromLead(params.callerLeadSessionId, () => team.updateWorker(params)),
-    endTeam: ({ leadSessionId }) => fromLead(leadSessionId, async () => {
-      const result = await orca.endTeam(leadSessionId);
-      orca.publishWorkerChanged(leadSessionId);
-      return result;
-    }),
+    endTeam: ({ leadSessionId, retryOnly }) => retryOnly
+      ? Promise.resolve({ ok: false, errorCode: 'NOT_ENABLED', message: '当前 session 未开启协同模式, 无需结束。' })
+      : fromLead(leadSessionId, async () => {
+        const result = await orca.endTeam(leadSessionId);
+        orca.publishWorkerChanged(leadSessionId);
+        return result;
+      }),
     setWorkerRuntime: ({ callerLeadSessionId, workerId, expectedGeneration, patch }) =>
       fromLead(callerLeadSessionId, async check => {
         const found = await team.resolveWorkerSession({ callerLeadSessionId, workerId });
@@ -367,7 +370,8 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       }),
     listAvailableModels: params => fromLead(params.callerSessionId!, () => listModels(params, false)),
     getWorkspaceInfo: ({ leadSessionId }) => fromLead(leadSessionId,
-      () => getOrcaWorkspaceInfoReadOnly(diagnostics, leadSessionId, orca.remoteWorkers.listExecutionDirectory)),
+      async () => getOrcaWorkspaceInfoReadOnly(diagnostics, leadSessionId, orca.remoteWorkers.listExecutionDirectory,
+        (await orca.readSettings()).remoteWorkerModel)),
     getWorkerStatus: ({ leadSessionId, workerId }) =>
       fromLead(leadSessionId, () => getOrcaWorkerDiagnosticStatusReadOnly(diagnostics, leadSessionId, workerId)),
     readWorker: ({ leadSessionId, workerId }) =>

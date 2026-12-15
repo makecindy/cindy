@@ -271,6 +271,28 @@ describe('WorkerThreadTransport', () => {
     }
   });
 
+  it.each(['file', 'inline'])('blocks queued and posted work on external corruption in the %s worker', async worker => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-db-corruption-'));
+    const transport = new WorkerThreadTransport({
+      ...(worker === 'inline' ? { useInlineWorker: true } : { workerScriptPath: await buildDbWorkerBundle(dir) }),
+      betterSqliteModulePath: require.resolve('better-sqlite3'),
+      maxInFlightRpcs: 1,
+    });
+    try {
+      const posted = transport.send('exec', { sql: 'CREATE TABLE must_not_run (id INTEGER)' });
+      const queued = transport.send('query', { sql: 'SELECT 1' });
+      const results = Promise.allSettled([posted, queued]);
+      transport.recordCorruption({ code: 'SQLITE_CORRUPT', message: 'external scan' });
+      for (const result of await results) {
+        expect(result).toMatchObject({ status: 'rejected', reason: { code: DB_TRANSPORT_NOT_SENT } });
+      }
+      await expect(transport.send('query', { sql: 'SELECT 1' })).rejects.toMatchObject({ code: DB_TRANSPORT_NOT_SENT });
+    } finally {
+      await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('counts queue wait against the RPC timeout budget and correlates late replies', async () => {
     const transport = new WorkerThreadTransport({
       useInlineWorker: true,

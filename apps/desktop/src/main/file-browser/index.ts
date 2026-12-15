@@ -59,6 +59,7 @@ import { getRemoteWatchRegistry } from './remote-watch.js';
 import { throwRemoteFsIpcError } from './remote.js';
 import { watcherManager, type FileTreeEvent } from './watcher.js';
 import type { HtmlPreviewArgs } from './html-preview.js';
+import { sharedPreviewTarget } from './htmlPreviewDeviceCore.js';
 import { registerHtmlPreviewIpc } from './html-preview-ipc.js';
 import { statSshPreviewMetadata } from './html-preview-read.js';
 import { toWorkdirRel } from '../../shared/workdirPath.js';
@@ -183,6 +184,7 @@ async function fetchRemoteBigFile(
   },
   onProgress: (received: number, total: number, phase?: 'upload' | 'download') => void,
   signal?: AbortSignal,
+  sharedPreview?: { workdir: string; relPath: string },
 ): Promise<string> {
   if (!args.workdir || !args.relPath || !Number.isFinite(args.size)) {
     throw new Error('bad fetch-remote args');
@@ -218,8 +220,9 @@ async function fetchRemoteBigFile(
               }
             : {
                 cacheFirst: false,
-                workdir: args.workdir,
-                relPath: args.relPath,
+                workdir: sharedPreview?.workdir ?? args.workdir,
+                relPath: sharedPreview?.relPath ?? args.relPath,
+                previewBaseDir: sharedPreview ? args.workdir : undefined,
                 maxBytes: Math.max(1, args.size),
                 fallback: async () => {
               progress(0, args.size);
@@ -550,9 +553,13 @@ export function registerFileBrowserIpc(): void {
           map.set(relPath, { ...fetched, reuseOnNextStat: true });
           return { relPath, type: 'file' as const, size: fetched.size, mtimeMs: 0 };
         }
-        return deviceOpInvoke<import('@cindy/file-browser-core').FileStat>(args.origin.deviceId, {
-          op: 'stat', workdir: root, relPath,
+        const target = sharedPreviewTarget(args, root, relPath);
+        const metadata = await deviceOpInvoke<import('@cindy/file-browser-core').FileStat>(args.origin.deviceId, {
+          op: 'stat', ...(target ?? { workdir: root, relPath }),
         }, signal);
+        if (!target) return metadata;
+        if (metadata.relPath !== target.relPath) throw new Error('NOT_FOUND');
+        return { ...metadata, relPath };
       }
       return statSshPreviewMetadata(getRemoteFileBrowser(), args, root, relPath, signal);
     },
@@ -603,6 +610,7 @@ export function registerFileBrowserIpc(): void {
         },
         () => {},
         signal,
+        sharedPreviewTarget(args, root, entry.relPath),
       );
       if (signal?.aborted) throw new Error('PREVIEW_CANCELLED');
       return result;

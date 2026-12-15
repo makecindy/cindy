@@ -62,7 +62,8 @@ export interface BuildHandoffOptions {
     | 'model-window-switch'
     | 'pi-prompt-timeout'
     | 'native-session-recovery'
-    | 'idle-gap';
+    | 'idle-gap'
+    | 'canonical-rotation';
   idleGapMs?: number;
   companion?: boolean;
   companionSessionIds?: readonly string[];
@@ -1496,7 +1497,7 @@ export function buildHandoff(
 function buildHandoffWithReplayUser(
   messages: HandoffSourceMessage[],
   options: BuildHandoffOptions,
-  replayUserClientId?: string,
+  replayUserIds?: ReadonlySet<string>,
 ): BuildHandoffResult {
   const requestedMode: 'full' | 'delta' = options.mode === 'delta' ? 'delta' : 'full';
   const parkedDowngradedToFresh =
@@ -1509,13 +1510,13 @@ function buildHandoffWithReplayUser(
   const refusalDropScope = options.workStateMessages ?? effectiveMessagesRaw;
   const droppedRefusalFragments = refusedTurnFragmentSet(refusalDropScope, options.stripAfterRefusedUserClientId);
   const keepMessage = (row: HandoffSourceMessage) => !droppedRefusalFragments.has(row)
-    && !(replayUserClientId && row.role === 'user' && row.clientId === replayUserClientId);
+    && !(row.role === 'user' && row.clientId && replayUserIds?.has(row.clientId));
   const cleanedWorkStateMessages = options.workStateMessages
-    ? (droppedRefusalFragments.size > 0 || replayUserClientId
+    ? (droppedRefusalFragments.size > 0 || replayUserIds
       ? options.workStateMessages.filter(keepMessage)
       : options.workStateMessages)
     : undefined;
-  const effectiveMessages = droppedRefusalFragments.size > 0 || replayUserClientId
+  const effectiveMessages = droppedRefusalFragments.size > 0 || replayUserIds
     ? effectiveMessagesRaw.filter(keepMessage)
     : effectiveMessagesRaw;
   const opts: BuildHandoffOptions = {
@@ -1607,13 +1608,20 @@ export interface UserReplayHandoff {
   text: string;
 }
 
+export interface UserReplayTarget {
+  sourceClientIds: readonly string[];
+  retryClientId: string;
+}
+
 export function buildUserReplayHandoff(
-  source: HandoffSourceMessage[], options: BuildHandoffOptions, userClientId?: string,
+  source: HandoffSourceMessage[], options: BuildHandoffOptions, target?: string | UserReplayTarget,
 ): UserReplayHandoff | undefined {
-  if (!userClientId || !source.some(entry => entry.role === 'user' && entry.clientId === userClientId)) return;
+  if (!target) return;
+  const ids = new Set(typeof target === 'string' ? [target] : target.sourceClientIds);
+  if (!source.some(entry => entry.role === 'user' && entry.clientId && ids.has(entry.clientId))) return;
   return {
-    userClientId,
-    text: buildHandoffWithReplayUser(source, options, userClientId).handoff,
+    userClientId: typeof target === 'string' ? target : target.retryClientId,
+    text: buildHandoffWithReplayUser(source, options, ids).handoff,
   };
 }
 
@@ -1734,9 +1742,12 @@ export function handoffPreviewText(handoff: string): string {
 
 export function projectHandoffPreview(value: unknown): unknown {
   const content = asRecord(value);
-  if (!content || typeof content.handoff !== 'string') return value;
-  const handoff = handoffPreviewText(content.handoff);
-  return handoff === content.handoff ? value : { ...content, handoff };
+  if (!content) return value;
+  const handoff = typeof content.handoff === 'string' ? handoffPreviewText(content.handoff) : content.handoff;
+  if (handoff === content.handoff && !('accountReplay' in content)) return value;
+  const preview: Record<string, unknown> = { ...content, handoff };
+  delete preview.accountReplay;
+  return preview;
 }
 
 export function buildHandoffText(messages: HandoffSourceMessage[], opts: BuildHandoffOptions): string {
@@ -1756,7 +1767,8 @@ function isRebuildReason(reason: BuildHandoffOptions['reason']): boolean {
     reason === 'model-window-switch' ||
     reason === 'pi-prompt-timeout' ||
     reason === 'native-session-recovery' ||
-    reason === 'idle-gap'
+    reason === 'idle-gap' ||
+    reason === 'canonical-rotation'
   );
 }
 
@@ -1853,6 +1865,9 @@ function assembleHandoffSections(
           ? `The previous native agent session stopped responding to prompts, so Cindy started a fresh native session in the same task. ` +
             `Below is the valid conversation history before the unresponsive turn; treat only these records as the prior conversation, ` +
             `and do not try to recover, cite, or infer messages that are not listed. `
+        : opts.reason === 'canonical-rotation'
+          ? `This companion's previous backing native session was automatically rotated to keep model context compact and responsive while keeping the full conversation history intact in this chat. ` +
+            `Below is a compact carry-over of the most recent conversation; earlier verbatim history remains in this chat and searchable through the history tools below. `
         : `The user edited this conversation's local record, which invalidated the current native session context. ` +
           `Below is the valid conversation history after that edit; treat only these records as the prior conversation, ` +
           `and do not try to recover, cite, or infer messages that are not listed. `;
@@ -2083,7 +2098,7 @@ export interface AgentHandoffPendingRegistry {
 }
 
 export function createAgentHandoffPendingRegistry(
-  queryPending: (sessionId: string) => Promise<string | null>,
+  queryPending: (sessionId: string) => Promise<string | { text: string; replay?: UserReplayHandoff } | null>,
   onConsume?: (sessionId: string, assertCommit?: () => void) => void,
   prepareDecoration?: (sessionId: string) => Promise<((handoff: string) => string) | undefined>,
 ): AgentHandoffPendingRegistry {
@@ -2117,34 +2132,34 @@ export function createAgentHandoffPendingRegistry(
     async peek(sessionId, retryClientId) {
       const forInput = (entry: Entry) =>
         retryClientId && entry.replay?.userClientId === retryClientId ? entry.replay.text : entry.text;
-      const entry = pending.get(sessionId);
+      let entry = pending.get(sessionId);
       const gen = genOf(sessionId);
-      if (entry) {
-        if (entry.text === null || !prepareDecoration || entry.decorated) return forInput(entry);
+      if (!entry) {
+        let stored;
         try {
-          const decorate = await prepareDecoration(sessionId);
-          if (genOf(sessionId) !== gen || pending.get(sessionId) !== entry) return null;
-          const composed: Entry = {
-            text: decorate ? decorate(entry.text) : entry.text,
-            replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
-            decorated: true,
-            ...(entry.cleanSafetyRebuild ? { cleanSafetyRebuild: true } : {}),
-          };
-          pending.set(sessionId, composed);
-          return forInput(composed);
+          stored = await queryPending(sessionId);
         } catch {
-          return genOf(sessionId) === gen && pending.get(sessionId) === entry ? forInput(entry) : null;
+          return null;
         }
+        if (genOf(sessionId) !== gen || pending.has(sessionId)) return null;
+        entry = typeof stored === 'string' || stored === null ? { text: stored, decorated: true } : stored;
+        pending.set(sessionId, entry);
       }
-      let fromDb: string | null;
+      if (entry.text === null || !prepareDecoration || entry.decorated) return forInput(entry);
       try {
-        fromDb = await queryPending(sessionId);
+        const decorate = await prepareDecoration(sessionId);
+        if (genOf(sessionId) !== gen || pending.get(sessionId) !== entry) return null;
+        const composed: Entry = {
+          ...entry,
+          text: decorate ? decorate(entry.text) : entry.text,
+          replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
+          decorated: true,
+        };
+        pending.set(sessionId, composed);
+        return forInput(composed);
       } catch {
-        return null;
+        return genOf(sessionId) === gen && pending.get(sessionId) === entry ? forInput(entry) : null;
       }
-      if (genOf(sessionId) !== gen || pending.has(sessionId)) return null;
-      pending.set(sessionId, { text: fromDb, decorated: true });
-      return fromDb;
     },
     consume(sessionId, assertCommit) {
       assertCommit?.();

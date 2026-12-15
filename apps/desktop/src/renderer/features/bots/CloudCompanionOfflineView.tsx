@@ -25,6 +25,9 @@ import { isCompanionOutcomeUnknown, companionCloudApi, refreshCompanionCloud, us
 import { localCompanionNeedsRecovery } from './companionCloudPresentation';
 import { CompanionShadowBanner } from './CompanionShadowBanner';
 import { CompanionProfileRepairDialog } from './CompanionProfileRepairDialog';
+import { BotConfigSyncDialog } from './BotConfigSyncDialog';
+import { useRemoteControlConsent } from './useRemoteControlConsent';
+import { useRemoteBotsSnapshot } from './remoteBotsSnapshot';
 
 export interface CloudCompanionOfflineViewProps {
   botId: string;
@@ -58,8 +61,8 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   const devices = useDeviceLinkDeviceList();
   const recoveryHere = localCompanionNeedsRecovery(useCompanionCloud(), botId);
   const device = deviceName.trim() || t('bots.cloud.unknownDevice');
-  const identity = useMemo<BotChatIdentity>(() => ({ id: botId, deviceId, deviceName: device, name, avatar, avatarColor, sessionId: null }),
-    [botId, deviceId, device, name, avatar, avatarColor]);
+  const identity = useMemo<BotChatIdentity>(() => ({ id: botId, deviceId, deviceName: device, name, avatar, avatarColor, sessionId: null, canonicalChat: !recoveryHere }),
+    [botId, deviceId, device, name, avatar, avatarColor, recoveryHere]);
   const [messages, setMessages] = useState<CompanionTranscriptMessage[]>(() => transcriptPages.get(botId)?.messages ?? []);
   const [nextBefore, setNextBefore] = useState<string | undefined>(() => transcriptPages.get(botId)?.nextBefore);
   const [loading, setLoading] = useState(true);
@@ -68,6 +71,15 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   const [repairOpen, setRepairOpen] = useState(false);
   const [missingProfileOpen, setMissingProfileOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [configSyncOpen, setConfigSyncOpen] = useState(false);
+  const remoteBots = useRemoteBotsSnapshot();
+  const canCopyConfigHere = botId !== 'cindy-default'
+    && !remoteBots.some((candidate) => candidate.id === botId && candidate.templateId === 'cindy')
+    && typeof companionCloudApi()?.getCompanionProfileSnapshot === 'function';
+  const consent = useRemoteControlConsent({
+    deviceId,
+    purpose: t('bots.cloud.requestRemoteControlPurpose', { name }),
+  });
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const stickToBottom = useRef(true);
@@ -189,6 +201,23 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
     <main className="flex h-full min-h-0 flex-col bg-[var(--surface)]" data-testid="cloud-companion-offline">
       <BotSessionContentHeaderRegistration bot={identity} />
       <CompanionProfileRepairDialog botId={botId} open={repairOpen} onOpenChange={setRepairOpen} />
+      <BotConfigSyncDialog
+        open={configSyncOpen}
+        onOpenChange={setConfigSyncOpen}
+        source={configSyncOpen ? {
+          kind: 'remote',
+          bot: {
+            id: botId,
+            name,
+            avatar,
+            avatarColor,
+            deviceId,
+            deviceName: device,
+            online: false,
+          },
+          cloudSynced: true,
+        } : null}
+      />
       <ConfirmDialog
         open={missingProfileOpen}
         onOpenChange={(open) => { if (!open && state.kind !== 'running') setMissingProfileOpen(false); }}
@@ -226,7 +255,8 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
               {state.kind === 'running' ? t('bots.cloud.takingOver', { name })
                 : state.kind === 'conflict' ? t('bots.cloud.takeOverConflict', { name, device: state.device })
                   : state.kind === 'error' ? t(state.key, { name })
-                    : t('bots.cloud.takeOverHint', { name })}
+                    : controlOff && consent.feedbackKey ? t(consent.feedbackKey, { device })
+                      : t('bots.cloud.takeOverHint', { name })}
             </p>
           </div>
         </div>
@@ -243,18 +273,41 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
             tone="danger"
             size="md"
             type="button"
-            disabled={state.kind === 'running'}
+            disabled={state.kind === 'running' || consent.pending}
             onClick={() => setDeleteOpen(true)}
           >
             {t('bots.lifecycle.delete')}
           </Button>
         ) : null}
+        {canCopyConfigHere ? (
+          <Button
+            variant="secondary"
+            size="md"
+            type="button"
+            disabled={state.kind === 'running' || consent.pending}
+            onClick={() => setConfigSyncOpen(true)}
+          >
+            {t('bots.configSync.copyHereShort')}
+          </Button>
+        ) : null}
+        {controlOff && consent.available ? (
+          <Button
+            variant={needsModelSetup ? 'secondary' : 'primary'}
+            size="md"
+            type="button"
+            loading={consent.pending}
+            disabled={state.kind === 'running' || consent.pending}
+            onClick={() => void consent.request()}
+          >
+            {t('bots.cloud.requestRemoteControl')}
+          </Button>
+        ) : null}
         <Button
-          variant={needsModelSetup ? 'secondary' : 'primary'}
+          variant={needsModelSetup || (controlOff && consent.available) ? 'secondary' : 'primary'}
           size="md"
           type="button"
           loading={state.kind === 'running'}
-          disabled={state.kind === 'running'}
+          disabled={state.kind === 'running' || consent.pending}
           onClick={() => void takeOver()}
         >
           {t('bots.cloud.continueHere')}
