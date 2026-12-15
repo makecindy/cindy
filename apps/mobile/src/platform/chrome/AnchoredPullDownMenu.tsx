@@ -201,8 +201,6 @@ export function AnchoredPullDownMenu({
   );
 }
 
-// Subscribe only while the opted-in menu is requested, including while the
-// first measure is in flight. Closed rows do not each watch window resizes.
 function ViewportAnchorWatcher({ onChange }: { onChange(viewport: Viewport): void }) {
   const { width, height } = useWindowDimensions();
   const previousViewport = useRef<Viewport>({ width, height });
