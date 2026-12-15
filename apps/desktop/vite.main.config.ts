@@ -41,35 +41,41 @@ function emitMainProviderModelsPlugin(desktopRoot: string): Plugin {
     buildStart() {
       this.addWatchFile(catalogPath);
     },
-    async resolveId(source, importer, options) {
-      if (!source.endsWith('provider-models.json') && source !== '@cindy/model-providers/provider-model-catalog') {
+    resolveId: {
+      filter: { id: /(?:provider-models\.json|^@cindy\/model-providers\/provider-model-catalog)$/ },
+      async handler(source, importer, options) {
+        if (!source.endsWith('provider-models.json') && source !== '@cindy/model-providers/provider-model-catalog') {
+          return null;
+        }
+        const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+        if (resolved && resolved.id.split('?')[0].replace(/\\/g, '/') === normTarget) {
+          return VIRTUAL_ID;
+        }
         return null;
-      }
-      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-      if (resolved && resolved.id.split('?')[0].replace(/\\/g, '/') === normTarget) {
-        return VIRTUAL_ID;
-      }
-      return null;
+      },
     },
-    load(id) {
-      if (id !== VIRTUAL_ID) return null;
-      return [
-        "import fs from 'node:fs';",
-        "import path from 'node:path';",
-        'let cached;',
-        'function load() {',
-        '  if (!cached) {',
-        "    cached = JSON.parse(fs.readFileSync(path.join(__dirname, 'catalog', 'provider-models.json'), 'utf8'));",
-        '  }',
-        '  return cached;',
-        '}',
-        'export default new Proxy({}, {',
-        '  get(_target, prop, receiver) { return Reflect.get(load(), prop, receiver); },',
-        '  has(_target, prop) { return Reflect.has(load(), prop); },',
-        '  ownKeys() { return Reflect.ownKeys(load()); },',
-        '  getOwnPropertyDescriptor(_target, prop) { return Reflect.getOwnPropertyDescriptor(load(), prop); },',
-        '});',
-      ].join('\n');
+    load: {
+      filter: { id: /cindy-main-provider-models$/ },
+      handler(id) {
+        if (id !== VIRTUAL_ID) return null;
+        return [
+          "import fs from 'node:fs';",
+          "import path from 'node:path';",
+          'let cached;',
+          'function load() {',
+          '  if (!cached) {',
+          "    cached = JSON.parse(fs.readFileSync(path.join(__dirname, 'catalog', 'provider-models.json'), 'utf8'));",
+          '  }',
+          '  return cached;',
+          '}',
+          'export default new Proxy({}, {',
+          '  get(_target, prop, receiver) { return Reflect.get(load(), prop, receiver); },',
+          '  has(_target, prop) { return Reflect.has(load(), prop); },',
+          '  ownKeys() { return Reflect.ownKeys(load()); },',
+          '  getOwnPropertyDescriptor(_target, prop) { return Reflect.getOwnPropertyDescriptor(load(), prop); },',
+          '});',
+        ].join('\n');
+      },
     },
     generateBundle() {
       this.emitFile({
@@ -85,11 +91,14 @@ function unzipperOptionalS3Plugin(): Plugin {
   return {
     name: 'cindy-unzipper-optional-s3',
     enforce: 'pre',
-    transform(code, id) {
-      if (!id.replaceAll('\\', '/').endsWith('/unzipper/lib/Open/index.js')) return null;
-      const lazy = code.replace(/\brequire\((['"])@aws-sdk\/client-s3\1\)/g,
-        "require('node:module').createRequire(__filename)('@aws-sdk/client-s3')");
-      return lazy === code ? null : { code: lazy, map: null };
+    transform: {
+      filter: { id: /[/\\]unzipper[/\\]lib[/\\]Open[/\\]index\.js$/ },
+      handler(code, id) {
+        if (!id.replaceAll('\\', '/').endsWith('/unzipper/lib/Open/index.js')) return null;
+        const lazy = code.replace(/\brequire\((['"])@aws-sdk\/client-s3\1\)/g,
+          "require('node:module').createRequire(__filename)('@aws-sdk/client-s3')");
+        return lazy === code ? null : { code: lazy, map: null };
+      },
     },
   };
 }

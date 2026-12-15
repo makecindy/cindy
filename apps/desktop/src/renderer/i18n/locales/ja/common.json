@@ -15409,7 +15409,7 @@
       },
       "remove": "削除",
       "removeAria": "{{platform}} を削除",
-      "empty": "既存のボットを追加するか、下で個人用 WeChat を接続すると、{{name}} がそこで返信します。",
+      "empty": "「設定 → IM ボット」でプラットフォームを接続し、{{name}} に返信を任せられます。",
       "feishuReply": {
         "reactions": "絵文字リアクション",
         "reactionsHint": "メッセージを受信したときに絵文字で自動的に反応します。",
@@ -15615,7 +15615,13 @@
       "handedOver": "{{apps}} は設定で {{name}} が返信するようになっています。",
       "handedOverSeparator": "、",
       "manageInSettings": "設定で管理",
-      "handedOverHint": "以下で追加するボットは {{name}} 専用で、設定画面のボットとは別管理になります。"
+      "handedOverHint": "以下で追加するボットは {{name}} 専用で、設定画面のボットとは別管理になります。",
+      "emptyTitle": "メッセージプラットフォーム未接続",
+      "manageMoreInSettings": "「設定 → IM ボット」で管理・追加",
+      "remoteEmpty": "{{device}} の「設定 → IM ボット」でプラットフォームを接続し、{{name}} に返信を任せてください。",
+      "remoteShared": {
+        "title": "{{device}} 上のその他のプラットフォーム"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -18781,6 +18787,7 @@
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
+      "claudeSessionLoginMismatch": "現在のログインではこの Claude Code タスクを再開できません。開始時のアカウントまたは API キーに戻すか、新しいタスクを開始してください。",
       "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。",
       "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
@@ -26615,6 +26622,14 @@
     "fullscreen": "全画面"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "{{line}} 行目",
+      "invalid": "{{field}} が無効です",
+      "missing": "{{field}} がありません",
+      "limit": "{{field}} の上限を超えています",
+      "duplicate": "{{field}} が重複しています",
+      "more": "その他の無効な行数：{{count}}"
+    },
     "invalidImageReference": "画像の参照先が無効なため、表示できません。",
     "requestImageAgain": "画像の再表示を依頼",
     "requestImageAgainMessage": "この既存の画像（{{name}}、参照先：{{source}}）をもう一度表示してください。元のツール結果またはファイルを確認し、実際のアドレスを使ってください。画像を新たに生成せず、どの画像か特定できない場合は先に私に確認してください。",
