@@ -348,8 +348,8 @@ describe('multi-device recovery lifecycle', () => {
       }
     });
     await settle();
-    expect(evictDeviceProviders).toHaveBeenLastCalledWith('slow');
-    expect(evictDeviceCapabilities).toHaveBeenLastCalledWith('slow');
+    expect(evictDeviceProviders).toHaveBeenLastCalledWith('slow', { keepIdle: true });
+    expect(evictDeviceCapabilities).toHaveBeenLastCalledWith('slow', { keepIdle: true });
   });
 
   it.each(['maker:agents:changed', 'provider-group:changed', 'maker:provider:changed'])(
@@ -371,7 +371,7 @@ describe('multi-device recovery lifecycle', () => {
       act(() => listeners.onRemotePush({ deviceId: 'healthy', channel,
         payload: { providerContinuity: { stale: true, remainingMs: 0 } } }));
       await settle();
-      expect(evictDeviceProviders).toHaveBeenLastCalledWith('healthy', { retainDisplaySnapshot: false });
+      expect(evictDeviceProviders).toHaveBeenLastCalledWith('healthy', { retainDisplaySnapshot: false, keepIdle: true });
       expect(prefetchDeviceProviders).not.toHaveBeenCalled();
       expect(prefetchDeviceCapabilities).not.toHaveBeenCalled();
     },

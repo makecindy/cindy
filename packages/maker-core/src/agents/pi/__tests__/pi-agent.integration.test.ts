@@ -3431,6 +3431,11 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       };
       const readTools = ['read', 'grep', 'find', 'ls'];
       const names = (request: { tools: Array<{ name: string }> }) => request.tools.map(tool => tool.name).sort();
+      if (mode === 'snapshot') {
+        const active = await handle.callNativeToolCatalog!('setActiveTools',
+          [[...readTools, 'cindy_project_query', 'cindy_request_worktree']]) as string[];
+        expect(active.sort()).toEqual(['cindy_project_query', 'cindy_request_worktree'].sort());
+      }
       if (mode === 'review') {
         const [request] = await turn(false);
         expect(names(request)).toEqual(readTools.sort());
@@ -3445,7 +3450,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(imProjectQuery.requested).toBe(false);
 
       const [request, result] = await turn(false, anthropicToolUseBody('cindy_project_query', query));
-      expect(names(request)).toEqual([...readTools, 'cindy_project_query', 'cindy_request_worktree'].sort());
+      expect(names(request)).toEqual(['cindy_project_query', 'cindy_request_worktree'].sort());
       expect(snapshot.read).toHaveBeenCalledOnce();
       expect(snapshot.read).toHaveBeenCalledWith('snapshot_read', { path: 'README.md' });
       expect(JSON.stringify(result.messages)).toContain('pinned-readme');

@@ -4,6 +4,8 @@ description: "Control another computer from a phone or desktop, or start a task 
 sidebar:
   order: 2
 sources:
+  - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
+  - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
   - "apps/desktop/src/renderer/components/settings/ComputerUseSection.tsx"
@@ -31,6 +33,8 @@ Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy
 4. Select **Disconnect** when finished. To revoke the device's access, go to **Settings → Remote Connection → My devices** on the computer you controlled. Find the phone or computer you connected from and turn off **Control this device** in its **It can** row.
 
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
+
+On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
 
 ## Find a window on a Mac with multiple displays
 

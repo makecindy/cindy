@@ -730,6 +730,28 @@ it('rechecks the project identity after waiting for the Worker lock', async () =
   });
 }, 30_000);
 
+it('matches the stored working directory without relaxing the Worker checkout registration', async () => {
+  const source = await reserve();
+  await withOwnedWorkerReceiver(async (receiver, sqlite) => {
+    const identity = { sessionId: 'stored-path', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const reply = await receiver({
+      ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
+      title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
+    });
+    if (reply.state !== 'ready') throw new Error('Expected Worker worktree');
+    const status = { ...identity, action: 'status' };
+    const checkout = reply.worker.workingDir;
+    const stored = checkout.split(path.sep).join('/') + '/';
+    const update = sqlite.prepare('UPDATE sessions SET working_dir = ?, worktree_path = ? WHERE id = ?');
+    update.run(stored, checkout, identity.sessionId);
+    await expect(receiver(status)).resolves.toEqual(reply);
+    update.run(checkout + '-other', checkout, identity.sessionId);
+    await expect(receiver(status)).resolves.toMatchObject({ state: 'pending' });
+    update.run(stored, checkout + '-other', identity.sessionId);
+    await expect(receiver(status)).resolves.toMatchObject({ state: 'pending' });
+  });
+}, 30_000);
+
 it('does not replay a READY receipt for a missing checkout or a lost runtime', async () => {
   const source = await reserve();
   await withOwnedWorkerReceiver(async (receiver, sqlite, isRunning, setRuntime) => {
