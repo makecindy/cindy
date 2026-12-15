@@ -360,7 +360,7 @@ import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCar
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
 import { MemoryEntryInspectorProvider } from '@/components/memory/MemoryEntryInspectorDialog';
-import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
+import { originDeviceId, toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
 import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml } from '@/../shared/ghost';
 import { ChatVideoView } from './ChatVideoView';
@@ -444,6 +444,7 @@ interface MessageStreamProps {
   agentKind?: 'cc' | 'codex' | 'pi';
   remoteHostId?: string | null;
   ownerDeviceId?: string | null;
+  viewerAccountId?: string | null;
   catalogDeviceId?: string | null;
   errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
   sessionSource?: string | null;
@@ -3000,6 +3001,7 @@ export function MessageStream({
   agentKind,
   remoteHostId,
   ownerDeviceId,
+  viewerAccountId,
   catalogDeviceId,
   errorProviderDirectory,
   sessionSource,
@@ -6905,6 +6907,7 @@ export function MessageStream({
                         sessionTitle={sessionTitle}
                         agentKind={agentKind}
                         remoteHostId={remoteHostId}
+                        viewerAccountId={viewerAccountId}
                         catalogDeviceId={catalogDeviceId}
                         errorProviderDirectory={errorProviderDirectory}
                         sessionRunning={isSessionStreaming}
@@ -7072,6 +7075,8 @@ export function MessageStream({
                 onJump={handleNavRailJump}
                 onNavCoverageChange={setNavRailCoversNav}
                 sessionId={sessionId}
+                viewerAccountId={viewerAccountId}
+                remoteDeviceId={originDeviceId(sessionFileValue.origin) ?? ownerDeviceId ?? undefined}
                 resetKey={sessionId}
               />
             )}
@@ -7118,6 +7123,7 @@ const MessageItem = memo(function MessageItem({
   sessionTitle,
   agentKind,
   remoteHostId,
+  viewerAccountId,
   catalogDeviceId,
   errorProviderDirectory,
   sessionRunning,
@@ -7153,6 +7159,7 @@ const MessageItem = memo(function MessageItem({
   sessionId?: string;
   sessionTitle?: string | null;
   remoteHostId?: string | null;
+  viewerAccountId?: string | null;
   catalogDeviceId?: string | null;
   errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
   agentKind?: 'cc' | 'codex' | 'pi';
@@ -7215,6 +7222,8 @@ const MessageItem = memo(function MessageItem({
             pluginUi={pluginUi}
             sharedAuthorName={message.sharedAuthorName}
             sharedAuthorMemberId={message.sharedAuthorMemberId}
+            sharedAuthorAccountId={message.sharedAuthorAccountId}
+            viewerAccountId={viewerAccountId}
             workingDir={workingDir}
             content={message.content}
             quotesEncoded={message.quotesEncoded}

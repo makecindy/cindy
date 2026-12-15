@@ -254,6 +254,8 @@ import {
 import { retireDeletedPiSubagentState } from '../piSubagentDeletion';
 import { setSessionRouteLockImplementation } from '../../sessionRouteLock';
 import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
+import { recordTaskArchiveRestores } from '../../../task-management/restoreObserver.js';
+import { taskManagementStore } from '../../../task-management/store.js';
 import { assertTrustedAppRendererEvent } from '../../../security/trustedAppRenderer.js';
 import { createRemoteSessionsCompleter, createRemoteSessionsStatusSetter } from '../../../mcp-integrations/sessionStatusRemote.js';
 import { completeSessionsOnDesktop } from '../../completeSessions.desktop.js';
@@ -859,6 +861,40 @@ describe('local-db:sessions:update handler wiring', () => {
       expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { account: 'current', expected: 'active' },
+    { account: 'replaced', expected: 'archived' },
+  ] as const)('records a checked restore only for the $account database client', async ({ account, expected }) => {
+    const sqlite = h.sqlite!;
+    sqlite.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run('codex-local');
+    const view = (preSend?: () => void) => createDrizzleProxy({
+      send: async <R>(op: string, args?: unknown) => {
+        const { sql, params } = args as { sql: string; params: unknown[] };
+        preSend?.();
+        const stmt = sqlite.prepare(sql);
+        return (op === 'rawAll' ? stmt.raw().all(...params) : stmt.run(...params)) as R;
+      },
+    });
+    const openClient = () => ({
+      ...createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) }),
+      drizzle: view(),
+      drizzleWithPreSend: view,
+    });
+    h.client = openClient();
+    h.userId = 'owner-a';
+    setSessionRestoreObserver(async (ids, db) => {
+      if (account === 'replaced') h.client = openClient();
+      await recordTaskArchiveRestores(ids, db);
+    });
+    const beforeWrite = vi.fn();
+    const restoring = restoreArchivedSessionForSend('codex-local', { routeLockHeld: true, beforeWrite });
+    if (account === 'current') await restoring;
+    else await expect(restoring).rejects.toThrow('PRECONDITION_FAILED');
+    expect(beforeWrite).toHaveBeenCalled();
+    expect(sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get('codex-local')).toEqual({ status: expected });
+    expect(Object.keys(taskManagementStore.restoredAt())).toEqual(account === 'current' ? ['codex-local'] : []);
+  });
 
   it.each([invokeUpdate, invokePatchMeta])('deletes dependent side chats without deleting ordinary forks (%#)', async update => {
     h.sqlite!.exec(`CREATE TABLE shared_task_events (shared_task_id TEXT, session_id TEXT,

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   ClipboardSync,
+  clipboardSyncErrorCode,
   clipboardSyncFailure,
   parseClipboardContent,
   type ClipboardSyncBaseline,
@@ -162,7 +163,14 @@ export class ViewerSafety {
         if (!valid()) return this.snapshot();
         if (op === 'clipboardSync') this.recordClipboardFailure(error);
         else {
-          this.notices.set(op, op === 'privacyScreen' ? 'privacyFailed' : 'hostMuteFailed');
+          this.notices.set(
+            op,
+            op === 'privacyScreen'
+              ? clipboardSyncErrorCode(error) === 'DESKTOP_ACCESSIBILITY_REQUIRED'
+                ? 'privacyPermissionRequired'
+                : 'privacyFailed'
+              : 'hostMuteFailed',
+          );
           this.applied.set(op, enabled);
         }
       }

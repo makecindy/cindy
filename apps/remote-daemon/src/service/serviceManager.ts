@@ -13,10 +13,12 @@ import {
 import {
   buildPlatformServiceSpec,
   WINDOWS_LAUNCHER,
+  WINDOWS_TASK_RETRY_EXIT_CODE,
   type PlatformServiceSpec,
 } from './platformService.js';
 
 const execFileAsync = promisify(execFile);
+const WINDOWS_TASK_RETRY_DELAY_MS = 500;
 
 function toHostFsPath(unitPath: string, targetPlatform: NodeJS.Platform): string {
   if (targetPlatform === 'win32' && process.platform !== 'win32') {
@@ -138,9 +140,17 @@ export async function migrateWindowsDaemonTask(options: {
   try {
     await fs.writeFile(temporary, spec.content, { flag: 'wx' });
     if (!options.authorized()) return;
-    await (options.runCommand ?? defaultRunner)('powershell.exe', [
+    const migrate = () => (options.runCommand ?? defaultRunner)('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', temporary, '-MigrateOnly',
     ]);
+    try {
+      await migrate();
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== WINDOWS_TASK_RETRY_EXIT_CODE) throw error;
+      await new Promise(resolve => setTimeout(resolve, WINDOWS_TASK_RETRY_DELAY_MS));
+      if (!options.authorized()) return;
+      await migrate();
+    }
     if (options.authorized()) await fs.rename(temporary, unitPath);
   } finally {
     await fs.rm(temporary, { force: true });

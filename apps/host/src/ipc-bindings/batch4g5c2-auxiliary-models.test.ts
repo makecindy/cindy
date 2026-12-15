@@ -1549,3 +1549,32 @@ for (const endsAfterFirstResponse of [false, true]) {
     assert.equal(checks, 3, 'the check before the undici call, then the dispatcher admission for each dispatch');
   });
 }
+
+test('Host scheduled recovery offers the active scheduled route when a permanent binding matches the current model', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const first = { agentKind: 'codex' as const, providerId: 'openai', model: 'fixture/shared' };
+  const second = { agentKind: 'codex' as const, providerId: 'xd', model: 'fixture/shared' };
+  const providers = subscriptionThenManaged(second.model, 'Fixture shared');
+  const h = await createHarness(t, { realRoutes: true, providers });
+  assert.ok(h.groups);
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  h.groups.handlers.set({ routes: [
+    { id: 'qa-permanent', name: 'QA permanent', strategy: 'order', candidates: [first] },
+    { id: 'qa-scheduled', name: 'QA scheduled', strategy: 'order', candidates: [second] },
+  ] });
+  const id = 'qa-scheduled-bound-offer';
+  await getDbClient().drizzle.insert(sessions).values({ id, createdAt: Date.now(), updatedAt: Date.now(), ...first }).run();
+  assert.equal(bindModelGroupSession(id, { type: 'route', id: 'qa-permanent' }, modelGroupCandidateKey(first)), true);
+  const baseline = JSON.stringify({ scopeId: 'qa-schedule', modelGroupId: 'qa-scheduled', agentKind: 'codex',
+    model: first.model, providerId: first.providerId, effort: null, fastMode: false });
+  await getDbClient().drizzle.update(sessions).set({ scheduledModelBaseline: baseline }).where(eq(sessions.id, id)).run();
+  const bindingFile = ownerScopedUserDataPath('model-group-session-bindings.json');
+  const before = fs.readFileSync(bindingFile);
+  const offer = await h.groups.readFallbackCandidate(id, { ...first, effort: null, fastMode: false },
+    [modelGroupCandidateKey(first)], { accountUnavailable: true, hasImages: false }, 1);
+  assert.deepEqual(fs.readFileSync(bindingFile), before, 'offering recovery must not rewrite permanent bindings');
+  assert.ok(offer && 'candidate' in offer && offer.candidate, JSON.stringify(offer));
+  assert.equal(offer.candidate.providerId, 'xd', JSON.stringify(offer));
+  assert.equal(offer.candidate.model, second.model);
+  assert.equal('scheduledModelSwitch' in offer && offer.scheduledModelSwitch, true);
+});
