@@ -7,13 +7,8 @@ import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BotGroupSendInput, BotGroupSendResult } from '../../../shared/botGroupChat.js';
 import type { BotGroupOutboxCommandRequest, BotGroupOutboxExecution, BotGroupOutboxStoredEntry } from '../../../shared/botGroupOutboxStorage.js';
-vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: () => ({ dataOwnerId: null, generation: 0 }),
-  isAppSessionBoundaryPending: () => false, ownerScopedUserDataPath: () => '', onAppSessionInvalidated: () => () => {} }));
-vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {} }) }));
-vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ parseBlobUrl: () => null }));
-vi.mock('../../cindy-media/ledger.js', () => ({}));
 import * as atomic from '../../utils/atomicWriteFile.js';
-import { createBotGroupOutboxStorage } from '../botGroupOutboxStorage.js';
+import { createBotGroupOutboxStorage } from '../botGroupOutboxCore.js';
 import { createBotGroupOutboxIpc } from '../botGroupOutboxIpc.js';
 
 type Storage = ReturnType<typeof createBotGroupOutboxStorage>;

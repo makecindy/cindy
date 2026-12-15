@@ -141,7 +141,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
   const watching = new WeakSet<Sender>();
   const preserveLegacy = deps.legacyPolicy === 'preserve';
   const requiresSubmit = (row: BotGroupOutboxStoredEntry) => preserveLegacy && !isExplicitBotGroupOutboxSubmission(row);
-  // Host admissions can outlive the process that wrote them, including a switch to Embedded.
   const awaitingReceipt = (row: BotGroupOutboxStoredEntry) => row.deliveryPending === true
     && row.status !== 'sent' && !row.editHold && !requiresSubmit(row);
   const waitsForSend = (row: BotGroupOutboxStoredEntry) =>
@@ -444,7 +443,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     return row;
   };
   function recoverConfirmed(state: Account, assertCurrent: () => void): void {
-    if (!preserveLegacy) return;
     for (const [key, pending] of state.rows) {
       if (!awaitingReceipt(pending)) continue;
       const confirmed = confirmedReceipt(state, pending);
@@ -665,7 +663,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       if (request.action === 'retry') {
         if (requiresSubmit(row)) throwIpcError('PRECONDITION_FAILED', 'OUTBOX_LEGACY_EXPLICIT_SUBMIT');
         if (project(state, row).status !== 'failed' || row.retryable === false || row.editHold || state.intents.has(key)) fail('NOT_RETRYABLE');
-        // A reply from the previous execution may still be in transit to a window.
         await save(state, { ...row, entryRevision: request.entryRevision + 1,
           status: 'sending', errorKey: undefined, deliveryPending: undefined }, assertCurrent);
         state.claims.delete(key);
@@ -782,7 +779,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       }
       if (confirmed) {
         if (state.settlements.has(key)) publish(state);
-        // Recovery discarded the receipt without replacing the pending row.
         else if (state.rows.get(key) === pending) throwIpcError('RESULT_UNKNOWN', 'OUTBOX_RECEIPT_UNCONFIRMED');
       }
     }).catch(storageFailure);
