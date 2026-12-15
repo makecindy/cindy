@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
   strips: [] as Array<{ messageId: string; align: string; names: string[]; resolve: unknown; previewServerImages: boolean }>,
   roster: { items: [] as unknown[], online: false },
   openTeammate: vi.fn(),
+  onPickerClosed: undefined as (() => void) | undefined,
   navState: undefined as undefined | { index: number; routes: Array<{ name: string; params?: unknown }> },
   focused: true,
   appState: 'active' as AppStateStatus,
@@ -128,12 +129,15 @@ vi.mock('@/session/CompanionCardButton', () => ({
   CompanionCardButton: ({ testID, label, onPress, busy }: any) => createElement('button', { 'data-testid': testID, onClick: onPress, disabled: busy }, label),
 }));
 vi.mock('@/session/CompanionSettingsRow', () => ({
-  CompanionSettingsRow: ({ testID, label, trailing }: any) => createElement('div', { 'data-testid': testID }, label, trailing),
+  CompanionSettingsRow: ({ testID, label, trailing, onPress }: any) => createElement('button', { 'data-testid': testID, onClick: onPress }, label, trailing),
 }));
 vi.mock('@/session/CompanionSheet', () => ({
-  CompanionSheet: ({ visible, onClose, testID, title, children }: any) => visible
-    ? createElement('section', { 'data-testid': testID, 'aria-label': title }, createElement('button', { 'data-testid': 'picker-close', onClick: onClose }), children)
-    : null,
+  CompanionSheet: ({ visible, onClose, onClosed, testID, title, children }: any) => {
+    if (testID === 'cloudCompanion.picker') h.onPickerClosed = onClosed;
+    return visible
+      ? createElement('section', { 'data-testid': testID, 'aria-label': title }, createElement('button', { 'data-testid': 'picker-close', onClick: onClose }), children)
+      : null;
+  },
 }));
 vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () => ({ openTeammate: h.openTeammate }) }));
 vi.mock('@/session/useTeammateRoster', () => ({ TEAMMATE_COLLECTION_ID: 'teammates',
@@ -477,6 +481,52 @@ it('hands back to the live chat once the main computer answers, unless opened fr
   expect(h.openTeammate).not.toHaveBeenCalled();
 });
 
+
+it('defers a reconnect until the cloud chat is focused again', async () => {
+  const row = { key: 'k', host: { deviceId: 'mac', deviceName: 'Mac' },
+    item: { ref: { collectionId: 'teammates', kind: 'bot', id: 'mia' }, display: { title: 'Mia' }, links: [], revision: '1' } };
+  h.roster = { items: [row], online: false };
+  await render();
+  await setScreenVisible('blur', false);
+  h.roster.online = true;
+  await render();
+  expect(h.openTeammate).not.toHaveBeenCalled();
+
+  await setScreenVisible('blur', true);
+  await render();
+  expect(h.openTeammate).toHaveBeenCalledExactlyOnceWith(row, { replace: true });
+});
+
+it('keeps the newer task open when the chosen computer answers after blur', async () => {
+  vi.useFakeTimers();
+  h.platform = 'android';
+  h.readDeviceList.mockResolvedValue({ devices: [macMini] });
+  const reply = Promise.withResolvers<{ ok: true }>();
+  h.setHome.mockReturnValueOnce(reply.promise);
+  await render();
+  await tap('cloudCompanion.switch');
+  await tap(macMiniRow);
+  expect(byTestId(pickerId)).toBeNull();
+  await act(async () => { h.onPickerClosed!(); });
+  expect(h.setHome).toHaveBeenCalledExactlyOnceWith(id(1), macMini.deviceId, 'mac');
+
+  const row = { key: 'target', host: { deviceId: macMini.deviceId, deviceName: macMini.name },
+    item: { ref: { collectionId: 'teammates', kind: 'bot', id: 'mia' }, display: { title: 'Mia' }, links: [], revision: '1' } };
+  h.roster = { items: [row], online: true };
+  await render();
+  await setScreenVisible('blur', false);
+  await act(async () => { reply.resolve({ ok: true }); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(h.openTeammate).not.toHaveBeenCalled();
+
+  await setScreenVisible('blur', true);
+  h.roster.items = [row, { ...row, key: 'original', host: { deviceId: 'mac', deviceName: 'Mac' } }];
+  await render();
+  expect(h.openTeammate).toHaveBeenCalledExactlyOnceWith(row, {
+    replace: true, leaving: { botId: 'mia', deviceId: 'mac' },
+  });
+  expect(h.setHome).toHaveBeenCalledOnce();
+});
 
 it.each(['drag end', 'momentum end', 'native scroll'] as const)(
   'keeps reading history after %s without mistaking a layout change for input', async (source) => {
