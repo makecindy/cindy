@@ -9,6 +9,7 @@ import {
   type OrcaRemoteWorkerWorktreeRequest,
   type OrcaRemoteWorkerWorktreeResult,
 } from '@cindy/device-link';
+import { workingDirEquals } from '../../shared/workingDir.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 
 export type OpenOwnedWorker = Extract<OrcaRemoteWorkerWorktreeRequest, { action: 'open' }>;
@@ -233,7 +234,7 @@ export function createOwnedWorkerReceiver(ports: TargetWorktreePorts) {
           save(entry);
           const worker = await ports.start(entry, request, check);
           check();
-          if (worker.sessionId !== identity.sessionId || worker.workingDir !== checkout.path
+          if (worker.sessionId !== identity.sessionId || !workingDirEquals(worker.workingDir, checkout.path)
             || await ports.inspect(entry) !== 'bound') changed();
           check();
           const ready: Ready = { ...replyIdentity, state: 'ready', worker, branch: checkout.branch, generation: checkout.generation };
