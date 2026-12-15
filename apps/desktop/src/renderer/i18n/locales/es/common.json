@@ -10022,7 +10022,6 @@
         "chatAria": "Chatear con {{name}}",
         "manageAction": "Administrar",
         "manageAria": "Administrar {{name}}",
-        "agentInvoked": "Invocado por Agent",
         "oauthAuthorizationExpired": "La autorización venció: es necesario volver a conectar",
         "installAria": "Instalar {{name}}"
       },
