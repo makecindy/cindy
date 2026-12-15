@@ -396,7 +396,6 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   let horizontalPadding: ViewStyle | undefined;
   if (screen && Math.min(screen.width, screen.height) >= 600
     && anchorRect && Number.isFinite(anchorRect.x) && Number.isFinite(anchorRect.width)) {
-    // The menu lives in a full-window Modal, but its anchor belongs to the chat pane.
     const minLeft = Math.max(insets.left, pane.x) + spacing.lg;
     const minRight = Math.max(insets.right, windowWidth - pane.x - pane.width) + spacing.lg;
     const availableWidth = windowWidth - minLeft - minRight;
