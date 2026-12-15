@@ -4,6 +4,7 @@ import fs, { type BigIntStats } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   resolveVerifiedWindowsPhysicalPath,
@@ -403,7 +404,7 @@ describe('G5 Windows physical path verification core and releaseHandoverCore', (
           '--input-type=module',
           '-e',
           `
-            import { resolveVerifiedWindowsPhysicalPath } from ${JSON.stringify(path.resolve(__dirname, '../windowsPhysicalPathCore.ts'))};
+            import { resolveVerifiedWindowsPhysicalPath } from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, '../windowsPhysicalPathCore.ts')).href)};
             import fs from 'node:fs';
             const [realDir, linkDir, realFile] = process.argv.slice(1);
             const ok = resolveVerifiedWindowsPhysicalPath(fs, realDir, { kind: 'directory', platform: process.platform });

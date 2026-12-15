@@ -294,7 +294,7 @@ if (process.argv[2] === 'publish') {
       } finally { await runtime.release(); }
     });
 
-  test('retireDesktopTransports snapshots mutable owner state and refuses non-empty proof on managed Windows',
+  test('retireDesktopTransports snapshots mutable owner state before closing transports',
     { skip: unsupported }, async t => {
       const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 's403-retire-')));
       t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -305,35 +305,66 @@ if (process.argv[2] === 'publish') {
         (state: { dataOwnerId: string | null; generation: number }) => { state.generation++; },
       ]) {
         const state = { dataOwnerId: 'alice' as string | null, generation: 7 };
+        let closes = 0;
         await assert.rejects(
-          retireDesktopTransports(root, () => state, () => true, async () => { mutate(state); }),
+          retireDesktopTransports(root, () => state, () => true, async () => { closes++; mutate(state); }),
           error => error instanceof AdmissionError && error.code === 'HANDOVER_UNVERIFIED',
         );
+        assert.equal(closes, 1);
         assert.deepEqual(fs.readdirSync(root), []);
       }
+    });
+
+  test('retireDesktopTransports rejects a POSIX path before closing managed Windows transports',
+    { skip: unsupported }, async t => {
+      const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'retire-posix-')));
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      assert.ok(await readSchemaMigrationBootIdentity());
       const originalPlatform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
       try {
         let ownerReads = 0;
-        const proof = {
-          original: identity(root), drained: true, disconnected: true, writerReleased: true,
-          assertSurrendered() {},
-        } as const;
+        let closes = 0;
         await assert.rejects(
-          retireDesktopTransports(
-            root,
-            () => { ownerReads++; return { dataOwnerId: 'alice', generation: 7 }; },
-            () => true,
-            async () => proof,
-            undefined,
-            true,
-          ),
+          retireDesktopTransports(root, () => { ownerReads++; return account; }, () => true, async () => { closes++; }, undefined, true),
           error => error instanceof AdmissionError && error.code === 'HANDOVER_UNVERIFIED' && recoveryStage(error) === undefined,
         );
-        assert.equal(ownerReads, 2);
+        assert.equal(ownerReads, 1);
+        assert.equal(closes, 0);
         assert.deepEqual(fs.readdirSync(root), []);
       } finally {
         Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
       }
+    });
+
+  test('retireDesktopTransports refuses non-empty proof after closing transports on managed Windows',
+    { skip: process.platform !== 'win32' }, async t => {
+      const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'retire-windows-')));
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const proof = {
+        original: identity(root), drained: true, disconnected: true, writerReleased: true,
+        assertSurrendered() {},
+      } as const;
+      let ownerReads = 0;
+      let closes = 0;
+      const retire = (result: typeof proof | undefined) => retireDesktopTransports(
+        root,
+        () => { ownerReads++; return account; },
+        () => true,
+        async () => { closes++; return result; },
+        undefined,
+        true,
+      );
+      await assert.rejects(
+        retire(proof),
+        error => error instanceof AdmissionError && error.code === 'HANDOVER_UNVERIFIED' && recoveryStage(error) === undefined,
+      );
+      assert.equal(closes, 1);
+      assert.equal(ownerReads, 2);
+      assert.deepEqual(fs.readdirSync(root), []);
+
+      await retire(undefined);
+      assert.equal(closes, 2);
+      assert.deepEqual(fs.readdirSync(root), ['handover-reboot.sqlite']);
     });
 }

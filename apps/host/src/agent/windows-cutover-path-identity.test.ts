@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   resolveVerifiedWindowsPhysicalPath,
   sameVerifiedWindowsPhysicalPath,
@@ -310,14 +310,14 @@ test('G5 multi-process headless real path replacement, symlink, hardlink and man
   );
 
   const childArgs = ['--import', 'tsx'];
-  if (process.env.CINDY_TEST_SLOW_FS === '1') childArgs.push('--import', slowFsLoader);
+  if (process.env.CINDY_TEST_SLOW_FS === '1') childArgs.push('--import', pathToFileURL(slowFsLoader).href);
   childArgs.push(
     '--input-type=module',
     '-e',
     `
       import fs from 'node:fs';
       import path from 'node:path';
-      import { resolveVerifiedWindowsPhysicalPath, sameVerifiedWindowsPhysicalPath } from ${JSON.stringify(physicalCorePath)};
+      import { resolveVerifiedWindowsPhysicalPath, sameVerifiedWindowsPhysicalPath } from ${JSON.stringify(pathToFileURL(physicalCorePath).href)};
       const [dir, linkDir, exe, extra] = process.argv.slice(1);
       const d = resolveVerifiedWindowsPhysicalPath(fs, dir, { kind: 'directory', platform: process.platform });
       const e = sameVerifiedWindowsPhysicalPath(fs, exe, exe, { kind: 'file', platform: process.platform });
