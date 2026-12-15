@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createOwnedWorkerLedger, type LeadOwnedWorker } from '../orcaRemoteWorkerWorktreeCore.js';
+import { createOwnedWorkerLedger, createOwnedWorkerReceiver, type LeadOwnedWorker } from '../orcaRemoteWorkerWorktreeCore.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
 
@@ -74,6 +74,7 @@ function setup(opts: {
   directoryState?: { stale?: boolean; partial?: boolean };
   handle?: (deviceId: string, channel: string, args: unknown[]) => InvokeResultPayload | undefined | Promise<InvokeResultPayload | undefined>;
   getTeamService?: () => OrcaTeamService | null;
+  readLeadTitle?: OrcaRemoteWorkersDeps['readLeadTitle'];
   ownedWorktrees?: Parameters<typeof createOrcaRemoteWorkers>[0]['ownedWorktrees'];
 } = {}) {
   const devices = opts.devices ?? [device({})];
@@ -121,7 +122,7 @@ function setup(opts: {
     getTeamService: opts.getTeamService ?? (() => null),
     notifyBlockedInput: vi.fn(),
     broadcastOrcaWorkerChanged: vi.fn(),
-    readLeadTitle: async () => '访谈整理',
+    readLeadTitle: opts.readLeadTitle ?? (async () => '访谈整理'),
     log: { info: vi.fn(), warn: vi.fn() },
   });
   return { workers, remoteInvoke };
@@ -2022,6 +2023,78 @@ describe('remote open recovery', () => {
 });
 
 describe('remote Worker-owned worktrees', () => {
+  it.each([
+    { firstTitle: 'Original Lead', retriedTitle: 'Renamed Lead' },
+    { firstTitle: undefined, retriedTitle: 'Recovered Lead title' },
+  ])('recovers the same worktree after the Lead title changes from $firstTitle', async ({ firstTitle, retriedTitle }) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-retry-title-'));
+    try {
+      const ledger = () => createOwnedWorkerLedger(path.join(root, 'lead.json'), () => {});
+      let started = false;
+      const start = vi.fn(async (sessionId: string) => {
+        started = true;
+        return { sessionId, workingDir: '/checkout', model: 'test-model', agentKind: 'codex' as const };
+      });
+      const receive = createOwnedWorkerReceiver({
+        ledger: createOwnedWorkerLedger(path.join(root, 'target.json'), () => {}),
+        assertAccess: () => {},
+        admitWrite: () => () => {},
+        withSessionLock: withSendToSessionLock,
+        prepare: async () => ({ baseRepo: '/explicit-project', commit: 'abc', repoStamp: 'repo', gitStamp: 'git' }),
+        inspect: async () => started ? 'bound' : 'none',
+        create: async () => ({ path: '/checkout', branch: 'cindy/owned', generation: 'original' }),
+        start: entry => start(entry.sessionId),
+        settle: async () => 'settled',
+      });
+      let loseReply = true;
+      const invoke = vi.fn<NonNullable<OrcaRemoteWorkersDeps['ownedWorktrees']>['invoke']>(async (_device, request, preSend) => {
+        preSend();
+        const result = await receive('lead-device', request);
+        if (loseReply) {
+          loseReply = false;
+          return fail('INVOKE_TIMEOUT', 'original reply lost');
+        }
+        return ok(result);
+      });
+      const ports = { ledger, captureWrite: () => () => {}, withLeadLock: withSendToSessionLock, invoke };
+      const makeLead = (readLeadTitle: OrcaRemoteWorkersDeps['readLeadTitle']) => setup({
+        readLeadTitle, ownedWorktrees: ports,
+        handle: (_id, channel) => channel === 'maker:orca:remote-worker:caps' ? ok({ version: 1, ownedWorktree: 1 }) : undefined,
+      }).workers;
+      const input = { ...openInput, agent: 'codex' as const, workingDir: '/explicit-project', worktree: { sourceBranch: 'main' } };
+      const first = makeLead(async () => {
+        if (firstTitle === undefined) throw new Error('title temporarily unavailable');
+        return firstTitle;
+      });
+      const restarted = makeLead(async () => retriedTitle);
+      try {
+        await expect(first.openRemoteWorker(input)).resolves.toMatchObject({
+          ok: false, errorCode: 'DELIVERY_UNKNOWN', message: expect.stringContaining(input.workerId),
+        });
+        const [original] = Object.values(ledger().read().lead);
+        expect(original).toMatchObject({ phase: 'opening', workerId: input.workerId });
+        await expect(restarted.openRemoteWorker({ ...input, worktree: { sourceBranch: 'feature' } }))
+          .resolves.toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+        expect(invoke).toHaveBeenCalledTimes(1);
+
+        await expect(restarted.openRemoteWorker(input)).resolves.toMatchObject({
+          ok: true, remoteSessionId: original!.sessionId, proxySessionId: original!.proxySessionId,
+          worktree: { branch: 'cindy/owned' },
+        });
+        expect(invoke).toHaveBeenCalledTimes(2);
+        expect(invoke.mock.calls[1]![1]).toEqual(invoke.mock.calls[0]![1]);
+        expect(invoke.mock.calls[0]![1]).toMatchObject({ lead: { leadTitle: firstTitle ?? '' } });
+        expect(start).toHaveBeenCalledExactlyOnceWith(original!.sessionId);
+        expect(store.addRemoteWorker).not.toHaveBeenCalled();
+      } finally {
+        first.stop();
+        restarted.stop();
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { failure: 'remote reply lost', phase: 'archiving', archiveRequests: 2, firstError: 'DELIVERY_UNKNOWN' },
     { failure: 'local finalization interrupted', phase: 'archived', archiveRequests: 1, firstError: 'local finalization interrupted' },

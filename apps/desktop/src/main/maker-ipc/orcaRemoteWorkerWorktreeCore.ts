@@ -52,6 +52,7 @@ export type LeadOwnedWorker = OrcaRemoteWorkerWorktreeIdentity & {
   proxySessionId: string;
   deviceId: string;
   label: string;
+  leadTitle?: string;
   signature: string;
   ready?: Ready;
   retainedWorktreePath?: string | null;
