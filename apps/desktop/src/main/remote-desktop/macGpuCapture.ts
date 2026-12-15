@@ -10,6 +10,7 @@ import { createLogger } from '../logger';
 const log = createLogger('remote-desktop:mac-gpu');
 const requireNative = createRequire(import.meta.url);
 const MAX_IN_FLIGHT = 3;
+const SURFACE_DEADLINE_MS = 160;
 
 interface MacSurface {
   handle: Buffer;
@@ -99,6 +100,7 @@ export class MacGpuCapture {
   private closed = false;
   private first = true;
   private inFlight = 0;
+  private wakeReader?: () => void;
 
   constructor(
     readonly options: MacGpuOptions,
@@ -118,14 +120,33 @@ export class MacGpuCapture {
   stop(): void {
     if (this.closed) return;
     this.closed = true;
+    this.wakeReader?.();
     this.source.close(this.session);
     this.cursor?.stop();
+  }
+
+  private waitForSurface(): Promise<void> {
+    if (this.wakeReader) throw new Error('DESKTOP_GPU_CONCURRENT_READ');
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.wakeReader = undefined;
+        reject(new Error('DESKTOP_GPU_FRAME_BACKLOG'));
+      }, SURFACE_DEADLINE_MS);
+      this.wakeReader = () => {
+        clearTimeout(timer);
+        this.wakeReader = undefined;
+        resolve();
+      };
+    });
   }
 
   async frame(keyframe: boolean): Promise<NativeTextureFrame | NativeUnchangedFrame | null> {
     const { target, fps, current } = this.options;
     if (this.closed || !current() || target.isDestroyed()) return null;
-    if (this.inFlight >= MAX_IN_FLIGHT) throw new Error('DESKTOP_GPU_FRAME_BACKLOG');
+    if (this.inFlight >= MAX_IN_FLIGHT) {
+      await this.waitForSurface();
+      if (this.closed || !current() || target.isDestroyed()) return null;
+    }
     const cursor = this.cursor?.read() ?? null;
     const frame = await this.source.next(this.session, keyframe, this.first ? 1500 : Math.ceil(1000 / fps));
     if (!frame) {
@@ -139,6 +160,7 @@ export class MacGpuCapture {
       released = true;
       this.inFlight--;
       this.source.release(frame.owner);
+      this.wakeReader?.();
     };
     if (this.closed || !current() || target.isDestroyed()) {
       release();

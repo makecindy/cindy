@@ -80,6 +80,7 @@ it('rejects a stale lease before import and after a pending transfer', async () 
 });
 
 it('bounds outstanding surfaces, does not keep sending static frames and honors keyframes', async () => {
+  vi.useFakeTimers();
   const { source, session, owner, released } = setup();
   await owner.frame(true);
   source.next.mockResolvedValueOnce(null);
@@ -87,13 +88,33 @@ it('bounds outstanding surfaces, does not keep sending static frames and honors 
   expect(source.next).toHaveBeenLastCalledWith(session, false, 17);
   await owner.frame(true);
   await owner.frame(false);
-  await expect(owner.frame(false)).rejects.toThrow('DESKTOP_GPU_FRAME_BACKLOG');
+  const blocked = expect(owner.frame(false)).rejects.toThrow('DESKTOP_GPU_FRAME_BACKLOG');
+  await vi.advanceTimersByTimeAsync(161);
+  await blocked;
   expect(source.next).toHaveBeenCalledTimes(4);
   released[0]();
   expect(await owner.frame(true)).toHaveProperty('textureId');
   expect(source.next).toHaveBeenLastCalledWith(session, true, 17);
   owner.stop();
   released.forEach((release) => release());
+});
+
+it.each(['release', 'stop', 'revoke'])('lets a brief startup backlog drain before reading the latest surface (%s)', async (event) => {
+  vi.useFakeTimers();
+  const { owner, current, source, released } = setup();
+  for (let i = 0; i < 3; i++) await owner.frame(i === 0);
+  const pending = owner.frame(false);
+  await vi.advanceTimersByTimeAsync(80);
+  expect(source.next).toHaveBeenCalledTimes(3);
+  if (event === 'revoke') current.mockReturnValue(false);
+  if (event === 'stop') owner.stop();
+  else released[0]();
+  if (event === 'release') expect(await pending).toHaveProperty('textureId');
+  else expect(await pending).toBeNull();
+  expect(source.next).toHaveBeenCalledTimes(event === 'release' ? 4 : 3);
+  owner.stop();
+  released.forEach((release) => release());
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it('separates a failed import from a failed transfer that already owns a texture', async () => {

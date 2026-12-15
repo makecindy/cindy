@@ -116,7 +116,7 @@ export async function nativeCaptureStream(
   let pushFrame: () => void = () => {};
   let lastPicture = 0;
   let pendingPicture: {
-    before: Promise<number | undefined>;
+    before?: Promise<number | undefined>;
     checkAt: number;
     remaining: number;
   } | null = null;
@@ -131,6 +131,19 @@ export async function nativeCaptureStream(
     if (!picture || now < picture.checkAt || !encodedFrames || !track) return;
     picture.checkAt = Infinity;
     try {
+      if (!picture.before) {
+        const count = await encodedFrames(track);
+        if (pendingPicture !== picture || stopped || !alive()) return;
+        if (count === undefined || track.readyState === 'ended') {
+          pendingPicture = null;
+          return;
+        }
+        picture.before = Promise.resolve(count);
+        refresh();
+        picture.remaining--;
+        picture.checkAt = performance.now() + ENCODER_CHECK_MS;
+        return;
+      }
       const [before, after] = await Promise.all([picture.before, encodedFrames(track)]);
       if (pendingPicture !== picture || stopped || !alive()) return;
       if (before === undefined || after !== before || track.readyState === 'ended') {
@@ -205,6 +218,12 @@ export async function nativeCaptureStream(
       lastPicture = now;
       if (before && !held) {
         pendingPicture = { before, checkAt: now + ENCODER_CHECK_MS, remaining: MAX_STILL_REPAINTS };
+      } else if (typeof frame === 'object' && 'textureId' in frame &&
+          !needPicture && !held && encodedFrames && track) {
+        pendingPicture = {
+          checkAt: now + Math.max(ENCODER_CHECK_MS, 2000 / fps),
+          remaining: MAX_STILL_REPAINTS,
+        };
       }
       const change = typeof frame === 'string' ? undefined : frame.change;
       if (typeof change === 'number') report(now, change > DESKTOP_MOTION.changedShare);
