@@ -251,6 +251,7 @@ import {
   mergeDeviceViewsWithFreshPresence,
   patchDeviceViewsWithPresence,
 } from '@/device-link/presenceDevices';
+import { logHomeDeviceRosterCleared, logHomeDeviceStates, logHomeGroupRemoved } from './homeFlapDiagnosticsLog';
 import {
   connectionHealthCopy,
   describeRemoteError,
@@ -1732,6 +1733,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       const budgetAllowsDisplay = budgetToken === 0
         || (directoryBudgetRef.current.token === budgetToken && !directoryBudgetRef.current.expired);
       if (!budgetAllowsDisplay) {
+        logHomeDeviceRosterCleared('directory-display-budget-expired', devicesRef.current.length);
         devicesRef.current = [];
         setDevices([]);
         setDirectoryAuthoritative(false);
@@ -1781,6 +1783,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         const disposition = deviceMirrorCleanupDisposition(item.state);
         if (disposition === 'soft') softInvalidateIds.push(item.device.deviceId);
         if (disposition === 'hard') {
+          logHomeGroupRemoved(item.device.deviceId, `hard:${item.state}`);
           invalidateScheduleIndexForDevice(item.device.deviceId);
           remoteScheduleEventStore.clearDevice(item.device.deviceId);
           remoteScheduleEventStore.clearDeviceMirrorInvalidation(item.device.deviceId);
@@ -1790,6 +1793,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }
       }
       if (softInvalidateIds.length > 0) softInvalidateDeviceMirrors(softInvalidateIds);
+      logHomeDeviceStates(deviceRows, { stale: staleDirectory, complete: directoryComplete, syncDeviceIds: syncDeviceIdSet });
       if (directoryComplete) {
         const knownDeviceIds = new Set(deviceRows.map((item) => item.device.deviceId));
         const ghostDeviceIds = new Set<string>();
@@ -1798,6 +1802,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           if (shardId && !isSharedTaskPeer(shardId) && !knownDeviceIds.has(shardId)) ghostDeviceIds.add(shardId);
         }
         for (const deviceId of ghostDeviceIds) {
+          logHomeGroupRemoved(deviceId, 'ghost-not-in-directory');
           invalidateScheduleIndexForDevice(deviceId);
           remoteScheduleEventStore.clearDevice(deviceId);
           remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
@@ -2271,6 +2276,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
 
   useEffect(() => {
     if (rosterVersion === 0) return;
+    logHomeDeviceRosterCleared('roster-version', devicesRef.current.length);
     setHomeDirectoryRetryAttempt(0);
     devicesRef.current = [];
     setDevices([]);

@@ -33,6 +33,13 @@ import {
   subscribeAppForegroundState,
 } from '@/platform/appForegroundState';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import {
+  describeDirectoryMergeRow,
+  homeFlapDiagnostics,
+  shortDeviceId,
+  type AvailabilitySource,
+  type DirectoryMergeRow,
+} from '@/device-link/homeFlapDiagnostics';
 import { dispatchCredentialSwitchOutcome } from '@/session/credentialSwitchOutcome';
 import { mobileRuntimeIdentity } from '@/debug/mobileRuntimeIdentity';
 import {
@@ -737,7 +744,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const presenceWipeTimersRef = useRef(
     new Map<string, PresenceWipeTimerEntry>(),
   );
-  const [offlineMirrorWipeQueue] = useState(() => createOfflineMirrorWipeQueue(markOfflineDeviceMirrors));
+  const [offlineMirrorWipeQueue] = useState(() => createOfflineMirrorWipeQueue((deviceIds) => {
+    logDeviceGroupsMarkedOffline(deviceIds);
+    markOfflineDeviceMirrors(deviceIds);
+  }));
   const clearOnePresenceWipeTimer = useCallback((timers: Map<string, PresenceWipeTimerEntry>, deviceId: string) => {
     clearPresenceWipeTimer(timers, deviceId, clearTimeout);
     offlineMirrorWipeQueue.cancel(deviceId);
@@ -952,7 +962,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       baseUrl: DEVICE_LINK_API_BASE_URL, timeoutMs: 12_000,
     })).then((snapshot) => {
       const rawDevices = snapshot.value.devices;
-      const result = { devices: rawDevices.map(device => {
+      const mergeRows: DirectoryMergeRow[] = [];
+      const mergeDevice = (device: DeviceView): { merged: DeviceView; branch: DirectoryMergeRow['branch'] } => {
         const deviceId = device.deviceId;
         const connection = client?.connectionFor(deviceId);
         const retained = connection?.peekOfflineDirectPath(deviceId) === true;
@@ -961,19 +972,37 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         const stickyDisabled = presenceUnavailableVerdictsRef.current.get(deviceId)?.kind === 'disabled';
         const nonMobile = !isMobilePlatform(device.platform);
         if (freshPresence) {
-          return { ...device, online: currentlyAvailable || retained,
-            remoteControlEnabled: currentlyAvailable && nonMobile };
+          return { branch: 'fresh-presence', merged: { ...device, online: currentlyAvailable || retained,
+            remoteControlEnabled: currentlyAvailable && nonMobile } };
         }
         if (device.online === true) {
           const enabled = device.remoteControlEnabled === true && !(snapshot.stale && stickyDisabled);
-          return { ...device, online: snapshot.stale ? connection?.isLinkReady(deviceId) === true : true,
-            remoteControlEnabled: nonMobile && enabled };
+          return { branch: snapshot.stale ? 'stale-link' : 'directory', merged: { ...device,
+            online: snapshot.stale ? connection?.isLinkReady(deviceId) === true : true,
+            remoteControlEnabled: nonMobile && enabled } };
         }
         if (!retained) {
-          return snapshot.stale ? { ...device, online: connection?.isLinkReady(deviceId) === true } : device;
+          return snapshot.stale
+            ? { branch: 'stale-link', merged: { ...device, online: connection?.isLinkReady(deviceId) === true } }
+            : { branch: 'directory', merged: device };
         }
-        return { ...device, online: true, remoteControlEnabled: nonMobile && !stickyDisabled };
+        return { branch: 'retained-direct', merged: { ...device, online: true, remoteControlEnabled: nonMobile && !stickyDisabled } };
+      };
+      const result = { devices: rawDevices.map(device => {
+        const { merged, branch } = mergeDevice(device);
+        if (!device.isSelf) {
+          mergeRows.push({
+            deviceId: device.deviceId,
+            branch,
+            directoryOnline: device.online === true,
+            directoryRemoteControl: device.remoteControlEnabled === true,
+            online: merged.online === true,
+            remoteControlEnabled: merged.remoteControlEnabled === true,
+          });
+        }
+        return merged;
       }) };
+      logDirectoryMerge(mergeRows, { stale: snapshot.stale === true, partial: snapshot.value.partial === true });
       if (!snapshot.stale) {
         rosterDeniedRef.current = false;
         if (rosterRequestGenerationRef.current === generation) apply?.(rawDevices);
@@ -992,6 +1021,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   }, [auth.apiFetch, auth.accountGeneration, rosterContinuity]);
 
   const clearPerAccountDeviceLinkState = useCallback(() => {
+    homeFlapDiagnostics.reset();
     rosterGenerationRef.current += 1;
     rosterDeniedRef.current = false;
     rosterRequestRef.current = null;
@@ -1028,6 +1058,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
 
   const publishPresenceAvailabilityMutation = useCallback(<T,>(
     deviceId: string,
+    source: AvailabilitySource,
     mutate: (availabilityByDevice: Map<string, boolean>) => T,
   ): T => {
     const availabilityByDevice = presenceAvailableByDeviceRef.current;
@@ -1037,6 +1068,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     if (before !== after) {
       markPresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, deviceId);
       bumpAvailabilityVersion();
+      logAvailabilityMutation(deviceId, source, before, after);
     }
     return result;
   }, [bumpAvailabilityVersion]);
@@ -1348,7 +1380,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         kind,
         responseEvidenceEpoch: capturePresenceAvailabilityEpoch(remoteResponseEvidenceEpochs, deviceId),
       });
-      publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => {
+      publishPresenceAvailabilityMutation(deviceId, kind === 'disabled' ? 'link-disabled-reply' : 'link-offline-reply', (availabilityByDevice) => {
         availabilityByDevice.set(deviceId, false);
       });
     };
@@ -1416,6 +1448,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         clearDeviceResponsivenessTrackingFor(deviceId);
         forgetMobilePrReadSupportForDevice(deviceId);
         remoteSubscribedTopicsRef.current.delete(deviceId);
+        logDeviceGroupWipe(deviceId, 'link-disabled-reply');
         wipeUnavailableDeviceMirror(deviceId);
       },
       onDeviceUnavailable: (deviceId) => {
@@ -2019,7 +2052,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           const hadSharedOffline = sharedTaskOfflinePeersRef.current.delete(deviceId);
           markPresenceAvailabilityEpoch(presenceAvailabilityEpochsRef.current, deviceId);
           const hadStoredAvailability = presenceAvailableByDeviceRef.current.has(deviceId);
-          publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => {
+          publishPresenceAvailabilityMutation(deviceId, 'shared-task-reset', (availabilityByDevice) => {
             if (availabilityByDevice.get(deviceId) === false) {
               presencePendingRecoveryDeviceIdsRef.current.add(deviceId);
             }
@@ -2094,7 +2127,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       for (const deviceId of staleUnavailableDeviceIds) {
         const keepDisabled = !isScopedPeer(deviceId)
           && presenceUnavailableVerdictsRef.current.get(deviceId)?.kind === 'disabled';
-        publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => {
+        publishPresenceAvailabilityMutation(deviceId, 'relay-reconnect-reset', (availabilityByDevice) => {
           if (keepDisabled) {
             availabilityByDevice.set(deviceId, false);
             presencePendingRecoveryDeviceIdsRef.current.delete(deviceId);
@@ -2187,6 +2220,17 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         || nextDisabledVerdict !== wasDisabledVerdict
         || retained !== wasRetained;
       if (availabilityChanged) {
+        logPresenceVerdict(snap, source, {
+          previousAvailable,
+          available: presence.available,
+          recovered: presence.recovered,
+          retained,
+          wasRetained,
+          explicitControlOff,
+          disabledVerdict: nextDisabledVerdict,
+        });
+      }
+      if (availabilityChanged) {
         if (!retained || explicitControlOff) openLinkInFlightRef.current.delete(snap.deviceId);
       }
       if (presence.available) {
@@ -2227,6 +2271,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (explicitControlOff) {
           catalogRefresh.cancel(snap.deviceId);
           clearOnePresenceWipeTimer(wipeTimers, snap.deviceId);
+          logDeviceGroupWipe(snap.deviceId, `control-off:${presenceSourceLabel(source)}`);
           wipeUnavailableDeviceMirror(snap.deviceId);
           return;
         }
@@ -2263,13 +2308,21 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const offPresence = client.onPresenceChanged((snap) => applyPresence(snap, 'ws'));
     const offPeerPath = client.onPeerPathChanged(({ deviceId, path }) => {
       queuePresencePublish({ bumpPresence: true });
-      if (path !== 'relay') return;
+      if (path !== 'relay') {
+        logPeerPathChange(deviceId, path, retainedOfflinePeers.has(deviceId), 'none');
+        return;
+      }
       if (!retainedOfflinePeers.has(deviceId)) {
-        if (canUsePeerData(client, deviceId)) return;
+        if (canUsePeerData(client, deviceId)) {
+          logPeerPathChange(deviceId, path, false, 'keep-relay');
+          return;
+        }
+        logPeerPathChange(deviceId, path, false, 'invalidate-no-route');
         invalidatePeerWithoutRoute(deviceId);
         pauseRecoveryWithoutRoute(client.connectionFor(deviceId));
         return;
       }
+      logPeerPathChange(deviceId, path, true, 'synthetic-offline');
       applyPresence({ deviceId, online: false, remoteControlEnabled: true,
         deviceName: '', platform: '', appVersion: '', busy: false, lastSeenAt: Date.now() }, 'synthetic');
       catalogRefresh.suspend(deviceId);
@@ -2380,7 +2433,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (reason === 'transport-timeout') {
           const shouldRecover = requestForcedPeerRecovery(client, deviceId);
           markRemoteResponseEvidence(deviceId);
-          publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
+          publishPresenceAvailabilityMutation(deviceId, 'link-closed-timeout', (availabilityByDevice) => (
             reconcileAvailabilityAfterInboundFrame(
               availabilityByDevice,
               presencePendingRecoveryDeviceIdsRef.current,
@@ -2433,7 +2486,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       const shouldRecover = requestForcedPeerRecovery(client, deviceId);
       markRemoteResponseEvidence(deviceId);
       sharedTaskOfflinePeersRef.current.delete(deviceId);
-      publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
+      publishPresenceAvailabilityMutation(deviceId, 'inbound-frame', (availabilityByDevice) => (
         reconcileAvailabilityAfterInboundFrame(
           availabilityByDevice,
           presencePendingRecoveryDeviceIdsRef.current,
@@ -2457,7 +2510,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         remoteResponseEvidenceEpochs,
         deviceId,
       );
-      const reconciled = publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
+      const reconciled = publishPresenceAvailabilityMutation(deviceId, 'response-evidence', (availabilityByDevice) => (
         reconcileOfflineVerdictAfterResponse(
           availabilityByDevice,
           presencePendingRecoveryDeviceIdsRef.current,
@@ -3979,6 +4032,110 @@ function markOfflineDeviceMirrors(deviceIds: readonly string[]): void {
     markPluginResultCardCacheStaleForDevice(deviceId);
   }
   remoteScheduleEventStore.invalidateDeviceMirrors(deviceIds);
+}
+
+type PresenceVerdictSource = 'ws' | 'roster' | 'synthetic';
+
+function presenceSourceLabel(source: PresenceVerdictSource): AvailabilitySource {
+  if (source === 'ws') return 'relay-push';
+  if (source === 'roster') return 'device-directory';
+  return 'direct-path-closed';
+}
+
+function availabilityLabel(value: boolean | null | undefined): string {
+  return value === true ? 'available' : value === false ? 'unavailable' : 'unknown';
+}
+
+function logAvailabilityMutation(
+  deviceId: string,
+  source: AvailabilitySource,
+  before: boolean | null,
+  after: boolean | null,
+): void {
+  homeFlapDiagnostics.noteAvailability(deviceId, source, after);
+  const d = shortDeviceId(deviceId);
+  const change = `${availabilityLabel(before)}->${availabilityLabel(after)}`;
+  homeFlapDiagnostics.log(`availability:${d}`, `${source}:${change}`, 'info', 'device-link', 'availability changed',
+    () => ({ d, source, change }));
+}
+
+function logPresenceVerdict(
+  snap: PresenceSnapshot,
+  source: PresenceVerdictSource,
+  verdict: {
+    previousAvailable: boolean | undefined;
+    available: boolean;
+    recovered: boolean;
+    retained: boolean;
+    wasRetained: boolean;
+    explicitControlOff: boolean;
+    disabledVerdict: boolean;
+  },
+): void {
+  const label = presenceSourceLabel(source);
+  const retainedPeerSynthetic = source === 'synthetic';
+  homeFlapDiagnostics.noteAvailability(snap.deviceId, label, verdict.available, retainedPeerSynthetic);
+  const d = shortDeviceId(snap.deviceId);
+  const change = `${availabilityLabel(verdict.previousAvailable)}->${availabilityLabel(verdict.available)}`;
+  const fields = `online=${snap.online ? 1 : 0} remoteControlEnabled=${snap.remoteControlEnabled === false ? 0 : 1}`;
+  homeFlapDiagnostics.log(`presence:${d}`, `${label}:${change}:${fields}:${verdict.retained}`, 'info', 'device-link',
+    'presence verdict', () => ({
+      d,
+      source: label,
+      change,
+      fields,
+      ...(verdict.recovered ? { recovered: true } : {}),
+      ...(verdict.retained !== verdict.wasRetained ? { retainedDirect: `${verdict.wasRetained}->${verdict.retained}` } : {}),
+      ...(verdict.explicitControlOff ? { controlOff: true } : {}),
+      ...(!verdict.available ? { verdict: verdict.disabledVerdict ? 'disabled' : 'offline' } : {}),
+      ...(retainedPeerSynthetic ? { retainedPeerSynthetic: true } : {}),
+    }));
+}
+
+function logPeerPathChange(
+  deviceId: string,
+  path: string,
+  retainedOffline: boolean,
+  action: 'none' | 'keep-relay' | 'invalidate-no-route' | 'synthetic-offline',
+): void {
+  const d = shortDeviceId(deviceId);
+  homeFlapDiagnostics.log(`path:${d}`, `${path}:${action}`, 'info', 'device-link', 'peer path changed',
+    () => ({ d, path, action, ...(retainedOffline ? { retainedOffline: true } : {}) }));
+}
+
+function lastAvailabilityCause(deviceId: string): Record<string, unknown> {
+  const last = homeFlapDiagnostics.lastAvailability(deviceId);
+  if (!last) return { cause: 'unknown' };
+  return {
+    cause: last.source,
+    causeAgoMs: Math.max(0, homeFlapDiagnostics.now() - last.at),
+    ...(last.retainedPeerSynthetic ? { retainedPeerSynthetic: true } : {}),
+  };
+}
+
+function logDeviceGroupWipe(deviceId: string, reason: string): void {
+  const d = shortDeviceId(deviceId);
+  homeFlapDiagnostics.log(`wipe:${d}`, reason, 'warn', 'device-link', 'device group wiped',
+    () => ({ d, reason, ...lastAvailabilityCause(deviceId) }));
+}
+
+function logDeviceGroupsMarkedOffline(deviceIds: readonly string[]): void {
+  for (const deviceId of deviceIds) {
+    const d = shortDeviceId(deviceId);
+    const cause = lastAvailabilityCause(deviceId);
+    homeFlapDiagnostics.log(`offline-mark:${d}`, String(cause.cause), 'warn', 'device-link', 'device group marked offline',
+      () => ({ d, reason: 'offline-grace-expired', ...cause }));
+  }
+}
+
+function logDirectoryMerge(rows: readonly DirectoryMergeRow[], meta: { stale: boolean; partial: boolean }): void {
+  const devices = rows.map(describeDirectoryMergeRow);
+  homeFlapDiagnostics.log('directory-merge', `${meta.stale}:${meta.partial}:${devices.join('|')}`, 'info', 'device-link',
+    'device directory merged', () => ({
+      ...(meta.stale ? { stale: true } : {}),
+      ...(meta.partial ? { partial: true } : {}),
+      devices,
+    }));
 }
 
 function wipeUnavailableDeviceMirror(deviceId: string): void {

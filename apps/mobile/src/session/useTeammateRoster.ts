@@ -19,6 +19,7 @@ import { useRemoteResourceList } from './useRemoteResourceList';
 import { createRemoteReadRecovery } from '@/device-link/remoteReadRecovery';
 import { retryRemoteSyncRead, type RemoteSyncRun, useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import { startBoundedStartupRead } from './mobileHomeStartup';
+import { describeCompanionDiscoveryFailure, type CompanionDiscoveryStage } from './homeFlapDiagnosticsLog';
 
 const NO_TARGETS: RemoteResourceHostTarget[] = [];
 export const TEAMMATE_COLLECTION_ID = 'teammates';
@@ -106,8 +107,10 @@ export function useTeammateRoster(enabled = true) {
     if (!retryOnly) failedHosts.current.clear();
     const previousGroupTargets = lastGroupTargets.current.binding === binding ? lastGroupTargets.current.targets : NO_TARGETS;
     let groupTargets = previousGroupTargets;
+    let stage: CompanionDiscoveryStage = 'connection';
     try {
       if (status !== 'online') throw new Error(t('devices.resources.hostOffline'));
+      stage = 'directory';
       const response = await retryRemoteSyncRead({ signal, isStale: () => !current() }, readDeviceList);
       if (!current()) return;
       failedHosts.current.clear();
@@ -119,6 +122,7 @@ export function useTeammateRoster(enabled = true) {
         targets: collection.targets.filter((host) => targets.some((target) => target.deviceId === host.deviceId)),
       }));
       publish(collections);
+      stage = 'manifests';
       const reuseTarget = (deviceId: string) => {
         const stamp = validatedHosts.current.at.get(deviceId);
         return !isVisibleRefresh && (retryOnly ? !retryHosts.has(deviceId)
@@ -174,7 +178,10 @@ export function useTeammateRoster(enabled = true) {
       groupTargets = targets.filter(host => advertisingGroups.has(host.deviceId));
       void cacheRemoteResourceHome(user?.id ?? '', collections);
     } catch (cause) {
-      mobileDebugLog('warn', 'recovery', 'companion-roster-refresh', { source: 'computer-directory' });
+      mobileDebugLog('warn', 'recovery', 'companion-roster-refresh', {
+        source: 'computer-directory',
+        ...describeCompanionDiscoveryFailure(cause, { superseded: !current(), stage, status }),
+      });
       error = formatRemoteError(cause); failures.push(cause);
     }
     if (!current()) return;
