@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "task-export-directory:reset",
+  "row": "| `task-export-directory:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

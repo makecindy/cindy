@@ -1542,6 +1542,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "此供方不支援 SSH 遠端會話，請易來源",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "遠端差事不可用 Claude 訂閱，請擇閘道器或 API Key 模型",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "目標裝置暫無回應，或網路遲滯，或裝置繁忙。Cindy 自當續察，待連線復通而後再試",
+    "DB_SCAN_TIMEOUT": "檢庫逾時，請稍後再試。",
     "INTERNAL": "操作未成，請稍後再試。",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "SSH 設定已於磁碟上變更，請重載而後再試。",
     "SSH_CONFIG_RELOAD_REQUIRED": "SSH 設定已存，然 Cindy 重整未成。請重載 SSH 設定。",
@@ -3121,8 +3122,8 @@
       },
       "linuxUpdates": {
         "title": "Linux 裝設與更新",
-        "description": "Ubuntu 用系統 .deb 安裝套件。Arch Linux 與 Omarchy 用受管之使用者目錄安裝程式，採同一份已驗之 .deb 內容，無須 Debian 套件管理器。",
-        "item1": "Ubuntu：用 sudo apt install ./cindy-<version>-<arch>.deb。Arch/Omarchy：請依 docs/linux.md 中之使用者目錄安裝指南行之。",
+        "description": "Ubuntu 用系統 .deb 安裝套件。Arch Linux、Omarchy 與 Fedora 用受管之使用者目錄安裝程式，採同一份已驗之 .deb 內容，無須 Debian 套件管理器。",
+        "item1": "Ubuntu：用 sudo apt install ./cindy-<version>-<arch>.deb。Arch/Omarchy/Fedora：請依 docs/linux.md 中之使用者目錄安裝指南行之。",
         "item2": "點擊更新後，系統 .deb 安裝須授權；使用者目錄安裝無須系統密碼即可易版。他套件管理器所裝之版，請經對應之套件管理器更新。",
         "item3": "Linux x64 與 arm64 支援 Beta 渠道。使用者目錄所裝者，閒時可自行安裝更新；已設免密授權的系統 .deb 所裝者，閒時亦可自行安裝更新，其餘系統 .deb 所裝者，唯於君擇重新啟動時施更新。"
       },
@@ -3665,7 +3666,14 @@
           "recordingFailed": "未能始錄快捷鍵：{{error}}",
           "listenerUnavailable": "未能啟快捷鍵監聽器，請重啟 Cindy 後再試",
           "pendingInputMonitoring": "快捷鍵已存，授監聽權柄後生效"
-        }
+        },
+        "waylandPortalUnavailable": "當前 Wayland 桌面未具系統全域快捷鍵介面（GlobalShortcuts），未能註全域語音快捷鍵。可於登入時易為 X11（Xorg），或改用應用內之語音輸入鈕。",
+        "waylandPortalAvailable": "借系統全域快捷鍵介面（GlobalShortcuts）按住而言。於 Wayland 下，所識之文將錄於剪貼簿，請按 Ctrl+V 貼上。",
+        "waylandPortalHyprlandAvailable": "借系統全域快捷鍵介面（GlobalShortcuts）按住而言。於 Hyprland 下，所識之文將自貼於當前應用；不可用時，則錄於剪貼簿。",
+        "waylandPortalAppIdRequired": "系統未能識 Cindy，未能借 GlobalShortcuts 註全域語音快捷鍵。請自桌面應用選單啟安裝版 Cindy，或改用應用內之語音輸入鈕。",
+        "waylandPortalHelperDependencyMissing": "Wayland 下全域語音快捷鍵須賴 PyGObject，今系統未備。請裝畢重啟 Cindy（Ubuntu/Debian：sudo apt install python3-gi；Arch：sudo pacman -S python-gobject；Fedora：sudo dnf install python3-gobject），或改用應用內之語音輸入鈕。",
+        "waylandPortalBound": "已繫",
+        "waylandPortalHyprlandHint": "已於 Hyprland 登全域快捷鍵，請於 Hyprland 配置中繫鍵於 {{shortcutId}}。例：{{legacyBind}}；Hyprland 0.56 Lua：{{luaBind}}。"
       },
       "permissions": {
         "granted": "已授",
@@ -4870,6 +4878,12 @@
           "noPricing": "此路由無報價資料",
           "perMtok": "/ 百萬 tokens",
           "discount": "折扣",
+          "reasoningToggle": "自識 · 啟閉思考",
+          "reasoningManual": "自定 · {{levels}}",
+          "reasoningOmit": "不指定",
+          "reasoningUnknownHint": "未明其等。知其可用，乃可自定。",
+          "reasoningManualHint": "惟施於此模型，視服務所能而定。",
+          "reasoningOmitHint": "從服務之初設，不傳思之深淺。",
           "defaultEffort": "預設思之深淺",
           "defaultEffortHint": "新差事選此模型時之初檔，差事中仍可臨時調之。",
           "contextLimit": "上下文上限",
@@ -9776,7 +9790,10 @@
       "resetAllConfirm": {
         "heading": "盡復常例捷徑乎？",
         "message": "此舉將還原已自定之 {{count}} 項捷徑，悉復初設。"
-      }
+      },
+      "waylandPortalConfigure": "設定系統快捷鍵",
+      "waylandUnsupportedBadge": "暫不支援",
+      "waylandScreenshotUnavailable": "Wayland 暫不支援框選截圖，可於登入時選 X11（Xorg）。"
     },
     "ghosts": {
       "title": "法器",
@@ -10410,6 +10427,7 @@
         "uiHost": "於 Cindy 提供介面及宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "composerPet": "置寵於輸入框上，知指針相移、錄入動靜、游標所在與任務之態，不取文辭。",
           "viewScope": "提供法器頁面（{{scope}}）",
           "view": "顯示{{scope}}頁面，使用資源「{{name}}」",
           "resource": "使用{{kind}}資源「{{name}}」",
@@ -11022,9 +11040,6 @@
         "cancel": "取消",
         "action": "寫評語",
         "distribution": "評分分布",
-        "open": "評法器",
-        "collapse": "收評",
-        "choosePlugin": "擇所評法器",
         "loading": "正讀評…",
         "loadFailed": "未能讀取或存評。",
         "notInstalled": "裝此法器即可評。",
@@ -14183,7 +14198,11 @@
         "removeTopicTitle": "去題名",
         "topicPostManagersOnly": "唯群長與管事可啟新題，可入既有之題與議。",
         "newTopic": "新啟一題",
-        "closeNewTopic": "斂此撰框"
+        "closeNewTopic": "斂此撰框",
+        "slowmodeActive": "緩發：每 {{duration}} 發一言",
+        "slowmodeTopicActive": "緩發：每 {{duration}} 啟一題",
+        "slowmodeCooldown": "緩發 · 尚須 {{duration}} 方可發言",
+        "slowmodeTopicCooldown": "緩發 · 尚須 {{duration}} 方可啟新題"
       },
       "outbox": {
         "sending": "方遣…",
@@ -14225,7 +14244,14 @@
         "deleteMessage": "刪去",
         "deleteMessageTitle": "刪去此言？",
         "deleteMessageHint": "刪後合群皆不見此言。",
-        "deleteMessageFailed": "刪言未果。"
+        "deleteMessageFailed": "刪言未果。",
+        "lockTopic": "封此話題",
+        "unlockTopic": "啟此話題",
+        "lockTopicFailed": "封啟話題未果。",
+        "chatModeSwitchedToTopic": "自此始行話題之制",
+        "chatModeSwitchedToStandard": "自此復歸常言",
+        "chatModeSwitchedToTopicBy": "{{name}} 啟話題之式 · 嗣後新言以話題陳列",
+        "chatModeSwitchedToStandardBy": "{{name}} 復歸常言"
       },
       "notice": {
         "memberJoined": "{{name}}入群議",
@@ -14359,7 +14385,10 @@
         "topicPostForbidden": "唯群長與管事可啟新題。",
         "threadShareForbidden": "既為話題之制，不可復貼回主堂。",
         "topicRootDeleted": "原題已刪，不可續言。",
-        "messageDeleteForbidden": "無權刪此一言。"
+        "messageDeleteForbidden": "無權刪此一言。",
+        "slowmodeLimited": "緩發之制已啟，須俟冷卻畢再發。",
+        "topicLocked": "此話題已封，不可復答。",
+        "topicLockForbidden": "唯群主與執事可封啟話題。"
       },
       "organizer": "主事",
       "plan": {
@@ -14853,7 +14882,17 @@
           "transferLeaveLabel": "將群主讓渡予",
           "transferLeaveConfirm": "讓渡並退出",
           "transferLeaveRowHint": "擇新群主一步讓渡並退出",
-          "hideQuiet": "僅自吾錄隱去"
+          "hideQuiet": "僅自吾錄隱去",
+          "slowmodeOff": "停用",
+          "slowmodeSeconds": "{{count}} 秒",
+          "slowmodeMinutes": "{{count}} 分",
+          "slowmodeHours": "{{count}} 時",
+          "messageSlowmode": "緩發間隔",
+          "messageSlowmodeHint": "限常員連發之最小間隔；群主、執事與同伴不在此限。",
+          "topicPostSlowmode": "啟新題間隔",
+          "topicPostSlowmodeHint": "限常員立新話題之最小間隔；群主、執事與同伴不在此限。",
+          "topicReplySlowmode": "題內答覆間隔",
+          "topicReplySlowmodeHint": "限常員話題內連答之最小間隔；群主、執事與同伴不在此限。"
         },
         "edit": {
           "bannerTitle": "改訂此言",
@@ -14915,7 +14954,9 @@
       "topicCard": {
         "replyTopic": "續議此題",
         "expand": "展閱",
-        "collapse": "收卷"
+        "collapse": "收卷",
+        "lockedBadge": "已封",
+        "viewTopic": "觀此話題"
       }
     },
     "joined": {
@@ -18358,7 +18399,9 @@
       "inputFailed": "輸入未成",
       "transcriptKept": "所識之文已存",
       "permissionRequired": "需授權",
-      "error": "聲入未成"
+      "error": "聲入未成",
+      "copiedToClipboard": "已錄於剪貼簿",
+      "clipboardUnconfirmed": "請手自錄之"
     },
     "hint": "再按快捷鍵以輸入",
     "placeholder": "洗耳恭聽…",
@@ -18369,7 +18412,9 @@
       "unconfirmed": "未能確知是否已自動輸入。君可錄其文，再手自輸入。",
       "permission": "須開輔助使用權柄，方能將聲文自動輸入此應用。授權後可再試。",
       "appNotAllowed": "{{app}} 未獲准控制此應用，未能自動輸入。可於「System & App Protection Override」為 {{app}} 添此應用，或複製文字後手動貼上。",
-      "failed": "未能自動輸入。君可錄其文，再手自輸入。"
+      "failed": "未能自動輸入。君可錄其文，再手自輸入。",
+      "copiedToClipboard": "請按 Ctrl+V 貼上於當前應用。",
+      "clipboardUnconfirmed": "未能確知系統剪貼簿是否已新。請點複製鈕手自錄而貼之。"
     },
     "permissionPrompts": {
       "microphone": {
@@ -18733,6 +18778,7 @@
       "sharedTurnBusy": "此信未發：行 Agent 之機尚理前信。請稍候再試。",
       "sharedTurnStopped": "此信未發：行 Agent 之機於發前止之。",
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
+      "acpExecutorStepInterrupted": "法器引擎內部執行狀態有異，本輪回覆中斷。於此差事重試或續行，Cindy 自當重建引擎程序。",
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
       "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
       "acpModelNotOffered": "上次啟動，法器引擎未備所選模型。",
@@ -18760,6 +18806,8 @@
       "gatewayQuotaExhausted": "Cindy AI 餘資不足，請儲值後續之",
       "viewBalance": "覽餘資",
       "pluginEngineSignIn": "前往登入",
+      "pluginLoginRequired": "{{pluginName}} 須登入。請於法器設定登入後再試。",
+      "openPluginSettings": "啟法器設定",
       "viewBalanceTitle": "開「耗用與計費」，覽餘資並儲值",
       "credentialSwitchBusy": "Codex 方行於他差事，暫不能依此差事所擇之模型來源而易（須重啟共用之 Codex 後臺程序）。俟其畢，點「再試」即可。",
       "accountBoundaryPending": "Cindy 方易名籍之態，暫不能始此差事。稍候片刻，點「再試」；若屢見之，請重啟 Cindy。",
@@ -21640,6 +21688,14 @@
       "infoGit": "僅清已合或已推且無改動之閒置副本，不動未歸檔或有本機改動之差事。",
       "infoMacOsNote": "macOS APFS 共享區塊下所占為上限之估。",
       "loadingTip": "方稽 worktree 所占…",
+      "notChecked": "未查",
+      "nextBatch": "次批",
+      "cleanBatch": "清此批",
+      "retryScanLater": "此批未查，稍後再試。",
+      "measurementProgress": "此批已計 {{measured}}/{{total}}",
+      "notCounted": "未計",
+      "notMeasured": "未計",
+      "lastMeasured": "前次計於 {{time}}",
       "diskLowSummary": "磁碟餘 {{free}}（{{percent}}%）",
       "shortDirty": "有 {{count}} 處未錄改易",
       "shortUnpushed": "有 {{count}} 錄未傳遠端",
@@ -21994,6 +22050,7 @@
       "boundPluginEngineSelectionLocationRecovery": "所選法器引擎之所在不可行此自運。宜於自運模型設定中擇可用電腦之引擎。",
       "boundPluginEngineTaskLocationRecovery": "所繫差事之法器引擎所在不可行此自運。宜移其引擎至可用之電腦，或另繫相容差事。",
       "boundPluginEngineModelRecovery": "自運所設模型與所繫差事之法器引擎不合。宜設自運循差事之模型。",
+      "sleepCatchUp": "休眠後補行（原定 {{time}}）",
       "queueWaitTimeoutRecovery": "排候逾時，提示詞未發。待所繫任務閒，按「{{action}}」補行。",
       "prHookStatusOnlyRecovery": "此輪僅核 PR 之態，未行前置檢查腳本。遇所選之變方行；欲每輪行之，請改觸發之條件為「有變」。",
       "automationHost": {
@@ -24317,6 +24374,7 @@
         },
         "blank": "空白團隊",
         "modified": "有改未存",
+        "adjustedForThisRun": "僅此番調整",
         "restore": "復所存團隊之舊",
         "removeConfirmTitle": "移常用團隊乎？",
         "removeConfirmBody": "「{{name}}」將移出常用團隊，已立之團隊與成員無礙。",
@@ -27664,6 +27722,7 @@
       "allowCredits": "額盡則以 credits 續之",
       "poolCreditsNote": "帳號組循組規使用 credits，此處不可另設",
       "useSource": "令此路用 {{name}}",
+      "sourceOffAlignmentHint": "閉則新事不用；舊事待調齊而換。源不可用，則仍自換。",
       "sourceOffHint": "閉之，則新差事不復用之；正用之差事不中輟，自下一言起自易他源。",
       "sourceOffHintNoAlternative": "今無他源可代之。閉之，則正用之差事姑仍用之，待他源可用乃自易之；新差事用君初擇之模型。",
       "try": {
@@ -27945,6 +28004,8 @@
     "useExistingFolder": "用既有目錄",
     "createNamedFolder": "新建 {{name}}",
     "checkLocationFailed": "未能查此處，請重試。",
+    "chooseImportParent": "擇上層目錄",
+    "thisImport": "此次匯入所擇",
     "automaticMain": "擬建於此。若已有同名目錄，則於名末依次綴 -2、-3 等。",
     "source_local": "本機資料夾",
     "sourceShort_local": "本機資料夾",

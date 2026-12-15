@@ -1695,6 +1695,20 @@ export class ClaudeCodeAgent extends BaseAgent {
       fingerprint: string;
     };
     let appliedHostMcpServers = new Map<string, AppliedClaudeMcpEntry>();
+    const closeSdkMcpConfig = (config: McpServerConfig | undefined): void => {
+      const sdkConfig = config as { type?: unknown; instance?: { close?: () => Promise<void> | void } } | undefined;
+      if (sdkConfig?.type !== 'sdk' || typeof sdkConfig.instance?.close !== 'function') return;
+      try {
+        void Promise.resolve(sdkConfig.instance.close()).catch(() => undefined);
+      } catch {
+      }
+    };
+    const closeAllAppliedHostMcpServers = (): void => {
+      for (const entry of appliedHostMcpServers.values()) {
+        closeSdkMcpConfig(entry.config);
+      }
+      appliedHostMcpServers.clear();
+    };
     const providerIdentityTokens = new WeakMap<McpProvider, number>();
     let nextProviderIdentityToken = 1;
     const providerIdentity = (provider: McpProvider): number => {
@@ -6669,6 +6683,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           clearPendingBashContinuations();
           terminalBackgroundTaskIds.clear();
           releaseFlagSettingsFile();
+          closeAllAppliedHostMcpServers();
         } catch (e) {
           log.warn('close threw', { error: String(e) });
         }
@@ -6702,6 +6717,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 runningBackgroundTasks.clear();
                 clearPendingBashContinuations();
                 terminalBackgroundTaskIds.clear();
+                closeAllAppliedHostMcpServers();
               } catch (e) {
                 log.warn('detach threw', { error: String(e) });
               }
@@ -6837,6 +6853,11 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         duplicateMcpChoices = nextDuplicateChoices;
         const previousHostNames = hostMcpServerNames;
+        const retainedConfigs = new Set<McpServerConfig>();
+        for (const entry of appliedNextEntries.values()) retainedConfigs.add(entry.config);
+        for (const entry of appliedHostMcpServers.values()) {
+          if (!retainedConfigs.has(entry.config)) closeSdkMcpConfig(entry.config);
+        }
         appliedHostMcpServers = appliedNextEntries;
         hostMcpServerNames = new Set(appliedNextEntries.keys());
         const retainedNonHostNames = [...registeredMcpServerNames].filter((name) => !previousHostNames.has(name));

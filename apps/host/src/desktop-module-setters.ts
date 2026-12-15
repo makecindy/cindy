@@ -2,6 +2,7 @@ export type DesktopModuleSetterStatus = 'bound' | 'pending' | 'not-applicable' |
 export interface DesktopModuleSetterEntry { status: DesktopModuleSetterStatus; where?: string; reason?: string }
 
 export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetterEntry>> = {
+  'apps/desktop/src/main/agent-binaries/codexCatalogVersion.ts#configureCodexCatalogBinary': { status: 'not-applicable', reason: 'The Host uses the bundled Codex package version and has no desktop binary selection.' },
   'apps/desktop/src/main/agent-island/current.ts#setAgentIslandService': { status: 'not-applicable', reason: 'Agent Island is a desktop window service. The Host reads activity from its own session tracker.' },
   'apps/desktop/src/main/agent-island/state.ts#setAgentIslandSessionBackgroundWork': { status: 'not-applicable', reason: 'Plugin-engine background work state on an AgentIslandState instance; plugin engines do not run on the headless Host.' },
   'apps/desktop/src/main/appSessionState.ts#setAppSessionCommitBoundaryHook': { status: 'bound', where: 'apps/host/src/agent/runtime-selection.ts' },
@@ -194,6 +195,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/scheduler-host/webhook/pluginEvents.ts#setPluginEventSink': { status: 'pending', reason: 'Plugin event triggers / scheduled runs (release table row 33, M3)' },
   'apps/desktop/src/main/scheduler-host/webhook/pluginEvents.ts#setPluginEventSubscriptions': { status: 'pending', reason: 'Plugin event triggers / scheduled runs (release table row 33, M3)' },
   'apps/desktop/src/main/scheduler-host/webhook/pluginEvents.ts#setPluginRuntimeProbe': { status: 'bound', where: 'apps/host/src/plugins/runtime.ts' },
+  'apps/desktop/src/main/session-import/sessionImportOwnership.ts#installImportRuntime': { status: 'not-applicable', reason: 'Desktop installs the process default. Host session imports use the request-scoped importExecution runtime.' },
   'apps/desktop/src/main/sidebarSettingsStoreCore.ts#configureSidebarSettingsPlatform': { status: 'not-applicable', reason: 'The Desktop adapter supplies legacy migration and window broadcasts. Host project tools use the owner-scoped store and publish changes through onProjectsChanged.' },
   'apps/desktop/src/main/sidebarSettingsStoreCore.ts#setLocalMainViewHidden': { status: 'internal', reason: 'Convenience wrapper around the shared owner-scoped main-view visibility setter.' },
   'apps/desktop/src/main/sidebarSettingsStoreCore.ts#setLocalProjectHidden': { status: 'internal', reason: 'Called by the shared project create and remove flows to update visibility in the owner-scoped store.' },

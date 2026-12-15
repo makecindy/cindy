@@ -5695,6 +5695,32 @@ describe('model context limit IPC', () => {
   const related = { providerId: 'openai', agent: 'claude-code' as const, modelId: 'chatgpt/gpt-6' };
   const stamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
 
+  it('validates the owner, custom model and declared capabilities before writing reasoning', async () => {
+    const harness = new IpcHarness();
+    const write = vi.fn(async () => {});
+    const provider = catalogView('custom', { codex: ['local'] });
+    provider.source = 'user';
+    const model = provider.models.codex![0]!;
+    model.userModelConfig = { id: 'local', name: 'Local' };
+    model.efforts = [];
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ({ dataOwnerId: 'owner-a', generation: 1 }),
+      listProviders: async () => [provider],
+      writeModelReasoningOverride: write,
+    }));
+    const target = { ...primary, providerId: 'custom', modelId: 'local' };
+    const set = (value: unknown, owner = stamp) => harness.invoke(MAKER_INVOKE.MODEL_REASONING_SET, target, value, owner);
+    await expect(set('low-high')).resolves.toEqual({ ok: true });
+    expect(write).toHaveBeenCalledWith([target], 'low-high', expect.any(Function));
+    await expect(set('low-high', { ...stamp, ownerGeneration: 0 })).rejects.toThrow();
+    await expect(set('untrusted')).rejects.toThrow();
+    model.supportsReasoning = false;
+    await expect(set('low-high')).rejects.toThrow();
+    provider.source = 'builtin';
+    await expect(set(null)).rejects.toThrow();
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
   it('writes explicit false for all aliases and rejects stale owners, missing models and invalid values', async () => {
     const harness = new IpcHarness();
     const write = vi.fn(async () => {});
@@ -7207,6 +7233,37 @@ describe('receiving-client remote provider disable', () => {
     })).rejects.toThrow(/INVALID_PARAMS/);
     expect(deps.listRemoteProviders).not.toHaveBeenCalled();
   });
+});
+
+it('exposes reasoning levels and reset through the model configuration tools', async () => {
+  const target = { providerId: 'local', agent: 'pi', modelId: 'chat' };
+  const provider = catalogView('local', { pi: ['chat'] });
+  provider.source = 'user';
+  const model = provider.models.pi![0]!;
+  model.userModelConfig = { id: 'chat', name: 'Chat' };
+  model.efforts = [];
+  configureModelSettingsActions(registerProviderHandlers(new IpcHarness(), makeDeps({
+    currentOwnerSession: () => ({ dataOwnerId: 'test-user', generation: 1 }),
+    listProviders: async () => [provider],
+    readModelImageInputOverride: () => null,
+    readModelContextLimit: () => ({ limit: null, isCustomized: false }),
+    writeModelContextLimit: () => {},
+    writeModelReasoningOverride: async (_, value) => {
+      model.reasoningOverride = value ?? undefined;
+      model.efforts = value === 'low-high' ? ['low', 'high'] : [];
+    },
+  })));
+  const server = createXdtHelperMcpServer({ modelSettings: { call: input => manageAppModels(input, async () => {}) } },
+    { agentKind: 'pi', workingDir: '/fixture', sessionId: 'test-task' });
+  try {
+    for (const value of ['low-high', null]) {
+      const result = await server.hostTools.call('set_model_configuration', { target, change: { setting: 'reasoning', value } });
+      expect(JSON.parse((result.content as { text: string }[])[0]!.text).ok).toBe(true);
+      const read = await server.hostTools.call('get_model_configuration', { target });
+      expect(JSON.parse((read.content as { text: string }[])[0]!.text).reasoning)
+        .toMatchObject({ value, efforts: value ? ['low', 'high'] : [] });
+    }
+  } finally { await server.close(); }
 });
 
 it('reads and clears a manual route context override through the model tools', async () => {

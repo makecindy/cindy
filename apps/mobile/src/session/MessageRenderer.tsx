@@ -817,6 +817,7 @@ export function MessageRenderer({
   focusedRequestKey,
   queueFooter,
   hasPendingInteraction = false,
+  onUserScrollBegin,
   scrollResetKey,
   isReadingPositionActive,
   onCompanionReadThrough,
@@ -857,6 +858,7 @@ export function MessageRenderer({
   emptyMessage?: string;
   queueFooter?: ReactNode;
   hasPendingInteraction?: boolean;
+  onUserScrollBegin?: () => void;
   scrollResetKey?: string;
   syncingWhileEmpty?: boolean;
   testID?: string;
@@ -2966,7 +2968,11 @@ export function MessageRenderer({
     runStickToLatestVerify();
   }, [reconcileDisclosureViewportShrink, runStickToLatestVerify, scheduleHistoryPrependUserHandoffSettle, scheduleQueuedLoadEarlierFlush]);
 
+  const onUserScrollBeginRef = useRef(onUserScrollBegin);
+  onUserScrollBeginRef.current = onUserScrollBegin;
+
   const handleScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    onUserScrollBeginRef.current?.();
     if (!historyPositioningRef.current) return;
     disclosureResizePendingRef.current.clear();
     disclosureFollowSuspendedRef.current = false;

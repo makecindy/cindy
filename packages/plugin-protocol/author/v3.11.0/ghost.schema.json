@@ -525,20 +525,6 @@
         }
       ]
     },
-    "imEntranceMetadata": {
-      "type": "object",
-      "required": [
-        "name"
-      ],
-      "properties": {
-        "name": {
-          "type": "string",
-          "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f]+$",
-          "maxLength": 80
-        }
-      },
-      "additionalProperties": false
-    },
     "githubRelease": {
       "description": "Optional GitHub.com owner/repository for local plugin updates.",
       "type": "string"
@@ -2386,6 +2372,9 @@
     "GhostHostUi": {
       "type": "object",
       "properties": {
+        "composerPet": {
+          "$ref": "#/definitions/GhostComposerPet"
+        },
         "views": {
           "type": "array",
           "items": {
@@ -2464,6 +2453,91 @@
         }
       },
       "additionalProperties": {}
+    },
+    "GhostComposerPet": {
+      "type": "object",
+      "required": [
+        "view",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "view": {
+          "type": "string"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 24,
+          "maximum": 96
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 24,
+          "maximum": 96
+        },
+        "overhang": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 24
+        },
+        "hitArea": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "x",
+              "y"
+            ],
+            "properties": {
+              "x": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 96
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 96
+              }
+            }
+          },
+          "minItems": 3,
+          "maxItems": 24
+        },
+        "menu": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "title"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                "not": {
+                  "enum": [
+                    "constructor",
+                    "prototype",
+                    "__proto__"
+                  ]
+                }
+              },
+              "title": {
+                "type": "string",
+                "pattern": "\\S",
+                "maxLength": 48,
+                "not": {
+                  "pattern": "[\r\n]"
+                }
+              }
+            }
+          },
+          "minItems": 1,
+          "maxItems": 8
+        }
+      }
     },
     "GhostHostUiView": {
       "type": "object",
@@ -3063,23 +3137,6 @@
         "required": [
           "node"
         ]
-      }
-    },
-    {
-      "if": {
-        "required": [
-          "imEntranceMetadata"
-        ]
-      },
-      "then": {
-        "required": [
-          "imEntrance"
-        ],
-        "properties": {
-          "imEntrance": {
-            "const": true
-          }
-        }
       }
     },
     {

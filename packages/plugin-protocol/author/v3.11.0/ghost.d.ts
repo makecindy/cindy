@@ -81,9 +81,6 @@ export type GhostManifest = {
   /** 本插件是一个 IM 入口，使用 IM 共用的项目与模型（需同时声明 agent.tasks 与 agent.targets）。
    * 只影响宿主展示：「IM 机器人」设置页列出它并显示「项目与模型」；不授予任何能力。 */
   imEntrance?: false | true;
-  imEntranceMetadata?: {
-    name: string;
-  };
   /** Optional GitHub.com owner/repository for local plugin updates. */
   githubRelease?: string;
   slots?: never;
@@ -655,6 +652,7 @@ export type GhostUiTool = {
 };
 
 export type GhostHostUi = {
+  composerPet?: GhostComposerPet;
   views?: Array<GhostHostUiView>;
   contributions?: Array<GhostHostUiContribution>;
   commands?: Array<GhostHostUiCommand>;
@@ -669,6 +667,21 @@ export type GhostHostUi = {
     }>;
   };
   [key: string]: unknown;
+};
+
+export type GhostComposerPet = {
+  view: string;
+  width: number;
+  height: number;
+  overhang?: number;
+  hitArea?: Array<{
+    x: number;
+    y: number;
+  }>;
+  menu?: Array<{
+    id: string;
+    title: string;
+  }>;
 };
 
 export type GhostHostUiView = {

@@ -1191,6 +1191,7 @@ export function createInputQueue(deps) {
       isTurnRunning: executor.isRunning,
       isTurnSettling: executor.isSettling,
       isLiveTurnRunning: coordinatorDeps.isLiveTurnRunning,
+      drainHistory: id => executor.drainHistory(id),
       drainHistories: () => executor.drainHistories(),
       isTurnRecovering: executor.isRecovering,
       isTurnContinuationPending: id => executor.isRecovering(id) || isAutoResumeHeld(id),
@@ -2335,7 +2336,7 @@ export function createInputQueue(deps) {
           assertControlBoundary(id, boundary);
           checkWriter?.();
           if (request) return changeDocumentLock(id, 'edit', clientId, locked, request.lifetime);
-          return project(coordinator.setEditLock(id, clientId, locked));
+          return project(coordinator.setEditLock(id, clientId, locked, opts));
         });
       },
       clearSession(id, clearedAt, request = undefined) {

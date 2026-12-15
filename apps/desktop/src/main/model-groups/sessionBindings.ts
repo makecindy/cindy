@@ -17,6 +17,7 @@ import {
   type ModelGroupSessionListBindingView,
 } from '../../shared/modelGroups.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
+import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { readModelGroupsConfigForSelected } from './store.js';
 import { modelGroupAlignmentTarget } from '../../shared/modelGroupNextTurn.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -529,6 +530,21 @@ export function targetMatchesPickedKey(pickedKey: string, target?: ModelGroupSes
     model: target.model,
     agentDeviceId: target.agentDeviceId || undefined,
   }) === modelGroupCandidateBaseKey(pickedKey);
+}
+
+export type ScheduledBaselineModelGroupState =
+  | { active: false }
+  | { active: true; selection: ModelGroupSelection | null };
+
+export function readScheduledBaselineModelGroupState(
+  scheduledModelBaseline: string | null | undefined,
+): ScheduledBaselineModelGroupState {
+  const baseline = parseScheduledModelBaseline(scheduledModelBaseline);
+  if (!baseline || baseline.pendingBotProfileVersion) return { active: false };
+  return {
+    active: true,
+    selection: baseline.modelGroupId ? { type: 'route', id: baseline.modelGroupId } : null,
+  };
 }
 
 export async function readActiveModelGroupBindingForDispatch(

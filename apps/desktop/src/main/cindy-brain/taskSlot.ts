@@ -98,7 +98,7 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
     get: ['taskId'],
     requestWriteAccess: ['taskId', 'mode'],
     startTeam: ['taskId', 'workerPermissionMode'],
-    getTeam: ['taskId'],
+    getTeam: ['taskId', 'includeArchived'],
     setTeamPlan: ['taskId', 'plan'],
     releaseWorker: ['taskId', 'workerId', 'completedAt'],
     send: ['taskId', 'requestKey', 'expectedRevision', 'text', 'context', 'attachments', 'contextAttachments', 'invocationId', 'relay', 'followUps', 'lane'],
@@ -116,6 +116,7 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
   if (Object.keys(value).some((key) => !['type', 'kind', 'mobilePageId', ...allowed[kind]].includes(key)))
     return false;
   if (kind === 'startTeam' && value.workerPermissionMode !== undefined && !isPluginTeamWorkerPermissionMode(value.workerPermissionMode)) return false;
+  if (kind === 'getTeam' && value.includeArchived !== undefined && typeof value.includeArchived !== 'boolean') return false;
   if (kind === 'requestWriteAccess' && value.mode !== undefined && value.mode !== 'acceptEdits' && !isPluginTeamWorkerPermissionMode(value.mode)) return false;
   const requires = (key: string) => text(value[key], 128);
   if (allowed[kind].includes('botId') && !isPluginImExternalId(value.botId)) return false;
@@ -293,6 +294,7 @@ export async function handlePluginTaskRequest(
         autoTitle: true,
         createPermissionMode: true,
         teamWorkerPermissions: true,
+        teamArchivedWorkers: true,
         fullAccessWriteRequest: true,
         runPreview: true,
         runProgress: true,
