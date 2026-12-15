@@ -97,5 +97,8 @@ export async function restoreMissingLongPaths(
     if (!recovery) await recordRecovery(head);
     await git(['checkout-index', '--index', '--stdin', '-z'], meta.path, paths.join('\0') + '\0');
   } else if (!recovery) return false;
-  return (await deleted()) === '' && await verify() === head;
+  const isComplete = async () => (await deleted()) === '' && await verify() === head;
+  if (!(await isComplete())) return false;
+  await git(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0']);
+  return isComplete();
 }

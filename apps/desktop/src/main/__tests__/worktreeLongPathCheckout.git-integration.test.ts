@@ -108,6 +108,51 @@ it('preserves a failed post-checkout hook after restart even when all long paths
   expect(await fs.readFile(path.join(tree, 'hook-ran'), 'utf8')).toBe('ran');
 });
 
+async function installPostCheckout(action: string) {
+  const hooks = path.join(root, 'custom hooks');
+  await fs.mkdir(hooks);
+  await git(root, 'config', 'core.hooksPath', hooks);
+  await fs.writeFile(path.join(hooks, 'post-checkout'), [
+    '#!/bin/sh',
+    'state=missing',
+    'deleted=$(git -c core.longpaths=true ls-files --deleted) || exit 1',
+    'test -z "$deleted" && state=restored',
+    'echo "$1 $2 $3 $state" >> hook-runs',
+    action,
+  ].join('\n') + '\n', { mode: 0o755 });
+}
+
+it('reruns post-checkout with head head 0 after restoring missing long paths', async () => {
+  await installPostCheckout('exit 0');
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  await Promise.all([ensureBackgroundCheckoutReady(id), ensureBackgroundCheckoutReady(id)]);
+  expect(await fs.readFile(path.join(tree, 'hook-runs'), 'utf8')).toBe(`${head} ${head} 0 restored\n`);
+  expect(registry.get(id)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(registry.get(id)).not.toHaveProperty('longPathRecovery');
+});
+
+it('keeps recovery pending when the rerun hook fails quietly and finishes later without writing files again', async () => {
+  await installPostCheckout('test -f hook-ready');
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  const commands = vi.spyOn(gitCommands, 'gitExec');
+  await expect(ensureBackgroundCheckoutReady(id)).rejects.toBeInstanceOf(gitCommands.GitExecError);
+  expect(registry.get(id)).toMatchObject({ backgroundCheckoutPending: true, longPathRecovery: { generation: 'first', head } });
+  await fs.writeFile(path.join(tree, 'hook-ready'), '');
+  await ensureBackgroundCheckoutReady(id);
+  expect(commands.mock.calls.filter(([args]) => args.includes('checkout-index'))).toHaveLength(1);
+  expect(await fs.readFile(path.join(tree, 'hook-runs'), 'utf8')).toBe(`${head} ${head} 0 restored\n`.repeat(2));
+  expect(registry.get(id)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(registry.get(id)).not.toHaveProperty('longPathRecovery');
+});
+
+it('keeps recovery pending if post-checkout changes a verified index flag', async () => {
+  await installPostCheckout('git update-index --skip-worktree -- short.txt');
+  await expect(ensureBackgroundCheckoutReady(id)).rejects.toThrow(/did not complete/);
+  expect(registry.get(id)?.backgroundCheckoutPending).toBe(true);
+  expect(registry.get(id)?.longPathRecovery?.generation).toBe('first');
+  expect((await git(tree, 'ls-files', '-v', '--', 'short.txt')).stdout.trim()).toBe('S short.txt');
+});
+
 it('keeps the lease and blocks another checkout when cleanup is unconfirmed', async () => {
   recordBackgroundCheckoutFailure(id, checkoutFailure('error: unable to create file ' + longFile + ': Filename too long'));
   const failure = new gitCommands.GitExecError({ args: ['checkout-index'], exitCode: null, stdout: '', stderr: '', cleanupUnconfirmed: true });
