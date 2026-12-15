@@ -211,7 +211,7 @@ function scheduleBaseSchema(schema: HostIpcSchema, result = false): HostIpcSchem
 }
 
 const SCHEDULE_LIFECYCLE_EXTENSION_CHANNELS = new Set([
-  'maker:schedule:create', 'maker:schedule:create:v2',
+  'maker:schedule:create', 'maker:schedule:create:v2', 'maker:schedule:create-from-template',
   'maker:schedule:get', 'maker:schedule:get:v2',
   'maker:schedule:list', 'maker:schedule:list:v2',
   'maker:schedule:pause', 'maker:schedule:resume',
