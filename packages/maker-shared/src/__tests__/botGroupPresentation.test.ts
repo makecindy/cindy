@@ -1481,11 +1481,11 @@ describe('topic mode pure rules and permissions', () => {
     expect(canLockBotGroupTopic({ supportsTopicLock: true, chatMode: 'standard', viewerRole: 'owner', threadRootId: null, messageAuthorKind: 'bot', locked: true })).toBe(true);
 
     const serverThread: BotGroupThreadSummary = {
-      rootId: 'r1', rootSequence: 1, rootCreatedAt: 10, rootAuthorName: 'Ada', rootPreview: 'Hello',
-      replyCount: 2, lastReplyAt: 20, lastReplySeq: 2, participantCount: 1, participants: [],
+      rootId: 'r1', rootCreatedAt: 10, rootAuthorName: 'Ada', rootAuthorBotId: null, rootText: 'Hello',
+      replyCount: 2, lastReplySeq: '2', lastReply: { authorName: 'Ada', text: 'Reply', createdAt: 20 },
       following: false, unread: { count: 0, mentioned: false },
     };
-    const merged = mergeBotGroupLiveThreadOverlay([serverThread], [{ ...serverThread, locked: true }]);
+    const merged = mergeBotGroupLiveThreadOverlay([serverThread], [{ ...serverThread, locked: true }], 'all', false);
     expect(merged[0]?.locked).toBe(true);
   });
 
