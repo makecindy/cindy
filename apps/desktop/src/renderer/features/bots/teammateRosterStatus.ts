@@ -8,9 +8,29 @@ import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import { readWorkingPhase } from '../../../shared/workingStatus';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
 import { liveCompanionActivity, type CompanionAvatarActivity } from './animated-avatar/companionAvatarState';
-import { withoutBotHiddenLanes } from './botGroupLane';
+import { isBotGroupLaneSession, withoutBotHiddenLanes } from './botGroupLane';
 import { canonicalBotSessionId, type BotProfile } from './botStore';
 import type { RemoteBot } from './remoteBotRoster';
+
+export function localBotActivitySessionIds(bots: readonly BotProfile[]): string[] {
+  const ids: string[] = [];
+  for (const bot of bots) {
+    const canonical = canonicalBotSessionId(bot);
+    if (canonical) ids.push(canonical);
+    for (const session of bot.sessions) ids.push(session.id);
+  }
+  return ids;
+}
+
+export function groupActivitySessionIds(groupId: string, bots: readonly BotProfile[]): string[] {
+  const ids: string[] = [];
+  for (const bot of bots) {
+    for (const session of bot.sessions) {
+      if (session.groupId === groupId || (!session.groupId && isBotGroupLaneSession(session))) ids.push(session.id);
+    }
+  }
+  return ids;
+}
 
 export function localCompanionAvatarActivity(
   bot: BotProfile,

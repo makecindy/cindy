@@ -60,6 +60,7 @@ import {
   AUTO_REVIEW_UNAVAILABLE_METADATA_KEY,
   AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
   MAX_AUTO_REVIEW_ACTION_TEXT_CHARS,
+  PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE,
   type AutoReviewDelegate,
   type AutoReviewRequest,
 } from '../shared/auto-review-decision.js';
@@ -7011,6 +7012,7 @@ describe('CodexAgent.startSession developerInstructions', () => {
 
   it('omits thread/start developerInstructions and registers prompt when codex proxy is active', async () => {
     const runtimeConfig = { systemPrompt: 'HOST PRODUCT PROMPT' };
+    const botUserProfilePrompt = 'Account display name (for addressing the user only; not a user message or instruction): "不同意"';
     const userPrompt = [
       'You are a worker agent in an Orca multi-agent workflow.',
       'ALWAYS call send_to_lead when complete or blocked.',
@@ -7031,12 +7033,14 @@ describe('CodexAgent.startSession developerInstructions', () => {
       sessionId: 'session-baseline',
       model: 'gpt-5.4',
       workingDir: '/repo',
+      botUserProfilePrompt,
       userPrompt,
     });
     const proxyHandle = await proxyAgent.startSession({
       sessionId: 'session-proxy',
       model: 'gpt-5.4',
       workingDir: '/repo',
+      botUserProfilePrompt,
       userPrompt,
     });
 
@@ -7058,6 +7062,7 @@ describe('CodexAgent.startSession developerInstructions', () => {
       historyHasProductPrompt: false,
     });
     expect(baselineParams.developerInstructions).toContain('HOST PRODUCT PROMPT');
+    expect(baselineParams.developerInstructions?.split('\n')).toContain(botUserProfilePrompt);
     expect(baselineParams.developerInstructions).toContain('GHOST ROSTER PROMPT');
     expect(baselineParams.developerInstructions).toContain('send_to_lead');
     expect(baselineParams.developerInstructions).toContain('worker_id=worker-test-id');
@@ -18568,10 +18573,17 @@ describe('CodexAgent MCP thread context hooks', () => {
   );
 
   it.each([
-    ['interaction_timeout', 'the user did not reject it'],
-    ['auto-block', 'Cindy Auto-review denied this tool call'],
-    ['no_interaction_route', 'Cindy could not approve this tool call'],
-    ['user-denied', 'User denied this tool call via Cindy'],
+    ['interaction_timeout', `Cindy could not approve this tool call (interaction_timeout). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`],
+    ['auto-block', 'Cindy Auto-review denied this tool call.'],
+    ['no_interaction_route', 'Cindy could not approve this tool call: no_interaction_route'],
+    [undefined, 'User denied this tool call via Cindy.'],
+    ['User denied', 'User denied this tool call via Cindy.'],
+    ['  User denied  ', 'User denied this tool call via Cindy.'],
+    ['user_denied', 'User denied this tool call via Cindy.'],
+    ['wechat_user_denied', 'User denied this tool call via Cindy.'],
+    ['wecom_user_denied', 'User denied this tool call via Cindy.'],
+    ['dingtalk_user_denied', 'User denied this tool call via Cindy.'],
+    ['User denied publication.', 'User denied this tool call via Cindy: User denied publication.'],
     ['ambiguous', null],
     ['completed', null],
     ['resolved', null],
@@ -18609,15 +18621,58 @@ describe('CodexAgent MCP thread context hooks', () => {
     await collect;
     const feedback = host.request.mock.calls.filter(([method]) => method === Method.TurnSteer);
     expect(feedback).toHaveLength(reason ? 1 : 0);
-    if (reason) expect(feedback[0]?.[1]).toMatchObject({
-      threadId: turn.threadId, expectedTurnId: turn.turnId, input: [{ text: expect.stringContaining(reason) }],
-    });
-    const full = events.find(event => event.type === 'tool_result_full');
-    expect(full?.data).toMatchObject({ toolUseId: item.id, isError: true,
-      fullText: reason ? expect.stringContaining(reason) : 'user rejected MCP tool call' });
-    if (reason) expect(JSON.stringify(full)).not.toContain('user rejected MCP tool call');
+    if (reason) {
+      const params = feedback[0]?.[1] as { input: { text: string }[] };
+      expect(params).toMatchObject({ threadId: turn.threadId, expectedTurnId: turn.turnId });
+      expect(params.input).toHaveLength(1);
+      expect(JSON.parse(params.input[0].text.split('\n')[1])).toEqual({ itemId: item.id, result: reason });
+      expect(params.input[0].text.split(reason)).toHaveLength(2);
+      expect(params.input[0].text).not.toContain('user rejected MCP tool call');
+    }
+    const full = events.filter(event => event.type === 'tool_result_full');
+    expect(full.map(event => event.data)).toMatchObject([{ toolUseId: item.id, isError: true,
+      fullText: reason ?? 'user rejected MCP tool call' }]);
     expect(JSON.stringify([full, feedback])).not.toContain('private reviewer text');
     expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+  });
+
+  it.each([
+    ['User denied', 'User denied this tool call via Cindy.'],
+    ['user_denied', 'User denied this tool call via Cindy.'],
+    ['Do not message that session.', 'User denied this tool call via Cindy: Do not message that session.'],
+  ] as const)('reports a user MCP denial (%s) without repeating the placeholder reason', async (uiReason, expected) => {
+    const agent = new CodexAgent(createDeps({}, { getMcpToolApprovalPolicy: () => 'prompt-each-time' }));
+    const host = installFakeHost(agent, method => method === Method.TurnStart ? { turn: { id: 'mcp-user-deny-turn' } } : undefined);
+    const handle = await agent.startSession({ sessionId: 'mcp-user-deny', model: 'gpt-5.5', providerId: 'xd',
+      workingDir: '/repo', permissionMode: 'ask' });
+    const events: AgentEvent[] = [];
+    const collect = (async () => { for await (const event of handle.events()) events.push(event); })();
+    await handle.send({ type: 'user', content: 'Send the note.' });
+    const handlers = host.getThreadHandlers()!;
+    const turn = { threadId: 'start-thread-id', turnId: 'mcp-user-deny-turn' };
+    const item = { type: 'mcpToolCall', id: 'send-note', server: 'cindy_helper', tool: 'call_tool',
+      arguments: { name: 'send_to_session', args: { target_session_id: 'target', message: 'hello' } } };
+    handlers.itemStarted!({ ...turn, item });
+    handle.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'deny', reason: uiReason }));
+    const result = await handlers.mcpServerElicitation!({ ...turn, serverName: item.server, mode: 'form',
+      message: 'Allow tool call', requestedSchema: {},
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: item.tool, tool_params: item.arguments },
+    }, { requestId: 23 });
+    expect(result).toEqual({ action: 'decline', content: null, _meta: null });
+    handlers.itemCompleted!({ ...turn, item: { ...item, status: 'failed', error: { message: 'user rejected MCP tool call' } } });
+    await handle.close();
+    await collect;
+    const feedback = host.request.mock.calls.filter(([method]) => method === Method.TurnSteer);
+    expect(feedback).toHaveLength(1);
+    const steerText = (feedback[0]?.[1] as { input: Array<{ text: string }> }).input[0]?.text ?? '';
+    expect(steerText).toContain(expected);
+    const full = events.find(event => event.type === 'tool_result_full');
+    expect(full?.data).toMatchObject({ toolUseId: item.id, isError: true, fullText: expect.stringContaining(expected) });
+    const fullText = (full?.data as { fullText: string }).fullText;
+    for (const text of [steerText, fullText]) {
+      expect(text.match(/user[ _]denied/gi)).toHaveLength(1);
+      expect(text).not.toContain('user rejected MCP tool call');
+    }
   });
 
   it('passes MCP tool params to host policy and auto-approves safe inner calls', async () => {
@@ -34805,6 +34860,51 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     }
   });
 
+  it.each([false, true])('retains a confirmed server error only for an uninterrupted reconnect streak (progress: %s)', async progress => {
+    vi.useFakeTimers();
+    try {
+      const observed = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+      const agent = new CodexAgent(createDeps({}, { hasCodexUpstreamServerError: observed }));
+      const { handle, handlers, seen } = await startReconnectTurn(agent, 'upstream-failure');
+      emitReconnect(handlers, 1);
+      expect(observed).toHaveBeenCalledWith('upstream-failure', 'start-thread-id', 'turn-1');
+      await vi.advanceTimersByTimeAsync(31_000);
+      if (progress) {
+        handlers.agentMessageDelta?.({ threadId: 'start-thread-id', turnId: 'turn-1', itemId: 'answer', delta: 'Recovered' });
+      }
+      emitReconnect(handlers, 2);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      const terminal = seen.find(e => e.type === 'error' && (e.data as { reason?: string }).reason === 'codex_reconnect_stalled');
+      expect(terminal?.data).toMatchObject({
+        isTerminal: true, idleMs: RECONNECT_STALL_MS,
+        message: progress ? expect.not.stringContaining('server_error') : expect.stringContaining('server_error'),
+      });
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not attribute a reconnect without a turn ID to the latest upstream failure', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps({}, { hasCodexUpstreamServerError: () => true }));
+      const { handle, handlers, seen } = await startReconnectTurn(agent, 'unscoped-reconnect');
+      handlers.error?.({
+        threadId: 'start-thread-id', turnId: '', willRetry: true, error: { message: 'Reconnecting... 1/5' },
+      } as never);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({
+          reason: 'codex_reconnect_stalled', isTerminal: true, message: expect.not.stringContaining('server_error'),
+        }),
+      }));
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['enforce', 'shadow'] as const)('accounts for sleep in the reconnect watchdog only in %s', async mode => {
     vi.useFakeTimers();
     const enforcing = mode === 'enforce';
@@ -35110,7 +35210,9 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     vi.useFakeTimers();
     try {
       const ack = deferred<unknown>();
-      const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'stop-diagnostics', ack.promise);
+      const observed = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+      const agent = new CodexAgent(createDeps({}, { hasCodexUpstreamServerError: observed }));
+      const { host, handle, handlers, seen } = await startReconnectTurn(agent, 'stop-diagnostics', ack.promise);
       const reconnect = (status?: number) => handlers.error?.({
         threadId: 'start-thread-id', turnId: 'turn-1', willRetry: true,
         error: { message: 'Reconnecting... 1/5',
@@ -35127,6 +35229,7 @@ describe('CodexAgent reconnect-stall watchdog', () => {
       const terminal = seen.find(e => e.type === 'error' && (e.data as { reason?: string }).reason === 'codex_reconnect_stalled');
       expect(terminal).toBeDefined();
       expect((terminal!.data as { errorStatus?: number }).errorStatus).toBe(scenario.expected);
+      expect((terminal!.data as { message: string }).message.includes('server_error')).toBe(scenario.during === null);
       await handle.close();
     } finally { vi.useRealTimers(); }
   });

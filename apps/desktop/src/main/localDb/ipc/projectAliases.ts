@@ -1,5 +1,5 @@
 import { rendererProjectRequest } from '../../projectConfirmation.desktop.js';
-import { inspectProjectFolder, projectCreationRoot } from '../../projectCreation.js';
+import { inspectProjectFolder, projectCreationRootDetails } from '../../projectCreation.js';
 import { readProjectDirectories } from '../../projectDirectoryStore.js';
 import { resolveAutomaticProjectIcon } from '../../projectAutomaticIcon.desktop.js';
 import type { ProjectIconCache } from '../../projectIconCache.js';
@@ -82,7 +82,7 @@ export async function readHostProjectAliasesSnapshot(previewName?: unknown): Pro
   if (!isDataOwnerBroadcastScopeCurrent(scope)) {
     throwIpcError('PRECONDITION_FAILED', 'active account changed during project alias read');
   }
-  const creationRoot = await projectCreationRoot();
+  const { path: creationRoot, source: creationRootSource } = await projectCreationRootDetails();
   const folderAvailability = previewName === undefined ? undefined : await inspectProjectFolder(previewName, creationRoot);
   if (!isDataOwnerBroadcastScopeCurrent(scope)) throwIpcError('PRECONDITION_FAILED', 'Project account changed');
   const mutedProjects = readMutedProjects();
@@ -94,6 +94,7 @@ export async function readHostProjectAliasesSnapshot(previewName?: unknown): Pro
     settingsSupported: true,
     settingsVersion: HOST_PROJECT_SETTINGS_VERSION,
     creationRoot,
+    creationRootSource,
     ...(folderAvailability && { folderAvailability }),
     directories: readProjectDirectories(),
     ...(mutedProjects.length > 0 ? { mutedProjects } : {}),

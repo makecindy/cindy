@@ -54,6 +54,10 @@ import {
 } from './topics.js';
 import { REMOTE_DESKTOP_INVOKE_MS } from './remoteDesktopIce.js';
 import {
+  AI_VIRTUAL_DISPLAY_CHANNEL,
+  AI_VIRTUAL_DISPLAY_TIMEOUT_MS,
+} from './aiVirtualDisplay.js';
+import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_CHANNELS,
 } from './remoteResources.js';
@@ -430,6 +434,7 @@ export const REMOTE_INVOKE_ALLOWLIST: ReadonlySet<string> = new Set([
   'maker:shared-task',
   'device-link:plugin-oauth:v3',
   'device-link:remote-desktop:v1',
+  AI_VIRTUAL_DISPLAY_CHANNEL,
   ...CORE_INVOKE_CHANNELS,
   ...EXTENDED_INVOKE_CHANNELS,
 ]);
@@ -504,6 +509,7 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   [FILE_PEER_CHANNEL]: 30_000,
   [COMPOSER_DRAFT_MUTATE_CHANNEL]: COMPOSER_DRAFT_MUTATE_TIMEOUT_MS,
   "device-link:remote-desktop:v1": REMOTE_DESKTOP_INVOKE_MS,
+  [AI_VIRTUAL_DISPLAY_CHANNEL]: AI_VIRTUAL_DISPLAY_TIMEOUT_MS,
   'desktop-cmd:run': 40_000,
   'worktree:create': 300_000,
   'worktree:restore-for-session': 300_000,

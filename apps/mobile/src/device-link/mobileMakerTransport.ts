@@ -726,6 +726,9 @@ export interface MobileMakerTransport {
     intent: "explicit" | "passive",
     expectedCompletionToken?: string,
   ): Promise<void>;
+  markSessionUnread(
+    sessionId: string,
+  ): Promise<{ marked: boolean; completionToken?: string }>;
   goal: {
     set(input: {
       sessionId: string;
@@ -1594,6 +1597,8 @@ export function createMobileMakerTransport({
         "notification:clear-session-attention",
         expectedCompletionToken ? [sessionId, intent, expectedCompletionToken] : [sessionId, intent],
       ),
+    markSessionUnread: (sessionId) =>
+      call("notification:mark-session-unread", [sessionId]),
     goal: {
       set: (input) => call("maker:goal:set", [input]),
       clear: (sessionId) => call("maker:goal:clear", [sessionId]),

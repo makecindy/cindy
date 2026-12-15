@@ -8,7 +8,6 @@ import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../../../remote-daemon/src
 import {
   assertDaemonRootOutsideAppInstall,
   isPathInsideDirectory,
-  isSafeVersionString,
   resolveRemoteDaemonRoot,
 } from '../../../../remote-daemon/src/paths.js';
 import {
@@ -44,6 +43,8 @@ import {
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
+import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
+import { developmentReleaseCandidates } from './developmentRelease.js';
 import {
   consumeViewerUpgradeResumeHint,
   saveViewerUpgradeResumeHint,
@@ -189,23 +190,13 @@ export async function resolveBundledRemoteDaemonRelease(options: {
     ).catch(() => null);
   }
 
-  const candidates: string[] = [];
-  if (options.devDir) {
-    candidates.push(options.devDir);
-  } else {
-    const devReleaseBase = path.resolve(app.getAppPath(), '../remote-daemon/dist/release');
-    try {
-      const entries = await fs.readdir(devReleaseBase, { withFileTypes: true });
-      const versions = entries
-        .filter((e) => e.isDirectory() && isSafeVersionString(e.name))
-        .map((e) => e.name)
-        .sort((a, b) => compareSemver(b, a));
-      for (const ver of versions) {
-        candidates.push(path.join(devReleaseBase, ver));
-      }
-    } catch {
-    }
-  }
+  const candidates = options.devDir
+    ? [options.devDir]
+    : await developmentReleaseCandidates(
+        path.resolve(app.getAppPath(), '../remote-daemon/dist/release'),
+        target,
+        CURRENT_CINDY_REGION,
+      );
 
   for (const dir of candidates) {
     const manifest = path.join(path.dirname(dir), path.basename(dir) + '.manifest.json');

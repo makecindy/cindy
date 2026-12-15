@@ -447,6 +447,7 @@ async function createAccountSwitchDaemonHarness(
     interactionBroker: { dispose: () => {} },
     pluginGateway: null,
     authRefreshFlight: null,
+    deletionFlight: undefined,
     invalidation: null,
     disposeOwnerRuntime: async () => {
       deviceLink = null;
