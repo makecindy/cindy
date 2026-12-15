@@ -1734,8 +1734,16 @@ function CreateWorkerPopoverForm({
         confirmText: t('orca.createWorker.removePresetConfirm.confirm'),
         cancelText: t('orca.createWorker.removePresetConfirm.cancel'),
       });
-      if (!confirmed) return false;
+      if (!confirmed || !isDataOwnerGenerationCurrent(owner)) return false;
       if (leadDeviceId) {
+        const mutation: OrcaWorkerRolesMutation = { kind: 'forget', role };
+        try {
+          const result = await window.electronAPI.deviceLink.invoke(leadDeviceId, ORCA_WORKER_ROLES_APPLY, [mutation]) as { ok?: boolean } | null;
+          if (result?.ok !== true || !isDataOwnerGenerationCurrent(owner)) return false;
+        } catch {
+          setRemoteRolesRequest((value) => value + 1);
+          return false;
+        }
         setRemoteRoles((current) =>
           current?.deviceId === leadDeviceId && current.prefs
             ? {
@@ -1748,18 +1756,14 @@ function CreateWorkerPopoverForm({
               }
             : current,
         );
-        const mutation: OrcaWorkerRolesMutation = { kind: 'forget', role };
-        void Promise.resolve()
-          .then(() => window.electronAPI.deviceLink.invoke(leadDeviceId, ORCA_WORKER_ROLES_APPLY, [mutation]))
-          .catch(() => setRemoteRolesRequest((value) => value + 1));
         return true;
       }
-      const ownerId = getDataOwnerGeneration().dataOwnerId;
-      writeWorkerCreationPrefs(forgetWorkerRole(readWorkerCreationPrefs(), ownerId, role));
+      const ownerId = owner.dataOwnerId;
+      if (!writeWorkerCreationPrefs(forgetWorkerRole(readWorkerCreationPrefs(), ownerId, role))) return false;
       setPrefs((current) => forgetWorkerRole(current, ownerId, role));
       return true;
     },
-    [builtinRoleName, confirmDialog, leadDeviceId, t],
+    [builtinRoleName, confirmDialog, leadDeviceId, owner, t],
   );
   const selectedAgentDeviceId = activePluginEngine
     ? (activePluginEngine.engine.deviceId ?? null)

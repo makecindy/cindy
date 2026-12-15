@@ -264,7 +264,7 @@ export function WorkerTeamView({
     }
     return {
       member,
-      name: progress?.memberDisplay?.get(member.id)?.name ?? names[index],
+      name: missingRole ? '' : progress?.memberDisplay?.get(member.id)?.name ?? names[index],
       model: progress?.memberDisplay?.get(member.id)?.model ?? modelLabel(values, member.id),
       permission: memberPermission?.(member.id),
       projectName: projectName?.(member.id),
@@ -493,8 +493,20 @@ export function WorkerTeamView({
   }, [selectedId, updateMember]);
 
   const forgetRole = removeRole && (async (role: string) => {
-    if (await removeRole(role)) onDraftChange((current) => ({
-      ...current, customRoles: current.customRoles.filter((item) => item !== role),
+    if (!await removeRole(role)) return;
+    onDraftChange((current) => ({
+      ...current,
+      customRoles: current.customRoles.filter((item) => item !== role),
+      members: current.members.map((member) => {
+        const { values } = member;
+        if (values.selectedRole === role) {
+          return { ...member, values: { ...values, selectedRole: null, customRole: '' } };
+        }
+        if (resolveCustomWorkerRole(values.customRole, builtinRoleName) === role) {
+          return { ...member, values: { ...values, customRole: '' } };
+        }
+        return member;
+      }),
     }));
   });
 
