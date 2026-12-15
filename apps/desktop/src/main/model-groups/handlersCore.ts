@@ -60,7 +60,7 @@ export interface ModelGroupHandlersPorts {
   isProfileHeld?(): boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
-  readTaskAccount(sessionId: string, providerId: string): string | undefined;
+  readTaskAccount(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
@@ -82,6 +82,42 @@ function sessionIdOf(value: Record<string, unknown>): string {
     throwIpcError('INVALID_PARAMS', 'sessionId is required');
   }
   return sessionId;
+}
+
+function normalizeTargetAgentKind(kind: string | null | undefined): 'cc' | 'codex' | 'pi' | 'acp' | null {
+  if (kind === 'cc' || kind === 'claude-code') return 'cc';
+  if (kind === 'codex' || kind === 'pi' || kind === 'acp') return kind;
+  return null;
+}
+
+function resolveBoundLocalAccountId(
+  sessionId: string,
+  route: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; agentDeviceId?: string; accountId?: string },
+  current: ModelGroupSessionTarget | null,
+  readTaskAccount: ModelGroupHandlersPorts['readTaskAccount'],
+): string | undefined {
+  if (route.agentDeviceId || !route.accountId) return route.accountId;
+  if (!current || current.status === 'deleted' || current.remoteHostId || current.agentDeviceId) {
+    return route.accountId;
+  }
+  if (normalizeTargetAgentKind(current.agentKind) !== route.agentKind || current.providerId !== route.providerId) {
+    return route.accountId;
+  }
+  const nativeSessionId = current.sdkSessionId || null;
+  if (!nativeSessionId) {
+    return route.accountId;
+  }
+  const liveAccountId = readTaskAccount(sessionId, route.providerId, nativeSessionId);
+  if (liveAccountId && liveAccountId !== route.accountId) {
+    log.warn('reconciled model group session binding to active native account', {
+      sessionId,
+      providerId: route.providerId,
+      requestedAccountId: route.accountId,
+      liveAccountId,
+    });
+    return liveAccountId;
+  }
+  return route.accountId;
 }
 
 function parseModelGroupsUpdate(raw: unknown) {
@@ -144,7 +180,12 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
     if (typeof request.routeId !== 'string' || !request.routeId || request.routeId.length > MODEL_GROUP_LIMITS.id) {
       throwIpcError('INVALID_PARAMS', 'routeId is required');
     }
-    return { routeId: request.routeId, planId: request.planId };
+    return { routeId: request.routeId, planId: request.planId, activityWindow: request.activityWindow };
+  }
+
+  function alignmentActivityWindow(value: unknown) {
+    if (value === undefined || value === '1' || value === '3' || value === '7') return value;
+    throwIpcError('INVALID_PARAMS', 'activityWindow must be 1, 3 or 7 days');
   }
 
   function alignmentPlanId(value: unknown): string {
@@ -304,7 +345,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         || agentDeviceId === null || accountId === null) {
         throwIpcError('INVALID_PARAMS', 'model group selection and route are required');
       }
-      const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId });
       return withSelectionLock(sessionId, async (assertCurrent) => {
         assertCurrent();
         const bindOptions = typeof value.taskEffort === 'boolean'
@@ -316,10 +356,15 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
             }
           : undefined;
         const confirm = value.confirmBinding === true;
-        const current = confirm || (agentKind === 'acp' && ports.cancelDeferredRouteChoice)
+        const unconfirmedLocalAccount = !confirm && !agentDeviceId && !!accountId;
+        const current = confirm || unconfirmedLocalAccount || (agentKind === 'acp' && ports.cancelDeferredRouteChoice)
           ? await ports.readSessionTarget(sessionId) : null;
         assertCurrent();
         if (confirm && (!current || current.status === 'deleted')) return;
+        const boundAccountId = unconfirmedLocalAccount
+          ? resolveBoundLocalAccountId(sessionId, { agentKind, providerId, agentDeviceId, accountId }, current, ports.readTaskAccount)
+          : accountId;
+        const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId: boundAccountId });
         const cancelDeferred = current?.status === 'active' && current.model === model &&
           isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId }) && ports.cancelDeferredRouteChoice;
         const record = confirm || cancelDeferred ? await ports.readSessionModelChoice?.(sessionId) : null;
@@ -381,7 +426,11 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         }
         ports.markPendingModelGroupPick?.(sessionId, pickedKey);
         if (!agentDeviceId && !verifyAccount && ports.pinLocalSource) {
-          await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
+          await ports.pinLocalSource(sessionId, {
+            providerId,
+            ...(boundAccountId ? { accountId: boundAccountId } : {}),
+            ...(unconfirmedLocalAccount && !current ? { replace: true } : {}),
+          });
         }
         if (!confirm) return;
         assertCurrent();
@@ -421,20 +470,20 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         deferredFastMode: saved?.choice.kind === 'route' ? saved.choice.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current,
-        readTaskAccount: (providerId) => ports.readTaskAccount(sessionId, providerId),
+        readTaskAccount: (providerId) => ports.readTaskAccount(sessionId, providerId, current?.sdkSessionId),
         pending,
         includeAlignment: !ports.isDeviceLink(),
       });
     },
 
     alignmentPlan(raw: unknown, assertLocal?: () => void) {
-      const { routeId } = alignmentRequest(raw, assertLocal);
-      return alignment().plan(routeId);
+      const { routeId, activityWindow } = alignmentRequest(raw, assertLocal);
+      return alignment().plan(routeId, alignmentActivityWindow(activityWindow));
     },
 
     alignmentApply(raw: unknown, assertLocal?: () => void) {
-      const { routeId, planId } = alignmentRequest(raw, assertLocal);
-      return alignment().apply(routeId, alignmentPlanId(planId));
+      const { routeId, planId, activityWindow } = alignmentRequest(raw, assertLocal);
+      return alignment().apply(routeId, alignmentPlanId(planId), alignmentActivityWindow(activityWindow));
     },
 
     alignmentUndo(raw: unknown, assertLocal?: () => void) {

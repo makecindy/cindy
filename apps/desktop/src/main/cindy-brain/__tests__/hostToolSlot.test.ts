@@ -23,7 +23,7 @@ import { createChatServerAgentTools } from '../../maker-ipc/chatServerAgentTools
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
-import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { createGhostProductionCallbacks, hostCardDelivery } from './ghostProductionCallbacksFixture.js';
 import { findGhostTargetForInstanceIdIn } from '../ghostAvailability.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import type { HostToolCaller, HostToolRuntime, SchedulerMcpDeps, SshHostSnapshotLike } from '@cindy/mcps';
@@ -719,6 +719,7 @@ describe('plugin Host tool entry', () => {
       options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
       dispatcher: { onRuntimeState: noop },
       isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
+      cardDelivery: hostCardDelivery(),
     }).runtime;
     const ghost = fixture().ghost;
     try {

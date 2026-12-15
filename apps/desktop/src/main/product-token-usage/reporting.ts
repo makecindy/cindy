@@ -1,4 +1,5 @@
-import { app } from 'electron';
+import { createReportingTasks, sendReportingBatch, type ProductReporter } from './reporterHandoverCore.js';
+import { app, net } from 'electron';
 import { enrollTokenReporting, reportingWindowId, type TokenEnrollment } from './enrollmentCore.js';
 import { clearTokenGrants, deleteTokenReportingWindow, TOKEN_GRANTS_FILE } from './revocationCore.js';
 import { createHash } from 'node:crypto';
@@ -11,7 +12,8 @@ import {
   getBaseOfficialCatalog,
   getMagpieDiscoveredProviderIds,
 } from '../maker-host/active-catalog.js';
-import { serverApiFetch } from '../serverApiClient.desktop.js';
+import * as auth from '../authManager.js';
+import { getResolvedMainLocale } from '../i18n.desktop.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { createLogger } from '../logger.js';
 import { MODEL_FAMILY_RE, normalizeHarness } from './dimensions.js';
@@ -34,7 +36,7 @@ interface AccountGrant extends Grant {
   choices: Record<string, string[]>;
 }
 type Participation = Grant & { account?: AccountGrant };
-const load = (): Record<string, Participation> => JSON.parse(readAtomicFileSync(file()) ?? '{}');
+const load = (repair = true): Record<string, Participation> => JSON.parse(readAtomicFileSync(file(), { repair }) ?? '{}');
 function identity() {
   const user = getCurrentUserId();
   return user && !isLocalMode()
@@ -42,6 +44,14 @@ function identity() {
         .update(JSON.stringify([getActiveAuthRealm(), user]))
         .digest('hex')
     : null;
+}
+let tasks = createReportingTasks();
+let cleanupRequired: { account: string | null } | undefined;
+function requireRevocation() {
+  const account = identity();
+  if (cleanupRequired && cleanupRequired.account !== account) throw new Error('Previous revocation is unresolved');
+  cleanupRequired = { account };
+  return cleanupRequired;
 }
 let revision = 0;
 let active: AbortController | undefined;
@@ -53,12 +63,17 @@ export function interruptTokenReporting() {
   active?.abort();
 }
 export function revokeAllTokenReporting() {
+  if (tasks.closed()) throw new Error('Statistics writer retired');
   interruptTokenReporting();
-  clearTokenGrants(file());
+  const pending = requireRevocation();
   const snapshot = getCurrentDbClientSnapshot();
-  if (snapshot)
-    void deleteTokenReportingWindow(snapshot.client)
-      .catch(() => log.warn('Local first-day window cleanup deferred'));
+  if (snapshot && snapshot.userId !== getCurrentUserId()) throw new Error('Statistics account changed');
+  clearTokenGrants(file());
+  if (!snapshot) { cleanupRequired = undefined; return; }
+  void tasks.run(() => deleteTokenReportingWindow(snapshot.client, () => {
+    if (snapshot !== getCurrentDbClientSnapshot() || identity() !== pending.account) throw new Error('Statistics account changed');
+  })).then(() => { if (pending === cleanupRequired) cleanupRequired = undefined; },
+    () => log.warn('Local first-day window cleanup deferred'));
 }
 let enrollment:
   | {
@@ -71,7 +86,7 @@ let enrollment:
 async function ensureBaseline() {
   const owner = identity();
   const snapshot = getCurrentDbClientSnapshot();
-  if (!owner || !isAnalyticsAllowed() || !snapshot || snapshot.userId !== getCurrentUserId())
+  if (cleanupRequired || !owner || !isAnalyticsAllowed() || !snapshot || snapshot.userId !== getCurrentUserId())
     return;
   if (load()[owner]?.account?.startsAt) return;
   if (
@@ -87,7 +102,7 @@ async function ensureBaseline() {
   };
   const promise = enrollTokenReporting(snapshot.client, check).then(value => {
     check();
-    storeEnrollment(owner, value);
+    storeEnrollment(owner, value, check);
   });
   enrollment = { owner, revision: version, snapshot, promise };
   try {
@@ -97,15 +112,15 @@ async function ensureBaseline() {
   }
 }
 
-function storeEnrollment(owner: string, value: TokenEnrollment) {
-  const grants = load();
+function storeEnrollment(owner: string, value: TokenEnrollment, beforeWrite?: () => void) {
+  const grants = load(false);
   grants[owner] ??= value.legacy;
   grants[owner].account = value.account;
-  atomicWriteFileSync(file(), JSON.stringify(grants));
+  atomicWriteFileSync(file(), JSON.stringify(grants), { beforeWrite });
 }
 
 export function prepareTokenReporting() {
-  void ensureBaseline().catch(() => log.warn('Model usage baseline deferred'));
+  if (!tasks.closed()) void tasks.run(ensureBaseline).catch(() => log.warn('Model usage baseline deferred'));
 }
 
 function encodeChoiceEntry(model: string, harness: string, modelFamily?: ModelFamily) {
@@ -146,6 +161,7 @@ export function captureModelChoice(
   rawProviderId?: string | null,
   group?: string,
 ) {
+  if (tasks.closed() || cleanupRequired) return;
   const owner = identity();
   const version = revision;
   const snapshot = getCurrentDbClientSnapshot();
@@ -161,40 +177,46 @@ export function captureModelChoice(
   const magpieOwners = getMagpieDiscoveredProviderIds(rawProviderId).get(choice.toLowerCase());
   const dispatchFamily = resolveModelFamily(choice, dispatchModel, magpieOwners, officialCatalog, group);
   return async (automatic = false) => {
-    const model = automatic ? 'auto' : dispatchModel;
-    const modelFamily: ModelFamily = automatic ? 'cindy' : dispatchFamily;
-    const entry = encodeChoiceEntry(model, harness, modelFamily);
-    if (version !== revision || !isAnalyticsAllowed() || owner !== identity()) return;
-    if (
-      seenChoices?.owner === owner &&
-      seenChoices.day === usageDay &&
-      hasChoiceEntry(seenChoices.models, entry, model)
-    )
-      return;
-    await ensureBaseline();
-    if (
-      revision !== version ||
-      owner !== identity() ||
-      snapshot !== getCurrentDbClientSnapshot() ||
-      !isAnalyticsAllowed()
-    )
-      return;
-    const grants = load();
-    const account = grants[owner]?.account;
-    if (!account || usageDay < account.day) return;
-    const oldest = day(Date.now() - 89 * 86400000);
-    for (const d of Object.keys(account.choices)) if (d < oldest) delete account.choices[d];
-    const choices = (account.choices[usageDay] ??= []);
-    if (!hasChoiceEntry(choices, entry, model)) {
-      choices.push(entry);
-      atomicWriteFileSync(file(), JSON.stringify(grants));
-    }
-    seenChoices = { owner, day: usageDay, models: new Set(choices) };
+    if (tasks.closed() || cleanupRequired) return;
+    await tasks.run(async () => {
+      const model = automatic ? 'auto' : dispatchModel;
+      const modelFamily: ModelFamily = automatic ? 'cindy' : dispatchFamily;
+      const entry = encodeChoiceEntry(model, harness, modelFamily);
+      if (version !== revision || !isAnalyticsAllowed() || owner !== identity()) return;
+      if (
+        seenChoices?.owner === owner &&
+        seenChoices.day === usageDay &&
+        hasChoiceEntry(seenChoices.models, entry, model)
+      )
+        return;
+      await ensureBaseline();
+      if (
+        revision !== version ||
+        owner !== identity() ||
+        snapshot !== getCurrentDbClientSnapshot() ||
+        !isAnalyticsAllowed()
+      )
+        return;
+      const grants = load();
+      const account = grants[owner]?.account;
+      if (!account || usageDay < account.day) return;
+      const oldest = day(Date.now() - 89 * 86400000);
+      for (const d of Object.keys(account.choices)) if (d < oldest) delete account.choices[d];
+      const choices = (account.choices[usageDay] ??= []);
+      if (!hasChoiceEntry(choices, entry, model)) {
+        choices.push(entry);
+        atomicWriteFileSync(file(), JSON.stringify(grants), { beforeWrite() {
+          if (version !== revision || snapshot !== getCurrentDbClientSnapshot() || owner !== identity() || !isAnalyticsAllowed())
+            throw new Error('Statistics scope changed');
+        } });
+      }
+      seenChoices = { owner, day: usageDay, models: new Set(choices) };
+    });
   };
 }
 
-export async function reportTokenUsage() {
-  if (sending) return;
+async function report() {
+  if (sending || cleanupRequired) return;
   sending = true;
   const cancel = new AbortController();
   active = cancel;
@@ -221,24 +243,10 @@ export async function reportTokenUsage() {
     const oldest = day(Date.now() - 89 * 86400000);
     const rows = await readLedger(snapshot.client, grant.day > oldest ? grant.day : oldest);
     const today = day(Date.now());
-    async function sendBatch(body: object) {
-      const response = await serverApiFetch<{ accepted: boolean }>(
-        '/api/model-access/product-token-usage',
-        {
-          method: 'POST',
-          body,
-          baseUrl: () => baseUrl,
-          beforeHop: guard,
-          signal: cancel.signal,
-          timeoutMs: 15000,
-          redactErrorDetails: true,
-          skipAutoRefresh: true,
-          skipSessionInvalidation: true,
-        },
-      );
-      guard();
-      if (response?.accepted !== true) throw new Error('Unacknowledged batch');
-    }
+    const sendBatch = (body: object) => sendReportingBatch({
+      auth, locale: getResolvedMainLocale, log,
+      fetch: (url, init) => net.fetch(url instanceof URL ? url.href : url, init),
+    }, baseUrl, body, cancel.signal, guard);
     const partialDay =
       grant.account && grant.account.day >= oldest
         ? await readAccountFirstDay(
@@ -278,11 +286,13 @@ export async function reportTokenUsage() {
       ) {
         const cells = dirty.slice(cellOffset, cellOffset + 64);
         const selected = choices.slice(choiceOffset, choiceOffset + 64 - cells.length);
+        guard();
         await sendBatch(
           version === 1
             ? { version, cells }
             : { version, cells, choices: selected.map((item) => item.payload) },
         );
+        guard();
         const grants = load();
         const stored = version === 1 ? grants[owner] : grants[owner]?.account;
         if (!stored || stored.secret !== stream.secret) return;
@@ -296,7 +306,7 @@ export async function reportTokenUsage() {
         }
         for (const c of cells) stored.acknowledged[c.day + ':' + c.cell] = c.counts.join(',');
         for (const c of selected) stored.acknowledged[c.payload.day + ':choice:' + c.entry] = '1';
-        atomicWriteFileSync(file(), JSON.stringify(grants));
+        atomicWriteFileSync(file(), JSON.stringify(grants), { beforeWrite: guard });
         cellOffset += cells.length;
         choiceOffset += selected.length;
       }
@@ -308,3 +318,35 @@ export async function reportTokenUsage() {
     sending = false;
   }
 }
+
+export const reportTokenUsage: ProductReporter['report'] = Object.assign(
+  async () => { if (!tasks.closed()) await tasks.run(report); },
+  { control: {
+    matches(source: ProductReporter) {
+      return source.report === reportTokenUsage && source.prepare === prepareTokenReporting &&
+        source.interrupt === interruptTokenReporting && source.revokeAll === revokeAllTokenReporting;
+    },
+    stop: () => tasks.stop(interruptTokenReporting),
+    profile: () => app.getPath('userData'), identity,
+    matchesAccount: (user: string | null, snapshot: ReturnType<typeof getCurrentDbClientSnapshot>) =>
+      (getCurrentUserId() ?? null) === user && snapshot === getCurrentDbClientSnapshot(),
+    clean: () => Object.keys(load(false)).length === 0,
+    revoked: () => !!cleanupRequired,
+    requireRevocation,
+    completeRevocation() { cleanupRequired = undefined; },
+    baseline(owner: string) {
+      const account = load(false)[owner]?.account;
+      return account?.startsAt ? reportingWindowId(account.secret) : null;
+    },
+    save: storeEnrollment,
+  } },
+);
+
+export const __testing = {
+  async resetAfterQuit() {
+    if (process.env.VITEST !== 'true' || !tasks.closed()) throw new Error('Reporter still active');
+    await tasks.stop(interruptTokenReporting);
+    cleanupRequired = undefined;
+    tasks = createReportingTasks();
+  },
+};
