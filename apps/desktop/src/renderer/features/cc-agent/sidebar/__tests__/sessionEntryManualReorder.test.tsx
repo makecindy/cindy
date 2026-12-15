@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const sortableMock = vi.hoisted(() => {
@@ -207,6 +207,28 @@ describe('project session manual reorder', () => {
     onEnd({ item: moved, from: list, oldIndex: 0, newIndex: 2 });
 
     expect(onReorder).toHaveBeenCalledWith([':b', ':c', ':a'], [':b', ':a', ':c']);
+  });
+
+  it('releases the frozen baseline when a drag ends without a reorder', () => {
+    const view = (order: Session[]) => (
+      <SessionEntryList sessions={order} collapsible={false} manualReorder={vi.fn()} {...sharedProps} />
+    );
+    const { container, rerender } = render(view(sessions));
+    const instance = sortableMock.MockSortable.instances[0];
+    const list = instance.el;
+    const onStart = callback<() => void>(instance.options, 'onStart');
+    const onEnd = callback<(event: SortableEvent) => void>(instance.options, 'onEnd');
+    const moved = list.children[0] as HTMLElement;
+
+    sortableMock.MockSortable.active = instance;
+    act(() => onStart());
+    rerender(view([...sessions, session('d', '2026-01-01T00:00:00.000Z')] as Session[]));
+    act(() => onEnd({ item: moved, from: list, oldIndex: 0, newIndex: 0 }));
+
+    const ids = Array.from(container.querySelectorAll('[data-testid^="session-"]')).map((node) =>
+      node.getAttribute('data-testid'),
+    );
+    expect(ids).toEqual(['session-a', 'session-b', 'session-c', 'session-d']);
   });
 
   it('renders plain rows without a sortable container when manual reordering is off', () => {

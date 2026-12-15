@@ -144,6 +144,9 @@ export function SortableList<T>({
         onDragActiveChangeRef.current?.(true);
       },
       onEnd: (evt: SortableEvent) => {
+        const dragStartItems = dragStartItemsRef.current;
+        dragStartItemsRef.current = null;
+        setDragFrozen(false);
         lastSortEndedAt = performance.now();
         document.body.classList.remove(SORTING_BODY_CLASS);
         onDragActiveChangeRef.current?.(false);
@@ -166,9 +169,7 @@ export function SortableList<T>({
         if (aborted || (!forceFallback && dropDisposition !== 'internal')) return;
         if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
 
-        const currentItems = dragStartItemsRef.current ?? itemsRef.current;
-        dragStartItemsRef.current = null;
-        setDragFrozen(false);
+        const currentItems = dragStartItems ?? itemsRef.current;
         const idOf = getIdRef.current;
         if (oldIndex >= currentItems.length || newIndex >= currentItems.length) return;
 
