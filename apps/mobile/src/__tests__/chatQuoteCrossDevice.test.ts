@@ -43,7 +43,7 @@ describe('mobile cross-device quote wiring', () => {
 
     expect(source).toContain('const forkDocument = draft?.document ?? migrateLegacyComposerDraft(');
     expect(source).toContain('saveComposerDocumentDraft(forked.id, forkDocument);');
-    expect(source).toContain('applyComposerDocument(state.draftDocument ?? migrateLegacyComposerDraft(');
+    expect(source).toContain('applyComposerDocument(target.draft.document)');
     expect(source).toContain('serializeComposerDocument(documentAtSend)');
   });
 

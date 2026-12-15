@@ -133,10 +133,14 @@ describe('maker rewind IPC stop-then-rewind', () => {
     registerMakerRewindIpc();
   });
 
-  it('binds a chat-only stop to the previewed message and checks the live turn again before stopping', async () => {
+  const turnCounters = ['getTurnGeneration', 'getProviderInitiatedTurnRevision'] as const;
+  it.each(turnCounters)('expires a chat-only rewind when %s changes before the stop', async counter => {
     const preview = mocks.handlers.get(MAKER_INVOKE.REWIND_PREVIEW)!;
     const commit = mocks.handlers.get(MAKER_INVOKE.REWIND_COMMIT)!;
-    const session = { instanceId: 'instance', isTurnRunning: () => true, getTurnGeneration: vi.fn(() => 1) };
+    const session = {
+      instanceId: 'instance', isTurnRunning: () => true,
+      getTurnGeneration: vi.fn(() => 1), getProviderInitiatedTurnRevision: vi.fn(() => 0),
+    };
     mocks.getTaskActionSession.mockReturnValue(session);
     mocks.client.queryOne.mockResolvedValue({ id: 'row', batch: 0 });
     mocks.previewRewindAtMessage.mockRejectedValue(sessionRunningError());
@@ -158,14 +162,16 @@ describe('maker rewind IPC stop-then-rewind', () => {
     await expect(commit({}, 's', target, options)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     mocks.isOwnerCurrent.mockReturnValue(true);
     mocks.withSessionInputStoppedForRewind.mockImplementationOnce(async (_id, action, check) => {
-      session.getTurnGeneration.mockReturnValue(2);
+      session[counter].mockReturnValue(2);
       check();
       return action();
     });
     await expect(commit({}, 's', target, options)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     await expect(commit({}, 's', target, options)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(mocks.withSessionInputStoppedForRewind).toHaveBeenCalledTimes(2);
     expect(mocks.commitRewindAtMessage).not.toHaveBeenCalled();
     const next = await preview({}, 's', 'm', { runningConfirmation: 1 }) as { runningTurn: string };
+    expect(next.runningTurn).not.toBe(result.runningTurn);
     mocks.commitRewindAtMessage.mockResolvedValueOnce({ id: 's' });
     await expect(commit({}, 's', { clientId: 'm', runningTurn: next.runningTurn }, options)).resolves.toEqual({ id: 's' });
     expect(mocks.commitRewindAtMessage).toHaveBeenCalledExactlyOnceWith('s', 'm',

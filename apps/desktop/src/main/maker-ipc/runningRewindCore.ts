@@ -5,6 +5,7 @@ import { requireString, throwIpcError } from '../utils/ipcValidate.js';
 type LiveSession = {
   instanceId: string;
   getTurnGeneration(): number;
+  getProviderInitiatedTurnRevision(): number;
   isTurnRunning(): boolean;
 };
 
@@ -22,9 +23,11 @@ async function runningTarget(sessionId: string, clientId: string, ports: Running
   const session = ports.getSession(sessionId);
   if (!snapshot || !session?.isTurnRunning()) return expired();
   const generation = session.getTurnGeneration();
+  const providerRevision = session.getProviderInitiatedTurnRevision();
   const check = () => {
     if (snapshot !== ports.currentDb() || session !== ports.getSession(sessionId)
-      || !session.isTurnRunning() || generation !== session.getTurnGeneration()) expired();
+      || !session.isTurnRunning() || generation !== session.getTurnGeneration()
+      || providerRevision !== session.getProviderInitiatedTurnRevision()) expired();
   };
   const row = await snapshot.client.queryOne<{ id: string; batch: number }>(
     `SELECT m.id, CASE WHEN m.agent_meta IS NULL THEN 0
@@ -38,7 +41,7 @@ async function runningTarget(sessionId: string, clientId: string, ports: Running
   check();
   if (!row) return expired();
   const turn = row.batch ? null : createHash('sha256')
-    .update(JSON.stringify([session.instanceId, generation, sessionId, clientId, row.id]))
+    .update(JSON.stringify([session.instanceId, generation, providerRevision, sessionId, clientId, row.id]))
     .digest('hex');
   return { turn, check };
 }

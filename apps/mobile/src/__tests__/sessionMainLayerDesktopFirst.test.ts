@@ -3,7 +3,11 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { composerDocumentsEqual, textComposerDocument } from '@/session/composerDocument';
+import { formatQuoteForSend } from '@cindy/maker-shared/chat-quotes';
+import {
+  composerDocumentFromSerializedMessage, composerDocumentProjectedText, composerDocumentsEqual,
+  serializeComposerDocument, textComposerDocument,
+} from '@/session/composerDocument';
 import * as rewind from '@/session/rewindPreview';
 
 const page = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -52,7 +56,9 @@ describe('mobile session page async controls', () => {
   it.each(['cancel', 'switch', 'edit', 'confirm', 'late edit', 'lost reply'])(
     'only stops once for the current running preview (%s)', async action => {
       const runningTurn = 'a'.repeat(64);
-      const document = textComposerDocument('second');
+      const quote = { text: 'quoted', sourcePath: 'src/example.ts', startLine: 4, endLine: 5 };
+      const orderedBody = `before\n\n${formatQuoteForSend(quote)}\n\nafter`;
+      const document = composerDocumentFromSerializedMessage(orderedBody, { quotesEncoded: true });
       const reply = deferred<{ id: string }>();
       const maker = {
         rewindPreview: vi.fn(async () => ({ canRewind: false, code: 'SESSION_RUNNING', runningTurn })),
@@ -75,7 +81,9 @@ describe('mobile session page async controls', () => {
         voiceDictationMarks: { clear: vi.fn() }, voiceDictationScope: vi.fn(), clearQuotes: vi.fn(),
         applyComposerDocument: vi.fn(), t: String, formatRemoteError: String,
       };
-      await callback('previewRewindAtMessage', b)('m', { text: 'second', document, quotes: [], sessionId: 's' });
+      await callback('previewRewindAtMessage', b)('m', {
+        text: composerDocumentProjectedText(document), document, quotes: [quote], orderedBody, sessionId: 's',
+      });
       expect(maker.rewindPreview).toHaveBeenCalledExactlyOnceWith('s', 'm', { runningConfirmation: 1 });
       expect(b.rewindState.kind).toBe('running');
       expect(maker.rewindCommit).not.toHaveBeenCalled();
@@ -97,8 +105,14 @@ describe('mobile session page async controls', () => {
           { stopIfRunning: true, allowFileRestore: false }, { runningTurn, current: expect.any(Function) });
         expect(b.requestSync).toHaveBeenCalledExactlyOnceWith({ reason: 'rewind-commit', replaceMessages: true });
       }
-      if (action === 'confirm') expect(b.applyComposerDocument).toHaveBeenCalledExactlyOnceWith(document);
-      else expect(b.applyComposerDocument).not.toHaveBeenCalled();
+      if (action === 'confirm') {
+        expect(b.applyComposerDocument).toHaveBeenCalledExactlyOnceWith(document);
+        const restored = b.applyComposerDocument.mock.calls[0][0];
+        expect(restored.nodes).toMatchObject([
+          { type: 'text', text: 'before' }, { type: 'quote', quote }, { type: 'text', text: 'after' },
+        ]);
+        expect(serializeComposerDocument(restored)).toMatchObject({ text: orderedBody, quotesEncoded: true });
+      } else expect(b.applyComposerDocument).not.toHaveBeenCalled();
     },
   );
 
