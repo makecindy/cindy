@@ -85,6 +85,42 @@ describe('shared real resource list', () => {
     await act(async () => { h.app.currentState = 'active'; h.app.listeners.forEach(fn => fn('active')); });
     expect(groupCalls(h.link.subscribe.mock.calls)).toHaveLength(2);
   });
+  it('recovers only offline rows before writing back a roster after a failed disk read', async () => {
+    h.cached = [
+      cached(targets[0], 'deleted'), cached(targets[1], 'sleeping'),
+      cached({ deviceId: 'former', deviceName: 'Former' }, 'removed'),
+    ];
+    h.snapshot.mockResolvedValueOnce({ home: [], items: {}, read: {}, unavailable: true });
+    h.link.getPresenceAvailability.mockImplementation(id => id !== 'pc');
+    await render();
+    expect(result.items.map(row => row.item.ref.id)).toEqual(['sleeping']);
+    expect(result.isOnline(targets[1])).toBe(false);
+    expect(h.list).toHaveBeenCalledTimes(1);
+    expect(h.persist).toHaveBeenCalledExactlyOnceWith('owner', 'teammates', result.items);
+  });
+  it('continues to show fresh rows without replacing an unreadable roster', async () => {
+    h.snapshot.mockResolvedValue({ home: [], items: {}, read: {}, unavailable: true });
+    h.link.getPresenceAvailability.mockImplementation(id => id !== 'pc');
+    h.list.mockResolvedValue({ items: [item('fresh')] });
+    await render();
+    expect(result.items.map(row => row.item.ref.id)).toEqual(['fresh']);
+    expect(result.loading).toBe(false);
+    expect(h.persist).not.toHaveBeenCalled();
+  });
+  it('waits for a slow disk read without restoring a departed host', async () => {
+    vi.useFakeTimers();
+    let finish!: (snapshot: unknown) => void;
+    h.snapshot.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    h.link.getPresenceAvailability.mockReturnValue(false);
+    await render();
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(result.loading).toBe(false);
+    expect(h.persist).not.toHaveBeenCalled();
+    const previous = { deviceId: 'former', deviceName: 'Former' };
+    await act(async () => finish({ items: { teammates: [cached(previous, 'removed'), cached(targets[1], 'kept')] } }));
+    expect(result.items.map(row => row.item.ref.id)).toEqual(['kept']);
+    expect(h.persist).toHaveBeenCalledExactlyOnceWith('owner', 'teammates', result.items);
+  });
   it('fills a slow disk shard after another computer replied, without reviving its deleted rows', async () => {
     vi.useFakeTimers();
     let finish!: (snapshot: unknown) => void;

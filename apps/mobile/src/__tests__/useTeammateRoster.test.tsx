@@ -44,6 +44,20 @@ it('offers only real online hosts advertising create, including a host with an e
   h.list.isOnline.mockReturnValue(false); await render(); expect(result.createTargets).toEqual([]);
   expect(result.authoritative).toBe(false);
 });
+it('retries an unavailable offline directory instead of treating it as an empty roster', async () => {
+  h.link.status = 'offline';
+  const host = { deviceId: 'pc', deviceName: 'PC' };
+  h.snapshot.mockResolvedValueOnce({ home: [], items: {}, read: {}, unavailable: true });
+  h.snapshot.mockResolvedValue({ home: [], items: { teammates: [{ host }] }, read: {} });
+  await render();
+  expect(result.loading).toBe(false);
+  expect(result.targets).toEqual([]);
+  await act(async () => result.refresh());
+  expect(result.targets).toEqual([host]);
+  expect(result.authoritative).toBe(false);
+  expect(result.createTargets).toEqual([]);
+  expect(h.link.readDeviceList).not.toHaveBeenCalled();
+});
 it('does not treat initial offline discovery as authoritative; recovers on connection', async () => {
   h.link.status = 'offline'; await render(); expect(result.authoritative).toBe(false); expect(result.createTargets).toEqual([]);
   h.link.status = 'online'; h.link.connectionEpoch++; await render();

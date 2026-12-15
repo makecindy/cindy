@@ -145,6 +145,50 @@ it('stays silent when a read mark or roster refresh leaves the cache unchanged',
     unsubscribe();
   }
 });
+it.each(['reader', 'writer'])('preserves the roster and newer read marks after the first %s read fails', async first => {
+  const { default: storage } = await import('@react-native-async-storage/async-storage');
+  const key = 'cindy.remoteResources.v1.alice';
+  const home = '["home","writer"]';
+  disk.set(key, JSON.stringify({
+    items: { teammates: rows('home', 300) },
+    read: { [home]: 280 }, readSequences: { [home]: '9007199254740993' },
+  }));
+  vi.mocked(storage.getItem).mockRejectedValueOnce(new Error('temporary read failure'));
+  const initial = first === 'reader' ? await readRemoteResourceSnapshot('alice') : null;
+  await Promise.all([
+    markRemoteResourceRead('alice', 'office', 'writer', 400),
+    markRemoteResourceRead('alice', 'home', 'writer', 200, '9007199254740992'),
+  ]);
+  expect(JSON.parse(disk.get(key)!)).toMatchObject({
+    items: { teammates: [{ host: { deviceId: 'home' } }] },
+    read: { [home]: 280, '["office","writer"]': 400 },
+    readSequences: { [home]: '9007199254740993' },
+  });
+  if (initial) expect(initial.items.teammates[0].host.deviceId).toBe('home');
+  expect(isRemoteResourceUnread('alice', 'home', 'writer', 280)).toBe(false);
+  expect(isRemoteResourceUnread('alice', 'home', 'writer', 300)).toBe(true);
+});
+it('does not replace an unreadable snapshot and can recover on the next update', async () => {
+  const { default: storage } = await import('@react-native-async-storage/async-storage');
+  const key = 'cindy.remoteResources.v1.alice';
+  const original = JSON.stringify({ items: { teammates: rows('home', 200) } });
+  disk.set(key, original);
+  const get = vi.mocked(storage.getItem);
+  const previous = get.getMockImplementation()!;
+  get.mockClear().mockRejectedValue(new Error('disk unavailable'));
+  try {
+    await markRemoteResourceRead('alice', 'office', 'writer', 400);
+    expect(disk.get(key)).toBe(original);
+    expect(get).toHaveBeenCalledTimes(2);
+  } finally {
+    get.mockImplementation(previous);
+  }
+  await markRemoteResourceRead('alice', 'office', 'writer', 500);
+  expect(JSON.parse(disk.get(key)!)).toMatchObject({
+    items: { teammates: [{ host: { deviceId: 'home' } }] },
+    read: { '["office","writer"]': 500 },
+  });
+});
 it('retries a failed cache write on the next unchanged update without notifying', async () => {
   const { default: storage } = await import('@react-native-async-storage/async-storage');
   const persistedRead = () => JSON.parse(disk.get('cindy.remoteResources.v1.alice') ?? '{}').read?.['["home","writer"]'];

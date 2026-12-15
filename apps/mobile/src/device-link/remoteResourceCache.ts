@@ -221,12 +221,23 @@ function normalize(raw: unknown): Snapshot {
   return out;
 }
 
-export async function readRemoteResourceSnapshot(userId: string): Promise<Snapshot> {
+export async function readRemoteResourceSnapshot(userId: string): Promise<Snapshot & { unavailable?: true }> {
   if (!userId) return empty();
   const cached = snapshots.get(userId);
   if (cached) return cached;
   const expected = epoch;
-  const raw = await AsyncStorage.getItem(PREFIX + userId).catch(() => null);
+  let raw: string | null | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      raw = await AsyncStorage.getItem(PREFIX + userId);
+      break;
+    } catch {
+      if (epoch !== expected) return empty();
+      const recovered = snapshots.get(userId);
+      if (recovered) return recovered;
+    }
+  }
+  if (raw === undefined) return { ...empty(), unavailable: true };
   let value = empty();
   try { if (raw && raw.length <= MAX_CHARS) value = normalize(JSON.parse(raw)); } catch { }
   if (epoch !== expected) return empty();
@@ -446,7 +457,7 @@ async function drainWriteQueue(userId: string, queue: { pending: PendingWrite[];
       while (queue.pending.length > 0 && queue.pending[0].expected === expected) {
         valid.push(queue.pending.shift()!);
       }
-      if (expected !== epoch) {
+      if (expected !== epoch || snapshot.unavailable) {
         for (const item of valid) item.resolve();
         continue;
       }
