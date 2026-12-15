@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { classifySyncErrorCode, type SyncErrorCode } from '@/debug/syncErrorCode';
 import { listOrcaWorkerCompanions } from '@/device-link/remoteResources';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 
@@ -24,6 +26,11 @@ export function useOrcaWorkerCompanions({
   const scope = useMemo(() => enabled && deviceId && !isScopedPeer(deviceId) ? { deviceId, locale } : null,
     [enabled, deviceId, locale, sessionId, connectionEpoch, prefsScope]);
   const [roster, setRoster] = useState<{ scope: typeof scope; bots: OrcaWorkerCompanion[] } | null>(null);
+  const lastFailure = useRef<SyncErrorCode | null>(null);
+
+  useEffect(() => {
+    lastFailure.current = null;
+  }, [enabled, deviceId, locale, sessionId, prefsScope]);
 
   useEffect(() => {
     if (!scope) {
@@ -39,9 +46,19 @@ export function useOrcaWorkerCompanions({
         const name = resolveRemoteText(item.display.title, scope.locale).trim();
         if (name) bots.set(item.ref.id, { id: item.ref.id, name });
       }
+      if (lastFailure.current) {
+        lastFailure.current = null;
+        mobileDebugLog('info', 'device-link', 'orca worker companions recovered', { stage: 'list' });
+      }
       setRoster({ scope, bots: [...bots.values()] });
-    }).catch(() => {
-      if (!cancelled) setRoster(null);
+    }).catch(error => {
+      if (cancelled) return;
+      const errorCode = classifySyncErrorCode(error);
+      if (errorCode !== 'SYNC_ABORTED' && errorCode !== lastFailure.current) {
+        lastFailure.current = errorCode;
+        mobileDebugLog('warn', 'device-link', 'orca worker companions failed', { stage: 'list', errorCode });
+      }
+      setRoster(null);
     });
     return () => { cancelled = true; };
   }, [invoke, scope]);

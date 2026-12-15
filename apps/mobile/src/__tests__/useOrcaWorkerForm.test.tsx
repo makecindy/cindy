@@ -6,9 +6,11 @@ import { providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
 import { Alert } from 'react-native';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { i18n } from '@/i18n';
 import { buildOrcaEnableOptions, narrowOrcaWorkerProvider } from '@/session/orcaTeam';
 import { parseHostModelGroupSessionBinding } from '@/session/hostModelGroups';
+import { useOrcaWorkerCompanions } from '@/session/useOrcaWorkerCompanions';
 
 const storage = new Map<string, string>();
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -470,6 +472,64 @@ it.each([
   expect(maker.orca.listWorkers).not.toHaveBeenCalled();
   expect(maker.orca.getTeamByWorkerSession).not.toHaveBeenCalled();
   expect(maker.getCapabilities).not.toHaveBeenCalled();
+});
+
+describe('Worker companion roster diagnostics', () => {
+  const log = vi.fn();
+  const offline = ['warn', 'device-link', ['orca worker companions failed', { stage: 'list', errorCode: 'SYNC_DEVICE_OFFLINE' }]];
+  const empty = { collectionId: 'teammates', view: 'orca-worker', items: [] };
+  let companions: ReturnType<typeof useOrcaWorkerCompanions>;
+
+  function Roster({ epoch, deviceId = 'source-host' }: { epoch: number; deviceId?: string }) {
+    companions = useOrcaWorkerCompanions({
+      enabled: true, deviceId, sessionId: 'task', prefsScope: 'user-1', connectionEpoch: epoch, workers: [],
+    });
+    return null;
+  }
+
+  beforeEach(() => setMobileDebugSink(log));
+  afterEach(() => {
+    setMobileDebugSink(undefined);
+    log.mockClear();
+    catalogInvoke.mockReset();
+  });
+
+  it('logs only controlled codes across reconnects and rearms after recovery', async () => {
+    const failure = Object.assign(new Error('private response'), { code: 'DEVICE_OFFLINE', cause: 'private cause' });
+    catalogInvoke.mockRejectedValueOnce(failure)
+      .mockRejectedValueOnce(new Error('[IPC_ERROR] [DEVICE_OFFLINE] private details'))
+      .mockRejectedValueOnce({ code: 'arbitrary-code', message: 'private body' })
+      .mockResolvedValueOnce(empty)
+      .mockResolvedValueOnce(empty)
+      .mockRejectedValueOnce(failure);
+    for (let epoch = 1; epoch <= 6; epoch++) {
+      await act(async () => root.render(<Roster epoch={epoch} />));
+      expect(companions).toEqual([]);
+    }
+    expect(catalogInvoke).toHaveBeenCalledTimes(6);
+    expect(log.mock.calls).toEqual([
+      offline,
+      ['warn', 'device-link', ['orca worker companions failed', { stage: 'list', errorCode: 'SYNC_FAILED' }]],
+      ['info', 'device-link', ['orca worker companions recovered', { stage: 'list' }]],
+      offline,
+    ]);
+  });
+
+  it('ignores aborted and superseded reads and isolates failures between hosts', async () => {
+    const old = Promise.withResolvers<unknown>();
+    catalogInvoke.mockReturnValueOnce(old.promise)
+      .mockRejectedValueOnce(new DOMException('cancelled', 'AbortError'))
+      .mockRejectedValueOnce({ code: 'CANCELLED' })
+      .mockRejectedValue({ code: 'DEVICE_OFFLINE' });
+    await act(async () => root.render(<Roster epoch={1} />));
+    await act(async () => root.render(<Roster epoch={2} />));
+    await act(async () => old.reject(new Error('private late failure')));
+    await act(async () => root.render(<Roster epoch={3} />));
+    expect(log).not.toHaveBeenCalled();
+    await act(async () => root.render(<Roster epoch={4} />));
+    await act(async () => root.render(<Roster epoch={4} deviceId="another-host" />));
+    expect(log.mock.calls).toEqual([offline, offline]);
+  });
 });
 
 it('only offers active buddies from the Lead host and blocks a stale choice after reconnect', async () => {
