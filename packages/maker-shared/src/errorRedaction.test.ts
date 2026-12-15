@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   canOfferCodexHistoryRecovery,
-  CLAUDE_SESSION_OWNER_REFUSED_REASON,
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
@@ -96,12 +96,9 @@ describe('Claude session owner refusal', () => {
   it.each([
     [refusal, undefined],
     [refusal.replace("can't", 'can’t'), undefined],
-    ['any wording', CLAUDE_SESSION_OWNER_REFUSED_REASON],
+    ['any wording', CLAUDE_SESSION_LOGIN_MISMATCH_REASON],
   ])('recognizes the refusal from its text or its reason', (message, reason) => {
     expect(isClaudeSessionOwnerRefusedError(message, reason)).toBe(true);
-  });
-  it('does not offer unchanged continuation', () => {
-    expect(requiresAgentErrorConfigurationChange(refusal)).toBe(true);
   });
   it.each([
     'Nothing was sent: the request was empty.',

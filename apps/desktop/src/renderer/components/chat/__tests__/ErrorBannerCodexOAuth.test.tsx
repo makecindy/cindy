@@ -1625,11 +1625,21 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     const refusal = "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again.";
     const button = (name: string) => screen.queryByRole('button', { name });
 
-    it('explains the refusal and never offers the retry that would be refused again', () => {
-      render(<ErrorBanner error={refusal} retryText="unsent message" onRetry={vi.fn()} agentKind="cc" />);
-      expect(screen.getByText('chat.errorBanner.claudeSessionOwnerRefused')).toBeTruthy();
-      expect(button('chat.errorBanner.retry')).toBeNull();
+    it.each([
+      ['a recorded reason', 'Claude Code cannot resume this session.', 'claude-session-login-mismatch'],
+      ['the original wording', refusal, undefined],
+    ])('keeps retry for signing back in until switching back is possible, from %s', (_name, error, errorReason) => {
+      const banner = (modelGroupSwitch?: { label: string; onSwitch: () => Promise<boolean> }) => (
+        <ErrorBanner error={error} errorReason={errorReason} retryText="unsent message" onRetry={vi.fn()} agentKind="cc"
+          modelGroupSwitch={modelGroupSwitch} />
+      );
+      const view = render(banner());
+      expect(screen.getByText('chat.errorBanner.claudeSessionLoginMismatch')).toBeTruthy();
+      expect(button('chat.errorBanner.retry')).toBeTruthy();
       expect(button('chat.errorBanner.claudeSessionOwnerContinueInCopy')).toBeNull();
+      view.rerender(banner({ label: 'switch back', onSwitch: async () => true }));
+      expect(button('switch back')).toBeTruthy();
+      expect(button('chat.errorBanner.retry')).toBeNull();
     });
 
     it.each([[true, 1], [false, 0]])('sends the message again once only after switching back (%s)', async (applied, sends) => {

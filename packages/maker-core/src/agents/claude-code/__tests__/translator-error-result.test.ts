@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { CLAUDE_SESSION_OWNER_REFUSED_REASON } from '@cindy/maker-shared/error-redaction';
 import { createAsyncQueue } from '../../shared/async-queue.js';
 import { UsageTracker } from '../../shared/usage-tracker.js';
 import {
@@ -50,6 +49,68 @@ async function drain(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>): Pr
   return events;
 }
 
+describe('Claude session sign-in refusal', () => {
+  const firstLine = "Nothing was sent: this session can't continue on your current sign-in.";
+  const full = firstLine + ' To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session.';
+  const withFork = full.slice(0, -1) + ", or run /fork to continue in a copy. The copy sends this session's earlier messages with your current sign-in.";
+  const native = { apiError: 'stored_login_refused', apiErrorParams: { refusal: 'session_owner_profile' } };
+  const envelope = (text: string, extra = {}) => ({
+    type: 'assistant', error: 'invalid_request', parent_tool_use_id: null,
+    message: { content: [{ type: 'text', text }] }, ...extra,
+  });
+
+  const streamed = (refusal: string) => ({ api_error: 'stored_login_refused', api_error_params: { refusal } });
+
+  it.each([envelope(firstLine), envelope(full), envelope(withFork), envelope('private-account', native),
+    envelope('private-account', streamed('session_owner')), envelope('private-account', streamed('session_owner_profile'))])(
+    'settles the original refusal without exposing account details %#', async assistant => {
+      const queue = createAsyncQueue<AgentEvent>();
+      const ctx = createCtx(new UsageTracker());
+      translateSdkMessage(assistant, queue, ctx);
+      translateSdkMessage({ type: 'result', is_error: true, result: 'private-account', errors: ['private-org'] }, queue, ctx);
+      const events = await drain(queue);
+      expect(events.filter(e => e.type === 'error').map(e => e.data)).toEqual([{
+        reason: 'claude-session-login-mismatch', sdkError: 'invalid_request', isTerminal: true,
+        message: expect.stringContaining('original account or API key'),
+      }]);
+      expect(JSON.stringify(events)).not.toContain('private-');
+      expect(JSON.stringify(events)).not.toContain('/fork');
+      expect(events.at(-1)?.type).toBe('done');
+    },
+  );
+
+  it.each([
+    envelope('messages: field required'), envelope('Refused', streamed('organization_policy')), envelope('Quoted: ' + full), envelope(firstLine + ' Another reason.'),
+    envelope(firstLine + " ANTHROPIC_PROFILE or a workload identity sets that sign-in, so a claude.ai login won't take its place."),
+    envelope(full, { apiError: 'stored_login_refused' }),
+    envelope(full, { ...native, apiErrorParams: { refusal: 'session_owner_moved' } }),
+    envelope(full, { ...native, parent_tool_use_id: 'tool-child' }),
+    envelope(full, { ...native, error: 'authentication_failed' }),
+    envelope(full, { error: undefined }),
+  ])('does not infer the session identity from other errors or conversation content %#', async assistant => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker());
+    translateSdkMessage(assistant, queue, ctx);
+    translateSdkMessage({ type: 'result', is_error: true, result: full }, queue, ctx);
+    expect(JSON.stringify(await drain(queue))).not.toContain('claude-session-login-mismatch');
+  });
+
+  it('clears provisional evidence on a replacement error or successful recovery', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker());
+    translateSdkMessage(envelope(full), queue, ctx);
+    translateSdkMessage(envelope('quota', { error: 'rate_limit' }), queue, ctx);
+    translateSdkMessage({ type: 'result', is_error: true }, queue, ctx);
+    translateSdkMessage(envelope(full), queue, ctx);
+    translateSdkMessage({ type: 'result', is_error: false, result: 'Recovered' }, queue, ctx);
+    const events = await drain(queue);
+    expect(events.filter(e => e.type === 'error').map(e => e.data)).toEqual([
+      expect.objectContaining({ sdkError: 'rate_limit' }),
+    ]);
+    expect(JSON.stringify(events)).not.toContain('claude-session-login-mismatch');
+  });
+});
+
 describe('Claude Code translator is_error result guard', () => {
   it('preserves provider 403 from an assistant error through result settlement', async () => {
     const queue = createAsyncQueue<AgentEvent>();
@@ -62,32 +123,6 @@ describe('Claude Code translator is_error result guard', () => {
     expect(errors).toHaveLength(1);
     expect(errors[0].data).toMatchObject({ errorStatus: 403, isTerminal: true });
     expect(JSON.stringify(errors)).not.toContain('secret-token');
-  });
-
-  it.each([
-    ['the structured refusal', { api_error: 'stored_login_refused', api_error_params: { refusal: 'session_owner_profile' } }, 'Reworded refusal'],
-    ['the refusal text alone', {}, "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again."],
-  ])('names a session that belongs to another Claude account from %s', async (_name, fields, text) => {
-    const queue = createAsyncQueue<AgentEvent>();
-    const ctx = createCtx(new UsageTracker(), 'anthropic');
-    translateSdkMessage({ type: 'assistant', error: 'invalid_request', ...fields,
-      message: { content: [{ type: 'text', text }] } }, queue, ctx);
-    translateSdkMessage({ type: 'result', subtype: 'success', is_error: true, result: text }, queue, ctx);
-    const errors = (await drain(queue)).filter((event) => event.type === 'error');
-    expect(errors).toHaveLength(1);
-    expect(errors[0].data).toMatchObject({
-      message: text, reason: CLAUDE_SESSION_OWNER_REFUSED_REASON, sdkError: 'invalid_request', isTerminal: true,
-    });
-  });
-
-  it('does not name another account for a different stored login refusal', async () => {
-    const queue = createAsyncQueue<AgentEvent>();
-    const ctx = createCtx(new UsageTracker(), 'anthropic');
-    translateSdkMessage({ type: 'assistant', error: 'invalid_request', api_error: 'stored_login_refused',
-      api_error_params: { refusal: 'organization_policy' }, message: { content: [{ type: 'text', text: 'Refused' }] } }, queue, ctx);
-    translateSdkMessage({ type: 'result', is_error: true, result: 'Refused' }, queue, ctx);
-    const errors = (await drain(queue)).filter((event) => event.type === 'error');
-    expect(errors[0].data).not.toHaveProperty('reason', CLAUDE_SESSION_OWNER_REFUSED_REASON);
   });
 
   it.each(['toolu_child', null])('keeps query failure terminal after an API envelope from %s', async (parent) => {

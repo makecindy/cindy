@@ -540,6 +540,28 @@ describe('parseCatalog presets 容错', () => {
 
 describe('OpenCode bundled recommendations', () => {
   it.each(['claude-code', 'codex', 'pi'] as const)(
+    'offers DeepSeek V4.1 Flash Fast on Zen Chat for %s',
+    agent => {
+      const catalog = mergeWithBundled(minimalCatalog({ modelRegistry: BUNDLED_CATALOG.modelRegistry }));
+      const zen = catalog.presets!.find(preset => preset.id === 'opencode')!;
+      const go = catalog.presets!.find(preset => preset.id === 'opencode-go')!;
+      const id = 'deepseek-v4.1-flash-fast';
+      const route = { baseUrl: 'https://opencode.ai/inference/openai/v1', wireProtocol: 'openai-chat' };
+      expect(zen.runtimes[agent]?.models.find(model => model.id === id)).toMatchObject({
+        defaultEnabled: false, contextWindow: 1_000_000, maxOutputTokens: 384_000,
+        api: 'openai-completions', route,
+      });
+      expect(go.runtimes[agent]?.models.some(model => model.id === id)).toBe(false);
+      const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+        [agent]: { ...zen.runtimes[agent], catalogPresetId: zen.id, models: [{ id, name: id }] },
+      } }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+      expect(provider.models[agent]?.find(model => model.id === id)).toMatchObject({
+        api: 'openai-completions', route,
+      });
+    },
+  );
+
+  it.each(['claude-code', 'codex', 'pi'] as const)(
     'offers GPT-6.3 Astra on Zen Responses for %s',
     (agent) => {
       const catalog = mergeWithBundled(minimalCatalog({ modelRegistry: BUNDLED_CATALOG.modelRegistry }));

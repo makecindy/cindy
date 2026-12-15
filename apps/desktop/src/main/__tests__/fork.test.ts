@@ -2432,7 +2432,7 @@ describe('forkSessionAtMessage', () => {
         makeMessageRow({ id: 'model-card', clientId: 'model-change:refused-client', role: 'assistant', createdAt: 2610, rowid: 4,
           content: '', agentMeta: JSON.stringify({ modelChange: { toModel: 'claude-sonnet-4-6' } }) }),
         makeMessageRow({ id: 'refusal', clientId: 'refusal-client', role: 'error', createdAt: 2650, rowid: 4,
-          content: JSON.stringify({ message: 'Nothing was sent', reason: 'claude-session-owner-refused' }) }),
+          content: JSON.stringify({ message: 'Nothing was sent', reason: 'claude-session-login-mismatch' }) }),
         makeMessageRow({ ...move, id: 'move-again', clientId: 'move-again-client', createdAt: 2700, rowid: 5,
           content: JSON.stringify({ ...JSON.parse(move.content), fromSdkSessionId: 'native-between-moves', fromAgentDeviceId: 'device-c' }) }),
       ];

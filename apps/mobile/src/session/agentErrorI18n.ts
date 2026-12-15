@@ -1,13 +1,13 @@
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpPluginUpdateInterruption,
   isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
-  isClaudeSessionOwnerRefusedError,
   isProviderSafetyRefusalError,
   isTlsCertificateError,
   parseGeminiInputRateLimit,
@@ -69,7 +69,6 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
   const companionGuidance = companionModelRequiredGuidance(text);
   if (companionGuidance) return companionGuidance;
-  if (isClaudeSessionOwnerRefusedError(text, reason)) return i18n.t('session.tail.claudeSessionOwnerRefused');
   if (text.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
   if (isCodexSharedAuthLinkUnavailableError(text)) return null;
   const authGuidance = describeAgentAuthError(text);
@@ -131,7 +130,7 @@ export function localizeAgentError(
 ): string | null {
   const companionGuidance = companionModelRequiredGuidance(message);
   if (companionGuidance) return companionGuidance;
-  if (isClaudeSessionOwnerRefusedError(message, reason)) return i18n.t('session.tail.claudeSessionOwnerRefused');
+  if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return i18n.t('session.tail.claudeSessionLoginMismatch');
   const budgetGuidance = mobileRequestBudgetGuidance(reason, i18n.t);
   if (budgetGuidance) return budgetGuidance;
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});

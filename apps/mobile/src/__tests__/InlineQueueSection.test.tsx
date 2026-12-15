@@ -115,16 +115,6 @@ it('explains a legacy compact failure without its discarded details and retains 
   expect(onContinueAfterError).toHaveBeenCalledOnce();
   expect(retry).not.toHaveBeenCalled();
 });
-it('explains a live refusal because the Claude task belongs to another account', async () => {
-  const error = "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again.";
-  await show({ projection: { ...projection, error, errorReason: 'claude-session-owner-refused', tailRecovery: { id: 't1', action: 'dismiss' } } });
-  expect(host.textContent).toContain(i18n.t('session.tail.claudeSessionOwnerRefused'));
-  expect(host.textContent).not.toContain('session.tail.replyFailed');
-  expect(button('retry')).toBeNull();
-  await show({ projection: { ...projection, error } });
-  expect(host.textContent).toContain(i18n.t('session.tail.claudeSessionOwnerRefused'));
-  expect(button('retry')).toBeNull();
-});
 it.each([
   'codex not authenticated: no_credentials',
   'thread not found',

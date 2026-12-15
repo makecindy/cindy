@@ -130,6 +130,13 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private extraScopedConnections(): DeviceLinkClient[] {
     return [...new Set([...this.scopedConnections.values()].filter(entry => entry.live && entry.connection !== this).map(entry => entry.connection))];
   }
+  protected override disconnectMembers(): DeviceLinkClient[] {
+    const members = this.extraScopedConnections();
+    if (this.legacy) members.push(this.legacy);
+    if (this.crossAccount) members.push(this.crossAccount);
+    return members;
+  }
+
   override hasOnlineConnection(): boolean {
     return super.hasOnlineConnection() || !!this.crossAccount?.hasOnlineConnection() || !!this.legacy?.hasOnlineConnection()
       || this.extraScopedConnections().some(connection => connection.hasOnlineConnection());
@@ -138,6 +145,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private releaseScopedConnection(connection?: DeviceLinkClient): void {
     if (!connection || connection === this || this.extraScopedConnections().includes(connection)) return;
     connection.stop();
+    this.retainRetiredTransports(connection);
     for (const observer of this.scopedObservers) { observer.off.get(connection)?.(); observer.off.delete(connection); }
   }
 
@@ -522,6 +530,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
 
   override getPeerLinkGeneration(deviceId: string): number {
     return this.routed(deviceId)?.getPeerLinkGeneration(deviceId) ?? super.getPeerLinkGeneration(deviceId);
+  }
+
+  override getInboundSessionToken(deviceId: string): symbol | undefined {
+    const connection = this.routed(deviceId);
+    return connection ? connection.getInboundSessionToken(deviceId) : super.getInboundSessionToken(deviceId);
   }
 
   override hasBackgroundTransferPressure(dst: string): boolean {

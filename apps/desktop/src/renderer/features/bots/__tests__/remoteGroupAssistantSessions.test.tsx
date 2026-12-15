@@ -120,6 +120,7 @@ vi.mock('@/features/cc-agent/hooks/useProjectInfo', () => ({
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => new Map(),
+  useAgentIslandActivitiesFor: () => new Map(),
   useLocalTurnInboxPolicies: () => state.localInboxPolicies,
 }));
 vi.mock('@/features/cc-agent/hooks/useSessionDisplayRunningState', () => ({

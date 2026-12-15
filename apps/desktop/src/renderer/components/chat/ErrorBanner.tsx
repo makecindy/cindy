@@ -470,7 +470,8 @@ export function ErrorBanner({
     openAiReconnectRequired ||
     (isCodexLocalOAuthAuthMissing && !independentOpenAiAccount && !openAiConnectionRecoveredSinceError);
   const isSessionOwnerRefused = isClaudeSessionOwnerRefusedError(error, errorReason);
-  const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch || isSessionOwnerRefused;
+  const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch
+    || (isSessionOwnerRefused && Boolean(providerGroupSwitch ?? modelGroupSwitch));
   const safeRetryText = !hideRetry && retryText ? retryText : null;
   const switchRetryText = !hideRetryBase && retryText ? retryText : null;
   const canRetryQueueHead = queuedSendRecovery && Boolean(safeRetryText) && !isRecoverable;

@@ -87,10 +87,10 @@ const moreDevices: readonly WorkerTeamDevice[] = ['Linux 服务器', '公司 iMa
   deviceId: `extra-${index}`, name, platform: null, online: true, supported: true,
 }));
 const localBuddy: Extract<SelectableCompanion, { kind: 'local' }> = {
-  key: 'local:planner', kind: 'local', id: 'planner', name: '日程助手', description: '',
+  key: 'local:planner', kind: 'local', id: 'planner', name: '日程助手', description: '整理日程和会议安排。',
   deviceId: null, deviceName: null, supported: true,
   bot: {
-    id: 'planner', name: '日程助手', description: '', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet',
+    id: 'planner', name: '日程助手', description: '整理日程和会议安排。', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet',
     status: 'active', capabilities: { harness: 'codex', model: 'fixture-buddy', providerId, effort: 'low' },
   } as Extract<SelectableCompanion, { kind: 'local' }>['bot'],
 };
@@ -150,8 +150,8 @@ Object.assign(window, { orcaTeamView: {
 } });
 
 const existingLocalMembers = [
-  { id: 'current-review', name: '审查', executionDeviceId: null, agent: 'codex' as const, modelId: 'Fixture Fast', projectLabel: '跟随 Lead' },
-  { id: 'current-test', name: '测试', executionDeviceId: null, agent: 'codex' as const, modelId: 'Fixture Model', projectLabel: '跟随 Lead' },
+  { id: 'current-review', name: '审查', executionDeviceId: null, agent: 'codex' as const, modelId: 'Fixture Fast' },
+  { id: 'current-test', name: '测试', executionDeviceId: null, agent: 'codex' as const, modelId: 'Fixture Model' },
 ];
 
 function Fixture({ scenario }: { scenario: string }) {
@@ -238,7 +238,10 @@ function Fixture({ scenario }: { scenario: string }) {
             : undefined,
         }}
         autoOpenAddMember={scenario === 'v5-add' || scenario === 'single-empty'}
-        existingMembers={scenario === 'single-append' ? existingLocalMembers : undefined}
+        existingMembers={scenario === 'single-append' ? existingLocalMembers.map((member) => ({
+          ...member,
+          projectLabel: t('orca.teamView.followLeadProject'),
+        })) : undefined}
         title={scenario === 'single-append' ? t('orca.teamView.appendTitle') : undefined}
         draft={draft}
         onDraftChange={setDraft}
@@ -308,7 +311,7 @@ function Fixture({ scenario }: { scenario: string }) {
   );
 }
 
-function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice }: WorkerTeamEditorProps) {
+function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice, companionChoices }: WorkerTeamEditorProps) {
   const { t } = useTranslation();
   const values = member.values;
   const local = values.executionDeviceId === null;
@@ -334,6 +337,11 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice
     onChange={onChange}
     voiceRef={voiceRef}
     settlingVoice={settlingVoice}
+    identity={{
+      eligibleCompanions: companionChoices ?? [],
+      selectedCompanionKey: values.selectedBotKey,
+      selectCompanion: (companion) => patch({ selectedBotKey: companion?.key ?? null }),
+    }}
     permission={{
       effectivePermission: values.selectedWorkerPermissionMode,
       resettingPermission: false,

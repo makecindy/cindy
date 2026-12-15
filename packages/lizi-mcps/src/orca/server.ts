@@ -183,7 +183,7 @@ export interface OrcaMcpDeps extends WorkerBatchContext, OrcaRosterReceipt {
   idleWorker: (params: { callerLeadSessionId: string; workerId: string }) => Promise<
     ControlResult<{ workerId: string }, 'WORKER_NOT_FOUND' | 'ALREADY_IDLE'>
   >;
-  endTeam: (params: { leadSessionId: string }) => Promise<ControlResult>;
+  endTeam: import('../xdt-helper/end_team.js').EndTeamDeps['endTeam'];
   archiveWorker: ArchiveWorkerDeps['archiveWorker'];
   updateWorker: (params: {
     callerLeadSessionId: string;

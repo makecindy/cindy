@@ -679,6 +679,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
           res.write('data: {"seq":12,"type":"plugin_push","channel":"ghosts:changed","payload":{"ghosts":[]}}\n\n');
           res.write('data: {"seq":13,"type":"schedule_event","event":{"type":"fired","scheduleId":"s1","runId":"r1"},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
           res.write('data: {"seq":14,"type":"group_resource_changed","groupId":"group-fixture","ownerStamp":{"dataOwnerId":"list-owner","ownerGeneration":7}}\n\n');
+          res.write('data: {"seq":15,"type":"plugin_push","channel":"companion-wallpapers:changed","payload":{"buddy":{"wallpaperId":"cindy-studio"}},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
         } else {
           res.writeHead(404);
           res.end();
@@ -718,7 +719,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     });
 
     for (let i = 0; i < 20; i++) {
-      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 2 && scheduleEvents.length) break;
+      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 3 && scheduleEvents.length) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
@@ -735,6 +736,11 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
         channel: 'maker:bot-group:changed',
         payload: { groupId: 'group-fixture', change: 'updated' },
         ownerStamp: { dataOwnerId: 'list-owner', ownerGeneration: 7 },
+      },
+      {
+        channel: 'companion-wallpapers:changed',
+        payload: { buddy: { wallpaperId: 'cindy-studio' } },
+        ownerStamp: { dataOwnerId: 'o1', ownerGeneration: 3 },
       },
     ]);
     expect(scheduleEvents).toEqual([{

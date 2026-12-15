@@ -2,9 +2,9 @@ export { parseGeminiInputRateLimit } from './geminiInputRateLimit.js';
 
 export const UPSTREAM_SERVER_ERROR_REASON = 'upstream-server-error';
 export const REQUEST_BUDGET_EXCEEDED_REASON = 'request_budget_exceeded';
+export const CLAUDE_SESSION_LOGIN_MISMATCH_REASON = 'claude-session-login-mismatch';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';
-export const CLAUDE_SESSION_OWNER_REFUSED_REASON = 'claude-session-owner-refused';
 
 const SAFETY_REFUSAL_CODES = new Set([
   'content_policy_violation',
@@ -128,7 +128,7 @@ const CLAUDE_SESSION_OWNER_REFUSED_TEXT_RE =
   /^Nothing was sent: this session can(?:'|’)t continue on your current sign-in\b/i;
 
 export function isClaudeSessionOwnerRefusedError(message: string, reason?: unknown): boolean {
-  return reason === CLAUDE_SESSION_OWNER_REFUSED_REASON
+  return reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON
     || CLAUDE_SESSION_OWNER_REFUSED_TEXT_RE.test(unwrapUpstreamErrorBody(message));
 }
 
@@ -707,7 +707,6 @@ export function isRemoteAgentResumeRejectedError(message: string): boolean {
 export function requiresAgentErrorConfigurationChange(message: string): boolean {
   const code = parseAgentErrorCode(message)?.code;
   return isRemoteAgentResumeRejectedError(message)
-    || isClaudeSessionOwnerRefusedError(message)
     || code === 'REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED'
     || code === 'REMOTE_COMPAT_MODE_UNSUPPORTED'
     || code === 'REMOTE_LOCAL_ONLY_PROVIDER'
@@ -834,4 +833,40 @@ export function localizeSubscriptionAccountError(
     return translate('chat.subscriptionAccountError.legacy');
   if (isAcpSignInRequiredStartupError(message)) return translate('chat.subscriptionAccountError.loginRequired');
   return null;
+}
+
+const CODEX_TRAILER_PREFIXES = [
+  ', url: ',
+  ', cf-ray: ',
+  ', request id: ',
+  ', auth error: ',
+  ', auth error code: ',
+];
+
+export function stripCodexHttpDiagnosticTrailer(body: string): string {
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === '"') {
+      let j = i + 1;
+      let closed = false;
+      while (j < body.length) {
+        const c = body[j];
+        if (c === '\\') {
+          if (j + 1 >= body.length || body[j + 1] === '\n' || body[j + 1] === '\r') break;
+          j += 2;
+          continue;
+        }
+        if (c === '"') {
+          i = j;
+          closed = true;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) return body;
+    } else if (ch === ',' && CODEX_TRAILER_PREFIXES.some((prefix) => body.startsWith(prefix, i))) {
+      return body.slice(0, i);
+    }
+  }
+  return body;
 }

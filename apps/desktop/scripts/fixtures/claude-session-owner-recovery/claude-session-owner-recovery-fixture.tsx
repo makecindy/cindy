@@ -8,7 +8,7 @@ import { mountPage, subscription } from '../../ui-page/harness';
 
 if (!crypto.randomUUID) Object.defineProperty(crypto, 'randomUUID', { value: () => '00000000-0000-4000-8000-000000000001' });
 
-const refusal = "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it began with.";
+const refusal = 'Claude Code cannot resume this session with the current sign-in. Use the original account or API key, or start a new session.';
 const session = {
   id: 'fixture-task', title: 'Monthly report', agentKind: 'cc', model: 'claude-opus-5-5', providerId: 'anthropic',
   effort: 'high', fastMode: false, agentDeviceId: 'office', createdAt: '2026-01-01T00:00:00.000Z',
@@ -40,7 +40,7 @@ function Fixture({ kind }: { kind: string }) {
   const text = draft?.text?.content?.flatMap((node) => node.content ?? []).map((node) => node.text ?? '').join('') ?? '';
   return <div className="p-4" data-ui-page-subject data-sent={sent} data-switches={switches} data-forks={forks}
     data-draft-text={text} data-draft-files={draft?.attachments.map((file) => file.name).join(',') ?? ''}>
-    <ErrorBanner error={refusal} agentKind="cc" agentDeviceId="office" providerId="anthropic" retryText="Please add the totals"
+    <ErrorBanner error={refusal} errorReason="claude-session-login-mismatch" agentKind="cc" agentDeviceId="office" providerId="anthropic" retryText="Please add the totals"
       onRetry={() => setSent((value) => value + 1)} onCancel={() => undefined}
       modelGroupSwitch={recovery.switchBack} onContinueInCopy={recovery.continueInCopy} />
   </div>;

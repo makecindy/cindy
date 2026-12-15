@@ -84,17 +84,6 @@ describe('resolveSessionTailBanner — error-tail', () => {
     });
     expect(state && 'text' in state ? state.text : null).toContain('插件引擎内部执行状态异常');
   });
-
-  it('explains a Claude history that belongs to another account without offering the same retry', () => {
-    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
-      message: "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again.",
-    })] }));
-    expect(state).toMatchObject({
-      kind: 'error-tail', text: i18n.t('session.tail.claudeSessionOwnerRefused'), retryable: false,
-    });
-    expect(state && 'text' in state ? state.text : null).toContain('另一个 Claude 账号');
-  });
-
   it('preserves a Desktop BYOK binding removal reason and details on mobile', () => {
     const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
       reason: ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, message: ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE,
