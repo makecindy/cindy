@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -8,7 +9,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import type { FeishuIM } from '@cindy/im';
 import type { Schedule, ScheduleRun } from '@cindy/maker-scheduler';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, payload: unknown) => Promise<void>>(),
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
   app: { isPackaged: true },
+  BrowserWindow: { getAllWindows: () => [] },
   ipcMain: {
     handle: (channel: string, handler: (event: unknown, payload: unknown) => Promise<void>) => {
       mocks.handlers.set(channel, handler);
@@ -57,6 +59,10 @@ import { writePersonalChannelChoice } from '../im/shared/personalChannelStore';
 import type { DbClient } from '../localDb/client/DbClient';
 import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/current';
 import { botProfiles, botSessionLinks, messages, sessions } from '../localDb/schema';
+import { setSessionOpeningModelAdmission } from '../localDb/sessionOpening';
+import { captureBotCreatedTaskResponsibility } from '../maker-ipc/botTaskCreation';
+import { setTaskResponsibility } from '../maker-ipc/botTaskResponsibility';
+import { createDedicatedScheduleSessionProvisioner } from '../maker-ipc/dedicatedScheduleSession';
 import { initNotificationService } from '../notificationService';
 import { DesktopNotifier } from '../scheduler-host/notifier.desktop';
 import { configureUserDataDir } from '../userDataPath';
@@ -78,6 +84,36 @@ const feishuSends = () => [...sendText.mock.calls, ...sendMarkdownText.mock.call
 async function settle(): Promise<void> {
   for (let turn = 0; turn < 10; turn++) await new Promise<void>(resolve => setImmediate(resolve));
 }
+
+async function createDedicatedTask(sourceSessionId: string): Promise<string> {
+  const projectDir = path.join(root, 'project');
+  drizzle(sqlite).update(sessions).set({ agentKind: 'cc', model: 'fixture-model', workingDir: projectDir })
+    .where(eq(sessions.id, sourceSessionId)).run();
+  setSessionOpeningModelAdmission(async body => ({ ...body, model: 'fixture-model', effort: '' }));
+  let recorded: Promise<void> | undefined;
+  const unused = async (): Promise<never> => { throw new Error('unexpected worktree access'); };
+  const task = await createDedicatedScheduleSessionProvisioner({
+    captureOwner: () => () => {},
+    captureBotCreation: async (id) => {
+      const record = await captureBotCreatedTaskResponsibility(id);
+      return record && (sessionId => (recorded = record(sessionId)));
+    },
+    resolveSessionProject: async () => ({ ok: true, projectDir }),
+    worktree: {
+      getForSession: () => null, listAll: () => [], detectCwd: unused, suggestName: unused,
+      listBranches: unused, resolveCommit: unused, createWorktree: unused,
+    },
+    discardWorktree: async () => {},
+    broadcastCreated: () => {},
+    createId: () => 'dedicated',
+  })({ sourceSessionId, title: 'Fixture automation', useWorktree: false });
+  task.commit?.();
+  await recorded;
+  return task.sessionId;
+}
+
+const assignTask = (botId: string, sessionId: string, responsible: boolean, created?: boolean) =>
+  setTaskResponsibility(ownerScopedUserDataPath(), botId, sessionId, responsible, () => {}, { created });
 
 beforeEach(() => {
   root = mkdtempSync(path.join(tmpdir(), 'cindy-feishu-scope-'));
@@ -149,6 +185,16 @@ describe('session notifications on the personal Feishu bot', () => {
       bindTo('bot-a');
       await notify(sessionId, kind);
       expect(feishuSends()).toHaveLength(1);
+    });
+
+    it('delivers a task its companion created and still looks after', async () => {
+      const sessionId = await createDedicatedTask('a-main');
+      bindTo('bot-b');
+      await notify(sessionId, kind);
+      expect(feishuSends()).toEqual([]);
+      bindTo('bot-a');
+      await start(sessionId, kind);
+      await vi.waitFor(() => expect(feishuSends()).toHaveLength(1));
     });
 
     it.each(['b-main', 'plain', 'in-a-home', 'a-former', 'a-history', 'a-deleted', 'a-ssh', 'missing'])(
@@ -328,6 +374,135 @@ describe('automation notifications on the personal Feishu bot', () => {
     bindTo(before);
     shouldSend.mockImplementationOnce(async () => { change(); return true; });
     await notify({ targetSessionId: 'a-main' }, { sessionId: 'a-main' });
+    expect(automationSends()).toEqual([]);
+  });
+
+  describe('dedicated tasks created by a companion', () => {
+    let taskId: string;
+    beforeEach(async () => {
+      taskId = await createDedicatedTask('a-main');
+      bindTo('bot-a');
+    });
+
+    const updateTask = (change: Partial<typeof sessions.$inferInsert>) =>
+      drizzle(sqlite).update(sessions).set(change).where(eq(sessions.id, taskId)).run();
+    const linkTask = (link: Pick<typeof botSessionLinks.$inferInsert, 'botId' | 'role' | 'archivedAt'>) =>
+      drizzle(sqlite).insert(botSessionLinks).values({ id: 'dedicated-link', sessionId: taskId, createdAt: 1, ...link }).run();
+    const recordsFile = () => ownerScopedUserDataPath('bots', 'bot-a', 'task-responsibility.v1.json');
+
+    it.each([
+      ['success', true], ['failed', true], ['failed', false],
+    ] as const)('delivers a %s run (task opened: %s)', async (status, opened) => {
+      await notify({ targetSessionId: taskId }, { status, sessionId: opened ? taskId : undefined });
+      expect(automationSends()).toHaveLength(1);
+    });
+
+    it.each(['success', 'failed'] as const)('withholds a %s run from another companion', async (status) => {
+      bindTo('bot-b');
+      await notify({ targetSessionId: taskId }, { status, sessionId: taskId });
+      expect(automationSends()).toEqual([]);
+      expect(mocks.desktop).toHaveBeenCalledOnce();
+      expect(mocks.mobile).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ['the run moved to an ordinary task', () => taskId, () => 'plain'],
+      ['the run moved to another companion', () => taskId, () => 'b-main'],
+      ['an ordinary target names it as the run', () => 'plain', () => taskId],
+      ['another companion names it as the run', () => 'b-main', () => taskId],
+      ['a script without a target names it as the run', () => undefined, () => taskId],
+    ])('withholds the alert when %s', async (_name, target, run) => {
+      await notify({ targetSessionId: target() }, { sessionId: run() });
+      expect(automationSends()).toEqual([]);
+    });
+
+    it.each([
+      ['the companion stops looking after it', () => assignTask('bot-a', taskId, false)],
+      ['its creation record is missing', () => rmSync(recordsFile())],
+      ['its record only says it was assigned', async () => {
+        rmSync(recordsFile());
+        await assignTask('bot-a', taskId, true);
+      }],
+      ['its creation record is damaged', () => writeFileSync(recordsFile(), '{')],
+      ['it now runs as another companion', () => linkTask({ botId: 'bot-b', role: 'collab' })],
+      ['its companion link was archived', () => linkTask({ botId: 'bot-a', role: 'thread', archivedAt: 2 })],
+      ['its companion link is only history', () => linkTask({ botId: 'bot-a', role: 'history' })],
+      ['it was deleted', () => updateTask({ status: 'deleted' })],
+      ['it moved to a remote host', () => updateTask({ remoteHostId: 'fixture-host' })],
+      ['it became a worker', () => updateTask({ orcaRole: 'worker' })],
+      ['it works for a lead on another device', () => updateTask({ orcaRemoteLead: 'fixture-lead' })],
+      ['its origin is missing', () => updateTask({ createdBySession: null })],
+      ['its companion is paused', () =>
+        drizzle(sqlite).update(botProfiles).set({ status: 'paused' }).where(eq(botProfiles.id, 'bot-a')).run()],
+    ] as const)('withholds the alert when %s', async (_name, change) => {
+      await change();
+      await notify({ targetSessionId: taskId }, { sessionId: taskId });
+      expect(automationSends()).toEqual([]);
+    });
+
+    it.each([
+      ['the companion stops looking after it', () => assignTask('bot-a', taskId, false)],
+      ['the bot moves to another companion', async () => { bindTo('bot-b'); }],
+      ['the account changes', async () => { commitVolatileAppSession('cloud', 'fixture-account-2'); }],
+    ] as const)('withholds the alert when %s while routing is resolved', async (_name, change) => {
+      shouldSend.mockImplementationOnce(async () => { await change(); return true; });
+      await notify({ targetSessionId: taskId }, { sessionId: taskId });
+      expect(automationSends()).toEqual([]);
+    });
+
+    describe('changes while the creation record is being read', () => {
+      const duringRecordRead = (change: () => unknown) => {
+        const file = recordsFile();
+        const readFile = fs.readFile.bind(fs) as (...args: unknown[]) => Promise<string>;
+        const changed = vi.fn(change);
+        const spy = vi.spyOn(fs, 'readFile').mockImplementation((async (...args: unknown[]) => {
+          const content = await readFile(...args);
+          if (args[0] === file) changed();
+          return content;
+        }) as unknown as typeof fs.readFile);
+        onTestFinished(() => spy.mockRestore());
+        return changed;
+      };
+      const updateMainLink = (change: Partial<typeof botSessionLinks.$inferInsert>) =>
+        drizzle(sqlite).update(botSessionLinks).set(change).where(eq(botSessionLinks.sessionId, 'a-main')).run();
+
+      it.each([
+        ['it joins another companion', () => taskId, () => linkTask({ botId: 'bot-b', role: 'collab' })],
+        ['it is archived', () => taskId, () => updateTask({ status: 'archived' })],
+        ['its origin is cleared', () => taskId, () => updateTask({ createdBySession: null })],
+        ['the linked target is archived from its companion', () => 'a-main', () => updateMainLink({ archivedAt: 2 })],
+        ['the linked target moves to another companion', () => 'a-main', () => updateMainLink({ botId: 'bot-b' })],
+      ])('withholds the alert when %s', async (_name, target, change) => {
+        const changed = duringRecordRead(change);
+        await notify({ targetSessionId: target() }, { sessionId: taskId });
+        expect(changed).toHaveBeenCalledOnce();
+        expect(automationSends()).toEqual([]);
+      });
+
+      it.each([
+        ['nothing changes', () => {}],
+        ['it joins its own companion', () => linkTask({ botId: 'bot-a', role: 'collab' })],
+      ])('delivers an alert with a linked target when %s', async (_name, change) => {
+        const changed = duringRecordRead(change);
+        await notify({ targetSessionId: 'a-main' }, { sessionId: taskId });
+        expect(changed).toHaveBeenCalledOnce();
+        expect(automationSends()).toHaveLength(1);
+      });
+    });
+  });
+
+  it('withholds a task created by another companion even when both have recorded it', async () => {
+    const taskId = await createDedicatedTask('b-main');
+    await assignTask('bot-a', taskId, true, true);
+    bindTo('bot-a');
+    await notify({ targetSessionId: taskId }, { sessionId: taskId });
+    expect(automationSends()).toEqual([]);
+  });
+
+  it.each([undefined, true])('withholds a user task the companion only looks after (marked created: %s)', async (created) => {
+    await assignTask('bot-a', 'plain', true, created);
+    bindTo('bot-a');
+    await notify({ targetSessionId: 'plain' }, { sessionId: 'plain' });
     expect(automationSends()).toEqual([]);
   });
 });
