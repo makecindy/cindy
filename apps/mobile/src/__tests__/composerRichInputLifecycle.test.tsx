@@ -7,9 +7,8 @@ import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 import { insertVoiceTranscriptDraftWithRange } from '@/session/mobileVoiceInput';
-import { replaceComposerTextRange } from '@/session/composerDocument';
 import { ComposerRichInput, type ComposerRichInputHandle, type ComposerRichInputProps } from '@/session/ComposerRichInput';
-import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
+import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, replaceComposerTextRange, resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
 import { buildQueuedMessageForEngine, buildQueuedTextMessage, createQueueEditTextState, resolveQueueEditTextSubmission, queuedMessageReplyQuote } from '@/session/inputProjection';
 import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
 import type { RemoteSession } from '@/session/types';
@@ -23,6 +22,11 @@ const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions
 const newSessionSource = ts.createSourceFile('new.tsx', readFileSync('app/sessions/new.tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const pageCallbacks = new Map<string, string>();
 function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSource) {
+  if (sourceFile === pageSource && ts.isPropertyAssignment(node) && node.name.getText(sourceFile) === 'onBackgroundEditRefined') {
+    pageCallbacks.set('onBackgroundEditRefined', ts.transpileModule(`(${node.initializer.getText(sourceFile)})`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText);
+  }
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'send' && sourceFile === pageSource) {
     pageCallbacks.set('send', ts.transpileModule(`(${node.getText(sourceFile)})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -532,14 +536,14 @@ it('requests native WebView focus on Android when the editor receives focus', ()
   expect(bridge.requestFocus).toHaveBeenCalledOnce();
 });
 
-function voiceSelection(documentId: number) {
-  const caret = { textLength: 5, atomCount: 0 };
+function voiceSelection(documentId: number, textLength = 5) {
+  const caret = { textLength, atomCount: 0 };
   return { type: 'selection', documentId, before: caret, through: caret };
 }
 
-it.each(['edit', 'send', 'restore', 'switched', 'left'] as const)('respects the voice overlay action and active session on %s', action => {
+function mountVoiceOverlayEdit() {
   Platform.OS = 'android';
-  const { ref, page, send } = mount();
+  const { ref, page, send, renderDocument } = mount();
   send({ type: 'ready' });
   const initialDocument = textComposerDocument('ab');
   const composerDocumentRef = { current: initialDocument };
@@ -547,14 +551,27 @@ it.each(['edit', 'send', 'restore', 'switched', 'left'] as const)('respects the 
   const sendLatest = vi.fn();
   const nextFrame = vi.fn<(apply: () => void) => void>();
   const navigation = { isFocused: vi.fn(() => true) };
-  const handle = pageCallback('handleHoldToTalkAction', {
-    ...voiceDictationBindings(), draftRef: { current: 'ab' }, composerDocumentRef, composerInputRef: ref,
+  const draftRef = { current: 'ab' };
+  const applyTypedComposerChange = (value: ComposerDocument) => {
+    composerDocumentRef.current = value;
+    draftRef.current = composerDocumentProjectedText(value);
+    renderDocument(value);
+  };
+  const bindings = {
+    ...voiceDictationBindings(), draftRef, composerDocumentRef, composerInputRef: ref, Platform,
     holdToTalkDraftSnapshotRef: { current: { initialDocument, initialDraft: 'ab', initialSelection: { start: 1, end: 1 } } },
     insertVoiceTranscriptDraftWithRange, replaceComposerTextRange,
-    applyTypedComposerChange: (value: ComposerDocument) => { composerDocumentRef.current = value; },
+    applyTypedComposerChange, holdToTalkDriverDepsRef: { current: { applyTypedComposerChange } },
     requestAnimationFrame: nextFrame, sendLatestRef: { current: sendLatest },
     outboxSessionAliveRef, sessionId: 'here', navigation,
-  });
+  };
+  const handle = pageCallback('handleHoldToTalkAction', bindings);
+  const refine = pageCallback('onBackgroundEditRefined', bindings);
+  return { ref, page, send, composerDocumentRef, outboxSessionAliveRef, sendLatest, nextFrame, navigation, handle, refine };
+}
+
+it.each(['edit', 'send', 'restore', 'switched', 'left'] as const)('respects the voice overlay action and active session on %s', action => {
+  const { page, send, composerDocumentRef, outboxSessionAliveRef, sendLatest, nextFrame, navigation, handle } = mountVoiceOverlayEdit();
   handle({ type: action === 'send' || action === 'restore' ? action : 'edit', text: 'word' });
   expect(composerDocumentProjectedText(composerDocumentRef.current)).toBe('awordb');
   expect(sendLatest).toHaveBeenCalledTimes(action === 'send' ? 1 : 0);
@@ -569,6 +586,28 @@ it.each(['edit', 'send', 'restore', 'switched', 'left'] as const)('respects the 
   send(voiceSelection(page.id));
   expect(bridge.showKeyboard).toHaveBeenCalledTimes(action === 'edit' ? 1 : 0);
 });
+
+it.each(['before-frame', 'before-selection', 'after-selection', 'after-blur'] as const)(
+  'carries only an outstanding keyboard request through background voice refinement %s', timing => {
+    const { ref, page, send, handle, refine, nextFrame } = mountVoiceOverlayEdit();
+    handle({ type: 'edit', text: 'word' });
+    const finish = () => refine({ initialText: 'word', refinedText: 'edited' });
+    if (timing === 'before-frame') finish();
+    act(() => nextFrame.mock.calls[0][0]());
+    const first = voiceSelection(page.id);
+    if (timing === 'after-selection') send(first);
+    if (timing === 'after-blur') act(() => ref.current!.blur());
+    if (timing !== 'before-frame') finish();
+    expect(composerDocumentProjectedText(page.document)).toBe('aeditedb');
+    expect(page.applyDocument.mock.lastCall?.[2]).toEqual({ nodeIndex: 0, offset: 7 });
+    if (timing === 'before-selection') {
+      send(first);
+      expect(bridge.showKeyboard).not.toHaveBeenCalled();
+    }
+    send(voiceSelection(page.id, 7));
+    expect(bridge.showKeyboard).toHaveBeenCalledTimes(timing === 'after-blur' ? 0 : 1);
+  },
+);
 
 it.each([true, false])('shows the Android keyboard once for the current voice edit after caret placement (ready=%s)', ready => {
   Platform.OS = 'android';
