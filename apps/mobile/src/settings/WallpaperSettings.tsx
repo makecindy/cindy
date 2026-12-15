@@ -225,10 +225,17 @@ function WallpaperAdjustment({ label, id, value, max, disabled = false, onPrevie
   const { colors } = useTheme();
   const row = useSettingsRowStyles();
   const [width, setWidth] = useState(0);
+  const dragWidth = useRef<number | null>(null);
   const thumb = 20;
   const track = Math.max(1, width - thumb);
   const clamp = (next: number) => Math.max(0, Math.min(max, Math.round(next)));
   const atTouch = (event: GestureResponderEvent) => clamp((event.nativeEvent.locationX - thumb / 2) * max / track);
+  const endDrag = (release?: GestureResponderEvent) => {
+    if (dragWidth.current !== width) return;
+    dragWidth.current = null;
+    if (release) onCommit(atTouch(release));
+    onPreview(null);
+  };
   const valueText = id === 'visibility' ? `${value}%` : String(value);
   return <View style={row.row}>
     <View style={row.rowLine}>
@@ -244,13 +251,22 @@ function WallpaperAdjustment({ label, id, value, max, disabled = false, onPrevie
         }
       }}
       testID={`settings.wallpaper.${id}`} style={styles.slider}
-      onLayout={event => setWidth(event.nativeEvent.layout.width)}
+      onLayout={event => {
+        const nextWidth = event.nativeEvent.layout.width;
+        if (nextWidth !== width) endDrag();
+        setWidth(nextWidth);
+      }}
       onStartShouldSetResponder={() => !disabled && width > thumb}
       onResponderTerminationRequest={() => false}
-      onResponderGrant={event => onPreview(atTouch(event))}
-      onResponderMove={event => onPreview(atTouch(event))}
-      onResponderRelease={event => { onCommit(atTouch(event)); onPreview(null); }}
-      onResponderTerminate={() => onPreview(null)}>
+      onResponderGrant={event => {
+        dragWidth.current = width;
+        onPreview(atTouch(event));
+      }}
+      onResponderMove={event => {
+        if (dragWidth.current === width) onPreview(atTouch(event));
+      }}
+      onResponderRelease={endDrag}
+      onResponderTerminate={() => endDrag()}>
       <View pointerEvents="none" style={[styles.track, { marginHorizontal: thumb / 2, backgroundColor: colors.borderStrong }]} />
       <View pointerEvents="none" style={[styles.thumb, { width: thumb, height: thumb, left: track * value / max,
         backgroundColor: disabled ? colors.borderStrong : colors.cta }]} />

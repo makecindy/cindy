@@ -97,6 +97,12 @@ afterEach(() => {
   host.remove();
 });
 
+const slider = () => h.slider as SliderEvents & {
+  onResponderGrant: SliderEvents['onResponderMove'];
+  onResponderRelease: SliderEvents['onResponderMove'];
+  onResponderTerminate(): void;
+};
+
 const page = (
   <SettingsSubpage headerRight={<i data-testid="refresh" />} testID="settings.voice" title="Voice">
     <p data-testid="body" />
@@ -148,6 +154,58 @@ describe('SettingsSubpage', () => {
     }
   });
 
+  it.each([
+    ['shrink', 320], ['grow', 820], ['round trip', 620], ['terminate', 620], ['same width', 620],
+  ] as const)(
+    'keeps wallpaper adjustments tied to the original Android slider track: %s', async (change, width) => {
+      const { WallpaperSettings } = await import('@/settings/WallpaperSettings');
+      const wallpaper = await import('@/theme/wallpaper');
+      const setAppearance = vi.fn(async () => {});
+      const controller = vi.spyOn(wallpaper, 'useAppWallpaper').mockReturnValue({
+        selected: 'cindy-neon', custom: null, dynamic: false, appearance: { visibility: 60, blur: 0 },
+        setAppearance, select: vi.fn(), importCustom: vi.fn(), removeCustom: vi.fn(),
+      });
+      const resize = (width: number) => act(() => slider().onLayout({ nativeEvent: { layout: { width } } }));
+      const point = (locationX: number) => ({ nativeEvent: { locationX } });
+      const preview = () => byTestID('wallpaper')?.getAttribute('data-visibility');
+      try {
+        h.showAdjustment = true;
+        act(() => root.render(<WallpaperSettings />));
+        resize(620);
+        const original = slider();
+        const start = point(160);
+        const next = point(10 + (width - 20) * 0.75);
+        act(() => original.onResponderGrant(start));
+        expect(preview()).toBe('25');
+
+        if (change === 'round trip') resize(320);
+        if (change === 'terminate') act(() => slider().onResponderTerminate());
+        else resize(width);
+        if (change === 'same width') {
+          expect(preview()).toBe('25');
+          act(() => slider().onResponderMove(next));
+        } else {
+          expect(preview()).toBe('60');
+          act(() => original.onResponderMove(point(400)));
+          act(() => slider().onResponderMove(point(200)));
+          expect(preview()).toBe('60');
+          await act(async () => {
+            slider().onResponderRelease(start);
+            original.onResponderRelease(start);
+          });
+          expect(setAppearance).not.toHaveBeenCalled();
+          act(() => slider().onResponderGrant(next));
+          if (width !== 620) await act(async () => original.onResponderRelease(start));
+        }
+        expect(preview()).toBe('75');
+        await act(async () => slider().onResponderRelease(next));
+        expect(setAppearance).toHaveBeenCalledExactlyOnceWith({ visibility: 75 });
+      } finally {
+        controller.mockRestore();
+      }
+    },
+  );
+
   it('uses the current wallpaper picker preview for the Android back button and title', async () => {
     const { WallpaperSettings } = await import('@/settings/WallpaperSettings');
     const { wallpaperReadingFill } = await import('@/theme/wallpaper');
@@ -170,6 +228,7 @@ describe('SettingsSubpage', () => {
     h.mode = mode; h.selected = 'custom'; h.showAdjustment = true;
     act(() => root.render(<WallpaperSettings />));
     act(() => h.slider!.onLayout({ nativeEvent: { layout: { width: 120 } } }));
+    act(() => slider().onResponderGrant({ nativeEvent: { locationX: 10 } }));
     for (const visibility of [0, 50, 100]) {
       act(() => h.slider!.onResponderMove({ nativeEvent: { locationX: 10 + visibility } }));
       expect(byTestID('wallpaper')?.getAttribute('data-visibility')).toBe(String(visibility));
