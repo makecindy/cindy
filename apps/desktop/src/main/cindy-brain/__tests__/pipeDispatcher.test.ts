@@ -1212,6 +1212,39 @@ describe('asynchronous sandbox delivery', () => {
     await expect(pending).resolves.toMatchObject({ ok: true, result: 'done' });
     expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
   });
+
+  it('retains shared-guest isolation after a timed-out call until late acknowledgement or runtime stop', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({ timeoutMs: 100 });
+      const timedOut1 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'guest-timeout-1', sharedGuest: true });
+      await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+      const callId1 = h.sent[0]!.callId;
+      vi.advanceTimersByTime(101);
+      await expect(timedOut1).resolves.toMatchObject({ ok: false, errorCode: 'TIMEOUT' });
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+      expect(h.dispatcher.handleToolProgress('art', { callId: callId1, progress: 1 }).accepted).toBe(false);
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+      expect(h.dispatcher.handleToolResult('other-ghost', { callId: callId1, ok: true, result: 'wrong' }).accepted).toBe(false);
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+      expect(h.dispatcher.handleToolResult('art', { callId: callId1, ok: true, result: 'late' }).accepted).toBe(false);
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
+
+      const timedOut2 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'guest-timeout-2', sharedGuest: true });
+      await vi.waitFor(() => expect(h.sent).toHaveLength(2));
+      vi.advanceTimersByTime(101);
+      await expect(timedOut2).resolves.toMatchObject({ ok: false, errorCode: 'TIMEOUT' });
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+      h.dispatcher.onRuntimeState('art', 'off');
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('production callGhostTool usage hot path and fail-closed boundaries', () => {

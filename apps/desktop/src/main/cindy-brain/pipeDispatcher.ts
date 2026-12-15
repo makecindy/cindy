@@ -108,6 +108,7 @@ export function toolNotFoundMessage(
 
 export class GhostPipeDispatcher {
   private readonly pending = new Map<string, PendingCall>();
+  private readonly timedOutSharedGuestCalls = new Map<string, Map<string, unknown>>();
   private readonly sessionCalls = new Map<string, Set<AbortController>>();
 
   constructor(private readonly deps: PipeDispatcherDeps) {}
@@ -158,6 +159,12 @@ export class GhostPipeDispatcher {
       }
       if (entry.sharedGuest === true) return true;
       if (entry.sessionId && isGuestSession?.(entry.sessionId)) return true;
+    }
+    const timedOut = this.timedOutSharedGuestCalls.get(ghostId);
+    if (timedOut) {
+      for (const ownerScopeSnapshot of timedOut.values()) {
+        if (this.ownerScopeUsable(ghostId, ownerScopeSnapshot)) return true;
+      }
     }
     return false;
   }
@@ -437,6 +444,13 @@ export class GhostPipeDispatcher {
     const setT = this.deps.setTimeoutFn ?? setTimeout;
     entry.timer = setT(() => {
       if (this.pending.delete(callId)) {
+        const isGuest = entry.sharedGuest === true
+          || (entry.sessionId ? isSharedGuestTurnActive(entry.sessionId) : false);
+        if (isGuest) {
+          const timedOut = this.timedOutSharedGuestCalls.get(entry.ghostId) ?? new Map<string, unknown>();
+          timedOut.set(callId, entry.ownerScopeSnapshot);
+          this.timedOutSharedGuestCalls.set(entry.ghostId, timedOut);
+        }
         this.deps.onActivity?.(entry.ghostId);
         this.noteUsageOutcome(entry, 'timed-out');
         entry.detachAbort?.();
@@ -546,6 +560,10 @@ export class GhostPipeDispatcher {
     }
     const entry = this.pending.get(p.callId);
     if (!entry) {
+      const timedOut = this.timedOutSharedGuestCalls.get(senderGhostId);
+      if (timedOut?.delete(p.callId) && timedOut.size === 0) {
+        this.timedOutSharedGuestCalls.delete(senderGhostId);
+      }
       return { accepted: false, reason: '卷子不存在或已过期' };
     }
     if (entry.ghostId !== senderGhostId) {
@@ -577,6 +595,7 @@ export class GhostPipeDispatcher {
 
   onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
     if (state === 'running' || state === 'starting') return;
+    this.timedOutSharedGuestCalls.delete(ghostId);
     const isCrash = state === 'crashed' || state === 'fused';
     for (const [callId, entry] of [...this.pending]) {
       if (entry.ghostId !== ghostId) continue;

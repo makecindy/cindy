@@ -367,6 +367,7 @@ interface WorkerEntry {
   stdoutBuffer: string;
   nextId: number;
   pending: Map<string, PendingRpc>;
+  unacknowledgedGuestRpcs: Map<string, unknown>;
   hostToolRequests: number;
   networkRequests: number;
   children: Map<string, ChildProcEntry>;
@@ -587,9 +588,16 @@ export class GhostNodeRuntimeBroker {
 
   hasPendingSharedGuestRpcFor(ghostId: string): boolean {
     const active = this.pendingSharedGuestRpcs.get(ghostId);
-    if (!active || active.size === 0) return false;
-    for (const token of active) {
-      if (this.ownerScopeUsable(ghostId, token.ownerScopeSnapshot)) return true;
+    if (active) {
+      for (const token of active) {
+        if (this.ownerScopeUsable(ghostId, token.ownerScopeSnapshot)) return true;
+      }
+    }
+    for (const entry of this.workers.values()) {
+      if (GhostNodeRuntimeBroker.instanceId(entry.ghost) !== ghostId) continue;
+      for (const ownerScopeSnapshot of entry.unacknowledgedGuestRpcs.values()) {
+        if (this.ownerScopeUsable(ghostId, ownerScopeSnapshot)) return true;
+      }
     }
     return false;
   }
@@ -960,6 +968,7 @@ export class GhostNodeRuntimeBroker {
         signal ? request.callId as string : undefined,
         secretInputCompleted,
         options?.usageFeedback,
+        sharedGuestToken !== null,
       );
       if (hostSecrets) {
         clearHostSecrets(hostSecrets);
@@ -2357,6 +2366,7 @@ export class GhostNodeRuntimeBroker {
       stdoutBuffer: '',
       nextId: 1,
       pending: new Map(),
+      unacknowledgedGuestRpcs: new Map(),
       hostToolRequests: 0,
       networkRequests: 0,
       children: new Map(),
@@ -2599,6 +2609,7 @@ export class GhostNodeRuntimeBroker {
     callId?: string,
     secretInputCompleted = false,
     usageFeedback?: UsageRpcFeedback,
+    sharedGuest = false,
   ): Promise<unknown> {
     this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(entry.ghost), ownerScopeSnapshot);
     if (signal?.aborted) return Promise.reject(new NodeRpcError('cancelled', 'The tool call was cancelled'));
@@ -2649,6 +2660,7 @@ export class GhostNodeRuntimeBroker {
       this.armPendingTimer(pending);
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) { abort(); return; }
+      if (sharedGuest) entry.unacknowledgedGuestRpcs.set(id, ownerScopeSnapshot);
       try {
         this.writeLine(entry, {
           jsonrpc: '2.0',
@@ -2665,6 +2677,7 @@ export class GhostNodeRuntimeBroker {
             : {}),
         });
       } catch (error) {
+        entry.unacknowledgedGuestRpcs.delete(id);
         entry.pending.delete(id);
         this.clearTimer(pending.timer);
         pending.cleanup();
@@ -2752,6 +2765,7 @@ export class GhostNodeRuntimeBroker {
       return;
     }
     if (msg.id !== undefined && typeof msg.method !== 'string') {
+      entry.unacknowledgedGuestRpcs.delete(String(msg.id));
       const pending = entry.pending.get(String(msg.id));
       if (!pending) return;
       const value = msg.result as {

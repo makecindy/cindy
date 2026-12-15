@@ -628,7 +628,7 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
   f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
   f.ghost.manifest.tools = [{ name: 'start_job', description: 'start job', inputSchema: { type: 'object' } }];
-  f.ghost.manifest.node = { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' };
+  f.ghost.manifest.node = { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' };
   const ROOM_ID = '20000000-0000-4000-8000-000000000001';
   const SELF_ID = '10000000-0000-4000-8000-000000000001';
   const posted: Array<{ roomId: string; text: unknown }> = [];
@@ -749,12 +749,20 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
       { agentKind: 'claude-code', workingDir: '', hostCaller: caller });
     return { ...server.hostTools, close: () => server.close() };
   } };
+  const scheduledTimers = new Map<number, { fn: () => void; delayMs: number }>();
+  let nextTimerId = 1;
   broker = new GhostNodeRuntimeBroker({
     getGhost: id => (id === 'dashboard' ? f.ghost : null),
     getCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId),
     getCallSessionId: (id, callId) => dispatcher.getPendingCallSessionId(id, callId),
     isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
     hostToolRequest: (id, req, current) => handlePluginHostToolRequest(id, req, current, ports),
+    setTimer: (fn, delayMs) => {
+      const id = nextTimerId++;
+      scheduledTimers.set(id, { fn, delayMs });
+      return id as unknown as NodeJS.Timeout;
+    },
+    clearTimer: timer => { scheduledTimers.delete(timer as unknown as number); },
     spawnProcess: () => {
       queueMicrotask(() => worker.emit('spawn'));
       return worker as unknown as NodeWorkerProcess;
@@ -853,6 +861,34 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
     paceGate = null;
     expect(code(await pacedHostCall)).toBe('PERMISSION_DENIED');
     expect(posted).toHaveLength(2);
+
+    const timeoutParent = dispatcher.callGhostTool({
+      ghostId: 'dashboard', tool: 'start_job', args: {}, sessionId: 'shared-page-timeout', sharedGuest: true,
+    });
+    await Promise.resolve();
+    const timeoutParentCallId = sentCallIds[4]!;
+    const timedOutRpcPromise = broker.trackNodeRequest(
+      'dashboard',
+      { type: 'node-request', method: 'slow_resident_job', params: {}, timeoutMs: 1_000 },
+      sharedGuest => broker.handleRequest('dashboard', { type: 'node-request', method: 'slow_resident_job', params: {}, timeoutMs: 1_000 }, { sharedGuest }),
+    );
+    dispatcher.handleToolResult('dashboard', { callId: timeoutParentCallId, ok: true, result: { jobId: 'job-timeout' } });
+    await timeoutParent;
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(5));
+    const rpcTimerEntry = [...scheduledTimers.entries()].find(([, entry]) => entry.delayMs === 1_000);
+    expect(rpcTimerEntry).toBeDefined();
+    scheduledTimers.delete(rpcTimerEntry![0]);
+    rpcTimerEntry![1].fn();
+    await expect(timedOutRpcPromise).resolves.toMatchObject({ ok: false, errorCode: 'TIMEOUT' });
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    expect(code(await invokeWorkerHostTool('req-after-timeout', 'after rpc timeout while worker alive'))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(2);
+
+    replyRpc(rpcInbox[4]!.id, { done: 'late-ack' });
+    await vi.waitFor(() => expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false));
+    expect(payload(await invokeWorkerHostTool('req-after-late-ack', 'after late rpc ack'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(3);
   } finally {
     broker.destroyAll();
   }

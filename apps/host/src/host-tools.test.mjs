@@ -786,7 +786,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         manifest: {
           ...ghost.manifest,
           tools: [{ name: 'page_action', description: 'page', inputSchema: { type: 'object' } }],
-          node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' },
+          node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' },
         },
       };
       const rpcInbox = [];
@@ -829,12 +829,20 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         getPluginPendingCallLookup: () => composedLookup,
         t: key => key,
       });
+      const scheduledTimers = new Map();
+      let nextTimerId = 1;
       nodeBroker = new GhostNodeRuntimeBroker({
         getGhost: id => (id === 'tavern' ? nodeGhost : null),
         getCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId),
         getCallSessionId: (id, callId) => dispatcher.getPendingCallSessionId(id, callId),
         isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, composedLookup, isSharedGuestTurnActive),
         hostToolRequest: (id, req, current) => composedService.request(id, req, current),
+        setTimer: (fn, delayMs) => {
+          const id = nextTimerId++;
+          scheduledTimers.set(id, { fn, delayMs });
+          return id;
+        },
+        clearTimer: timer => { scheduledTimers.delete(timer); },
         spawnProcess: () => {
           queueMicrotask(() => worker.emit('spawn'));
           return worker;
@@ -904,6 +912,33 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
         assert.equal(body(await callFromWorker('host-dl-done', 'after download rpc settled')).ok, true);
         assert.equal(writes.length, 6);
+
+        const timeoutParent = dispatcher.callGhostTool({
+          ghostId: 'tavern', tool: 'page_action', args: {}, sessionId: 'host-page-timeout', sharedGuest: true,
+        });
+        await Promise.resolve();
+        const timedOutRpcPromise = nodeBroker.trackNodeRequest(
+          'tavern',
+          { type: 'node-request', method: 'bg_timeout_job', params: {}, timeoutMs: 1_000 },
+          sharedGuest => nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'bg_timeout_job', params: {}, timeoutMs: 1_000 }, { sharedGuest }),
+        );
+        dispatcher.handleToolResult('tavern', { callId: liveCallIds[4], ok: true, result: { jobId: 'job-timeout' } });
+        await timeoutParent;
+        while (rpcInbox.length < 3) await new Promise(resolve => setTimeout(resolve, 1));
+        const rpcTimerEntry = [...scheduledTimers.entries()].find(([, entry]) => entry.delayMs === 1_000);
+        assert.ok(rpcTimerEntry);
+        scheduledTimers.delete(rpcTimerEntry[0]);
+        rpcTimerEntry[1].fn();
+        assert.equal((await timedOutRpcPromise).errorCode, 'TIMEOUT');
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        assert.equal(body(await callFromWorker('host-timeout-denied', 'after rpc timeout')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 6);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[2].id, result: { done: 'late' } })}\n`);
+        while (composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive)) {
+          await new Promise(resolve => setTimeout(resolve, 1));
+        }
+        assert.equal(body(await callFromWorker('host-timeout-ack', 'after late ack')).ok, true);
+        assert.equal(writes.length, 7);
       } finally {
         nodeBroker.destroyAll();
         composedService.close();
