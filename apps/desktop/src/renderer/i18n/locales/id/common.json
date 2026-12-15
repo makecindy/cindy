@@ -1342,6 +1342,7 @@
     "live": "Gambar langsung",
     "controlling": "Mengendalikan",
     "viewOnly": "Hanya lihat",
+    "encryptionRequired": "Koneksi terenkripsi gagal dibuat. Pastikan Anda sudah masuk ke Cindy dan kedua perangkat online, lalu coba lagi.",
     "upgrade": "Perbarui Cindy di komputer untuk memakai desktop jarak jauh.",
     "disabled": "Di komputer, aktifkan desktop jarak jauh di “Pengaturan → Koneksi jarak jauh”.",
     "busy": "Perangkat lain atau Agent sedang mengoperasikan komputer. Hentikan operasi dari perangkat lain dulu, atau tunggu Agent selesai.",

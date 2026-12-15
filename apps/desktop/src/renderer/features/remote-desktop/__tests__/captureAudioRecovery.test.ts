@@ -1070,6 +1070,70 @@ it('retries a missing native first frame before the two-second heartbeat', async
   expect(h.refresh).toHaveBeenCalledTimes(2);
 });
 
+async function stillViewer(protocol = '', readyState = 'open') {
+  const h = setup();
+  h.offer(false, true, false, 'auto');
+  await flush();
+  const [peer] = h.peers as any[];
+  const outbound = { type: 'outbound-rtp', kind: 'video', framesEncoded: 1 };
+  peer.video.getStats = vi.fn(async () => new Map([['video', outbound]]));
+  peer.connectionState = 'connected';
+  peer.onconnectionstatechange();
+  const channel: any = { label: 'input-v1', readyState, protocol, bufferedAmount: 0, send: vi.fn() };
+  peer.ondatachannel({ channel });
+  return { h, outbound, peer, channel };
+}
+
+it('repaints a single native picture for legacy viewers until a second frame is encoded', async () => {
+  const { h, outbound } = await stillViewer();
+  await vi.advanceTimersByTimeAsync(249);
+  expect(h.refresh).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(81);
+  expect(h.refresh).toHaveBeenCalledTimes(4);
+  outbound.framesEncoded++;
+  await vi.advanceTimersByTimeAsync(500);
+  expect(h.refresh).toHaveBeenCalledTimes(4);
+});
+
+it('bounds legacy startup repaints even if the encoder suppresses every duplicate', async () => {
+  const { h, peer } = await stillViewer();
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(h.refresh).toHaveBeenCalledTimes(7);
+  expect(peer.video.getStats).toHaveBeenCalledTimes(6);
+});
+
+it('handles a late legacy channel without adding work for a current viewer', async () => {
+  const { h, channel } = await stillViewer('', 'connecting');
+  await vi.advanceTimersByTimeAsync(400);
+  expect(h.refresh).toHaveBeenCalledOnce();
+  channel.readyState = 'open';
+  channel.onopen();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(h.refresh).toHaveBeenCalledTimes(3);
+});
+
+it('leaves negotiated viewers on their single-frame path', async () => {
+  const { h } = await stillViewer('portrait-crop-v1');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(h.refresh).toHaveBeenCalledOnce();
+});
+
+it.each(['hidden', 'stopped', 'disconnected', 'replaced', 'closed'])(
+  'ends legacy startup checks when the stream is %s',
+  async (reason) => {
+    const { h, peer, channel } = await stillViewer();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(h.refresh).toHaveBeenCalledTimes(2);
+    if (reason === 'hidden') h.hide(true);
+    if (reason === 'stopped') h.stop();
+    if (reason === 'disconnected') peer.connectionState = 'disconnected';
+    if (reason === 'replaced') peer.video.track = { kind: 'video' };
+    if (reason === 'closed') channel.readyState = 'closed';
+    await vi.advanceTimersByTimeAsync(500);
+    expect(h.refresh).toHaveBeenCalledTimes(2);
+  },
+);
+
 it('refreshes the native picture on connection and once per new receiver keyframe request', async () => {
   const h = setup();
   h.offer(false, true, false, 'auto');

@@ -100,6 +100,7 @@
   "live": "Ao vivo",
   "controlling": "Controlando",
   "viewOnly": "Somente visualização",
+  "encryptionRequired": "Não foi possível estabelecer uma conexão criptografada. Verifique se você entrou no Cindy e está online nos dois dispositivos e tente de novo.",
   "upgrade": "Atualize o Cindy no computador para usar a área de trabalho remota.",
   "disabled": "A área de trabalho remota está desativada neste computador.\nNesse computador, abra Cindy → Configurações → Conexão remota e ative “Permitir área de trabalho remota”. Depois volte aqui para verificar e reconectar.",
   "busy": "Outro dispositivo ou Agent está usando o computador. Pare de controlá-lo pelo outro dispositivo ou aguarde o Agent terminar.",

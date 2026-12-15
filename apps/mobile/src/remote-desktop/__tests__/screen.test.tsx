@@ -5988,6 +5988,15 @@ describe("remote desktop controls", () => {
     expect(badge()).toContain("0 KB/s");
     expect(badge()).not.toContain("remoteDesktop.frameTime");
   });
+  it("asks for a secure connection rather than an upgrade when the channel requires encryption", async () => {
+    fixture.invoke.mockRejectedValue(
+      Object.assign(new Error("Encrypted transport required"), { code: "CHANNEL_NOT_ALLOWED" }),
+    );
+    await connect();
+    expect(host.textContent).toContain("remoteDesktop.encryptionRequired");
+    expect(host.textContent).not.toContain("remoteDesktop.upgrade");
+    expect(requests().some((r) => r.op === "start")).toBe(false);
+  });
   it("shows upgrade for a structured unsupported-channel error without retrying", async () => {
     fixture.invoke.mockRejectedValue(
       Object.assign(

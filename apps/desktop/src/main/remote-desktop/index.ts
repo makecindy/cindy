@@ -77,7 +77,7 @@ import {
   viewerDisplaySupported,
   waitForDisplayRestore,
 } from './viewerDisplay';
-import { desktopCaptureSource, enumerateDesktopSources } from './captureSource';
+import { desktopCaptureSource, desktopDisplayList, enumerateDesktopSources } from './captureSource';
 import {
   isWaylandDesktop,
   WAYLAND_DISPLAY_ID,
@@ -660,6 +660,7 @@ function setVideoBackground(lease: string, background: boolean): void {
 }
 const DESKTOP_CAPTURE_CLOSE_GRACE_MS = 250;
 const pendingCaptureDestroys = new Set<() => void>();
+const closingInputLeases = new WeakMap<WebContents, string>();
 let hostPeerActive = false;
 
 function flushPendingCaptureDestroys(): void {
@@ -677,6 +678,7 @@ function closeDesktopCapture(contents: WebContents, destroy: () => void): void {
     if (done) return;
     done = true;
     pendingCaptureDestroys.delete(finish);
+    closingInputLeases.delete(contents);
     if (timer !== undefined) clearTimeout(timer);
     try {
       if (!contents.isDestroyed()) contents.removeListener('destroyed', finish);
@@ -724,6 +726,7 @@ function stopVideo(): void {
   nativeDisplay = null;
   captureGrant = null;
   windowsFrameLockChecked = null;
+  if (hadHostPeer && host && videoLease) closingInputLeases.set(host, videoLease);
   setVideoLease(null);
   host = null;
   preparingOffer = false;
@@ -1717,12 +1720,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
               },
             ]
           : enabled
-            ? screen.getAllDisplays().map((d, i) => ({
-                id: String(d.id),
-                name: d.label || `Display ${i + 1}`,
-                width: d.size.width,
-                height: d.size.height,
-              }))
+            ? desktopDisplayList(screen.getAllDisplays(), screen.getPrimaryDisplay?.()?.id)
             : []),
     };
   },
@@ -2664,6 +2662,16 @@ export function registerRemoteDesktopIpc(
   ipcMain.handle(
     DESKTOP_LOCAL.INPUT,
     (event, lease: unknown, sequence: unknown, events: unknown, unordered?: unknown) => {
+      if (
+        event.sender !== host &&
+        typeof lease === 'string' &&
+        closingInputLeases.get(event.sender) === lease &&
+        captureWindow.retiringSender(event) &&
+        typeof sequence === 'number' &&
+        Array.isArray(events) &&
+        events.length > 0
+      )
+        return;
       captureWindow.assertSender(event);
       if (
         event.sender !== host ||

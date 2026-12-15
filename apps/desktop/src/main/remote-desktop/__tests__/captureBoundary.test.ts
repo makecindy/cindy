@@ -2885,6 +2885,24 @@ const connectHostPeer = async () => {
   return h.owner;
 };
 
+it('drops trailing input only from the retiring main frame for its own lease', async () => {
+  h.gracefulClose = true;
+  const old = await connectHostPeer();
+  const retiring = event(old);
+  const input = h.handlers.get(DESKTOP_LOCAL.INPUT);
+  const events = [{ kind: 'move', x: 0.2, y: 0.5 }];
+  h.deps.stopVideo();
+  expect(input(retiring, 'lease', 1, events, true)).toBeUndefined();
+  expect(input(retiring, 'lease', 2, [{ kind: 'release' }])).toBeUndefined();
+  expect(() => input(retiring, 'other', 3, events)).toThrow('PERMISSION_DENIED');
+  expect(() => input({ ...retiring, senderFrame: {} }, 'lease', 4, events)).toThrow('PERMISSION_DENIED');
+  expect(() => input(event({ mainFrame: {} }), 'lease', 5, events)).toThrow('PERMISSION_DENIED');
+  expect(h.input).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(() => input(retiring, 'lease', 6, events)).toThrow('PERMISSION_DENIED');
+  expect(h.input).not.toHaveBeenCalled();
+});
+
 it('lets the stopping capture process drain in-flight reads during the close grace while privileged calls and other senders stay denied', async () => {
   h.gracefulClose = true;
   const old = await connectHostPeer();

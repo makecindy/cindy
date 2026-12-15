@@ -100,6 +100,7 @@
   "live": "即景",
   "controlling": "方控",
   "viewOnly": "唯观",
+  "encryptionRequired": "密连未成。请核两端 Cindy 皆已登入且在线，再试。",
   "upgrade": "请升级机上之 Cindy，然后用远程桌面。",
   "disabled": "此机尚未启远程桌面。\n请于彼机开 Cindy → 规制 → 远程连接，启「许远程桌面」，再返此处重察而连。",
   "busy": "他器或 Agent 方操此机。请先止他器之操作，或候 Agent 操作终了。",

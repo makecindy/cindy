@@ -1330,6 +1330,7 @@
     "live": "即景",
     "controlling": "方控",
     "viewOnly": "僅覽",
+    "encryptionRequired": "密連未成。請核兩端 Cindy 皆已登入且在線，再試。",
     "upgrade": "請升級機端 Cindy，而後用遠端桌面。",
     "disabled": "請於機端之 規制 → 遠端控制 中啟遠端桌面。",
     "busy": "他裝置或 Agent 方操作此機。請先止他裝置之操作，或候 Agent 操作畢。",

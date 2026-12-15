@@ -5,6 +5,7 @@ import { createLogger } from '../logger';
 import { DesktopHeartbeatHistory } from '../../shared/remoteDesktopDiagnostics';
 import type { ViewerDisplayHandle } from './viewerDisplay';
 import {
+  distinguishDesktopDisplays,
   parseRemoteDesktopRequest,
   REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS,
   REMOTE_DESKTOP_INVOKE_MS,
@@ -1110,7 +1111,7 @@ export class RemoteDesktopController {
       );
       return {
         ...caps,
-        displays: publicDisplays,
+        displays: distinguishDesktopDisplays(publicDisplays),
         automaticReconnect: true,
         idleLock: Boolean(this.deps.lockScreen && caps.lockOnExit !== false),
         ...(this.deps.lockScreen && this.deps.hostIdle?.() ? { hostIdle: true } : {}),

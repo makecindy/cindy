@@ -100,6 +100,7 @@
   "live": "En direct",
   "controlling": "Contrôle actif",
   "viewOnly": "Lecture seule",
+  "encryptionRequired": "Impossible d’établir une connexion chiffrée. Vérifiez que vous êtes connecté à Cindy et en ligne sur les deux appareils, puis réessayez.",
   "upgrade": "Mettez à jour Cindy sur l'ordinateur pour utiliser le bureau à distance.",
   "disabled": "Le bureau à distance est désactivé sur cet ordinateur.\nSur cet ordinateur, ouvrez Cindy → Paramètres → Connexion à distance et activez « Autoriser le bureau à distance ». Revenez ensuite ici pour vérifier et vous reconnecter.",
   "busy": "Un autre appareil ou un Agent utilise l'ordinateur. Arrêtez le contrôle depuis l'autre appareil ou attendez que l'Agent ait terminé.",

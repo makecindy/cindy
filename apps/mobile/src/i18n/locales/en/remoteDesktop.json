@@ -100,6 +100,7 @@
   "live": "Live",
   "controlling": "Controlling",
   "viewOnly": "View only",
+  "encryptionRequired": "Couldn’t establish an encrypted connection. Make sure Cindy is signed in and online on both devices, then try again.",
   "upgrade": "Update Cindy on the computer to use remote desktop.",
   "disabled": "Remote desktop is turned off on this computer.\nOn that computer, open Cindy → Settings → Remote Connection and turn on “Allow remote desktop”. Then return here to check and reconnect.",
   "busy": "Another device or Agent is using the computer. Stop controlling it from the other device or wait for the Agent to finish.",

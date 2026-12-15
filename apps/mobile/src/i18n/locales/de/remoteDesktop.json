@@ -100,6 +100,7 @@
   "live": "Live",
   "controlling": "Steuerung aktiv",
   "viewOnly": "Nur ansehen",
+  "encryptionRequired": "Die verschlüsselte Verbindung konnte nicht hergestellt werden. Prüfe, ob du auf beiden Geräten bei Cindy angemeldet und online bist, und versuche es erneut.",
   "upgrade": "Aktualisiere Cindy auf dem Computer, um den Remotedesktop zu nutzen.",
   "disabled": "Remotedesktop ist auf diesem Computer ausgeschaltet.\nÖffne auf diesem Computer Cindy → Einstellungen → Remote-Verbindung und aktiviere „Remotedesktop erlauben“. Kehre dann hierher zurück, um zu prüfen und dich erneut zu verbinden.",
   "busy": "Ein anderes Gerät oder ein Agent nutzt den Computer. Beende die Steuerung auf dem anderen Gerät oder warte, bis der Agent fertig ist.",
