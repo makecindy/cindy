@@ -8,7 +8,8 @@ import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import { getWorkerCreationErrorMessage } from './collaborationErrors';
 import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
-import { orcaTeamEnableRuns, type TeamEnableRun } from './orcaTeamEnableRun';
+import { getTeamEnableDisplay, orcaTeamEnableRuns, type TeamEnableRun } from './orcaTeamEnableRun';
+import { useWorkerProjection } from './hooks/workerProjectionStore';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { usesCompanionModel, type WorkerTeamCanvas, type WorkerTeamDraft } from './workerTeamDraft';
 
@@ -20,6 +21,8 @@ export interface WorkerTeamCreationProgress {
   running: boolean;
   activeCreationDeviceIds: ReadonlySet<string | null>;
   memberStatus: ReadonlyMap<string, ReactNode>;
+  memberDisplay?: ReadonlyMap<string, ReturnType<typeof getTeamEnableDisplay>['members'][number]>;
+  existingNames?: ReadonlyMap<string, string>;
   details: ReactNode;
   actions: ReactNode;
   onClose: () => void;
@@ -73,6 +76,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   const { t } = useTranslation();
   const queue = run?.queue;
   const snapshot = useSyncExternalStore(queue?.subscribe ?? subscribeEmpty, queue?.getSnapshot ?? readEmpty);
+  const { workers } = useWorkerProjection(snapshot?.leadSessionId ?? undefined);
   const subscribeRun = run ? orcaTeamEnableRuns.subscribe : subscribeEmpty;
   const leadInputSent = useSyncExternalStore(subscribeRun, () => !!run && orcaTeamEnableRuns.hasSentLeadInput(run));
   const firstAssignmentConfirmed = useSyncExternalStore(subscribeRun, () => !!run && orcaTeamEnableRuns.hasConfirmedFirstAssignment(run));
@@ -94,6 +98,8 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   const activeCreationDeviceIds = new Set(snapshot.members.flatMap(({ progress }, index) =>
     progress.status === 'creating' ? [members[index].form.executionDeviceId ?? null] : []));
   const memberStatus = new Map(snapshot.members.map(({ id, progress }) => [id, <MemberCreationStatus status={progress.status} />]));
+  const { members: display, existingNames } = getTeamEnableDisplay(run, snapshot, t, workers);
+  const memberDisplay = new Map(snapshot.members.map(({ id }, index) => [id, display[index]]));
   const counts = { created: createdCount, total: members.length };
   const title = leadTitle || run.leadTitle || canvas?.lead.name || t('ccAgent.common.unnamedSession');
   const summary = t('orca.teamProgress.summary', counts);
@@ -114,12 +120,12 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
     {aboveSoftLimit && <p className="mt-3 text-12 text-[var(--warning-fg)]">{t('orca.teamProgress.softLimitExceeded')}</p>}
     <ul className="mt-2 divide-y divide-[var(--border-default)]">
       {snapshot.members.map(({ id, progress }, index) => {
-        const { form, displayName, modelLabel } = members[index];
-        const presentation = canvas?.members[id];
+        const { form } = members[index];
+        const { name, model: modelName } = display[index];
         const device = form.executionDeviceId
           ? form.executionDeviceName ?? canvas?.devices.find(item => item.deviceId === form.executionDeviceId)?.name
           : canvas?.lead.computer?.name ?? t('orca.createWorker.thisComputer');
-        const model = usesCompanionModel(form) ? t('orca.teamView.companionModel') : presentation?.model || modelLabel || form.model;
+        const model = usesCompanionModel(form) ? t('orca.teamView.companionModel') : modelName;
         const detail = [device, model].filter(Boolean).join(' · ');
         const failure = progress.status === 'not-created' || progress.status === 'uncertain';
         const candidate = snapshot.reconciliation?.find(match => match.memberId === id);
@@ -132,7 +138,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
         return <li key={id} className="space-y-1 py-3 text-12">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="break-words text-13 font-medium">{presentation?.name ?? displayName}</div>
+              <div className="break-words text-13 font-medium">{name}</div>
               {detail && <div className="break-words text-[var(--text-secondary)]">{detail}</div>}
             </div>
             <span className="shrink-0">{memberStatus.get(id)}</span>
@@ -208,5 +214,5 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
       {t(running ? 'orca.teamProgress.background' : 'orca.teamProgress.done')}
     </Button>
   </>;
-  return { draft, canvas, leadTitle: title, headingStatus, running, activeCreationDeviceIds, memberStatus, details, actions, onClose, onEscape, onSwitchToSingle };
+  return { draft, canvas, leadTitle: title, headingStatus, running, activeCreationDeviceIds, memberStatus, memberDisplay, existingNames, details, actions, onClose, onEscape, onSwitchToSingle };
 }

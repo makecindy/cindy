@@ -30,6 +30,7 @@ import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent
 import { isStartupResumableBotSession } from '../automaticContinueEligibility.js';
 import { readHostAutoContinueInterruption } from '../../localDb/sessionInterruptionBoot.js';
 import { createSleepAware, isLocalSleepExecution } from '../../sleepAware.js';
+import * as sendDiagnostics from '../../remote-agent/sendDiagnostics.js';
 import type { SchedulerQueuedPromptRequest } from '../schedulerQueueBridge.js';
 import {
   NETWORK_RECOVERY_AUTO_RESUME_REASON,
@@ -160,6 +161,24 @@ describe('classifyNetworkRecoveryReason', () => {
         isOffline: true,
       }),
     ).toBe('network');
+    expect(
+      classifyNetworkRecoveryReason({
+        code: 'LAZY_CREATE_FAILED',
+        message: '[REMOTE_AGENT_TIMEOUT] [INVOKE_TIMEOUT] no link-accept within 30000ms after first socket write',
+      }),
+    ).toBe('remote-device');
+    expect(
+      classifyNetworkRecoveryReason({
+        reason: 'REHYDRATE_FAILED',
+        message: 'no link-accept within 30000ms after first socket write',
+      }),
+    ).toBe('remote-device');
+    expect(
+      classifyNetworkRecoveryReason({
+        code: 'LAZY_CREATE_FAILED',
+        message: '[REMOTE_AGENT_TIMEOUT] [INVOKE_TIMEOUT] no invoke-result within 30000ms after first socket write',
+      }),
+    ).toBeNull();
   });
 
   it('rejects auth, billing, 4xx, usage-limit, safety, oauth-pool, and online model-selection errors', () => {
@@ -519,6 +538,78 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.deps.continueSession).toHaveBeenCalledTimes(2);
   });
 
+  it('discards staggered online resumes when the network changes again before dispatch', async () => {
+    let online = true;
+    const h = createHarness({ probeConnectivity: vi.fn(async () => online) });
+    for (const id of ['first', 'delayed']) {
+      expect(await h.service.onRecoverableError(id, { message: 'ECONNREFUSED' }, h.nextToken())).toBe(true);
+    }
+    h.service.notifyNetworkChanged();
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(vi.mocked(h.deps.continueSession).mock.calls.map(([id]) => id)).toEqual(['first']);
+
+    await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS / 2);
+    online = false;
+    h.service.notifyNetworkChanged();
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(vi.mocked(h.deps.continueSession).mock.calls.map(([id]) => id)).toEqual(['first']);
+    expect(h.service.hasWaitingSession('delayed')).toBe(true);
+    expect(h.service.getRecoveryBudget('delayed')?.onlineAttempts).toBe(0);
+    expect(h.deps.probeConnectivity).toHaveBeenCalledTimes(2);
+
+    online = true;
+    h.service.notifyNetworkChanged();
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.continueSession).toHaveBeenNthCalledWith(2, 'delayed', 2, expect.objectContaining({ attempt: 1 }), expect.any(Number));
+    expect(h.service.waitingCount).toBe(0);
+  });
+
+  it('rechecks connectivity before spending an attempt if the network changed during eligibility', async () => {
+    let online = true;
+    const eligible = Promise.withResolvers<boolean>();
+    const isEligible = vi.fn(async () => true).mockReturnValueOnce(Promise.resolve(true)).mockReturnValueOnce(eligible.promise);
+    const h = createHarness({ probeConnectivity: vi.fn(async () => online), isEligible });
+    const token = h.nextToken();
+    expect(await h.service.onRecoverableError('session', { message: 'ECONNREFUSED' }, token)).toBe(true);
+    h.service.notifyNetworkChanged();
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(isEligible).toHaveBeenCalledTimes(2);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+
+    online = false;
+    h.service.notifyNetworkChanged();
+    eligible.resolve(true);
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.service.getRecoveryBudget('session')?.onlineAttempts).toBe(0);
+
+    online = true;
+    h.service.notifyNetworkChanged();
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('session', token, expect.objectContaining({ attempt: 1 }), expect.any(Number));
+  });
+
+  it('keeps staggered remote-device resumes when the peer is still reachable after a network change', async () => {
+    const peer = 'device-b';
+    const h = createHarness({
+      getAgentDeviceId: vi.fn(async () => peer),
+      isRemoteDeviceReachable: (deviceId) => deviceId === peer,
+    });
+    for (const id of ['first', 'delayed']) {
+      expect(await h.service.onRecoverableError(id, { code: 'REMOTE_AGENT_DEVICE_UNREACHABLE' }, h.nextToken())).toBe(true);
+    }
+    h.service.notifyRemoteDeviceOnline(peer);
+    await h.advanceBy(500);
+    expect(vi.mocked(h.deps.continueSession).mock.calls.map(([id]) => id)).toEqual(['first']);
+
+    await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS - 1);
+    h.service.notifyNetworkChanged();
+    await h.advanceBy(1);
+    expect(vi.mocked(h.deps.continueSession).mock.calls.map(([id]) => id)).toEqual(['first', 'delayed']);
+    expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
+    expect(h.service.waitingCount).toBe(0);
+  });
+
   it('does not let repeated connectivity confirmations postpone an earlier probe', async () => {
     const h = createHarness({ probeConnectivity: vi.fn(async () => true) });
     const token = h.nextToken();
@@ -582,6 +673,45 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.deps.isEligible).toHaveBeenLastCalledWith('shared', token);
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
     expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('observes the recovery checks without changing attempts when diagnostics fail=%s', async fail => {
+    let peer: string | null = null;
+    const resolveRemoteDevicePeer = vi.fn(() => peer);
+    const isRemoteDeviceReachable = vi.fn((target: string) => target === 'current-peer');
+    const recorded = sendDiagnostics.recordSendDiagnostic;
+    const failedEvents = new Set<string>();
+    const observed = vi.spyOn(sendDiagnostics, 'recordSendDiagnostic').mockImplementation((event, category, fields) => {
+      recorded(event, `recovery-test:${fail}:${category}`, () => {
+        if (!fail) return fields();
+        failedEvents.add(event);
+        throw new Error('diagnostic fields unavailable');
+      });
+    });
+    try {
+      const h = createHarness({
+        getAgentDeviceId: async () => 'share:provider-a',
+        resolveRemoteDevicePeer, isRemoteDeviceReachable,
+      });
+      expect(await h.service.onRecoverableError('shared', { code: 'REMOTE_AGENT_DEVICE_UNREACHABLE' }, h.nextToken())).toBe(true);
+      const delay = NETWORK_RECOVERY_PROBE_BACKOFF_MS[0];
+      await h.advanceBy(delay);
+      expect(isRemoteDeviceReachable).not.toHaveBeenCalled();
+      peer = 'offline-peer';
+      await h.advanceBy(delay);
+      expect(isRemoteDeviceReachable).toHaveBeenCalledExactlyOnceWith('offline-peer');
+      peer = 'current-peer';
+      await h.advanceBy(delay);
+      expect(resolveRemoteDevicePeer).toHaveBeenCalledTimes(4);
+      expect(isRemoteDeviceReachable.mock.calls).toEqual([['offline-peer'], ['current-peer'], ['current-peer']]);
+      expect(h.deps.continueSession).toHaveBeenCalledOnce();
+      expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
+      expect(observed.mock.calls.filter(([event]) => event === 'network recovery check').map(([, , fields]) => fields().outcome))
+        .toEqual(['directory-unavailable', 'target-unreachable', 'ready', 'ready']);
+      expect([...failedEvents]).toEqual(fail ? ['network recovery armed', 'network recovery check'] : []);
+    } finally {
+      observed.mockRestore();
+    }
   });
 
   it('rechecks the share route before dispatching a wait detected by the periodic check', async () => {

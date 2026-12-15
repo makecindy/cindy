@@ -6,6 +6,7 @@ import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'el
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { BrowserControlCallOptions, BrowserControlRequest, BrowserRuntimeConfig } from '@cindy/browser-control-runtime';
+import type { ManagedBrowserIdentity } from '../../../ai-virtual-display/index.js';
 import { createBrowserBackendSettingsStore } from '../../../browser-backend-settings-store.js';
 import { createUserRecipeLoader } from '../../../browser-recipes/loader.js';
 import { createUserRecipeWriter } from '../../../browser-recipes/writer.js';
@@ -23,6 +24,7 @@ const dispatch = vi.hoisted(() => ({
   defaultBrowser: undefined as RealProfile.InstalledChromium | undefined,
   launch: vi.fn(),
   dispose: vi.fn(),
+  browserIdentity: undefined as (() => ManagedBrowserIdentity) | undefined,
   beforeStop: undefined as (() => Promise<void>) | undefined,
   beforeStart: undefined as (() => void) | undefined,
 }));
@@ -81,6 +83,10 @@ vi.mock('../proxy-auth.js', async (original) => ({
 }));
 vi.mock('../external-link-handoff.js', () => ({
   ExternalLinkHandoff: class { ensure() {} dispose() {} },
+}));
+vi.mock('../../../ai-virtual-display/index.js', () => ({
+  aiVirtualDisplay: { getLaunchDisplayEnv: () => null },
+  setManagedBrowserIdentityProvider: (provider: typeof dispatch.browserIdentity) => { dispatch.browserIdentity = provider; },
 }));
 
 let root: string;
@@ -149,7 +155,7 @@ function fixture(useRealProfile = false) {
   if (useRealProfile) settings.writeBrowserUseRealProfile(true);
   const loader = createUserRecipeLoader(() => root);
   const runtime = createBrowserRuntime({
-    tempDir: () => root, settings, customBrowserStore: store,
+    tempDir: () => root, deviceName: () => 'Test Mac', settings, customBrowserStore: store,
     recipes: { ...loader, ...createUserRecipeWriter({ userRecipesDir: loader.userRecipesDir, openPath: async () => undefined }) },
     secretIo: { readStrict: () => null, write: () => false },
     createEmbeddedBackend: () => ({
@@ -191,6 +197,8 @@ describe('locally selected managed browser', () => {
     const store = createCustomBrowserStore(root);
     await expect(invoke('pick-custom-browser')).resolves.toMatchObject({ state: { customBrowser: { executablePath: first } } });
     const saved = store.read();
+    const identity = dispatch.browserIdentity!();
+    expect(identity.managedUserDataDir).toContain('Cindy-custom-');
 
     const picker = Promise.withResolvers<void>();
     resolvePicked.mockResolvedValueOnce(second);
@@ -220,6 +228,7 @@ describe('locally selected managed browser', () => {
       expect(showPicker).toHaveBeenCalledTimes(2);
       expect(request.mock.calls).toEqual([['/api/browser-backend/get-state', {}]]);
       expect(store.read()).toEqual(saved);
+      expect(dispatch.browserIdentity!()).toEqual(identity);
     } finally {
       Object.assign(ipcMain, { handle });
       delete (ipcMain as typeof ipcMain & { __originalHandle?: unknown }).__originalHandle;
@@ -262,6 +271,10 @@ describe('locally selected managed browser', () => {
     const profileB = deps.resolveProfile(undefined)!;
     expect(profileB).toMatch(/^Cindy-custom-[a-f0-9]{32}$/);
     expect(profileB).not.toBe(profileA);
+    expect(runtime.getManagedBrowserIdentity()).toMatchObject({
+      managedUserDataDir: path.join(browserDir, 'browser', profileB, 'user-data'),
+      useRealProfile: false,
+    });
     expect(await control.call({ action: 'status' })).toMatchObject({ data: { profile: profileB, running: false, executablePath: second } });
     expect(await control.call({ action: 'tabs', profile: profileA })).toMatchObject({ ok: false });
     await runtime.openBrowserForLogin();

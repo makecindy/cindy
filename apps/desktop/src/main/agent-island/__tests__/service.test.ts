@@ -714,28 +714,78 @@ describe('AgentIslandService native publishing', () => {
     expect(service.getSessionActivitySnapshots()).toEqual([]);
   });
 
-  it('suspends once while away and restores the current island state when uncovered', async () => {
+  it.each([false, true])('suspends once per hide when the Mac host clears pointer zones synchronously (expanded: %s)', async expanded => {
     const { AgentIslandService } = await import('../service.js');
     const { setAwayCoverActive } = await import('../../remote-desktop/privacyScreenPresence.js');
-    const publish = vi.fn(() => true);
-    const suspend = vi.fn();
-    const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish, suspend } });
-    syncEnabledForTest(service, publish);
-    suspend.mockClear();
+    const { startAgentIslandQuota } = await import('../quota.js');
+    const { AGENT_ISLAND_EXPANDED_MIN_DWELL_MS, AGENT_ISLAND_HOVER_EXPAND_DELAY_MS } = await import('../state.js');
+    const service = new AgentIslandService({ getMainWindow: () => null });
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = service['nativeHost'];
+    if (!(host instanceof MacAgentIslandNativeHost)) throw new Error('Expected the Mac host');
+    const publish = vi.spyOn(host, 'publish').mockReturnValue(true);
+    const suspendHost = host.suspend.bind(host);
+    const suspend = vi.spyOn(host, 'suspend');
+    suspend.mockImplementation(() => {
+      if (suspend.mock.calls.length > 2) return;
+      vi.setSystemTime(Date.now() + 1);
+      suspendHost();
+    });
     const owner = {};
+    vi.useFakeTimers();
     try {
+      service.setEnabled(true);
+      type Overview = Parameters<typeof startAgentIslandQuota>[1];
+      const overview: Pick<Overview, 'subscribe' | 'acquire' | 'latest'> = {
+        subscribe: () => () => {},
+        acquire: () => () => {},
+        latest: () => null,
+      };
+      const disposeQuota = startAgentIslandQuota(service, overview as Overview);
+      service.setQuota([{ id: 'a', logoSvg: '<svg/>', text: '50%', level: 'normal', stale: false,
+        accessibilityLabel: 'a', lowest: true, width: 35, textWidth: 22 }]);
+      if (expanded) {
+        service['handleNativePointerZones']({ menuBar: true, panel: false, displayId: 1 });
+        vi.advanceTimersByTime(AGENT_ISLAND_HOVER_EXPAND_DELAY_MS + 60);
+        expect(publish.mock.calls.at(-1)?.[0].mode).toBe('expanded');
+      }
+      publish.mockClear();
       setAwayCoverActive(owner, true);
+      disposeQuota();
+      expect(suspend).toHaveBeenCalledOnce();
       service.refreshCoverVisibility();
-      service.refreshCoverVisibility();
+      service.handleUserPrompt({ sessionId: 'covered' }, 'run tests');
+      vi.advanceTimersByTime(AGENT_ISLAND_EXPANDED_MIN_DWELL_MS + 50);
       expect(suspend).toHaveBeenCalledOnce();
       expect(publish).not.toHaveBeenCalled();
       setAwayCoverActive(owner, false);
       service.refreshCoverVisibility();
       expect(publish).toHaveBeenCalledOnce();
+      const [restored] = publish.mock.calls[0];
+      expect(restored.quota).toBeUndefined();
+      expect(restored.sessions.map(session => session.sessionId)).toContain('covered');
+      expect(restored.mode).toBe('compact');
+      service.setEnabled(false);
+      service.refreshCoverVisibility();
+      expect(suspend).toHaveBeenCalledTimes(2);
+      expect(publish).toHaveBeenCalledOnce();
     } finally {
       setAwayCoverActive(owner, false);
+      suspend.mockRestore();
+      vi.useRealTimers();
       service.resetRuntimeState();
     }
+  });
+
+  it('retries a failed hide on the next refresh without losing the original error', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const suspend = vi.fn().mockImplementationOnce(() => { throw new Error('suspend failed'); });
+    const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish: () => true, suspend } });
+    service.setEnabled(true);
+    expect(() => service.setEnabled(false)).toThrow('suspend failed');
+    service.refreshCoverVisibility();
+    service.refreshCoverVisibility();
+    expect(suspend).toHaveBeenCalledTimes(2);
   });
 
   it.each(['completed', 'error'] as const)('keeps a forgotten %s Worker out of notifications after a late close', async phase => {

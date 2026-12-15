@@ -258,6 +258,22 @@ describe('createWorktree naming authority', () => {
     },
   );
 
+  it('requests long paths for both selective and background checkout', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args[0] === 'ls-tree') return { stdout: 'AGENTS.md\n', stderr: '' };
+      return previousGit(args, ...rest);
+    });
+
+    await expect(create('long-paths')).resolves.toMatchObject({ ok: true });
+    await manager.ensureBackgroundCheckoutReady('session-1');
+    const checkouts = gitExecMock.mock.calls.filter(([args]) => args[0] === 'checkout');
+    expect(checkouts.map(([args, , opts]) => [args.slice(4), opts?.enableLongPaths])).toEqual([
+      [['AGENTS.md'], true],
+      [['.', ':(exclude).claude', ':(exclude).sivi'], true],
+    ]);
+  });
+
   it('records the background checkout child and holds its lease until completion', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
     let finishCheckout!: () => void;
@@ -385,7 +401,11 @@ describe('createWorktree naming authority', () => {
     expect(commands.find(args => args.includes('add'))?.at(-1)).toBe('refs/heads/main');
     expect(commands.filter(args => args[0] === 'branch')).toEqual([['branch', '--all', '--format=%(refname)']]);
     expect(commands.some(args => args.includes('.sivi'))).toBe(false);
-    expect(commands).toContainEqual(['checkout', '--no-recurse-submodules', 'HEAD', '--', '.']);
+    expect(gitExecMock).toHaveBeenCalledWith(
+      ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'],
+      expect.any(String),
+      expect.objectContaining({ enableLongPaths: true }),
+    );
   });
 
   it('rejects a missing source before adding any worktree', async () => {
@@ -516,7 +536,7 @@ describe('createWorktree naming authority', () => {
   );
 
   it.each(['failed selection', 'other file'] as const)(
-    'keeps the background checkout failure for %s even when config paths are present',
+    'reports the checkout failure for %s even when config paths are present',
     async (failure) => {
       const { GitExecError } = await import('../worktree/gitExec');
       const previousGit = gitExecMock.getMockImplementation()!;
@@ -532,7 +552,9 @@ describe('createWorktree naming authority', () => {
       });
       const result = await create('background', 'background');
       expect(result.ok).toBe(true);
-      await expect(manager.ensureBackgroundCheckoutReady('background')).rejects.toThrow(unmatchedRoot);
+      await expect(manager.ensureBackgroundCheckoutReady('background')).rejects.toThrow(
+        failure === 'failed selection' ? 'checkout failed' : unmatchedRoot,
+      );
       expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'ls-tree' && args.includes('-z'))).toBe(failure === 'other file');
       expect(storeMap.get('background')?.backgroundCheckoutPending).toBe(true);
     },

@@ -92,6 +92,7 @@ export type IpcErrorCode =
   | 'RESULT_UNKNOWN'
   | 'PLUGIN_NOT_INSTALLED'
   | 'NOT_FOUND'
+  | 'DB_SCAN_TIMEOUT'
   | 'INTERNAL'
   | 'RESULT_UNKNOWN'
   | 'ALREADY_EXISTS'
@@ -363,6 +364,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'RESULT_UNKNOWN',
   'PLUGIN_NOT_INSTALLED',
   'NOT_FOUND',
+  'DB_SCAN_TIMEOUT',
   'INTERNAL',
   'RESULT_UNKNOWN',
   'ALREADY_EXISTS',

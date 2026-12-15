@@ -1,3 +1,4 @@
+import { readTopicBindingCreatedAt } from '../feishu/topicBinding.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
 import { getImMaker as getMaker, listImProviders, readImRuntimePorts, type ImRuntimePorts } from './runtimePorts.js';
@@ -201,6 +202,8 @@ import type {
 } from '../../maker-ipc/channelModelGroupFallback.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../../shared/interruptedTurn';
 import { resolveSessionErrorContext } from './sessionProviderLabel';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import { readPublishedPluginHarness } from '../../cindy-brain/pluginHarnesses';
 import { createTurnPresenter, DEFAULT_PRESENTER_POLICY, type TurnPresenter } from './turnPresenter';
 import {
   toCoreEngineKind,
@@ -334,6 +337,24 @@ interface QueuedSend {
 }
 
 type DetachDrainOutcome = 'rewire' | 'cancelled';
+
+function readLocalSignInEngine(route: {
+  providerId?: string | null;
+  agentDeviceId?: string | null;
+  remoteHostId?: string | null;
+}) {
+  if (route.agentDeviceId || route.remoteHostId) return undefined;
+  const engineKey = pluginEngineKeyFromProviderId(route.providerId);
+  return engineKey ? readPublishedPluginHarness(engineKey.replace(/~[a-z0-9]{8}$/, '')) : undefined;
+}
+
+function readLocalSignInEngineForSession(state: SessionState, session = state.makerSession) {
+  return readLocalSignInEngine({
+    providerId: state.providerId,
+    remoteHostId: session.remoteHostId,
+    agentDeviceId: session.agentDeviceId,
+  });
+}
 
 type BuiltinMakerSession = MakerSession;
 
@@ -2448,7 +2469,7 @@ export function createTurnRunner(
         }
         if (item.claim && !acceptedAt) item.checkNew?.();
         item.queuedFor = undefined;
-        const localizedStartupError = subscriptionAccountErrorNotice(startupErrorData);
+        const localizedStartupError = subscriptionAccountErrorNotice(startupErrorData, readLocalSignInEngineForSession(state));
         const rejectedBeforeDispatch = outcome.reason === 'provider-rejected-before-dispatch';
         const category = rejectedBeforeDispatch
           ? remoteAgentFailureLogReason(startupErrorData)
@@ -2644,7 +2665,7 @@ export function createTurnRunner(
           }
         }
       }
-      const rejection = formatPreDispatchRejection(err, normalized);
+      const rejection = formatPreDispatchRejection(err, normalized, readLocalSignInEngineForSession(state));
       await handleSendPreDispatchFailure(state, userId, {
         turn: item.turn,
         source: normalized.source,
@@ -3940,6 +3961,10 @@ export function createTurnRunner(
         threadTs: scopeKey,
         ...(t.finalRouteCurrent ? { activeOnly: true } : {}),
         ...(t.origin?.kind === 'scheduler' && isFeishuGroupTopic(userId) ? {
+          readTopicBindingCreatedAt: async () => {
+            const appId = adapter.replyFileTransport?.().getBotAppId();
+            if (appId) return readTopicBindingCreatedAt(makerSession.id, appId, userId);
+          },
           verifyGroupTopic: () => {
             if (sessionStates.get(makerSession.id) !== state || state.makerSession !== makerSession ||
                 state.userId !== userId || state.scopeKey !== scopeKey || state.disposalIntent ||
@@ -4390,6 +4415,7 @@ export function createTurnRunner(
     errData: unknown,
     sessionId: string,
     fallback?: { modelLabel?: string | null; agentDeviceId?: string | null },
+    engine?: ReturnType<typeof readLocalSignInEngine>,
   ): Promise<string | null> {
     const needsContext = isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData);
     const context = needsContext ? await resolveSessionErrorContext(sessionId) : {};
@@ -4412,7 +4438,7 @@ export function createTurnRunner(
       surface: 'personal',
       supportsModelCommand: richIm !== null,
     };
-    return terminalErrorNotice(errData, noticeOptions);
+    return terminalErrorNotice(errData, noticeOptions, engine);
   }
 
   async function handleSendPreDispatchFailure(
@@ -4470,7 +4496,10 @@ export function createTurnRunner(
         const movedNotice = taskMoveImNotice(state.makerSession.id);
         const friendlyError =
           !movedNotice && !policyUnsupported && failure.rawError !== undefined
-            ? await formatPersonalImFailureMessage(failure.rawError, state.makerSession.id).catch(() => null)
+            ? await formatPersonalImFailureMessage(
+              failure.rawError, state.makerSession.id, undefined,
+              readLocalSignInEngineForSession(state),
+            ).catch(() => null)
             : null;
         const message = movedNotice
           ?? (policyUnsupported && unsupportedCopy
@@ -4562,14 +4591,15 @@ export function createTurnRunner(
   ): Promise<ImTurnDispatch> {
     const { row, scopeKey } = target;
     const normalized = normalizeSendError(err, source);
+    const engine = readLocalSignInEngine(row);
     const friendly = await formatPersonalImFailureMessage(err, row.id, {
       modelLabel: row.model, agentDeviceId: row.agentDeviceId,
-    });
+    }, engine);
     if (!isCurrent()) return { kind: 'rejected', reason: 'aborted' };
     const unavailable = sessionUnavailable(normalized.reason) || normalized.reason === 'SESSION_RUNNING';
     const topic = isFeishuGroupTopic(args.userId) && !args.notificationSessionId;
     if (source === 'session.wire' && !friendly && unavailable && !topic) throw err;
-    const { reason, text } = formatPreDispatchRejection(err, normalized);
+    const { reason, text } = formatPreDispatchRejection(err, normalized, engine);
     const notice = friendly ?? (unavailable ? ui.agent.sendInternalError(reason) : text);
     const stage = source === 'session.wire' ? 'session wiring'
       : source === 'companion.prepareSend' ? 'companion preparation' : 'session preparation';
@@ -4611,8 +4641,9 @@ export function createTurnRunner(
   function formatPreDispatchRejection(
     err: unknown,
     normalized: { source: string; reason: string; error: SanitizedSendOutcomeError },
+    engine?: ReturnType<typeof readLocalSignInEngine>,
   ): { reason: string; text: string; localizedError?: string } {
-    const localizedError = subscriptionAccountErrorNotice(err);
+    const localizedError = subscriptionAccountErrorNotice(err, engine);
     if (localizedError) {
       const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
       const code = parseAgentErrorCode(rawMessage)?.code;
@@ -5580,7 +5611,8 @@ export function createTurnRunner(
       } catch {
       }
     }
-    const msg = reconnect ?? subscriptionAccountErrorNotice(errData) ?? terminalErrorText(
+    const engine = readLocalSignInEngineForSession(state, failedSession);
+    const msg = reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? terminalErrorText(
       errData,
       isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData) ? {
         ...(await resolveSessionErrorContext(state.makerSession.id)),
