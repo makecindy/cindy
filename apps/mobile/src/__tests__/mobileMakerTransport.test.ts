@@ -715,6 +715,7 @@ describe("mobile maker transport", () => {
       "maker:schedule:mark-schedule-runs-read",
       "maker:schedule:delete-run",
       "notification:clear-session-attention",
+      "notification:mark-session-unread",
       "maker:project-automation:remove-schedule",
       "maker:input:get-projection",
       "maker:input:enqueue",
@@ -912,6 +913,25 @@ describe("mobile maker transport", () => {
         channel: "maker:get-capabilities",
         args: ["claude-code"],
       },
+    ]);
+  });
+
+  it("shares overlapping model picker reads per computer and releases the request after completion", async () => {
+    const { calls, invoke, maker } = harness();
+    const selection = createMobileMakerTransport({ deviceId: "dev-1", invoke });
+    const other = createMobileMakerTransport({ deviceId: "dev-2", invoke });
+
+    await expect(Promise.all([
+      maker.getCapabilities("codex"),
+      selection.getCapabilities("codex"),
+      other.getCapabilities("codex"),
+    ])).resolves.toEqual([{ ok: true }, { ok: true }, { ok: true }]);
+    await selection.getCapabilities("codex");
+
+    expect(calls).toEqual([
+      { deviceId: "dev-1", channel: "maker:get-capabilities", args: ["codex"] },
+      { deviceId: "dev-2", channel: "maker:get-capabilities", args: ["codex"] },
+      { deviceId: "dev-1", channel: "maker:get-capabilities", args: ["codex"] },
     ]);
   });
 
@@ -1425,10 +1445,12 @@ describe("mobile maker transport", () => {
 
     await maker.clearSessionAttention("s1", "explicit");
     await maker.clearSessionAttention("s1", "explicit", "manual:tok-1");
+    await maker.markSessionUnread("s1");
 
     expect(calls.map((call) => [call.channel, call.args])).toEqual([
       ["notification:clear-session-attention", ["s1", "explicit"]],
       ["notification:clear-session-attention", ["s1", "explicit", "manual:tok-1"]],
+      ["notification:mark-session-unread", ["s1"]],
     ]);
   });
 

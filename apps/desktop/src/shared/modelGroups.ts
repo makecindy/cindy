@@ -87,6 +87,8 @@ export interface ModelGroupSessionListBindingView {
   } | null;
 }
 
+export type ModelGroupAlignmentActivityWindow = '1' | '3' | '7';
+
 export interface ModelGroupAlignmentPlanView {
   planId: string;
   total: number;
@@ -117,6 +119,7 @@ export interface ModelGroupAlignmentTaskView {
 export interface ModelGroupAlignmentDetails {
   older: number;
   otherComputers?: number;
+  retiringSources?: { key: string; count: number }[];
   actualRatio: number[];
   targetRatio: number[];
   pending: (ModelGroupAlignmentTaskView & { planId: string })[];
@@ -731,6 +734,10 @@ export function resolveModelGroupCandidateEffort(
   }
   return modelGroupEffortChain(route, candidate, context)
     .find((value) => supportedEfforts.includes(value));
+}
+
+export function modelGroupUsesAlignment(strategy: ModelGroupStrategy): boolean {
+  return strategy === 'weighted' || strategy === 'rotate';
 }
 
 export function modelGroupWeight(value: unknown): number {

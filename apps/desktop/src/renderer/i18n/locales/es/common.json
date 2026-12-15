@@ -438,6 +438,7 @@
     "joinedTab": "En las que participo",
     "reconnecting": "Reconectando…",
     "ownedLoadFailed": "No se puede cargar",
+    "statusUnconfirmed": "No se pudo confirmar el estado de la tarea compartida. Vuelve a cargarla.",
     "loadingOwned": "Cargando…",
     "retryAction": "Recargar",
     "invitationCopyFailed": "No se pudo copiar el enlace de invitación. Inténtalo de nuevo.",
@@ -10022,7 +10023,6 @@
         "chatAria": "Chatear con {{name}}",
         "manageAction": "Administrar",
         "manageAria": "Administrar {{name}}",
-        "agentInvoked": "Invocado por Agent",
         "oauthAuthorizationExpired": "La autorización venció: es necesario volver a conectar",
         "installAria": "Instalar {{name}}"
       },
@@ -14390,7 +14390,11 @@
         "removeTopicTitle": "Quitar título de tema",
         "topicPostManagersOnly": "Solo el propietario y los administradores pueden crear nuevos temas. Abre un tema existente para participar.",
         "newTopic": "Nuevo tema",
-        "closeNewTopic": "Cerrar cuadro de tema"
+        "closeNewTopic": "Cerrar cuadro de tema",
+        "slowmodeActive": "Modo lento: 1 mensaje cada {{duration}}",
+        "slowmodeTopicActive": "Modo lento: 1 tema nuevo cada {{duration}}",
+        "slowmodeCooldown": "Modo lento · espera {{duration}} para enviar",
+        "slowmodeTopicCooldown": "Modo lento · espera {{duration}} para crear un tema"
       },
       "outbox": {
         "sending": "Enviando…",
@@ -14433,7 +14437,14 @@
         "deleteMessage": "Eliminar",
         "deleteMessageTitle": "¿Eliminar este mensaje?",
         "deleteMessageHint": "Este mensaje se eliminará para todos los miembros del grupo.",
-        "deleteMessageFailed": "No se pudo eliminar el mensaje."
+        "deleteMessageFailed": "No se pudo eliminar el mensaje.",
+        "lockTopic": "Bloquear tema",
+        "unlockTopic": "Desbloquear tema",
+        "lockTopicFailed": "No se pudo actualizar el bloqueo del tema.",
+        "chatModeSwitchedToTopic": "El modo de temas comienza aquí",
+        "chatModeSwitchedToStandard": "El chat estándar continúa aquí",
+        "chatModeSwitchedToTopicBy": "{{name}} activó el modo de temas · los mensajes nuevos aparecen como temas",
+        "chatModeSwitchedToStandardBy": "{{name}} cambió al chat estándar"
       },
       "notice": {
         "memberJoined": "{{name}} se unió al grupo",
@@ -14567,7 +14578,10 @@
         "topicPostForbidden": "Solo el propietario y los administradores pueden crear nuevos temas.",
         "threadShareForbidden": "En modo temas no se pueden compartir respuestas al canal principal.",
         "topicRootDeleted": "Este tema fue eliminado. No se admiten nuevas respuestas.",
-        "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje."
+        "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje.",
+        "slowmodeLimited": "El modo lento está activo. Espera a que termine la pausa para enviar.",
+        "topicLocked": "Este tema está bloqueado y no admite más respuestas.",
+        "topicLockForbidden": "Solo el propietario o los administradores pueden bloquear o desbloquear temas."
       },
       "organizer": "Organizador",
       "plan": {
@@ -15067,7 +15081,17 @@
           "transferLeaveLabel": "Nuevo propietario del grupo",
           "transferLeaveConfirm": "Transferir y salir",
           "transferLeaveRowHint": "Elige nuevo propietario y sal en un paso",
-          "hideQuiet": "Solo ocultar de mi lista"
+          "hideQuiet": "Solo ocultar de mi lista",
+          "slowmodeOff": "Desactivado",
+          "slowmodeSeconds": "{{count}} s",
+          "slowmodeMinutes": "{{count}} min",
+          "slowmodeHours": "{{count}} h",
+          "messageSlowmode": "Modo lento de mensajes",
+          "messageSlowmodeHint": "Espera mínima entre mensajes para miembros. El propietario, los administradores y los amigos están exentos.",
+          "topicPostSlowmode": "Intervalo de temas nuevos",
+          "topicPostSlowmodeHint": "Espera mínima entre temas nuevos para miembros. El propietario, los administradores y los amigos están exentos.",
+          "topicReplySlowmode": "Intervalo de respuestas en temas",
+          "topicReplySlowmodeHint": "Espera mínima entre respuestas en temas para miembros. El propietario, los administradores y los amigos están exentos."
         },
         "replyCount_many": "{{count}} responde",
         "reactorsUnavailable_many": "Nombres no disponibles para {{count}} miembros más",
@@ -15133,7 +15157,9 @@
       "topicCard": {
         "replyTopic": "Responder al tema",
         "expand": "Expandir",
-        "collapse": "Contraer"
+        "collapse": "Contraer",
+        "lockedBadge": "Bloqueado",
+        "viewTopic": "Ver tema"
       }
     },
     "joined": {
@@ -16070,6 +16096,7 @@
         "remoteUnsupported": "{{device}} necesita una versión más reciente de Cindy para copiar configuraciones.",
         "remoteOffline": "{{device}} está sin conexión. Conéctalo e inténtalo de nuevo.",
         "remoteControlOff": "{{device}} no permite el control remoto.",
+        "remoteMainTaskUnavailable": "La tarea principal del amigo de destino no está disponible. Abre {{target}} en {{device}} y vuelve a intentarlo.",
         "remoteModelUnavailable": "Configura un modelo predeterminado disponible en {{device}} y vuelve a intentarlo.",
         "cindyBlocked": "La identidad predeterminada de Cindy no se puede copiar a otros equipos.",
         "failed": "No se pudo copiar la configuración de «{{name}}» a {{device}}.",
@@ -18978,6 +19005,7 @@
       "sharedTurnBusy": "Tu mensaje no se envió. La computadora que ejecuta el Agent todavía está procesando el mensaje anterior. Vuelve a intentarlo en un momento.",
       "sharedTurnStopped": "Tu mensaje no se envió. La computadora que ejecuta el Agent lo detuvo antes de enviarlo.",
       "acpPluginUpdateInterrupted": "El complemento del motor se detuvo para actualizarse e interrumpió esta respuesta. Puedes continuar en esta tarea cuando se reinicie.",
+      "acpExecutorStepInterrupted": "El motor del complemento encontró un error interno de estado de ejecución e interrumpió esta respuesta. Vuelve a intentarlo o continúa en esta tarea para iniciar un nuevo proceso del motor.",
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
       "acpModelNotOffered": "El motor del complemento no ofrecía el modelo seleccionado al iniciarse.",
@@ -22019,6 +22047,12 @@
       "infoGit": "Solo elimina worktrees inactivos fusionados o enviados sin cambios locales. Las tareas activas siguen protegidas.",
       "infoMacOsNote": "En macOS APFS los tamaños son estimaciones máximas por bloques compartidos.",
       "loadingTip": "Comprobando espacio de worktrees…",
+      "notChecked": "Sin revisar",
+      "nextBatch": "Siguiente lote",
+      "cleanBatch": "Limpiar este lote",
+      "retryScanLater": "La comprobación no avanzó. Vuelve a intentarlo más tarde.",
+      "measurementProgress": "Medidos en este lote {{measured}}/{{total}}",
+      "notCounted": "Sin medir",
       "notMeasured": "Sin estimar",
       "lastMeasured": "Última estimación: {{time}}",
       "diskLowSummary": "Disco libre: {{free}} ({{percent}} %)",
@@ -24596,7 +24630,9 @@
     "newTaskTeam": {
       "plannerTitle": "Nueva tarea · Configuración del equipo",
       "lead": "Lead",
-      "writeToLead": "Escribir al Lead",
+      "writeToLead": "Escribir el primer mensaje",
+      "cancelTeam": "Cancelar el equipo y volver al mensaje",
+      "reviewChanges": "Confirma los cambios del equipo antes de enviar.",
       "createTogether": "Al enviar el primer mensaje, se crean la tarea y el equipo",
       "members": "Miembros del equipo: {{names}}",
       "sendAndEnable": "Enviar e iniciar la colaboración",
@@ -24726,7 +24762,9 @@
           "worktree": "Elige una rama de worktree disponible."
         },
         "blank": "Equipo vacío",
+        "restoreDraft": "Recuperar el borrador anterior",
         "modified": "Sin guardar",
+        "adjustedForThisRun": "Solo esta vez",
         "restore": "Restaurar el equipo guardado",
         "removeConfirmTitle": "¿Quitar el equipo guardado?",
         "removeConfirmBody": "Se quitará «{{name}}» de los equipos guardados. Los equipos y miembros ya creados no se verán afectados.",
@@ -24769,9 +24807,9 @@
       "limitsUnavailable": "El límite de miembros no está disponible.",
       "applyHardLimit": "Al aplicar esto se superaría el límite de {{count}} miembros. Añádelos de uno en uno si hay espacio o archiva miembros existentes.",
       "hardLimit": "Se alcanzó el límite del equipo ({{count}}).",
-      "hardLimitWithResolution": "El equipo tiene {{active}} miembros y el límite es de {{limit}}. Archiva a un miembro o aumenta el límite en Ajustes.",
-      "reachesHardLimit": "Al añadir estos miembros alcanzarás el límite de {{count}}.",
-      "overHardLimit": "Puedes añadir {{available}} más. Quita {{excess}} del borrador. Archiva a un miembro o aumenta el límite en Ajustes.",
+      "hardLimitWithResolution": "Ya se alcanzó el límite de {{limit}}. El equipo tiene {{active}} miembros. Archiva a un miembro o aumenta el límite en Ajustes.",
+      "reachesHardLimit": "Al añadir estos miembros alcanzarás el límite de {{count}}. Para añadir más miembros, aumenta el límite en Ajustes.",
+      "overHardLimit": "Al añadir estos miembros superarás el límite de {{limit}}. Puedes añadir {{available}} más. Quita {{excess}} del borrador, archiva a un miembro o aumenta el límite en Ajustes.",
       "submitDeviceOffline": "{{name}} está sin conexión",
       "submitDeviceNeedsUpdate": "{{name}} necesita una actualización",
       "lead": "Lead · {{name}}",
@@ -24936,7 +24974,7 @@
       "from": "Crear rama a partir de",
       "fromSuffix": "(se puede cambiar)",
       "splitWarning": "Se creará una rama nueva a partir del último commit de {{branch}}. No se incluirán los cambios sin commit de Lead. Los cambios posteriores se mantendrán separados hasta que se fusionen.",
-      "dialogue": "La tarea actual no tiene un proyecto, por lo que no se puede crear un worktree. El Worker trabajará en {{directory}}.",
+      "dialogue": "La tarea actual no tiene un proyecto, por lo que no se puede crear un worktree.",
       "notGit": "Este directorio no es un repositorio de Git, por lo que no se puede crear un worktree. El Worker trabajará en {{directory}}.",
       "emptyRepo": "Este repositorio aún no tiene commits, por lo que no se puede crear un worktree. El Worker trabajará en {{directory}}.",
       "detachedHead": "HEAD separado · {{sha}}",
@@ -27919,6 +27957,11 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "Ajustar las tareas a la nueva configuración",
+      "activityWindow": "Tareas usadas en los últimos",
+      "activityDays_other": "{{count}} días",
+      "activityDays_one": "{{count}} día",
+      "activityDays_many": "{{count}} días",
       "entry_many": "Tareas que pueden cambiar con la nueva configuración: {{count}} · Ver",
       "entry_one": "Tareas que pueden cambiar con la nueva configuración: {{count}} · Ver",
       "entry_other": "Tareas que pueden cambiar con la nueva configuración: {{count}} · Ver",
@@ -28139,7 +28182,7 @@
       "billingRecovery": "Saldo insuficiente. La asignación se reanuda tras una prueba de conexión correcta.",
       "quotaResetOn": "Cuota agotada, se restablece el {{time}}",
       "quotaResetTime": "Cuota agotada, se restablece a las {{time}}",
-      "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas. 1–1000.",
+      "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas. 1\u2060–\u20601000.",
       "sources": "Fuentes que puede usar",
       "sourcesEmpty": "Puede haber modelos distintos · La tarea indica cuál se usó · Añade abajo un modelo conectado",
       "sourcesEmptyMerged": "Aún no hay fuentes. Añade abajo un proveedor conectado.",
@@ -28155,6 +28198,7 @@
       "allowCredits": "Continuar con créditos al agotar la cuota",
       "poolCreditsNote": "Los grupos de cuentas usan credits según sus propias reglas. No puedes configurarlo por separado aquí.",
       "useSource": "Permitir que esta ruta use {{name}}",
+      "sourceOffAlignmentHint": "Las tareas nuevas omiten esta fuente. Las existentes se quedan hasta que apliques la alineación, salvo si la fuente deja de estar disponible.",
       "sourceOffHint": "Al desactivarla, las tareas nuevas dejan de usarla. Las tareas que ya la usan no se interrumpen y cambian automáticamente a otra fuente a partir de su siguiente mensaje.",
       "sourceOffHintNoAlternative": "Ahora no hay otra fuente que pueda sustituirla. Al desactivarla, las tareas que la usan la seguirán usando por ahora y cambiarán automáticamente cuando haya otra fuente disponible; las tareas nuevas usarán el modelo que elegiste originalmente.",
       "try": {
@@ -28232,9 +28276,12 @@
         "off": "Sin usar",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsAmount": "{{credits}} créditos",
         "creditsDisabled": "{{left}} % · {{credits}} credits sin activar",
+        "creditsAmountDisabled": "{{credits}} credits sin activar",
         "creditsDisabledHint": "El enrutamiento inteligente no usará estos credits. Puedes activarlos en la configuración de la ruta.",
-        "creditsUnlimited": "{{left}}% · créditos ilimitados"
+        "creditsUnlimited": "{{left}}% · créditos ilimitados",
+        "creditsAmountUnlimited": "créditos ilimitados"
       },
       "recentTitle": "Elecciones recientes",
       "recentEmpty": "Ninguna tarea ha usado aún una ruta.",
@@ -28446,6 +28493,8 @@
     "useExistingFolder": "Usar carpeta existente",
     "createNamedFolder": "Crear {{name}}",
     "checkLocationFailed": "No se pudo comprobar la ubicación. Inténtalo de nuevo.",
+    "chooseImportParent": "Elegir carpeta superior",
+    "thisImport": "Seleccionada para esta importación",
     "automaticMain": "Ubicación prevista. Si la carpeta ya existe, Cindy añade -2, -3, etc. al nombre.",
     "source_local": "Carpeta local",
     "sourceShort_local": "Carpeta local",
@@ -28778,5 +28827,31 @@
         "countPrefix": "Repetir acción N veces"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "Pantalla virtual AI",
+    "description": "Ejecuta la automatización del navegador y el trabajo de escritorio del Agent en una pantalla aislada sin robar el foco de tu pantalla principal.",
+    "statusRunning": "En ejecución",
+    "statusIdle": "Desactivada",
+    "statusUnsupported": "No disponible",
+    "start": "Iniciar pantalla virtual",
+    "stop": "Detener",
+    "routeBrowser": "Mover navegador del Agent aquí",
+    "backend": {
+      "macos-cg-virtual-display": "Pantalla extendida macOS CoreGraphics",
+      "linux-hyprland-headless": "Pantalla sin monitor Linux Hyprland",
+      "linux-xvfb": "Pantalla sin monitor Linux Xvfb",
+      "windows-unsupported": "Windows (aún no compatible)",
+      "unsupported": "No disponible"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows requiere un controlador de pantalla virtual firmado y está previsto para una actualización independiente.",
+    "linuxDependencyHint": "Instala Xvfb (por ejemplo, xvfb o xorg-server-xvfb) o ejecuta Cindy en Hyprland para habilitar la pantalla virtual AI.",
+    "errorGeneric": "No se pudo actualizar la pantalla virtual AI. Comprueba los permisos del sistema o las dependencias e inténtalo de nuevo.",
+    "routeBrowserSuccess": "El navegador del Agent se movió a la pantalla virtual AI sin quitar el foco.",
+    "routeBrowserXvfbHint": "Usa DISPLAY {{display}} para iniciar sesiones de navegador sin interfaz en esta pantalla virtual.",
+    "routeBrowserMissing": "No se encontró ningún navegador administrado por Cindy en ejecución. Inicia primero la automatización del navegador.",
+    "permissionRequired": "Concede el permiso de Accesibilidad en Ajustes del Sistema para mover ventanas sin robar el foco."
   }
 }
