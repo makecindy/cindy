@@ -80,6 +80,16 @@ function isConflictError(error: unknown): boolean {
 type SheetMode = 'loading' | 'detail' | 'edit' | 'missing' | 'unsupported' | 'error';
 type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
 
+type MemoryDraft = Pick<MakerMemoryRemoteDetail, 'title' | 'body'>;
+
+function checkDraft(draft: MemoryDraft, detail: MakerMemoryRemoteDetail | null) {
+  const title = draft.title.replace(/\s+/g, ' ').trim();
+  const body = draft.body.trim();
+  const tooLong = memoryBodyTooLong(body);
+  const dirty = !!detail && (title !== detail.title || body !== detail.body);
+  return { dirty, tooLong, invalid: !title || !body || tooLong };
+}
+
 interface MakerMemoryEntrySheetProps {
   visible: boolean;
   onClose(): void;
@@ -114,7 +124,12 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
   const [scopeSummary, setScopeSummary] = useState<MakerMemoryRemoteScopeSummary | null>(null);
   const [detail, setDetail] = useState<MakerMemoryRemoteDetail | null>(null);
   const [latest, setLatest] = useState<MakerMemoryRemoteDetail | null>(null);
-  const [draft, setDraft] = useState({ title: '', body: '' });
+  const [draft, setDraftState] = useState<MemoryDraft>({ title: '', body: '' });
+  const draftRef = useRef(draft);
+  const setDraft = useCallback((next: MemoryDraft) => {
+    draftRef.current = next;
+    setDraftState(next);
+  }, []);
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [busy, setBusy] = useState(false);
   const [changedNotice, setChangedNotice] = useState(false);
@@ -193,17 +208,12 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
     return () => {
       cancelled = true;
     };
-  }, [attempt, invokeRemote, isCurrent, target.filename, target.scope, target.task]);
+  }, [attempt, invokeRemote, isCurrent, setDraft, target.filename, target.scope, target.task]);
 
-  const titleMissing = !draft.title.trim();
-  const bodyMissing = !draft.body.trim();
-  const tooLong = memoryBodyTooLong(draft.body);
-  const dirty = detail
-    ? draft.title.replace(/\s+/g, ' ').trim() !== detail.title || draft.body.trim() !== detail.body
-    : false;
+  const { dirty, tooLong, invalid } = checkDraft(draft, detail);
 
   const persist = useCallback(
-    async (base: MakerMemoryRemoteDetail): Promise<boolean> => {
+    async (base: MakerMemoryRemoteDetail, submitted: MemoryDraft): Promise<boolean> => {
       if (!scopeKey || !isCurrent() || inFlight.current) return false;
       inFlight.current = true;
       setBusy(true);
@@ -212,8 +222,8 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
         const updated = await invokeRemote<MakerMemoryRemoteDetail>(MAKER_MEMORY_REMOTE_ACTION.UPDATE, {
           scopeKey,
           filename: base.filename,
-          title: draft.title,
-          body: draft.body,
+          title: submitted.title,
+          body: submitted.body,
           expectedUpdatedAt: base.updatedAt,
         });
         if (!isCurrent()) return false;
@@ -241,26 +251,29 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
         if (isCurrent()) setBusy(false);
       }
     },
-    [draft.body, draft.title, invokeRemote, isCurrent, scopeKey],
+    [invokeRemote, isCurrent, scopeKey, setDraft],
   );
 
   const handleDone = () => {
     if (!detail || inFlight.current || leaving.current || !isCurrent()) return;
-    if (!dirty) {
+    const submitted = draftRef.current;
+    const state = checkDraft(submitted, detail);
+    if (!state.dirty) {
       setMode('detail');
       return;
     }
-    if (titleMissing || bodyMissing || tooLong) return;
-    void persist(detail);
+    if (state.invalid) return;
+    void persist(detail, submitted);
   };
 
   const leave = async (close: boolean) => {
     if (inFlight.current || leaving.current || !isCurrent()) return;
     leaving.current = true;
     try {
-      if (mode === 'edit' && dirty && detail) {
-        const saved = online && !titleMissing && !bodyMissing && !tooLong
-          && saveState !== 'conflict' && await persist(detail);
+      const submitted = draftRef.current;
+      const state = checkDraft(submitted, detail);
+      if (mode === 'edit' && state.dirty && detail) {
+        const saved = online && !state.invalid && saveState !== 'conflict' && await persist(detail, submitted);
         if (!isCurrent()) return;
         if (!saved) {
           const discard = await new Promise<boolean>((resolve) => {
@@ -296,7 +309,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
     if (!next) return;
     setDetail(next);
     if (keepDraft) {
-      await persist(next);
+      await persist(next, draftRef.current);
       return;
     }
     setDraft({ title: next.title, body: next.body });
@@ -495,7 +508,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
                 maxLength={MAKER_MEMORY_TITLE_MAX}
                 onChangeText={(title) => {
                   setSaveState('idle');
-                  setDraft((prev) => ({ ...prev, title }));
+                  setDraft({ ...draftRef.current, title });
                 }}
                 placeholderTextColor={colors.textPlaceholder}
                 style={styles.input}
@@ -510,7 +523,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
                 multiline
                 onChangeText={(body) => {
                   setSaveState('idle');
-                  setDraft((prev) => ({ ...prev, body }));
+                  setDraft({ ...draftRef.current, body });
                 }}
                 placeholderTextColor={colors.textPlaceholder}
                 style={[styles.input, styles.multiline]}
@@ -520,7 +533,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
               <Text accessibilityRole="alert" style={[styles.note, styles.error]}>
                 {tr('memoryTooLong')}
               </Text>
-            ) : titleMissing || bodyMissing ? (
+            ) : invalid ? (
               <Text style={styles.note}>{tr('memoryRequired')}</Text>
             ) : null}
             {saveState === 'saving' ? (
@@ -543,7 +556,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
                   !online
                   || busy
                   || saveState === 'conflict'
-                  || (dirty && (titleMissing || bodyMissing || tooLong))
+                  || (dirty && invalid)
                 }
                 testID="makerMemory.done"
               />

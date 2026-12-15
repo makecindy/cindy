@@ -13,6 +13,7 @@ import zhCNCommon from '@/i18n/locales/zh-CN';
 
 const h = vi.hoisted(() => ({
   alert: vi.fn(),
+  change: {} as Record<string, (value: string) => void>,
   invoke: vi.fn(),
   openLink: vi.fn(async () => {}),
   language: 'en',
@@ -42,15 +43,16 @@ vi.mock('react-native', () => ({
 
 vi.mock('@/components/AppText', () => ({
   Text: ({ children }: any) => <span>{children}</span>,
-  TextInput: (props: any) => (
-    <input
+  TextInput: (props: any) => {
+    h.change[props.accessibilityLabel] = props.onChangeText;
+    return <input
       aria-label={props.accessibilityLabel}
       value={props.value}
       disabled={props.editable === false}
       onInput={(event) => props.onChangeText(event.currentTarget.value)}
       onChange={() => {}}
-    />
-  ),
+    />;
+  },
 }));
 
 vi.mock('@/components/MobilePrimitives', () => ({
@@ -112,6 +114,7 @@ let root: Root;
 
 beforeEach(() => {
   h.alert.mockReset();
+  h.change = {};
   h.invoke.mockReset();
   h.openLink.mockReset();
   h.openLink.mockResolvedValue(undefined);
@@ -280,6 +283,62 @@ describe('MakerMemoryEntrySheet', () => {
       expect(onClose).not.toHaveBeenCalled();
     },
   );
+
+  async function editMemory() {
+    const detail = {
+      filename: 'entry.md', title: 'Entry', body: 'Original', type: 'feedback', updatedAt: '2026-04-01T10:00:00.000Z',
+    };
+    const onClose = vi.fn();
+    h.invoke.mockResolvedValueOnce({ result: { ok: true, value: { scopeKey: '__user__', scope: null, detail } } });
+    h.invoke.mockImplementation(async (_device, _channel, [req]) =>
+      ({ result: { ok: true, value: { ...detail, ...req.input } } }));
+    await act(async () => root.render(
+      <MakerMemoryEntrySheet visible onClose={onClose} deviceId="mac-studio" online target={detail} />,
+    ));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.edit"]')!.click());
+    const type = (field: 'Title' | 'Body', value: string) => h.change[`message.learning.memory${field}Label`]!(value);
+    const done = host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.done"]')!;
+    const back = Array.from(host.querySelectorAll('button')).find((item) => item.textContent === 'Back')!;
+    const close = Array.from(host.querySelectorAll('button')).find((item) => item.textContent === 'Close')!;
+    return { detail, type, done, back, close, onClose };
+  }
+
+  it.each(['done', 'back', 'close'] as const)('saves input delivered in the same batch as %s', async (exit) => {
+    const editor = await editMemory();
+    if (exit === 'done') await act(async () => editor.type('Body', 'Partial'));
+    await act(async () => {
+      editor.type('Title', 'Revised');
+      editor.type('Body', 'Final');
+      editor[exit].click();
+    });
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(h.invoke.mock.calls[1]![2][0]).toMatchObject({
+      actionId: MAKER_MEMORY_REMOTE_ACTION.UPDATE,
+      input: { title: 'Revised', body: 'Final', filename: editor.detail.filename, expectedUpdatedAt: editor.detail.updatedAt },
+    });
+    expect(editor.onClose).toHaveBeenCalledTimes(exit === 'close' ? 1 : 0);
+  });
+
+  it('checks the final input before saving or discarding the draft', async () => {
+    const { type, done, back } = await editMemory();
+    await act(async () => type('Body', 'Partial'));
+    await act(async () => {
+      type('Body', '   ');
+      done.click();
+    });
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    expect(done.disabled).toBe(true);
+    await act(async () => back.click());
+    expect(h.alert).toHaveBeenCalledOnce();
+    await act(async () => h.alert.mock.calls[0]![2]![0]!.onPress());
+    await act(async () => {
+      type('Body', 'Original');
+      back.click();
+    });
+    expect(h.alert).toHaveBeenCalledOnce();
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('Original');
+  });
 
   it('keeps an unsaved draft when leaving fails and discard is canceled', async () => {
     const detail = { filename: 'draft.md', title: 'Entry', body: 'Original body', type: 'feedback' };
