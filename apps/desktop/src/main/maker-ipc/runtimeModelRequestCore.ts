@@ -22,6 +22,14 @@ import {
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { RuntimePluginControlError, type createRuntimePluginControl, type CompanionPayloadTarget } from '../cindy-brain/runtimeControl.js';
 import {
+  ProxyPluginAbortError,
+  acceptHostedRewrite,
+  captureHostedModelRequest,
+  requireHostedReview,
+  type HostedModelRequestExchange,
+  type HostedModelRequestOutcome,
+} from '../maker-host/hosted-model-request-control.js';
+import {
   defaultRetentionRoot,
   getToolResultRetention,
   isTrustedRetentionFile,
@@ -322,16 +330,6 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
   return { runPayload };
 }
 
-class ProxyPluginAbortError extends Error {
-  constructor(
-    readonly kind: 'skip' | 'block',
-    message: string,
-  ) {
-    super(message);
-    this.name = 'ProxyPluginAbortError';
-  }
-}
-
 function writeLocalPluginAbortResponse(
   res: { headersSent?: boolean; destroyed?: boolean; writeHead(status: number, headers: Record<string, string>): unknown; end(body: string): unknown },
   kind: 'skip' | 'block',
@@ -360,6 +358,7 @@ export interface RuntimeModelRequestProxyIdentity extends RuntimeModelRequestCom
   sessionId?: string | null;
   agentKind: 'cc' | 'codex';
   providerId?: string | null;
+  hosted?: HostedModelRequestExchange;
 }
 
 export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRunnerDeps & {
@@ -368,9 +367,9 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
 }) {
   const runner = createModelRequestPayloadRunner(deps);
 
-  function companionTargetsFor(identity: RuntimeModelRequestCompanionScope & { sessionId?: string | null }, signal?: AbortSignal) {
+  function companionTargetsFor(identity: RuntimeModelRequestCompanionScope & Pick<RuntimeModelRequestProxyIdentity, 'sessionId' | 'hosted'>, signal?: AbortSignal) {
     const isRouteCurrent = identity.companionEligible;
-    if (!identity.sessionId || !isRouteCurrent || signal?.aborted
+    if (!identity.sessionId || identity.hosted || !isRouteCurrent || signal?.aborted
       || !deps.hasCompanionPayloadPlugins?.()) return;
     const eligible = () => {
       try { return isRouteCurrent(); }
@@ -393,6 +392,15 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
     signal: AbortSignal,
   ) {
     if (signal.aborted || identity.companionEligible?.() === false) return { kind: 'unchanged' } as const;
+    const hosted = captureHostedModelRequest(identity.sessionId, 'acp');
+    if (hosted) {
+      const reviewed = await hosted.run({ request }, signal);
+      return reviewed.kind === 'transformed' ? {
+        ...reviewed,
+        isCurrent: undefined,
+        acceptRewrite: () => acceptHostedRewrite(hosted),
+      } : reviewed;
+    }
     const companionPayloadTargets = await companionTargetsFor(identity, signal);
     if (signal.aborted || identity.companionEligible?.() === false) return { kind: 'unchanged' } as const;
     let isCurrent: (() => Promise<boolean>) | undefined;
@@ -406,7 +414,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
       explicitTaskSelection: true,
       onCompanionRewrite: check => { isCurrent = check; },
     });
-    return outcome.kind === 'transformed' ? { ...outcome, isCurrent } : outcome;
+    return outcome.kind === 'transformed' ? { ...outcome, isCurrent, acceptRewrite: undefined } : outcome;
   }
 
   async function transformParsedBody(
@@ -419,7 +427,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
     if (!identity.sessionId || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const bodyObj = parsed as Record<string, unknown>;
     const model = typeof bodyObj.model === 'string' ? bodyObj.model : '';
-    const outcome = await runner.runPayload({
+    const outcome: ModelRequestPayloadRunResult | HostedModelRequestOutcome = identity.hosted ? await identity.hosted.run({ request: bodyObj }, signal) : await runner.runPayload({
       sessionId: identity.sessionId,
       onRequestIdentity: identity.onRequestIdentity,
       route: {
@@ -447,8 +455,8 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
   ): RoutingDecision | null {
     if (ctx && (ctx.method !== 'POST' || !MODEL_REQUEST_PATH_RE.test(ctx.url))) return decision;
     if (!identity.sessionId) return decision;
-    const ordinarySelection = !!deps.readSettings(identity.sessionId)?.['will-model-request']?.length;
-    if (!ordinarySelection && !companionPayloadTargets?.length) return decision;
+    const ordinarySelection = !identity.hosted && !!deps.readSettings(identity.sessionId)?.['will-model-request']?.length;
+    if (!identity.hosted && !ordinarySelection && !companionPayloadTargets?.length) return decision;
 
     const encoding = ctx?.headers['content-encoding']?.toLowerCase();
     const decodeForwarded =
@@ -470,11 +478,13 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
             try {
               const bytes = decode ? await decode(args.rawBody) : args.rawBody;
               parsedBody = JSON.parse(bytes.toString('utf8'));
-            } catch { return handler(args); }
+            } catch { parsedBody = undefined; }
           }
-          let transformed: Record<string, unknown> | null;
+          let transformed: Record<string, unknown> | null = null;
           try {
+            if (parsedBody === undefined) requireHostedReview(identity.hosted);
             transformed = await transformParsedBody(parsedBody, identity, undefined, companionPayloadTargets);
+            if (transformed && !acceptHostedRewrite(identity.hosted)) transformed = null;
           } catch (error) {
             if (error instanceof ProxyPluginAbortError) {
               writeLocalPluginAbortResponse(args.res, error.kind, error.message);
@@ -515,11 +525,15 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
         try {
           parsed = JSON.parse(upstream.body.toString('utf8'));
         } catch (error) {
-          if (!decodeForwarded) return upstream;
+          if (!decodeForwarded) {
+            requireHostedReview(identity.hosted);
+            return upstream;
+          }
           try {
             parsed = JSON.parse((await decodeForwarded(upstream.body)).toString('utf8'));
             decoded = true;
           } catch {
+            requireHostedReview(identity.hosted);
             return upstream;
           }
         }
@@ -530,14 +544,20 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
         if (!transformed) return upstream;
         const bytes = Buffer.from(JSON.stringify(transformed));
         if (reencode) {
+          let encoded: Buffer | undefined;
           try {
-            const encoded = await reencode(bytes);
+            encoded = await reencode(bytes);
             if (companionRewriteCurrent && !await companionRewriteCurrent()) return upstream;
-            return { ...upstream, body: encoded };
-          } catch { }
-          return upstream;
+          } catch {
+            encoded = undefined;
+          }
+          if (!encoded) {
+            requireHostedReview(identity.hosted);
+            return upstream;
+          }
+          return acceptHostedRewrite(identity.hosted) ? { ...upstream, body: encoded } : upstream;
         }
-        return { ...upstream, body: bytes };
+        return acceptHostedRewrite(identity.hosted) ? { ...upstream, body: bytes } : upstream;
       },
     };
   }
@@ -563,9 +583,9 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
     if (!identity.sessionId) return request;
     const pending = companionTargetsFor(identity, signal);
     const companionPayloadTargets = pending ? await pending : undefined;
-    if (!companionPayloadTargets?.length && !deps.readSettings(identity.sessionId)?.['will-model-request']?.length) return request;
+    if (!identity.hosted && !companionPayloadTargets?.length && !deps.readSettings(identity.sessionId)?.['will-model-request']?.length) return request;
     const transformed = await transformParsedBody(parsed, identity, signal, companionPayloadTargets);
-    return transformed ? Buffer.from(JSON.stringify(transformed)) : request;
+    return transformed && acceptHostedRewrite(identity.hosted) ? Buffer.from(JSON.stringify(transformed)) : request;
   }
 
   return {

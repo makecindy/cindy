@@ -18,6 +18,8 @@ import { isRecoveryArchiveRunId } from '../archiveIdentity.js';
 
 import {
   REMOTE_AGENT_GROUP_SWITCH_STATE_KEY,
+  REMOTE_AGENT_MODEL_REQUEST_STATE_KEY,
+  REMOTE_AGENT_MODEL_REQUEST_VERSION,
   REMOTE_AGENT_PLUGIN_ENGINE_KIND,
   REMOTE_AGENT_RELAY_KEY_PATTERN,
   type RemoteAgentCaps,
@@ -99,6 +101,8 @@ import { createReverseHttpRouter, type LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
 import type { RemoteSendHop } from '../sendDiagnostics';
 import { isSharedTaskAuthorizationDenied } from './poller';
+import type { RemoteModelRequestSessionPort } from '../modelRequest.js';
+import { createRemoteModelRequestResponder } from './modelRequestResponder.js';
 
 const stoppedReconnectOffers = new WeakMap<RemoteAgentRemoteError, () => void>();
 const reconnectOfferCapture = new AsyncLocalStorage<{
@@ -165,6 +169,7 @@ export interface PreparedRemoteMcp {
 }
 
 export interface StartRemoteAgentDeps {
+  modelRequest?: { port: RemoteModelRequestSessionPort; isPermitted(): boolean };
   runtimeSelectionDeviceId?: string;
   readProviderGroupBinding?(sessionId: string): ProviderGroupBinding | null;
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
@@ -816,6 +821,7 @@ async function prepareAndStartRemoteAgentSession(
     reconnectLocalBgNoticePending = false;
     if (localDisposal) return localDisposal;
     linkState = 'closed';
+    modelRequests?.close();
     localDisposal = Promise.allSettled([
       Promise.resolve().then(() => leavePool?.()),
       Promise.resolve().then(() => relay?.close()),
@@ -828,6 +834,16 @@ async function prepareAndStartRemoteAgentSession(
   };
 
   const poller = deps.poller ?? new RemoteAgentPoller(deps.invoke, deps.log);
+  const modelRequests = deps.modelRequest && !applicationClient
+    ? createRemoteModelRequestResponder({
+        sessionId: opts.sessionId!,
+        kind,
+        port: deps.modelRequest.port,
+        isPermitted: deps.modelRequest.isPermitted,
+        readProviderId: () => providerId ?? null,
+        newId: deps.newId,
+      })
+    : undefined;
 
   async function openRun(
     payload: RemoteAgentOpenPayload,
@@ -937,6 +953,12 @@ async function prepareAndStartRemoteAgentSession(
         });
         if (!remaining) return;
         let state = remaining;
+        if (REMOTE_AGENT_MODEL_REQUEST_STATE_KEY in state) {
+          const { [REMOTE_AGENT_MODEL_REQUEST_STATE_KEY]: hooks, ...rest } = state;
+          if (hooks === 'unsupported') modelRequests?.routeUnsupported();
+          if (!Object.keys(rest).length) return;
+          state = rest;
+        }
         const projection = state.workspaceProjection as Parameters<typeof shadowAliases>[0] | undefined;
         if (projection?.virtualWorkspace === true && typeof projection.shadowDir === 'string') {
           applyProjection(projection, projection.mirrorRoot);
@@ -957,6 +979,10 @@ async function prepareAndStartRemoteAgentSession(
           return { type: 'error', error: { code: 'REMOTE_AGENT_EXPIRED', message: 'This connection has been released.' } };
         }
         touch();
+        if (request.type === 'model-request') {
+          return modelRequests?.answer(request, signal, isCurrent)
+            ?? { type: 'error', error: { code: 'REMOTE_AGENT_UNSUPPORTED', message: 'This task does not review model requests.' } };
+        }
         if (request.type === 'http') {
           if (pluginEngine && !opened && request.method.toUpperCase() === 'POST' && request.path === MCP_PREWARM_PATH) {
             return prewarmForStartup(signal);
@@ -1315,9 +1341,13 @@ async function prepareAndStartRemoteAgentSession(
     requireOpen();
     const gitRepo = await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
     requireOpen();
+    modelRequests?.connected(caps.modelRequestHooks === REMOTE_AGENT_MODEL_REQUEST_VERSION);
+    const modelRequest = await modelRequests?.openGrant();
+    requireOpen();
     return {
       sessionId: opts.sessionId!,
       acceptsImageDeliveryReceipts: true,
+      ...(modelRequest ? { modelRequest } : {}),
       ...(caps.nativeHistoryBackup && deps.nativeHistoryBackup && kind === 'pi'
         ? { acceptsNativeHistoryBackup: true } : {}),
       ...(attachments ? { acceptsAttachmentPreservation: true } : {}),
@@ -1612,6 +1642,10 @@ async function prepareAndStartRemoteAgentSession(
       controller = createRemoteAgentHandle({
         link,
         sendDiagnosticHop: deps.sendDiagnosticHop,
+        ...(modelRequests ? {
+          modelRequestGrant: modelRequests.turnGrant,
+          beginModelSwitch: modelRequests.beginRouteSwitch,
+        } : {}),
         started,
         runtimeSelectionDeviceId: deps.runtimeSelectionDeviceId,
         sharedReconnectSendEvidence: () => {
@@ -1624,6 +1658,7 @@ async function prepareAndStartRemoteAgentSession(
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
         onAbort: () => {
           reconnectLocalBgNoticePending = false;
+          modelRequests?.interrupt();
           backgroundNotifier?.onAbort();
           executor.syncBackgroundWork();
         },

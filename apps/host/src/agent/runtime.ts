@@ -836,6 +836,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         ...PORTS_ONLY_CLAUDE_READS,
         ...PORTS_ONLY_CODEX_READS,
         ...PORTS_ONLY_CLAUDE_AND_CODEX_READ,
+        hostedModelRequestControl: undefined,
         auth: piAuth,
         getLocalPiHttpsProxy: async env => hasProxyEnvConfig(env)
           ? undefined

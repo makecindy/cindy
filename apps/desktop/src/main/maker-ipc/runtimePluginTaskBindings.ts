@@ -71,7 +71,7 @@ export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, re
 
 export function createPrepareTaskRuntimePluginTurn({
   maker, runtimePluginControl, readSessionRuntimeProfiles, isPluginModelRouteAvailableNow, applyRoute, log,
-  readClaudeApiKey, hasClaudeNativeLogin = defaultHasClaudeNativeLogin, managedAcpRequestSupported,
+  readClaudeApiKey, hasClaudeNativeLogin = defaultHasClaudeNativeLogin, managedAcpRequestSupported, remoteRequestReview,
 }: {
   maker: Pick<Maker, 'getSession'>;
   runtimePluginControl: ReturnType<typeof createRuntimePluginControl>;
@@ -82,12 +82,14 @@ export function createPrepareTaskRuntimePluginTurn({
   readClaudeApiKey?(): string | null;
   hasClaudeNativeLogin?(): boolean;
   managedAcpRequestSupported?(sessionId: string): Promise<boolean>;
+  remoteRequestReview?: boolean;
 }): NonNullable<MakerSendTransactionDeps['prepareRuntimeTurn']> {
   const taskRuntimePlugins = createTaskRuntimePlugins({
     control: runtimePluginControl, readSettings: readRuntimePluginSettings,
     hasCompanionPayloadPlugins,
     readCompanionPayloadTargets,
     managedAcpRequestSupported,
+    remoteRequestReview,
     requestSupported: async (sessionId, selected) => {
       if (maker.getSession(sessionId)?.remoteHostId) return false;
       if (selected.agentKind !== 'cc') return true;

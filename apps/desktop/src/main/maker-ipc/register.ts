@@ -81,6 +81,7 @@ import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter, resolve
 import { createLocalSessionRuntimeReader } from './localSessionRuntimeReader.js';
 import { createRuntimePluginTaskPrompt, createPrepareTaskRuntimePluginTurn, createRuntimePluginSettingsHandler, createRuntimePluginInputHooks, createCompanionPayloadPluginHandler } from './runtimePluginTaskBindings.js';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
+import { managedModelRequestBodyReachable } from '../maker-host/model-request-route-support.js';
 import { readTaskRuntimePluginSettings, writeRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import { resolveGhostControlPointPlugin, getGhostRuntimePluginControl, composeGhostRuntimeContext, ghostTaskSystemPrompt, isPluginModelRouteAvailableNow, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
 import { getToolResultRetention } from '../cindy-brain/toolResultRetention.js';
@@ -402,10 +403,8 @@ import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import {
   isPluginEngineEffort,
   isPluginEngineKind,
-  matchesHostModelProviderAllowlist,
   parseOfferedPluginEngines,
   PLUGIN_ENGINES_INVOKE,
-  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   type PluginEngineView,
@@ -23720,17 +23719,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
     maker, runtimePluginControl, readSessionRuntimeProfiles, isPluginModelRouteAvailableNow, log,
     readClaudeApiKey,
+    remoteRequestReview: true,
     managedAcpRequestSupported: async sessionId => {
       const profiles = await readAcpSessionRuntimeProfiles(sessionId, id => maker.getSession(id));
       const route = profiles?.pendingMutation?.profile ?? profiles?.effective;
-      if (route?.agentKind !== 'acp' || route.agentDeviceId || maker.getSession(sessionId)?.remoteHostId) return false;
-      const provider = pluginEngineHostProviderIdFromProviderId(route.providerId);
-      if (!provider || provider.startsWith('byok-')) return false;
-      const key = pluginEngineKeyFromProviderId(route.providerId);
-      const routing = getPluginHarnessRegistry().list().find(harness => harness.key === key)?.hostModelRouting;
-      return !!routing?.protocols.length && matchesHostModelProviderAllowlist(
-        routing.providers, provider, { xai: () => isXaiSubscriptionProviderId(provider) },
-      );
+      if (route?.agentKind !== 'acp' || maker.getSession(sessionId)?.remoteHostId) return false;
+      if (route.agentDeviceId) return true;
+      return managedModelRequestBodyReachable(route.providerId, {
+        readHostModelRouting: key => getPluginHarnessRegistry().list().find(harness => harness.key === key)?.hostModelRouting,
+        isXaiSubscriptionProviderId,
+      });
     },
     applyRoute: async (sessionId, route, assertCurrent) => {
       const current = await sessionControlService.getSessionRuntime({ targetSessionId: sessionId });

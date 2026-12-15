@@ -1945,7 +1945,8 @@ function installTextOnlyTurnPolicy(pi: any, prepareRuntimeControl?: (ctx: any) =
 
 // Native virtual routing preserves the user's selected physical model while each
 // assistant message records the model actually dispatched by this request.
-function installRuntimeModelControl(pi: any) {
+function installRuntimeModelControl(pi: any, payloadOnly = false) {
+  if (payloadOnly) return { prepare: () => undefined, requestModel: () => undefined };
   const provider = 'cindy-runtime-router';
   const id = 'selected-task';
   let baseline: any;
@@ -2097,6 +2098,7 @@ async function runtimeModelControl(ctx: any, input: any): Promise<any> {
     throw new Error('Selected task plugin skipped this request');
   }
   if (result?.degraded === true) return {};
+  if (result?.abort === true) ctx.abort();
   if (!result || result.error) throw new Error(result?.error ?? 'Model request control is unavailable');
   if (result.request && keptTexts && keptTexts.size > 0) {
     return { ...result, request: rehydrateModelRequest(result.request, (token: string) => keptTexts!.get(token)) };
@@ -5183,7 +5185,7 @@ export default async function cindyBridge(piApi: any) {
       if (allowed.length !== active.length) pi.setActiveTools(allowed);
     });
   }
-  const runtimeModelRouting = installRuntimeModelControl(pi);
+  const runtimeModelRouting = installRuntimeModelControl(pi, Boolean(CINDY_HOSTED));
   installTextOnlyTurnPolicy(pi, runtimeModelRouting.prepare);
   const runtimeRequestModel = runtimeModelRouting.requestModel;
   // Pi action APIs are unavailable while loading extensions. Reuse the launch

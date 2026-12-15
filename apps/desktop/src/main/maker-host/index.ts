@@ -292,6 +292,7 @@ import {
   getRipgrepBinaryPath,
 } from './runtime-configs.js';
 import { createDeviceAgentStarter } from '../remote-agent/controller/service.js';
+import { remoteModelRequestHostPort, remoteModelRequestSessionPort } from './runtime-model-request-policy.js';
 import { createSleepTimeoutGate, isLocalSleepExecution } from '../sleepAware.js';
 import type { RemoteExecBackgroundContinuation } from '../remote-agent/controller/backgroundJobWakeup.js';
 import {
@@ -2248,6 +2249,7 @@ export function getMaker(): Maker {
       logger: desktopMakerLogger,
       listFallbackPluginEngineSkills: desktopPluginEngineSkillLister,
       startDeviceAgentSession: createDeviceAgentStarter({
+        modelRequest: remoteModelRequestSessionPort,
         readImageDeliveryEpoch: readGeneratedImageEpoch,
         onRemoteReadInterrupted: recordRemoteReadInterrupted,
         onRemoteRunEnded: recordRemoteRunEnded,
@@ -2610,6 +2612,7 @@ export function getMaker(): Maker {
     _maker.recyclePiRuntimeIfResourcesDrifted = async (session: Session) =>
       withRehydrateCloseSuppressed(session.id, () => baseRecyclePiRuntimeIfResourcesDrifted(session));
     installRemoteAgentHost({
+      modelRequest: remoteModelRequestHostPort,
       getMaker: () => getMaker(),
       userDataDir: app.getPath('userData'),
       settleContextWindowBudget: (kind, providerId, model, budget) =>

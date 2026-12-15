@@ -70,6 +70,7 @@ import { bindHostedSessionProvider, hasHostedSessionModelAccess } from '../../ma
 import { hostedProviderOffersModel } from '../../maker-host/guest-provider-route-store.js';
 import { isRemoteProviderInvocationAllowed } from '../../maker-host/remote-provider-access-store.js';
 import { createGuestProviderRouteBinder, guestProviderModelIds, resolveGuestProviderId, resolveSharedProviderId } from './providerAccess';
+import type { RemoteModelRequestHostPort } from '../modelRequest.js';
 import { createRemoteAgentHost, type GroupRelayLoad, type HostedStartInput, type RemoteAgentHost, type RunUsageRecord } from './runHost';
 import { relayKeyFor, reshareKeyForGuest } from './groupRelay.js';
 import { purgeClaudeHostedSessionArtifacts, purgeClaudeHostedTranscripts, purgePiHostedSubagentRuns } from './transcripts';
@@ -222,6 +223,7 @@ export function installRemoteAgentHost(options: {
   userDataDir: string;
   managedSkills?: () => Promise<Array<{ command: string; dir: string }>>;
   settleContextWindowBudget: HostedContextWindowBudgetResolver;
+  modelRequest?: RemoteModelRequestHostPort;
   directRouteLimits?: {
     maxRoutes?: number;
     maxStandbyRoutes?: number;
@@ -997,6 +999,7 @@ export function installRemoteAgentHost(options: {
   (directRouteSweep as { unref?: () => void }).unref?.();
   const runsRoot = path.join(options.userDataDir, 'remote-agent');
   host = createRemoteAgentHost({
+    ...(options.modelRequest ? { modelRequest: options.modelRequest } : {}),
     runtimeSelectionDeviceId: getSelfDeviceId,
     nativeHistory: createNativeHistoryTransfer(path.join(options.userDataDir, 'native-history-transfers'), nativeHistoryStorage(options.userDataDir)),
     fastPolicy: receiveGroupFastPolicy,

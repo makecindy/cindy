@@ -96,7 +96,7 @@ export interface PluginHarnessModelProxyPorts {
   outboundFetch: typeof fetch;
   prepareModelRequest?(request: Record<string, unknown>, signal: AbortSignal): Promise<
     | { kind: 'unchanged' | 'degraded' }
-    | { kind: 'transformed'; request: Record<string, unknown>; isCurrent?: () => Promise<boolean> }
+    | { kind: 'transformed'; request: Record<string, unknown>; isCurrent?: () => Promise<boolean>; acceptRewrite?: () => boolean }
     | { kind: 'skip' | 'block'; reason: string }
   >;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
@@ -487,7 +487,8 @@ export async function openPluginHarnessModelProxy(
         } });
         return;
       }
-      const outboundBody = { ...forwarded, model: route.upstreamModelId };
+      const rewriteAccepted = prepared?.kind !== 'transformed' || prepared.acceptRewrite?.() !== false;
+      const outboundBody = { ...(rewriteAccepted ? forwarded : parsed), model: route.upstreamModelId };
       if (isGemini) Reflect.deleteProperty(outboundBody, 'model');
       const upstreamRes = await ports.outboundFetch(upstreamUrl, {
         method: 'POST',

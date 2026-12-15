@@ -36,12 +36,16 @@ import { isRecoveryArchiveRunId, newRecoveryArchiveRunId } from '../archiveIdent
 import {
   REMOTE_AGENT_MAX_PAYLOAD_BYTES,
   REMOTE_AGENT_METHODS,
+  REMOTE_AGENT_MODEL_REQUEST_MAX_REPLY_BYTES,
+  REMOTE_AGENT_MODEL_REQUEST_STATE_KEY,
+  REMOTE_AGENT_MODEL_REQUEST_VERSION,
   REMOTE_AGENT_POLL_MAX_BYTES,
   REMOTE_AGENT_READ_MAX_BYTES,
   REMOTE_AGENT_READ_WAIT_MS,
   REMOTE_AGENT_UPLOAD_CHUNK_BYTES,
   REMOTE_AGENT_VERSION,
   REMOTE_AGENT_PLUGIN_ENGINE_KIND,
+  parseRemoteAgentModelRequestGrant,
   parseRemoteAgentReply,
   parseRemoteAgentRequest,
   parseRemoteAgentForkResult,
@@ -52,6 +56,7 @@ import {
   type RemoteAgentEngineKind,
   type RemoteAgentKind,
   type RemoteAgentMethod,
+  type RemoteAgentModelRequestGrant,
   type RemoteAgentPayload,
   type RemoteAgentPollResult,
   type RemoteAgentReply,
@@ -137,6 +142,8 @@ import {
 } from '../execMcpHandshake';
 import { createMcpPrewarmReplay, decodeMcpPrewarm, MCP_PREWARM_PATH, MCP_PREWARM_TIMEOUT_MS } from '../mcpStartupPrewarm';
 import { createRunTunnel, type RunTunnel, type TunnelHttpRequest, type TunnelHttpResponse } from './tunnel';
+import type { RemoteModelRequestHostPort } from '../modelRequest.js';
+import { createHostModelRequestBroker, type HostModelRequestBroker } from './modelRequestBroker.js';
 import { createProviderToolResultsInterceptor } from './providerToolResults';
 import {
   createHostMemorySampler,
@@ -231,6 +238,7 @@ export interface OwnerProviderRouteBinding {
 }
 
 export interface RemoteAgentHostDeps {
+  modelRequest?: RemoteModelRequestHostPort;
   runtimeSelectionDeviceId?(): string | null | undefined;
   managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   nativeHistory?(scope: string, command: unknown, workingDir: string, assertCurrent: () => void,
@@ -433,6 +441,7 @@ export interface RemoteAgentGroupRelayDeps {
 }
 
 interface RelayBackend {
+  modelRequestHooks?: boolean;
   modelAccess?: boolean;
   client: RemoteAgentRunClient;
   member: GroupRelayMember;
@@ -454,6 +463,7 @@ interface Upload {
 }
 
 interface PendingReverse {
+  maxReplyBytes?: number;
   resolve(reply: RemoteAgentReply): void;
   reject(error: Error): void;
 }
@@ -495,6 +505,8 @@ interface Run {
   handle?: AgentSessionHandle;
   tunnel?: RunTunnel;
   releaseAttachmentPreservation?: () => void;
+  modelRequests?: HostModelRequestBroker;
+  modelRequestBinding?: { release(): void };
   execStartupBatches?: Map<string, ReturnType<typeof createExecServerStartupBatch>>;
   execBatchWindowDepth?: number;
   attachmentsDir: string;
@@ -1558,7 +1570,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return total;
   }
 
-  async function resolvePayload(controller: string, payload: RemoteAgentPayload): Promise<unknown> {
+  async function resolvePayload(controller: string, payload: RemoteAgentPayload, maxBytes = MAX_DECOMPRESSED_BYTES): Promise<unknown> {
     if ('json' in payload) return payload.json;
     const uploadKey = key(controller, payload.uploadId);
     const upload = uploads.get(uploadKey);
@@ -1569,7 +1581,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const gz = Buffer.concat(upload.chunks as Buffer[]);
     if (gz.length !== payload.bytes) fail('REMOTE_AGENT_INVALID', 'upload size mismatch');
     uploads.delete(uploadKey);
-    const raw = await gunzipAsync(gz, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
+    const raw = await gunzipAsync(gz, { maxOutputLength: maxBytes });
     return JSON.parse(raw.toString('utf8')) as unknown;
   }
 
@@ -1664,6 +1676,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         reject(new Error('aborted'));
       };
       run.pending.set(requestId, {
+        ...(request.type === 'model-request' ? { maxReplyBytes: REMOTE_AGENT_MODEL_REQUEST_MAX_REPLY_BYTES } : {}),
         resolve: (reply) => {
           signal?.removeEventListener('abort', onAbort);
           resolve(reply);
@@ -1676,6 +1689,42 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       signal?.addEventListener('abort', onAbort, { once: true });
       append(run, { t: 'request', requestId, request });
     });
+  }
+
+  function modelRequestGuestAllowed(controller: string, sessionId: string | undefined, relayed: boolean): boolean {
+    return safeCall(() => deps.modelRequest?.guestAllowed?.({ controller, sessionId, relayed })) === true;
+  }
+
+  function createRunModelRequests(run: Run): HostModelRequestBroker {
+    return createHostModelRequestBroker({
+      trust: run.trust,
+      exchange: (request, signal) => reverse(run, request, signal),
+      isRunCurrent: () => !isClosingRun(run) && deps.isOwnerCurrent(run.owner)
+        && deps.isControllerAuthorized(run.controller) && delegatedRunAllowed(run),
+      isPermitted: () => run.trust === 'owner' || modelRequestGuestAllowed(run.controller, run.sessionId, !!run.relayKey),
+      unreadBytes: () => run.log.unreadBytes,
+      onUnavailable: (code) => deps.log?.info('remote agent model request not reviewed', { runId: run.id, code }),
+    });
+  }
+
+  function admitModelRequestGrant(
+    run: Run, value: unknown, routeSupported: () => boolean, turnStart: boolean,
+  ): RemoteAgentModelRequestGrant | undefined {
+    const grant = value === undefined ? undefined : parseRemoteAgentModelRequestGrant(value);
+    const admitted = grant && run.modelRequests?.isPermitted() && safeCall(routeSupported) === true ? grant : undefined;
+    const unsupported = turnStart && grant !== undefined && admitted === undefined;
+    if (unsupported && grant.onFailure !== 'allow') {
+      throw new TurnDispatchRejectedError('The selected plugin must review model requests, but this remote model route does not support or allow it.');
+    }
+    run.modelRequests?.activate(admitted);
+    if (unsupported) append(run, { t: 'state', state: { [REMOTE_AGENT_MODEL_REQUEST_STATE_KEY]: 'unsupported' } });
+    return admitted;
+  }
+
+  function localModelRequestRoute(run: Run, model: string): () => boolean {
+    return () => !!run.hostSessionId && deps.modelRequest?.supportsRoute({
+      hostSessionId: run.hostSessionId, kind: run.kind, providerId: boundProvider(run), model,
+    }) === true;
   }
 
   async function reverseHttp(run: Run, request: TunnelHttpRequest, signal: AbortSignal): Promise<TunnelHttpResponse> {
@@ -2249,6 +2298,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(applicationMcp ? [createHash('sha256').update(run.providerId!).digest('hex')] : []))
         : undefined;
       assertRelayResumeCurrent?.();
+      if (run.modelRequests && deps.modelRequest) {
+        run.modelRequestBinding?.release();
+        run.modelRequestBinding = deps.modelRequest.bind(hostSessionId, run.modelRequests.channel);
+        admitModelRequestGrant(run, payload.modelRequest, localModelRequestRoute(run, payload.options.model), false);
+      }
       nativeStartRequested = true;
       const handle = await timing.measure('agent-session', () =>
         startHostedRun(run, {
@@ -2472,6 +2526,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     run.ownerRoute = undefined;
     run.releaseAttachmentPreservation?.();
     run.releaseAttachmentPreservation = undefined;
+    run.modelRequestBinding?.release();
+    run.modelRequestBinding = undefined;
     await run.tunnel?.close().catch(() => undefined);
     run.execStartupBatches?.clear();
     run.execBatchWindowDepth = 0;
@@ -2721,13 +2777,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   function relayedOpenPayload(run: Run, payload: RemoteAgentOpenPayload, member: GroupRelayMember): RemoteAgentOpenPayload {
     const { acceptsGroupSwitch: _accepts, groupSwitchToken: _token, requireGroupSwitchToken: _required,
-      reshareKey: _reshare, relayModelAccess: _modelAccess, ...rest } = payload;
+      reshareKey: _reshare, relayModelAccess: _modelAccess, modelRequest, ...rest } = payload;
+    const modelRequestGrant = admitModelRequestGrant(run, modelRequest, () => run.relay?.modelRequestHooks === true, false);
     const reshareKey = member.sameAccount ? undefined : reshareKeyForGuest(run.controller);
     return {
       ...rest,
       sessionId: relaySessionIdFor(run.controller, payload.sessionId),
       groupAssigned: true,
       relay: relayKeyFor(run.controller),
+      ...(modelRequestGrant ? { modelRequest: modelRequestGrant } : {}),
       ...(run.relay?.modelAccess ? { relayModelAccess: true } : {}),
       ...(reshareKey ? { reshareKey } : {}),
       options: { ...payload.options, providerId: member.providerId },
@@ -3239,6 +3297,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           });
         },
         onRequest: async (request, signal) => {
+          if (request.type === 'model-request') {
+            if (run.relay !== backend || !run.modelRequests) throw new Error('[REMOTE_AGENT_EXPIRED] task has ended');
+            return run.modelRequests.forward(request, signal);
+          }
           if (request.type !== 'model-access') return reverse(run, request, signal);
           const current = () => !run.closing && run.relay === backend && !signal.aborted
             && deps.isOwnerCurrent(run.owner) && deps.isControllerAuthorized(run.controller);
@@ -3288,6 +3350,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         options.assertRelayResumeCurrent?.();
         const caps = await RemoteAgentRunClient.caps(connection.invoke);
         backend.modelAccess = caps.relayModelAccess === true && !!deps.providerAccess?.models;
+        backend.modelRequestHooks = caps.modelRequestHooks === REMOTE_AGENT_MODEL_REQUEST_VERSION;
         if (caps.virtualWorkspace !== true
           || (payload.options.localApplication !== undefined && caps.localApplication !== true)
           || (!backend.modelAccess && deps.providerAccess?.restricted?.(groupProviderId, run.controller, run.sessionId))
@@ -3430,6 +3493,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         callArgs = [args[0], { ...opts, providerId: relay.member.providerId }, ...args.slice(2)];
       }
+      if (method === 'send' && args[1] && typeof args[1] === 'object' && !Array.isArray(args[1])) {
+        const { modelRequest, ...opts } = args[1] as Record<string, unknown>;
+        const grant = admitModelRequestGrant(run, modelRequest, () => relay.modelRequestHooks === true, true);
+        callArgs = [args[0], { ...opts, ...(grant ? { modelRequest: grant } : {}) }, ...args.slice(2)];
+      }
       if (method === 'send') sendInvoked = true;
       const value = await relay.client.callWithId(callId, method, callArgs);
       if (method === 'send') run.terminalOwnership?.acceptSend(callId);
@@ -3559,6 +3627,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (run.stateTimer) clearInterval(run.stateTimer);
     run.unsubscribeCapabilities?.();
     run.unsubscribeCapabilities = undefined;
+    run.modelRequests?.close();
     for (const pending of run.pending.values()) pending.reject(new Error('[REMOTE_AGENT_EXPIRED] task has ended'));
     run.pending.clear();
     let stopped = false;
@@ -3595,6 +3664,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     run.ownerRoute = undefined;
     run.releaseAttachmentPreservation?.();
     run.releaseAttachmentPreservation = undefined;
+    run.modelRequestBinding?.release();
+    run.modelRequestBinding = undefined;
     if (!run.startupAbort || run.handle) await run.tunnel?.close().catch(() => undefined);
     run.execStartupBatches?.clear();
     run.execBatchWindowDepth = 0;
@@ -3866,6 +3937,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             && deps.groupRelay?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) === false) {
             fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
           }
+          admitModelRequestGrant(run, (rawArgs[1] as { modelRequest?: unknown } | null | undefined)?.modelRequest,
+            localModelRequestRoute(run, currentPluginEngineModel(run, handle) ?? ''), true);
           sendInvoked = true;
           execBatchWindowOpened = true;
           const prevDepth = run.execBatchWindowDepth ?? 0;
@@ -3877,6 +3950,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const runtimeDeviceId = runtimeAxes ? deps.runtimeSelectionDeviceId?.() : undefined;
         runtimeSelectionMutated = method === 'setModel' && runtimeAxes !== undefined;
         if (runtimeSelectionMutated) run.runtimeSelectionPending = true;
+        if (method === 'setModel') run.modelRequests?.routeChanged();
         if (method === 'setModel' && runtimeAxes) {
           if (!nextProviderId) failProviderNotAllowed();
           const model = String(args[0]);
@@ -3895,6 +3969,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         } else {
           value = await (target as (...a: unknown[]) => unknown).apply(handle, callArgs);
         }
+        if (method === 'setModel') run.modelRequests?.routeChanged();
         if (method === 'send') run.terminalOwnership?.acceptSend(callId);
         if (isAsyncQuestionAnswer && run.asyncQuestionsPending) {
           run.asyncQuestionsPending = Math.max(0, run.asyncQuestionsPending - 1);
@@ -4907,6 +4982,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const managedSkillDigests = await ownManagedSkillDigests(guest);
         const limits = deps.readLimits?.() ?? DEFAULT_REMOTE_AGENT_LIMITS;
         const caps: RemoteAgentCaps = {
+          ...(deps.modelRequest && (!guest || modelRequestGuestAllowed(controller, undefined, false))
+            ? { modelRequestHooks: REMOTE_AGENT_MODEL_REQUEST_VERSION } : {}),
           ...(companyExecutionReporting()?.available() && { companyTokenReporting: true as const }),
           ...(deps.fastPolicy ? { subscriptionFastPolicy: true as const, subscriptionFastPolicyCache: true as const } : {}),
           version: REMOTE_AGENT_VERSION,
@@ -5340,6 +5417,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(pluginGuestAccountRecovery && payload.acceptsGroupSwitch === true ? { pluginAccountSwitch: true } : {}),
           ...(reserved && !relayTo ? { groupLoad: reserved } : {}),
         };
+        if (deps.modelRequest) run.modelRequests = createRunModelRequests(run);
         registerArchiveGeneration(scope, archiveMarker && run.trust === 'owner' && !run.relayKey
           ? { owner: run.owner, runId: run.id, marker: archiveMarker } : undefined);
         if (groupRouted && !relayResumeToken) {
@@ -5413,9 +5491,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           discardPayload(controller, request.payload);
           return {};
         }
-        const reply = parseRemoteAgentReply(await resolvePayload(controller, request.payload));
-        run.pending.delete(request.requestId);
+        if (pending.maxReplyBytes !== undefined && 'uploadId' in request.payload && request.payload.bytes > pending.maxReplyBytes) {
+          discardPayload(controller, request.payload);
+          fail('REMOTE_AGENT_INVALID', 'reply is too large');
+        }
+        const reply = parseRemoteAgentReply(await resolvePayload(controller, request.payload, pending.maxReplyBytes));
         run.activeAt = now();
+        if (run.pending.get(request.requestId) !== pending) return {};
+        run.pending.delete(request.requestId);
         pending.resolve(reply);
         return {};
       }

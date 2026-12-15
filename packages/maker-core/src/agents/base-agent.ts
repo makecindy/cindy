@@ -985,6 +985,7 @@ export interface AgentDeps {
   claudeHooks?: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
 
   toolLifecycleControl?: import('./shared/tool-lifecycle.js').ToolLifecycleControl;
+  hostedModelRequestControl?: (sessionId: string) => ModelRequestControl | undefined;
   nativeRecoveryObserver?: import('./shared/native-recovery-observer.js').NativeRecoveryObserver;
 
   registerClaudeSubagentTask?: (task: ClaudeSubagentTaskRegistration) => void;

@@ -271,6 +271,18 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 决策列表追加 `execution_mode` 和 `capabilities`。旧宿主缺字段时控制端按纯文本模拟处理。新控制端仅在选中远端已声明支持原生决策的模型时给 `start` 追加 `executionMode: 'native'`。宿主重新核对实际路由类型，组中转只选择支持原生决策的成员。缺该字段时仍使用旧请求的题数和体积上限。
 - 原生请求最多 400 题，题目 JSON 上限继续为 65536 字符，`state` 上限为 768 KiB。控制端按现有权限读取并缩放图片，宿主只接受内嵌 PNG 或 JPEG 并重新校验。成功的原生结果可追加 `nativeUsage`，老客户端忽略此字段，既有 `usage` 仍用于主机和共享预算归因。
 
+## 远程任务的模型请求审查（`maker:remote-agent:v1` 的 `model-request`）
+
+供应端在模型出站点把请求正文交回原会话端，由会话端的 `will-model-request` 插件链处理。插件只需装在会话端。沿用现有通道、版本和 `request` / `reply` / `cancel`，不新增 channel 或 relay frame，自建中转原样透传。
+
+- **协商**：供应端在 `caps` 声明 `modelRequestHooks: 1`。会话端只在看到该能力、已选插件且允许投递时，才在 `open` 和每次 `send` 的选项中附带 `modelRequest: { version: 1, generation, onFailure }`。每次 `send` 都会替换上一份授权，不附带即停用，供应端不产生额外往返。旧会话端收不到该请求，旧供应端收不到该授权。
+- **请求与回复**：反向请求含 `requestId`、`requestStartedAt`、`generation`、`routeGeneration`、`budgetMs` 和压缩正文 `body`。回复带回同一 `requestId` 与 `generation`，结果为 `allow`、`transform`、`skip` 或 `block`。会话端只用本机持有的任务标识，线上不传会话 ID。
+- **代次**：`generation` 由会话端按连接和轮次签发。会话端见到较新轮次的请求后，较早轮次失效。切换模型时，供应端在应用前后各推进一次 `routeGeneration`，会话端在切换期间不审查。任一代次过期，结果都不采用。
+- **重传**：会话端按轮次、路由代次和 `requestId` 识别重传，预算期内复用同一份回复。预算用完、中断或切换模型后只回过期，不再次运行插件。
+- **大小与时间**：正文解压后不超过 4 MiB，压缩后不超过 2 MiB。每个运行最多 8 个并发审查，未读事件超过 16 MiB 时不再发送。单次最多 1 秒，每轮累计最多 5 秒，传输耗时计入预算。
+- **无法审查时**：超时、断线、过大、繁忙或撤权都按 `onFailure` 处理。路由拿不到模型正文，或对端不支持、不允许时，`skip` 与 `block` 会在发送前拒绝该轮；`allow` 照常发送，并通过状态字段 `modelRequestHooks: 'unsupported'` 告知会话端。
+- **分享与代跑**：默认关闭，须供应端 `guestAllowed` 与会话端 `sharedAllowed` 同时允许。电脑组中转逐跳核对授权和下一跳能力，下一跳不支持时移除授权。认证头、凭据和供应端私有字段不进入正文。
+
 ## Worktree 仓库声明式稀疏检出配置
 
 - 同账号 Device Link 与本机 Host IPC 新增只读通道 `worktree:list-sparse-profiles`（入参 `{ baseRepo }`，返回 `{ profiles: Array<{ id, label?, summary?, pathCount }>, defaultProfile? }`），用于读取仓库根目录 `.cindy/worktree-profiles.json`（支持内联 `profiles` 或仓内相对路径 `profiles_file` 委托，严格校验路径不出仓）声明的 cone 模式稀疏检出档位；仓库无配置文件时返回空数组。

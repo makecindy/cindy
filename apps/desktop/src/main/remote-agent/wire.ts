@@ -19,7 +19,7 @@ import {
   projectAutoReviewUserReferences,
   type AutoReviewUserIntent,
 } from '@cindy/maker-shared/auto-review-intent';
-import { REMOTE_AGENT_PLUGIN_ENGINE_KIND, REMOTE_AGENT_RELAY_KEY_PATTERN, type RemoteAgentEngineKind, type RemoteAgentKind } from '@cindy/device-link';
+import { REMOTE_AGENT_PLUGIN_ENGINE_KIND, REMOTE_AGENT_RELAY_KEY_PATTERN, parseRemoteAgentModelRequestGrant, type RemoteAgentEngineKind, type RemoteAgentKind, type RemoteAgentModelRequestGrant } from '@cindy/device-link';
 
 import {
   channelForceConfirmMutatingToolCall,
@@ -202,6 +202,7 @@ export function assertRemoteRuntimeSelectionReceipt(value: unknown, expected: {
 }
 
 export interface RemoteAgentOpenPayload {
+  modelRequest?: RemoteAgentModelRequestGrant;
   requireRuntimeSelection?: true;
   acceptsImageDeliveryReceipts?: boolean;
   acceptsNativeHistoryBackup?: boolean;
@@ -376,6 +377,7 @@ export function decodeOpenPayload(value: unknown): RemoteAgentOpenPayload {
   });
   return {
     sessionId,
+    ...(value.modelRequest !== undefined ? { modelRequest: parseRemoteAgentModelRequestGrant(value.modelRequest) } : {}),
     ...(value.requireRuntimeSelection === true ? { requireRuntimeSelection: true } : {}),
     ...(value.acceptsImageDeliveryReceipts === true ? { acceptsImageDeliveryReceipts: true } : {}),
     ...(value.acceptsNativeHistoryBackup === true ? { acceptsNativeHistoryBackup: true } : {}),
@@ -619,6 +621,7 @@ interface WireTurnPolicy {
 }
 
 export interface RemoteAgentWireSendOptions {
+  modelRequest?: RemoteAgentModelRequestGrant;
   logTitle?: string;
   messageUuid?: string;
   retryTranscriptUserEntryId?: string;

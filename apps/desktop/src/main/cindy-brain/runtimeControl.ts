@@ -31,7 +31,7 @@ function withoutDecision<T extends { decision?: 'deny' | 'ask'; reason?: string 
   delete copy.reason;
   return copy as Omit<T, 'decision' | 'reason'>;
 }
-function createWaitBudget(limitMs: number, now: () => number) {
+export function createWaitBudget(limitMs: number, now: () => number) {
   let remaining = limitMs;
   let active = 0;
   let started = 0;
@@ -78,7 +78,7 @@ export function createRuntimePluginControl(deps: {
     beginTurn,
     warmSession: (sessionId: string) => { deps.warmSession?.(sessionId); },
     forgetSession: (sessionId: string) => { turns.delete(sessionId); },
-    requestBudget: () => createWaitBudget(1_000, now),
+    requestBudget: (limitMs = 1_000) => createWaitBudget(Math.min(limitMs, 1_000), now),
     run<Data extends GhostControlPointData>(
       point: RuntimeControlPoint,
       sessionId: string,

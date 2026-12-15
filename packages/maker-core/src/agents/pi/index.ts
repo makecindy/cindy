@@ -3116,6 +3116,7 @@ export class PiAgent extends BaseAgent {
     };
     let activeToolsDisabled = false;
     let activeModelRequestControl: ModelRequestControl | undefined;
+    const hostedModelRequestControl = hosted && opts.sessionId ? this.deps.hostedModelRequestControl : undefined;
     let textOnlyPolicyReady = false;
     let providerRequestSequence = 0;
     let providerRequestObservedAt: number | undefined;
@@ -5485,6 +5486,7 @@ export class PiAgent extends BaseAgent {
                   markPiHostAbortRequested(ctx);
                 }
                 if (!result.route) return result;
+                if (hosted) throw new Error('Hosted Pi cannot change the model route');
                 const route = result.route;
                 const target = nativeProviderForSource(route.providerId);
                 if (!target && !['xd', PI_PROVIDER_ID].includes(route.providerId)) throw new Error('Requested provider is unavailable');
@@ -7432,7 +7434,8 @@ export class PiAgent extends BaseAgent {
         const previousModelRequestControl = activeModelRequestControl;
         activeTurnPermissionPolicy = sendOpts?.turnPermissionPolicy ?? null;
         activeTurnPermissionPolicyOwner = Symbol('pi-turn-permission-policy');
-        activeModelRequestControl = sendOpts?.[MODEL_REQUEST_CONTROL];
+        activeModelRequestControl = sendOpts?.[MODEL_REQUEST_CONTROL]
+          ?? hostedModelRequestControl?.(opts.sessionId!);
         let providerAccepted = false;
         let promptRequestStarted = false;
         let reviewIntentUpdated = false;
@@ -8658,7 +8661,8 @@ export class PiAgent extends BaseAgent {
           if (context.isPermissionContextClosed() || context.isAccountBoundaryTornDown()) throw new Error('Model request control expired');
           proc.send({ type: 'extension_ui_response', id, value: JSON.stringify(result) });
         } catch {
-          proc.send({ type: 'extension_ui_response', id, value: JSON.stringify({ error: 'Model request control failed' }) });
+          proc.send({ type: 'extension_ui_response', id, value: JSON.stringify({ error: 'Model request control failed',
+            ...(context.deviceHosted ? { abort: true } : {}) }) });
         }
       })();
       return;

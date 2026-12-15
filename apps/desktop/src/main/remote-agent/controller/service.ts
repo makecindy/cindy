@@ -63,6 +63,7 @@ import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot } from './localEnvir
 import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker, remoteAgentLinkError } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { readProviderGroupBinding } from '../../provider-group/bindings.desktop.js';
+import type { RemoteModelRequestSessionPort } from '../modelRequest.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
 import type { RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, sharedTaskLeaseDeadline,
@@ -71,6 +72,7 @@ import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, sharedTaskLeas
 import { readStartupRecoveryRemainingMs } from '../../../shared/sharedTaskRecovery.js';
 
 export interface DeviceAgentServiceDeps {
+  modelRequest?: RemoteModelRequestSessionPort;
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
@@ -788,6 +790,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     }
     const handle = await startRemoteAgentSession(input.agentKind, opts, {
       readProviderGroupBinding: id => readProviderGroupBinding(id),
+      ...(deps.modelRequest ? { modelRequest: {
+        port: deps.modelRequest,
+        isPermitted: () => !shared || deps.modelRequest?.sharedAllowed?.(input.deviceId) === true,
+      } } : {}),
       startupSignal: attempt.signal,
       ...(pinned ? { requiredNativeSessionId: pinned.nativeId } : {}),
       assertStartupCurrent: requireCurrent,

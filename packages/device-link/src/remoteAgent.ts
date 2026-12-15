@@ -31,6 +31,52 @@ export const REMOTE_DECISION_MAX_QUESTION_CHARS = 65_536;
 export const REMOTE_DECISION_MAX_STATE_CHARS = 98_304;
 export const REMOTE_NATIVE_DECISION_MAX_STATE_BYTES = 768 * 1024;
 
+export const REMOTE_AGENT_MODEL_REQUEST_VERSION = 1 as const;
+export const REMOTE_AGENT_MODEL_REQUEST_TIMEOUT_MS = 1_000;
+export const REMOTE_AGENT_MODEL_REQUEST_MAX_BYTES = 4 * 1024 * 1024;
+export const REMOTE_AGENT_MODEL_REQUEST_MAX_ENCODED_BYTES = 2 * 1024 * 1024;
+export const REMOTE_AGENT_MODEL_REQUEST_MAX_REPLY_BYTES = 3 * 1024 * 1024;
+export const REMOTE_AGENT_MODEL_REQUEST_MAX_INFLIGHT = 8;
+export const REMOTE_AGENT_MODEL_REQUEST_STATE_KEY = 'modelRequestHooks';
+export const REMOTE_AGENT_MODEL_REQUEST_FAILURE_ACTIONS = ['allow', 'skip', 'block'] as const;
+export type RemoteAgentModelRequestFailureAction = (typeof REMOTE_AGENT_MODEL_REQUEST_FAILURE_ACTIONS)[number];
+
+export interface RemoteAgentModelRequestGrant {
+  version: typeof REMOTE_AGENT_MODEL_REQUEST_VERSION;
+  generation: string;
+  onFailure: RemoteAgentModelRequestFailureAction;
+}
+
+export interface RemoteAgentModelRequestBody {
+  encoding: 'gzip-base64';
+  bytes: number;
+  data: string;
+}
+
+export interface RemoteAgentModelRequest {
+  type: 'model-request';
+  version: typeof REMOTE_AGENT_MODEL_REQUEST_VERSION;
+  requestId: string;
+  requestStartedAt: number;
+  generation: string;
+  routeGeneration: number;
+  budgetMs: number;
+  body: RemoteAgentModelRequestBody;
+}
+
+export type RemoteAgentModelRequestOutcome =
+  | { action: 'allow' }
+  | { action: 'transform'; body: RemoteAgentModelRequestBody }
+  | { action: 'skip' | 'block'; reason: string };
+
+export interface RemoteAgentModelRequestReply {
+  type: 'model-request';
+  version: typeof REMOTE_AGENT_MODEL_REQUEST_VERSION;
+  requestId: string;
+  generation: string;
+  outcome: RemoteAgentModelRequestOutcome;
+}
+
 export const REMOTE_AGENT_METHODS = [
   'send',
   'steer',
@@ -87,6 +133,7 @@ export interface RemoteAgentErrorInfo {
 export type RemoteAgentReverseRequest =
   | { type: 'model-access'; model?: string }
   | { type: 'interaction'; request: unknown }
+  | RemoteAgentModelRequest
   | {
       type: 'http';
       method: string;
@@ -105,6 +152,7 @@ export type RemoteAgentCallbackName = (typeof REMOTE_AGENT_CALLBACKS)[number];
 
 export type RemoteAgentReply =
   | { type: 'interaction'; result: unknown }
+  | RemoteAgentModelRequestReply
   | { type: 'http'; status: number; headers: Array<[string, string]>; body?: string }
   | { type: 'callback'; value?: unknown }
   | { type: 'error'; error: RemoteAgentErrorInfo };
@@ -239,6 +287,7 @@ export interface RemoteAgentForkResult {
 }
 
 export interface RemoteAgentCaps {
+  modelRequestHooks?: typeof REMOTE_AGENT_MODEL_REQUEST_VERSION;
   runtimeSelectionReceipt?: true;
   companyTokenReporting?: true;
   localApplication?: boolean;
@@ -880,6 +929,8 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
       })
     : [];
   const caps = {
+    ...(v.modelRequestHooks === REMOTE_AGENT_MODEL_REQUEST_VERSION
+      ? { modelRequestHooks: REMOTE_AGENT_MODEL_REQUEST_VERSION } : {}),
     ...(v.runtimeSelectionReceipt === true ? { runtimeSelectionReceipt: true as const } : {}),
     ...(v.companyTokenReporting === true ? { companyTokenReporting: true as const } : {}),
     version: count(v.version, 1_000),
@@ -972,6 +1023,33 @@ function headerList(value: unknown): Array<[string, string]> {
   });
 }
 
+export function parseRemoteAgentModelRequestGrant(value: unknown): RemoteAgentModelRequestGrant {
+  const v = record(value);
+  if (v.version !== REMOTE_AGENT_MODEL_REQUEST_VERSION) invalid();
+  return {
+    version: REMOTE_AGENT_MODEL_REQUEST_VERSION,
+    generation: id(v.generation),
+    onFailure: oneOf(v.onFailure, REMOTE_AGENT_MODEL_REQUEST_FAILURE_ACTIONS),
+  };
+}
+
+function modelRequestBody(value: unknown): RemoteAgentModelRequestBody {
+  const v = record(value);
+  if (v.encoding !== 'gzip-base64') invalid();
+  const bytes = count(v.bytes, REMOTE_AGENT_MODEL_REQUEST_MAX_BYTES);
+  const data = base64(v.data, REMOTE_AGENT_MODEL_REQUEST_MAX_ENCODED_BYTES);
+  if (bytes < 2 || !data) invalid();
+  return { encoding: 'gzip-base64', bytes, data };
+}
+
+function modelRequestOutcome(value: unknown): RemoteAgentModelRequestOutcome {
+  const v = record(value);
+  const action = oneOf(v.action, ['allow', 'transform', 'skip', 'block'] as const);
+  if (action === 'allow') return { action };
+  if (action === 'transform') return { action, body: modelRequestBody(v.body) };
+  return { action, reason: typeof v.reason === 'string' ? v.reason.slice(0, MAX_MESSAGE) : '' };
+}
+
 function reverseRequest(value: unknown): RemoteAgentReverseRequest {
   const v = record(value);
   switch (v.type) {
@@ -980,6 +1058,18 @@ function reverseRequest(value: unknown): RemoteAgentReverseRequest {
       return { type: 'model-access', ...(typeof v.model === 'string' ? { model: v.model } : {}) };
     case 'interaction':
       return { type: 'interaction', request: v.request };
+    case 'model-request':
+      if (v.version !== REMOTE_AGENT_MODEL_REQUEST_VERSION) invalid();
+      return {
+        type: 'model-request',
+        version: REMOTE_AGENT_MODEL_REQUEST_VERSION,
+        requestId: id(v.requestId),
+        requestStartedAt: count(v.requestStartedAt, Number.MAX_SAFE_INTEGER),
+        generation: id(v.generation),
+        routeGeneration: count(v.routeGeneration, Number.MAX_SAFE_INTEGER),
+        budgetMs: count(v.budgetMs, REMOTE_AGENT_MODEL_REQUEST_TIMEOUT_MS),
+        body: modelRequestBody(v.body),
+      };
     case 'http': {
       if (typeof v.method !== 'string' || !/^[A-Z]{3,7}$/.test(v.method)) invalid();
       if (typeof v.path !== 'string' || !v.path.startsWith('/') || v.path.length > MAX_PATH || /[\s\0]/.test(v.path)) invalid();
@@ -1055,6 +1145,15 @@ export function parseRemoteAgentReply(value: unknown): RemoteAgentReply {
   switch (v.type) {
     case 'interaction':
       return { type: 'interaction', result: v.result };
+    case 'model-request':
+      if (v.version !== REMOTE_AGENT_MODEL_REQUEST_VERSION) invalid();
+      return {
+        type: 'model-request',
+        version: REMOTE_AGENT_MODEL_REQUEST_VERSION,
+        requestId: id(v.requestId),
+        generation: id(v.generation),
+        outcome: modelRequestOutcome(v.outcome),
+      };
     case 'http': {
       const status = count(v.status, 599);
       if (status < 100) invalid();

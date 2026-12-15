@@ -18,6 +18,7 @@ import path from 'node:path';
 import { app } from 'electron';
 
 import { createPiModelResolvers } from './engineModelResolvers.js';
+import { hostedPiModelRequestControl } from './hosted-model-request-control.js';
 
 import {
   PiAgent,
@@ -239,6 +240,7 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
     logger: opts.logger,
     turnChangeCapture: opts.turnChangeCapture,
     toolLifecycleControl: opts.toolLifecycleControl,
+    hostedModelRequestControl: hostedPiModelRequestControl,
     nativeRecoveryObserver: opts.nativeRecoveryObserver,
     registerLocalAgentProcess: opts.registerLocalAgentProcess,
     spawnPiSubagentRunner,

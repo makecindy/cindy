@@ -102,6 +102,7 @@ import {
   xaiModelInputStripController,
 } from './thread-strip-controllers.js';
 import { createMakerLogger } from './logger-adapter.js';
+import { captureHostedModelRequest, type HostedModelRequestExchange } from './hosted-model-request-control.js';
 import { createOllamaAnthropicSystemTransform } from './ollamaAnthropicSystem.js';
 import {
   createClaudeFastModeRequestTransform,
@@ -550,7 +551,7 @@ function unavailablePiProviderRoute(providerId: string): RoutingDecision {
 
 function createModelRoutingTransform(): RoutingTransform {
   const fastIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId?: string | null; providerId?: string | null }>();
-  const runtimePluginIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId: string; providerId?: string | null }>();
+  const runtimePluginIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId: string; providerId?: string | null; hosted?: HostedModelRequestExchange }>();
   const route = async (
     body: unknown,
     ctx: RequestTransformCtx,
@@ -740,7 +741,10 @@ function createModelRoutingTransform(): RoutingTransform {
 
     const selectedProviderId = sessionId ? getSessionProvider(sessionId) : null;
     fastIdentities.set(ctx.headers, { sessionId, providerId: piSessionId ? piProviderId : selectedProviderId });
-    if (!piSessionId && !guest && ccSessionId && !hasHostedSessionModelAccess(ccSessionId)) {
+    const hostedRequest = ports.withRuntimeModelRequestPolicy && !piSessionId ? captureHostedModelRequest(sessionId, 'cc') : undefined;
+    if (hostedRequest && sessionId) {
+      runtimePluginIdentities.set(ctx.headers, { sessionId, hosted: hostedRequest });
+    } else if (!piSessionId && !guest && ccSessionId && !hasHostedSessionModelAccess(ccSessionId)) {
       runtimePluginIdentities.set(ctx.headers, { sessionId: ccSessionId, providerId: selectedProviderId });
     }
     const authorizeClaudeRoute = (providerId: string | null | undefined, model = wireModel): RoutingDecision | null =>
@@ -1013,7 +1017,11 @@ function createModelRoutingTransform(): RoutingTransform {
       const runtimePluginIdentity = runtimePluginIdentities.get(ctx.headers);
       const policy = ports.withRuntimeModelRequestPolicy;
       if (!policy || !runtimePluginIdentity) return finish(resolved);
-      const adjusted = policy(resolved, {
+      const adjusted = policy(resolved, runtimePluginIdentity.hosted ? {
+        sessionId: runtimePluginIdentity.sessionId,
+        agentKind: 'cc',
+        hosted: runtimePluginIdentity.hosted,
+      } : {
         sessionId: runtimePluginIdentity.sessionId,
         agentKind: 'cc',
         onRequestIdentity: identity => bindHttpModelRequest(ctx.headers, runtimePluginIdentity.sessionId, identity),

@@ -9,7 +9,7 @@ import {
   TurnDispatchRejectedError,
 } from '@cindy/maker-core';
 
-import { DeviceLinkError, type RemoteAgentMethod, type RemoteAgentReply, type RemoteAgentReverseRequest, type RemoteAgentTeardownReason } from '@cindy/device-link';
+import { DeviceLinkError, type RemoteAgentMethod, type RemoteAgentModelRequestGrant, type RemoteAgentReply, type RemoteAgentReverseRequest, type RemoteAgentTeardownReason } from '@cindy/device-link';
 import type {
   AgentEvent,
   AgentKind,
@@ -243,6 +243,8 @@ export interface SharedReconnectSendEvidence {
 }
 
 export interface RemoteHandleDeps {
+  beginModelSwitch?(): () => void;
+  modelRequestGrant?(signal?: AbortSignal): Promise<RemoteAgentModelRequestGrant | undefined>;
   sendDiagnosticHop?: RemoteSendHop;
   runtimeSelectionDeviceId?: string;
   sharedReconnectSendEvidence?(): SharedReconnectSendEvidence | undefined;
@@ -472,8 +474,16 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     };
     const evidence = method === 'send' ? deps.sharedReconnectSendEvidence?.() : undefined;
     let client: RemoteAgentRunClient;
+    let modelRequest: RemoteAgentModelRequestGrant | undefined;
     try {
       client = await link.ensure();
+      if (method === 'send' && deps.modelRequestGrant) {
+        modelRequest = await deps.modelRequestGrant(opts?.signal);
+        if (client.isClosed) {
+          client = await link.ensure();
+          modelRequest = await deps.modelRequestGrant(opts?.signal);
+        }
+      }
     } catch (error) {
       if (method !== 'send' || opts?.origin?.kind === 'goal' || !isRetryableLinkError(error)
         || (error instanceof RemoteAgentRemoteError && error.phase === 'start')) throw error;
@@ -489,6 +499,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         message: '[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer providing this supplier to preserve iMessage permissions.',
       });
     }
+    if (modelRequest) encoded.wire.modelRequest = modelRequest;
     const callId = deps.newId();
     if (encoded.onTranscriptUserEntry || encoded.onInteractionStateChange) {
       sendCallbacks.set(callId, {
@@ -602,6 +613,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     setModel: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['setModel']>>[1]) => {
       const end = link.begin();
+      const endSwitch = deps.beginModelSwitch?.();
       try {
         const live = await link.live();
         const { remoteRuntimeWireModelId, assertScheduledModelCurrent, ...settings } = opts ?? {};
@@ -616,10 +628,11 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         } else if (!live) {
           state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
         }
+        deps.onModel?.(model, opts);
       } finally {
+        endSwitch?.();
         end();
       }
-      deps.onModel?.(model, opts);
       if (opts?.thinkingEnabled !== undefined) deps.onThinkingEnabled?.(opts.thinkingEnabled);
     },
     requiresModelSwitchRebuild: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['requiresModelSwitchRebuild']>>[1]) => {

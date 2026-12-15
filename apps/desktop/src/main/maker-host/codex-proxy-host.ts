@@ -134,6 +134,7 @@ import {
   rewriteSessionModelIdForRoute,
 } from './provider-route.js';
 import type { CodexSubagentRouteSnapshot } from './codex-subagent-config.js';
+import { acceptHostedRewrite, captureHostedModelRequest } from './hosted-model-request-control.js';
 import { captureHostedSessionModelAccess, getHostedSessionSignal, getSessionProvider, getSessionProviderSignal, hasHostedSessionModelAccess, hostedSessionModelAllowed, wasHostedSessionModelAccessRevoked } from './session-provider-store.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import { captureGuestProviderRoute, captureGuestRequestUsage, guestProviderModelDenial, guestProviderModelAllowed, guestProviderOffersModel, guestProviderRouteForSession, hostedProviderOffersModel, poolAuthorizationProvider } from './guest-provider-route-store.js';
@@ -4138,6 +4139,16 @@ async function createCodexProxyHandle(
         if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !localCustomResponses.has(ctx.headers)) return decision;
         return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
       };
+      const hostedRequest = ports.withRuntimeModelRequestPolicy && !headerValue(ctx.headers, 'x-openai-subagent') && !context.subagentRoute
+        ? captureHostedModelRequest(guestSessionId ?? context.sessionId, 'codex') : undefined;
+      if (hostedRequest) {
+        const adjusted = ports.withRuntimeModelRequestPolicy!(decision, {
+          sessionId: guestSessionId ?? context.sessionId,
+          agentKind: 'codex',
+          hosted: hostedRequest,
+        }, ctx);
+        return adjusted instanceof Promise ? adjusted.then(finishForward) : finishForward(adjusted);
+      }
       if (ports.withRuntimeModelRequestPolicy && context.sessionId && !guestProviderId
         && !hasHostedSessionModelAccess(context.sessionId)
         && !guestProviderRouteForSession(context.sessionId)
@@ -4174,9 +4185,20 @@ async function createCodexProxyHandle(
     signal: AbortSignal,
     onUsage: (record: (body: unknown) => void) => void,
   ): Promise<Buffer> => {
-    if (ports.transformWebSocketModelRequest && !guestProviderId && !headerValue(ctx.headers, 'x-openai-subagent')) {
+    if (ports.transformWebSocketModelRequest && !headerValue(ctx.headers, 'x-openai-subagent')) {
       const wsSessionId = sessionIdFromHeaders(ctx.headers);
-      if (wsSessionId && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId)) {
+      const hostedSessionId = guestSessionId ?? wsSessionId;
+      const hostedModel = isPlainObject(parsed) && typeof parsed.model === 'string' ? parsed.model : '';
+      const hosted = providerContextForRequest(ctx.headers, hostedModel).subagentRoute
+        ? undefined : captureHostedModelRequest(hostedSessionId, 'codex');
+      if (hosted) {
+        const next = await ports.transformWebSocketModelRequest(request, parsed,
+          { sessionId: hostedSessionId, agentKind: 'codex', hosted }, signal);
+        if (next !== request) {
+          const fitted = await fitWebSocketBytes(next, JSON.parse(next.toString('utf8')), fullReplay, ctx, signal);
+          if (acceptHostedRewrite(hosted)) return fitted;
+        }
+      } else if (wsSessionId && !guestProviderId && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId)) {
         const wsModel = isPlainObject(parsed) && typeof parsed.model === 'string' ? parsed.model : '';
         const wsCtx = providerContextForRequest(ctx.headers, wsModel);
         if (!wsCtx.subagentRoute) {
@@ -4205,6 +4227,15 @@ async function createCodexProxyHandle(
         }
       }
     }
+    return fitWebSocketBytes(request, parsed, fullReplay, ctx, signal);
+  };
+  async function fitWebSocketBytes(
+    request: Buffer,
+    parsed: unknown,
+    fullReplay: boolean,
+    ctx: { url: string; headers: Readonly<Record<string, string>> },
+    signal: AbortSignal,
+  ): Promise<Buffer> {
     const context = { reqId: 0, method: 'POST', url: ctx.url, headers: ctx.headers };
     try {
       const controlled = await requestSizeController.control(request, 'responses', {
@@ -4240,7 +4271,7 @@ async function createCodexProxyHandle(
       originalBytes: request.length, recoveredBytes: recovered.length,
     });
     return recovered;
-  };
+  }
   const stableWsThreadId = (headers: Readonly<Record<string, string>>): string => {
     const threadId = headerValue(headers, 'thread-id');
     if (threadId) return threadId;

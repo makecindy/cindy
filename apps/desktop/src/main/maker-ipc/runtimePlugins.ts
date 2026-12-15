@@ -27,6 +27,7 @@ export function createTaskRuntimePlugins(deps: {
   applyRoute(sessionId: string, route: GhostModelRoute, assertCurrent: () => void): Promise<void>;
   requestSupported?(sessionId: string, route: GhostModelRoute): boolean | Promise<boolean>;
   managedAcpRequestSupported?(sessionId: string): Promise<boolean>;
+  remoteRequestReview?: boolean;
   changed(sessionId: string, pluginId: string, phase: string): void;
   skipped?(sessionId: string, pluginId: string, reason: 'unsupported-engine'): void;
 }) {
@@ -99,6 +100,7 @@ export function createTaskRuntimePlugins(deps: {
             providerId: selected.providerId,
             model: selected.model,
           }) === 'oauth-bearer';
+        if (deps.remoteRequestReview && selected.agentDeviceId && supportsPayloadHarness) return {};
         let requestSupported = false;
         if (supportsPayloadHarness && !selected.agentDeviceId && !directClaudeSubscription) {
           try {
