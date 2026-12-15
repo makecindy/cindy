@@ -15744,6 +15744,7 @@ function SessionComposerPalette({
               errorText={atPaletteError}
               loading={atPaletteLoading}
               maxHeight={nativeShellLayout.paletteMaxHeight}
+              scrollable
               testID="session.atPalette"
             >
               {visibleAtResources.map((item) => (
