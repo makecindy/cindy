@@ -80,7 +80,7 @@ export type DraftSyncTarget =
   | { kind: 'remote'; deviceId: string; sessionKey: string };
 
 export interface DraftSyncAdapter {
-  beginLocalImageAdd?: (localKey: string, id: string, url: string, knownIds: Iterable<string>) => { url?: string; confirm: () => void } | undefined;
+  beginLocalImageAdd?: (localKey: string, id: string, url: string | null, knownIds: Iterable<string>) => { url?: string; confirm: () => void } | undefined;
   observeLocalImage?: (localKey: string, incoming: AttachedFile) => (() => void) | undefined;
   getActiveOwnerId: () => string | null;
   getOwnerPrefix: () => string;
@@ -1789,8 +1789,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (cancelledOnStart.size === 0) cancelledAddIdsByKey.delete(key);
       }
       const baseRevision = lastRevisionByKey.get(revKey);
-      const spill = target.kind === 'local' && file.category === 'image' && upload.input.mediaUrl
-        ? adapter.beginLocalImageAdd?.(localKey, file.id, upload.input.mediaUrl, prevMap.keys()) : undefined;
+      const inlinePath = !file.url && !file.remoteTargetDeviceId && file.base64 && upload.input.stagedPath;
+      const spill = target.kind === 'local' && file.category === 'image' && (upload.input.mediaUrl || inlinePath)
+        ? adapter.beginLocalImageAdd?.(localKey, file.id, upload.input.mediaUrl ?? null, prevMap.keys()) : undefined;
       const flight = invokeMutate(target, {
         op: 'addAttachment',
         sessionKey: target.sessionKey,

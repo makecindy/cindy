@@ -2158,6 +2158,53 @@ describe('composerDraftSyncBridge', () => {
   };
   const inlineImage = { ...droppedImage, base64: 'iVBORw0KGgoAAAAN' };
 
+  it.each(['in order', 'in reverse after RPC completion'])('keeps all four new-task images as paths arrive %s', async order => {
+    const files = Array.from({ length: 4 }, (_, i) => ({
+      ...inlineImage, id: 'png-' + i, name: i + '.png', path: 'C:\\CindyQA\\' + i + '.png',
+      base64: btoa('image-' + i),
+    }));
+    const paths: ComposerDraftAttachment[] = [];
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op === 'addAttachment') {
+        paths.push({ ...mutation.attachment, addedAt: 1000 });
+        await pending;
+      }
+      return { applied: true, revision: 1, draft: null };
+    });
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const push = (revision: number, attachments: ComposerDraftAttachment[], op: 'addAttachment' | 'removeAttachment') =>
+      localPushCb?.({ sessionKey, op, revision, updatedAt: 1000,
+        draft: { sessionKey, revision, text: 'compare', updatedAt: 1000, attachments } });
+    try {
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToComposerDocument('compare'), attachments: files });
+      await vi.waitFor(() => expect(paths).toHaveLength(4));
+      const echoed = [...paths];
+      if (order !== 'in order') {
+        finish();
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        echoed.reverse();
+      }
+      for (let i = 1; i <= files.length; i++) {
+        push(i + 1, echoed.slice(0, i), 'addAttachment');
+        expect(getDraft(NEW_MAKER_DRAFT_KEY)!.attachments.map(file => file.id)).toEqual(files.map(file => file.id));
+      }
+      const restored = getDraft(NEW_MAKER_DRAFT_KEY)!.attachments;
+      expect(restored.map(file => file.base64)).toEqual(files.map(file => file.base64));
+      expect(buildUserMessageAttachmentPayload(restored).imageAttachments).toHaveLength(4);
+      push(6, echoed.filter(file => file.id !== files[0]!.id), 'removeAttachment');
+      expect(getDraft(NEW_MAKER_DRAFT_KEY)!.attachments.map(file => file.id)).toEqual(files.slice(1).map(file => file.id));
+    } finally {
+      finish();
+      clearDraft(NEW_MAKER_DRAFT_KEY);
+      setComposerDraftOwner(null);
+      resetComposerDraftSyncForTest();
+    }
+  });
+
   it('keeps the local inline image sendable after the host echoes its path-only draft record', () => {
     const files = mergeIncomingAttachments([inlineImage], [{ ...droppedImage, originalName: 'sample.png' }]);
 
