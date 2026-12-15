@@ -101,6 +101,49 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('stops quota fallback, polling and route reconnects on local denial and resumes once', async () => {
+  let control!: (value: { deviceId: string; enabled: boolean; disabledControlDeviceIds: string[] }) => void;
+  Object.assign(window.electronAPI.deviceLink, {
+    onControlTargetChanged: (cb: typeof control) => { control = cb; return () => {}; },
+  });
+  mocks.invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_CONTROL_DISABLED] disabled')).mockResolvedValue(null);
+  renderHook(() => useRemoteCodexAccountUsage('device-1', 'openai', { live: true }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  renderHook(() => useRemoteClaudeSessionRoute('device-1', 'sess-1'));
+  await act(async () => {
+    for (const listener of mocks.reopenedListeners) listener({ deviceId: 'device-1' });
+    requestRemoteCodexLiveRefresh('device-1', 'openai');
+    await vi.advanceTimersByTimeAsync(300_000);
+  });
+  expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  act(() => control({ deviceId: 'device-1', enabled: true, disabledControlDeviceIds: [] }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(mocks.invoke.mock.calls.map(([, channel]) => channel).sort()).toEqual([
+    'maker:claude-session-route:get', 'maker:usage:account',
+    'maker:usage:codex-rate-limits', 'maker:usage:codex-rate-limits',
+  ]);
+});
+
+it('drops late quota replies across rapid control changes without waking the neighboring device', async () => {
+  let control!: (value: { deviceId: string; enabled: boolean; disabledControlDeviceIds: string[] }) => void;
+  Object.assign(window.electronAPI.deviceLink, {
+    onControlTargetChanged: (cb: typeof control) => { control = cb; return () => {}; },
+  });
+  const old = Promise.withResolvers<unknown>();
+  const toggle = (enabled: boolean) => control({
+    deviceId: 'device-1', enabled, disabledControlDeviceIds: enabled ? [] : ['device-1'],
+  });
+  mocks.invoke.mockReturnValueOnce(old.promise).mockResolvedValue({ account: {}, rateLimits: { limitId: 'new' } });
+  const first = renderHook(() => useRemoteCodexRateLimits('device-1', 'openai'));
+  renderHook(() => useRemoteCodexRateLimits('device-2', 'openai'));
+  act(() => { toggle(false); toggle(true); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  act(() => toggle(true));
+  await act(async () => { old.reject(new Error('[DEVICE_LINK_CONTROL_DISABLED] stale')); });
+  expect(first.result.current?.rateLimits.limitId).toBe('new');
+  expect(mocks.invoke.mock.calls.map(([id]) => id)).toEqual(['device-1', 'device-2', 'device-1']);
+});
+
 it('shares native quota without polling from passive task consumers', async () => {
   const response = (usedPercent: number) => ({ providerId: 'openai', account: { planType: 'pro' },
     rateLimits: { secondary: { usedPercent, windowMinutes: 10080 } } });

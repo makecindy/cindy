@@ -55,6 +55,7 @@ import {
   scheduleSessionListPersist,
   sessionListOwnerTokensReady,
 } from './mirrorCacheClient';
+import { localDeviceControl } from './localDeviceControl';
 import { prefetchDeviceCapabilities, evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
 import { prefetchDeviceProviders, evictDeviceProviders } from '@/hooks/useDeviceProviders';
 import { refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
@@ -413,8 +414,8 @@ export function useDeviceLinkRemoteProjects(
       }, CONNECTING_GRACE_MS);
     };
     const eligible = new Map<string, string>();
-    let disabledControlDeviceIds = new Set<string>();
-    let controlTargetPushSeen = false;
+    const control = localDeviceControl();
+    const disabledControlDeviceIds = control.disabled;
     const reseedTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const archivedRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const archivedRetryDelayMs = new Map<string, number>();
@@ -545,6 +546,7 @@ export function useDeviceLinkRemoteProjects(
       lifecycleEpoch: number,
       mode: BootstrapMode,
     ): Promise<void> => {
+      if (!control.initialized() && !isSharedTaskPeer(deviceId)) await control.probe().catch(() => undefined);
       if (!canBootstrap(deviceId, lifecycleEpoch)) return;
       if (mode === 'full') {
         log.debug(`sessions refresh trigger=bootstrap window=${windowRole} peer=${deviceId.slice(0, 8)} visible=${periodicReconcileActiveRef.current}`);
@@ -564,6 +566,7 @@ export function useDeviceLinkRemoteProjects(
         }
         return false;
       };
+      const controlEpoch = control.epoch(deviceId);
       try {
         await window.electronAPI.deviceLink.subscribe(deviceId, ['sessions']);
         if (sessionsSubscribeRetry.delete(deviceId) && mode === 'resubscribe') {
@@ -571,6 +574,7 @@ export function useDeviceLinkRemoteProjects(
         }
       } catch (err) {
         if (!canContinue()) return;
+        if (control.denied(deviceId, controlEpoch, err)) return;
         if (isAccessRevoked(err)) return void handleRevoked(deviceId);
         if (isPermanentSubscribeError(err)) sessionsSubscribeRetry.delete(deviceId);
         else sessionsSubscribeRetry.add(deviceId);
@@ -882,13 +886,44 @@ export function useDeviceLinkRemoteProjects(
       void reseed();
     };
 
+    const onControlTarget = (deviceId?: string, enabled?: boolean) => {
+      if (disposed || !deviceId) return;
+      if (!enabled) {
+        cancelDeviceReseeds(deviceId);
+        sessionsSubscribeRetry.delete(deviceId);
+        remoteProjectAliases.remove(deviceId);
+        clearArchivedSessionRetry(deviceId);
+        const wasEligible = eligible.delete(deviceId);
+        if (wasEligible) {
+          window.electronAPI.deviceLink.unsubscribe(deviceId, ['sessions']).catch(() => {});
+        }
+        if (wasEligible || remoteProjectsStore.hasDevice(deviceId)) {
+          remoteProjectsStore.removeDevice(deviceId);
+          removeRemoteSessionActivityForDevice(deviceId);
+          evictDeviceCapabilities(deviceId);
+          evictDeviceProviders(deviceId);
+          evictDeviceGitSafetySettings(deviceId);
+          evictRemotePluginEngines(deviceId);
+        }
+        cacheHydrationBlocked.add(deviceId);
+        clearCachedDevice(deviceId);
+        void clearOfflineInboxIntentsForDevice(deviceId);
+        return;
+      }
+      reseed();
+    };
+    const offControlTarget = control.subscribe(onControlTarget);
+    for (const id of disabledControlDeviceIds) onControlTarget(id, false);
+    const initialSettings = control.probe();
     const readSessionList = () => readCachedSessionList(() => !disposed);
     const cachedSessions = readSessionList();
     const stopTokenRefresh = getDataOwnerGeneration().dataOwnerId
       ? startSessionListTokenRefresh(readSessionList, sessionListOwnerTokensReady, cachedSessions)
       : undefined;
-    const initialCacheRead = cachedSessions.then((devices) => {
-      if (disposed || devices.length === 0) return;
+    const initialCacheRead = Promise.allSettled([cachedSessions, initialSettings]).then(([cache]) => {
+      if (disposed || cache.status === 'rejected') return;
+      const devices = cache.value;
+      if (devices.length === 0) return;
       const usable = devices.filter((device) => !cacheHydrationBlocked.has(device.deviceId));
       if (usable.length === 0) return;
       for (const device of usable) {
@@ -902,7 +937,7 @@ export function useDeviceLinkRemoteProjects(
           markAllConnecting();
         }
       }
-      if (initialStateSettled && !linkStopped && !directoryInvalidated) {
+      if (initialStateSettled && !directoryReadInFlight && !linkStopped && !directoryInvalidated) {
         return reseed();
       }
     }).catch((err) => log.debug('initial remote cache read failed', err));
@@ -1053,7 +1088,7 @@ export function useDeviceLinkRemoteProjects(
 
     const offConnectionState = retainDeviceLinkConnectionState({ hydrate: false });
     const initialOwner = getDataOwnerGeneration();
-    const probeDirectoryState = (): Promise<void> => window.electronAPI.deviceLink.getState().then(
+    const probeDirectoryState = (settings = control.probe()): Promise<void> => settings.then(
       (state) => {
         if (disposed || !isDataOwnerGenerationCurrent(initialOwner)) return;
         initialStateSettled = true;
@@ -1067,7 +1102,6 @@ export function useDeviceLinkRemoteProjects(
           else remoteProjectsStore.markAllDisconnected((deviceId) => !isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId));
           for (const deviceId of eligible.keys()) if (!directDataDevices.has(deviceId)) remoteProjectAliases.suspend(deviceId);
         }
-        if (!controlTargetPushSeen) disabledControlDeviceIds = new Set(state.disabledControlDeviceIds ?? []);
         for (const deviceId of state.unresponsiveDeviceIds ?? []) {
           if (!responsivenessPushedDeviceIds.has(deviceId)) {
             unresponsiveDevicesStore.apply(deviceId, true);
@@ -1093,7 +1127,7 @@ export function useDeviceLinkRemoteProjects(
         scheduleDirectoryRetry();
       },
     );
-    const initialDirectoryRead = probeDirectoryState();
+    const initialDirectoryRead = probeDirectoryState(initialSettings);
 
     void Promise.allSettled([initialCacheRead, initialDirectoryRead]).then(() => {
       clearTimeout(initialDiscoveryTimer);
@@ -1333,34 +1367,6 @@ export function useDeviceLinkRemoteProjects(
       } else {
         recoverDevice(deviceId, 'link-reopened');
       }
-    });
-
-    const offControlTarget = window.electronAPI.deviceLink.onControlTargetChanged((p) => {
-      if (disposed) return;
-      controlTargetPushSeen = true;
-      disabledControlDeviceIds = new Set(p.disabledControlDeviceIds ?? []);
-      if (!p.enabled) {
-        cancelDeviceReseeds(p.deviceId);
-        remoteProjectAliases.remove(p.deviceId);
-        clearArchivedSessionRetry(p.deviceId);
-        const wasEligible = eligible.delete(p.deviceId);
-        if (wasEligible) {
-          window.electronAPI.deviceLink.unsubscribe(p.deviceId, ['sessions']).catch(() => {});
-        }
-        if (wasEligible || remoteProjectsStore.hasDevice(p.deviceId)) {
-          remoteProjectsStore.removeDevice(p.deviceId);
-          removeRemoteSessionActivityForDevice(p.deviceId);
-          evictDeviceCapabilities(p.deviceId);
-          evictDeviceProviders(p.deviceId);
-          evictDeviceGitSafetySettings(p.deviceId);
-          evictRemotePluginEngines(p.deviceId);
-        }
-        cacheHydrationBlocked.add(p.deviceId);
-        clearCachedDevice(p.deviceId);
-        void clearOfflineInboxIntentsForDevice(p.deviceId);
-        return;
-      }
-      reseed();
     });
 
     const offRename = remoteProjectsStore.subscribeRename((deviceId, name) => {
