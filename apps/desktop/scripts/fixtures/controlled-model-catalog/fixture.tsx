@@ -106,6 +106,10 @@ function Fixture({ scenario }: { scenario: string }) {
 }
 
 void mountPage({ route: '/', host: ctx => {
+  let waitingForAuthorization = ctx.case === 'shared-catalog-recovery';
+  if (waitingForAuthorization) {
+    window.addEventListener('fixture:authorized', () => { waitingForAuthorization = false; }, { once: true });
+  }
   const owner = getDataOwnerGeneration();
   commitProvidersSnapshot(beginProvidersRefresh(), { dataOwnerId: owner.dataOwnerId,
     ownerGeneration: owner.generation, providers: catalogs['device-a'], providerOrder: [] });
@@ -160,6 +164,9 @@ void mountPage({ route: '/', host: ctx => {
           })) };
         }
         if (channel === 'maker:provider:list') return { providers: catalogs[source] ?? [] };
+        if (channel === 'maker:get-capabilities' && source === 'share:b-only' && waitingForAuthorization) {
+          throw new Error('[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_authorization] [SHARED_TASK_STAGE_owner] Shared task recovery failed');
+        }
         if (channel === 'maker:get-capabilities') return capabilities(source);
         if (channel === MODEL_FAVORITES_GET) return favorites;
         if (channel === MODEL_FAVORITES_APPLY) {

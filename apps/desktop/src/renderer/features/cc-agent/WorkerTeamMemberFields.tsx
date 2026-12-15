@@ -2,7 +2,7 @@ import { useImperativeHandle, useRef, type Dispatch, type Ref, type SetStateActi
 import { useTranslation } from 'react-i18next';
 import { VendorSegmentedSwitcher } from '@/components/new-chat/VendorSegmentedSwitcher';
 import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
-import { ExecutionDeviceField, WorkerModelField, WorkerPermissionField, WorkerTaskField, type WorkerFormFieldsProps } from './WorkerFormFields';
+import { ExecutionDeviceField, WorkerMemberField, WorkerModelField, WorkerPermissionField, WorkerTaskField, type SelectableCompanion, type WorkerFormFieldsProps } from './WorkerFormFields';
 import { WorkerProjectField } from './WorkerProjectField';
 import type { WorkerDraftValues, WorkerMemberDraft } from './workerFormDraft';
 
@@ -13,11 +13,13 @@ export interface WorkerTeamEditorProps {
   settlingVoice: boolean;
   inactive?: boolean;
   singleDevice?: boolean;
+  companionChoices?: readonly SelectableCompanion[];
 }
 
 export type WorkerTeamTaskVoice = Pick<ReturnType<typeof useFieldVoiceInput>, 'getState' | 'stop' | 'cancel'>;
 
 interface WorkerTeamMemberFieldsProps extends WorkerTeamEditorProps {
+  identity: WorkerFormFieldsProps['member'];
   permission: WorkerFormFieldsProps['permission'];
   model: WorkerFormFieldsProps['model'];
   moreSettings: Pick<NonNullable<WorkerFormFieldsProps['moreSettings']>, 'project' | 'execution'> | null;
@@ -28,7 +30,7 @@ interface WorkerTeamMemberFieldsProps extends WorkerTeamEditorProps {
 }
 
 export function WorkerTeamMemberFields({
-  member, onChange, voiceRef, settlingVoice, permission, model, moreSettings, feedback, companionLaunchContext, suggestedTask, onTaskEdited,
+  member, onChange, voiceRef, settlingVoice, identity, permission, model, moreSettings, feedback, companionLaunchContext, suggestedTask, onTaskEdited,
 }: WorkerTeamMemberFieldsProps) {
   const { t } = useTranslation();
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
@@ -53,6 +55,7 @@ export function WorkerTeamMemberFields({
 
   return (
     <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
+      {identity && <WorkerMemberField {...identity} wrapCompanionNames />}
       <div className="min-w-0">
         <WorkerTaskField
           panel

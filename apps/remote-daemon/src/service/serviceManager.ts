@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -11,6 +12,7 @@ import {
 } from '../upgrade/versionedStore.js';
 import {
   buildPlatformServiceSpec,
+  WINDOWS_LAUNCHER,
   type PlatformServiceSpec,
 } from './platformService.js';
 
@@ -30,6 +32,7 @@ export type ServiceCommandRunner = (
 
 const defaultRunner: ServiceCommandRunner = async (file, args) => {
   const { stdout, stderr } = await execFileAsync(file, args, {
+    windowsHide: true,
     timeout: 15_000,
     maxBuffer: 256 * 1024,
   });
@@ -92,6 +95,58 @@ export async function installSupervisorRuntime(store: VersionedDaemonStore): Pro
   return runtime;
 }
 
+async function installWindowsLauncher(store: VersionedDaemonStore, release?: InstallServiceOptions['release']) {
+  const target = path.join(store.paths.stateDir, WINDOWS_LAUNCHER);
+  const installed = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (installed?.isFile() && installed.size > 0) return;
+  const sourceDir = release?.sourceDir ?? store.paths.currentLink;
+  if (release?.sha256 && await computeDirectorySha256(sourceDir) !== release.sha256.toLowerCase()) {
+    throw new Error('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
+  }
+  const source = path.join(sourceDir, 'native', WINDOWS_LAUNCHER);
+  const stat = await fs.lstat(source);
+  if (!stat.isFile() || !stat.size) throw new Error('REMOTE_DAEMON_LAUNCHER_INVALID');
+  const temporary = target + '.' + randomUUID() + '.tmp';
+  try {
+    await fs.copyFile(source, temporary);
+    await fs.rename(temporary, target);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
+export async function migrateWindowsDaemonTask(options: {
+  daemonRoot: string;
+  brandSlug?: string;
+  release: NonNullable<InstallServiceOptions['release']>;
+  authorized: () => boolean;
+  runCommand?: ServiceCommandRunner;
+}) {
+  const store = new VersionedDaemonStore(options.daemonRoot);
+  const spec = buildPlatformServiceSpec({
+    platform: 'win32', homeDir: os.homedir(), daemonRoot: options.daemonRoot,
+    nodeExecutable: path.join(store.paths.stateDir, 'node.exe'), brandSlug: options.brandSlug,
+  });
+  if (!options.authorized()) return;
+  await installWindowsLauncher(store, options.release);
+  if (!options.authorized()) return;
+  const unitPath = toHostFsPath(spec.unitPath, 'win32');
+  const temporary = path.join(store.paths.stateDir, randomUUID() + '.ps1');
+  try {
+    await fs.writeFile(temporary, spec.content, { flag: 'wx' });
+    if (!options.authorized()) return;
+    await (options.runCommand ?? defaultRunner)('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', temporary, '-MigrateOnly',
+    ]);
+    if (options.authorized()) await fs.rename(temporary, unitPath);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
 export async function installPlatformService(
   options: InstallServiceOptions,
 ): Promise<InstallServiceResult> {
@@ -129,6 +184,7 @@ export async function installPlatformService(
     brandSlug: options.brandSlug,
   });
 
+  if (platform === 'win32') await installWindowsLauncher(store, alreadyInstalled ? options.release : undefined);
   const hostUnitPath = toHostFsPath(spec.unitPath, platform);
   await fs.mkdir(path.dirname(hostUnitPath), { recursive: true });
   await fs.writeFile(hostUnitPath, spec.content, { encoding: 'utf8', mode: 0o644 });
@@ -163,6 +219,7 @@ export async function installPlatformService(
 }
 
 export async function uninstallPlatformService(options: {
+  fromManagedDaemon?: boolean;
   daemonRoot: string;
   platform?: NodeJS.Platform;
   homeDir?: string;
@@ -190,10 +247,12 @@ export async function uninstallPlatformService(options: {
     await runCommand('systemctl', ['--user', 'disable', '--now', spec.serviceName]).catch(() => {});
     await runCommand('systemctl', ['--user', 'daemon-reload']).catch(() => {});
   } else if (platform === 'win32') {
+    const stop = options.fromManagedDaemon ? '' :
+      `Stop-ScheduledTask -TaskName '${spec.serviceName}' -ErrorAction SilentlyContinue; `;
     await runCommand('powershell.exe', [
       '-NoProfile',
       '-Command',
-      `Stop-ScheduledTask -TaskName '${spec.serviceName}' -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName '${spec.serviceName}' -Confirm:$false`,
+      stop + `Unregister-ScheduledTask -TaskName '${spec.serviceName}' -Confirm:$false`,
     ]).catch(() => {});
   }
 

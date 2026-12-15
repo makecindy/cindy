@@ -64,6 +64,11 @@ type PendingRefinement = {
   result?: RefinementResult;
 };
 
+export type VoiceInputStopOptions = {
+  refinementDeadlineMs?: number;
+  stableWaitMs?: number;
+};
+
 type VoiceInputControllerOptions = {
   asr: AsrProvider;
   refiner?: DictationRefiner;
@@ -270,15 +275,18 @@ export class VoiceInputController {
     this.asr.appendAudio(chunk, trace);
   }
 
-  async stop(): Promise<void> {
+  async stop(options?: VoiceInputStopOptions): Promise<void> {
     if (this.state !== 'listening') return;
     const runId = this.runId;
+    const stableWaitMs = options?.stableWaitMs ?? this.stableWaitMs;
+    const refinementDeadlineMs = options?.refinementDeadlineMs;
+    const skipRefinement = refinementDeadlineMs === 0;
     this.stopStallWatchdog();
     this.setState('submitting');
     this.logger.record({ type: 'stop_clicked', runId, at: Date.now() });
     if (this.audioGate) await this.audioGate.finish().catch(() => undefined);
     if (runId !== this.runId || this.leftSubmittingState()) return;
-    const optimisticRefinement = this.startOptimisticRefinement(runId);
+    const optimisticRefinement = skipRefinement ? undefined : this.startOptimisticRefinement(runId);
     const interrupted = (): boolean => {
       if (runId !== this.runId) return true;
       if (!this.currentRunCancelled) return false;
@@ -290,7 +298,7 @@ export class VoiceInputController {
     try {
       await this.asr.flushAudio();
       if (interrupted()) return;
-      if (!this.leftSubmittingState()) stable = await this.waitForStable(this.stableWaitMs);
+      if (!this.leftSubmittingState()) stable = await this.waitForStable(stableWaitMs);
       if (interrupted()) return;
       if (!this.leftSubmittingState() && !normalizeSubmittedText(stable || this.latestTranscript)
         && this.speechActivitySeen && this.retryEmptyTranscript && this.asr.recover
@@ -359,7 +367,7 @@ export class VoiceInputController {
     this.transcriptEmitted = Boolean(range);
     this.logger.record({ type: 'submitted', runId, at: Date.now(), text, source });
 
-    if (this.refiner && range) {
+    if (this.refiner && range && !skipRefinement) {
       let refinement: PendingRefinement;
       if (optimisticRefinement?.text === text) {
         refinement = optimisticRefinement;
@@ -396,7 +404,7 @@ export class VoiceInputController {
         });
       }
       this.setState('refining');
-      void this.finishRefinement(runId, segment, range, refinement);
+      void this.finishRefinement(runId, segment, range, refinement, refinementDeadlineMs);
     } else {
       this.discardRefinement(runId, optimisticRefinement, 'no_editable_range');
       this.setState('done');
@@ -956,8 +964,9 @@ export class VoiceInputController {
     segment: SpeechSegment,
     range: EditableRange,
     request: PendingRefinement,
+    deadlineMs?: number,
   ): Promise<void> {
-    const pending = request.settled ? request.promise : this.waitForRefinement(request);
+    const pending = request.settled ? request.promise : this.waitForRefinement(request, deadlineMs);
     if (!request.settled) this.attachRefinementPreview(runId, segment, range, request);
     const { result, error } = await pending;
     if (runId !== this.runId) {
@@ -1027,8 +1036,12 @@ export class VoiceInputController {
     this.setState('done');
   }
 
-  private async waitForRefinement(request: PendingRefinement): Promise<{ result?: RefinementResult; error?: unknown }> {
+  private async waitForRefinement(
+    request: PendingRefinement,
+    deadlineMs?: number,
+  ): Promise<{ result?: RefinementResult; error?: unknown }> {
     let timeout: ReturnType<typeof setTimeout> | undefined;
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     let cancel!: () => void;
     const interrupted = new Promise<{ error?: unknown }>((resolve) => {
       cancel = () => resolve({});
@@ -1037,12 +1050,16 @@ export class VoiceInputController {
         timeout = setTimeout(() => resolve({ error: new Error('Refinement stopped producing text') }), REFINEMENT_IDLE_TIMEOUT_MS);
       };
       request.onProgress();
+      if (deadlineMs !== undefined && Number.isFinite(deadlineMs) && deadlineMs > 0) {
+        deadlineTimer = setTimeout(() => resolve({ error: new Error('Refinement deadline exceeded') }), deadlineMs);
+      }
     });
     this.cancelRefinementWait = cancel;
     try {
       return await Promise.race([request.promise, interrupted]);
     } finally {
       if (timeout !== undefined) clearTimeout(timeout);
+      if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
       request.onProgress = undefined;
       request.onPreview = undefined;
       if (this.cancelRefinementWait === cancel) this.cancelRefinementWait = undefined;

@@ -187,6 +187,8 @@
   },
   "common": {
     "modelHiddenReselect": "{{model}} está desactivado. Elige un modelo habilitado antes de enviar.",
+    "boundByokReselect": "El modelo o nivel de razonamiento seleccionado ya no está disponible. Vuelve a elegir un modelo.",
+    "boundByokPluginSignIn": "Inicia sesión en los ajustes de {{plugin}} en el ordenador que ejecuta esta tarea y vuelve a intentarlo.",
     "modelUnavailableReselect": "{{model}} ya no está disponible en esta computadora. Elige otro modelo antes de enviar.",
     "cancel": "Cancelar",
     "stopRun": "Detener",
@@ -824,6 +826,7 @@
     "upstreamStatusErrorWithProvider": "El servicio de {{provider}} devolvió un error (HTTP {{status}}). Esta respuesta no se completó.",
     "modelAccessDenied": "Tu cuenta actual del proveedor de modelos no tiene acceso a este modelo. Cambia de modelo o verifica los permisos con el proveedor.",
     "modelAccessDeniedWithProvider": "Tu cuenta de {{provider}} no tiene acceso a este modelo. Cambia de modelo o verifica los permisos de acceso.",
+    "claudeSessionLoginMismatch": "Claude Code no puede reanudar esta tarea con el acceso actual. Usa la cuenta o la clave de API original o inicia una tarea nueva.",
     "requestBudgetExceeded": "La solicitud supera el presupuesto disponible. Acorta la solicitud o elige un modelo con más presupuesto y vuelve a intentarlo.",
     "providerQuotaExhausted": "Cuota o saldo insuficiente en la cuenta del proveedor de modelos. Revisa tu cuenta del proveedor.",
     "providerQuotaExhaustedWithProvider": "Tu cuenta de {{provider}} no tiene suficiente cuota o saldo. Revisa el estado de la cuenta.",

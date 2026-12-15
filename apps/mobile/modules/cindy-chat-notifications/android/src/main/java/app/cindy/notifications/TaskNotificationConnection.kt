@@ -17,13 +17,17 @@ internal class TaskNotificationConnection(private val context: Context) {
   @Volatile private var active: ChatConnection? = null
   @Volatile private var call: Call? = null
   @Volatile private var closed = false
+  @Volatile private var failedAuthToken: String? = null
 
   fun configure(config: ChatConnection) {
     if (closed || active == config) return
+    if (failedAuthToken != null && failedAuthToken != config.token) {
+      failedAuthToken = null
+    }
     active = config; call?.cancel(); synchronized(wake) { wake.notifyAll() }
     executor.execute { run(config) }
   }
-  fun close() { closed = true; active = null; call?.cancel(); executor.shutdownNow(); http.dispatcher.cancelAll() }
+  fun close() { closed = true; active = null; failedAuthToken = null; call?.cancel(); synchronized(wake) { wake.notifyAll() }; executor.shutdownNow(); http.dispatcher.cancelAll() }
   private fun current(config: ChatConnection) = !closed && active === config
   private fun run(config: ChatConnection) {
     if (!current(config)) return
@@ -36,6 +40,16 @@ internal class TaskNotificationConnection(private val context: Context) {
     var cursor = preferences.getString("cursor", "") ?: ""
     var retry = 1000L
     while (current(config)) {
+      if (failedAuthToken == config.token) {
+        ChatConnectionService.markAuthParked()
+        try {
+          synchronized(wake) {
+            if (current(config) && failedAuthToken == config.token) wake.wait()
+          }
+        } catch (_: InterruptedException) { return }
+        continue
+      }
+      var got401 = false
       try {
         val query = okhttp3.HttpUrl.Builder().scheme("https").host("cursor.invalid")
           .addQueryParameter("preview", if (config.preview) "1" else "0")
@@ -46,9 +60,14 @@ internal class TaskNotificationConnection(private val context: Context) {
         val next = http.newCall(request); call = next
         if (!current(config)) { next.cancel(); return }
         next.execute().use { response ->
-          if (response.code == 401) ChatConnectionService.refreshRequested?.invoke()
+          if (response.code == 401) {
+            got401 = true
+            failedAuthToken = config.token
+            ChatConnectionService.requestRefresh(true)
+          }
           if (response.code in listOf(403, 404, 405, 429)) retry = 60_000
           check(response.isSuccessful) { "TASK_NOTIFICATION_STREAM_UNAVAILABLE" }
+          failedAuthToken = null
           check(response.header("Content-Type")?.startsWith("text/event-stream") == true)
           val source = response.body?.source() ?: return
           var id = ""; var event = ""; var data = ""
@@ -89,6 +108,7 @@ internal class TaskNotificationConnection(private val context: Context) {
         }
       } catch (_: Exception) { }
       if (!current(config)) return
+      if (got401) continue
       try { synchronized(wake) { if (current(config)) wake.wait(retry + (Math.random() * 1000).toLong()) } } catch (_: InterruptedException) { return }
       retry = minOf(retry * 2, 60_000)
     }

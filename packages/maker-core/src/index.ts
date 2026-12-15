@@ -121,6 +121,7 @@ export {
   type MemoryStorageMeta,
 } from './memory/storage.js';
 export {
+  findListedMemoryProject,
   resolveMemoryScopeKey,
   __clearMemoryScopeKeyCacheForTests,
   type GitProbe,
