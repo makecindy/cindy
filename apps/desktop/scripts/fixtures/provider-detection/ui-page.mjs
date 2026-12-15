@@ -23,6 +23,7 @@ export default {
     'local-noauth': { about: 'Local empty key remains editable; key changes affect test auth and saving keeps no-auth' },
     reenable: { about: 'A checked model with an old disabled draft is enabled in the saved payload' },
     empty: { about: 'HTML design: one default connection, collapsed manual entry and bottom actions' },
+    'edit-single': { about: 'Edit a saved Pi connection and inspect the selected models' },
     return: { about: 'Return from the identified wizard with inputs preserved and no automatic navigation' },
     default: { about: 'Official address matches DeepSeek and enters its existing connection step' },
     litellm: { about: 'LiteLLM maps to its existing provider connection' },
@@ -33,6 +34,14 @@ export default {
   },
   async ready(page) { await page.getByRole('dialog').waitFor(); },
   async check(page, ui) {
+    if (ui.case === 'edit-single') {
+      await page.getByPlaceholder(await ui.t('settings.providers.custom.fields.apiKeyEditPlaceholder')).waitFor();
+      const locator = page.getByRole('dialog');
+      await ui.capture('single-connection', { locator });
+      await page.getByRole('button', { name: await ui.t('settings.providers.connection.manualAdd'), exact: true }).click();
+      await ui.capture('selected-models', { locator });
+      return;
+    }
     if (ui.case === 'openhubs') {
       await page.locator('input[value="OpenHubs"]').waitFor();
       await ui.capture('connection');
@@ -105,7 +114,7 @@ export default {
       if (ui.case === 'return-reenable') {
         const back = page.getByRole('button', { name: await ui.t('settings.providers.wizard.back'), exact: true });
         await back.click(); await back.click();
-        await page.getByRole('button', { name: await ui.t('settings.providers.connection.saveProvider'), exact: true }).click();
+        await page.getByRole('button', { name: await ui.t('settings.providers.custom.save'), exact: true }).click();
       } else await finish.click();
       await page.waitForFunction(() => window.providerP1Evidence?.saved);
       const saved = await page.evaluate(() => window.providerP1Evidence.saved);
@@ -125,7 +134,7 @@ export default {
       }
       await ui.capture('custom-port-preserved');
       await selectDiscoveredModel(page, ui);
-      await page.getByRole('button', { name: await ui.t('settings.providers.connection.saveProvider'), exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('settings.providers.custom.save'), exact: true }).click();
       await page.waitForFunction(() => window.providerP1Evidence?.saved);
       assert.equal(new URL(await page.evaluate(() => window.providerP1Evidence.saved.runtimes.pi.baseUrl)).port, '9443');
       return;
@@ -144,7 +153,7 @@ export default {
         assert.equal(await page.evaluate(() => window.providerP1Evidence.tests.at(-1).spec.authMethod), method);
       }
       await ui.capture('local-noauth-tested');
-      await page.getByRole('button', { name: await ui.t('settings.providers.connection.saveProvider'), exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('settings.providers.custom.save'), exact: true }).click();
       await page.waitForFunction(() => window.providerP1Evidence?.saved);
       assert.equal(await page.evaluate(() => window.providerP1Evidence.saved.auth.method), 'none');
       return;

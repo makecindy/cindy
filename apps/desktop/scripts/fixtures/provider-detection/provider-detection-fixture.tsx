@@ -17,6 +17,8 @@ const disabledDraft: DetectedProviderDraft = {
 function Page({ scenario }: { scenario: string }) {
   const [identified, setIdentified] = useState<DetectedProviderDraft | undefined>(['reenable', 'return-reenable'].includes(scenario) ? disabledDraft : undefined);
   const [draft, setDraft] = useState<DetectedProviderDraft>();
+  if (scenario === 'edit-single') return <ProviderConnectionDialog initial={disabledDraft.config}
+    onDetected={setIdentified} onClose={() => undefined} onSaved={() => undefined} />;
   if (scenario === 'openhubs') return <AddProviderWizard providers={[]} entry={{ kind: 'preset', presetId: 'openhubs' }}
     onClose={() => undefined} onDone={() => undefined} onOpenCustomForm={() => undefined} />;
   return identified ? <AddProviderWizard providers={[]} detected={identified}
@@ -26,7 +28,7 @@ function Page({ scenario }: { scenario: string }) {
       onClose={() => undefined} onSaved={() => undefined} />;
 }
 mountPage({
-  host: ctx => ({ maker: {
+  host: ctx => ({ safeStorageRead: async () => 'fake-ui-key', maker: {
     listProviderPresets: async () => ({ presets: [
       ...(BUNDLED_CATALOG.presets ?? []),
       ...(ctx.case === 'loopback-identity' ? [{ id: 'local-custom-brand', name: 'Local custom', runtimes: { pi: { baseUrl: 'https://localhost:1234/v1', models: [] } } }] : []),

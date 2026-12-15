@@ -122,10 +122,9 @@ const legacyMissingPiProtocolPreset: ProviderPreset = {
 };
 
 function renderDialog(onClose = vi.fn()) {
-  return {
-    onClose,
-    ...render(<ProviderConnectionDialog onSaved={vi.fn()} onClose={onClose} existingIds={[]} />),
-  };
+  const result = render(<ProviderConnectionDialog onSaved={vi.fn()} onClose={onClose} existingIds={[]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.advanced.label' }));
+  return { onClose, ...result };
 }
 
 async function findReadyPresetTrigger() {
