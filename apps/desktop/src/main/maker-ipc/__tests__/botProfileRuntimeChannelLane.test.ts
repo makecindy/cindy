@@ -184,6 +184,10 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     ['message-like', '不同意', '"不同意"'],
     ['neutral', 'Alex', '"Alex"'],
     ['multiline', '  Alex\r\n"Sample"\u2028A\u2029B\t\u0001  ', '"Alex\\r\\n\\"Sample\\"\\u2028A\\u2029B\\t\\u0001"'],
+    ['inline NEL', 'Alpha\u0085Beta', '"Alpha\\u0085Beta"'],
+    ['NEL-padded', '\u0085Alex\u0085', '"Alex"'],
+    ['NEL-only', '\u0085', ''],
+    ['NEL mixed with whitespace', '\u0085 \t\u2028', ''],
     ['blank', ' \t\n\u2028\u2029 ', ''],
   ])('renders a %s account display name as a single line for address only', async (_case, name, quotedName) => {
     seed('canonical', null, { memory: false, userContextSource: 'Fixture preference.' });
