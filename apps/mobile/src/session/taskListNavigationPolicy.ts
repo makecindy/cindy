@@ -23,6 +23,11 @@ function taskListConversationKind(href: Href): 'session' | 'group' | 'cloud' | '
   }
 }
 
+export function isPaneDetailRoute(segments: string[]) {
+  if (segments[0] === 'sessions') return segments[1] === '[sessionId]' || segments[1] === 'new';
+  return segments[0] === 'companions' && segments[1] === 'groups' && segments[2] === '[groupId]';
+}
+
 export function isTaskListConversation(href: Href): boolean {
   return taskListConversationKind(href) !== null;
 }
