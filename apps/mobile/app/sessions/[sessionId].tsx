@@ -3714,12 +3714,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (action.type !== 'edit') return;
     const input = composerInputRef.current;
     const targetSelection = merged.insertion.end;
+    const isCurrent = () => composerInputRef.current === input
+      && outboxSessionAliveRef.current === sessionId && navigation.isFocused();
     requestAnimationFrame(() => {
-      if (input && composerInputRef.current === input) {
-        input.applyDocumentAndFocusSelection(composerDocumentRef.current, targetSelection);
+      if (input && isCurrent()) {
+        input.applyDocumentAndFocusSelection(composerDocumentRef.current, targetSelection, { showKeyboardIf: isCurrent });
       }
     });
-  }, [applyTypedComposerChange, voiceDictationMarks, voiceDictationScope]);
+  }, [applyTypedComposerChange, navigation, sessionId, voiceDictationMarks, voiceDictationScope]);
   const renderItemsForHoldToTalkRef = useRef<Parameters<typeof buildMobileVoiceSessionRefinementContext>[1]>([]);
   const holdToTalkDriverDepsRef = useRef({
     auth,
