@@ -332,7 +332,7 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     expect(onChangeDocument).not.toHaveBeenCalled();
     expect(composerDocumentRef.current).toEqual(restored);
     expect(source.getSnapshot().document).toEqual(restored);
-    expect(saveComposerDocumentDraft).toHaveBeenCalledExactlyOnceWith('task', restored);
+    expect(saveComposerDocumentDraft).toHaveBeenCalledExactlyOnceWith('task', restored, undefined);
     expect(saveComposerDraft).toHaveBeenCalledExactlyOnceWith('task', composerDocumentProjectedText(restored));
     expect(publish).not.toHaveBeenCalled();
     expect(bridge.requestFocus).not.toHaveBeenCalled();
@@ -340,7 +340,7 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     const continued = textComposerDocument('unsent personal draft continued');
     send({ type: 'change', documentId: page.id, document: continued });
     expect(composerDocumentRef.current).toEqual(continued);
-    expect(saveComposerDocumentDraft).toHaveBeenLastCalledWith('task', continued);
+    expect(saveComposerDocumentDraft).toHaveBeenLastCalledWith('task', continued, undefined);
   } finally {
     unsubscribe();
   }
@@ -971,7 +971,7 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
   if (scenario === 'cancelled') {
     expect(saveComposerDocumentDraft).not.toHaveBeenCalled();
   } else {
-    expect(saveComposerDocumentDraft).toHaveBeenCalledExactlyOnceWith('task', restored);
+    expect(saveComposerDocumentDraft).toHaveBeenCalledExactlyOnceWith('task', restored, undefined);
     expect(page.document).toEqual(restored);
     if (scenario !== 'not-cleared') {
       send({ type: 'change', documentId: oldId, document: later });
