@@ -148,6 +148,21 @@ describe('pickSlot · 授权 = 用户亲选', () => {
     expect(JSON.stringify(result)).not.toContain('/Users');
   });
 
+  it('目录扫描期间插件被替换时不交付票据和路径', async () => {
+    let target = 'original';
+    const { slot } = makeSlot({
+      getMutationTarget: () => target,
+      depositDir: async () => {
+        target = 'replacement';
+        return { ok: true, receipt: { token: 'old-ticket', file_count: 1, total_bytes: 1, rel_paths: ['index.html'] } };
+      },
+    });
+    const result = await slot.handleRequest('pick-ghost', { mode: 'directory', deposit: true });
+    expect(result).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(result).not.toHaveProperty('dir_deposit');
+    expect(result).not.toHaveProperty('path');
+  });
+
   it('票据签发失败(如超收集上限)如实报 INTERNAL,不发半成品', async () => {
     const { slot } = makeSlot({
       depositDir: () => ({ ok: false as const, message: '超过收集上限' }),

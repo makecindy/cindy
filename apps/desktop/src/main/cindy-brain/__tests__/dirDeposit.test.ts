@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { collectDirFiles, DirDepositVault } from '../dirDeposit';
 import { GHOST_DIR_DEPOSIT_TTL_MS } from '../../../shared/ghost';
@@ -38,7 +38,7 @@ describe('collectDirFiles', () => {
       '.env.production': 'SECRET=2',
       '.DS_Store': 'junk',
     });
-    const r = collectDirFiles(dir);
+    const r = await collectDirFiles(await fs.promises.realpath(dir));
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.files.map((f) => f.relPath).sort()).toEqual(['assets/app.js', 'index.html']);
@@ -47,17 +47,51 @@ describe('collectDirFiles', () => {
 
   it('空目录(或全被排除)→ 结构化失败', async () => {
     const dir = await makeSite('empty', { '.env': 'SECRET=1' });
-    const r = collectDirFiles(dir);
+    const r = await collectDirFiles(await fs.promises.realpath(dir));
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.message).toContain('没有可上传的文件');
   });
 });
 
 describe('DirDepositVault', () => {
+  it('递归过滤后按普通文件计数，完整交接 5000 个文件并拒绝第 5001 个', async () => {
+    const dir = await makeSite('dist', { 'index.html': 'x', 'assets/app.js': 'x', '.env': 'excluded' });
+    const assets = path.join(fs.realpathSync.native(dir), 'assets');
+    const [file] = await fs.promises.readdir(assets, { withFileTypes: true });
+    const stat = await fs.promises.lstat(path.join(assets, 'app.js'));
+    const directory: { readdir(path: string, options: { withFileTypes: true }): Promise<fs.Dirent[]> } = fs.promises;
+    const readDir = directory.readdir;
+    const entries = Array.from({ length: 5000 }, (_, i) =>
+      Object.assign(Object.create(file!), { name: `page-${i}.html` }) as fs.Dirent);
+    let count = 0;
+    const list = vi.spyOn(directory, 'readdir').mockImplementation(async (dirPath, options) =>
+      dirPath === assets ? entries.slice(0, count - 1) : readDir(dirPath, options));
+    const info = vi.spyOn(fs.promises, 'lstat').mockResolvedValue(stat);
+    try {
+      const vault = new DirDepositVault();
+      for (count of [500, 501, 703, 5000, 5001]) {
+        const result = await vault.deposit({ ghostId: 'site', dirAbs: dir, workdirAbs: workdir });
+        if (count === 5001) {
+          expect(result).toEqual({ ok: false, message: expect.stringContaining('5000 个文件') });
+          continue;
+        }
+        if (!result.ok) throw new Error(result.message);
+        const receipt = JSON.parse(JSON.stringify(result.receipt));
+        expect(receipt.file_count).toBe(count);
+        expect(receipt.total_bytes).toBe(count);
+        expect(receipt.rel_paths).toEqual(expect.arrayContaining(['index.html', `assets/page-${count - 2}.html`]));
+        expect(vault.take('site', receipt.token)?.files.map(f => f.relPath)).toEqual(receipt.rel_paths);
+      }
+    } finally {
+      info.mockRestore();
+      list.mockRestore();
+    }
+  });
+
   it('happy path:过户 → 回执含票据与相对路径清单 → 凭票取货字节正确', async () => {
     const dir = await makeSite('dist', { 'index.html': '<html>', 'a/b.css': 'css' });
     const vault = new DirDepositVault();
-    const r = vault.deposit({ ghostId: 'g1', dirAbs: dir, workdirAbs: workdir });
+    const r = await vault.deposit({ ghostId: 'g1', dirAbs: dir, workdirAbs: workdir });
     expect(r.ok, JSON.stringify(r)).toBe(true);
     if (!r.ok) return;
     expect(r.receipt.file_count).toBe(2);
@@ -72,7 +106,7 @@ describe('DirDepositVault', () => {
   it('票据单次消费:第二次取报废;别的意识取不走;伪造票据无效', async () => {
     const dir = await makeSite('dist', { 'index.html': 'x' });
     const vault = new DirDepositVault();
-    const r = vault.deposit({ ghostId: 'g1', dirAbs: dir, workdirAbs: workdir });
+    const r = await vault.deposit({ ghostId: 'g1', dirAbs: dir, workdirAbs: workdir });
     if (!r.ok) throw new Error('deposit failed');
 
     expect(vault.take('g2', r.receipt.token)).toBeNull();
@@ -85,7 +119,7 @@ describe('DirDepositVault', () => {
     const dir = await makeSite('dist', { 'index.html': 'x' });
     let clock = 1_000_000;
     const vault = new DirDepositVault(() => clock);
-    const r = vault.deposit({ ghostId: 'g1', dirAbs: dir, workdirAbs: workdir });
+    const r = await vault.deposit({ ghostId: 'g1', dirAbs: dir, workdirAbs: workdir });
     if (!r.ok) throw new Error('deposit failed');
     clock += GHOST_DIR_DEPOSIT_TTL_MS - 1;
     clock += GHOST_DIR_DEPOSIT_TTL_MS + 2;
@@ -98,21 +132,21 @@ describe('DirDepositVault', () => {
     const outside = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-outside-'));
     try {
       await fs.promises.writeFile(path.join(outside, 'f.txt'), 'x');
-      const out = vault.deposit({ ghostId: 'g1', dirAbs: outside, workdirAbs: workdir });
+      const out = await vault.deposit({ ghostId: 'g1', dirAbs: outside, workdirAbs: workdir });
       expect(out.ok).toBe(false);
       if (!out.ok) expect(out.message).toContain('工作目录');
 
-      expect(vault.deposit({ ghostId: 'g1', dirAbs: 'dist', workdirAbs: workdir }).ok).toBe(false);
-      expect(vault.deposit({ ghostId: 'g1', dirAbs: path.join(workdir, 'nope'), workdirAbs: workdir }).ok).toBe(false);
-      const single = vault.deposit({ ghostId: 'g1', dirAbs: path.join(dir, 'index.html'), workdirAbs: workdir });
+      expect((await vault.deposit({ ghostId: 'g1', dirAbs: 'dist', workdirAbs: workdir })).ok).toBe(false);
+      expect((await vault.deposit({ ghostId: 'g1', dirAbs: path.join(workdir, 'nope'), workdirAbs: workdir })).ok).toBe(false);
+      const single = await vault.deposit({ ghostId: 'g1', dirAbs: path.join(dir, 'index.html'), workdirAbs: workdir });
       expect(single.ok).toBe(true);
       if (single.ok) expect(single.receipt.rel_paths).toEqual(['index.html']);
-      expect(vault.deposit({ ghostId: 'g1', dirAbs: dir, workdirAbs: '' }).ok).toBe(false);
+      expect((await vault.deposit({ ghostId: 'g1', dirAbs: dir, workdirAbs: '' })).ok).toBe(false);
       const sibling = `${workdir}-evil`;
       await fs.promises.mkdir(sibling, { recursive: true });
       await fs.promises.writeFile(path.join(sibling, 'f.txt'), 'x');
       try {
-        expect(vault.deposit({ ghostId: 'g1', dirAbs: sibling, workdirAbs: workdir }).ok).toBe(false);
+        expect((await vault.deposit({ ghostId: 'g1', dirAbs: sibling, workdirAbs: workdir })).ok).toBe(false);
       } finally {
         await fs.promises.rm(sibling, { recursive: true, force: true });
       }
@@ -124,7 +158,7 @@ describe('DirDepositVault', () => {
   it('dirAbs = workdir 本身允许(部署 workdir 根的场景)', async () => {
     await makeSite('.', { 'index.html': 'x' });
     const vault = new DirDepositVault();
-    const r = vault.deposit({ ghostId: 'g1', dirAbs: workdir, workdirAbs: workdir });
+    const r = await vault.deposit({ ghostId: 'g1', dirAbs: workdir, workdirAbs: workdir });
     expect(r.ok).toBe(true);
   });
 
@@ -139,7 +173,7 @@ describe('DirDepositVault', () => {
         return;
       }
       const vault = new DirDepositVault();
-      const r = vault.deposit({ ghostId: 'g1', dirAbs: linkPath, workdirAbs: workdir });
+      const r = await vault.deposit({ ghostId: 'g1', dirAbs: linkPath, workdirAbs: workdir });
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.message).toContain('工作目录');
     } finally {
@@ -154,9 +188,9 @@ describe('DirDepositVault userGranted 旁路(workdir 外确认卡通过后)', ()
     try {
       await fs.promises.writeFile(path.join(outside, 'a.txt'), 'hello');
       const vault = new DirDepositVault();
-      expect(vault.deposit({ ghostId: 'g1', dirAbs: outside, workdirAbs: workdir }).ok).toBe(false);
+      expect((await vault.deposit({ ghostId: 'g1', dirAbs: outside, workdirAbs: workdir })).ok).toBe(false);
       const expectedRealPath = await fs.promises.realpath(outside);
-      const r = vault.deposit({
+      const r = await vault.deposit({
         ghostId: 'g1',
         dirAbs: expectedRealPath,
         workdirAbs: workdir,
@@ -179,16 +213,16 @@ describe('DirDepositVault userGranted 旁路(workdir 外确认卡通过后)', ()
     try {
       await fs.promises.writeFile(path.join(outside, 'a.txt'), 'x');
       const vault = new DirDepositVault();
-      expect(vault.deposit({ ghostId: 'g1', dirAbs: outside, workdirAbs: null }).ok).toBe(false);
-      expect(vault.deposit({ ghostId: 'g1', dirAbs: outside, workdirAbs: null, userGranted: true }).ok).toBe(true);
+      expect((await vault.deposit({ ghostId: 'g1', dirAbs: outside, workdirAbs: null })).ok).toBe(false);
+      expect((await vault.deposit({ ghostId: 'g1', dirAbs: outside, workdirAbs: null, userGranted: true })).ok).toBe(true);
     } finally {
       await fs.promises.rm(outside, { recursive: true, force: true });
     }
   });
 
-  it('userGranted 不豁免存在性/类型校验:不存在的路径照拒', () => {
+  it('userGranted 不豁免存在性/类型校验:不存在的路径照拒', async () => {
     const vault = new DirDepositVault();
-    const r = vault.deposit({
+    const r = await vault.deposit({
       ghostId: 'g1',
       dirAbs: path.join(os.tmpdir(), 'cindy-not-exist-xyz'),
       workdirAbs: null,
@@ -220,7 +254,7 @@ describe('DirDepositVault userGranted 旁路(workdir 外确认卡通过后)', ()
         return;
       }
 
-      const result = new DirDepositVault().deposit({
+      const result = await new DirDepositVault().deposit({
         ghostId: 'g1',
         dirAbs: expectedRealPath,
         workdirAbs: workdir,
@@ -244,7 +278,7 @@ describe('DirDepositVault userGranted 旁路(workdir 外确认卡通过后)', ()
       await fs.promises.writeFile(path.join(approved, 'file.txt'), 'approved');
       await fs.promises.writeFile(path.join(outside, 'file.txt'), 'outside');
       const vault = new DirDepositVault();
-      const deposited = vault.deposit({
+      const deposited = await vault.deposit({
         ghostId: 'g1',
         dirAbs: approved,
         workdirAbs: workdir,
@@ -281,7 +315,7 @@ describe('DirDepositVault userGranted 旁路(workdir 外确认卡通过后)', ()
       await fs.promises.writeFile(target, 'approved');
       await fs.promises.writeFile(outside, 'outside');
       const vault = new DirDepositVault();
-      const deposited = vault.deposit({
+      const deposited = await vault.deposit({
         ghostId: 'g1',
         dirAbs: approved,
         workdirAbs: workdir,
@@ -309,13 +343,13 @@ it('binds private uploads to the originating call without changing legacy ticket
   const dir = await makeSite('upload', {'proof.txt':'proof'});
   const vault = new DirDepositVault();
   const issue = (callId?: string) => vault.deposit({ghostId:'plugin',dirAbs:dir,workdirAbs:workdir,callId});
-  const ticket = issue('call-a'); if(!ticket.ok) throw Error(ticket.message);
+  const ticket = await issue('call-a'); if(!ticket.ok) throw Error(ticket.message);
   expect(vault.take('other',ticket.receipt.token,'call-a')).toBeNull();
   expect(vault.take('plugin',ticket.receipt.token,'call-b')).toBeNull();
   const taken=vault.take('plugin',ticket.receipt.token,'call-a');
   expect(new TextDecoder().decode(await taken!.files[0].read())).toBe('proof');
   expect(vault.take('plugin',ticket.receipt.token,'call-a')).toBeNull();
-  const legacy=issue(); if(!legacy.ok) throw Error(legacy.message);
+  const legacy = await issue(); if(!legacy.ok) throw Error(legacy.message);
   expect(vault.take('plugin',legacy.receipt.token,'call-a')).toBeNull();
   expect(vault.take('plugin',legacy.receipt.token)).not.toBeNull();
 });

@@ -47,16 +47,18 @@ export function isDepositExcludedFileName(name: string): boolean {
   return EXCLUDE_FILE_NAMES.has(name) || isEnvFile(name);
 }
 
-export function collectDirFiles(
-  dirAbs: string,
-): { ok: true; files: CollectedDirFile[]; totalBytes: number } | { ok: false; message: string } {
+export async function collectDirFiles(
+  rootRealPath: string,
+): Promise<{ ok: true; files: CollectedDirFile[]; totalBytes: number } | { ok: false; message: string }> {
+  const changed = '目录路径在扫描期间发生变化，请重新确认';
   const files: CollectedDirFile[] = [];
   let totalBytes = 0;
 
-  const walk = (current: string): string | null => {
+  const walk = async (current: string): Promise<string | null> => {
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
+      if (!sameRealPath(await fs.promises.realpath(current), current)) return changed;
+      entries = await fs.promises.readdir(current, { withFileTypes: true });
     } catch {
       return null;
     }
@@ -64,34 +66,37 @@ export function collectDirFiles(
       const abs = path.join(current, entry.name);
       if (entry.isDirectory()) {
         if (EXCLUDE_DIR_NAMES.has(entry.name)) continue;
-        const err = walk(abs);
+        const err = await walk(abs);
         if (err) return err;
       } else if (entry.isFile()) {
         if (EXCLUDE_FILE_NAMES.has(entry.name) || isEnvFile(entry.name)) continue;
         let size: number;
         try {
-          size = fs.statSync(abs).size;
+          const stat = await fs.promises.lstat(abs);
+          if (!stat.isFile()) continue;
+          size = stat.size;
         } catch {
           continue;
         }
         if (size > GHOST_FETCH_DIR_UPLOAD_MAX_BYTES_PER_FILE) {
-          return `单文件超过限额 ${GHOST_FETCH_DIR_UPLOAD_MAX_BYTES_PER_FILE} 字节:${path.relative(dirAbs, abs)}`;
+          return `单文件超过限额 ${GHOST_FETCH_DIR_UPLOAD_MAX_BYTES_PER_FILE} 字节:${path.relative(rootRealPath, abs)}`;
         }
-        const rel = path.relative(dirAbs, abs).split(path.sep).join('/');
+        const rel = path.relative(rootRealPath, abs).split(path.sep).join('/');
         files.push({ absPath: abs, relPath: rel, size });
         totalBytes += size;
         if (files.length > GHOST_FETCH_DIR_UPLOAD_MAX_FILES) {
-          return `文件数超过限额 ${GHOST_FETCH_DIR_UPLOAD_MAX_FILES},请清理无关文件或拆分上传`;
+          return `每次最多上传 ${GHOST_FETCH_DIR_UPLOAD_MAX_FILES} 个文件。请移除无关文件或选择更小的目录后重试。`;
         }
         if (totalBytes > GHOST_FETCH_DIR_UPLOAD_MAX_TOTAL_BYTES) {
           return `总体积超过限额 ${GHOST_FETCH_DIR_UPLOAD_MAX_TOTAL_BYTES} 字节`;
         }
       }
     }
-    return null;
+    const resolved = await fs.promises.realpath(current).catch(() => null);
+    return resolved && sameRealPath(resolved, current) ? null : changed;
   };
 
-  const err = walk(dirAbs);
+  const err = await walk(rootRealPath);
   if (err) return { ok: false, message: err };
   if (files.length === 0) return { ok: false, message: '目录中没有可上传的文件' };
   return { ok: true, files, totalBytes };
@@ -158,14 +163,14 @@ export class DirDepositVault {
   private readonly entries = new Map<string, VaultEntry>();
   constructor(private readonly now: () => number = Date.now) {}
 
-  deposit(params: {
+  async deposit(params: {
     ghostId: string;
     callId?: string;
     dirAbs: string;
     workdirAbs: string | null;
     userGranted?: boolean;
     expectedRealPath?: string;
-  }): { ok: true; receipt: DirDepositReceipt } | { ok: false; message: string } {
+  }): Promise<{ ok: true; receipt: DirDepositReceipt } | { ok: false; message: string }> {
     const { ghostId, dirAbs, workdirAbs, userGranted, expectedRealPath } = params;
     if (!path.isAbsolute(dirAbs)) {
       return { ok: false, message: `dir 必须是绝对路径,得到:${dirAbs}` };
@@ -210,7 +215,7 @@ export class DirDepositVault {
       }
       collected = { ok: true, files: [{ absPath: realDir, relPath: name, size: stat.size }], totalBytes: stat.size };
     } else if (stat.isDirectory()) {
-      collected = collectDirFiles(realDir);
+      collected = await collectDirFiles(realDir);
     } else {
       return { ok: false, message: `路径不是目录或文件:${dirAbs}` };
     }
