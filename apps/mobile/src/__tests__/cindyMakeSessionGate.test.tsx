@@ -88,7 +88,8 @@ vi.mock('react-native', () => ({
     state.confirm = buttons[1]?.onPress ?? null;
   } },
   View: ({ children }: { children?: ReactNode }) => createElement('div', {}, children),
-  ScrollView: ({ children }: { children?: ReactNode }) => createElement('div', {}, children),
+  ScrollView: ({ children, style }: { children?: ReactNode; style?: { marginLeft?: number } }) =>
+    createElement('div', { 'data-entry-viewport': style?.marginLeft ?? 0 }, children),
   AppState: {
     get currentState() { return state.appState; },
     addEventListener: (_event: string, listener: (value: string) => void) => {
@@ -525,6 +526,45 @@ describe('mobile Cindy Make links', () => {
     ));
     await act(async () => root.render(null));
     expect(state.unsubscribe).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 320, 402])('keeps entry recovery beside a %i-point task list through resize', async insetLeft => {
+    const renderEntry = (entryInsetLeft: number) => act(async () => root.render(
+      <CindyMakeSessionGate sessionId="new-task" deviceId="device-a" ownsSessionSubscription entryInsetLeft={entryInsetLeft}>
+        <Content />
+      </CindyMakeSessionGate>,
+    ));
+    await renderEntry(insetLeft);
+    const viewport = container.querySelector<HTMLElement>('[data-entry-viewport]');
+    expect(viewport?.dataset.entryViewport).toBe(String(insetLeft));
+    expect(container.textContent).toContain('session.entry.missing');
+    await renderEntry(0);
+    expect(viewport?.dataset.entryViewport).toBe('0');
+    expect(state.maker.getSession).toHaveBeenCalledOnce();
+    state.maker.getSession.mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await click('session.entryRetry');
+    expect(container.textContent).toBe('Composer');
+    expect(container.contains(viewport)).toBe(false);
+  });
+
+  it('keeps the companion lookup and Back in the same detail pane', async () => {
+    state.getRemoteResource.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => root.render(
+      <CompanionHomeEntryResolver deviceId="new-mini" deviceName="New Mini" botId="bot-1"
+        entryInsetLeft={360} onResolved={vi.fn()} />,
+    ));
+    const viewport = container.querySelector<HTMLElement>('[data-entry-viewport]');
+    expect(viewport?.dataset.entryViewport).toBe('360');
+    expect(viewport?.querySelector('[role="progressbar"]')).not.toBeNull();
+    await click('session.entryBack');
+    expect(state.router.back).toHaveBeenCalledOnce();
+  });
+
+  it('does not reserve the task sidebar for a file route', async () => {
+    await act(async () => root.render(
+      <CindyMakeSessionGate sessionId="new-task" deviceId="device-a"><Content /></CindyMakeSessionGate>,
+    ));
+    expect(container.querySelector<HTMLElement>('[data-entry-viewport]')?.dataset.entryViewport).toBe('0');
   });
 
   it('offers a manual metadata retry after an empty response without reconnecting', async () => {

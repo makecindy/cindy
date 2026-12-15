@@ -487,6 +487,7 @@ export function SessionTaskLayout({ children }: {
     if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
   }, [activeDeviceId, navigation, activeSessionId, t]);
   if (legacyHistory && deviceId) return null;
+  const entryInsetLeft = paneLayout.persistent ? Math.max(0, paneLayout.detail.x - adaptiveWindow.insets.left) : 0;
   return <SessionDrawerNavigationContext.Provider value={switchConversation}><View style={styles.root}>
     <SessionTaskDrawerProvider enabled={shareDrawer} focused={focused}
       windowHeight={adaptiveWindow.height} topInset={adaptiveWindow.insets.top} floatingWidth={floatingWidth}
@@ -512,6 +513,7 @@ export function SessionTaskLayout({ children }: {
         {needsCompanionCanonicalLookup && companionHomeTarget && companionLookupScope ? (
           <CompanionHomeEntryResolver
             key={companionLookupScope}
+            entryInsetLeft={entryInsetLeft}
             deviceId={companionHomeTarget.deviceId}
             deviceName={companionTargetDeviceName}
             botId={companionHomeTarget.botId}
@@ -522,6 +524,7 @@ export function SessionTaskLayout({ children }: {
           />
         ) : (
           <CindyMakeSessionGate sessionId={activeSessionId} deviceId={activeDeviceId || undefined} ownsSessionSubscription
+            entryInsetLeft={entryInsetLeft}
             preserveMountedCompanion={preserveMountedCompanion}
             renderPage={readRouteParam(params.focusClientId) ? undefined : (page, sourceDevice) =>
               <PluginSessionPage key={JSON.stringify([sourceDevice, page.id])} session={page} deviceId={sourceDevice}
