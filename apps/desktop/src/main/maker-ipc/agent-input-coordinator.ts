@@ -7112,23 +7112,7 @@ export class AgentInputCoordinator {
         }
       }
       this.commitAutoResumeDispatch(sessionId, head);
-      for (const item of items) {
-        if (!item.supersedesUserClientId) continue;
-        const supersededUserClientId = item.supersedesUserClientId;
-        try {
-          await this.deps.supersedeRetriedUserTurn?.(sessionId, {
-            supersededUserClientId,
-            retryUserClientId: item.clientId,
-          });
-        } catch (err) {
-          log.warn('supersedeRetriedUserTurn failed', {
-            sessionId,
-            supersededUserClientId,
-            retryUserClientId: item.clientId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
+      await this.supersedeRetriedUserTurns(sessionId, items);
       if (this.discardOnStaleActiveTurn(sessionId, active)) return;
       if (active.pendingTerminalEvent) {
         this.settlePendingTerminalEventAfterPersist(sessionId, active);
@@ -7327,6 +7311,10 @@ export class AgentInputCoordinator {
       }
       const rewound = await this.rewindSchedulerPreparationFailure(sessionId, active, head, err);
       if (this.discardOnStaleActiveTurn(sessionId, active)) return;
+      if (!rewound && !sharedSessionReconnectUndispatched && !latest.queueAbortPending && head.supersedesUserClientId) {
+        await this.supersedeRetriedUserTurns(sessionId, active.batchItems ?? [head]);
+        if (this.discardOnStaleActiveTurn(sessionId, active)) return;
+      }
       latest.error = rewound ? null : errorMessage(err);
       clearErrorProjectionSignals(latest);
       latest.stickyError = null;
@@ -7372,6 +7360,26 @@ export class AgentInputCoordinator {
       active.liveQuotaSendPending = false;
       liveQuotaRecovery?.recovery.dispose();
       if (!active.persisted && !head.autoResume) delete head.autoResumeInfo;
+    }
+  }
+
+  private async supersedeRetriedUserTurns(sessionId: string, items: readonly AgentInputQueuedMessage[]): Promise<void> {
+    for (const item of items) {
+      if (!item.supersedesUserClientId) continue;
+      const supersededUserClientId = item.supersedesUserClientId;
+      try {
+        await this.deps.supersedeRetriedUserTurn?.(sessionId, {
+          supersededUserClientId,
+          retryUserClientId: item.clientId,
+        });
+      } catch (err) {
+        log.warn('supersedeRetriedUserTurn failed', {
+          sessionId,
+          supersededUserClientId,
+          retryUserClientId: item.clientId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   }
 
