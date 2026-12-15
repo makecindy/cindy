@@ -8,9 +8,12 @@ import {
   loadProjectOrder,
   loadSortBy,
   mergeVisibleManualSessionOrder,
+  nextManualSessionOrder,
   persistManualProjectSessionOrders,
   persistSortBy,
   reconcileManualSessionOrder,
+  resolveManualSessionOrderEntry,
+  retainStoredSessionKeys,
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 import {
   buildMainListEntries,
@@ -218,6 +221,71 @@ describe('reconcileManualSessionOrder', () => {
       'a',
       'b',
     ]);
+  });
+});
+
+describe('nextManualSessionOrder', () => {
+  it('merges a visible reorder into the displayed baseline so hidden rows keep their slot', () => {
+    const stored = ['a', 'b', 'c', 'd', 'e'];
+    const displayed = ['n', 'a', 'b', 'c', 'd', 'e'];
+    expect(nextManualSessionOrder(stored, displayed, ['d', 'n', 'a', 'b', 'c'])).toEqual([
+      'd',
+      'n',
+      'a',
+      'b',
+      'c',
+      'e',
+    ]);
+  });
+
+  it('keeps filtered-out stored keys while a new task is inserted by display position', () => {
+    const stored = ['a', 'b', 'c', 'd', 'e'];
+    const displayed = ['n', 'a', 'b', 'c', 'd'];
+    expect(nextManualSessionOrder(stored, displayed, ['d', 'n', 'a', 'b', 'c'])).toEqual([
+      'd',
+      'n',
+      'a',
+      'b',
+      'c',
+      'e',
+    ]);
+  });
+
+  it('starts from the displayed order when the project has no stored order', () => {
+    expect(nextManualSessionOrder([], ['n', 'a', 'b', 'c'], ['b', 'n', 'a'])).toEqual([
+      'b',
+      'n',
+      'a',
+      'c',
+    ]);
+  });
+});
+
+describe('retainStoredSessionKeys', () => {
+  it('re-inserts stored keys by their nearest stored neighbours', () => {
+    expect(retainStoredSessionKeys(['d', 'n', 'a', 'b', 'c'], ['a', 'b', 'c', 'd', 'e'])).toEqual([
+      'd',
+      'e',
+      'n',
+      'a',
+      'b',
+      'c',
+    ]);
+    expect(retainStoredSessionKeys(['x', 'a'], ['p', 'x', 'a'])).toEqual(['p', 'x', 'a']);
+  });
+});
+
+describe('resolveManualSessionOrderEntry', () => {
+  it('finds a stored order through the project comparison identity', () => {
+    const orders = { 'local:c:/repo': [':a', ':b'] };
+    expect(resolveManualSessionOrderEntry(orders, 'local:C:/repo', 'win32')).toEqual({
+      key: 'local:c:/repo',
+      order: [':a', ':b'],
+    });
+    expect(resolveManualSessionOrderEntry(orders, 'local:D:/repo', 'win32')).toEqual({
+      key: 'local:D:/repo',
+      order: [],
+    });
   });
 });
 

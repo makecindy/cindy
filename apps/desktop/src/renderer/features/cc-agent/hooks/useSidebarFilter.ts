@@ -8,7 +8,7 @@ import { parsePluginSessionFilter, type PluginSessionFilter, type PluginSessionS
 import { useTaskListMode, type TaskListMode } from '@/hooks/useTaskListMode';
 import { cancelActiveSortable } from '@/components/sidebar/SortableList';
 import type { TaskBotIdentity } from '@/features/bots/botFollowScopes';
-import { normalizeProjectKey } from '../lib/projectGrouping';
+import { normalizeProjectKey, projectKeyComparisonKey } from '../lib/projectGrouping';
 import { keepUnavailableOrHiddenRemoteKeys, type RecentWorkdirRow, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { createLogger } from '@/lib/logger';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
@@ -69,8 +69,8 @@ import {
   loadManualProjectOrder,
   loadManualProjectSessionOrders,
   persistManualProjectSessionOrders,
-  appendMissingSessionKeys,
-  mergeVisibleManualSessionOrder,
+  nextManualSessionOrder,
+  resolveManualSessionOrderEntry,
   migrateLegacyManualSort,
   loadManualPinnedOrder,
   finishManualPinnedOrderLegacyMigration,
@@ -716,13 +716,20 @@ export function useSidebarFilter(
       const key = normalizeProjectKey(projectKey);
       if (!key || activeSessionKeys.length === 0) return;
       setManualSessionOrdersState((prev) => {
-        const stored = prev[key] ?? [];
-        const base =
-          stored.length > 0 ? appendMissingSessionKeys(stored, activeSessionKeys) : activeSessionKeys;
-        const next = mergeVisibleManualSessionOrder(base, visibleSessionOrder);
+        const entry = resolveManualSessionOrderEntry(prev, key, projectKeyScope);
+        const stored = entry.order;
+        const next = nextManualSessionOrder(stored, activeSessionKeys, visibleSessionOrder);
         if (stored.length === 0 && sameStringArray(next, activeSessionKeys)) return prev;
         if (stored.length > 0 && sameStringArray(stored, next)) return prev;
-        const updated = { ...prev, [key]: next };
+        const updated: Record<string, string[]> = { ...prev };
+        updated[entry.key] = next;
+        const identity = projectKeyComparisonKey(entry.key, projectKeyScope) ?? entry.key;
+        for (const other of Object.keys(updated)) {
+          if (other === entry.key) continue;
+          if ((projectKeyComparisonKey(other, projectKeyScope) ?? other) === identity) {
+            delete updated[other];
+          }
+        }
         persistManualProjectSessionOrders(updated, ownerId);
         return updated;
       });

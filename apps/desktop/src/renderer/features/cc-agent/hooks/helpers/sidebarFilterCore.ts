@@ -1050,6 +1050,63 @@ export function mergeVisibleManualSessionOrder(
   return mergeVisibleReorder(currentOrder, visible);
 }
 
+export function retainStoredSessionKeys(
+  merged: readonly string[],
+  stored: readonly string[],
+): string[] {
+  const result = [...merged];
+  const present = new Set(result);
+  stored.forEach((key, index) => {
+    if (present.has(key)) return;
+    let insertAt = result.length;
+    for (let probe = index - 1; probe >= 0; probe -= 1) {
+      const anchorIndex = result.indexOf(stored[probe] as string);
+      if (anchorIndex >= 0) {
+        insertAt = anchorIndex + 1;
+        break;
+      }
+    }
+    if (insertAt === result.length) {
+      for (let probe = index + 1; probe < stored.length; probe += 1) {
+        const nextIndex = result.indexOf(stored[probe] as string);
+        if (nextIndex >= 0) {
+          insertAt = nextIndex;
+          break;
+        }
+      }
+    }
+    result.splice(insertAt, 0, key);
+    present.add(key);
+  });
+  return result;
+}
+
+export function nextManualSessionOrder(
+  stored: readonly string[],
+  displayedKeys: readonly string[],
+  visibleOrder: readonly string[],
+): string[] {
+  const base =
+    stored.length > 0
+      ? retainStoredSessionKeys(reconcileManualSessionOrder(stored, displayedKeys), stored)
+      : [...displayedKeys];
+  return mergeVisibleManualSessionOrder(base, visibleOrder);
+}
+
+export function resolveManualSessionOrderEntry(
+  orders: Readonly<Record<string, readonly string[]>>,
+  projectKey: string,
+  scope: ProjectKeyComparisonScope = '',
+): { key: string; order: readonly string[] } {
+  const identity = projectKeyComparisonKey(projectKey, scope) ?? projectKey;
+  for (const [storedKey, order] of Object.entries(orders)) {
+    if ((projectKeyComparisonKey(storedKey, scope) ?? storedKey) === identity) {
+      return { key: storedKey, order };
+    }
+  }
+  return { key: projectKey, order: [] };
+}
+
 export function reconcileManualSessionOrder(
   stored: readonly string[],
   fallbackOrderedKeys: readonly string[],
