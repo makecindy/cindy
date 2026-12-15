@@ -438,7 +438,8 @@ describe('sendToSession ordering', () => {
       'async function bootstrapSession(',
       'installLocalAgentVisibleSessionHost((localMaker) => {',
     );
-    expect(bootstrapBlock).toContain('createSessionWithRuntimePlugins(o, creationSignal, assertAccess)');
+    expect(bootstrapBlock).toContain('assertStartCurrent() { assertAccess?.(); }');
+    expect(bootstrapBlock).toContain('createSessionWithRuntimePlugins(o, creationSignal, creationObserver)');
     const runtimePluginBindingsSource = readFileSync(
       resolve(__dirname, '..', 'maker-ipc', 'runtimePluginTaskBindings.ts'),
       'utf8',

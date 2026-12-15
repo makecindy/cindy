@@ -1,8 +1,29 @@
-import type { HostIpcEntry } from '../hostIpcRegistry.js';
+import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const local = { audience: ['local'], contractVersion: 1, sender: 'trusted-app-renderer', nativeOnly: true } as const;
 
+const text = { type: 'string' } as const;
+const optionalText = { ...text, optional: true };
+const number = { type: 'number' } as const;
+const attachment = { type: 'object', properties: {
+  id: text, name: text, mimeType: text, size: number, ext: text,
+  category: { ...text, enum: ['image', 'pdf', 'audio', 'video', 'text', 'file'] },
+  mediaUrl: optionalText, stagedPath: optionalText, originalName: optionalText, addedAt: number, sourceDeviceId: optionalText,
+} } as const;
+const draft = { type: 'object', properties: {
+  sessionKey: text, text, richDoc: { type: 'record', values: { type: 'json' }, nullable: true, optional: true },
+  richDocText: optionalText, attachments: { type: 'array', items: attachment }, revision: number,
+  updatedAt: number, sourceDeviceId: optionalText,
+} } as const;
+const listResult: HostIpcSchema = { type: 'object', properties: {
+  drafts: { type: 'array', items: draft }, revision: number, clearedBySessionKey: { type: 'record', values: number, optional: true },
+} };
+const mutationResult: HostIpcSchema = { type: 'object', properties: {
+  applied: { type: 'boolean' }, draft: { ...draft, nullable: true }, revision: number,
+  clearedAt: { ...number, optional: true }, attachment: { ...attachment, optional: true },
+} };
+
 export const COMPOSER_DRAFTS_IPC = [
-  { ...local, channel: 'maker:composer-draft:list', access: 'read', params: [], result: { type: 'json' } },
-  { ...local, channel: 'maker:composer-draft:mutate', access: 'write', params: [{ type: 'json' }], result: { type: 'json' } },
+  { ...local, channel: 'maker:composer-draft:list', result: listResult, access: 'read', params: [] },
+  { ...local, channel: 'maker:composer-draft:mutate', result: mutationResult, access: 'write', params: [{ type: 'json' }] },
 ] as const satisfies readonly HostIpcEntry[];

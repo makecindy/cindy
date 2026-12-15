@@ -29,6 +29,8 @@ type Lease = DomainAdmissionLease & { assertDeliveryCurrent?: Guard };
 type Runtime = { library: GhostLibrarySlot; archiveServices: { bindingStore: LibraryBindingStore } };
 type View = Awaited<ReturnType<typeof inspectLibrary>>;
 
+export type LibraryRefreshWriter = (root: string | null, check: Guard, previous?: string | null) => ReturnType<LibraryGrantWriter>;
+
 export interface LibraryOperationPorts {
   profileDir: string;
   owner(): { id: string; scope: string } | null;
@@ -44,7 +46,7 @@ export interface LibraryOperationPorts {
     assertDestination?(candidate: string): void;
     confirm?(selection: { root: string; legacy?: LegacyOffer }): Promise<boolean>;
     withStoppedPlugin?<T>(check: Guard, operation: () => Promise<T>): Promise<T>;
-    grant: LibraryGrantWriter;
+    grant: LibraryRefreshWriter;
   } | null;
   warn(error: unknown): void;
 }
@@ -147,6 +149,7 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
     current();
     let snapshot: View;
     let root: string | null;
+    let previousGrantRoot: string | null = null;
     let drift: string | null = null;
     let offer: LegacyOffer | 'in-use' | null = null;
     let approved = true;
@@ -169,6 +172,7 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
       const resolved = await store.resolveSnapshotRoot(id, record);
       current();
       root = resolved.root;
+      previousGrantRoot = resolved.root === null ? path.join(resolved.record.realPathAtGrant, id) : resolved.root;
       if (resolved.root === null) drift = resolved.drift;
       const guards = root ? [pinDirectory(root), directoryChain(path.dirname(root))] : [];
       if (attach) {
@@ -197,7 +201,8 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
       }
     };
     return {
-      assertCurrent: current, grant: document.grant,
+      assertCurrent: current,
+      grant: (next, verify) => document.grant(root === null && next === previousGrantRoot ? null : next, verify, previousGrantRoot),
       assertDeliveryCurrent: delivery,
       async lock(run) {
         await captureSelection();
@@ -229,9 +234,12 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
         requireLibrary(root || command === 'ghosts:library-unbind');
         const ids = attach ? [manifestId, id] : [id];
         const checkSource = () => { check(); selected(); };
+        let attachedRoot: string | undefined;
+        const refreshPublished = async (destination: string | null) => {
+          try { check(); await refresh(destination); } catch (error) { ports.warn(error); }
+        };
         const execute = async () => {
           checkSource();
-          const end = ports.beginMutation();
           try {
             for (const key of ids) slot.setRelocating(key, true);
             for (const key of ids) await slot.closeForMaintenance(key, document.signal, checkSource);
@@ -274,14 +282,21 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
             const originalGuard = checkResult;
             const destination = pinDirectory(next ?? root!);
             checkResult = () => { originalGuard?.(); destination(); };
-            try { check(); await refresh(next); } catch (error) { ports.warn(error); }
+            if (attach) attachedRoot = next!;
+            else await refreshPublished(next);
             return { ok: true };
           } finally {
             for (const key of ids) slot.setRelocating(key, false);
-            end();
           }
         };
-        return attach ? document.withStoppedPlugin!(checkSource, execute) : execute();
+        checkSource();
+        const end = ports.beginMutation();
+        try {
+          if (!attach) return await execute();
+          const result = await document.withStoppedPlugin!(checkSource, execute);
+          if (attachedRoot) await refreshPublished(attachedRoot);
+          return result;
+        } finally { end(); }
       },
     };
   };

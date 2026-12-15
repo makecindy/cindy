@@ -3044,20 +3044,21 @@ describe('terminal intent during session creation', () => {
     const holds = new Map<string, ReturnType<typeof deferred>>();
     const entered: string[] = [];
     const broadcast = vi.fn();
+    const notifyPluginSessionCreated = vi.fn();
     registerMakerSessionCreateHandler({ handle: (name: string, handler: (...args: unknown[]) => unknown) => h.handlers.set(name, handler) } as never, {
       creationOwner: () => h.client!, withSessionLock: withSendToSessionLock,
       bootstrapSession: async opts => {
         const hold = deferred(); holds.set(opts.id!, hold); entered.push(opts.id!);
         await hold.promise;
         return { session: { id: opts.id!, agentKind: 'codex', workDir: opts.workingDir, capabilities: {} },
-          didInjectOrcaInstructions: false, didInjectProjectContext: false };
+          didCreateSessionRow: true, didInjectOrcaInstructions: false, didInjectProjectContext: false };
       },
       markOrcaRoleIfNeeded: async () => {}, markKnownNonOrcaIfApplicable() {},
-      sendWorkerReadyMessage: vi.fn(), broadcastSessionCreated: broadcast,
+      sendWorkerReadyMessage: vi.fn(), broadcastSessionCreated: broadcast, notifyPluginSessionCreated,
       logCreateSession() {}, warnStderr() {},
     });
     setSessionRouteLockImplementation(withSendToSessionLock);
-    return { holds, entered, broadcast,
+    return { holds, entered, broadcast, notifyPluginSessionCreated,
       start: (id = 'codex-local') => Promise.resolve(h.handlers.get(MAKER_INVOKE.CREATE_SESSION)!({}, {
         id, agentKind: 'codex', model: 'm', workspaceKind: 'dialogue', workingDir: '/fixture',
       })) };
@@ -3076,6 +3077,7 @@ describe('terminal intent during session creation', () => {
       expect(f.broadcast).not.toHaveBeenCalled();
     } finally { oldHold.resolve(); await Promise.all([opening, terminal]); }
     expect(f.broadcast).not.toHaveBeenCalled();
+    expect(f.notifyPluginSessionCreated).not.toHaveBeenCalled();
   });
   it('does not cancel for nonterminal or invalid updates', async () => {
     const f = creationFixture(); let state = 'pending';
@@ -3139,9 +3141,11 @@ describe('terminal intent during session creation', () => {
       await vi.waitFor(() => expect(f.entered).toHaveLength(3), { interval: 1 });
       oldHold.resolve(); await Promise.resolve(); await Promise.resolve();
       expect(f.broadcast).not.toHaveBeenCalled();
+      expect(f.notifyPluginSessionCreated).not.toHaveBeenCalled();
       f.holds.get('codex-local')!.resolve(); f.holds.get('cc-local')!.resolve();
       await Promise.all([fresh, sibling]);
       expect(f.broadcast.mock.calls.map(call => call[0]).sort()).toEqual(['cc-local', 'codex-local']);
+      expect(f.notifyPluginSessionCreated.mock.calls.map(([input]) => input.sessionId).sort()).toEqual(['cc-local', 'codex-local']);
     } finally { oldHold.resolve(); for (const hold of f.holds.values()) hold.resolve(); await Promise.all([old, sibling, terminal]); }
   });
   it.each(['archived', 'deleted'] as const)('%s retires a deferred credential selection without dispatch', async status => {
@@ -3735,6 +3739,7 @@ describe('busy archive guard', () => {
           await hold;
           return {
             session: { id: opts.id!, agentKind: 'codex', workDir: opts.workingDir, capabilities: {} },
+            didCreateSessionRow: false,
             didInjectOrcaInstructions: false,
             didInjectProjectContext: false,
           };
@@ -3742,6 +3747,7 @@ describe('busy archive guard', () => {
         markOrcaRoleIfNeeded: async () => {},
         markKnownNonOrcaIfApplicable() {},
         sendWorkerReadyMessage: vi.fn(),
+        notifyPluginSessionCreated: vi.fn(),
         broadcastSessionCreated: vi.fn(),
         logCreateSession() {},
         warnStderr() {},

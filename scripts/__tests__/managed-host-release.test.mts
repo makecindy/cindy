@@ -6,9 +6,12 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
+import { finished } from 'node:stream/promises';
 import { test, type TestContext } from 'node:test';
-import { createPackage, extractFile } from '@electron/asar';
-import { managedHostBuild, stageManagedHost } from '../../apps/desktop/forge-managed-host.ts';
+import { createPackage, extractFile, uncache } from '@electron/asar';
+import { desktopMain, desktopTargetVersion, managedHostBuild, stageManagedHost } from '../../apps/desktop/forge-managed-host.ts';
+import { signPackagedWindowsBinaries } from '../../apps/desktop/forge-windows-signing.ts';
+import { build as viteBuild } from 'vite';
 import { parsePackageArgs } from '../../apps/desktop/scripts/ci/package-lib.mjs';
 import { coldStartVerifier, checksumPin } from '../../apps/desktop/src/main/releaseHandoverCore.ts';
 import { linuxCutoverPaths } from '../../apps/desktop/src/main/linuxCutoverBinding.ts';
@@ -28,6 +31,23 @@ function compiledPin(selection?: string) {
     if (prior === undefined) delete process.env.CINDY_FORGE_HANDOVER;
     else process.env.CINDY_FORGE_HANDOVER = prior;
   }
+}
+
+async function compileEntry(pin: unknown, minify: boolean) {
+  const entry = fileURLToPath(new URL('../../apps/desktop/src/main/index.ts', import.meta.url));
+  const built = await viteBuild({
+    configFile: false, envFile: false, logLevel: 'silent',
+    define: { __CINDY_MANAGED_RELEASE__: JSON.stringify(pin) },
+    build: {
+      lib: { entry, fileName: () => '[name].js', formats: ['cjs'] },
+      minify, write: false, copyPublicDir: false,
+      rollupOptions: { external: (id, importer) => !!importer && !id.includes('releaseHandoverCore') },
+    },
+  });
+  assert.ok(Array.isArray(built) && built.length === 1);
+  const chunk = built[0].output[0];
+  assert.ok(chunk.isEntry && chunk.fileName === 'index.js');
+  return chunk.code;
 }
 
 async function fixture(t: TestContext, platform: 'linux' | 'win32' | 'darwin' = 'linux', arch = 'x64') {
@@ -60,13 +80,18 @@ async function fixture(t: TestContext, platform: 'linux' | 'win32' | 'darwin' = 
   const pin = compiledPin(JSON.stringify({ root, publicKey, commit }));
   assert.deepEqual(pin, build.pin);
   const archive = join(resources, 'app.asar');
-  fs.writeFileSync(join(dir, 'app', '.vite', 'build', 'index.js'), JSON.stringify(pin));
-  await createPackage(join(dir, 'app'), archive);
-  const bundle = () => extractFile(archive, path.join('.vite', 'build', 'index.js'));
+  async function pack(code: string, main = '.vite/build/index.js') {
+    fs.writeFileSync(join(dir, 'app', 'package.json'), JSON.stringify({ main }));
+    uncache(archive);
+    fs.writeFileSync(join(dir, 'app', '.vite', 'build', 'index.js'), code);
+    await finished(await createPackage(join(dir, 'app'), archive));
+  }
+  await pack(await compileEntry(pin, arch === 'x64'));
+  const bundle = () => desktopMain(resources, extractFile);
   const launch = { ...target, resources, executable, packaged: true, custom: false, reset: false, api: false, unused: false };
   const stage = () => stageManagedHost(build, resources, target, bundle);
   const verify = () => coldStartVerifier(fs, build.pin, launch)!();
-  return { launch, root, node, publicKey, select, authorize, build, target, release, resources, stage, verify,
+  return { pack, bundle, launch, root, node, publicKey, select, authorize, build, target, release, resources, stage, verify,
     installed: join(resources, 'cindy-host'), appData: join(dir, 'profiles') };
 }
 
@@ -128,7 +153,8 @@ test('even signed foreign release metadata is rejected before placing the Host',
     { environment: 'dev' }, { modules: '999' }, { commit: 'b'.repeat(40) }, { runId: '' }]) {
     fs.writeFileSync(join(f.root, 'release.json'), JSON.stringify({ ...f.release, ...invalid }));
     const build = await f.authorize();
-    await assert.rejects(stageManagedHost(build, f.resources, f.target, () => Buffer.from(build.pin.sha256)));
+    const code = Buffer.from(await compileEntry(build.pin, true));
+    await assert.rejects(stageManagedHost(build, f.resources, f.target, () => code), /Invalid managed Host release/);
     assert.equal(fs.existsSync(f.installed), false);
   }
 });
@@ -193,6 +219,77 @@ test('offline preflight reports layout only and rejects a changed installed cand
   const ok = check();
   assert.equal(ok.status, 0, ok.stderr);
   assert.deepEqual(JSON.parse(ok.stdout), { ...f.target, ...f.build.pin, packagedLayout: true, releaseAuthorized: false });
+  const original = f.bundle().toString();
+  await f.pack(original.replace(commit, 'c'.repeat(40)) + '\n// ' + commit);
+  const wrong = check();
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /Desktop release pin/);
+  await f.pack(original, 'unverified.js');
+  assert.equal(check().status, 1);
+  await f.pack(original);
   fs.appendFileSync(join(f.installed, 'bin', 'host.mjs'), 'changed');
   assert.equal(check().status, 1);
+});
+
+test('Forge applies one version to Desktop and Host for the CLI, overrides and package fallback', async t => {
+  const f = await fixture(t);
+  const selected = desktopTargetVersion('0.0.0', f.target.version);
+  assert.deepEqual(desktopTargetVersion(f.target.version, f.target.version), selected);
+  assert.deepEqual(selected.packager, { appVersion: f.target.version });
+  for (const absent of [undefined, '']) {
+    assert.deepEqual(desktopTargetVersion(f.target.version, absent), { version: f.target.version, packager: {} });
+  }
+  const stage = (version: string) => stageManagedHost(f.build, f.resources, { ...f.target, version }, f.bundle);
+  await assert.rejects(stage(desktopTargetVersion(f.target.version, '9.9.9').version), /Invalid managed Host release/);
+  assert.equal(fs.existsSync(f.installed), false);
+  await stage(selected.version);
+  await f.verify();
+});
+
+test('late Windows signature sweep preserves only the top-level Host and the daemon Node exclusion', async t => {
+  const f = await fixture(t, 'win32');
+  await f.stage();
+  const signed: string[] = [];
+  const daemon = 'remote-daemon/release/native/';
+  const others = ['nested/cindy-host/bin/node.exe', 'cindy-host-old/test.dll', 'cindy-host.node',
+    daemon + 'tool.exe', daemon + 'addon.node', daemon + 'support.dll'];
+  for (const name of [...others, daemon + 'node.exe']) {
+    const file = join(f.resources, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'fixture');
+  }
+  signPackagedWindowsBinaries(path.dirname(f.resources), {
+    hostPlatform: 'win32', platform: 'win32', executableName: 'Cindy', signCmd: 'fixture',
+    signFile(file) {
+      signed.push(path.relative(f.resources, file).split(path.sep).join('/'));
+      fs.appendFileSync(file, 'signed');
+    },
+  });
+  assert.deepEqual(signed.sort(), ['../Cindy.exe', ...others].sort());
+  await f.verify();
+});
+
+test('bundling rejects unrelated, split, overwritten and ambiguous Desktop release pins', async t => {
+  const f = await fixture(t);
+  const { sha256, modules } = f.build.pin;
+  const code = f.bundle().toString();
+  await f.pack(code, 'other.js');
+  await assert.rejects(f.stage(), /Desktop release pin/);
+  assert.equal(fs.existsSync(f.installed), false);
+  const decoy = 'const unrelated = ' + JSON.stringify(f.build.pin) + ';';
+  for (const bad of [
+    decoy, 'throw Error("never run"); //' + sha256,
+    code.replace(sha256, '0'.repeat(64)) + decoy,
+    code.replace(commit, 'b'.repeat(40)) + decoy,
+    code.replace('modules:"' + modules + '"', 'modules:"0"') + decoy,
+    code.replace('sha256:', 'commit:"other",sha256:'),
+    code.replace('sha256:', '...{},sha256:'),
+    code.replace('sha256:', 'other:0,sha256:'),
+    code.replace('.sourceCommit===', '.unrelated==='),
+    code.replace(/([\w$]+)=\{sha256:[^}]*}/, '$&;$1.commit="changed";'),
+    'const a="' + sha256 + '",b="' + commit + '",c="' + modules + '";',
+  ]) {
+    await assert.rejects(stageManagedHost(f.build, f.resources, f.target, () => Buffer.from(bad)), /Desktop release pin/);
+    assert.equal(fs.existsSync(f.installed), false);
+  }
 });
