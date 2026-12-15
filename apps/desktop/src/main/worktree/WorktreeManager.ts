@@ -64,7 +64,9 @@ import {
   resolveWorktreeGitDirFast,
   type GitOperationStateKind,
 } from './conflictSnapshot';
-import { OperationBudget, SnapshotOperationDeadlineError, operationWait } from '../utils/operationBudget';
+import {
+  OperationBudget, SnapshotOperationDeadlineError, assertGitDirectoryReady, operationWait, quarantineGitDirectory,
+} from '../utils/operationBudget';
 import type { WorktreeRemovalPreview } from '../../shared/worktreeRecycle';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { listRecycleRecords } from './recycleJournal';
@@ -1306,6 +1308,7 @@ async function retryLongPathCheckout(
       || latest.baseRepo !== meta.baseRepo || latest.ownerStamp?.dataOwnerId !== meta.ownerStamp?.dataOwnerId) return false;
     if (!latest.backgroundCheckoutPending) return true;
     if (!canRetryLongPathCheckout(latest, getBackgroundCheckoutFailure(meta.sessionId))) return false;
+    assertGitDirectoryReady(meta.path);
     const lease = await acquireWorktreeRuntimeLease('checkout:' + meta.sessionId, meta.path, assertCurrent);
     if (!lease) return false;
     let release = true;
@@ -1323,7 +1326,11 @@ async function retryLongPathCheckout(
       clearBackgroundCheckoutFailure(meta.sessionId);
       return true;
     } catch (error) {
-      if (error instanceof GitExecError && error.cleanupUnconfirmed) release = false;
+      if (error instanceof GitExecError && error.cleanupUnconfirmed) {
+        release = false;
+        quarantineGitDirectory(meta.path);
+        recordBackgroundCheckoutFailure(meta.sessionId, error);
+      }
       throw error;
     } finally {
       if (release) await releaseWorktreeRuntimeLease(lease);

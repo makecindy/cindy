@@ -8,8 +8,10 @@ import { app } from 'electron';
 import { getBranchName } from '../../shared/managedWorktreeBranches';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
 import { _resetInMemoryBackgroundCheckoutStateForTests, ensureBackgroundCheckoutReady } from '../worktree/WorktreeManager';
-import { recordBackgroundCheckoutFailure } from '../worktree/backgroundCheckoutFailure';
-import { GitExecError } from '../worktree/gitExec';
+import { clearBackgroundCheckoutFailure, recordBackgroundCheckoutFailure } from '../worktree/backgroundCheckoutFailure';
+import * as gitCommands from '../worktree/gitExec';
+import { releaseWorktreeRuntimeLease } from '../worktree/runtimeLeases';
+import * as store from '../worktree/worktreeStore';
 import type { WorktreeMeta } from '../worktree/types';
 
 const registry = vi.hoisted(() => new Map<string, WorktreeMeta>());
@@ -70,7 +72,7 @@ afterEach(async () => {
 });
 
 function checkoutFailure(stderr: string) {
-  return new GitExecError({
+  return new gitCommands.GitExecError({
     args: ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.', ':(exclude).claude', ':(exclude).sivi'],
     exitCode: 255, stdout: '', stderr,
   });
@@ -87,9 +89,58 @@ it.each(['cached', 'restart'])('repairs only the never-written long file after %
   await expect(ensureBackgroundCheckoutReady(id)).resolves.toBeUndefined();
 });
 
-it.each(['staged', 'short deletion', 'deliberate deletion', 'unrelated error', 'different owner', 'different branch'])(
+it('keeps the lease and blocks another checkout when cleanup is unconfirmed', async () => {
+  recordBackgroundCheckoutFailure(id, checkoutFailure('error: unable to create file ' + longFile + ': Filename too long'));
+  const failure = new gitCommands.GitExecError({ args: ['checkout-index'], exitCode: null, stdout: '', stderr: '', cleanupUnconfirmed: true });
+  const run = gitCommands.gitExec;
+  const commands = vi.spyOn(gitCommands, 'gitExec').mockImplementation(async (args, cwd, opts) => {
+    if (args.includes('checkout-index')) throw failure;
+    return run(args, cwd, opts);
+  });
+  vi.mocked(releaseWorktreeRuntimeLease).mockClear();
+  await expect(ensureBackgroundCheckoutReady(id)).rejects.toBe(failure);
+  commands.mockClear();
+  await expect(ensureBackgroundCheckoutReady(id)).rejects.toBe(failure);
+  expect(commands).not.toHaveBeenCalled();
+  clearBackgroundCheckoutFailure(id);
+  await expect(ensureBackgroundCheckoutReady(id)).rejects.toThrow(/cleanup unconfirmed/);
+  expect(commands).not.toHaveBeenCalled();
+  expect(releaseWorktreeRuntimeLease).not.toHaveBeenCalled();
+  expect(registry.get(id)?.backgroundCheckoutPending).toBe(true);
+});
+
+it.each(['cancelled', 'store failure'])('finishes an already restored checkout after %s without writing files again', async (reason) => {
+  const controller = new AbortController();
+  const run = gitCommands.gitExec;
+  const commands = vi.spyOn(gitCommands, 'gitExec').mockImplementation(async (args, cwd, opts) => {
+    const result = await run(args, cwd, opts);
+    if (args.includes('checkout-index') && reason === 'cancelled') controller.abort(new Error(reason));
+    return result;
+  });
+  if (reason === 'store failure') vi.spyOn(store, 'set').mockRejectedValueOnce(new Error(reason));
+  await expect(ensureBackgroundCheckoutReady(id, controller.signal)).rejects.toThrow(reason);
+  expect(registry.get(id)?.backgroundCheckoutPending).toBe(true);
+  expect(await fs.readFile(path.join(tree, longFile), 'utf8')).toBe('missing contents');
+  _resetInMemoryBackgroundCheckoutStateForTests();
+  await ensureBackgroundCheckoutReady(id);
+  expect(commands.mock.calls.filter(([args]) => args.includes('checkout-index'))).toHaveLength(1);
+  expect(registry.get(id)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(await fs.readFile(path.join(tree, 'short.txt'), 'utf8')).toBe('my edits');
+  expect(await fs.readFile(path.join(tree, 'notes.txt'), 'utf8')).toBe('untracked notes');
+});
+
+it('does not finalize a manually supplied replacement for the missing file', async () => {
+  await fs.mkdir(path.dirname(path.join(tree, longFile)), { recursive: true });
+  await fs.writeFile(path.join(tree, longFile), 'my correction', { flag: 'wx' });
+  await expect(ensureBackgroundCheckoutReady(id)).rejects.toThrow(/did not complete/);
+  expect(await fs.readFile(path.join(tree, longFile), 'utf8')).toBe('my correction');
+  expect(registry.get(id)?.backgroundCheckoutPending).toBe(true);
+});
+
+it.each(['staged', 'short deletion', 'deliberate deletion', 'skipped', 'unrelated error', 'different owner', 'different branch'])(
   'leaves pending checkout alone for %s', async (reason) => {
     if (reason === 'staged') await git(tree, 'add', '--', 'short.txt');
+    if (reason === 'skipped') await git(tree, 'update-index', '--skip-worktree', '--', longFile);
     if (reason === 'short deletion') await fs.unlink(path.join(tree, 'short.txt'));
     if (reason === 'deliberate deletion') {
       await git(tree, 'checkout-index', '-u', '--', longFile);

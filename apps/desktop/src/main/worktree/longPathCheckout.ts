@@ -4,6 +4,7 @@ import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
 import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 import { inspectGitOperationState, isValidGitOid } from './conflictSnapshot';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
+import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { physicalWorktreeKey } from './resourceLock';
 import type { WorktreeMeta } from './types';
 
@@ -17,6 +18,10 @@ export function canRetryLongPathCheckout(meta: WorktreeMeta, failure?: Error): b
     && failure.stderr.trimEnd().split(/\r?\n/).every(line => /^error: unable to create file .+: file ?name too long$/i.test(line));
 }
 
+function isLongCheckoutPath(root: string, file: string): boolean {
+  return !!file && !file.includes('\uFFFD') && path.join(root, file).length >= 260 && !/^(?:\.claude|\.sivi)(?:\/|$)/i.test(file);
+}
+
 function unmaterializedPaths(root: string, deleted: string, stats: string): string[] {
   const fields = deleted.split('\0');
   if (fields.pop() !== '' || fields.length % 2) return [];
@@ -24,8 +29,7 @@ function unmaterializedPaths(root: string, deleted: string, stats: string): stri
   const emptyStat = /^  ctime: 0:0\r?\n  mtime: 0:0\r?\n  dev: 0\tino: 0\r?\n  uid: 0\tgid: 0\r?\n  size: 0\tflags: 0\r?\n/;
   for (let i = 0; i < fields.length; i += 2) {
     const file = fields[i + 1]!;
-    if (!/^:100(?:644|755) 000000 [0-9a-f]+ 0+ D$/.test(fields[i]!) || !file || file.includes('\uFFFD')
-      || path.join(root, file).length < 260 || /^(?:\.claude|\.sivi)(?:\/|$)/i.test(file)
+    if (!/^:100(?:644|755) 000000 [0-9a-f]+ 0+ D$/.test(fields[i]!) || !isLongCheckoutPath(root, file)
       || !stats.startsWith(file + '\0')) return [];
     const entry = stats.slice(file.length + 1);
     const match = emptyStat.exec(entry);
@@ -43,7 +47,7 @@ export async function restoreMissingLongPaths(meta: WorktreeMeta, options: GitEx
   if (root !== (process.platform === 'win32' ? expected.toLowerCase() : expected) || path.basename(meta.path) !== meta.name) return false;
   const git = async (args: string[], cwd = meta.path, input?: string) => {
     const result = await gitExec(['-c', 'core.longpaths=true', ...args], cwd, {
-      ...options, input, disableFsMonitor: true, disableAutoMaintenance: true, repairSafeDirectory: false,
+      ...options, input, maxBuffer: GIT_LISTING_MAX_BUFFER, disableFsMonitor: true, disableAutoMaintenance: true, repairSafeDirectory: false,
       extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
     });
     return result.stdout;
@@ -65,8 +69,23 @@ export async function restoreMissingLongPaths(meta: WorktreeMeta, options: GitEx
   const head = await verify();
   if (!head) return false;
   const deleted = () => git(['diff-files', '--no-renames', '--raw', '--diff-filter=D', '--ignore-submodules=none', '-z', '--']);
-  const paths = unmaterializedPaths(meta.path, await deleted(), await git(['ls-files', '--deleted', '--debug', '-z', '--']));
-  if (!paths.length) return false;
-  await git(['checkout-index', '--index', '--stdin', '-z'], meta.path, paths.join('\0') + '\0');
+  const missing = await deleted();
+  const stats = await git(['ls-files', '--deleted', '--debug', '-z', '--']);
+  if (missing || stats) {
+    const paths = unmaterializedPaths(meta.path, missing, stats);
+    if (!paths.length) return false;
+    await git(['checkout-index', '--index', '--stdin', '-z'], meta.path, paths.join('\0') + '\0');
+  } else {
+    const tracked = await git(['ls-files', '-v', '--stage', '-z', '--']);
+    let hasLongFile = false;
+    for (const entry of tracked.matchAll(/([^\0\t]+)\t([^\0]+)\0/g)) {
+      if (!isLongCheckoutPath(meta.path, entry[2]!)) continue;
+      if (!/^H 100(?:644|755) [0-9a-f]+ 0$/.test(entry[1]!)) return false;
+      hasLongFile = true;
+    }
+    if (!hasLongFile) return false;
+    const changes = await git(['diff-files', '--no-renames', '--name-only', '--ignore-submodules=none', '-z', '--']);
+    if (changes.split('\0').some(file => isLongCheckoutPath(meta.path, file))) return false;
+  }
   return (await deleted()) === '' && await verify() === head;
 }
