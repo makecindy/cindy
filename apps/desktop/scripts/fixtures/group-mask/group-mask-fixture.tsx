@@ -203,7 +203,19 @@ function Fixture() {
     { messageId: 'question', authorName: 'Nana', text: root.content,
       reply: { companion: companions[0], text: group.messages.find(m => m.id === 'answer')!.content } },
     { messageId: 'reply-2', threadRootId: 'question', authorName: 'Nana', text: threadReplies[1].content },
-    ...(ctx.case === 'mention-history' ? [{ messageId: 'older-mention', authorName: 'Nana', text: '@Alex 旧群聊记录' }] : []),
+    ...(ctx.case === 'mention-history' ? [{
+      messageId: 'older-mention',
+      threadRootId: 'question',
+      authorName: 'Cindy',
+      text: [
+        '已完成「跨设备管理伙伴（Bot）客户端补全 + 跨设备一键复制/同步伙伴配置」（未新增独立总览页、未修改 `cindy-server`），并按 PR-first 流程提交 DCO 签名 commit、推送至分支 `feat/cross-device-bot-management-sync`、开启 PR：',
+        '- **PR**: https://github.com/makecindy/cindy/pull/19355',
+        '- **Commit**: `b34fc55af6`（`feat(bots): 补全跨设备伙伴管理并支持跨设备复制同步伙伴配置`，已带 `Signed-off-by`）',
+        '---',
+        '### 4 项实现摘要',
+        '1. **远程伙伴私聊头部支持直接「建群 / 拉入群」** - [BotSessionContentHeader.tsx](file:///workspace/apps/desktop/src/renderer/features/bots/BotSessionContentHeader.tsx)、[BotAddToGroupMenu.tsx](file:///workspace/apps/desktop/src/renderer/features/bots/BotAddToGroupMenu.tsx)',
+      ].join('\n'),
+    }] : []),
   ]);
   const status = groupMaskStatus(settings, { online, lastParticipation, manualRunning, now });
   const liveStatus = useRef(status); liveStatus.current = status;

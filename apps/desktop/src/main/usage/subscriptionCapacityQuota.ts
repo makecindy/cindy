@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { hasResolvedPluginWindowModels } from '@cindy/maker-shared/mixed-balance';
 import { CODEX_DEFAULT_LIMIT_BUCKET, codexLimitBucketKey, GENERIC_BUCKET_KEYS, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
   effectivePluginWindowMinutes,
@@ -329,8 +330,9 @@ export function resolveObservedPluginCapacityPool(
   if (!cached) return undefined;
   const live = livePluginCapacityWindows(cached, nowMs);
   const pools = pluginCapacityWindows(live);
-  const selected = selectPluginWindowsForModel(live, { id: model }, nowMs, {
+  const selected = selectPluginWindowsForModel(cached, { id: model }, nowMs, {
     strictModelMatch: true,
+    includeExpired: false,
     ...(isAntigravityPluginCapacityScope(scopeKey) ? { knownMultiPool: true } : {}),
   });
   if (selected.windows.length === 0) return null;
@@ -616,8 +618,10 @@ function livePluginCapacityWindows(
   windows: readonly PluginQuotaWindow[] | undefined,
   nowMs: number,
 ): PluginQuotaWindow[] {
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(windows);
   return (windows ?? []).filter(
     (row) =>
+      (!hasResolvedModelScopes || row.models?.length !== 0) &&
       typeof row.remainingPercent === 'number' &&
       Number.isFinite(row.remainingPercent) &&
       (row.resetsAt === undefined || row.resetsAt > nowMs),

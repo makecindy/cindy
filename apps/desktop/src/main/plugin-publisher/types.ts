@@ -42,14 +42,7 @@ export interface PluginPublisherProgress {
   message?: string | null;
 }
 
-export interface PluginPublisherConfirmFacts {
-  orgSlug: string;
-  orgName: string | null;
-  ghostId: string;
-  name: string;
-  version: string;
-  sizeBytes: number;
-}
+export type { PluginPublisherConfirmFacts } from '@cindy/device-link';
 
 export interface PluginPublisherStartResult {
   transferId: string;
