@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useCallback, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { Text, TextInput } from "@/components/AppText";
@@ -104,8 +104,9 @@ function RecipientSummary({
     { t } = useTranslation();
   const [width, setWidth] = useState(0),
     [metrics, setMetrics] = useState<Record<string, number>>({});
-  const entries = fields.map((field) => ghostCardRecipients(field.value));
-  const more = (count: number) => (count ? `+${count}` : "+");
+  const [entries] = useState(() =>
+    fields.map((field) => ghostCardRecipients(field.value)),
+  );
   const expand = t("plugins.expandFields");
   const groups = entries.map((items, i) => ({
     label: metrics[`label-${i}`],
@@ -141,8 +142,9 @@ function RecipientSummary({
     ready && canExpand
       ? fitGhostCardRecipients(available - metrics.toggle, groups, spacing.xs)
       : fullCounts;
-  const record = (key: string, value: number) =>
+  const record = useCallback((key: string, value: number) => {
     setMetrics((old) => (old[key] === value ? old : { ...old, [key]: value }));
+  }, []);
   return (
     <View
       style={styles.root}
@@ -209,42 +211,63 @@ function RecipientSummary({
           {expand}
         </Text>
         {fields.map((field, i) => (
-          <View key={field.name} style={styles.measureGroup}>
-            <Text
-              style={styles.label}
-              onLayout={(e) => record(`label-${i}`, e.nativeEvent.layout.width)}
-            >
-              {field.label}
-            </Text>
-            {entries[i].map((entry, j) => (
-              <Text
-                key={j}
-                numberOfLines={1}
-                style={styles.chip}
-                onLayout={(e) =>
-                  record(`chip-${i}-${j}`, e.nativeEvent.layout.width)
-                }
-              >
-                {entry.label}
-              </Text>
-            ))}
-            {Array.from({ length: entries[i].length + 1 }, (_, j) => (
-              <Text
-                key={`more-${j}`}
-                style={styles.more}
-                onLayout={(e) =>
-                  record(`more-${i}-${j}`, e.nativeEvent.layout.width)
-                }
-              >
-                {more(j)}
-              </Text>
-            ))}
-          </View>
+          <RecipientMeasureGroup
+            key={field.name}
+            index={i}
+            label={field.label}
+            entries={entries[i]}
+            record={record}
+          />
         ))}
       </View>
     </View>
   );
 }
+
+const more = (count: number) => (count ? `+${count}` : "+");
+
+const RecipientMeasureGroup = memo(function RecipientMeasureGroup({
+  index: i,
+  label,
+  entries,
+  record,
+}: {
+  index: number;
+  label: string;
+  entries: ReturnType<typeof ghostCardRecipients>;
+  record: (key: string, value: number) => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <View style={styles.measureGroup}>
+      <Text
+        style={styles.label}
+        onLayout={(e) => record(`label-${i}`, e.nativeEvent.layout.width)}
+      >
+        {label}
+      </Text>
+      {entries.map((entry, j) => (
+        <Text
+          key={j}
+          numberOfLines={1}
+          style={styles.chip}
+          onLayout={(e) => record(`chip-${i}-${j}`, e.nativeEvent.layout.width)}
+        >
+          {entry.label}
+        </Text>
+      ))}
+      {Array.from({ length: entries.length + 1 }, (_, j) => (
+        <Text
+          key={`more-${j}`}
+          style={styles.more}
+          onLayout={(e) => record(`more-${i}-${j}`, e.nativeEvent.layout.width)}
+        >
+          {more(j)}
+        </Text>
+      ))}
+    </View>
+  );
+});
 
 const makeStyles = (c: ThemeColors) =>
   StyleSheet.create({
