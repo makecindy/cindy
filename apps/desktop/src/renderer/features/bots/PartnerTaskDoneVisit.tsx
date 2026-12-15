@@ -5,12 +5,10 @@ import type { BotChatIdentity } from './BotSessionContentHeader';
 import { useBotGroupList } from './botGroupStore';
 import { taskCreatorFilterKey } from './cindyDeviceRoster';
 import { useCompanionCloud } from './companionCloudStore';
-import { acknowledgePartnerTaskDone } from './partnerTaskDoneAckStore';
+import { acknowledgePartnerTaskDone, usePartnerTaskDoneVisitState, type PartnerTaskDoneVisitState as Visit } from './partnerTaskDoneAckStore';
 import { useCompanionNestedTasks } from './useCompanionNestedTasks';
 import { useRemoteCindyIds } from './useRemoteBots';
 import { PARTNER_TASK_DONE_VISIT_PARAM as VISIT_PARAM } from './companionChatTarget';
-
-type Visit = { visit: string; consumed: boolean };
 
 export function partnerTaskDoneVisitRoute(route: string, ownerId: string | null): string {
   const query = new URLSearchParams();
@@ -20,7 +18,8 @@ export function partnerTaskDoneVisitRoute(route: string, ownerId: string | null)
 
 export function PartnerTaskDoneVisit({ bot }: { bot: BotChatIdentity }) {
   const initial = useRef<Visit | null>(null);
-  return bot.canonicalChat === true ? <PartnerTaskDoneVisitSnapshot bot={bot} initial={initial} /> : null;
+  const scoped = usePartnerTaskDoneVisitState();
+  return bot.canonicalChat === true ? <PartnerTaskDoneVisitSnapshot bot={bot} initial={scoped ?? initial} /> : null;
 }
 
 function PartnerTaskDoneVisitSnapshot({ bot, initial }: { bot: BotChatIdentity; initial: RefObject<Visit | null> }) {
@@ -37,10 +36,14 @@ function PartnerTaskDoneVisitSnapshot({ bot, initial }: { bot: BotChatIdentity; 
   const partnerKey = taskCreatorFilterKey(cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot, cloud);
   const summary = nestedTasksByPartner.get('visit');
   useEffect(() => {
-    const visit = JSON.stringify([owner.dataOwnerId, owner.generation, bot.id, bot.deviceId, bot.sessionId]);
+    const visit = JSON.stringify([owner.dataOwnerId, owner.generation, bot.id, bot.deviceId]);
     const search = new URLSearchParams(location.search);
     const acknowledged = search.get(VISIT_PARAM);
-    if (initial.current?.visit !== visit) initial.current = { visit, consumed: acknowledged === JSON.stringify(owner.dataOwnerId) };
+    const sessionChanged = bot.sessionId && initial.current?.sessionId && bot.sessionId !== initial.current.sessionId;
+    if (initial.current?.visit !== visit || sessionChanged) initial.current = {
+      visit, sessionId: bot.sessionId ?? null, consumed: acknowledged === JSON.stringify(owner.dataOwnerId),
+    };
+    else if (bot.sessionId) initial.current.sessionId = bot.sessionId;
     if (acknowledged !== null) {
       search.delete(VISIT_PARAM);
       const query = search.toString();

@@ -1,5 +1,5 @@
 import { partnerTaskDoneAckKey } from '@cindy/maker-shared/teammate-status';
-import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { createContext, createElement, useCallback, useContext, useEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import {
   readSidebarOwnerStorage,
   sidebarOwnerStorageKey,
@@ -14,6 +14,18 @@ const EMPTY_ACK_MAP: Readonly<Record<string, number>> = Object.freeze(Object.cre
 const memoryByOwner = new Map<string, Readonly<Record<string, number>>>();
 const hydratedOwners = new Set<string>();
 const listeners = new Set<() => void>();
+
+export type PartnerTaskDoneVisitState = { visit: string; consumed: boolean; sessionId: string | null };
+const VisitContext = createContext<RefObject<PartnerTaskDoneVisitState | null> | null>(null);
+
+export function PartnerTaskDoneVisitScope({ children }: { children: ReactNode }) {
+  const initial = useRef<PartnerTaskDoneVisitState | null>(null);
+  return createElement(VisitContext.Provider, { value: initial }, children);
+}
+
+export function usePartnerTaskDoneVisitState() {
+  return useContext(VisitContext);
+}
 
 function emit(): void {
   for (const listener of listeners) listener();
