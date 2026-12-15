@@ -499,13 +499,15 @@ it.each(['.', '.claude'])('keeps a real smudge failure in %s visible at first se
 }, 30_000);
 
 it.each([
+  { name: 'long paths', files: ['.claude/rule', 'src/file'], longPaths: true },
   { name: 'empty', files: [] },
   { name: 'one exclusion', files: ['.sivi/rules'] },
   { name: 'excluded', files: ['.claude/settings.json', '.sivi/rules'] },
   { name: 'ordinary', files: ['marker.txt'] },
   { name: 'mixed', files: ['.claude/settings.json', 'AGENTS.md', 'marker.txt'] },
-])('checks out $name HEAD synchronously and before the first local ACP prompt', async ({ files }) => {
+])('checks out $name HEAD synchronously and before the first local ACP prompt', async ({ files: entries, longPaths }) => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-acp-deferred-wt-'));
+  vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(fixture, 'global-config'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
   const repo = path.join(fixture, 'repo');
   await fs.mkdir(repo);
@@ -514,6 +516,7 @@ it.each([
   await git(repo, 'init', '-b', 'main');
   await git(repo, 'config', 'user.name', 'Test');
   await git(repo, 'config', 'user.email', 'test@example.com');
+  const files = longPaths ? entries.map(file => file.padEnd(248 - repo.length - 1, 'x')) : entries;
   for (const file of files) {
     await fs.mkdir(path.dirname(path.join(repo, file)), { recursive: true });
     await fs.writeFile(path.join(repo, file), file);
@@ -522,6 +525,10 @@ it.each([
   await git(repo, 'commit', '--allow-empty', '-m', 'init');
 
   const verifyCheckout = async (cwd: string) => {
+    if (longPaths) {
+      for (const file of files) expect(path.join(cwd, file).length).toBeGreaterThanOrEqual(260);
+      expect(await git(cwd, 'config', '--name-only', '--list')).not.toContain('core.longpaths');
+    }
     const indexPath = await git(cwd, 'rev-parse', '--git-path', 'index');
     expect((await fs.stat(path.resolve(cwd, indexPath))).isFile()).toBe(true);
     expect(await git(cwd, 'ls-files', '-z')).toBe(files.map(file => file + '\0').join(''));

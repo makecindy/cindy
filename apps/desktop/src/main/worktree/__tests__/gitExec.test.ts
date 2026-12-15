@@ -184,6 +184,25 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it.each([
+  { platform: 'win32', enableLongPaths: true, extra: ['-c', 'core.longpaths=true'] },
+  { platform: 'win32', enableLongPaths: undefined, extra: [] },
+  { platform: 'linux', enableLongPaths: true, extra: [] },
+  { platform: 'darwin', enableLongPaths: true, extra: [] },
+] as const)('scopes long paths to opted-in Windows commands ($platform, $enableLongPaths)', async ({ platform, enableLongPaths, extra }) => {
+  setPlatform(platform);
+  const state = installExecFileMock();
+  const args = ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'];
+  const pending = gitExec(args, '/repo', { disableAutoMaintenance: true, enableLongPaths });
+  state.gitCb!(null, '', '');
+  await pending;
+  expect(mocks.execFile.mock.calls[0]![1]).toEqual([
+    '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
+    ...extra,
+    ...args,
+  ]);
+});
+
 describe('gitExec timeoutMs', () => {
   it.each([0, 128])('uses a detached POSIX spawn and preserves UTF-8 output for exit %s', async (code) => {
     setPlatform('linux');
