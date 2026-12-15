@@ -320,7 +320,7 @@ describe('Android tablet split preview', () => {
     runtime.dimensions = { width, height: 760 };
     const images = ['first', 'selected', 'third'].map((key) => {
       const url = `https://example.invalid/${key}.png`;
-      return { key, title: key, url, payload: { kind: 'media' as const,
+      return { key, title: key, url, payload: { kind: 'media' as const, title: key, body: '',
         media: { kind: 'image' as const, url, previewable: true } } };
     });
     const onShareImage = vi.fn();

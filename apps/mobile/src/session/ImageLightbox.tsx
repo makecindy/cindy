@@ -749,14 +749,12 @@ export const ImageLightbox = memo(function ImageLightbox({
             if (androidTablet) {
               const drag = dragViewport.current;
               const measuredWidth = event.nativeEvent.layoutMeasurement?.width;
-              // A running fling can outlive a split-window resize, even if its last event already reports the new width.
               const resizedDuringDrag = drag !== null && Math.abs(drag.width - width) > 1;
               const oldMeasurement = measuredWidth > 0
                 && Math.abs(pageViewport.current.previousWidth - width) > 1
                 && Math.abs(measuredWidth - pageViewport.current.previousWidth) <= 1
                 && Math.abs(measuredWidth - (drag?.measuredWidth ?? width)) > 1;
               if (oldMeasurement || resizedDuringDrag) {
-                // An older end event must not recenter over a new drag in the resized viewport.
                 if (!drag || resizedDuringDrag) {
                   dragViewport.current = null;
                   listRef.current?.scrollToOffset({ animated: false, offset: activeIndex * width });
