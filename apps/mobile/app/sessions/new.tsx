@@ -319,6 +319,7 @@ import {
   composerSlashInvocationName,
   mergeSlashCommands,
 } from '@/session/composerPalette';
+import { ComposerPaletteSourceBounds, ComposerPaletteSourceLabel } from '@/session/ComposerPaletteSourceBounds';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { beginNewSessionBackgroundDelivery } from '@/session/newSessionBackgroundDelivery';
 import {
@@ -7885,20 +7886,23 @@ function NewComposerPaletteFrame({
   emptyText,
   errorText,
   loading,
+  preserveCommandWidth = false,
   testID,
 }: {
   children: ReactNode;
   emptyText: string;
   errorText: string | null;
   loading: boolean;
+  preserveCommandWidth?: boolean;
   testID: string;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const hasRows = Array.isArray(children) ? children.length > 0 : !!children;
-  return (
+  return <ComposerPaletteSourceBounds enabled={preserveCommandWidth} render={(onLayout) => (
     <ScrollView
+      onLayout={onLayout}
       style={styles.palettePanel}
       contentContainerStyle={styles.paletteContent}
       keyboardShouldPersistTaps="handled"
@@ -7918,7 +7922,7 @@ function NewComposerPaletteFrame({
         <Text style={styles.paletteStatusText}>{emptyText}</Text>
       )}
     </ScrollView>
-  );
+  )} />;
 }
 
 function NewComposerPaletteRow({
@@ -7944,7 +7948,7 @@ function NewComposerPaletteRow({
       testID={testID}
     >
       <Text style={styles.palettePrimary} numberOfLines={1}>{primary}</Text>
-      <Text style={styles.paletteSecondary} numberOfLines={1}>{secondary}</Text>
+      <ComposerPaletteSourceLabel style={styles.paletteSecondary}>{secondary}</ComposerPaletteSourceLabel>
     </Pressable>
   );
 }
@@ -8207,6 +8211,7 @@ function NewSessionComposerPalette({
           emptyText={t('session.common.noMatchingCommands')}
           errorText={slashPaletteError}
           loading={slashPaletteLoading}
+          preserveCommandWidth
           testID="newSession.slashPalette"
         >
           {visibleSlashCommands.map((command) => (
