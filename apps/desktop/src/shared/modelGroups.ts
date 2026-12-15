@@ -365,6 +365,7 @@ export interface ModelGroupsConfig {
   hiddenAuto?: string[];
   autoName?: Record<string, string>;
   autoStrategy?: Record<string, ModelGroupStrategy>;
+  autoEffort?: Record<string, ModelGroupEffort>;
   autoSwitchOff?: string[];
   autoReservePercent?: Record<string, number>;
   autoSources?: Record<string, ModelGroupSource[]>;
@@ -730,6 +731,11 @@ export function resolveModelGroupCandidateEffort(
     const target = modelGroupCandidateEffort(route, candidate) ?? DEFAULT_MODEL_GROUP_EFFORT;
     return clampEffortForTarget(target, supportedEfforts);
   }
+  const routeTarget = candidate.effort || route.effort;
+  if (routeTarget) {
+    const clamped = clampEffortForTarget(routeTarget, supportedEfforts);
+    if (clamped) return clamped;
+  }
   return modelGroupEffortChain(route, candidate, context)
     .find((value) => supportedEfforts.includes(value));
 }
@@ -1031,6 +1037,11 @@ export function normalizeModelGroupsConfig(raw: unknown): ModelGroupsConfig {
   const autoStrategy = Object.fromEntries(Object.entries(value.autoStrategy && typeof value.autoStrategy === 'object' ? value.autoStrategy : {})
     .filter(([id, strategy]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id && MODEL_GROUP_STRATEGIES.includes(strategy as ModelGroupStrategy))
     .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, ModelGroupStrategy>;
+  const autoEffort = Object.fromEntries(Object.entries(value.autoEffort && typeof value.autoEffort === 'object' ? value.autoEffort : {})
+    .filter(([id]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id)
+    .map(([id, effort]) => [id, typeof effort === 'string' ? sanitizeModelGroupRouteEffort(effort) : null] as const)
+    .filter((entry): entry is readonly [string, ModelGroupEffort] => entry[1] !== null)
+    .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, ModelGroupEffort>;
   const autoSwitchOff = [...new Set((Array.isArray(value.autoSwitchOff) ? value.autoSwitchOff : [])
     .map((id) => text(id, MODEL_GROUP_LIMITS.id)).filter(isAutoModelGroupId))].slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT);
   const autoReservePercent = Object.fromEntries(Object.entries(value.autoReservePercent && typeof value.autoReservePercent === 'object' ? value.autoReservePercent : {})
@@ -1061,6 +1072,7 @@ export function normalizeModelGroupsConfig(raw: unknown): ModelGroupsConfig {
     ...(autoSwitchOff.length > 0 ? { autoSwitchOff } : {}),
     ...(Object.keys(autoReservePercent).length > 0 ? { autoReservePercent } : {}),
     ...(Object.keys(autoStrategy).length > 0 ? { autoStrategy } : {}),
+    ...(Object.keys(autoEffort).length > 0 ? { autoEffort } : {}),
     ...(Object.keys(autoSources).length > 0 ? { autoSources } : {}),
     ...(Object.keys(autoExceptions).length > 0 ? { autoExceptions } : {}),
     ...(Object.keys(autoModelShown).length > 0 ? { autoModelShown } : {}),

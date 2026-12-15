@@ -53,13 +53,16 @@ import { cn } from '@/lib/utils';
 import {
   isMergedRouteSource,
   DEFAULT_MODEL_GROUP_TIER,
+  MODEL_GROUP_EFFORTS,
   MODEL_GROUP_LIMITS,
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
   modelGroupSourceKey,
   modelGroupUsesAlignment,
   modelGroupWeight,
+  sanitizeModelGroupRouteEffort,
   sourceRouteModelShown,
+  type ModelGroupEffort,
   type ModelGroupException,
   type ModelGroupsConfig,
   type ModelGroupSource,
@@ -90,6 +93,7 @@ import {
   subscriptionProviderContainerName,
 } from '../../../shared/subscriptionProviderName';
 import { EditableRouteTitle, ReservePercentRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceQuotaBalance, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
+import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
@@ -726,6 +730,7 @@ export function SourceRouteRow({ route, config, options, onOpen }: {
     .find(Boolean);
   const membersShow = useMembersShow(options);
   const models = config.routes.filter((item) => item.parent?.id === route.id && sourceRouteModelShown(route, item, membersShow(item))).length;
+  const routeEffort = sanitizeModelGroupRouteEffort(route.effort);
   return (
     <SettingsRow
       media
@@ -737,6 +742,7 @@ export function SourceRouteRow({ route, config, options, onOpen }: {
         t('modelGroups.sourceCount', { count: activeSources.length }),
         t('modelGroups.sources.models', { count: models }),
         t(`modelGroups.strategy.${route.strategy}.title`),
+        routeEffort ? t(`effortLevels.${routeEffort}`, { defaultValue: routeEffort }) : '',
         route.reservePercent ? t('modelGroups.settings.reservePercent.summary', { percent: route.reservePercent }) : '',
       ].filter(Boolean).join(' · ')}
       className={route.hidden ? '[&>span:nth-child(-n+2)]:opacity-60' : undefined}
@@ -747,6 +753,41 @@ export function SourceRouteRow({ route, config, options, onOpen }: {
 }
 
 const ADD_NONE = '__none__';
+const UNSET_EFFORT_VALUE = '__unset__';
+
+function AutoEffortRow({ value, onChange }: {
+  value: string | undefined;
+  onChange(next: ModelGroupEffort | undefined): void;
+}) {
+  const { t } = useTranslation();
+  const normalized = sanitizeModelGroupRouteEffort(value);
+  const options = useMemo(
+    () => [
+      { value: UNSET_EFFORT_VALUE, label: t('settings.shortcuts.none') },
+      ...MODEL_GROUP_EFFORTS.map((level) => ({ value: level, label: t(`effortLevels.${level}`) })),
+    ],
+    [t],
+  );
+  return (
+    <SettingsRow
+      title={t('modelGroups.settings.effort')}
+      hint={t('modelGroups.settings.effortHint')}
+      wrap
+      trailing={
+        <Select
+          data-setting-id={modelGroupsSettings.routes.id}
+          data-model-group-auto-effort
+          data-settings-search-action="Sets the default reasoning effort for this automatic smart provider route"
+          label={t('modelGroups.settings.effort')}
+          value={normalized ?? UNSET_EFFORT_VALUE}
+          options={options}
+          width="sm"
+          onValueChange={(next) => onChange(next === UNSET_EFFORT_VALUE ? undefined : (sanitizeModelGroupRouteEffort(next) ?? undefined))}
+        />
+      }
+    />
+  );
+}
 
 export function WholeProviderAddRow({ options, taken, onAdd }: {
   options: readonly SourceOption[]; taken: readonly ModelGroupSource[]; onAdd(source: ModelGroupSource): void;
@@ -837,6 +878,10 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
   const setStrategy = (strategy: RouteStrategy) => (route.auto
     ? void save((latest) => ({ ...latest, autoStrategy: { ...(latest.autoStrategy ?? {}), [route.id]: strategy } }))
     : patchOwn((current) => ({ ...current, strategy })));
+  const setEffort = (effort: ModelGroupEffort | undefined) => void save((latest) => {
+    const rest = Object.fromEntries(Object.entries(latest.autoEffort ?? {}).filter(([id]) => id !== route.id));
+    return { ...latest, autoEffort: effort ? { ...rest, [route.id]: effort } : rest };
+  });
   const setAutoSwitch = (on: boolean) => (route.auto
     ? void save((latest) => {
       const rest = (latest.autoSwitchOff ?? []).filter((id) => id !== route.id);
@@ -988,6 +1033,9 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 trailing={<StrategySelect label={t('modelGroups.settings.pick')} value={route.strategy}
                   strategies={MODEL_GROUP_STRATEGIES} onChange={setStrategy} />}
               />
+              {route.auto && (
+                <AutoEffortRow value={route.effort} onChange={setEffort} />
+              )}
               <SettingsRow
                 title={t('modelGroups.settings.autoSwitch.title')}
                 hint={t('modelGroups.settings.autoSwitch.hint')}

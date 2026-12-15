@@ -303,6 +303,17 @@ describe('manageAppModels customRoutes editing', () => {
     expect(await call({ action: 'updateMerged', routeId: auto.id, hidden: false, strategy: 'order' })).toMatchObject({ updated: true, route: { strategy: 'order' } });
     expect(readModelGroupsConfig().hiddenAuto ?? []).toEqual([]);
 
+    writeModelGroupsConfig({ ...readStoredModelGroupsConfig(), autoEffort: { [auto.id]: 'max' } });
+    expect(await call({ action: 'get', routeId: auto.id })).toMatchObject({ route: { id: auto.id, effort: 'max' } });
+    expect(await call({ action: 'list' })).toMatchObject({
+      mergedRoutes: expect.arrayContaining([expect.objectContaining({ id: auto.id, effort: 'max' })]),
+    });
+    expect(await call({ action: 'updateMerged', routeId: auto.id, strategy: 'expiring' })).toMatchObject({
+      updated: true,
+      route: { id: auto.id, strategy: 'expiring', effort: 'max' },
+    });
+    expect(readModelGroupsConfig().autoEffort).toEqual({ [auto.id]: 'max' });
+
     providers.push({ ...openai('openai-pool', 'Pool'), subscriptionAccountPool: 'openai' } as ProviderView);
     const mine = await call({ action: 'createMerged', name: '我的合并', sources: [{ providerId: 'openai' }] });
     expect(mine).toMatchObject({ created: true, route: { kind: 'merged', auto: false, name: '我的合并', strategy: 'expiring' } });

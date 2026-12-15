@@ -741,4 +741,37 @@ describe('model groups store', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('persists, preserves via keep, normalizes, and clears autoEffort (#17939)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-groups-effort-'));
+    paths.file = path.join(dir, 'model-groups.json');
+    try {
+      const saved = writeModelGroupsConfig(normalizeModelGroupsConfig({
+        routes: [ROUTE],
+        autoEffort: {
+          'auto:openai': 'max',
+          'auto:anthropic': 'ultra',
+          'auto:bad': 'bogus',
+          'auto:empty': '',
+          'manual:bad': 'high',
+        },
+      }));
+      expect(saved.autoEffort).toEqual({ 'auto:openai': 'max', 'auto:anthropic': 'max' });
+      expect(readModelGroupsConfig().autoEffort).toEqual({ 'auto:openai': 'max', 'auto:anthropic': 'max' });
+      expect(JSON.parse(fs.readFileSync(paths.file, 'utf8')).autoEffort).toEqual({
+        'auto:openai': 'max',
+        'auto:anthropic': 'max',
+      });
+
+      const kept = writeModelGroupsConfig({ routes: [ROUTE] }, ['autoEffort']);
+      expect(kept.autoEffort).toEqual({ 'auto:openai': 'max', 'auto:anthropic': 'max' });
+
+      const cleared = writeModelGroupsConfig({ routes: [ROUTE], autoEffort: {} });
+      expect(cleared.autoEffort).toBeUndefined();
+      expect(readModelGroupsConfig().autoEffort).toBeUndefined();
+      expect(JSON.parse(fs.readFileSync(paths.file, 'utf8')).autoEffort).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

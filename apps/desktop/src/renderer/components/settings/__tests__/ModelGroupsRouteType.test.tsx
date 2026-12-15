@@ -712,4 +712,54 @@ describe('ModelGroupsSection route type selector', () => {
 
     await waitFor(() => expect(h.config.autoReservePercent).toEqual({ 'auto:anthropic': 20 }));
   });
+
+  it('saves, displays, and clears autoEffort on an auto provider route (#17939)', async () => {
+    Element.prototype.scrollIntoView ??= () => undefined;
+    h.config = {
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: 'openai' }] },
+      ],
+    };
+    const view = render(<ModelGroupsSection />);
+
+    openSourceRoute('auto:openai');
+    const autoDetail = await screen.findByTestId('model-groups-source-route');
+    const effortSelect = within(autoDetail).getByRole('combobox', { name: 'modelGroups.settings.effort' });
+    expect(effortSelect.textContent).toContain('settings.shortcuts.none');
+
+    fireEvent.click(effortSelect);
+    const options = await screen.findAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual([
+      'settings.shortcuts.none',
+      'effortLevels.low',
+      'effortLevels.medium',
+      'effortLevels.high',
+      'effortLevels.xhigh',
+      'effortLevels.max',
+    ]);
+    fireEvent.click(options.find((option) => option.textContent === 'effortLevels.max')!);
+    await waitFor(() => expect(h.config.autoEffort).toEqual({ 'auto:openai': 'max' }));
+
+    view.unmount();
+    h.config = {
+      routes: [],
+      autoEffort: { 'auto:openai': 'max' },
+      sourceRoutes: [
+        { id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', effort: 'max', auto: true, sources: [{ providerId: 'openai' }] },
+      ],
+    };
+    render(<ModelGroupsSection />);
+    expect(document.querySelector('[data-source-route="auto:openai"]')?.textContent).toContain('effortLevels.max');
+
+    openSourceRoute('auto:openai');
+    const reopened = await screen.findByTestId('model-groups-source-route');
+    const reopenedSelect = within(reopened).getByRole('combobox', { name: 'modelGroups.settings.effort' });
+    expect(reopenedSelect.textContent).toContain('effortLevels.max');
+
+    fireEvent.click(reopenedSelect);
+    const reopenedOptions = await screen.findAllByRole('option');
+    fireEvent.click(reopenedOptions[0]!);
+    await waitFor(() => expect(normalizeModelGroupsConfig(h.config).autoEffort).toBeUndefined());
+  });
 });

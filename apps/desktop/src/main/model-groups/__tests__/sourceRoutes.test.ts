@@ -6,6 +6,7 @@ import {
   modelGroupCandidateKey,
   modelGroupsConfigForRemote,
   normalizeModelGroupsConfig,
+  resolveModelGroupCandidateEffort,
   type ModelGroupCandidate,
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
@@ -1316,4 +1317,86 @@ it('propagates autoReservePercent and manual source route reservePercent onto ex
   expect(childrenOf(out, 'auto:openai').every((child) => child.reservePercent === 15)).toBe(true);
   expect(childrenOf(out, 'sr-manual').every((child) => child.reservePercent === 20)).toBe(true);
   expect(modelGroupsConfigForRemote(out, { includeSourceRoutes: true }).sourceRoutes?.find((r) => r.id === 'auto:openai')?.reservePercent).toBe(15);
+});
+
+it('propagates autoEffort onto expanded children, remote payloads, and failover while preserving taskEffort overrides and unset defaults (#17939)', async () => {
+  const solEfforts = ['low', 'medium', 'high', 'max'] as const;
+  const legacyEfforts = ['low', 'medium', 'high', 'xhigh'] as const;
+  const withEfforts = (id: string, name: string) => ({
+    id,
+    name,
+    source: 'builtin',
+    agents: ['codex'],
+    auth: { method: 'api-key' },
+    connected: true,
+    logoKind: 'openai',
+    routing: { codex: {} },
+    models: {
+      codex: [
+        { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', group: 'gpt', sortOrder: 0, contextWindow: 200_000, efforts: [...solEfforts], defaultEffort: 'medium', supportsFastMode: true },
+        { id: 'gpt-5.4', name: 'GPT-5.4', group: 'gpt', sortOrder: 1, contextWindow: 200_000, efforts: [...legacyEfforts], defaultEffort: 'medium', supportsFastMode: true },
+      ],
+    },
+  }) as unknown as ProviderView;
+  const views = [withEfforts('openai', 'OpenAI'), withEfforts('openai-work', 'OpenAI Work')];
+
+  const configured = effective({
+    routes: [],
+    autoEffort: { 'auto:openai': 'max' },
+  }, views);
+  expect(configured.sourceRoutes?.find((r) => r.id === 'auto:openai')?.effort).toBe('max');
+  const children = childrenOf(configured, 'auto:openai');
+  expect(children).toHaveLength(2);
+  expect(children.every((child) => child.effort === 'max')).toBe(true);
+  const remote = modelGroupsConfigForRemote(configured, { includeSourceRoutes: true });
+  expect(remote.sourceRoutes?.find((r) => r.id === 'auto:openai')?.effort).toBe('max');
+  expect(remote.expandedRoutes?.every((child) => child.effort === 'max')).toBe(true);
+
+  const solChild = children.find((child) => child.parent?.model === 'gpt-6.2-sol')!;
+  const legacyChild = children.find((child) => child.parent?.model === 'gpt-5.4')!;
+  expect(resolveModelGroupCandidateEffort(solChild, solChild.candidates[0]!, solEfforts)).toBe('max');
+  expect(resolveModelGroupCandidateEffort(solChild, solChild.candidates[0]!, solEfforts, { effort: 'medium' })).toBe('max');
+  expect(resolveModelGroupCandidateEffort(legacyChild, legacyChild.candidates[0]!, legacyEfforts)).toBe('xhigh');
+  expect(resolveModelGroupCandidateEffort(solChild, solChild.candidates[0]!, solEfforts, { effort: 'high', taskEffort: true })).toBe('high');
+
+  const first = solChild.candidates[0]!;
+  const failoverOffer = (binding: { taskEffort?: true; taskEffortLevel?: string }, currentEffort?: string) =>
+    computeModelGroupSwitchOffer({
+      readBinding: () => ({ selection: { type: 'route', id: solChild.id }, pickedKey: modelGroupCandidateKey(first), ...binding }) as never,
+      readSession: async () => ({ source: 'desktop', agentKind: first.agentKind, providerId: first.providerId, model: first.model }),
+      isShared: () => false,
+      hasGoal: async () => false,
+      config: () => configured,
+      candidateFacts: async (route, context) => route.candidates.map((candidate) => ({
+        available: true,
+        modelName: 'GPT-6.2-Sol',
+        sourceName: candidate.providerId,
+        windows: null,
+        effort: resolveModelGroupCandidateEffort(route, candidate, solEfforts, context),
+      })),
+      now: () => 0,
+    }, 'session-sol', {
+      visited: new Set(),
+      accountUnavailable: true,
+      recordUnavailable: () => undefined,
+      current: { agentKind: first.agentKind, providerId: first.providerId, model: first.model, ...(currentEffort ? { effort: currentEffort } : {}) },
+    });
+
+  await expect(failoverOffer({}, 'medium')).resolves.toMatchObject({
+    providerId: 'openai-work',
+    model: 'gpt-6.2-sol',
+    effort: 'max',
+  });
+  await expect(failoverOffer({ taskEffort: true, taskEffortLevel: 'high' }, 'high')).resolves.toMatchObject({
+    providerId: 'openai-work',
+    model: 'gpt-6.2-sol',
+    effort: 'high',
+  });
+
+  const unset = effective({ routes: [] }, views);
+  expect(unset.sourceRoutes?.find((r) => r.id === 'auto:openai')?.effort).toBeUndefined();
+  const unsetSol = childrenOf(unset, 'auto:openai').find((child) => child.parent?.model === 'gpt-6.2-sol')!;
+  expect(unsetSol.effort).toBeUndefined();
+  expect(resolveModelGroupCandidateEffort(unsetSol, unsetSol.candidates[0]!, solEfforts)).toBeUndefined();
+  expect(resolveModelGroupCandidateEffort(unsetSol, unsetSol.candidates[0]!, solEfforts, { effort: 'high' })).toBe('high');
 });

@@ -19,7 +19,7 @@ import { ownerScopedPath } from '../ownerContext.js';
 
 const log = desktopMakerLogger.child('model-groups-store');
 
-const STORED_KEYS = ['routes', 'sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoReservePercent', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+const STORED_KEYS = ['routes', 'sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoEffort', 'autoSwitchOff', 'autoReservePercent', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
 
 function storedOverrides(next: ModelGroupsConfig): Partial<ModelGroupsConfig> {
   return {
@@ -28,6 +28,7 @@ function storedOverrides(next: ModelGroupsConfig): Partial<ModelGroupsConfig> {
     ...(next.hiddenAuto?.length ? { hiddenAuto: next.hiddenAuto } : {}),
     ...(next.autoName && Object.keys(next.autoName).length > 0 ? { autoName: next.autoName } : {}),
     ...(next.autoStrategy && Object.keys(next.autoStrategy).length > 0 ? { autoStrategy: next.autoStrategy } : {}),
+    ...(next.autoEffort && Object.keys(next.autoEffort).length > 0 ? { autoEffort: next.autoEffort } : {}),
     ...(next.autoSwitchOff?.length ? { autoSwitchOff: next.autoSwitchOff } : {}),
     ...(next.autoReservePercent && Object.keys(next.autoReservePercent).length > 0 ? { autoReservePercent: next.autoReservePercent } : {}),
     ...(next.autoSources && Object.keys(next.autoSources).length > 0 ? { autoSources: next.autoSources } : {}),
@@ -89,7 +90,7 @@ export function hasModelGroup(groupId: string): boolean {
   return findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: groupId }) !== null;
 }
 
-export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoReservePercent', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoEffort', 'autoSwitchOff', 'autoReservePercent', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
 export type ModelGroupsKeptField = typeof MODEL_GROUPS_KEPT_FIELDS[number];
 
 function applySourceRowEdit(
@@ -190,6 +191,7 @@ function modelGroupsPatch(
     hiddenAuto: pick('hiddenAuto') ?? [],
     autoName: pick('autoName') ?? {},
     autoStrategy: pick('autoStrategy') ?? {},
+    autoEffort: pick('autoEffort') ?? {},
     autoSwitchOff: pick('autoSwitchOff') ?? [],
     autoReservePercent: pick('autoReservePercent') ?? {},
     autoSources: pick('autoSources') ?? {},
