@@ -85,6 +85,7 @@ import {
   formatProviderAccountLabel,
   isGeneratedSubscriptionProviderName,
   pluginEngineContainerName,
+  remoteProviderSourceDisplay,
   sameSubscriptionBrand,
   subscriptionAccountDisplayName,
   subscriptionProviderContainerName,
@@ -526,34 +527,13 @@ export function useSourceOptions(
             provider,
           };
         }
-        const remoteMultiOrUnknownPool = (provider.subscriptionAccountKeys?.length ?? 0) >= 2
-          || (Boolean(provider.subscriptionAccountPool) && provider.subscriptionAccountKeys?.length !== 1);
-        const remoteIdentity = !remoteMultiOrUnknownPool
-          ? (provider.openAiAccount?.identity?.trim() || provider.subscriptionAccount?.identity?.trim())
-          : undefined;
-        const containerName = subscriptionProviderContainerName(provider, [remoteIdentity]);
-        const usesGeneratedName = provider.customName !== true
-          && (provider.source === 'builtin' || isGeneratedSubscriptionProviderName(provider.name, [remoteIdentity]));
-        const remoteBaseName = remoteMultiOrUnknownPool ? containerName : provider.name;
-        const remoteDisplay = remoteIdentity && usesGeneratedName
-          ? {
-              label: `${formatProviderAccountLabel(provider, remoteIdentity)} · ${device.name}`,
-              displayTitle: remoteIdentity,
-              displayContainer: containerName !== remoteIdentity ? containerName : undefined,
-              displayDetail: device.name,
-            }
-          : {
-              label: `${remoteBaseName} · ${device.name}`,
-              displayTitle: remoteBaseName,
-              displayDetail: device.name,
-            };
         return {
           usable: usableProvider(provider),
           key: optionKey({ providerId: provider.id, agentDeviceId: device.deviceId }),
           providerId: provider.id, agentDeviceId: device.deviceId,
           retained: catalogs.get(device.deviceId)?.retained,
           visibility: catalogs.get(device.deviceId)?.modelVisibilityOverrides,
-          ...remoteDisplay,
+          ...remoteProviderSourceDisplay(provider, device.name),
           provider,
           remotePool: remotePools.get(remoteAccountPoolKey({ deviceId: device.deviceId, providerId: provider.id })),
         };
@@ -798,7 +778,7 @@ export function SourceRouteDetail(props: SourceRouteDetailProps) {
 function SourceRouteDetailWithTasks(props: SourceRouteDetailProps & { taskRouteIndex: ProviderTaskRouteIndex }) {
   const { options, taskRouteIndex } = props;
   const index = useMemo(() => ({
-    ...taskRouteIndex, sourceLabels: new Map(options.map(option => [option.key, option.label])),
+    ...taskRouteIndex, sourceLabels: new Map([...taskRouteIndex.sourceLabels ?? [], ...options.map(option => [option.key, option.label] as const)]),
   }), [options, taskRouteIndex]);
   const { usages, total } = useRouteProviderTasks(props.route, index);
   return <SourceRouteDetailBody {...props} tasksBySource={usages} routeTasks={total} />;

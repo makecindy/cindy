@@ -134,13 +134,15 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
     ? t(`${key}.otherComputers`, { count: details.otherComputers }) : null;
   const renderTask = (task: ModelGroupAlignmentTaskView, phase: 'proposed' | 'pending' | 'unchanged') => {
     const destination = task.destination;
+    const destinationDevice = destination?.agentDeviceId ?? null;
+    const destinationCatalog = destinationDevice ? index.remote.get(destinationDevice)?.providers ?? [] : index.local;
     const { modelName, engine } = describeProviderTaskTarget(index, index.local, null, { ...task, providerId: task.providerId ?? null });
     const statusText = task.stayReason ? t(`${key}.stay.${task.stayReason}`)
       : phase === 'pending' ? t(`${key}.waiting`)
         : task.reasons?.length ? task.reasons.map(reason => t(`${key}.reason.${reason}`)).join(' · ') : undefined;
     return <ProviderTaskListRow key={task.sessionId} fallback={task} statusText={statusText} planned={phase === 'proposed'} onClose={close}
       row={{ status: task.running ? 'running' : 'idle', activityAt: new Date(task.activeAt).toISOString(), agentKind: task.agentKind, modelName, pluginEngine: engine,
-        ...(destination ? { nextTurn: { kind: 'pendingSwitch', modelName: describeProviderTaskTarget(index, index.local, null, { ...destination, agentKind: task.agentKind, providerId: destination.providerId ?? null }).modelName,
+        ...(destination ? { nextTurn: { kind: 'pendingSwitch', modelName: describeProviderTaskTarget(index, destinationCatalog, destinationDevice, { ...destination, agentKind: task.agentKind, providerId: destination.providerId ?? null }).modelName,
           source: sourceLabels.get(destination.source) ?? destination.providerId ?? t(`${key}.sourceUnknown`) } } : {}) }} />;
   };
 

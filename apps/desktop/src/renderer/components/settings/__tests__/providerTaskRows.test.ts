@@ -67,6 +67,30 @@ describe('provider tasks in use', () => {
     });
   });
 
+  it.each([
+    ['office', 'OpenAI · Office Mac', 'Model on Office Mac'],
+    ['share:alex', 'Shared by Alex', 'Model on Alex’s source'],
+  ])('shows the recorded alignment model and named source on %s even when the local model and provider IDs match', (agentDeviceId, source, modelName) => {
+    const providerId = 'openai';
+    const model = 'gpt-5.5';
+    const index = {
+      ...localProviderTaskIndex(providers, providerTaskKey(null, providerId), 'self'),
+      remote: new Map([[agentDeviceId, { providers: [provider(providerId, { models: {
+        codex: [{ id: model, name: modelName, mode: 'chat', contextWindow: 128000, efforts: [], defaultEffort: null }],
+      } })] }]]),
+      sourceLabels: new Map([[modelGroupSourceKey({ providerId, agentDeviceId }), source]]),
+    };
+    const session = task('alignment', { modelGroupBinding: {
+      selection: { type: 'route', id: 'route' }, routeName: 'Route', autoSwitch: true,
+      alignmentTarget: { agentKind: 'codex', providerId, model, agentDeviceId },
+    } });
+    expect(attributeProviderTask(session, index)?.key).toBe(providerTaskKey(null, providerId));
+    expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, null))
+      .toEqual({ kind: 'pendingSwitch', modelName, source });
+    expect(resolveProviderTaskNextTurn(session, { ...index, remote: new Map() }, { routes: [] }, null))
+      .toEqual({ kind: 'pendingSwitch', modelName: model, source });
+  });
+
   it.each(['codex', 'pi'] as const)('uses the same host-backed ACP model name for manual intent and settled rows via the %s catalogue', (agent) => {
     const model = 'custom-model-8c2a';
     const modelName = 'Custom model display name';

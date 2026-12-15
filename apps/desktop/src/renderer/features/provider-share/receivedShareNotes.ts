@@ -86,8 +86,11 @@ function getSnapshot() {
   return snapshot && isDataOwnerGenerationCurrent(snapshot.owner) ? snapshot.notes : empty;
 }
 
-export function useReceivedShareNotes() {
-  return useSyncExternalStore(subscribe, getSnapshot, () => empty);
+const unusedSubscription = () => () => {};
+const emptySnapshot = () => empty;
+
+export function useReceivedShareNotes(active = true) {
+  return useSyncExternalStore(active ? subscribe : unusedSubscription, active ? getSnapshot : emptySnapshot, emptySnapshot);
 }
 
 export function useReceivedShareNoteOwner() {

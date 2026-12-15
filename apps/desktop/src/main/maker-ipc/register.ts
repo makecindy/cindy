@@ -8973,7 +8973,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     sessionId: string,
     target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null },
   ) => {
-    if (getDeviceLinkInvokeContext()?.sharedTask) return undefined;
+    const deviceLink = getDeviceLinkInvokeContext();
+    if (deviceLink?.sharedTask) return undefined;
     const saved = parseSessionModelChoice(target.pendingModelChoice ?? null)?.choice;
     const empty = { modelGroupBinding: null, modelGroupCurrentBinding: null };
     if (saved?.kind === 'applied' && !saved.binding) return empty;
@@ -8990,6 +8991,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         current: target,
         readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
+        includeRemoteAlignmentTarget: !deviceLink,
       });
     } catch {
       return empty;

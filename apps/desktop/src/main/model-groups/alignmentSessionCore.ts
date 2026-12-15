@@ -111,7 +111,10 @@ function alignmentDetails(
     const binding = selected.get(sessionId)!;
     const resolved = modelGroupRouteFor(config, binding.selection, now);
     const candidate = resolved.outcome === 'found' ? resolved.route.candidates.find(item => modelGroupCandidateKey(item) === key) : undefined;
-    if (candidate) return { source: source ?? route.sourceKey(candidate), model: candidate.model, providerId: candidate.providerId };
+    if (candidate) return {
+      source: source ?? route.sourceKey(candidate), model: candidate.model, providerId: candidate.providerId,
+      ...(candidate.agentDeviceId ? { agentDeviceId: candidate.agentDeviceId } : {}),
+    };
     const [, providerId, model] = key.split('\u0000');
     return { source: source ?? '', model: model ?? '', providerId };
   };

@@ -122,9 +122,30 @@ export default {
       assert.equal(await planned.filter({ hasText: 'GPT-6.2-Sol' }).count(), count);
       assert.equal(await dialog.getByText(/目标 2|目标 6/).count(), 0);
       if (ui.case === 'alignment-running') {
-        assert.equal(await planned.filter({ hasText: '演示电脑' }).count(), 1);
-        assert.equal(await planned.filter({ hasText: 'Alex' }).count(), 2);
+        const targets = await planned.allTextContents();
+        assert.equal(targets.filter(text => text.includes('演示电脑')).length, 1);
+        assert.equal(targets.filter(text => text.includes('Alex')).length, 2);
         await ui.capture('remote-and-shared-destinations');
+        await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();
+        await dialog.waitFor({ state: 'hidden' });
+        await page.locator('[data-route-tasks-total] button').click();
+        await dialog.getByText('核对订单摘要', { exact: true }).waitFor();
+        const next = dialog.locator('[data-provider-task-next-turn]');
+        if (ui.role === 'before') assert.equal(await next.count(), 0);
+        else {
+          assert.equal(await next.count(), count);
+          const withoutLabel = async (texts, key) => {
+            const [prefix, suffix] = (await ui.t(key, { target: '__target__' })).split('__target__');
+            return texts.map(text => {
+              assert.ok(text.startsWith(prefix) && text.endsWith(suffix), text);
+              return text.slice(prefix.length, text.length - suffix.length).trim();
+            }).sort();
+          };
+          const expected = await withoutLabel(targets, 'modelGroups.alignment.plannedTarget');
+          const actual = await withoutLabel(await next.allTextContents(), 'settings.providers.tasksInUse.nextTurnTarget');
+          assert.deepEqual(actual, expected);
+        }
+        await ui.capture('ordinary-task-list');
         return;
       }
       if (ui.case === 'alignment-pending') {

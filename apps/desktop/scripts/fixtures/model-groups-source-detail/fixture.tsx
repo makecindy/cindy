@@ -41,6 +41,11 @@ const localProviders = [
 ];
 
 const alignmentDevice = { deviceId: 'alignment-fixture-device', name: '演示电脑' };
+const alignmentTasks = [
+  { title: '整理发布记录', agentDeviceId: alignmentDevice.deviceId },
+  { title: '核对订单摘要', agentDeviceId: 'share:alex' },
+  { title: '补全测试说明', agentDeviceId: 'share:alex' },
+];
 const shareProviders = [
   provider('openai', 'OpenAI', GPT, { remoteInvocationEnabled: true }),
 ];
@@ -101,6 +106,21 @@ const fixtureSessions = [
     parentId: 'auto:openai', parentName: 'OpenAI', isSourceRoute: true, autoSwitch: true,
   } } : {}),
 }) as Session);
+
+const alignmentTaskRows = (applied: boolean): Session[] => alignmentTasks.map(({ title, agentDeviceId }, index) => {
+  const local = fixtureSessions[0]!;
+  return {
+    ...local, id: `fixture-align-${index}`, title, providerId: 'openai',
+    modelGroupBinding: {
+      ...local.modelGroupBinding!, currentAccountId: 'default',
+      ...(applied ? { alignmentTarget: { agentKind: 'codex', providerId: 'openai', model: local.model, agentDeviceId } } : {}),
+    },
+  };
+});
+
+const alignmentIndex: ProviderTaskRouteIndex = {
+  ...taskRouteIndex, remote: new Map([...taskRouteIndex.remote, [alignmentDevice.deviceId, catalog(shareProviders)]]),
+};
 
 const modelFilterSessions: Session[] = [
   ...fixtureSessions,
@@ -323,7 +343,7 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignme
           config={config}
           options={options}
           localProvidersLoaded={localProvidersLoaded}
-          taskRouteIndex={coverage ? coverageIndex : showTasks ? taskRouteIndex : undefined}
+          taskRouteIndex={coverage ? coverageIndex : alignmentDevices ? alignmentIndex : showTasks ? taskRouteIndex : undefined}
           save={async (change) => {
             if (creditsDemo && creditsPersistence) {
               const current = { ...config, sourceRoutes: [visibleRoute], autoSources: persisted?.autoSources };
@@ -460,7 +480,8 @@ void mountPage({
       const proposed: ModelGroupAlignmentTaskView[] = blocked || balanced ? [] : ['整理发布记录', '核对订单摘要', '补全测试说明', '汇总评审反馈', '核对迁移进度'].slice(0, retiring ? 2 : 3 + extra).map((title, i) => ({
         ...view(title, i),
         running: alignmentDevices && i === 2,
-        destination: { source: alignmentDevices && i !== 0 ? shared : second, providerId: 'openai', model },
+        destination: { source: alignmentDevices && i !== 0 ? shared : second, providerId: 'openai', model,
+          ...(alignmentDevices ? { agentDeviceId: alignmentTasks[i]!.agentDeviceId } : {}) },
         reasons: i === 0 ? ['cache-expired', 'shorter'] : i === 1 ? ['cache-expired'] : ['shorter'],
       }));
       const unchanged: ModelGroupAlignmentTaskView[] = [
@@ -504,8 +525,8 @@ void mountPage({
         } };
     };
     return {
-      ...(coverage || ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter' || disabledShare
-        ? { localDb: { sessions: { list: async () => coverage ? coverageSessions
+      ...(coverage || alignmentDevices || ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter' || disabledShare
+        ? { localDb: { sessions: { list: async () => coverage ? coverageSessions : alignmentDevices ? alignmentTaskRows(applied)
           : ctx.data.mode === 'source-task-model-filter' ? modelFilterSessions : disabledShare ? settledRows() : fixtureSessions } } }
         : {}),
       subscriptionAccounts: {
@@ -515,7 +536,13 @@ void mountPage({
       modelGroups: {
         ...(ctx.data.mode === 'alignment' ? {
           alignmentPlan,
-          alignmentApply: async () => { applied = true; return { planId: 'fixture-plan', pending: 3 }; },
+          alignmentApply: async () => {
+            applied = true;
+            if (alignmentDevices) {
+              for (const row of alignmentTaskRows(true)) sessionsStore.patchLocal(row.id, { modelGroupBinding: row.modelGroupBinding });
+            }
+            return { planId: 'fixture-plan', pending: 3 };
+          },
           alignmentUndo: async () => { applied = false; return { undone: 3 }; },
         } : {}),
         ...(disabledShare ? { get: async () => buildInitialConfig(false, false, false, false, true) } : {}),

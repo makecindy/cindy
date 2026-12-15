@@ -177,9 +177,20 @@ describe('persisted alignment', () => {
     expect(plan.sources.map(source => [source.actual, source.projected])).toEqual([[6, 3], [2, 3], [1, 3]]);
     expect(plan.moves.map(move => move.sessionId).slice(0, 2)).toEqual(['idle', 'idle-two']);
     expect(plan.details.proposed.at(-1)?.running).toBe(true);
+    expect(plan.details.proposed.map(task => task.destination?.agentDeviceId))
+      .toEqual(expect.arrayContaining(['same-account-mac', 'share:fixture']));
     expect(new Set(plan.moves.map(move => move.targetKey))).toEqual(new Set([modelGroupCandidateKey(remote), modelGroupCandidateKey(share)]));
     await expect(runtime.apply(selection.id, plan.planId)).resolves.toMatchObject({ pending: 3 });
     expect(readModelGroupSessionBinding('foreign')?.alignment).toBeUndefined();
+    for (const move of plan.moves) {
+      const projected = {
+        binding: readModelGroupSessionBinding(move.sessionId), config: mixedConfig,
+        current: { ...local, agentDeviceId: null }, readTaskAccount: () => undefined,
+      };
+      expect(projectModelGroupSessionBinding(projected)?.alignmentTarget).toBeUndefined();
+      expect(projectModelGroupSessionBinding({ ...projected, includeRemoteAlignmentTarget: true })?.alignmentTarget)
+        .toMatchObject({ agentDeviceId: move.targetKey === modelGroupCandidateKey(remote) ? remote.agentDeviceId : share.agentDeviceId });
+    }
     const performCrossSwitch = vi.fn<RunModelGroupBeforeSendPorts['performCrossSwitch']>(async () => ({ switched: true }));
     const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>();
     for (const move of plan.moves) {

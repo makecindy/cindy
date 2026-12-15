@@ -84,6 +84,7 @@ export interface ProviderTaskRouteIndex {
   shares: readonly { shareId: string; providerId: string; providerLabel?: string }[];
   engines: readonly { deviceId: string | null; engine: Pick<PluginEngineView, 'providerId' | 'models'> & PluginEngineIdentity }[];
   sourceLabels?: ReadonlyMap<string, string>;
+  deviceNames?: ReadonlyMap<string, string>;
   engineIdentities?: ProviderTaskRouteIndex['engines'];
   visible: ReadonlySet<string>;
   foldedInto: ReadonlyMap<string, ListedSourceRef>;
@@ -262,6 +263,7 @@ function taskRouteChanges(
   index: ProviderTaskRouteIndex,
   current: TaskRouteTarget,
   target: TaskRouteTarget,
+  recordedAlignment: boolean,
 ): ProviderTaskNextTurn | undefined {
   if (!target.model.trim()) return undefined;
   const { catalog, share, providerId, modelKey } = taskRouteProvider(index, target);
@@ -278,8 +280,11 @@ function taskRouteChanges(
     providerId, agentDeviceId: target.deviceId ?? undefined, accountId: target.accountId,
   }) : undefined;
   const labeledSource = sourceKey && (target.accountId || target.deviceId) ? index.sourceLabels?.get(sourceKey) : undefined;
+  const knownLocation = target.deviceId ? index.deviceNames?.get(target.deviceId) : undefined;
+  const recordedSource = recordedAlignment && target.deviceId && providerId
+    ? [engine?.name ?? provider?.name ?? providerId, knownLocation].filter(Boolean).join(' · ') : undefined;
   const source = sourceChanged
-    ? labeledSource ?? (target.accountId ? undefined : share?.providerLabel ?? engine?.name ?? provider)
+    ? labeledSource ?? recordedSource ?? (target.accountId ? undefined : share?.providerLabel ?? engine?.name ?? provider)
     : undefined;
   if (sourceChanged && !source) return undefined;
   return {
@@ -332,7 +337,7 @@ export function resolveProviderTaskNextTurn(
       deviceId: intent.agentDeviceId === undefined ? currentDeviceId : providerTaskDeviceId(intent.agentDeviceId, index) }
     : pendingProfile ? { ...pendingProfile,
       deviceId: pendingProfile.agentDeviceId === undefined ? currentDeviceId : providerTaskDeviceId(pendingProfile.agentDeviceId, index) }
-    : alignmentTarget ? { ...alignmentTarget, deviceId: null } : null;
+    : alignmentTarget ? { ...alignmentTarget, deviceId: providerTaskDeviceId(alignmentTarget.agentDeviceId, index) } : null;
   const target = pending && { ...pending, accountId: binding?.pendingAccountId ?? pending.accountId };
   if (binding?.pendingSwitch) {
     const routing = taskRouteSelectionChange(currentTaskRouteSelection(session), binding.selection, index);
@@ -343,7 +348,7 @@ export function resolveProviderTaskNextTurn(
       return modelName ? { kind: 'pendingRoute', modelName, routing } : undefined;
     }
   }
-  return target ? taskRouteChanges(index, currentTarget, target) : undefined;
+  return target ? taskRouteChanges(index, currentTarget, target, !!alignmentTarget) : undefined;
 }
 
 export function rankProviderTasks(
