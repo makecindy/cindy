@@ -1123,6 +1123,7 @@ import {
   registerMakerIpc as registerMakerCoreIpc,
   registerComputerUseIpc,
   restoreOrcaRemoteWorkersForCurrentOwner,
+  retryOrcaRemoteWorkerReleases,
   stopOrcaRemoteWorkersForOwnerBoundary,
   isSessionTurnPendingCompletion,
   isSessionInTurn,
@@ -11294,21 +11295,25 @@ async function initializeReadyDesktop(): Promise<void> {
     recoverReceivedShares();
     notifyNetworkRecoveryConnectivityChange('system-resume');
     notifyGoalConnectivityRecovered();
+    retryOrcaRemoteWorkerReleases();
   });
   const stopConnectivitySignals = onDeviceLinkConnectivitySignal((signal) => {
     if (signal.kind === 'network-changed') {
       recoverReceivedShares();
       notifyNetworkRecoveryConnectivityChange('network-change');
       notifyGoalConnectivityRecovered();
+      retryOrcaRemoteWorkerReleases();
       observeSendDiagnostic(() => sendDiagnosticPowerContext.noteConnectivity(signal.kind));
     } else if (signal.kind === 'relay-online') {
       recoverReceivedShares();
       notifyNetworkRecoveryConnectivityChange('device-link-connected');
       notifyGoalConnectivityRecovered();
+      retryOrcaRemoteWorkerReleases();
       observeSendDiagnostic(() => sendDiagnosticPowerContext.noteConnectivity(signal.kind));
     } else if (signal.kind === 'peer-online') {
       notifyNetworkRecoveryRemoteDeviceOnline(signal.deviceId);
       notifyGoalConnectivityRecovered();
+      retryOrcaRemoteWorkerReleases(signal.deviceId);
     }
   });
   onQuit('network-recovery-connectivity-signals', stopConnectivitySignals, 'sync');

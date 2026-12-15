@@ -5108,6 +5108,17 @@ export function stopOrcaRemoteWorkersForOwnerBoundary(): void {
   orcaRemoteWorkersForHost?.stop();
 }
 
+export function retryOrcaRemoteWorkerReleases(deviceId?: string): void {
+  const remote = orcaRemoteWorkersForHost;
+  if (!remote || !tryGetDbClient() || isAppSessionBoundaryPending()) return;
+  void remote.retryPendingReleases(deviceId).catch((err) =>
+    log.warn('orca remote workers: release retry failed', {
+      ...(deviceId ? { deviceId } : {}),
+      err: err instanceof Error ? err.message : String(err),
+    }),
+  );
+}
+
 export function captureRemoteWorkerReportSettlement(
   sessionId: string, reportedInputClientIds: readonly string[],
 ): () => Promise<void> {
