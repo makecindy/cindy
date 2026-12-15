@@ -1,12 +1,12 @@
 import {
   inspectProjectFolder,
   prepareNewProject,
-  projectCreationRoot,
+  projectCreationRootDetails,
   reserveNewProject,
 } from './projectCreation.js';
 import {
   captureAuthorizedImportDirectories,
-  getProjectImportRetryIconDraft,
+  getProjectImportRetryDetails,
   startAsyncProjectImport,
   verifyProjectImportRetryAuthorization,
 } from './projectImportCore.js';
@@ -71,7 +71,7 @@ export async function readProjectInfo(previewName?: unknown): Promise<HostProjec
   if (!ownerStamp.dataOwnerId || isAppSessionBoundaryPending())
     throwIpcError('PRECONDITION_FAILED', 'No active account');
   const aliases = await core.listProjectAliases();
-  const creationRoot = await projectCreationRoot();
+  const { path: creationRoot, source: creationRootSource } = await projectCreationRootDetails();
   const folderAvailability = previewName === undefined ? undefined : await inspectProjectFolder(previewName, creationRoot);
   const current = getActiveDataOwnerPushStamp();
   if (
@@ -91,6 +91,7 @@ export async function readProjectInfo(previewName?: unknown): Promise<HostProjec
     settingsSupported: true,
     settingsVersion: HOST_PROJECT_SETTINGS_VERSION,
     creationRoot,
+    creationRootSource,
     ...(folderAvailability && { folderAvailability }),
     directories: readProjectDirectories(),
     ...(mutedProjects.length > 0 ? { mutedProjects } : {}),
@@ -223,6 +224,14 @@ async function writeProjectInfoCore(
     (typeof body.repositoryUrl !== 'string' || body.repositoryUrl.length > 4096 || !body.create)
   )
     throwIpcError('INVALID_PARAMS', 'Invalid repository URL');
+  const selectedParent = body.importParent;
+  if (selectedParent !== undefined && (typeof selectedParent !== 'string' || !selectedParent ||
+      selectedParent.length > 4096 || !automaticCreation || !body.repositoryUrl || projectKey !== 'local:'))
+    throwIpcError('INVALID_PARAMS', 'Invalid repository parent directory');
+  const previewPath = body.previewPath;
+  if (previewPath !== undefined && (typeof previewPath !== 'string' || !previewPath ||
+      previewPath.length > 4096 || !body.repositoryUrl || projectKey !== 'local:'))
+    throwIpcError('INVALID_PARAMS', 'Invalid repository preview');
   if (body.asyncImport !== undefined && typeof body.asyncImport !== 'boolean')
     throwIpcError('INVALID_PARAMS', 'Invalid async import mode');
   if (body.shallow !== undefined && typeof body.shallow !== 'boolean')
@@ -257,12 +266,6 @@ async function writeProjectInfoCore(
     requireCanonicalProjectDirectory(lexical.workingDir, physical.workingDir);
   }
   if (automaticCreation) {
-    const requestedSelection: ProjectDirectory[] = [
-      ...(projectKey !== 'local:'
-        ? [{ path: projectKey.slice(6), access: 'write' as const }]
-        : []),
-      ...(directories ?? []),
-    ];
     const replaceImportId =
       body.asyncImport === true &&
       typeof body.replaceImportId === 'string' &&
@@ -273,6 +276,19 @@ async function writeProjectInfoCore(
       typeof body.repositoryUrl === 'string'
         ? parseProjectRepository(body.repositoryUrl)
         : null;
+    const retry = replaceImportId && parsedRepository
+      ? getProjectImportRetryDetails({ importId: replaceImportId, owner, repositoryUrl: parsedRepository.url })
+      : null;
+    if (replaceImportId && authorization?.kind === 'renderer' && !retry)
+      throwIpcError('PRECONDITION_FAILED', 'The failed import is no longer available');
+    const importParent = selectedParent ?? (projectKey === 'local:' ? retry?.importParent : undefined);
+    const requestedSelection: ProjectDirectory[] = [
+      ...(importParent ? [{ path: importParent, access: 'write' as const }] : []),
+      ...(projectKey !== 'local:'
+        ? [{ path: projectKey.slice(6), access: 'write' as const }]
+        : []),
+      ...(directories ?? []),
+    ];
     let usedRetryAuthorization = false;
     const checkSelection = async (checkOnly: boolean) => {
       if (
@@ -285,6 +301,7 @@ async function writeProjectInfoCore(
           importId: replaceImportId,
           owner,
           repositoryUrl: parsedRepository.url,
+          importParent,
           requested: requestedSelection,
           projectPaths: [
             ...(projectKey === 'local:' ? [] : [projectKey.slice(6)]),
@@ -321,6 +338,8 @@ async function writeProjectInfoCore(
       const reserved = await reserveNewProject(
         {
           directory: projectKey.slice(6),
+          importParent,
+          previewPath,
           confirmImport,
           directories,
           name: changes.name as string | undefined,
@@ -343,6 +362,8 @@ async function writeProjectInfoCore(
       }
       const {
         repositoryUrl: _url,
+        importParent: _parent,
+        previewPath: _preview,
         asyncImport: _asyncImport,
         shallow: _shallow,
         replaceImportId: _replaceImportId,
@@ -360,12 +381,8 @@ async function writeProjectInfoCore(
       const uploadedIconDraft =
         'icon' in changes && isProjectImageDraft(changes.icon)
           ? changes.icon
-          : !('icon' in changes) && replaceImportId && reserved.repository
-            ? getProjectImportRetryIconDraft({
-                importId: replaceImportId,
-                owner,
-                repositoryUrl: reserved.repository.url,
-              })
+          : !('icon' in changes)
+            ? retry?.pendingIconDraft ?? null
             : null;
       const finalizeRest =
         uploadedIconDraft && !('icon' in changes) && body.field === 'profile'
@@ -391,6 +408,7 @@ async function writeProjectInfoCore(
               : null,
           pendingIconDraft: uploadedIconDraft,
           explicitDirectory,
+          importParent,
           directories,
           authorizedDirectories,
           notificationsMuted:
@@ -426,6 +444,8 @@ async function writeProjectInfoCore(
     const prepared = await prepareNewProject(
       {
         directory: projectKey.slice(6),
+        importParent,
+        previewPath,
         confirmImport,
         directories,
         name: changes.name as string | undefined,
@@ -444,6 +464,8 @@ async function writeProjectInfoCore(
     }
     const {
       repositoryUrl: _url,
+      importParent: _parent,
+      previewPath: _preview,
       asyncImport: _asyncImport,
       shallow: _shallow,
       replaceImportId: _replaceImportId,

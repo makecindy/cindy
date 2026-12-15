@@ -21,7 +21,8 @@ import type { ProviderAndPreferenceSources } from '../m7/providerAndPreferenceSo
 import { createDeviceSetupSummary, createNodeHookGenerator, createNodeLibraryOverview,
   createNodeRewindCommit, bindProviderAndPreferenceSources } from './nodeAdaptersRuntime.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { createHostConfirmations } from '../../host-confirmations.js';
+import { createPublicKey, type KeyObject } from 'node:crypto';
+import type { HostWindowEndorsement, createHostConfirmations } from '../../host-confirmations.js';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { createAccountRuntime, type AccountRuntimePorts } from './accountRuntime.js';
@@ -35,6 +36,9 @@ import { createWallpaperRuntime, type WallpaperRuntimePorts } from './wallpaperR
 import { createModelExecutionRuntime, type ExecutionOwnerPorts } from './modelExecutionRuntime.js';
 import { createBotCommitRuntime } from './botCommitRuntime.js';
 import { createSessionWriteRuntime, type SessionWriteRuntimePorts } from './sessionWriteRuntime.js';
+import { getActiveAppSession, onAppSessionCommitted } from '../../../../desktop/src/main/appSessionState.js';
+import { createDeletionReplyOwner } from '../../ipc/document-lifetime.js';
+import { createAccountDeletionCommit } from './accountDeletionCommit.js';
 import { realpathSync } from 'node:fs';
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
@@ -47,7 +51,37 @@ import type { createHostModelAccess } from '../model-access.js';
 import { bindGitReviewWriteSource, type GitReviewSourceWrite } from '../m10/gitReviewWriteSource.js';
 import type { MediaDocument, createMediaDraftProtector } from './mediaDraftProtector.js';
 
-type Request = HostIpcHandlerContext;
+type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
+
+export async function receiveHostWindowKey(instanceId: string, parent: NodeJS.Process = process): Promise<KeyObject | undefined> {
+  if (parent.env.CINDY_HOST_WINDOW_IPC !== '1') return;
+  delete parent.env.CINDY_HOST_WINDOW_IPC;
+  if (!parent.connected || !parent.send) return;
+  return new Promise(resolve => {
+    const timeout = setTimeout(finish, 15_000);
+    function finish(key?: KeyObject) {
+      clearTimeout(timeout);
+      parent.off('disconnect', disconnected);
+      parent.off('message', receive);
+      resolve(key);
+    }
+    function disconnected() { finish(); }
+    function receive(packet: unknown) {
+      if (!packet || typeof packet !== 'object' || !('type' in packet) || packet.type !== 'cindy-window-key-v1') return;
+      if (!('instanceId' in packet) || packet.instanceId !== instanceId || !('spki' in packet) ||
+          typeof packet.spki !== 'string' || !/^[a-zA-Z0-9_-]{59}$/.test(packet.spki)) return finish();
+      try {
+        const key = createPublicKey({ key: Buffer.from(packet.spki, 'base64url'), type: 'spki', format: 'der' });
+        if (key.asymmetricKeyType !== 'ed25519' ||
+            key.export({ type: 'spki', format: 'der' }).toString('base64url') !== packet.spki) return finish();
+        finish(key);
+      } catch { finish(); }
+    }
+    parent.once('disconnect', disconnected);
+    parent.on('message', receive);
+    parent.send!({ type: 'cindy-window-ready-v1', instanceId }, (error: Error | null) => { if (error) finish(); });
+  });
+}
 type Check = () => void;
 type Lease = AdmissionLease & NonNullable<ReturnType<DeviceOpsPorts['admission']>>;
 type Rotate = ReturnType<typeof createHostModelAccess>['rotateForOwner'];
@@ -85,12 +119,40 @@ function retired(): never {
   throw new Error('[PRECONDITION_FAILED] Original Host runtime unavailable');
 }
 
+type DeletionPorts = Parameters<typeof createDeletionReplyOwner>[0];
+export interface DeletionRetirement {
+  store: DeletionPorts['store'];
+  busy(): boolean;
+  handoff(): Promise<void>;
+  suspend(account: Parameters<DeletionPorts['suspend']>[0]): ReturnType<DeletionPorts['suspend']> & {
+    committed(): void;
+    finished(): void;
+  };
+}
 type AccountInputs = Omit<AccountRuntimePorts, 'profileDir' | 'nativeInstance' | 'registeredDocument' |
-  'signedOutDocument' | 'admission' | 'profileHoldGeneration' | 'assertWritable'>;
+  'signedOutDocument' | 'admission' | 'profileHoldGeneration' | 'assertWritable'> & { deletion?: DeletionRetirement };
 interface WindowBinding {
   role: 'main' | 'secondary';
-  progress?: WallpaperRuntimePorts['progress'];
+  progress?(document: string, event: Parameters<WallpaperRuntimePorts['progress']>[1], downloadId: string): void;
   openProviderAction?(check: Check, ...args: Parameters<OfficialBindingManager['openProviderAction']>): Promise<boolean>;
+}
+export function createWave4WindowRegistrar<T extends WindowBinding = WindowBinding>(
+  registerWave4Window: (registration: DocumentRegistration, binding: T) => void,
+  capabilities?: (registration: DocumentRegistration) => Omit<T, 'role' | 'progress'>,
+) {
+  return (registration: DocumentRegistration, endorsement: HostWindowEndorsement) => {
+    const { windowRole, sendWallpaperProgress } = endorsement;
+    if (windowRole !== 'main' && windowRole !== 'secondary') retired();
+    const binding = {
+      ...capabilities?.(registration),
+      role: windowRole,
+      progress: sendWallpaperProgress && ((document: string, progress: Parameters<WallpaperRuntimePorts['progress']>[1], downloadId: string) => {
+        if (registration.signal.aborted || registration.document !== document ||
+            !sendWallpaperProgress({ downloadId, progress })) retired();
+      }),
+    } as T;
+    return registerWave4Window(registration, Object.freeze(binding));
+  };
 }
 type Requests = WeakMap<Request, Wave4Scope>;
 type Market = Parameters<typeof createHostMarketServiceOwner>[0];
@@ -247,6 +309,68 @@ function accountOwner(input: AccountInputs, ports: OwnerPorts, requests: Request
       deliver();
     }),
   });
+  const retirement = input.deletion;
+  const deletion = retirement && createDeletionReplyOwner({
+    ...input, nativeInstance: ports.instanceId, profileDir: ports.profileDir, admission: ports.admission,
+    profileHoldGeneration: ports.profileHoldGeneration, assertWritable: ports.assertWritable,
+    store: retirement.store,
+    registeredDocument(req) {
+      const grant = requests.get(req) ?? retired();
+      if (pending !== req) grant.assertCurrent();
+      return documents.get(grant.registration) ?? null;
+    },
+    suspend(account) {
+      const req = confirming.getStore() ?? retired();
+      const grant = requests.get(req) ?? retired();
+      grant.assertBeforeCommit();
+      if (retirement.busy()) retired();
+      const steps = retirement.suspend(account);
+      return {
+        async drain(check) {
+          await steps.drain(check);
+          check();
+          await retirement.handoff();
+          check();
+        },
+        restore: () => steps.restore(),
+        detach() {
+          grant.assertBeforeCommit();
+          if (pending || steps.detach() !== undefined) retired();
+          const off = onAppSessionCommitted(() => {
+            off();
+            const next = getActiveAppSession();
+            if (next.mode !== 'signed-out' || next.dataOwnerId !== null || next.generation !== account.epoch + 1) return;
+            pending = req;
+            req.onReplyFinished!(() => {
+              signedOut.committed.delete(req);
+              pending = undefined;
+              if (closing) deletion?.close();
+              steps.finished();
+            });
+            steps.committed();
+          });
+          queueMicrotask(off);
+        },
+      };
+    },
+  }, createAccountDeletionCommit);
+  async function confirm(req: Request, arg: unknown) {
+    const connection = signedOut.connections.get(req) ?? retired();
+    const result = await deletion!.confirm(req, arg);
+    if (pending === req) {
+      const deliver = () => {
+        const owner = ports.readOwnerStamp();
+        if (pending !== req || ports.admission() !== lease || ports.isOwnerBoundaryPending() ||
+            owner.dataOwnerId !== null || owner.ownerGeneration !== req.owner.ownerGeneration + 1) retired();
+        req.signal.throwIfAborted();
+        connection.throwIfAborted();
+        (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
+      };
+      deliver();
+      signedOut.committed.set(req, deliver);
+    }
+    return result;
+  }
   return {
     invoke(channel: Parameters<typeof runtime.invoke>[0], args: readonly unknown[], req: Request) {
       if (channel === 'auth:account-deletion:request-challenge' || channel === confirmDeletion) {
@@ -256,6 +380,8 @@ function accountOwner(input: AccountInputs, ports: OwnerPorts, requests: Request
         const prior = documents.get(original);
         if (prior && prior.signal !== signal) retired();
         if (!prior) documents.set(original, { ...original, signal });
+        if (deletion) return channel === confirmDeletion
+          ? confirming.run(req, () => confirm(req, args[0])) : deletion.requestChallenge(req);
         deletionRequests.add(req);
       }
       const invoke = () => runtime.invoke(channel, args, req);
@@ -263,7 +389,8 @@ function accountOwner(input: AccountInputs, ports: OwnerPorts, requests: Request
     },
     close() {
       closing = true;
-      if (!pending) runtime.close();
+      if (!pending) deletion?.close();
+      if (deletion || !pending) runtime.close();
     },
   };
 }
@@ -342,13 +469,9 @@ function batchOne(input: BatchOnePorts, ports: OwnerPorts, lease: Lease, request
     }
     return factory;
   }
-  const targets = new Map<string, DocumentRegistration>();
+  const targets = new Map<string, (event: Parameters<WallpaperRuntimePorts['progress']>[1]) => void>();
   const wallpaper = once(() => createWallpaperRuntime({ ...input.wallpaper!, profile, authority: ports, admission,
-    progress(document, event) {
-      const registration = targets.get(document) ?? retired();
-      registration.signal.throwIfAborted();
-      (roles.get(registration)?.progress ?? retired())(document, event);
-    },
+    progress(target, event) { (targets.get(target) ?? retired())(event); },
   }), x => { targets.clear(); x.close(); });
   const model = once(() => createModelExecutionRuntime({ ...input.models!, ...execution }), x => x.dispose());
   const bots = once(() => createBotCommitRuntime({ ...input.records!, ...execution }), x => x.dispose());
@@ -385,18 +508,23 @@ function batchOne(input: BatchOnePorts, ports: OwnerPorts, lease: Lease, request
       };
     }
     if (area === 'wallpaper' && input.wallpaper) {
-      const writer = () => wallpaper().capture({ ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent });
-      function ensure(value: unknown, kind: 'image' | 'video') {
+      const writer = (target = req.callerDocument) => wallpaper().capture({
+        ...req, callerDocument: target, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent,
+      });
+      async function ensure(value: unknown, kind: 'image' | 'video') {
         const registration = grant.registration;
-        const { document, signal } = registration;
-        if (!roles.get(registration)?.progress) retired();
-        const target = targets.get(document);
-        if (target && target !== registration) retired();
-        if (!target) {
-          targets.set(document, registration);
-          signal.addEventListener('abort', () => targets.delete(document), { once: true });
-        }
-        return writer().ensure(args(value)[0], kind);
+        const { document } = registration;
+        const progress = roles.get(registration)?.progress ?? retired();
+        const downloadId = req.wallpaperDownloadId ?? retired();
+        const target = JSON.stringify([document, downloadId]);
+        if (targets.has(target)) retired();
+        targets.set(target, event => {
+          grant.assertCurrent();
+          if (roles.get(registration)?.progress !== progress) retired();
+          progress(document, event, downloadId);
+        });
+        try { return await writer(target).ensure(args(value)[0], kind); }
+        finally { targets.delete(target); }
       }
       switch (name) {
         case 'appearance-settings:ensure-wallpaper-image': return value => ensure(value, 'image');
@@ -761,6 +889,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
   let media: Media | undefined;
   let anonymous = new WeakMap<Request, DocumentRegistration>();
   let roles = new WeakMap<DocumentRegistration, WindowBinding>();
+  let windows = new Map<string, DocumentRegistration>();
   function attach(sources: Wave4OwnerSources | null, epoch: number, originalLease: Lease, originalOwner: Owner) {
     const life = new AbortController();
     const calls = new Set<Promise<unknown>>();
@@ -984,6 +1113,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     ++next;
     anonymous = new WeakMap();
     roles = new WeakMap();
+    windows = new Map();
     const prior = active;
     active = undefined;
     if (prior) {
@@ -1017,7 +1147,12 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       const owner = ports.readOwnerStamp();
       if (!active || !owner.dataOwnerId || owner.dataOwnerId !== registration.owner.dataOwnerId ||
           owner.ownerGeneration !== registration.owner.ownerGeneration || !registration.connection ||
-          registration.signal.aborted || roles.has(registration)) retired();
+          registration.signal.aborted || roles.has(registration) || windows.has(registration.document)) retired();
+      const generation = windows;
+      generation.set(registration.document, registration);
+      registration.signal.addEventListener('abort', () => {
+        if (generation.get(registration.document) === registration) generation.delete(registration.document);
+      }, { once: true });
       roles.set(registration, Object.freeze({ ...binding }));
     },
     bindSignedOutRequest(req: Request, registration: DocumentRegistration) {

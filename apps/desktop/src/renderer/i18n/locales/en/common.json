@@ -27852,6 +27852,7 @@
       "allowCredits": "Continue with credits when quota runs out",
       "poolCreditsNote": "Account groups use credits according to their own rules. You can’t configure this here.",
       "useSource": "Let this route use {{name}}",
+      "sourceOffAlignmentHint": "New sessions skip this source. Existing sessions stay until you apply alignment, unless the source becomes unavailable.",
       "sourceOffHint": "When turned off, new sessions stop using it. Sessions already using it aren’t interrupted and switch to another source automatically from their next message.",
       "sourceOffHintNoAlternative": "No other source can take over right now. When turned off, sessions using it keep using it for now and switch away automatically once another source is available; new sessions use the model you originally chose.",
       "try": {
@@ -28135,6 +28136,8 @@
     "useExistingFolder": "Use existing folder",
     "createNamedFolder": "Create {{name}}",
     "checkLocationFailed": "Couldn’t check the folder name. Try again.",
+    "chooseImportParent": "Choose parent folder",
+    "thisImport": "Selected for this import",
     "automaticMain": "Expected location. If the folder already exists, Cindy adds -2, -3, and so on.",
     "source_local": "Local folder",
     "sourceShort_local": "Local folder",

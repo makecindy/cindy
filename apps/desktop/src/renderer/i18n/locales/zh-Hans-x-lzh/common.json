@@ -27686,6 +27686,7 @@
       "allowCredits": "额尽则以 credits 续之",
       "poolCreditsNote": "账号组循组规使用 credits，此处不可另设",
       "useSource": "令此路用 {{name}}",
+      "sourceOffAlignmentHint": "闭则新事不用；旧事待调齐而换。源不可用，则仍自换。",
       "sourceOffHint": "闭之，则新差事不复用之；正用之差事不中辍，自下一言起自易他源。",
       "sourceOffHintNoAlternative": "今无他源可代之。闭之，则正用之差事姑仍用之，待他源可用乃自易之；新差事用君初择之模型。",
       "try": {
@@ -27967,6 +27968,8 @@
     "useExistingFolder": "用既有目录",
     "createNamedFolder": "新建 {{name}}",
     "checkLocationFailed": "未能查此处，请重试。",
+    "chooseImportParent": "择上层目录",
+    "thisImport": "此次导入所择",
     "automaticMain": "拟建于此。若已有同名目录，则于名末依次缀 -2、-3 等。",
     "source_local": "本地文件夹",
     "sourceShort_local": "本地文件夹",

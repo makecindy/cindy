@@ -31,6 +31,9 @@ export {
   createBrowserControlRuntime,
   type CreateBrowserControlRuntimeOptions,
 } from './runtime.js';
+export type { WindowsChromeProcessControl } from './shim/chrome-startup.js';
+export { ManagedChromeOwnershipError, type WindowsChromeProxyGuard } from './shim/managed-chrome-ownership.js';
+export { createWindowsChromeProxyGuard } from './_generated/extension/src/browser/local-dispatch.runtime.js';
 export { setBrowserRuntimeConfig as setBrowserControlRuntimeConfig } from './shim/runtime-config-snapshot.js';
 export { refreshBrowserRuntimeConfigDir } from './shim/_local/text-utils.js';
 export { isPublicHttpResourceUrl } from './resource-url-policy.js';

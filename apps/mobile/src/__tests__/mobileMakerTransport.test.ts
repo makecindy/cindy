@@ -915,6 +915,25 @@ describe("mobile maker transport", () => {
     ]);
   });
 
+  it("shares overlapping model picker reads per computer and releases the request after completion", async () => {
+    const { calls, invoke, maker } = harness();
+    const selection = createMobileMakerTransport({ deviceId: "dev-1", invoke });
+    const other = createMobileMakerTransport({ deviceId: "dev-2", invoke });
+
+    await expect(Promise.all([
+      maker.getCapabilities("codex"),
+      selection.getCapabilities("codex"),
+      other.getCapabilities("codex"),
+    ])).resolves.toEqual([{ ok: true }, { ok: true }, { ok: true }]);
+    await selection.getCapabilities("codex");
+
+    expect(calls).toEqual([
+      { deviceId: "dev-1", channel: "maker:get-capabilities", args: ["codex"] },
+      { deviceId: "dev-2", channel: "maker:get-capabilities", args: ["codex"] },
+      { deviceId: "dev-1", channel: "maker:get-capabilities", args: ["codex"] },
+    ]);
+  });
+
   it("mirrors the controlled desktop provider structure via maker:provider:list", async () => {
     const { calls, maker } = harness();
 

@@ -27688,6 +27688,7 @@
       "allowCredits": "配额用完后用 credits 继续",
       "poolCreditsNote": "账号组按组内规则使用 credits，这里无法单独设置",
       "useSource": "让这个路由使用 {{name}}",
+      "sourceOffAlignmentHint": "关闭后，新任务不再用它。正在用它的任务保持不变，直到应用对齐；来源不可用时仍会自动换走。",
       "sourceOffHint": "关掉后，新任务不再用它；正在用它的任务不会被打断，从下一条消息起自动换到别的来源。",
       "sourceOffHintNoAlternative": "现在没有别的来源能接替它。关掉后，正在用它的任务会先继续用它，等有别的来源可用了再自动换走；新任务会用你原来选的模型。",
       "try": {
@@ -27965,6 +27966,8 @@
     "useExistingFolder": "使用已有文件夹",
     "createNamedFolder": "新建 {{name}}",
     "checkLocationFailed": "无法检查目标位置，请重试。",
+    "chooseImportParent": "选择父目录",
+    "thisImport": "本次导入指定",
     "automaticMain": "预计位置。若文件夹已存在，Cindy 会在名称后依次加上 -2、-3 等编号。",
     "source_local": "本地文件夹",
     "sourceShort_local": "本地文件夹",

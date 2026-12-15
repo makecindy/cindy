@@ -5,13 +5,14 @@ import { bindTaskRestoreRetention } from '../task-restore.js';
 import { subscribeHostComposerDraftChanges } from '../composer-drafts.js';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { realpathSync } from 'node:fs';
 import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostIpcDocumentPolicy, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { serializeAuthSessionRecord } from '@cindy/auth-client';
 import { emptyAuthAccountVault, writeAuthAccountVaultToStore, writePassportSessionToVaultCore } from '../../../../desktop/src/main/authAccountVaultCore.js';
 import { writeResourceSessionToVault } from '../../../../desktop/src/main/authRefreshCommit.js';
@@ -44,7 +45,10 @@ import { createHostGhostManager } from '../../plugins-installed.js';
 import { createSnapshotProcess } from '../../snapshot-process.mjs';
 import { createHostPluginRuntime } from '../../plugins/runtime.js';
 import { batchTwoSources, batchOneSources, batchAccount, createSessionControlAdmission } from '../../assembly/wiring/services.js';
-import { createWave4RuntimeOwners, type Wave4OwnerSources } from './runtimeOwners.js';
+import { announceHostWindowKey } from '../../../../desktop/src/main/host-delegation.js';
+import { createHostIpcProxy } from '../../../../desktop/src/main/host-ipc-proxy.js';
+import { createHostWindowRoles, nativeWindowPublicKey } from '../../../../desktop/src/main/hostWindowRoleCore.js';
+import { createWave4RuntimeOwners, createWave4WindowRegistrar, receiveHostWindowKey, type Wave4OwnerSources } from './runtimeOwners.js';
 
 const entry: HostIpcEntry = { channel: 'fixture:rotate', contractVersion: 1, documentScope: 'connection',
   nativeOnly: true, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', params: [], result: { type: 'json' } };
@@ -97,7 +101,15 @@ async function ownerFixture(context: TestContext) {
     },
   });
   t.after(model.close);
-  const original = createHostConfirmations({ current: () => state.current });
+  const registered = new Map<string, string>();
+  const original = createHostConfirmations({ current: () => state.current,
+    onRegistered: createWave4WindowRegistrar((registration, binding) => {
+      assert.ok(Object.isFrozen(binding));
+      assert.ok(!registered.has(registration.document));
+      owners.registerSessionWindow(registration, binding);
+      registered.set(registration.document, binding.role);
+    }),
+  });
   t.after(original.close);
   const authority = { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
     assertWritable: occupancy.admission.assertCurrent, profileHoldGeneration: () => state.generation };
@@ -143,7 +155,7 @@ async function ownerFixture(context: TestContext) {
     t.diagnostic('positive fs delay ms=' + Math.max(...trace.first));
   };
   checkDelays();
-  return { t, owners, input, config, services, state, confirmations, readOwner, root, profile, batch, disk, db: opened.db, calls, lease: occupancy.admission, release: occupancy.release };
+  return { t, owners, registered, input, config, services, state, confirmations, readOwner, root, profile, batch, disk, db: opened.db, calls, lease: occupancy.admission, release: occupancy.release };
 }
 
 test('an authenticated stream rotates with its original writer and delivers a committed key across hold', async context => {
@@ -652,6 +664,457 @@ test('batch market uses the original plugin manager and enforces the local icon 
     unavailableCustomSourceNames: [], unavailableReason: null });
   await f.owners.retire();
   await assert.rejects(lookup([[]]));
+});
+
+const preference = 'maker:apply-new-maker-worktree-branch-pref';
+const ensureImage = 'appearance-settings:ensure-wallpaper-image';
+const lifetime = 'internal:document-lifetime';
+const scene = 'cindy-studio';
+
+function launchPair() {
+  const parent = Object.assign(new EventEmitter(), {
+    connected: true, env: { CINDY_HOST_WINDOW_IPC: '1' },
+    send(packet: object) { parent.emit('packet', packet); },
+  });
+  return parent as unknown as NodeJS.Process;
+}
+
+async function pairedKey(instanceId: string, expected = instanceId) {
+  const host = launchPair(), desktop = launchPair();
+  desktop.once('packet', packet => host.emit('message', packet));
+  host.once('packet', packet => {
+    assert.deepEqual(packet, { type: 'cindy-window-ready-v1', instanceId });
+    announceHostWindowKey({ instanceId: expected, baseUrl: 'http://127.0.0.1', token: randomUUID() }, desktop);
+  });
+  const key = await receiveHostWindowKey(instanceId, host);
+  assert.equal(host.listenerCount('message'), 0);
+  assert.equal(await receiveHostWindowKey(instanceId, host), undefined);
+  return key;
+}
+
+test('managed window startup pins only the matching process key once', async () => {
+  const id = randomUUID();
+  assert.ok((await pairedKey(id))?.equals(nativeWindowPublicKey));
+  assert.equal(await pairedKey(id, randomUUID()), undefined);
+  const host = launchPair();
+  const pending = receiveHostWindowKey(id, host);
+  host.emit('message', { type: 'cindy-window-key-v1', instanceId: id, spki: 'a'.repeat(59) });
+  assert.equal(await pending, undefined);
+  const ordinary = launchPair();
+  delete ordinary.env.CINDY_HOST_WINDOW_IPC;
+  ordinary.on('packet', () => assert.fail('unsolicited key exchange'));
+  assert.equal(await receiveHostWindowKey(id, ordinary), undefined);
+});
+
+async function managedWindows(context: TestContext) {
+  const f = await ownerFixture(context);
+  const instance = 'host-a', token = randomUUID();
+  let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const source = f.batch.wallpaper!.source;
+  assert.equal(source.mode, 'host');
+  let downloads = 0;
+  const bytes = await readFile(new URL('../../../../desktop/src/renderer/assets/wallpapers/cindy-studio.webp', import.meta.url));
+  source.cdn = () => 'https://assets.example.invalid';
+  source.guardedFetch = async (url, init, check, approval, gate) => {
+    await check();
+    assert.equal(approval?.targetUrl, url);
+    assert.equal(init.credentials, 'omit');
+    gate!();
+    downloads++;
+    entered.resolve();
+    await release.promise;
+    return { response: new Response(new Uint8Array(bytes), { headers: { 'content-length': String(bytes.length) } }),
+      release: async () => undefined };
+  };
+  (await f.owners.beginStartup())({ ...f.input, batch: f.batch });
+  const entries: HostIpcEntry[] = [preference, ensureImage].map(channel => ({
+    ...entry, channel, params: [{ type: channel === preference ? 'json' : 'string' }],
+  }));
+  const bindings = Object.fromEntries(entries.map(({ channel }) => [channel, async (args: readonly unknown[], req: HostIpcHandlerContext) => {
+    assert.equal(runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel }, () => f.owners.capture(req)), null);
+    const access = f.owners.capture(req)!;
+    const value = await access.operation(channel === preference ? 'sessionTools' : 'wallpaper', channel)!(args);
+    return value ?? null;
+  }]));
+  const ipcRoute = createHostIpcRoute({ entries, bindings, instanceId: instance,
+    readOwnerStamp: f.readOwner, assertWritable: () => { assert.ok(!f.state.held); f.lease.assertCurrent(); } });
+  const server = createHostServer({ instanceId: instance, token, ipcRoute, events: createEventHub(),
+    nativeWindowPublicKey: await pairedKey(instance), readSessionOwnerStamp: f.readOwner,
+    probe: async () => ({ pid: process.pid, runtime: { state: 'ready' } }),
+    connectController(caller: string, send: () => boolean) {
+      const disconnect = f.confirmations.connect(caller, send), register = disconnect.registerDocument;
+      return Object.assign(disconnect, {
+        registerDocument: (id: string, deliver: () => boolean) => {
+          const stamp = f.readOwner();
+          return stamp.dataOwnerId ? register(id, stamp, deliver) : null;
+        },
+      });
+    } });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  f.t.after(() => {
+    release.resolve();
+    server.closeAllConnections();
+    return new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  const url = 'http://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port;
+  function resetGate() {
+    entered = Promise.withResolvers<void>();
+    release = Promise.withResolvers<void>();
+  }
+  async function window(role: 'main' | 'secondary' | 'tool' | 'plugin') {
+    const owner = f.readOwner();
+    const stream = { instance, owner, id: randomUUID(), signal: new AbortController().signal };
+    const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instance, 'x-cindy-model-connection': stream.id,
+      'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
+    const received: number[] = [];
+    const frame = { parent: null, isDestroyed: () => false, url: role === 'plugin' ? 'file:///plugin.html'
+      : 'file:///index.html' + (role === 'secondary' ? '?secondaryWindow=1' : ''),
+      send(_channel: string, progress: { loaded: number }) { received.push(progress.loaded); } };
+    const sender = { mainFrame: frame, isDestroyed: () => false };
+    const win = { webContents: sender, isDestroyed: () => false } as unknown as Electron.BrowserWindow;
+    const roles = createHostWindowRoles({ main: () => role === 'main' || role === 'plugin' ? win : null,
+      fromSender: () => win, secondary: () => role === 'secondary', trusted: candidate => candidate === win,
+      shell: address => address === 'file:///index.html' });
+    const deliveries = new Map<string, number[]>();
+    const ready = Promise.withResolvers<void>();
+    const events = startHostEventStream({ confirmations: true, wallpaperProgress: {
+      owner: f.readOwner, connection: () => stream, onReady(port) {
+        roles.ready({ ...port, subscribe(document, id, signal, receive) {
+          const samples: number[] = [];
+          deliveries.set(id, samples);
+          return port.subscribe(document, id, signal, value => {
+            samples.push(value.loaded);
+            receive(value);
+          });
+        } });
+      },
+    }, onEvent: event => assert.notEqual(event.type, 'host_wallpaper_progress'), onError: ready.reject,
+    open: (query, signal) => fetch(url + '/events' + query, { headers, signal }),
+    onState: state => { if (state.status === 'connected') ready.resolve(); } });
+    f.t.after(() => events.stop());
+    await ready.promise;
+    const born = Date.now(), ts = born.toString(16).padStart(12, '0');
+    const doc = { id: ts.slice(0, 8) + '-' + ts.slice(8) + '-7' + randomUUID().slice(15), abort: new AbortController() };
+    roles.capture({ sender, senderFrame: frame } as unknown as Electron.IpcMainInvokeEvent, doc);
+    const proof = roles.open(doc.id, doc.abort.signal, stream, { ...owner, canEnterApp: true }, born, () => true);
+    const post = async (channel: string, body: object, document = doc.id) => {
+      const response = await fetch(url + '/api/ipc/' + encodeURIComponent(channel), {
+        method: 'POST', headers: { ...headers, 'x-cindy-ipc-document': document, 'content-type': 'application/json',
+          'x-cindy-ipc-contract': hostIpcFingerprint(entries.find(e => e.channel === channel) ?? entry) },
+        body: JSON.stringify({ ...body, owner }),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    const open = { operation: 'open', born, windowBinding: proof?.metadata };
+    let ticket: string;
+    return { received, deliveries, open, post, proof, doc, roles, stream, sender, frame, stopStream: () => events.stop(),
+      async start() {
+        const result = await post(lifetime, open);
+        assert.equal(result.status, 200, JSON.stringify(result.body));
+        ticket = result.body.result;
+        return ticket;
+      },
+      renew: () => post(lifetime, { operation: 'renew', ticket, sent: Date.now() }),
+      retire: () => post(lifetime, { operation: 'retire', ticket }),
+      write: () => post(preference, { args: [{ baseRepo: f.root, sourceBranch: 'branch-01' }], documentTicket: ticket }),
+      ensure: (downloadId?: string) => post(ensureImage, { args: [scene], documentTicket: ticket, downloadId }),
+      subscribe: () => proof!.subscribe(ensureImage, [scene])!.downloadId,
+    };
+  }
+  return { ...f, instance, token, url, entries, window,
+    get entered() { return entered; }, get release() { return release; }, resetGate,
+    downloads: () => downloads, size: bytes.length };
+}
+
+test('managed windows register once in either order and route concurrent downloads independently', { timeout: 30000 }, async t => {
+  const f = await managedWindows(t);
+  const a = await f.window('main'), b = await f.window('secondary');
+  await Promise.all([a.start(), b.start()]);
+  assert.equal(f.registered.size, 0);
+  const ok = (r: { status: number; body: unknown }) => assert.equal(r.status, 200, JSON.stringify(r.body));
+  ok(await a.write());
+  const id = b.subscribe(), first = b.ensure(id);
+  await Promise.race([f.entered.promise, first.then(r => assert.fail(JSON.stringify(r)))]);
+  assert.equal(f.registered.get(a.doc.id), 'main');
+  assert.equal(f.registered.get(b.doc.id), 'secondary');
+  for (const response of await Promise.all([a.renew(), b.renew(), b.write()])) ok(response);
+  const second = a.ensure(a.subscribe()), third = b.ensure(b.subscribe());
+  void Promise.allSettled([first, second, third]);
+  assert.equal(b.deliveries.size, 2);
+  await t.waitFor(() => {
+    assert.ok(a.received.length > 0);
+    for (const events of b.deliveries.values()) assert.ok(events.length > 0);
+  }, { timeout: 5000 });
+  assert.notEqual((await b.ensure(id)).status, 200);
+  assert.notEqual((await b.ensure()).status, 200);
+  ok(await a.retire());
+  const count = a.received.length;
+  f.release.resolve();
+  assert.notEqual((await second).status, 200);
+  const results = await Promise.all([first, third]);
+  for (const result of results) { ok(result); assert.ok(result.body.result); }
+  await t.waitFor(() => {
+    for (const events of b.deliveries.values()) assert.equal(events.at(-1), f.size);
+  }, { timeout: 5000 });
+  assert.equal(a.received.length, count);
+  assert.equal(f.downloads(), 1);
+  assert.equal(f.registered.size, 2);
+  assert.match(await readFile(path.join(f.profile, 'new-maker-worktree-branch-preferences.json'), 'utf8'), /branch-01/);
+});
+
+test('managed windows reject altered endorsements, stale documents and non-session pages before writes', { timeout: 30000 }, async t => {
+  const f = await managedWindows(t);
+  const a = await f.window('main'), b = await f.window('secondary');
+  const original = a.open.windowBinding!;
+  assert.ok(original);
+  const replacement = randomBytes(32).toString('base64url');
+  assert.equal((await a.post(lifetime, { ...a.open, nativeWindowPublicKey: replacement,
+    windowBinding: { ...original, proof: randomBytes(64).toString('base64url') } })).status, 403);
+  for (const change of [{ windowRole: 'secondary' }, { proof: undefined }, { proof: b.open.windowBinding!.proof }]) {
+    assert.equal((await a.post(lifetime, { ...a.open, windowBinding: { ...original, ...change } })).status, 403);
+  }
+  const ticket = await a.start();
+  assert.notEqual((await a.post(lifetime, a.open)).status, 200);
+  assert.notEqual((await b.post(lifetime, a.open, a.doc.id)).status, 200);
+  assert.notEqual((await b.post(preference, { args: [{}], documentTicket: ticket }, a.doc.id)).status, 200);
+  assert.notEqual((await a.post(lifetime, { operation: 'renew', ticket: randomUUID(), sent: Date.now() })).status, 200);
+  assert.equal((await a.retire()).status, 200);
+  assert.notEqual((await a.post(lifetime, a.open)).status, 200);
+  assert.notEqual((await a.write()).status, 200);
+  for (const role of ['tool', 'plugin'] as const) {
+    const page = await f.window(role);
+    assert.equal(page.proof, undefined);
+    await page.start();
+    assert.notEqual((await page.write()).status, 200);
+    assert.notEqual((await page.ensure(randomUUID())).status, 200);
+  }
+  assert.equal(f.registered.size, 0);
+  assert.equal(f.downloads(), 0);
+  await assert.rejects(readFile(path.join(f.profile, 'new-maker-worktree-branch-preferences.json')), { code: 'ENOENT' });
+});
+
+test('managed window registration rejects a second connection and preserves existing capabilities', async t => {
+  const f = await ownerFixture(t);
+  const life = new AbortController();
+  const registration = { connection: Symbol(), document: randomUUID(), signal: life.signal, owner: f.readOwner() };
+  const send = () => assert.fail('unexpected send');
+  const captureRoom = () => assert.fail('unexpected read');
+  const openProviderAction = async () => assert.fail('unexpected action');
+  type ExtendedBinding = {
+    role: 'main' | 'secondary';
+    progress?(document: string, event: { loaded: number }, downloadId: string): void;
+    send?: typeof send;
+    captureRoom?: typeof captureRoom;
+    openProviderAction?: typeof openProviderAction;
+  };
+  const register = createWave4WindowRegistrar<ExtendedBinding>((target, binding) => {
+    assert.equal(binding.send, send);
+    assert.equal(binding.captureRoom, captureRoom);
+    assert.equal(binding.openProviderAction, openProviderAction);
+    assert.equal(binding.progress, undefined);
+    f.owners.registerSessionWindow(target, binding);
+  }, () => ({ send, captureRoom, openProviderAction }));
+  const endorsement = { windowRole: 'secondary' as const, connectionGeneration: 1 };
+  register(registration, endorsement);
+  assert.throws(() => register({ ...registration, connection: Symbol() }, endorsement));
+  life.abort();
+  assert.throws(() => register(registration, endorsement));
+});
+
+test('managed window keeps one registration across bindConfirmations and onRegistered for deletion receipt and progress', { timeout: 30000 }, async t => {
+  const f = await managedWindows(t);
+  await writeFile(path.join(f.root, 'endpoint.global.json'), JSON.stringify({ authApiBaseUrl: 'https://auth.invalid' }));
+  const membership = { id: 'fixture', passportId: 'passport', kind: 'personal' as const, role: 'owner' as const,
+    displayName: 'fixture', email: null, orgId: null, orgName: null };
+  const pair = { membership, accessToken: randomUUID(), refreshToken: randomUUID() };
+  const vault = emptyAuthAccountVault();
+  writePassportSessionToVaultCore(vault, { realm: 'global', passportId: 'passport',
+    accountRefreshToken: randomUUID(), memberships: [membership] });
+  writeResourceSessionToVault(vault, pair, 'global', 'passport', { markActive: true });
+  writeAuthAccountVaultToStore(f.disk, vault);
+  f.disk.write(AUTH_SESSION_KEY, serializeAuthSessionRecord('global', pair.refreshToken));
+  const challengeId = randomUUID(), expiresAt = '2099-01-01T00:00:00.000Z';
+  const pending = { status: 'pending', requestedAt: '2026-01-01T00:00:00.000Z', deleteAfter: expiresAt };
+  f.batch.account!.authFetch = async url => {
+    const route = new URL(url).pathname;
+    if (route.endsWith('/challenge')) return { ok: true, status: 200, json: async () =>
+      ({ challengeId, receiptToken: randomUUID(), channel: 'sms', maskedTarget: '***', expiresAt }) };
+    assert.ok(route.endsWith('/confirm'));
+    return { ok: true, status: 200, json: async () => pending };
+  };
+  let commits = 0;
+  f.owners.registerOwnerPorts(f.readOwner(), f.lease, { commitSignedOut() {
+    ++commits;
+    commitVolatileAppSession('signed-out');
+  } });
+  f.t.after(onAppSessionInvalidated(() => {
+    void f.owners.retire();
+    f.confirmations.retireDocuments();
+  }));
+  const secondary = await f.window('secondary');
+  await secondary.start();
+  const inFlight = secondary.ensure(secondary.subscribe());
+  await Promise.race([f.entered.promise, inFlight.then(r => assert.fail(JSON.stringify(r)))]);
+  await t.waitFor(() => {
+    for (const events of secondary.deliveries.values()) assert.ok(events.length > 0);
+  }, { timeout: 5000 });
+  const documents = createHostDocumentRegistry();
+  const disconnect = f.confirmations.connect('local-api:' + f.instance, () => true);
+  f.t.after(disconnect);
+  const owner = f.readOwner();
+  const docId = randomUUID();
+  const progressSent: Array<{ downloadId: string; loaded: number }> = [];
+  let bindWindowCalls = 0;
+  const deliver = Object.assign(() => true, {
+    bindWindow(registration: { signal: AbortSignal }, active: () => boolean) {
+      bindWindowCalls++;
+      return Object.freeze({
+        windowRole: 'main' as const,
+        connectionGeneration: 1,
+        sendWallpaperProgress(frame: { downloadId: string; progress: { loaded: number } }) {
+          if (!active() || registration.signal.aborted) return false;
+          progressSent.push({ downloadId: frame.downloadId, loaded: frame.progress.loaded });
+          return true;
+        },
+      });
+    },
+  });
+  const handle = disconnect.registerDocument(docId, owner, deliver)!;
+  const identity = { instance: f.instance, document: docId, owner };
+  const ticket = documents.control(identity, 'open', Date.now(), undefined, undefined);
+  f.t.after(() => { documents.control(identity, 'retire', null, null, null); });
+  function makeRequest(downloadId?: string) {
+    const checks: Array<() => boolean> = [];
+    const replies: Array<() => void> = [];
+    const req: HostIpcHandlerContext & { readonly wallpaperDownloadId?: string } = {
+      caller: 'local', callerDocument: docId, owner, nativeHostInstance: f.instance,
+      ...(downloadId ? { wallpaperDownloadId: downloadId } : {}),
+      signal: new AbortController().signal,
+      assertCallerAuthorized() {},
+      registerReplyCheck(check) { checks.push(check); },
+      onReplyFinished(close) { replies.push(close); },
+    };
+    Object.freeze(req);
+    documents.bind(req, identity, ticket, () => true, false, []);
+    assert.ok(handle.bindAuthenticatedRequest(req));
+    const access = f.owners.capture(req)!;
+    return { access, valid: () => checks.length > 0 && checks.every(check => check()), finish: () => replies.splice(0).forEach(close => close()) };
+  }
+  const writeReq = makeRequest();
+  const reg = writeReq.access.scope.registration;
+  assert.equal(bindWindowCalls, 1);
+  assert.equal(f.registered.get(docId), 'main');
+  await writeReq.access.operation('sessionTools', preference)!({ baseRepo: f.root, sourceBranch: 'branch-01' });
+  writeReq.finish();
+  const dlId = randomUUID();
+  const dlReq = makeRequest(dlId);
+  assert.equal(dlReq.access.scope.registration, reg);
+  assert.equal(bindWindowCalls, 1);
+  const dlPromise = dlReq.access.operation('wallpaper', ensureImage)!([scene]);
+  await t.waitFor(() => { assert.ok(progressSent.some(item => item.downloadId === dlId)); }, { timeout: 5000 });
+  const challengeReq = makeRequest();
+  assert.equal(challengeReq.access.scope.registration, reg);
+  assert.partialDeepStrictEqual(
+    await challengeReq.access.operation('accountMarket', 'auth:account-deletion:request-challenge')!([]),
+    { success: true, value: { challengeId } },
+  );
+  challengeReq.finish();
+  const confirmReq = makeRequest();
+  assert.equal(confirmReq.access.scope.registration, reg);
+  assert.equal(bindWindowCalls, 1);
+  assert.deepEqual(
+    await confirmReq.access.operation('accountMarket', 'auth:account-deletion:confirm')!([{ challengeId, code: '123456' }]),
+    { success: true, value: pending },
+  );
+  assert.equal(commits, 1);
+  assert.equal(reg.signal.aborted, true);
+  assert.equal(confirmReq.valid(), true);
+  const progressCountAfterSignOut = progressSent.length;
+  const secondaryCountAfterSignOut = secondary.received.length;
+  f.release.resolve();
+  await assert.rejects(dlPromise);
+  assert.notEqual((await inFlight).status, 200);
+  assert.equal(progressSent.length, progressCountAfterSignOut);
+  assert.equal(secondary.received.length, secondaryCountAfterSignOut);
+  assert.notEqual((await secondary.write()).status, 200);
+  handle.retire();
+  assert.equal(confirmReq.valid(), false);
+  confirmReq.finish();
+  assert.equal(f.registered.size, 2);
+});
+
+test('managed window rotation rebuilds binding after connection advance and recovers across hold and owner switch', { timeout: 30000 }, async t => {
+  const f = await managedWindows(t);
+  const ownerView = () => {
+    const stamp = f.readOwner();
+    return { ...stamp, canEnterApp: !!stamp.dataOwnerId };
+  };
+  const win = await f.window('main');
+  const proxy = createHostIpcProxy({
+    instanceId: f.instance, token: f.token, baseUrl: f.url,
+    modelConnection: () => win.stream,
+    windows: win.roles,
+    documentPolicy: createHostIpcDocumentPolicy(f.entries),
+    readOwner: ownerView,
+    applyAuthState() {},
+  });
+  const prefEntry = f.entries.find(e => e.channel === preference)!;
+  const imgEntry = f.entries.find(e => e.channel === ensureImage)!;
+  const caller = { id: win.doc.id, signal: win.doc.abort.signal };
+  const firstDownload = proxy.invoke(imgEntry, [scene], caller);
+  await Promise.race([f.entered.promise, firstDownload.then(() => assert.fail('download returned before release'))]);
+  await t.waitFor(() => { assert.ok(win.received.length > 0); }, { timeout: 5000 });
+  assert.equal(f.registered.get(win.doc.id), 'main');
+  assert.equal(f.registered.size, 1);
+  f.release.resolve();
+  assert.ok(await firstDownload);
+  await t.waitFor(() => { assert.equal(win.received.at(-1), f.size); }, { timeout: 5000 });
+  const firstDownloads = [...win.deliveries.keys()];
+  assert.equal(firstDownloads.length, 1);
+  await rm(path.join(f.profile, 'cindy-media'), { recursive: true, force: true });
+  f.resetGate();
+  proxy.invalidate();
+  const secondDownload = proxy.invoke(imgEntry, [scene], caller);
+  await Promise.race([f.entered.promise, secondDownload.then(() => assert.fail('second download returned before release'))]);
+  await t.waitFor(() => {
+    assert.equal(win.deliveries.size, 2);
+    const secondId = [...win.deliveries.keys()].find(id => id !== firstDownloads[0])!;
+    assert.ok((win.deliveries.get(secondId)?.length ?? 0) > 0);
+  }, { timeout: 5000 });
+  f.release.resolve();
+  assert.ok(await secondDownload);
+  const secondId = [...win.deliveries.keys()].find(id => id !== firstDownloads[0])!;
+  await t.waitFor(() => { assert.equal(win.deliveries.get(secondId)?.at(-1), f.size); }, { timeout: 5000 });
+  assert.equal(f.registered.size, 1);
+  assert.equal(f.downloads(), 2);
+  f.state.held = true;
+  f.state.generation++;
+  await assert.rejects(proxy.invoke(prefEntry, [{ baseRepo: f.root, sourceBranch: 'branch-01' }], caller));
+  await assert.rejects(readFile(path.join(f.profile, 'new-maker-worktree-branch-preferences.json')), { code: 'ENOENT' });
+  f.state.held = false;
+  await proxy.invoke(prefEntry, [{ baseRepo: f.root, sourceBranch: 'branch-01' }], caller);
+  assert.match(await readFile(path.join(f.profile, 'new-maker-worktree-branch-preferences.json'), 'utf8'), /branch-01/);
+  win.doc.abort.abort();
+  proxy.retireDocument?.(win.doc.id);
+  await assert.rejects(proxy.invoke(prefEntry, [{ baseRepo: f.root, sourceBranch: 'branch-02' }], caller));
+  win.stopStream();
+  configureHostOwner({ userDataDir: f.profile, ownerId: 'fixture' });
+  f.confirmations.retireDocuments();
+  f.registered.clear();
+  (await f.owners.beginStartup())({ ...f.input, batch: f.batch });
+  await rm(path.join(f.profile, 'cindy-media'), { recursive: true, force: true });
+  f.resetGate();
+  const rotated = await f.window('secondary');
+  await rotated.start();
+  const rotatedDownload = rotated.ensure(rotated.subscribe());
+  await Promise.race([f.entered.promise, rotatedDownload.then(r => assert.fail(JSON.stringify(r)))]);
+  await t.waitFor(() => { assert.ok(rotated.received.length > 0); }, { timeout: 5000 });
+  assert.equal(f.registered.get(rotated.doc.id), 'secondary');
+  f.release.resolve();
+  const rotatedResult = await rotatedDownload;
+  assert.equal(rotatedResult.status, 200, JSON.stringify(rotatedResult.body));
+  assert.ok(rotatedResult.body.result);
+  await t.waitFor(() => { assert.equal(rotated.received.at(-1), f.size); }, { timeout: 5000 });
 });
 
 const wave4Keys = {
