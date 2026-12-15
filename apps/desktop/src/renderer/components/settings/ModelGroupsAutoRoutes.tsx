@@ -999,6 +999,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
           </SettingsSection>
           <SettingsSection
             title={t('modelGroups.settings.sources')}
+            wrapHeader={modelGroupUsesAlignment(route.strategy)}
             action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
               sourceLabels={new Map(route.sources.map(source => [modelGroupSourceKey(source), sourceLabel(source)]))} />}
             description={route.strategy === 'weighted'

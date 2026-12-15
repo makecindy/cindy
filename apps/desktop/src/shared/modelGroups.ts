@@ -87,6 +87,8 @@ export interface ModelGroupSessionListBindingView {
   } | null;
 }
 
+export type ModelGroupAlignmentActivityWindow = '1' | '3' | '7';
+
 export interface ModelGroupAlignmentPlanView {
   planId: string;
   total: number;

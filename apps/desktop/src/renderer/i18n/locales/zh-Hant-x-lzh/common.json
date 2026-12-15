@@ -432,6 +432,7 @@
     "joinedTab": "吾所入者",
     "reconnecting": "方重連…",
     "ownedLoadFailed": "暫不能取",
+    "statusUnconfirmed": "共享之狀未明，請重載。",
     "loadingOwned": "方取…",
     "retryAction": "重載",
     "invitationCopyFailed": "不能錄邀請連結，請再試",
@@ -15874,6 +15875,7 @@
         "remoteUnsupported": "「{{device}}」所行 Cindy 版本尚舊，未能跨機錄置，請更版本後再試。",
         "remoteOffline": "「{{device}}」已離網，請俟在網後再試。",
         "remoteControlOff": "「{{device}}」未開遙馭。",
+        "remoteMainTaskUnavailable": "此同伴之主差事暫不可用。請於「{{device}}」啟「{{target}}」後再試。",
         "remoteModelUnavailable": "請先於「{{device}}」定可用之常模，再試。",
         "cindyBlocked": "常設 Cindy 本身不可跨機複錄。",
         "failed": "未能錄「{{name}}」之置至「{{device}}」，請再試。",
@@ -24216,6 +24218,8 @@
       "plannerTitle": "新立差事 · 團隊編排",
       "lead": "Lead",
       "writeToLead": "撰首條消息",
+      "cancelTeam": "撤隊，歸撰消息",
+      "reviewChanges": "請先確認隊員之變，方可傳送。",
       "createTogether": "首言既發，差事與團隊同建",
       "recheckTeam": "差事之機已更，先核團隊成員之設。",
       "recheckMember": "請核此成員在差事之機上的設定。",
@@ -24337,6 +24341,7 @@
           "worktree": "請選擇可用之 worktree 分支。"
         },
         "blank": "空白團隊",
+        "restoreDraft": "復前稿",
         "modified": "有改未存",
         "adjustedForThisRun": "僅此番調整",
         "restore": "復所存團隊之舊",
@@ -27469,6 +27474,9 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "依新設調事",
+      "activityWindow": "近時所用之事",
+      "activityDays_other": "{{count}} 日",
       "entry_other": "{{count}} 事可依新設調度 · 閱",
       "title_other": "依新設調度 {{count}} 事",
       "applyDescription": "施行後，各事自下條消息起易源。快取已逾期、對話短者先移，進行中的不動。",
