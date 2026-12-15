@@ -821,7 +821,7 @@ it('guides plugin-managed sign-in to the task computer without showing plugin de
   );
 
   await act(async () => render(providerId));
-  expect(host.textContent).toContain('Sign in to Fixture Engine in its settings on the computer running this task');
+  expect(host.textContent).toContain('On the computer running Fixture Engine, open its settings and sign in. Then try again.');
   expect(host.textContent).not.toContain(message);
   expect(host.querySelector('[aria-expanded]')).toBeNull();
 

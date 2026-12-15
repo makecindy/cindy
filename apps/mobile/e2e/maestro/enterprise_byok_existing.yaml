@@ -34,7 +34,7 @@ appId: ${APP_ID}
 - tapOn:
     id: session.sendButton
 - extendedWaitUntil:
-    visible: '.*(Sign in to Fixture Login Engine|Fixture Login Engine 的插件设置).*'
+    visible: '.*(On the computer running Fixture Login Engine|Fixture Login Engine 的插件设置).*'
     timeout: 20000
 - assertNotVisible: 'Fixture plugin diagnostic should be hidden'
 - takeScreenshot:
