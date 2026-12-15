@@ -14198,7 +14198,11 @@
         "removeTopicTitle": "移除话题标题",
         "topicPostManagersOnly": "仅群主和管理员可发布新话题，点进已有话题即可参与讨论。",
         "newTopic": "新建话题",
-        "closeNewTopic": "收起发帖框"
+        "closeNewTopic": "收起发帖框",
+        "slowmodeActive": "慢速模式：每 {{duration}} 1 条",
+        "slowmodeTopicActive": "慢速模式：每 {{duration}} 可发 1 个新话题",
+        "slowmodeCooldown": "慢速模式 · 还需 {{duration}} 可发言",
+        "slowmodeTopicCooldown": "慢速模式 · 还需 {{duration}} 可发新话题"
       },
       "outbox": {
         "sending": "发送中…",
@@ -14240,7 +14244,14 @@
         "deleteMessage": "删除",
         "deleteMessageTitle": "删除这条消息？",
         "deleteMessageHint": "删除后群内所有成员都将不再看到这条消息的内容。",
-        "deleteMessageFailed": "删除消息失败。"
+        "deleteMessageFailed": "删除消息失败。",
+        "lockTopic": "锁定话题",
+        "unlockTopic": "解锁话题",
+        "lockTopicFailed": "更新话题锁定状态失败。",
+        "chatModeSwitchedToTopic": "从这里开始使用话题模式",
+        "chatModeSwitchedToStandard": "从这里恢复普通对话",
+        "chatModeSwitchedToTopicBy": "{{name}} 开启了话题模式 · 以下新消息以话题呈现",
+        "chatModeSwitchedToStandardBy": "{{name}} 切换回了普通对话"
       },
       "notice": {
         "memberJoined": "{{name}} 加入了群聊",
@@ -14374,7 +14385,10 @@
         "topicPostForbidden": "仅群主和管理员可以发布新话题。",
         "threadShareForbidden": "话题模式下不支持将话题回复贴回主群。",
         "topicRootDeleted": "原话题已删除，无法继续回复。",
-        "messageDeleteForbidden": "无权删除这条消息。"
+        "messageDeleteForbidden": "无权删除这条消息。",
+        "slowmodeLimited": "当前已开启慢速模式，冷却结束后再发送。",
+        "topicLocked": "该话题已锁定，无法继续回复。",
+        "topicLockForbidden": "只有群主或管理员可以锁定或解锁话题。"
       },
       "organizer": "负责人",
       "plan": {
@@ -14868,7 +14882,17 @@
           "transferLeaveLabel": "将群主转交给",
           "transferLeaveConfirm": "转让并退出",
           "transferLeaveRowHint": "选择新群主并一步完成转让退出",
-          "hideQuiet": "仅从我的列表隐藏"
+          "hideQuiet": "仅从我的列表隐藏",
+          "slowmodeOff": "关闭",
+          "slowmodeSeconds": "{{count}} 秒",
+          "slowmodeMinutes": "{{count}} 分钟",
+          "slowmodeHours": "{{count}} 小时",
+          "messageSlowmode": "发言间隔（慢速模式）",
+          "messageSlowmodeHint": "限制普通成员连续发言的最小间隔；群主、管理员与伙伴不受限制。",
+          "topicPostSlowmode": "发新话题间隔",
+          "topicPostSlowmodeHint": "限制普通成员发布新话题的最小间隔；群主、管理员与伙伴不受限制。",
+          "topicReplySlowmode": "话题内回复间隔",
+          "topicReplySlowmodeHint": "限制普通成员在话题内连续回复的最小间隔；群主、管理员与伙伴不受限制。"
         },
         "edit": {
           "bannerTitle": "编辑消息",
@@ -14930,7 +14954,9 @@
       "topicCard": {
         "replyTopic": "回复话题",
         "expand": "展开",
-        "collapse": "收起"
+        "collapse": "收起",
+        "lockedBadge": "已锁定",
+        "viewTopic": "查看话题"
       }
     },
     "joined": {
@@ -18726,6 +18752,7 @@
       "sharedTurnBusy": "本次消息未发送：运行 Agent 的电脑还在处理上一条消息。请稍后重试。",
       "sharedTurnStopped": "本次消息未发送：运行 Agent 的电脑在发出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。",
+      "acpExecutorStepInterrupted": "插件引擎内部执行状态异常，本轮回复已中断。在此任务中重试或继续，Cindy 会自动重建引擎进程。",
       "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
       "byokPluginBindingRemoved": "管理员已停用此模型的插件引擎。请选择其他模型继续。",
       "acpModelNotOffered": "上次启动时，插件引擎未提供所选模型。",
@@ -21626,6 +21653,12 @@
       "infoGit": "仅清理已合并或已推送且无改动的闲置副本，不会动未归档或有本地改动的任务。",
       "infoMacOsNote": "macOS APFS 共享块下空间为上限估算。",
       "loadingTip": "正在统计 worktree 空间…",
+      "notChecked": "未检查",
+      "nextBatch": "下一批",
+      "cleanBatch": "清理本批",
+      "retryScanLater": "本批检查暂未推进，稍后重试。",
+      "measurementProgress": "本批已统计 {{measured}}/{{total}}",
+      "notCounted": "未统计",
       "notMeasured": "未估算",
       "lastMeasured": "上次估算时间 {{time}}",
       "diskLowSummary": "所在磁盘剩余 {{free}}（{{percent}}%）",
@@ -24183,7 +24216,7 @@
     "newTaskTeam": {
       "plannerTitle": "新建任务 · 团队编排",
       "lead": "Lead",
-      "writeToLead": "写给 Lead 的话",
+      "writeToLead": "去写第一条消息",
       "createTogether": "发送第一条消息后，会创建任务和团队。",
       "recheckTeam": "任务所在电脑已更换，请检查团队成员的设置。",
       "recheckMember": "请在任务所在电脑上检查这位成员的设置。",
@@ -24309,6 +24342,7 @@
         },
         "blank": "空白团队",
         "modified": "修改未保存",
+        "adjustedForThisRun": "仅本次调整",
         "restore": "还原为已保存的团队",
         "removeConfirmTitle": "移除常用团队？",
         "removeConfirmBody": "「{{name}}」将从常用团队中移除。已经创建的团队和成员不受影响。",
@@ -24349,9 +24383,9 @@
       "limitsUnavailable": "暂时无法读取团队人数上限。",
       "applyHardLimit": "套用后会超过 {{count}} 人上限。有名额时可逐个添加，也可以先归档现有成员腾出名额。",
       "hardLimit": "已达到 {{count}} 人上限。",
-      "hardLimitWithResolution": "当前已有 {{active}} 人，上限是 {{limit}} 人。可归档成员，或在设置中调高上限。",
-      "reachesHardLimit": "添加后将达到 {{count}} 人上限。",
-      "overHardLimit": "还可添加 {{available}} 人，请减少 {{excess}} 人。可归档成员，或在设置中调高上限。",
+      "hardLimitWithResolution": "已达到 {{limit}} 人上限，当前有 {{active}} 人。可归档成员，或在设置中调高上限。",
+      "reachesHardLimit": "添加后将达到 {{count}} 人上限。如需更多成员，可在设置中调高上限。",
+      "overHardLimit": "添加后将超过 {{limit}} 人上限。还可添加 {{available}} 人，请减少 {{excess}} 人。可归档成员，或在设置中调高上限。",
       "submitDeviceOffline": "{{name}} 已离线",
       "submitDeviceNeedsUpdate": "{{name}} 需要更新",
       "lead": "Lead · {{name}}",
@@ -24513,7 +24547,7 @@
       "from": "从",
       "fromSuffix": "拉出（可更换）",
       "splitWarning": "会从 {{branch}} 的最新提交拉出新分支。Lead 未提交的改动不会带过去，之后双方改动互不可见，需要再合并。",
-      "dialogue": "当前任务没有绑定项目，不能新建 worktree。Worker 将在 {{directory}} 工作。",
+      "dialogue": "当前任务没有绑定项目，不能新建 worktree。",
       "notGit": "这个目录不是 Git 仓库，不能新建 worktree。Worker 将在 {{directory}} 工作。",
       "emptyRepo": "仓库还没有任何提交，不能新建 worktree。Worker 将在 {{directory}} 工作。",
       "detachedHead": "分离 HEAD · {{sha}}",
@@ -27655,6 +27689,7 @@
       "allowCredits": "配额用完后用 credits 继续",
       "poolCreditsNote": "账号组按组内规则使用 credits，这里无法单独设置",
       "useSource": "让这个路由使用 {{name}}",
+      "sourceOffAlignmentHint": "关闭后，新任务不再用它。正在用它的任务保持不变，直到应用对齐；来源不可用时仍会自动换走。",
       "sourceOffHint": "关掉后，新任务不再用它；正在用它的任务不会被打断，从下一条消息起自动换到别的来源。",
       "sourceOffHintNoAlternative": "现在没有别的来源能接替它。关掉后，正在用它的任务会先继续用它，等有别的来源可用了再自动换走；新任务会用你原来选的模型。",
       "try": {
@@ -27932,6 +27967,8 @@
     "useExistingFolder": "使用已有文件夹",
     "createNamedFolder": "新建 {{name}}",
     "checkLocationFailed": "无法检查目标位置，请重试。",
+    "chooseImportParent": "选择父目录",
+    "thisImport": "本次导入指定",
     "automaticMain": "预计位置。若文件夹已存在，Cindy 会在名称后依次加上 -2、-3 等编号。",
     "source_local": "本地文件夹",
     "sourceShort_local": "本地文件夹",

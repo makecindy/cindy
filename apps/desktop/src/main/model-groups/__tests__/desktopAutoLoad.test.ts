@@ -54,7 +54,7 @@ const host = vi.hoisted(() => ({
   pluginPoolSources: new Map<string, LocalPluginEngineAccountSource[] | null>(),
   pluginProbeOverride: null as ((providerId: string, model?: string, accountId?: string, options?: { mode?: 'cached' | 'budget' | 'wait' }) => Promise<{ available: boolean; pending: boolean }>) | null,
   pluginPoolReads: 0,
-  pluginTaskAccount: vi.fn<(sessionId: string, providerId: string) => string | undefined>(),
+  pluginTaskAccount: vi.fn<(sessionId: string, providerId: string, nativeSessionId?: string | null) => string | undefined>(),
   subscriptionTaskAccount: vi.fn<(sessionId: string, providerId: string) => string | undefined>(),
   providerGroups: new Set<string>(),
   providerGroupChangedListeners: new Set<(providerId: string) => void>(),
@@ -1194,6 +1194,45 @@ it('does not pin unavailable inner provider-group probes and invalidates cache o
   const afterGroupChange = await resolver.resolve({ selection, dryRun: true });
   expect(afterGroupChange).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] } });
   expect(host.providerGroupPick).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  { native: 'thread-a', paused: true, autoSwitch: true, expected: 'switch' },
+  { native: 'thread-a', paused: false, autoSwitch: true, expected: 'switch' },
+  { native: 'thread-a', paused: true, autoSwitch: false, expected: 'keep' },
+  { native: 'thread-b', paused: true, autoSwitch: true, expected: 'keep' },
+  { native: null, paused: true, autoSwitch: true, expected: 'keep' },
+])('checks the persisted ACP thread on bot wake ($native, paused $paused, automatic switching $autoSwitch)', async ({ native, paused, autoSwitch, expected }) => {
+  const providerId = 'acp-plugin:agy:agy';
+  const current = { agentKind: 'acp' as const, providerId, model: 'gemini-4-neon' };
+  host.engines = [{
+    key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: [{ id: current.model, displayName: 'Gemini 4 Neon' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  }];
+  const selected = { ...current, accountId: 'b' };
+  host.route = {
+    id: 'bot-accounts', name: 'Accounts', strategy: 'order', ...(autoSwitch ? {} : { autoSwitch: false }),
+    candidates: [{ ...current, accountId: 'a' }, selected],
+  };
+  host.binding = {
+    selection: { type: 'route', id: host.route.id }, pickedKey: modelGroupCandidateKey(selected), at: 1,
+  };
+  host.pluginPoolSources.set(providerId, [
+    { id: 'a', label: 'A', paused, usable: !paused, running: 0 },
+    { id: 'b', label: 'B', paused: false, usable: true, running: 0 },
+  ]);
+  host.pluginTaskAccount.mockImplementation((_sessionId, _providerId, thread) => thread === 'thread-a' ? 'a' : 'b');
+  const decision = await desktopModelGroupRuntime.evaluateTurnRouting('bot-task', {
+    ...current, source: 'bot', sdkSessionId: native, lastTurnEndedAt: Date.now() - 1_000,
+  }, { autoResume: true });
+  if (expected === 'switch') {
+    expect(decision).toMatchObject({
+      action: 'switch', cause: 'preflight-unavailable', crossAccount: true, crossEngine: false, target: selected,
+    });
+  } else {
+    expect(decision).toMatchObject({ action: 'keep', reason: autoSwitch ? 'cache-warm' : 'auto-switch-off' });
+  }
 });
 
 it('reads live ACP reportedModelDetails via listPluginEngineViewsWithDetails in desktopResolver', async () => {

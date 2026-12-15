@@ -14390,7 +14390,11 @@
         "removeTopicTitle": "Remover título do tópico",
         "topicPostManagersOnly": "Somente o proprietário e os administradores podem criar novos tópicos. Abra um tópico existente para participar.",
         "newTopic": "Novo tópico",
-        "closeNewTopic": "Fechar editor de tópico"
+        "closeNewTopic": "Fechar editor de tópico",
+        "slowmodeActive": "Modo lento: 1 mensagem a cada {{duration}}",
+        "slowmodeTopicActive": "Modo lento: 1 novo tópico a cada {{duration}}",
+        "slowmodeCooldown": "Modo lento · aguarde {{duration}} para enviar",
+        "slowmodeTopicCooldown": "Modo lento · aguarde {{duration}} para criar tópico"
       },
       "outbox": {
         "sending": "Enviando…",
@@ -14433,7 +14437,14 @@
         "deleteMessage": "Excluir",
         "deleteMessageTitle": "Excluir esta mensagem?",
         "deleteMessageHint": "Esta mensagem será removida para todos no grupo.",
-        "deleteMessageFailed": "Não foi possível excluir a mensagem."
+        "deleteMessageFailed": "Não foi possível excluir a mensagem.",
+        "lockTopic": "Bloquear tópico",
+        "unlockTopic": "Desbloquear tópico",
+        "lockTopicFailed": "Não foi possível atualizar o bloqueio do tópico.",
+        "chatModeSwitchedToTopic": "O modo de tópicos começa aqui",
+        "chatModeSwitchedToStandard": "O chat padrão recomeça aqui",
+        "chatModeSwitchedToTopicBy": "{{name}} ativou o modo de tópicos · novas mensagens aparecem como tópicos",
+        "chatModeSwitchedToStandardBy": "{{name}} voltou para o chat padrão"
       },
       "notice": {
         "memberJoined": "{{name}} entrou no grupo",
@@ -14567,7 +14578,10 @@
         "topicPostForbidden": "Somente o proprietário e os administradores podem criar novos tópicos.",
         "threadShareForbidden": "No modo de tópicos, respostas não podem ser compartilhadas no feed principal.",
         "topicRootDeleted": "Este tópico foi excluído. Novas respostas estão desativadas.",
-        "messageDeleteForbidden": "Você não pode excluir esta mensagem."
+        "messageDeleteForbidden": "Você não pode excluir esta mensagem.",
+        "slowmodeLimited": "O modo lento está ativo. Aguarde o intervalo para enviar novamente.",
+        "topicLocked": "Este tópico está bloqueado e não aceita novas respostas.",
+        "topicLockForbidden": "Apenas o proprietário ou administradores podem bloquear ou desbloquear tópicos."
       },
       "organizer": "Organizador",
       "plan": {
@@ -15067,7 +15081,17 @@
           "transferLeaveLabel": "Novo responsável do grupo",
           "transferLeaveConfirm": "Transferir e sair",
           "transferLeaveRowHint": "Escolha um novo responsável e saia em um passo",
-          "hideQuiet": "Apenas ocultar da minha lista"
+          "hideQuiet": "Apenas ocultar da minha lista",
+          "slowmodeOff": "Desativado",
+          "slowmodeSeconds": "{{count}} s",
+          "slowmodeMinutes": "{{count}} min",
+          "slowmodeHours": "{{count}} h",
+          "messageSlowmode": "Modo lento de mensagens",
+          "messageSlowmodeHint": "Espera mínima entre mensagens para membros. Dono do grupo, admins e amigos estão isentos.",
+          "topicPostSlowmode": "Intervalo de novos tópicos",
+          "topicPostSlowmodeHint": "Espera mínima entre novos tópicos para membros. Dono do grupo, admins e amigos estão isentos.",
+          "topicReplySlowmode": "Intervalo de respostas em tópicos",
+          "topicReplySlowmodeHint": "Espera mínima entre respostas em tópicos para membros. Dono do grupo, admins e amigos estão isentos."
         },
         "replyCount_many": "{{count}} respostas",
         "reactorsUnavailable_many": "Nomes indisponíveis para mais {{count}} membros",
@@ -15133,7 +15157,9 @@
       "topicCard": {
         "replyTopic": "Responder ao tópico",
         "expand": "Expandir",
-        "collapse": "Recolher"
+        "collapse": "Recolher",
+        "lockedBadge": "Bloqueado",
+        "viewTopic": "Ver tópico"
       }
     },
     "joined": {
@@ -18978,6 +19004,7 @@
       "sharedTurnBusy": "A mensagem não foi enviada. O computador que executa o Agent ainda está processando a mensagem anterior. Tente novamente em instantes.",
       "sharedTurnStopped": "A mensagem não foi enviada. O computador que executa o Agent a interrompeu antes do envio.",
       "acpPluginUpdateInterrupted": "O plugin do mecanismo foi interrompido para uma atualização, interrompendo esta resposta. Você pode continuar nesta tarefa após a reinicialização.",
+      "acpExecutorStepInterrupted": "O mecanismo do plugin encontrou um erro interno de estado de execução, interrompendo esta resposta. Tente novamente ou continue nesta tarefa para iniciar um novo processo do mecanismo.",
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
       "acpModelNotOffered": "O mecanismo do plugin não oferecia o modelo selecionado na inicialização.",
@@ -22019,6 +22046,12 @@
       "infoGit": "Remove apenas worktrees ociosos mesclados ou enviados sem alterações locais. Tarefas ativas permanecem protegidas.",
       "infoMacOsNote": "No macOS APFS, os tamanhos são estimativas máximas por blocos compartilhados.",
       "loadingTip": "Verificando espaço dos worktrees…",
+      "notChecked": "Não verificado",
+      "nextBatch": "Próximo lote",
+      "cleanBatch": "Limpar este lote",
+      "retryScanLater": "A verificação não avançou. Tente novamente mais tarde.",
+      "measurementProgress": "Medidos neste lote {{measured}}/{{total}}",
+      "notCounted": "Não medido",
       "notMeasured": "Não estimado",
       "lastMeasured": "Última estimativa: {{time}}",
       "diskLowSummary": "Disco livre: {{free}} ({{percent}}%)",
@@ -24596,7 +24629,7 @@
     "newTaskTeam": {
       "plannerTitle": "Nova tarefa · Configuração da equipe",
       "lead": "Lead",
-      "writeToLead": "Escrever para o Lead",
+      "writeToLead": "Escrever a primeira mensagem",
       "createTogether": "Enviar a primeira mensagem cria a tarefa e a equipe",
       "members": "Membros da equipe: {{names}}",
       "sendAndEnable": "Enviar e iniciar colaboração",
@@ -24727,6 +24760,7 @@
         },
         "blank": "Equipe vazia",
         "modified": "Não salvo",
+        "adjustedForThisRun": "Só desta vez",
         "restore": "Restaurar equipe salva",
         "removeConfirmTitle": "Remover a equipe salva?",
         "removeConfirmBody": "A equipe “{{name}}” será removida das equipes salvas. As equipes e os membros já criados não serão afetados.",
@@ -24769,9 +24803,9 @@
       "limitsUnavailable": "O limite de membros está indisponível.",
       "applyHardLimit": "Aplicar esta opção excederia o limite de {{count}} membros. Adicione um de cada vez se houver espaço ou arquive membros existentes.",
       "hardLimit": "Limite da equipe atingido ({{count}}).",
-      "hardLimitWithResolution": "A equipe tem {{active}} membros e o limite é de {{limit}}. Arquive um membro ou aumente o limite nas configurações.",
-      "reachesHardLimit": "Ao adicionar esses membros, a equipe atingirá o limite de {{count}}.",
-      "overHardLimit": "Você ainda pode adicionar {{available}}. Remova {{excess}} deste rascunho. Arquive um membro ou aumente o limite nas configurações.",
+      "hardLimitWithResolution": "O limite de {{limit}} foi atingido. A equipe tem {{active}} membros no momento. Arquive um membro ou aumente o limite nas configurações.",
+      "reachesHardLimit": "Ao adicionar esses membros, a equipe atingirá o limite de {{count}}. Para adicionar mais membros, aumente o limite nas configurações.",
+      "overHardLimit": "Adicionar esses membros ultrapassaria o limite de {{limit}}. Você ainda pode adicionar {{available}}. Remova {{excess}} do rascunho, arquive um membro ou aumente o limite nas configurações.",
       "submitDeviceOffline": "{{name}} está offline",
       "submitDeviceNeedsUpdate": "{{name}} precisa ser atualizado",
       "lead": "Lead · {{name}}",
@@ -24936,7 +24970,7 @@
       "from": "Criar branch a partir de",
       "fromSuffix": "(alterável)",
       "splitWarning": "Uma nova branch começará no commit mais recente de {{branch}}. As alterações sem commit do Lead não serão transferidas. As alterações posteriores permanecerão separadas até serem mescladas.",
-      "dialogue": "A tarefa atual não tem projeto, então não é possível criar um worktree. O Worker trabalhará em {{directory}}.",
+      "dialogue": "A tarefa atual não tem projeto, então não é possível criar um worktree.",
       "notGit": "Este diretório não é um repositório Git, então não é possível criar um worktree. O Worker trabalhará em {{directory}}.",
       "emptyRepo": "Este repositório ainda não tem commits, então não é possível criar um worktree. O Worker trabalhará em {{directory}}.",
       "detachedHead": "HEAD desanexado · {{sha}}",
@@ -28156,6 +28190,7 @@
       "allowCredits": "Continuar com créditos quando a cota acabar",
       "poolCreditsNote": "Os grupos de contas usam credits de acordo com as próprias regras. Não é possível configurar isso separadamente aqui.",
       "useSource": "Permitir que esta rota use {{name}}",
+      "sourceOffAlignmentHint": "Novas tarefas ignoram esta origem. As atuais continuam nela até você aplicar o alinhamento, a menos que a origem fique indisponível.",
       "sourceOffHint": "Ao desligar, novas tarefas deixam de usá-la. As tarefas que já a usam não são interrompidas e trocam automaticamente para outra fonte a partir da próxima mensagem.",
       "sourceOffHintNoAlternative": "No momento, nenhuma outra fonte pode substituí-la. Ao desligar, as tarefas que a usam continuam com ela por enquanto e trocam automaticamente quando outra fonte estiver disponível; novas tarefas usam o modelo que você escolheu originalmente.",
       "try": {
@@ -28447,6 +28482,8 @@
     "useExistingFolder": "Usar pasta existente",
     "createNamedFolder": "Criar {{name}}",
     "checkLocationFailed": "Não foi possível verificar o local. Tente novamente.",
+    "chooseImportParent": "Escolher pasta pai",
+    "thisImport": "Selecionada para esta importação",
     "automaticMain": "Local previsto. Se a pasta já existir, a Cindy acrescentará -2, -3 e assim por diante ao nome.",
     "source_local": "Pasta local",
     "sourceShort_local": "Pasta local",
