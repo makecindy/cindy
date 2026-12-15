@@ -297,7 +297,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       await openLink(deviceId);
       const next = await loadCompanionProfile(invoke, deviceId, editor.resource.ref, i18n.language);
       if (!ownsRead()) return;
-      // The existing form remains editable while Retry is in flight.
       if (draftScope.current.dirty && next.resource.revision !== editor.resource.revision) {
         setConflict({ page: 'editor', next }); setError(false);
       } else { setEditor(next); setError(false); }
@@ -350,7 +349,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const modelValues = editing ? values : panel?.values ?? {};
   const changeValues = (next: ProfileValues) => {
     if (!editing) draftBase.current = panel?.values ?? {};
-    // A pending editor read can settle before React commits the input update.
     if (page === 'editor' && draftScope.current.page === page && draftScope.current.base === editor)
       draftScope.current.dirty = modelSelection || profileFormDirty(panel ? { ...panel, values: draftBase.current } : undefined, next);
     setValues(next); setEditing(true);
