@@ -48,6 +48,7 @@ const fixture = vi.hoisted(() => ({
   listFailedDeviceIds: null as string[] | null,
   platform: "ios",
   width: 390,
+  screenWidth: 390,
   storage: new Map<string, string>(),
   getStored: vi.fn(),
   setStored: vi.fn(),
@@ -146,6 +147,7 @@ vi.mock("react-native", async () => {
         return fixture.platform;
       },
     },
+    Dimensions: { get: (kind: string) => ({ width: kind === "screen" ? fixture.screenWidth : fixture.width, height: 800 }) },
     Keyboard: { dismiss: () => fixture.keyboardDismiss() },
     StyleSheet: { create: (s: any) => s, hairlineWidth: 1 },
     useWindowDimensions: () => ({ width: fixture.width, height: 800 }),
@@ -184,6 +186,7 @@ vi.mock("lucide-react-native", () =>
       "Puzzle",
       "Check",
       "Search",
+      "X",
       "Plus",
       "Wrench",
       "CircleAlert",
@@ -196,7 +199,10 @@ vi.mock("@/components/AppText", () => ({
     useEffect(() => { onLayout?.({ nativeEvent: { layout: { height: 20 } } }); }, []);
     return createElement("span", null, children);
   },
-  TextInput: () => null,
+  TextInput: (p: any) => p.accessibilityLabel === "plugins.search" ? createElement("input", {
+    "aria-label": p.accessibilityLabel, value: p.value, onChange: () => {},
+    onInput: (e: React.FormEvent<HTMLInputElement>) => p.onChangeText(e.currentTarget.value),
+  }) : null,
   MAX_FONT_SIZE_MULTIPLIER: 1.2,
 }));
 vi.mock("@/auth/AuthContext", () => ({
@@ -312,7 +318,7 @@ vi.mock("@/plugins/PluginTaskPicker", () => ({
 vi.mock("@/session/FileBrowserSegmentedControl", () => ({
   FileBrowserSegmentedControl: (p: any) => {
     fixture.props.set("segment", p);
-    return null;
+    return createElement("div", { "data-testid": p.testID });
   },
 }));
 vi.mock("@/session/SheetModal", () => ({
@@ -381,6 +387,7 @@ beforeEach(() => {
   fixture.owner = true;
   fixture.platform = "ios";
   fixture.width = 390;
+  fixture.screenWidth = 390;
   fixture.invoke
     .mockReset()
     .mockImplementation(async (_invoke, _device, _plugin, action) => {
