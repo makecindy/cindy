@@ -36,6 +36,7 @@ let storage: ReadingPositionStorage | undefined;
 let owner = getMobileAuthOwner();
 let storageEpoch = 0;
 let restoredEpoch: number | undefined;
+let retryRestore: (() => Promise<void>) | undefined;
 let dirty = false;
 let writeTimer: ReturnType<typeof setTimeout> | undefined;
 let queue: Promise<void> = Promise.resolve();
@@ -86,6 +87,7 @@ function syncOwner(): ReturnType<typeof getMobileAuthOwner> {
     touched.clear();
     dirty = false;
     storageEpoch += 1;
+    retryRestore = undefined;
     owner = current;
   }
   return current;
@@ -195,15 +197,17 @@ export function hydrateMessageReadingPositions(accountKey = getMobileAuthOwner()
   const key = storageKeyFor(accountKey);
   const ownerDigest = digest(accountKey);
   const isCurrent = () => epoch === storageEpoch && getMobileAuthOwner() === capturedOwner;
-  const done = enqueue(async () => {
+  const restore = async () => {
     if (!storage || !isCurrent() || restoredEpoch === epoch) return;
     let raw: string | null;
     try {
       raw = await storage.getItem(key);
     } catch {
+      if (isCurrent()) retryRestore = restore;
       return;
     }
     if (!isCurrent()) return;
+    retryRestore = undefined;
     if (raw === null) return finishRestore();
     let parsed: unknown;
     try {
@@ -239,7 +243,8 @@ export function hydrateMessageReadingPositions(accountKey = getMobileAuthOwner()
       positions.set(entryKey, entry);
     }
     while (positions.size > MAX_POSITIONS) positions.delete(positions.keys().next().value!);
-  }).then(() => {
+  };
+  const done = enqueue(restore).then(() => {
     if (hydration?.done === done) {
       hydration = undefined;
       notifyHydrationChanged();
@@ -258,11 +263,20 @@ export function flushMessageReadingPositions(): Promise<void> {
   const capturedOwner = syncOwner();
   if (!storage || !capturedOwner.accountKey || !dirty) return queue;
   const epoch = storageEpoch;
+  const isCurrent = () => epoch === storageEpoch && getMobileAuthOwner() === capturedOwner;
   const key = storageKeyFor(capturedOwner.accountKey);
   const ownerDigest = digest(capturedOwner.accountKey);
   dirty = false;
   return enqueue(async () => {
-    if (!storage || epoch !== storageEpoch || getMobileAuthOwner() !== capturedOwner) return;
+    if (!storage || !isCurrent()) return;
+    if (retryRestore !== undefined) {
+      await retryRestore();
+      if (!storage || !isCurrent()) return;
+      if (retryRestore !== undefined) {
+        dirty = true;
+        return;
+      }
+    }
     const snapshot = [...positions.values()]
       .filter((entry) => entry.value !== undefined)
       .slice(-MAX_POSITIONS);
@@ -272,9 +286,9 @@ export function flushMessageReadingPositions(): Promise<void> {
       } else {
         await storage.removeItem(key);
       }
-      if (epoch === storageEpoch && getMobileAuthOwner() === capturedOwner) finishRestore();
+      if (isCurrent()) finishRestore();
     } catch {
-      if (epoch === storageEpoch && getMobileAuthOwner() === capturedOwner) dirty = true;
+      if (isCurrent()) dirty = true;
     }
   });
 }
@@ -292,6 +306,7 @@ export function clearPersistedMessageReadingPositions(accountKey?: string): Prom
     touched.clear();
     dirty = false;
     storageEpoch += 1;
+    retryRestore = undefined;
   }
   if (!storage) return queue;
   return enqueue(async () => {
@@ -375,7 +390,8 @@ export function clearMessageReadingPositions(device?: string, session?: string, 
       removed = true;
     }
   }
-  const pendingRead = hydration?.owner === owner && hydration.epoch === storageEpoch;
+  const pendingRead = retryRestore !== undefined
+    || (hydration?.owner === owner && hydration.epoch === storageEpoch);
   if (restoredEpoch === storageEpoch) {
     touched.clear();
   } else if (pendingRead || (device !== undefined && session !== undefined)) {
