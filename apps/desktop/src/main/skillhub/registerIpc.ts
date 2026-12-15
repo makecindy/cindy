@@ -16,7 +16,8 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { Maker } from '@cindy/maker-core';
 import type { BuiltInSkillDescriptor } from '../maker-host/built-in-skills';
-import { isProtectedFormalSkillPath, resolveBuiltInSkillsRoot, sharedBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
+import { isProtectedFormalBuiltInSkillPath, resolveFormalBuiltInSkillRoots, resolveBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
+import os from 'node:os';
 import { getAppDataDir, getUserDataDir, isIsolatedUserDataDir } from '../userDataPath';
 import { BrowserWindow, dialog, ipcMain } from 'electron';
 import { getCurrentDataOwnerId } from '../authManager';
@@ -267,9 +268,9 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
   const isBuiltInSkillPath = (targetPath: string): boolean => {
     const target = realPathOrResolved(targetPath);
     if (isIsolatedUserDataDir(getUserDataDir())) {
-      const formalRoot = realPathOrResolved(sharedBuiltInSkillsRoot(getAppDataDir()));
       const storageRoot = realPathOrResolved(resolveBuiltInSkillsRoot(getUserDataDir(), getAppDataDir()));
-      if (isProtectedFormalSkillPath(target, formalRoot, storageRoot, true)) return true;
+      const formalRoots = resolveFormalBuiltInSkillRoots(getAppDataDir(), storageRoot, os.homedir());
+      if (isProtectedFormalBuiltInSkillPath(target, formalRoots, true)) return true;
     }
     return (options.getBuiltInSkills?.() ?? []).some((skill) => {
       const root = realPathOrResolved(skill.absolutePath);

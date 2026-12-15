@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -31,6 +31,11 @@ import type { Maker } from '@cindy/maker-core';
 import { registryService, type StoredInstall } from '../registry';
 
 const tempRoots: string[] = [];
+beforeEach(() => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'skillhub-projection-home-'));
+  tempRoots.push(home);
+  vi.spyOn(os, 'homedir').mockReturnValue(home);
+});
 
 const canLinkFile = (() => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skillhub-file-link-probe-'));
@@ -47,6 +52,7 @@ const canLinkFile = (() => {
 })();
 
 afterEach(() => {
+  vi.mocked(os.homedir).mockRestore();
   for (const root of tempRoots.splice(0)) {
     fs.rmSync(root, { recursive: true, force: true });
   }

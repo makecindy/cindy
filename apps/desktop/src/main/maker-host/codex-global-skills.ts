@@ -1,7 +1,8 @@
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fsp } from 'node:fs';
-import { sharedBuiltInSkillsRoot } from './built-in-skill-activation.js';
+import { sharedBuiltInSkillsRoot, validActiveBundle } from './built-in-skill-activation.js';
+import { CINDY_BUILT_IN_SKILL_NAMES } from '../../shared/cindyBuiltInSkills.js';
 
 import {
   ensureDirectoryLink,
@@ -114,9 +115,12 @@ function isManagedSkillTarget(
   if (
     roots.some((root) => {
       const normalizedRoot = normalizeForCompare(root);
+      const segments = path.relative(normalizedRoot, normalized).split(path.sep);
       return isSameOrInside(normalized, normalizedRoot) && (
         hasManagedSkillLayout(normalized.split(path.sep)) ||
-        isProfileManagedSkillSegments(path.relative(normalizedRoot, normalized).split(path.sep))
+        isProfileManagedSkillSegments(segments) ||
+        (segments.length === 3 && segments[0] === '.versions' && validActiveBundle(segments[1])
+          && (CINDY_BUILT_IN_SKILL_NAMES as readonly string[]).includes(segments[2]))
       );
     })
   ) {

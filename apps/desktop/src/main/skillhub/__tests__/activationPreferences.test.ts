@@ -98,17 +98,29 @@ describe('Skill activation preferences', () => {
     }
   });
 
-  it('suppresses preserved formal global links in isolated runtime overrides without disabling user copies', async () => {
-    const profile = path.join(root, 'global-link-isolation');
-    const homeDir = path.join(root, 'global-link-home');
-    const project = path.join(root, 'global-link-project');
+  it.each(['shared', 'Cindy', 'CindyGlobal', 'CindyDev', 'CindyDev-legacy', 'Cindy-linked'])('suppresses preserved formal global links without disabling user copies (%s)', async (layout) => {
+    const profile = path.join(root, `global-link-isolation-${layout}`);
+    const homeDir = path.join(root, `global-link-home-${layout}`);
+    const project = path.join(root, `global-link-project-${layout}`);
     fs.mkdirSync(path.join(project, '.git'), { recursive: true });
     const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(homeDir);
     configureUserDataDir(profile);
     const builtIns = await import('../../maker-host/built-in-skills');
     const prefs = await import('../activationPreferences');
     try {
-      const formal = builtIns.builtInSkillDescriptors(profile, root).find((skill) => skill.name === 'learn')!;
+      const shared = builtIns.builtInSkillDescriptors(profile, root).find((skill) => skill.name === 'learn')!;
+      const legacyRoot = path.join(root, layout, 'system-skills');
+      if (layout === 'Cindy-linked') {
+        const physical = path.join(root, 'external-legacy-bundles');
+        fs.mkdirSync(physical, { recursive: true });
+        fs.mkdirSync(path.dirname(legacyRoot), { recursive: true });
+        fs.symlinkSync(physical, legacyRoot, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      const formal = layout === 'shared' ? shared : { ...shared, absolutePath: path.join(legacyRoot, 'learn') };
+      if (layout !== 'shared') {
+        fs.mkdirSync(formal.absolutePath, { recursive: true });
+        fs.writeFileSync(path.join(formal.absolutePath, 'SKILL.md'), '---\nname: learn\ndescription: Legacy formal fixture\n---\n');
+      }
       const aliases = ['.claude', '.agents'].map((dir) => path.join(homeDir, dir, 'skills', 'learn'));
       for (const alias of aliases) {
         fs.mkdirSync(path.dirname(alias), { recursive: true });
@@ -170,8 +182,15 @@ describe('Skill activation preferences', () => {
     }
   });
 
-  it.each(['separate', 'nested'])('keeps isolated Learn activation attached to its private bundle (%s)', async (layout) => {
-    const profile = layout === 'nested' ? path.join(root, 'Cindy', 'shared-system-skills', 'isolated-profile') : path.join(root, 'isolated-profile');
+  it.each(['separate', 'nested', 'profile-family', 'profile-family-linked'])('keeps isolated Learn activation attached to its private bundle (%s)', async (layout) => {
+    const profile = layout === 'nested' ? path.join(root, 'Cindy', 'shared-system-skills', 'isolated-profile')
+      : layout.startsWith('profile-family') ? path.join(root, `Cindy-dev2-${layout}`) : path.join(root, 'isolated-profile');
+    if (layout === 'profile-family-linked') {
+      const storage = path.join(root, 'private-profile-bundles');
+      fs.mkdirSync(storage, { recursive: true });
+      fs.mkdirSync(profile, { recursive: true });
+      fs.symlinkSync(storage, path.join(profile, 'system-skills'), process.platform === 'win32' ? 'junction' : 'dir');
+    }
     configureUserDataDir(profile, { isolated: true });
     const builtIns = await import('../../maker-host/built-in-skills');
     const prefs = await import('../activationPreferences');

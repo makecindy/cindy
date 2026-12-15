@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteResourceProvider } from '../../device-link/remoteResourceRegistry';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 
 const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'skillhub-ipc-management-'));
 afterAll(() => fs.rmSync(fixtureRoot, { recursive: true, force: true }));
+afterEach(() => vi.mocked(os.homedir).mockRestore());
 const expectedAttestedRoot = (value: string): string => {
   const physicalRoot = fs.realpathSync.native(value);
   return process.platform === 'win32' ? physicalRoot.toLowerCase() : physicalRoot;
@@ -195,6 +196,7 @@ const marketService = {
 
 describe('registerSkillhubIpc usage handlers', () => {
   beforeEach(async () => {
+    vi.spyOn(os, 'homedir').mockReturnValue(path.join(fixtureRoot, 'fixture-home'));
     configureAppDataDir(fixtureRoot);
     configureUserDataDir(fixtureRoot);
     publishServiceOptions.onProgress = null;
@@ -271,6 +273,7 @@ describe('registerSkillhubIpc usage handlers', () => {
       })) },
     };
     const result = buildSkillList(input);
+    expect(result.skills.map(skill => skill.absolutePath)).toEqual([fs.realpathSync(kind === 'skill' ? userCopy : path.join(userCopy, 'SKILL.md'))]);
     const formalView = buildSkillList({ ...input, builtInSkillStorageRoot: sharedRoot });
     expect(formalView.skills.some(skill => skill.absolutePath === fs.realpathSync(kind === 'skill' ? formal : path.join(formal, 'SKILL.md')))).toBe(true);
     resolveExistingSkillPathForGrant.mockImplementation(actual.resolveExistingSkillPathForGrant);
@@ -294,18 +297,23 @@ describe('registerSkillhubIpc usage handlers', () => {
     } finally { writeSkillFile.mockReset(); }
   });
 
-  it('protects formal descendants reached through a normal ancestor grant while keeping user edits available', async () => {
+  it.each(['shared', 'Cindy', 'CindyDev-legacy'])('protects formal descendants reached through a normal ancestor grant while keeping user edits available (%s)', async (layout) => {
     const { buildSkillList } = await import('../skillListProjection');
     const actual = await vi.importActual<typeof import('../scanner')>('../scanner');
     const root = fs.mkdtempSync(path.join(fixtureRoot, 'ancestor-formal-'));
     const appData = path.join(root, 'app-data');
+    vi.spyOn(os, 'homedir').mockReturnValue(path.join(root, 'home'));
     const ancestor = path.join(root, 'home', '.claude', 'skills', 'container');
     const user = path.join(root, 'home', '.claude', 'skills', 'user-copy');
     const formalStorage = path.join(ancestor, 'formal-storage');
-    const formal = path.join(formalStorage, '.versions', 'fixture', 'learn');
+    const bundle = `v1-${'a'.repeat(16)}-11111111-1111-1111-1111-111111111111`;
+    const formal = path.join(formalStorage, '.versions', bundle, 'learn');
     for (const dir of [ancestor, user, formal, path.join(appData, 'Cindy')]) fs.mkdirSync(dir, { recursive: true });
     for (const dir of [ancestor, user, formal]) fs.writeFileSync(path.join(dir, 'SKILL.md'), '# Synthetic fixture\n');
-    fs.symlinkSync(formalStorage, path.join(appData, 'Cindy', 'shared-system-skills'), process.platform === 'win32' ? 'junction' : 'dir');
+    const legacyRoot = layout === 'shared' ? path.join(appData, 'Cindy', 'shared-system-skills') : path.join(appData, layout, 'system-skills');
+    fs.mkdirSync(path.dirname(legacyRoot), { recursive: true });
+    fs.symlinkSync(formalStorage, legacyRoot, process.platform === 'win32' ? 'junction' : 'dir');
+    fs.symlinkSync(path.join(legacyRoot, '.versions', bundle, 'learn'), path.join(root, 'home', '.claude', 'skills', 'learn'), process.platform === 'win32' ? 'junction' : 'dir');
     configureAppDataDir(appData);
     configureUserDataDir(path.join(root, 'profile'), { isolated: true });
     const projected = buildSkillList({

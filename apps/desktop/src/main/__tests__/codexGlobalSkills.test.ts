@@ -47,7 +47,7 @@ afterEach(async () => {
 });
 
 describe('prepareCodexGlobalSkillsLinks', () => {
-  it('reuses and upgrades private built-in links outside the appData profile layout', async () => {
+  it.each(['directory', 'relocated'])('reuses and upgrades private built-in links outside the appData profile layout (%s)', async (layout) => {
     const root = await makeTmpDir();
     const profile = path.join(root, 'custom-profile');
     const appDataDir = path.join(root, 'app-data');
@@ -55,8 +55,14 @@ describe('prepareCodexGlobalSkillsLinks', () => {
     configureUserDataDir(profile, { isolated: true });
     try {
       const builtInRoot = resolveBuiltInSkillsRoot(profile, appDataDir);
-      const first = path.join(builtInRoot, '.versions', 'bundle402');
-      const next = path.join(builtInRoot, '.versions', 'bundle406');
+      if (layout === 'relocated') {
+        const physical = path.join(root, 'private-bundles');
+        await fs.mkdir(profile, { recursive: true });
+        await fs.mkdir(physical);
+        await fs.symlink(physical, builtInRoot, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      const first = path.join(builtInRoot, '.versions', `v402-${'a'.repeat(16)}-11111111-1111-1111-1111-111111111111`);
+      const next = path.join(builtInRoot, '.versions', `v406-${'b'.repeat(16)}-22222222-2222-2222-2222-222222222222`);
       await writeSkill(first, 'learn');
       await writeSkill(next, 'learn');
       const foreign = path.join(profile, 'dialogues', 'system-skills', 'learn');
@@ -64,20 +70,31 @@ describe('prepareCodexGlobalSkillsLinks', () => {
       await fs.mkdir(path.join(codexHome, 'skills'), { recursive: true });
       const foreignLink = path.join(codexHome, 'skills', 'cindy-foreign-private-layout');
       await fs.symlink(foreign, foreignLink, process.platform === 'win32' ? 'junction' : 'dir');
-      const options = (bundle: string) => ({
+      const foreignBundleTargets: string[] = [];
+      if (layout === 'relocated') {
+        foreignBundleTargets.push(path.join(builtInRoot, '.versions', 'user-data', 'learn'), path.join(first, 'user-skill'));
+        for (const [index, target] of foreignBundleTargets.entries()) {
+          await fs.mkdir(target, { recursive: true });
+          await fs.symlink(await fs.realpath(target), path.join(codexHome, 'skills', `cindy-foreign-bundle-${index}`), process.platform === 'win32' ? 'junction' : 'dir');
+        }
+      }
+      const options = async (bundle: string) => ({
         homeDir: path.join(root, 'synthetic-home'), appDataDir,
         managedRoots: [profile, builtInRoot],
-        managedSkills: [{ path: path.join(bundle, 'learn', 'SKILL.md'), claudeCommandName: 'cindy:learn' }],
+        managedSkills: [{ path: await fs.realpath(path.join(bundle, 'learn', 'SKILL.md')), claudeCommandName: 'cindy:learn' }],
       });
-      await prepareCodexGlobalSkillsLinks(codexHome, options(first));
+      await prepareCodexGlobalSkillsLinks(codexHome, await options(first));
       const link = path.join(codexHome, 'skills', codexManagedSkillLinkName('cindy:learn'));
-      const repeated = await prepareCodexGlobalSkillsLinks(codexHome, options(first));
+      const repeated = await prepareCodexGlobalSkillsLinks(codexHome, await options(first));
       expect(repeated.sources.find((source) => source.link === link)?.status).toBe('kept');
-      await prepareCodexGlobalSkillsLinks(codexHome, options(next));
+      await prepareCodexGlobalSkillsLinks(codexHome, await options(next));
       expect(await sameRealPath(link, path.join(next, 'learn'))).toBe(true);
-      await prepareCodexGlobalSkillsLinks(codexHome, { ...options(next), managedSkills: [] });
+      await prepareCodexGlobalSkillsLinks(codexHome, { ...await options(next), managedSkills: [] });
       await expect(fs.lstat(link)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(await sameRealPath(foreignLink, foreign)).toBe(true);
+      for (const [index, target] of foreignBundleTargets.entries()) {
+        expect(await sameRealPath(path.join(codexHome, 'skills', `cindy-foreign-bundle-${index}`), target)).toBe(true);
+      }
       expect(await fs.readFile(path.join(next, 'learn', 'SKILL.md'), 'utf8')).toContain('body');
     } finally {
       configureUserDataDir(root);

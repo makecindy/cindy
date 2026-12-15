@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CINDY_BUILT_IN_SKILL_NAMES } from '../../shared/cindyBuiltInSkills';
 import { isIsolatedUserDataDir } from '../userDataPath.js';
+import { OFFICIAL_USER_DATA_DIR_NAMES } from '../devCliFlags.js';
 const ACTIVE_BUNDLE_LINK = '.active';
 const VERSIONS_DIRECTORY = '.versions';
 function normalizeForCompare(value: string): string {
@@ -45,6 +46,87 @@ export function isProtectedFormalSkillPath(source: string, formalRoot: string, s
   return (inside(target, formal) && !privateTarget) || (includeAncestors && inside(formal, target));
 }
 
+export interface FormalBuiltInSkillRoots {
+  roots: readonly string[];
+  appDataRoots: readonly string[];
+  storageRoot: string;
+  suppressedPaths: readonly string[];
+}
+
+function legacyProfileSkillRoot(source: string, appDataRoots: readonly string[]): string | undefined {
+  const target = normalizeForCompare(source);
+  const profileName = process.platform === 'win32'
+    ? /^cindy(?:global|dev)?(?:[-.][a-z0-9._-]+)?$/
+    : /^Cindy(?:Global|Dev)?(?:[-.][A-Za-z0-9._-]+)?$/;
+  for (const appData of appDataRoots) {
+    const [profile, directory] = path.relative(appData, target).split(path.sep);
+    if (profileName.test(profile)
+      && (directory === undefined || directory === 'system-skills')) {
+      return path.join(appData, profile, 'system-skills');
+    }
+  }
+  return undefined;
+}
+
+function formalRootsForPath(source: string, context: FormalBuiltInSkillRoots): readonly string[] {
+  const inferred = legacyProfileSkillRoot(source, context.appDataRoots);
+  return inferred && inferred !== context.storageRoot ? [...context.roots, inferred] : context.roots;
+}
+
+export function formalBuiltInSkillName(source: string, context: FormalBuiltInSkillRoots): string | undefined {
+  const target = normalizeForCompare(source);
+  const name = path.basename(target);
+  if (!(CINDY_BUILT_IN_SKILL_NAMES as readonly string[]).includes(name)) return undefined;
+  return formalRootsForPath(target, context).some((root) => {
+    if (!isProtectedFormalSkillPath(target, root, context.storageRoot)) return false;
+    const parts = path.relative(root, target).split(path.sep);
+    return (parts.length === 1 && parts[0] === name)
+      || (parts.length === 2 && parts[0] === ACTIVE_BUNDLE_LINK && parts[1] === name)
+      || (parts.length === 3 && parts[0] === VERSIONS_DIRECTORY && validActiveBundle(parts[1]) && parts[2] === name);
+  }) ? name : undefined;
+}
+
+export function isProtectedFormalBuiltInSkillPath(source: string, context: FormalBuiltInSkillRoots, includeAncestors = false): boolean {
+  const target = realPathOrNormalized(source);
+  return formalRootsForPath(target, context).some((root) =>
+    isProtectedFormalSkillPath(target, root, context.storageRoot, includeAncestors));
+}
+
+export function resolveFormalBuiltInSkillRoots(appDataDir: string, storageRoot: string, homeDir: string): FormalBuiltInSkillRoots {
+  const selected = realPathOrNormalized(storageRoot);
+  const appDataRoots = [...new Set([normalizeForCompare(appDataDir), realPathOrNormalized(appDataDir)])];
+  const roots = new Set<string>();
+  const lexicalRoots = new Set<string>();
+  const addRoot = (root: string) => {
+    const lexical = normalizeForCompare(root);
+    if (lexicalRoots.has(lexical)) return;
+    lexicalRoots.add(lexical);
+    for (const value of [lexical, realPathOrNormalized(root)]) {
+      if (value !== selected) roots.add(value);
+    }
+  };
+  addRoot(sharedBuiltInSkillsRoot(appDataDir));
+  for (const profile of OFFICIAL_USER_DATA_DIR_NAMES) addRoot(builtInSkillsRoot(path.join(appDataDir, profile)));
+  const context: FormalBuiltInSkillRoots = { roots: [], appDataRoots, storageRoot: selected, suppressedPaths: [] };
+  const suppressedPaths: string[] = [];
+  for (const config of ['.claude', '.agents']) {
+    for (const name of CINDY_BUILT_IN_SKILL_NAMES) {
+      const alias = path.join(homeDir, config, 'skills', name);
+      let target: string;
+      try { target = normalizeForCompare(fs.realpathSync.native(alias)); } catch { continue; }
+      try {
+        const raw = fs.readlinkSync(alias);
+        const lexicalTarget = path.resolve(path.dirname(alias), raw);
+        const root = legacyProfileSkillRoot(lexicalTarget, appDataRoots);
+        if (root) addRoot(root);
+      } catch { }
+      context.roots = [...roots];
+      if (formalBuiltInSkillName(target, context) === name) suppressedPaths.push(alias, target);
+    }
+  }
+  return { ...context, roots: [...roots], suppressedPaths };
+}
+
 export function canonicalBuiltInSkillActivationPath(
   source: string,
   userDataDir: string,
@@ -58,6 +140,8 @@ export function canonicalBuiltInSkillActivationPath(
     builtInSkillsRoot(userDataDir),
     storageRoot ?? resolveBuiltInSkillsRoot(userDataDir, appDataDir),
   ];
+  const directRoot = managedRoots.find((root) => realPathOrNormalized(root) === realPathOrNormalized(bundleRoot));
+  if (directRoot) return path.join(realPathOrNormalized(directRoot), name);
   if (
     path.basename(bundleRoot) === ACTIVE_BUNDLE_LINK
     && managedRoots.some((root) => realPathOrNormalized(path.dirname(bundleRoot)) === realPathOrNormalized(root))
