@@ -48,26 +48,33 @@ function harness(sessions: Array<{ id: string; source?: string; deviceLinkDevice
 }
 
 describe('Cindy Make outbox bridge guards', () => {
-  it('continues only the tapped message in background and releases the connection on receipt or timeout', async () => {
+  it.each([undefined, { collectionId: 'teammates', kind: 'bot', id: 'writer' }])(
+    'continues only the tapped message in background and releases the connection on receipt or timeout (resource=%j)', async (resourceRef) => {
     vi.useFakeTimers();
     try {
-      const { record, callbacks, owner } = harness([]);
+      const { record: original, callbacks, owner } = harness([]);
+      const record = { ...original, resourceRef };
       const release = vi.fn();
       expect(isPendingPlainText(record)).toBe(true);
       expect(isPendingPlainText({ ...record, item: {
         ...record.item, text: '/review', slashCommandRanges: [{ start: 0, end: 7 }],
-      } })).toBe(false);
+      } })).toBe(true);
+      expect(isPendingPlainText({ ...record, uploads: [{ slot: 0, fileName: 'img.png', name: 'img.png', kind: 'image', size: 12 }] })).toBe(true);
+      expect(isPendingPlainText({ ...record, resourceRef: { collectionId: 'companions', kind: 'bot', id: 'bot-1' } })).toBe(true);
+      expect(isPendingPlainText({ ...record, item: { ...record.item, sessionRefs: [{ sessionId: 'other' }] } })).toBe(true);
+      expect(isPendingPlainText({ ...record, chat: { roomId: 'room-1', after: 0, input: { clientId: 'c1', text: 'hi', mentions: { all: false, botIds: [] } } } })).toBe(false);
       beginOutboxBackgroundSend(record, () => release, requestWork);
       await Promise.resolve();
       owner.foreground = false;
       expect(callbacks.canRun(record)).toBe(true);
       expect(callbacks.canRun({ ...record, accountId: 'other' })).toBe(false);
+      expect(callbacks.canRun({ ...record, item: { ...record.item, clientId: 'untapped' } })).toBe(false);
       expect(callbacks.canRun({ ...record, cancelRequested: true })).toBe(false);
       endOutboxBackgroundSend(record);
       expect(release).toHaveBeenCalledTimes(1);
       expect(callbacks.canRun(record)).toBe(false);
       beginOutboxBackgroundSend(record, () => release, requestWork);
-      await vi.advanceTimersByTimeAsync(8_001);
+      await vi.advanceTimersByTimeAsync(25_001);
       expect(release).toHaveBeenCalledTimes(2);
       expect(callbacks.canRun(record)).toBe(false);
       owner.foreground = true;

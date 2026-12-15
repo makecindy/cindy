@@ -256,6 +256,26 @@ export function delegationPayload(d: Omit<Delegation, 'signature'>): string {
 export function sharingIdentityPayload(networkId: string, rootPublicKey: string, deviceId: string, signingKey: string): string {
   return JSON.stringify(['cindy-agent-net/sharing-identity/2', networkId, rootPublicKey, deviceId, signingKey]);
 }
+export const SHARING_ACCOUNT_SCHEME = 'AgentNetAccount';
+export const PROVIDER_SHARE_MEMBERSHIPS_FEATURE = 'provider-share-memberships-v1';
+export const MAX_PROVIDER_SHARE_MEMBERSHIPS = 512;
+export function sharingAccountPayload(deviceId: string, signingKey: string): string {
+  return JSON.stringify(['cindy-agent-net/sharing-account/1', deviceId, signingKey]);
+}
+export interface ProviderShareMembership { shareId: string; networkId: string; rootPublicKey: string; }
+export function providerShareMembershipsValid(value: unknown): value is { memberships: ProviderShareMembership[] } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const memberships = (value as { memberships?: unknown }).memberships;
+  const valid = (item: unknown): item is ProviderShareMembership => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const m = item as ProviderShareMembership;
+    return typeof m.shareId === 'string' && ID_PATTERN.test(m.shareId)
+      && typeof m.networkId === 'string' && ID_PATTERN.test(m.networkId)
+      && typeof m.rootPublicKey === 'string' && KEY_PATTERN.test(m.rootPublicKey) && /[AEIMQUYcgkosw048]$/.test(m.rootPublicKey);
+  };
+  return Array.isArray(memberships) && memberships.length <= MAX_PROVIDER_SHARE_MEMBERSHIPS && memberships.every(valid)
+    && new Set(memberships.map(m => m.shareId)).size === memberships.length;
+}
 export function guestRequestPath(path: string, networkId: string, delegationId: string): string {
   return JSON.stringify(['cindy-agent-net/guest-request/2', path, networkId, delegationId]);
 }

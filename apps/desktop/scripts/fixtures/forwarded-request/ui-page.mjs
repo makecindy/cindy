@@ -33,6 +33,19 @@ export default {
       assert.equal(await letter.getAttribute('aria-expanded'), 'false');
       await letter.click();
       assert.equal(await letter.getAttribute('aria-expanded'), 'true');
+      const pillMetrics = await letter.evaluate((button) => {
+        const titleEl = button.querySelector('span');
+        const chevron = button.lastElementChild;
+        const buttonRect = button.getBoundingClientRect();
+        const chevronRect = chevron?.getBoundingClientRect();
+        const paddingRight = Number.parseFloat(getComputedStyle(button).paddingRight) || 0;
+        return {
+          titleTruncated: titleEl ? titleEl.scrollWidth > titleEl.clientWidth + 1 : true,
+          trailingGap: chevronRect ? buttonRect.right - chevronRect.right - paddingRight : Number.POSITIVE_INFINITY,
+        };
+      });
+      assert.equal(pillMetrics.titleTruncated, false, 'expanded letter pill should not truncate a short title');
+      assert.ok(pillMetrics.trailingGap <= 2, `expanded letter pill left ${pillMetrics.trailingGap.toFixed(1)}px trailing space`);
     }
     if (['task', 'fork', 'rewind', 'quote'].includes(ui.case)) {
       const expand = page.getByRole('button', { name: await ui.t('chat.userMessage.expandLongMessage'), exact: true });

@@ -2,7 +2,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { stripWinNamespace } from './filePathPolicy.js';
 
+import type { CindyPackageOpenResolution } from './cindy-brain/openFileInstallCore.js';
 import * as cindyMediaBlobStore from './cindy-media/blobStore.desktop.js';
+import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { stripWindowsDriveUriSlash } from '../shared/pathText';
 
 export function resolveShellOpenPathTarget(
@@ -66,5 +68,28 @@ export async function resolveLocalOriginalForPluginOpen(
     return (await files.stat(target)).isFile() ? target : null;
   } catch {
     return null;
+  }
+}
+
+export async function resolveLocalCindyPackageForOpen(
+  filePath: string,
+  isPathAllowed: (filePath: string) => boolean,
+  files: {
+    realpath(path: string): Promise<string>;
+    stat(path: string): Promise<{ isFile(): boolean }>;
+  } = fs,
+): Promise<CindyPackageOpenResolution> {
+  if (!isCindyPackageFilePath(filePath)) return { kind: 'not-package' };
+  if (!isPathAllowed(filePath)) return { kind: 'blocked' };
+  try {
+    const target = await files.realpath(filePath);
+    if (!isPathAllowed(target)) return { kind: 'blocked' };
+    if (!(await files.stat(target)).isFile()) return { kind: 'not-package' };
+    return {
+      kind: 'package',
+      targetPath: isCindyPackageFilePath(target) ? target : filePath,
+    };
+  } catch {
+    return { kind: 'blocked' };
   }
 }

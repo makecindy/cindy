@@ -22,6 +22,7 @@ vi.mock('../../localDb/client/current.js', async () => {
 
 import {
   buildMemberTurnPrompt,
+  createBotGroupChatRuntime,
   createBotGroupChatService,
   resolveGroupMentions,
   rotateResponders,
@@ -29,6 +30,8 @@ import {
   type BotGroupChatServiceDeps,
   type BotGroupLaneTerminal,
 } from '../botGroupChatService.js';
+import { groupTaskName } from '../groupTaskNaming.desktop.js';
+import { formatGroupTaskName } from '../groupTaskNaming.js';
 import { createProviderGroupHeldWorkerTerminals } from '../../provider-group/heldWorkerTerminals.js';
 import { AutoResumeBookkeeping } from '../autoResumeBookkeeping.js';
 import {
@@ -147,6 +150,7 @@ type Script = (botId: string, prompt: string, callIndex: number) => string | nul
 
 interface Harness {
   service: ReturnType<typeof createBotGroupChatService>;
+  localRooms: ReturnType<typeof createBotGroupChatRuntime>['localRooms'];
   dispatches: Array<{ botId: string; clientId: string; prompt: string; sessionId: string; attachments: string[] }>;
   lanes: Array<Parameters<BotGroupChatServiceDeps['ensureLane']>[0]>;
   abortLane: ReturnType<typeof vi.fn>;
@@ -165,7 +169,7 @@ function createHarness(
   const abortLane = vi.fn(async () => undefined);
   let ids = 0;
   let service!: ReturnType<typeof createBotGroupChatService>;
-  service = createBotGroupChatService({
+  const runtime = createBotGroupChatRuntime({
     ensureLane: async (input) => {
       lanes.push(input);
       return { ok: true, sessionId: `${input.plan ? 'plan' : 'lane'}-${input.botId}` };
@@ -199,8 +203,10 @@ function createHarness(
     createId: () => `id-${++ids}`,
     now: () => 1_000 + ids,
     ...overrides,
+    taskName: overrides.taskName ?? groupTaskName,
   });
-  return { service, dispatches, lanes, abortLane, events };
+  service = runtime.service;
+  return { service, localRooms: runtime.localRooms, dispatches, lanes, abortLane, events };
 }
 
 async function createGroup(harness: Harness, botIds = ['mimi', 'xiaoman', 'abu']): Promise<string> {
@@ -261,7 +267,7 @@ describe('botGroupChatService', () => {
       return handle;
     };
     h.sqlite = open();
-    runMigrationReplay(h.sqlite, { drizzleDir: path.join(desktop, 'drizzle') });
+    h.sqlite.transaction(runMigrationReplay).immediate(h.sqlite, { drizzleDir: path.join(desktop, 'drizzle') });
     for (const id of ['mimi', 'xiaoman', 'abu']) {
       h.sqlite.prepare('INSERT INTO bot_profiles (id, display_name, created_at, updated_at) VALUES (?, ?, 1, 1)').run(id, id);
       h.sqlite.prepare('INSERT INTO bot_profile_versions (id, bot_id, version, created_at) VALUES (?, ?, 1, 1)').run(randomUUID(), id);
@@ -386,18 +392,20 @@ describe('botGroupChatService', () => {
     }
   });
 
-  it('creates a group only with 2–6 usable Bots', async () => {
+  it('creates a group with 1–6 usable Bots', async () => {
     const harness = createHarness(() => 'NO_REPLY');
-    expect(await harness.service.createGroup({ name: '一个人', botIds: ['mimi'] }))
+    expect(await harness.service.createGroup({ name: '空群', botIds: [] }))
       .toMatchObject({ ok: false, errorCode: 'MEMBER_LIMIT' });
     expect(await harness.service.createGroup({ name: '有旧伙伴', botIds: ['mimi', 'gone'] }))
       .toMatchObject({ ok: false, errorCode: 'MEMBER_UNAVAILABLE' });
     expect(await harness.service.createGroup({ name: '   ', botIds: ['mimi', 'abu'] }))
       .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    const solo = await harness.service.createGroup({ name: '一个人', botIds: ['mimi'] });
+    expect(solo.ok).toBe(true);
     const groupId = await createGroup(harness);
     const listed = await harness.service.listGroups();
-    expect(listed.ok && listed.groups.map((group) => [group.id, group.members.map((m) => [m.name, m.actorKind])])).toEqual([
-      [groupId, [['咪咪', 'bot'], ['小满', 'bot'], ['阿布', 'bot']]],
+    expect(listed.ok && listed.groups.find((group) => group.id === groupId)?.members.map((m) => [m.name, m.actorKind])).toEqual([
+      ['咪咪', 'bot'], ['小满', 'bot'], ['阿布', 'bot'],
     ]);
   });
 
@@ -781,11 +789,12 @@ describe('botGroupChatService', () => {
         ('l1', 'mimi', 'lane-mimi', 'group', 'group:${groupId}', NULL),
         ('l2', 'abu', 'lane-abu', 'group', 'group:${groupId}', NULL);
     `);
-    expect(await harness.service.setMembers({ groupId, botIds: ['mimi'] })).toMatchObject({ errorCode: 'MEMBER_LIMIT' });
+    expect(await harness.service.setMembers({ groupId, botIds: [] })).toMatchObject({ errorCode: 'MEMBER_LIMIT' });
     expect(await harness.service.setMembers({ groupId, botIds: ['xiaoman', 'mimi', 'cindy'] })).toEqual({ ok: true });
     expect(closeLanes).toHaveBeenLastCalledWith(['lane-abu']);
+    expect(await harness.service.setMembers({ groupId, botIds: ['mimi'] })).toEqual({ ok: true });
     const detail = await harness.service.getGroup(groupId);
-    expect(detail.ok && detail.group.members.map((m) => m.botId)).toEqual(['xiaoman', 'mimi', 'cindy']);
+    expect(detail.ok && detail.group.members.map((m) => m.botId)).toEqual(['mimi']);
     expect(await harness.service.deleteGroup(groupId)).toEqual({ ok: true });
     expect(closeLanes).toHaveBeenLastCalledWith(['lane-mimi']);
     expect(h.sqlite!.prepare("SELECT id, status FROM sessions ORDER BY id").all()).toEqual([
@@ -1349,10 +1358,10 @@ describe('botGroupChatService 分工', () => {
     fail = false;
     await harness.service.retryPlan({ groupId, planId: plan.id });
     await waitForIdle(harness, groupId);
-    expect(onStepSettled.mock.calls.map(([event]) => [event.botName, event.task, event.outcome, event.planDone])).toEqual([
-      ['咪咪', '策划', 'done', false],
-      ['小满', '设计', 'failed', false],
-      ['小满', '设计', 'done', true],
+    expect(onStepSettled.mock.calls.map(([event]) => [event.botId, event.botName, event.task, event.outcome, event.planDone])).toEqual([
+      ['mimi', '咪咪', '策划', 'done', false],
+      ['xiaoman', '小满', '设计', 'failed', false],
+      ['xiaoman', '小满', '设计', 'done', true],
     ]);
     expect(onStepSettled.mock.calls[0]![0]).toMatchObject({ groupId, groupName: '周末出游', planId: plan.id, position: 0 });
     expect([...onStepSettled.mock.calls[0]![0].memberBotIds].sort()).toEqual(['abu', 'mimi', 'xiaoman']);
@@ -1943,5 +1952,254 @@ describe('botGroupChatService attachments', () => {
     await harness.service.continuePlan({ groupId, planId: plan.id });
     await waitForIdle(harness, groupId);
     expect(harness.dispatches.at(-1)).toMatchObject({ botId: 'xiaoman', attachments: ['需求.pdf'] });
+  });
+});
+
+describe('local group room port', () => {
+  beforeEach(() => {
+    h.sqlite = createDatabase();
+  });
+
+  afterEach(() => {
+    h.sqlite?.close();
+  });
+
+  const turns = async () => {
+    for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve));
+  };
+
+  const hostNaming = () => vi.fn((room: string, participant: string, subject?: string) =>
+    formatGroupTaskName(room, participant, '群聊', subject));
+
+  it('names member lanes with the injected host naming instead of the desktop locale', async () => {
+    const taskName = hostNaming();
+    const harness = createHarness(() => '好', { taskName });
+    const groupId = await createGroup(harness, ['mimi', 'abu']);
+    await harness.service.sendMessage({ groupId, text: '@咪咪 hello', mentions: { all: false, botIds: ['mimi'] }, clientId: 'c-1' });
+    await waitForIdle(harness, groupId);
+    expect(taskName).toHaveBeenCalledWith('周末出游', '咪咪', 'hello');
+    expect(harness.lanes[0]).toMatchObject({
+      title: '群聊·咪咪 · hello',
+      topic: { channel: '群聊', participant: '咪咪', text: 'hello' },
+    });
+    expect(harness.lanes[0]!.title).not.toBe(groupTaskName('周末出游', '咪咪', 'hello').title);
+  });
+
+  it('names plan step lanes with the injected host naming', async () => {
+    const taskName = hostNaming();
+    const harness = createHarness(() => '做完了', { decidePlan: async () => THREE_STEPS, workDir: fakeWorkDir(), taskName });
+    const groupId = await createGroup(harness);
+    const plan = await proposePlan(harness, groupId);
+    expect(await harness.service.startPlan({ groupId, planId: plan.id })).toEqual({ ok: true });
+    await waitForIdle(harness, groupId);
+    expect(taskName).toHaveBeenLastCalledWith('周末出游', '咪咪', '想清楚这页讲什么');
+    expect(harness.lanes.at(-1)).toMatchObject({ botId: 'mimi', ...formatGroupTaskName('周末出游', '咪咪', '群聊', '想清楚这页讲什么') });
+  });
+
+  it('exposes the same command closures as the service it was built with', async () => {
+    const harness = createHarness(() => 'NO_REPLY');
+    for (const name of ['createGroup', 'updateGroup', 'setMembers', 'deleteGroup', 'continueRound', 'stopRound'] as const) {
+      expect(harness.localRooms[name]).toBe(harness.service[name]);
+    }
+    expect(Object.isFrozen(harness.localRooms)).toBe(true);
+    const created = await harness.localRooms.createGroup({ name: '端口群', botIds: ['mimi', 'abu'] });
+    if (!created.ok) throw new Error(created.message);
+    const detail = await harness.service.getGroup(created.groupId);
+    expect(detail.ok && detail.group.name).toBe('端口群');
+  });
+
+  it('runs one queued task per group at a time, keeps other groups moving and recovers after a failure', async () => {
+    const harness = createHarness(() => 'NO_REPLY');
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const first = harness.localRooms.serialize('g1', async () => { order.push('a-start'); await gate; order.push('a-end'); throw new Error('boom'); });
+    const second = harness.localRooms.serialize('g1', async () => { order.push('b'); return 'b'; });
+    const other = harness.localRooms.serialize('g2', async () => { order.push('c'); return 'c'; });
+    expect(await other).toBe('c');
+    expect(order).toEqual(['a-start', 'c']);
+    release();
+    await expect(first).rejects.toThrow('boom');
+    expect(await second).toBe('b');
+    expect(order).toEqual(['a-start', 'c', 'a-end', 'b']);
+  });
+
+  it('queues round commands behind the shared group queue', async () => {
+    const replies: Record<string, string[]> = { mimi: ['好'], abu: [] };
+    const harness = createHarness((botId) => replies[botId]?.shift() ?? 'NO_REPLY');
+    const groupId = await createGroup(harness, ['mimi', 'abu']);
+    await harness.service.sendMessage({ groupId, text: '@咪咪 @阿布 讨论下', mentions: NONE, clientId: 'c-1' });
+    await waitForIdle(harness, groupId);
+    let release!: () => void;
+    const held = harness.localRooms.serialize(groupId, () => new Promise<void>(resolve => { release = resolve; }));
+    let settled = false;
+    const continued = harness.localRooms.continueRound(groupId).then(result => { settled = true; return result; });
+    await turns();
+    expect(settled).toBe(false);
+    const dispatched = harness.dispatches.length;
+    release();
+    await held;
+    expect(await continued).toEqual({ ok: true });
+    await waitForIdle(harness, groupId);
+    expect(harness.dispatches.length).toBeGreaterThan(dispatched);
+  });
+
+  it('cancels a running round through the port and aborts every speaking lane', async () => {
+    const harness = createHarness(() => null);
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '你好', mentions: NONE, clientId: 'c-1' });
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(3));
+    expect(await harness.localRooms.cancelRound(groupId)).toBe(true);
+    expect(harness.abortLane.mock.calls.map(([sessionId]) => sessionId).sort()).toEqual(['lane-abu', 'lane-mimi', 'lane-xiaoman']);
+    expect(await harness.localRooms.cancelRound(groupId)).toBe(false);
+    await waitForIdle(harness, groupId);
+  });
+
+  it.each(['dispose', 'drain'] as const)('%s prevents a queued message from starting planning', async mode => {
+    const decidePlan = vi.fn(async () => THREE_STEPS);
+    const harness = createHarness(() => null, { decidePlan });
+    const groupId = await createGroup(harness);
+    const gate = Promise.withResolvers<void>();
+    const held = harness.localRooms.serialize(groupId, () => gate.promise);
+    const sent = harness.service.sendMessage({ groupId, text: '一起做介绍页', division: true, clientId: 'queued-plan' });
+    await turns();
+    const stopping = mode === 'drain' ? harness.localRooms.drain() : harness.service.dispose();
+    gate.resolve();
+    await held;
+    expect(await sent).toMatchObject({ ok: true });
+    await stopping;
+    await turns();
+    expect(decidePlan).not.toHaveBeenCalled();
+    expect(harness.dispatches).toEqual([]);
+  });
+
+  it('drain waits for work enqueued by a retiring command after the initial queue was captured', async () => {
+    const harness = createHarness(() => null);
+    const gate = Promise.withResolvers<void>();
+    const queued = harness.localRooms.serialize('g1', async () => {
+      void harness.localRooms.serialize('g2', () => gate.promise);
+    });
+    let drained = false;
+    const draining = harness.localRooms.drain().then(() => { drained = true; });
+    await queued;
+    await turns();
+    expect(drained).toBe(false);
+    gate.resolve();
+    await draining;
+  });
+
+  it.each(['round', 'step'] as const)('drain awaits every dispatched %s lane abort even if another rejects', async kind => {
+    const gate = Promise.withResolvers<void>();
+    const abortLane = vi.fn(async (sessionId: string, _clientId?: string) => {
+      if (sessionId === 'lane-abu') throw new Error('already stopped');
+      await gate.promise;
+    });
+    const harness = createHarness(() => null, {
+      abortLane,
+      ...(kind === 'step' ? { decidePlan: async () => THREE_STEPS, workDir: fakeWorkDir() } : {}),
+    });
+    const groupId = await createGroup(harness);
+    if (kind === 'step') {
+      const plan = await proposePlan(harness, groupId);
+      expect(await harness.service.startPlan({ groupId, planId: plan.id })).toEqual({ ok: true });
+    } else {
+      await harness.service.sendMessage({ groupId, text: '大家好', mentions: NONE, clientId: 'active-round' });
+    }
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(kind === 'step' ? 1 : 3));
+    let drained = false;
+    const draining = harness.localRooms.drain().then(() => { drained = true; });
+    await turns();
+    expect(abortLane).toHaveBeenCalledTimes(harness.dispatches.length);
+    for (const { sessionId, clientId } of harness.dispatches) expect(abortLane).toHaveBeenCalledWith(sessionId, clientId);
+    expect(drained).toBe(false);
+    gate.resolve();
+    await draining;
+    await harness.localRooms.drain();
+    expect(abortLane).toHaveBeenCalledTimes(harness.dispatches.length);
+  });
+
+  it('aborts a turn accepted during drain before dispatch returns', async () => {
+    const started = Promise.withResolvers<void>();
+    const accept = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const abortLane = vi.fn(async () => stopped.resolve());
+    const harness = createHarness(() => null, {
+      abortLane,
+      dispatch: async ({ onAccepted, targetSessionId }) => {
+        started.resolve();
+        await accept.promise;
+        await onAccepted();
+        await stopped.promise;
+        return { ok: true, targetSessionId, wakeKind: 'queued' };
+      },
+    });
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '你好', mentions: { all: false, botIds: ['mimi'] }, clientId: 'pending' });
+    await started.promise;
+    const draining = harness.localRooms.drain();
+    await turns();
+    expect(abortLane).not.toHaveBeenCalled();
+    accept.resolve();
+    await draining;
+    expect(abortLane).toHaveBeenCalledOnce();
+  });
+
+  it('keeps desktop dispose synchronous without aborting lanes', async () => {
+    const harness = createHarness(() => null);
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '你好', mentions: NONE, clientId: 'dispose' });
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(3));
+    expect(harness.service.dispose()).toBeUndefined();
+    await turns();
+    expect(harness.abortLane).not.toHaveBeenCalled();
+  });
+
+  it('drain waits for a round still preparing its lanes and dispatches nothing afterwards', async () => {
+    let release!: () => void;
+    const lanesReady = new Promise<void>(resolve => { release = resolve; });
+    let preparing = 0;
+    const harness = createHarness(() => '好', {
+      ensureLane: async input => { preparing++; await lanesReady; return { ok: true, sessionId: `lane-${input.botId}` }; },
+    });
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '你好', mentions: NONE, clientId: 'c-1' });
+    await vi.waitFor(() => expect(preparing).toBeGreaterThan(0));
+    let drained = false;
+    const draining = harness.localRooms.drain().then(() => { drained = true; });
+    await turns();
+    expect(drained).toBe(false);
+    release();
+    await draining;
+    expect(harness.dispatches).toEqual([]);
+    const group = await harness.service.getGroup(groupId);
+    expect(group.ok && group.group.messages.filter(message => message.authorKind === 'bot')).toEqual([]);
+  });
+
+  it('drain waits for queued work and running rounds, then accepts no late replies', async () => {
+    const harness = createHarness(() => null);
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '你好', mentions: NONE, clientId: 'c-1' });
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(3));
+    let release!: () => void;
+    const queued = harness.localRooms.serialize(groupId, () => new Promise<void>(resolve => { release = resolve; }));
+    let drained = false;
+    const draining = harness.localRooms.drain().then(() => { drained = true; });
+    await turns();
+    expect(drained).toBe(false);
+    release();
+    await queued;
+    await draining;
+    const before = await harness.service.getGroup(groupId);
+    if (!before.ok) throw new Error(before.message);
+    const dispatches = harness.dispatches.length;
+    for (const call of harness.dispatches) {
+      await harness.service.settleLaneTurn({ sessionId: call.sessionId, activeInputClientId: call.clientId, outcome: 'done', resultText: '晚到的回复' });
+    }
+    const after = await harness.service.getGroup(groupId);
+    if (!after.ok) throw new Error(after.message);
+    expect(after.group.messages).toEqual(before.group.messages);
+    expect(after.group.messages.some(message => message.content === '晚到的回复')).toBe(false);
+    expect(harness.dispatches).toHaveLength(dispatches);
+    await harness.localRooms.drain();
   });
 });

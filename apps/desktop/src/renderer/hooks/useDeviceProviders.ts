@@ -1,13 +1,25 @@
 import { useEffect, useState } from 'react';
-import { invokeModelCatalog, isModelCatalogTargetDisconnected, MODEL_CATALOG_TARGET_OFFLINE } from '@/lib/invokeModelCatalog';
+import {
+  canProbeModelCatalogTransport,
+  invokeModelCatalog,
+  isModelCatalogTargetDisconnected,
+  MODEL_CATALOG_TARGET_OFFLINE,
+  modelCatalogTransportErrorMessage,
+  probeModelCatalogTransportReady,
+  type ModelCatalogLinkShape,
+} from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, MetadataSnapshotExpiry, readProviderMetadataContinuity, isProviderAccessDeniedError,
   type ProviderMetadataContinuity } from '@cindy/device-link';
+import {
+  clearRemoteDeviceProviderModelsAutoRefreshUnsupported,
+  resetRemoteDeviceProviderModelsAutoRefresh,
+} from '@/lib/remoteProviderModelAutoRefresh';
 import type { ProviderView } from '@cindy/model-providers';
 import { defaultEffortForCapabilities } from '@cindy/model-providers';
-import { isTransientRemoteError, isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { cancelCatalogRecovery, trackCatalogRecovery } from '@/lib/catalogRecovery';
 import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 
 import { createLogger } from '@/lib/logger';
@@ -15,9 +27,7 @@ import { extractIpcError } from '@/utils/ipcError';
 
 const log = createLogger('useDeviceProviders');
 
-interface DeviceLinkShape {
-  invoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
-}
+type DeviceLinkShape = ModelCatalogLinkShape;
 
 function getDeviceLink(): DeviceLinkShape | null {
   const dl = (
@@ -49,6 +59,7 @@ export type DeviceProvidersEvent =
   | ({ status: 'ready' } & DeviceProvidersPayload)
   | { status: 'error'; error: string; unsupported: boolean };
 const listeners = new Map<string, Set<(event: DeviceProvidersEvent) => void>>();
+const observers = new Map<string, Set<(event: DeviceProvidersEvent) => void>>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -175,19 +186,31 @@ export function isDeviceProvidersUnsupportedError(error: unknown): boolean {
 }
 
 function notifyDeviceProviders(deviceId: string, event: DeviceProvidersEvent): void {
-  for (const listener of listeners.get(deviceId) ?? []) listener(event);
+  const bucket = listeners.get(deviceId);
+  if (bucket) {
+    const generation = getDeviceProvidersGeneration(deviceId);
+    trackCatalogRecovery(bucket, event, deviceId, () => getDeviceProvidersGeneration(deviceId) === generation,
+      () => fetchDeviceProviders(deviceId));
+    for (const listener of bucket) listener(event);
+  }
+  for (const observer of observers.get(deviceId) ?? []) observer(event);
 }
 
 export function subscribeDeviceProviders(
   deviceId: string,
   listener: (event: DeviceProvidersEvent) => void,
+  options?: { observeOnly?: boolean },
 ): () => void {
-  const bucket = listeners.get(deviceId) ?? new Set<(event: DeviceProvidersEvent) => void>();
+  const subscriptions = options?.observeOnly ? observers : listeners;
+  const bucket = subscriptions.get(deviceId) ?? new Set<(event: DeviceProvidersEvent) => void>();
   bucket.add(listener);
-  listeners.set(deviceId, bucket);
+  subscriptions.set(deviceId, bucket);
   return () => {
     bucket.delete(listener);
-    if (bucket.size === 0) listeners.delete(deviceId);
+    if (bucket.size === 0) {
+      cancelCatalogRecovery(bucket);
+      subscriptions.delete(deviceId);
+    }
   };
 }
 
@@ -201,11 +224,31 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
   const ip = inflight.get(deviceId);
   if (ip) return ip;
 
+  const startOwner = getDataOwnerGeneration();
   const startGen = deviceGen.get(deviceId) ?? 0;
-  const isCurrent = (): boolean => (deviceGen.get(deviceId) ?? 0) === startGen;
+  const isCurrent = (): boolean =>
+    isDataOwnerGenerationCurrent(startOwner) && (deviceGen.get(deviceId) ?? 0) === startGen;
 
   const dl = getDeviceLink();
   if (!dl) throw new Error('device-link IPC not available');
+  if (canProbeModelCatalogTransport(dl, deviceId)) {
+    const status = await probeModelCatalogTransportReady(dl, deviceId);
+    if (!isDataOwnerGenerationCurrent(startOwner)) {
+      throw new Error(modelCatalogTransportErrorMessage(status === 'ready' ? 'not-connected' : status));
+    }
+    const refreshedCache = getCachedDeviceProviders(deviceId);
+    if (refreshedCache) return refreshedCache;
+    const activeInflight = inflight.get(deviceId);
+    if (activeInflight) return activeInflight;
+    if (!isCurrent()) {
+      throw new Error(modelCatalogTransportErrorMessage(status === 'ready' ? 'not-connected' : status));
+    }
+    if (status !== 'ready') {
+      const message = modelCatalogTransportErrorMessage(status);
+      notifyDeviceProviders(deviceId, { status: 'error', error: message, unsupported: false });
+      throw new Error(message);
+    }
+  }
   const request = async (): Promise<DeviceProvidersPayload> => {
     for (let attempt = 0; ; attempt++) {
       try {
@@ -288,14 +331,15 @@ export interface UseDeviceProvidersResult {
 }
 
 export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult {
-  const initialPayload = deviceId
-    ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? undefined
-    : undefined;
+  const initialFresh = deviceId ? getCachedDeviceProviders(deviceId) : null;
+  const initialPayload = initialFresh ?? (
+    deviceId ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) : null
+  );
   const [ownerDeviceId, setOwnerDeviceId] = useState<string | null>(
     initialPayload ? (deviceId ?? null) : null,
   );
   const [payload, setPayload] = useState<DeviceProvidersPayload>(initialPayload ?? EMPTY_PAYLOAD);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => !!deviceId && !initialFresh);
   const [error, setError] = useState<string | null>(null);
   const [unsupported, setUnsupported] = useState(false);
 
@@ -309,21 +353,9 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
       return;
     }
     let cancelled = false;
-    let retryOwner = getDataOwnerGeneration();
-    let retryGeneration: number | undefined;
-    const retryCurrent = () => !cancelled && isDataOwnerGenerationCurrent(retryOwner)
-      && retryGeneration !== undefined && retryGeneration === (deviceGen.get(deviceId) ?? 0);
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible' && retryCurrent()) {
-        void fetchDeviceProviders(deviceId).catch(() => undefined);
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
     const unsubscribe = subscribeDeviceProviders(deviceId, (event) => {
       if (cancelled) return;
       if (event.status === 'stale') {
-        retryOwner = getDataOwnerGeneration();
-        retryGeneration = deviceGen.get(deviceId) ?? 0;
         setOwnerDeviceId(deviceId);
         setLoading(false);
         setError(null);
@@ -331,7 +363,6 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
         return;
       }
       if (event.status === 'loading') {
-        retryGeneration = undefined;
         if (!event.retainDisplaySnapshot) setPayload(EMPTY_PAYLOAD);
         setOwnerDeviceId(deviceId);
         setLoading(true);
@@ -340,23 +371,13 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
         return;
       }
       if (event.status === 'error') {
-        retryOwner = getDataOwnerGeneration();
-        const errorCode = extractIpcError(new Error(event.error))?.code;
-        const recoverable = !event.unsupported && (
-          isTransientRemoteError(event.error) || isDeviceUnresponsiveRemoteError(event.error)
-          || errorCode === 'MODEL_VISIBILITY_NOT_READY'
-        );
-        retryGeneration = recoverable ? (deviceGen.get(deviceId) ?? 0) : undefined;
         setOwnerDeviceId(deviceId);
-        if (!recoverable || errorCode === 'MODEL_VISIBILITY_NOT_READY') {
-          setPayload(EMPTY_PAYLOAD);
-        }
+        if (event.unsupported || !isTemporaryCatalogFailure(event.error)) setPayload(EMPTY_PAYLOAD);
         setLoading(false);
         setError(event.error);
         setUnsupported(event.unsupported);
         return;
       }
-      retryGeneration = undefined;
       setOwnerDeviceId(deviceId);
       setPayload({
         providers: event.providers,
@@ -370,7 +391,6 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
     });
     const cleanup = () => {
       cancelled = true;
-      document.removeEventListener('visibilitychange', onVisibility);
       unsubscribe();
     };
     const cached = getCachedDeviceProviders(deviceId);
@@ -407,17 +427,25 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
   }, [deviceId]);
 
   const ownsSelectedDevice = ownerDeviceId === (deviceId ?? null);
+  const syncCached = !ownsSelectedDevice && deviceId ? getCachedDeviceProviders(deviceId) : null;
+  const syncRetained =
+    !ownsSelectedDevice && deviceId && !syncCached
+      ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true })
+      : null;
   const selectedError = ownsSelectedDevice ? error : null;
   const selectedUnsupported = ownsSelectedDevice ? unsupported : false;
-  const selectedPayload =
-    ownsSelectedDevice && !(selectedError && selectedUnsupported) ? payload : EMPTY_PAYLOAD;
+  const selectedPayload = ownsSelectedDevice
+    ? !(selectedError && selectedUnsupported)
+      ? payload
+      : EMPTY_PAYLOAD
+    : syncCached ?? syncRetained ?? EMPTY_PAYLOAD;
 
   return {
     providers: selectedPayload.providers,
     ...(selectedPayload.modelVisibilityOverrides !== undefined
       ? { modelVisibilityOverrides: selectedPayload.modelVisibilityOverrides }
       : {}),
-    loading: !!deviceId && (!ownsSelectedDevice || loading),
+    loading: !!deviceId && (ownsSelectedDevice ? loading : !syncCached),
     error: selectedError,
     unsupported: selectedUnsupported,
   };
@@ -538,6 +566,9 @@ export function evictDeviceProviders(
     && displayCache.has(deviceId)
     && expiry.valid(deviceId);
   cache.delete(deviceId);
+  if (!options?.retainDisplaySnapshot || options?.keepIdle) {
+    clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId);
+  }
   if (!options?.retainDisplaySnapshot) {
     displayCache.delete(deviceId);
     expiry.forget(deviceId);
@@ -564,6 +595,7 @@ export function evictDeviceProviders(
 
 export function evictAllDeviceProviders(): void {
   allEvictGen += 1;
+  resetRemoteDeviceProviderModelsAutoRefresh();
   const devices = new Set([
     ...cache.keys(),
     ...displayCache.keys(),

@@ -18,6 +18,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
+import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
 import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
@@ -301,6 +302,7 @@ function DeviceDetailScreenContent() {
     snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
     actionSheetSession,
     allowMenuFork,
+    allowMenuMarkUnread,
     closeRenameSession,
     confirmRenameSession,
     handleSessionSheetAction,
@@ -543,6 +545,7 @@ function DeviceDetailScreenContent() {
         snoozeSessionTarget={snoozeSessionTarget} confirmSnooze={confirmSnooze} closeSnooze={closeSnooze} handleSnoozeClosed={handleSnoozeClosed}
         actionSheetSession={actionSheetSession}
         allowFork={allowMenuFork}
+        allowMarkUnread={allowMenuMarkUnread}
         closeRenameSession={closeRenameSession}
         confirmRenameSession={confirmRenameSession}
         handleSessionSheetAction={handleSessionSheetAction}
@@ -590,7 +593,9 @@ function DeviceDetailScreenContent() {
             onSync={() => void loadSessions()}
             status={status}
           />
-        ) : null}
+        ) : (
+          <AgentNetRefusalBanner />
+        )}
         <SectionList
           {...simpleScrollInsetProps}
           sections={runItems.length > 0 ? [{ key: 'automation-runs', title: '', data: runItems }] : []}
@@ -645,7 +650,9 @@ function DeviceDetailScreenContent() {
         onSync={() => void loadSessions()}
         status={status}
       />
-    ) : null;
+    ) : (
+      <AgentNetRefusalBanner />
+    );
     return (
       <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="deviceDetail.screen">
         <SimpleStackHeader
@@ -824,6 +831,7 @@ function DeviceDetailSessionRow({
 
 function SessionListActionOverlays({
   allowFork,
+  allowMarkUnread,
   snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
   actionSheetSession,
   closeRenameSession,
@@ -836,6 +844,7 @@ function SessionListActionOverlays({
   setRenameSessionDraft,
 }: {
   allowFork: boolean;
+  allowMarkUnread: boolean;
   snoozeSessionTarget: RemoteSession | null;
   confirmSnooze(until: string): void;
   closeSnooze(): void;
@@ -856,6 +865,7 @@ function SessionListActionOverlays({
         onClosed={handleSnoozeClosed} onConfirm={confirmSnooze} />
       <SessionOptionsPresenter
         allowFork={allowFork}
+        allowMarkUnread={allowMarkUnread}
         session={actionSheetSession}
         onAction={handleSessionSheetAction}
         onClose={() => setActionSheetSession(null)}

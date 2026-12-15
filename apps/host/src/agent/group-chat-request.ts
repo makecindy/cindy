@@ -5,7 +5,7 @@ import { ServerApiError, type ApiFetchOptions } from '../../../desktop/src/main/
 
 export function createHostGroupChatRequest(ports: {
   endpoint(): string | null | undefined;
-  serverApi<T>(route: string, options: ApiFetchOptions): Promise<T>;
+  serverApi<T>(route: string, options: ApiFetchOptions & { authAdmission?: () => boolean }): Promise<T>;
 }) {
   return async function request<T>(
     baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string,
@@ -25,9 +25,18 @@ export function createHostGroupChatRequest(ports: {
         ...(readOnly || singleDispatch ? { skipAutoRefresh: true, skipSessionInvalidation: true } : {}),
         allowedRedactedErrorCodes: ['HOME_DEVICE_CONFLICT', 'REVISION_CONFLICT', 'STALE_EXECUTOR', 'ACCOUNT_UNAVAILABLE',
           'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION', 'IDENTITY_MISMATCH',
-          'STOP_REQUESTED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_ARCHIVED', 'EXECUTION_NOT_FOUND',
+          'DISCUSSION_ACTIVE', 'PLAN_OPEN', 'MESSAGE_DELETED', 'STOP_REQUESTED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_ARCHIVED', 'EXECUTION_NOT_FOUND',
           'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED'],
         prepareHop,
+        authAdmission() {
+          try {
+            assertOwner();
+            assertCurrent?.();
+            return true;
+          } catch {
+            return false;
+          }
+        },
         beforeHop() {
           assertOwner();
           assertCurrent?.();

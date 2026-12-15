@@ -102,7 +102,11 @@
     "removeTitle": "Remover título",
     "managersOnlyTopicNotice": "Apenas o proprietário do grupo e os administradores podem criar novos tópicos. Abra um tópico existente para responder.",
     "newTopic": "Novo tópico",
-    "closeNewTopic": "Fechar editor de tópico"
+    "closeNewTopic": "Fechar editor de tópico",
+    "slowmodeActive": "Modo lento: 1 mensagem a cada {{duration}}",
+    "slowmodeTopicActive": "Modo lento: 1 novo tópico a cada {{duration}}",
+    "slowmodeCooldown": "Modo lento · aguarde {{duration}} para enviar",
+    "slowmodeTopicCooldown": "Modo lento · aguarde {{duration}} para criar um tópico"
   },
   "timeline": {
     "newMessages_one": "{{count}} nova mensagem",
@@ -385,6 +389,8 @@
       "saving": "A guardar…",
       "saveFailed": "Não foi possível guardar as notificações. Tente novamente."
     },
+    "botReplyInThread": "Respostas dos bots em tópicos",
+    "botReplyInThreadHint": "A Cindy do grupo e os amigos respondem no tópico da mensagem original. Os tópicos existentes não mudam.",
     "topicModeSection": "Modo tópicos",
     "topicMode": "Modo tópicos",
     "topicModeHint": "Organiza o feed principal em tópicos. As respostas permanecem em cada tópico e não podem ser partilhadas no feed principal.",
@@ -394,7 +400,18 @@
     "topicPostPermission": "Quem pode criar novos tópicos",
     "topicPostPermissionAll": "Todos os membros",
     "topicPostPermissionManagers": "Apenas proprietário do grupo e administradores",
-    "replyModeTopicAllNote": "No modo tópicos, a resposta automática aplica-se apenas a novos tópicos no feed principal. Respostas dentro de um tópico requerem @menção ou citação."
+    "replyModeTopicAllNote": "No modo tópicos, a resposta automática aplica-se apenas a novos tópicos no feed principal. Respostas dentro de um tópico requerem @menção ou citação.",
+    "slowmodeSection": "Modo lento",
+    "slowmodeOff": "Desativado",
+    "slowmodeSeconds": "{{count}} s",
+    "slowmodeMinutes": "{{count}} min",
+    "slowmodeHours": "{{count}} h",
+    "messageSlowmode": "Intervalo de mensagens",
+    "messageSlowmodeHint": "Espera mínima entre mensagens para membros. Proprietário do grupo, admins e amigos estão isentos.",
+    "topicPostSlowmode": "Intervalo de novos tópicos",
+    "topicPostSlowmodeHint": "Espera mínima para novos tópicos e respostas. Proprietário do grupo, admins e amigos estão isentos.",
+    "topicReplySlowmode": "Intervalo de respostas em tópicos",
+    "topicReplySlowmodeHint": "Espera mínima entre respostas em tópicos. Proprietário do grupo, admins e amigos estão isentos."
   },
   "errors": {
     "memberLimit": "Uma conversa de grupo precisa de 2–6 amigos",
@@ -428,7 +445,10 @@
     "topicPostForbidden": "Apenas o proprietário do grupo e os administradores podem criar novos tópicos.",
     "threadShareForbidden": "Partilhar respostas para o feed principal não está disponível no modo tópicos.",
     "topicRootDeleted": "Este tópico foi eliminado e já não aceita respostas.",
-    "messageDeleteForbidden": "Não tem permissão para eliminar esta mensagem."
+    "messageDeleteForbidden": "Não tem permissão para eliminar esta mensagem.",
+    "slowmodeLimited": "O modo lento está ativo. Aguarde o fim do intervalo antes de enviar novamente.",
+    "topicLocked": "Este tópico está bloqueado e já não aceita respostas.",
+    "topicLockForbidden": "Apenas o proprietário do grupo ou admins podem bloquear ou desbloquear tópicos."
   },
   "followUp": {
     "next": "Plano · Próximo passo",
@@ -455,7 +475,7 @@
   },
   "lifecycle": {
     "dissolve": "Dissolver grupo",
-    "dissolveNote": "Esta ação não pode ser anulada. O envio de mensagens será interrompido para todos, o trabalho em curso será interrompido e os convites irão expirar. Os membros mantêm o acesso ao histórico que já podem ler.",
+    "dissolveNote": "Esta ação não pode ser anulada. As mensagens e o trabalho em curso serão interrompidos para todos, os convites irão expirar e o grupo será removido da sua lista. O histórico continua disponível nos grupos ocultos ou na pesquisa.",
     "hide": "Remover da minha lista",
     "hideNote": "Remover esta conversa da sua lista em todos os seus dispositivos. Esta ação não altera os membros, não elimina o histórico, não interrompe o trabalho em curso nem afeta os outros membros.",
     "leave": "Sair do grupo",
@@ -463,7 +483,9 @@
     "unavailable": "O servidor ou computador atual ainda não suporta esta ação.",
     "dissolved": "Este grupo foi dissolvido. Ainda pode ler o histórico disponível.",
     "failed": "Não foi possível concluir esta ação. Tente novamente.",
-    "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair."
+    "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair.",
+    "leaveAndDissolve": "Sair e dissolver grupo",
+    "leaveAndDissolveNote": "Não existem outros membros neste grupo. Ao sair, o grupo será dissolvido e removido da sua lista. O histórico continua disponível nos grupos ocultos ou na pesquisa."
   },
   "thread": {
     "openFailed": "Não foi possível abrir este tópico. Tente novamente.",
@@ -560,11 +582,19 @@
     "deleteMessageBody": "Esta mensagem será removida permanentemente para todos os membros do grupo.",
     "deleteTopicTitle": "Eliminar este tópico?",
     "deleteTopicMessage": "O tópico original será removido permanentemente. As respostas existentes permanecerão só de leitura.",
-    "deleteMessageConfirm": "Eliminar"
+    "deleteMessageConfirm": "Eliminar",
+    "lockTopic": "Bloquear tópico",
+    "unlockTopic": "Desbloquear tópico",
+    "lockTopicFailed": "Não foi possível atualizar o bloqueio do tópico.",
+    "chatModeSwitchedToTopic": "O modo tópico começa aqui",
+    "chatModeSwitchedToStandard": "A conversa normal continua aqui",
+    "chatModeSwitchedToTopicBy": "{{name}} ativou o modo tópico · novas mensagens aparecem como tópicos",
+    "chatModeSwitchedToStandardBy": "{{name}} mudou para a conversa normal"
   },
   "mask": {
     "toolAccess": "Acesso a ferramentas",
     "catchup": {
+      "mentionedYou": "Mencionaram-te",
       "title": "Menções a mim",
       "me": "Eu",
       "markAll": "Marcar tudo como lido",
@@ -746,7 +776,14 @@
     "saveFailed": "Não foi possível guardar. Tente novamente.",
     "authorizeTitle": "Permitir que este grupo use as ferramentas e informações de {{name}}?",
     "toolsHint": "Os membros poderão usar as ferramentas existentes e as informações privadas deste amigo. Os resultados são visíveis para todos os membros. As regras de aprovação existentes continuam a aplicar-se. A revogação interrompe os pedidos ativos, mas não pode anular ações já concluídas.",
-    "yourTeammate": "O seu amigo"
+    "yourTeammate": "O seu amigo",
+    "leaveAndDissolveHint": "Não existem outros membros; dissolve e remove da sua lista",
+    "transferLeaveTitle": "Transferir propriedade e sair",
+    "transferLeaveDescription": "Escolha um novo responsável pelo grupo antes de sair. Os seus amigos também irão sair deste grupo.",
+    "transferLeaveLabel": "Novo responsável do grupo",
+    "transferLeaveConfirm": "Transferir e sair",
+    "transferLeaveRowHint": "Escolher novo responsável e sair num só passo",
+    "hideQuiet": "Apenas ocultar da minha lista"
   },
   "invitation": {
     "join": "Aderir ao grupo",
@@ -814,15 +851,13 @@
     "title": "Respostas falhadas",
     "one": "{{name}} falhou ao responder",
     "oneAnonymous": "1 resposta falhada",
-    "many_one": "{{count}} resposta falhada",
-    "many_many": "{{count}} respostas falhadas",
-    "many_other": "{{count}} respostas falhadas",
-    "inlineMany": "{{names}} e {{count}} amigos falharam ao responder",
-    "dismissAll": "Limpar tudo"
+    "inlineMany": "{{names}} e {{count}} amigos falharam ao responder"
   },
   "topicCard": {
     "replyTopic": "Responder ao tópico",
     "expand": "Expandir",
-    "collapse": "Recolher"
+    "collapse": "Recolher",
+    "lockedBadge": "Bloqueado",
+    "viewTopic": "Ver tópico"
   }
 }

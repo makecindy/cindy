@@ -92,6 +92,10 @@ export class TunnelLinkActivity {
     }
   }
 
+  execProgress(): void {
+    this.touch();
+  }
+
   httpStarted(): void {
     this.touch();
     this.httpInFlight += 1;

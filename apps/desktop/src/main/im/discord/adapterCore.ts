@@ -87,15 +87,44 @@ export function buildDiscordAdapterCore(
         : {}),
     }),
     channelToolScopeFor: event => {
-      if (!ports.supportsChannelTools) return undefined;
-      const requesterIsOwner = event.speaker ? event.speaker.isOwner : event.senderId === discordIm.getOwnerUserId();
+      const chatId = event.chatId?.trim() || event.senderId?.trim() || '';
+      if (!chatId) return undefined;
+      const lane = decodeDiscordLaneUserId(event.senderId);
+      const ownerUserId = discordIm.getOwnerUserId();
+      const requesterIsOwner = Boolean(ownerUserId) && (
+        lane
+          ? event.speaker?.isOwner === true && event.speaker.id === ownerUserId
+          : event.speaker
+            ? event.speaker.isOwner === true && event.speaker.id === ownerUserId
+            : event.senderId === ownerUserId
+      );
+      const companion = isCompanion();
       const origin = discordIm.captureTools(event.senderId, event.assertCurrent, requesterIsOwner);
+      const assertCurrent = () => {
+        origin.assertCurrent();
+        if (isCompanion() !== companion) throw new Error('DISCORD_SCOPE_COMPANION_CHANGED');
+        if (requesterIsOwner && discordIm.getOwnerUserId() !== ownerUserId) {
+          throw new Error('DISCORD_OWNER_CHANGED');
+        }
+      };
+      if (!ports.supportsChannelTools) {
+        return {
+          channel: 'discord',
+          botId: event.contextId,
+          laneUserId: event.senderId,
+          chatId,
+          chatKind: lane ? 'group' : 'direct',
+          requesterIsOwner,
+          companion,
+          assertCurrent,
+        };
+      }
       return {
         channel: 'discord', im: discordIm, botId: event.contextId,
-        laneUserId: event.senderId, chatId: event.chatId ?? event.senderId,
-        chatKind: decodeDiscordLaneUserId(event.senderId) ? 'group' : 'direct', requesterIsOwner,
-        triggerMessageId: event.messageId.split('|').at(-1) ?? '', companion: isCompanion(),
-        assertCurrent: origin.assertCurrent,
+        laneUserId: event.senderId, chatId,
+        chatKind: lane ? 'group' : 'direct', requesterIsOwner,
+        triggerMessageId: event.messageId.split('|').at(-1) ?? '', companion,
+        assertCurrent,
       };
     },
     companionLane: (userId) => {

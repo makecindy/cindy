@@ -96,11 +96,13 @@ export function updateScheduleOnDevice(
   scheduleId: string,
   patch: UpdateScheduleInput,
 ): Promise<Schedule> {
+  const clearAgentDevice = patch.modelAgentDeviceId === '' && patch.agentDeviceId === undefined
+    && Object.prototype.hasOwnProperty.call(patch, 'agentDeviceId') && (!patch.targetSessionId || patch.persistentSession);
   return routeDeviceCall(
     deviceId,
     () => window.electronAPI.maker.schedule.update(scheduleId, patch) as Promise<Schedule>,
     'maker:schedule:update',
-    [scheduleId, patch],
+    [scheduleId, clearAgentDevice ? { ...patch, agentDeviceId: null } : patch],
   );
 }
 
@@ -119,10 +121,10 @@ export async function deleteScheduleOnDevice(
 export async function pauseScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
-): Promise<void> {
-  await routeDeviceCall(
+): Promise<Schedule> {
+  return routeDeviceCall(
     deviceId,
-    () => window.electronAPI.maker.schedule.pause(scheduleId),
+    async () => (await window.electronAPI.maker.schedule.pause(scheduleId)) as Schedule,
     'maker:schedule:pause',
     [scheduleId],
   );
@@ -131,12 +133,15 @@ export async function pauseScheduleOnDevice(
 export async function resumeScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
+  expected?: Schedule,
 ): Promise<void> {
   await routeDeviceCall(
     deviceId,
-    () => window.electronAPI.maker.schedule.resume(scheduleId),
+    () => expected
+      ? window.electronAPI.maker.schedule.resume(scheduleId, expected)
+      : window.electronAPI.maker.schedule.resume(scheduleId),
     'maker:schedule:resume',
-    [scheduleId],
+    expected ? [scheduleId, expected] : [scheduleId],
   );
 }
 

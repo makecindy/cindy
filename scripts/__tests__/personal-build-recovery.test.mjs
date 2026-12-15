@@ -41,11 +41,21 @@ test('retention inventory protects recovery versions and never deletes data', as
   assert.equal(retentionPlan(c).entries.every(e=>e.keep),true);
 });
 
+function assertRegisteredWorktrees(git, expected) {
+  const { status, stdout, stderr } = git(['worktree', 'list', '--porcelain', '-z']);
+  assert.equal(status, 0, stderr);
+  const registered = stdout.split('\0')
+    .filter(field => field.startsWith('worktree '))
+    .map(field => field.slice('worktree '.length));
+  const canonical = directories => directories.map(dir => fs.realpathSync.native(dir)).sort();
+  assert.deepEqual(canonical(registered), canonical(expected));
+}
+
 test('guarded prune supports standalone configs and removes only clean detached obsolete builds', async t => {
   const { retentionConfig, prunePersonalBuilds } = await import('../personal-build/retention.mjs');
   const f = fixture(t);
   const repo = path.join(f.dir, 'source');
-  const state = path.join(f.dir, 'state');
+  const state = path.join(f.dir, 'state-v20');
   fs.mkdirSync(repo, { recursive: true });
   fs.mkdirSync(state, { recursive: true });
   const git = (args, cwd = repo) => spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -107,21 +117,23 @@ test('guarded prune supports standalone configs and removes only clean detached 
   assert.equal(failedScan.removed.length, 0);
   assert.equal(fs.existsSync(cleanOld.dir), true);
 
+  const kept = [launcherTarget, liveBuild, dirtyOld, branchOld, latestA, latestB];
+  const keptWorktrees = [repo, ...kept.map(build => build.appDir)];
+  assertRegisteredWorktrees(git, [...keptWorktrees, cleanOld.appDir]);
   const applied = prunePersonalBuilds(cfg, { apply: true, listProcesses: liveList });
   assert.equal(applied.dryRun, false);
   assert.deepEqual(applied.removed.map(r => path.basename(r.directory)), ['v20']);
   assert.equal(fs.existsSync(cleanOld.dir), false);
   assert.equal(fs.existsSync(`${cleanOld.dir}.config.json`), false);
   assert.equal(fs.existsSync(`${cleanOld.dir}.prepare.log`), false);
-  for (const preserved of [launcherTarget.dir, liveBuild.dir, dirtyOld.dir, branchOld.dir, latestA.dir, latestB.dir, unrecognized]) {
+  for (const preserved of [...kept.map(build => build.dir), unrecognized]) {
     assert.equal(fs.existsSync(preserved), true, preserved);
   }
   const skippedReasons = new Map(applied.skipped.map(s => [path.basename(s.directory), s.reason]));
   assert.equal(skippedReasons.get('v2'), 'referenced by live process');
   assert.equal(skippedReasons.get('v3'), 'app worktree has tracked changes');
   assert.equal(skippedReasons.get('v4'), 'app worktree is not detached');
-  const wtList = git(['worktree', 'list', '--porcelain']).stdout;
-  assert.equal(wtList.includes(path.basename(cleanOld.dir)), false);
+  assertRegisteredWorktrees(git, keptWorktrees);
 });
 
 test('guarded prune validates plugins worktrees and fails closed on symlinked or broken launcher scripts', async t => {
@@ -129,7 +141,7 @@ test('guarded prune validates plugins worktrees and fails closed on symlinked or
   const f = fixture(t);
   const appRepo = path.join(f.dir, 'app-source');
   const pluginsRepo = path.join(f.dir, 'plugins-source');
-  const state = path.join(f.dir, 'state');
+  const state = path.join(f.dir, 'state-with-p4-in-path');
   for (const dir of [appRepo, pluginsRepo, state]) fs.mkdirSync(dir, { recursive: true });
 
   const initRepo = repo => {
@@ -183,13 +195,18 @@ test('guarded prune validates plugins worktrees and fails closed on symlinked or
   fs.symlinkSync(externalLauncher, path.join(state, 'launch-link.command'));
 
   const cfg = await retentionConfig(cfgPath);
+  const kept = [linkedLauncherTarget, dirtyPluginsBuild, branchPluginsBuild, latestA, latestB];
+  const keptApps = [appRepo, ...kept.map(build => build.appDir)];
+  const keptPlugins = [pluginsRepo, ...kept.map(build => build.pluginsDir)];
+  assertRegisteredWorktrees(gitApp, [...keptApps, cleanDualBuild.appDir]);
+  assertRegisteredWorktrees(gitPlugins, [...keptPlugins, cleanDualBuild.pluginsDir]);
   const applied = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
   assert.deepEqual(applied.removed.map(r => path.basename(r.directory)), ['p4']);
   assert.equal(fs.existsSync(cleanDualBuild.dir), false);
-  assert.equal(gitApp(['worktree', 'list', '--porcelain']).stdout.includes('p4'), false);
-  assert.equal(gitPlugins(['worktree', 'list', '--porcelain']).stdout.includes('p4'), false);
+  assertRegisteredWorktrees(gitApp, keptApps);
+  assertRegisteredWorktrees(gitPlugins, keptPlugins);
 
-  for (const preserved of [linkedLauncherTarget, dirtyPluginsBuild, branchPluginsBuild, latestA, latestB]) {
+  for (const preserved of kept) {
     assert.equal(fs.existsSync(preserved.appDir), true, preserved.appDir);
     assert.equal(fs.existsSync(preserved.pluginsDir), true, preserved.pluginsDir);
   }

@@ -67,7 +67,8 @@ export type CompanionCloudFailureCode =
   | 'PAUSED'
   | 'TARGET_OUTDATED'
   | 'SKILL_TARGET_OUTDATED'
-  | 'PROFILE_SNAPSHOT_MISSING';
+  | 'PROFILE_SNAPSHOT_MISSING'
+  | 'MODEL_UNAVAILABLE';
 
 export type CompanionCloudActionResult =
   | { ok: true }
@@ -84,6 +85,12 @@ export type CompanionProfileRepairRequest = { action: 'read' }
   | { action: 'save'; token: string; values: Partial<Record<BotProfileSourceFailure['field'], string>> };
 export type CompanionProfileRepairResult = { ok: true; draft?: CompanionProfileRepairDraft }
   | Extract<CompanionCloudActionResult, { ok: false }>;
+
+export type CompanionDeletionDisposition = 'purge' | 'keep_project';
+
+export interface CompanionDeleteOptions {
+  keepLocalProject?: boolean;
+}
 
 export interface CompanionTakeOverOptions {
   allowMissingProfile?: boolean;
@@ -114,10 +121,6 @@ export interface CompanionCindyCopy {
   homeDeviceId: string | null;
 }
 
-export type CompanionMergeResult =
-  | { ok: true; merged: number; messages: number; memories: number; skills: number; renamed: string[] }
-  | { ok: false; code: CompanionCloudFailureCode };
-
 export interface CompanionTransferTarget {
   deviceId: string;
   name: string;
@@ -135,3 +138,48 @@ export interface CompanionHomeChoices {
   targets: CompanionTransferTarget[];
   thisComputer?: 'REMOTE_CONTROL_OFF';
 }
+
+export interface CompanionProfileConfigSkill {
+  slug: string;
+  name: string;
+  description: string;
+  body: string;
+  enabled: boolean;
+}
+
+export interface CompanionProfileConfigCapabilities {
+  skills?: string[];
+  skillMode?: 'inherit' | 'allowlist';
+  skillsExcluded?: string[];
+  toolsets?: string[];
+  toolsetMode?: 'inherit' | 'allowlist';
+  mcpServers?: string[];
+  mcpMode?: 'inherit' | 'allowlist';
+  mcpServerNames?: Record<string, string>;
+  memory?: boolean;
+  inputHandoff?: boolean;
+  allowSchedulerFollow?: boolean;
+  systemSkillsOff?: string[];
+  gender?: string;
+}
+
+export interface CompanionProfileConfigSnapshot {
+  name: string;
+  description: string;
+  identitySource: string;
+  userContextSource: string;
+  avatar?: string;
+  avatarImageBase64?: string;
+  skills: CompanionProfileConfigSkill[];
+  capabilities: CompanionProfileConfigCapabilities;
+}
+
+export type CompanionProfileConfigFailureCode =
+  | 'NOT_ENABLED'
+  | 'PROFILE_SNAPSHOT_MISSING'
+  | 'CINDY_IDENTITY_BLOCKED'
+  | 'FAILED';
+
+export type CompanionProfileConfigResult =
+  | { ok: true; snapshot: CompanionProfileConfigSnapshot }
+  | { ok: false; code: CompanionProfileConfigFailureCode };

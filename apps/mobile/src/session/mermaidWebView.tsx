@@ -5,6 +5,7 @@ import { Text } from '@/components/AppText';
 import { RichContentContext, useDeferredRichContent } from './richContentContext';
 import { Directory, File, Paths } from 'expo-file-system';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+import type { ConversationShareImage } from './conversationShareWebViewHtml';
 import { buildMermaidWebViewHtml } from '@/session/mermaidWebViewHtml';
 import { registerMobileMessageWebView } from '@/session/mobileMessageWebViewMetrics';
 import {
@@ -39,9 +40,11 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   zoomable?: boolean;
   active?: boolean;
   cachePreview?: boolean;
+  onSnapshot?: (source: string, image: ConversationShareImage | null) => void;
 }>(function MermaidDiagramWebView({
   active = true,
   cachePreview = false,
+  onSnapshot,
   bare = false,
   deferSource = false,
   fill = false,
@@ -57,8 +60,8 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   const previewEnabled = cachePreview && !!runtime && !fill && !zoomable;
   const [width, setWidth] = useState(0);
   const canvas = bare ? colors.surface : colors.surfaceChip;
-  const cacheKey = JSON.stringify(['mermaid', source, mode, canvas, colors.textPrimary,
-    colors.textSecondary, colors.textTertiary, width, height]);
+  const cacheKey = JSON.stringify(['mermaid', source, mode, canvas, colors.surfaceElevated,
+    colors.border, colors.permAutoAccent, colors.textPrimary, colors.textSecondary, colors.textTertiary, width, height]);
   const [snapshot, setSnapshot] = useState<{ runtime: typeof runtime; key: string; uri: string;
   } | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
@@ -97,14 +100,17 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
         }
       })
       .catch(() => {
-        if (!cancelled) setRuntimeFailed(true);
+        if (!cancelled) {
+          setRuntimeFailed(true);
+          onSnapshot?.(source, null);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [mountWebView, active, source, retryCount]);
+  }, [mountWebView, active, source, retryCount, onSnapshot]);
 
-  const webViewReady = mountWebView && mermaidJs !== null;
+  const webViewReady = mountWebView && mermaidJs !== null && !runtimeFailed;
 
   useEffect(() => {
     if (!webViewReady) return undefined;
@@ -154,16 +160,20 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
       typeof message !== 'object' || message === null
       || (message as { type?: unknown }).type !== 'mermaid-export'
     ) return;
-    const { id, ok, base64, error } = message as {
-      id?: unknown; ok?: unknown; base64?: unknown; error?: unknown;
+    const { id, ok, base64, error, width, height } = message as {
+      id?: unknown; ok?: unknown; base64?: unknown; error?: unknown; width?: unknown; height?: unknown;
     };
     if (typeof id !== 'string') return;
-    if (id === 'inline-preview' && previewEnabled) {
+    if (id === 'inline-preview' && (previewEnabled || onSnapshot)) {
       if (ok === true && typeof base64 === 'string' && base64.startsWith('iVBORw0KGgo')
         && base64.length < 1024 * 1024) {
         const uri = `data:image/png;base64,${base64}`;
-        if (runtime?.set(cacheKey, uri)) setSnapshot({ runtime, key: cacheKey, uri });
-      }
+        if (onSnapshot) {
+          const valid = typeof width === 'number' && width > 0 && width <= 1536
+            && typeof height === 'number' && height > 0 && height <= 1536;
+          onSnapshot(source, valid ? { uri, width, height } : null);
+        } else if (runtime?.set(cacheKey, uri)) setSnapshot({ runtime, key: cacheKey, uri });
+      } else onSnapshot?.(source, null);
       return;
     }
     const pending = pendingExportsRef.current.get(id);
@@ -175,7 +185,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     } else {
       pending.reject(new Error(typeof error === 'string' && error ? error : 'mermaid export failed'));
     }
-  }, [active, cacheKey, previewEnabled, runtime]);
+  }, [active, cacheKey, previewEnabled, runtime, onSnapshot, source]);
 
   useEffect(() => () => {
     for (const pending of pendingExportsRef.current.values()) {
@@ -190,17 +200,20 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
       if (!webViewReady || mermaidJs === null) return '';
       return buildMermaidWebViewHtml(source, {
         surfaceChip: canvas,
+        surfaceElevated: colors.surfaceElevated,
+        border: colors.border,
+        infoAccent: colors.permAutoAccent,
         textPrimary: colors.textPrimary,
         textSecondary: colors.textSecondary,
         textTertiary: colors.textTertiary,
         dark: mode === 'dark',
         deferSource,
         zoomable,
-        preview: previewEnabled && failedKey !== cacheKey,
+        preview: Boolean(onSnapshot) || (previewEnabled && failedKey !== cacheKey),
         mermaidJs,
       });
     },
-    [webViewReady, mermaidJs, source, canvas, colors.textPrimary, colors.textSecondary, colors.textTertiary, mode, deferSource, zoomable, previewEnabled, failedKey, cacheKey],
+    [webViewReady, mermaidJs, source, canvas, colors.surfaceElevated, colors.border, colors.permAutoAccent, colors.textPrimary, colors.textSecondary, colors.textTertiary, mode, deferSource, zoomable, previewEnabled, failedKey, cacheKey, onSnapshot],
   );
   return (
     <View
@@ -220,11 +233,16 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
       />
       ) : webViewReady ? (
         <WebView
-        key={cacheKey}
+        key={`${cacheKey}:${retryCount}`}
         automaticallyAdjustContentInsets={false}
         javaScriptEnabled
         nestedScrollEnabled
         onMessage={handleMessage}
+        onError={onSnapshot ? () => onSnapshot(source, null) : undefined}
+        onRenderProcessGone={() => {
+          setRuntimeFailed(true);
+          onSnapshot?.(source, null);
+        }}
         originWhitelist={['*']}
         ref={webViewRef}
         scrollEnabled

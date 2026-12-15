@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { stripDraftProjectMentions } from '../lib/draftProjectMentions';
+import { deviceLinkProjectKey, projectIdentityKeyForSession } from '../lib/projectGrouping';
 import { clearDraft, getDraft, saveDraft } from '@/lib/composerDraftStore';
 
 import type { Effort, ProviderView } from '@cindy/model-providers';
@@ -33,7 +34,14 @@ import {
 } from '../deviceLinkDraftDefaults';
 import { isSameNewMakerDevice } from '../lib/newMakerRouteState';
 import { isCloudDeviceId } from '@cindy/device-link';
-import { getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults } from '../remoteDraftDefaultsCache';
+import {
+  applyPendingRemoteDraftPermission,
+  forgetRemoteDraftDefaults,
+  getRemoteDraftEngineConfirmation,
+  rememberRemoteDraftDefaults,
+  rememberRemoteDraftPermission,
+  rollbackRemoteDraftPermission,
+} from '../remoteDraftDefaultsCache';
 
 const source = ts.createSourceFile(
   'NewMakerDraftRoute.tsx',
@@ -169,11 +177,13 @@ function harness(options: {
     effectiveAgentDeviceId: options.separateAgent ? 'agent-device' : undefined,
     dataOwnerId: 'owner-test',
     rememberDeviceTaskWorkspace: vi.fn(),
+    projectIdentityKeyForSession,
+    selectDraftProject: vi.fn(),
     capabilityAgentKind: 'pi',
     agentCatalogProviders: [provider('source', ['low'])],
     isSameNewMakerDevice, normalizeDbAgentKind, resolveDeviceLinkDraftDefaults,
     parseDeviceProvidersPayload, extractIpcError, patchDraft, setRemoteDraftState,
-    getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults, wtPreferenceTransactionRef: { current: null },
+    getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults, applyPendingRemoteDraftPermission, wtPreferenceTransactionRef: { current: null },
     window: { electronAPI: { deviceLink: { invoke } } },
     setDlSel: (next: DeviceLinkDraftSelection | null | ((prev: DeviceLinkDraftSelection | null) => DeviceLinkDraftSelection | null)) => {
       current = typeof next === 'function' ? next(current) : next;
@@ -194,7 +204,7 @@ function harness(options: {
     setWtBaseRepo: vi.fn(), setWtSourceBranch: vi.fn(), setWtSupportsRecoveryKeyDiscard: vi.fn(),
     setWtConfirmedIneligible: vi.fn(), setWtPreferenceSaving: vi.fn(),
     setWtOneOff: vi.fn(), setWtExistingWorktree: vi.fn(), setWtUseMainOnce: vi.fn(),
-    setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+    setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
     confirmedEngineRef: { current: null }, setConfirmedEngine: vi.fn(),
     prepareLocalWorkdirModelRestore: () => ({ draftFields: {} }),
   };
@@ -202,8 +212,10 @@ function harness(options: {
   const add = callback<(target: RemoteProjectTarget) => Promise<void>>('handleRemoteProjectAdded', { ...bindings, applyDraftTarget });
   return {
     invoke, patchDraft, setRemoteDraftState, recordRecentDeviceUsage, defaults, dlSeedKeyRef,
+    selectDraftProject: bindings.selectDraftProject,
     evictDeviceCapabilities: bindings.evictDeviceCapabilities,
     evictDeviceProviders: bindings.evictDeviceProviders,
+    setRemoteDraftPermission: bindings.setRemoteDraftPermission,
     changeDevice: () => callback<(id: string, name: string) => void>('handleDeviceChange', {
       ...bindings, applyDraftTarget,
       sendInFlightRef: { current: false }, directoryRecoveryRef: { current: null },
@@ -236,10 +248,28 @@ describe('remote project draft catalog ownership', () => {
       const h = harness({ sourceDeviceId: null });
       h.patchDraft.mockImplementation(taskDraft.patchDraft);
       h.changeDevice();
+      expect(h.selectDraftProject).toHaveBeenCalledWith(null, true);
       expect(taskDraft.getDraft().deviceLinkDeviceId).toBe('target-device');
       expect(taskDraft.getDraft().collab).toEqual({ enabled: false, worker: 'codex' });
+      expect(h.setRemoteDraftPermission).toHaveBeenCalledWith(null);
     } finally {
       taskDraft.clearDraft();
+    }
+  });
+
+  it('clears remote draft permission on device change and overlays pending permission onto remoteSnapshot defaults', async () => {
+    const token = rememberRemoteDraftPermission('target-device', 'bypassPermissions');
+    try {
+      const h = harness({ previous: selection('low') });
+      await h.add();
+      expect(h.setRemoteDraftPermission).toHaveBeenCalledWith(null);
+      expect(h.setRemoteDraftState).toHaveBeenCalledWith({
+        status: 'ready',
+        value: expect.objectContaining({ permissionMode: 'bypassPermissions' }),
+      });
+    } finally {
+      rollbackRemoteDraftPermission('target-device', token);
+      forgetRemoteDraftDefaults('target-device');
     }
   });
 
@@ -250,6 +280,7 @@ describe('remote project draft catalog ownership', () => {
     expect(h.dlSeedKeyRef.current).toBe('target-device:pi');
     expect(h.patchDraft).toHaveBeenCalledWith(expect.objectContaining({ deviceLinkDeviceId: 'target-device' }));
     expect(h.recordRecentDeviceUsage).toHaveBeenCalledWith('owner-test', 'target-device');
+    expect(h.selectDraftProject).toHaveBeenCalledWith(deviceLinkProjectKey('target-device', '/remote/project'), true);
   });
 
   it.each([false, true])('clears effort when the target source explicitly has no efforts (same device: %s)', async (sameDevice) => {
@@ -304,6 +335,7 @@ describe('remote project draft catalog ownership', () => {
       const env = {
         sendInFlightRef: { current: false },
         directoryRecoveryRef: { current: null },
+        pendingImportRef: { current: null },
         dataOwnerId: 'owner-switch',
         recordRecentDeviceUsage: vi.fn(),
         draft: state,
@@ -454,10 +486,10 @@ describe('Agent location chosen on a controlled new-task draft', () => {
     const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
       localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(), usesDeviceCatalog: true, pushActiveDraftPref,
       setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(), setDlSel: vi.fn(),
-      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
       normalizeDbAgentKind, dbToMakerAgentKind, modelCatalogKey, patchDraft,
-      effectiveAgentDeviceId: undefined, effectiveDeviceLinkDeviceId: 'task-device', isDeviceLinkDraft: true, deviceLinkInitial: null,
+      effectiveAgentDeviceId: undefined, effectiveRemoteHostId: null, effectiveDeviceLinkDeviceId: 'task-device', isDeviceLinkDraft: true, deviceLinkInitial: null,
       controlledModelRoute: { catalogHostDeviceId: 'task-device' },
       dlRuntimeTouchedRef, dlExplicitChoiceRef: { current: false },
       dlSeedKeyRef, dlSeedCapabilitiesRef: { current: null },
@@ -1009,6 +1041,32 @@ describe('new task model falls back when the seeded model is empty', () => {
   });
 });
 
+describe('agent-device draft permission', () => {
+  it('uses the capability-aligned device-link selection before the raw remote permission', () => {
+    const value = compile<string>(
+      'chatInitialPermissionMode',
+      (node) => ts.isVariableDeclaration(node) && node.name.getText(source) === 'chatInitialPermissionMode'
+        ? node.initializer
+        : undefined,
+      {
+        isDeviceLinkDraft: true,
+        draft: { vendor: 'codex' },
+        remoteDraftPermissionForDevice: null,
+        remoteFixedPermission: null,
+        effectiveAgentDeviceId: 'agent-1',
+        remoteDraftState: { value: { permissionMode: 'ask' } },
+        deviceLinkInitial: { permissionMode: 'bypassPermissions' },
+        chatPrefs: { permissionMode: 'ask' },
+        capabilities: {
+          permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }],
+        },
+        resolveBuiltinVendorPermissionMode: taskDraft.resolveBuiltinVendorPermissionMode,
+      },
+    );
+    expect(value).toBe('bypassPermissions');
+  });
+});
+
 describe('the source follows the final model', () => {
   function sourceProvider(id: string, modelId: string): ProviderView {
     return {
@@ -1453,9 +1511,9 @@ describe('the remote draft holder follows the displayed model', () => {
       effectiveAgentDeviceId: returningToTaskComputer ? 'other-computer' : undefined,
     };
     const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
-      ...bindings, localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(),
+      ...bindings, effectiveRemoteHostId: null, localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(),
       setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(),
-      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
       normalizeDbAgentKind, dbToMakerAgentKind, setDlSel: vi.fn(), patchDraft: vi.fn(),
       catalogDeviceId: 'target-device', usesDeviceCatalog: true,
@@ -1496,7 +1554,7 @@ describe('the remote draft holder follows the displayed model', () => {
         resolveDeviceLinkDraftDefaults, setDlSel: vi.fn(), pushActiveDraftPref,
         dlSel: staleHolder, deviceLinkInitial: staleHolder, isCloudDeviceId,
         markDefaultTupleCustomized: vi.fn(), patchActiveTuplePrefs: vi.fn(),
-        setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+        setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(), localAlternate: null,
       });
     handleModelDidChange('shared-model');
@@ -1609,7 +1667,7 @@ describe('the seeded source is pinned only by an explicit model or source choice
       dlPluginEngine: null,
       isDeviceLinkDraft: false,
       effectiveDeviceLinkDeviceId: undefined,
-      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
     };
     const explicitProviderId = () => callback<() => string | null>('explicitDraftProviderId', {
@@ -1798,6 +1856,42 @@ it('applies a replacement for an unavailable saved model only to the current loc
   });
   expect(switchVendor).not.toHaveBeenCalled();
   expect(patchVendorPrefs).not.toHaveBeenCalled();
+});
+
+it.each([
+  { savedModelIssue: 'model', favoriteUid: null },
+  { savedModelIssue: 'source', favoriteUid: 'favorite-1' },
+  { savedModelIssue: null, favoriteUid: null },
+])('preserves the scope of a Recent pick before selecting another model: %o', ({ savedModelIssue, favoriteUid }) => {
+  const setAlternateModel = vi.fn();
+  const patchVendorPrefs = vi.fn();
+  const rememberLocalWorkdirModelChoice = vi.fn();
+  const bindings = {
+    effectiveAgentDeviceId: null, effectiveRemoteHostId: null, usesDeviceCatalog: false, isDeviceLinkDraft: false,
+    dataOwnerGeneration: 12, location: { key: 'draft-page' }, setAlternateModel, patchVendorPrefs,
+    rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+    setDraftFavoriteAnchor: vi.fn(), normalizeDbAgentKind, setRemoteDraftPluginEngine: vi.fn(), patchDraft: vi.fn(),
+    getDraft: () => ({}), switchVendor: vi.fn(), markDefaultTupleCustomized: vi.fn(), buildBuiltinWorkdirModelChoice: vi.fn(),
+  };
+  const select = (localAlternate: unknown, localModelIssue: string | null) =>
+    callback<(selection: unknown) => void>('handleUnifiedDraftSelect', { ...bindings, localAlternate, localModelIssue });
+  const recent = { vendor: 'pi', modelId: 'recent-model', providerId: 'recent-source', effort: 'medium', favoriteUid: null, fast: false };
+  select(null, savedModelIssue)({ ...recent, fromRecent: true });
+  const alternate = setAlternateModel.mock.lastCall?.[0];
+  expect(alternate?.prefs.effort).toBe('medium');
+  const next = { ...recent, modelId: 'next-model', providerId: 'next-source', effort: 'high', favoriteUid };
+  select(alternate, null)(next);
+  if (savedModelIssue) {
+    expect(setAlternateModel).toHaveBeenLastCalledWith(expect.objectContaining({
+      prefs: { model: next.modelId, providerId: next.providerId, effort: next.effort }, favoriteUid,
+    }));
+    expect(patchVendorPrefs).not.toHaveBeenCalled();
+    expect(rememberLocalWorkdirModelChoice).not.toHaveBeenCalled();
+  } else {
+    expect(setAlternateModel).toHaveBeenLastCalledWith(null);
+    expect(patchVendorPrefs).toHaveBeenLastCalledWith('pi', { model: next.modelId, providerId: next.providerId, effort: next.effort });
+    expect(rememberLocalWorkdirModelChoice).toHaveBeenCalledOnce();
+  }
 });
 
 it('remembers an explicit remote replacement and applies the latest same-device selection', () => {

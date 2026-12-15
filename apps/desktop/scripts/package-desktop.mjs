@@ -4,6 +4,7 @@ import { execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { desktopDaemonTarget } from '../../remote-daemon/scripts/desktop-target.mjs';
 import { ensureBinary } from '../../../scripts/ensure-agent-binaries.mjs';
 import { openPinPullRequest, updateVendors, verifyPinnedVendors } from '../../../scripts/vendor-update.mjs';
 import { installPinnedPlatform as installPinnedRipgrep } from '../../../tools/ripgrep/update.mjs';
@@ -45,6 +46,7 @@ import {
   pageManualBuildInfo,
   assertPageManualCommitted,
   buildWindowsAuthenticodeAuditCommand,
+  createWindowsHotfixZip,
 } from './ci/package-lib.mjs';
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../src/shared/pluginPageManual.mjs';
 import { applyMacSigningConfigToEnv, applyReleaseCdnBaseUrlToEnv } from './ci/release-regions.mjs';
@@ -132,6 +134,7 @@ function cleanOutDir() {
 }
 
 function runForgeMake({
+  managedHost,
   platform,
   arch,
   region,
@@ -146,9 +149,22 @@ function runForgeMake({
   execSync('node scripts/build-remote-bundles.mjs', { cwd: DESKTOP_ROOT, stdio: 'inherit' });
 
   console.log(`==> Running electron-forge make (${platform}-${arch}, region=${region})...`);
+  const daemonRoot = path.resolve(DESKTOP_ROOT, '../remote-daemon');
+  let release = process.env.CINDY_REMOTE_DAEMON_RELEASE_DIR?.trim();
+  if (!release) {
+    const daemonVersion = versionless ? '0.0.1' : version;
+    const bundleId = region === 'cn' ? 'com.xd.cindycn.remote-daemon' : 'com.xd.cindy.remote-daemon';
+    const target = desktopDaemonTarget(daemonRoot, platform, arch, bundleId);
+    execFileSync(process.execPath, ['scripts/package-release.mjs', '--version', daemonVersion,
+      '--bundle-id', bundleId, ...target.args], {
+      cwd: daemonRoot, stdio: 'inherit',
+    });
+    release = path.join(target.releaseBase, daemonVersion);
+  }
   const forgeEnv = {
     ...process.env,
     NODE_ENV: 'production',
+    CINDY_REMOTE_DAEMON_RELEASE_DIR: release,
     ...desktopClientBuildEnv({ allowEnvOverride: false, authRegion: region }),
     ...(ciArtifact ? { [LOG_UPLOAD_TARGET_ENV]: '' } :
       desktopLogUploadBuildEnv({ authRegion: region, allowMissing: versionless })),
@@ -159,8 +175,9 @@ function runForgeMake({
     CINDY_FORGE_CI_ARTIFACT: ciArtifact ? '1' : '',
   };
   for (const key of Object.keys(forgeEnv)) {
-    if (key.toLowerCase() === 'nodefaultcurrentdirectoryinexepath') delete forgeEnv[key];
+    if (['nodefaultcurrentdirectoryinexepath', 'cindy_forge_handover'].includes(key.toLowerCase())) delete forgeEnv[key];
   }
+  if (managedHost) forgeEnv.CINDY_FORGE_HANDOVER = managedHost;
   if (noSign) delete forgeEnv.CINDY_WIN_SIGN_CMD;
   execFileSync(process.execPath, [
     path.join(__dirname, 'forge-cli.mjs'), 'make', '--platform', platform, '--arch', arch,
@@ -208,9 +225,13 @@ function findSetupExe(makeBaseDir) {
   return walk(makeBaseDir);
 }
 
-async function finishWindows({ artifactDir, baseName, appName, versionless, allowUnsigned, noSign }) {
+async function finishWindows({ artifactDir, baseName, appName, arch, versionless, allowUnsigned, noSign }) {
   const makeBaseDir = path.join(DESKTOP_ROOT, 'out', 'make');
-  const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-win32-x64`);
+  const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-win32-${arch}`);
+  if (!fs.existsSync(packagedDir)) {
+    console.error(`ERROR: ${packagedDir} not found`);
+    process.exit(1);
+  }
   const setupExe = findSetupExe(makeBaseDir);
   if (!setupExe) {
     console.error(`ERROR: No Setup.exe found under ${makeBaseDir}`);
@@ -266,16 +287,7 @@ async function finishWindows({ artifactDir, baseName, appName, versionless, allo
   if (!versionless) {
     const hotfixZipPath = path.join(artifactDir, `${baseName}-hotfix.zip`);
     console.log('==> Creating hotfix ZIP from packaged app...');
-    if (fs.existsSync(hotfixZipPath)) fs.unlinkSync(hotfixZipPath);
-    execFileSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-Command',
-        `Compress-Archive -Path '${psq(packagedDir)}\\*' -DestinationPath '${psq(hotfixZipPath)}'`,
-      ],
-      { stdio: 'inherit' },
-    );
+    createWindowsHotfixZip({ packagedDir, hotfixZipPath });
     files.push(fileEntry('hotfix', hotfixZipPath));
   }
 
@@ -479,6 +491,9 @@ async function main() {
 
     cleanOutDir();
     runForgeMake({
+      managedHost: args.managedHost && JSON.stringify({
+        root: args.managedHost, publicKey: args.managedHostKey, commit: meta.commitSha,
+      }),
       platform,
       arch,
       region,

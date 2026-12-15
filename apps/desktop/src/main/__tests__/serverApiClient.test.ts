@@ -750,6 +750,42 @@ describe('serverApiFetch', () => {
     expect(mocks.ownerInvalidations.size).toBe(0);
   });
 
+  it('keeps legacy local selection available without sending either cross-device mutation', async () => {
+    const { pluginAutomationAccount } = await import('../device-link/pluginAutomationHost.desktop.js');
+    const legacyHost = { revision: 1, selected: true, isPrimary: true, deviceName: 'Home' };
+    const cleared = { revision: 2, selected: false, isPrimary: false, deviceName: null };
+    mocks.netFetch
+      .mockResolvedValueOnce(new Response(JSON.stringify(legacyHost)))
+      .mockResolvedValueOnce(new Response(JSON.stringify(cleared)));
+    const account = pluginAutomationAccount('public/cindy-contacts');
+    const role = await account.read();
+    expect(account.prepareCrossDeviceSelection(role, { targetDeviceId: 'other' })).toBeNull();
+    expect(account.prepareCrossDeviceSelection(role, { clearAnyDevice: true })).toBeNull();
+    expect(mocks.netFetch).toHaveBeenCalledOnce();
+    await expect(account.select(role.revision, false)).resolves.toEqual(cleared);
+    expect(JSON.parse(mocks.netFetch.mock.calls[1][1].body))
+      .toEqual({ key: 'public/cindy-contacts', revision: 1, useThisDevice: false });
+  });
+
+  it.each([
+    { change: { targetDeviceId: 'other' }, selected: true, deviceId: 'other' },
+    { change: { clearAnyDevice: true }, selected: false, deviceId: null },
+  ])('verifies the account state returned for $change', async ({ change, selected, deviceId }) => {
+    const { pluginAutomationAccount } = await import('../device-link/pluginAutomationHost.desktop.js');
+    const role = { revision: 1, selected: true, isPrimary: false, deviceName: 'Home', deviceId: 'home' };
+    const updatedRole = { revision: 2, selected, isPrimary: false, deviceName: selected ? 'Other' : null, deviceId };
+    mocks.netFetch
+      .mockResolvedValueOnce(new Response(JSON.stringify(updatedRole)))
+      .mockResolvedValueOnce(new Response(JSON.stringify(role)));
+    const account = pluginAutomationAccount('public/cindy-contacts');
+    const select = account.prepareCrossDeviceSelection(role, change)!;
+    await expect(select()).resolves.toEqual(updatedRole);
+    expect(JSON.parse(mocks.netFetch.mock.calls[0][1].body))
+      .toEqual({ key: 'public/cindy-contacts', revision: 1, useThisDevice: false, ...change });
+    await expect(select()).rejects.toThrow('The automation host selection could not be verified');
+    expect(mocks.netFetch).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['INVALID_TOKEN', 'UNAUTHORIZED'])('%s refresh 一次后重试', async (code) => {
     mocks.getAccessToken.mockReturnValueOnce('token-a').mockReturnValueOnce('token-b');
     mocks.refresh.mockResolvedValue(true);
@@ -829,7 +865,7 @@ describe('serverApiFetch', () => {
           },
         }),
       })
-      .mockRejectedValueOnce(new Error('network URL contained private detail'));
+      .mockRejectedValueOnce(new Error('network URL contained private detail', { cause: { code: 'ECONNRESET' } }));
 
     await expect(
       serverApiFetch('/api/billing/orders/order-1', {
@@ -846,7 +882,7 @@ describe('serverApiFetch', () => {
         baseUrl: 'https://model-access.example.com',
         redactErrorDetails: true,
       }),
-    ).rejects.toBeTruthy();
+    ).rejects.toMatchObject({ code: 'NETWORK_ERROR', statusCode: 0 });
 
     const logged = JSON.stringify({
       error: mocks.logger.error.mock.calls,
@@ -867,7 +903,58 @@ describe('serverApiFetch', () => {
       'serverApiFetch.redacted_network_error',
       'path=/api/billing/orders',
       'method=GET',
+      'code=ECONNRESET',
+      expect.stringMatching(/^ms=\d+$/),
     );
+    expect(mocks.logger.error).toHaveBeenCalledOnce();
+    expect(mocks.logger.warn).toHaveBeenCalledOnce();
+  });
+
+  it.each(['bodyFactory', 'serialization'] as const)('classifies %s failures as UNKNOWN before fetch', async failure => {
+    const rejectBody = () => { throw Object.assign(new Error('PRIVATE_REQUEST_BODY'), { code: 'ENOTFOUND' }); };
+    const bodyOptions = failure === 'bodyFactory' ? { bodyFactory: rejectBody } : { body: { toJSON: rejectBody } };
+    await expect(serverApiFetch('/api/private-resource?token=PRIVATE_QUERY', {
+      ...bodyOptions, baseUrl: 'https://api.example.invalid', method: 'POST',
+      logLabel: '/api/resource', redactErrorDetails: true,
+    })).rejects.toMatchObject({ code: 'NETWORK_ERROR', statusCode: 0 });
+
+    expect(mocks.netFetch).not.toHaveBeenCalled();
+    expect(mocks.logger.error.mock.calls).toEqual([[
+      'serverApiFetch.redacted_network_error', 'path=/api/resource', 'method=POST', 'code=UNKNOWN', expect.stringMatching(/^ms=\d+$/),
+    ]]);
+    expect(mocks.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a local timeout from an external cancellation with a private reason', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const reason = Object.assign(new Error('PRIVATE_ABORT_REASON'), { code: 'ETIMEDOUT' });
+      mocks.netFetch.mockImplementationOnce(() => new Promise(() => {}));
+      mocks.netFetch.mockImplementationOnce(() => new Promise(() => {}));
+      const options = { baseUrl: 'https://api.example.invalid', timeoutMs: 25, redactErrorDetails: true };
+
+      const timedOut = expect(serverApiFetch('/api/resource', options)).rejects.toMatchObject({
+        code: 'NETWORK_ERROR', statusCode: 0,
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      await timedOut;
+
+      const aborted = expect(serverApiFetch('/api/resource', { ...options, signal: controller.signal })).rejects.toBe(reason);
+      await vi.advanceTimersByTimeAsync(5);
+      controller.abort(reason);
+      await aborted;
+
+      expect(mocks.logger.error.mock.calls).toEqual([[
+        'serverApiFetch.redacted_network_error', 'path=/api/resource', 'method=GET', 'code=CLIENT_TIMEOUT', 'ms=25',
+      ]]);
+      expect(mocks.logger.debug.mock.calls).toEqual([[
+        'serverApiFetch.redacted_network_error', 'path=/api/resource', 'method=GET', 'code=ABORTED', 'ms=5',
+      ]]);
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('⚠️ logLabel 路由模板代替真实 path 记日志（插件 ID 在浅层、redactedLogPath 挡不住）', async () => {
@@ -1245,6 +1332,9 @@ describe('serverApiFetch', () => {
       expect(transport).toHaveBeenCalledTimes(1);
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(invalidateSession).not.toHaveBeenCalled();
+      expect(mocks.logger.warn.mock.calls).toEqual([[
+        'serverApiFetch.redacted_not_ok', 'path=/api/device-link/provider-shares', 'method=GET', 'status=0', 'code=NETWORK_ERROR',
+      ]]);
     } finally {
       vi.useRealTimers();
     }

@@ -1,3 +1,4 @@
+import { memberWriter, assertMemberFence } from '../../device-link/memberWriteFence.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { DbErrorBoundary } from './DbErrorBoundary.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -72,6 +73,10 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
   }
   let guardedDrizzle: BetterSQLite3Database<typeof schema> | undefined;
   return {
+    withMaintenanceRead: operation => run(() => boundary.wrap('maintenanceScan', () => operation(() => {
+      if (!disposed) boundary.observeError(Object.assign(new Error('database scan detected corruption'), { code: 'SQLITE_CORRUPT' }));
+    }))),
+    withMemberDatabase: operation => run(() => operation(deps.db)),
     readLocalWorktreeReferences: async (): Promise<LocalWorktreeReference[]> =>
       run(() => readLocalWorktreeReferences(guard(deps.db), Database, deps.nativeBinding)),
     query: async <T = unknown>(sql: string, params: unknown[] = []) =>
@@ -93,7 +98,12 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
         invalidateSessionGetFlight();
         try {
           preSend?.();
-          return runInprocTx(guard(deps.db), { name, args }, preSend);
+          const execute = () => runInprocTx(guard(deps.db), { name, args }, preSend);
+          const fence = memberWriter.getStore();
+          return fence ? deps.db.transaction(() => {
+            assertMemberFence(deps.db, fence);
+            return execute();
+          }).immediate() : execute();
         } finally {
           invalidateSessionGetFlight();
         }

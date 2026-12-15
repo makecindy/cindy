@@ -25,6 +25,11 @@ export const REMOTE_AGENT_INVOKE_TIMEOUT_MS = 30_000;
 export const REMOTE_AGENT_MAX_RUNS_PER_CONTROLLER = 16;
 export const REMOTE_AGENT_IDLE_RECLAIM_MAX_MINUTES = 1440;
 export const REMOTE_AGENT_MAX_PUSH_FRAMES = 64;
+export const REMOTE_DECISION_MAX_QUESTIONS = 400;
+export const REMOTE_TEXT_DECISION_MAX_QUESTIONS = 40;
+export const REMOTE_DECISION_MAX_QUESTION_CHARS = 65_536;
+export const REMOTE_DECISION_MAX_STATE_CHARS = 98_304;
+export const REMOTE_NATIVE_DECISION_MAX_STATE_BYTES = 768 * 1024;
 
 export const REMOTE_AGENT_METHODS = [
   'send',
@@ -151,7 +156,7 @@ export type RemoteAgentRequest =
   | { op: 'shared-image'; action: 'release'; requestId: string }
   | { op: 'decisions'; action: 'list'; relay?: string; reshareKey?: string }
   | { op: 'decisions'; action: 'start'; requestId: string; providerId: string; model: string;
-      questions: Record<string, unknown>; state: unknown; relay?: string; reshareKey?: string }
+      questions: Record<string, unknown>; state: unknown; executionMode?: 'native'; relay?: string; reshareKey?: string }
   | { op: 'decisions'; action: 'read'; requestId: string; relay?: string }
   | { op: 'decisions'; action: 'release'; requestId: string; relay?: string }
   | { op: 'images'; sessionId: string; relay?: string; action: 'list'; offset: number }
@@ -661,19 +666,24 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       }
       const questions = record(v.questions);
       const questionKeys = Object.keys(questions);
-      if (!questionKeys.length || questionKeys.length > 40) invalid();
-      if (JSON.stringify(questions).length > 65_536) invalid();
+      const executionMode = v.executionMode === undefined ? undefined : oneOf(v.executionMode, ['native'] as const);
+      const maxQuestions = executionMode === 'native' ? REMOTE_DECISION_MAX_QUESTIONS : REMOTE_TEXT_DECISION_MAX_QUESTIONS;
+      if (!questionKeys.length || questionKeys.length > maxQuestions) invalid();
+      if (JSON.stringify(questions).length > REMOTE_DECISION_MAX_QUESTION_CHARS) invalid();
       if (v.state === null || (typeof v.state !== 'string' && typeof v.state !== 'object')) invalid();
-      let stateChars = 0;
+      let state: string;
       try {
-        stateChars = typeof v.state === 'string' ? v.state.length : JSON.stringify(v.state).length;
+        state = typeof v.state === 'string' ? v.state : JSON.stringify(v.state);
       } catch {
         invalid();
       }
-      if (stateChars > 98_304) invalid();
+      if (executionMode === 'native'
+        ? new TextEncoder().encode(state).length > REMOTE_NATIVE_DECISION_MAX_STATE_BYTES
+        : state.length > REMOTE_DECISION_MAX_STATE_CHARS) invalid();
       const result: Extract<RemoteAgentRequest, { op: 'decisions'; action: 'start' }> = {
         op: 'decisions', action, requestId, providerId: text(v.providerId, 512),
         model: text(v.model, 512), questions, state: v.state,
+        ...(executionMode ? { executionMode } : {}),
       };
       for (const field of ['relay', 'reshareKey'] as const) {
         if (v[field] === undefined) continue;
