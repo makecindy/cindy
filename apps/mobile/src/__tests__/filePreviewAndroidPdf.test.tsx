@@ -115,8 +115,9 @@ vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () 
 vi.mock('@/session/HtmlFileReader', () => ({}));
 vi.mock('@/session/HtmlPreviewLoading', () => ({}));
 vi.mock('@/session/HtmlBrowserChrome', () => ({
-  HtmlBrowserChrome: ({ onShare, onClose }: { onShare(): void; onClose(): void }) => (
+  HtmlBrowserChrome: ({ onShare, onClose, title }: { onShare(): void; onClose(): void; title: string }) => (
     <div data-testid="preview.header">
+      {title}
       <button data-testid="preview.close" onClick={onClose} />
       <button data-testid="preview.share" onClick={onShare} />
     </div>
@@ -231,6 +232,18 @@ describe('Android file preview navigation', () => {
     expect(lightbox()).toBeNull();
     await renderFocused(true);
     expect(lightbox()).toBeNull();
+  });
+
+  it('replaces the title and ignores the previous close callback when the same route opens another file', async () => {
+    await renderFocused(true);
+    const title = () => host.querySelector('[data-testid="preview.header"]')?.textContent;
+    expect(title()).toBe('report.pdf');
+    const previous = state.pager.renderItem({ item: state.pager.data[0], index: 0 }).props.children.props;
+    state.params = { ...state.params, relPath: 'docs/next.pdf' };
+    await renderFocused(true);
+    expect(title()).toBe('next.pdf');
+    act(() => previous.htmlBrowserActions.onClose());
+    expect(state.back).not.toHaveBeenCalled();
   });
 
   it('pops once for rapid close events and keeps the root fallback for the next preview', async () => {

@@ -173,29 +173,31 @@ function blocksFullScreenPopGesture(pathOrName: string, previewKind?: FileBrowse
     || (previewKind === 'pdf' && PDF_PREVIEWS_INLINE);
 }
 
+type PreviewRouteParams = {
+  sessionId: string;
+  deviceId?: string;
+  deviceName?: string;
+  relPath?: string;
+  absPath?: string;
+  sort?: string;
+  line?: string;
+};
+
 export default function RemoteFilePreviewScreen() {
-  const { sessionId, deviceId } = useLocalSearchParams<{ sessionId: string; deviceId?: string;
-  }>();
+  const params = useLocalSearchParams<PreviewRouteParams>();
+  const { sessionId, deviceId, relPath, absPath } = params;
+  const previewKey = JSON.stringify([sessionId, deviceId, relPath, absPath]);
   return (
     <CindyMakeSessionGate sessionId={String(sessionId ?? '')} deviceId={readRouteString(deviceId) ?? undefined}>
-      <RemoteFilePreviewContent />
+      <RemoteFilePreviewContent key={previewKey} params={params} />
     </CindyMakeSessionGate>
   );
 }
 
-function RemoteFilePreviewContent() {
+function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
-  const params = useLocalSearchParams<{
-    sessionId: string;
-    deviceId?: string;
-    deviceName?: string;
-    relPath?: string;
-    absPath?: string;
-    sort?: string;
-    line?: string;
-  }>();
   const sessionId = String(params.sessionId ?? '');
   const routeDeviceId = readRouteString(params.deviceId);
   const deviceId = routeDeviceId ?? remoteSessionStore.getSessionDeviceId(sessionId) ?? '';
