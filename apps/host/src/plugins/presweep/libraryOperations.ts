@@ -18,7 +18,7 @@ import type { createHostPluginRuntime } from '../runtime.js';
 import { installedGhostStoragePart, isGhostInstanceId, isPluginInstanceKey } from '../../../../desktop/src/shared/pluginIdentity.js';
 import { isValidGhostId, type GhostLibraryOverview } from '../../../../desktop/src/shared/ghost.js';
 import {
-  attachLegacy, inspectLibrary, legacyOffer, libraryPaths, physicalId, pinDirectory, requireLibrary,
+  attachLegacy, inspectLibrary, legacyOffer, LegacyLibraryMetadataError, libraryPaths, physicalId, pinDirectory, requireLibrary,
   type LegacyOffer, type OriginalLibraryTarget,
 } from './libraryRecovery.js';
 
@@ -183,7 +183,11 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
       if ((read || attach) && id !== manifestId && original.supported) {
         const status = ports.bareOffer(original);
         offer = attach ? await legacyOffer(store, original, bindings, status)
-          : await legacyOffer(store, original, bindings, status).catch(error => { ports.warn(error); return null; });
+          : await legacyOffer(store, original, bindings, status).catch(error => {
+            if (!(error instanceof LegacyLibraryMetadataError)) throw error;
+            ports.warn(error);
+            return null;
+          });
         if (offer && offer !== 'in-use') guards.push(pinDirectory(offer.root));
       }
       const verifySelection = () => { for (const guard of guards) guard(); };
@@ -402,7 +406,7 @@ export function captureLibraryOverview(plugins: ReadOnlyPlugins, instance: unkno
   requireLibrary(isGhostInstanceId(instance) && isPluginInstanceKey(instance));
   const { library, manager, dispatcher, archiveServices: { bindingStore }, ownerId, profileDir } = plugins;
   const ghost = plugins.getGhostReadOnly(instance);
-  requireLibrary(dispatcher && ghost?.enabled && ghost.approval.state === 'approved' && ghost.approval.revision
+  requireLibrary(dispatcher && ghost?.approval.state === 'approved' && ghost.approval.revision
     && installedGhostStoragePart(ghost) === instance && isValidGhostId(ghost.manifest.id));
   const target = { id: instance, manifestId: ghost.manifest.id, revision: ghost.approval.revision,
     supported: ghost.manifest.library === true };
@@ -418,13 +422,13 @@ export function captureLibraryOverview(plugins: ReadOnlyPlugins, instance: unkno
       plugins.archiveServices.bindingStore === bindingStore && plugins.ownerId === ownerId && plugins.profileDir === profileDir);
     for (const pin of pins) pin();
     bindingStore.assertLocation(paths.bindingFile, instance, paths.defaultRoot(instance));
-    requireLibrary(manager.isReadOnlyRosterTargetCurrent(ghost));
+    requireLibrary(manager.isReadOnlyRosterTargetCurrent(ghost, true));
   };
   let completed: View | undefined;
   const check = () => {
     current();
     const live = plugins.getGhostReadOnly(instance);
-    requireLibrary(live?.enabled && live.approval.state === 'approved' && live.approval.revision === target.revision &&
+    requireLibrary(live?.approval.state === 'approved' && live.approval.revision === target.revision &&
       live.manifest.id === target.manifestId && live.namespace === ghost.namespace && installedGhostStoragePart(live) === instance &&
       bareOffer() === occupancy);
     if (completed) {
@@ -449,7 +453,10 @@ export function captureLibraryOverview(plugins: ReadOnlyPlugins, instance: unkno
         : await bindingStore.resolveSnapshotRoot(instance, record);
       current();
       if (resolved.root) pins.push(pinDirectory(resolved.root));
-      const offer = snapshot.ids.length ? null : await legacyOffer(bindingStore, target, bindings, occupancy);
+      const offer = snapshot.ids.length ? null : await legacyOffer(bindingStore, target, bindings, occupancy).catch(error => {
+        if (!(error instanceof LegacyLibraryMetadataError)) throw error;
+        return null;
+      });
       if (offer && offer !== 'in-use') pins.push(pinDirectory(offer.root));
       current();
       const result = await overview(library, target, resolved.root, record?.root ?? null, offer,
