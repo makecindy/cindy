@@ -5,6 +5,9 @@ export interface WorkspaceClutterRequest {
 }
 
 export interface WorkspaceClutterSummary {
+  sizeMeasuredAt?: number;
+  countsPartial?: boolean;
+  measuredCount?: number;
   localBranchCount: number;
   cindyBranchCount: number;
   worktreeCount: number;
@@ -22,9 +25,11 @@ export interface WorktreeCleanupCandidate {
   path: string;
   name: string;
   branch?: string;
+  unchecked?: boolean;
   managed: boolean;
   category: WorktreeCleanupCategory;
   sizeBytes?: number;
+  sizeMeasuredAt?: number;
   sizeApproximate?: boolean;
   dirtyFiles: number;
   unpushedCommits: number;
@@ -40,11 +45,22 @@ export interface WorktreeCleanupCandidatesRequest {
 }
 
 export interface WorktreeCleanupCandidatesResponse {
+  probesPending?: boolean;
+  measuredCount?: number;
+  candidateCount?: number;
+  nextCursor?: string;
+  retryLater?: boolean;
+  sizeMeasuredAt?: number;
   baseRepo: string;
   items: WorktreeCleanupCandidate[];
   totalIdleBytes: number;
   safeReclaimableBytes: number;
   isMacOs: boolean;
+  usesMultibox?: boolean;
+  diskFreeBytes?: number;
+  diskTotalBytes?: number;
+  mainBranch?: string;
+  defaultBranch?: string;
 }
 
 export const WORKTREE_DIRECT_CLEANUP_MAX_PATHS = 200;
@@ -53,6 +69,7 @@ export interface WorktreeDirectCleanupRequest {
   baseRepo: string;
   paths: string[];
   allowUnpushed?: boolean;
+  force?: boolean;
   deleteMergedBranches?: boolean;
 }
 
@@ -64,21 +81,27 @@ export type WorktreeDirectCleanupSkipReason =
   | 'dirty'
   | 'unpushed'
   | 'missing'
+  | 'busy'
+  | 'file-locked'
   | 'failed';
 
 export interface WorktreeDirectCleanupItemResult {
   path: string;
   name: string;
   ok: boolean;
-  reclaimedBytes: number;
+  reclaimedBytes: number | null;
   skippedReason?: WorktreeDirectCleanupSkipReason;
   branchDeleted?: boolean;
 }
 
 export interface WorktreeDirectCleanupResult {
   removedCount: number;
-  reclaimedBytes: number;
+  reclaimedBytes: number | null;
   results: WorktreeDirectCleanupItemResult[];
+}
+
+export function addReclaimedWorktreeBytes(total: number | null, bytes: number | null): number | null {
+  return total === null || bytes === null ? null : total + bytes;
 }
 
 export type WorktreeAutoCleanupDays = 7 | 14 | 30;
@@ -117,14 +140,35 @@ export interface WorktreeRepoStorageOverview {
   totalIdleBytes: number;
   safeReclaimableBytes: number;
   safePaths: string[];
+  measuredCount?: number;
+  candidateCount?: number;
+  nextCursor?: string;
+  retryLater?: boolean;
 }
 
 export interface WorktreeStorageOverviewResponse {
+  probesPending?: boolean;
+  sizeMeasuredAt?: number;
   repos: WorktreeRepoStorageOverview[];
   totalIdleBytes: number;
   safeReclaimableBytes: number;
   unavailableCount?: number;
   isMacOs: boolean;
+}
+
+export interface WorktreeOpenMultiboxUiRequest {
+  baseRepo: string;
+}
+
+export type WorktreeOpenMultiboxUiFailureReason =
+  | 'invalid-repo'
+  | 'unavailable'
+  | 'missing-ui'
+  | 'failed';
+
+export interface WorktreeOpenMultiboxUiResult {
+  ok: boolean;
+  reason?: WorktreeOpenMultiboxUiFailureReason;
 }
 
 export interface WorkspaceClutterCounts {
@@ -151,4 +195,10 @@ export function computeWorkspaceClutterTier(counts: WorkspaceClutterCounts): Wor
     return 'suggest';
   }
   return 'healthy';
+}
+
+export interface WorktreeStoragePageRequest {
+  cursor?: string;
+  currentPath?: string;
+  forceRefresh?: boolean;
 }

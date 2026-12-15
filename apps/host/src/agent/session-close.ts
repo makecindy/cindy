@@ -62,20 +62,29 @@ export interface HostSessionClosePorts {
 }
 
 export function createHostSessionClose(ports: HostSessionClosePorts) {
-  return (sessionId: string, rawOpts: unknown, assertAuthority?: () => void): Promise<void> => {
+  const underLock = async (sessionId: string, rawOpts: unknown, assertCurrent: () => void): Promise<boolean> => {
+    assertCurrent();
+    const cleanupInteractions = ports.captureInteractionCleanup(sessionId);
+    let closed = false;
+    await handleCloseSessionRequest({
+      closeSession: async id => {
+        assertCurrent();
+        const maker = ports.maker();
+        if (maker) { await maker.closeSession(id); closed = true; }
+      },
+      withRehydrateCloseSuppressed,
+      cleanupPendingInteractions: cleanupInteractions,
+      isBusyForIdleClose: ports.isBusyForIdleClose,
+    }, sessionId, rawOpts);
+    return closed;
+  };
+  const close = (sessionId: string, rawOpts: unknown, assertAuthority?: () => void): Promise<void> => {
     const assertCurrent = ports.captureCurrent();
     return withSendToSessionLock(sessionId, async () => {
-      assertAuthority?.();
-      assertCurrent();
-      const cleanupInteractions = ports.captureInteractionCleanup(sessionId);
-      await handleCloseSessionRequest({
-        closeSession: async id => { await ports.maker()?.closeSession(id); },
-        withRehydrateCloseSuppressed,
-        cleanupPendingInteractions: cleanupInteractions,
-        isBusyForIdleClose: ports.isBusyForIdleClose,
-      }, sessionId, rawOpts);
+      await underLock(sessionId, rawOpts, () => { assertAuthority?.(); assertCurrent(); });
     });
   };
+  return Object.assign(close, { underLock });
 }
 
 export interface HostBackgroundTasksStopPorts {

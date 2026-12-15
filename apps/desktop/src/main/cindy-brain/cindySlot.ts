@@ -1,4 +1,5 @@
 import { isStrictBase64Chars, parseBase64DataUrl } from '@cindy/maker-shared';
+import type { DecisionModelExecution } from '../../shared/decisionModels.js';
 import type { PluginMediaRequestContext } from '../model-access/pluginMediaRequest.js';
 import { EvaluationError } from '../cindy-evaluate/errors.js';
 import type { EvaluationContext } from '../cindy-evaluate/service.js';
@@ -181,7 +182,16 @@ export interface CindySlotDeps {
   };
 }
 
-type GhostEvaluationModelRow = { id: string; provider_id: string; name: string; source?: 'cindy' | 'own'; subscription?: boolean };
+type GhostEvaluationModelRow = Partial<DecisionModelExecution> & {
+  id: string;
+  provider_id: string;
+  name: string;
+  source?: 'cindy' | 'own' | 'remote';
+  subscription?: boolean;
+  agent_device_id?: string;
+  device_name?: string;
+  shared?: boolean;
+};
 
 const MAX_PROMPT_LEN = 4000;
 
@@ -411,8 +421,18 @@ export class GhostCindySlot {
       };
       this.inflight.set(ghostId, count + 1);
       try {
-        const request = { ...input, action: p.kind, api,
-          model_id: input.model, provider_id: input.providerId } as CindyEvaluateToolRequest;
+        if (input.agentDeviceId !== undefined && typeof input.agentDeviceId !== 'string') {
+          return { ok: false, errorCode: 'INVALID_INPUT', message: '远程设备标识无效' };
+        }
+        const request = {
+          ...input,
+          action: p.kind,
+          api,
+          model_id: input.model,
+          provider_id: input.providerId,
+          ...(typeof input.agentDeviceId === 'string' && input.agentDeviceId ? { agent_device_id: input.agentDeviceId } : {}),
+          ...(p.kind === 'list_models' && input.includeRemote === true ? { include_remote: true } : {}),
+        } as CindyEvaluateToolRequest;
         if (!this.deps.evaluate || !this.deps.readEvaluationImage) return { ok: false, errorCode: 'UNAVAILABLE', message: '主机不支持决策和重排' };
         const result = await this.deps.evaluate(request, { sessionId, assertCurrent,
           readImage: async ref => {
@@ -435,9 +455,16 @@ export class GhostCindySlot {
         });
         if (result.ok !== true) return result as GhostPipeModelResult;
         if (p.kind === 'list_models') return { ok: true, models: (result.models as GhostEvaluationModelRow[]).map(m => ({ model: m.id, providerId: m.provider_id, name: m.name,
-          ...(m.source ? { source: m.source } : {}), ...(m.subscription !== undefined ? { subscription: m.subscription } : {}) })) } as GhostPipeModelResult;
-        const { estimated_cost, provider_id, ...rest } = result;
-        return { ...rest, ok: true, model: String(result.model), ...(typeof provider_id === 'string' ? { providerId: provider_id } : {}),
+          ...(m.source ? { source: m.source } : {}),
+          ...(m.subscription !== undefined ? { subscription: m.subscription } : {}),
+          ...(m.agent_device_id ? { agentDeviceId: m.agent_device_id } : {}),
+          ...(m.device_name ? { deviceName: m.device_name } : {}),
+          ...(m.shared !== undefined ? { shared: m.shared } : {}),
+          ...(m.execution_mode && m.capabilities ? { execution_mode: m.execution_mode, capabilities: m.capabilities } : {}) })) } as GhostPipeModelResult;
+        const { estimated_cost, provider_id, agent_device_id, ...rest } = result;
+        return { ...rest, ok: true, model: String(result.model),
+          ...(typeof provider_id === 'string' ? { providerId: provider_id } : {}),
+          ...(typeof agent_device_id === 'string' ? { agentDeviceId: agent_device_id } : {}),
           usage: result.usage, estimatedCost: estimated_cost } as GhostPipeModelResult;
       } catch {
         return { ok: false, errorCode: 'INTERNAL', message: '模型调用未完成' };

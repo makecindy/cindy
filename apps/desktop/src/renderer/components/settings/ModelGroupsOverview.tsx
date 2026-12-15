@@ -1,3 +1,4 @@
+import { useRoutingPrivacy } from './routingPrivacy';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, Minus, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -5,21 +6,26 @@ import { useTranslation } from 'react-i18next';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { ProviderMark } from '@/components/new-chat/ModelSelector';
 import { QuotaHoverCard } from '@/components/status/QuotaHoverCard';
-import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
-import { remainingQuotaLevel } from '@/lib/quotaHeadline';
 import { Collapse } from '@/components/ui/collapse';
 import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { Tooltip } from '@/components/ui/tooltip';
 import { modelGroupWhyText } from '@/features/model-groups/modelGroupsClient';
+import { useModelGroupsTarget } from '@/features/model-groups/modelGroupsTarget';
+import type { CreditsBackup } from '@/features/model-groups/creditsBackup';
+import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
+import { remainingQuotaLevel } from '@/lib/quotaHeadline';
+import { SourceQuotaBalance } from './ModelGroupRowControls';
+import { isQuotaResetReason } from '@/features/model-groups/sourceAvailability';
 import {
   type ShareQuotaView,
 } from '@/features/model-groups/providerAccountPools';
 import {
   buildRelationGraph,
+  createRelationGraphTraversal,
   decisionCandidate,
   mapEdgeKey,
-  relatedGraph,
-  scopedAccountLeft,
+  nodeId,
+  reachableCredits,
   useRelationGraphData,
   type CandidateNames,
   type LiveSourceQuota,
@@ -55,16 +61,13 @@ const log = createLogger('ModelGroupsOverview');
 const NO_DECISIONS: readonly ModelGroupDecision[] = [];
 const RECENT_ROWS = 10;
 
-function leftTone(left: number): string {
-  return QUOTA_TEXT_COLOR_CLASSES[remainingQuotaLevel(left)] ?? 'text-[var(--text-tertiary)]';
-}
-
 interface Point { l: number; r: number; y: number }
 
 interface TipPlace { side: 'top' | 'bottom' | 'left' | 'right'; align: 'start' | 'center' | 'end' }
 const TIP_GAP = 8;
 const TIP_EDGE = 12;
 const TIP_ROWS_FROM = 3;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 function tipPlace(trigger: HTMLElement, content: HTMLElement, kind: NodeKind): TipPlace {
   const box = trigger.getBoundingClientRect();
   const width = content.offsetWidth;
@@ -93,8 +96,48 @@ function tipPlace(trigger: HTMLElement, content: HTMLElement, kind: NodeKind): T
   return best;
 }
 
-function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
+function creditsAccountNodeId(
+  source: { providerId: string; accountId?: string },
+  pools: ReadonlyMap<string, SubscriptionPoolView>,
+): string | null {
+  const accounts = pools.get(source.providerId)?.accounts;
+  const accountId = source.accountId ?? (accounts?.length === 1 ? accounts[0].id : undefined);
+  return accountId ? nodeId('account', `${source.providerId}\u0000${accountId}`) : null;
+}
+
+function unapprovedCreditsAccounts(
+  routes: readonly ModelGroupRoute[],
+  providerGroups: Readonly<Record<string, ProviderGroupConfig>>,
+  pools: ReadonlyMap<string, SubscriptionPoolView>,
+) {
+  const explicitAccounts = new Map<string, string>();
+  const accountsWithOptIn = new Set<string>();
+  const pooledProviders = new Set<string>();
+  for (const route of routes) {
+    for (const candidate of route.candidates) {
+      if (candidate.off || candidate.agentDeviceId || candidate.agentKind !== 'codex') continue;
+      const group = providerGroups[candidate.providerId];
+      const account = creditsAccountNodeId(candidate, pools);
+      if (!account || candidate.merged || candidate.via || group) {
+        pooledProviders.add(candidate.providerId);
+        for (const member of group?.members ?? []) {
+          if (!member.paused && member.kind === 'local') pooledProviders.add(member.providerId);
+        }
+        continue;
+      }
+      explicitAccounts.set(account, candidate.providerId);
+      if (candidate.allowCredits === true) accountsWithOptIn.add(account);
+    }
+  }
+  return new Set([...explicitAccounts].flatMap(([id, provider]) =>
+    accountsWithOptIn.has(id) || pooledProviders.has(provider) ? [] : [id]));
+}
+
+function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedByPool, active, off, reason, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
   node: MapNode;
+  credits?: CreditsBackup | null;
+  creditsUnapproved: boolean;
+  creditsManagedByPool: boolean;
   fold?: { collapsed: boolean; count: number };
   onToggleFold(id: string): void;
   left: number | null | undefined;
@@ -110,6 +153,14 @@ function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, o
 }) {
   const { t } = useTranslation();
   const names = node.candidate ? providers(node.candidate) : null;
+  const remoteCredits = node.remoteCredits;
+  const backup = remoteCredits ?? node.subscriptionQuota?.credits ?? node.credits ?? (left != null && left <= 0 ? credits : null);
+  const showCredits = !!backup && node.kind !== 'route';
+  const creditsDisabled = showCredits && !remoteCredits && creditsUnapproved && !creditsManagedByPool && !off;
+  const creditsHint = creditsDisabled ? t('modelGroups.overview.balance.creditsDisabledHint')
+    : showCredits && !remoteCredits && creditsManagedByPool && !off ? t('modelGroups.settings.poolCreditsNote') : undefined;
+  const sourceBalance = node.kind !== 'route' && (!!node.subscriptionQuota || showCredits);
+  const balanceClassName = 'shrink-0 text-12 font-normal tabular-nums leading-[1.33]';
   const cell = useRef<HTMLElement | null>(null);
   const [tip, setTip] = useState<TipPlace>({ side: 'bottom', align: 'center' });
   const kind = node.kind;
@@ -128,6 +179,8 @@ function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, o
   const full = node.detail ? `${node.name} · ${node.detail}` : node.name;
   const actionLabel = node.openLabel ?? full;
   const status = off ? reason ?? t('modelGroups.why.off') : undefined;
+  const resetReason = left === 0 && isQuotaResetReason(status, t) ? status : undefined;
+  const stackedBalance = showCredits || !!resetReason;
   const button = (
     <button
       ref={(element) => { cell.current = element; register(node.id, element); }}
@@ -135,7 +188,7 @@ function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, o
       data-model-group-node={node.id}
       data-model-group-related={active ? '' : undefined}
       data-settings-search-action="Opens the route or account allocation behind a map node, or highlights the paths reaching it; changes no setting"
-      title={node.usageCard ? undefined : [full, status].filter(Boolean).join(' · ')}
+      title={node.usageCard ? undefined : [full, status, creditsHint].filter(Boolean).join(' · ')}
       aria-label={[actionLabel, status].filter(Boolean).join(' · ')}
       onClick={node.open}
       onMouseEnter={() => onHover(node.id)}
@@ -146,7 +199,7 @@ function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, o
       className={cn(
         'animate-fade-in motion-reduce:animate-none',
         'peer relative z-[1] flex min-h-9 w-full min-w-0 items-center gap-2 rounded-lg border bg-[var(--settings-theme-card-bg)] px-2.5 text-left text-13 font-medium leading-[1.38] text-[var(--text-primary)] outline-none',
-        node.detail ? 'py-1' : 'h-9',
+        node.detail || stackedBalance ? 'py-1' : 'h-9',
         'transition-[border-color,background-color] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
         'hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
         active ? 'border-[var(--text-secondary)]' : 'border-[var(--settings-theme-card-border)]',
@@ -156,10 +209,18 @@ function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, o
     >
       {icon}
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="flex min-w-0 items-center gap-2">
-          <span className="min-w-0 flex-1 truncate">{node.name}</span>
-          {left != null ? (
-            <span data-model-group-node-left className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]', leftTone(left))}>{left}%</span>
+        <span className={cn('flex min-w-0', stackedBalance ? 'flex-col items-start' : 'items-center gap-2')}>
+          <span className={cn('min-w-0 truncate', stackedBalance ? 'max-w-full' : 'flex-1')}>{node.name}</span>
+          {sourceBalance || resetReason ? (
+            <span data-model-group-node-left data-model-group-node-credits={showCredits ? '' : undefined}
+              className={cn(balanceClassName, stackedBalance && 'max-w-full whitespace-normal [overflow-wrap:anywhere]')}>
+              {resetReason && <><span className="text-[var(--text-secondary)]">{resetReason}</span>{showCredits && ' · '}</>}
+              {(!resetReason || showCredits) && <SourceQuotaBalance left={resetReason ? null : left ?? null} credits={backup ?? null} creditsDisabled={creditsDisabled}
+                usingCredits={showCredits && (node.subscriptionQuota?.exhausted ?? left === 0) && !off && !reason && !creditsDisabled} />}
+            </span>
+          ) : left != null ? (
+            <span data-model-group-node-left className={cn(balanceClassName,
+              QUOTA_TEXT_COLOR_CLASSES[credits && left <= 0 ? 'warn' : remainingQuotaLevel(left)] ?? 'text-[var(--text-tertiary)]')}>{left}%</span>
           ) : node.payg && (
             <span data-model-group-node-payg className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--text-tertiary)]">{paygLabel}</span>
           )}
@@ -215,10 +276,10 @@ function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, o
             className="w-max min-w-[300px] max-w-[min(460px,calc(100vw-24px))] rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] pt-1.5"
             style={{ boxShadow: 'var(--shadow-menu)' }}
           >
-            <QuotaHoverCard variant="embedded" account={node.usageCard} pool={node.poolSummary} nowMs={nowMs} />
+            <QuotaHoverCard variant="embedded" account={node.usageCard} pool={node.poolSummary} detailNote={creditsHint} nowMs={nowMs} />
           </div>
         ) : (
-          <QuotaHoverCard account={node.usageCard} pool={node.poolSummary} nowMs={nowMs} />
+          <QuotaHoverCard account={node.usageCard} pool={node.poolSummary} detailNote={creditsHint} nowMs={nowMs} />
         )}
       </Tooltip.Content>
     </Tooltip.Root>
@@ -227,7 +288,8 @@ function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, o
   );
 }
 
-function RelationMap({ availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, onOpenRoute, onOpenSourceRoute, providerOpener, namesOf }: {
+function RelationMap({ creditsUnapproved, availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, onOpenRoute, onOpenSourceRoute, providerOpener, namesOf }: {
+  creditsUnapproved: ReadonlySet<string>;
   availability?: RelationGraphInput['availability'];
   userRoutes: readonly ModelGroupRoute[];
   providerRoutes: readonly ProviderRouteView[];
@@ -250,26 +312,63 @@ function RelationMap({ availability, userRoutes, providerRoutes, standalone, poo
   const { t, i18n } = useTranslation();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
 
-  const { groups: allGroups, accounts: allAccounts, edges: allEdges, nowMs } = useMemo(() => buildRelationGraph({
+  const [quotaResetRevision, setQuotaResetRevision] = useState(0);
+  const { groups: allGroups, accounts: allAccounts, edges: allEdges, nowMs, nextQuotaResetAtMs } = useMemo(() => buildRelationGraph({
     userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo,
     availability, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale,
-  }), [availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale]);
+  }), [availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale, quotaResetRevision]);
+
+  useEffect(() => {
+    if (nextQuotaResetAtMs === null) return;
+    const delay = Math.min(MAX_TIMEOUT_MS, Math.max(1, nextQuotaResetAtMs - Date.now()));
+    const timer = window.setTimeout(() => setQuotaResetRevision((previous) => previous + 1), delay);
+    return () => window.clearTimeout(timer);
+  }, [nextQuotaResetAtMs, quotaResetRevision]);
+
+  const privacy = useRoutingPrivacy();
+  const displayNode = (node: MapNode): MapNode => {
+    if (!privacy) return node;
+    const candidate = node.candidate;
+    const separate = node.kind === 'route' && node.provider
+      ? standalone.find(item => node.id === nodeId('route', ['standalone', item.agentDeviceId, item.providerId].filter(Boolean).join('\0')))
+      : undefined;
+    const route = node.kind === 'route' && !node.provider;
+    const name = node.kind === 'account' ? privacy.account(node.accountAliasKey ?? node.id.slice('account:'.length))
+      : separate ? privacy.source(separate)
+      : route ? privacy.route(node.id.slice('route:'.length))
+      : candidate ? [
+        !node.provider && privacy.model(node.referenceModelName ?? namesOf(candidate).modelName),
+        node.merged ? privacy.route(node.merged.id) : privacy.source(candidate),
+      ].filter(Boolean).join(' · ')
+      : privacy.account(node.id);
+    return {
+      ...node, name, detail: route ? node.detail : undefined, usageCard: null,
+      openLabel: node.open ? t('modelGroups.overview.openRoute', { name }) : undefined,
+      icon: node.kind === 'route' ? <Sparkles size={14} aria-hidden /> : false,
+    };
+  };
 
   const folds = useModelGroupMapFolds();
-  const { groups, accounts, edges, enabledNodes, reasons, foldOf, foldableRoutes } = useMemo(() => {
+  const { groups, accounts, edges, enabledNodes, reasons, creditsAt, poolCreditAccounts, foldOf, foldableRoutes } = useMemo(() => {
     const everyNode = [...allGroups.flatMap((group) => [...group.routes, ...group.sources]), ...allAccounts];
     const kindOf = new Map(everyNode.map((node) => [node.id, node.kind]));
     const next = new Map<string, MapEdge[]>();
     for (const edge of allEdges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge]);
     const enabledNodes = new Set<string>();
+    const poolCreditAccounts = new Set<string>();
     const visitEnabled = (id: string) => {
       if (enabledNodes.has(id)) return;
       enabledNodes.add(id);
       for (const edge of next.get(id) ?? []) {
-        if (!edge.off && !edge.unavailable) visitEnabled(edge.to);
+        if (!edge.off && !edge.unavailable) {
+          if (edge.creditsManagedByPool) poolCreditAccounts.add(edge.to);
+          visitEnabled(edge.to);
+        }
       }
     };
     for (const group of allGroups) for (const route of group.routes) visitEnabled(route.id);
+    const creditsReach = reachableCredits(allEdges, new Map(everyNode.map((node) => [node.id, node])));
+    const creditsAt = (id: string): CreditsBackup | null => (enabledNodes.has(id) ? creditsReach(id) : null);
     const behind = (id: string, seen = new Set<string>()): Set<string> => {
       for (const edge of next.get(id) ?? []) {
         if (edge.back) continue;
@@ -305,7 +404,7 @@ function RelationMap({ availability, userRoutes, providerRoutes, standalone, poo
       groups: allGroups.map((group) => ({ ...group, sources: group.sources.filter(keep), sourcesEmpty: group.sources.length === 0 })),
       accounts: allAccounts.filter(keep),
       edges: shownEdges,
-      enabledNodes, reasons,
+      enabledNodes, reasons, creditsAt, poolCreditAccounts,
       foldOf,
       foldableRoutes: allGroups.flatMap((group) => group.routes).filter((route) => foldOf.has(route.id)).map((route) => route.id),
     };
@@ -343,13 +442,13 @@ function RelationMap({ availability, userRoutes, providerRoutes, standalone, poo
 
   const anyFolded = [...foldOf.values()].some((item) => item.collapsed);
   const withAccounts = accounts.length > 0;
-  const related = useMemo(() => (hovered ? relatedGraph(hovered, edges) : null), [hovered, edges]);
-  const scoped = useMemo(() => {
-    if (!hovered) return null;
+  const traversal = useMemo(() => {
     const nodes = new Map<string, MapNode>();
     for (const node of [...groups.flatMap((group) => [...group.routes, ...group.sources]), ...accounts]) nodes.set(node.id, node);
-    return scopedAccountLeft(hovered, edges, nodes);
-  }, [hovered, edges, groups, accounts]);
+    return createRelationGraphTraversal(edges, nodes);
+  }, [edges, groups, accounts]);
+  const related = useMemo(() => (hovered ? traversal.related(hovered) : null), [hovered, traversal]);
+  const scoped = useMemo(() => (hovered ? traversal.accountLeft(hovered) : null), [hovered, traversal]);
   const edgeEnabled = (edge: MapEdge) => !edge.off && !edge.unavailable && enabledNodes.has(edge.from);
   const paths = edges
     .map((edge) => {
@@ -389,8 +488,13 @@ function RelationMap({ availability, userRoutes, providerRoutes, standalone, poo
         ) : (
           <MapNodeButton
             key={node.id}
-            node={node}
-            left={scoped?.has(node.id) ? scoped.get(node.id) : node.left}
+            node={displayNode(node)}
+            left={scoped?.has(node.id) ? scoped.get(node.id) : node.subscriptionQuota?.left ?? node.left}
+            credits={creditsAt(node.id)}
+            creditsManagedByPool={poolCreditAccounts.has(node.id)}
+            creditsUnapproved={node.kind === 'account' ? !!node.credits && creditsUnapproved.has(node.id)
+              : node.kind === 'source' && !!node.candidate && !node.candidate.agentDeviceId
+                && creditsUnapproved.has(creditsAccountNodeId(node.candidate, pools) ?? '')}
             active={!!related?.nodes.has(node.id)}
             off={!enabledNodes.has(node.id)} reason={reasons.get(node.id)}
             enterDelayMs={columnIndex * 70 + rowIndex * 25}
@@ -475,6 +579,7 @@ function sameDay(a: Date, b: Date): boolean {
 function RecentDecisions({ decisions, namesOf }: { decisions: readonly ModelGroupDecision[]; namesOf: CandidateNames }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
+  const privacy = useRoutingPrivacy();
   const formatTime = useMemo(() => {
     const time = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' });
     const dated = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -491,11 +596,15 @@ function RecentDecisions({ decisions, namesOf }: { decisions: readonly ModelGrou
         const picked = decisionCandidate(item);
         const names = picked ? namesOf(picked, { modelName: item.modelName, sourceName: item.sourceName }) : null;
         const provider = names?.provider;
+        const modelName = item.modelName ?? names?.modelName ?? item.model;
+        const displayModel = privacy && modelName ? privacy.model(modelName) : modelName;
+        const groupName = privacy?.route(item.groupId) ?? item.groupName;
+        const sourceName = privacy ? picked ? privacy.source(picked) : undefined : item.sourceName;
         const reason = routed
-          ? item.why ? modelGroupWhyText({ why: item.why, quota: item.quota ?? null, limitedUntilMs: item.limitedUntilMs }, t, locale) : ''
+          ? item.why ? modelGroupWhyText({ why: item.why, quota: item.quota ?? null, limitedUntilMs: item.limitedUntilMs, sourceName }, t, locale) : ''
           : t('modelGroups.overview.keptOriginal');
         const effort = item.effort ? t(`effortLevels.${item.effort}`, { defaultValue: item.effort }) : '';
-        const detail = [item.agentDeviceId ? names?.sourceLabel : item.sourceName, picked ? modelGroupHarnessLabel(picked.agentKind) : null, effort].filter(Boolean).join(' · ');
+        const detail = [!privacy && item.agentDeviceId ? names?.sourceLabel : sourceName, picked ? modelGroupHarnessLabel(picked.agentKind) : null, effort].filter(Boolean).join(' · ');
         return (
           <SettingsBlock
             key={`${item.at}:${item.groupType}:${item.groupId}`}
@@ -503,20 +612,20 @@ function RecentDecisions({ decisions, namesOf }: { decisions: readonly ModelGrou
             className="col-span-3 grid grid-cols-subgrid items-center py-3"
           >
             <div className="flex min-w-0 flex-col gap-0.5">
-              <span className="truncate text-13 font-medium leading-[1.5] text-[var(--settings-section-sublabel)]" title={item.groupName}>{item.groupName}</span>
+              <span className="truncate text-13 font-medium leading-[1.5] text-[var(--settings-section-sublabel)]" title={groupName}>{groupName}</span>
               {reason && <span className="text-12 leading-[1.4] text-[var(--text-secondary)] [text-wrap:pretty]">{reason}</span>}
             </div>
             <div className="flex min-w-0 items-center gap-2">
               {routed && item.providerId ? (
                 <>
-                  {picked?.agentKind === 'acp' ? (
+                  {privacy ? null : picked?.agentKind === 'acp' ? (
                     <PluginEngineIcon size={14} iconDataUrl={names?.pluginEngine?.iconDataUrl} className="text-[var(--text-primary)]" />
                   ) : (
                     <ProviderMark providerId={item.providerId} name={provider?.name} routing={provider?.routing} logoKind={provider?.logoKind} customIcon={provider?.customIcon}
                       colorClass="text-[var(--text-primary)]" withMargin={false} dense />
                   )}
                   <div className="flex min-w-0 flex-col">
-                    <span className="truncate text-13 leading-[1.5] text-[var(--text-primary)]" title={item.modelName}>{item.modelName ?? names?.modelName ?? item.model}</span>
+                    <span className="truncate text-13 leading-[1.5] text-[var(--text-primary)]" title={displayModel}>{displayModel}</span>
                     {detail && <span className="truncate text-12 leading-[1.4] text-[var(--text-tertiary)]" title={detail}>{detail}</span>}
                   </div>
                 </>
@@ -534,23 +643,45 @@ function RecentDecisions({ decisions, namesOf }: { decisions: readonly ModelGrou
   );
 }
 
-export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRoute, onOpenSourceRoute }: {
+export function useModelGroupsOverviewData(config: ModelGroupsConfig, sharedLive?: LiveSourceQuota, listVisible = true) {
+  const pageApi = useProvidersPageApi();
+  const remoteTarget = useModelGroupsTarget();
+  const [decisions, setDecisions] = useState<ModelGroupDecision[] | null>(null);
+  const standaloneSharedEngines = useStandaloneSharedPluginEngines(config, listVisible);
+  const graph = useRelationGraphData(config, decisions ?? NO_DECISIONS, { extraStandalone: standaloneSharedEngines, sharedLive, quotaActive: listVisible });
+
+  useEffect(() => {
+    if (remoteTarget || !listVisible) return undefined;
+    let cancelled = false;
+    pageApi.modelGroups.decisions()
+      .then((list) => { if (!cancelled) setDecisions(Array.isArray(list) ? list : []); })
+      .catch((error: unknown) => {
+        log.warn('recent model group choices unavailable', error);
+        if (!cancelled) setDecisions([]);
+      });
+    return () => { cancelled = true; };
+  }, [remoteTarget, listVisible]);
+
+  return { graph, decisions };
+}
+
+export function ModelGroupsOverview({ config, data, availability, onOpenRoute, onOpenSourceRoute }: {
   config: ModelGroupsConfig;
-  sharedLive?: LiveSourceQuota;
+  data: ReturnType<typeof useModelGroupsOverviewData>;
   availability?: RelationGraphInput['availability'];
   onOpenRoute(id: string): void;
   onOpenSourceRoute?(id: string): void;
 }) {
-  const pageApi = useProvidersPageApi();
+  const privacy = useRoutingPrivacy();
   const providerOpener = useContext(ProviderOpenerContext);
   const { t } = useTranslation();
-  const [decisions, setDecisions] = useState<ModelGroupDecision[] | null>(null);
   const [recentOpen, setRecentOpen] = useState(false);
-  const standaloneSharedEngines = useStandaloneSharedPluginEngines(config);
+  const { decisions, graph } = data;
   const {
     userRoutes, providerRoutes, namesOf, live, providers, engines, providerGroups, providerName, payAsYouGo,
     pools, remotePools, shareQuota, standalone, standaloneShown,
-  } = useRelationGraphData(config, decisions ?? NO_DECISIONS, { extraStandalone: standaloneSharedEngines, sharedLive });
+  } = graph;
+  const creditsUnapproved = useMemo(() => unapprovedCreditsAccounts(config.routes, providerGroups, pools), [config.routes, providerGroups, pools]);
   const providerIcon = useCallback((id: string, iconDataUrl?: string): ReactNode => {
     if (iconDataUrl || pluginEngineKeyFromProviderId(id)) {
       const engine = engines.find((item) => item.providerId === id);
@@ -565,24 +696,13 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
     return engine ? <PluginEngineIcon size={14} iconDataUrl={engine.iconDataUrl} className="text-[var(--text-primary)]" /> : null;
   }, [providers, engines]);
 
-  useEffect(() => {
-    let cancelled = false;
-    pageApi.modelGroups.decisions()
-      .then((list) => { if (!cancelled) setDecisions(Array.isArray(list) ? list : []); })
-      .catch((error: unknown) => {
-        log.warn('recent model group choices unavailable', error);
-        if (!cancelled) setDecisions([]);
-      });
-    return () => { cancelled = true; };
-  }, []);
-
   if (userRoutes.length === 0 && providerRoutes.length === 0 && !standaloneShown) return null;
   return (
-    <SettingsSection title={t('modelGroups.overview.mapTitle')} description={t('modelGroups.overview.mapDescription')}>
+    <SettingsSection title={t('modelGroups.overview.mapTitle')} description={privacy ? undefined : t('modelGroups.overview.mapDescription')}>
       <SettingsCard>
-        <RelationMap availability={availability} userRoutes={userRoutes} providerRoutes={providerRoutes} standalone={standalone} pools={pools} remotePools={remotePools} shareQuota={shareQuota} providerGroups={providerGroups} providerName={providerName}
+        <RelationMap creditsUnapproved={creditsUnapproved} availability={availability} userRoutes={userRoutes} providerRoutes={providerRoutes} standalone={standalone} pools={pools} remotePools={remotePools} shareQuota={shareQuota} providerGroups={providerGroups} providerName={providerName}
           providerIcon={providerIcon} payAsYouGo={payAsYouGo}
-          decisions={decisions ?? []} liveQuota={live.quota} liveNames={live.names}
+          decisions={decisions ?? NO_DECISIONS} liveQuota={live.quota} liveNames={live.names}
           onOpenRoute={onOpenRoute} onOpenSourceRoute={onOpenSourceRoute} providerOpener={providerOpener} namesOf={namesOf} />
         {decisions && (
           <>

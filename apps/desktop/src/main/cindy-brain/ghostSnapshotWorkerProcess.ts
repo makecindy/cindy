@@ -48,7 +48,8 @@ function targetParts(request: GhostSnapshotWorkerRequest): string[] {
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(parts[1])) {
       throw new Error('invalid snapshot request');
     }
-  } else if (parts.length !== 1 || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(parts[0])) {
+  } else if (parts.length !== 1 || (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(parts[0]) &&
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(parts[0]))) {
     throw new Error('invalid snapshot request');
   }
   return parts;

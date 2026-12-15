@@ -242,6 +242,7 @@ export interface MobileGoalStatusPayload {
   usageResetAt: number | null;
   startedAt: number;
   lastReason: string | null;
+  waitingSince?: number | null;
 }
 
 export interface MobileGoalStatusUpdate {
@@ -345,9 +346,71 @@ export interface MobileSessionAgentSwitchResult {
   deferred?: boolean;
 }
 
+export const CREATE_SESSION_AND_ENQUEUE_CHANNEL = 'maker:session:create-and-enqueue';
+
+export interface CreateSessionAndEnqueueModelRoute {
+  routeId: string;
+  isSourceRoute?: boolean;
+  taskEffort?: string;
+  hasImages?: boolean;
+  keptModelName?: string;
+}
+
+export interface CreateSessionAndEnqueueWorktree {
+  onDemand?: boolean;
+  agentKind?: string;
+  sparseProfile?: string;
+  workingDir: string;
+  baseRepo?: string;
+  sourceBranch?: string;
+  recoveryKey?: string;
+}
+
+export interface CreateSessionAndEnqueueRequest {
+  id: string;
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+  model: string;
+  workingDir?: string;
+  projectDir?: string;
+  workspaceKind?: 'project' | 'dialogue';
+  title?: string;
+  effort?: string;
+  displayReasoning?: string;
+  permissionMode?: string;
+  providerId?: string;
+  planMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
+  deferRuntimeStart?: boolean;
+  extraDirs?: string[];
+  writableDirs?: string[];
+  agentDeviceId?: string;
+  remoteHostId?: string;
+  modelRoute?: CreateSessionAndEnqueueModelRoute;
+  worktree?: CreateSessionAndEnqueueWorktree;
+  orcaEnable?: Record<string, unknown>;
+  firstMessage: Record<string, unknown>;
+  enqueueOpts?: { sendAtMs?: number };
+}
+
+export interface CreateSessionAndEnqueueResult {
+  status: 'accepted' | 'archived' | 'deleted';
+  sessionId: string;
+  agentKind?: string;
+  workDir?: string;
+  session?: Record<string, unknown>;
+  projection?: Record<string, unknown>;
+  worktreeProvisioning?: boolean;
+  worktreeFallbackToBaseDir?: boolean;
+  modelRouteApplied?: boolean;
+  resolvedModelRoute?: Record<string, unknown>;
+  orcaApplied?: boolean;
+  orcaError?: string;
+}
+
 export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'ghosts:composer-list',
   'maker:create-session',
+  CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   'maker:get-capabilities',
   'maker:provider:list',
   'local-db:sessions:get',
@@ -452,6 +515,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:schedule:mark-schedule-runs-read',
   'maker:schedule:delete-run',
   'notification:clear-session-attention',
+  'notification:mark-session-unread',
   'maker:project-automation:remove-schedule',
   'maker:input:get-projection',
   'maker:input:enqueue',
@@ -477,6 +541,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'fs:mkdir-p',
   'worktree:detect-cwd',
   'worktree:list-branches',
+  'worktree:list-sparse-profiles',
   'worktree:suggest-name',
   'worktree:create',
   'worktree:discard-precreated',
@@ -513,6 +578,7 @@ const DEFAULT_MAX_ATTEMPTS = 6;
 export interface RemoteRetryOptions {
   maxAttempts?: number;
   sleep?: (ms: number) => Promise<void>;
+  shouldRetry?: (error: unknown) => boolean;
 }
 
 export function isMobileRemoteInvokeChannel(channel: string): channel is MobileRemoteInvokeChannel {
@@ -707,7 +773,9 @@ export async function withTransientRemoteRetry<T>(
       return await operation();
     } catch (err) {
       lastError = err;
-      const canRetry = attempt < maxAttempts - 1 && isTransientRemoteError(err);
+      const canRetry = attempt < maxAttempts - 1
+        && isTransientRemoteError(err)
+        && (opts.shouldRetry ? opts.shouldRetry(err) : true);
       if (!canRetry) throw err;
       await sleep(backoffMs(attempt));
     }

@@ -178,13 +178,17 @@ export function pluginMarketAuthor(item: ManagedMarketItem): string | null {
   return item.sourceType === "server" && item.scope === "public" && item.publisherKind !== "official" ? null : item.author;
 }
 
-export function pluginMarketIconUri(item: Pick<ManagedMarketItem, "icon">, now = Date.now()): string | undefined {
+export function pluginMarketIconUri(
+  item: Pick<ManagedMarketItem, "icon">,
+  field: "url" | "thumbnailUrl" = "url",
+): string | undefined {
   const icon = item.icon;
-  if (!icon) return undefined;
+  const uri = icon?.[field];
+  if (!icon || typeof uri !== "string" || !uri || uri.length > 32768) return undefined;
   const expiresAt = Date.parse(icon.expiresAt);
-  if (!Number.isFinite(expiresAt) || expiresAt <= now) return undefined;
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return undefined;
   try {
-    return new URL(icon.url).protocol === "https:" ? icon.url : undefined;
+    return new URL(uri).protocol === "https:" ? uri : undefined;
   } catch {
     return undefined;
   }

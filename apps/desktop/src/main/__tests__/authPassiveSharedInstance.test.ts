@@ -287,11 +287,13 @@ describe('passive shared-userData instance auth isolation', () => {
     const logoutBody = sliceBody('export async function logout(): Promise<void> {', '\n}\n');
     const receiptGuardIdx = logoutBody.indexOf('if (isPassiveSharedUserDataInstance()) {');
     expect(receiptGuardIdx).toBeGreaterThan(-1);
-    expect(logoutBody.indexOf('clearAccountDeletionReceipt();')).toBeGreaterThan(receiptGuardIdx);
+    const rejectPassiveIdx = logoutBody.indexOf("'PASSIVE_AUTH_MUTATION_BLOCKED'");
+    expect(rejectPassiveIdx).toBeGreaterThan(receiptGuardIdx);
+    expect(logoutBody.indexOf('commitWithClearedAccountDeletionReceipt(persist);')).toBeGreaterThan(rejectPassiveIdx);
   });
 
   it('receipt 的显式清理不被闸门波及:renderer 主动 dismiss 在 passive 上必须照常生效', () => {
-    const body = sliceBody('export function clearAccountDeletionReceipt(): void {', '\n}\n');
+    const body = sliceBody('export function clearAccountDeletionReceipt(): Promise<void> {', '\n}\n');
     expect(body).not.toContain('isPassiveSharedUserDataInstance');
     expect(body).toContain('removeSafe(ACCOUNT_DELETION_RECEIPT_KEY);');
   });

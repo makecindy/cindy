@@ -1,10 +1,26 @@
 import type { VoiceTimelineEvent } from '@cindy/voice-input-core';
 import { mobileDebugLog, type MobileDebugLevel } from '@/debug/mobileDebugLog';
 
+export type MobileVoiceDiagnosticPort = {
+  portType: string;
+  hasHardwareVoiceCallProcessing?: boolean;
+  isSpatialAudioEnabled?: boolean;
+  channelCount?: number;
+};
+
 export type MobileVoiceDiagnosticFields = Record<
   string,
-  string | number | boolean | undefined | readonly string[]
+  string | number | boolean | undefined | readonly string[] | readonly MobileVoiceDiagnosticPort[]
 >;
+
+export function tryMobileVoiceDiagnostics(record: () => void): boolean {
+  try {
+    record();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function logMobileVoice(
   level: MobileDebugLevel,

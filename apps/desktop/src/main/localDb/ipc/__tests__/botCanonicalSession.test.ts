@@ -1,3 +1,4 @@
+import { isHostClientMode, setHostClientMode } from '../../../host-client-mode.js';
 import { seedBotReadPositions, markBotReadPositions, pruneBotReadState as pruneHostBotReads } from '../../../maker-ipc/botReadStateStore';
 import { listBotDelegationHistory } from '../../../maker-ipc/botDelegationHistory';
 import { readBotResponsibilityScope } from '../../../maker-ipc/botTaskCreation';
@@ -52,7 +53,10 @@ import { getMaker, getPluginRegistry, isBotToolsetAvailable } from '../../../mak
 import { getBuiltinMcpServerNames, refreshCustomMcpProviders, registerCustomMcpArrays, resetCustomMcpRegistry } from '../../../mcp-integrations/custom-mcp-registry.desktop';
 import { isBotToolsetAvailableOnTarget } from '../../../../shared/botRemoteCapabilities';
 import { resolveBotAllowedBuiltinPluginIds } from '../../../maker-host/plugins/types';
+import { BlueBubblesIM } from '@cindy/im';
 import { bindImRuntimeFixture } from '../../../im/__tests__/bindImRuntimeFixture.js';
+import { wireIMessageOrchestrator } from '../../../im/imessage/adapter';
+import * as botImConnectionStore from '../../../im/shared/botImConnectionStore';
 
 import {
   botDelegations,
@@ -618,6 +622,21 @@ beforeEach(async () => {
       permissions: 'trusted',
     },
   });
+});
+
+it('rejects an incomplete config sync list through the registered skill IPC without changing display reads', async () => {
+  const list = h.handlers.get('local-db:bots:skills:list')!;
+  const syncList = h.handlers.get('local-db:bots:skills:list-for-sync')!;
+  const dir = appSessionState.ownerScopedUserDataPath('bots', 'bot-1', 'disabled-skills');
+  const readdir = fsPromises.readdir;
+  const fault = vi.spyOn(fsPromises, 'readdir').mockImplementation(async (directory, options) => {
+    if (directory === dir) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return readdir(directory, options);
+  });
+  try {
+    await expect(list({}, 'bot-1')).resolves.toEqual([]);
+    await expect(syncList({}, 'bot-1')).rejects.toThrow('Could not list personal skills');
+  } finally { fault.mockRestore(); }
 });
 
 describe('Bot project ownership IPC', () => {
@@ -2139,7 +2158,37 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { queued.mockRestore(); }
   });
 
-  it('persists cloud fallback provenance with the avatar and only releases it for a real image', async () => {
+  it('publishes an explicitly selected black cat after a failed cloud avatar download', async () => {
+    const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
+    const { restoreCloudAvatar } = await import('../../../companion-cloud/avatarRestore');
+    const imageFetch = await import('../../../im/publicImageFetch');
+    const download = vi.spyOn(imageFetch, 'fetchPublicImageBytes').mockRejectedValue(new Error('remote image request failed: HTTP 404'));
+    try {
+      const actor = { id: 'cloud-actor', name: 'Restored buddy', avatar: 'https://cdn.example/old.png', avatarSource: 'old-image' };
+      const restored = await restoreCloudAvatar(actor.avatar);
+      expect(restored).toEqual({ portable: '🤖', fallback: true });
+      if (!('portable' in restored)) throw new Error('Expected a portable fallback');
+      const bot = await createBotProfile({ name: actor.name, avatar: restored.portable }, { avatarFallback: restored.fallback });
+      const cat = 'cindy://avatar/live/blackcat';
+      await invoke('local-db:bots:update', { id: bot.id, avatar: cat, expectedAvatar: '🦊' });
+      expect(await readCompanionActorProfile(bot.id)).toMatchObject({ keepCloudAvatar: true, profile: { avatar: '🤖' } });
+
+      await invoke('local-db:bots:update', { id: bot.id, avatar: cat });
+      const { api, calls } = fakeApi(() => ({}));
+      const saved = await readCompanionActorProfile(bot.id);
+      await publishCompanionActorProfile({
+        actor, ...saved, api, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
+      });
+      expect(calls).toContainEqual({
+        route: '/actors/cloud-actor/profile', method: 'POST',
+        data: { name: actor.name, avatar: cat, avatarSource: null }, actorId: undefined,
+      });
+      await expect(restoreCloudAvatar(actor.avatar)).resolves.toEqual({ portable: cat });
+      expect(download).toHaveBeenCalledTimes(1);
+    } finally { download.mockRestore(); }
+  });
+
+  it('preserves cloud fallback provenance across ordinary edits and releases it on image selection', async () => {
     const created = await createBotProfile({ name: 'Restored fallback', avatar: '🤖' }, { avatarFallback: true });
     const readProvenance = (botId = created.id) => {
       const row = h.sqlite!.prepare(`SELECT v.capabilities_json AS json FROM bot_profiles p
@@ -2332,6 +2381,49 @@ describe('Bot canonical Session lifecycle', () => {
     expect(h.showOpenDialog).not.toHaveBeenCalled();
     expect(h.sqlite!.prepare("SELECT ref_id, ref_kind FROM media_refs WHERE ref_id = 'bot-1'").all())
       .toEqual([{ ref_id: 'bot-1', ref_kind: 'bot-avatar' }]);
+  });
+
+  it('rejects a chosen avatar when expectedAvatar no longer matches the stored avatar', async () => {
+    h.showOpenDialog.mockClear();
+    const storedAvatar = `cindy-media://blobs/${'0f3c2a9b'.repeat(8)}.png`;
+    h.sqlite!.prepare("UPDATE bot_profiles SET avatar = ? WHERE id = 'bot-1'").run(storedAvatar);
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    expect(before.avatar).toBe(storedAvatar);
+    const bytes = readFileSync(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png'));
+    await expect(invoke('local-db:bots:choose-avatar', {
+      botId: 'bot-1',
+      avatarImageBase64: bytes.toString('base64'),
+      expectedAvatar: `cindy-media://blobs/${'ab'.repeat(32)}.png`,
+    })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+    expect(h.showOpenDialog).not.toHaveBeenCalled();
+  });
+
+  it('writes a chosen avatar when expectedAvatar matches the stored avatar', async () => {
+    const storedAvatar = `cindy-media://blobs/${'0f3c2a9b'.repeat(8)}.png`;
+    h.sqlite!.prepare("UPDATE bot_profiles SET avatar = ? WHERE id = 'bot-1'").run(storedAvatar);
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    expect(before.avatar).toBe(storedAvatar);
+    const bytes = readFileSync(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png'));
+    const result = await invoke('local-db:bots:choose-avatar', {
+      botId: 'bot-1',
+      avatarImageBase64: bytes.toString('base64'),
+      expectedAvatar: before.avatar,
+    });
+    expect(result.canceled).toBe(false);
+    expect(result.profile.avatar).not.toBe(storedAvatar);
+    expect(readFileSync(resolveSafe(result.profile.avatar).absPath)).toEqual(bytes);
+  });
+
+  it('rejects a non-string expectedAvatar before reading or writing avatar bytes', async () => {
+    h.showOpenDialog.mockClear();
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    await expect(invoke('local-db:bots:choose-avatar', {
+      botId: 'bot-1',
+      expectedAvatar: 42,
+    })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+    expect(h.showOpenDialog).not.toHaveBeenCalled();
   });
 
   it.each(['not base64', Buffer.from('not an image').toString('base64'), ''])('rejects invalid avatar bytes %j without a native dialog or profile change', async avatarImageBase64 => {
@@ -2934,13 +3026,9 @@ describe('Bot canonical Session lifecycle', () => {
   });
 
   it('routes only the delegated iMessage group to its new teammate session', async () => {
-    const { BlueBubblesIM } = await import('@cindy/im');
     vi.doMock('../../../maker-ipc/register', () => ({}));
-    const [{ wireIMessageOrchestrator }, { createImCompanionRouteDeps }] = await Promise.all([
-      import('../../../im/imessage/adapter'),
-      import('../../../im/shared/imBotBindingRuntime'),
-    ]).finally(() => vi.doUnmock('../../../maker-ipc/register'));
-    const store = await import('../../../im/shared/botImConnectionStore');
+    const { createImCompanionRouteDeps } = await import('../../../im/shared/imBotBindingRuntime')
+      .finally(() => vi.doUnmock('../../../maker-ipc/register'));
     await invoke('local-db:bots:create', { id: 'bot-2', name: 'Group recipient' });
     const selected = 'any;+;selected', other = 'any;+;control';
     const authorization = 'ab'.repeat(32);
@@ -2948,7 +3036,7 @@ describe('Bot canonical Session lifecycle', () => {
     const contextId = `imessage-${connectionId}`;
     const im = new BlueBubblesIM({} as never, { contextId: () => contextId } as never);
     vi.spyOn(im, 'groupAuthorization').mockReturnValue(authorization);
-    const read = vi.spyOn(store, 'readBotImConnection').mockReturnValue({
+    const read = vi.spyOn(botImConnectionStore, 'readBotImConnection').mockReturnValue({
       id: connectionId, botId: 'bot-1', channel: 'imessage', createdAt: 1, botContextId: contextId,
       iMessageGroupRoutes: { [selected]: { botId: 'bot-2', authorization, revision: 'abcdef123456', replyMode: 'always' } },
     });
@@ -5072,6 +5160,43 @@ describe('Bots list conversation projection', () => {
     expect(single.lastMessagePreview).toBe('Two checks are still red.');
   });
 
+  it.each([
+    { skipped: 0, pages: [4] },
+    { skipped: 4, pages: [4, 96] },
+    { skipped: 100, pages: [4, 96, 100] },
+  ])('bounds preview pages with $skipped newer unpreviewable rows', async ({ skipped, pages }) => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let i = 1; i <= 200; i++) {
+      insertMessage(sessionId, { id: `reply-${i}`, role: 'assistant', createdAt: i,
+        content: i > 200 - skipped ? '' : `Reply ${i}` });
+    }
+    const reads: number[] = [];
+    observeBotReadConcurrency((sql, rows) => {
+      if (sql.includes('from "messages"')) reads.push(rows.length);
+    });
+    const [projection] = await invoke('local-db:bots:list', undefined);
+    expect(projection).toMatchObject({ lastMessagePreview: `Reply ${200 - skipped}`, lastMessageAt: 200 - skipped });
+    expect(reads).toEqual(pages);
+  });
+
+  it('finds a tied reply when a newer input arrives between preview pages', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'answer', role: 'assistant', content: 'Answer', createdAt: 1000 });
+    for (let i = 0; i < 4; i++) {
+      insertMessage(sessionId, { id: `child-${i}`, role: 'assistant', content: 'Internal', createdAt: 1000,
+        agentMeta: { parentUuid: 'call_abc123' } });
+    }
+    let reads = 0;
+    observeBotReadConcurrency((sql) => {
+      if (sql.includes('from "messages"') && ++reads === 1) {
+        insertMessage(sessionId, { id: 'next', role: 'user', content: 'Next', createdAt: 2000 });
+      }
+    });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Answer', lastMessageAt: 1000 });
+    expect(reads).toBe(2);
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Next', lastMessageAt: 2000 });
+  });
+
   it('keeps public commentary out of local and remote preview reads while generating', async () => {
     const sessionId = await canonicalFor('bot-1');
     insertMessage(sessionId, { id: 'user', role: 'user', content: 'Question', createdAt: 1000 });
@@ -5269,6 +5394,70 @@ describe('Bots list unread projection', () => {
     )) as Array<{ id: string; unreadCount: number }>;
     return rows.find((row) => row.id === botId)!.unreadCount;
   }
+
+  it('refuses local Host topic creation and reuse before permission or workspace writes', async () => {
+    const rootSessionId = await canonicalFor('bot-1');
+    const body = { botId: 'bot-1', rootSessionId, rootClientId: 'existing' };
+    for (const id of ['existing', 'new']) {
+      insertMessage(rootSessionId, { id, role: 'user', content: id, createdAt: 1 });
+    }
+    const channel = 'local-db:bots:dm-thread:ensure';
+    const first = await invoke(channel, body);
+    const sibling = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:telegram:777:dm', title: 'Sibling' });
+    if (!sibling.ok) throw new Error('Channel fixture was not created');
+    const db = h.sqlite!;
+    db.prepare("UPDATE sessions SET permission_mode = 'ask' WHERE id IN (?, ?)").run(first.sessionId, sibling.sessionId);
+    const changes = () => db.prepare('SELECT total_changes()').pluck().get();
+    const before = changes();
+    const prepare = vi.spyOn(await import('../../../maker-ipc/botWorkspaceRuntime.js'), 'privateBotWorkspace');
+    const tx = vi.fn(h.tx!);
+    h.tx = tx;
+    const originalMode = isHostClientMode();
+    try {
+      setHostClientMode(true);
+      const outcomes = await Promise.allSettled([
+        invoke(channel, body), invoke(channel, { ...body, rootClientId: 'new' }),
+      ]);
+      expect(changes()).toBe(before);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(tx).not.toHaveBeenCalled();
+      for (const outcome of outcomes) expect(outcome).toMatchObject({
+        status: 'rejected', reason: { code: 'UNSUPPORTED_CAPABILITY' },
+      });
+    } finally {
+      setHostClientMode(originalMode);
+      prepare.mockRestore();
+    }
+  });
+
+  it('refuses a local Host topic list before patching a reply or acknowledging its settlement', async () => {
+    const rootSessionId = await canonicalFor('bot-1');
+    const body = { botId: 'bot-1', rootSessionId };
+    insertMessage(rootSessionId, { id: 'root', role: 'user', content: 'Root', createdAt: 1 });
+    const { sessionId } = await invoke('local-db:bots:dm-thread:ensure', { ...body, rootClientId: 'root' });
+    insertMessage(sessionId, { id: 'reply', role: 'assistant', content: 'Accepted', createdAt: 2,
+      agentMeta: { samplingAttemptPending: { runtimeId: 'finished' }, turnCompleted: true } });
+    const { assistantSamplingSettlements } = await import('../../../assistantSamplingSettlement.js');
+    const record = assistantSamplingSettlements.put({ sessionId, persistId: 'reply', patch: { samplingAttemptPending: false } });
+    const bytes = readFileSync(record.file);
+    const meta = () => h.sqlite!.prepare('SELECT agent_meta FROM messages WHERE session_id = ? AND client_id = ?')
+      .pluck().get(sessionId, 'reply');
+    const before = meta();
+    const originalMode = isHostClientMode();
+    try {
+      setHostClientMode(true);
+      const [outcome] = await Promise.allSettled([invoke('local-db:bots:dm-thread:list', body)]);
+      expect(meta()).toBe(before);
+      expect(readFileSync(record.file)).toEqual(bytes);
+      expect(outcome).toMatchObject({ status: 'rejected', reason: { code: 'UNSUPPORTED_CAPABILITY' } });
+    } finally {
+      setHostClientMode(originalMode);
+    }
+    const rows = await invoke('local-db:bots:dm-thread:list', body);
+    expect(rows).toEqual([expect.objectContaining({ sessionId, replyCount: 1 })]);
+    expect(JSON.parse(meta() as string)).toMatchObject({ samplingAttemptPending: false, turnCompleted: true });
+    expect(existsSync(record.file)).toBe(false);
+  });
 
   it('does not let a host automatic seed hide replies past a complete window read position', async () => {
     const sessionId = await canonicalFor('bot-1');

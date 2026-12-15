@@ -1,3 +1,5 @@
+import { constants } from 'node:fs';
+import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
@@ -7,7 +9,7 @@ import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
 import { assertBotSkillDirectory, BotSkillStoreError, deleteBotSkill, listBotSkills, listBotSkillsInDirectory, readBotSkill,
   parseBotSkillFile, readCompatibleBotSkillSource, saveBotSkillSettings, setBotProjectSkillsDir, setBotSkillEnabled,
   withBotSkillWrite } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
-import { botSkillSettingsDetail, botSkillSettingsSummary, patchBotSkillForSettings, readBotCoreSkill } from '../../../desktop/src/main/maker-ipc/botSkillSettingsCore.js';
+import { botSkillSettingsDetail, botSkillSettingsList, patchBotSkillForSettings, readBotCoreSkill } from '../../../desktop/src/main/maker-ipc/botSkillSettingsCore.js';
 import { captureWorkspaceResources, WorkspaceResourceError } from '../../../desktop/src/main/workspace-migration/service.js';
 import { botProfileDir, isRealSkillSlot, migrateHostBotSkillHomeExclusively, readLegacyBotSkillHomes } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { BotSkillMigrationAdmissionError } from '../../../desktop/src/main/maker-ipc/botSkillMigrationAdmission.js';
@@ -15,12 +17,49 @@ import { BOT_SKILL_SLOTS, isBotSkillTouched } from '../../../desktop/src/main/ma
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import type { BotCoreSkill, BotSkillDetail, BotSkillSaveInput, BotSkillSummary } from '../../../desktop/src/shared/botSkill.js';
+import type { BotCoreSkill, BotSkillDetail, BotSkillListItem, BotSkillSaveInput, BotSkillSummary } from '../../../desktop/src/shared/botSkill.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import type { HostIpcBinding, ResultFields } from './index.js';
 
+import { listBotProjectOptions } from '../../../desktop/src/main/maker-ipc/botProjectOptionsCore.js';
+import { listBotDelegationHistory } from '../../../desktop/src/main/maker-ipc/botDelegationHistory.js';
+import { normalizeLinkedProjectStore } from '../../../desktop/src/main/maker-ipc/botLinkedProjectStoreCore.js';
+import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
+import { listProjectAliases } from '../../../desktop/src/main/localDb/ipc/projectAliasesCore.js';
+import { listRecentWorkdirs } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
+import { inspectSidebarHiddenProjectKeys } from '../../../desktop/src/main/sidebarSettingsStoreCore.js';
+
+import { readBoundedFileNoFollow } from '../../../desktop/src/main/utils/readBoundedFile.js';
+
 const base = 'local-db:bots:';
+const MAX_WORKBENCH_BYTES = 8 * 1024 * 1024;
+
+async function readOwnerLinkedProjects(profileDir: string, ownerId: string, botId: string) {
+  const profile = await realpath(profileDir);
+  const directory = botProfileDir(ownerScopedPath(profile, ownerId), botId);
+  const name = 'workbench.json';
+  const parts = [...path.relative(profile, directory).split(path.sep), name];
+  const flags = constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0);
+  const profileHandle = await open(profile, flags);
+  try {
+    const originalBuddyHandle = await open(directory, flags);
+    try {
+      const { attestOpenFileWithinDirectory } = await import('../../../../packages/lizi-im/src/feishu/outbound.js');
+      const bytes = await readBoundedFileNoFollow(path.join(directory, name), MAX_WORKBENCH_BYTES, {
+        nonBlocking: true, rejectHardLinks: true,
+        attestOpenFile: async fileDescriptor => await attestOpenFileWithinDirectory(fileDescriptor, profileHandle.fd, parts)
+          && await attestOpenFileWithinDirectory(fileDescriptor, originalBuddyHandle.fd, [name]),
+      });
+      const store = bytes && normalizeLinkedProjectStore(JSON.parse(bytes.toString('utf8')));
+      if (store) return store.directories;
+    } finally { await originalBuddyHandle.close(); }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+  } finally { await profileHandle.close(); }
+  throwIpcError('PRECONDITION_FAILED', 'Buddy project metadata could not be safely read');
+}
+
 export interface HostBotResourcePorts extends HostTaskWriteAdmissionDeps {
   profileDir: string;
   refreshRuntime(sessionId: string): void;
@@ -93,7 +132,12 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       };
       await migrateHostBotSkillHomeExclusively({
         ownerRoot: scope.root, profileRoot: ports.profileDir, ownerId: scope.database.userId, botId: bot.botId,
-        projectMode: bot.projectMode, workspace: bot.workspace, assertWritable: check,
+        async readProjectMode() {
+          const mode = await readTeammateProjectMode(bot.botId, scope.database.client);
+          if (mode !== bot.projectMode) throwIpcError('PRECONDITION_FAILED', 'Buddy project mode changed; retry');
+          return mode;
+        },
+        assertWritable: check,
         async verifyBot() {
           const [row] = await scope.database.client.drizzle.select({ status: botProfiles.status })
             .from(botProfiles).where(eq(botProfiles.id, bot.botId)).limit(1);
@@ -143,17 +187,18 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     } catch (error) {
       if (!(error instanceof BotSkillStoreError)) throw error;
       if (error.errorCode === 'NOT_FOUND') throwIpcError('NOT_FOUND', 'Skill does not exist');
+      if (error.errorCode === 'READ_FAILED') throwIpcError('PRECONDITION_FAILED', 'Could not list personal skills');
       throwIpcError(write ? 'PRECONDITION_FAILED' : 'INVALID_PARAMS', 'Skill is unavailable; refresh before retrying');
     }
   }
 
-  async function listSkills(root: string, bot: Awaited<ReturnType<typeof readBot>>, requestedSlug?: string) {
+  async function listSkills(root: string, bot: Awaited<ReturnType<typeof readBot>>, requestedSlug?: string, unreadable?: Set<string>) {
     const { homes, pendingOwnerClaim } = await readLegacyBotSkillHomes(root, ports.profileDir, bot.botId);
     const requireKnownOwnership = () => {
       if (pendingOwnerClaim) throwIpcError('PRECONDITION_FAILED', 'Legacy skills are awaiting owner confirmation and migration');
     };
     if (requestedSlug === undefined) requireKnownOwnership();
-    const list = await listBotSkills(root, bot.botId, true, true, bot);
+    const list = await listBotSkills(root, bot.botId, true, true, bot, unreadable);
     const bySlug = new Map(list.map(item => [item.slug, item]));
     for (const legacy of homes) {
       assertBotSkillDirectory(ports.profileDir, legacy);
@@ -162,7 +207,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
         if (!isRealSkillSlot(legacy, slot)) continue;
         const dir = path.join(legacy, slot);
         for (const item of await listBotSkillsInDirectory(dir, slot !== 'disabled-skills', true, slug =>
-          !bySlug.has(slug) && !isBotSkillTouched(bot.home, slug, bot.workspace))) {
+          !bySlug.has(slug) && !unreadable?.has(slug) && !isBotSkillTouched(bot.home, slug, bot.workspace), unreadable)) {
           if (!bySlug.has(item.slug)) bySlug.set(item.slug, item);
         }
       }
@@ -172,9 +217,37 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
   }
 
   const bindings: Record<string, HostIpcBinding> = {
+    [base + 'projects:list']: async ([rawId], ctx) => {
+      const scope = capture(ctx, false);
+      const botId = (rawId as string).trim();
+      const db = scope.database.client;
+      const [profile] = await db.drizzle.select({ status: botProfiles.status, hiddenAt: botProfiles.hiddenAt })
+        .from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
+      scope.assertCurrent();
+      if (!profile || !isBotVisibleRemotely(profile)) throwIpcError('NOT_FOUND', 'Buddy not found');
+      const hiddenKeys = inspectSidebarHiddenProjectKeys(ports.profileDir);
+      if (!hiddenKeys) throwIpcError('PRECONDITION_FAILED', 'Sidebar settings are unavailable');
+      const [linked, registered, aliases] = await Promise.all([
+        readOwnerLinkedProjects(ports.profileDir, scope.database.userId, botId), listRecentWorkdirs(db, hiddenKeys), listProjectAliases(db),
+      ]);
+      const result = await listBotProjectOptions(linked, registered, aliases,
+        () => hiddenKeys, scope.assertCurrent);
+      scope.assertCurrent();
+      return result;
+    },
+    'maker:bot-delegations:list': async ([sessionId], ctx) => {
+      const scope = capture(ctx, false);
+      const result = await listBotDelegationHistory(sessionId as string, scope.database.client);
+      scope.assertCurrent();
+      return result;
+    },
     [base + 'skills:core']: (_args, ctx) => { capture(ctx, false); return readBotCoreSkill(); },
     [base + 'skills:list']: ([id], ctx) => skills(ctx, id as string, false, async ({ root }, bot) =>
-      (await listSkills(root, bot)).map(botSkillSettingsSummary)),
+      botSkillSettingsList(await listSkills(root, bot))),
+    [base + 'skills:list-for-sync']: ([id], ctx) => skills(ctx, id as string, false, async ({ root }, bot) => {
+      const unreadable = new Set<string>();
+      return botSkillSettingsList(await listSkills(root, bot, undefined, unreadable), unreadable);
+    }),
     [base + 'skills:read']: ([id, slug], ctx) => skills(ctx, id as string, false, async ({ root }, bot) => {
       const name = (slug as string).trim();
       const current = await readBotSkill(root, bot.botId, name, bot);
@@ -203,7 +276,22 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
 
 const skillFields = { slug: 'required', name: 'required', description: 'required', updatedAt: 'required', enabled: 'optional' } satisfies ResultFields<BotSkillSummary>;
 export const BOT_RESOURCES_RESULT_FIELDS = {
+  [`${base}projects:list`]: { 'result[]': { id: 'required', name: 'required', path: 'required', deviceId: 'optional', linked: 'required', available: 'required' } },
+  'maker:bot-delegations:list': {
+    'result|0': { ok: 'required', delegations: 'required' },
+    'result|0.delegations[]': {
+      id: 'required', requestingBotId: 'required', targetBotId: 'required', targetBotName: 'required', parentSessionId: 'required',
+      childSessionId: 'required', title: 'required', objective: 'required', contextRefs: 'required', permissionSnapshot: 'required',
+      lineage: 'required', targetProfileVersion: 'required', depth: 'required', status: 'required', pendingInteraction: 'required',
+      resultSummary: 'required', artifacts: 'required', lastError: 'required', createdAt: 'required', acceptedAt: 'required',
+      completedAt: 'required', updatedAt: 'required',
+    },
+    'result|0.delegations[].artifacts[]': { path: 'required', absolutePath: 'optional', status: 'required' },
+    'result|0.delegations[].pendingInteraction': { requestId: 'required', kind: 'required', summary: 'required', raisedAt: 'required' },
+    'result|1': { ok: 'required', errorCode: 'required', message: 'required' },
+  },
   [`${base}skills:core`]: { result: { name: 'required', description: 'required', body: 'required' } satisfies ResultFields<BotCoreSkill> },
   [`${base}skills:list`]: { 'result[]': skillFields },
+  [`${base}skills:list-for-sync`]: { 'result[]': { ...skillFields, unreadable: 'optional' } satisfies ResultFields<BotSkillListItem> },
   [`${base}skills:read`]: { result: { ...skillFields, body: 'required' } satisfies ResultFields<BotSkillDetail> },
 } as const;

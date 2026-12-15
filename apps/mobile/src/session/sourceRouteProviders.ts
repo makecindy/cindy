@@ -1,5 +1,6 @@
 import { scrubProviderShareLabel } from '@cindy/device-link';
-import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
+import type { ProviderView } from '@cindy/model-providers/registry';
+import type { AgentKind, CatalogModel } from '@cindy/model-providers/types';
 import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
 import { parseCompanionModelGroups, type CompanionModelGroup } from './companionProfileData';
 import {
@@ -22,12 +23,9 @@ function mobileSourceRouteShortName(route: Pick<HostSourceRoute, 'id' | 'name' |
   return cleaned || fallback;
 }
 
-export const MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX = 'sroute:';
+import { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX, isMobileSourceRouteProviderId } from './pluginEngineIdentity';
+export { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX, isMobileSourceRouteProviderId } from './pluginEngineIdentity';
 export const MODEL_GROUPS_FILTER_ID = 'model-groups';
-
-export function isMobileSourceRouteProviderId(providerId: string | null | undefined): boolean {
-  return !!providerId && providerId.startsWith(MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX);
-}
 
 export interface HostSourceRouteMember {
   providerId: string;

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DiffPanelShell } from '@/components/diff-panel/DiffPanelShell';
 import { SettingsView } from '../SettingsView';
+import '../VoiceInputSection';
 import type { useVoiceInputModelSelection } from '@/hooks/useVoiceInputModelSelection';
 import type { VoiceSpeakerFilterStatus } from '../../../../shared/voiceSpeakerFilter';
 import { getAgentIslandSoundSettings, setAgentIslandEnabled, setAgentIslandSoundSettings } from '@/hooks/useAgentIslandSettings';
@@ -139,6 +140,7 @@ vi.mock('../usage/UsageHistorySection', () => ({ UsageHistorySection: Stub }));
 vi.mock('../ImBotSection', () => ({
   ImBotSection: Stub,
   isImBotSettingsGroup: (value: unknown) => value === 'cindy' || value === 'personal',
+  isImBotSettingsApp: (value: unknown) => typeof value === 'string' && ['wechat', 'feishu', 'telegram', 'slack', 'discord', 'wecom', 'dingtalk', 'x'].includes(value),
 }));
 vi.mock('../PiPackagesSection', () => ({
   PiPackagesSection: () => <p>PI packages</p>,

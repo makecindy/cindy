@@ -1,6 +1,7 @@
 import { copilotModelsUrl, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
-import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerWireProtocolForApi, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
+import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
+import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
 import { nativeModelAgents } from './modelProtocol.js';
 import { isMimoTokenPlanProvider } from './mimoPresentation.js';
 import { resolveCatalogModelNativeApi, resolveModelNativeApi } from './modelRegistry.js';
@@ -313,11 +314,7 @@ function toCatalogModel(
   return effortsDeclared ? projected : { ...projected, effortsUnknown: true };
 }
 
-export function defaultWireProtocol(agent: AgentKind): ProviderWireProtocol {
-  if (agent === "claude-code") return "anthropic-messages";
-  if (agent === "pi") return "openai-chat";
-  return "openai-responses";
-}
+export { defaultWireProtocol };
 
 function toRouting(
   agent: AgentKind,
@@ -361,6 +358,24 @@ function toRouting(
   if (modelsUrl) r.modelsUrl = modelsUrl;
   if (piCatalogProviderId) r.piCatalogProviderId = piCatalogProviderId;
   return r;
+}
+
+function bareModelLimits(registry: ModelRegistry | undefined, model: ProviderRuntimeModelConfig): ModelMetadata | undefined {
+  const { id } = model;
+  if (!registry?.baseModels || model.opaqueModelId || model.selectedInterface || id.includes('/')) return;
+  const suffix = `/${id}`;
+  const matches = registry.baseModels.filter(base => base.id.endsWith(suffix));
+  if (matches.length !== 1 || findBaseModel(registry, id)) return;
+  const [base] = matches;
+  let referenced = false;
+  for (const entry of registry.models) {
+    if (!entry.modelRef || entry.status === 'retired' || !entry.routes.some(route => route.modelId === id)) continue;
+    if (entry.modelRef !== base.id) return;
+    referenced = true;
+  }
+  if (!referenced) return;
+  const { contextWindow, maxOutputTokens, efforts, defaultEffort } = base.defaults;
+  return { contextWindow, maxOutputTokens, efforts, defaultEffort };
 }
 
 export interface BuildUserProviderOptions {
@@ -574,6 +589,8 @@ export function buildUserProvider(
       const generationDefaults = mergeModelMetadata(
         ...previousModelGenerations(m.id, generationCandidates, candidate => candidate.id)
           .map(candidate => generationCapabilities(candidate.metadata)),
+        presetDefaults || catalogDefaults || (imported && !imported.inheritedFrom)
+          ? undefined : bareModelLimits(interfaceRegistry, m),
       );
       const exactRelayDefaults = imported?.inheritedFrom === m.id && !registrySources.some(source =>
         findBaseModel(source, m.id) || source?.models.some(entry =>

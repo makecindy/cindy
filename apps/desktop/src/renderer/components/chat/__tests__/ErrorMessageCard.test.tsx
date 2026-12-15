@@ -20,6 +20,11 @@ const STREAM_RAW =
 afterEach(cleanup);
 
 describe('ErrorMessageCard', () => {
+  it('explains the correlated request budget failure in task history', () => {
+    render(<ErrorMessageCard reason="request_budget_exceeded" message="This request exceeds the available budget." />);
+    expect(screen.getByText('chat.errorBanner.requestBudgetExceeded')).toBeTruthy();
+  });
+
   it('explains enterprise BYOK model revocation without offering retry', () => {
     render(<ErrorMessageCard reason={ACP_BYOK_MODEL_RELAY_REVOKED_REASON}
       message={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} onRetry={vi.fn()} />);
@@ -39,6 +44,20 @@ describe('ErrorMessageCard', () => {
       ? 'chat.errorBanner.acpPluginUpdateInterrupted' : 'chat.errorBanner.replyFailed')).toBeTruthy();
     expect(screen.queryByText(update
       ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
+  });
+
+  it('localizes Antigravity executor missing-tool-step failures and offers retry in history', () => {
+    const onRetry = vi.fn();
+    render(
+      <ErrorMessageCard
+        reason="acp-request-failed"
+        message="ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED"
+        onRetry={onRetry}
+      />,
+    );
+    expect(screen.getByText('chat.errorBanner.acpExecutorStepInterrupted')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
   it.each([
     ['settings.tabs.providers', '/settings?tab=providers'],

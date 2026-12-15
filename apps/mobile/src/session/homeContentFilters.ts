@@ -1,9 +1,9 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
 import { groupAutomationListItems, isAutomationHiddenSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
-  activeContentFilterCount,
   DAY_MS,
   HOME_DIALOGUE_FILTER_KEY,
   isTaskCreatedSession,
@@ -50,7 +50,8 @@ export function createHomeTaskContentPredicate(filters: HomeContentFilters, nowM
     if (filters.hideIm && isImSidebarSession(session)) return false;
     if (filters.hideTaskCreated && isTaskCreatedSession(session) && !isTaskCreatedRowWaitingOrError(row)) return false;
     if (filters.teammates === 'none') {
-      if (teammateKey() || session.createdBySession?.groupId || isGroupAssistant?.()) return false;
+      if (!isSharedTaskPeer(session.deviceLinkDeviceId)
+        && (teammateKey() || session.createdBySession?.groupId || isGroupAssistant?.())) return false;
     } else if (filters.teammates && filters.teammates !== 'all'
       && !filters.teammates.includes(teammateKey() ?? '')) return false;
     if (!matchesPluginSessionSource(session, filters.plugins)) return false;
@@ -114,8 +115,8 @@ export function applyHomeContentFilters(
   filters: HomeContentFilters,
   nowMs: number,
 ): MobileHomePresentation {
-  if (activeContentFilterCount(filters) === 0) return home;
   const filter = createHomeContentFilter(filters, nowMs);
+  if (!filter && filters.projects === 'all') return home;
   const narrow = (items: readonly RemoteSessionListItem[]) => (filter ? filterItems(items, filter) : [...items]);
   const projects = home.projects.flatMap((project) => {
     if (!projectFilterIncludes(filters.projects, project.key)) return [];

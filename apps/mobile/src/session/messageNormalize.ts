@@ -39,6 +39,7 @@ import { isSyntheticTriggerText, parseInputHandoffEndRecord } from '@cindy/maker
 import {
   answeredAsyncQuestionRequestId,
   asyncQuestionReplyDisplayText,
+  codexImportUserContentForDisplay,
   isAnsweredAsyncQuestionClientId,
   isAsyncQuestionReplyClientId,
   placeAnsweredAsyncQuestionsAtReplies,
@@ -155,6 +156,8 @@ export interface NormalizedRemoteMessage {
   askUserCard?: {
     requestId?: string;
     classification: AskUserCardClassification;
+    status: 'answered' | 'expired';
+    answerImageCount?: number;
   };
   companion?: { kind: 'task'; meta: BotCollaborationMeta } | { kind: 'direct'; meta: BotDirectMessageMeta };
   botStartedTasks?: readonly MobileBotStartedTask[];
@@ -619,7 +622,9 @@ export function normalizeRemoteMessages(
       });
       continue;
     }
-    const userContent = message.role === 'user' ? parseUserContent(message.content) : null;
+    const userContent = message.role === 'user'
+      ? parseUserContent(codexImportUserContentForDisplay(message.clientId, message.content))
+      : null;
     if (userContent && isSyntheticTriggerText(userContent.text)) {
       const handoffRecord = parseInputHandoffEndRecord(userContent.text);
       if (handoffRecord) {
@@ -998,6 +1003,9 @@ function normalizeAskUser(
     askUserCard: {
       ...(requestId ? { requestId } : {}),
       classification,
+      status: effectiveStatus,
+      ...(effectiveStatus === 'answered' && Array.isArray(content.images)
+        ? { answerImageCount: readImageAttachments(content.images).length } : {}),
     },
     align: 'agent',
     createdAt: createdAtOverride ?? message.createdAt,

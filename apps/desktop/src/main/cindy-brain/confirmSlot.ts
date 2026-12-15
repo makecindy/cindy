@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated, type PluginOperation } from './pluginRetirement.js';
 import {
   GHOST_CONFIRM_BODY_MAX_CHARS,
   GHOST_CONFIRM_BUTTON_MAX_CHARS,
@@ -19,6 +20,7 @@ export interface GhostConfirmShowParams {
 }
 
 export interface ConfirmSlotDeps {
+  beginOperation?(id: string): PluginOperation;
   getGhost(id: string): InstalledGhost | null;
   showConfirm(params: GhostConfirmShowParams): Promise<boolean>;
   now?(): number;
@@ -51,6 +53,19 @@ export class GhostConfirmSlot {
   constructor(private readonly deps: ConfirmSlotDeps) {}
 
   async handleRequest(ghostId: string, payload: unknown): Promise<GhostPipeConfirmResult> {
+    let operation: PluginOperation | undefined;
+    try {
+      operation = this.deps.beginOperation?.(ghostId);
+      const result = await this.handleCurrentRequest(ghostId, payload);
+      if (operation && !operation.current()) throw new PluginLifecycleInvalidated();
+      return result;
+    } catch (error) {
+      if (error instanceof PluginLifecycleInvalidated) return fail('LIFECYCLE_INVALIDATED', error.message);
+      throw error;
+    } finally { operation?.release(); }
+  }
+
+  private async handleCurrentRequest(ghostId: string, payload: unknown): Promise<GhostPipeConfirmResult> {
     const ghost = this.deps.getGhost(ghostId);
     if (!ghost?.enabled || ghost.manifest.confirm !== true) {
       return fail('PERMISSION_DENIED', '插件未申请确认弹窗权限(confirm),或当前未启用');
@@ -115,6 +130,7 @@ export class GhostConfirmSlot {
         ...(typeof request.mobilePageId === 'string' ? { mobilePageId: request.mobilePageId } : {}),
       });
     } catch (error) {
+      if (error instanceof PluginLifecycleInvalidated) throw error;
       this.deps.log?.warn('ghost confirm dialog failed', {
         ghostId,
         err: error instanceof Error ? error.message : String(error),

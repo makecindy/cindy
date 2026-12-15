@@ -1,3 +1,4 @@
+import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { MountedMenuContent } from './MountedMenuContent';
 import { SectionCollapse } from './SectionCollapse';
 import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
@@ -521,7 +522,7 @@ export function SidebarFilterPopover({
   const { t } = useTranslation();
   const { mode: taskListMode, switchMode, showIntro: showInboxIntro, intro: inboxIntro } = useTaskListModeSwitch();
   const inboxMode = taskListMode === 'inbox';
-  const localPlatform = window.electronAPI.platform;
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   const selectedMachineForOrder = useEffectiveSelectedMachineId();
   const localHostProjectOrder = useLocalHostProjectOrder();
   const remoteHostProjectOrders = useRemoteHostProjectOrders(selectedMachineForOrder);
@@ -1003,7 +1004,7 @@ export function SidebarFilterPopover({
                       const selected =
                         projects === 'all' ||
                         (projectsAsSet != null &&
-                          projectFilterIncludes(projectsAsSet, project.projectKey, localPlatform));
+                          projectFilterIncludes(projectsAsSet, project.projectKey, projectKeyScope));
                       const remoteIdentity = getRemoteProjectMachineIdentity(project);
                       return (
                         <div key={project.projectKey} className="flex items-center">

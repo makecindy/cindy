@@ -139,6 +139,7 @@ export interface ProviderGroupMemberStatus {
   coolingUntil?: number;
   usageLimit?: ProviderGroupUsageLimit;
   quota?: ProviderGroupMemberQuota;
+  belowReserve?: true;
   fiveHourTight?: true;
   unreachableHere?: boolean;
   reshare?: ProviderGroupReshareSummary;
@@ -319,6 +320,24 @@ export function providerGroupMemberKey(agentDeviceId: string | null, providerId:
     return `share:${agentDeviceId.slice(PROVIDER_SHARE_AGENT_DEVICE_PREFIX.length)}:${providerId}`;
   }
   return `device:${agentDeviceId}:${providerId}`;
+}
+
+export function providerGroupBindingMatchesLocation(
+  binding: { providerId: string; memberKey: string; groupDeviceId?: string | null },
+  location: { agentDeviceId: string | null; providerId: string | null },
+  localDeviceId?: string | null,
+): boolean {
+  if (!location.providerId) return false;
+  const ownerDeviceId = binding.groupDeviceId ?? null;
+  if (location.agentDeviceId === ownerDeviceId) {
+    if (location.providerId === binding.providerId) return binding.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY;
+    return ownerDeviceId === null && binding.memberKey === providerGroupLocalAccountKey(location.providerId);
+  }
+  if (location.agentDeviceId !== null) {
+    return binding.memberKey === providerGroupMemberKey(location.agentDeviceId, location.providerId);
+  }
+  if (!localDeviceId) return false;
+  return binding.memberKey === providerGroupMemberKey(localDeviceId, location.providerId);
 }
 
 function isAgentDeviceIdFor(kind: ProviderGroupMemberKind, value: unknown): boolean {
@@ -525,10 +544,11 @@ export interface ProviderGroupUsagePartAck {
 }
 
 export type ProviderGroupRemoteRequest =
-  | { action: 'pick'; sessionId: string; providerId: string; agentKind: 'claude-code' | 'codex' | 'pi'; model: string; exclude: string[]; quotaRebalance?: string }
+  | { action: 'pick'; sessionId: string; providerId: string; agentKind: 'claude-code' | 'codex' | 'pi'; model: string; exclude: string[]; quotaRebalance?: string; reservePercent?: number }
   | { action: 'cool' | 'cool-model'; providerId: string; memberKey: string; cause: ProviderGroupRemoteCoolCause; resetAt?: number; model?: string }
   | { action: 'leases'; seq: number; entries: ProviderGroupRemoteLease[] }
-  | { action: 'view'; providerId: string; model?: string; agentKind?: 'claude-code' | 'codex' | 'pi'; includeGuestSupport?: true; display?: ProviderGroupDisplayRead }
+  | { action: 'view'; providerId: string; model?: string; agentKind?: 'claude-code' | 'codex' | 'pi'; includeGuestSupport?: true; display?: ProviderGroupDisplayRead; reservePercent?: number }
+  | { action: 'bound-reserve'; providerId: string; sessionId: string; model: string; reservePercent: number }
   | { action: 'usage'; seq: number; sinceDay: string | null; rows: ProviderGroupRemoteUsageRow[] }
   | { action: 'usage-part'; seq: number; sinceDay: string | null; offset: number; total: number; rows: ProviderGroupRemoteUsageRow[] }
   | { action: 'session-group'; sessionId: string }
@@ -612,6 +632,9 @@ export function parseProviderGroupRemoteRequest(raw: unknown): ProviderGroupRemo
       if (typeof value.model !== 'string' || !value.model || value.model.length > 512) invalidRemote('invalid model');
       const exclude = value.exclude === undefined ? [] : value.exclude;
       if (!Array.isArray(exclude) || exclude.length > PROVIDER_GROUP_STORAGE_MEMBER_CAP) invalidRemote('invalid exclude');
+      const reservePercent = value.reservePercent;
+      if (reservePercent !== undefined && (typeof reservePercent !== 'number' || !Number.isInteger(reservePercent)
+        || reservePercent < 1 || reservePercent > 99)) invalidRemote('invalid reserve');
       return {
         action: 'pick',
         sessionId: remoteSessionId(value.sessionId),
@@ -619,6 +642,7 @@ export function parseProviderGroupRemoteRequest(raw: unknown): ProviderGroupRemo
         agentKind: agentKind as 'claude-code' | 'codex' | 'pi',
         model: value.model,
         exclude: exclude.map(remoteMemberKey),
+        ...(typeof reservePercent === 'number' ? { reservePercent } : {}),
         ...(value.quotaRebalance !== undefined ? { quotaRebalance: remoteMemberKey(value.quotaRebalance) } : {}),
       };
     }
@@ -656,6 +680,14 @@ export function parseProviderGroupRemoteRequest(raw: unknown): ProviderGroupRemo
         }),
       };
     }
+    case 'bound-reserve': {
+      const { model, reservePercent } = value;
+      if (typeof model !== 'string' || !model || model.length > 512) invalidRemote('invalid model');
+      if (typeof reservePercent !== 'number' || !Number.isInteger(reservePercent)
+        || reservePercent < 1 || reservePercent > 99) invalidRemote('invalid reserve');
+      return { action: 'bound-reserve', providerId: remoteProviderId(value.providerId),
+        sessionId: remoteSessionId(value.sessionId), model, reservePercent };
+    }
     case 'view': {
       if (value.agentKind !== undefined && (typeof value.agentKind !== 'string' || !REMOTE_AGENT_KINDS.has(value.agentKind))) {
         invalidRemote('invalid agent');
@@ -663,10 +695,15 @@ export function parseProviderGroupRemoteRequest(raw: unknown): ProviderGroupRemo
       if (value.model !== undefined && (typeof value.model !== 'string' || !value.model || value.model.length > 512)) {
         invalidRemote('invalid model');
       }
+      const reservePercent = value.reservePercent;
+      if (reservePercent !== undefined && (!value.model || value.display !== undefined
+        || typeof reservePercent !== 'number' || !Number.isInteger(reservePercent)
+        || reservePercent < 1 || reservePercent > 99)) invalidRemote('invalid reserve');
       return {
         action: 'view',
         providerId: remoteProviderId(value.providerId),
         ...(value.model !== undefined ? { model: value.model } : {}),
+        ...(typeof reservePercent === 'number' ? { reservePercent } : {}),
         ...(value.agentKind !== undefined ? { agentKind: value.agentKind as 'claude-code' | 'codex' | 'pi' } : {}),
         ...(value.display !== undefined ? { display: parseProviderGroupDisplayRead(value.display) } : {}),
         ...(value.includeGuestSupport === true ? { includeGuestSupport: true } : {}),
@@ -809,6 +846,7 @@ export function parseProviderGroupRemoteView(raw: unknown, groupProviderId: stri
       ...(coolingUntil !== undefined ? { coolingUntil } : {}),
       ...(usageLimit ? { usageLimit } : {}),
       ...(quota ? { quota } : {}),
+      ...(model && item.belowReserve === true ? { belowReserve: true as const } : {}),
       ...(fiveHourTight ? { fiveHourTight: true as const } : {}),
     }];
   });

@@ -219,7 +219,7 @@ function completeLegacyClaim(ownerKey: string): boolean {
   }
 }
 
-function migrateLegacyOptOut(context: ChatEmbeddingDefaultContext): boolean {
+function migrateLegacyOptOut(context: ChatEmbeddingDefaultContext): 'resolved' | 'pending' | 'unclaimed' {
   const session = getActiveAppSession();
   if (
     context.mode !== 'cloud' ||
@@ -230,27 +230,27 @@ function migrateLegacyOptOut(context: ChatEmbeddingDefaultContext): boolean {
     context.userId !== session.dataOwnerId ||
     isAppSessionBoundaryPending()
   ) {
-    return false;
+    return 'resolved';
   }
 
   const ownerKey = dataOwnerStorageKey(session.dataOwnerId);
   let claim = readLegacyClaim();
-  if (claim.kind === 'valid' && claim.marker.ownerKey !== ownerKey) return false;
-  if (claim.kind === 'valid' && claim.marker.complete) return false;
+  if (claim.kind === 'valid' && claim.marker.ownerKey !== ownerKey) return 'resolved';
+  if (claim.kind === 'valid' && claim.marker.complete) return 'resolved';
 
   const legacyChoice = readLegacyChoice();
-  if (legacyChoice === 'blocked') return true;
-  if (legacyChoice !== 'disabled') return false;
+  if (legacyChoice === 'blocked') return 'pending';
+  if (legacyChoice !== 'disabled') return 'resolved';
 
   if (claim.kind === 'missing') {
-    if (!hasExclusiveSharedLegacyUserDataAccess()) return true;
+    if (!hasExclusiveSharedLegacyUserDataAccess()) return 'unclaimed';
     claim = tryCreateLegacyClaim(ownerKey);
   }
 
-  if (claim.kind !== 'valid') return true;
-  if (claim.marker.ownerKey !== ownerKey) return false;
-  if (claim.marker.complete) return false;
-  if (!hasExclusiveSharedLegacyUserDataAccess()) return true;
+  if (claim.kind !== 'valid') return 'pending';
+  if (claim.marker.ownerKey !== ownerKey) return 'resolved';
+  if (claim.marker.complete) return 'resolved';
+  if (!hasExclusiveSharedLegacyUserDataAccess()) return 'pending';
 
   store.invalidateIfChanged();
   const current = store.readState();
@@ -262,11 +262,11 @@ function migrateLegacyOptOut(context: ChatEmbeddingDefaultContext): boolean {
         ownerKey,
         errorCode: (error as NodeJS.ErrnoException).code ?? 'UNKNOWN',
       });
-      return true;
+      return 'pending';
     }
   }
 
-  if (!completeLegacyClaim(ownerKey)) return true;
+  if (!completeLegacyClaim(ownerKey)) return 'pending';
   try {
     fs.unlinkSync(legacySettingsFilePath());
   } catch (error) {
@@ -277,7 +277,7 @@ function migrateLegacyOptOut(context: ChatEmbeddingDefaultContext): boolean {
       });
     }
   }
-  return false;
+  return 'resolved';
 }
 
 function acknowledgePendingLegacyForReset(context: ChatEmbeddingDefaultContext): boolean {
@@ -317,7 +317,7 @@ function projectState(
 ): OverrideSettingsState<ChatEmbeddingSettings> {
   store.invalidateIfChanged();
   const defaultEnabled = resolveChatEmbeddingDefault(context);
-  const pendingLegacyOptOut = migrateLegacyOptOut(context);
+  const pendingLegacyOptOut = migrateLegacyOptOut(context) !== 'resolved';
   const state = store.readState();
   const hasEnabledOverride = state.customizedKeys.includes('enabled');
   const unreadableOrUnknownOwnerOverride = !hasEnabledOverride && fs.existsSync(settingsFilePath());
@@ -364,8 +364,11 @@ async function resetChatEmbeddingSettings(
   assertWritable?: () => void,
 ): Promise<OverrideSettingsState<ChatEmbeddingSettings>> {
   assertActiveOwner(context);
-  const pendingLegacyOptOut = migrateLegacyOptOut(context);
-  if (pendingLegacyOptOut && !acknowledgePendingLegacyForReset(context)) {
+  const legacy = migrateLegacyOptOut(context);
+  if (legacy !== 'resolved' && !acknowledgePendingLegacyForReset(context)) {
+    if (legacy === 'unclaimed') {
+      throwIpcError('CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED', 'The legacy opt-out requires a desktop with exclusive access to this profile.');
+    }
     throw new Error('legacy chat embedding setting migration is still pending');
   }
   await store.resetAtomic({ assertWritable });

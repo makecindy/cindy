@@ -1,14 +1,16 @@
+import { createReporterHandoverCore, type ProductReporter, type ReporterAuthority } from './product-token-usage/reporterHandoverCore.js';
 import { BrowserWindow, ipcMain } from 'electron';
 
+import { createAnalyticsSettingsWriter } from './analyticsSettingsCore.js';
 import * as authManager from './authManager';
 import {
-  acceptPrivacyConsent,
+  acceptPrivacyConsent, applyHandedOffSetting,
   clearAnalyticsEnabledOverride,
   closeLegacyConsentMigration,
   isAnalyticsAllowed,
   isAnalyticsEnabledCustomized,
   migrateExistingLoginAsConsented,
-  readAnalyticsSettings,
+  readAnalyticsSettings, refreshAnalyticsSettingsFromDisk,
   setAnalyticsEnabled,
 } from './analytics-settings-store';
 import { acceptCurrentLegalTerms, readLegalTermsConsentStatus } from './legal-terms-store';
@@ -23,13 +25,41 @@ import {
 
 const log = createLogger('analytics-settings');
 
-interface ProductTokens {
-  prepare(): void;
-  interrupt(): void;
-  revokeAll(): void;
-  report(): Promise<void>;
+let suspended = false;
+let permissionEpoch = 0;
+let stopTimers: () => void;
+let transfer: ReturnType<typeof createReporterHandoverCore> | undefined;
+function localWriter() {
+  if (suspended) throwIpcError('PRECONDITION_FAILED', 'Statistics writer retired');
 }
-let productTokens: ProductTokens | undefined;
+
+export function connectAnalyticsReporter(authority: ReporterAuthority) {
+  const source = productTokens;
+  if (!source || !ipcRegistered || transfer) throw new Error('Statistics reporter unavailable');
+  const epoch = permissionEpoch;
+  let valid = true;
+  const core: ReturnType<typeof createReporterHandoverCore> = createReporterHandoverCore(authority, source, {
+    active: () => valid && epoch === permissionEpoch && productTokens === source,
+    suspend() { suspended = true; stopTimers(); },
+    settings() { refreshAnalyticsSettingsFromDisk(); return analyticsSettingsPayload(); },
+    apply: applyHandedOffSetting,
+    permission(allowed, enabled, check) {
+      for (const listener of permissionListeners) { check(); listener(allowed, enabled); }
+    },
+  });
+  let stopped: Promise<void> | undefined;
+  const handle: typeof core = { ...core, stopAndDrain(ticket: string) {
+    if (!ticket || transfer && transfer !== handle) return Promise.reject(new Error('Stale statistics receipt'));
+    valid = false;
+    stopped ??= core.stopAndDrain(ticket).then(() => { if (transfer === handle) transfer = undefined; });
+    return stopped.then(() => ticket);
+  } };
+  core.assertExclusive();
+  transfer = handle;
+  return handle;
+}
+
+let productTokens: ProductReporter | undefined;
 let ipcRegistered = false;
 let migrationEvaluated = false;
 let unsubscribeAuthState: (() => void) | null = null;
@@ -89,6 +119,11 @@ export function onAnalyticsPermissionChange(listener: PermissionListener): () =>
 }
 
 export function applyPermissionChange(explicitEnabled?: boolean): void {
+  permissionEpoch++;
+  if (suspended) {
+    void transfer?.stopAndDrain('permission');
+    return;
+  }
   broadcastSettingsChange();
   const allowed = isReportingAllowedNow();
   for (const listener of permissionListeners) {
@@ -101,7 +136,19 @@ export function applyPermissionChange(explicitEnabled?: boolean): void {
   }
 }
 
+const writeAnalyticsSettings = createAnalyticsSettingsWriter({
+  persist: writeOrThrowIpcError,
+  revoke: () => productTokens?.revokeAll(),
+  set: enabled => setAnalyticsEnabled(enabled),
+  reset: () => clearAnalyticsEnabledOverride(),
+  acceptPrivacy: () => acceptPrivacyConsent(),
+  acceptTerms: () => acceptCurrentLegalTerms(),
+  apply: applyPermissionChange,
+  read: analyticsSettingsPayload,
+});
+
 function migrateOrLog(): void {
+  if (suspended) return;
   try {
     if (migrateExistingLoginAsConsented(true)) applyPermissionChange();
   } catch (err) {
@@ -110,6 +157,7 @@ function migrateOrLog(): void {
 }
 
 function sealMigrationWindowOrLog(): void {
+  if (suspended) return;
   try {
     closeLegacyConsentMigration();
   } catch (err) {
@@ -134,7 +182,7 @@ export function noteAuthColdStartState(
   state: { isAuthenticated: boolean },
   pendingCompletion: Promise<{ isAuthenticated: boolean }> | null,
 ): void {
-  if (migrationEvaluated) return;
+  if (migrationEvaluated || suspended) return;
 
   const signedIn = state.isAuthenticated && !authManager.isLocalMode();
   if (signedIn) {
@@ -146,7 +194,7 @@ export function noteAuthColdStartState(
   if (pendingCompletion) {
     void pendingCompletion
       .then((finalState) => {
-        if (migrationEvaluated) return;
+        if (migrationEvaluated || suspended) return;
         migrationEvaluated = true;
         const finalSignedIn = finalState.isAuthenticated && !authManager.isLocalMode();
         if (finalSignedIn) migrateOrLog();
@@ -162,21 +210,26 @@ export function noteAuthColdStartState(
   closeMigrationWindowOrLog();
 }
 
-export function initAnalyticsSettingsService(reporter?: ProductTokens): void {
+export function initAnalyticsSettingsService(reporter?: ProductReporter): void {
   if (ipcRegistered) {
     log.warn('initAnalyticsSettingsService called twice, ignoring');
     return;
   }
   ipcRegistered = true;
   productTokens = reporter;
+  suspended = false;
   reporter?.prepare();
-  const interval = reporter && setInterval(() => void reporter.report(), (45 + Math.random()*30)*60_000);
+  const interval = reporter && setInterval(() => { if (!suspended) void reporter.report(); }, (45 + Math.random()*30)*60_000);
   interval?.unref();
-  const first = reporter && setTimeout(() => void reporter.report(), (1 + Math.random()*4)*60_000);
+  const first = reporter && setTimeout(() => { if (!suspended) void reporter.report(); }, (1 + Math.random()*4)*60_000);
   first?.unref();
+  stopTimers = () => {
+    if (interval) clearInterval(interval);
+    if (first) clearTimeout(first);
+  };
 
   unsubscribeAuthState = authManager.onAuthStateChange(() => {
-    productTokens?.interrupt();
+    if (!suspended) productTokens?.interrupt();
     if (authManager.isLocalMode()) sealMigrationWindowOrLog();
     applyPermissionChange();
   });
@@ -188,47 +241,42 @@ export function initAnalyticsSettingsService(reporter?: ProductTokens): void {
 
   ipcMain.handle('analytics:settings-set-enabled', (event, rawEnabled: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const enabled = rawEnabled === true;
-    if (!enabled) writeOrThrowIpcError(() => productTokens?.revokeAll(), 'clear token reporting grants failed');
-    writeOrThrowIpcError(() => setAnalyticsEnabled(enabled), 'write analytics setting failed');
-    applyPermissionChange(enabled);
-    return analyticsSettingsPayload();
+    localWriter();
+    return writeAnalyticsSettings(rawEnabled === true);
   });
 
   ipcMain.handle('analytics:settings-reset-enabled', (event) => {
     assertTrustedAppRendererEvent(event);
-    writeOrThrowIpcError(
-      () => clearAnalyticsEnabledOverride(),
-      'clear analytics enabled override failed',
-    );
-    applyPermissionChange();
-    return analyticsSettingsPayload();
+    localWriter();
+    return writeAnalyticsSettings('reset');
   });
 
   ipcMain.handle('analytics:consent-accept', (event) => {
     assertTrustedAppRendererEvent(event);
-    writeOrThrowIpcError(() => acceptPrivacyConsent(), 'record privacy consent failed');
-    writeOrThrowIpcError(() => acceptCurrentLegalTerms(), 'record legal terms consent failed');
-    applyPermissionChange();
-    return analyticsSettingsPayload();
+    localWriter();
+    return writeAnalyticsSettings('accept');
   });
 
   ipcMain.handle('analytics:legal-terms-accept', (event) => {
     assertTrustedAppRendererEvent(event);
+    localWriter();
     writeOrThrowIpcError(() => acceptCurrentLegalTerms(), 'record legal terms consent failed');
     broadcastSettingsChange();
     return analyticsSettingsPayload();
   });
 
+  let stopped: Promise<void> | void;
   onQuit('analytics-settings', () => {
-    productTokens?.interrupt();
-    if (interval) clearInterval(interval);
-    if (first) clearTimeout(first);
+    suspended = true;
+    stopTimers();
+    stopped = transfer ? transfer.stopAndDrain('quit').then(() => {})
+      : reporter?.report.control?.stop() ?? reporter?.interrupt();
     productTokens = undefined;
     ipcRegistered = false;
     unsubscribeAuthState?.();
     unsubscribeAuthState = null;
   });
+  onQuit('analytics-settings-drain', () => stopped, 'async');
 }
 
 export const __testing = {

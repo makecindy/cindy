@@ -54,7 +54,7 @@ function notifyPinnedCardSummaries(mode: SidebarViewMode): void {
   try {
     const setEnabled = window.electronAPI?.localDb?.sessions?.setPinnedCardSummaries;
     if (typeof setEnabled !== 'function') return;
-    void setEnabled(mode === 'card');
+    void Promise.resolve(setEnabled(mode === 'card')).catch(() => undefined);
   } catch {
   }
 }

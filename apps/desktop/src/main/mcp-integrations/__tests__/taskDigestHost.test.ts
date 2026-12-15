@@ -356,6 +356,7 @@ it('reports the pause of a stopped ordinary task in its registered digest', asyn
   const load = vi.fn(async () => []);
   const abortSession = async () => { running = false; };
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: send,
     steerToAgent: async () => {},
     abortSession,
@@ -678,6 +679,29 @@ describe('desktop task digest worktree provisioning visibility', () => {
     expect(failed).toMatchObject({
       ok: true,
       digest: { phase: 'errored', error: 'multibox failed: disk full', suggested_route: null },
+    });
+  });
+
+  it('surfaces activityCurrentActionSummary from maker:list-active v2 responses in remote digests', async () => {
+    const { host, read } = setup('completed', null);
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({
+      ok: true,
+      result: channel === 'local-db:sessions:get' ? row :
+        channel === 'maker:list-active' ? {
+          format: 'active-sessions-v2',
+          sessions: [{
+            sessionId: 'task',
+            isTurnRunning: true,
+            activityPhase: 'running',
+            activityAttention: false,
+            activityCurrentActionSummary: '正在运行工具',
+          }],
+        } : [],
+    }));
+    const running = await read({ sessionId: 'mac-mini::task' });
+    expect(running).toMatchObject({
+      ok: true,
+      digest: { phase: 'running', current_action_summary: '正在运行工具' },
     });
   });
 });

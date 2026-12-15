@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { resolveRemoteText } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkOnline } from '@/device-link/deviceLinkStateStore';
 import { cachedTaskFollowers, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import { iconSize } from '@/theme/tokens';
@@ -21,8 +21,8 @@ export function taskFollowerNames(followers: readonly HostedRemoteCollectionItem
 }
 
 export function TaskFollowMark({ follower, testID }: { follower: HostedRemoteCollectionItem; testID: string }) {
-  const { status, getPresenceAvailability } = useDeviceLink();
   const { host, item } = follower;
+  const online = useDeviceLinkOnline(host.deviceId);
   return (
     <View accessible={false} importantForAccessibility="no-hide-descendants" testID={testID}>
       <RemoteCompanionAvatar
@@ -30,7 +30,7 @@ export function TaskFollowMark({ follower, testID }: { follower: HostedRemoteCol
         deviceId={host.deviceId}
         framed
         name={resolveRemoteText(item.display.title)}
-        online={status === 'online' && getPresenceAvailability(host.deviceId) !== false}
+        online={online}
         size={iconSize.md}
       />
     </View>
@@ -40,9 +40,9 @@ export function TaskFollowMark({ follower, testID }: { follower: HostedRemoteCol
 export function TaskCreatorMark({ teammate, deviceId, testID }: {
   teammate: import('./teammateTaskSource').TaskTeammate; deviceId: string; testID: string;
 }) {
-  const { status, getPresenceAvailability } = useDeviceLink();
+  const online = useDeviceLinkOnline(deviceId);
   return <View accessible={false} importantForAccessibility="no-hide-descendants" testID={testID}>
     <RemoteCompanionAvatar avatar={teammate.avatar} deviceId={deviceId} name={teammate.name}
-      framed size={iconSize.md} online={status === 'online' && getPresenceAvailability(deviceId) !== false} />
+      framed size={iconSize.md} online={online} />
   </View>;
 }

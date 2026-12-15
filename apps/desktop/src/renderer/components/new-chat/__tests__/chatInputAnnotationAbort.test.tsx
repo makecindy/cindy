@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { SystemCard } from '@/components/chat/SystemCard';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
@@ -16,6 +19,7 @@ import type { SlashCommandPalette } from '../SlashCommandPalette';
 import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
 import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions';
 import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
+import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import type { AtMentionPanel } from '../AtMentionPanel';
 import type { scanAtResources } from '@/lib/atResourceService';
@@ -69,7 +73,7 @@ vi.mock('@/features/bots/companionCloudStore', async original => ({
   ...await original<typeof import('@/features/bots/companionCloudStore')>(), useCompanionCloud: () => h.cloud,
 }));
 vi.mock('react-i18next', async (original) => ({ ...await original<typeof import('react-i18next')>(), useTranslation: () => ({ t: h.t }) }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
+vi.mock('react-router-dom', async original => ({ ...await original<typeof import('react-router-dom')>(), useNavigate: () => vi.fn() }));
 vi.mock('@/components/ui/confirm-dialog-provider', async (original) => ({ ...await original<typeof import('@/components/ui/confirm-dialog-provider')>(), useConfirmDialog: () => ({ confirm: h.confirm }) }));
 vi.mock('@/components/sidebar/SortableList', () => ({
   SortableList: ({
@@ -149,7 +153,7 @@ const localEnqueue = vi.fn();
 const noOp = () => {};
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const api: any = new Proxy({}, { get: (_obj, key) => {
-  if (key === 'takePendingInstall') return async () => ({ filePath: null });
+  if (key === 'peekPendingInstall') return async () => null;
   if (key === 'enqueue') return localEnqueue;
   if (key === 'redeemComposerAttachmentDrag') return redeemDrag;
   if (key === 'setModel') return h.setModel;
@@ -582,7 +586,7 @@ it('keeps unsaved editor text when an unmounted composer finishes caching an ima
   vi.useFakeTimers();
   try {
     act(() => { h.editor!.commands.insertContent('Newest draft'); });
-    expect(JSON.stringify(getDraft('composer-regression')?.text)).not.toContain('Newest draft');
+    expect(getDraft('composer-regression')?.text ?? null).toBeNull();
     const url = 'cindy-media://blobs/late-composer.png';
     await act(async () => { finishCache({ url }); await pending; });
     expect(h.editor!.getText()).toBe('Newest draft');
@@ -710,6 +714,35 @@ it('releases the native input session on a second lock and on switching drafts',
   expect(editor.isEditable).toBe(true);
   expect(editor.getText()).toBe('');
   expect(getDraft('composer-regression')?.text).toEqual(plainTextToTiptapDoc('Source dictation'));
+});
+
+it('moves typed text and local attachments into the next device draft when the new-task target changes', async () => {
+  const local: AttachedFile = {
+    id: 'local-shot', name: 'shot.png', path: 'clipboard://shot.png', ext: '.png', size: 4,
+    category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/shot.png',
+    remoteTargetDeviceId: 'mac-a', remoteStagedPath: '/remote/shot.png', remoteMediaUrl: 'cindy-media://blobs/remote-shot.png',
+  };
+  const onlyOnA: AttachedFile = {
+    id: 'from-phone', name: 'phone.png', path: '/remote/phone.png', ext: '.png', size: 4,
+    category: 'image', mimeType: 'image/png', url: rewriteToRemoteMedia('cindy-media://blobs/phone.png', 'mac-a'),
+    remoteTargetDeviceId: 'mac-a', remoteStagedPath: '/remote/phone.png',
+  };
+  saveDraft('composer-regression', { text: null, attachments: [local, onlyOnA] });
+  saveDraft('dictation-destination', { text: plainTextToTiptapDoc('Earlier note'), attachments: [] });
+  const view = renderComposer({ moveDraftOnStorageKeyChange: true });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  act(() => { h.editor!.commands.setContent('<p>Typed before switching</p>'); });
+
+  view.rerender(<ChatInput {...view.props} draftKey="dictation-destination" />);
+
+  expect(h.editor!.getText({ blockSeparator: '\n' })).toBe('Earlier note\nTyped before switching');
+  const moved = getDraft('dictation-destination');
+  expect(moved?.attachments.map(file => file.id)).toEqual(['local-shot']);
+  expect(moved?.attachments[0]).not.toHaveProperty('remoteTargetDeviceId');
+  expect(moved?.attachments[0]).not.toHaveProperty('remoteStagedPath');
+  const left = getDraft('composer-regression');
+  expect(left?.text).toBeNull();
+  expect(left?.attachments.map(file => file.id)).toEqual(['from-phone']);
 });
 
 it('uses the normal Windows editor lock even when EditContext is available', async () => {
@@ -1586,3 +1619,37 @@ it('rechecks the built-in creator on every restored-task retry', async () => {
   expect(onSend).toHaveBeenCalledTimes(1);
   expect(getDraft('composer-regression')?.builtInSkillIntent).toEqual(intent);
 });
+
+it('a review click in the original composer delivers once and refreshes the subscribed review card', async () => {
+  const { setupWindow, disposeWindow, checkWindowDelivery } = await import('../../../../preload/__tests__/windowReview.fixture');
+  await setupWindow();
+  try {
+    const draw = (data: Record<string, unknown>) => <MemoryRouter><SystemCard cardType="review" data={data} /></MemoryRouter>;
+    const card = render(draw({ status: 'running' }));
+    await checkWindowDelivery(async (f, submit) => {
+      setDataOwnerGeneration(f.owner.dataOwnerId, f.owner.ownerGeneration);
+      const capture = vi.fn(f.api.captureReviewAction);
+      window.electronAPI = new Proxy(api, { get: (target, key) => key === 'hostClientMode' ? true :
+        key === 'maker' ? new Proxy(api.maker, { get: (maker, prop) => prop === 'captureReviewAction' ? capture : prop === 'startReview' ? f.api[prop] : maker[prop] }) : target[key] });
+      supplyRangeGeometry();
+      const submitted = Promise.withResolvers<void>();
+      renderComposer({ sessionId: 'source', initialModel: 'gpt-5.4', runtimeAgentKind: 'codex', onSend: async (...args) => {
+        const captureReviewAction = args[6]?.captureReviewAction;
+        expect(captureReviewAction?.('other-session')).toBeNull();
+        expect(capture).not.toHaveBeenCalled();
+        const id = captureReviewAction?.('source');
+        if (!id) throw new Error('Review action missing');
+        expect(capture).toHaveBeenCalledExactlyOnceWith('source', f.owner.dataOwnerId, f.owner.ownerGeneration);
+        await submit(id).then(submitted.resolve, submitted.reject); return true;
+      } });
+      await waitFor(() => expect(h.editor).not.toBeNull());
+      await act(async () => { h.editor!.commands.setContent('<p>/review</p>'); });
+      const button = screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement;
+      await waitFor(() => expect(button.disabled).toBe(false));
+      fireEvent.click(button);
+      await waitFor(() => expect(f.actions[0]?.step).toBe('describe'));
+      await act(async () => { await submitted.promise; });
+    }, message => card.rerender(draw({ ...message.agentMeta.reviewRun, result: message.content })));
+    expect(await screen.findByText('chat.systemCard.review.deliverySent')).toBeTruthy();
+  } finally { cleanup(); setDataOwnerGeneration(null); await disposeWindow(); }
+}, 120_000);

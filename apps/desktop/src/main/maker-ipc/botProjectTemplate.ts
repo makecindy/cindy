@@ -7,7 +7,7 @@ import { BOT_SKILL_MAX_BODY_BYTES, parseBotSkillFile, withBotSkillWrite } from '
 import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
 
-export const TEAMMATE_TEMPLATE_VERSION = 11;
+export const TEAMMATE_TEMPLATE_VERSION = 13;
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
 const PENDING_DIR = path.join('.cindy', 'template');
 
@@ -74,14 +74,19 @@ function mergedHeader(next: string, current: string, previousStandard: string | 
   return next.replace(/^(---\n[\s\S]*?)\n---\n/, (_all, head: string) => `${head}\n${added.join('\n')}\n---\n`);
 }
 
+const START_TASK_STEP = '3. Otherwise create one with `send_to_session` and no `target_session_id`: a short `title`, the `project_path`, and the brief as the message.';
+const handoffBody = (standard: string) => body(standard).replace(
+  START_TASK_STEP + ' Keep the engine and model unless the user asked for others.', START_TASK_STEP,
+);
+
 function layeredContent(rawCurrent: string, rawPrevious: string | null, next: string): string {
   const current = lf(rawCurrent);
   const previousStandard = rawPrevious === null ? null : lf(rawPrevious);
   const { standard, own } = standardPart(current);
-  const mine = body(standard);
+  const mine = handoffBody(standard);
   const carried: string[] = [];
   if (previousStandard !== null) {
-    const before = body(standardPart(previousStandard).standard);
+    const before = handoffBody(standardPart(previousStandard).standard);
     if (before !== mine) {
       const lines = createTwoFilesPatch('earlier standard', 'your version', `${before}\n`, `${mine}\n`, '', '', { context: 10_000 }).split('\n');
       const first = lines.findIndex(line => line.startsWith('@@'));
@@ -195,7 +200,7 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '',
       '1. Choose the project. Work on a repository or folder belongs to that project: find it with `list_projects` (in `cindy_helper`) and pass its path as `project_path`. Without it the task stays in this buddy\'s own project, which is right only for work about this buddy or work with no project. If the work belongs to no registered project, ask the user rather than guessing.',
       '2. Reuse before creating. If the work continues an existing task (the same pull request, issue or feature), find it with `list_sessions` and send to it with `target_session_id`.',
-      '3. Otherwise create one with `send_to_session` and no `target_session_id`: a short `title`, the `project_path`, and the brief as the message. Keep the engine and model unless the user asked for others.',
+      START_TASK_STEP,
       '4. Write the brief so the task can work alone: what is wanted, the decisions and constraints the user gave so far, how to tell it is done, and the report-back request below. The task can read this conversation with `get_chat_history` (your session id comes with the message); point to it for background instead of copying everything.',
       '5. Tell the user in a line or two which task you started, in which project, and what it will do. Then stop: do not do the same work here as well.',
       '',
@@ -220,6 +225,10 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '## While it runs',
       '',
       '- When asked how things are going, read `get_task_digest` for each task; open the full history only when needed. Do not wait in a loop.',
+      '- When sending a message to an existing task with `send_to_session`, inspect first when unsure what it is currently executing or what is already waiting in its queue: read `get_task_digest` (`phase`, `current_action_summary`, `last_user_ask`, `queued_count`), and call `list_session_queue` if `queued_count > 0` or prior queued messages might conflict. Then decide between `delivery: "queue"` (default) and `delivery: "steer"` based on intent:',
+      '  - Use `delivery: "steer"` when correcting direction, stopping wrong work, or supplying urgent constraints/decisions the active turn depends on. If the task is already idle it starts normally; if steering is unavailable it falls back to queueing safely (check `steered` and `steer_fallback_reason` in the receipt).',
+      '  - Keep `delivery: "queue"` (default) for independent follow-up work, next steps that can wait for the current turn to finish, or non-urgent additions.',
+      '  - When a `queued` receipt reports `queue_position` / `other_queued_messages`, use `update_session_queued_message` / `cancel_session_queued_message` / `steer_session_queued_message` / `move_session_queued_message` to revise, withdraw, or promote conflicting items instead of stacking "ignore earlier message". Use `stop_session_turn` before sending only when the current turn must be abandoned and replaced completely.',
       '',
       OWN_RULES_HEADING,
       '',
@@ -238,11 +247,19 @@ async function readText(file: string): Promise<string | null> {
   });
 }
 
-async function write(file: string, content: string): Promise<void> {
+async function write(file: string, content: string, assertWritable?: () => void): Promise<void> {
+  assertWritable?.();
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${randomUUID()}.tmp`;
+  assertWritable?.();
   await fs.writeFile(tmp, content, { encoding: 'utf8', flag: 'wx' });
-  await fs.rename(tmp, file);
+  try {
+    assertWritable?.();
+    await fs.rename(tmp, file);
+  } catch (error) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 async function exists(file: string): Promise<boolean> {
@@ -285,7 +302,7 @@ export async function removeProjectPersonalSkill(workspace: string, slug: string
   return true;
 }
 
-async function standardSkillLocation(workspace: string, relative: string, standard: string, baseline?: string) {
+async function standardSkillLocation(workspace: string, relative: string, standard: string, baseline?: string, assertWritable?: () => void) {
   const profile = path.dirname(workspace);
   const slug = path.basename(path.dirname(relative));
   const shelf = path.join('disabled-skills', slug);
@@ -302,7 +319,9 @@ async function standardSkillLocation(workspace: string, relative: string, standa
   if (recovered) {
     const backup = path.join('disabled-skill-backups', `${slug}-${randomUUID()}`);
     if (await throughLink(profile, backup)) return null;
+    assertWritable?.();
     await fs.mkdir(path.dirname(path.join(profile, backup)), { recursive: true });
+    assertWritable?.();
     await fs.rename(path.dirname(active), path.join(profile, backup));
   }
   return { target, disabled: true, recovered };
@@ -319,12 +338,14 @@ async function previousStandard(workspace: string, relative: string, current: st
 
 export async function applyTeammateTemplate(workspace: string, displayName: string,
   version = TEAMMATE_TEMPLATE_VERSION, files = teammateTemplateFiles(displayName),
-  readPrevious?: ReadPreviousTemplate): Promise<boolean> {
-  return withBotSkillWrite(path.dirname(workspace), () => applyTemplateFiles(workspace, version, files, readPrevious));
+  readPrevious?: ReadPreviousTemplate, assertWritable?: () => void): Promise<boolean> {
+  return withBotSkillWrite(path.dirname(workspace), () => applyTemplateFiles(workspace, version, files, readPrevious, assertWritable));
 }
 
 async function applyTemplateFiles(workspace: string, version: number, files: Record<string, string>,
-  readPrevious?: ReadPreviousTemplate): Promise<boolean> {
+  readPrevious?: ReadPreviousTemplate, assertWritable?: () => void): Promise<boolean> {
+  assertWritable?.();
+  const writeTemplate = (file: string, content: string) => write(file, content, assertWritable);
   if (await throughLink(workspace, TEAMMATE_TEMPLATE_RECORD)) return false;
   const recordPath = path.join(workspace, TEAMMATE_TEMPLATE_RECORD);
   const recordText = await readText(recordPath);
@@ -345,7 +366,7 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
     ].filter(Boolean);
     if (!missing.length) continue;
     const updated = `${current}${current.endsWith('\n') ? '\n' : '\n\n'}${missing.join('\n\n')}\n`;
-    await write(path.join(workspace, relative), updated);
+    await writeTemplate(path.join(workspace, relative), updated);
     if (record?.files[relative] === hash(current)) record.files[relative] = hash(updated);
     projectChanged = true;
   }
@@ -357,7 +378,7 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
     if (currentVersion && !standardSkill && relative !== PROJECT_SETTINGS_PATH) continue;
     if (await throughLink(workspace, relative) || await throughLink(workspace, path.join(PENDING_DIR, relative))) continue;
     const base = record?.files[relative];
-    const location = standardSkill ? await standardSkillLocation(workspace, relative, content, base) : null;
+    const location = standardSkill ? await standardSkillLocation(workspace, relative, content, base, assertWritable) : null;
     if (standardSkill && !location) continue;
     if (location) target = location.target;
     if (location?.recovered) projectChanged = true;
@@ -377,22 +398,23 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
       const slug = path.basename(path.dirname(relative));
       if (Buffer.byteLength(parseBotSkillFile(written).body, 'utf8') > BOT_SKILL_MAX_BODY_BYTES
         || Buffer.byteLength(canonicalJson({ slug, content: written, enabled: false })) > COMPANION_VALUE_MAX_BYTES) {
-        await write(path.join(workspace, PENDING_DIR, relative), content);
+        await writeTemplate(path.join(workspace, PENDING_DIR, relative), content);
         if (base !== undefined) next.files[relative] = base;
         next.pending!.push(relative);
         continue;
       }
-      if (written !== current) await write(target, written);
-      await write(path.join(workspace, STANDARD_DIR, relative), content);
+      if (written !== current) await writeTemplate(target, written);
+      await writeTemplate(path.join(workspace, STANDARD_DIR, relative), content);
+      assertWritable?.();
       await fs.rm(path.join(workspace, PENDING_DIR, relative), { force: true });
       next.files[relative] = hash(content);
       continue;
     }
     if (current === null || current === content || (base !== undefined && hash(current) === base)) {
-      if (current !== content) await write(target, content);
+      if (current !== content) await writeTemplate(target, content);
       next.files[relative] = hash(content);
     } else if (base !== undefined) {
-      await write(path.join(workspace, PENDING_DIR, relative), content);
+      await writeTemplate(path.join(workspace, PENDING_DIR, relative), content);
       next.files[relative] = base;
       next.pending!.push(relative);
     }
@@ -400,10 +422,10 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
   if (currentVersion && record) {
     Object.assign(record.files, next.files);
     if (!projectChanged && !Object.keys(next.files).length) return false;
-    await write(recordPath, `${JSON.stringify(record, null, 2)}\n`);
+    await writeTemplate(recordPath, `${JSON.stringify(record, null, 2)}\n`);
     return true;
   }
   if (!next.pending!.length) delete next.pending;
-  await write(recordPath, `${JSON.stringify(next, null, 2)}\n`);
+  await writeTemplate(recordPath, `${JSON.stringify(next, null, 2)}\n`);
   return true;
 }

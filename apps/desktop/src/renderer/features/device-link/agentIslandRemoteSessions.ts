@@ -38,6 +38,7 @@ import { useTaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { useRemoteProjectSessions } from './remoteProjectsStore';
+import { useRemoteProjectKeyScope } from './remoteProjectAliases';
 import {
   getRemoteSessionActivity,
   useRemoteSessionActivityRevision,
@@ -267,18 +268,19 @@ export function useAgentIslandRemoteSessionsSync(): void {
     return () => clearTimeout(timer);
   }, [taskListMode, localSessions, remoteSessions, snoozeTick]);
 
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI?.platform ?? '');
   const visibilityContext = useMemo<SidebarVisibilityContext>(() => {
     void filterRevision;
     void snoozeTick;
     const ownerId = ownerStamp.dataOwnerId;
-    const localPlatform = window.electronAPI?.platform ?? '';
+    const storedCreators = normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions);
     return {
       rules: {
         mode: taskListMode,
         hideAutomations: loadHideAutomations(taskListMode),
         hideIm: loadHideIm(taskListMode),
         hideTaskCreated,
-        creators: normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions),
+        creators: storedCreators === 'none' ? 'all' : storedCreators,
         projects: loadProjects(ownerId, taskListMode),
         vendor: loadVendor(taskListMode),
         lastActivity: loadLastActivity(taskListMode),
@@ -287,7 +289,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
       pinnedProjectKeys,
       taskCreatorIndex,
       teammatesElsewhere,
-      localPlatform,
+      localPlatform: projectKeyScope,
       now: Date.now(),
       ...(taskCreatedAttention ? { attention: taskCreatedAttention } : {}),
     };
@@ -303,6 +305,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
     taskCreatorIndex,
     teammatesElsewhere,
     taskCreatedAttention,
+    projectKeyScope,
   ]);
 
   const lastRemoteSignatureRef = useRef<string | null>(null);

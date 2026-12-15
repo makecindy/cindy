@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { createLogger } from '@/lib/logger';
+import { crashDiagnosticInput, reportRendererDiagnostic } from '@/lib/structuredDiagnostics';
 import { cn } from '@/lib/utils';
 
 const log = createLogger('section-error-boundary');
@@ -78,6 +79,12 @@ export class SectionErrorBoundary extends Component<
       stack,
       componentStack: info.componentStack ?? undefined,
     });
+    reportRendererDiagnostic(
+      crashDiagnosticInput('REACT_SECTION_CRASH', { message, stack }, {
+        component: this.props.source,
+        fatal: false,
+      }),
+    );
   }
 
   componentDidUpdate(prevProps: SectionErrorBoundaryProps): void {

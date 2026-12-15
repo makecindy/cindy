@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { constants, type BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
+import { formatDirectoryIdentity } from './resourceSafety';
 
 const OID_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const SHORT_OID_PATTERN = /^[a-f0-9]{7,64}$/;
@@ -57,6 +59,8 @@ export class WorktreeGitStateLockedError extends Error {
     this.name = 'WorktreeGitStateLockedError';
   }
 }
+
+export class WorktreeHeadHistoryError extends Error {}
 
 export interface UnmergedIndexEntry {
   mode: string;
@@ -131,6 +135,7 @@ export async function readUnmergedIndexEntries(
   const { stdout } = await gitExec(['ls-files', '--unmerged', '-z'], worktreePath, {
     extraEnv,
     maxBuffer: GIT_LISTING_MAX_BUFFER,
+    disableFsMonitor: true,
   });
   if (stdout.length === 0) return [];
   const entries: UnmergedIndexEntry[] = [];
@@ -555,6 +560,166 @@ async function commitTreeWithBoundedParents(
 export interface CapturedConflictState {
   conflictTree: string;
   conflictCommit: string;
+}
+
+export const WORKTREE_HEAD_HISTORY_PATHS = ['logs/HEAD', 'ORIG_HEAD', 'FETCH_HEAD'] as const;
+const MAX_HEAD_HISTORY_BYTES = 2 * 1024 * 1024;
+const MAX_HEAD_HISTORY_COMMITS = 4096;
+
+type HeadHistoryPath = (typeof WORKTREE_HEAD_HISTORY_PATHS)[number];
+export type WorktreeHeadHistory = ReadonlyMap<HeadHistoryPath, Buffer>;
+
+function sameHistoryFile(before: BigIntStats, after: BigIntStats): boolean {
+  return after.isFile() && formatDirectoryIdentity(before) === formatDirectoryIdentity(after)
+    && before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
+}
+
+async function readHeadHistoryFile(gitDir: string, name: HeadHistoryPath): Promise<Buffer | null> {
+  const file = path.join(gitDir, name);
+  let before: BigIntStats;
+  try {
+    if (name === 'logs/HEAD' && !(await fs.lstat(path.join(gitDir, 'logs'), { bigint: true })).isDirectory()) {
+      throw new WorktreeGitStateLockedError('unsafe worktree reflog directory');
+    }
+    before = await fs.lstat(file, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!before.isFile() || before.size > BigInt(MAX_HEAD_HISTORY_BYTES)) {
+    throw new WorktreeHeadHistoryError('unsupported worktree history file');
+  }
+  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    if (!sameHistoryFile(before, await handle.stat({ bigint: true }))) throw new WorktreeGitStateLockedError();
+    const bytes = Buffer.alloc(Number(before.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) throw new WorktreeGitStateLockedError();
+      offset += bytesRead;
+    }
+    if (!sameHistoryFile(before, await handle.stat({ bigint: true }))
+      || !sameHistoryFile(before, await fs.lstat(file, { bigint: true }))) throw new WorktreeGitStateLockedError();
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function readWorktreeHeadHistory(gitDir: string): Promise<WorktreeHeadHistory> {
+  const history = new Map<HeadHistoryPath, Buffer>();
+  for (const name of WORKTREE_HEAD_HISTORY_PATHS) {
+    const bytes = await readHeadHistoryFile(gitDir, name);
+    if (bytes !== null) history.set(name, bytes);
+  }
+  return history;
+}
+
+export async function worktreeHeadHistoryMatches(
+  gitDir: string, expected: WorktreeHeadHistory, allowMissing = false,
+): Promise<boolean> {
+  try {
+    const live = await readWorktreeHeadHistory(gitDir);
+    return (allowMissing || live.size === expected.size)
+      && [...live].every(([name, bytes]) => {
+        const recorded = expected.get(name);
+        return recorded !== undefined && bytes.equals(recorded);
+      });
+  } catch {
+    return false;
+  }
+}
+
+export async function captureWorktreeHeadHistory(
+  worktreePath: string, tempDir: string, head: string, identity: Record<string, string>, history: WorktreeHeadHistory,
+): Promise<CapturedConflictState> {
+  const commits = new Set<string>();
+  const remember = (oid: string) => {
+    if (oid.length !== head.length || !isValidGitOid(oid)) throw new WorktreeHeadHistoryError('invalid worktree history object ID');
+    if (!/^0+$/.test(oid)) commits.add(oid);
+    if (commits.size > MAX_HEAD_HISTORY_COMMITS) throw new WorktreeHeadHistoryError('worktree history exceeds snapshot limit');
+  };
+  const originalHead = history.get('ORIG_HEAD');
+  if (originalHead) remember(originalHead.toString('ascii').trim());
+  const reflog = history.get('logs/HEAD');
+  if (reflog?.length) {
+    const lines = reflog.toString('latin1').split('\n');
+    if (lines.pop() !== '') throw new WorktreeHeadHistoryError('incomplete worktree reflog');
+    for (const line of lines) {
+      const [oldHead, newHead = ''] = line.split(' ', 2);
+      remember(oldHead);
+      remember(newHead);
+    }
+  }
+  const fetchedHead = history.get('FETCH_HEAD');
+  if (fetchedHead?.length) {
+    const lines = fetchedHead.toString('latin1').split('\n');
+    if (lines.pop() !== '') throw new WorktreeHeadHistoryError('incomplete worktree FETCH_HEAD');
+    for (const line of lines) {
+      const [oid, marker, source] = line.split('\t', 3);
+      if (!source || (marker !== '' && marker !== 'not-for-merge') || /^0+$/.test(oid)) {
+        throw new WorktreeHeadHistoryError('invalid worktree FETCH_HEAD entry');
+      }
+      remember(oid);
+    }
+  }
+  const { pinnedCommits } = await resolvePinnedObjects(worktreePath, [...commits], commits, null).catch((error: unknown) => {
+    if (error instanceof WorktreeUnmergedIndexError) throw new WorktreeHeadHistoryError('worktree history references a missing or unsupported commit object');
+    throw error;
+  });
+  const encoded = new Map([...history].map(([name, bytes]) => [name, Buffer.from(bytes.toString('base64'), 'ascii')]));
+  const historyTree = await buildGitDirStateTree(worktreePath, tempDir, encoded);
+  const { stdout } = await gitExec(['mktree'], worktreePath, { input: '040000 tree ' + historyTree + '\thead-history\n' });
+  const conflictTree = stdout.trim();
+  const conflictCommit = await commitTreeWithBoundedParents(
+    worktreePath, conflictTree, [head, ...pinnedCommits.filter((oid) => oid !== head)], 'Worktree HEAD history recovery', identity,
+  );
+  return { conflictTree, conflictCommit };
+}
+
+export async function restoreWorktreeHeadHistory(
+  worktreePath: string, historyTree: string, guardHeld: () => boolean,
+): Promise<boolean> {
+  const { stdout } = await gitExec(['ls-tree', '-z', historyTree], worktreePath);
+  const [header, treePath, ...rest] = stdout.split(/\t|\0/);
+  const [mode, type, tree] = header.split(' ');
+  if (mode !== '040000' || type !== 'tree' || !isValidGitOid(tree) || treePath !== 'head-history'
+    || rest.length !== 1 || rest[0] !== '') return false;
+  const gitDir = await resolveWorktreeGitDir(worktreePath);
+  const expected = new Map<HeadHistoryPath, Buffer>();
+  for (const item of await listSubtreeBlobs(worktreePath, tree)) {
+    const name = WORKTREE_HEAD_HISTORY_PATHS.find((candidate) => candidate === item.path);
+    if (!name || item.mode !== '100644' || item.type !== 'blob') return false;
+    const { stdout: base64 } = await gitExec(['cat-file', 'blob', item.sha], worktreePath, { maxBuffer: MAX_HEAD_HISTORY_BYTES * 2 });
+    const bytes = Buffer.from(base64, 'base64');
+    if (bytes.length > MAX_HEAD_HISTORY_BYTES || bytes.toString('base64') !== base64) return false;
+    expected.set(name, bytes);
+  }
+  if (!(await worktreeHeadHistoryMatches(gitDir, expected, true))) return false;
+  for (const [name, bytes] of expected) {
+    const current = await readHeadHistoryFile(gitDir, name);
+    if (current !== null) {
+      if (!current.equals(bytes)) return false;
+      continue;
+    }
+    if (!guardHeld()) return false;
+    const segments = name.split('/');
+    const dir = await ensureSafeSubdir(gitDir, segments.slice(0, -1));
+    const target = path.join(dir, segments[segments.length - 1]);
+    const temp = path.join(dir, '.cindy-history-' + randomUUID());
+    await fs.writeFile(temp, bytes, { flag: 'wx', mode: 0o600 });
+    try {
+      if (!guardHeld()) return false;
+      await fs.link(temp, target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      return false;
+    } finally {
+      await fs.unlink(temp);
+    }
+  }
+  return worktreeHeadHistoryMatches(gitDir, expected);
 }
 
 export async function captureWorktreeConflictState(

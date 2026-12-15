@@ -8,6 +8,9 @@ import {
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion.js';
 
 import { createLogger } from './logger';
+import { createLegacyMigrationConfirmation } from './legacyMigrationConfirmation.js';
+import { onAppSessionInvalidated } from './appSessionState.js';
+import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from './security/trustedAppRenderer.js';
 
 const fsp = originalFs.promises;
 
@@ -341,7 +344,25 @@ const log = createLogger('legacyUserDataMigration');
 
 let currentPhase: LegacyMigrationPhase | null = null;
 let currentStage: LegacyMigrationStage | null = null;
-let pendingConfirmResolver: (() => void) | null = null;
+const confirmation = createLegacyMigrationConfirmation<Electron.WebFrameMain>();
+let confirmed: Promise<void> | null = null;
+const observed = new WeakSet<Electron.WebFrameMain>();
+
+function present(win: Electron.BrowserWindow) {
+  const frame = win.webContents.mainFrame;
+  confirmation.present(frame);
+  if (observed.has(frame)) return;
+  observed.add(frame);
+  const contents = win.webContents;
+  const forget = () => {
+    confirmation.forget(frame);
+    contents.removeListener('destroyed', forget);
+    contents.removeListener('did-navigate', forget);
+    observed.delete(frame);
+  };
+  contents.once('destroyed', forget);
+  contents.once('did-navigate', forget);
+}
 let inFlight: Promise<LegacyUserDataMigrationResult> | null = null;
 
 let migratedUserId: string | null = null;
@@ -351,11 +372,14 @@ export function didMigrateLegacyDataForUser(userId: string | null): boolean {
 }
 
 function broadcastPhase(phase: LegacyMigrationPhase, stage?: LegacyMigrationStage): void {
+  if (phase === 'confirm') confirmed = confirmation.begin();
+  if (phase === 'done' || phase === 'failed') confirmation.terminal();
   currentPhase = phase;
   currentStage = phase === 'running' ? (stage ?? currentStage) : null;
   const payload = currentStage ? { phase, stage: currentStage } : { phase };
   for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
+    if (isTrustedAppRendererWindow(win)) {
+      present(win);
       win.webContents.send('legacy-migration:state', payload);
     }
   }
@@ -427,26 +451,28 @@ const realFsDeps: LegacyMigrationFsDeps = {
 const electronUiDeps: LegacyMigrationUiDeps = {
   publish: (phase) => broadcastPhase(phase),
   publishStage: (stage) => broadcastPhase('running', stage),
-  waitForConfirm: () =>
-    new Promise<void>((resolve) => {
-      pendingConfirmResolver = resolve;
-    }),
+  waitForConfirm: () => confirmed ?? Promise.reject(new Error('Migration confirmation unavailable')),
 };
 
 export function registerLegacyMigrationIpc(): void {
-  ipcMain.handle('legacy-migration:confirm', () => {
-    const resolver = pendingConfirmResolver;
-    pendingConfirmResolver = null;
-    if (resolver != null) {
-      resolver();
-      return;
-    }
-    if (currentPhase === 'failed' || currentPhase === 'done') {
+  onAppSessionInvalidated(() => {
+    confirmation.retire();
+    currentPhase = null;
+    currentStage = null;
+  });
+  ipcMain.handle('legacy-migration:confirm', event => {
+    assertTrustedAppRendererEvent(event);
+    if (event.senderFrame && confirmation.confirm(event.senderFrame) === 'dismissed') {
       currentPhase = null;
       currentStage = null;
     }
   });
-  ipcMain.handle('legacy-migration:get-state', () => ({ phase: currentPhase, stage: currentStage }));
+  ipcMain.handle('legacy-migration:get-state', event => {
+    assertTrustedAppRendererEvent(event);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && currentPhase) present(win);
+    return { phase: currentPhase, stage: currentStage };
+  });
 }
 
 export function shouldSkipLegacyMigrationForDevSandbox(input: {

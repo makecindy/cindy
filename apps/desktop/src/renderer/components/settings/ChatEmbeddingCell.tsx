@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Database } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
+import { extractIpcError } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
 import { SettingsRow } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
@@ -64,7 +65,8 @@ export function ChatEmbeddingCell() {
     } catch (err) {
       log.warn('chatEmbeddingReset failed', err);
       if (rollbackMutation(token)) {
-        toast.error(t('settings.defaults.restoreFailed'));
+        const unclaimed = extractIpcError(err)?.code === 'CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED';
+        toast.error(t(unclaimed ? 'ipcError.CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED' : 'settings.defaults.restoreFailed'));
         void refreshChatEmbeddingFromMain();
       }
     } finally {

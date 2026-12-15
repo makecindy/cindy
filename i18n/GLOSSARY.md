@@ -29,8 +29,9 @@
 | **Agent** | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | zh-CN: 智能体；zh-CN: 代理（仅当英文含 Agent）；zh-TW: 智能體；zh-TW: 代理（仅当英文含 Agent）；zh-Hant-x-lzh: 智能體；zh-Hant-x-lzh: 代理（仅当英文含 Agent）；zh-Hans-x-lzh: 智能体；zh-Hans-x-lzh: 代理（仅当英文含 Agent） |
 | **Agent-Net** | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | — |
 | **Agent Notch** | 任务胶囊 | 任務膠囊 | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | 任務膠囊 | 任务胶囊 | `Agent Notch`（保留英文） | — |
-| **Agent session** | Agent 会话 | Agent 會話 | Agent セッション | Agent 세션 | session Agent | Sesión de Agent | Agent-Sitzung | Sessão do Agent | Sessão do Agent | Agent 會話 | Agent 会话 | Sesi Agent | zh-CN: 任务（仅当英文含 agent session）；zh-TW: 任務（仅当英文含 agent session） |
+| **Agent session** | Agent 会话 | Agent 會話 | Agent セッション | Agent 세션 | session Agent | Sesión de Agent | Agent-Sitzung | Sessão do Agent | Sessão do Agent | Agent 會話 | Agent 会话 | Sesi Agent | zh-CN: 任务（仅当英文含 agent session）；zh-TW: 任務（仅当英文含 agent session）；zh-Hant-x-lzh: 差事（仅当英文含 agent session）；zh-Hans-x-lzh: 差事（仅当英文含 agent session）；ja: タスク（仅当英文含 agent session）；ko: 작업（仅当英文含 agent session）；es: Tarea（仅当英文含 agent session）；es: tarea（仅当英文含 agent session）；fr: Tâche（仅当英文含 agent session）；fr: tâche（仅当英文含 agent session）；de: Aufgabe（仅当英文含 agent session）；pt-PT: Tarefa（仅当英文含 agent session）；pt-PT: tarefa（仅当英文含 agent session）；pt-BR: Tarefa（仅当英文含 agent session）；pt-BR: tarefa（仅当英文含 agent session）；id: Tugas（仅当英文含 agent session）；id: tugas（仅当英文含 agent session） |
 | **Anthropic Messages** | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | — |
+| **Archive** | 归档 | 歸檔 | アーカイブ | 보관 | Archiver | Archivar | Archivieren | Arquivar | Arquivar | 封存 | 封存 | Arsipkan | zh-TW: 封存 |
 | **Author** | 作者 | 作者 | 作成者 | 작성자 | auteur | Autor | Autor | Autor | Autor | 作者 | 作者 | Penulis | zh-CN: 提交者（仅当英文含 Author）；zh-CN: 提出者（仅当英文含 Author）；zh-TW: 提交者（仅当英文含 Author）；zh-TW: 提出者（仅当英文含 Author） |
 | **Auto-added** | 自动添加 | 自動新增 | 自動追加 | 자동 추가 | Ajouté automatiquement | Añadido automáticamente | Automatisch hinzugefügt | Adicionado automaticamente | Adicionado automaticamente | 自動新增 | 自动添加 | Ditambahkan otomatis | — |
 | **Auto-connect** | 自动连接 | 自動連線 | 自動接続 | 자동 연결 | Connexion automatique | Conexión automática | Automatisch verbinden | Ligação automática | Conexão automática | 自動連線 | 自动连接 | Sambungkan otomatis | — |
@@ -48,7 +49,7 @@
 | **Device Link** | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | — |
 | **Directory** | 目录 | 目錄 | ディレクトリ | 디렉터리 | répertoire | Directorio | Verzeichnis | Diretório | Diretório | 目錄 | 目录 | Direktori | — |
 | **Dismiss** | 关闭 | 關閉 | 閉じる | 닫기 | Fermer | Cerrar | Schließen | Fechar | Fechar | 闔 | 阖 | Tutup | zh-CN: 忽略（仅当英文含 Dismiss）；zh-CN: 知道了（仅当英文含 Dismiss）；zh-TW: 忽略（仅当英文含 Dismiss）；zh-TW: 知道了（仅当英文含 Dismiss） |
-| **Effort** | 推理强度 | 推理強度 | 推論強度 | 추론 강도 | effort de raisonnement | Intensidad de razonamiento | Denkintensität | Esforço de raciocínio | Esforço de raciocínio | 思之深淺 | 思之深浅 | Tingkat penalaran | zh-CN: 思考强度；zh-CN: 思考深度；zh-CN: 推理深度；zh-CN: 努力程度；zh-CN: 推理力度；zh-TW: 思考強度；zh-TW: 思考深度；zh-TW: 推理深度；zh-TW: 努力程度；zh-TW: 推理力度；ja: 推論レベル；ja: 推論の強度 |
+| **Effort** | 推理强度 | 推理強度 | 推論強度 | 추론 강도 | effort de raisonnement | Intensidad de razonamiento | Denkintensität | Esforço de raciocínio | Esforço de raciocínio | 思之深淺 | 思之深浅 | Tingkat penalaran | zh-CN: 思考强度；zh-CN: 思考深度；zh-CN: 推理深度；zh-CN: 努力程度；zh-CN: 推理力度；zh-CN: effort（仅当英文含 effort）；zh-CN: Effort（仅当英文含 Effort）；zh-TW: 思考強度；zh-TW: 思考深度；zh-TW: 推理深度；zh-TW: 努力程度；zh-TW: 推理力度；ja: 推論レベル；ja: 推論の強度 |
 | **Organization app** | 组织自建应用 | 組織自建應用程式 | 組織のカスタムアプリ | 조직 자체 앱 | Application de l’organisation | Aplicación de la organización | Organisations-App | Aplicação da organização | Aplicativo da organização | 組織自建應用 | 组织自建应用 | Aplikasi organisasi | — |
 | **Store app** | 商店应用 | 商店應用程式 | ストアアプリ | 스토어 앱 | Application de la boutique | Aplicación de la tienda | Store-App | Aplicação da loja | Aplicativo da loja | 商店應用 | 商店应用 | Aplikasi toko | — |
 | **MR** | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | — |
@@ -65,7 +66,7 @@
 | **OpenClaw** | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | — |
 | **Plugin** | 插件 | 插件 | プラグイン | 플러그인 | plugin | Complemento | `Plugin`（保留英文） | plugin | plugin | 法器 | 法器 | `Plugin`（保留英文） | zh-CN: Plugin；zh-CN: plugin；zh-TW: Plugin；zh-TW: plugin；zh-TW: 外掛；zh-Hant-x-lzh: 外掛；zh-Hans-x-lzh: 插件 |
 | **Plugin view** | 插件交互视图 | 插件互動視圖 | プラグインビュー | 플러그인 보기 | Vue de plugin | Vista de complemento | Plugin-Ansicht | Vista de plugin | Visualização de plugin | 法器互動視圖 | 法器交互视图 | Tampilan plugin | — |
-| **Privacy Policy** | 隐私政策 | 隱私政策 | プライバシーポリシー | 개인정보 처리방침 | Politique de confidentialité | Política de privacidad | Datenschutzerklärung | Política de Privacidade | Política de Privacidade | 隱私政策 | 隐私政策 | Kebijakan Privasi | zh-TW: 隱私協議（仅当英文含 Privacy Policy） |
+| **Privacy Policy** | 隐私政策 | 隱私政策 | プライバシーポリシー | 개인정보 처리방침 | Politique de confidentialité | Política de privacidad | Datenschutzerklärung | Política de Privacidade | Política de Privacidade | 隱私政策 | 隐私政策 | Kebijakan Privasi | zh-TW: 隱私協議（仅当英文含 Privacy Policy）；zh-CN: 隐私协议（仅当英文含 Privacy Policy） |
 | **Project** | 项目 | 專案 | プロジェクト | 프로젝트 | projet | Proyecto | Projekt | Projeto | Projeto | 案 | 案 | Proyek | zh-CN: Project；zh-TW: Project |
 | **Provider** | 供应商 | 供應商 | プロバイダー | 제공자 | fournisseur | Proveedor | Anbieter | Fornecedor | Provedor | 供方 | 供方 | Penyedia | zh-CN: 提供方；zh-CN: 提供商；zh-TW: 提供方；zh-TW: 提供商；ja: 提供元（仅当英文含 Provider）；ja: 事業者（仅当英文含 Provider）；ko: 공급자；ko: 제공업체 |
 | **Provider transaction ID** | 渠道交易号 | 渠道交易號 | 決済取引ID | 결제 거래 ID | Identifiant de transaction du prestataire | ID de transacción del proveedor | Transaktions-ID des Zahlungsanbieters | ID de transação do prestador | ID da transação do provedor | 渠道交易號 | 渠道交易号 | ID transaksi penyedia | — |
@@ -76,19 +77,20 @@
 | **Dev** | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | zh-CN: 开发版（仅当英文含 Dev）；ja: 開発版（仅当英文含 Dev）；ko: 개발판（仅当英文含 Dev） |
 | **Request Refund** | 申请退款 | 申請退款 | 返金を申請 | 환불 신청 | Demander un remboursement | Solicitar reembolso | Rückerstattung anfordern | Pedir reembolso | Solicitar reembolso | 請退款 | 请退款 | Ajukan pengembalian dana | — |
 | **Running** | 运行中 | 執行中 | 実行中 | 실행 중 | en cours d'exécution | En ejecución | Wird ausgeführt | Em execução | Em execução | 方行 | 方行 | Berjalan | zh-CN: 执行中（仅当英文含 Running）；zh-CN: 进行中（仅当英文含 Running）；zh-TW: 進行中（仅当英文含 Running） |
-| **Session** | 任务 | 任務 | セッション | 세션 | session | Sesión | Sitzung | Sessão | Sessão | 差事 | 差事 | Sesi | zh-CN: 会话；zh-TW: 會話；zh-Hant-x-lzh: 會話；zh-Hans-x-lzh: 会话 |
-| **Skill** | 技能 | 技能 | スキル | 스킬 | skill | Habilidad | `Skill`（保留英文） | `Skill`（保留英文） | `Skill`（保留英文） | 技藝 | 技艺 | `Skill`（保留英文） | ja: 技能；ko: 기술 |
+| **Session** | 任务 | 任務 | タスク | 작업 | tâche | Tarea | Aufgabe | Tarefa | Tarefa | 差事 | 差事 | Tugas | en: task；en: Task；zh-CN: 会话；zh-TW: 會話；zh-Hant-x-lzh: 會話；zh-Hans-x-lzh: 会话；ja: セッション；ko: 세션；de: Sitzung；de: Sitzungen；fr: session（仅当英文含 session）；fr: Session（仅当英文含 session）；es: Sesión（仅当英文含 session）；es: sesión（仅当英文含 session）；es: Sesiones（仅当英文含 session）；es: sesiones（仅当英文含 session）；pt-PT: Sessão（仅当英文含 session）；pt-PT: sessão（仅当英文含 session）；pt-PT: Sessões（仅当英文含 session）；pt-PT: sessões（仅当英文含 session）；pt-BR: Sessão（仅当英文含 session）；pt-BR: sessão（仅当英文含 session）；pt-BR: Sessões（仅当英文含 session）；pt-BR: sessões（仅当英文含 session）；id: Sesi（仅当英文含 session）；id: sesi（仅当英文含 session）；id: sesinya（仅当英文含 session）；id: sesimu（仅当英文含 session）；id: Sesimu（仅当英文含 session） |
+| **Sign-in** | 登录 | 登入 | ログイン | 로그인 | Connexion | Inicio de sesión | Anmeldung | Início de sessão | Login | 登入 | 登录 | Masuk | en: Log in；en: log in；en: Log out；en: log out；zh-CN: 登出 |
+| **Skill** | 技能 | 技能 | スキル | 스킬 | skill | Habilidad | `Skill`（保留英文） | `Skill`（保留英文） | `Skill`（保留英文） | 技藝 | 技艺 | `Skill`（保留英文） | ja: 技能；ko: 기술；fr: compétence（仅当英文含 skill）；fr: compétences（仅当英文含 skill）；pt-BR: habilidade（仅当英文含 skill）；pt-BR: habilidades（仅当英文含 skill）；pt-PT: habilidade（仅当英文含 skill）；pt-PT: habilidades（仅当英文含 skill） |
 | **SkillHub** | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | ja: スキルハブ；ko: 스킬 허브 |
 | **Smart model** | 智能模型 | 智慧模型 | スマートモデル | 스마트 모델 | Modèle intelligent | Modelo inteligente | Smartes Modell | Modelo inteligente | Modelo inteligente | 智慧模型 | 智能模型 | Model cerdas | zh-CN: 自定义路由；zh-TW: 自訂路由 |
 | **Smart provider** | 智能供应商 | 智慧供應商 | スマートプロバイダー | 스마트 제공자 | Fournisseur intelligent | Proveedor inteligente | Smarter Anbieter | Fornecedor inteligente | Provedor inteligente | 智慧供方 | 智能供方 | Penyedia cerdas | zh-CN: 合并的供应商；zh-TW: 合併的供應商 |
 | **Subagent** | `Subagent`（保留英文） | `Subagent`（保留英文） | サブエージェント | 하위 에이전트 | sous-Agent | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | zh-CN: 代理（仅当英文含 Subagent）；zh-TW: 代理（仅当英文含 Subagent）；zh-Hant-x-lzh: 代理（仅当英文含 Subagent）；zh-Hans-x-lzh: 代理（仅当英文含 Subagent） |
 | **Task** | 任务 | 任務 | タスク | 작업 | tâche | Tarea | Aufgabe | Tarefa | Tarefa | 差事 | 差事 | Tugas | — |
-| **Buddy** | 伙伴 | 夥伴 | 仲間 | 동반자 | Ami | Amigo | Freund | Amigo | Amigo | 同伴 | 同伴 | Rekan | en: teammate；en: teammates；en: Teammate；en: Teammates；ja: チームメイト；ja: パートナー；ko: 동료；ko: 파트너；es: compañero；es: compañera；es: compañeros；es: compañeras；es: Compañero；es: Compañera；es: Compañeros；es: Compañeras；es: amigo de equipo；es: amigos de equipo；es: Amigo de equipo；es: Amigos de equipo；fr: coéquipier；fr: coéquipière；fr: coéquipiers；fr: coéquipières；fr: Coéquipier；fr: Coéquipière；fr: Coéquipiers；fr: Coéquipières；de: Teammitglied；de: Teammitglieds；de: Teammitglieder；de: Teammitgliedern；pt-PT: colega；pt-PT: colegas；pt-PT: Colega；pt-PT: Colegas；pt-BR: colega；pt-BR: colegas；pt-BR: Colega；pt-BR: Colegas；zh-Hant-x-lzh: 同僚；zh-Hans-x-lzh: 同僚 |
+| **Buddy** | 伙伴 | 夥伴 | 仲間 | 동반자 | Ami | Amigo | Freund | Amigo | Amigo | 同伴 | 同伴 | Rekan | en: teammate；en: teammates；en: Teammate；en: Teammates；en: companion；en: companions；en: Companion；en: Companions；ja: チームメイト；ja: パートナー；ja: バディ；ja: コンパニオン；ko: 동료；ko: 파트너；ko: 버디；ko: 컴패니언；ko: 팀원；es: compañero；es: compañera；es: compañeros；es: compañeras；es: Compañero；es: Compañera；es: Compañeros；es: Compañeras；es: amigo de equipo；es: amigos de equipo；es: Amigo de equipo；es: Amigos de equipo；es: Buddy；es: buddy；es: Buddies；es: buddies；fr: coéquipier；fr: coéquipière；fr: coéquipiers；fr: coéquipières；fr: Coéquipier；fr: Coéquipière；fr: Coéquipiers；fr: Coéquipières；fr: compagnon；fr: compagnons；fr: Compagnon；fr: Compagnons；fr: Buddy；fr: buddy；fr: Buddies；fr: buddies；de: Teammitglied；de: Teammitglieds；de: Teammitglieder；de: Teammitgliedern；de: Buddy；de: buddy；de: Buddies；de: buddies；de: Buddys；de: buddys；pt-PT: colega；pt-PT: colegas；pt-PT: Colega；pt-PT: Colegas；pt-PT: parceiro；pt-PT: parceiros；pt-PT: Parceiro；pt-PT: Parceiros；pt-PT: companheiro；pt-PT: companheiros；pt-PT: Companheiro；pt-PT: Companheiros；pt-PT: Buddy；pt-PT: buddy；pt-PT: Buddies；pt-PT: buddies；pt-BR: colega；pt-BR: colegas；pt-BR: Colega；pt-BR: Colegas；pt-BR: parceiro；pt-BR: parceiros；pt-BR: Parceiro；pt-BR: Parceiros；pt-BR: companheiro；pt-BR: companheiros；pt-BR: Companheiro；pt-BR: Companheiros；pt-BR: Buddy；pt-BR: buddy；pt-BR: Buddies；pt-BR: buddies；zh-Hant-x-lzh: 同僚；zh-Hant-x-lzh: 夥伴；zh-Hant-x-lzh: 伙伴；zh-Hans-x-lzh: 同僚；zh-Hans-x-lzh: 伙伴；zh-Hans-x-lzh: 夥伴；id: Buddy；id: buddy；id: Buddies；id: buddies |
 | **Token Plan** | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | — |
 | **Turn** | 轮 | 輪 | ターン | 턴 | tour | Turno | Runde | Turno | Turno | 輪 | 轮 | Giliran | — |
 | **Ultrafast** | 超快 | 超快 | 超高速 | 초고속 | Ultra-rapide | Ultra rápido | Ultraschnell | Ultra rápido | Ultra rápido | 超快 | 超快 | Sangat cepat | — |
 | **Usage** | 用量 | 用量 | 使用量 | 사용량 | consommation | Uso | Nutzung | Utilização | Uso | 耗用 | 耗用 | Penggunaan | zh-CN: 使用情况；zh-CN: 使用表现；zh-TW: 使用情況；zh-TW: 使用表現；ja: 使用状況；ja: 利用状況；ko: 사용 현황 |
-| **User** | 用户 | 使用者 | ユーザー | 사용자 | utilisateur | usuario | Benutzer | utilizador | usuário | 使用者 | 用户 | pengguna | zh-CN: 主人；zh-CN: 主仆；zh-CN: 仆人；zh-TW: 主人；zh-TW: 主僕；zh-TW: 僕人；zh-Hans-x-lzh: 主人；zh-Hans-x-lzh: 主仆；zh-Hans-x-lzh: 仆人；zh-Hant-x-lzh: 主人；zh-Hant-x-lzh: 主僕；zh-Hant-x-lzh: 僕人；ja: ご主人；ja: 主様；ko: 주인 |
+| **User** | 用户 | 使用者 | ユーザー | 사용자 | utilisateur | usuario | Benutzer | utilizador | usuário | 使用者 | 用户 | pengguna | zh-CN: 主人；zh-CN: 主仆；zh-CN: 仆人；zh-TW: 主人；zh-TW: 主僕；zh-TW: 僕人；zh-Hans-x-lzh: 主人；zh-Hans-x-lzh: 主仆；zh-Hans-x-lzh: 仆人；zh-Hant-x-lzh: 主人；zh-Hant-x-lzh: 主僕；zh-Hant-x-lzh: 僕人；ja: ご主人；ja: 主様；ko: 주인；de: Nutzer；de: Nutzers；de: Nutzern |
 | **Worker** | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | — |
 | **Working directory** | 工作目录 | 工作目錄 | 作業ディレクトリ | 작업 디렉터리 | répertoire de travail | Directorio de trabajo | Arbeitsverzeichnis | Diretório de trabalho | Diretório de trabalho | 工作目錄 | 工作目录 | Direktori kerja | zh-CN: 任务空间；zh-CN: 工作空间；zh-TW: 任務空間；zh-TW: 工作空間 |
 | **Worktree** | worktree | worktree | worktree | worktree | worktree | worktree | `Worktree`（保留英文） | `Worktree`（保留英文） | `Worktree`（保留英文） | worktree | worktree | worktree | zh-CN: 工作树（仅当英文含 Worktree）；zh-CN: 工作区（仅当英文含 Worktree）；zh-TW: 工作樹（仅当英文含 Worktree）；zh-TW: 工作區（仅当英文含 Worktree）；zh-Hant-x-lzh: 工作樹（仅当英文含 Worktree）；zh-Hans-x-lzh: 工作树（仅当英文含 Worktree） |
@@ -140,6 +142,60 @@
 | **Agent session** | id | Sesi Agent | 默认 |
 | Agent session | id | sesi agent | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
 | Agent session | id | sesi Agent | 句中位置：sentence case 只大写首词，Agent 作为专名保持大写。 |
+| **Archive** | es | Archivar | 默认 |
+| Archive | es | archivar | 动词小写。 |
+| Archive | es | archivada | 已归档（阴性）。 |
+| Archive | es | archivadas | 已归档复数。 |
+| Archive | es | archivado | 已归档（阳性）。 |
+| Archive | es | Archivada | 已归档句首。 |
+| Archive | es | Archivadas | 已归档复数句首。 |
+| Archive | es | Archivado | 已归档句首。 |
+| **Archive** | fr | Archiver | 默认 |
+| Archive | fr | archiver | 动词小写。 |
+| Archive | fr | archivée | 已归档（阴性）。 |
+| Archive | fr | archivées | 已归档复数。 |
+| Archive | fr | archivé | 已归档（阳性）。 |
+| Archive | fr | Archivée | 已归档句首。 |
+| Archive | fr | Archivées | 已归档复数句首。 |
+| Archive | fr | Archivé | 已归档句首。 |
+| Archive | fr | archive | 名词/变位小写。 |
+| **Archive** | de | Archivieren | 默认 |
+| Archive | de | archivieren | 动词小写。 |
+| Archive | de | archiviert | 过去分词。 |
+| Archive | de | Archiviert | 已归档句首。 |
+| Archive | de | archivierte | 定语形容词。 |
+| Archive | de | Archivierte | 定语形容词句首。 |
+| Archive | de | Archiv | 名词。 |
+| **Archive** | pt-PT | Arquivar | 默认 |
+| Archive | pt-PT | arquivar | 动词小写。 |
+| Archive | pt-PT | arquivada | 已归档（阴性）。 |
+| Archive | pt-PT | arquivadas | 已归档复数。 |
+| Archive | pt-PT | arquivado | 已归档（阳性）。 |
+| Archive | pt-PT | Arquivada | 已归档句首。 |
+| Archive | pt-PT | Arquivadas | 已归档复数句首。 |
+| Archive | pt-PT | Arquivado | 已归档句首。 |
+| **Archive** | pt-BR | Arquivar | 默认 |
+| Archive | pt-BR | arquivar | 动词小写。 |
+| Archive | pt-BR | arquivada | 已归档（阴性）。 |
+| Archive | pt-BR | arquivadas | 已归档复数。 |
+| Archive | pt-BR | arquivado | 已归档（阳性）。 |
+| Archive | pt-BR | Arquivada | 已归档句首。 |
+| Archive | pt-BR | Arquivadas | 已归档复数句首。 |
+| Archive | pt-BR | Arquivado | 已归档句首。 |
+| **Archive** | id | Arsipkan | 默认 |
+| Archive | id | arsipkan | 句中小写。 |
+| Archive | id | diarsipkan | 被动式（已归档）。 |
+| Archive | id | Diarsipkan | 已归档句首。 |
+| Archive | id | arsip | 名词小写。 |
+| Archive | id | Arsip | 名词句首。 |
+| **Archive** | ko | 보관 | 默认 |
+| Archive | ko | 보관 | 动词词干/已归档（보관됨/보관함）。 |
+| **Archive** | ja | アーカイブ | 默认 |
+| Archive | ja | アーカイブ | 片假名词干。 |
+| **Archive** | zh-Hant-x-lzh | 封存 | 默认 |
+| Archive | zh-Hant-x-lzh | 歸檔 | 部分条目沿用归档译法。 |
+| **Archive** | zh-Hans-x-lzh | 封存 | 默认 |
+| Archive | zh-Hans-x-lzh | 归档 | 部分条目沿用归档译法。 |
 | **Author** | es | Autor | 默认 |
 | Author | es | autor | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Author** | pt-PT | Autor | 默认 |
@@ -283,14 +339,44 @@
 | Session | zh-CN | 对话 | 指任务内人与 AI 交流的过程或其内容（对话区、对话正文、对话记录、继续对话） |
 | **Session** | zh-TW | 任務 | 默认 |
 | Session | zh-TW | 對話 | 指任務內人與 AI 交流的過程或其內容（對話區、對話正文、對話記錄、繼續對話） |
-| **Session** | es | Sesión | 默认 |
-| Session | es | sesión | 句中使用小写首字母；标题仍可使用大写首字母。 |
-| **Session** | pt-PT | Sessão | 默认 |
-| Session | pt-PT | sessão | 句中使用小写首字母；标题仍可使用大写首字母。 |
-| **Session** | pt-BR | Sessão | 默认 |
-| Session | pt-BR | sessão | 句中使用小写首字母；标题仍可使用大写首字母。 |
-| **Session** | id | Sesi | 默认 |
-| Session | id | sesi | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Session** | es | Tarea | 默认 |
+| Session | es | tarea | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| **Session** | fr | tâche | 默认 |
+| Session | fr | Tâche | 句首或标题使用大写首字母。 |
+| **Session** | pt-PT | Tarefa | 默认 |
+| Session | pt-PT | tarefa | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| **Session** | pt-BR | Tarefa | 默认 |
+| Session | pt-BR | tarefa | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| **Session** | id | Tugas | 默认 |
+| Session | id | tugas | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Sign-in** | en | Sign-in | 默认 |
+| Sign-in | en | Sign in | 动词短语（句首/按钮）。 |
+| Sign-in | en | sign in | 动词短语（句中）。 |
+| Sign-in | en | signed in | 状态形容词。 |
+| Sign-in | en | Sign out | 退出登录动词短语（句首/按钮）。 |
+| Sign-in | en | sign out | 退出登录动词短语（句中）。 |
+| Sign-in | en | signed out | 已退出登录状态。 |
+| **Sign-in** | ja | ログイン | 默认 |
+| Sign-in | ja | サインイン | 部分账号/OAuth 语境下使用。 |
+| **Sign-in** | fr | Connexion | 默认 |
+| Sign-in | fr | connexion | 句中使用小写首字母。 |
+| Sign-in | fr | connecter | 动词形式（se connecter）。 |
+| Sign-in | fr | connecté | 已登录状态（connecté / connectée）。 |
+| **Sign-in** | es | Inicio de sesión | 默认 |
+| Sign-in | es | inicio de sesión | 句中小写名词形式。 |
+| Sign-in | es | iniciar sesión | 动词不定式。 |
+| Sign-in | es | sesión iniciada | 已登录状态。 |
+| **Sign-in** | pt-PT | Início de sessão | 默认 |
+| Sign-in | pt-PT | início de sessão | 句中小写名词形式。 |
+| Sign-in | pt-PT | iniciar sessão | 动词不定式。 |
+| Sign-in | pt-PT | sessão iniciada | 已登录状态。 |
+| **Sign-in** | pt-BR | Login | 默认 |
+| Sign-in | pt-BR | login | 句中小写名词形式。 |
+| Sign-in | pt-BR | Entrar | 动词按钮（句首大写）。 |
+| Sign-in | pt-BR | entrar | 动词句中形式。 |
+| **Sign-in** | id | Masuk | 默认 |
+| Sign-in | id | masuk | 印尼语 sentence case：句中小写。 |
+| Sign-in | id | login | 部分技术/OAuth 语境下使用。 |
 | **Skill** | zh-CN | 技能 | 默认 |
 | Skill | zh-CN | Skill | 技术语境下指代具体的 skill 文件 / 目录结构时，可保留英文 |
 | **Skill** | zh-TW | 技能 | 默认 |
@@ -399,9 +485,10 @@
   - 豁免范围：`desktop:settings.remote.`、`desktop:ipcError.SSH_AGENT_UNAVAILABLE`
 - **Agent-Net** — 端到端加密的 V2 设备链路名称；各语言保留品牌拼写。拓扑只在已协商的实际连接上标注。
 - **Agent Notch** — Cindy 在屏幕顶部显示任务的面板（原名灵动岛 / Agent Island）。苹果在新款 MacBook Pro 上推出灵动岛后改名，避免与 Apple 的灵动岛混同；中文不直译 notch（「刘海」易联想发型），用户于 2026-11-07 选定。设置页搜索保留旧名作别名。
-- **Agent session** — Agent / 引擎的**运行时**会话（SDK Query 的生命周期），不是 session 条目说的那个产品条目。中文必须叫「Agent 会话」而不是「任务」——两者的区别是用户会不会因此做一个多余的动作：记忆、MCP、内置工具、LSP、权限开关这类设置都在「下一个 Agent 会话」生效，而同一条任务里 /clear、rewind、重启都会开新的 Agent 会话，说「新建任务才生效」会让用户白开一条任务、还割裂上下文。forbidden 规则只覆盖英文源字面写了 agent session 的 key（精确、无误报）；英文只写 session 的那批（`The Codex session state` / `Session is inactive` / `in-flight sessions`）**机器判不出来**——英语本身不区分这两个意思，同一句里两个所指并存也是合法的（`The historical agent session ... so a new session can't be started`：前半指运行时、后半指条目，已登记 exempt）。所以这批只能靠人读英文源判断，判据与全部踩坑记录见 docs/product-rules/task-and-conversation-naming.md §6.0.2。session 条目的 exempt 里另有三类同样叫 session 的东西：登录/绑定校验会话、SSH 远程与传输会话、操作系统桌面会话，以及 mobile 的语音连接会话——它们各自稳定、极少改动，故未单独立条目。
+- **Agent session** — Agent / 引擎的**运行时**会话（SDK Query 的生命周期），不是 session 条目说的产品条目。2026-12 全非英语种将产品 Session 统一译为各自的任务词后，本条同步保护全部 12 个非英语种：英文源字面写 agent session 时必须保持 Agent 会话 / Agent セッション / Agent 세션 / Sesión de Agent / session Agent / Agent-Sitzung / Sessão do Agent / Sesi Agent，禁止译成任务词——否则用户会误以为必须新建任务才能生效（同一任务内 /clear、rewind、重启都会开启新的 Agent 会话）。同句前半指运行时、后半指产品条目的文案（如 forkErrors.unsupportedHistory）登记在 exempt。
   - 豁免范围：`desktop:chat.userMessage.forkErrors.unsupportedHistory`
 - **Anthropic Messages** — Anthropic Messages API / wire protocol 的用户可见名称。四语统一保留官方英文名称，避免与普通的“消息”概念混译；先登记为 proposed，待产品术语评审后固化。
+- **Archive** — 任务归档动作（2026-12 裁决）：简中用「归档」，繁中统一用「歸檔」（不再混用「封存」）。
 - **Author** — 中文用「作者」（现状 9:4）。典型的同模块自相矛盾：issueTracker 同一个页面里，assignee.labelAuthor 写「提交者」、list.filterAuthor 写「提出者」、visibility.onlyAuthorCanChange 写「作者」——同一个字段三种叫法。条件禁用避免误伤 Committer / Reporter 等其它英文词的正确译法。
 - **Auto-added** — Auto-* 家族；数据源 settings.voiceInput.refinement.dictionary.filters.automatic。
 - **Auto-connect** — Auto-* 家族；数据源 settings.remote.button.autoConnect。
@@ -422,6 +509,7 @@
 - **Directory** — Directory 用「目录」（现状 96:4），Folder 用「文件夹」（37:20），两个英文词在中文里也分开。**本条刻意不设 forbidden**：英文侧自己就在一句话里混用二者（"not a folder. Choose a project directory."、"re-select the working directory and wait for the folder badge"），而条件禁用是句子级匹配，区分不了句内哪个中文词对应哪个英文词——实测 4 处命中全是假阳性，那 4 条中文其实译得完全正确。要真正管住这对词，得先清理英文侧的 path / folder / directory 混用。此条目保留为文档指引，供人查阅。德语：面向用户的文件夹操作用 Ordner（主流），技术路径与复合词（Arbeits-/Projekt-/Datenverzeichnis）用 Verzeichnis；同一句指同一对象时不要混用（2026-11-20 复核，改 4 条）。
 - **Dismiss** — 中文用「关闭」（现状 6:4）。同一个 chat 模块里，errorBanner 写「关闭错误提示」、interruptedBanner 写「忽略此中断提示」。条件禁用：「忽略」是 Ignore 的正确译法、「知道了」是 Got it 的正确译法，只在英文源为 Dismiss 时才算违规。
 - **Effort** — 模型的推理投入档位（low/medium/high/…）。用「推理强度」有三重依据：①同类工具 i18n 里断层第一（GitHub 代码搜索共现量级 1452，第二名「思考强度」431）；②OpenAI 简中帮助中心即用此词；③跨 provider 中立——Cindy 的 create_worker 用一个 effort 同时映射 Codex reasoning effort 与 Claude thinking 预算，而 Anthropic 官方简中叫「努力程度」、OpenAI 叫「推理强度」，需要不偏向任一方的词。禁用项各有硬理由：「思考深度」「推理深度」会与国内产品普遍的「深度思考」开关撞车，且语义错误（低 effort 是想得少，不是想得浅）；「努力程度」在中文里强烈指向人的绩效评价；「推理等级/级别」未入禁用但不推荐——Cindy 已有 model tier 概念，「等级」易被读成模型档位。
+  - 豁免范围：`desktop:settings.providers.import.formatEffort`
 - **Organization app** — 飞书应用类型标识，供组织切换提示识别新旧机器人；不同于 Cindy 个人/组织身份。用户确认不展示 App ID。
 - **Store app** — 飞书应用类型标识，供组织切换提示识别新旧机器人；不同于 Cindy 个人/组织身份。用户确认不展示 App ID。
 - **MR** — GitLab Merge Request 的平台名称，界面保留 MR 与 !编号；不同于 GitHub PR。
@@ -440,7 +528,7 @@
 - **Plugin** — 中文一律「插件」，不保留英文原词（现状 94:4）。历史上 Ghost / Plugin 两种叫法并存，对外统一为「插件」。
   - 豁免范围：`desktop:settings.ghosts.market.sources.sourcePlaceholder`、`desktop:settings.ghosts.market.sources.sparsePlaceholder`
 - **Plugin view** — 仅指插件提供的交互视图。适用于能确定来源是插件的文案；与自定义 MCP 共用的文案用 Interactive view。
-- **Privacy Policy** — Privacy Policy 是同一份法律文件。繁中设置页与日志上传提示已统一使用「隱私政策」，登录文案曾漂移为「隱私協議」，因此在 zh-TW 中统一为「隱私政策」。禁用项按英文源限定，避免误伤真正指 Agreement 的文案；本次只锁定新增繁中 catalog，不借此改写既有简中口径。
+- **Privacy Policy** — Privacy Policy 是同一份法律文件。简中统一使用「隐私政策」，繁中统一使用「隱私政策」（此前简中桌面设置页与登录弹窗曾混用「隐私协议」）。禁用项按英文源限定，避免误伤真正指 Agreement 的文案。
 - **Project** — 中文一律「项目」（现状 119:15）。同一个侧边栏里筛选叫「项目」、批量操作提示叫「Project」是既有 bug。小写 project 不入 forbidden——它常出现在路径与文件名里（project.json）。
 - **Provider** — 中文用「供应商」（现状 36:18 领先简称）。全称「模型供应商」在需要消歧的位置仍可用。「提供商」「提供方」是同义漂移，禁用——设置页标题写「模型供应商」、它自己的表单写「提供商」是既有 bug。豁免 ssoVerificationSubtitle：那里的「身份提供方」是 SSO / SAML 领域 Identity Provider 的标准中文术语，与模型供应商是两个概念。该文案在 desktop locale 与 mobile 影子 catalog 各有一份副本，两处都要豁免。（2026-07 修正：ko 原声明 제공업체 仅 6 处，实测 제공자 32 处为主流，改随主流。）ja 的「提供元」是多义词——同时表示 "source"（来源），因此按 whenEn=Provider 条件禁用；无条件禁会把「共有元の提供元を信頼できるか」这类 source 语境一并换掉。豁免 creditParity 两条:那里的 third-party providers 指支付渠道/收单机构,不是模型供应商——ja 用「事業者」、zh-CN 用「第三方渠道」都对,套上「プロバイダー」反而会让用户以为是模型服务商在收钱。(2026-07 更新:billing 弃用「点数」概念改用金额/余额,creditParityCny/Usd 两条文案已删除,对应豁免一并移除。)
   - 豁免范围：`desktop:login.ssoVerificationSubtitle`、`mobile/loginMessages:ssoVerificationSubtitle`
@@ -453,17 +541,19 @@
   - 豁免范围：`desktop:settings.about.debugLogDescription`、`desktop:settings.voiceInput.permissions.inputMonitoring.tooltip`
 - **Request Refund** — 订单行的邮件退款申请入口；由用户确认使用客服邮件处理，不代表自动退款。
 - **Running** — 状态标签用「运行中」（现状 16:9）。条件禁用是必需的——「进行中」是 In Progress 的正确译法、「执行中」在别处也可能对，无条件禁会大面积误伤。mobile/devices 的自动化面板上「运行中 / 执行中 / 重跑中」三种写法同屏出现。
-- **Session** — 面向用户叫「任务」——它是左侧列表里可单独打开/删除/分享的条目，有自己的独立空间、可以同时跑多个；「对话」表达不出这个并行性（2026-07-31 裁决，替代此前的「对话」）。任务内人与 AI 交流的过程与内容仍叫「对话」，见 alsoAllowed 与 chat 条目。「会话」继续禁用于产品概念。但英文的 session 在本仓实际承载**五个**不同概念，其中最容易译错、也最影响用户行为的是 Agent 运行时会话——已单独立为 agent-session 条目，中文叫「Agent 会话」，务必先读它再改这类文案；余下三类（登录/绑定校验、SSH 远程与传输、操作系统桌面）与 mobile 语音连接会话都与产品无关，存量译法不在本条约束内，见本条 exempt。代码与内部标识仍用 Session，本条只约束 UI 文案。ja / ko 用音译 `セッション` / `세션`，本次一并收敛：改名前这两种语言就在混用（音译 271 / 277 处 vs `会話`・`대화` 16 / 11 处），改完英文后不一致放大到 133 处，2026-07-31 逐条判断后统一到音译（详见 docs/product-rules/task-and-conversation-naming.md §5.1）。日韩不存在中文那种一词多义问题，所以 `タスク` / `작업`（task）无需像中文那样改写成「自动化」。交流过程仍用 `会話` / `대화`，chat history 仍用 `チャット履歴` / `채팅 기록`。概念分层与判定规则见 docs/product-rules/task-and-conversation-naming.md。
-  - 豁免范围：`desktop:settings.providers.custom.fields.modelSupportsReasoningHelp`、`desktop:chat.backgroundActivity.stopBashTitle`、`desktop:chat.remoteError.REMOTE_COMPAT_MODE_UNSUPPORTED`、`desktop:chat.rewind.errors.remoteNotSupported`、`desktop:chat.systemCard.context.noLiveSession`、`desktop:chat.userMessage.forkErrors.codexStateUnavailable`、`desktop:chat.rewind.errors.noLiveQuery`、`desktop:chat.userMessage.forkErrors.unsupportedHistory`、`desktop:login.errors.INVALID_BIND_TICKET`、`desktop:login.errors.INVALID_LOGIN_TICKET`、`desktop:newChat.atMention.typeToSearchFiles`、`desktop:newChat.collaboration.archiveWorkerConfirmDesc`、`desktop:newChat.collaboration.stopConfirmDesc`、`desktop:settings.about.debugLogDescription`、`desktop:settings.builtinTools.toast.disabled`、`desktop:settings.builtinTools.toast.enabled`、`desktop:settings.builtinTools.toggleHint`、`desktop:settings.builtinTools.description`、`desktop:settings.builtinTools.scopePicker.userDefault`、`desktop:settings.builtinTools.scopePicker.userDefaultDescription`、`desktop:settings.builtinTools.source.userTooltip`、`desktop:settings.computerUse.android.toggleHint`、`desktop:settings.computerUse.browser.toggleHint`、`desktop:settings.computerUse.codexRefreshDeferred`、`desktop:settings.computerUse.directControl.permissions.linuxHint`、`desktop:settings.voiceInput.shortcut.linuxUnsupported`、`desktop:settings.computerUse.directControl.toggleHint`、`desktop:settings.lspMode.toast.disabled`、`desktop:settings.memory.agent.toast.takesEffectSuffix`、`desktop:settings.memory.entries.description`、`desktop:settings.sessionImport.description`、`desktop:settings.sessionImport.summary.filteredHint`、`desktop:settings.mcp.dialog.desc`、`desktop:settings.mcp.deleteConfirm.message`、`desktop:settings.memory.description`、`desktop:settings.lspMode.toast.enabled`、`desktop:settings.personalization.placeholder`、`desktop:settings.subagentModels.hint`、`desktop:newChat.modelSelector.subscriptionDirectDisabled.chatgpt`、`desktop:newChat.modelSelector.subscriptionDirectDisabled.xai`、`desktop:newChat.modelSelector.subscriptionDirectDisabled.generic`、`desktop:ccAgent.draft.remoteProviderUnsupported`、`desktop:ipcError.REMOTE_PROVIDER_UNSUPPORTED`、`mobile/composer:voice.invalidSession`、`mobile/composer:voice.missingConnectionProvider`、`mobile/composer:voice.missingRefinerTargetProvider`、`mobile/composer:voice.sessionExpiredOrForbidden`、`mobile/composer:voice.sessionNotConnected`、`desktop:settings.remoteControl.sshAccess.`
+- **Session** — 2026-12 裁决：**英文统一用 Session，其余 12 种语言统一用各自的任务词**（zh-CN 任务 / zh-TW 任務 / 文言 差事 / ja タスク / ko 작업 / es Tarea / fr tâche / de Aufgabe / pt-PT & pt-BR Tarefa / id Tugas）。它是左侧列表里可单独打开/删除/归档/分享的条目，有独立空间、可并行推进；代码与内部标识仍用 Session，本条只约束 UI 文案。英文侧禁用 task / Task 防止再与 Session 分裂；其余 12 语禁用各自的会话词（es / fr / pt-PT / pt-BR / id 带 whenEn: session 以免误伤 iniciar sesión / iniciar sessão / ouvrir une session / sesi masuk 等登录习惯用法）。豁免分三类：① 技术/运行时会话（Agent 运行时会话见 agent-session 条目、SSH 远程与传输会话、登录/绑定校验会话、操作系统/远程桌面/浏览器/应用会话、mobile 语音连接会话）；② 同一句里同时含产品 Session 与登录习语（如 es iniciar sesión / pt-PT iniciar sessão）的少量文案；③ 英文侧确非产品条目的合法 task（定时任务 scheduled task、后台任务 background task、Orca Worker/Subagent 委派任务、通用工作描述、外部/系统工具名如 Task View）。任务内人与 AI 交流的过程与内容仍叫「对话」（见 alsoAllowed 与 chat 条目）。
+  - 豁免范围：`desktop:settings.providers.custom.fields.modelSupportsReasoningHelp`、`desktop:chat.backgroundActivity.stopBashTitle`、`desktop:chat.remoteError.REMOTE_COMPAT_MODE_UNSUPPORTED`、`desktop:chat.rewind.errors.remoteNotSupported`、`desktop:chat.systemCard.context.noLiveSession`、`desktop:chat.userMessage.forkErrors.codexStateUnavailable`、`desktop:chat.rewind.errors.noLiveQuery`、`desktop:chat.userMessage.forkErrors.unsupportedHistory`、`desktop:login.errors.INVALID_BIND_TICKET`、`desktop:login.errors.INVALID_LOGIN_TICKET`、`desktop:newChat.atMention.typeToSearchFiles`、`desktop:newChat.collaboration.archiveWorkerConfirmDesc`、`desktop:newChat.collaboration.stopConfirmDesc`、`desktop:settings.about.debugLogDescription`、`desktop:settings.builtinTools.toast.disabled`、`desktop:settings.builtinTools.toast.enabled`、`desktop:settings.builtinTools.toggleHint`、`desktop:settings.builtinTools.description`、`desktop:settings.builtinTools.scopePicker.userDefault`、`desktop:settings.builtinTools.scopePicker.userDefaultDescription`、`desktop:settings.builtinTools.source.userTooltip`、`desktop:settings.computerUse.android.toggleHint`、`desktop:settings.computerUse.browser.toggleHint`、`desktop:settings.computerUse.codexRefreshDeferred`、`desktop:settings.computerUse.directControl.permissions.linuxHint`、`desktop:settings.voiceInput.shortcut.linuxUnsupported`、`desktop:settings.computerUse.directControl.toggleHint`、`desktop:settings.lspMode.toast.disabled`、`desktop:settings.memory.agent.toast.takesEffectSuffix`、`desktop:settings.memory.entries.description`、`desktop:settings.sessionImport.description`、`desktop:settings.sessionImport.summary.filteredHint`、`desktop:settings.mcp.dialog.desc`、`desktop:settings.mcp.deleteConfirm.message`、`desktop:settings.memory.description`、`desktop:settings.lspMode.toast.enabled`、`desktop:settings.personalization.placeholder`、`desktop:settings.subagentModels.hint`、`desktop:newChat.modelSelector.subscriptionDirectDisabled.chatgpt`、`desktop:newChat.modelSelector.subscriptionDirectDisabled.xai`、`desktop:newChat.modelSelector.subscriptionDirectDisabled.generic`、`desktop:ccAgent.draft.remoteProviderUnsupported`、`desktop:ipcError.REMOTE_PROVIDER_UNSUPPORTED`、`mobile/composer:voice.invalidSession`、`mobile/composer:voice.missingConnectionProvider`、`mobile/composer:voice.missingRefinerTargetProvider`、`mobile/composer:voice.sessionExpiredOrForbidden`、`mobile/composer:voice.sessionNotConnected`、`desktop:settings.remoteControl.sshAccess.`、`desktop:providerAccountUsage.bailianCodingNote`、`desktop:providerAccountUsage.bailian.note`、`desktop:providerAccountUsage.bailian.error.auth`、`desktop:remoteDesktop.disconnectChoiceDetail`、`desktop:settings.windowBehavior.awayGuard.hint`、`desktop:settings.windowBehavior.awayGuard.hintWindows`、`desktop:settings.windowBehavior.awayGuard.hintLinux`、`desktop:settings.computerUse.browser.openForLoginHint`、`desktop:settings.devices.toast.remoteSessionEnded`、`desktop:settings.ghosts.contribution.errors.ACCOUNT_REAUTH_REQUIRED`、`desktop:settings.mcp.duplicates.scope`、`desktop:scheduler.remotePiNotFoundHint`、`mobile/composer:upload.sessionExpiredImage`、`mobile/composer:upload.sessionExpiredFile`、`mobile/session:remoteError.REMOTE_LOCAL_ONLY_PROVIDER`、`mobile/session:collab.stopConfirmDesc`、`mobile/session:collab.archiveConfirmDesc`、`mobile/loginMessages:restoringSession`、`mobile/loginMessages:accountDeletionAcknowledgeCopy`、`mobile/loginMessages:accountDeletionImpactCurrentClient`、`mobile/authErrorMessages:SESSION_EXPIRED`、`mobile/systemPermissions:NSCameraUsageDescription`、`desktop/cloud:cloudSettings.instance.sleepBody`、`desktop:settings.providers.custom.fields.xaiVideosHint`、`desktop:settings.providers.custom.fields.minimaxVideosHint`、`desktop:settings.providers.custom.fields.openaiVideosHint`、`desktop:settings.wechatBot.unbind.description`、`desktop:settings.telegramBot.commandMenu.stop`、`desktop:settings.telegramBot.behavior.emojiHint.expressive`、`desktop:settings.memory.maker.toast.deferredSuffix`、`desktop:settings.subagentModels.smartRouting.enabledHint`、`desktop:settings.subagentModels.toast.deferredSuffix`、`desktop:settings.auxiliaryModels.customHint`、`desktop:settings.auxiliaryModels.health.configDescription`、`desktop:settings.auxiliaryModels.health.fallback`、`desktop:settings.auxiliaryModels.health.toast.config`、`desktop:settings.auxiliaryModels.health.toast.runtime`、`desktop:settings.computerUse.directControl.permissionIntro.description`、`desktop:settings.computerUse.directControl.permissionIntro.macosDescription`、`desktop:settings.computerUse.directControl.permissions.runtimeConfirmations`、`desktop:settings.builtinTools.plugins.scheduler.description`、`desktop:settings.devices.keepAwakeHint`、`desktop:settings.ghosts.perm.agentDelegation`、`desktop:settings.ghosts.perm.agentDelegationDetail`、`desktop:settings.ghosts.perm.hostTools_schedulerDetail`、`desktop:settings.ghosts.detail.automationHostSelect`、`desktop:settings.ghosts.detail.automationHostClear`、`desktop:remoteDevice.schedules.title`、`desktop:remoteDevice.schedules.description`、`desktop:remoteDevice.schedules.empty`、`desktop:remoteDevice.schedules.loadFailedTitle`、`desktop:rightSidebar.tabs.kinds.backgroundTasks`、`desktop:rightSidebar.backgroundTasks.empty`、`desktop:update.banner.activity.scheduledTask`、`desktop:bots.historySearch.description`、`desktop:bots.lifecycle.activeDescription`、`desktop:bots.lifecycle.deleteDescription`、`desktop:bots.collab.backgroundTask`、`desktop:bots.collab.stopTask`、`desktop:bots.collab.messageSent`、`desktop:bots.collab.watchWork`、`desktop:bots.collab.status.unknown`、`desktop:bots.collab.messageSentWithText`、`desktop:bots.import.takeoverNote`、`desktop:bots.import.sourceChanged`、`desktop:imBot.text.telegram.slash.companionDmNew`、`desktop:imBot.text.wecom.agent.completedNoText`、`desktop:imBot.text.wechat.reply.overloaded`、`desktop:newChat.pendingQueue.schedulerRowAria`、`desktop:newChat.pendingQueue.heldHint`、`desktop:newChat.collaboration.assignmentFailed`、`desktop:newChat.pluginSuggestions.usePlugin`、`desktop:chat.agentTask.emptyTitle`、`desktop:chat.agentTask.stop`、`desktop:chat.agentTask.openInPanel`、`desktop:chat.backgroundActivity.remoteStopUnsupported`、`desktop:chat.backgroundActivity.remoteStopUnreachable`、`desktop:chat.userMessage.automationViewTask`、`desktop:chat.remoteError.MCP_APPROVAL_AUTO_BLOCKED_DELEGATION_MISSING`、`desktop:scheduler.list.resizeAria`、`desktop:scheduler.runs.automationHost.targetInvalid`、`desktop:scheduler.runs.preRun.decision.run`、`desktop:scheduler.runs.preRun.decision.skip`、`desktop:scheduler.editor.executionMode.agent`、`desktop:scheduler.editor.fields.silentRunTooltip`、`desktop:scheduler.editor.preRunHook.tooltip`、`desktop:scheduler.editor.preRunHook.protocol`、`desktop:scheduler.editor.preRunHook.aiPlaceholder`、`desktop:scheduler.editor.validation.scriptWorkspaceRequired`、`desktop:scheduler.editor.webhook.repositoriesHint`、`desktop:scheduler.editor.webhook.githubAppHint`、`desktop:scheduler.editor.webhook.githubAppPaused`、`desktop:scheduler.editor.webhook.gitlabMrPollConnectionHint`、`desktop:scheduler.editor.webhook.gitlabSetupHint`、`desktop:scheduler.editor.webhook.gitlabItem.mrHint`、`desktop:scheduler.deleteDialog.option.keep.description`、`desktop:scheduler.deleteDialog.option.archive.description`、`desktop:scheduler.deleteDialog.option.delete.description`、`desktop:scheduler.webhook.quotaExhausted`、`desktop:scheduler.webhook.rotateFailed`、`desktop:scheduler.webhook.secretSaveFailed`、`desktop:scheduler.webhook.unsignedNotice`、`desktop:skillhub.detail.usageVersionComparableTooltip`、`desktop:logic.errors.scheduleRemoteAgentLocationUnsupported`、`desktop:logic.errors.scheduleBoundModelSelectionUnsupported`、`desktop:logic.errors.turnFailed`、`desktop:logic.errors.steerNoActiveTurn`、`desktop:logic.errors.permissionTightenInterruptFailed`、`desktop:orca.createWorker.initialTaskLabel`、`desktop:review.inputSummary.task`、`desktop:learn.toast.busy`、`desktop:learn.toast.failed`、`desktop:learn.ipcError.LEARN_BUSY`、`desktop:learn.ipcError.NOT_FOUND`、`desktop:modelDescriptions.quickCoding`、`desktop:modelDescriptions.sustainedWork`、`desktop:modelDescriptions.quickAnswers`、`desktop:modelDescriptions.shortTasks`、`desktop:setupMigration.failure.SKILL_BUSY`、`desktop:cloudComputer.banner.stopped`、`desktop:cloudComputer.confirm.stopDescription`、`desktop:cloudComputer.reconnect.readyIntro`、`desktop:cloudComputer.reconnect.doneIntro`、`desktop:cloudComputer.reconnect.steps.restoreTitle`、`mobile/automations:empty.noneCopy`、`mobile/devices:companions.messageSent`、`mobile/devices:companions.backgroundTask`、`mobile/devices:companions.openTask`、`mobile/devices:companions.taskResult`、`mobile/devices:companionImport.takeoverNote`、`mobile/devices:companionImport.sourceChanged`、`mobile/message:piSubagentControl.stop`、`mobile/message:piSubagentControl.remoteStopUnsupported`、`mobile/message:piSubagentControl.remoteStopUnreachable`、`mobile/message:renderer.automationOriginNamed`、`mobile/message:renderer.automationOrigin`、`mobile/message:renderer.subagentTaskTitle`、`mobile/plugins:automationRemoteAgentLocationUnsupported`、`mobile/plugins:automationBoundModelSelectionUnsupported`、`mobile/remoteDesktop:keyTaskView`、`mobile/session:remoteError.MCP_APPROVAL_AUTO_BLOCKED_DELEGATION_MISSING`、`mobile/session:collab.initialTaskLabel`、`mobile/session:collab.initialTaskPlaceholder`、`mobile/session:collab.errors.dispatchFailed`、`mobile/session:collab.dispatchAction`、`mobile/session:collab.dispatchTitle`、`mobile/session:collab.dispatchTaskLabel`、`mobile/session:collab.dispatchTaskPlaceholder`、`mobile/session:collab.dispatchSubmit`、`desktop:chat.errorBanner.codexAuthMissingLocal`、`desktop:chat.errorBanner.codexSharedAuthLinkUnavailable`、`desktop:chat.errorBanner.codexTaskLoginDisconnected`、`desktop:chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE`、`desktop:chat.subscriptionAccountError.legacy`、`desktop:chat.subscriptionAccountError.licenseRequired`、`desktop:chat.subscriptionAccountError.loginRequired`、`desktop:chat.subscriptionAccountError.poolOtherSignedOut`、`desktop:chat.subscriptionAccountError.signingIn`、`desktop:chat.subscriptionAccountError.verificationRequired`、`desktop:cloudComputer.banner.likelyLostAuth`、`desktop:firstRunGuide.legacy.body`、`desktop:logic.confirm.remoteCodexNoSourceDescription`、`desktop:openAiAccountGroup.mergeDescription`、`desktop:providerShare.received.detailNote`、`desktop:settings.ghosts.detail.engineRemoteUse.description`、`desktop:settings.ghosts.detail.engineRemoteUse.descriptionShareable`、`desktop:settings.ghosts.perm.hostTools_usageDetail`、`desktop:settings.providers.detail.runLocation.local`、`desktop:settings.providers.detail.runLocation.pinned`、`desktop:settings.providers.plugin.note`、`desktop:settings.providers.plugin.noteAccounts`、`desktop:settings.providers.remote.detailNote`、`desktop:settings.remote.startSession.unsupportedCodexSource`、`desktop:sharedTask.login`、`desktop:subscriptionAccounts.longLivedToken.confirmDescription`、`desktop:subscriptionAccounts.longLivedToken.detailLoginEnded`、`desktop:subscriptionAccounts.longLivedToken.detailSettingsOnly`、`desktop:subscriptionAccounts.placement.moveDescription`、`desktop:subscriptionAccounts.removeDescription`、`desktop/cloud:settings.devices.deleteCloudMessage`、`mobile/chat:subscriptionAccountError.legacy`、`mobile/chat:subscriptionAccountError.licenseRequired`、`mobile/chat:subscriptionAccountError.loginRequired`、`mobile/chat:subscriptionAccountError.poolOtherSignedOut`、`mobile/chat:subscriptionAccountError.signingIn`、`mobile/chat:subscriptionAccountError.verificationRequired`、`mobile/relay:join.body`、`mobile/relay:settings.selfHostedHint`、`mobile/relay:settings.sharedHint`、`mobile/session:remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE`、`mobile/sharedTask:login`
+- **Sign-in** — 2026-12 统一登录/退出动词：英文统一使用 Sign in / Sign out（不再混用 Log in / Log out；SSH 命令行 shell 登录语境单键豁免）；简中统一使用「登录 / 退出登录」（不再混用「登出」；账号永久注销仍用「注销」）。
+  - 豁免范围：`desktop:settings.remoteControl.relay.errors.SHELL_UNAVAILABLE`
 - **Skill** — 中文用「技能」（现状 32:26 领先），偶尔保留英文 Skill 也允许，故 zh-CN 不设 forbidden——硬性禁用会逼出别扭的中文。ja / ko 则禁用 技能 / 기술：那是与 スキル / 스킬 并存的同义漂移，且只出现在 skillhub 内部（3 / 3 处）。ko 的 기술 是多义词（技术 / 记述 / 技能），两处非 Skill 义已按 key 豁免。SkillHub 作为产品名单独登记在 skillhub 条目。(2026-07 补充:alsoAllowed 允许保留英文,那就必须是规范形态 Skill——caseStandardFor 会把这类条目一并纳入大小写检查,skillhub 里原有 10 处小写 skill 已统一。) 葡萄牙葡语和巴西葡语沿用现有界面技术名 Skill（含复数 Skills），与文件、SkillHub 和引擎资源名称一致；不另造 Competência / Habilidade 作为资源名称。
   - 豁免范围：`desktop:bots.homeFolder.contents`、`desktop:localDbFatal.details`、`desktop:issueTracker.create.descriptionPlaceholder`
 - **SkillHub** — 产品名，五语一律保留英文原样（暂定保留，未来若做中文名再改）。注意与 skill 条目区分：侧边栏 tab 现在叫「技能」但实际指 SkillHub，创建面板的「技能」指 Skills——这是既有 bug，两者不是一个东西不该同名，清理存量时需一并处理。
 - **Smart model** — 2026-12-07 用户裁决：智能路由下把几个指定模型合为一个可选项的路由类型由「自定义路由」改名为「智能模型」（与「智能供应商」成对），模型选择器顶部二级页签也统一叫「智能模型」。
 - **Smart provider** — 2026-12-07 用户裁决：智能路由下合并同一家或几个来源、模型照常自己选的路由类型由「合并的供应商」改名为「智能供应商」，与「智能模型」组成一套统一的「智能路由」命名体系。
 - **Subagent** — Agent 的派生概念，中文跟随 Agent 保留英文原词，不译「子代理」。「代理」在此条下按 whenEn=Subagent 登记：同一个中文词在 Agent / Subagent / Proxy 三处各有来源，只有按英文源区分，自动替换才知道该换成哪个词。ja / ko 沿用既有音译。
-- **Task** — 指 Agent 正在执行的一件活，与 Session（也叫「任务」）同名。**同一句里同时出现两者时必须消解歧义**：task 一侧优先动词化（"当前任务正在运行" / "执行完成"），确需名词时用「执行」或「作业」——"当前任务正在执行任务" 这类写法一律不可接受。不同句、语境清晰时沿用「任务」（现状 104 处）。定时任务（Schedule）与后台作业各有限定词，不歧义。判定规则见 docs/product-rules/task-and-conversation-naming.md §3。
+- **Task** — 指非产品条目的具体工作或作业（定时任务 scheduled task、后台任务 background task、Worker/Subagent 委派任务、通用工作描述等）。2026-12 裁决：产品侧栏条目在英文中统一称 Session（见 session 条目），不再称 Task；在其余 12 种语言中产品条目与本条目同名（均用各自的任务词）。同一句里同时出现产品 Session 与具体 task 时，非英语种须按语境消解歧义（优先动词化或用「执行」「作业」等区分，不可写出「当前任务正在执行任务」）。
 - **Buddy** — Cindy 的持久 AI 伙伴。英文单数 Buddy、复数 Buddies，句中小写；V2 默认项目名为 Buddy <名字>。其它语言按本表自然变格。内部 teammate/bot 标识保持兼容。Telegram Bot、Discord Bot 等平台机器人不使用本术语。豁免理由（同形异义，逐组）：① desktop:sharedTask. 与 mobile/sharedTask 四键——邀请对象是用自己的 Cindy 账号加入的真人协作者（docs/product-rules/shared-task-mode.md）；② desktop:imBot.conflictDialog. 与 desktop:logic.toasts.feishuBotConflict——共用同一个 App ID 的真人同事；③ desktop:issueTracker.——仓库/组织里的真人成员；④ desktop:settings.agentIsland.skins.boli/muffin.description——桌宠角色的修辞用法。
-  - 豁免范围：`desktop:imBot.conflictDialog.`、`desktop:logic.toasts.feishuBotConflict`、`desktop:settings.agentIsland.skins.boli.description`、`desktop:settings.agentIsland.skins.muffin.description`、`desktop:settings.agentIsland.skins.chaku.description`、`desktop:issueTracker.`、`desktop:sharedTask.`、`mobile/sharedTask:invitationCopied`、`mobile/sharedTask:inviteBoxHint`、`mobile/sharedTask:joinedEmptyHint`、`mobile/sharedTask:startIntro`
+  - 豁免范围：`desktop:imBot.conflictDialog.`、`desktop:logic.toasts.feishuBotConflict`、`desktop:settings.agentIsland.skins.boli.description`、`desktop:settings.agentIsland.skins.muffin.description`、`desktop:settings.agentIsland.skins.chaku.description`、`desktop:issueTracker.`、`desktop:sharedTask.`、`mobile/sharedTask:invitationCopied`、`mobile/sharedTask:inviteBoxHint`、`mobile/sharedTask:joinedEmptyHint`、`mobile/sharedTask:startIntro`、`desktop:settings.appearance.wallpaper.options.cindy-window`、`desktop:skillhub.publishDialog.publisherTeamDesc`
 - **Token Plan** — 阿里云百炼与小米 MiMo 的外部订阅产品名称，四语统一保留官方英文写法；与 Coding Plan 是不同套餐和凭证类型，先登记为 proposed，避免供应商预设中混用产品名。
 - **Turn** — 一次提问到一次回答结束。**内部概念，不作为界面术语**：面向用户一律说「消息」，只在确实要强调一次完整往返时说「一轮」（如「上一轮」）。不要引入「轮次」作为界面用词。
 - **Ultrafast** — Codex 模型的第三档速度；与推理深度 Ultra 独立。标准、快速、超快分别对应默认、Fast、Ultrafast。
@@ -500,10 +590,6 @@ agent-net 的产品名：所有用 Cindy 登录的 App 和硬件组成的互联�
 ### API Price Estimate
 
 用户为自有 API、OAuth 或订阅通道维护的本地 token 单价估算；只影响 Cindy 的用量价值估算，不代表供应商实际账单，也不覆盖 Cindy AI Gateway 的服务端实售价。先登记为 proposed，待产品术语评审后固化。
-
-### Archive
-
-任务归档动作。灵动岛完成卡按钮沿用既有任务归档确认框的译法，避免同一操作链路混用存档／归档或封存／歸檔；不在此条目裁决或批量修改其它语境。
 
 ### Global region
 
@@ -1074,10 +1160,6 @@ macOS TCC 的 kTCCServiceListenEvent(系统设置里叫「输入监控」)在 Ci
 ### Side chat
 
 在右侧独立提问，继承主任务已完成的上下文；追问不自动写回主任务。
-
-### Sign-in
-
-家族合并条目：涵盖 sign-in（名词形）/ signed-in（状态形）/ Sign-ins（复数形）。一致性核对：en 语料 142 键，非英语种均已自然翻译。id 用 Masuk / 已登录。
 
 ### Skip Sign-In
 

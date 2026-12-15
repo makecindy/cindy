@@ -20,6 +20,7 @@ import {
   parseOfferedPluginEngines,
   pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
+  supportsPluginEngineHostModel,
   supportsPluginEngineHostProvider,
   type PluginEngineEffort,
   type PluginEngineModel,
@@ -90,6 +91,7 @@ export function admitPluginEngineSession(
   const settings = settingsOf?.({ key });
   const pureHostRouted = isPureHostRoutedPluginEngine({
     hostModelRouting: harness.hostModelRouting,
+    boundByokModels: harness.boundByokModels,
     hostModelRoutingDeclared: harness.hostModelRoutingDeclared,
     standaloneProvider: harness.standaloneProvider,
     models: modelsOf(harness),
@@ -111,10 +113,12 @@ export function admitPluginEngineSession(
     if (!model || model === PLUGIN_ENGINE_DEFAULT_MODEL) {
       throw new SessionModelUnavailableError(`${harness.name} 需要指定具体模型才能使用 Cindy 供应商。`);
     }
+    if (!supportsPluginEngineHostModel(harness, hostProviderId, model, isXaiSubscriptionProviderId)) throw new SessionModelUnavailableError("The selected model is not bound to this plugin engine.");
     assertHostRoutedModelEnabled(hostProviderId, model, hostModelAccess);
     const effort = isPluginEngineEffort(body.effort) ? body.effort : '';
     return { ...body, model, effort, fastMode: false };
   }
+  if (harness.boundByokModels !== undefined) throw new SessionModelUnavailableError("This plugin engine requires its bound supplier.");
   const model = typeof body.model === 'string' && body.model.trim() ? body.model : PLUGIN_ENGINE_DEFAULT_MODEL;
   if (isPluginEngineModelDisabled(model, settings?.disabledModels)) throw new SessionModelUnavailableError(pluginEngineModelOffMessage(harness.name));
   const requested = body.effort;
@@ -221,6 +225,7 @@ export function admitPluginEngineSwitchTarget(
     if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {
       throw new SessionModelUnavailableError(`使用 ${engine.name} 搭配宿主模型时必须指定具体模型。请重新选择模型。`);
     }
+    if (!supportsPluginEngineHostModel(engine, hostProviderId, model, isXaiSubscriptionProviderId)) throw new SessionModelUnavailableError("The selected model is not bound to this plugin engine.");
     assertHostRoutedModelEnabled(hostProviderId, model.trim(), hostModelAccess);
     const permissionMode = resolvePermissionModeForOptions(
       target.permissionMode,
@@ -234,6 +239,7 @@ export function admitPluginEngineSwitchTarget(
       engineName: engine.name,
     };
   }
+  if (engine.boundByokModels !== undefined) throw new SessionModelUnavailableError("This plugin engine requires its bound supplier.");
   if (engine.disabledModels?.some((item) => item.id === model)) throw new SessionModelUnavailableError(pluginEngineModelOffMessage(engine.name));
   if (engine.defaultModelAllowed === false
     && (model === PLUGIN_ENGINE_DEFAULT_MODEL || !engine.models.some((item) => item.id === model))) {

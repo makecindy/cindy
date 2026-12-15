@@ -1,3 +1,4 @@
+import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { MobileAuthOwnerGeneration } from "@/auth/authOwnerGeneration";
 import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
@@ -90,6 +91,7 @@ export interface NewSessionCreationPreparationInput {
   releaseUploadedSources: (ids: string[]) => void;
   maker: {
     getSession: (sessionId: string) => Promise<RemoteSession | null>;
+    confirmMissingCreationSession?: MobileMakerTransport["confirmMissingCreationSession"];
     worktree: Pick<
       MobileMakerTransport["worktree"],
       "suggestName" | "create" | "discardPrecreated"
@@ -152,7 +154,8 @@ export async function reserveNewSessionCreation(
     try {
       found = await maker.getSession(recovering.item.sessionId);
     } catch (error) {
-      if (!isMissingRemoteSessionRow(error)) throw error;
+      if (!isMissingRemoteSessionRow(error)
+        && !await maker.confirmMissingCreationSession?.(recovering.item.sessionId, error)) throw error;
       found = null;
     }
     if (!isCurrentOwner() || !ensureDeviceAlive()) return;
@@ -407,6 +410,7 @@ export async function prepareNewSessionCreation(
         return;
       }
       const createRequest = buildWorktreeCreateRequest({
+        ...onDemandWorktreeRequest(worktreeIntent.onDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
         sessionId,
         eligibility: worktreeIntent.eligibility,
         sourceBranch: worktreeIntent.sourceBranch,

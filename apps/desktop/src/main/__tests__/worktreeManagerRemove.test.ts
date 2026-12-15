@@ -10,6 +10,7 @@ vi.mock('../worktree/runtimeLeases', () => ({
   recordWorktreeRuntimeLeaseChild: () => {},
   releaseWorktreeRuntimeLease: async () => {},
   reclaimOrphanedWorktreeRuntimeLeases: reclaimOrphanedRuntimeLeasesMock,
+  reapAbandonedWorktreeRuntimeLeases: async () => 0,
 }));
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import path from 'node:path';
@@ -1132,7 +1133,7 @@ describe('removeWorktreeForSession', () => {
     const tmpRoot = fsSync.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-bg-abort-'));
     try {
       const base = path.join(tmpRoot, 'repo');
-      fsSync.mkdirSync(base, { recursive: true });
+      fsSync.mkdirSync(path.join(base, '.claude'), { recursive: true });
       const recoveryKey = 'recovery-key-bg-abort-123456';
       let bgCheckoutSignal: AbortSignal | undefined;
       let sawBgCheckout = false;

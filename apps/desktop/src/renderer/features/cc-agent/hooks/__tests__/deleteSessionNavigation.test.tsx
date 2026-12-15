@@ -66,7 +66,7 @@ it.each([
       <>
         <DeleteTask id="active" redirect="/cc-agent/neighbor" />
         <FinishRouteIntent worker={visit === 'worker jump consumed'} />
-        <button onClick={exitDeletedSession}>Deliver deletion push</button>
+        <button onClick={() => exitDeletedSession()}>Deliver deletion push</button>
       </>
     );
   }

@@ -78,6 +78,7 @@ vi.mock('../host.js', () => ({
     open = state.open;
     openResource = state.openResource;
     localPackageAssets = () => undefined;
+    isLocalPluginView = () => Boolean(state.plugin);
     serverRevision = () => 'rev';
     allowCindyLinks = state.allowCindyLinks;
     dispatch = state.dispatch;
@@ -120,6 +121,10 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
 }));
 vi.mock('../../device-link/invoke-context.js', () => ({
   getDeviceLinkInvokeContext: () => state.remote,
+  readDeviceLinkModelSelectionOrigin: () => {
+    if (!state.remote) return undefined;
+    return state.remote.sharedTask ? 'scoped' : 'owner';
+  },
 }));
 import { sessions } from '../../localDb/schema.js';
 import { readAppServer } from '../runtime.js';
@@ -326,6 +331,73 @@ describe('MCP App persistence and IPC wiring', () => {
     expect(state.deps!.composerCaller!('renderer:1')).toBe(true);
     expect(state.deps!.composerCaller!('renderer:2')).toBe(false);
     expect(state.deps!.composerCaller!('device:phone')).toBe(false);
+  });
+
+  it('validates a live composer snapshot and revokes in-flight updates when its scope closes', async () => {
+    const { BrowserWindow } = await import('electron');
+    const window = { isDestroyed: () => false } as never;
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(window);
+    const ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+    const interested = vi.fn(() => false);
+    const publish = vi.fn();
+    registerMcpAppsIpc(async () => {}, request, undefined, undefined, target => target === window, { interested, publish });
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const snapshot = {
+      draftText: 'Typed text', draftRevision: 2,
+      attachments: [{ kind: 'image', name: 'C:\\private\\draft.png', mimeType: 'image/png',
+        sizeBytes: 3, path: '/private/draft.png', base64: 'bytes' }],
+      runtimeConfig: { agentKind: 'codex', model: 'model-a', providerId: 'custom:provider-a', effort: null,
+        fastMode: 'ultrafast', permissionMode: 'default', provider: '/private/provider.json' },
+      contextTokens: 23,
+    };
+    const packet = { op: 'composer-snapshot', subscriptionId: '5a611610-fe09-42c1-810e-c6439d0db291', ownerStamp, snapshot };
+    try {
+      await state.handle!(event, 'task', packet);
+      expect(state.predicates).toHaveLength(0);
+      expect(publish).not.toHaveBeenCalled();
+
+      interested.mockReturnValue(true);
+      state.trusted.mockImplementationOnce(() => { throw new Error('untrusted frame'); });
+      await expect(state.handle!(event, 'task', packet)).rejects.toThrow('untrusted frame');
+      state.remote = { controllerDeviceId: 'other-device' };
+      await expect(state.handle!(event, 'task', packet)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+      state.remote = undefined;
+      await expect(state.handle!(event, 'task', { ...packet, snapshot: { ...snapshot, contextTokens: -1 } }))
+        .rejects.toThrow('MCP_APP_INVALID_REQUEST');
+      state.session.remoteHostId = 'ssh';
+      await state.handle!(event, 'task', packet);
+      expect(publish).not.toHaveBeenCalled();
+      state.session.remoteHostId = null;
+
+      await state.handle!(event, 'task', packet);
+      expect(publish).toHaveBeenCalledWith({
+        draftText: 'Typed text', draftRevision: 2, sessionId: 'task', contextTokens: 23,
+        attachments: [{ kind: 'image', name: 'draft.png', mimeType: 'image/png', sizeBytes: 3 }],
+        runtimeConfig: { agentKind: 'codex', model: 'model-a', providerId: 'custom:provider-a',
+          effort: null, fastMode: 'ultrafast', permissionMode: 'default' },
+      }, ownerStamp, expect.any(Function));
+      const current = publish.mock.calls[0]![2] as () => boolean;
+      expect(current()).toBe(true);
+      const other = { ...packet, subscriptionId: '08870bb9-81a2-400e-b668-92f6bafe8486' };
+      await state.handle!(event, 'other-task', other);
+      expect(current()).toBe(true);
+      const reading = state.handle!(event, 'task', packet);
+      const otherReading = state.handle!(event, 'other-task', other);
+      await state.handle!(event, 'task', { ...packet, snapshot: null });
+      await Promise.all([reading, otherReading]);
+      expect(current()).toBe(false);
+      expect(publish).toHaveBeenCalledTimes(3);
+      expect(publish.mock.calls[2]![0]).toMatchObject({ sessionId: 'other-task' });
+      expect((publish.mock.calls[2]![2] as () => boolean)()).toBe(true);
+      for (const providerId of [undefined, 'https://user:secret@example.test/path', '/private/provider.json']) {
+        await state.handle!(event, 'task', { ...packet, snapshot: {
+          ...snapshot, runtimeConfig: { ...snapshot.runtimeConfig, providerId },
+        } });
+        expect(publish.mock.lastCall?.[0].runtimeConfig.providerId).toBeUndefined();
+      }
+    } finally {
+      vi.mocked(BrowserWindow.fromWebContents).mockReset();
+    }
   });
 
   it('stages a local composer attachment with the DB snapshot user id', async () => {
@@ -709,16 +781,18 @@ describe('MCP App persistence and IPC wiring', () => {
     expect(await state.handle!({ sender: { id: 1 } }, 'task', { op: 'open', clientId: 'card', sdkCacheHashes }))
       .toEqual({ viewId: 'remote-view', transport: 'sandbox', prefersBorder: true });
 
-    expect(state.open).toHaveBeenLastCalledWith('renderer:1', 'task', 'card', {}, undefined, undefined);
+    expect(state.open).toHaveBeenLastCalledWith('renderer:1', 'task', 'card', {}, undefined, undefined, false);
 
     state.remote = { controllerDeviceId: 'phone' };
     state.open.mockResolvedValue(document);
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card' })).toEqual(document);
-    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined);
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false);
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', sdkCacheHashes,
       context: { 'cindy/open-link': true } })).toEqual(document);
-    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, expect.any(Function));
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, expect.any(Function), false);
     expect(state.allowCindyLinks).toHaveBeenLastCalledWith('device:phone', 'task', 'remote-view', expect.any(Function));
+    expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', viewPackage: 1 })).toEqual(document);
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, true);
     await state.handle!({}, 'task', { op: 'message', viewId: 'remote-view', message });
     expect(state.dispatch).toHaveBeenCalledWith('device:phone', 'task', 'remote-view', message);
   });

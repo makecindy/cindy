@@ -8,7 +8,7 @@ import { getCollaborationSettingsStore } from '../maker-host/collaboration-setti
 import { getAgentResourceSettingsStore } from '../maker-host/agent-resource-settings-store.js';
 import { getGitSafetySettingsStore } from '../maker-host/git-safety-settings-store.js';
 import { getMemorySettingsStore } from '../maker-host/memory-settings-store.js';
-import { getClaudeCompactionSettingsStore, getPiCompactionSettingsStore, inspectPiCompactionSettings, sealExplicitPiCompactionChoice } from '../maker-host/compaction-settings-store.js';
+import { getClaudeCompactionSettingsStore, getCodexCompactionSettingsStore, getPiCompactionSettingsStore, inspectPiCompactionSettings, sealExplicitPiCompactionChoice } from '../maker-host/compaction-settings-store.js';
 import { getSilentEncryptedRetrySettingsStore } from '../maker-host/silent-encrypted-retry-store.js';
 import { getLspSettingsStore } from '../maker-host/lsp-mode-store.js';
 import { getAnalyticsSettingsStore } from '../analytics-settings-store.js';
@@ -27,8 +27,8 @@ type Values = Record<string, SettingsEditableValue>;
 type State = HostSettingState<Values> & { workspaceId?: string; workspaceLabel?: string; choices?: Record<string, Array<{ value: SettingsEditableValue; label: string }>> };
 const stores = {
   collaboration: getCollaborationSettingsStore, agentResource: getAgentResourceSettingsStore,
-  gitSafety: getGitSafetySettingsStore, memory: getMemorySettingsStore,
-  claudeCompaction: getClaudeCompactionSettingsStore, piCompaction: getPiCompactionSettingsStore,
+  gitSafety: getGitSafetySettingsStore, gitSafetyMode: getGitSafetySettingsStore, memory: getMemorySettingsStore,
+  claudeCompaction: getClaudeCompactionSettingsStore, piCompaction: getPiCompactionSettingsStore, codexCompaction: getCodexCompactionSettingsStore,
   silentEncryptedRetry: getSilentEncryptedRetrySettingsStore, browserBackend: getHostBrowserBackendStore,
   telegramPersona: getTelegramPersonaSettingsStore,
   lsp: getLspSettingsStore, privacy: getAnalyticsSettingsStore, diagnostics: getLogUploadSettingsStore,
@@ -53,10 +53,11 @@ function project(domain: AdditionalSettingsDomain, state: { status: string; revi
   if (state.status !== 'ready') return { status: state.status === 'unreadable' ? 'unreadable' : 'unavailable', revision: null };
   const fields = Object.keys(additionalSettingsSchema(domain).shape);
   const pick = (value: unknown) => Object.fromEntries(fields.map(key => [key, (value as Values)[key]]));
-  const legacyGit = (value: unknown) => domain === 'gitSafety' ? { autoSnapshotEnabled: (value as { mode: string }).mode !== 'off' } : value;
-  const value = additionalSettingsSchema(domain).parse(pick(legacyGit(state.value))) as Values;
-  const defaults = additionalSettingsSchema(domain).parse(pick(legacyGit(state.defaults))) as Values;
-  const customizedKeys = fields.filter(key => state.customizedKeys?.includes(key) || (domain === 'gitSafety' && state.customizedKeys?.includes('mode')));
+  const native = (value: unknown) => domain === 'gitSafety' ? { autoSnapshotEnabled: (value as { mode: string }).mode !== 'off' }
+    : domain === 'codexCompaction' ? { serverEnabled: (value as { serverEnabled: boolean | null }).serverEnabled !== false } : value;
+  const value = additionalSettingsSchema(domain).parse(pick(native(state.value))) as Values;
+  const defaults = additionalSettingsSchema(domain).parse(pick(native(state.defaults))) as Values;
+  const customizedKeys = fields.filter(key => state.customizedKeys?.includes(key) || (domain === 'gitSafety' && state.customizedKeys?.includes('mode')) || (domain === 'gitSafetyMode' && state.customizedKeys?.includes('autoSnapshotEnabled')));
   return { status: 'ready', revision: state.revision!, value, defaults, customizedKeys, isCustomized: customizedKeys.length > 0 };
 }
 export function inspectAdditionalSettings(domain: AdditionalSettingsDomain, workspaceId?: string): State {

@@ -446,3 +446,36 @@ it('adds known successes from a batch error and its same-turn wait, never from a
     ? [[item.message.source.id, item.message.botStartedTasks.map(task => task.sessionId)]] : []))
     .toEqual([['a15', ['partial', 'already-queued', 'before-interruption', 'finished']]]);
 });
+
+it('keeps unknown work group durations undefined and spans standalone commentary from user to reply', () => {
+  const at = (offsetMs: number) => new Date(Date.parse('2026-10-15T08:00:00Z') + offsetMs).toISOString();
+  const unknown = companionProcessItems([{
+    type: 'work_group',
+    key: 'work-opaque',
+    children: [],
+    startedAtMs: Date.parse(at(0)),
+    isStreaming: false,
+  }], false);
+  expect(unknown[0]?.type === 'work_group' && unknown[0].durationMs).toBeUndefined();
+
+  const commentaryTurn = companionProcessItems([
+    ...buildMobileMessageRenderItems([
+      { ...row('u1', 'user', 'Check status'), createdAt: at(0) },
+      { ...row('c1', 'assistant', 'Checking now', { assistantPhase: 'commentary' }), createdAt: at(5_000) },
+      { ...row('a1', 'assistant', 'All green', { turnCompleted: true }), createdAt: at(22_000) },
+    ], { isSessionStreaming: false }),
+  ], false);
+  const journal = commentaryTurn.find(item => item.type === 'work_group');
+  expect(journal?.type === 'work_group' && [journal.startedAtMs, journal.durationMs]).toEqual([Date.parse(at(0)), 22_000]);
+
+  const aborted = companionProcessItems([
+    ...buildMobileMessageRenderItems([
+      { ...row('u1', 'user', 'Check status'), createdAt: at(0) },
+    ], { isSessionStreaming: false }),
+    { type: 'work_group', key: 'work-aborted', children: [], startedAtMs: Date.parse(at(0)), durationMs: 10_000, isStreaming: false },
+    ...buildMobileMessageRenderItems([
+      { ...row('u2', 'user', 'Never mind'), createdAt: at(300_000) },
+    ], { isSessionStreaming: false }),
+  ], false);
+  expect(aborted[1]?.type === 'work_group' && [aborted[1].startedAtMs, aborted[1].durationMs]).toEqual([Date.parse(at(0)), 10_000]);
+});

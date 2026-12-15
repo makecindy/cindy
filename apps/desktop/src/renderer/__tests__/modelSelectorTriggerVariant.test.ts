@@ -46,6 +46,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.preparation.preparing': '准备中…',
         'newChat.modelSelector.preparation.failed': '切换失败',
         'newChat.modelSelector.trigger.unresolved': '模型信息暂不可用',
+        'chat.errorBanner.chooseAnotherModel': '换个模型',
         'newChat.modelSelector.trigger.agent.claudeCode': 'Claude Code',
         'newChat.modelSelector.trigger.agent.codex': 'Codex',
         'newChat.modelSelector.modelListAria': '模型列表',
@@ -1069,6 +1070,37 @@ describe('ModelSelector trigger variants', () => {
     );
     await clickTrigger();
     expect(requestProviderModelsAutoRefresh).not.toHaveBeenCalled();
+  });
+
+  it('refreshes a local BYOK plugin task in the background when its selector opens', async () => {
+    const pending = Promise.withResolvers<{ ok: true }>();
+    requestProviderModelsAutoRefresh.mockReturnValueOnce(pending.promise);
+    render(React.createElement(ModelSelector, {
+      purpose: 'chat',
+      remoteAgent: undefined,
+      modelId: 'fixture/model',
+      effort: 'high',
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      vendorKey: 'cc',
+      pluginEngineSession: {
+        providerId: 'acp-plugin:fixture:droid@byok-fixture',
+        engine: null,
+        engineName: 'Droid',
+        modelId: 'fixture/model',
+        onSelectModel: vi.fn(),
+      },
+    }));
+
+    const trigger = screen.getByRole('button', { name: /Current: Droid/ });
+    try {
+      await act(async () => { fireEvent.click(trigger); });
+      expect(requestProviderModelsAutoRefresh).toHaveBeenCalledExactlyOnceWith('model-selector-open');
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(document.querySelector('[data-plugin-engine-missing]')).toBeTruthy();
+    } finally {
+      pending.resolve({ ok: true });
+    }
   });
 
   it('keeps short model discovery out of the morph opening geometry', async () => {
@@ -2365,6 +2397,30 @@ describe('ModelSelector trigger variants', () => {
     );
 
     expect(screen.getByRole('button', { name: /模型信息暂不可用/ }).textContent).toContain('模型信息暂不可用');
+  });
+
+  it('keeps the removed enterprise route selected until the user chooses a replacement', () => {
+    const select = vi.fn();
+    const change = vi.fn();
+    const picker = {
+      providerId: 'acp-plugin:fixture:droid@byok-fixture',
+      engine: null, engineName: 'Droid', modelId: 'fixture/model',
+      onSelectModel: select,
+    };
+    const view = (bindingRemoved: boolean) => React.createElement(ModelSelector, {
+      purpose: 'chat', remoteAgent: undefined, modelId: picker.modelId, effort: 'high',
+      onModelChange: change, onEffortChange: vi.fn(), vendorKey: 'cc',
+      pluginEngineSession: { ...picker, bindingRemoved },
+      pluginEngines: { engines: [], active: null, onSelect: select },
+    });
+    const { rerender } = render(view(false));
+    expect(screen.getByRole('button', { name: /模型信息暂不可用/ })).toBeTruthy();
+    rerender(view(true));
+    const trigger = screen.getByRole('button', { name: /换个模型/ });
+    expect(trigger.textContent).toContain('换个模型');
+    expect(trigger.textContent).not.toContain('模型信息暂不可用');
+    expect(select).not.toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
   });
 
   it('can hide model effort and Fast editing controls for model-id-only settings', () => {

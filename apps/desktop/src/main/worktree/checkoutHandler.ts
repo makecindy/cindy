@@ -13,12 +13,14 @@ export function createCheckoutHandler<Event>(deps: {
   isDeviceLinkInvoke(): boolean;
   getCallerScope(): string | null;
   listActivity(): Promise<CheckoutActivity[]>;
+  captureReadAdmission?(): () => void;
+  runOperation?<T>(repo: string, task: () => Promise<T>): Promise<T>;
 }) {
   const service = createCheckoutService(deps.listActivity);
   const receipts = new Map<string, string>();
   const operations = new Map<
     string,
-    { scope: string; repo: string; request: string; result: Promise<CheckoutResult> }
+    { scope: string; repo: string; request: string; assertReadable?: () => void; result: Promise<CheckoutResult> }
   >();
   function parse(input: unknown): CheckoutRequest {
     const body = requireObject(input);
@@ -76,6 +78,8 @@ export function createCheckoutHandler<Event>(deps: {
     const assertScope = () => {
       if (deps.getCallerScope() !== scope) throwIpcError('INTERNAL', 'checkout:changed');
     };
+    const readAdmission = deps.captureReadAdmission?.();
+    readAdmission?.();
     const run = async (): Promise<CheckoutResult> => {
       try {
         if (deps.getCallerScope() !== scope) throwIpcError('INTERNAL', 'checkout:changed');
@@ -116,7 +120,11 @@ export function createCheckoutHandler<Event>(deps: {
         throwIpcError('INTERNAL', 'checkout:git');
       }
     };
-    if (req.action === 'status') return run();
+    const execute = () => deps.runOperation ? deps.runOperation(req.baseRepo, run) : run();
+    if (req.action === 'status') {
+      try { return await execute(); }
+      finally { readAdmission?.(); assertScope(); }
+    }
     let operation = operations.get(req.operationId);
     if (
       operation &&
@@ -125,13 +133,14 @@ export function createCheckoutHandler<Event>(deps: {
         (req.action !== 'result' && operation.request !== JSON.stringify(req)))
     )
       throwIpcError('INVALID_PARAMS', 'checkout:changed');
+    operation?.assertReadable?.();
     if (!operation) {
       if (req.action === 'result') throwIpcError('NOT_FOUND', 'checkout:changed');
-      const result = run().then((result) => {
+      const result = execute().then((result) => {
         if (result.receipt) receipts.set(result.receipt.id, scope);
         return result;
       });
-      operation = { scope, repo: req.baseRepo, request: JSON.stringify(req), result };
+      operation = { scope, repo: req.baseRepo, request: JSON.stringify(req), assertReadable: readAdmission, result };
       operations.set(req.operationId, operation);
       const expire = () => {
         const timer = setTimeout(() => operations.delete(req.operationId), 30 * 60_000);
@@ -149,6 +158,9 @@ export function createCheckoutHandler<Event>(deps: {
       ]);
     } finally {
       clearTimeout(timer);
+      readAdmission?.();
+      operation.assertReadable?.();
+      assertScope();
     }
   };
 }
