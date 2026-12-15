@@ -1328,6 +1328,207 @@ it('preserves shared-guest provenance across pre-dispatch user hooks, pre-turn c
   }
 });
 
+it('publishes guest isolation before waking a cold plugin for both tool calls and buffered events', async () => {
+  const f = fixture();
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'Run page action' }];
+  f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
+  f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
+  f.ghost.manifest.subscribe = { topics: ['tool-execution'] };
+  f.ghost.approvedTaskEvents = ['tool-execution'];
+  f.ghost.manifest.node = { entry: 'worker.js', rpc: true };
+  f.ghost.dir = tempDir('ghost-cold-wake-guest-');
+  writeFileSync(join(f.ghost.dir, 'worker.js'), '', 'utf8');
+
+  const ROOM_ID = '20000000-0000-4000-8000-000000000001';
+  const SELF_ID = '10000000-0000-4000-8000-000000000001';
+  const posted: string[] = [];
+  let runtimeState: 'off' | 'starting' | 'running' = 'off';
+  let finishSpawn!: () => void;
+  let spawnGate = new Promise<void>(resolve => { finishSpawn = resolve; });
+  const sentToolCallIds: string[] = [];
+  const dispatcher = new GhostPipeDispatcher({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    runtimeStateOf: () => runtimeState,
+    spawn: async () => {
+      runtimeState = 'starting';
+      await spawnGate;
+      runtimeState = 'running';
+      return { ok: true };
+    },
+    sendToGhost: (_id, p) => { sentToolCallIds.push(p.callId); return true; },
+  });
+
+  let eventRunning = false;
+  let finishEventWake!: () => void;
+  let eventWakeGate = new Promise<void>(resolve => { finishEventWake = resolve; });
+  const deliveredEvents: Array<Record<string, unknown>> = [];
+  const gateway = new GhostSubscriptionGateway({
+    listGhosts: () => [f.ghost],
+    findGhostForDelivery: () => f.ghost,
+    isRunning: () => eventRunning,
+    wake: async () => {
+      await eventWakeGate;
+      eventRunning = true;
+    },
+    sendToGhost: (_id, event) => { deliveredEvents.push(event as unknown as Record<string, unknown>); },
+    now: () => 20_000,
+  });
+
+  const worker = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    pid: 4243,
+    killed: false,
+    kill: () => { worker.killed = true; return true; },
+  });
+  const rpcInbox: Array<{ id: string }> = [];
+  let buf = '';
+  worker.stdin.on('data', chunk => {
+    buf += chunk.toString();
+    const lines = buf.split('\n');
+    buf = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line) as { id?: string; method?: string };
+      if (msg.id && msg.method) rpcInbox.push({ id: msg.id });
+    }
+  });
+  const replyRpc = (id: string, result: unknown) => {
+    worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`);
+  };
+  let broker!: GhostNodeRuntimeBroker;
+  const lookup = composePendingGhostCallLookup(
+    dispatcher,
+    { hasPendingSharedGuestRpcFor: id => broker.hasPendingSharedGuestRpcFor(id) },
+    gateway,
+  );
+  broker = new GhostNodeRuntimeBroker({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    isSharedGuestCall: (ghostId, callId) => isPluginHostToolSharedGuestCaller(ghostId, callId, lookup, isSharedGuestTurnActive),
+    spawnProcess: () => {
+      queueMicrotask(() => worker.emit('spawn'));
+      return worker as unknown as NodeWorkerProcess;
+    },
+    spawnChildProcess: () => worker as unknown as NodeWorkerProcess,
+  });
+
+  const room = {
+    id: ROOM_ID,
+    name: 'Ops',
+    topic: 'Sync',
+    description: 'Group room',
+    kind: 'group',
+    state: 'joined',
+    archived: false,
+    response_mode: 'mentioned',
+    speaking_mode: 'auto',
+    updated_at: '2026-12-15T12:00:00Z',
+  };
+  const member = { id: SELF_ID, kind: 'human', name: 'Owner', displayName: 'Owner', role: 'owner', state: 'joined' };
+  const groupTools = createChatServerAgentTools({
+    ensureReady: async () => undefined,
+    selfId: () => SELF_ID,
+    supportsMessageSearch: () => true,
+    caps: () => ({ independentReplies: true, supportsMemberMentionAll: true, supportsMentionAudiences: true, supportsPersonalMentionHistory: true }),
+    api: async (route) => (route.startsWith('/conversations?') ? [room] : []) as never,
+    postMessage: async (_roomId, body, _actorId, guard) => {
+      await guard?.prepare?.();
+      guard?.check?.();
+      posted.push(body.content);
+      return { id: `30000000-0000-4000-8000-0000000001${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
+    },
+    postReaction: async () => ({ ok: true } as never),
+    changed: () => undefined,
+    recentSnapshot: async () => ({ room, members: [member], cursor: '10', messages: [] } as never),
+    quoteSnapshot: async () => ({} as never),
+    projection: { memberName: m => m.displayName || m.name, shownMessages: msgs => msgs, isAssistant: m => m.kind === 'assistant' },
+    ensureAssistantSessionsReady: async () => undefined,
+  });
+  const groupChat = createGroupChatToolCallbacks({
+    getService: () => groupTools,
+    withAccountDataAccess: async (_sessionId, op) => {
+      const plugin = getPluginHostToolCaller();
+      const assertCurrent = async () => { plugin?.assertCurrent(); };
+      await assertCurrent();
+      const outcome = await op(assertCurrent);
+      await assertCurrent();
+      return outcome;
+    },
+    isSharedGuestCaller: () => {
+      const plugin = getPluginHostToolCaller();
+      if (!plugin) return false;
+      if (plugin.sharedGuest) return true;
+      return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, lookup, isSharedGuestTurnActive);
+    },
+  });
+  const ports: PluginHostToolPorts = {
+    ...f.ports,
+    isSharedGuestCaller: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    createRuntime: (_server, caller) => {
+      const server = createXdtHelperMcpServer({
+        groupChat,
+        authorizeCall: authorizePluginHostToolCall,
+      }, { agentKind: 'codex', workingDir: '', hostCaller: caller });
+      return { ...server.hostTools, close: () => server.close() };
+    },
+  };
+  const sendGroup = (text: string) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request',
+    server: 'cindy_helper',
+    tool: 'send_group_message',
+    args: { group_id: ROOM_ID, text },
+  }, () => true, ports);
+
+  try {
+    const coldCall = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'cold-shared-page',
+      sharedGuest: true,
+    });
+    expect(dispatcher.pendingCount()).toBe(0);
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    expect(code(await sendGroup('startup write during cold spawn'))).toBe('PERMISSION_DENIED');
+    const startupRpc = broker.handleRequest('dashboard', { type: 'node-request', method: 'startup_rpc', params: {} });
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(1));
+
+    finishSpawn();
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(1));
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: 'ok' });
+    await expect(coldCall).resolves.toMatchObject({ ok: true });
+    expect(code(await sendGroup('while startup rpc still pending'))).toBe('PERMISSION_DENIED');
+    replyRpc(rpcInbox[0]!.id, { ok: true });
+    await expect(startupRpc).resolves.toMatchObject({ ok: true });
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(payload(await sendGroup('after cold call and startup rpc settle'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(1);
+
+    const releaseColdEventGuest = markSharedGuestSteer({ id: 'cold-event-guest', instanceId: 'inst-cold-event' });
+    gateway.publishIndexed([f.ghost], 'tool-execution', 'did-tool-execution', {
+      sessionId: 'cold-event-guest',
+      phase: 'call',
+      toolName: 'Bash',
+      toolCallId: 'tool-cold-1',
+    } as never);
+    releaseColdEventGuest();
+    expect(deliveredEvents).toHaveLength(0);
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    expect(code(await sendGroup('startup write during cold event wake'))).toBe('PERMISSION_DENIED');
+    finishEventWake();
+    await vi.waitFor(() => expect(deliveredEvents).toHaveLength(1));
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    gateway.onRuntimeState('dashboard', 'crashed');
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(payload(await sendGroup('after cold event runtime exit'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(2);
+  } finally {
+    broker.destroyAll();
+  }
+});
+
 it('requires usage permission and suppresses a quota result after plugin revocation', async () => {
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['settings'];

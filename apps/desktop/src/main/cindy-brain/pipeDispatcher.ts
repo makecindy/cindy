@@ -108,6 +108,7 @@ export function toolNotFoundMessage(
 
 export class GhostPipeDispatcher {
   private readonly pending = new Map<string, PendingCall>();
+  private readonly wakingSharedGuestCalls = new Map<string, Map<symbol, unknown>>();
   private readonly unacknowledgedSharedGuestCalls = new Map<string, Map<string, unknown>>();
   private readonly sessionCalls = new Map<string, Set<AbortController>>();
 
@@ -149,6 +150,12 @@ export class GhostPipeDispatcher {
   }
 
   hasPendingSharedGuestCallFor(ghostId: string, isGuestSession?: (sessionId: string) => boolean): boolean {
+    const waking = this.wakingSharedGuestCalls.get(ghostId);
+    if (waking) {
+      for (const ownerScopeSnapshot of waking.values()) {
+        if (this.ownerScopeUsable(ghostId, ownerScopeSnapshot)) return true;
+      }
+    }
     for (const entry of this.pending.values()) {
       if (
         entry.ghostId !== ghostId ||
@@ -255,89 +262,109 @@ export class GhostPipeDispatcher {
     }
 
     const callId = request.callId && request.callId.length > 0 ? request.callId : randomUUID();
-    if (this.deps.runtimeStateOf(storagePart) !== 'running') {
-      this.deps.log?.info('ghost tool waiting for sandbox readiness', {
-        ghostId: storagePart, tool, callId, state: this.deps.runtimeStateOf(storagePart),
-      });
-      const spawned = await this.deps.spawn(ghost);
-      if (!spawned.ok) {
-        return { ok: false, errorCode: 'GHOST_CRASHED', message: `插件启动失败:${spawned.reason}` };
+    const initialSharedGuest = request.sharedGuest === true
+      || (request.sessionId ? isSharedGuestTurnActive(request.sessionId) : false);
+    const wakeToken = initialSharedGuest ? Symbol('waking-shared-guest') : undefined;
+    const releaseWakeToken = () => {
+      if (!wakeToken) return;
+      const tokens = this.wakingSharedGuestCalls.get(storagePart);
+      if (tokens?.delete(wakeToken) && tokens.size === 0) {
+        this.wakingSharedGuestCalls.delete(storagePart);
       }
+    };
+    if (wakeToken) {
+      const tokens = this.wakingSharedGuestCalls.get(storagePart) ?? new Map<symbol, unknown>();
+      tokens.set(wakeToken, ownerScopeSnapshot);
+      this.wakingSharedGuestCalls.set(storagePart, tokens);
     }
-    if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
-      return this.ownerBoundaryResult();
-    }
-    if (request.isCurrent && !request.isCurrent()) {
-      return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'The plugin tool authorization changed before dispatch.' };
-    }
-    if (this.deps.runtimeStateOf(storagePart) !== 'running') {
-      return { ok: false, errorCode: 'GHOST_CRASHED', message: '插件就绪前已停止' };
-    }
-
-    let toolArgs = args;
-    if (ghost.manifest.mail === true && ghost.manifest.mailReader?.tool === tool) {
-      toolArgs = { ...args };
-      delete toolArgs.markRead;
-      delete toolArgs.openDraft;
-      if (request.mailReaderOpened === true) toolArgs.openDraft = true;
-      if (request.mailReaderOpened === true && ghost.manifest.mailReader.markRead === true)
-        toolArgs.markRead = true;
-    }
-    const payload: GhostPipeToolCall = { type: 'tool-call', callId, tool, args: toolArgs };
-
-    return new Promise<GhostToolCallResult>((resolve) => {
-      const startedAt = Date.now();
-      const baseTimeoutMs = this.baseTimeoutMs(request.timeoutMs);
-      const sharedGuest = request.sharedGuest === true
-        || (request.sessionId ? isSharedGuestTurnActive(request.sessionId) : false);
-      const entry: PendingCall = {
-        sessionId: request.sessionId,
-        ...(sharedGuest ? { sharedGuest: true } : {}),
-        ghostId: storagePart,
-        tool,
-        ownerScopeSnapshot,
-        claimedBindings: new Map(),
-        resolve,
-        timer: undefined,
-        startedAt,
-        baseTimeoutMs,
-        timeoutExtensionsAllowed: request.timeoutMs === undefined,
-        deadlineAt: startedAt + baseTimeoutMs,
-        holds: 0,
-        lifetime: new AbortController(),
-        sourceSignal: request.signal,
-        onProgress: request.onProgress,
-      };
-      if (request.recordUsage !== false) {
-        this.observeUsage(() => { entry.usage = this.deps.prepareUsage?.(ghost, callId, tool, request.sessionId); });
+    try {
+      if (this.deps.runtimeStateOf(storagePart) !== 'running') {
+        this.deps.log?.info('ghost tool waiting for sandbox readiness', {
+          ghostId: storagePart, tool, callId, state: this.deps.runtimeStateOf(storagePart),
+        });
+        const spawned = await this.deps.spawn(ghost);
+        if (!spawned.ok) {
+          return { ok: false, errorCode: 'GHOST_CRASHED', message: `插件启动失败:${spawned.reason}` };
+        }
       }
-      this.pending.set(callId, entry);
-      this.deps.onActivity?.(storagePart);
-      this.armTimer(callId, entry);
-
       if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
-        this.settle(callId, this.ownerBoundaryResult());
-        return;
+        return this.ownerBoundaryResult();
       }
-      const delivered = (accepted: boolean) => {
+      if (request.isCurrent && !request.isCurrent()) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'The plugin tool authorization changed before dispatch.' };
+      }
+      if (this.deps.runtimeStateOf(storagePart) !== 'running') {
+        return { ok: false, errorCode: 'GHOST_CRASHED', message: '插件就绪前已停止' };
+      }
+
+      let toolArgs = args;
+      if (ghost.manifest.mail === true && ghost.manifest.mailReader?.tool === tool) {
+        toolArgs = { ...args };
+        delete toolArgs.markRead;
+        delete toolArgs.openDraft;
+        if (request.mailReaderOpened === true) toolArgs.openDraft = true;
+        if (request.mailReaderOpened === true && ghost.manifest.mailReader.markRead === true)
+          toolArgs.markRead = true;
+      }
+      const payload: GhostPipeToolCall = { type: 'tool-call', callId, tool, args: toolArgs };
+
+      return await new Promise<GhostToolCallResult>((resolve) => {
+        const startedAt = Date.now();
+        const baseTimeoutMs = this.baseTimeoutMs(request.timeoutMs);
+        const sharedGuest = initialSharedGuest
+          || (request.sessionId ? isSharedGuestTurnActive(request.sessionId) : false);
+        const entry: PendingCall = {
+          sessionId: request.sessionId,
+          ...(sharedGuest ? { sharedGuest: true } : {}),
+          ghostId: storagePart,
+          tool,
+          ownerScopeSnapshot,
+          claimedBindings: new Map(),
+          resolve,
+          timer: undefined,
+          startedAt,
+          baseTimeoutMs,
+          timeoutExtensionsAllowed: request.timeoutMs === undefined,
+          deadlineAt: startedAt + baseTimeoutMs,
+          holds: 0,
+          lifetime: new AbortController(),
+          sourceSignal: request.signal,
+          onProgress: request.onProgress,
+        };
+        if (request.recordUsage !== false) {
+          this.observeUsage(() => { entry.usage = this.deps.prepareUsage?.(ghost, callId, tool, request.sessionId); });
+        }
+        this.pending.set(callId, entry);
+        releaseWakeToken();
+        this.deps.onActivity?.(storagePart);
+        this.armTimer(callId, entry);
+
         if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
           this.settle(callId, this.ownerBoundaryResult());
           return;
         }
-        if (!accepted) {
-        this.settle(callId, { ok: false, errorCode: 'GHOST_CRASHED', message: '电子脑离线,派发失败' });
-        } else {
-        entry.usageAccepted = true;
-        this.observeUsage(() => entry.usage?.accepted(Date.now()));
-        if (entry.usageOutcome) this.observeUsage(() => entry.usage?.settled(entry.usageOutcome!));
-        }
-      };
-      try {
-        const delivery = this.deps.sendToGhost(storagePart, payload);
-        if (typeof delivery === 'boolean') delivered(delivery);
-        else void delivery.then(delivered, () => delivered(false));
-      } catch { delivered(false); }
-    });
+        const delivered = (accepted: boolean) => {
+          if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
+            this.settle(callId, this.ownerBoundaryResult());
+            return;
+          }
+          if (!accepted) {
+            this.settle(callId, { ok: false, errorCode: 'GHOST_CRASHED', message: '电子脑离线,派发失败' });
+          } else {
+            entry.usageAccepted = true;
+            this.observeUsage(() => entry.usage?.accepted(Date.now()));
+            if (entry.usageOutcome) this.observeUsage(() => entry.usage?.settled(entry.usageOutcome!));
+          }
+        };
+        try {
+          const delivery = this.deps.sendToGhost(storagePart, payload);
+          if (typeof delivery === 'boolean') delivered(delivery);
+          else void delivery.then(delivered, () => delivered(false));
+        } catch { delivered(false); }
+      });
+    } finally {
+      releaseWakeToken();
+    }
   }
 
   cancelSessionCalls(sessionId: string): void {

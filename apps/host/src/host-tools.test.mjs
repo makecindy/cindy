@@ -1033,6 +1033,36 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
         assert.equal(body(await callFromWorker('host-idle-guest-hook-cleared', 'after idle guest hook')).ok, true);
         assert.equal(writes.length, 10);
+
+        let finishColdHostSpawn;
+        let coldHostState = 'off';
+        const coldHostCallIds = [];
+        const coldHostDispatcher = new GhostPipeDispatcher({
+          getGhost: id => (id === 'tavern' ? nodeGhost : null),
+          runtimeStateOf: () => coldHostState,
+          spawn: async () => {
+            coldHostState = 'starting';
+            await new Promise(resolve => { finishColdHostSpawn = resolve; });
+            coldHostState = 'running';
+            return { ok: true };
+          },
+          sendToGhost: (_id, p) => { coldHostCallIds.push(p.callId); return true; },
+        });
+        const coldHostCall = coldHostDispatcher.callGhostTool({
+          ghostId: 'tavern',
+          tool: 'page_action',
+          args: {},
+          sessionId: 'host-cold-shared-page',
+          sharedGuest: true,
+        });
+        assert.equal(coldHostDispatcher.pendingCount(), 0);
+        assert.equal(coldHostDispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        finishColdHostSpawn();
+        while (coldHostCallIds.length < 1) await new Promise(resolve => setTimeout(resolve, 1));
+        assert.equal(coldHostDispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        coldHostDispatcher.handleToolResult('tavern', { callId: coldHostCallIds[0], ok: true, result: 'ok' });
+        await coldHostCall;
+        assert.equal(coldHostDispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
       } finally {
         nodeBroker.destroyAll();
         composedService.close();

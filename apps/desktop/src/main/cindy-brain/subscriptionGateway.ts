@@ -291,11 +291,14 @@ export class GhostSubscriptionGateway {
     return e;
   }
 
-  private isGuestEventData(data: unknown): boolean {
+  private isGuestEventData(
+    data: unknown,
+    isGuestSession: (sessionId: string) => boolean = isSharedGuestTurnActive,
+  ): boolean {
     const sessionId = typeof data === 'object' && data !== null && 'sessionId' in data
       ? (data as { sessionId?: unknown }).sessionId
       : undefined;
-    return typeof sessionId === 'string' && isSharedGuestTurnActive(sessionId);
+    return typeof sessionId === 'string' && isGuestSession(sessionId);
   }
 
   private dispatchTo(
@@ -483,6 +486,17 @@ export class GhostSubscriptionGateway {
       const ownerScope = this.deliveredGuestEventRuntimes.get(ghostId);
       if (this.ownerScopeUsable(ownerScope)) return true;
       this.deliveredGuestEventRuntimes.delete(ghostId);
+    }
+    const sub = this.entries.get(ghostId);
+    if (sub && sub.buffer.length > 0 && this.ownerScopeUsable(sub.ownerScope)) {
+      for (const evt of sub.buffer) {
+        if (
+          this.sharedGuestEvents.has(evt)
+          || ('data' in evt && this.isGuestEventData(evt.data, checkGuest))
+        ) {
+          return true;
+        }
+      }
     }
     return false;
   }

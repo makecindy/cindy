@@ -211,6 +211,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   }
 
   function warmSessionPlugins(sessionId: string): void {
+    if (isSharedGuestTurnActive(sessionId)) return;
     const settings = readRuntimePluginSettings(sessionId);
     if (!settings) return;
     if (ports.hookDeliveryPauseSignal?.()?.aborted || isAppSessionBoundaryPending()) return;
