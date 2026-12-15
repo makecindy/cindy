@@ -27,6 +27,8 @@ export const ORCA_MEMBERS_IPC = [
     result: { type: 'oneOf', variants: [probe, { type: 'object', properties: {
       recordedDirectory: str, inherited: probe, selected: probe, dialogue: flag, projects: { type: 'array', items: project },
     } }] } },
+  { ...local, channel: 'maker:worker:project-label', access: 'read', params: [{ ...str, maxLength: 128 }],
+    result: { type: 'object', nullable: true, properties: { name: str, path: str } } },
   { ...local, channel: 'maker:worker:switch-focus', access: 'write',
     params: [{ type: 'object', properties: { leadSessionId: id, workerIdOrLabel: str } }], result: { type: 'object', properties: member } },
   { ...local, channel: 'maker:worker:update', access: 'write',

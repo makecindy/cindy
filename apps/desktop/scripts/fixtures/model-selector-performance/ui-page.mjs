@@ -21,6 +21,7 @@ export default {
     'offline-favorites': { about: 'Tab reaches a selectable model below a viewport of unavailable remote favorites', data: { count: 200, offlineFavorites: true } },
     'offline-favorites-readable': { about: 'The field picker (settings width rule) retains keyboard access below unavailable remote favorites', data: { count: 200, offlineFavorites: true, readable: true } },
     'offline-favorites-removal': { about: 'Removing a focused favorite leaves focus at the visible list', data: { count: 200, offlineFavorites: true, removeFavorite: true } },
+    'offline-favorites-immediate-removal': { about: 'Removing a favorite before the next scroll event keeps focus in view', data: { count: 200, offlineFavorites: true, removeFavorite: true, immediateRemoval: true } },
     'compaction-switch': { about: 'A model selection waiting for compaction closes the picker and shows progress', data: { compactionSwitch: true } },
   },
   async check(page, ui) {
@@ -112,9 +113,22 @@ export default {
       if (ui.data.removeFavorite) {
         assert.ok(first?.startsWith('fav::'), 'Tab did not focus the available favorite');
         const favorite = list.locator(`[data-unified-anchor="${first}"]`);
-        await scroller.evaluate(el => { el.scrollTop = 0; });
-        await list.locator('[data-unified-anchor^="fav::"][aria-disabled="true"]').first().waitFor();
-        await favorite.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.removeFavorite'), exact: true }).evaluate(button => button.click());
+        const remove = favorite.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.removeFavorite'), exact: true });
+        if (ui.data.immediateRemoval) {
+          await page.evaluate(() => new Promise(requestAnimationFrame));
+          const offset = await remove.evaluate(button => {
+            const scroll = button.closest('[data-model-list-scroll]');
+            const previous = scroll.scrollTop;
+            scroll.scrollTop = 0;
+            button.click();
+            return previous;
+          });
+          assert.ok(offset > 0, 'Tab did not scroll to the focused favorite');
+        } else {
+          await scroller.evaluate(el => { el.scrollTop = 0; });
+          await list.locator('[data-unified-anchor^="fav::"][aria-disabled="true"]').first().waitFor();
+          await remove.evaluate(button => button.click());
+        }
         await favorite.waitFor({ state: 'detached' });
         assert.equal(await list.evaluate(el => el === document.activeElement), true, 'Focus moved to an offscreen model after removal');
         await page.keyboard.press('Tab');

@@ -54,7 +54,4 @@ export function registerPluginUsageIpc(deps: {
   deps.ipcMain.handle('ghosts:usage-history-summary', (event, id: unknown) =>
     invoke(event, () => service().summary(usageHistoryId(id))),
   );
-  deps.ipcMain.handle('ghosts:usage-clear', (event, id: unknown) =>
-    invoke(event, () => service().clear(id === null ? null : usageHistoryId(id))),
-  );
 }

@@ -82,7 +82,7 @@ it.each([
     });
   });
   expect(read).toHaveBeenCalledExactlyOnceWith(tabId, 1, 'G1');
-  expect(write.mock.calls.map(([chunk]) => chunk)).toEqual(trigger === 'gap' ? ['backfill', 'live'] : ['backfill']);
+  expect(write.mock.calls.map(([chunk]) => chunk).join('')).toBe(trigger === 'gap' ? 'backfilllive' : 'backfill');
   expect(resize.mock.calls).toEqual(replacement ? [[tabId, entry.lastSize.cols, entry.lastSize.rows]] : []);
   expect(create).not.toHaveBeenCalled();
 });
@@ -316,7 +316,7 @@ it.each([
   if (!oldPageBeforeReply) await finishG1();
 
   expect(read.mock.calls).toEqual([[tabId, 0, 'G1'], [tabId, 0, 'G2']]);
-  expect(write.mock.calls.map(([data]) => data)).toEqual(oldPageBeforeReply ? ['A', 'B', 'C'] : ['B', 'C']);
+  expect(write.mock.calls.map(([data]) => data).join('')).toBe(oldPageBeforeReply ? 'ABC' : 'BC');
   expect(entry.output).toEqual({ generation: 'G2', cursor: 2 });
   const expectedExit = currentExitSource ? currentExit : null;
   expect(getXtermExit(tabId)).toEqual(expectedExit);

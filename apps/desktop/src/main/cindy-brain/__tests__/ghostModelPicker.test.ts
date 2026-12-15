@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { installGhostPageModelPicker } from '../ghostPageModelPicker.js';
+import { createPluginWindowReplies, resolvePluginWindowReply } from '../pluginWindowRepliesCore.js';
 import type { ProviderView } from '@cindy/model-providers';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
@@ -69,14 +70,20 @@ describe('plugin page picker bridge', () => {
       id: 42, ipc: Object.assign(new EventEmitter(), { handle: vi.fn() }),
       mainFrame: {}, isDestroyed: () => false, getZoomFactor: () => 1, focus: vi.fn(),
     });
-    const host = Object.assign(new EventEmitter(), { id: 8, isDestroyed: () => false, getZoomFactor: () => 1 });
+    const host = Object.assign(new EventEmitter(), { id: 8, mainFrame: {}, isDestroyed: () => false, getZoomFactor: () => 1 });
+    const replies = createPluginWindowReplies();
+    const issueReply = (id: string, current: () => boolean) => replies.issue(host.mainFrame, 'picker', id, current, 90_000);
     const push = vi.fn();
     installGhostPageModelPicker({ guest: guest as unknown as WebContents, host: host as unknown as WebContents,
-      instanceId: 'plugin', isCurrent: () => true, picker: () => h.picker, push });
+      instanceId: 'plugin', isCurrent: () => true, picker: () => h.picker, issueReply, push });
     const invoke = (options: unknown, frame = guest.mainFrame) => guest.ipc.handle.mock.calls[0][1](
       { sender: guest, senderFrame: frame }, options,
     ) as Promise<unknown>;
-    return { ...h, guest, host, push, invoke };
+    const resolve = (document: object, raw: unknown) => resolvePluginWindowReply('ghosts:model-picker:resolve', raw, {
+      document, replies, picker: (id, route, options) => h.picker.resolve(host.id, id, route, options),
+      form: () => false, forge: () => false,
+    });
+    return { ...h, guest, host, push, invoke, resolve };
   }
   const anchor = { x: 12, y: 24, width: 140, height: 32 };
   it('uses the originating host and returns the full remote route through the guest request', async () => {
@@ -86,8 +93,9 @@ describe('plugin page picker bridge', () => {
     expect(presentation).toMatchObject({ allowRemote: true, pageAnchor: { guestId: 42, rect: anchor } });
     expect(h.target).not.toHaveBeenCalled();
     const selected = { ...route, agentDeviceId: 'share:demo' };
-    expect(await h.picker.resolve(7, presentation.requestId, selected)).toEqual({ handled: false, accepted: false });
-    expect(await h.picker.resolve(8, presentation.requestId, selected)).toEqual({ handled: true, accepted: true });
+    const reply = { requestId: presentation.requestId, route: selected };
+    expect(await h.resolve({}, reply)).toEqual({ handled: false, accepted: false });
+    expect(await h.resolve(h.host.mainFrame, reply)).toEqual({ handled: true, accepted: true });
     expect(await result).toEqual({ ok: true, route: selected });
     expect(h.guest.focus).toHaveBeenCalledOnce();
     expect(h.guest.listenerCount('did-start-navigation')).toBe(0);
@@ -535,16 +543,20 @@ describe('decision model picker bridge', () => {
     });
     const host = Object.assign(new EventEmitter(), {
       id: 9,
+      mainFrame: {},
       isDestroyed: () => false,
       getZoomFactor: () => 1,
     });
     const push = vi.fn();
+    const replies = createPluginWindowReplies();
+    const issueReply = vi.fn((id: string, current: () => boolean) => replies.issue(host.mainFrame, 'picker', id, current, 90_000));
     installGhostPageModelPicker({
       guest: guest as unknown as WebContents,
       host: host as unknown as WebContents,
       instanceId: 'plugin',
       isCurrent: () => true,
       picker: () => picker,
+      issueReply,
       push,
     });
     const invoke = (options: unknown) =>
@@ -554,6 +566,8 @@ describe('decision model picker bridge', () => {
       guest,
       host,
       push,
+      replies,
+      issueReply,
       invoke,
       listRemoteDecisionModels,
       finishRemote: (items: typeof remoteItem[]) => {
@@ -619,14 +633,21 @@ describe('decision model picker bridge', () => {
       remoteLoading: false,
       models: [localItem, cindyItem, remoteItem],
     });
+    expect(h.issueReply).toHaveBeenCalledExactlyOnceWith(first.requestId, expect.any(Function));
     expect(
-      await h.picker.resolve(9, first.requestId, null, {
+      await resolvePluginWindowReply('ghosts:model-picker:resolve', {
+        requestId: first.requestId,
+        route: null,
         decisionChoice: {
           kind: 'model',
           model: remoteItem.model,
           providerId: remoteItem.providerId,
           agentDeviceId: remoteItem.agentDeviceId,
         },
+      }, {
+        document: h.host.mainFrame, replies: h.replies,
+        picker: (id, route, options) => h.picker.resolve(h.host.id, id, route, options),
+        form: () => false, forge: () => false,
       }),
     ).toEqual({ handled: true, accepted: true });
     expect(await pending).toEqual({

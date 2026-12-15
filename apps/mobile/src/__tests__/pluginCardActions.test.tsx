@@ -1488,3 +1488,115 @@ it.each([false, true])('opens a task link that matches the card title in app (st
   expect(Alert.alert).not.toHaveBeenCalled();
   expect(h.invoke).not.toHaveBeenCalled();
 });
+
+it('opens a cross-device card task link in app without showing a link host or invoking the plugin', async () => {
+  h.invoke.mockImplementation(async () => ({ result: { confirms: [] } }));
+  const onOpenSessionLink = vi.fn();
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const url = 'cindy://session/remote-task?device=studio';
+  await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'macbook', sessionId: 's', callId: 'c', onOpenSessionLink, text: '#17970',
+    data: { pluginId: 'github', revision: '1', form: null,
+      items: [{ id: 'link:0', label: '打开跟进任务 ↗', url, disabled: false }] } })));
+  const { Alert, Linking } = await import('react-native');
+  vi.mocked(Linking.openURL).mockClear();
+  vi.mocked(Alert.alert).mockClear();
+  h.invoke.mockClear();
+  const button = [...container.querySelectorAll('button')].find(button => button.textContent === '打开跟进任务 ↗')!;
+  expect(button).toBeTruthy();
+  await act(async () => button.click());
+  expect(onOpenSessionLink).toHaveBeenCalledWith(url);
+  expect(Linking.openURL).not.toHaveBeenCalled();
+  expect(Alert.alert).not.toHaveBeenCalled();
+  expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it.each(['slow', 'unconfirmed'] as const)('shows plugin notifications alongside %s status and clears them on revision change', async phase => {
+  vi.useFakeTimers();
+  const noticeText = '这张 PR 卡片的本地状态已过期，请让 Agent 刷新卡片，或直接在 GitHub 操作';
+  let polls = 0;
+  h.invoke.mockImplementation(async (_device, _channel, [action]) => {
+    if (action.actionId === 'open-interaction') return { result: { pageId: 'pr-page' } };
+    if (action.actionId === 'poll') {
+      polls += 1;
+      return {
+        result: {
+          confirms: [],
+          notifications: polls === 1 ? [{ id: 'n1', text: noticeText }] : [],
+        },
+      };
+    }
+    return { effects: [] };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const render = (revision: string, pending?: unknown) => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'c',
+    data: { pluginId: 'cindy-github', revision, ...(pending ? { pending } : {}), items: [{ id: 'pr:publish', label: '发 PR', disabled: false, primary: true }] },
+  }));
+  await act(async () => render('1'));
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="发 PR"]')!.click());
+  await act(async () => render('1', { clickId: 'noticeclick01', actionId: 'pr:publish', phase }));
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(container.textContent).toContain(phase === 'slow' ? 'plugins.actionSlow' : 'plugins.actionUnconfirmed');
+  expect(container.textContent).toContain(noticeText);
+  await act(async () => render('2'));
+  expect(container.textContent).not.toContain(noticeText);
+});
+
+it.each(['revision', 'click', 'form submit'] as const)('preserves notice delivery when an in-flight poll overlaps a new %s', async change => {
+  vi.useFakeTimers();
+  let resolvePoll!: (reply: unknown) => void;
+  let finishEdit!: () => void;
+  const dispatch = vi.fn();
+  h.invoke.mockImplementation(async (_device, _channel, [action]) => {
+    if (action.actionId === 'open-interaction') return { result: { pageId: 'pr-page' } };
+    if (action.actionId === 'poll') return new Promise(resolve => { resolvePoll = resolve; });
+    if (action.actionId === 'edit') return new Promise(resolve => { finishEdit = () => resolve({ effects: [] }); });
+    dispatch(action.actionId);
+    return { effects: [] };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const render = (revision: string) => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'c',
+    data: { pluginId: 'cindy-github', revision, changeAction: 'edit', form: [{ name: 'body', label: '正文', value: '', multiline: true }],
+      items: [{ id: 'pr:publish', label: '发 PR', disabled: false }, { id: 'send', label: '发送', submit: true, disabled: false }] },
+  }));
+  const click = () => container.querySelector<HTMLButtonElement>('[aria-label="发 PR"]')!.click();
+  await act(async () => render('1'));
+  await act(async () => click());
+  expect(resolvePoll).toBeDefined();
+  await act(async () => {
+    if (change === 'revision') render('2');
+    else if (change === 'click') click();
+    else {
+      const field = container.querySelector<HTMLTextAreaElement>('[aria-label="正文"]')!;
+      field.value = 'updated';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+  if (change === 'form submit') {
+    expect(finishEdit).toBeDefined();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="发送"]')!.click());
+  }
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'first', text: 'First reply' }] } }));
+  expect(dispatch).toHaveBeenCalledTimes(change === 'click' ? 2 : 1);
+  if (change === 'revision') expect(container.textContent).toContain('First reply');
+  else expect(container.textContent).not.toContain('First reply');
+  if (change === 'form submit') {
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'queued', text: 'Previous reply' }] } }));
+    expect(container.textContent).not.toContain('Previous reply');
+    expect(dispatch).not.toHaveBeenCalledWith('send');
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => finishEdit());
+    expect(dispatch).not.toHaveBeenCalledWith('send');
+    await act(async () => resolvePoll({ result: { confirms: [], notifications: [] } }));
+    expect(dispatch).toHaveBeenCalledWith('send');
+  }
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'new', text: 'New notice' }] } }));
+  expect(container.textContent).toContain('New notice');
+});

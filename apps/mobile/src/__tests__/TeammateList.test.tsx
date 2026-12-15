@@ -6,31 +6,65 @@ const selection = createContext<'none' | 'custom'>('none');
 const h = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', mode: 'light' as 'dark' | 'light', awaiting: new Set<string>(), unread: new Set<string>(),
   listeners: new Set<() => void>(), rowRenders: [] as string[] }));
 vi.mock('react-native', () => ({
+  Platform: { OS: 'android' },
   View: ({ children, testID, style }: any) => el('div', { 'data-testid': testID, style: Object.assign({}, ...[style].flat().filter(Boolean)) }, children),
-  Pressable: ({ children, testID, accessibilityLabel, disabled, onPress, style }: any) => {
+  Pressable: ({ children, testID, accessibilityLabel, disabled, onPress, onLongPress, style }: any) => {
     if (testID?.startsWith('teammates.item.')) h.rowRenders.push(testID);
     return el('button', { 'data-testid': testID, 'aria-label': accessibilityLabel, disabled, onClick: onPress,
+      onContextMenu: onLongPress ? (event: MouseEvent) => { event.preventDefault(); onLongPress(); } : undefined,
       'data-fill': Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity)).backgroundColor,
       style: Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean)) }, children);
   },
   StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
 }));
+vi.mock('@/session/listDisclosureTransition', () => ({ useDisclosurePrepare: () => () => {} }));
+vi.mock('@/platform/chrome/NativePullDownMenu', () => ({
+  usesNativePullDownMenu: () => false,
+  NativePullDownMenu: ({ children }: any) => children,
+}));
+vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({
+  AnchoredPullDownMenu: ({ children, actions, open, onOpenChange, onAction, testID }: any) => el('div', { 'data-testid': testID },
+    children,
+    open ? el('div', { 'data-testid': `${testID}.menu` }, actions.map((action: any) => el('button', {
+      key: action.id,
+      'data-testid': `${testID}.menu.item.${action.id}`,
+      onClick: () => { onOpenChange?.(false); onAction(action.id); },
+    }, action.title))) : null),
+}));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: async () => ({ blocks: [] }) }) }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
   subscribe: (listener: () => void) => { h.listeners.add(listener); return () => { h.listeners.delete(listener); }; },
+  subscribeHomeStatus: (listener: () => void) => { h.listeners.add(listener); return () => { h.listeners.delete(listener); }; },
   getSessionLiveActivity: (id: string) => h.awaiting.has(id) ? { phase: 'needs-interaction' } : null,
   getPendingInteractions: () => [],
 } }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: ({ active }: any) => active ? el('i', { 'data-testid': 'ring' }) : null }));
 vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('@/session/BotGroupList', () => ({ OFFLINE_AVATAR_OPACITY: 0.45,
-  BotGroupListRow: ({ row, active, onPress, statusOverride }: any) => el('button', { 'data-testid': `group.${row.item.ref.id}`, 'data-group-status': statusOverride, 'data-active': String(!!active), onClick: onPress }, row.item.display.title) }));
+  BotGroupListRow: ({ row, active, pinned, onPress, onLongPress, onTogglePin, statusOverride }: any) => el('div', null,
+    el('button', {
+      'data-testid': `group.${row.item.ref.id}`,
+      'data-group-status': statusOverride,
+      'data-active': String(!!active),
+      'data-pinned': String(Boolean(pinned)),
+      onClick: onPress,
+      onContextMenu: onLongPress ? (event: MouseEvent) => { event.preventDefault(); onLongPress(); } : undefined,
+    }, row.item.display.title),
+    onTogglePin ? el('button', { 'data-testid': `group.pin.${row.item.ref.id}`, onClick: onTogglePin }, 'pin') : null) }));
+vi.mock('@/session/SwipeableCompanionRow', () => ({
+  SwipeableCompanionRow: ({ children, enabled = true, registry, onTogglePin, actionTestID }: any) => el('div', null,
+    children,
+    enabled && registry && onTogglePin ? el('button', { 'data-testid': actionTestID, onClick: onTogglePin }, 'pin') : null),
+}));
 vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children), TextInput: ({ testID, autoFocus }: any) => el('input', { 'data-testid': testID, 'data-autofocus': String(autoFocus) }) }));
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowEmptyState: ({ title, copy }: any) => el('div', null, title, copy),
   RemoteListSyncingPlaceholder: ({ testID }: any) => el('div', { 'data-testid': testID }),
   StatusDot: ({ tone }: any) => el('i', { 'data-testid': 'status-dot', 'data-tone': tone }) }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
-vi.mock('lucide-react-native', () => ({ RefreshCw: () => null, Search: () => null, X: () => null }));
+vi.mock('lucide-react-native', () => ({
+  Pin: ({ testID }: any) => el('i', { 'data-testid': testID ?? 'icon-pin' }),
+  PinOff: () => null, RefreshCw: () => null, Search: () => null, X: () => null,
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }));
@@ -334,4 +368,33 @@ it.each(['light', 'dark'] as const)('highlights only the active bot or group row
   ));
   expect(node.querySelector<HTMLElement>('[data-testid="teammates.item.host.bot"]')!.getAttribute('data-fill')).toBeNull();
   expect(node.querySelector<HTMLElement>('[data-testid="group.g1"]')!.getAttribute('data-active')).toBe('true');
+});
+
+it('renders the pin mark and routes swipe-pin and long-press context menu on teammate rows', async () => {
+  const pinnedItem = {
+    ...item,
+    item: { ...item.item, display: { ...item.item.display, pinned: true, pinnedAt: 500 } },
+  };
+  const onTogglePin = vi.fn();
+  const registry = { onRowOpen: vi.fn(), onRowClose: vi.fn(), closeOpenRow: vi.fn(() => false), captureSessionRowClose: vi.fn() };
+  await act(async () => root.render(el(Rows, {
+    items: [pinnedItem],
+    isOnline: () => true,
+    onSelect: vi.fn(),
+    swipeRegistry: registry,
+    isPinned: () => true,
+    onTogglePin,
+  })));
+  expect(node.querySelector('[data-testid="companion.row.pinned"]')).not.toBeNull();
+  const rowBtn = node.querySelector<HTMLButtonElement>('[data-testid="teammates.item.host.bot"]')!;
+  expect(rowBtn.getAttribute('aria-label')).toContain('devices.companions.pinned');
+  await act(async () => rowBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+  expect(registry.closeOpenRow).toHaveBeenCalled();
+  const unpinMenuItem = node.querySelector<HTMLButtonElement>('[data-testid="teammates.menu.host.bot.menu.item.unpin"]')!;
+  expect(unpinMenuItem.textContent).toBe('devices.companions.unpin');
+  await act(async () => unpinMenuItem.click());
+  expect(onTogglePin).toHaveBeenCalledTimes(1);
+  expect(onTogglePin).toHaveBeenCalledWith({ kind: 'bot', row: pinnedItem });
+  await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="teammates.pin.host.bot"]')!.click());
+  expect(onTogglePin).toHaveBeenCalledTimes(2);
 });

@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises';
 
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 
 import { ensureDialogueWorkspaceDir, isManagedDialogueWorkspace } from '../localDb/dialogueWorkspace.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
@@ -8,11 +8,12 @@ import { registeredTaskProject } from '../mcp-integrations/projectManagementCore
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { ensureBotChatOnlyWorkspaceDir, ensureBotWorkspaceDir } from './botProfileFolder.js';
 import { getDbClient } from '../localDb/client/current.js';
-import { botGroupPlans, botProfileVersions, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
-import { readBotProjectMode } from '../../shared/botProjectMode.js';
+import { botGroupPlans, botSessionLinks, sessions } from '../localDb/schema.js';
+import { readTeammateProjectMode } from '../localDb/botProjectMode.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { botGroupPlanRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
+import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
 
 export interface BotWorkspaceRuntimeDeps {
   ensureWorkspaceDir?: typeof ensureBotWorkspaceDir;
@@ -70,6 +71,15 @@ export async function prepareBotWorkspaceRuntime(
   if (!botId || link[0]?.role === 'collab') return;
 
   const ownerUserDataPath = deps.ownerUserDataPath ?? ownerScopedUserDataPath;
+  const routeKey = link[0]?.routeKey;
+  if (link[0]?.role === 'channel' && isPluginImGuestRouteKey(routeKey)) {
+    opts.workingDir = await ensureBotChatOnlyWorkspaceDir(ownerUserDataPath(), botId, routeKey);
+    opts.workspaceKind = 'dialogue';
+    opts.projectDir = undefined;
+    opts.remoteHostId = undefined;
+    opts.permissionMode = 'ask';
+    return;
+  }
   const groupRouteKey = link[0]?.role === 'group' ? link[0].routeKey : null;
   const [lane] = groupRouteKey ? await db.select({
     workingDir: sessions.workingDir, workspaceKind: sessions.workspaceKind, projectDir: sessions.projectDir,
@@ -135,19 +145,4 @@ export async function prepareBotWorkspaceRuntime(
   }
 }
 
-export async function readTeammateProjectMode(botId: string, client = getDbClient()): Promise<boolean> {
-  const [row] = await client.drizzle
-    .select({ config: botProfileVersions.capabilitiesJson })
-    .from(botProfiles)
-    .innerJoin(botProfileVersions, and(
-      eq(botProfileVersions.botId, botProfiles.id),
-      eq(botProfileVersions.version, botProfiles.currentVersion),
-    ))
-    .where(eq(botProfiles.id, botId))
-    .limit(1);
-  try {
-    return readBotProjectMode(JSON.parse(row?.config ?? '{}') as Record<string, unknown>);
-  } catch {
-    return false;
-  }
-}
+export { readTeammateProjectMode };

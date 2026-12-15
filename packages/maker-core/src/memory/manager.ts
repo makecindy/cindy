@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as path from 'node:path';
 import * as fsSync from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -47,6 +48,7 @@ export interface MakerMemoryManagerDeps {
   logger: Logger;
   config?: Partial<MemoryConfig>;
   initialEnabled?: boolean;
+  maxOpenStores?: number;
 }
 
 export interface MakerMemoryState {
@@ -204,7 +206,17 @@ const WITHHELD_USER_INDEX = [
   '',
 ].join('\n');
 
+type MemoryRequestAdmission = (directory?: string, opening?: boolean) => void;
+const requestAdmission = new AsyncLocalStorage<{ check?: MemoryRequestAdmission }>();
+
 export class MakerMemoryManager {
+  static async withRequestAdmission<T>(check: MemoryRequestAdmission, run: () => Promise<T>): Promise<T> {
+    const admission: { check?: typeof check } = { check };
+    check();
+    try { return await requestAdmission.run(admission, run); }
+    finally { admission.check = undefined; }
+  }
+
   getProjectMemoryDirectory(scopeKey: string): string | undefined {
     this.ensureOwnerScope();
     if (!path.isAbsolute(scopeKey)) return undefined;
@@ -424,6 +436,7 @@ export class MakerMemoryManager {
     if (!absWorkdir || absWorkdir.length === 0) {
       throw new Error('MakerMemoryManager.getStore: absWorkdir required');
     }
+    requestAdmission.getStore()?.check?.();
     const createIfMissing = opts?.createIfMissing !== false;
     this.ensureOwnerScope();
     const scopePath = normalizeLocalMemoryPath(absWorkdir);
@@ -445,7 +458,11 @@ export class MakerMemoryManager {
     const storeKey = localMemoryPathIdentity(scopePath);
     const cached = this.stores.get(storeKey);
     if (cached) {
-      if (cached.independent || cached.generation === this.poolGeneration) return cached.store;
+      if (cached.independent || cached.generation === this.poolGeneration) {
+        this.stores.delete(storeKey);
+        this.stores.set(storeKey, cached);
+        return cached.store;
+      }
       try {
         cached.db.close();
       } catch {
@@ -466,6 +483,8 @@ export class MakerMemoryManager {
       ? null
       : this.deps.resolveStorageDir?.(scopePath, rootAtEntry);
     const storageDir = resolvedStorageDir?.trim() || legacyStorageDir;
+    const checkDirectory = (opening = false) => requestAdmission.getStore()?.check?.(storageDir, opening);
+    checkDirectory(true);
     const dbPath = path.join(storageDir, FTS_DB_FILENAME);
 
     const fs = await import('node:fs');
@@ -477,6 +496,7 @@ export class MakerMemoryManager {
       throw new MemoryError('not-ready', 'memory reset completed; retry against current state');
     }
 
+    checkDirectory();
     const storageDirExists = fs.existsSync(storageDir);
     const needsCustomMigration =
       storageDir !== legacyStorageDir
@@ -508,6 +528,9 @@ export class MakerMemoryManager {
       }
     }
 
+    checkDirectory(true);
+    if (needsCustomMigration) requestAdmission.getStore()?.check?.(legacyStorageDir, true);
+    for (const source of legacyMergePlan?.sources ?? []) requestAdmission.getStore()?.check?.(source, true);
     if (needsCustomMigration) {
       try {
         fs.mkdirSync(storageDir, { recursive: true });
@@ -545,12 +568,14 @@ export class MakerMemoryManager {
       ...(independentScope
         ? { config: { ...(this.deps.config ?? {}), hardIndexBytes: 0 } }
         : this.deps.config ? { config: this.deps.config } : {}),
-      ...(this.deps.ownerScopeKey
-        ? { scopeCheck: () => this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope) }
-        : {}),
+      scopeCheck: () => {
+        checkDirectory();
+        if (this.deps.ownerScopeKey) this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope);
+      },
     });
     try {
       await store.init();
+      checkDirectory();
     } catch (e) {
       try {
         db.close();
@@ -608,6 +633,7 @@ export class MakerMemoryManager {
       } catch {
       }
     }
+    this.stores.delete(storeKey);
     this.stores.set(storeKey, {
       scopeKey: scopePath,
       store,
@@ -615,8 +641,41 @@ export class MakerMemoryManager {
       independent: independentScope,
       generation: this.poolGeneration,
     });
+    this.evictExcessStores(storeKey);
     this.logger.debug('memory store opened', { workdir: absWorkdir, sanitized });
     return store;
+  }
+
+  private evictExcessStores(keepKey: string): void {
+    const rawLimit = this.deps.maxOpenStores;
+    const limit = typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.floor(rawLimit)
+      : 32;
+    const userKey = localMemoryPathIdentity(normalizeLocalMemoryPath(USER_MEMORY_SCOPE_KEY));
+    while (this.stores.size > limit) {
+      let victimKey: string | undefined;
+      for (const candidate of this.stores.keys()) {
+        if (candidate === keepKey || candidate === userKey) continue;
+        victimKey = candidate;
+        break;
+      }
+      if (victimKey === undefined) {
+        for (const candidate of this.stores.keys()) {
+          if (candidate === keepKey) continue;
+          victimKey = candidate;
+          break;
+        }
+      }
+      if (victimKey === undefined) break;
+      const victim = this.stores.get(victimKey);
+      this.stores.delete(victimKey);
+      if (victim) {
+        try {
+          victim.db.close();
+        } catch {
+        }
+      }
+    }
   }
 
   memoryScopesFor(scopeKey: string): { user: string | null; project: string | null } {
@@ -743,6 +802,7 @@ export class MakerMemoryManager {
     const onceKey = `${ownerRoot}\n${scopeIdentity}`;
     if (this.mergedSubScopes.has(onceKey)) return null;
     const memoryRoot = path.join(ownerRoot, MEMORY_SUBDIR);
+    requestAdmission.getStore()?.check?.(memoryRoot);
     let entries: string[];
     try {
       entries = await fsSync.promises.readdir(memoryRoot);
@@ -755,6 +815,11 @@ export class MakerMemoryManager {
     for (const entry of entries) {
       const dir = path.join(memoryRoot, entry);
       if (localMemoryPathIdentity(dir) === storageIdentity) continue;
+      const admission = requestAdmission.getStore()?.check;
+      if (admission) {
+        if (fsSync.lstatSync(dir, { bigint: true, throwIfNoEntry: false })?.isFile()) continue;
+        admission(dir);
+      }
       const absPath = await readUnmergedScopePath(dir);
       if (absPath === null || !path.isAbsolute(absPath)) continue;
       if (this.deps.isIndependentScope?.(absPath) === true || this.deps.isProjectlessScope?.(absPath) === true) continue;
@@ -787,6 +852,7 @@ export class MakerMemoryManager {
     const onceKey = `${ownerRoot}\n${USER_MEMORY_SCOPE_KEY}`;
     if (!isProjectless || this.mergedSubScopes.has(onceKey)) return null;
     const memoryRoot = path.join(ownerRoot, MEMORY_SUBDIR);
+    requestAdmission.getStore()?.check?.(memoryRoot);
     let entries: string[];
     try {
       entries = await fsSync.promises.readdir(memoryRoot);
@@ -796,6 +862,11 @@ export class MakerMemoryManager {
     const sources: string[] = [];
     for (const entry of entries) {
       const dir = path.join(memoryRoot, entry);
+      const admission = requestAdmission.getStore()?.check;
+      if (admission) {
+        if (fsSync.lstatSync(dir, { bigint: true, throwIfNoEntry: false })?.isFile()) continue;
+        admission(dir);
+      }
       const absPath = await readUnmergedScopePath(dir);
       if (absPath !== null && isProjectless(absPath)) sources.push(dir);
     }
@@ -962,25 +1033,36 @@ export class MakerMemoryManager {
     return { removedCount: total };
   }
 
-  async resetAll(): Promise<{ removedCount: number }> {
+  async resetAll(assertWritable?: () => void): Promise<{ removedCount: number }> {
     this.ensureOwnerScope();
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
+    let total = 0;
+    let revoked: { error: unknown } | null = null;
+    const admitRemoval = () => {
+      try {
+        assertWritable?.();
+      } catch (error) {
+        revoked = { error };
+        this.logger.warn('resetAll: writer revoked; remaining directories kept', { removedCount: total });
+        throw error;
+      }
+    };
     this.resetInFlight += 1;
     try {
       this.closeResettableStores();
       const memoryRoot = path.join(this.resolvedBasePath!, MEMORY_SUBDIR);
-      let total = 0;
       const fs = await import('node:fs/promises');
       this.assertScopeUnchanged(scopeAtEntry);
       const userDir = path.join(path.dirname(memoryRoot), USER_MEMORY_SUBDIR);
       try {
         if ((await fs.stat(userDir, { bigint: true })).isDirectory()) {
           this.assertScopeUnchanged(scopeAtEntry);
+          admitRemoval();
           await fs.rm(userDir, { recursive: true, force: true });
           total += 1;
         }
       } catch (e) {
-        if (e instanceof MemoryError && e.code === 'not-ready') throw e;
+        if (revoked || (e instanceof MemoryError && e.code === 'not-ready')) throw e;
         if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') {
           this.logger.warn('resetAll: failed to remove user memory dir', { error: String(e) });
         }
@@ -1002,10 +1084,11 @@ export class MakerMemoryManager {
           const botOwned = await isLegacyBotMemoryDir(dir);
           this.assertScopeUnchanged(scopeAtEntry);
           if (botOwned) continue;
+          admitRemoval();
           await fs.rm(dir, { recursive: true, force: true });
           total += 1;
         } catch (e) {
-          if (e instanceof MemoryError && e.code === 'not-ready') throw e;
+          if (revoked || (e instanceof MemoryError && e.code === 'not-ready')) throw e;
           this.logger.warn('resetAll: failed to remove workdir memory dir', {
             dir,
             error: String(e),

@@ -5,9 +5,9 @@ import { fileURLToPath } from 'node:url';
 
 import {
   applyDesktopDevStartupConfig,
-  stripDesktopDevRegionArgs,
+  normalizeElectronForgeStartArgs,
 } from '../../../scripts/shared/desktop-dev-region.mjs';
-import { withDesktopDevNodeOptions } from '../../../scripts/shared/desktop-dev-node-options.mjs';
+import { desktopDevLaunch, withDesktopDevNodeOptions } from '../../../scripts/shared/desktop-dev-node-options.mjs';
 import { generateEndpointLocalFile } from '../../../scripts/shared/endpoint-local-file.mjs';
 
 const [command, ...rawArgs] = process.argv.slice(2);
@@ -20,7 +20,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const env = withDesktopDevNodeOptions({ ...process.env, XDT_DESKTOP_DEV_MODE: 'local' });
 delete env.CINDY_DEV_TERMINAL_SPAWNED;
 const startupConfig = applyDesktopDevStartupConfig({ argv: rawArgs, env, mode: 'local' });
-const args = stripDesktopDevRegionArgs(rawArgs);
+const args = normalizeElectronForgeStartArgs(command, rawArgs);
 if (!env.XDT_ENDPOINT_MANIFEST_FILE?.trim()) {
   env.XDT_ENDPOINT_MANIFEST_FILE = generateEndpointLocalFile({
     repoRoot,
@@ -29,12 +29,12 @@ if (!env.XDT_ENDPOINT_MANIFEST_FILE?.trim()) {
   console.log(`[dev-local-env] endpoint manifest → ${env.XDT_ENDPOINT_MANIFEST_FILE}`);
 }
 
-const isWindows = process.platform === 'win32';
+const launch = desktopDevLaunch(command, args);
 
 const quote = (a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a);
-const child = isWindows
-  ? spawn([command, ...args].map(quote).join(' '), { stdio: 'inherit', env, shell: true })
-  : spawn(command, args, { stdio: 'inherit', env });
+const child = process.platform === 'win32' && launch.command !== process.execPath
+  ? spawn([launch.command, ...launch.args].map(quote).join(' '), { stdio: 'inherit', env, shell: true })
+  : spawn(launch.command, launch.args, { stdio: 'inherit', env });
 
 child.on('exit', (code, signal) => {
   if (signal) {

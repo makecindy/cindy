@@ -2,6 +2,7 @@
 
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 const mocks = vi.hoisted(() => ({
   listWorkersByLead: vi.fn(),
@@ -40,6 +41,7 @@ import {
   retainWorkerProjection,
   revalidateActiveWorkerSettings,
   revalidateActiveWorkersProjection,
+  subscribeWorkerProjections,
 } from '../workerProjectionStore';
 import {
   __getWorkerAttentionSnapshotForTest,
@@ -160,6 +162,24 @@ describe('useWorkers / worker projection store', () => {
       workingDir: '/Users/demo/Interviews',
     });
     expect(hook.result.current.workers[1]).not.toHaveProperty('executionDevice');
+  });
+
+  it('projects missing route models without changing the fallback for legacy workers', async () => {
+    const { session, ...worker } = workerRecord('worker-a', 'session-a');
+    const sessionWithoutModel = { ...session, model: undefined };
+    mocks.listWorkersByLeads.mockResolvedValue({
+      'lead-1': [
+        { ...worker, session: { ...sessionWithoutModel, modelGroupRouteName: 'OpenAI' } },
+        { ...worker, id: 'worker-b', modelIdentity: { ...session, model: '', modelGroupRouteName: 'Expert' } },
+        { ...worker, id: 'worker-c', session: sessionWithoutModel },
+      ],
+    });
+    const hook = renderHook(() => useWorkers('lead-1'));
+    await waitFor(() => expect(hook.result.current.workers.map(({ model, modelGroupRouteName }) => [model, modelGroupRouteName])).toEqual([
+      [undefined, 'OpenAI'],
+      [undefined, 'Expert'],
+      ['claude-sonnet-4-6', undefined],
+    ]));
   });
 
   it('hydrates local N lead projections through one batch IPC', async () => {
@@ -457,6 +477,28 @@ describe('useWorkers / worker projection store', () => {
     expect(getWorkerProjectionSnapshot('remote-sticky').leadDeviceId).toBe('dev-sticky');
   });
 
+  it('keeps a shared-task host lead unavailable without asking the host or this computer for its workers', async () => {
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    remoteProjectsStore.setDeviceSessions(peer, 'Host', [leadSession('shared-lead')]);
+    mocks.isRemoteSessionSticky.mockReturnValue(true);
+
+    const hook = renderHook(() => useWorkers('shared-lead'));
+    let result: Awaited<ReturnType<typeof hook.result.current.refresh>> | undefined;
+    await act(async () => {
+      result = await hook.result.current.refresh();
+      callbacks.get('shared-lead')?.();
+      await revalidateActiveWorkersProjection('shared-lead');
+    });
+
+    expect(result).toMatchObject({ status: 'failed', workers: [] });
+    expect(getWorkerProjectionSnapshot('shared-lead')).toMatchObject({ workerStatus: 'failed', workers: [] });
+    expect(hook.result.current.workers).toEqual([]);
+    expect(mocks.listWorkersByLead).not.toHaveBeenCalled();
+    expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
+    remoteProjectsStore.setDeviceSessions(peer, 'Host', []);
+  });
+
   it('keeps old attention when a changed lead refresh fails', async () => {
     vi.useFakeTimers();
     mocks.listWorkersByLeads.mockResolvedValueOnce({
@@ -605,5 +647,100 @@ describe('useWorkers / worker projection store', () => {
     hook.rerender({ lead: 'lead-2' });
     expect(hook.result.current.workers).toEqual([]);
     lead2.resolve({ 'lead-2': [workerRecord('worker-b', 'session-b', true)] });
+  });
+
+  it('isolates useOrcaLeadWorkerMap and scoped subscribers from unrelated lead updates and status-only churn', async () => {
+    vi.useFakeTimers();
+    let mapRenders = 0;
+    const mapHook = renderHook(
+      ({ sessions }) => {
+        mapRenders += 1;
+        return useOrcaLeadWorkerMap(sessions);
+      },
+      { initialProps: { sessions: [leadSession('lead-1'), leadSession('lead-2')] } },
+    );
+    const otherLeadHook = renderHook(() => useWorkers('lead-3'));
+    const scopedListener = vi.fn();
+    const unsubScoped = subscribeWorkerProjections(['lead-1', 'lead-2'], scopedListener);
+
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+
+    expect(mapHook.result.current.get('lead-1')?.has('session-lead-1')).toBe(true);
+    expect(otherLeadHook.result.current.workers.map((w) => w.sessionId)).toEqual(['session-lead-3']);
+
+    const baselineMap = mapHook.result.current;
+    const baselineMapRenders = mapRenders;
+    scopedListener.mockClear();
+
+    mocks.listWorkersByLeads.mockResolvedValueOnce({
+      'lead-3': [workerRecord('worker-lead-3-new', 'session-lead-3-new', true, 'running')],
+    });
+    act(() => {
+      callbacks.get('lead-3')?.();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(101);
+      await vi.runOnlyPendingTimersAsync();
+    });
+
+    expect(otherLeadHook.result.current.workers.map((w) => w.sessionId)).toEqual([
+      'session-lead-3-new',
+    ]);
+    expect(scopedListener).not.toHaveBeenCalled();
+    expect(mapRenders).toBe(baselineMapRenders);
+    expect(mapHook.result.current).toBe(baselineMap);
+
+    mocks.listWorkersByLeads.mockResolvedValueOnce({
+      'lead-1': [workerRecord('worker-lead-1', 'session-lead-1', true, 'running')],
+    });
+    act(() => {
+      callbacks.get('lead-1')?.();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(101);
+      await vi.runOnlyPendingTimersAsync();
+    });
+
+    expect(scopedListener).toHaveBeenCalledTimes(1);
+    expect(mapRenders).toBe(baselineMapRenders);
+    expect(mapHook.result.current).toBe(baselineMap);
+
+    unsubScoped();
+  });
+
+  it('skips emitting when refreshed workers or collaboration settings are structurally unchanged', async () => {
+    vi.useFakeTimers();
+    let renders = 0;
+    const hook = renderHook(() => {
+      renders += 1;
+      return useWorkers('lead-1');
+    });
+
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(hook.result.current.workers.map((w) => w.sessionId)).toEqual(['session-lead-1']);
+    await act(async () => {
+      await revalidateActiveWorkerSettings('lead-1');
+    });
+    expect(hook.result.current.hardLimit).toBe(6);
+
+    const baselineRenders = renders;
+    const baselineWorkers = hook.result.current.workers;
+
+    await act(async () => {
+      const refreshPromise = hook.result.current.refresh();
+      await vi.runOnlyPendingTimersAsync();
+      await refreshPromise;
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_100);
+      await revalidateActiveWorkerSettings('lead-1');
+    });
+
+    expect(renders).toBe(baselineRenders);
+    expect(hook.result.current.workers).toBe(baselineWorkers);
   });
 });

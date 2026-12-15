@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { ipcMain } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -63,11 +64,13 @@ export function registerHtmlPreviewIpc(remote: RemoteSource): void {
     };
     if (key) requests.set(key, request);
     const cancel = () => request.controller.abort();
-    event.sender?.once('destroyed', cancel);
     const onNavigate = (_event: unknown, _url: string, _inPlace: boolean, mainFrame: boolean) => {
       if (mainFrame) cancel();
     };
-    event.sender?.on('did-start-navigation', onNavigate);
+    const dispose = subscribeWebContentsEvents(event.sender,
+      ['destroyed', cancel, 'once'],
+      ['did-start-navigation', onNavigate],
+    );
     preparing++;
     try {
       previewLocation(args);
@@ -193,8 +196,7 @@ export function registerHtmlPreviewIpc(remote: RemoteSource): void {
       throwIpcError(code, 'Could not prepare HTML preview');
     } finally {
       preparing--;
-      event.sender?.removeListener('destroyed', cancel);
-      event.sender?.removeListener('did-start-navigation', onNavigate);
+      dispose();
       if (!request.close && key && requests.get(key) === request) requests.delete(key);
     }
   });

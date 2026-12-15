@@ -8,6 +8,22 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 const HISTORY_PERSIST_DEBOUNCE_MS = 1_200;
 export const HISTORY_PERSIST_MAX_WAIT_MS = 15_000;
+const HISTORY_PERSIST_STREAMING_MAX_WAIT_MS = 60_000;
+const MOBILE_MAX_COLLAPSED_DETAIL_CHARS = 512 * 1024;
+
+function snapshotHasStreamingWork(snapshot: HistoryViewSnapshot<RemoteMessage>): boolean {
+  for (const item of snapshot.items) {
+    if (item.type === 'messages') {
+      if (item.deferred?.isStreaming) return true;
+      for (const message of item.messages) {
+        if (message.agentMeta?.isStreaming === true || message.agentMeta?.streaming === true) return true;
+      }
+    } else if (item.summary.isStreaming || item.summary.hasRunningTools) {
+      return true;
+    }
+  }
+  return false;
+}
 
 type Reader = Pick<MobileMakerTransport, 'readHistoryView' | 'readWorkDetails' | 'setHistoryExpanded'>;
 type Entry = { deviceId: string; sessionId: string; reader: Reader;
@@ -32,6 +48,13 @@ export function findRemoteHistoryView(deviceId: string, sessionId: string) {
 
 export function isRemoteHistoryViewMounted(deviceId: string, sessionId: string): boolean {
   return (views.get(keyFor(deviceId, sessionId))?.consumers ?? 0) > 0;
+}
+
+export function hasActiveRemoteHistoryView(): boolean {
+  for (const entry of views.values()) {
+    if (entry.consumers > 0 && entry.view.isActive()) return true;
+  }
+  return false;
 }
 
 export function detachedRemoteHistorySnapshot(deviceId: string, sessionId: string) {
@@ -64,6 +87,7 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
     view: new HistoryViewController<RemoteMessage>({
       refreshOnResume: false,
       maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
+      maxCollapsedDetailChars: MOBILE_MAX_COLLAPSED_DETAIL_CHARS,
       publishLatestBeforeGap: true,
       fallbackOnGapError: true,
       page: (before) => entry.reader.readHistoryView(sessionId, before),
@@ -149,13 +173,16 @@ export function mountRemoteHistoryView(
     const now = Date.now();
     if (dirtySince === null) dirtySince = now;
     const elapsed = now - dirtySince;
-    if (elapsed >= HISTORY_PERSIST_MAX_WAIT_MS) {
+    const maxWaitMs = snapshotHasStreamingWork(snapshot)
+      ? HISTORY_PERSIST_STREAMING_MAX_WAIT_MS
+      : HISTORY_PERSIST_MAX_WAIT_MS;
+    if (elapsed >= maxWaitMs) {
       persist();
       return;
     }
     timer = setTimeout(persist, HISTORY_PERSIST_DEBOUNCE_MS);
     if (!maxWaitTimer) {
-      maxWaitTimer = setTimeout(persist, HISTORY_PERSIST_MAX_WAIT_MS - elapsed);
+      maxWaitTimer = setTimeout(persist, maxWaitMs - elapsed);
     }
   };
   const unsubscribe = entry.view.subscribe(onSnapshot);
@@ -176,7 +203,7 @@ export function mountRemoteHistoryView(
 }
 
 export function resetRemoteHistoryViews(deviceId: string | undefined, sessionId: string): void {
-  clearMessageReadingPositions(deviceId, sessionId);
+  clearMessageReadingPositions(deviceId, sessionId, { keepObservers: true });
   for (const entry of views.values()) {
     if (entry.sessionId === sessionId && (deviceId === undefined || entry.deviceId === deviceId)) entry.view.reset();
   }

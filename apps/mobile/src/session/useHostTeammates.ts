@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
 import {
   listRemoteCollection,
@@ -13,7 +14,7 @@ import { BOT_GROUP_TEAMMATES_COLLECTION_ID } from './botGroupRemote';
 
 export function useHostTeammates(host: RemoteResourceHostTarget | null, enabled: boolean, search = '') {
   const { user, accountGeneration } = useAuth();
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const { i18n } = useTranslation();
   const deviceId = host?.deviceId ?? '';
   const deviceName = host?.deviceName ?? '';
@@ -37,10 +38,12 @@ export function useHostTeammates(host: RemoteResourceHostTarget | null, enabled:
     });
     const load = async () => {
       try {
-        await openLink(deviceId);
-        if (cancelled) return;
-        const response = await listRemoteCollection(invoke, target, BOT_GROUP_TEAMMATES_COLLECTION_ID, i18n.language, query);
-        if (cancelled) return;
+        const response = await withTransientRemoteRetry(async () => {
+          if (openLink) await openLink(deviceId);
+          if (cancelled) return null;
+          return listRemoteCollection(invoke, target, BOT_GROUP_TEAMMATES_COLLECTION_ID, i18n.language, query);
+        }, { maxAttempts: 3, shouldRetry: () => !cancelled });
+        if (cancelled || response === null) return;
         const rows = normalizeRemoteCollectionItems(response, BOT_GROUP_TEAMMATES_COLLECTION_ID)
           .filter((item) => item.ref.kind === 'bot')
           .map((item) => ({ host: target, item, key: JSON.stringify([deviceId, item.ref.collectionId, item.ref.kind, item.ref.id]) }));

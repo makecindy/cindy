@@ -29,7 +29,7 @@ const lastSequence = new WeakMap<AbortSignal, number>();
 
 export function requestWindowReview(ticket: string, operation: string, child: string, method: string, payload: unknown) {
   const action = actions.get(ticket);
-  requireArtifact(action?.request && action.operation === operation && action.child === child);
+  requireArtifact(action?.request && !action.retired && action.operation === operation && action.child === child);
   action.check();
   return action.request(method, payload);
 }
@@ -157,7 +157,14 @@ export async function windowReviewStart(event: IpcMainInvokeEvent, doc: Document
         action.check(); return selected;
       }
       if (method === 'review.confirm') {
-        const allowed = await confirmReviewArtifacts(event, payload as ReviewArtifactConfirmationItem[]);
+        const pending: ReviewArtifactConfirmationItem[] = [];
+        for (const item of payload as ReviewArtifactConfirmationItem[]) {
+          const identity = item.kind === 'external-path' && item.path ? grant.pathIdentities.get(item.path) : undefined;
+          if (!identity) { pending.push(item); continue; }
+          requireArtifact(reviewArtifactPathIdentityMatches(identity, await lstat(item.path!)));
+          action.check();
+        }
+        const allowed = pending.length === 0 || await confirmReviewArtifacts(event, pending);
         action.check(); return allowed;
       }
       requireArtifact(method === 'review.verify' && action.manifest && Array.isArray(payload) && payload[0] === action.manifest && payload[1] === (request.focus ?? null) && payload[2] === sourceStamp);

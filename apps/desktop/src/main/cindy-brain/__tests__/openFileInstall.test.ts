@@ -1,4 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 
 import {
   attachStartupCindyInstallWindow,
@@ -14,10 +18,19 @@ import { resolveLocalCindyPackageForOpen } from '../../shellOpenPath.js';
 
 const ownerA = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
 const ownerB = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
-const packagePath = '/tmp/example.cindy';
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'open-file-install-')));
+const packagePath = path.join(root, 'example.cindy');
+beforeAll(() => {
+  for (const name of ['example', 'resolved', 'replacement', 'latest']) fs.writeFileSync(path.join(root, name + '.cindy'), name);
+});
+afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 function makeWindow(id: number) {
-  return { isDestroyed: vi.fn(() => false), webContents: { id, isDestroyed: () => false, send: vi.fn() } };
+  return { isDestroyed: vi.fn(() => false), webContents: Object.assign(new EventEmitter(), { id, mainFrame: {}, isDestroyed: () => false, send: vi.fn() }) };
+}
+
+function commitDocument(window: ReturnType<typeof makeWindow>, url: string) {
+  window.webContents.emit('did-navigate', {}, url);
 }
 
 describe('pending Cindy file install', () => {
@@ -59,9 +72,9 @@ describe('pending Cindy file install', () => {
     const mainWindow = makeWindow(10);
     queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => ownerA);
     const stale = peekPendingCindyInstall(10)!;
-    queuePendingCindyInstall('/tmp/replacement.cindy', mainWindow as never, ownerA, () => ownerA);
+    queuePendingCindyInstall(path.join(root, 'replacement.cindy'), mainWindow as never, ownerA, () => ownerA);
     expect(claimPendingCindyInstall(10, stale.id)).toBeNull();
-    expect(peekPendingCindyInstall(10)?.filePath).toBe('/tmp/replacement.cindy');
+    expect(peekPendingCindyInstall(10)?.filePath).toBe(path.join(root, 'replacement.cindy'));
     mainWindow.isDestroyed.mockReturnValue(true);
     expect(peekPendingCindyInstall(10)).toBeNull();
     expect(queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => ownerA)).toBe(false);
@@ -69,7 +82,7 @@ describe('pending Cindy file install', () => {
 });
 
 describe('OS Cindy file install', () => {
-  const resolvedPath = '/tmp/resolved.cindy';
+  const resolvedPath = path.join(root, 'resolved.cindy');
   const resolvedPackage = { kind: 'package', targetPath: resolvedPath } as const;
 
   it('validates the resolved path during startup and delivers it after the first stable sign-in and window attachment', async () => {
@@ -88,11 +101,77 @@ describe('OS Cindy file install', () => {
     resolve(resolvedPath);
     expect(await queued).toBe(true);
     attachStartupCindyInstallWindow(mainWindow as never);
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+    commitDocument(mainWindow, 'file:///cindy/index.html');
     expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
     const pending = peekPendingCindyInstall(10)!;
     expect(pending.owner).toEqual(ownerA);
     expect(claimPendingCindyInstall(10, pending.id)).toBe(resolvedPath);
     expect(claimPendingCindyInstall(10, pending.id)).toBeNull();
+  });
+
+  it.each(['file:///cindy/index.html', 'http://localhost:5173/'])('skips the startup blank page, binds to %s and drops the request after a later navigation', async (appUrl) => {
+    const mainWindow = makeWindow(10);
+    const navigate = () => mainWindow.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    expect(await queueOsCindyInstall(null, null, () => ownerA, async () => resolvedPackage)).toBe(true);
+    attachStartupCindyInstallWindow(mainWindow as never);
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+    expect(peekPendingCindyInstall(10)).toBeNull();
+    commitDocument(mainWindow, 'about:blank');
+    notifyPendingCindyInstall();
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+    expect(peekPendingCindyInstall(10)).toBeNull();
+    navigate();
+    commitDocument(mainWindow, appUrl);
+    expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
+    expect(peekPendingCindyInstall(10)).toMatchObject({ filePath: resolvedPath, owner: ownerA });
+    navigate();
+    expect(peekPendingCindyInstall(10)).toBeNull();
+    commitDocument(mainWindow, 'about:blank');
+    expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
+    expect(peekPendingCindyInstall(10)).toBeNull();
+  });
+
+  it('holds a file validated on the blank page until the app document commits', async () => {
+    const mainWindow = makeWindow(30);
+    const { promise, resolve } = Promise.withResolvers<CindyPackageOpenResolution>();
+    const queued = queueOsCindyInstall(null, null, () => ownerA, () => promise);
+    attachStartupCindyInstallWindow(mainWindow as never);
+    commitDocument(mainWindow, 'about:blank');
+    resolve(resolvedPackage);
+    expect(await queued).toBe(true);
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+    expect(peekPendingCindyInstall(30)).toBeNull();
+    mainWindow.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    commitDocument(mainWindow, 'file:///cindy/index.html');
+    expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
+    const pending = peekPendingCindyInstall(30)!;
+    expect(claimPendingCindyInstall(30, pending.id)).toBe(resolvedPath);
+  });
+
+  it('rejects a cold-start validation result that arrives after the initial document is replaced', async () => {
+    const mainWindow = makeWindow(10);
+    const { promise, resolve } = Promise.withResolvers<CindyPackageOpenResolution>();
+    const queued = queueOsCindyInstall(null, null, () => ownerA, () => promise);
+    attachStartupCindyInstallWindow(mainWindow as never);
+    commitDocument(mainWindow, 'about:blank');
+    mainWindow.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    commitDocument(mainWindow, 'file:///cindy/index.html');
+    mainWindow.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    commitDocument(mainWindow, 'file:///cindy/other.html');
+    resolve(resolvedPackage);
+    expect(await queued).toBe(false);
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+    expect(peekPendingCindyInstall(10)).toBeNull();
+  });
+
+  it('drops a request bound to a loaded window when that window navigates to another document', () => {
+    const mainWindow = makeWindow(10);
+    expect(queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => ownerA)).toBe(true);
+    attachStartupCindyInstallWindow(mainWindow as never);
+    mainWindow.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    commitDocument(mainWindow, 'file:///cindy/other.html');
+    expect(peekPendingCindyInstall(10)).toBeNull();
   });
 
   it.each(['rollback', 'switch'] as const)('holds a file opened during a boundary until %s', async (outcome) => {
@@ -159,7 +238,7 @@ describe('OS Cindy file install', () => {
     const mainWindow = makeWindow(10);
     const { promise, resolve } = Promise.withResolvers<CindyPackageOpenResolution>();
     const previous = queueOsCindyInstall(mainWindow as never, ownerA, () => ownerA, () => promise);
-    const latestPath = '/tmp/latest.cindy';
+    const latestPath = path.join(root, 'latest.cindy');
     expect(await queueOsCindyInstall(mainWindow as never, ownerA, () => ownerA, async () => ({
       kind: 'package', targetPath: latestPath,
     }))).toBe(true);

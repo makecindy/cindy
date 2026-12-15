@@ -1,7 +1,6 @@
 import WebSocket from 'ws';
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import {
-  asrRecognitionHintsFingerprint,
   buildOpenAiTranscriptionPrompt,
   buildQwenAsrCorpusText,
   isUnsupportedOpenAiRealtimePromptError,
@@ -140,6 +139,19 @@ function realtimeHeaders(accessToken: string, extraHeaders: Record<string, strin
   };
 }
 
+function realtimeHintsFingerprint(
+  model: string,
+  protocolProfile: VoiceInputRealtimeProtocolProfile,
+  hints: AsrRecognitionHints | undefined,
+): string {
+  if (protocolProfile === 'qwen-asr-server-vad') {
+    return buildQwenAsrCorpusText(hints) ?? '';
+  }
+  return supportsOpenAiRealtimeTranscriptionPrompt(model)
+    ? (buildOpenAiTranscriptionPrompt(hints) ?? '')
+    : '';
+}
+
 function warmConfigKey(
   connectionKey: string,
   credentialCacheKey: string,
@@ -180,9 +192,9 @@ export function prewarmRealtimeAsrWebSocketSession(options: RealtimeAsrWebSocket
   const model = options.model ?? OPENAI_REALTIME_WHISPER_MODEL;
   const sourceLanguage = options.sourceLanguage ?? 'auto';
   const languageCode = openAiLanguageCode(sourceLanguage);
-  const hintsFingerprint = asrRecognitionHintsFingerprint(options.recognitionHints);
   const pcmSampleRate = options.pcmSampleRate ?? DEFAULT_REALTIME_PCM_SAMPLE_RATE;
   const protocolProfile = options.protocolProfile ?? 'openai-transcription-manual';
+  const hintsFingerprint = realtimeHintsFingerprint(model, protocolProfile, options.recognitionHints);
   const credentialCacheKey = options.credentialCacheKey ?? '';
   const connection = resolveRealtimeConnectionConfig(options);
   const configKey = warmConfigKey(
@@ -685,10 +697,14 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     this.onAuthorizationRejected = options.onAuthorizationRejected;
     this.sourceLanguage = options.sourceLanguage ?? 'auto';
     this.recognitionHints = options.recognitionHints;
-    this.hintsFingerprint = asrRecognitionHintsFingerprint(options.recognitionHints);
     this.model = options.model ?? OPENAI_REALTIME_WHISPER_MODEL;
     this.pcmSampleRate = options.pcmSampleRate ?? DEFAULT_REALTIME_PCM_SAMPLE_RATE;
     this.protocolProfile = options.protocolProfile ?? 'openai-transcription-manual';
+    this.hintsFingerprint = realtimeHintsFingerprint(
+      this.model,
+      this.protocolProfile,
+      options.recognitionHints,
+    );
     this.connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
     const connection = resolveRealtimeConnectionConfig(options);
     this.realtimeUrl = connection.realtimeUrl;
@@ -916,15 +932,23 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
         if (statusCode === 401) onUnauthorized?.();
         if (this.redactUpstreamErrors) {
           const statusSuffix = typeof statusCode === 'number' ? ` (HTTP ${statusCode})` : '';
-          fail(new Error(`${this.errorFallbackMessage}${statusSuffix}`), true);
+          const handshakeError = new Error(`${this.errorFallbackMessage}${statusSuffix}`);
+          if (statusCode === 429 && this.connectionProvider) {
+            Object.assign(handshakeError, { code: 'RATE_LIMITED', statusCode: 429 });
+          }
+          fail(handshakeError, true);
           return;
         }
         const statusMessage = response.statusMessage ? ` ${response.statusMessage}` : '';
         const traceId = describeAsrHandshakeTraceId(response.headers);
         const target = describeAsrWebSocketTarget(this.activeRealtimeUrl);
-        fail(new Error(
+        const handshakeError = new Error(
           `Realtime ASR handshake failed: HTTP ${statusCode}${statusMessage} (${target}${traceId ? `, ${traceId}` : ''})`,
-        ), true);
+        );
+        if (statusCode === 429 && this.connectionProvider) {
+          Object.assign(handshakeError, { code: 'RATE_LIMITED', statusCode: 429 });
+        }
+        fail(handshakeError, true);
       };
       this.startResolve = () => {
         if (settled) return;

@@ -3,6 +3,7 @@ import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile, OverrideSettingsError } from '../maker-host/override-settings-file.js';
 import { isProviderGroupProviderId, isLocalProviderGroupId, isLocalProviderGroupMemberKey, withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
 import { captureProviderManagementScope, withProviderGroupMutation } from './managementScope.js';
+import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import type { ProviderGroupBindingCleanup } from './store.js';
 
 
@@ -161,7 +162,10 @@ function pendingRelease(
   cleanups: Readonly<Record<string, ProviderGroupBindingCleanup>>,
 ): boolean {
   const cleanup = cleanups[binding.providerId];
-  return cleanup !== undefined && (cleanup.keepMemberKeys === null || !cleanup.keepMemberKeys.includes(binding.memberKey));
+  return cleanup !== undefined && (
+    cleanup.keepMemberKeys === null ||
+    (!isPluginGroupProviderId(binding.providerId) && !cleanup.keepMemberKeys.includes(binding.memberKey))
+  );
 }
 
 async function finishPendingCleanups(assertCurrent: () => void, assertWritable?: () => void): Promise<void> {
@@ -210,6 +214,7 @@ async function writeIn(
   sessionId: string,
   binding: ProviderGroupBinding | null,
   assertCurrent: () => void,
+  assertWritable?: () => void,
 ): Promise<void> {
   await target.updateAtomic(({ value }) => {
     assertCurrent();
@@ -224,13 +229,15 @@ async function writeIn(
       return { sessions: prune(sessions), released };
     }
     return { sessions: prune(sessions) };
-  });
+  }, { assertWritable });
 } async function writeProviderGroupBinding(
   sessionId: string,
   binding: { providerId: string; memberKey: string; groupDeviceId?: string | null } | null,
   now: number = Date.now(),
+  assertWritable?: () => void,
 ): Promise<void> {
-  const assertCurrent = captureProviderManagementScope();
+  const owner = captureProviderManagementScope();
+  const assertCurrent = () => { owner(); assertWritable?.(); };
   if (!SESSION_ID_PATTERN.test(sessionId)) throw new Error('Invalid session id');
   const remote = typeof binding?.groupDeviceId === 'string';
   const normalized = binding ? normalizeBinding({ ...binding, at: now }, remote) : null;
@@ -242,12 +249,12 @@ async function writeIn(
     };
     if (remote) assertCurrent();
     else assertLocalBindingWritable();
-    await finishPendingCleanups(assertCurrent);
+    await finishPendingCleanups(assertCurrent, assertWritable);
     assertCurrent();
-    await writeIn(remote ? remoteStore : store, sessionId, normalized, remote ? assertCurrent : assertLocalBindingWritable);
+    await writeIn(remote ? remoteStore : store, sessionId, normalized, remote ? assertCurrent : assertLocalBindingWritable, assertWritable);
     assertCurrent();
     if (remote) {
-      await writeIn(store, sessionId, null, assertCurrent);
+      await writeIn(store, sessionId, null, assertCurrent, assertWritable);
     } else {
       try {
         await remoteStore.commitAtomic((_current, { sessions }) => {
@@ -255,7 +262,7 @@ async function writeIn(
           const remaining = { ...sessions };
           delete remaining[sessionId];
           return Object.keys(remaining).length ? { set: { sessions: remaining } } : { clear: ['sessions'] };
-        }, { assertCurrent, compactIfOversized: true });
+        }, { assertCurrent, assertWritable, compactIfOversized: true });
       } catch (error) {
         assertCurrent();
         throw new ProviderGroupCleanupIncompleteError(sessionId, error);
@@ -271,10 +278,10 @@ async function writeIn(
         const sessions = { ...value.sessions };
         delete sessions[sessionId];
         return { sessions };
-      });
+      }, { assertWritable });
       assertCurrent();
     }
-  });
+  }, { assertWritable });
   assertCurrent();
 } function isProviderGroupReleased(sessionId: string, group: ProviderGroupRef): boolean {
   if (!SESSION_ID_PATTERN.test(sessionId)) return false;
@@ -325,6 +332,7 @@ async function writeReleases(
     assertCurrent();
     const stored = readProviderGroup(providerId);
     const current = stored ? withLocalProviderGroupAccounts(stored, providerId) : null;
+    if (current && isPluginGroupProviderId(providerId)) return;
     if (current && (keepMemberKeys === null || current.members.length !== keepMemberKeys.size
       || current.members.some((member) => !keepMemberKeys.has(member.key)))) return;
     await store.updateAtomic(({ value }) => {

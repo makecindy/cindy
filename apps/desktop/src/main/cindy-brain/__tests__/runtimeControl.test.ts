@@ -4,6 +4,7 @@ import type { GhostControlPointData, GhostRuntimeControlPointResult, GhostRuntim
 import type { RuntimePluginPoint, RuntimePluginSettings, RuntimePluginTarget } from '../../../shared/pluginRuntime.js';
 import { parseRuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 import { MODEL_REQUEST_CONTROL } from '@cindy/maker-core';
+import { createModelRequestIdentity } from '@cindy/maker-core/tool-lifecycle';
 import { createTaskRuntimePlugins } from '../../maker-ipc/runtimePlugins.js';
 import { createModelRequestPayloadRunner, createRuntimeModelRequestProxyPolicy } from '../../maker-ipc/runtimeModelRequestCore.js';
 import { createToolResultRetention } from '../toolResultRetention.js';
@@ -573,6 +574,22 @@ describe('task runtime plugin control', () => {
     expect(result!.hits[1].truncated).toBe(true);
   });
 
+  it('keeps one request identity across the Pi payload control chain and out of the provider body', async () => {
+    const settings = { 'will-model-request': ['a', 'b'].map(pluginId => ({ pluginId, onFailure: 'allow' as const })) };
+    const delivered: GhostControlPointData[] = [];
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async (_point, data) => { delivered.push(data); return { action: 'allow' }; } });
+    const service = createTaskRuntimePlugins({ control, readSettings: () => settings, readRoute: async () => input.route,
+      routeAvailable: async () => true, applyRoute: vi.fn(), changed: vi.fn() });
+    const callback = (await service.prepare('task', 'message'))![MODEL_REQUEST_CONTROL]!;
+    const requestIdentity = createModelRequestIdentity();
+    const request = { model: 'm1', requestId: 'provider-value' };
+    const result = await callback({ phase: 'payload', providerId: 'p', model: 'm1', request, requestIdentity });
+    expect(delivered).toHaveLength(2);
+    for (const payload of delivered) expect(payload).toMatchObject({ phase: 'payload', ...requestIdentity, request });
+    expect(result.request).toEqual({ model: 'm1', requestId: 'provider-value' });
+  });
+
   it('shares one request budget across select and payload and resets it for the next request', async () => {
     let clock = 0;
     const settings = { 'will-model-request': [{ pluginId: 'request', onFailure: 'allow' as const }] };
@@ -665,8 +682,9 @@ describe('task runtime plugin control', () => {
         control: () => f.control, readSettings: () => undefined,
         hasCompanionPayloadPlugins: () => granted, readCompanionPayloadTargets,
       });
+      const onRequestIdentity = vi.fn();
       const send = async (sessionId: string, companionEligible: () => boolean = () => true) => {
-        const identity = { sessionId, agentKind, providerId: 'p', companionEligible } as const;
+        const identity = { sessionId, agentKind, providerId: 'p', companionEligible, onRequestIdentity } as const;
         if (websocket) return policy.transformWebSocketModelRequest(wireBody, request, identity);
         const decision = await policy.withScopedRuntimeModelRequestPolicy(null, identity, ctx);
         expect(decision?.headerDelete).toBeUndefined();
@@ -686,7 +704,11 @@ describe('task runtime plugin control', () => {
       const result = await send('main');
       expect(JSON.parse((compressed ? gunzipSync(result) : result).toString())).toEqual(rewritten);
       expect(f.screen).toHaveBeenCalledOnce();
-      expect(f.screen.mock.calls[0]?.[1]).toMatchObject({ sessionId: 'main', phase: 'payload', request });
+      expect(f.screen.mock.calls[0]?.[1]).toMatchObject({
+        sessionId: 'main', phase: 'payload', request, requestId: expect.any(String), requestStartedAt: expect.any(Number),
+      });
+      expect(onRequestIdentity).toHaveBeenCalledTimes(1);
+      expect(f.screen.mock.calls[0]?.[1]).toMatchObject(onRequestIdentity.mock.calls[0]![0]);
 
       f.screen.mockImplementationOnce(async () => {
         granted = false;
@@ -694,6 +716,9 @@ describe('task runtime plugin control', () => {
       });
       expect(await send('main')).toBe(wireBody);
       expect(f.screen).toHaveBeenCalledTimes(2);
+      const ids = f.screen.mock.calls.map(([, data]) => 'requestId' in data && data.requestId);
+      expect(ids[1]).toEqual(expect.any(String));
+      expect(ids[1]).not.toBe(ids[0]);
     },
   );
 
@@ -1068,6 +1093,44 @@ describe('task runtime plugin control', () => {
     await expect(service.prepare('standalone', 'hello')).rejects.toMatchObject({
       pluginId: 'guard', action: onFailure, failure: true, reason: 'unsupported-engine',
     });
+    expect(f.screen).not.toHaveBeenCalled();
+  });
+
+  it.each(['allow', 'skip-optimization', 'skip', 'block'] as const)(
+    'applies will-model-request policy when the engine has no runtime route: %s',
+    async onFailure => {
+      const settings = { 'will-model-request': [{ pluginId: 'folder', onFailure }] };
+      const f = fixture(settings);
+      const skipped = vi.fn();
+      const requestSupported = vi.fn();
+      const service = createTaskRuntimePlugins({
+        control: f.control, readSettings: () => settings, readRoute: async () => null,
+        requestSupported, routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(), skipped,
+      });
+      const result = service.prepare('task-acp', 'hello');
+      if (onFailure === 'allow' || onFailure === 'skip-optimization') {
+        await expect(result).resolves.toEqual({});
+        expect(skipped).toHaveBeenCalledExactlyOnceWith('task-acp', 'folder', 'unsupported-engine');
+      } else {
+        await expect(result).rejects.toMatchObject({ action: onFailure, failure: true, reason: 'unsupported-engine' });
+        expect(skipped).not.toHaveBeenCalled();
+      }
+      expect(requestSupported).not.toHaveBeenCalled();
+      expect(f.screen).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not report a runtime route lookup exception as skipped request control', async () => {
+    const settings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' as const }] };
+    const f = fixture(settings);
+    const error = new Error('Account changed');
+    const skipped = vi.fn();
+    const service = createTaskRuntimePlugins({
+      control: f.control, readSettings: () => settings, readRoute: async () => { throw error; },
+      routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(), skipped,
+    });
+    await expect(service.prepare('task', 'hello')).resolves.toEqual({});
+    expect(skipped).not.toHaveBeenCalled();
     expect(f.screen).not.toHaveBeenCalled();
   });
 

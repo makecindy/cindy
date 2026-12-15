@@ -1,3 +1,4 @@
+import { taskAccountRestore, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -150,15 +151,39 @@ export async function writePluginEngineBindings(
   keys: readonly string[],
   accountId: string,
   via?: string,
+  { onReplaced, assertCurrent }: TaskAccountBindingOptions = {},
 ): Promise<void> {
   const through = via ? { via } : {};
+  let restore: (() => Promise<void>) | undefined;
   await store.updateAtomic(({ value }) => {
+    if (onReplaced && keys.length === 1) {
+      restore = taskAccountRestore(store, value.bindings, bindingKey(engineKey, keys[0]!), accountId, via, assertCurrent);
+    }
     const bindings = { ...value.bindings };
     for (const key of keys.filter(Boolean)) {
       delete bindings[bindingKey(engineKey, key)];
       bindings[bindingKey(engineKey, key)] = { accountId, ...through };
     }
     return { bindings };
+  }, { assertWritable: assertCurrent });
+  if (restore) onReplaced?.(restore);
+}
+
+export async function deletePluginEngineBindings(
+  engineKey: string,
+  keys: readonly string[],
+): Promise<void> {
+  await store.updateAtomic(({ value }) => {
+    const bindings = { ...value.bindings };
+    let changed = false;
+    for (const key of keys.filter(Boolean)) {
+      const fullKey = bindingKey(engineKey, key);
+      if (Object.hasOwn(bindings, fullKey)) {
+        delete bindings[fullKey];
+        changed = true;
+      }
+    }
+    return changed ? { bindings } : null;
   });
 }
 

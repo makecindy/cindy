@@ -15,8 +15,12 @@ it('opens details through the main window bridge without replacing the sidebar s
   vi.stubGlobal('electronAPI', { ghosts: { openRetirement } });
   const plugin = getTabKind('retired-feature')!;
   const Body = plugin.TabBody;
-  render(<Body {...({ state: { pluginId: 'ios-simulator' } } as TabKindBodyProps)} />);
-  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.retirement.view' }));
+  render(
+    <React.Suspense fallback={null}>
+      <Body {...({ state: { pluginId: 'ios-simulator' } } as TabKindBodyProps)} />
+    </React.Suspense>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.retirement.view' }));
   await waitFor(() => expect(openRetirement).toHaveBeenCalledWith('ios-simulator'));
   expect(plugin.menu.hiddenFromMenu).toBe(true);
 });

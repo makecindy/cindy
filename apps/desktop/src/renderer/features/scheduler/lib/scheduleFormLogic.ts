@@ -50,7 +50,7 @@ import {
 } from '@cindy/maker-scheduler/github-item';
 import { parseScheduleDeadline } from '@cindy/maker-shared/schedule-form';
 
-export const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 export type EffortValue = (typeof EFFORT_VALUES)[number];
 
 export function isEffortValue(v: string): v is EffortValue {
@@ -783,7 +783,7 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
   else if (form.modelAgentKind && form.model.trim()) base.effort = undefined;
   if (form.agentKind === 'codex' || form.agentKind === 'pi') base.fastMode = form.fastMode;
   if (form.pluginEngine) {
-    const pluginDeviceId = form.pluginEngine.deviceId?.trim() || undefined;
+    const pluginDeviceId = form.pluginEngine.deviceId?.trim() || '';
     return {
       ...base,
       agentKind: 'acp',
@@ -792,7 +792,7 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
       providerId: form.pluginEngine.providerId,
       effort: form.pluginEngine.effort,
       fastMode: false,
-      agentDeviceId: pluginDeviceId,
+      agentDeviceId: pluginDeviceId || undefined,
       modelAgentDeviceId: pluginDeviceId,
     };
   }
