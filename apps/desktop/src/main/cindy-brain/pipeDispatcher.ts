@@ -108,7 +108,7 @@ export function toolNotFoundMessage(
 
 export class GhostPipeDispatcher {
   private readonly pending = new Map<string, PendingCall>();
-  private readonly timedOutSharedGuestCalls = new Map<string, Map<string, unknown>>();
+  private readonly unacknowledgedSharedGuestCalls = new Map<string, Map<string, unknown>>();
   private readonly sessionCalls = new Map<string, Set<AbortController>>();
 
   constructor(private readonly deps: PipeDispatcherDeps) {}
@@ -160,9 +160,9 @@ export class GhostPipeDispatcher {
       if (entry.sharedGuest === true) return true;
       if (entry.sessionId && isGuestSession?.(entry.sessionId)) return true;
     }
-    const timedOut = this.timedOutSharedGuestCalls.get(ghostId);
-    if (timedOut) {
-      for (const ownerScopeSnapshot of timedOut.values()) {
+    const unacknowledged = this.unacknowledgedSharedGuestCalls.get(ghostId);
+    if (unacknowledged) {
+      for (const ownerScopeSnapshot of unacknowledged.values()) {
         if (this.ownerScopeUsable(ghostId, ownerScopeSnapshot)) return true;
       }
     }
@@ -344,7 +344,18 @@ export class GhostPipeDispatcher {
     for (const controller of this.sessionCalls.get(sessionId) ?? []) controller.abort();
   }
 
+  private recordUnacknowledgedGuestCall(callId: string, entry: PendingCall): void {
+    const isGuest = entry.sharedGuest === true
+      || (entry.sessionId ? isSharedGuestTurnActive(entry.sessionId) : false);
+    if (!isGuest) return;
+    const calls = this.unacknowledgedSharedGuestCalls.get(entry.ghostId) ?? new Map<string, unknown>();
+    calls.set(callId, entry.ownerScopeSnapshot);
+    this.unacknowledgedSharedGuestCalls.set(entry.ghostId, calls);
+  }
+
   private cancelBoundCall(callId: string): void {
+    const entry = this.pending.get(callId);
+    if (entry) this.recordUnacknowledgedGuestCall(callId, entry);
     this.settle(callId, { ok: false, errorCode: 'CANCELLED', message: 'Plugin tool call cancelled' }, 'cancelled');
   }
 
@@ -444,13 +455,7 @@ export class GhostPipeDispatcher {
     const setT = this.deps.setTimeoutFn ?? setTimeout;
     entry.timer = setT(() => {
       if (this.pending.delete(callId)) {
-        const isGuest = entry.sharedGuest === true
-          || (entry.sessionId ? isSharedGuestTurnActive(entry.sessionId) : false);
-        if (isGuest) {
-          const timedOut = this.timedOutSharedGuestCalls.get(entry.ghostId) ?? new Map<string, unknown>();
-          timedOut.set(callId, entry.ownerScopeSnapshot);
-          this.timedOutSharedGuestCalls.set(entry.ghostId, timedOut);
-        }
+        this.recordUnacknowledgedGuestCall(callId, entry);
         this.deps.onActivity?.(entry.ghostId);
         this.noteUsageOutcome(entry, 'timed-out');
         entry.detachAbort?.();
@@ -560,9 +565,9 @@ export class GhostPipeDispatcher {
     }
     const entry = this.pending.get(p.callId);
     if (!entry) {
-      const timedOut = this.timedOutSharedGuestCalls.get(senderGhostId);
-      if (timedOut?.delete(p.callId) && timedOut.size === 0) {
-        this.timedOutSharedGuestCalls.delete(senderGhostId);
+      const unacknowledged = this.unacknowledgedSharedGuestCalls.get(senderGhostId);
+      if (unacknowledged?.delete(p.callId) && unacknowledged.size === 0) {
+        this.unacknowledgedSharedGuestCalls.delete(senderGhostId);
       }
       return { accepted: false, reason: '卷子不存在或已过期' };
     }
@@ -595,7 +600,7 @@ export class GhostPipeDispatcher {
 
   onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
     if (state === 'running' || state === 'starting') return;
-    this.timedOutSharedGuestCalls.delete(ghostId);
+    this.unacknowledgedSharedGuestCalls.delete(ghostId);
     const isCrash = state === 'crashed' || state === 'fused';
     for (const [callId, entry] of [...this.pending]) {
       if (entry.ghostId !== ghostId) continue;

@@ -83,7 +83,12 @@ export function createSubscriptionGatewayReader(ports: DeliveryPorts) {
     }
     return subscriptionGatewaySingleton;
   }
-  return { getGhostSubscriptionGateway, dropGhost: (id: string) => subscriptionGatewaySingleton?.dropGhost(id) };
+  return {
+    getGhostSubscriptionGateway,
+    dropGhost: (id: string) => subscriptionGatewaySingleton?.dropGhost(id),
+    hasPendingSharedGuestHookFor: (id: string, isGuestSession?: (sessionId: string) => boolean) =>
+      subscriptionGatewaySingleton?.hasPendingSharedGuestHookFor(id, isGuestSession) ?? false,
+  };
 }
 
 export interface RuntimePluginHostPorts extends DeliveryPorts {
@@ -109,7 +114,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   } catch (error) {
     log.warn('runtime plugin defaults unavailable at startup', error);
   }
-  const { getGhostSubscriptionGateway, dropGhost } = createSubscriptionGatewayReader(ports);
+  const { getGhostSubscriptionGateway, dropGhost, hasPendingSharedGuestHookFor } = createSubscriptionGatewayReader(ports);
   async function isGhostEligibleSession(
     sessionId: string,
     scope: 'default' | 'session-switch' = 'default',
@@ -373,7 +378,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     return facts ? { ...facts, ...installedGhostLogicalIdentity(ghost), tool: tool.name } : null;
   }
 
-  return { getGhostSubscriptionGateway, dropGhost, isGhostEligibleSession, hasEnabledUserMessageHookGhost,
+  return { getGhostSubscriptionGateway, dropGhost, hasPendingSharedGuestHookFor, isGhostEligibleSession, hasEnabledUserMessageHookGhost,
     screenGhostUserMessage, getGhostRuntimePluginControl, ghostToolLifecycleControl, composeGhostRuntimeContext,
     ghostTaskSystemPrompt, searchGhostRuntimeMemories, screenGhostControlPoint, resolveGhostControlPointPlugin,
     isPluginModelRouteAvailableNow, resolveToolApproval, resolveStartupToolApproval };

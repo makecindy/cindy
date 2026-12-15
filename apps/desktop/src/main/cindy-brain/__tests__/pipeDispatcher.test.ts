@@ -1167,6 +1167,10 @@ describe('asynchronous sandbox delivery', () => {
 
     boundGuestAbort.abort();
     await expect(p6).resolves.toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    expect(h.dispatcher.handleToolProgress('art', { callId: boundGuestCallId, progress: 1 }).accepted).toBe(false);
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    expect(h.dispatcher.handleToolResult('art', { callId: boundGuestCallId, ok: true, result: 'late-after-cancel' }).accepted).toBe(false);
     expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
     expect(h.dispatcher.hasPendingSharedGuestCallFor('art', sid => sid === 'sess-2')).toBe(true);
 

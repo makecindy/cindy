@@ -42,6 +42,7 @@ import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
 import { GhostRuntime, type SandboxHandle } from '../runtime/GhostRuntime.js';
 import { GhostPipeDispatcher } from '../pipeDispatcher.js';
 import { GhostNodeRuntimeBroker, type NodeWorkerProcess } from '../nodeRuntimeBroker.js';
+import { GhostSubscriptionGateway } from '../subscriptionGateway.js';
 import { isSharedGuestTurnActive, markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { GhostSessionActivityTracker } from '../ghostSessionActivity.js';
 import { GhostErrandSlot } from '../errandSlot.js';
@@ -629,6 +630,8 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
   f.ghost.manifest.tools = [{ name: 'start_job', description: 'start job', inputSchema: { type: 'object' } }];
   f.ghost.manifest.node = { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' };
+  f.ghost.manifest.subscribe = { hooks: ['will-tool-call'] };
+  f.ghost.approvedControlPoints = ['will-tool-call'];
   const ROOM_ID = '20000000-0000-4000-8000-000000000001';
   const SELF_ID = '10000000-0000-4000-8000-000000000001';
   const posted: Array<{ roomId: string; text: unknown }> = [];
@@ -716,9 +719,21 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
   };
 
   let broker!: GhostNodeRuntimeBroker;
-  const lookup = composePendingGhostCallLookup(dispatcher, {
-    hasPendingSharedGuestRpcFor: id => broker.hasPendingSharedGuestRpcFor(id),
-  })!;
+  const deliveredHooks: Array<{ hookId?: string; name?: string }> = [];
+  const hookGateway = new GhostSubscriptionGateway({
+    listGhosts: () => [f.ghost],
+    isRunning: () => true,
+    wake: async () => undefined,
+    sendToGhost: (_id, event) => {
+      deliveredHooks.push(event as { hookId?: string; name?: string });
+    },
+    now: () => Date.now(),
+  });
+  const lookup = composePendingGhostCallLookup(
+    dispatcher,
+    { hasPendingSharedGuestRpcFor: id => broker.hasPendingSharedGuestRpcFor(id) },
+    hookGateway,
+  )!;
   const groupChat = createGroupChatToolCallbacks({
     getService: () => service,
     withAccountDataAccess: async (_sessionId, op) => {
@@ -889,6 +904,65 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
     await vi.waitFor(() => expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false));
     expect(payload(await invokeWorkerHostTool('req-after-late-ack', 'after late rpc ack'))).toMatchObject({ ok: true, group_id: ROOM_ID });
     expect(posted).toHaveLength(3);
+
+    const boundPageAbort = new AbortController();
+    const boundPageCall = dispatcher.callGhostTool({
+      ghostId: 'dashboard', tool: 'start_job', args: {}, sessionId: 'shared-page-bound-cancel', sharedGuest: true, signal: boundPageAbort.signal,
+    });
+    await Promise.resolve();
+    const boundPageCallId = sentCallIds[5]!;
+    const shortBoundRpc = broker.handleRequest('dashboard', {
+      type: 'node-request', method: 'short_rpc', params: {}, cancelWithCall: true, callId: boundPageCallId,
+    });
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(6));
+    replyRpc(rpcInbox[5]!.id, { ok: true });
+    await expect(shortBoundRpc).resolves.toMatchObject({ ok: true });
+    boundPageAbort.abort();
+    await expect(boundPageCall).resolves.toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    expect(code(await invokeWorkerHostTool('req-after-bound-cancel', 'after bound page cancel'))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(3);
+    dispatcher.handleToolResult('dashboard', { callId: boundPageCallId, ok: true, result: 'late-page-result' });
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(payload(await invokeWorkerHostTool('req-after-bound-ack', 'after bound page ack'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(4);
+
+    const releaseHookGuest = markSharedGuestSteer({ id: 'guest-hook-session', instanceId: 'inst-hook-guest' });
+    const hookPromise = hookGateway.screenControlPoint(
+      'will-tool-call',
+      { sessionId: 'guest-hook-session', engine: 'codex', phase: 'call', toolName: 'Bash', toolCallId: 'call-1', input: { command: 'ls' } },
+      { pluginId: 'dashboard', onFailure: 'allow' },
+      1_000,
+    );
+    await vi.waitFor(() => expect(deliveredHooks).toHaveLength(1));
+    releaseHookGuest();
+    expect(isSharedGuestTurnActive('guest-hook-session')).toBe(false);
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    expect(code(await invokeWorkerHostTool('req-during-hook', 'during guest hook'))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(4);
+    hookGateway.handleVerdict('dashboard', { type: 'event-verdict', hookId: deliveredHooks[0]!.hookId, action: 'allow' });
+    await hookPromise;
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(payload(await invokeWorkerHostTool('req-after-hook', 'after guest hook verdict'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(5);
+
+    const releaseTimedOutHookGuest = markSharedGuestSteer({ id: 'guest-hook-timeout', instanceId: 'inst-hook-timeout' });
+    const timedOutHookPromise = hookGateway.screenControlPoint(
+      'will-tool-call',
+      { sessionId: 'guest-hook-timeout', engine: 'codex', phase: 'call', toolName: 'Bash', toolCallId: 'call-2', input: { command: 'ls' } },
+      { pluginId: 'dashboard', onFailure: 'allow' },
+      20,
+    );
+    await vi.waitFor(() => expect(deliveredHooks).toHaveLength(2));
+    releaseTimedOutHookGuest();
+    await timedOutHookPromise;
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    expect(code(await invokeWorkerHostTool('req-after-hook-timeout', 'after guest hook timeout'))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(5);
+    hookGateway.handleVerdict('dashboard', { type: 'event-verdict', hookId: deliveredHooks[1]!.hookId, action: 'allow' });
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(payload(await invokeWorkerHostTool('req-after-hook-late-verdict', 'after late guest hook verdict'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(6);
   } finally {
     broker.destroyAll();
   }

@@ -32,6 +32,7 @@ import { createLiziMcpProviders } from '@cindy/mcps';
 import { composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller } from '../../desktop/src/main/cindy-brain/hostToolSlot.ts';
 import { GhostPipeDispatcher } from '../../desktop/src/main/cindy-brain/pipeDispatcher.ts';
 import { GhostNodeRuntimeBroker } from '../../desktop/src/main/cindy-brain/nodeRuntimeBroker.ts';
+import { GhostSubscriptionGateway } from '../../desktop/src/main/cindy-brain/subscriptionGateway.ts';
 import { createHostToolRuntime, setHostToolProviders } from '../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
 import { HELP_KNOWLEDGE } from '../../desktop/src/main/maker-ipc/helpKnowledge.generated.ts';
 
@@ -783,10 +784,12 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
 
       const nodeGhost = {
         ...ghost,
+        approvedControlPoints: ['will-tool-call'],
         manifest: {
           ...ghost.manifest,
           tools: [{ name: 'page_action', description: 'page', inputSchema: { type: 'object' } }],
           node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' },
+          subscribe: { hooks: ['will-tool-call'] },
         },
       };
       const rpcInbox = [];
@@ -814,9 +817,19 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         }
       });
       let nodeBroker;
-      const composedLookup = composePendingGhostCallLookup(dispatcher, {
-        hasPendingSharedGuestRpcFor: id => nodeBroker.hasPendingSharedGuestRpcFor(id),
+      const deliveredHooks = [];
+      const hookGateway = new GhostSubscriptionGateway({
+        listGhosts: () => [nodeGhost],
+        isRunning: () => true,
+        wake: async () => undefined,
+        sendToGhost: (_id, event) => { deliveredHooks.push(event); },
+        now: () => Date.now(),
       });
+      const composedLookup = composePendingGhostCallLookup(
+        dispatcher,
+        { hasPendingSharedGuestRpcFor: id => nodeBroker.hasPendingSharedGuestRpcFor(id) },
+        hookGateway,
+      );
       const composedService = createHostToolService({
         profileDir: '/fixture',
         ownerId: 'owner',
@@ -939,6 +952,24 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         }
         assert.equal(body(await callFromWorker('host-timeout-ack', 'after late ack')).ok, true);
         assert.equal(writes.length, 7);
+
+        const releaseHostHookGuest = markSharedGuestSteer({ id: 'host-guest-hook-sess', instanceId: 'inst-host-hook' });
+        const hostHookPromise = hookGateway.screenControlPoint(
+          'will-tool-call',
+          { sessionId: 'host-guest-hook-sess', engine: 'codex', phase: 'call', toolName: 'Bash', toolCallId: 'call-1', input: { command: 'ls' } },
+          { pluginId: 'tavern', onFailure: 'allow' },
+          1_000,
+        );
+        while (deliveredHooks.length < 1) await new Promise(resolve => setTimeout(resolve, 1));
+        releaseHostHookGuest();
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        assert.equal(body(await callFromWorker('host-hook-denied', 'during guest hook')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 7);
+        hookGateway.handleVerdict('tavern', { type: 'event-verdict', hookId: deliveredHooks[0].hookId, action: 'allow' });
+        await hostHookPromise;
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(body(await callFromWorker('host-hook-allowed', 'after guest hook')).ok, true);
+        assert.equal(writes.length, 8);
       } finally {
         nodeBroker.destroyAll();
         composedService.close();

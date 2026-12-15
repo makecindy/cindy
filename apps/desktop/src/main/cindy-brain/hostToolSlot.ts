@@ -116,18 +116,24 @@ export interface PendingGhostNodeRpcLookup {
   hasPendingSharedGuestRpcFor(ghostId: string): boolean;
 }
 
+export interface PendingGhostHookLookup {
+  hasPendingSharedGuestHookFor(ghostId: string, isGuestSession?: (sessionId: string) => boolean): boolean;
+}
+
 export function composePendingGhostCallLookup(
   dispatcher: PendingGhostCallLookup | null | undefined,
   nodeBroker: PendingGhostNodeRpcLookup | null | undefined,
+  hookGateway?: PendingGhostHookLookup | null | undefined,
 ): PendingGhostCallLookup | null {
-  if (!dispatcher && !nodeBroker) return null;
+  if (!dispatcher && !nodeBroker && !hookGateway) return null;
   return {
     pendingCallInfoFor: (id, cid) => dispatcher?.pendingCallInfoFor(id, cid) ?? null,
     pendingCallSessionIdFor: (id, cid) => dispatcher?.pendingCallSessionIdFor(id, cid) ?? null,
     pendingCallSessionIdsFor: (id) => dispatcher?.pendingCallSessionIdsFor(id) ?? [],
     hasPendingSharedGuestCallFor: (id, isGuestSession) =>
       (dispatcher?.hasPendingSharedGuestCallFor(id, isGuestSession) ?? false)
-      || (nodeBroker?.hasPendingSharedGuestRpcFor(id) ?? false),
+      || (nodeBroker?.hasPendingSharedGuestRpcFor(id) ?? false)
+      || (hookGateway?.hasPendingSharedGuestHookFor(id, isGuestSession) ?? false),
   };
 }
 

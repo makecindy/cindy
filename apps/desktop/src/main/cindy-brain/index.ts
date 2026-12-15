@@ -3106,7 +3106,7 @@ export const pluginLiveScreenViews = new PluginLiveScreenViews({
 let dispatcherSingleton: GhostPipeDispatcher | null = null;
 
 export function getPendingGhostCallLookup(): PendingGhostCallLookup | null {
-  return composePendingGhostCallLookup(dispatcherSingleton, nodeRuntimeBrokerSingleton);
+  return composePendingGhostCallLookup(dispatcherSingleton, nodeRuntimeBrokerSingleton, runtimePluginHost);
 }
 
 export function getPendingGhostCallSessionIds(pluginId: string, callId?: string): string[] {
