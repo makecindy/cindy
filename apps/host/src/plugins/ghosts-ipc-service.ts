@@ -51,6 +51,10 @@ import {
 } from '../../../desktop/src/main/cindy-brain/ghostRecentUsageStore.js';
 import { buildGhostRecommendationSnapshot } from '../../../desktop/src/main/cindy-brain/ghostRecommendationSnapshot.js';
 import {
+  readGhostComposerOrderHints,
+  readMarketGhostUpdatedAtById,
+} from '../../../desktop/src/main/cindy-brain/ghostOrderMetadata.js';
+import {
   consumeGhostRecommendationPriority,
   readGhostRecommendationEntries,
 } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
@@ -263,11 +267,13 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
 
   function buildRecommendationsSnapshot(runtime: PluginRuntime): HomePluginRecommendationsSnapshot {
     try {
+      const ghosts = runtime.availableGhostsReadOnly();
       return buildGhostRecommendationSnapshot(
         deps.getOwnerId(),
-        runtime.availableGhostsReadOnly(),
+        ghosts,
         readGhostRecommendationEntries(),
         loadGhostRecentIds(),
+        readMarketGhostUpdatedAtById(ghosts, runtime.root('plugin-market', 'ledger.v1.json')),
       );
     } catch {
       log.warn('ghost recommendation snapshot unavailable');
@@ -379,7 +385,12 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       typeof workingDir === 'string' && workingDir.trim().length > 0
         ? listDisabledGhostIdsForWorkdir(workingDir)
         : [];
-    return projectGhostComposerEntries(runtime.availableGhostsReadOnly(), disabled);
+    const ghosts = runtime.availableGhostsReadOnly();
+    return projectGhostComposerEntries(
+      ghosts,
+      disabled,
+      readGhostComposerOrderHints(ghosts, runtime.root('plugin-market', 'ledger.v1.json')),
+    );
   }
 
   function assertMutationStillValid(runtime: PluginRuntime, owner: HostIpcOwnerStamp): void {
@@ -583,13 +594,16 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       return { declared: true, enabled: isPluginFileOpenerEnabled(installedGhostStoragePart(ghost)) };
     },
 
-    setFileOpener(
+    async setFileOpener(
       ghostId: string,
       enabled: boolean,
       owner: HostIpcOwnerStamp,
-    ): { declared: boolean; enabled: boolean } {
+      signal?: AbortSignal,
+    ): Promise<{ declared: boolean; enabled: boolean }> {
+      signal?.throwIfAborted();
       const runtime = requireRuntime();
       assertMutationStillValid(runtime, owner);
+      const assertRunEpoch = runtime.captureManagementMutation();
       const expectedOwner = runtime.captureMutationOwner();
       const release = runtime.acquireMutationLease(expectedOwner);
       try {
@@ -598,7 +612,18 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         if (!ghost?.approvedFileOpenerExtensions?.length) {
           throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
         }
-        setPluginFileOpenerEnabled(installedGhostStoragePart(ghost), enabled);
+        const storagePart = installedGhostStoragePart(ghost);
+        const assertWritable = () => {
+          signal?.throwIfAborted();
+          assertMutationStillValid(runtime, owner);
+          assertRunEpoch();
+          const current = runtime.getGhost(ghostId);
+          if (!current?.approvedFileOpenerExtensions?.length || installedGhostStoragePart(current) !== storagePart) {
+            throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
+          }
+        };
+        await setPluginFileOpenerEnabled(storagePart, enabled, assertWritable);
+        assertWritable();
         return { declared: true, enabled };
       } finally {
         release();

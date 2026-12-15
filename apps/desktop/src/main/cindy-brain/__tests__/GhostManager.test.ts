@@ -17,6 +17,7 @@ import {
   GHOST_SKILL_MD_MAX_BYTES,
   ghostManifestToAuthorFormat,
   ghostInstallApprovalToken,
+  ghostPermissionProjectionFingerprint,
   ghostTaskEventApproved,
   validateGhostManifest,
   type InstalledGhost,
@@ -617,6 +618,82 @@ describe('hashApprovedSkillContent · item.dir 路径段校验', () => {
 });
 
 describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => {
+  it('opens the v0.1.135 mixed plugin from its bare install and old receipt without rewriting either', async () => {
+    const releasedFixtureUrl = new URL('./fixtures/view-baseline-v0.1.135/', import.meta.url);
+    const stateRoot = manager.approvalStateRoot();
+    const id = 'acme-ui-showcase';
+    const install = path.join(rootDir, id);
+    const receiptPath = path.join(stateRoot, id + '.json');
+    await fs.promises.mkdir(path.join(install, 'ui'), { recursive: true });
+    await fs.promises.mkdir(stateRoot, { recursive: true });
+    const files = [
+      ['ghost.json', 'ghost.json', '5c21767939d2b949cb2904ff28c2043179bd6677b367b918c1c0722f26885293'],
+      ['main.js.txt', 'main.js', '44f58efae421af2159fb8a5d37a2f8d1c1be1815acbf2dc1127b34111bd0ce24'],
+      ['settings.html.txt', 'settings.html', '509ab68b0ede98556ccf9d438dbe1e9446724fcee40ccaf40ba1f7143b75aef9'],
+      ['settings.js.txt', 'settings.js', '24ee29c7f6016e2d737b9253973aebb93929cc7e14019099756bb30941d3cbdd'],
+      ['page.html.txt', 'ui/page.html', '525bcb6b3faba659fb67a551a63688a31db07d78d96f39a4bbd62d8febf2fddb'],
+    ];
+    const sha = (data: string | Buffer) => crypto.createHash('sha256').update(data).digest('hex');
+    for (const [sample, name, hash] of files) {
+      const data = await fs.promises.readFile(new URL(sample, releasedFixtureUrl));
+      expect(sha(data)).toBe(hash);
+      await fs.promises.writeFile(path.join(install, name), data);
+    }
+    const receipt = await fs.promises.readFile(new URL('receipt.json', releasedFixtureUrl));
+    expect(sha(receipt)).toBe('d4b83aea0174d8019c0e47b4b950512a8c9228fdf1864c5f71094c5683373bec');
+    await fs.promises.writeFile(receiptPath, receipt);
+
+    const [ghost] = manager.list();
+    expect(ghost).toMatchObject({ dir: install, enabled: true, uiCapabilityApproved: true,
+      manifest: { id, settingsHtml: 'settings.html' } });
+    expect(installedGhostStoragePart(ghost)).toBe(id);
+    expect(ghostInstallApprovalToken(ghost.approval)).toBe('approved:00000000-0000-4000-8000-000000000135');
+    expect(getPluginToolUi(ghost.manifest)?.resources).toEqual([
+      expect.objectContaining({ uri: 'ui://showcase/v1', file: 'ui/page.html' }),
+    ]);
+    expect(sha(ghostPermissionProjectionFingerprint(ghost.manifest))).toBe('f8341dc2b1548c339854f41db9df01d556a14e056b6b6bfb5e158bd4fb514a1f');
+    const next = { ...ghost.manifest, version: '1.0.1' };
+    expect(evaluateGhostInstallConsent(ghost, next)).toBeNull();
+    expect(evaluateGhostInstallConsent(ghost, { ...next, network: {
+      ...next.network, hosts: [...next.network!.hosts, 'extra.example.com'],
+    } })).toMatchObject({ kind: 'update', added: [expect.objectContaining({ key: 'network:host:extra.example.com' })] });
+    expect(await fs.promises.readFile(receiptPath)).toEqual(receipt);
+    for (const [, name, hash] of files) expect(sha(await fs.promises.readFile(path.join(install, name)))).toBe(hash);
+  });
+
+  it('preserves an old page receipt when narrowing to local-only and asks before removing the restriction', async () => {
+    const makePage = (version: string, localOnly?: true) => makeCindy('local-view-' + version + '.cindy', {
+      schemaVersion: 3, minCindyVersion: '0.1.122', id: 'local-view', name: 'Local View', version, entry: 'main.js',
+      mcpApps: { ui: { resources: [{ uri: 'ui://report', file: 'page.html', ...(localOnly && { localOnly }) }], tools: {} } },
+    }, { 'main.js': '', 'page.html': '<p>Report</p>' });
+    const first = await manager.install(await makePage('1.0.0'), { namespace: null, uiCapabilityApproved: true });
+    if (!('ghost' in first)) throw new Error(first.rejection.reason);
+    const current = first.ghost;
+    const id = installedGhostStoragePart(current);
+    const oldReceipt = manager.readApprovedInstallReceipt(id);
+    expect(oldReceipt?.uiCapabilityApproved).toBe(true);
+    expect(getPluginToolUi(oldReceipt!.manifest)?.resources[0]).toEqual({ uri: 'ui://report', file: 'page.html' });
+
+    const file = await makePage('1.1.0', true);
+    const inspected = await manager.inspect(file);
+    if (!('manifest' in inspected)) throw new Error(inspected.rejection.reason);
+    const { manifest, packageSha256 } = inspected;
+    const decision = await obtainGhostInstallConsent({ mode: 'automatic' }, current, manifest, packageSha256);
+    expect(decision).toEqual({ mode: 'unprompted' });
+    const updated = await manager.update(file, { namespace: null, expectedInstalledApproval: ghostInstallApprovalToken(current.approval),
+      ...verifyGhostPackageApproval(decision, current, manifest, packageSha256) });
+    if (!('ghost' in updated)) throw new Error(updated.rejection.reason);
+    expect(updated.ghost).toMatchObject({ enabled: true, approval: { state: 'approved' }, uiCapabilityApproved: true });
+    const receipt = manager.readApprovedInstallReceipt(id);
+    expect(receipt?.uiCapabilityApproved).toBe(true);
+    expect(getPluginToolUi(receipt!.manifest)?.resources[0]?.localOnly).toBe(true);
+
+    const unrestricted = await manager.inspect(await makePage('1.2.0'));
+    if (!('manifest' in unrestricted)) throw new Error(unrestricted.rejection.reason);
+    await expect(obtainGhostInstallConsent({ mode: 'automatic' }, updated.ghost, unrestricted.manifest, unrestricted.packageSha256))
+      .rejects.toMatchObject({ name: 'GhostInstallConsentRequiredError', facts: { added: [{ key: 'ui:pages' }] } });
+  });
+
   it('retains page approval and shows per-page compute declarations across automatic updates', async () => {
     const makePage = async (version: string, features?: ('worker' | 'wasm')[]) => {
       const resource = { uri: 'ui://report', file: 'page.html', ...(features && { browserFeatures: features }) };
@@ -4091,6 +4168,12 @@ describe('GhostManager · uninstall', () => {
     const owner = {};
     const release = vi.fn(() => { held = false; });
     const revoke = vi.fn(async () => { expect(held).toBe(true); expect(sourceHeld).toBe(false); });
+    const revokeImBindings = vi.fn(async (_id: string, assertCurrent: () => void) => {
+      expect(held).toBe(true);
+      expect(sourceHeld).toBe(false);
+      assertCurrent();
+    });
+    const clearCandidates = vi.fn();
     productionManager({
       GhostManager: class {
         constructor(options: GhostManagerOptions) { cleanup = options.onUninstallSourceState!; }
@@ -4107,12 +4190,15 @@ describe('GhostManager · uninstall', () => {
         try { await gate; return run(); } finally { sourceHeld = false; }
       },
       relocateGhostAccountReuseReferences: revoke,
+      revokeUninstalledPluginImBindings: revokeImBindings, clearPluginImPairingCandidates: clearCandidates,
     }).getGhostManager();
     const pending = cleanup('source', { cleanupPrivateState: false, assertCurrent() {} });
     try { await entered; expect(held).toBe(true); }
     finally { finish(); await pending.catch(() => {}); }
     await pending;
     expect(revoke).toHaveBeenCalledExactlyOnceWith('source', null);
+    expect(revokeImBindings).toHaveBeenCalledExactlyOnceWith('source', expect.any(Function));
+    expect(clearCandidates).toHaveBeenCalledExactlyOnceWith('source');
     expect(release).toHaveBeenCalledOnce();
     expect(held).toBe(false);
   });
@@ -5540,6 +5626,7 @@ describe('GhostManager · list', () => {
     const broadcast = vi.fn<(ghosts: InstalledGhost[]) => void>();
     const spawnIfResident = vi.fn();
     const recordGhostAdded = vi.fn();
+    const notePluginRosterInstallation = vi.fn();
     manager = listingManager(ledger, owner, broadcast);
     const log = { warn: vi.fn() };
     const gate = new PluginRetirement({ identity: id => {
@@ -5564,6 +5651,7 @@ describe('GhostManager · list', () => {
       blockedInstanceRegistryMarketError, createPluginLogicalIdentity,
       findInstalledGhostByIdentity, organizationMarketPlacementError, hasDeliveryNamespace,
       ghostManifestDigest, throwIpcError, log, broadcastGhostsChanged: broadcast, spawnIfResident, recordGhostAdded,
+      notePluginRosterInstallation,
       getGhostManager: () => manager, getActiveAppSession: () => ({ dataOwnerId: owner }),
       captureGhostMutationOwner: () => owner, isSameGhostMutationOwner: () => true, beginGhostMutation: () => () => {},
       rejectReservedPublisherSlug() {}, requireGhostAvailableForActiveSession() {},
@@ -5617,6 +5705,7 @@ describe('GhostManager · list', () => {
       ]);
     }
     expect(recordGhostAdded).toHaveBeenCalledOnce();
+    expect(notePluginRosterInstallation).toHaveBeenCalledExactlyOnceWith('_ns__acme__hello');
     expect(spawnIfResident).toHaveBeenCalledTimes(2);
     const row = ledger.installationForPlugin({ ghostId: 'hello', namespace })!;
     ledger.markRemovedRecord(row, owner);
@@ -7955,6 +8044,42 @@ describe('GhostManager · update(原位换版)', () => {
     expect(state.get(sourceKey)).toBe('old-data');
     expect(state.has(archiveId)).toBe(false);
     expect(store.readPendingMutationSync('_ns/_root/hello').state).toBe('missing');
+  });
+
+  it('defers committed market journal recovery until archive admission is configured', async () => {
+    const installed = await manager.install(await makeCindy('market.cindy', goodManifest()));
+    if (!('ghost' in installed)) throw new Error(installed.rejection.reason);
+    const id = installedGhostPhysicalRelId(installed.ghost);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const approval = store.read(id);
+    if (approval.state !== 'approved') throw new Error('Expected an approved installation');
+    const { revision, packageSha256 } = approval.receipt;
+    if (!packageSha256) throw new Error('Expected a package digest');
+    const change = { previous: 'a'.repeat(64), next: null };
+    await store.writePendingMutation(id, { kind: 'install', receiptRevision: revision, packageSha256, marketRouteChange: change });
+
+    const error = vi.fn();
+    manager.disposeNotificationIndex();
+    manager = new GhostManager({ getRootDir: () => rootDir, log: { error, warn: vi.fn(), info: vi.fn() } });
+    expect(manager.hasPendingMutationRecovery()).toBe(true);
+    expect(manager.list()[0]?.approval.state).toBe('invalid');
+    expect(store.readPendingMutationSync(id).state).toBe('valid');
+    expect(error).not.toHaveBeenCalled();
+
+    const check = vi.fn();
+    const settle = vi.fn();
+    manager.configureSourceArchive({
+      captureArchiveAdmission: () => check,
+      settleMarketReplacement: settle,
+      onArchiveSourceState: vi.fn(async () => {}),
+      onCommittedSourceArchive: vi.fn(async () => {}),
+    });
+    await manager.retryInterruptedMutationsAfterDbReady();
+    expect(check).toHaveBeenCalled();
+    expect(settle).toHaveBeenCalledExactlyOnceWith(id, change, revision, check);
+    expect(store.readPendingMutationSync(id).state).toBe('missing');
+    expect(manager.hasPendingMutationRecovery()).toBe(false);
+    expect(manager.list()[0]?.approval).toEqual(installed.ghost.approval);
   });
 
   it('recovers a committed source archive journal before allowing the new runtime', async () => {

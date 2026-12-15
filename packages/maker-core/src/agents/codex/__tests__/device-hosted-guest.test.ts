@@ -777,12 +777,62 @@ describe('Codex device-hosted guest sessions', () => {
       extendWhileProgress?: { lastProgressAt(): number | null; idleMs: number; maxMs: number; describe?(): string };
     } | undefined;
     const thread = optionsOf(resume ? Method.ThreadResume : Method.ThreadStart);
-    expect(thread).toMatchObject({ timeoutMs: 60_000, extendWhileProgress: { idleMs: 30_000, maxMs: 300_000 } });
+    expect(thread).toMatchObject({ timeoutMs: 60_000, extendWhileProgress: { idleMs: 60_000, maxMs: 300_000 } });
     expect(thread?.extendWhileProgress?.lastProgressAt()).toBe(1_234);
     expect(thread?.extendWhileProgress?.describe?.()).toContain('execution environment answered 3/4 requests');
     await handle.send({ type: 'user', content: 'hi' });
-    expect(optionsOf(Method.TurnStart)).toMatchObject({ timeoutMs: 60_000, extendWhileProgress: { idleMs: 30_000 } });
+    expect(optionsOf(Method.TurnStart)).toMatchObject({ timeoutMs: 60_000, extendWhileProgress: { idleMs: 60_000 } });
     await handle.close();
+  });
+
+  it('keeps hosted turn/start alive across a single 45s link retry stall and still times out after 60s silence', async () => {
+    vi.useFakeTimers();
+    try {
+      let activityAt = Date.now();
+      const linkActivity = vi.fn(() => ({
+        lastActivityAt: activityAt,
+        execRequests: 1435,
+        execResponses: 1434,
+        execMaxInFlight: 12,
+        execOldestPending: { method: 'fs/getMetadata', waitedMs: Math.max(0, Date.now() - activityAt) },
+        execRoundTripAvgMs: 1_900,
+        execRoundTripMaxMs: 45_400,
+        httpInFlight: 0,
+      }));
+      const fixture = await startHosted({ guest: true, linkActivity });
+      const handle = await fixture.started;
+      const transport = new FakeAppServerTransport();
+      const client = new AppServerClient({ createTransport: () => transport, logger: noopLogger() });
+      client.start();
+      const baseRequest = fixture.request.getMockImplementation()!;
+      fixture.request.mockImplementation(async (
+        method: string,
+        params: unknown,
+        options?: { timeoutMs?: number; extendWhileProgress?: RequestProgressDeadline },
+      ) => (method === Method.TurnStart ? client.request(method, params, options) : baseRequest(method, params)));
+      try {
+        const firstSend = handle.send({ type: 'user', content: 'slow retry turn' }, { throwOnStartFailure: true });
+        await vi.advanceTimersByTimeAsync(50_000);
+        activityAt = Date.now();
+        await vi.advanceTimersByTimeAsync(45_000);
+        const firstId = (JSON.parse(transport.lines.at(-1)!) as { id: number }).id;
+        transport.emitLine({ id: firstId, result: { turn: { id: 'turn-recovered' } } });
+        await expect(firstSend).resolves.toBeUndefined();
+
+        activityAt = Date.now();
+        const secondSend = handle.send({ type: 'user', content: 'stalled turn' }, { throwOnStartFailure: true });
+        const secondOutcome = secondSend.then(() => 'ok', (error: Error) => error.message);
+        await vi.advanceTimersByTimeAsync(50_000);
+        activityAt = Date.now();
+        await vi.advanceTimersByTimeAsync(60_000);
+        await expect(secondOutcome).resolves.toContain('timed out after 110000ms');
+      } finally {
+        await client.close();
+        await handle.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('extends hosted workspace profile lifecycle requests with tunnel progress', async () => {
@@ -803,7 +853,7 @@ describe('Codex device-hosted guest sessions', () => {
     const replacement = replacementCall?.[2] as Record<string, unknown> | undefined;
     expect(replacement).toMatchObject({
       timeoutMs: 360_000,
-      extendWhileProgress: { idleMs: 330_000, maxMs: 600_000 },
+      extendWhileProgress: { idleMs: 360_000, maxMs: 600_000 },
     });
     const progress = replacement?.extendWhileProgress as {
       lastProgressAt(): number | null;
@@ -847,8 +897,8 @@ describe('Codex device-hosted guest sessions', () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(sendSettled).toBe(false);
       activityAt = Date.now() + 10_000;
-      await vi.advanceTimersByTimeAsync(40_000);
-      await expect(sendPromise).rejects.toThrow(/did not acknowledge within 100000ms/);
+      await vi.advanceTimersByTimeAsync(70_000);
+      await expect(sendPromise).rejects.toThrow(/did not acknowledge within 130000ms/);
       expect(fixture.request.mock.calls.filter(
         ([method]) => method === Method.ThreadStart,
       )).toHaveLength(2);

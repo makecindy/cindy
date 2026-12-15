@@ -137,3 +137,37 @@ describe('generation capabilities follow the effective protocol', () => {
     });
   });
 });
+
+describe('generation capabilities of predecessors that follow the connection route', () => {
+  const relayRoutes: Record<AgentKind, Pick<Runtime, 'baseUrl' | 'wireProtocol'>> = {
+    'claude-code': { baseUrl: 'https://relay.example', wireProtocol: 'anthropic-messages' },
+    codex: { baseUrl: 'https://relay.example/v1', wireProtocol: 'openai-responses' },
+    pi: { baseUrl: 'https://relay.example/v1', wireProtocol: 'openai-chat' },
+  };
+  function projectRelay(agent: AgentKind, models: Runtime['models']) {
+    return buildUserProvider({ id: 'relay-connection', name: 'Relay fixture',
+      runtimes: { [agent]: { ...relayRoutes[agent], models } },
+    }, BUNDLED_CATALOG).models[agent]!;
+  }
+
+  it.each(agents)('inherits catalog capabilities of a predecessor following the connection route across catalog protocols on %s', agent => {
+    const [source, target] = projectRelay(agent, [
+      { id: 'glm-5.3', name: 'Source' }, { id: 'glm-5.99', name: 'Target' },
+    ]);
+    expect(source!.contextWindow).toBe(1_000_000);
+    expect(target).toMatchObject({ contextWindow: source!.contextWindow, efforts: source!.efforts });
+    expect(target!.efforts).toContain('high');
+  });
+
+  it.each(agents)('keeps a predecessor pinned to a protocol other than its catalog protocol isolated on %s', agent => {
+    expect(projectRelay(agent, [
+      { id: 'gpt-6.2-sol', name: 'Source', api: 'anthropic-messages' },
+      { id: 'gpt-9-sol', name: 'Target', api: 'anthropic-messages' },
+    ])[1]).toMatchObject({ contextWindow: DEFAULT_CUSTOM_CONTEXT_WINDOW, efforts: [] });
+  });
+
+  it.each(['claude-code', 'codex'] as const)('leaves a successor without a same-connection predecessor on the connection defaults on %s', agent => {
+    expect(projectRelay(agent, [{ id: 'glm-5.99', name: 'Target' }])[0])
+      .toMatchObject({ contextWindow: DEFAULT_CUSTOM_CONTEXT_WINDOW, efforts: [] });
+  });
+});

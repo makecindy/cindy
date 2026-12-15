@@ -4,6 +4,7 @@ import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CO
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewSteerIntent } from './autoReviewUserIntent.js';
 import { TurnDispatchRejectedError, type MainOwnedSendContext } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { isSteerDeliveryUncertainError } from './steerDeliveryCore.js';
 import { noteInteractionRouteSteer } from './interactionRouter.js';
 import { noteAppSteer } from './channelTurnSignal.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
@@ -82,6 +83,8 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       [FORWARDED_REQUEST_RECEIPT]?: AgentRequestReceipt;
       sourcePlugin?: unknown;
       sharedTaskAuthor?: unknown;
+      feishuGuestScope?: unknown;
+      channelGuestInput?: true;
       expectedClearBoundaryMs?: number | null;
       expectedInputGeneration?: number;
       expectedTurnSession?: object;
@@ -273,7 +276,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         sess.getPluginEngineCommandNames?.(),
       );
     }
-    let releaseGuestSteer = () => {};
+    let releaseGuestSteer: (() => void) | undefined;
     try {
       assertInputCurrent(sessionId, sendOpts);
       if (so[MCP_APP_MESSAGE_GUARD]) await so[MCP_APP_MESSAGE_GUARD]!();
@@ -302,12 +305,13 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         [AUTO_REVIEW_DELEGATED_CONTINUATION]: so[AUTO_REVIEW_DELEGATED_CONTINUATION],
         [AUTO_REVIEW_USER_INTENT]: restoredSteerIntent,
       });
+      releaseGuestSteer = undefined;
       appContext?.consume();
       steerNotePlan?.commit();
       if (steerHandoffNote) inputHandoffNoteDelivered(sessionId);
       log.info('steer: delivered', { sessionId, agentKind: sess.agentKind });
     } catch (err) {
-      releaseGuestSteer();
+      if (!isSteerDeliveryUncertainError(err)) releaseGuestSteer?.();
       const messageText = err instanceof Error ? err.message : String(err);
       const isClosedDeliveryFailure =
         /session (?:is )?closed|closed session|input queue is closed/i.test(messageText);

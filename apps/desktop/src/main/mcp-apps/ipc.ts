@@ -1,6 +1,6 @@
 import { McpAppViewSlots } from '@cindy/maker-shared/mcp-app-controller';
 import { DeviceLinkError } from '@cindy/device-link';
-import { localPluginEnvironment } from './pluginWindowContext.desktop.js';
+import { localPluginEnvironment, pluginViewController, pluginViewControllerWindow } from './pluginWindowContext.desktop.js';
 import { createMcpAppsService } from './service.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import { pagePermissionGrants, onPagePermissionSessionChanged } from './pagePermissions.js';
@@ -8,7 +8,7 @@ import { supportsComposerDrag } from './composerDrag.js';
 import { createPluginFileAccess } from './pluginFileAccess.js';
 import { configurePluginAppearanceFiles } from './appearance.js';
 import { mediaTypeForLibraryPath } from '../cindy-brain/runtime/ghostFiles.js';
-import { ipcMain, shell, BrowserWindow, dialog, webContents } from 'electron';
+import { ipcMain, shell, BrowserWindow, dialog } from 'electron';
 import { bindPluginUiResource, finishPluginUiAction, hasComposerAttachmentInWindow } from './hostUi.js';
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { nativePluginUi, parsePluginUiInterests } from './nativeRuntime.js';
@@ -21,7 +21,6 @@ import { ingestMedia } from '../cindy-media/ingest.js';
 import { ingestChatImageBuffer } from '../cindy-media/chatAttachments.js';
 import { resolveSafe } from '../cindy-media/blobStore.desktop.js';
 import { GHOST_HANDOFF_MAX_BYTES_PER_FILE } from '../../shared/ghost.js';
-import fs from 'node:fs/promises';
 import { saveAppDownload } from './downloadFile.js';
 import { randomUUID } from 'node:crypto';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -126,10 +125,8 @@ export function registerMcpAppsIpc(
     localPluginEnvironment: caller => localPluginEnvironment(caller),
     composerDrag: supportsComposerDrag(process.platform, process.versions.electron),
     composerCaller: (caller) => {
-      const match = /^renderer:(\d+)$/.exec(caller);
-      const contents = match ? webContents.fromId(Number(match[1])) : undefined;
-      const window = contents && !contents.isDestroyed() ? BrowserWindow.fromWebContents(contents) : null;
-      return !!window && !window.isDestroyed() && !!isComposerWindow?.(window);
+      const window = pluginViewControllerWindow(caller);
+      return !!window && !!isComposerWindow?.(window);
     },
     hasComposerAttachment: hasComposerAttachmentInWindow,
     sendComposerAttachment: async ({ caller, sessionId, viewId, resourceKey, name, mimeType, size, bytes, assertCurrent }) => {
@@ -150,7 +147,7 @@ export function registerMcpAppsIpc(
         ownerId: scope.owner.userId,
         suggestedName: name,
         expectedSize: BigInt(size),
-        copyTo: target => fs.writeFile(target, bytes, { flag: 'wx' }),
+        copyTo: target => target.writeFile(bytes),
       });
       try {
         await assertCurrent();
@@ -161,9 +158,8 @@ export function registerMcpAppsIpc(
           } catch { }
           await assertCurrent();
         }
-        const senderId = Number(caller.slice('renderer:'.length));
-        const target = Number.isSafeInteger(senderId) ? webContents.fromId(senderId) : undefined;
-        if (!target || target.isDestroyed()) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+        const target = pluginViewController(caller);
+        if (!target) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
         const payload: McpAppComposerAttachment = {
           sessionId, viewId,
           attachment: { id: randomUUID(), mcpAppResourceKey: resourceKey, name, path: stagedPath, ext, size, category, mimeType: normalizedMimeType,
@@ -350,7 +346,7 @@ export function registerMcpAppsIpc(
               return { path: resolveSafe(media.url).absPath, url: media.url };
             }
             return { path: await stageLocalFileToCache({ ownerId, suggestedName: name, expectedSize: BigInt(buffer.length),
-              copyTo: target => fs.writeFile(target, buffer, { flag: 'wx' }) }) };
+              copyTo: target => target.writeFile(buffer) }) };
           };
           if (position === 'session.menu') args.cindy_ui = { sessionId };
           if (position === 'composer.completion') {
@@ -417,7 +413,7 @@ export function registerMcpAppsIpc(
                   source.composerAction && openId ? { ...source.composerAction, openId } : undefined);
                 },
                 supply: (document, boundCaller, hostContext) =>
-                  supplyMcpAppDocument(document, boundCaller, (input) =>
+                  supplyMcpAppDocument(document, boundCaller, (input, assertDisplayCurrent) =>
                     handleMcpAppFrameOperation(
                       host,
                       boundCaller,
@@ -425,14 +421,17 @@ export function registerMcpAppsIpc(
                       document.viewId,
                       input,
                       async (url) => {
+                        assertDisplayCurrent();
                         assertMcpAppDocumentCaller(document.viewId, boundCaller);
                         await shell.openExternal(url);
                       },
                       { parse: parseMcpAppCindyLink, open: (target) => {
+                        assertDisplayCurrent();
                         assertMcpAppDocumentCaller(document.viewId, boundCaller);
                         openMcpAppCindyLink(target);
                       } },
-                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext, host.localPackageAssets(document.viewId)),
+                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext, host.localPackageAssets(document.viewId), host.isLocalPluginView(document.viewId),
+                  undefined, { onLost: () => host.teardown(boundCaller, sessionId, document.viewId, true) }),
               },
           async id => {
             const { bindPluginSessionPage } = await import('./pluginSession.js');

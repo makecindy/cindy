@@ -8,6 +8,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { gitMarkers, inspectDirectory } from '../importDirectoryProcess';
 import { invalidateImportScan, scanImportSources } from '../scan';
 import type { SourceSession } from '../types';
+import { installImportRuntime } from '../sessionImportOwnership';
+import * as desktopRuntime from '../sessionImportRuntime.desktop';
+
+installImportRuntime(desktopRuntime);
 
 const fixtures = vi.hoisted(() => ({ sessions: [] as SourceSession[] }));
 vi.mock('../sources/index.js', () => ({

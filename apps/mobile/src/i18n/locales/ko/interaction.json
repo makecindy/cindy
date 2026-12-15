@@ -210,6 +210,10 @@
     "input_handoff": {
       "title": "대리 입력이 필요합니다",
       "label": "대리 입력"
+    },
+    "plugin_publish_confirm": {
+      "title": "공개 범위 선택",
+      "label": "게시"
     }
   },
   "rewind": {
@@ -565,5 +569,41 @@
     "attribution": "작성자: {{name}}",
     "environment": "실행 환경 포함",
     "identitySettings": "이름 및 계정"
+  },
+  "pluginPublish": {
+    "confirmTitle": "{{name}} 게시",
+    "cancel": "취소",
+    "confirm": "게시",
+    "denied": {
+      "title": "이 플러그인은 게시할 수 없습니다",
+      "forbidden": "조직에서 구성원 게시가 꺼져 있거나 게시 권한이 없습니다. 관리자에게 문의하세요.",
+      "archived": "이 플러그인은 보관되어 새 버전을 게시할 수 없습니다.",
+      "commonManaged": "이 플러그인은 관리자가 일괄 관리하므로 여기에서 게시하거나 변경할 수 없습니다.",
+      "repositoryManaged": "이 플러그인은 코드 저장소에서 게시됩니다. 새 버전은 저장소에서 게시하세요."
+    },
+    "all": "전체 구성원",
+    "specified": "부서 및 구성원 지정",
+    "keepCurrent": "현재 범위 유지",
+    "blockedLocked": "이 플러그인의 공개 범위를 변경할 수 없거나 지금 읽을 수 없습니다. 취소한 뒤 범위 없이 게시하거나 플러그인 작성자에게 변경을 요청하세요.",
+    "blockedLegacyRoles": "이 플러그인의 현재 공개 범위에 이전 역할 조건이 포함되어 있어 게시 중에는 변경할 수 없습니다. 취소한 뒤 범위 없이 게시하고, 이후 플러그인 세부 정보에서 변경하세요.",
+    "notFound": "찾을 수 없음",
+    "ambiguous": "동명이인이 여러 명입니다. 선택기에서 고르세요",
+    "roleLabels": {
+      "owner": "소유자",
+      "admin": "관리자",
+      "finance": "재무",
+      "department_manager": "부서 관리자",
+      "member": "일반 구성원"
+    },
+    "tooMany": "{{kind}}은(는) 최대 {{max}}개까지입니다(현재 {{count}}개). 먼저 줄이세요.",
+    "search": "부서, 구성원 이름 또는 이메일 검색",
+    "remove": "{{name}} 제거",
+    "addEmail": "이메일로 추가 {{email}}",
+    "loadMore": "더 보기",
+    "selected": "{{count}}개 선택됨",
+    "retry": "다시 시도",
+    "members": "구성원",
+    "departments": "부서",
+    "loadFailed": "불러오지 못했습니다"
   }
 }

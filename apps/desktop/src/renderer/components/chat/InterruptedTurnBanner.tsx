@@ -69,7 +69,10 @@ export const ERROR_TAIL_RETRY_TOKEN = '__xdt_error_tail_continue__';
 
 export function ErrorTailErrorBanner({
   onReselectFailedModel,
+  onSwitchModelAndRetry,
+  modelSwitchedSinceRefusal,
   onChooseComputer,
+  modelGroupSwitch,
   providerGroupSwitch,
   errorText,
   onContinue,
@@ -87,6 +90,7 @@ export function ErrorTailErrorBanner({
   silentEncryptedRetryEnabled,
   onForkStripEncrypted,
   forkStripEncryptedRunning,
+  onContinueInCopy,
   onDiagnose,
   errorReason,
   errorCreatedAt,
@@ -100,7 +104,10 @@ export function ErrorTailErrorBanner({
 }: {
   errorText: string;
   onReselectFailedModel?: () => void;
+  onSwitchModelAndRetry?: () => void;
+  modelSwitchedSinceRefusal?: boolean;
   onChooseComputer?: () => void;
+  modelGroupSwitch?: ErrorRecoverySwitchOffer | null;
   providerGroupSwitch?: ErrorRecoverySwitchOffer | null;
   onContinue: () => Promise<void> | void;
   onDismiss: () => void;
@@ -117,6 +124,7 @@ export function ErrorTailErrorBanner({
   silentEncryptedRetryEnabled?: boolean;
   onForkStripEncrypted?: () => void | Promise<void>;
   forkStripEncryptedRunning?: boolean;
+  onContinueInCopy?: () => Promise<void>;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   errorReason?: string | null;
   errorCreatedAt?: string | number | null;
@@ -148,7 +156,10 @@ export function ErrorTailErrorBanner({
   return (
     <ErrorBanner
       onReselectFailedModel={onReselectFailedModel}
+      onSwitchModelAndRetry={onSwitchModelAndRetry}
+      modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
       onChooseComputer={onChooseComputer}
+      modelGroupSwitch={modelGroupSwitch}
       providerGroupSwitch={providerGroupSwitch}
       error={errorText}
       errorReason={errorReason}
@@ -173,6 +184,7 @@ export function ErrorTailErrorBanner({
       silentEncryptedRetryEnabled={silentEncryptedRetryEnabled}
       onForkStripEncrypted={onForkStripEncrypted}
       forkStripEncryptedRunning={forkStripEncryptedRunning}
+      onContinueInCopy={onContinueInCopy}
       onDiagnose={onDiagnose}
       sessionSource={sessionSource}
       className={className}

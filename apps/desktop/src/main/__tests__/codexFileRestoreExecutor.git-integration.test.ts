@@ -451,4 +451,33 @@ describe('executeCodexFileRestorePlan', () => {
       gitExec(['show-ref', '--verify', '--quiet', savepointRefForSession(SESSION)], repoPath),
     ).resolves.toBeTruthy();
   }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('batches fallback active-operation git-path checks into a single rev-parse call', async () => {
+    const { plan } = await seedTurnFixture();
+    const mergeHeadPath = await gitInternalPath('MERGE_HEAD');
+    await fs.writeFile(mergeHeadPath, `${await head()}\n`, 'utf8');
+
+    const revParseCalls: string[][] = [];
+    const trackingGitExec = async (args: readonly string[], cwd?: string) => {
+      if (args[0] === 'rev-parse') revParseCalls.push([...args]);
+      return gitExec(args, cwd);
+    };
+
+    await expect(
+      executeCodexFileRestorePlan(plan, {
+        createRollbackId: () => 'rb-batched-blocked',
+        gitExec: trackingGitExec,
+      }),
+    ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+
+    expect(revParseCalls).toHaveLength(1);
+    expect(revParseCalls[0]).toEqual([
+      'rev-parse',
+      '--git-path', 'MERGE_HEAD',
+      '--git-path', 'rebase-merge',
+      '--git-path', 'rebase-apply',
+      '--git-path', 'CHERRY_PICK_HEAD',
+      '--git-path', 'REVERT_HEAD',
+    ]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
 });

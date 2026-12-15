@@ -354,6 +354,21 @@ export async function materializeCompanion(input: {
     });
   }
 
+  const persistRestoredContent = (entry: CompanionBotState, phase: 'checkpoint' | 'restored') => {
+    for (const [key, value] of applied) {
+      if (phase === 'checkpoint' && key === COMPANION_WORKBENCH_KEY && !replaceWorkbench) continue;
+      remember(entry, key, value);
+    }
+    const blocked = new Set(entry.restoreBlockedKeys);
+    for (const key of applied.keys()) blocked.delete(key);
+    for (const key of failedKeys) blocked.add(key);
+    for (const key of skippedAutomationKeys.keys()) blocked.add(key);
+    if (skippedAutomationKeys.size) entry.automationRestoreIssues = Object.fromEntries(skippedAutomationKeys);
+    else delete entry.automationRestoreIssues;
+    if (blocked.size) entry.restoreBlockedKeys = [...blocked]; else delete entry.restoreBlockedKeys;
+    if (notices.length) entry.arrivalNotices = notices; else delete entry.arrivalNotices;
+  };
+
   if (failedKeys.size > 0) {
     if (!input.resilient) {
       state.update(botId, actor.id, entry => {
@@ -378,6 +393,11 @@ export async function materializeCompanion(input: {
     if (!notices.includes('partial_content')) notices.push('partial_content');
   }
 
+  if (input.resilient) {
+    fence.assertCurrent();
+    state.update(botId, actor.id, entry => persistRestoredContent(entry, 'checkpoint'));
+  }
+
   if (waitingForDefaultModel) {
     fence.assertCurrent();
     throw missingBotModelError();
@@ -400,17 +420,9 @@ export async function materializeCompanion(input: {
   state.update(botId, actor.id, entry => {
     entry.prefsSeeded = false;
     entry.storeSeeded = false;
-    for (const [key, value] of applied) remember(entry, key, value);
-    const blocked = new Set(entry.restoreBlockedKeys);
-    for (const key of applied.keys()) blocked.delete(key);
-    for (const key of failedKeys) blocked.add(key);
-    for (const key of skippedAutomationKeys.keys()) blocked.add(key);
-    if (skippedAutomationKeys.size) entry.automationRestoreIssues = Object.fromEntries(skippedAutomationKeys);
-    else delete entry.automationRestoreIssues;
-    if (blocked.size) entry.restoreBlockedKeys = [...blocked]; else delete entry.restoreBlockedKeys;
+    persistRestoredContent(entry, 'restored');
     if (!keepCursor) entry.mirror = { sessionId, ...cursor };
     if (needsRebuild) entry.pendingRebuild = true;
-    if (notices.length) entry.arrivalNotices = notices; else delete entry.arrivalNotices;
   });
   const rebuild = needsRebuild ? await rebuildPending({ state, host, botId, actorId: actor.id, sessionId, fence }) : 'skipped';
   if (rebuild === 'busy') throw new Error('CONTEXT_REBUILD_PENDING');

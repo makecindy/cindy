@@ -35,6 +35,7 @@ it('stages eleven native locales for the app and helpers without losing existing
   const text = first.toString('utf16le');
   expect(text).toContain('"CFBundleDisplayName" = "Cindy";');
   expect(text).toContain('"NSMicrophoneUsageDescription" = "Cindy utilise le microphone pour la saisie vocale et les enregistrements d’écran.";');
+  expect(text).toContain('"NSSpeechRecognitionUsageDescription" = "Cindy utilise la reconnaissance vocale sur l’appareil pour l’aperçu instantané de la saisie vocale et le secours hors ligne.";');
   expect(text).toContain('"NSAudioCaptureUsageDescription" = "Cindy capture le son de l’ordinateur pour les enregistrements d’écran et le bureau à distance connecté.";');
   expect(text).toContain('"NSContactsUsageDescription"');
   expect(fs.readFileSync(compiledStrings, 'utf8')).toContain('"CFBundleDisplayName" = "Cindy Helper";');
