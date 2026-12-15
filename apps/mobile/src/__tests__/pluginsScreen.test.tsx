@@ -1415,6 +1415,46 @@ it.each(["ios", "android"])("removes only the %s plugin-list plus while retainin
   expect(menu.props.actions.some((action: any) => action.id === "uninstall")).toBe(true);
 });
 
+it.each(["detail", "market"])("skips hidden installed rows during Android tablet resize in %s and restores current results", async (mode) => {
+  fixture.platform = "android";
+  managedScreen();
+  const resize = async (width: number) => {
+    fixture.width = width;
+    await act(async () => root.render(createElement(PluginsScreen)));
+  };
+  const readTitle = vi.fn((name: string) => name);
+  const other = row();
+  const entry = (name: string) => ({
+    ...other,
+    key: "mac:other",
+    item: {
+      ...other.item,
+      ref: { ...other.item.ref, id: "other" },
+      display: { get title() { return readTitle(name); } },
+    },
+  });
+  fixture.extraRows = [entry("Other plugin")];
+  await resize(900);
+  expect(element.textContent).toContain("Other plugin");
+  if (mode === "detail") await act(async () => fixture.props.get("pressable.plugins.detailsFor").onPress());
+  else await act(async () => fixture.props.get("segment").onChange("market"));
+  readTitle.mockClear();
+  const detailReads = fixture.read.mock.calls.length;
+  await resize(640);
+  expect(element.textContent).not.toContain("Other plugin");
+  fixture.extraRows = [entry("Updated plugin")];
+  await resize(520);
+  expect(readTitle).not.toHaveBeenCalled();
+  await resize(900);
+  if (mode === "market") {
+    expect(readTitle).not.toHaveBeenCalled();
+    await act(async () => fixture.props.get("segment").onChange("installed"));
+  }
+  expect(fixture.read).toHaveBeenCalledTimes(detailReads);
+  expect(element.textContent).toContain("Updated plugin");
+  expect(element.textContent).not.toContain("Other plugin");
+});
+
 it("only shows the Android empty directory after the selected computer replies", async () => {
   fixture.platform = "android";
   fixture.online = false;
