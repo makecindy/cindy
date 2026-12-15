@@ -38,6 +38,7 @@ export function ComposerAttachmentPreview({
           images={images}
           initialImageKey={image.key}
           initialUrl={image.url}
+          onResolveRemoteMedia={resolveRemoteMedia}
           onClose={onClose}
         />
       ) : (

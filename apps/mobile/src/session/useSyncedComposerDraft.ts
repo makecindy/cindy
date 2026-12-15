@@ -18,7 +18,7 @@ import {
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import { subscribeRemoteComposerDraftChanged } from '@/device-link/DeviceLinkContext';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
-import { isRewindAttachmentId } from '@/session/rewindAttachmentSource';
+import { isRewindAttachmentId, rewindImageUrl } from '@/session/rewindAttachmentSource';
 import {
   clearPendingRemoteDraftAttachmentRemoval,
   clearPendingRemoteDraftClear,
@@ -607,15 +607,18 @@ export function useSyncedComposerDraft(
     delete scope.handoffEdit;
     delete scope.latestRemote;
     const revision = Math.max(current?.revision ?? 0, record.revision);
+    const settledEmpty = record.revision === revision ? emptySettlement : undefined;
     writeSyncedComposerDraft(deviceId, sessionKey, {
       ...current, deviceId, sessionKey, text: record.text, attachments: record.attachments, revision,
+      ...(current?.rewindAttachments?.length && settledEmpty?.clearedAt !== undefined
+        ? { hostClearedAt: settledEmpty.clearedAt } : {}),
       updatedAt: Math.max(current?.updatedAt ?? 0, record.updatedAt), dirtyText: undefined,
     }, { immediate: true });
     releaseIdleDraftScope(localDraftScopeKey(deviceId, sessionKey), scope);
     notifyLocalComposerScope({
       type: 'text-write-finished', owner: authOwnerGeneration.getMobileAuthOwner(), deviceId, sessionKey, revision,
       replay: { record: { ...record, revision }, op: 'setText', textOrigin },
-      emptySettlement: record.revision === revision ? emptySettlement : undefined,
+      emptySettlement: settledEmpty,
     });
   }, [notifyLocalComposerScope]);
 
@@ -2125,10 +2128,19 @@ export function useSyncedComposerDraft(
   };
 }
 
+type DraftPreviewAttachment = { id: string; category: string; path?: string; url?: string };
+
+function draftImagePreviewUrl(attachment: DraftPreviewAttachment, rewindSessionId?: string) {
+  if (isRewindAttachmentId(attachment.id)) return rewindImageUrl(attachment, rewindSessionId);
+  return attachment.category === 'image' && attachment.url?.startsWith('cindy-media://blobs/')
+    ? attachment.url : undefined;
+}
+
 export interface UseRemoteDraftImagePreviewsOptions {
   enabled: boolean;
   scopeKey: string;
-  attachments: ReadonlyArray<{ id: string; category: string; url?: string }>;
+  rewindSessionId?: string;
+  attachments: readonly DraftPreviewAttachment[];
   attachmentPreviews: Readonly<Record<string, string>>;
   setAttachmentPreviews: (
     updater: (current: Record<string, string>) => Record<string, string>,
@@ -2153,16 +2165,15 @@ export function useRemoteDraftImagePreviews(options: UseRemoteDraftImagePreviews
       epochRef.current += 1;
       inFlightUrlsRef.current.clear();
     };
-  }, [options.scopeKey, options.enabled]);
+  }, [options.scopeKey, options.enabled, options.rewindSessionId]);
 
   useEffect(() => {
     if (!options.enabled) return;
     const epoch = epochRef.current;
     for (const attachment of options.attachments) {
-      if (attachment.category !== 'image') continue;
       if (options.attachmentPreviews[attachment.id]) continue;
-      const url = attachment.url;
-      if (!url || !url.startsWith('cindy-media://blobs/')) continue;
+      const url = draftImagePreviewUrl(attachment, options.rewindSessionId);
+      if (!url) continue;
       if (inFlightUrlsRef.current.get(attachment.id) === url) continue;
       inFlightUrlsRef.current.set(attachment.id, url);
       void resolvePreviewUrlRef
@@ -2170,7 +2181,7 @@ export function useRemoteDraftImagePreviews(options: UseRemoteDraftImagePreviews
         .then((resolvedUrl) => {
           if (epochRef.current !== epoch || !resolvedUrl) return;
           const stillPresent = attachmentsRef.current.some(
-            (item) => item.id === attachment.id && item.url === url,
+            (item) => item.id === attachment.id && draftImagePreviewUrl(item, options.rewindSessionId) === url,
           );
           if (!stillPresent) return;
           setAttachmentPreviewsRef.current((current) =>
@@ -2187,5 +2198,5 @@ export function useRemoteDraftImagePreviews(options: UseRemoteDraftImagePreviews
           }
         });
     }
-  }, [options.attachments, options.attachmentPreviews, options.enabled, options.scopeKey]);
+  }, [options.attachments, options.attachmentPreviews, options.enabled, options.scopeKey, options.rewindSessionId]);
 }

@@ -10,7 +10,7 @@ import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { buildMobileUploadedAttachment } from '@/session/attachments';
 import { hasSyncedComposerDraft, resetSyncedComposerDraftStoreForTest } from '@/session/syncedComposerDraftStore';
 import {
-  resetUseSyncedComposerDraftForTest, useSyncedComposerDraft, type UseSyncedComposerDraftResult,
+  resetUseSyncedComposerDraftForTest, useRemoteDraftImagePreviews, useSyncedComposerDraft, type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
 import {
   composerDocumentFromSerializedMessage, composerDocumentProjectedText, composerDocumentsEqual, emptyComposerDocument,
@@ -24,7 +24,7 @@ import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import { buildQueuedMessageForEngine } from '@/session/inputProjection';
 import { buildOutboxItem, outboxItemAttachments } from '@/session/sessionOutbox';
 import * as rewind from '@/session/rewindPreview';
-import { isInlineRewindImage } from '@/session/rewindAttachmentSource';
+import * as rewindSource from '@/session/rewindAttachmentSource';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 
 const disk = vi.hoisted(() => new Map<string, string>());
@@ -83,10 +83,10 @@ const inline = {
 
 function gallery(attachments: RemoteSerializedAttachment[], attachmentPreviews: Record<string, string> = {}) {
   const composerAttachmentPreviews = page('composerAttachmentPreviews', {
-    attachments, attachmentPreviews, isInlineRewindImage,
+    attachments, attachmentPreviews, ...rewindSource,
   })();
   const images: MobileMessageGalleryImage[] = page('composerGalleryImages', {
-    attachments, composerAttachmentPreviews, buildMediaPayload, isInlineRewindImage,
+    attachments, composerAttachmentPreviews, buildMediaPayload, ...rewindSource, sessionId: session.id,
     composerAnnotations: { trayImageSourceUri: (_id: string, preview: string) => preview },
   })();
   return images;
@@ -177,6 +177,8 @@ describe('reopening a rewound draft', () => {
     if (busy === 'uploading') b.hasAttachmentInput.mockReturnValue(true);
     if (busy === 'picked') b.attachmentsRef.current = [picked];
     if (busy === 'typing') b.draftRef.current = 'mine';
+    const resolvePreviewUrl = vi.fn(async (_url: string) => 'file:///thumbnail.png');
+    const previews: Record<string, string> = {};
     function Composer(props: { connected: boolean; paused?: boolean }) {
       b.syncedComposerDraftRef.current = useSyncedComposerDraft({
         deviceId, sessionKey, ...props, invoke: invoke as unknown as RemoteInvoke,
@@ -187,12 +189,17 @@ describe('reopening a rewound draft', () => {
         onApplyRemoteAttachments: files => { b.attachmentsRef.current = files; },
         onRemoteCleared: () => { b.attachmentsRef.current = []; },
       });
+      useRemoteDraftImagePreviews({
+        enabled: props.connected, scopeKey: deviceId + ':' + sessionKey, rewindSessionId: sessionKey,
+        attachments: b.attachmentsRef.current, attachmentPreviews: previews, resolvePreviewUrl,
+        setAttachmentPreviews: update => Object.assign(previews, update(previews)),
+      });
       return null;
     }
     root = createRoot(document.createElement('div'));
     const render = (props: Parameters<typeof Composer>[0]) => act(async () => root?.render(createElement(Composer, props)));
     await render({ connected });
-    return { ...h, render };
+    return { ...h, render, resolvePreviewUrl, previews };
   }
 
   async function reopenAndResend() {
@@ -216,7 +223,7 @@ describe('reopening a rewound draft', () => {
     expect((await open()).b.attachmentsRef.current).toEqual([]);
   });
 
-  it.each(['confirmed', 'reopened'])('opens inline images from the %s draft without fetching placeholder paths', async stage => {
+  it.each(['confirmed', 'reopened'])('previews only scoped images and opens originals from the %s draft', async stage => {
     const h = await open();
     const png = 'data:image/png;base64,' + inline.base64;
     const gif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
@@ -226,24 +233,54 @@ describe('reopening a rewound draft', () => {
     const current = stage === 'reopened' ? await open() : h;
     const attachments = current.b.attachmentsRef.current;
     const [first, remote, second] = attachments;
-    const previews = { [remote.id]: 'file:///thumbnail.png' };
+    const pending = gallery(attachments);
+    await current.render({ connected: true });
+    const { previews } = current;
+    expect(current.resolvePreviewUrl).toHaveBeenCalledExactlyOnceWith(image.url);
+    expect(previews).toEqual({ [remote.id]: 'file:///thumbnail.png' });
+    expect(pending.map(item => item.key)).toEqual([first.id, remote.id, second.id]);
     const images = gallery(attachments, previews);
     const annotation = { submitLabel: 'Save', onSubmit() {} };
     const preview = ComposerAttachmentPreview({
       attachments, images, selectedId: first.id, annotation, resolveRemoteMedia: vi.fn(), onClose() {},
     })!;
     expect(preview.props.children.props).toMatchObject({ initialImageKey: first.id, initialUrl: png, annotation });
-    expect(images.map(item => item.url)).toEqual([png, previews[remote.id], gif]);
+    expect(images.map(item => item.url)).toEqual([png, image.url, gif]);
+    expect(images[1]).toMatchObject({
+      previewUri: previews[remote.id], payload: { media: { url: image.url, previewable: false, mimeType: 'image/png' } },
+    });
+    const resolveRemoteMedia = vi.fn();
+    const cached = ComposerAttachmentPreview({
+      attachments, images, selectedId: remote.id, annotation, resolveRemoteMedia, onClose() {},
+    })!;
+    expect(cached.props.children.props).toMatchObject({
+      initialImageKey: remote.id, initialUrl: image.url, onResolveRemoteMedia: resolveRemoteMedia, annotation,
+    });
     expect(canAnnotateImageMime(images[0].payload.media.mimeType)).toBe(true);
     expect(canAnnotateImageMime(images[2].payload.media.mimeType)).toBe(false);
     expect(gallery(attachments.slice(1), previews).map(item => item.key)).toEqual([remote.id, second.id]);
     expect(gallery([{ ...first, id: 'picked' }])).toEqual([]);
-    expect(previews).toEqual({ [remote.id]: 'file:///thumbnail.png' });
     const sent = await current.resend();
     expect(JSON.parse(sent.persistedContent).images).toEqual([
       inline, image, { originalName: 'second.gif', mimeType: 'image/gif', base64: gif.split(',')[1] },
     ]);
     expect([...disk.values()].join('')).not.toContain('data:image/');
+    expect([...disk.values()].join('')).not.toContain(previews[remote.id]);
+  });
+
+  it('never requests preview URLs outside the restored image sources', async () => {
+    const h = await open();
+    await h.preview({ text: '', images: [image] });
+    await h.confirm();
+    const [remote] = h.b.attachmentsRef.current;
+    const invalid = ['xdt-image://s2/shot.png', 'xdt-image://s1/%2e%2e', 'https://invalid.example/image.png'];
+    h.b.attachmentsRef.current = [
+      ...invalid.map((url, index) => ({ ...remote, id: 'rewind:bad:' + index, url, path: url })),
+      { ...remote, id: 'picked' }, { ...remote, path: '/different' },
+    ];
+    await h.render({ connected: true });
+    expect(h.resolvePreviewUrl).not.toHaveBeenCalled();
+    expect(gallery(h.b.attachmentsRef.current)).toEqual([]);
   });
 
   it.each(['picked', 'uploading', 'typing'])('does not mix cached attachments into new input (%s)', async busy => {
@@ -280,6 +317,40 @@ describe('reopening a rewound draft', () => {
     leave();
     expect(await hasSyncedComposerDraft('s1', 'host')).toBe(false);
   });
+
+  async function rewindWithSyncedText() {
+    const h = await open('host', 's1', true);
+    await h.preview({ text: 'describe', images: [image], files: [file] });
+    await h.confirm();
+    const draft = { sessionKey: 's1', revision: 5, text: 'describe', attachments: [], updatedAt: 2 };
+    invoke.mockResolvedValueOnce({ applied: true, revision: 5, draft });
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    return { h, draft };
+  }
+
+  it.each(['mounted', 'in flight', 'at unmount', 'empty host'])(
+    'retains local attachments across an empty text receipt and a higher global revision (%s)', async timing => {
+      const { h } = await rewindWithSyncedText();
+      let finish!: (reply: unknown) => void;
+      invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      h.applyComposerDocument(emptyComposerDocument());
+      if (timing !== 'at unmount') await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      if (timing !== 'mounted') unmount();
+      expect(invoke).toHaveBeenLastCalledWith('host', 'maker:composer-draft:mutate', [
+        expect.objectContaining({ op: 'setText', text: '', baseRevision: 5 }),
+      ]);
+      const empty = { draft: null, revision: 6, clearedAt: 3 };
+      await act(async () => finish({ ...empty, applied: timing !== 'empty host' }));
+      leave();
+      invoke.mockResolvedValueOnce({ ...empty, sessionKey: 's1', revision: 7 });
+      const next = await open('host', 's1', true);
+      expect(next.b.draftRef.current).toBe('');
+      expect((await next.resend()).files).toMatchObject([{ url: image.url }, file]);
+      leave();
+      invoke.mockResolvedValueOnce({ ...empty, sessionKey: 's1', revision: 8, clearedAt: 4 });
+      expect((await open('host', 's1', true)).b.attachmentsRef.current).toEqual([]);
+    },
+  );
 
   it('does not replay skipped offline text over a different draft on reconnect', async () => {
     const h = await open();
@@ -429,12 +500,7 @@ describe('reopening a rewound draft', () => {
   });
 
   it('retains local references when the host confirms just the text', async () => {
-    const h = await open('host', 's1', true);
-    await h.preview({ text: 'describe', images: [image], files: [file] });
-    await h.confirm();
-    const draft = { sessionKey: 's1', revision: 5, text: 'describe', attachments: [], updatedAt: 2 };
-    invoke.mockResolvedValueOnce({ applied: true, revision: 5, draft });
-    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    const { draft } = await rewindWithSyncedText();
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(invoke).toHaveBeenLastCalledWith('host', 'maker:composer-draft:mutate', [
       expect.objectContaining({ op: 'setText', text: 'describe' }),

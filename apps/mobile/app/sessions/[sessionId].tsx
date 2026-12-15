@@ -1032,7 +1032,7 @@ import { normalizeRemoteOpDirEntries, parentRelPath } from '@/session/fileBrowse
 import * as Clipboard from 'expo-clipboard';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
 import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
-import { isInlineRewindImage } from '@/session/rewindAttachmentSource';
+import { isInlineRewindImage, rewindImageUrl } from '@/session/rewindAttachmentSource';
 import {
   buildRewindDraftAttachments,
   buildRewindPreviewState,
@@ -5679,6 +5679,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   syncedComposerDraftRef.current = syncedComposerDraft;
   useRemoteDraftImagePreviews({
     enabled: Boolean(deviceId && remoteHistoryAvailable),
+    rewindSessionId: sessionId,
     scopeKey: `${deviceId ?? ''}\u0000${sessionId}`,
     attachments,
     attachmentPreviews,
@@ -9982,22 +9983,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerGalleryImages = useMemo<MobileMessageGalleryImage[]>(() => {
     const images: MobileMessageGalleryImage[] = [];
     for (const attachment of attachments) {
-      const preview = attachment.category === 'image' ? composerAttachmentPreviews[attachment.id] : undefined;
-      if (!preview) continue;
-      const src = composerAnnotations.trayImageSourceUri(attachment.id, preview);
+      if (attachment.category !== 'image') continue;
+      const preview = composerAttachmentPreviews[attachment.id];
+      const original = rewindImageUrl(attachment, sessionId);
+      if (!original && !preview) continue;
+      const src = original ?? composerAnnotations.trayImageSourceUri(attachment.id, preview);
       const payload = buildMediaPayload({
         kind: 'image',
-        ...(isInlineRewindImage(attachment) ? { mimeType: attachment.mimeType } : {}),
-        previewable: true,
+        ...(original || isInlineRewindImage(attachment) ? { mimeType: attachment.mimeType } : {}),
+        previewable: !original,
         title: attachment.name,
         url: src,
       }, attachment.name);
-      if (payload.kind === 'media') {
-        images.push({ key: attachment.id, payload, title: attachment.name, url: src });
-      }
+      images.push({
+        key: attachment.id, payload, title: attachment.name, url: src,
+        ...(original && preview ? { previewUri: preview } : {}),
+      });
     }
     return images;
-  }, [attachments, composerAttachmentPreviews, composerAnnotations.trayImageSourceUri]);
+  }, [attachments, composerAttachmentPreviews, composerAnnotations.trayImageSourceUri, sessionId]);
   useEffect(() => {
     if (contextSheetOpen) mediaTapAcceptedRef.current = false;
   }, [contextSheetOpen]);

@@ -19,6 +19,14 @@ export function isRewindImageRef(uri: string, sessionId: string): boolean {
   return !!name && !name.includes('..') && !/[/\\%?#\s\0]/.test(name);
 }
 
+export function rewindImageUrl(
+  file: { id: string; category: string; path?: string; url?: string },
+  sessionId?: string,
+): string | undefined {
+  return sessionId && isRewindAttachmentId(file.id) && file.category === 'image'
+    && file.url && file.url === file.path && isRewindImageRef(file.url, sessionId) ? file.url : undefined;
+}
+
 export function isRewindImageMimeType(mimeType: string): boolean {
   return /^image\/(png|jpeg|gif|webp)$/.test(mimeType);
 }
@@ -41,9 +49,7 @@ export function readCachedRewindAttachments(raw: unknown, sessionId: string): Re
     if (file.base64 !== undefined) {
       return isInlineRewindImage(file) && isCanonicalBase64(file.base64);
     }
-    if (file.url !== undefined) {
-      return file.category === 'image' && file.url === file.path && isRewindImageRef(file.url, sessionId);
-    }
+    if (file.url !== undefined) return !!rewindImageUrl(file, sessionId);
     return isRewindFilePath(file.path);
   });
 }
