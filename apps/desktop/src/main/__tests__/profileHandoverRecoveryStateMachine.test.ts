@@ -24,6 +24,21 @@ import {
 } from '../profileHandoverLauncher';
 import { spawnNotStartedError } from '../profileHandoverRecoveryCore';
 
+const posixOwnership = (() => {
+  if (typeof process.getuid !== 'function') return false;
+  const probe = realpathSync.native(mkdtempSync(join(tmpdir(), 'cutover-posix-probe-')));
+  try {
+    const file = join(probe, 'receipt');
+    writeFileSync(file, '', { mode: 0o600 });
+    const uid = BigInt(process.getuid());
+    const fileStat = lstatSync(file, { bigint: true });
+    const dirStat = lstatSync(probe, { bigint: true });
+    return fileStat.uid === uid && dirStat.uid === uid && !(fileStat.mode & 0o077n) && !(dirStat.mode & 0o022n);
+  } finally { rmSync(probe, { recursive: true, force: true }); }
+})();
+const posixReceipt = it.skipIf(!posixOwnership);
+const linuxOwnedDirectory = it.skipIf(!posixOwnership || process.getuid?.() === 0);
+
 const dispose: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   vi.useRealTimers();
@@ -303,7 +318,7 @@ it('G1 Windows: adopted abnormal exit with fresh witness returns REBOOT, passes 
   expect(recoveryMessage(forgedAfterAttach, k => k)).not.toContain('[PH-REBOOT]');
 });
 
-it('G1 macOS: adopted abnormal exit with fresh reboot witness returns REBOOT and recovers after reboot', async () => {
+posixReceipt('G1 macOS: adopted abnormal exit with fresh reboot witness returns REBOOT and recovers after reboot', async () => {
   const f = await createCutoverFixture('darwin');
   const retired = await exitedChild(0);
   const binding = managedBinding(f.context());
@@ -457,7 +472,7 @@ it('G2 Windows Fast Startup BootType=1 allows safe REBOOT repeat and full BootTy
   expect(isHostProfileAdopted(f.target)).toBe(true);
 });
 
-it('G2 macOS quietSinceBoot=false with unchanged fingerprint returns REBOOT and succeeds after clean reboot', async () => {
+posixReceipt('G2 macOS quietSinceBoot=false with unchanged fingerprint returns REBOOT and succeeds after clean reboot', async () => {
   const f = await createCutoverFixture('darwin');
   const retired = await exitedChild(0);
   const binding = managedBinding(f.context());
@@ -494,7 +509,7 @@ it('G2 macOS quietSinceBoot=false with unchanged fingerprint returns REBOOT and 
   expect(isHostProfileAdopted(f.target)).toBe(true);
 });
 
-it.each(['darwin', 'win32', 'linux'] as const)('G2 spawn failure before PID creation on %s rolls back started safely and allows one clean retry', async platform => {
+const spawnFailureRollsBack = async (platform: 'win32' | 'darwin' | 'linux') => {
   const f = await createCutoverFixture(platform);
   const retired = await exitedChild(0);
   const binding = managedBinding(f.context());
@@ -536,9 +551,13 @@ it.each(['darwin', 'win32', 'linux'] as const)('G2 spawn failure before PID crea
   })).toBe('CLIENT');
   expect(spawnAttempts).toBe(2);
   expect(isHostProfileAdopted(f.target)).toBe(true);
-});
+};
+const spawnFailureTitle = 'G2 spawn failure before PID creation on %s rolls back started safely and allows one clean retry';
+it.each(['win32'] as const)(spawnFailureTitle, spawnFailureRollsBack);
+posixReceipt.each(['darwin'] as const)(spawnFailureTitle, spawnFailureRollsBack);
+linuxOwnedDirectory.each(['linux'] as const)(spawnFailureTitle, spawnFailureRollsBack);
 
-it('G2 fail-closed negative matrix: late process, endpoint in flight, partial takeover, fingerprint drift, old writer, lost confirmation, wrong binding and concurrent duplicate', async () => {
+posixReceipt('G2 fail-closed negative matrix on darwin: late process and lost start confirmation never start a second Host', async () => {
   const fLate = await createCutoverFixture('darwin');
   const retired = await exitedChild(0);
   const bindLate = managedBinding(fLate.context());
@@ -576,7 +595,10 @@ it('G2 fail-closed negative matrix: late process, endpoint in flight, partial ta
   expect(storedLate?.started).toBe(true);
   expect(await launchLate()).toEqual({ stage: 'startup' });
   expect(lateStarts).toBe(1);
+});
 
+it('G2 fail-closed negative matrix on win32: endpoint in flight, partial takeover, fingerprint drift and old writer', async () => {
+  const retired = await exitedChild(0);
   const fEndpoint = await createCutoverFixture('win32');
   const bindEp = managedBinding(fEndpoint.context());
   expect(await fEndpoint.runPreflight(bindEp, retired.pid!)).toBe('REBOOT');
@@ -677,11 +699,22 @@ it('G2 fail-closed negative matrix: late process, endpoint in flight, partial ta
     async start() { writerStarts++; return exit1Writer; },
   })).toBe('VERIFY');
   expect(writerStarts).toBe(1);
+});
 
-  const fConc = await createCutoverFixture('darwin');
+const rebootedAfterPreflight = (f: Awaited<ReturnType<typeof createCutoverFixture>>, platform: 'win32' | 'darwin') => {
+  f.state.boot = `${platform}:${randomUUID()}`;
+  if (platform === 'win32') {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
+    f.state.started = Date.now() - 1_000;
+  }
+};
+
+const concurrentDuplicateStartsOnce = async (platform: 'win32' | 'darwin') => {
+  const retired = await exitedChild(0);
+  const fConc = await createCutoverFixture(platform);
   const bindConc = managedBinding(fConc.context());
   expect(await fConc.runPreflight(bindConc, retired.pid!)).toBe('REBOOT');
-  fConc.state.boot = 'darwin:' + randomUUID();
+  rebootedAfterPreflight(fConc, platform);
   let concStarts = 0;
   const epConc = { instanceId: randomUUID(), pid: process.pid + 42071, baseUrl: 'http://127.0.0.1:42071' };
   const blocker = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 250)'], { stdio: 'ignore' });
@@ -701,11 +734,18 @@ it('G2 fail-closed negative matrix: late process, endpoint in flight, partial ta
   expect(await secondRun).toBeUndefined();
   expect(await firstRun).toBe('CLIENT');
   expect(concStarts).toBe(1);
+  expect(isHostProfileAdopted(fConc.target)).toBe(true);
+};
+const concurrentDuplicateTitle = 'G2 fail-closed concurrent duplicate coordinator on %s starts the Host once';
+it.each(['win32'] as const)(concurrentDuplicateTitle, concurrentDuplicateStartsOnce);
+posixReceipt.each(['darwin'] as const)(concurrentDuplicateTitle, concurrentDuplicateStartsOnce);
 
-  const fWrong = await createCutoverFixture('darwin');
+const wrongBindingNeverStarts = async (platform: 'win32' | 'darwin') => {
+  const retired = await exitedChild(0);
+  const fWrong = await createCutoverFixture(platform);
   const bindWrong = managedBinding(fWrong.context());
   expect(await fWrong.runPreflight(bindWrong, retired.pid!)).toBe('REBOOT');
-  fWrong.state.boot = 'darwin:' + randomUUID();
+  rebootedAfterPreflight(fWrong, platform);
   fWrong.state.version = '2.0.0';
   expect(await runManagedCoordinator(fWrong.context(), retired.pid!, bindWrong, {
     async preflight() { throw new Error('unexpected'); },
@@ -718,4 +758,8 @@ it('G2 fail-closed negative matrix: late process, endpoint in flight, partial ta
     async preflight() { throw new Error('unexpected'); },
     async start() { throw new Error('must-not-start'); },
   })).toBe('VERIFY');
-});
+  expect(isHostProfileAdopted(fWrong.target)).toBe(false);
+};
+const wrongBindingTitle = 'G2 fail-closed wrong binding on %s: changed version or swapped physical source never starts the Host';
+it.each(['win32'] as const)(wrongBindingTitle, wrongBindingNeverStarts);
+posixReceipt.each(['darwin'] as const)(wrongBindingTitle, wrongBindingNeverStarts);

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,6 +27,26 @@ import { captureCutoverStartup, openProductionCutover, startHostProfileCutover }
 import { localWriterBoot } from './retirement-coordinator.js';
 import type { WindowsCutoverPorts } from './windows-production-cutover.js';
 import { createWindowsShutdownLifecycle } from './windowsShutdownLifecycleCore.js';
+
+const linuxDedicatedTargetOnly = process.platform === 'linux'
+  && 'Linux Host admission requires importSource and the dedicated CindyHost target before any Windows reboot decision';
+
+function profileSnapshot(profile: string) {
+  const entries = new Map<string, string>();
+  const walk = (relative: string) => {
+    for (const entry of readdirSync(join(profile, relative), { withFileTypes: true })) {
+      const path = join(relative, entry.name);
+      if (entry.isDirectory()) {
+        entries.set(path + '/', 'directory');
+        walk(path);
+      } else {
+        entries.set(path, entry.isFile() ? createHash('sha256').update(readFileSync(join(profile, path))).digest('hex') : 'special');
+      }
+    }
+  };
+  walk('');
+  return entries;
+}
 
 async function exitedChild(code: number) {
   const child = spawn(process.execPath, ['-e', `process.exit(${code})`], { stdio: 'ignore' });
@@ -60,6 +80,7 @@ function createWindowsHostCutoverFixture(t: TestContext) {
     lock: new AbortController(),
     held: true,
     services: 0,
+    inspections: 0,
   };
   const ports: WindowsCutoverPorts = {
     async boot() { return { boot: state.boot, machine }; },
@@ -76,6 +97,7 @@ function createWindowsHostCutoverFixture(t: TestContext) {
     async inspect(dir, pid) {
       assert.equal(dir, profile);
       assert.equal(pid, 77);
+      state.inspections++;
       return { bootType: state.bootType, started: state.started, singleton: '98765', writers: [...state.writers] };
     },
   };
@@ -128,7 +150,9 @@ test('H1: managedCutoverExitCode maps WRITER_RESTART_REQUIRED to exit 75 in both
   assert.equal(managedCutoverExitCode('start', new Error('WRITER_RESTART_REQUIRED')), undefined);
 });
 
-test('H2: finishHostShutdown + finishCleanShutdown only record clean exit after error-free un-aborted drain', async t => {
+test('H2: finishHostShutdown + finishCleanShutdown only record clean exit after error-free un-aborted drain', {
+  skip: linuxDedicatedTargetOnly,
+}, async t => {
   const f = createWindowsHostCutoverFixture(t);
   await assert.rejects(f.launchHost(), { code: 'WRITER_RESTART_REQUIRED' });
   f.state.boot = 'win32:' + randomUUID();
@@ -286,7 +310,9 @@ test('H3: windowsShutdownLifecycleCore distinguishes query, cancel, confirm, tim
   assert.equal(abortedLife.canRecordCleanExit(), false);
 });
 
-test('H4: end-to-end real Host cutover + coordinator G2 Fast Startup recovery, spawn retry, and G1 abnormal-exit reboot recovery', async t => {
+test('H4: end-to-end real Host cutover + coordinator G2 Fast Startup recovery, spawn retry, and G1 abnormal-exit reboot recovery', {
+  skip: linuxDedicatedTargetOnly,
+}, async t => {
   const f = createWindowsHostCutoverFixture(t);
   const retired = await exitedChild(0);
   const binding = managedBinding(f.context());
@@ -414,7 +440,9 @@ test('H4: end-to-end real Host cutover + coordinator G2 Fast Startup recovery, s
   }
 });
 
-test('H5: after adopted clean exit, external client write allows clean restart while in-profile client late-write and legacy business write both fail closed into verified G1 REBOOT', async t => {
+test('H5: after adopted clean exit, external client write allows clean restart while in-profile client late-write and legacy business write both fail closed into verified G1 REBOOT', {
+  skip: linuxDedicatedTargetOnly,
+}, async t => {
   const f = createWindowsHostCutoverFixture(t);
   const retired = await exitedChild(0);
   const binding = managedBinding(f.context());
@@ -610,4 +638,45 @@ test('H6: macOS clean_exit invalidates on post-clean in-profile write, blocks sa
 
   const boot2 = 'darwin:' + randomUUID();
   await runClean(boot2);
+});
+
+test('H7: Linux refuses the same-directory Windows ports fixture at the dedicated-target admission check before any Windows reboot decision and writes nothing', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const f = createWindowsHostCutoverFixture(t);
+  const before = profileSnapshot(f.profile);
+  assert.equal(isHostProfileAdopted(f.profile), false);
+
+  await assert.rejects(f.launchHost(), { code: 'HANDOVER_UNVERIFIED' });
+  assert.equal(f.state.inspections, 1);
+  assert.equal(f.state.services, 1);
+
+  const retired = await exitedChild(0);
+  const binding = managedBinding(f.context());
+  let preflights = 0;
+  const route = await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() {
+      preflights++;
+      try { await f.launchHost(); return 1; }
+      catch (err) { return err instanceof AdmissionError && err.code === 'WRITER_RESTART_REQUIRED' ? 75 : 1; }
+    },
+    async start() { throw new Error('unexpected start'); },
+  });
+  assert.equal(route, 'VERIFY');
+  assert.equal(preflights, 1);
+  assert.equal(f.state.inspections, 2);
+  assert.equal(f.state.services, 2);
+  assert.equal(isHostProfileAdopted(f.profile), false);
+
+  const after = profileSnapshot(f.profile);
+  for (const [path, digest] of before) assert.equal(after.get(path), digest, path);
+  assert.deepEqual([...after.keys()].filter(path => !before.has(path)), [WRITER_ADMISSION_LEDGER_FILE]);
+  const ledger = new DatabaseSync(join(f.profile, WRITER_ADMISSION_LEDGER_FILE), { readOnly: true });
+  try {
+    assert.deepEqual(ledger.prepare('SELECT name FROM sqlite_schema').all(), []);
+  } finally { ledger.close(); }
+  const witness = new DatabaseSync(join(f.profile, 'handover-reboot.sqlite'), { readOnly: true });
+  try {
+    assert.equal(witness.prepare("SELECT name FROM sqlite_schema WHERE name='windows_reboot'").get(), undefined);
+  } finally { witness.close(); }
 });
