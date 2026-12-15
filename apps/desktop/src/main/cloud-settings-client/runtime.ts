@@ -14,6 +14,7 @@ import * as auth from '../authManager';
 import { getClientEndpointForRealm } from '../clientEndpointsService';
 import { isAppSessionBoundaryPending, onAppSessionInvalidated, peekCommittedAppSession } from '../appSessionState';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { CLOUD_CLIENT_CHANNELS } from '../../shared/cloudSettingsClient';
 import { createCloudSettingsService } from './service';
 import { cloudSettingsClientHandlers } from './ipc';
@@ -132,9 +133,9 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
         service.invalidate(sender.id);
         loginWindow?.retireSender(sender);
       };
-      sender.once('destroyed', invalidate);
-      sender.on('render-process-gone', invalidate);
-      sender.on('did-start-navigation', (details, _url, same, main) => {
+      onceWebContentsEvent(sender, 'destroyed', invalidate);
+      onWebContentsEvent(sender, 'render-process-gone', invalidate);
+      onWebContentsEvent(sender, 'did-start-navigation', (details, _url, same, main) => {
         if ((details?.isMainFrame ?? main) && !(details?.isSameDocument ?? same)) invalidate();
       });
     }

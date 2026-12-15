@@ -10,8 +10,9 @@ import { PersonalNativeLaunchPlugin } from './forge-personal-launch';
 import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import { serializeCiVitePackaging } from './scripts/ci/forge-ci-vite';
+import { rebuildOrRestoreBetterSqlite3 } from './scripts/ci/better-sqlite3-rebuild-cache';
 import type { ForgeArch, ForgeConfig, ForgePlatform } from '@electron-forge/shared-types';
-import { CindyMakerDeb, linuxDesktopMimeTypes, stageLinuxBuildInfo } from './forge-linux';
+import { CindyMakerDeb, linuxDebRecommends, linuxDesktopMimeTypes, stageLinuxBuildInfo } from './forge-linux';
 import {
   BRAND_IDENTITY,
   allDeepLinkSchemes,
@@ -252,29 +253,17 @@ async function rebuildNativeDepsInPackage(
   arch: string,
 ): Promise<void> {
   const nodePty = preparePackagedNodePty(buildPath, platform, arch);
-  const modules = ['better-sqlite3'];
-  if (nodePty.rebuild) modules.push('node-pty');
-  console.log(
-    `[forge:afterCopy] rebuilding native modules (${modules.join(', ')}) for Electron ${electronVersion} (${arch})...`,
-  );
-  await electronRebuild({
+  const extraModules = nodePty.rebuild ? ['node-pty'] : [];
+  const rebuildResult = await rebuildOrRestoreBetterSqlite3({
     buildPath,
     electronVersion,
+    platform,
     arch,
-    force: true,
-    onlyModules: modules,
+    extraModules,
+    cacheDir: path.join(__dirname, 'node_modules', '.cache', 'cindy-electron-rebuild'),
+    rebuild: electronRebuild,
   });
-  const sqliteNative = path.join(
-    buildPath,
-    'node_modules',
-    'better-sqlite3',
-    'build',
-    'Release',
-    'better_sqlite3.node',
-  );
-  if (!fs.existsSync(sqliteNative)) {
-    throw new Error(`[forge:afterCopy] rebuild reported success but ${sqliteNative} is missing`);
-  }
+  const sqliteNative = rebuildResult.nativePath;
   const ptyNative = nodePty.nativePath;
   if (!fs.existsSync(ptyNative)) {
     throw new Error(`[forge:afterCopy] node-pty native module missing: ${ptyNative}`);
@@ -293,7 +282,9 @@ async function rebuildNativeDepsInPackage(
     console.log(`[forge:afterCopy] pruned node-gyp intermediates: ${ptyObjTarget}`);
   }
 
-  console.log(`[forge:afterCopy] rebuild ok: ${sqliteNative}, ${ptyNative}`);
+  console.log(
+    `[forge:afterCopy] rebuild ok (${rebuildResult.cacheHit ? 'better-sqlite3 cache hit' : 'rebuilt'}): ${sqliteNative}, ${ptyNative}`,
+  );
   prunePackagedRuntime(buildPath);
 }
 
@@ -800,6 +791,21 @@ function buildLinuxVoiceInputHelper(platform: ForgePlatform): void {
       path.join(destDir, script),
     );
   }
+}
+
+function stageLinuxWaylandShortcutsHelper(platform: ForgePlatform): void {
+  const destDir = path.join(__dirname, 'resources', 'tools', 'linux-wayland-shortcuts');
+  const dest = path.join(destDir, 'global-shortcuts-portal.py');
+  if (platform !== 'linux') {
+    fs.rmSync(destDir, { recursive: true, force: true });
+    return;
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  fs.copyFileSync(
+    path.join(__dirname, 'native', 'linux-wayland-shortcuts', 'global-shortcuts-portal.py'),
+    dest,
+  );
+  fs.chmodSync(dest, 0o755);
 }
 
 function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void {
@@ -1664,6 +1670,7 @@ const makers: ForgeConfig['makers'] = [
         name: CINDY_EXE.toLowerCase(),
         bin: CINDY_EXE,
         productName: CINDY_EXE,
+        recommends: linuxDebRecommends(),
       },
     },
     ['linux'],
@@ -1911,6 +1918,7 @@ const config: ForgeConfig = {
       }
       buildMacVoiceInputModifierShortcutListener(platform, arch);
       buildLinuxVoiceInputHelper(platform);
+      stageLinuxWaylandShortcutsHelper(platform);
       buildMacAgentIslandHelper(platform, arch);
       buildMacComputerPermissionGuideHelper(platform, arch);
       buildMacSessionDragReleaseHelper(platform, arch);

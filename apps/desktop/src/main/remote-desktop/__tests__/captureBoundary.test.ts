@@ -421,6 +421,7 @@ import {
   registerRemoteDesktopIpc,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
+  syncControlledOverlay,
 } from '../index';
 import { deviceLinkApiFetch } from '../../device-link/deviceLinkApi.desktop.js';
 import { LinuxPrivacyScreen } from '../linuxPrivacy';
@@ -671,7 +672,8 @@ it('reports standby daemon permissions as granted on macOS without falling back 
   });
 });
 
-it('keeps Input Handoff window starts on embedded desktop even when standby daemon is ready', async () => {
+it('keeps Input Handoff, live screens, permissions, and merged capabilities available when standby daemon is ready', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'darwin' });
   const settings = await import('../../device-link/settings-store.desktop');
   vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
     remoteDesktopEnabled: true,
@@ -682,7 +684,13 @@ it('keeps Input Handoff window starts on embedded desktop even when standby daem
     lastKnownDeviceNames: {},
   });
   const desktopPermissions = vi.fn().mockResolvedValue({ capture: true, control: true });
-  const requestDesktop = vi.fn().mockResolvedValue({ lease: 'daemon-lease' });
+  const requestDesktop = vi.fn().mockResolvedValue({
+    version: 1,
+    enabled: true,
+    canControl: true,
+    platform: 'darwin',
+    displays: [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
+  });
   h.daemonBridge.mockReturnValue({
     isDesktopStandby: true,
     currentRemoteDesktop: null,
@@ -690,17 +698,78 @@ it('keeps Input Handoff window starts on embedded desktop even when standby daem
     requestDesktop,
   });
   h.controllerState = null;
-  h.controllerRequest.mockResolvedValueOnce({ lease: 'embedded-handoff' });
   try {
     await expect(
-      requestRemoteDesktop('phone', { op: 'start', handoffRequestId: 'handoff-1' }),
+      requestRemoteDesktop('phone', { op: 'capabilities' }),
+    ).resolves.toMatchObject({
+      version: 1,
+      enabled: true,
+      handoffWindow: true,
+      liveScreens: true,
+    });
+    expect(requestDesktop).toHaveBeenCalledWith('phone', { op: 'capabilities' });
+
+    requestDesktop.mockClear();
+    h.controllerRequest.mockResolvedValueOnce({ screens: [{ plugin: 'sim', id: 'UDID-1', name: 'iPhone', state: 'running' }] });
+    await expect(
+      requestRemoteDesktop('phone', { op: 'screens' }),
+    ).resolves.toEqual({ screens: [{ plugin: 'sim', id: 'UDID-1', name: 'iPhone', state: 'running' }] });
+    expect(requestDesktop).not.toHaveBeenCalled();
+
+    h.controllerRequest.mockResolvedValueOnce({ screenRecording: 'granted', accessibility: 'granted' });
+    await expect(
+      requestRemoteDesktop('phone', { op: 'permissions', action: 'check' }),
+    ).resolves.toEqual({ screenRecording: 'granted', accessibility: 'granted' });
+    expect(requestDesktop).not.toHaveBeenCalled();
+
+    h.controllerRequest.mockResolvedValueOnce({ lease: 'embedded-handoff' });
+    await expect(
+      requestRemoteDesktop('phone', { op: 'start', displayId: '1', handoff: 'handoff-1' }),
     ).resolves.toEqual({ lease: 'embedded-handoff' });
     expect(requestDesktop).not.toHaveBeenCalled();
     expect(h.controllerRequest).toHaveBeenLastCalledWith(
       'phone',
-      { op: 'start', handoffRequestId: 'handoff-1' },
+      { op: 'start', displayId: '1', handoff: 'handoff-1' },
       'relay',
     );
+
+    h.controllerRequest.mockResolvedValueOnce({ lease: 'embedded-screen' });
+    await expect(
+      requestRemoteDesktop('phone', { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } }),
+    ).resolves.toEqual({ lease: 'embedded-screen' });
+    expect(requestDesktop).not.toHaveBeenCalled();
+    expect(h.controllerRequest).toHaveBeenLastCalledWith(
+      'phone',
+      { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+  } finally {
+    h.daemonBridge.mockReset();
+  }
+});
+
+it('clears embedded session activity notification when returning to connected standby bridge', async () => {
+  const notifyRemoteDesktopSessionChanged = vi.fn();
+  registerRemoteDesktopIpc(undefined, {
+    name: () => 'Phone',
+    revoke: vi.fn(async () => {}),
+    notifyRemoteDesktopSessionChanged,
+  });
+  h.daemonBridge.mockReturnValue({
+    isConnected: true,
+    isDesktopStandby: true,
+    currentRemoteDesktop: null,
+  });
+  try {
+    h.controllerState = { peer: 'phone', controlling: true };
+    syncControlledOverlay();
+    expect(notifyRemoteDesktopSessionChanged).toHaveBeenLastCalledWith({
+      peer: 'phone',
+      controlling: true,
+    });
+    h.controllerState = null;
+    syncControlledOverlay();
+    expect(notifyRemoteDesktopSessionChanged).toHaveBeenLastCalledWith(null);
   } finally {
     h.daemonBridge.mockReset();
   }

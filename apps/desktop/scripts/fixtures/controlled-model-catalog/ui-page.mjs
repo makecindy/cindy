@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 export default {
   name: 'controlled-model-catalog', entry: './fixture.tsx',
   viewport: { width: 780, height: 720 },
-  real: 'ModelSelectorContent, useControlledModelLocations, useDeviceProviders, useAgentCapabilities, ScheduleFormDialog, updateScheduleOnDevice, CreateWorkerPopover, useOrcaWorkerSelection, ToastContainer',
+  real: 'ModelSelectorContent, useControlledModelLocations, useDeviceProviders, useAgentCapabilities, useRemotePluginEngines, useDevicesPluginEngines, ScheduleFormDialog, updateScheduleOnDevice, CreateWorkerPopover, useOrcaWorkerSelection, ToastContainer',
   notCovered: 'Real device-link transport, main authorization, actual Agent execution and persistence',
   cases: {
     automation: { about: 'Edit a schedule on B with a share only B can access, save and reopen', viewport: { width: 1100, height: 900 } },
+    'automation-plugin-share': { about: 'Edit a schedule on B with a plugin engine share only B received, save, reopen and switch back to B host engine', viewport: { width: 1100, height: 900 } },
     default: { about: 'A controls B: choose A, B-only share, then B private source' },
     revoked: { about: 'A controls B; B has lost access to A but retains its share' },
     local: { about: 'Local catalog still includes private sources without remote reads' },
@@ -50,6 +51,54 @@ export default {
       await page.getByRole('button', { name: /Codex · B Main Model/ }).click();
       await page.getByRole('button', { name: 'Shared · B-only share', exact: true }).click();
       await shared.waitFor();
+      return;
+    }
+    if (ui.case === 'automation-plugin-share') {
+      await page.getByRole('button', { name: /Codex · B Main Model/ }).click();
+      await page.getByRole('button', { name: 'AGY · Lizi AGY', exact: true }).click();
+      const sharedPluginModel = page.getByText('Gemini 4 Neon', { exact: true }).filter({ visible: true }).first();
+      await sharedPluginModel.waitFor();
+      await ui.capture('automation-plugin-share-picker');
+      await sharedPluginModel.click();
+      const save = page.getByRole('button', { name: await ui.t('scheduler.editor.promptDialog.saveAria'), exact: true });
+      await save.click();
+      await page.getByTestId('reopen').click();
+      const saved = await page.evaluate(() => window.catalogAcceptance.selected());
+      assert.equal(saved.agentKind, 'acp');
+      assert.equal(saved.modelAgentKind, 'acp');
+      assert.equal(saved.agentDeviceId, 'share:b-plugin');
+      assert.equal(saved.modelAgentDeviceId, 'share:b-plugin');
+      assert.equal(saved.providerId, 'acp-plugin:agy:engine');
+      assert.equal(saved.model, 'gemini-4-neon');
+      const restored = page.getByRole('button', { name: /AGY · Gemini 4 Neon/ });
+      await restored.waitFor();
+      assert.equal(await restored.locator('[data-remote-source-mark]').count(), 1);
+      await ui.capture('automation-plugin-share-restored');
+      await restored.click();
+      await page.getByRole('button', { name: 'Host Engine', exact: true }).click();
+      await page.getByText('Host Model', { exact: true }).filter({ visible: true }).first().click();
+      await save.click();
+      await page.getByTestId('reopen').waitFor();
+      const calls = await page.evaluate(() => window.catalogAcceptance.calls);
+      assert.ok(calls.every(call => call.host === 'device-b'));
+      assert.ok(calls.some(call =>
+        call.channel === 'maker:model-catalog:read'
+        && call.args[0]?.op === 'read'
+        && call.args[0]?.agentDeviceId === 'share:b-plugin'
+        && call.args[0]?.channel === 'maker:list-plugin-engines'));
+      const updates = calls.filter(call => call.channel === 'maker:schedule:update');
+      assert.equal(updates.length, 2);
+      assert.equal(updates[1].args[1].agentKind, 'acp');
+      assert.equal(updates[1].args[1].modelAgentKind, 'acp');
+      assert.equal(updates[1].args[1].agentDeviceId, null);
+      assert.equal(updates[1].args[1].modelAgentDeviceId, '');
+      assert.equal(updates[1].args[1].providerId, 'acp-plugin:host:engine');
+      assert.equal(updates[1].args[1].model, 'host-model');
+      await page.getByTestId('reopen').click();
+      const hostRestored = page.getByRole('button', { name: /Host Engine · Host Model/ });
+      await hostRestored.waitFor();
+      assert.equal(await hostRestored.locator('[data-remote-source-mark]').count(), 0);
+      await ui.capture('automation-plugin-host-restored');
       return;
     }
     if (ui.case === 'worker-revoked') {

@@ -54,6 +54,8 @@
     "reset": "复默认"
   },
   "appearance": {
+    "chatSnow": "言谈飞雪",
+    "chatSnowSaveFailed": "言谈飞雪之设未能存，请稍后再试。",
     "title": "仪容",
     "modeLabel": "显示之式",
     "options": {

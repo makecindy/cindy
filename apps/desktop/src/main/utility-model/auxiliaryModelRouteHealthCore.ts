@@ -154,7 +154,15 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
   function dismissAuxiliaryModelNotice(sessionId: string, noticeId: number): void {
     const visible = getAuxiliaryModelHealthSnapshot(sessionId)[0];
     if (visible && visible.noticeId === noticeId) {
-      if (visible.status !== 'recovered') dismissedSessions.add(sessionId);
+      if (visible.status !== 'recovered') {
+        dismissedSessions.delete(sessionId);
+        dismissedSessions.add(sessionId);
+        while (dismissedSessions.size > 256) {
+          const oldest = dismissedSessions.values().next().value;
+          if (oldest === undefined) break;
+          dismissedSessions.delete(oldest);
+        }
+      }
       clearConversation(sessionId);
     }
   }
