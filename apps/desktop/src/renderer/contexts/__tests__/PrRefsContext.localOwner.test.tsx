@@ -2484,3 +2484,268 @@ it('applies a remote push whose observedAt is older than a poll-cached status an
     dataOwnerGenerationTesting.reset();
   }
 });
+
+it('does not re-poll local sessions with empty PR refs on periodic ticks or focus until pushed', async () => {
+  vi.useFakeTimers();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  let onRefsChanged: ((data: { sessionId: string }) => void) | undefined;
+  let pushed = false;
+  const makeRef = (sessionId: string) => ({
+    id: `pr-${sessionId}`,
+    sessionId,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber: 77,
+    url: 'https://github.com/makecindy/cindy/pull/77',
+    firstSeenAt: 1,
+    lastSeenAt: 1,
+  });
+  const listPrRefs = vi.fn(async (sid: string) => (pushed ? [makeRef(sid)] : []));
+  mocks.listAllPrRefs.mockResolvedValue([]);
+  window.electronAPI = {
+    gitContext: {
+      listAllPrRefs: mocks.listAllPrRefs,
+      listPrRefs,
+      getPrStatuses: vi.fn().mockResolvedValue([]),
+      onPrRefsChanged: (cb: (data: { sessionId: string }) => void) => {
+        onRefsChanged = cb;
+        return () => {
+          onRefsChanged = undefined;
+        };
+      },
+    },
+  } as unknown as typeof window.electronAPI;
+
+  function Row({ sessionId }: { sessionId: string }) {
+    const { registerPrConsumer } = usePrActions();
+    const refs = usePrRefsForSession(sessionId);
+    useEffect(() => registerPrConsumer(sessionId), [registerPrConsumer, sessionId]);
+    return <div data-testid={`refs-${sessionId}`}>{refs.length}</div>;
+  }
+
+  const { unmount } = render(
+    <PrRefsProvider>
+      <Row sessionId="empty-local-1" />
+      <Row sessionId="empty-local-2" />
+    </PrRefsProvider>,
+  );
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listPrRefs).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS * 4);
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listPrRefs).toHaveBeenCalledTimes(2);
+
+    pushed = true;
+    await act(async () => {
+      onRefsChanged?.({ sessionId: 'empty-local-1' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listPrRefs).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('refs-empty-local-1').textContent).toBe('1');
+    expect(screen.getByTestId('refs-empty-local-2').textContent).toBe('0');
+  } finally {
+    unmount();
+    focus.mockRestore();
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('clears stale refreshError on bulk recovery, preserves mid-load pushes, and pauses bulk retries while hidden', async () => {
+  vi.useFakeTimers();
+  let isDocHidden = false;
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => isDocHidden);
+  let onRefsChanged: ((data: { sessionId: string }) => void) | undefined;
+  let emitHidden: ((value: boolean) => void) | undefined;
+
+  const makeRef = (sessionId: string, prNumber: number) => ({
+    id: `pr-${sessionId}-${prNumber}`,
+    sessionId,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber,
+    url: `https://github.com/makecindy/cindy/pull/${prNumber}`,
+    firstSeenAt: 1,
+    lastSeenAt: prNumber,
+  });
+
+  const overloadErr = Object.assign(new Error('db worker RPC queue overloaded: 2048 pending'), {
+    code: 'DB_TRANSPORT_NOT_SENT',
+  });
+
+  let bulkAttempt = 0;
+  let resolveBulk!: (rows: unknown[]) => void;
+  const listAllPrRefs = vi.fn(() => {
+    bulkAttempt += 1;
+    if (bulkAttempt <= 2) return Promise.reject(overloadErr);
+    return new Promise<unknown[]>((resolve) => {
+      resolveBulk = resolve;
+    });
+  });
+
+  let listRefsFail = true;
+  const listPrRefs = vi.fn(async (sid: string) => {
+    if (listRefsFail) throw overloadErr;
+    return [makeRef(sid, sid === 'dirty-s' ? 999 : 50)];
+  });
+
+  window.electronAPI = {
+    gitContext: {
+      listAllPrRefs,
+      listPrRefs,
+      getPrStatuses: vi.fn().mockResolvedValue([]),
+      onPrRefsChanged: (cb: (data: { sessionId: string }) => void) => {
+        onRefsChanged = cb;
+        return () => {
+          onRefsChanged = undefined;
+        };
+      },
+    },
+    onWindowHiddenChange: (cb: (value: boolean) => void) => {
+      emitHidden = cb;
+      return () => {
+        emitHidden = undefined;
+      };
+    },
+  } as unknown as typeof window.electronAPI;
+
+  function Row({ sessionId }: { sessionId: string }) {
+    const { registerPrConsumer } = usePrActions();
+    const refs = usePrRefsForSession(sessionId);
+    const { refreshError } = usePrStatuses(sessionId);
+    useEffect(() => registerPrConsumer(sessionId), [registerPrConsumer, sessionId]);
+    return (
+      <div data-testid={`row-${sessionId}`}>
+        {refs.map((r) => r.prNumber).join(',')}|{refreshError ? 'err' : 'ok'}
+      </div>
+    );
+  }
+
+  const { unmount } = render(
+    <PrRefsProvider>
+      <Row sessionId="covered-s" />
+      <Row sessionId="dirty-s" />
+      <Row sessionId="other-s" />
+    </PrRefsProvider>,
+  );
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listAllPrRefs).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('row-covered-s').textContent).toBe('|err');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(listAllPrRefs).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      isDocHidden = true;
+      emitHidden?.(true);
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(listAllPrRefs).toHaveBeenCalledTimes(2);
+
+    listRefsFail = false;
+    await act(async () => {
+      isDocHidden = false;
+      emitHidden?.(false);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listAllPrRefs).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      onRefsChanged?.({ sessionId: 'dirty-s' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    await act(async () => {
+      resolveBulk([makeRef('covered-s', 10), makeRef('dirty-s', 11)]);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByTestId('row-covered-s').textContent).toBe('10|ok');
+    expect(screen.getByTestId('row-dirty-s').textContent).toBe('999|ok');
+    expect(screen.getByTestId('row-other-s').textContent).toBe('50|ok');
+  } finally {
+    unmount();
+    focus.mockRestore();
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('caps burst onPrRefsChanged local pushes at 8 concurrent reads and drains all queued sessions', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  let onRefsChanged: ((data: { sessionId: string }) => void) | undefined;
+  const resolvers: Array<{ sid: string; resolve: (refs: unknown[]) => void }> = [];
+  let maxConcurrent = 0;
+  let active = 0;
+
+  const listPrRefs = vi.fn((sid: string) => {
+    active += 1;
+    maxConcurrent = Math.max(maxConcurrent, active);
+    return new Promise<unknown[]>((resolve) => {
+      resolvers.push({
+        sid,
+        resolve: (refs) => {
+          active -= 1;
+          resolve(refs);
+        },
+      });
+    });
+  });
+
+  mocks.listAllPrRefs.mockResolvedValue([]);
+  window.electronAPI = {
+    gitContext: {
+      listAllPrRefs: mocks.listAllPrRefs,
+      listPrRefs,
+      getPrStatuses: vi.fn().mockResolvedValue([]),
+      onPrRefsChanged: (cb: (data: { sessionId: string }) => void) => {
+        onRefsChanged = cb;
+        return () => {
+          onRefsChanged = undefined;
+        };
+      },
+    },
+  } as unknown as typeof window.electronAPI;
+
+  const { unmount } = render(
+    <PrRefsProvider>
+      <div />
+    </PrRefsProvider>,
+  );
+  try {
+    await act(async () => {});
+    await act(async () => {
+      for (let i = 0; i < 12; i += 1) {
+        onRefsChanged?.({ sessionId: `push-${i}` });
+      }
+    });
+    expect(resolvers).toHaveLength(8);
+    expect(maxConcurrent).toBe(8);
+
+    while (resolvers.length > 0) {
+      const next = resolvers.shift()!;
+      await act(async () => {
+        next.resolve([]);
+        await Promise.resolve();
+      });
+    }
+    expect(listPrRefs).toHaveBeenCalledTimes(12);
+    expect(maxConcurrent).toBe(8);
+  } finally {
+    unmount();
+    focus.mockRestore();
+  }
+});
