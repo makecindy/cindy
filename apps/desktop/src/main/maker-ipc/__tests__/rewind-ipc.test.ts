@@ -1,5 +1,6 @@
 import { getSessionRewindGeneration } from '../sendToSessionLock';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createWireNoteMemory } from '../wireNoteMemory.js';
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -8,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   drainPersistQueue: vi.fn(),
   prepareSessionForHistoryAction: vi.fn(),
   releaseSessionAfterHistoryAction: vi.fn(),
+  markDeviceForReassertion: vi.fn(),
   assertTrustedAppRendererEvent: vi.fn(),
   isDeviceLinkInvoke: vi.fn(() => false),
   withSessionInputStoppedForRewind: vi.fn(),
@@ -28,7 +30,7 @@ vi.mock('electron', () => ({
   },
 }));
 
-vi.mock('../../maker-orchestration/rewind.js', () => ({
+vi.mock('../../maker-orchestration/rewind.desktop.js', () => ({
   previewRewindAtMessage: mocks.previewRewindAtMessage,
   commitRewindAtMessage: mocks.commitRewindAtMessage,
 }));
@@ -40,6 +42,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
 vi.mock('../register.js', () => ({
   prepareSessionForHistoryAction: mocks.prepareSessionForHistoryAction,
   releaseSessionAfterHistoryAction: mocks.releaseSessionAfterHistoryAction,
+  markDeviceForReassertion: mocks.markDeviceForReassertion,
   withSessionInputStoppedForRewind: mocks.withSessionInputStoppedForRewind,
 }));
 
@@ -60,6 +63,21 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
   isDataOwnerBroadcastScopeCurrent: mocks.isOwnerCurrent,
 }));
 
+vi.mock('../../localDb/orcaTeamStore.js', async () => {
+  const { createOrcaTeamRosterNotes } = await import('../orcaTeamRosterNote.js');
+  const owner = {};
+  return {
+    orcaTeamRosterNotes: createOrcaTeamRosterNotes({
+      getOwner: () => owner,
+      readTeamId: async () => 'team-1',
+      readRoster: async () => ({
+        teamId: 'team-1',
+        members: [{ workerId: 'worker-1', label: 'developer', role: 'developer' }],
+      }),
+    }),
+  };
+});
+
 vi.mock('../../localDb/ipc/subagentRuns.js', () => ({
   broadcastSubagentRunsInvalidated: mocks.broadcastSubagentRunsInvalidated,
 }));
@@ -78,6 +96,7 @@ vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn: vi.fn() }),
 }));
 
+import { orcaTeamRosterNotes } from '../../localDb/orcaTeamStore.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { registerMakerRewindIpc } from '../rewind.js';
 import { acquireSendToSessionLock } from '../sendToSessionLock.js';
@@ -152,6 +171,53 @@ describe('maker rewind IPC stop-then-rewind', () => {
     mocks.commitRewindAtMessage.mockResolvedValueOnce({ id: 'session-1' });
     await mocks.handlers.get(MAKER_INVOKE.REWIND_COMMIT)!({}, 'session-1', 'message-1');
     expect(mocks.releaseSessionAfterHistoryAction).toHaveBeenLastCalledWith('session-1', { rewindCommitted: true });
+  });
+
+  it('reasserts local only after committing a rewind past the return from a phone', async () => {
+    const memory = createWireNoteMemory();
+    const id = 'rewound-device';
+    const local = () => memory.plan(id, {}, { confirmedLocal: true });
+    memory.plan(id, { 'client-environment': 'phone' }).commit();
+    local().commit();
+    mocks.markDeviceForReassertion.mockImplementationOnce(memory.markDeviceForReassertion);
+    const commit = mocks.handlers.get(MAKER_INVOKE.REWIND_COMMIT)!;
+    await mocks.handlers.get(MAKER_INVOKE.REWIND_PREVIEW)!({}, id, 'local');
+    mocks.commitRewindAtMessage.mockRejectedValueOnce(new Error('rewind failed'));
+    await expect(commit({}, id, 'local')).rejects.toThrow('rewind failed');
+    expect(mocks.markDeviceForReassertion).not.toHaveBeenCalled();
+    expect(local().notes).toEqual({});
+    mocks.commitRewindAtMessage.mockResolvedValueOnce({ id });
+    await commit({}, id, 'local');
+    expect(mocks.markDeviceForReassertion).toHaveBeenCalledExactlyOnceWith(id);
+    const back = local();
+    expect(back.notes['client-environment']).toContain('切回本机');
+    back.commit();
+    expect(local().notes).toEqual({});
+  });
+
+  it('replays the roster only after a committed rewind and ignores old receipts', async () => {
+    const leadId = 'rewound-lead';
+    const initial = await orcaTeamRosterNotes.plan(leadId);
+    initial!.accept();
+    const oldReceipt = await orcaTeamRosterNotes.captureReceipt(leadId);
+    const commit = mocks.handlers.get(MAKER_INVOKE.REWIND_COMMIT)!;
+
+    mocks.previewRewindAtMessage.mockResolvedValueOnce({ id: leadId });
+    await mocks.handlers.get(MAKER_INVOKE.REWIND_PREVIEW)!({}, leadId, 'message-1');
+    mocks.commitRewindAtMessage.mockRejectedValueOnce(new Error('rewind failed'));
+    await expect(commit({}, leadId, 'message-1')).rejects.toThrow('rewind failed');
+    await expect(orcaTeamRosterNotes.plan(leadId)).resolves.toBeNull();
+
+    mocks.commitRewindAtMessage.mockResolvedValueOnce({ id: leadId });
+    await commit({}, leadId, 'message-1');
+    oldReceipt!.confirmRoster([
+      { workerId: 'worker-1', label: 'developer', role: 'developer' },
+    ], 'team-1');
+    const restored = await orcaTeamRosterNotes.plan(leadId);
+    expect(restored).toMatchObject({ note: expect.stringContaining('当前名单（尚未完整确认）') });
+    expect(restored?.note).toContain('worker-1');
+    restored!.accept();
+    await expect(orcaTeamRosterNotes.plan(leadId)).resolves.toBeNull();
   });
 
   it('does not rewind after account changes during restoration', async () => {

@@ -13,6 +13,10 @@ import { summarizeMessageBubblePresentation } from "@cindy/maker-shared/message-
 import { buildKatexLoaderJs } from "@/session/mathWebViewHtml";
 import { buildMermaidLoaderJs } from "@/session/mermaidWebViewHtml";
 import {
+  getCachedMermaidRuntime,
+  loadMermaidRuntime,
+} from "@/session/webviewRuntimeAssets";
+import {
   buildSelectableMarkdownCss,
   buildSelectableMarkdownFragmentHtml,
   type SelectableMarkdownHtmlOptions,
@@ -115,14 +119,12 @@ export function buildConversationShareContentWidth(viewport: {
   );
 }
 
-export function buildConversationShareHtml({
+function prepareConversationShareMarkup({
   allShareableIds,
-  characterSrc,
   colors,
   contentWidth,
-  logoSrc,
   selectedMessages,
-}: BuildConversationShareHtmlOptions): string {
+}: BuildConversationShareHtmlOptions) {
   const markdownOptions = buildConversationShareMarkdownOptions(colors);
   const messagesHtml: string[] = [];
 
@@ -141,8 +143,21 @@ export function buildConversationShareHtml({
   }
 
   const messagesMarkup = messagesHtml.join("");
-  const includeKatex = messagesMarkup.includes("data-latex=");
-  const includeMermaid = messagesMarkup.includes("data-mermaid-source=");
+  return {
+    markdownOptions,
+    messagesMarkup,
+    includeKatex: messagesMarkup.includes("data-latex="),
+    includeMermaid: messagesMarkup.includes("data-mermaid-source="),
+  };
+}
+
+function finalizeConversationShareHtml(
+  options: BuildConversationShareHtmlOptions,
+  prepared: ReturnType<typeof prepareConversationShareMarkup>,
+  mermaidJs?: string,
+): string {
+  const { characterSrc, colors, contentWidth, logoSrc } = options;
+  const { markdownOptions, messagesMarkup, includeKatex, includeMermaid } = prepared;
   const markdownCss = buildSelectableMarkdownCss(markdownOptions);
   const width = Math.max(280, Math.round(contentWidth));
   const background = cssValue(colors.background);
@@ -173,11 +188,35 @@ export function buildConversationShareHtml({
       dark: colors.dark === true,
       includeKatex,
       includeMermaid,
+      mermaidJs,
     }),
     buildExportScript(),
     "</body>",
     "</html>",
   ].join("");
+}
+
+export function buildConversationShareHtml(
+  options: BuildConversationShareHtmlOptions,
+): string {
+  return finalizeConversationShareHtml(
+    options,
+    prepareConversationShareMarkup(options),
+  );
+}
+
+export async function buildConversationShareHtmlAsync(
+  options: BuildConversationShareHtmlOptions,
+): Promise<string> {
+  const prepared = prepareConversationShareMarkup(options);
+  let mermaidJs: string | undefined;
+  if (prepared.includeMermaid) {
+    mermaidJs = getCachedMermaidRuntime() ?? await loadMermaidRuntime().catch((error) => {
+      console.warn("[conversation-share] failed to load mermaid runtime:", error);
+      return "";
+    });
+  }
+  return finalizeConversationShareHtml(options, prepared, mermaidJs);
 }
 
 function buildMessageHtml(
@@ -625,10 +664,12 @@ function buildConversationShareRichContentScript({
   dark,
   includeKatex,
   includeMermaid,
+  mermaidJs,
 }: {
   dark: boolean;
   includeKatex: boolean;
   includeMermaid: boolean;
+  mermaidJs?: string;
 }): string {
   if (!includeKatex && !includeMermaid) {
     return "<script>window.__cindyConversationShareRichContentReady = true;</script>";
@@ -722,6 +763,7 @@ function buildConversationShareRichContentScript({
     ${buildMermaidLoaderJs(
       "renderMermaidNodes();",
       "mermaidDone = true; maybeReady();",
+      mermaidJs,
     )}
   }
 `

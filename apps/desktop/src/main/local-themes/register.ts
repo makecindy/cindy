@@ -14,12 +14,15 @@ import { refreshAppearanceTheme } from '../appearance-settings-ipc';
 
 const log = createLogger('local-themes/register');
 
-export async function broadcastLocalThemes(): Promise<void> {
-  try { await refreshAppearanceTheme(); }
+export async function broadcastLocalThemes(check?: () => void): Promise<void> {
+  check?.();
+  try { await refreshAppearanceTheme(check); }
   catch (error) { log.warn('Selected theme appearance could not be restored:', error); }
+  check?.();
   const payload = await loadLocalThemes();
   for (const window of BrowserWindow.getAllWindows()) {
     if (!isTrustedCindyRendererWindow(window)) continue;
+    check?.();
     try {
       window.webContents.send('local-themes:changed', payload);
     } catch (error) {

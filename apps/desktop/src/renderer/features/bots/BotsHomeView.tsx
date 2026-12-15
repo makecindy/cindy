@@ -7,6 +7,7 @@ import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ConnectProviderCard } from '@/components/onboarding/ConnectProviderCard';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
 import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { PARTNER_TASK_DONE_VISIT_PARAM } from './companionChatTarget';
 import { MainViewHistoryContext } from '@/contexts/MainViewHistoryContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { BotPortraitPicker } from './BotPortraitPicker';
@@ -16,6 +17,7 @@ import {
   Bot,
   Camera,
   ChevronRight,
+  Copy,
   FolderOpen,
 } from 'lucide-react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -47,6 +49,7 @@ import { useBotSettingsTarget } from './useBotSettingsTarget';
 import { capabilitiesWithModelChain, createBuddyModelSaveQueue, displayedModelChain, followsDefaultModel } from './botModelChainPatch';
 import { BotRosterView } from './BotRosterView';
 import { BotAvatar } from './BotAvatar';
+import { isLiveBlackCatAvatar, LIVE_BLACK_CAT_AVATAR } from './botAvatarIdentity';
 import { BotBasicProfileFields } from './BotBasicProfileFields';
 import { normalizeBotName } from '../../../shared/botCreation';
 import {
@@ -59,7 +62,8 @@ import {
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudCompanionAt, withoutShadowedBots } from './companionCloudPresentation';
 import { BotHomeComputerSetting } from './BotHomeComputerSetting';
-import { CindyMergeSetting } from './CindyMergeSetting';
+import { BotConfigSyncDialog, useOnlineControllableComputers } from './BotConfigSyncDialog';
+import type { BotConfigSyncSource } from './botConfigSync';
 import { BotLifecycleSettings } from './BotLifecycleSettings';
 import { BotInvitationWelcome } from './BotInvitationWelcome';
 import { BotModelChainEditor } from './BotModelChainEditor';
@@ -170,7 +174,7 @@ export function BotSettings({
   onWallpaperPageChange,
   initialPage = 'home',
 }: {
-  initialPage?: 'home' | 'memory' | 'capabilities' | 'model' | 'voice' | 'channels' | 'wallpaper';
+  initialPage?: 'home' | 'memory' | 'capabilities' | 'model' | 'voice' | 'channels' | 'automations' | 'wallpaper';
   bot: BotProfile;
   beforeCloseRef?: { current: (() => Promise<boolean>) | null };
   onWallpaperPageChange?: (active: boolean) => void;
@@ -183,6 +187,8 @@ export function BotSettings({
   const target = useBotSettingsTarget();
   const isRemote = target.kind === 'remote';
   const cloud = useCompanionCloud();
+  const controllablePeers = useOnlineControllableComputers(target.deviceId);
+  const [configSyncOpen, setConfigSyncOpen] = useState(false);
   const [name, setName] = useState(bot.name);
   const [description, setDescription] = useState(bot.description);
   const profiles = target.useRoster();
@@ -196,7 +202,7 @@ export function BotSettings({
   const [selectedSkills, setSelectedSkills] = useState<string[]>(bot.skills);
   const [capabilities, setCapabilities] = useState<BotCapabilities>(bot.capabilities);
   const hiddenVendors = target.useHiddenVendors();
-  const defaultModelChain = target.useDefaultModelChain();
+  const { modelChain: defaultModelChain, modelGroups: hostModelGroups } = target.useModelDefaults();
   const shownModelChain = displayedModelChain(capabilities, defaultModelChain);
   const [page, setPage] = useState<
     | 'home'
@@ -465,7 +471,9 @@ export function BotSettings({
     try {
       await autosave.flush();
       if (autosave.isDirty()) return;
-      const next = await target.profile.chooseAvatar(bot.id, portrait.split(',')[1]);
+      const next = isLiveBlackCatAvatar(portrait)
+        ? await target.profile.update(bot.id, { avatar: LIVE_BLACK_CAT_AVATAR })
+        : await target.profile.chooseAvatar(bot.id, portrait.split(',')[1]);
       if (!next) return;
       setAvatar(next.avatar);
       setAvatarColor(next.avatarColor);
@@ -479,6 +487,8 @@ export function BotSettings({
 
   const avatarPicker = (
     <BotPortraitPicker
+      allowLiveAvatar
+      value={isLiveBlackCatAvatar(avatar) ? LIVE_BLACK_CAT_AVATAR : undefined}
       disabled={avatarBusy}
       onChange={portrait => void handleChooseAvatar(portrait)}
       trigger={
@@ -599,18 +609,48 @@ export function BotSettings({
               ))}
             </div>
             {!isRemote ? (
-              <>
-                <BotHomeComputerSetting bot={bot} cloudSync />
-                <CindyMergeSetting bot={bot} />
-              </>
+              <BotHomeComputerSetting bot={bot} cloudSync />
             ) : cloudCompanionAt(cloud, target.deviceId!, bot.id) ? (
-              <>
-                <BotHomeComputerSetting bot={{ id: bot.id, name: bot.name }} />
-                <CindyMergeSetting bot={{ id: bot.id, name: bot.name }} />
-              </>
+              <BotHomeComputerSetting bot={{ id: bot.id, name: bot.name }} />
             ) : (
               <p className="mt-4 truncate text-12 text-[var(--text-tertiary)]">{target.deviceName}</p>
             )}
+            {bot.templateId !== 'cindy' && bot.id !== 'cindy-default' && (isRemote || controllablePeers.length > 0) ? (
+              <div className="mt-3 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
+                <button
+                  type="button"
+                  data-testid="bot-config-sync-row"
+                  onClick={() => setConfigSyncOpen(true)}
+                  className="flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-14 text-[var(--text-primary)] outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+                >
+                  <Copy size={18} className="shrink-0 text-[var(--text-secondary)]" />
+                  <span className="min-w-0 flex-1">
+                    {t(isRemote ? 'bots.configSync.settingsRemoteRow' : 'bots.configSync.settingsLocalRow')}
+                  </span>
+                  <ChevronRight size={14} className="shrink-0 text-[var(--text-tertiary)]" />
+                </button>
+              </div>
+            ) : null}
+            <BotConfigSyncDialog
+              open={configSyncOpen}
+              onOpenChange={setConfigSyncOpen}
+              source={configSyncOpen ? (isRemote
+                ? {
+                    kind: 'remote',
+                    bot: {
+                      id: bot.id,
+                      name: bot.name,
+                      avatar: bot.avatar,
+                      avatarColor: bot.avatarColor,
+                      deviceId: target.deviceId!,
+                      deviceName: target.deviceName ?? '',
+                      online: target.online,
+                      templateId: bot.templateId,
+                    },
+                    cloudSynced: Boolean(cloudCompanionAt(cloud, target.deviceId!, bot.id)),
+                  }
+                : { kind: 'local', bot }) as BotConfigSyncSource : null}
+            />
             <div className="mt-6">
               <BotLifecycleSettings
                 bot={bot}
@@ -695,6 +735,7 @@ export function BotSettings({
               <BotModelChainEditor
                 hiddenVendors={hiddenVendors}
                 deviceId={target.deviceId}
+                hostModelGroups={hostModelGroups}
                 value={shownModelChain}
                 disabled
                 onChange={() => undefined}
@@ -703,7 +744,11 @@ export function BotSettings({
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
               <span className="min-w-0 flex-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('bots.model.managedInSettings')}</span>
               <Button variant="secondary" size="md" compact type="button" className="shrink-0"
-                onClick={() => navigate('/settings?tab=model-groups&section=buddies')}>
+                onClick={() => {
+                  const query = new URLSearchParams({ tab: 'model-groups', section: 'buddies' });
+                  if (target.deviceId) query.set('buddyDevice', target.deviceId);
+                  navigate(`/settings?${query}`);
+                }}>
                 {t('bots.model.openSettings')}
               </Button>
             </div>
@@ -812,7 +857,8 @@ export function BotSettings({
                     {t('bots.homeFolder.open')}
                   </Button>
                 </SettingsBlock>
-              ) : null}
+              ) : null}
+
               {!isRemote && folderError ? (
                 <SettingsBlock className="px-5 py-3">
                   <p className="text-12 text-[var(--text-danger)]" role="alert">
@@ -872,6 +918,15 @@ export function BotsHomeView() {
   const location = useLocation();
   const locationStateRef = useRef(location.state);
   locationStateRef.current = location.state;
+  const locationSearchRef = useRef(location.search);
+  locationSearchRef.current = location.search;
+  const canonicalTarget = useCallback((id: string, canonicalId: string) => {
+    const route = `/bots/${id}/session/${canonicalId}`;
+    const value = new URLSearchParams(locationSearchRef.current).get(PARTNER_TASK_DONE_VISIT_PARAM);
+    if (value === null) return route;
+    const query = new URLSearchParams({ [PARTNER_TASK_DONE_VISIT_PARAM]: value });
+    return `${route}?${query}`;
+  }, []);
   const navigate = useNavigate();
   const { botId, sessionId } = useParams();
   const [searchParams] = useSearchParams();
@@ -1070,7 +1125,7 @@ export function BotsHomeView() {
             const next = await createCanonicalSession(latestBot());
             if (!cancelled) {
               setIsCreatingSession(false);
-              if (next) navigate(`/bots/${selectedBot.id}/session/${next.id}`, { replace: true });
+              if (next) navigate(canonicalTarget(selectedBot.id, next.id), { replace: true });
             }
             return;
           }
@@ -1080,7 +1135,7 @@ export function BotsHomeView() {
             const next = await createCanonicalSession(latestBot());
             if (!cancelled) {
               setIsCreatingSession(false);
-              if (next) navigate(`/bots/${selectedBot.id}/session/${next.id}`, { replace: true });
+              if (next) navigate(canonicalTarget(selectedBot.id, next.id), { replace: true });
             }
             return;
           }
@@ -1090,7 +1145,7 @@ export function BotsHomeView() {
             updatedAt: Date.parse(session.updatedAt) || Date.now(),
           });
           if (!cancelled && sessionId !== session.id) {
-            navigate(`/bots/${selectedBot.id}/session/${session.id}`, {
+            navigate(canonicalTarget(selectedBot.id, session.id), {
               replace: true,
               ...(locationStateRef.current ? { state: locationStateRef.current } : {}),
             });
@@ -1104,7 +1159,7 @@ export function BotsHomeView() {
           );
           if (!cancelled) {
             setIsCreatingSession(false);
-            if (next) navigate(`/bots/${selectedBot.id}/session/${next.id}`, { replace: true });
+            if (next) navigate(canonicalTarget(selectedBot.id, next.id), { replace: true });
           }
         });
       return () => {
@@ -1120,7 +1175,7 @@ export function BotsHomeView() {
     void createCanonicalSession(latestBot())
       .then((session) => {
         if (cancelled) return;
-        navigate(`/bots/${selectedBot.id}/session/${session.id}`, { replace: true });
+        navigate(canonicalTarget(selectedBot.id, session.id), { replace: true });
       })
       .catch(() => {
         if (cancelled) return;
@@ -1140,6 +1195,7 @@ export function BotsHomeView() {
     };
   }, [
     addRequested,
+    canonicalTarget,
     createCanonicalSession,
     selectedBotId,
     selectedBotStatus,

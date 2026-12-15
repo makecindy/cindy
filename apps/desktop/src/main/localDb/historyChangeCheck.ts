@@ -22,8 +22,8 @@ export async function hasConversationChanges(from: number, to: number): Promise<
   return Boolean(hit);
 }
 
-export async function readTaskArchiveHumanRevision(sessionId: string): Promise<string | undefined> {
-  const row = await getDbClient().queryOne<{ id: string | null }>(
+export async function readTaskArchiveHumanRevision(sessionId: string, client = getDbClient()): Promise<string | undefined> {
+  const row = await client.queryOne<{ id: string | null }>(
     `SELECT (SELECT id FROM (
       SELECT id, created_at, rowid AS seq, CASE WHEN json_valid(agent_meta) THEN agent_meta ELSE '{}' END AS meta
       FROM messages WHERE session_id = ? AND role = 'user' AND rewind_at IS NULL

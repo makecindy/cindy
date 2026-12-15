@@ -19,6 +19,7 @@ import type {
   MobileCodexRateLimitAccount,
   MobileCodexRateLimitsResult,
 } from '@cindy/maker-shared/device-link-contract';
+import { createDeviceAnswer, type DeviceAnswerBinding } from './agent/wave4/plugin43/deviceAnswer.js';
 import { RICH_ANSWER_CALL_CHANNEL } from '@cindy/maker-shared/rich-answer';
 import { matchScopedWindowForModel } from '@cindy/maker-shared/subscription-usage';
 import { CLAUDE_QUOTA_STATE_READ, type ClaudeQuotaClear } from '../../desktop/src/shared/claudeQuotaState.js';
@@ -49,6 +50,7 @@ import {
   finishRemoteGhostComposerList,
   prepareRemoteGhostComposerListRequest,
 } from '../../desktop/src/main/cindy-brain/ghostComposerIpcCore.js';
+import { readGhostComposerOrderHints } from '../../desktop/src/main/cindy-brain/ghostOrderMetadata.js';
 import { listDisabledGhostIdsForWorkdir } from '../../desktop/src/main/cindy-brain/ghostWorkdirPrefs.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, type DeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import type { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
@@ -75,7 +77,7 @@ import {
   runPluginEngineAccountCommand,
 } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { isAccountServiceUnreachable } from '../../desktop/src/main/subscription-accounts/accountServiceError.js';
-import { apiKeyPoolMember, apiKeyPoolMembers, apiKeySessionAccountNumber, poolDispatchOrder } from '../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber, poolDispatchOrder } from '../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import {
   parseSubscriptionAccountCommand,
@@ -167,6 +169,7 @@ export interface HostSubscriptionAccountsPorts {
 }
 
 export interface HostModelCatalogPorts {
+  assertReceivedShareNotRemoved(shareId: string): void;
   locations?(): Promise<{ status: 'complete' | 'degraded'; locations: ControlledModelLocation[] }>;
   retryShareDirectory?(agentDeviceId: string): Promise<{ receivedChangeSequence?: number }>;
   invoke?(deviceId: string, channel: string, args: unknown[], assertOwner: () => void): Promise<InvokeResultPayload>;
@@ -305,6 +308,7 @@ export interface HostUsageAndPluginsRegisterArgs {
   modelFavorites?: HostModelFavoritesPorts;
   composerPlugins?: HostComposerPluginsPorts;
   pluginList?: HostPluginListPorts;
+  deviceAnswer?: DeviceAnswerBinding;
   answerPluginCall?(caller: string, sessionId: string, raw: unknown): Promise<unknown>;
   setRemoteSubscriptionUsageReaders(readers: {
     claude: ((providerId?: string, options?: { fresh?: boolean }) => Promise<unknown>) | null;
@@ -541,7 +545,7 @@ export async function readDefaultSubscriptionPoolView(
       ? effectivePool.strategy
       : (readProviderStrategy(ref.providerId) ?? effectivePool.strategy),
     ...(boundAccountId !== undefined ? { boundAccountId } : {}),
-    accounts: apiKeyMembers.length ? poolDispatchOrder(ref.providerId, accounts) : accounts,
+    accounts: previewDefault ? accounts : poolDispatchOrder(ref.providerId, accounts),
   };
 }
 
@@ -641,8 +645,8 @@ export async function readDefaultSubscriptionSessionAccount(
       if (!admitsBoundAccount(api.providerId)) {
         return { providerId: provider, ...routeEcho, state: 'unavailable' };
       }
-      const nativeCount = providerAccounts(provider, pool?.accounts ?? [], requestedRoute).length;
-      const number = apiKeySessionAccountNumber(api.id, nativeCount, apiKeyPoolMembers(api.providerId));
+      const native = providerAccounts(provider, pool?.accounts ?? [], requestedRoute);
+      const number = poolSessionAccountNumber(api.providerId, api.id, native, apiKeyPoolMembers(api.providerId));
       return { providerId: provider, ...routeEcho, state: 'bound',
         account: { kind: 'apiKey', isDefault: false, number, paused: api.paused, status: 'ready' } };
     }
@@ -675,7 +679,8 @@ export async function readDefaultSubscriptionSessionAccount(
     return { providerId: provider, ...routeEcho, state: 'unavailable' };
   }
   const accountRows = localView && currentPool ? providerAccounts(provider, currentPool.accounts, currentDestination) : members;
-  const index = accountRows.findIndex(account => account.id === currentMember.id);
+  const number = poolSessionAccountNumber(localView ? currentDestination : requestedRoute, currentMember.id, accountRows,
+    localView && provider === 'openai' ? apiKeyPoolMembers(currentDestination) : []);
   const usage = storedUsageToAccountUsage(provider, stored);
   const authenticated = currentMember.id === 'default'
     ? isNativeProviderAuthBound(provider, { repair: false })
@@ -688,7 +693,7 @@ export async function readDefaultSubscriptionSessionAccount(
     account: {
       ...(localView && provider === 'openai' ? { kind: 'subscription' as const } : {}),
       isDefault: currentMember.id === 'default',
-      number: index >= 0 ? index + 1 : 1,
+      number: number || 1,
       ...(identity ? { identity } : {}),
       paused: currentMember.paused,
       status: authenticated ? 'ready' : 'signed-out',
@@ -1076,6 +1081,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
   } | undefined;
 
   const readControlledCatalog = createControlledModelCatalogReader({
+    assertReceivedShareNotRemoved: args.modelCatalog ? shareId => args.modelCatalog!.assertReceivedShareNotRemoved(shareId) : null,
     assertCaller: () => {
       const caller = getDeviceLinkInvokeContext();
       if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId)) {
@@ -1146,7 +1152,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     const ghosts = args.composerPlugins ? await args.composerPlugins.listAvailableGhosts() : [];
     assertCurrent();
     const disabledIds = args.composerPlugins?.disabledIds ?? listDisabledGhostIdsForWorkdir;
-    return finishRemoteGhostComposerList(ghosts, request, disabledIds);
+    return finishRemoteGhostComposerList(ghosts, request, disabledIds, readGhostComposerOrderHints(ghosts));
   });
 
   registerPluginListHandler(
@@ -1171,26 +1177,12 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     },
   );
 
-  if (args.answerPluginCall) {
-    const answerPluginCall = args.answerPluginCall;
-    registry.register(RICH_ANSWER_CALL_CHANNEL, async ([sessionId, raw]) => {
-      refuseWhileHeld();
-      assertCurrent();
-      const source = getDeviceLinkInvokeContext();
-      if (!source || source.sharedTask || isScopedPeer(source.controllerDeviceId)) {
-        throwIpcError('PRECONDITION_FAILED', 'ANSWER_CALL_OWNER_ONLY');
-      }
-      if (typeof sessionId !== 'string') {
-        throwIpcError('INVALID_PARAMS', 'ANSWER_CALL_INVALID_REQUEST');
-      }
-      const result = await answerPluginCall(`device:${source.controllerDeviceId}`, sessionId, raw);
-      assertCurrent();
-      return result;
-    });
-  }
+  const answer = args.deviceAnswer !== undefined || args.answerPluginCall ? createDeviceAnswer(args) : null;
+  if (answer) registry.register(RICH_ANSWER_CALL_CHANNEL, answer.invoke);
 
   return {
     dispose() {
+      answer?.dispose();
       offClaudeSessionRoute();
       offPluginEngineAccounts();
       args.setRemoteSubscriptionPoolQuotaReader?.(null);

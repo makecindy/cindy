@@ -1,6 +1,7 @@
 export type ImAccountGeneration = number;
 
 let active = true;
+let ownership: { key: string; holders: Set<symbol>; releasePorts?: () => void } | undefined;
 let generation: ImAccountGeneration = 0;
 const inFlightByGeneration = new Map<ImAccountGeneration, Set<Promise<unknown>>>();
 
@@ -23,8 +24,28 @@ export function activateImAccountBoundary(): void {
 
 export function deactivateImAccountBoundary(): void {
   if (!active) return;
+  const releasePorts = ownership?.releasePorts;
+  ownership = undefined;
   active = false;
   generation += 1;
+  releasePorts?.();
+}
+
+export function releaseImPortsWhenUnowned(key: string, release: () => void) {
+  if (ownership?.key === key) ownership.releasePorts = release;
+  else release();
+}
+
+export function acquireImAccountBoundary(key: string) {
+  if (ownership && ownership.key !== key) deactivateImAccountBoundary();
+  activateImAccountBoundary();
+  ownership ??= { key, holders: new Set() };
+  const holder = Symbol();
+  ownership.holders.add(holder);
+  function release() {
+    if (ownership?.holders.delete(holder) && !ownership.holders.size) deactivateImAccountBoundary();
+  }
+  return { generation, release };
 }
 
 export function captureImAccountGeneration(): ImAccountGeneration | null {

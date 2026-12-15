@@ -16,6 +16,7 @@ export type BuiltinTabKindId =
   | 'group-thread'
   | 'group-thread-list'
   | 'dm-thread'
+  | 'bot-glance'
   | 'background-tasks'
   | 'resource-usage'
   | 'cindy-make'
@@ -39,6 +40,7 @@ export interface TabKindMenuMeta {
   enabled: boolean;
   hiddenFromMenu?: boolean;
   singleton?: boolean;
+  detachable?: boolean;
 }
 
 export interface TabKindHostContext {

@@ -87,3 +87,24 @@ export function mergeDismissedIntoErrorContent(raw: string): Record<string, unkn
   }
   return { message: raw, dismissed: true };
 }
+
+export function isBlockingAskUserToolName(name: unknown): boolean {
+  if (typeof name !== 'string') return false;
+  return name === 'AskUserQuestion' || /(?:^|[_:.])ask_user_question$/.test(name);
+}
+
+export function interruptedAskCardState(card: {
+  status?: unknown;
+  withdrawalReason?: unknown;
+}): 'open' | 'closed' | 'settled' {
+  if (card.status === 'pending') return 'open';
+  if (card.status === 'cancelled' && !(typeof card.withdrawalReason === 'string' && card.withdrawalReason.trim())) {
+    return 'closed';
+  }
+  return 'settled';
+}
+
+export interface InterruptedAwaitingAnswer {
+  sessionId: string;
+  askClientId: string;
+}

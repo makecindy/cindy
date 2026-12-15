@@ -465,7 +465,16 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	const host = workflowJob(workflow, "host-regressions");
 	assert.match(host, /^    needs: changes$/m);
 	assert.match(host, /^    if: needs\.changes\.outputs\.host == 'true'$/m);
-	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 1$/m);
+	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 6$/m);
+});
+
+test("ci-changes runner classification covers the packaged native ABI smoke entries", () => {
+	for (const entry of [
+		"apps/desktop/src/main/nativeAbiSmokeTrace.ts",
+		"apps/desktop/src/main/packagedNativeAbiSmoke.ts",
+	]) {
+		assert.equal(classifyCiChanges([entry]).runner_full, true, `ci-changes misses native ABI runner coverage: ${entry}`);
+	}
 });
 
 test("cross-app relative references stay covered by ci-changes and Desktop Vitest include stays in sync", () => {
@@ -875,7 +884,7 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 
 	const rootPkg = readJson("package.json");
 	const parseNodeTestFiles = (script) =>
-		script.split("&&")[0].replace(/^node\s+--test\s+/, "").trim().split(/\s+/).filter(Boolean);
+		script.split("&&")[0].replace(/^node\s+(?:--experimental-strip-types\s+)?--test\s+/, "").trim().split(/\s+/).filter(Boolean);
 	const allRunnerFiles = parseNodeTestFiles(rootPkg.scripts["test:runner"]);
 	const contractRunnerSet = new Set(parseNodeTestFiles(rootPkg.scripts["test:runner:contracts"]));
 	const RUNNER_META_TESTS = new Set([

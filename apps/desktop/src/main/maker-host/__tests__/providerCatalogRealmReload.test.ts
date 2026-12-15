@@ -11,6 +11,7 @@ import * as activeCatalogForHostParity from '../active-catalog.js';
 import { calibrateDraftModel } from '../../../shared/draftModelCalibration.js';
 import { resolveAutomaticImSettings } from '../../../shared/imAutomaticModel.js';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings.js';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra.js';
 import { apiKeyMemberForConnection, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers } from '../../subscription-accounts/apiKeyMembers.js';
 import { mergeOpenAiPoolConnections } from '../../subscription-accounts/openAiPoolMerge.js';
 import { accountProviderId, readCreatedSubscriptionProviders } from '../../subscription-accounts/placement.js';
@@ -368,6 +369,7 @@ import {
   getDesktopSelectableCatalog,
   getDesktopProviderService,
   refreshActiveCatalogFromSource,
+  refreshActiveCatalogFromSourceWithChange,
   refreshCustomProvidersIntoCatalog,
   reloadActiveCatalogForEndpointChange,
   syncLocalCatalogOverridesIntoActiveCatalog,
@@ -987,7 +989,12 @@ describe('provider catalog realm reload', () => {
       expect(ids(projected, 'borrower')).toEqual(['borrower-base', 'lent-only']);
       expect(ids(host.getRoutingCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only', 'paused-only']);
       expect(ids(host.getSelectableCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only']);
-      expect(host.getSelectableCatalog()).toEqual(getDesktopSelectableCatalog());
+      const hostCatalog = host.getSelectableCatalog();
+      expect(hostCatalog.providers.some(provider => provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER)).toBe(false);
+      expect(getDesktopSelectableCatalog()).toEqual({
+        ...hostCatalog,
+        providers: [...hostCatalog.providers, expect.objectContaining({ id: PI_GOOGLE_AI_ULTRA_PROVIDER })],
+      });
     } finally {
       read.mockRestore(); h.pool = null; h.placement = {}; h.created = {};
       h.boundAccountIdsByProvider = {}; h.legacyLoggedIn.clear();
@@ -2463,6 +2470,50 @@ describe('provider catalog realm reload', () => {
     expect(JSON.parse(result).name).toBe('阿里云百炼 Model Studio（国际）');
   });
 
+  it.each(['limit', 'overflow', 'aborted'] as const)('handles a catalog response at %s', async (scenario) => {
+    if (!h.catalogIo) {
+      const loading = ensureActiveCatalogLoaded();
+      h.loads.at(-1)!.resolve(BUNDLED_CATALOG);
+      await loading;
+    }
+    const response = Object.assign(new EventEmitter(), { statusCode: 200 });
+    const request = Object.assign(new EventEmitter(), {
+      setHeader: vi.fn(),
+      end: vi.fn(() => request.emit('response', response)),
+      abort: vi.fn(() => response.emit('error', new Error('cancelled'))),
+    });
+    h.request.mockReturnValueOnce(request);
+    vi.useFakeTimers();
+    try {
+      const result = h.catalogIo!.fetchText!('https://catalog.example.test?token=private', 100);
+      if (scenario === 'aborted') {
+        response.emit('data', Buffer.from('partial'));
+        response.emit('aborted');
+      } else {
+        const chunk = Buffer.alloc(1024 * 1024, 'é');
+        for (let index = 0; index < 16; index++) response.emit('data', chunk);
+        if (scenario === 'overflow') response.emit('data', Buffer.from('!'));
+        else response.emit('end');
+      }
+      const pendingTimers = vi.getTimerCount();
+      const aborts = request.abort.mock.calls.length;
+      response.emit('data', Buffer.from('late'));
+      response.emit('end');
+      response.emit('aborted');
+      if (scenario === 'limit') {
+        expect(Buffer.byteLength(await result)).toBe(16 * 1024 * 1024);
+      } else {
+        const reason = scenario === 'overflow' ? 'catalog response too large' : 'catalog response aborted';
+        await expect(result).rejects.toThrow(new Error(reason));
+      }
+      expect(pendingTimers).toBe(0);
+      expect(aborts).toBe(scenario === 'limit' ? 0 : 1);
+      expect(request.abort).toHaveBeenCalledTimes(aborts);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('aborts a non-200 catalog body before dropping its timeout', async () => {
     if (!h.catalogIo) {
       const loading = ensureActiveCatalogLoaded();
@@ -2478,6 +2529,74 @@ describe('provider catalog realm reload', () => {
     h.request.mockReturnValueOnce(request);
     await expect(h.catalogIo!.fetchText!('https://catalog.example.test', 100)).rejects.toThrow('HTTP 404');
     expect(request.abort).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends If-None-Match and resolves 304 not-modified without aborting in fetchConditionalText', async () => {
+    if (!h.catalogIo) {
+      const loading = ensureActiveCatalogLoaded();
+      h.loads.at(-1)!.resolve(BUNDLED_CATALOG);
+      await loading;
+    }
+    const response = Object.assign(new EventEmitter(), {
+      statusCode: 304,
+      headers: { etag: '"v1-etag"' },
+    });
+    const request = Object.assign(new EventEmitter(), {
+      setHeader: vi.fn(),
+      abort: vi.fn(),
+      end: vi.fn(() => request.emit('response', response)),
+    });
+    h.request.mockReturnValueOnce(request);
+    await expect(
+      h.catalogIo!.fetchConditionalText!('https://catalog.example.test', 100, {
+        ifNoneMatch: '"v1-etag"',
+      }),
+    ).resolves.toEqual({ status: 'not-modified', etag: '"v1-etag"' });
+    expect(response.emit('data', Buffer.from('ignored'))).toBe(true);
+    response.emit('aborted');
+    response.emit('close');
+    expect(request.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+    expect(request.setHeader).toHaveBeenCalledWith('If-None-Match', '"v1-etag"');
+    expect(request.abort).not.toHaveBeenCalled();
+  });
+
+  it('forwards cached remoteEtag and returns changed=false on 304 notModified without broadcasting', async () => {
+    const first = refreshActiveCatalogFromSourceWithChange();
+    await Promise.resolve();
+    const updated = catalogNamed('catalog-etag-v1', '2099-05-01T00:00:00.000Z');
+    h.refreshLoads.at(-1)!.resolve({
+      catalog: updated,
+      source: 'remote',
+      capabilityEvidence: 'current',
+      unverifiedXdMediaKinds: [],
+      remoteEtag: {
+        url: 'https://model.cn.example/api/model-catalog/catalog',
+        etag: '"etag-1"',
+      },
+    } as never);
+    await expect(first).resolves.toMatchObject({ changed: true });
+
+    const second = refreshActiveCatalogFromSourceWithChange();
+    await Promise.resolve();
+    expect(h.refreshLoads.at(-1)?.source).toMatchObject({
+      conditionalEtag: {
+        url: 'https://model.cn.example/api/model-catalog/catalog',
+        etag: '"etag-1"',
+      },
+    });
+    h.refreshLoads.at(-1)!.resolve({
+      catalog: BUNDLED_CATALOG,
+      source: 'remote',
+      capabilityEvidence: 'current',
+      unverifiedXdMediaKinds: [],
+      notModified: true,
+      remoteEtag: {
+        url: 'https://model.cn.example/api/model-catalog/catalog',
+        etag: '"etag-1"',
+      },
+    } as never);
+    await expect(second).resolves.toMatchObject({ changed: false });
+    expect(activeMarker()).toBe('catalog-etag-v1');
   });
 
   it('finishes the startup catalog load when the Claude pool read hits an owner boundary', async () => {

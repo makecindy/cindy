@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 const artwork =
   'data:image/png;base64,' +
   (
-    await readFile(new URL('../../../../mobile/assets/bot-presets/cindy.png', import.meta.url))
+    await readFile(new URL('../../../src/renderer/assets/bot-presets/cindy.png', import.meta.url))
   ).toString('base64');
 export default {
   name: 'project-settings',
@@ -144,6 +144,17 @@ export default {
       await add.click();
       await page.getByRole('textbox', { name: await ui.t('projectSettings.name'), exact: true }).waitFor();
       await ui.capture('device-create');
+      await page.getByRole('radio', { name: await ui.t('projectSettings.source_repository'), exact: true }).click();
+      const storage = page.getByRole('button', {
+        name: `${await ui.t('settings.tabs.storage')} · ${await ui.t('settings.about.storage.projectsRootTitle')}`,
+        exact: true,
+      });
+      await storage.waitFor();
+      await ui.capture('device-import');
+      await storage.click();
+      await page.getByRole('dialog').waitFor({ state: 'hidden' });
+      if (await page.evaluate(() => window.projectSettingsRoute) !== '/settings?tab=storage')
+        throw new Error('Repository import did not open Storage settings');
       return;
     }
     if (ui.case === 'create-conflict') {
@@ -784,7 +795,7 @@ export default {
       name: 'cindy.png',
       mimeType: 'image/png',
       buffer: await readFile(
-        new URL('../../../../mobile/assets/bot-presets/cindy.png', import.meta.url),
+        new URL('../../../src/renderer/assets/bot-presets/cindy.png', import.meta.url),
       ),
     });
     await page.locator('img[src^="data:image/png"]').first().waitFor();

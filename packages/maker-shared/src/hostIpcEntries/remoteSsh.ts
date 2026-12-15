@@ -21,7 +21,7 @@ const RESULT: HostIpcSchema = { type: 'object', properties: {
   } },
 } };
 
-const CODEX_EFFORT_VALUES = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const CODEX_EFFORT_VALUES = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 const CODEX_EFFORT: HostIpcSchema = { type: 'string', enum: CODEX_EFFORT_VALUES };
 const CODEX_EFFORTS: HostIpcSchema = { type: 'array', items: CODEX_EFFORT };
 const CODEX_MODEL: HostIpcSchema = { type: 'object', properties: {
@@ -93,4 +93,46 @@ export const REMOTE_SSH_IPC: readonly HostIpcEntry[] = [
     sender: 'trusted-app-renderer', params: [PARAM],
     result: { type: 'object', properties: { ready: { type: 'boolean', literal: true } } },
     timeoutMs: 330_000, awaitsAcceptedWork: true },
+];
+
+export const SET_SSH_AUTO_CONNECT = 'maker:remote-ssh:set-auto-connect';
+export const UPDATE_SSH_PREFERENCES = 'maker:remote-ssh:update-preferences';
+
+const AUTO_CONNECT: HostIpcSchema = { type: 'boolean' };
+const SAVED_PREFERENCES: HostIpcSchema = {
+  type: 'object', properties: {
+    displayName: { type: 'string', optional: true },
+    autoConnect: AUTO_CONNECT,
+    agentProxy: { type: 'oneOf', optional: true, variants: [
+      { type: 'object', properties: {
+        enabled: { type: 'boolean' }, mode: { type: 'string', enum: ['env'] },
+        proxyUrl: { type: 'string' },
+      } },
+      { type: 'object', properties: {
+        enabled: { type: 'boolean' }, mode: { type: 'string', enum: ['tunnel'] },
+        localHost: { type: 'string' }, localPort: { type: 'number', integer: true },
+        remotePort: { type: 'number', integer: true },
+      } },
+    ] },
+  },
+};
+
+export const CLOSED_REMOTE_SSH_PREFERENCES_IPC: readonly HostIpcEntry[] = [
+  { channel: SET_SSH_AUTO_CONNECT, contractVersion: 1, audience: ['local'], access: 'write',
+    sender: 'trusted-app-renderer', awaitsAcceptedWork: true,
+    params: [{ type: 'object', properties: { ...PARAM.properties, autoConnect: AUTO_CONNECT } }],
+    result: { type: 'object', properties: { ok: { type: 'boolean', literal: true }, autoConnect: AUTO_CONNECT } } },
+  { channel: UPDATE_SSH_PREFERENCES, contractVersion: 1, audience: ['local'], access: 'write',
+    sender: 'trusted-app-renderer', awaitsAcceptedWork: true,
+    params: [{ type: 'object', properties: { ...PARAM.properties,
+      displayName: { type: 'string', optional: true },
+      agentProxy: { type: 'object', optional: true, nullable: true, properties: {
+        enabled: { type: 'boolean' }, mode: { type: 'string', enum: ['tunnel', 'env'], optional: true },
+        localHost: { type: 'string', optional: true },
+        localPort: { type: 'number', integer: true, optional: true },
+        remotePort: { type: 'number', integer: true, optional: true },
+        proxyUrl: { type: 'string', optional: true },
+      } },
+    } }],
+    result: SAVED_PREFERENCES },
 ];

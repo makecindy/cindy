@@ -29,14 +29,22 @@ export function worktreeResourceId(key: string): string {
   return createHash('sha256').update(key).digest('hex');
 }
 
-export async function withWorktreeResourceLock<T>(value: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+export async function withWorktreeResourceLock<T>(
+  value: string,
+  task: () => Promise<T>,
+  signal?: AbortSignal,
+  assertWriteAllowed?: () => void,
+): Promise<T> {
   const key = await physicalWorktreeKey(value);
   signal?.throwIfAborted();
+  assertWriteAllowed?.();
   const inherited = heldResources.getStore();
   if (inherited?.get(key)?.active) return task();
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
   const lockPath = path.join(os.tmpdir(), `cindy-worktree-${uid}-${worktreeResourceId(key)}.lock`);
-  return withCrossProcessLock(lockPath, { label: 'worktree-resource', waitMs: 10_000 }, async (lock) => {
+  return withCrossProcessLock(lockPath, {
+    label: 'worktree-resource', waitMs: 10_000, beforeAttempt: assertWriteAllowed,
+  }, async (lock) => {
     if (!lock.held) throw new Error('worktree resource is busy');
     const token = { active: true };
     try {

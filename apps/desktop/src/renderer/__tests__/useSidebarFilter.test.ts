@@ -67,8 +67,25 @@ import {
   type FilterProjects,
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
+import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 
 const OWNER_ID = 'owner-a';
+
+it.each(['hidden', 'unloaded', 'missing'] as const)('reorders projects without discarding a %s remote preference prematurely', (status) => {
+  const a = 'local:/a';
+  const b = 'device:cloud:/b';
+  const c = 'local:/c';
+  const catalogs: RemoteProjectCatalogs = status === 'unloaded' ? new Map() : new Map([['cloud', [
+    { path: '/b', lastUsedAt: '', hidden: true, exists: status === 'hidden' },
+  ]]]);
+  const visible = [a, c];
+  const saved = [a, b, c];
+  const baseline = keepUnavailableOrHiddenRemoteKeys(visible, saved, 'linux', catalogs);
+  const fullOrder = normalizeManualProjectOrder(saved, baseline);
+  const reordered = applyVisibleProjectReorder(fullOrder, visible, [c, a], { collapsedScope: visible });
+  expect(reordered).toEqual(status === 'missing' ? [c, a] : [c, b, a]);
+  if (status !== 'missing') expect(normalizeManualProjectOrder(reordered, [a, b, c])).toEqual([c, b, a]);
+});
 
 function ownerKey(baseKey: string): string {
   return sidebarOwnerStorageKey(baseKey, OWNER_ID);
@@ -786,11 +803,13 @@ describe('removeProjectsFromFilter', () => {
     expect(removeProjectsFromFilter(prev, new Set(['/a']), 'linux')).toEqual(['local:/b']);
   });
 
-  it('matches Windows local paths case-insensitively without folding remote, device, or POSIX keys', () => {
+  it('matches Windows local and device drive paths without folding SSH or POSIX keys', () => {
     const prev: FilterProjects = [
       'local:C:/Repo',
       'remote:host-a:C:/Repo',
       'device:device-a:C:/Repo',
+      'device:device-b:C:/Repo',
+      'device:device-a:/Users/Lee/Repo',
       'local:/Users/Lee/Repo',
     ];
 
@@ -801,11 +820,17 @@ describe('removeProjectsFromFilter', () => {
           'local:c:/repo',
           'remote:host-a:c:/repo',
           'device:device-a:c:/repo',
+          'device:device-a:/users/lee/repo',
           'local:/users/lee/repo',
         ]),
         'win32',
       ),
-    ).toEqual(['remote:host-a:C:/Repo', 'device:device-a:C:/Repo', 'local:/Users/Lee/Repo']);
+    ).toEqual([
+      'remote:host-a:C:/Repo',
+      'device:device-b:C:/Repo',
+      'device:device-a:/Users/Lee/Repo',
+      'local:/Users/Lee/Repo',
+    ]);
   });
 
   it('keeps a different-cased POSIX double-slash project in the filter', () => {
@@ -1099,7 +1124,7 @@ describe('Harness filter persistence', () => {
 describe('creator filter selection and owner persistence', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
-  it('starts at all, selects one or several, and returns to all when the last choice is removed', () => {
+  it('defaults to all, migrates legacy v2 none to all, and persists explicit hide-none and selections', () => {
     expect(loadCreators(OWNER_ID)).toBe('all');
     expect(nextCreatorsAfterToggle('all', 'a')).toEqual(['a']);
     expect(nextCreatorsAfterToggle(['a'], 'b')).toEqual(['a', 'b']);
@@ -1112,6 +1137,10 @@ describe('creator filter selection and owner persistence', () => {
     expect(loadCreators(OWNER_ID)).toBe('none');
     expect(nextCreatorsAfterToggle('none', 'a')).toEqual(['a']);
     persistCreators('all', OWNER_ID);
+    expect(loadCreators(OWNER_ID)).toBe('all');
+    localStorage.setItem(ownerKey(CREATORS_KEY), JSON.stringify({ version: 2, value: 'none' }));
+    expect(loadCreators(OWNER_ID)).toBe('all');
+    localStorage.setItem(ownerKey(CREATORS_KEY), JSON.stringify('none'));
     expect(loadCreators(OWNER_ID)).toBe('all');
   });
   it('recovers from an invalid saved choice', () => {

@@ -209,11 +209,30 @@ describe('main native connection quarantine', () => {
     runtime.closeDb({ skipOptimize: true, recoverRuntimeCorruptionForUserId: owner });
   });
 
+  it.each(['SQLITE_BUSY', 'SQLITE_IOERR'])('keeps the migration failure reply and skips maintenance on close (%s)', async code => {
+    const owner = 'synthetic-owner';
+    const failure = Object.assign(new Error('migration failed'), { code });
+    const statements: string[] = [];
+    vi.mocked(runSchemaStartupPolicy).mockImplementationOnce(async () => {
+      const spy = vi.spyOn(runtime.getRawDb(), 'pragma');
+      spy.mockImplementation(statement => { statements.push(statement); });
+      throw failure;
+    });
+    expect(await runtime.ensureReady(owner)).toEqual({
+      ready: false, error: { code: 'MIGRATE_FAILED', message: 'migration failed' },
+    });
+    expect(statements).toEqual([]);
+    expect(await runtime.ensureReady(owner)).toEqual({ ready: true });
+  });
+
   it.each([false, true])('guards actual migration replay after backup (corrupt=%s)', async corrupt => {
     const actual = await vi.importActual<typeof import('../migrate')>('../migrate');
     const drizzleDir = path.join(fixture.root, 'drizzle');
     fs.mkdirSync(drizzleDir);
-    fs.writeFileSync(path.join(drizzleDir, '0111_fixture.sql'), 'CREATE TABLE synthetic_guard(id INTEGER);');
+    fs.writeFileSync(
+      path.join(drizzleDir, '0111_fixture.sql'),
+      'CREATE TABLE synthetic_guard(id INTEGER); INSERT INTO synthetic_guard VALUES (1);',
+    );
     configureMigrationRuntime({ drizzleDir, isPackaged: true });
     const file = path.join(fixture.root, 'migration.db');
     const db = new Database(file);

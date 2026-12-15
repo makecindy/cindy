@@ -1,4 +1,81 @@
 export const MCP_APPS_INVOKE = 'maker:mcp-apps:v1';
+export const MCP_APP_VIEW_PACKAGE_CAPABILITY = 'view-package-v1';
+export const MCP_APP_VIEW_PACKAGE_BLOCK_BYTES = 64 * 1024;
+export const MCP_APP_VIEW_PACKAGE_MAX_BYTES = 4 * 1024 * 1024;
+
+export interface McpAppViewPackage {
+  format: 'tar+gzip';
+  ticket: string;
+  entry: string;
+  size: number;
+  sha256: string;
+  installSha256: string;
+}
+
+export function isMcpAppPackageInvoke(channel: string | undefined, args?: readonly unknown[]): boolean {
+  const operation = args?.[1];
+  return channel === MCP_APPS_INVOKE && !!operation && typeof operation === 'object' &&
+    'op' in operation && (operation.op === 'package-read' || operation.op === 'package-ready');
+}
+
+export const MCP_APP_FILE_BLOCK_BYTES = 192 * 1024;
+export const MCP_APP_FILE_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+
+export function isMcpAppFileInvoke(channel: string | undefined, args?: readonly unknown[]): boolean {
+  const operation = args?.[1];
+  return channel === MCP_APPS_INVOKE && !!operation && typeof operation === 'object' &&
+    'op' in operation && operation.op === 'file-read';
+}
+
+export interface McpAppFileBlock {
+  offset: number;
+  size: number;
+  mimeType: string;
+  data: string;
+}
+
+export function mcpAppFileUrlPrefix(viewId: string): string {
+  return `cindy-mcp-app://${viewId}-view/__cindy/files/`;
+}
+
+const fileToken = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export function mcpAppFileToken(viewId: string, url: unknown): string | undefined {
+  const prefix = mcpAppFileUrlPrefix(viewId);
+  if (typeof url !== 'string' || !url.startsWith(prefix)) return;
+  const token = url.slice(prefix.length);
+  return fileToken.test(token) ? token : undefined;
+}
+
+export function rewriteMcpAppFileUrls<T>(value: T, rewrite: (url: string, token: string) => string | undefined, viewId: string): T {
+  let budget = 50_000;
+  const visit = (input: unknown, depth: number): unknown => {
+    if (--budget < 0 || depth > 32 || !input || typeof input !== 'object') return input;
+    if (Array.isArray(input)) return input.map(item => visit(item, depth + 1));
+    const object = input as Record<string, unknown>;
+    const meta = object.type === 'resource_link' && object._meta && typeof object._meta === 'object'
+      ? object._meta as Record<string, unknown> : undefined;
+    const file = meta?.['cindy/file'] && typeof meta['cindy/file'] === 'object'
+      ? meta['cindy/file'] as Record<string, unknown> : undefined;
+    const token = mcpAppFileToken(viewId, file?.url);
+    if (meta && file && token) {
+      const url = rewrite(file.url as string, token);
+      const { 'cindy/file': _file, ...rest } = meta;
+      return { ...object, _meta: url ? { ...rest, 'cindy/file': { ...file, url } } : rest };
+    }
+    return Object.fromEntries(Object.entries(object).map(([key, item]) => [key, visit(item, depth + 1)]));
+  };
+  return visit(value, 0) as T;
+}
+
+export function collectMcpAppFileTokens(value: unknown, viewId: string): Set<string> {
+  const tokens = new Set<string>();
+  rewriteMcpAppFileUrls(value, (url, token) => {
+    tokens.add(token);
+    return url;
+  }, viewId);
+  return tokens;
+}
+
 export const MCP_APP_CINDY_LINKS = 'cindy/open-link';
 export const MCP_APP_COMPOSER_ATTACHMENT_EVENT = 'maker:mcp-apps:composer-attachment';
 export type McpAppComposerAttachment = {
@@ -140,6 +217,8 @@ export { McpAppSdkCache, mcpAppSdkCacheText } from './mcpAppSdkCache.js';
 
 export interface McpAppDocument {
   readyWhen?: 'document-load';
+  viewPackage?: McpAppViewPackage;
+  files?: 1;
   sdkRef?: string;
   sdk?: { source: string; addons?: {
     'cindy/view-state'?: { source: string; reactSource: string };
@@ -327,3 +406,5 @@ export function mcpAppFrameUrlAllowed(value: string, domains: readonly string[] 
     return false;
   }
 }
+
+export { decodeAssetPath, pluginAssetType } from './mcpAppPackageAssets.js';

@@ -864,9 +864,9 @@ describe('factory defaults survive send-time calibration', () => {
   });
 
   it.each([null, 'openai'])('keeps startup visibility switches during calibration (source %s)', preferredProviderId => {
-    const openai = provider('openai', true, { codex: [model('gpt-6.2-sol'), model('gpt-6-astra')] }, 'subscription');
+    const openai = provider('openai', true, { codex: [model('gpt-6.3-astra'), model('gpt-6-astra')] }, 'subscription');
     const isModelEnabled = (agent: AgentKind, providerId: string, candidate: { id: string }) =>
-      !(agent === 'codex' && providerId === 'openai' && candidate.id === 'gpt-6.2-sol');
+      !(agent === 'codex' && providerId === 'openai' && candidate.id === 'gpt-6.3-astra');
     const startup = resolveNewMakerDefaultTuple({ providers: [openai], providersLoading: false,
       availableAgents: new Set(['codex']), availableAgentsLoaded: true, isModelEnabled });
     expect(startup).toMatchObject({ model: 'gpt-6-astra', providerId: 'openai' });
@@ -875,9 +875,9 @@ describe('factory defaults survive send-time calibration', () => {
     expect(calibrateDraftModel({ ...input, isModelEnabled }))
       .toEqual({ model: 'gpt-6-astra', providerId: 'openai' });
     expect(calibrateDraftModel({ ...input, isModelEnabled: () => true }))
-      .toEqual({ model: 'gpt-6.2-sol', providerId: 'openai' });
-    expect(calibrateDraftModel({ ...input, model: 'gpt-6.2-sol', chosenByUser: true, isModelEnabled }))
-      .toEqual({ model: 'gpt-6.2-sol', providerId: null });
+      .toEqual({ model: 'gpt-6.3-astra', providerId: 'openai' });
+    expect(calibrateDraftModel({ ...input, model: 'gpt-6.3-astra', chosenByUser: true, isModelEnabled }))
+      .toEqual({ model: 'gpt-6.3-astra', providerId: null });
     expect(calibrateDraftModel({ ...input, isModelEnabled: () => false }))
       .toEqual({ model: 'gpt-6-astra', providerId: 'openai' });
   });
@@ -1389,5 +1389,80 @@ describe('resolveDraftFastProviderId', () => {
     expect(
       resolveDraftFastProviderId('healthy', 'claude-opus-5-5', [healthySource], 'claude-code', null),
     ).toBeNull();
+  });
+});
+
+describe('xAI Grok fallback-only default policy', () => {
+  const xaiSub = {
+    ...provider(
+      'xai',
+      true,
+      {
+        'claude-code': [
+          model('grok-4.6', { sortOrder: 2 }),
+          model('grok-4.7', { sortOrder: 1 }),
+        ],
+        codex: [
+          model('grok-4.6', { sortOrder: 2 }),
+          model('grok-4.7', { sortOrder: 1 }),
+        ],
+        pi: [
+          model('grok-4.6', { sortOrder: 2 }),
+          model('grok-4.7', { sortOrder: 1 }),
+        ],
+      },
+      'subscription',
+    ),
+    auth: { method: 'oauth', native: 'xai' },
+  } as unknown as ProviderView;
+  const gateway = provider(
+    'xd',
+    true,
+    {
+      'claude-code': [model('claude-sonnet-4-6', { sortOrder: 1 })],
+      codex: [model('gpt-5.4', { sortOrder: 1 })],
+      pi: [model('auto', { sortOrder: 1 })],
+    },
+    'managed',
+  );
+  const customApi = provider(
+    'custom-api',
+    true,
+    {
+      'claude-code': [model('custom-claude', { sortOrder: 1 })],
+    },
+    'api',
+  );
+
+  it('never picks xAI Grok automatically when Cindy Gateway or another provider is connected', () => {
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const picked = pickConnectedModelForAgent([xaiSub, gateway], agent, 'nonexistent-model');
+      expect(picked?.providerId).toBe('xd');
+      expect(picked?.model).not.toContain('grok');
+    }
+
+    const withApi = pickConnectedModelForAgent([xaiSub, customApi], 'claude-code', 'nonexistent-model');
+    expect(withApi).toEqual({ providerId: 'custom-api', model: 'custom-claude' });
+  });
+
+  it('falls back to xAI using catalog sortOrder only when no other provider has selectable models', () => {
+    const sole = pickConnectedModelForAgent([xaiSub], 'claude-code', 'grok-4.6');
+    expect(sole).toEqual({ providerId: 'xai', model: 'grok-4.7' });
+  });
+
+  it.each([null, 'xai'])('replaces an old automatic Grok selection with provider %s', (providerId) => {
+    const providers = [xaiSub, customApi];
+    const draft = { model: 'grok-4.6', providerId, chosenByUser: false };
+    expect(resolveNewTaskDefaultRoute({ providers, agent: 'claude-code', draft }))
+      .toEqual({ providerId: 'custom-api', model: 'custom-claude' });
+  });
+
+  it('keeps Grok when the user chose it or the route requires xAI', () => {
+    const providers = [xaiSub, customApi];
+    const draft = { model: 'grok-4.6', providerId: 'xai', chosenByUser: true };
+    expect(resolveNewTaskDefaultRoute({ providers, agent: 'claude-code', draft }))
+      .toEqual({ providerId: 'xai', model: 'grok-4.6' });
+    expect(resolveNewTaskDefaultRoute({ providers, agent: 'claude-code', requiredProviderId: 'xai' }))
+      .toEqual({ providerId: 'xai', model: 'grok-4.7' });
   });
 });

@@ -249,6 +249,7 @@ test('client window and authorized management both read Host credentials with no
     admit: {
       'trusted-app-renderer': event => assert.equal(event, fromWindow),
       'trusted-main-shell-renderer': () => assert.fail('unexpected main shell IPC'),
+      'trusted-main-window-main-frame': () => assert.fail('unexpected main window IPC'),
     },
   });
   registerBuiltinApiKeyCall(ipcMain, channel, () => { localReads++; return false; }, f.proxy);

@@ -1,13 +1,19 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 import { EventEmitter, once } from 'node:events';
 import type { IncomingMessage } from 'node:http';
 import { VoiceCallContext } from '@cindy/maker-core';
+import { SpeakerGate, type AudioGate, type AudioGateEmit } from '@cindy/voice-input-core';
 import {
   RealtimeVoiceSession,
   clearOpeningGreetingAudioCache,
+  configureOpeningGreetingAudioCacheDir,
   isPromptEchoTranscript,
   readRealtimeHandshakeRefusal,
+  type ReconnectAudioBuffer,
   type RealtimeDisconnectInfo,
   type RealtimeHandshakeRefusal,
 } from '../realtimeSession.js';
@@ -25,6 +31,7 @@ vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
 }));
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
+  configureOpeningGreetingAudioCacheDir(null);
   clearOpeningGreetingAudioCache();
   await Promise.all(cleanups.splice(0).map((f) => f()));
 });
@@ -51,6 +58,7 @@ async function fixture(
       received.push(e);
       if (e.type === 'session.update')
         socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+      if (e.setup) socket.send(JSON.stringify({ setupComplete: {} }));
     });
   });
   const handoff = vi.fn(async () => true);
@@ -110,6 +118,410 @@ async function fixture(
     },
   };
 }
+
+async function reconnectAudioFixture(protocol: RealtimeProtocol, gate?: AudioGate) {
+  const disconnected = Promise.withResolvers<ReconnectAudioBuffer | null>();
+  const connection = await fixture(protocol, undefined, {
+    createAudioGate: () => gate,
+    onDisconnect: () => {
+      disconnected.resolve(connection.session.takePendingUserAudio());
+      return true;
+    },
+  });
+  return { ...connection, disconnected: disconnected.promise };
+}
+
+function reconnectTone(sample: number): ArrayBuffer {
+  return new Int16Array(6_400).fill(sample).buffer;
+}
+
+it.each([
+  { protocol: 'openai-realtime', stage: 'active' },
+  { protocol: 'openai-realtime', stage: 'awaiting' },
+  { protocol: 'openai-realtime', stage: 'late response' },
+  { protocol: 'openai-realtime', stage: 'late response with recognized input' },
+  { protocol: 'openai-realtime', stage: 'silence' },
+  { protocol: 'gemini-live', stage: 'active' },
+] as const)('retains only new speech around an earlier $protocol response ($stage)', async ({ protocol, stage }) => {
+  const call = await reconnectAudioFixture(protocol);
+  expect(call.session.sendTextTurn('First request')).toBeTruthy();
+  const startResponse = () => call.send(protocol === 'gemini-live'
+    ? { serverContent: { outputTranscription: { text: 'First reply' } } }
+    : { type: 'response.created', response: { id: 'first-response' } });
+  if (stage === 'active' || stage === 'silence') {
+    startResponse();
+    await call.drainEvents();
+  }
+  const isRecognized = stage === 'late response with recognized input';
+  call.session.audio(stage === 'silence' ? new ArrayBuffer(12_800) : reconnectTone(1_500));
+  if (isRecognized) {
+    call.send({ type: 'input_audio_buffer.speech_started', item_id: 'new-input' });
+    await call.drainEvents();
+  }
+  if (stage === 'late response' || isRecognized) startResponse();
+  await call.drainEvents();
+  call.closePeer(1001);
+  const pending = await call.disconnected;
+  if (stage === 'silence') {
+    expect(pending).toBeNull();
+  } else {
+    expect(pending).toMatchObject({ bytes: 12_800, hasSpeech: true, overflowed: false });
+    expect(pending?.inputId).toBe(isRecognized ? 'new-input' : undefined);
+    expect(pending?.chunks.map(({ pcm }) => new Int16Array(pcm)[0])).toEqual([1_500]);
+  }
+});
+
+it.each(['waiting', 'response', 'new input', 'mute'] as const)(
+  'keeps response scheduling separate from pending audio recovery (%s)',
+  async (stage) => {
+    const call = await reconnectAudioFixture('openai-realtime');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      call.session.audio(reconnectTone(900));
+      call.send({ type: 'input_audio_buffer.speech_started', item_id: 'first-input' });
+      await call.drainEvents();
+      call.session.audio(reconnectTone(1_200));
+      call.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'first-input' });
+      call.send({ type: 'input_audio_buffer.committed', item_id: 'first-input' });
+      await call.drainEvents();
+
+      if (stage === 'waiting') {
+        expect(call.session.deliverResult('grace-test', 'A background task finished')).toBe(true);
+        await call.drainEvents();
+        expect(call.received.some(({ type }) => type === 'response.create')).toBe(false);
+      }
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      if (stage === 'waiting') {
+        await call.drainEvents();
+        expect(call.received.some(({ type }) => type === 'response.create')).toBe(true);
+      } else if (stage === 'response') {
+        call.send({ type: 'response.created', response: { id: 'first-response' } });
+      } else if (stage === 'new input') {
+        call.session.audio(reconnectTone(1_500));
+        call.send({ type: 'input_audio_buffer.speech_started', item_id: 'second-input' });
+      } else {
+        call.session.setMuted(true);
+      }
+      await call.drainEvents();
+      call.closePeer(1001);
+      const pending = await call.disconnected;
+      if (stage === 'waiting' || stage === 'new input') {
+        const isFirst = stage === 'waiting';
+        expect(pending).toMatchObject({ inputId: isFirst ? 'first-input' : 'second-input', overflowed: false });
+        expect(pending?.chunks.map(({ pcm }) => new Int16Array(pcm)[0])).toEqual(isFirst ? [900, 1_200] : [1_500]);
+      } else {
+        expect(pending).toBe(null);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(['before transcription', 'after transcription', 'after response', 'over capacity'] as const)(
+  'retains a bounded Gemini audio candidate across disconnect (%s)',
+  async (stage) => {
+    const call = await reconnectAudioFixture('gemini-live');
+    for (const sample of [900, 1_200, 1_500, 1_800]) call.session.audio(reconnectTone(sample));
+    call.session.audio(new ArrayBuffer(36_000));
+    if (stage === 'over capacity') {
+      for (let chunk = 0; chunk < 30; chunk += 1) call.session.audio(reconnectTone(2_100));
+    }
+    if (stage === 'after transcription' || stage === 'after response') {
+      call.send({ serverContent: { inputTranscription: { text: 'Keep the start' } } });
+    }
+    if (stage === 'after response') {
+      call.send({ serverContent: { outputTranscription: { text: 'Got it' } } });
+    }
+    await call.drainEvents();
+    call.closePeer(1001);
+    const pending = await call.disconnected;
+    if (stage === 'after response') {
+      expect(pending).toBeNull();
+    } else if (stage === 'over capacity') {
+      expect(pending).toMatchObject({ hasSpeech: true, overflowed: true, bytes: 0, chunks: [] });
+    } else {
+      expect(pending).toMatchObject({ bytes: 87_200, overflowed: false });
+      expect(pending?.inputId).toBe(stage === 'after transcription' ? 'gusr_1' : undefined);
+      expect(pending?.chunks.map(({ pcm }) => new Int16Array(pcm)[0])).toEqual([900, 1_200, 1_500, 1_800, 0]);
+      const reconnect = await reconnectAudioFixture('gemini-live');
+      expect(reconnect.session.replayAudio(pending!)).toBe(87_200);
+      await reconnect.drainEvents();
+      const replayed = reconnect.received.flatMap(({ realtimeInput }) => {
+        const data = realtimeInput?.audio?.data;
+        return typeof data === 'string' ? [Buffer.from(data, 'base64').readInt16LE()] : [];
+      });
+      expect(replayed).toEqual([900, 1_200, 1_500, 1_800, 0]);
+    }
+  },
+);
+
+it.each(['none', 'question', 'text', 'mute'] as const)(
+  'recovers speech still awaiting local verification (boundary: %s)',
+  async (boundary) => {
+    const engineReady = Promise.withResolvers<void>();
+    const gate = new SpeakerGate({
+      engine: {
+        resetVad: () => engineReady.promise,
+        detectSpeech: async () => [],
+        embed: async () => null,
+      },
+      enrolledEmbedding: Float32Array.of(1),
+    });
+    try {
+      const call = await reconnectAudioFixture('openai-realtime', gate);
+      call.session.audio(reconnectTone(900));
+      if (boundary === 'question') {
+        call.session.setQuestion(true);
+        call.session.audio(reconnectTone(1000));
+        call.session.setQuestion(false);
+      } else if (boundary === 'text') {
+        call.session.sendTextTurn('Use this input instead');
+      } else if (boundary === 'mute') {
+        call.session.setMuted(true);
+        call.session.setMuted(false);
+      }
+      call.session.audio(reconnectTone(1200));
+      await call.drainEvents();
+      const appendEvents = call.received.filter(({ type }) => type === 'input_audio_buffer.append');
+      expect(appendEvents).toHaveLength(0);
+      call.closePeer(1001);
+      const pending = await call.disconnected;
+      expect(pending).toMatchObject({ requiresSpeakerGate: true });
+      expect(pending?.chunks.map(({ pcm }) => new Int16Array(pcm)[0])).toEqual(
+        boundary === 'none' ? [900, 1200] : [1200],
+      );
+      if (boundary === 'none') {
+        const withoutGate = await fixture('openai-realtime');
+        expect(withoutGate.session.replayAudio(pending!)).toBe(0);
+        await withoutGate.drainEvents();
+        expect(withoutGate.received.filter(({ type }) => type === 'input_audio_buffer.append')).toHaveLength(0);
+      }
+    } finally {
+      engineReady.resolve();
+    }
+  },
+);
+
+it.each([false, true])(
+  'retains a delayed speaker-gate release across two disconnects (after quiet: %s)',
+  async (afterQuiet) => {
+    const makeGate = () => {
+      const held: ArrayBuffer[] = [];
+      let emit: AudioGateEmit = () => {};
+      return {
+        begin: (callback: AudioGateEmit) => { emit = callback; },
+        push: (pcm: ArrayBuffer) => { held.push(pcm); },
+        finish: async () => {},
+        abort: () => { held.length = 0; },
+        pendingAudioChunks: () => held.map((pcm) => ({ pcm })),
+        release: (filterFirst = false, count = held.length) => {
+          held.splice(0, count).forEach((pcm, index) => {
+            emit(filterFirst && index === 0 ? new ArrayBuffer(pcm.byteLength) : pcm);
+          });
+        },
+      };
+    };
+    const firstGate = makeGate();
+    const reconnectGate = makeGate();
+    const first = await reconnectAudioFixture('openai-realtime', firstGate);
+    const reconnect = await reconnectAudioFixture('openai-realtime', reconnectGate);
+    if (afterQuiet) {
+      first.session.audio(reconnectTone(600));
+      for (let second = 0; second < 13; second += 1) first.session.audio(new ArrayBuffer(32_000));
+      firstGate.release();
+    }
+    for (const sample of [900, 1_200, 1_500, 1_800]) first.session.audio(reconnectTone(sample));
+    firstGate.release(true);
+    first.send({ type: 'input_audio_buffer.speech_started', item_id: 'before-drop' });
+    await first.drainEvents();
+    first.closePeer(1001);
+    const pending = await first.disconnected;
+    expect(pending).toMatchObject({ bytes: 51_200, inputId: 'before-drop', overflowed: false });
+    expect(pending?.chunks.map(({ pcm }) => new Int16Array(pcm)[0])).toEqual([0, 1_200, 1_500, 1_800]);
+
+    expect(reconnect.session.replayAudio(pending!)).toBe(51_200);
+    reconnect.session.audio(reconnectTone(2_100));
+    reconnectGate.release(false, 2);
+    reconnect.send({ type: 'input_audio_buffer.speech_started', item_id: 'replayed', audio_start_ms: 0 });
+    await reconnect.drainEvents();
+    reconnect.closePeer(1001);
+    const retained = await reconnect.disconnected;
+    expect(retained).toMatchObject({ bytes: 64_000, inputId: 'before-drop', overflowed: false });
+    expect(retained?.chunks.map(({ pcm }) => new Int16Array(pcm)[0])).toEqual([0, 1_200, 1_500, 1_800, 2_100]);
+  },
+);
+
+async function muteKeepaliveFixture({
+  protocol = 'openai-realtime',
+  modelId = 'gpt-realtime-2.1',
+  gateway = true,
+  gatewayNative = false,
+}: { protocol?: RealtimeProtocol; modelId?: string; gateway?: boolean; gatewayNative?: boolean } = {}) {
+  const receive = (event: object) => socket.emit('message', Buffer.from(JSON.stringify(event)));
+  const socket = Object.assign(new EventEmitter(), {
+    readyState: WebSocket.OPEN,
+    bufferedAmount: 0,
+    terminate: vi.fn(),
+    close: vi.fn(() => { socket.emit('close', 1000, Buffer.alloc(0)); }),
+    send: vi.fn<(frame: string) => void>(),
+    ping: vi.fn(() => {
+      socket.bufferedAmount = 6;
+      void Promise.resolve().then(() => {
+        socket.bufferedAmount = 0;
+        socket.emit('pong');
+      });
+    }),
+  });
+  const emit = vi.fn();
+  const session = new RealtimeVoiceSession({
+    selection: { mode: 'realtime', protocol, providerId: gateway ? 'xd' : 'test', modelId, voice: 'voice' },
+    connection: () => ({
+      protocol,
+      ...(gatewayNative ? { gatewayNative: true as const } : {}),
+      url: gatewayNative ? 'wss://gateway.example/dashscope/api-ws/v1/realtime' : 'wss://gateway.example/v1/realtime',
+      headers: {},
+      diagnostics: {
+        provider: gateway ? 'xd' : 'openai',
+        credentialSource: gateway ? 'gateway' : 'byok',
+        requestedModel: modelId,
+      },
+    }),
+    connect: async () => socket as unknown as WebSocket,
+    assertCurrent: () => {},
+    reference: 'Cindy',
+    emit,
+    beginTurn: vi.fn(),
+    turn: vi.fn(() => true),
+    handoff: vi.fn(async () => true),
+    interrupted: vi.fn(),
+  });
+  cleanups.push(async () => session.stop());
+  const starting = session.start();
+  await Promise.resolve();
+  await Promise.resolve();
+  receive(protocol === 'gemini-live' ? { setupComplete: {} } : { type: 'session.updated', session: {} });
+  await starting;
+  socket.send.mockClear();
+  return { session, socket, receive, emit };
+}
+
+describe('muted gateway realtime keepalive', () => {
+  const routes = [
+    { protocol: 'openai-realtime' as const, modelId: 'gpt-realtime-2.1', gatewayNative: false, update: { type: 'realtime' } },
+    { protocol: 'qwen-audio-realtime' as const, modelId: 'qwen-audio-3.1-realtime-flash', gatewayNative: true, update: {} },
+    { protocol: 'qwen-audio-realtime' as const, modelId: 'qwen-audio-3.1-realtime-plus', gatewayNative: true, update: {} },
+  ];
+  it.each(routes)('sends only the partial update for $modelId while muted and idle, and stops on unmute or end', async ({ update, ...route }) => {
+    vi.useFakeTimers();
+    try {
+      const { session, socket, receive, emit } = await muteKeepaliveFixture(route);
+      session.setMuted(true);
+      session.audio(Uint8Array.of(1, 2, 3, 4).buffer);
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(socket.send).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(socket.send).toHaveBeenCalledOnce();
+      expect(JSON.parse(socket.send.mock.calls[0][0])).toEqual({
+        type: 'session.update', event_id: expect.stringMatching(/^mute_keepalive_/),
+        session: update,
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      receive({ type: 'session.updated', session: update });
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(socket.send).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(24_999);
+      receive({ type: 'rate_limits.updated' });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(socket.send).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(socket.send).toHaveBeenCalledTimes(3);
+      expect(emit).not.toHaveBeenCalled();
+      session.setMuted(false);
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(socket.send).toHaveBeenCalledTimes(3);
+      session.setMuted(true);
+      session.stop();
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(socket.send).toHaveBeenCalledTimes(3);
+      expect(socket.ping).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(routes)('caps keepalive for $modelId at five minutes and restarts the window on a new mute', async (route) => {
+    vi.useFakeTimers();
+    try {
+      const { session, socket, receive } = await muteKeepaliveFixture(route);
+      session.setMuted(true);
+      for (let i = 1; i <= 11; i++) {
+        await vi.advanceTimersByTimeAsync(25_000);
+        expect(socket.send).toHaveBeenCalledTimes(i);
+        receive({ type: 'session.updated', session: route.update });
+      }
+      session.setMuted(true);
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(socket.send).toHaveBeenCalledTimes(11);
+      await vi.advanceTimersByTimeAsync(75_000);
+      expect(socket.send).toHaveBeenCalledTimes(11);
+      expect(socket.ping).toHaveBeenCalledTimes(15);
+      expect(socket.terminate).not.toHaveBeenCalled();
+
+      session.setMuted(false);
+      session.setMuted(true);
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(socket.send).toHaveBeenCalledTimes(12);
+      await vi.advanceTimersByTimeAsync(250_000);
+      expect(socket.send).toHaveBeenCalledTimes(22);
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(socket.send).toHaveBeenCalledTimes(22);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { modelId: 'cindy/realtime' },
+    { modelId: 'qwen-audio-3.1-realtime-flash' },
+    { protocol: 'qwen-audio-realtime' as const, gateway: false },
+    { protocol: 'qwen-audio-realtime' as const, gateway: true },
+    { protocol: 'glm-realtime' as const, gateway: false },
+    { protocol: 'gemini-live' as const, gateway: false },
+    { gateway: false },
+  ])('keeps existing WebSocket ping only for excluded route %j', async (options) => {
+    vi.useFakeTimers();
+    try {
+      const { session, socket } = await muteKeepaliveFixture(options);
+      session.setMuted(true);
+      await vi.advanceTimersByTimeAsync(75_000);
+      expect(socket.ping).toHaveBeenCalledTimes(3);
+      expect(socket.send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(routes)('disables a rejected keepalive for $modelId without swallowing unrelated errors', async (route) => {
+    vi.useFakeTimers();
+    try {
+      const { session, socket, receive, emit } = await muteKeepaliveFixture(route);
+      session.setMuted(true);
+      await vi.advanceTimersByTimeAsync(25_000);
+      const { event_id } = JSON.parse(socket.send.mock.calls[0][0]);
+      receive({ type: 'error', error: { type: 'invalid_request_error', event_id } });
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(socket.send).toHaveBeenCalledOnce();
+      expect(emit).not.toHaveBeenCalled();
+      receive({ type: 'error', error: { type: 'invalid_request_error', event_id: 'other_request' } });
+      expect(emit).toHaveBeenCalledWith(route.gatewayNative
+        ? { type: 'realtime-request-rejected' } : { type: 'error', text: '' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('normal realtime hangup', () => {
   async function fakeSession(readyState: number = WebSocket.OPEN) {
@@ -3642,5 +4054,179 @@ describe('DashScope native realtime session', () => {
       expect(sent.some((m) => JSON.stringify(m.clientContent ?? {}).includes('narration after drop'))).toBe(true),
     );
     session.stop();
+  });
+
+  it('logs bounded recent server event types without payload and classifies controlled close reasons on disconnect', async () => {
+    const warn = vi.fn();
+    const info = vi.fn();
+    const disconnects: RealtimeDisconnectInfo[] = [];
+    const f = await fixture(
+      'qwen-audio-realtime',
+      { providerId: 'xd', modelId: 'qwen-audio-3.1-realtime-flash', voice: 'Cherry' },
+      {
+        log: { info, warn },
+        onDisconnect: (disconnectInfo) => {
+          disconnects.push(disconnectInfo);
+          return true;
+        },
+      },
+      true,
+    );
+
+    const secretTranscript = 'PRIVATE_USER_TRANSCRIPT_MUST_NOT_APPEAR';
+    f.send({ type: 'input_audio_buffer.speech_started', item_id: 'u1' });
+    f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'u1' });
+    f.send({ type: 'input_audio_buffer.committed', item_id: 'u1' });
+    f.send({ type: 'response.created', response: { id: 'resp_diag' } });
+    f.send({
+      type: 'response.output_item.added',
+      response_id: 'resp_diag',
+      item: { type: 'message', id: 'item_diag' },
+    });
+    for (let i = 0; i < 6; i += 1) {
+      f.send({
+        type: 'response.audio.delta',
+        response_id: 'resp_diag',
+        item_id: 'item_diag',
+        delta: Buffer.alloc(480, i).toString('base64'),
+      });
+      f.send({
+        type: 'response.audio_transcript.delta',
+        response_id: 'resp_diag',
+        item_id: 'item_diag',
+        delta: secretTranscript,
+      });
+    }
+    f.send({ type: 'response.done', response: { id: 'resp_diag', status: 'completed' } });
+    for (let i = 0; i < 12; i += 1) {
+      f.send({ type: `custom.notice.${i}` });
+    }
+    await f.drainEvents();
+    f.closePeer(1001, 'Going away');
+    await vi.waitFor(() => expect(disconnects).toHaveLength(1));
+
+    const logged = disconnects[0]!;
+    expect(logged.closeCode).toBe(1001);
+    expect(logged.closeReasonToken).toBe('going_away');
+    expect(logged.recentServerEvents).toBeDefined();
+    expect(logged.recentServerEvents!.length).toBeLessThanOrEqual(16);
+    expect(logged.recentServerEvents).toContain('response.audio.deltax6');
+    expect(logged.recentServerEvents).toContain('response.audio_transcript.deltax6');
+    expect(logged.recentServerEvents!.at(-1)).toBe('custom.notice.11');
+    expect(warn).toHaveBeenCalledWith(
+      'realtime session disconnected',
+      expect.objectContaining({
+        closeCode: 1001,
+        closeReasonToken: 'going_away',
+        recentServerEvents: logged.recentServerEvents,
+      }),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(secretTranscript);
+  });
+
+  it('replays persisted disk opening greeting across memory clears and invalidates when guide revision changes', async () => {
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-session-greet-'));
+    cleanups.push(async () => fs.rmSync(cacheDir, { recursive: true, force: true }));
+    configureOpeningGreetingAudioCacheDir(() => cacheDir);
+
+    let guideRevision = 'rev-1';
+    const makeGuide = () => ({
+      voices: [{ id: 'Cherry', name: 'Cherry' }],
+      defaultVoiceId: 'Cherry',
+      speed: { min: 0.5, max: 2, default: 1.1 },
+      tools: { supported: true },
+      inputTranscription: { supported: false },
+      revision: guideRevision,
+    });
+
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const port = (server.address() as { port: number }).port;
+    cleanups.push(async () => {
+      for (const s of server.clients) s.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    const open = async () => {
+      let peer!: WebSocket;
+      const received: any[] = [];
+      const events: any[] = [];
+      server.once('connection', (socket) => {
+        peer = socket;
+        socket.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString());
+          received.push(msg);
+          if (msg.type === 'session.update') {
+            socket.send(
+              JSON.stringify({
+                type: 'session.updated',
+                session: { ...msg.session, model: 'qwen-audio-3.1-realtime-flash' },
+              }),
+            );
+          }
+        });
+      });
+      const session = new RealtimeVoiceSession({
+        selection: {
+          mode: 'realtime',
+          protocol: 'openai-realtime',
+          providerId: 'xd',
+          modelId: 'qwen-audio-3.1-realtime-flash',
+          voice: 'Cherry',
+          speed: 1.1,
+        },
+        connection: () => ({
+          url: `ws://127.0.0.1:${port}/dashscope/api-ws/v1/realtime?model=qwen-audio-3.1-realtime-flash`,
+          headers: {},
+          protocol: 'qwen-audio-realtime',
+          gatewayNative: true,
+        }),
+        loadGuide: async () => makeGuide(),
+        assertCurrent: () => {},
+        reference: 'Cindy',
+        emit: (ev) => events.push(ev),
+        beginTurn: () => {},
+        turn: () => true,
+        handoff: async () => true,
+        interrupted: () => {},
+      });
+      cleanups.push(async () => session.stop());
+      await session.start();
+      return {
+        session,
+        received,
+        events,
+        send: (ev: Record<string, unknown>) => peer.send(JSON.stringify(ev)),
+      };
+    };
+
+    const s1 = await open();
+    expect(s1.session.speakOpeningGreeting('Dash，我在。')).toBe(true);
+    await vi.waitFor(() => expect(s1.received.some((e) => e.type === 'response.create')).toBe(true));
+    s1.send({ type: 'response.created', response: { id: 'resp_disk_1' } });
+    s1.send({
+      type: 'response.audio.delta',
+      response_id: 'resp_disk_1',
+      item_id: 'item_disk_1',
+      delta: Buffer.alloc(9_600, 0x21).toString('base64'),
+    });
+    s1.send({ type: 'response.done', response: { id: 'resp_disk_1', status: 'completed' } });
+    await vi.waitFor(() => expect(s1.events.some((e) => e.type === 'realtime-audio')).toBe(true));
+    s1.session.stop();
+
+    clearOpeningGreetingAudioCache({ includeDisk: false });
+
+    const s2 = await open();
+    const wireBefore2 = s2.received.length;
+    expect(s2.session.speakOpeningGreeting('Dash，我在。')).toBe(true);
+    expect(s2.events.some((e) => e.type === 'realtime-audio')).toBe(true);
+    expect(s2.received).toHaveLength(wireBefore2);
+    s2.session.stop();
+
+    guideRevision = 'rev-2';
+    const s3 = await open();
+    expect(s3.session.speakOpeningGreeting('Dash，我在。')).toBe(true);
+    await vi.waitFor(() => expect(s3.received.some((e) => e.type === 'response.create')).toBe(true));
+    s3.session.stop();
   });
 });

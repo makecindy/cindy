@@ -1,3 +1,4 @@
+import { assertNativeLogin } from '../stage5CredentialsCore.js';
 import { openManagementAuthorization, attachManagementAuthorization } from '../host-settings/managementAuthorization.js';
 
 import { createHash, randomBytes } from 'node:crypto';
@@ -55,7 +56,7 @@ export interface GrokOAuthLoginResult {
 export function createGrokOAuthService(ports: {
  outboundFetch: typeof fetch;
  openExternal(url: string): Promise<unknown>;
- genericOAuthSecretIo: import('./generic-oauth.js').GenericOAuthStorage;
+ genericOAuthSecretIo: import('./generic-oauth.js').GuardedOAuthStorage;
  getProviderSecretStore(): Pick<import('../secrets/providerSecretStore.js').ProviderSecretStore, 'get' | 'set' | 'remove'>;
 }) {
  const { outboundFetch, openExternal, genericOAuthSecretIo, getProviderSecretStore } = ports;
@@ -559,12 +560,12 @@ function createGrokAccount(providerId: string) {
     return _blobCache;
   }
 
-  function writeBlob(b: GrokTokenBlob): void {
+  function writeBlob(b: GrokTokenBlob, guard?: () => void): void {
     assertScope();
     const saved =
       providerId === 'xai'
         ? getProviderSecretStore().set(SECRET_ID, JSON.stringify(b))
-        : genericOAuthSecretIo.write(providerId, JSON.stringify(b));
+        : genericOAuthSecretIo.write(providerId, JSON.stringify(b), guard);
     if (!saved) throw new Error('Failed to save xAI credentials');
     _blobCache = b;
   }
@@ -585,7 +586,8 @@ function createGrokAccount(providerId: string) {
     return readBlob() !== null;
   }
 
-  function logoutGrok(): void {
+  function logoutGrok(assertCurrent?: () => void): void {
+    assertCurrent?.();
     advanceGrokOAuthCredentialGeneration();
     assertScope();
     if (providerId === 'xai') {
@@ -598,7 +600,7 @@ function createGrokAccount(providerId: string) {
       }
       return;
     }
-    if (!genericOAuthSecretIo.remove(providerId))
+    if (!genericOAuthSecretIo.remove(providerId, assertCurrent))
       throw new Error('Failed to remove xAI credentials');
     _blobCache = null;
     _lastForcedRefreshAt = 0;
@@ -611,11 +613,15 @@ function createGrokAccount(providerId: string) {
     onDeviceCode?: (code: GrokDeviceCode) => void;
     onProgress?: (msg: string) => void;
     onAuthorizationUrl?: (url: string) => void;
+    openInWindow?: (url: string) => Promise<void>;
     assertCurrent?: () => void;
     beforeCommit?: () => Promise<void>;
     isCurrent?: () => boolean;
     persist?: (blob: GrokTokenBlob) => void;
   }): Promise<GrokOAuthLoginResult> {
+    opts?.cancellationSignal?.throwIfAborted();
+    opts?.assertCurrent?.();
+    if (opts?.isCurrent?.() === false) throw new Error('login_cancelled');
     cancelGrokOAuthLogin();
 
     const verifier = genVerifier();
@@ -624,6 +630,10 @@ function createGrokAccount(providerId: string) {
     const nonce = genState();
     const listener = opts?.method === 'device' ? null : new CallbackListener();
     const abort = new AbortController();
+    const check = () => {
+      assertNativeLogin({ signal: abort.signal, assertCurrent: () => opts?.assertCurrent?.() });
+      if (!currentScope() || opts?.isCurrent?.() === false) throw new Error('login_cancelled');
+    };
     const cancelFromCaller = () => abort.abort();
     if (opts?.cancellationSignal?.aborted) abort.abort();
     else opts?.cancellationSignal?.addEventListener('abort', cancelFromCaller, { once: true });
@@ -642,7 +652,7 @@ function createGrokAccount(providerId: string) {
         throw new Error('login_cancelled');
       let tok: TokenResponse;
       if (!listener) {
-        tok = await pollDeviceAuthorization(device, token, abort.signal, opts?.onDeviceCode);
+        tok = await pollDeviceAuthorization(device, token, abort.signal, code => { check(); opts?.onDeviceCode?.(code); });
       } else {
         const authUrl = buildAuthUrl(authorize, challenge, state, nonce);
 
@@ -660,12 +670,14 @@ function createGrokAccount(providerId: string) {
         codePromise.catch(() => {
         });
 
+        check();
         opts?.onProgress?.('opening-browser');
         opts?.onAuthorizationUrl?.(authUrl);
         log.info('opening browser for xai oauth', { port: REDIRECT_PORT });
-        await openManagementAuthorization(authUrl, async (url) => { await openExternal(url); });
+        await openManagementAuthorization(authUrl, opts?.openInWindow ?? (async (url) => { await openExternal(url); }));
 
         const code = await codePromise;
+        check();
 
         opts?.onProgress?.('exchanging');
         const res = await outboundFetch(token, {
@@ -696,10 +708,10 @@ function createGrokAccount(providerId: string) {
       await opts?.beforeCommit?.();
       if (abort.signal.aborted || !currentScope() || opts?.isCurrent?.() === false)
         throw new Error('login_cancelled');
-      opts?.assertCurrent?.();
+      check();
       const next = blobFromTokenResponse(tok);
       if (opts?.persist) opts.persist(next);
-      else writeBlob(next);
+      else writeBlob(next, opts?.assertCurrent);
       _blobCache = next;
       if (providerId === 'xai') bindNativeProviderAuth('xai');
       advanceGrokOAuthCredentialGeneration();
@@ -707,7 +719,7 @@ function createGrokAccount(providerId: string) {
       log.info('xai oauth login success', { scope: tok.scope });
       return { ok: true };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = opts?.openInWindow ? 'login_failed' : err instanceof Error ? err.message : String(err);
       listener?.fail(msg);
       log.warn('xai oauth login failed', { error: msg });
       return {
@@ -974,9 +986,10 @@ function resetGrokOAuthMemoryCache(providerId?: string): void {
 const hasGrokOAuthLogin = (providerId = 'xai') => account(providerId).hasGrokOAuthLogin();
 const hasGrokOAuthLoginReadOnly = (providerId = 'xai') => account(providerId).hasGrokOAuthLoginReadOnly();
 const hasGrokOAuthLoginUnbound = () => account().hasGrokOAuthLoginUnbound();
-const logoutGrok = (providerId = 'xai') => {
+const logoutGrok = (providerId = 'xai', assertCurrent?: () => void) => {
+  assertCurrent?.();
   cancelGrokOAuthLogin(providerId);
-  account(providerId).logoutGrok();
+  account(providerId).logoutGrok(assertCurrent);
 };
 const runGrokOAuthLogin = (
   opts?: Parameters<ReturnType<typeof createGrokAccount>['runGrokOAuthLogin']>[0],

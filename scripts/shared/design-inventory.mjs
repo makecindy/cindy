@@ -22,6 +22,7 @@ const LAYOUT_ROUTE_COMPONENTS = new Set([
 const RUNTIME_REDIRECT_COMPONENTS = new Map([
   ['MainEntryRedirect', '(runtime home entry redirect)'],
   ['CCAgentIndexRedirect', '(runtime session redirect)'],
+  ['LegacyNewTaskRedirect', '/cc-agent/new'],
 ]);
 
 const SCAN_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.css', '.mjs', '.cjs', '.html']);
@@ -521,6 +522,16 @@ export function catalogSurfaces() {
       styleRoots: ['apps/desktop/src/renderer/features/issue-tracker'],
       routerPaths: ['/issues'],
       routeEntryComponents: { '/issues': 'IssueTrackerFeatureLayout' },
+    },
+    {
+      id: 'desktop.messages.inbox',
+      platform: 'desktop',
+      title: '消息收件箱',
+      productionEntry: 'hash `/messages`（侧边栏顶部铃铛 PeerInboxBell 进入 PeerInboxFeatureLayout）',
+      reachableComponents: ['PeerInboxFeatureLayout', 'PeerInboxBell', 'PeerInboxPeople', 'PeerInboxSettingsPanel', 'PeerInboxWelcome'],
+      styleRoots: ['apps/desktop/src/renderer/features/peer-inbox'],
+      routerPaths: ['/messages'],
+      routeEntryComponents: { '/messages': 'PeerInboxFeatureLayout' },
     },
     {
       id: 'desktop.skillhub.local',
@@ -1442,6 +1453,7 @@ export function compareGenerated(existingMarkdown, nextGeneratedBlock) {
 export function mobileCatalogSurfaces() {
   const rows = [
     ['home', '主机与资源首页；用量概览', ['index.tsx', 'devices/index.tsx', 'usage.tsx']],
+    ['onboarding', 'Cindy 3D 新用户引导', ['onboarding.tsx']],
     ['devices', '主机详情', ['devices/[deviceId].tsx']],
     ['device-management', '设备管理', ['devices/manage.tsx', 'devices/manage/[deviceId].tsx']],
     ['remote-desktop', '远程桌面', ['devices/desktop/[deviceId].tsx']],
@@ -1460,7 +1472,7 @@ export function mobileCatalogSurfaces() {
     ['chat.new', '新建任务', ['sessions/new.tsx']],
     ['files', '任务文件与预览', ['files/[sessionId].tsx', 'files/preview/[sessionId].tsx']],
     ['relay-join', '扫码加入自建中转', ['relay-join.tsx']],
-    ['settings', '设置（含调试与日志上传可见入口）', ['settings.tsx', 'settings/about.tsx', 'settings/appearance.tsx', 'settings/connection.tsx', 'settings/developer.tsx', 'settings/device-name.tsx', 'settings/handheld.tsx', 'settings/notifications.tsx', 'settings/user-bubble.tsx', 'settings/voice.tsx', 'settings/voice-dictionary.tsx', 'settings/voice-speaker-filter.tsx', 'settings/wallpaper.tsx']],
+    ['settings', '设置（含调试与日志上传可见入口）', ['settings.tsx', 'settings/about.tsx', 'settings/appearance.tsx', 'settings/connection.tsx', 'settings/developer.tsx', 'settings/device-name.tsx', 'settings/handheld.tsx', 'settings/mcp.tsx', 'settings/notifications.tsx', 'settings/user-bubble.tsx', 'settings/voice.tsx', 'settings/voice-dictionary.tsx', 'settings/voice-speaker-filter.tsx', 'settings/wallpaper.tsx']],
     ['auth', '登录与添加账号；扫码登录（App 内扫码）', ['(auth)/login.tsx', 'add-account.tsx', 'qr-scan.tsx']],
     ['account-deletion', '账号注销', ['account-deletion.tsx']],
   ];

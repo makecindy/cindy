@@ -104,7 +104,31 @@ export interface TaskDispatchOptions {
   effort?: string | null;
 }
 
+export const DISCORD_EXTENDED_UPLOAD_FEATURE = 'discord-upload-25m-v1';
+export const DISCORD_STANDARD_UPLOAD_LIMIT = 20 * 1024 * 1024;
+export const ATTACHMENT_UPLOAD_FEATURE = 'attachment-upload-v1';
+export const MAX_ATTACHMENT_UPLOADS = 128;
+export const ATTACHMENT_LIMITS = {
+  telegram: 50 * 1024 * 1024,
+  discord: 25 * 1024 * 1024 - 1,
+  wecom: 50 * 1024 * 1024,
+  dingtalk: 20 * 1024 * 1024,
+  feishu: 30 * 1024 * 1024,
+  slack: 1_000_000_000,
+} as const;
+export const TELEGRAM_UPLOAD_FEATURE = 'telegram-upload-v1';
+export const TELEGRAM_LOCAL_UPLOAD = 'telegram-local-upload-2000000000-v1';
+export const TELEGRAM_LOCAL_DOWNLOAD = 'telegram-local-download-2000000000-v1';
+export const TELEGRAM_DOWNLOAD_CHUNKS = 'telegram-task-file-chunks-v1';
+export const TELEGRAM_DOWNLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
+export const TELEGRAM_LOCAL_LIMIT = 2_000_000_000;
+export const TELEGRAM_UPLOAD_CHUNK = 1024 * 1024;
+export const TELEGRAM_UPLOAD_LIMIT = ATTACHMENT_LIMITS.telegram;
+
 export interface TaskAttachment {
+  telegramDownload?: { id: string; size: number };
+  telegramUploadId?: string;
+  attachmentUploadId?: string;
   name: string | null;
   mimeType: string;
   dataBase64: string;
@@ -134,7 +158,19 @@ export interface ThreadContextEntry {
   ownerName?: string;
 }
 
+export interface FeishuGroupContext {
+  chatId: string;
+  mentioned: boolean;
+  repliedToBot: boolean;
+  inThread: boolean;
+  chatMode: 'group' | 'topic' | null;
+  replyInThread?: boolean;
+}
+
+export type FeishuGroupDecision = 'legacy' | 'ignore' | 'origin' | 'thread';
+
 export interface TaskSource {
+  feishuGroup?: FeishuGroupContext;
   xContext?: { requesterId: string; requesterName?: string; truncated: boolean };
   im: string;
   channelName?: string | null;
@@ -308,7 +344,7 @@ export interface BindStatePayload {
   communications?: (BindStateEntry & { enabled: boolean })[];
 }
 
-export const HOOK_PROVIDERS = ['slack', 'telegram', 'x', 'feishu', 'discord'] as const;
+export const HOOK_PROVIDERS = ['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const;
 export type HookProvider = (typeof HOOK_PROVIDERS)[number];
 
 export const PROVIDER_BIND_STATES = [
@@ -407,10 +443,11 @@ export interface ProviderBindStatusPayload {
 export type ProviderBindUpdatePayload = ProviderBindStatusPayload;
 export type ProviderBindStatePayload = ProviderBindStatusPayload;
 
-export const QUERY_KINDS = ['workspaces', 'models', 'sessions', 'session-new'] as const;
+export const QUERY_KINDS = ['workspaces', 'models', 'sessions', 'session-new', 'feishu-group-decision'] as const;
 export type QueryKind = (typeof QUERY_KINDS)[number];
 
 export interface QueryRequestPayload {
+  feishuGroup?: FeishuGroupContext;
   queryId: string;
   kind: QueryKind;
   sessionNew?: {
@@ -451,6 +488,7 @@ export interface QuerySessionEntry {
 }
 
 export interface QueryResponsePayload {
+  feishuGroupDecision?: FeishuGroupDecision;
   queryId: string;
   kind: QueryKind;
   ok: boolean;
@@ -624,6 +662,7 @@ export interface ProviderBehaviorStatePayload
 
 export const HOOK_FEATURE_SLACK_TOOLS = 'slack-tools';
 export const HOOK_FEATURE_SLACK_COMMUNICATIONS = 'slack-communications';
+export const HOOK_FEATURE_SLACK_SEND_APPROVAL = 'slack-send-approval-v1';
 
 export const HOOK_FEATURE_MULTI_TEAM = 'multi-team';
 
@@ -645,6 +684,10 @@ export const HOOK_FEATURE_PROVIDER_X = 'provider:x';
 export const HOOK_FEATURE_PROVIDER_FEISHU = 'provider:feishu';
 
 export const HOOK_FEATURE_PROVIDER_DISCORD = 'provider:discord';
+
+export const HOOK_FEATURE_PROVIDER_WECOM = 'provider:wecom';
+
+export const HOOK_FEATURE_PROVIDER_DINGTALK = 'provider:dingtalk';
 
 export const HOOK_FEATURE_LIFECYCLE_ANNOUNCEMENT = 'lifecycle-announcement-v1';
 
@@ -988,3 +1031,127 @@ export type HookParseResult = { ok: true; message: HookMessage } | { ok: false; 
 export const HOOK_FEATURE_FEISHU_MULTI_APP = 'feishu-multi-app-v1';
 
 export const HOOK_FEATURE_TELEGRAM_QUESTION_OPS = 'telegram-question-ops-v1';
+
+export const HOOK_FEATURE_IM_OUTBOUND = 'im-outbound-v1';
+
+export const HOOK_FEATURE_IM_OUTBOUND_V2 = 'im-outbound-v2';
+
+export const IM_OUTBOUND_TOOL_LIST_TARGETS = 'im.list_targets';
+export const IM_OUTBOUND_TOOL_SEND_MESSAGE = 'im.send_message';
+export const IM_OUTBOUND_TOOL_SEND_FILE = 'im.send_file';
+export const IM_OUTBOUND_TOOL_EDIT_MESSAGE = 'im.edit_message';
+export const IM_OUTBOUND_TOOL_DELETE_MESSAGE = 'im.delete_message';
+export const IM_OUTBOUND_TOOL_SET_REACTION = 'im.set_reaction';
+export const IM_OUTBOUND_TOOL_PIN_MESSAGE = 'im.pin_message';
+export const IM_OUTBOUND_TOOL_READ_MESSAGES = 'im.read_messages';
+export const IM_OUTBOUND_TOOL_SEND_POLL = 'im.send_poll';
+
+export type ImOutboundTargetKind = 'dm' | 'group' | 'channel';
+
+export type ImOutboundRenderedMode =
+  | 'rich_markdown'
+  | 'html_fallback'
+  | 'card_v2'
+  | 'markdown'
+  | 'plain_text';
+
+export interface ImOutboundTargetCapabilities {
+  sendText: boolean;
+  sendFile: boolean;
+  editMessage: boolean;
+  deleteMessage: boolean;
+  replyMessage: boolean;
+  reactions: boolean;
+  pinMessage: boolean;
+  readMessages: boolean;
+  sendPoll: boolean;
+}
+
+export interface ImOutboundTarget {
+  chatId: string;
+  threadId?: string | null;
+  kind: ImOutboundTargetKind;
+  name: string | null;
+  bindingId: string;
+  scopeId: string;
+  scopeName?: string | null;
+  canSendText: boolean;
+  canSendFile: boolean;
+  capabilities?: ImOutboundTargetCapabilities;
+}
+
+export interface ImOutboundListTargetsResult {
+  targets: ImOutboundTarget[];
+  incomplete?: boolean;
+  note?: string;
+}
+
+export interface ImOutboundSendResult {
+  deliveryState: 'sent';
+  messageId: string;
+  messageIds?: string[];
+  chatId: string;
+  threadId?: string | null;
+  attributed?: boolean;
+  renderedMode?: ImOutboundRenderedMode;
+}
+
+export interface ImOutboundEditResult {
+  edited: true;
+  messageId: string;
+  chatId: string;
+  renderedMode?: ImOutboundRenderedMode;
+}
+
+export interface ImOutboundDeleteResult {
+  deleted: true;
+  deletedIds: string[];
+  failed?: Array<{ messageId: string; code: string; message: string }>;
+  chatId: string;
+}
+
+export interface ImOutboundReactionResult {
+  ok: true;
+  messageId: string;
+  emoji: string | null;
+  removed: boolean;
+  reactionId?: string;
+}
+
+export interface ImOutboundPinResult {
+  pinned: boolean;
+  messageId: string;
+  chatId: string;
+}
+
+export interface ImOutboundReadMessageItem {
+  messageId: string;
+  senderId: string | null;
+  senderName: string | null;
+  isBot: boolean;
+  text: string;
+  createdAt: number | null;
+  replyToMessageId?: string | null;
+  threadId?: string | null;
+  attachments?: Array<{ name: string; mimeType?: string | null }>;
+}
+
+export interface ImOutboundReadMessagesResult {
+  messages: ImOutboundReadMessageItem[];
+  source: 'live_api' | 'local_cache';
+  nextCursor?: string | null;
+  note?: string;
+}
+
+export interface ImOutboundPollResult {
+  deliveryState: 'sent';
+  messageId: string;
+  pollId?: string;
+  chatId: string;
+  threadId?: string | null;
+}
+export const HOOK_FEATURE_FEISHU_GROUP_SETTINGS = 'feishu-group-settings-v1';
+export const FEISHU_GROUP_SETTINGS_SYNC = 'feishu.group.settings.sync';
+export const HOOK_FEATURE_FEISHU_GROUP_VALIDATION = 'feishu-group-validation-v1';
+export const FEISHU_GROUP_VALIDATE = 'feishu.group.validate';
+export const FEISHU_GROUP_VALIDATION_BATCH_SIZE = 10;

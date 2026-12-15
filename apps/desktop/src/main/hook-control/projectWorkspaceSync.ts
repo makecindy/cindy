@@ -22,7 +22,7 @@ export interface ProjectWorkspaceSyncDeps {
 }
 
 export interface ProjectWorkspaceSync {
-  run(): Promise<void>;
+  run(assertCurrent?: () => void): Promise<void>;
   schedule(): void;
   dispose(): void;
 }
@@ -32,15 +32,18 @@ export function createProjectWorkspaceSync(deps: ProjectWorkspaceSyncDeps): Proj
   let timer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
 
-  async function syncOnce(): Promise<void> {
+  async function syncOnce(assertCurrent?: () => void): Promise<void> {
+    assertCurrent?.();
     const store = deps.getStore();
     if (!store) return;
     if (store.get().projectCatalogMigrated !== true) {
       const ready = await deps.loadCatalog();
+      assertCurrent?.();
       if (!ready || !ready.isCurrent() || deps.getStore() !== store) return;
       let failed = false;
       for (const directory of Object.values(store.get().workspaces)) {
         if (!ready.isCurrent() || deps.getStore() !== store) return;
+        assertCurrent?.();
         try {
           await deps.registerDirectory(directory);
         } catch (err) {
@@ -49,12 +52,15 @@ export function createProjectWorkspaceSync(deps: ProjectWorkspaceSyncDeps): Proj
             `project registration for a configured IM directory failed: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
+        assertCurrent?.();
       }
       if (failed) return;
       if (!ready.isCurrent() || deps.getStore() !== store) return;
+      assertCurrent?.();
       store.markProjectCatalogMigrated();
     }
     const catalog = await deps.loadCatalog();
+    assertCurrent?.();
     if (!catalog || !catalog.isCurrent() || deps.getStore() !== store) return;
     const state = store.get();
     const plan = planProjectWorkspaces({
@@ -68,22 +74,24 @@ export function createProjectWorkspaceSync(deps: ProjectWorkspaceSyncDeps): Proj
           { workspaces: plan.workspaces, retired: plan.retired },
         )
       : [];
+    assertCurrent?.();
     if (plan.changed) store.applyProjectWorkspaces(plan);
     deps.onSynced({ changed: plan.changed, mappingChanged: plan.mappingChanged, releasedNames });
   }
 
-  function run(): Promise<void> {
+  function run(assertCurrent?: () => void): Promise<void> {
     const next = chain.then(async () => {
       if (disposed) return;
       try {
-        await syncOnce();
+        await syncOnce(assertCurrent);
       } catch (err) {
+        if (assertCurrent) throw err;
         deps.log.warn(
           `project list sync for IM bots failed: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     });
-    chain = next;
+    chain = next.catch(() => {});
     return next;
   }
 

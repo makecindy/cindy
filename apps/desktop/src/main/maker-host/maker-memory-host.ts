@@ -8,6 +8,7 @@ import {
   type SqliteFactory,
 } from '@cindy/maker-core';
 
+
 import { app } from 'electron';
 
 import { desktopMakerLogger } from './logger-adapter.js';
@@ -21,6 +22,7 @@ import {
 } from '../appSessionState.js';
 import { botProfileMemoryDir } from '../maker-ipc/botProfileFolder.js';
 import { teammateProjectMemoryStorageDir } from '../maker-ipc/botProjectMemory.js';
+import { isDialogueWorkdir } from '../dialogue-workspace-settings.js';
 
 const sqliteFactory: SqliteFactory = (filePath) => {
   const db = createBetterSqliteDatabase(filePath);
@@ -49,6 +51,7 @@ export function createDesktopMakerMemoryManager(
     sqliteFactory,
     logger: desktopMakerLogger.child('maker-memory'),
     botMemoryDir: botProfileMemoryDir,
+    isProjectlessScope: isDialogueWorkdir,
     isOneShotRouteDisabled: (agent) => isAgentOneShotRouteDisabled(agent),
     reviewAgent: 'claude-code',
     ...(options.reviewOneShot ? { reviewOneShot: options.reviewOneShot } : {}),

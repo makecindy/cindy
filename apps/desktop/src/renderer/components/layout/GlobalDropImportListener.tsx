@@ -5,12 +5,14 @@ import { useTranslation } from 'react-i18next';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { isSessionLinkDropTarget } from '@/lib/sessionLinkDrop';
 import { importCindyFile } from '@/cindy-brain/importCindyFile';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   classifyGlobalDropPath,
   markGlobalDropIntercepted,
 } from '@/lib/globalDropIntercept';
 import { createLogger } from '@/lib/logger';
-import { patchDraft } from '@/state/newMakerDraft';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
 import { CINDY_MIME_TYPE, SHARE_MIME_TYPE } from '../../../shared/fileTypes';
 
 const log = createLogger('GlobalDropImportListener');
@@ -36,20 +38,30 @@ export function GlobalDropImportListener({
   const openThemes = useCallback(() => navigate('/settings?tab=appearance'), [navigate]);
 
   useEffect(() => {
+    if (isSecondaryWindow()) return;
+    let disposed = false;
     const consumePending = async () => {
-      const { filePath } = await window.electronAPI.ghosts.takePendingInstall();
-      if (filePath) {
-        await importCindyFile(filePath, {
+      if (!getDataOwnerGeneration().dataOwnerId) return;
+      const pending = await window.electronAPI.ghosts.peekPendingInstall();
+      if (!disposed && pending) {
+        await importCindyFile(pending, {
           t,
           openPluginPanel,
           openThemes,
         });
       }
     };
-    void consumePending().catch((err) => log.warn('consume pending cindy install failed', err));
-    return window.electronAPI.ghosts.onInstallRequested(() => {
+    const consume = () => {
       void consumePending().catch((err) => log.warn('consume pending cindy install failed', err));
-    });
+    };
+    const unsubscribeInstall = window.electronAPI.ghosts.onInstallRequested(consume);
+    const unsubscribeOwner = subscribeDataOwnerGeneration(consume);
+    consume();
+    return () => {
+      disposed = true;
+      unsubscribeOwner();
+      unsubscribeInstall();
+    };
   }, [openPluginPanel, openThemes, t]);
 
   useEffect(() => {
@@ -155,8 +167,7 @@ export function GlobalDropImportListener({
           if (res.kind === 'share') {
             onOpenShareImport(path);
           } else if (res.kind === 'directory') {
-            patchDraft({ workingDir: path, extraDirs: [], writableDirs: [] });
-            navigate('/cc-agent/new');
+            openNewTaskInProject(navigate, { deviceId: null, workingDir: path });
           }
         })
         .catch((err) => log.warn('classify dropped path failed', err));

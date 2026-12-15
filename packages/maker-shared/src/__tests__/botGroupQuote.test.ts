@@ -50,6 +50,18 @@ describe('botGroupQuoteFromMessage', () => {
     expect(snapshot.excerpt.endsWith('…')).toBe(true);
   });
 
+  it('uses only the attachment label in draft, live, and saved quote previews', () => {
+    const content = 'See [report](cindy-attachment://report-attachment)';
+    const original = message({ content });
+    const draft = botGroupQuoteFromMessage(original);
+    const card = buildBotGroupQuoteCard(draft);
+    expect(draft.excerpt).toBe('See report');
+    expect(card.data.excerpt).toBe('See report');
+    expect(card.fallback).toBe('> Cindy (Chris): See report');
+    expect(resolveBotGroupQuote(draft, [original])).toMatchObject({ state: 'live', excerpt: 'See report' });
+    expect(original.content).toBe(content);
+  });
+
   it('quotes a human message as a user author', () => {
     expect(botGroupQuoteFromMessage(message({ authorKind: 'user', authorName: 'Dash' })).authorKind).toBe('user');
   });
@@ -78,6 +90,14 @@ describe('quote card', () => {
   it('keeps a readable fallback for an attachment-only original', () => {
     expect(buildBotGroupQuoteCard(quote({ excerpt: '', attachmentCount: 1, attachmentName: 'shot.png' })).fallback)
       .toBe('> Cindy (Chris): 📎 shot.png');
+  });
+
+  it('cleans an older quote whose saved excerpt ends in a clipped attachment link', () => {
+    const legacy = quote({ excerpt: 'See [report](cindy-attachment://report-att…' });
+    const card = buildBotGroupQuoteCard(legacy);
+    expect(card).toMatchObject({ fallback: '> Cindy (Chris): See report…', data: { excerpt: 'See report…' } });
+    expect(readBotGroupQuoteCard({ ...card, data: { ...card.data, excerpt: legacy.excerpt } })?.excerpt).toBe('See report…');
+    expect(resolveBotGroupQuote(legacy, [])).toMatchObject({ state: 'snapshot', excerpt: 'See report…' });
   });
 
   it('is not a quote when the revision or any field is wrong', () => {
@@ -117,6 +137,17 @@ describe('parseBotGroupQuoteView', () => {
 });
 
 describe('resolveBotGroupQuote', () => {
+  it('limits live replies to their own thread and includes its root and deleted originals', () => {
+    const reply = message({ threadRootId: OTHER, content: 'edited reply' });
+    expect(isBotGroupMessageQuotable(reply, OTHER)).toBe(true);
+    expect(isBotGroupMessageQuotable(message({ id: OTHER }), OTHER)).toBe(true);
+    expect(isBotGroupMessageQuotable(message(), OTHER)).toBe(false);
+    expect(isBotGroupMessageQuotable(reply, 'different')).toBe(false);
+    expect(resolveBotGroupQuote(quote(), [reply], OTHER)).toMatchObject({ state: 'live', excerpt: 'edited reply' });
+    expect(resolveBotGroupQuote(quote(), [{ ...reply, deleted: true }], OTHER).state).toBe('deleted');
+    expect(resolveBotGroupQuote(quote(), [reply], 'different').state).toBe('snapshot');
+  });
+
   it('prefers the loaded original over the snapshot', () => {
     expect(resolveBotGroupQuote(quote({ excerpt: 'old' }), [message({ content: 'edited', authorName: 'Cindy' })]))
       .toEqual({ state: 'live', authorName: 'Cindy', excerpt: 'edited', attachmentCount: 0, attachmentName: null });

@@ -2,6 +2,7 @@ import type { Effort } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { isPluginEngineKind } from '../../shared/agentKindConversion.js';
 import { GHOST_ERRAND_PERMISSION_MODES, type GhostErrandPermissionMode } from '../../shared/ghost.js';
+import { isIpcErrorCode } from '../../shared/ipc-errors.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { PluginTaskRoute } from '../../shared/pluginTasks.js';
@@ -10,10 +11,26 @@ import {
   isPluginModelPickerRouteAvailable,
 } from '../cindy-brain/ghostModelPicker.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
+import { isDeviceLinkDiagnosticCode } from '../log-upload/diagnosticSink.js';
+import { createLogger } from '../logger.js';
+import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission.js';
 import { PluginTaskError } from './pluginTaskService.js';
-import type { PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
+import { isUserPendingAgentSwitchIntent, type PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
+import { stagedSelectionProfile } from './sessionRuntimeHarnessSelection.js';
 import type { SessionRuntimeProfile } from './sessionRuntimeControl.js';
+
+const log = createLogger('maker-ipc:plugin-task-model-route');
+
+function warnRemoteCatalogReadFailure(stage: 'read-engines' | 'read-providers', error: unknown): void {
+  if (error instanceof Error && error.name === 'AbortError') return;
+  const code = (error as { code?: unknown } | null)?.code;
+  log.warn('remote plugin task model route read failed %j', {
+    stage,
+    code: typeof code === 'string' && (isIpcErrorCode(code) || isDeviceLinkDiagnosticCode(code))
+      ? code : extractSafeTransportErrorCode(error),
+  });
+}
 
 export async function resolveRemotePluginTaskRoute(route: PluginTaskRoute, deps: {
   readProviders(deviceId: string): Promise<ProviderView[]>;
@@ -29,8 +46,9 @@ export async function resolveRemotePluginTaskRoute(route: PluginTaskRoute, deps:
     let engines: readonly PluginEngineView[];
     try {
       engines = await deps.readPluginEngines(selection.agentDeviceId!);
-    } catch {
+    } catch (error) {
       deps.assertCurrent();
+      warnRemoteCatalogReadFailure('read-engines', error);
       throw new PluginTaskError('ROUTE_UNAVAILABLE', '远程插件引擎不可用，请恢复连接或重新选择模型');
     }
     deps.assertCurrent();
@@ -42,8 +60,9 @@ export async function resolveRemotePluginTaskRoute(route: PluginTaskRoute, deps:
   let providers: ProviderView[];
   try {
     providers = await deps.readProviders(selection.agentDeviceId!);
-  } catch {
+  } catch (error) {
     deps.assertCurrent();
+    warnRemoteCatalogReadFailure('read-providers', error);
     throw new PluginTaskError('ROUTE_UNAVAILABLE', '远程模型来源不可用，请恢复连接或重新选择模型');
   }
   deps.assertCurrent();
@@ -78,7 +97,7 @@ export interface PluginTaskSessionRouteRow {
 
 export interface PluginTaskRuntimeProfileSnapshot {
   effective: SessionRuntimeProfile;
-  pendingMutation: { profile: SessionRuntimeProfile } | null;
+  pendingMutation: { profile: import('@cindy/mcps').SessionRuntimeProfile<import('@cindy/maker-core').EngineKind> } | null;
 }
 
 export function resolvePluginTaskReadRoute(input: {
@@ -87,50 +106,15 @@ export function resolvePluginTaskReadRoute(input: {
   pendingSwitch: PendingAgentSwitchIntent | undefined;
 }): { resolvedConfig: PluginTaskRoute; hasPendingRoute: boolean } {
   const { row, runtime, pendingSwitch } = input;
-  const pendingAcpIntent =
-    pendingSwitch && !pendingSwitch.resumeFallbackRecovery && pendingSwitch.runtimeSource === 'agent'
-      ? pendingSwitch
-      : undefined;
-
-  if (runtime?.pendingMutation?.profile) {
-    const selected = runtime.pendingMutation.profile;
-    return {
-      hasPendingRoute: true,
-      resolvedConfig: {
-        agentKind: selected.agentKind === 'claude-code' ? 'cc' : selected.agentKind,
-        ...(selected.agentDeviceId ? { agentDeviceId: selected.agentDeviceId } : {}),
-        providerId: selected.providerId ?? '',
-        model: selected.model,
-        effort: selected.effort ?? '',
-        fastMode: selected.fastMode,
-      },
-    };
-  }
-
-  if (pendingAcpIntent && (isPluginEngineKind(row.agentKind) || pendingAcpIntent.targetAgentKind === 'acp')) {
-    const agentDeviceId = pendingAcpIntent.targetAgentDeviceId === undefined
-      ? (row.agentDeviceId ?? null)
-      : pendingAcpIntent.targetAgentDeviceId;
-    const isTargetAcp = pendingAcpIntent.targetAgentKind === 'acp';
-    return {
-      hasPendingRoute: true,
-      resolvedConfig: {
-        agentKind: pendingAcpIntent.targetAgentKind === 'claude-code' ? 'cc' : pendingAcpIntent.targetAgentKind,
-        ...(agentDeviceId ? { agentDeviceId } : {}),
-        providerId: pendingAcpIntent.providerId ?? '',
-        model: pendingAcpIntent.model,
-        effort: pendingAcpIntent.effort ?? '',
-        fastMode: isTargetAcp
-          ? false
-          : (pendingAcpIntent.fastMode === 'ultrafast' ? 'ultrafast' : pendingAcpIntent.fastMode === true),
-      },
-    };
-  }
-
-  const selected = runtime?.effective;
+  const projectSwitch = pendingSwitch?.runtimeSource === 'agent'
+    ? isPluginEngineKind(row.agentKind) || pendingSwitch.targetAgentKind === 'acp'
+    : isUserPendingAgentSwitchIntent(pendingSwitch);
+  const pending = runtime?.pendingMutation?.profile
+    ?? (projectSwitch ? stagedSelectionProfile(pendingSwitch, row.agentDeviceId) : null);
+  const selected = pending ?? runtime?.effective;
   if (selected) {
     return {
-      hasPendingRoute: false,
+      hasPendingRoute: !!pending,
       resolvedConfig: {
         agentKind: selected.agentKind === 'claude-code' ? 'cc' : selected.agentKind,
         ...(selected.agentDeviceId ? { agentDeviceId: selected.agentDeviceId } : {}),
@@ -186,7 +170,7 @@ export interface PluginTaskModelRouteWriterDeps {
         runtime: {
           runtimeGeneration: number;
           effectiveProfile: SessionRuntimeProfile;
-          pendingMutation: { profile: SessionRuntimeProfile } | null;
+          pendingMutation: { profile: import('@cindy/mcps').SessionRuntimeProfile<import('@cindy/maker-core').EngineKind> } | null;
         };
       }
     | { ok: false; message: string }

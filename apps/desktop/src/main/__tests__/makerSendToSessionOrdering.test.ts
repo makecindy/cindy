@@ -48,13 +48,18 @@ const preloadSourcePath = resolve(__dirname, '..', '..', 'preload', 'preload.ts'
 const preloadSource = readFileSync(preloadSourcePath, 'utf8').replace(/\r\n?/g, '\n');
 const useOrcaWorkerSelectionSourcePath = resolve(__dirname, '..', '..', 'renderer', 'features', 'cc-agent', 'hooks', 'useOrcaWorkerSelection.ts');
 const useOrcaWorkerSelectionSource = readFileSync(useOrcaWorkerSelectionSourcePath, 'utf8').replace(/\r\n?/g, '\n');
+const workerArchiveSource = readFileSync(
+  resolve(__dirname, '..', '..', 'renderer', 'features', 'cc-agent', 'workerArchive.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
 
 describe('sendToSession ordering', () => {
   it('guards Cindy Make direct sends without reentering the session send lock', () => {
     const block = extractBetween(source, 'async function sendUserMessageWithAwaitedGitBaseline', 'async function sendToSessionInternal');
     expect(block).toContain('cindyMakeManager.isTaskPreparing(session.id)');
     expectOrder(block, 'await assertCindyMakeTaskReady(session.id)', 'const dispatch = async');
-    expect(block).toContain("withCindyMakeProjectUse(app.getPath('userData'), session.workDir, dispatch)");
+    expect(block).toContain('const send = () => dispatch(session);');
+    expect(block).toContain("withCindyMakeProjectUse(app.getPath('userData'), session.workDir, send)");
     expect(block).not.toContain('sendToAgentAccepted(');
     expect(block).not.toContain('sendToSessionLocks');
     const observer = extractBetween(source, 'const sessionTurnObserverDependencies =', 'export function wireSessionToIpc');
@@ -114,9 +119,8 @@ describe('sendToSession ordering', () => {
     );
 
     expect(helperBlock).toContain('const result = await resolveCollabDispatchResult(');
-    expect(helperBlock).toMatch(
-      /async \(\) => \{\s+params\.onSendAttempt\(\);\s+const sendResult = await session\.send\((?:agentMessage|outgoingMessage), \{/,
-    );
+    expect(helperBlock).toContain('const sendResult = await session.send(outgoingMessage, {');
+    expectOrder(helperBlock, 'params.onSendAttempt();', 'await session.send(outgoingMessage, {');
     expect(helperBlock).toContain('planMode: false,');
     expect(helperBlock).toContain('throwOnStartFailure: true,');
     expect(helperBlock).toContain('onAccepted: async () => {');
@@ -275,6 +279,7 @@ describe('sendToSession ordering', () => {
       'dispatchOrEnqueueOrcaInterAgentMessage: OrcaInterAgentDispatcher',
     );
     expect(dispatcherWiring).not.toContain('useHostSendTransaction');
+    expect(dispatcherWiring).toMatch(/prepareLiveModelGroupRoute: \(sessionId, hasImages\) =>\s*runDesktopModelGroupBeforeSend\(sessionId, \{[^}]*bootstrapAfterSwitch: true[^}]*hasImages/);
     expectOrder(dispatcherWiring, 'hasSendToSessionLock: (sessionId) => sendToSessionLocks.has(sessionId),', 'withSendToSessionLock,');
     expectOrder(dispatcherWiring, 'withSendToSessionLock,', 'prepareUnhealthySession: (sessionId) =>');
 
@@ -294,7 +299,7 @@ describe('sendToSession ordering', () => {
     expectOrder(serviceDispatchBlock, 'acceptedSnapshot = {', "await deps.updateWorkerStatus(target.id, 'running');");
     expect(orcaTeamServiceSource).toContain('await deps.updateWorkerStatus(params.worker.id, params.previousStatus);');
     expect(workerCreateBlock).toContain('await deps.createWorker({');
-    expect(desktopTeamBinding).toContain('createWorker: params => orcaLifecycleService.createWorker(params),');
+    expect(desktopTeamBinding).toContain('createWorker: (params, check) => orcaLifecycleService.createWorker(params, check),');
     expect(orcaLifecycleServiceSource).toContain('dispatchWorkerTask({');
     for (const boundary of [workerCreateBlock, desktopTeamBinding]) {
       expect(boundary).not.toContain('onAcceptedRollback: async () => {');
@@ -367,7 +372,7 @@ describe('sendToSession ordering', () => {
     const createBranch = extractBetween(
       block,
       'if (!targetSessionId) {',
-      'const prev = sendToSessionLocks.get(targetSessionId);',
+      'const refuseBeforeSend =',
     );
     expectOrder(
       block,
@@ -382,16 +387,15 @@ describe('sendToSession ordering', () => {
     const resumedBranch = extractBetween(
       block,
       'const createOpts = buildCreateOptsWithStderr({\n          id: targetSessionId,',
-      'return trackSendToSessionLockRun(',
+      '}, () => lockStage).catch(refuseBeforeSend)',
     );
 
     expect(source).toContain('assertDesktopSendDispatched');
     expect(orcaInterAgentDispatcherSource).toContain('resolveCollabDispatchResult');
     expect(helperBlock).toContain('Promise<(CollabDirectDispatchResult & { reportRejected?: true }) | null>');
     expect(helperBlock).toContain('const result = await resolveCollabDispatchResult(');
-    expect(helperBlock).toMatch(
-      /async \(\) => \{\s+params\.onSendAttempt\(\);\s+const sendResult = await session\.send\((?:agentMessage|outgoingMessage), \{/,
-    );
+    expect(helperBlock).toContain('const sendResult = await session.send(outgoingMessage, {');
+    expectOrder(helperBlock, 'params.onSendAttempt();', 'await session.send(outgoingMessage, {');
     expect(helperBlock).toContain('planMode: false,');
     expect(helperBlock).toContain('throwOnStartFailure: true,');
     expect(helperBlock).not.toContain('await session.send(agentMessage, {');
@@ -435,7 +439,8 @@ describe('sendToSession ordering', () => {
       'async function bootstrapSession(',
       'installLocalAgentVisibleSessionHost((localMaker) => {',
     );
-    expect(bootstrapBlock).toContain('createSessionWithRuntimePlugins(o, creationSignal)');
+    expect(bootstrapBlock).toContain('assertStartCurrent() { assertAccess?.(); }');
+    expect(bootstrapBlock).toContain('createSessionWithRuntimePlugins(o, creationSignal, creationObserver)');
     const runtimePluginBindingsSource = readFileSync(
       resolve(__dirname, '..', 'maker-ipc', 'runtimePluginTaskBindings.ts'),
       'utf8',
@@ -446,7 +451,7 @@ describe('sendToSession ordering', () => {
       'const prepareTaskPromptForSend =',
     );
     expect(createWithPluginsBlock).toContain(
-      'if (o.id && maker.getSession(o.id)) return maker.createSession(o, signal);',
+      'if (o.id && maker.getSession(o.id)) return maker.createSession(o, signal, observer);',
     );
     const makerCoreSource = readFileSync(
       resolve(repoRoot, 'packages', 'maker-core', 'src', 'maker.ts'),
@@ -485,7 +490,7 @@ describe('sendToSession ordering', () => {
     expect(helperBlock).toContain('onAccepted: async (signal) => {');
     expect(helperBlock).toContain('await opts.onAccepted?.(signal);');
     expect(helperBlock).toContain('await beginTurnChangeSetAtDispatch(session, anchorClientId);');
-    expect(helperBlock).toContain('await gitSnapshotCoordinator.onTurnStart(session.id, signal);');
+    expect(helperBlock).toContain('await gitSnapshotCoordinator.onTurnStart(session.id, signal, anchorClientId ? { anchor: anchorClientId } : undefined);');
     expect(helperBlock).toContain('const pendingHandoff = await agentHandoffPending.peek(session.id);');
     expect(helperBlock).toContain('prependHandoffToUserMessage(');
     expect(helperBlock).toContain("{ type: 'user', content: message },");
@@ -517,7 +522,7 @@ describe('sendToSession ordering', () => {
     expectOrder(
       helperBlock,
       'await beginTurnChangeSetAtDispatch(session, anchorClientId);',
-      'await gitSnapshotCoordinator.onTurnStart(session.id, signal);',
+      'await gitSnapshotCoordinator.onTurnStart(session.id, signal, anchorClientId ? { anchor: anchorClientId } : undefined);',
     );
     expect(countOccurrences(block, 'sendUserMessageWithAwaitedGitBaseline(')).toBe(3);
     expect(block).not.toContain(
@@ -531,7 +536,7 @@ describe('sendToSession ordering', () => {
     const createBranch = extractBetween(
       block,
       'if (!targetSessionId) {',
-      'const prev = sendToSessionLocks.get(targetSessionId);',
+      'const refuseBeforeSend =',
     );
 
     expect(createBranch).toContain('onAccepted: async () => {');
@@ -550,7 +555,7 @@ describe('sendToSession ordering', () => {
     const createBranch = extractBetween(
       block,
       'if (!targetSessionId) {',
-      'const prev = sendToSessionLocks.get(targetSessionId);',
+      'const refuseBeforeSend =',
     );
     const sendCall = extractBetween(
       createBranch,
@@ -632,7 +637,10 @@ describe('sendToSession ordering', () => {
     );
     expect(setModelBlock).toContain('patch.effort = atomicSelection.effort;');
     expect(setModelBlock).toContain('patch.fastMode = atomicSelection.fastMode;');
-    expect(setModelBlock).toContain('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
+    const persistModelChoice = 'await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)';
+    expect(setModelBlock).toContain(persistModelChoice);
+    expect(setModelBlock).toContain('const pendingCommit = internalOptions.modelChoiceCommit;');
+    expect(setModelBlock).toContain('{ ...pendingCommit, codexSourceReselection: reselectionReceipt } : pendingCommit');
     expect(setModelBlock).toContain('markRemoteSettingPersistedInsideHandler(response);');
     expect(setModelBlock).toContain('return Object.assign(response, {');
     expect(setModelBlock).not.toContain('return {\n          ...response,');
@@ -644,15 +652,15 @@ describe('sendToSession ordering', () => {
     expectOrder(
       setModelBlock,
       'applyRuntimeSelectionAxesWithRecovery({',
-      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
+      persistModelChoice,
     );
     expectOrder(
       setModelBlock,
       'setSessionFastMode(sessionId, selectionToCommit.fastMode);',
-      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
+      persistModelChoice,
     );
     expect(setModelBlock.lastIndexOf('agentSwitchPending.clear(sessionId);')).toBeGreaterThan(
-      setModelBlock.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit'),
+      setModelBlock.indexOf(persistModelChoice),
     );
     expectOrder(
       setModelBlock,
@@ -785,7 +793,7 @@ describe('sendToSession ordering', () => {
     const resumedBranch = extractBetween(
       block,
       'const createOpts = buildCreateOptsWithStderr({\n          id: targetSessionId,',
-      'return trackSendToSessionLockRun(',
+      '}, () => lockStage).catch(refuseBeforeSend)',
     );
 
     expect(resumedBranch).toContain('const sendResult = await sendUserMessageWithAwaitedGitBaseline(');
@@ -830,7 +838,7 @@ describe('sendToSession ordering', () => {
       'const storedExtraDirs = await readSessionExtraDirsFromDb(target.sessionId);',
       'const opts = buildCreateOptsWithStderr({',
     );
-    expectOrder(resumeBranch, '...directoryGrantsForRuntime(storedExtraDirs),', 'await bootstrapSession(opts);');
+    expectOrder(resumeBranch, '...directoryGrantsForRuntime(storedExtraDirs),', 'await bootstrapSession(opts, assertStartup);');
     expectOrder(
       resumeBranch,
       '...directoryGrantsForRuntime(storedExtraDirs),',
@@ -839,13 +847,15 @@ describe('sendToSession ordering', () => {
     expectOrder(
       resumeBranch,
       'await applySessionContextWindowBudgetToCreateOpts(target.sessionId, opts, getActiveCatalog());',
-      'await bootstrapSession(opts);',
+      'await bootstrapSession(opts, assertStartup);',
     );
     expect(serviceDepsBlock).toContain('resumeWorkerSession: async (target) => {');
     expect(serviceDepsBlock).toContain('await orcaWorkerResumeScheduler.request(target);');
     expect(extractDesktopOrcaTeamBindingSource()).toContain(
-      'resumeFocusedWorker: target => orcaWorkerResumeScheduler.requestInBackground(target,',
+      'resumeFocusedWorker: (target, assertAccess) => orcaWorkerResumeScheduler.requestInBackground(target,',
     );
+    expect(extractDesktopOrcaTeamBindingSource()).toContain('assertStartup: assertAccess');
+    expect(switchFocusIpcBlock).toContain('deps.resumeFocusedWorker(target, access);');
     expect(switchFocusIpcBlock).toContain('deps.resumeFocusedWorker(target);');
     expect(switchFocusIpcBlock).not.toContain('await deps.resumeFocusedWorker');
     expect(switchFocusIpcBlock).not.toContain('await resumeOrcaWorkerSessionIfMissing(target)');
@@ -858,7 +868,7 @@ describe('sendToSession ordering', () => {
     expect(resumeBranch).toContain('throw err;');
     expectOrder(
       resumeBranch,
-      'const { session: resumedSession } = await bootstrapSession(opts);',
+      'const { session: resumedSession } = await bootstrapSession(opts, assertStartup);',
       "await closeResumedSession('assert-current-after-bootstrap');",
     );
     expectOrder(
@@ -872,7 +882,7 @@ describe('sendToSession ordering', () => {
   });
 
   it('cancels pending worker resumes before releasing runtimes', () => {
-    expect(extractDesktopOrcaTeamBindingSource()).toContain('disableOrca: disableOrcaInternal,');
+    expect(extractDesktopOrcaTeamBindingSource()).toContain('disableOrca: (lead, check) => disableOrcaInternal(lead, check && (async () => check())),');
     expect(extractDesktopOrcaTeamEndBindingSource()).toContain('cancelWorkerResume: id => orcaWorkerResumeScheduler.cancel(id),');
     expectOrder(orcaTeamEndSource, 'cancelWorkerResume(w.sessionId);', 'await closeSession(w.sessionId);');
     expect(orcaTeamServiceSource).toContain('deps.cancelWorkerResume?.(worker.sessionId);');
@@ -881,20 +891,27 @@ describe('sendToSession ordering', () => {
   it('keeps IPC and MCP createWorker delegated to the shared lifecycle service', () => {
     const ipcCreateBlock = extractOrcaWorkerCreateHandlerSource();
     const desktopTeamBinding = extractDesktopOrcaTeamBindingSource();
+    const creation = extractBetween(source, 'const orcaWorkerCreationService = createOrcaWorkerCreationService({', 'const orcaUiAssignmentHistoryGate =');
+    expect(creation).toContain('const bootstrapped = await bootstrapSession(opts, assertLease);');
+    expect(creation).toContain('releaseIfCurrent: async () => { await maker.closeSessionIfCurrent(bootstrapped.session); }');
+    expect(creation).toContain('markOrcaRoleIfNeeded: (id, role, check) => markOrcaRoleIfNeeded(id, role, undefined, undefined, check)');
+    expect(creation).toContain('linkBotToCollabSession: async (botId, sessionId, check) => Boolean(await linkBotToCollabSession(botId, sessionId, check))');
     const mcpCreateBlock = extractBetween(
       source,
-      'createWorker: async (params) => {',
-      'listWorkers: async ({ leadSessionId }) => {',
+      'createWorker: async ({ savedTeam, ...params }) => {',
+      'createWorkerFromTask: async (',
     );
 
-    expect(desktopTeamBinding).toContain('createWorker: params => orcaLifecycleService.createWorker(params),');
+    expect(desktopTeamBinding).toContain('createWorker: (params, check) => orcaLifecycleService.createWorker(params, check),');
     expect(desktopTeamBinding).toContain('assertLead: assertLeadCollabProjectEnabled,');
     expectOrder(ipcCreateBlock, 'await deps.assertLead(b.leadSessionId);', 'const result = await deps.createWorker({');
-    expect(mcpCreateBlock).toContain('return await orcaLifecycleService.createWorker(params);');
+    expectOrder(mcpCreateBlock, 'await assertLeadCollabProjectEnabled(params.leadSessionId);', 'if (!savedTeam) return await orcaLifecycleService.createWorker({ ...params, useCreationPrefs: true });');
+    expectOrder(mcpCreateBlock, 'return await orcaLifecycleService.createWorker({\n', 'savedTeamId: savedTeam.teamId');
+    expect(mcpCreateBlock).toContain('}, savedTeam.assertCurrent);');
     expect(ipcCreateBlock).not.toContain('readCodexAuthMode()');
     expect(desktopTeamBinding).not.toContain('readCodexAuthMode()');
     expect(mcpCreateBlock).not.toContain('readCodexAuthMode()');
-    expect(orcaTeamUiSource).toContain('normalizeOrcaWorkerLabel');
+    expect(orcaTeamUiSource).toContain('registry.handle(MAKER_INVOKE.WORKER_CREATE, commands.create)');
     expect(ipcCreateBlock).toContain('const label = normalizeOrcaWorkerLabel(b.label);');
     expect(ipcCreateBlock).toContain("if (!label.ok) throwIpcError('INVALID_PARAMS', label.message);");
     expect(ipcCreateBlock).toContain('label: label.value,');
@@ -918,7 +935,7 @@ describe('sendToSession ordering', () => {
     expect(source).not.toContain('clearWorkerPendingCaptureState');
     expect(terminalBlock).toContain('await orcaTeamServiceForEvents?.handleWorkerTerminalTurn({');
     expect(terminalBlock).toContain('sessionId: session.id,');
-    expect(terminalBlock).toContain("status: isTerminalTurnErrorEvent(event) ? 'error' : 'done',");
+    expect(terminalBlock).toContain('status: workerTerminalStatus,');
     expect(terminalBlock).toContain('finalText: workerTerminalFinalText,');
     expect(terminalBlock).not.toContain('getWorkerLink');
     expect(terminalBlock).not.toContain('listWorkersByLead');
@@ -1021,11 +1038,17 @@ describe('sendToSession ordering', () => {
   });
 
   it('clears pending auto-bridge state before archive and end-team abort paths', () => {
+    const archiveCleanup = extractBetween(
+      orcaTeamServiceSource,
+      'function clearArchiveState(',
+      'async function reportWorkerArchived(',
+    );
     const serviceArchiveBlock = extractBetween(
       orcaTeamServiceSource,
       'async function archiveWorker(params: {',
       'function queuedMessageSource(',
     );
+    const localArchive = extractBetween(serviceArchiveBlock, 'if (!remote) {', '\n    try {');
 
     const desktopEndBinding = extractDesktopOrcaTeamEndBindingSource();
     expect(desktopEndBinding).toContain('clearAutoBridgeState: id => orcaTeamService.clearAutoBridgeState(id),');
@@ -1033,13 +1056,17 @@ describe('sendToSession ordering', () => {
     expect(orcaTeamEndSource).not.toContain('clearWorkerAutoBridgeState');
     expectOrder(orcaTeamEndSource, 'clearAutoBridgeState(w.sessionId);', 'await sess.abort();');
     expect(source).toContain('archiveWorker: (params) => orcaTeamService.archiveWorker(params),');
-    expect(serviceArchiveBlock).toContain('clearRuntimeState(worker.sessionId);');
+    expect(archiveCleanup).toContain('clearRuntimeState(link.workerSessionId);');
     expect(serviceArchiveBlock).toContain("await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);");
-    expect(serviceArchiveBlock).toContain('await deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);');
+    expect(serviceArchiveBlock).toContain('const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);');
+    expect(serviceArchiveBlock).toContain('if (params.writer) await params.writer.archive(worker, archiveSession);');
+    expect(serviceArchiveBlock).toContain('else await archiveSession();');
     expect(serviceArchiveBlock).toContain("await deps.updateWorkerStatus(worker.id, 'done');");
-    expectOrder(serviceArchiveBlock, 'clearRuntimeState(worker.sessionId);', "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);");
-    expectOrder(serviceArchiveBlock, "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);", 'await deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);');
-    expectOrder(serviceArchiveBlock, 'await deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);', "await deps.updateWorkerStatus(worker.id, 'done');");
+    expectOrder(localArchive, 'clearArchiveState(link);', "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);");
+    expectOrder(serviceArchiveBlock, "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);", 'const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);');
+    expectOrder(serviceArchiveBlock, 'const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);', 'if (params.writer) await params.writer.archive(worker, archiveSession);');
+    expectOrder(serviceArchiveBlock, 'else await archiveSession();', "await deps.updateWorkerStatus(worker.id, 'done');");
+    expectOrder(serviceArchiveBlock, 'else await archiveSession();', 'if (remote) clearArchiveState(link);');
   });
 
   it('keeps worker idle/archive adapters passing the caller lead session id', () => {
@@ -1051,7 +1078,8 @@ describe('sendToSession ordering', () => {
     expect(workerAdapterBlock).toContain("ipcRenderer.invoke('maker:worker:acknowledge-done', {");
     expect(workerAdapterBlock).toContain('archiveWorker: (leadSessionId: string, workerId: string)');
     expect(workerAdapterBlock).toContain("ipcRenderer.invoke('maker:worker:archive', { leadSessionId, workerId })");
-    expect(useOrcaWorkerSelectionSource).toMatch(
+    expect(useOrcaWorkerSelectionSource).toContain('archiveOrcaWorker(leadSessionId, workerId, refresh)');
+    expect(workerArchiveSource).toMatch(
       /orcaWorkflowsFor\(leadSessionId\)\s*\.archiveWorker\(leadSessionId, workerId\)/,
     );
   });
@@ -1172,7 +1200,7 @@ describe('sendToSession ordering', () => {
 
 function extractSendToSessionSource(): string {
   const block = source.match(
-    /async function sendToSessionInternal\([\s\S]*?return trackSendToSessionLockRun\(/,
+    /async function sendToSessionInternal\([\s\S]*?\n  const welcomeDispatchReceipts/,
   )?.[0];
   expect(block).toBeTruthy();
   if (!block) throw new Error('sendToSessionInternal source block not found');
@@ -1232,7 +1260,8 @@ function extractWorkerTerminalHandlerSource(): string {
 }
 
 function extractOrcaWorkerCreateHandlerSource(): string {
-  return extractBetween(orcaTeamUiSource, 'registry.handle(MAKER_INVOKE.WORKER_CREATE', 'registry.handle(MAKER_INVOKE.WORKER_LIST');
+  const commands = readFileSync(resolve(__dirname, '..', 'maker-ipc', 'orcaMemberCommandsCore.ts'), 'utf8');
+  return extractBetween(commands, 'async function create(event:', 'return { enable, dispatch, disable, create };');
 }
 
 function extractDesktopOrcaTeamBindingSource(): string {

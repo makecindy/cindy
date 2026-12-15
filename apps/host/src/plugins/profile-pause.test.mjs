@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import syncFs from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -12,6 +13,8 @@ import { beginAppSessionBoundary, commitVolatileAppSession, getActiveDataOwnerPu
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
+import { pluginInstanceRegistryPath } from '../../../desktop/src/main/cindy-brain/pluginInstanceRegistry.ts';
+import { PROVISIONING_STATE_FILE, readBuiltinTombstones } from '../../../desktop/src/main/cindy-brain/builtinGhostProvisioner.ts';
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
 import { installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { GhostRuntime } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.ts';
@@ -20,9 +23,11 @@ import { markGhostRecommendationInstalled, readGhostRecommendationEntries } from
 import { markGhostUnread, readGhostUnread } from '../../../desktop/src/main/cindy-brain/ghostUnreadStore.ts';
 import { LibraryVault, libraryOrphanStateFile, readLibraryOverviewCold } from '../../../desktop/src/main/cindy-brain/libraryVault.ts';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts';
-import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
+import { installedGhostStoragePart, pluginStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
+import { createForgeInstallAutoConsentStore, isApprovedForgeInstallReceiver } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createHostToolService } from '../agent/host-tools.ts';
+import { makerScheduleIpcBindings } from '../ipc-bindings/maker-schedule.ts';
 import { createHostConfirmations } from '../host-confirmations.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostProfileCoexistenceMonitor } from '../agent/profile-coexistence.ts';
@@ -86,7 +91,7 @@ const nodeWorker = String.raw`
   });
 `;
 
-async function fixture(t, { executable, resident = true, node = false, services = false, restartWithJournal = false, retainedBuiltin = false, badge = false, onCleaned } = {}) {
+async function fixture(t, { executable, resident = true, node = false, services = false, restartWithJournal = false, retainedBuiltin = false, badge = false, ghostId = 'pause-fixture', forge = false, onCleaned } = {}) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-pause-'));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -110,7 +115,7 @@ async function fixture(t, { executable, resident = true, node = false, services 
   cleanup.after(() => manager.disposeNotificationIndex());
   const zip = new JSZip();
   zip.file('ghost.json', JSON.stringify({
-    schemaVersion: 3, minCindyVersion: '0.1.61', id: 'pause-fixture',
+    schemaVersion: 3, minCindyVersion: '0.1.61', id: ghostId,
     name: 'Pause fixture', kind: 'chip', version: '1.0.0', entry: 'main.js',
     settingsHtml: 'panel.html', ...(resident ? { launch: 'resident' } : {}),
     subscribe: { hooks: ['will-tool-call', 'did-tool-result'], topics: ['session'] },
@@ -126,7 +131,9 @@ async function fixture(t, { executable, resident = true, node = false, services 
   if (node) zip.file('worker.cjs', nodeWorker);
   const archive = path.join(profile, 'pause.cindy');
   await fs.writeFile(archive, await zip.generateAsync({ type: 'nodebuffer' }));
-  const installed = await manager.install(archive, { namespace: null, uiCapabilityApproved: true });
+  const installed = await manager.install(archive, {
+    namespace: null, uiCapabilityApproved: true, ...(forge ? { installOrigin: 'agent-forge' } : {}),
+  });
   assert.ok(installed.ghost, JSON.stringify(installed));
   const id = installedGhostStoragePart(installed.ghost);
   let retiredPlugin;
@@ -140,6 +147,7 @@ async function fixture(t, { executable, resident = true, node = false, services 
     retiredPlugin = ghost;
     const receipts = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
     await receipts.writePendingMutation(installedGhostPhysicalRelId(ghost), { kind: 'uninstall', builtinTombstone: true });
+    await fs.writeFile(root('cindy-brain', PROVISIONING_STATE_FILE), '{broken', { flag: 'wx' });
   }
   if (restartWithJournal) {
     const removal = await manager.uninstall(installedGhostPhysicalRelId(installed.ghost));
@@ -173,7 +181,7 @@ async function fixture(t, { executable, resident = true, node = false, services 
     profileDir: profile, ownerId, manager, assets, log, isProfileHeld: () => desktopPresent,
     credentials: { read: key => secrets.get(key) ?? null, write: (key, value) => secrets.set(key, value),
       remove: key => secrets.delete(key) }, hostToolRequest: hostTools?.request,
-    getLoginEmail: () => null, getSession: () => undefined, requestFileConfirmation: async () => false,
+    getLoginEmail: () => null, getSession: () => undefined, invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     onPluginStopped: id => terminalCleanup.push(id),
@@ -375,6 +383,9 @@ function profileMonitor(t, f, beforeInputRelease = () => {}) {
 test('Host retries a failed pause cleanup and publishes one current list and state', async t => {
   installBrowserSubstitute(t);
   const f = await fixture(t, { resident: false });
+  markGhostRecommendationInstalled(f.id);
+  const installedAt = readGhostRecommendationEntries().find(entry => entry.id === f.id).installedAt;
+  assert.ok(installedAt > 0);
   await f.runtime.reconcile();
   await f.call();
   const dispose = f.runtime.library.disposeGhost.bind(f.runtime.library);
@@ -429,6 +440,7 @@ test('Host retries a failed pause cleanup and publishes one current list and sta
   const events = f.pushes.filter(event => ['ghosts:changed', 'ghosts:runtime-changed'].includes(event.channel));
   assert.deepEqual(events.map(event => event.channel), ['ghosts:changed', 'ghosts:runtime-changed']);
   assert.equal(installedGhostStoragePart(events[0].payload.ghosts[0]), f.id);
+  assert.equal(events[0].payload.ghosts[0].installedAt, installedAt);
   assert.deepEqual(events[1].payload, f.runtime.runtimeStates());
   assert.deepEqual(await f.call(), { ok: true, result: true });
 });
@@ -506,6 +518,19 @@ test('stopping a still-loading logic page rejects its startup waiter', async t =
   runtime.stop(f.id);
   assert.equal((await loading).ok, false);
   assert.equal(runtime.stateOf(f.id), 'off');
+});
+
+test('a logic page refused while maintenance is closing leaves no pending sandbox work behind', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  const sandbox = createHeadlessPluginSandbox({
+    ownerKey: () => 'fixture', isCurrent: () => true, bridgeSource: '', maintenanceClosed: () => true,
+    send: async () => ({ ok: true }), pageHandler: () => () => new Response(),
+  });
+  t.after(() => sandbox.close());
+  const runtime = new GhostRuntime({ adapter: sandbox.adapter, onStateChanged() {} });
+  assert.equal((await runtime.spawn(f.runtime.getGhost(f.id))).ok, false);
+  assert.equal(sandbox.inFlightCount(), 0);
 });
 
 test('plugin runtime closes the browser even when a logic-page binding never settles', { timeout: 5_000 }, async t => {
@@ -817,6 +842,15 @@ test('a retained built-in uninstall leaves other approved residents available', 
   const denied = await f.runtime.callTool({ ghostId: quarantined, tool: 'echo', args: {} });
   assert.equal(denied.ok, false);
   assert.notEqual(denied.errorCode, 'PRECONDITION_FAILED');
+  const stateFile = f.root('cindy-brain', PROVISIONING_STATE_FILE);
+  assert.equal(await fs.readFile(stateFile, 'utf8'), '{broken');
+  assert.deepEqual(f.cleaned, []);
+  await fs.unlink(stateFile);
+  await f.manager.retryInterruptedMutationsAfterDbReady();
+  assert.equal(store.readPendingMutationSync(physical).state, 'missing');
+  assert.deepEqual(readBuiltinTombstones(f.root('cindy-brain')), [f.retiredPlugin.manifest.id]);
+  assert.deepEqual(f.cleaned, [quarantined]);
+  assert.equal((await f.call({ node: true })).result?.ok, true);
 });
 
 test('a resident whose approval was revoked during the hold stays off', realPage, async t => {
@@ -870,21 +904,52 @@ test('recommendations cannot write during either a profile lease hold or a runti
   assert.equal(f.pushes.filter(push => push.channel === 'ghosts:recommendations-changed').length, 1);
 });
 
-for (const leaseOnly of [false, true]) test(
-  `uninstall defers post-commit cleanup during a ${leaseOnly ? 'lease-only hold' : 'runtime hold'} and finishes after resume`, async t => {
-  installBrowserSubstitute(t);
-  const f = await fixture(t, { resident: false });
-  await f.runtime.reconcile();
-  markGhostRecentlyUsed(f.id);
-  markGhostUnread(f.id, 'summary', 1);
-  assert.equal(loadGhostRecentIds().includes(f.id), true);
+async function allowForgeSource(f) {
+  const store = () => createForgeInstallAutoConsentStore(() => f.root('plugin-forge-auto-consent.json'));
+  const source = { ghostId: f.installed.manifest.id, namespace: f.installed.namespace ?? null, sourceDir: f.root('source') };
+  const logical = pluginStoragePart(source);
+  const parts = [...new Set([f.id, logical])];
+  for (const part of parts) await store().grant(part, source);
+  const grants = () => parts.filter(part => store().has(part, source.sourceDir));
+  assert.deepEqual(grants(), parts);
+  return { store, source, grants };
+}
 
+function bindUninstallTestDb(t) {
   const db = { drizzle: {
     select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
     update: () => ({ set: () => ({ where: async () => undefined }) }),
   } };
   setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
   t.after(() => clearCurrentDbClient(db));
+}
+
+test('uninstall keeps the installed plugin when Forge consent cannot be read', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false, forge: true });
+  await f.runtime.reconcile();
+  bindUninstallTestDb(t);
+  const file = f.root('plugin-forge-auto-consent.json');
+  await fs.writeFile(file, '{');
+  const approval = ghostInstallApprovalToken(f.installed.approval);
+  await assert.rejects(f.runtime.uninstall(f.id, approval, () => {}), { code: 'UNREADABLE' });
+  assert.equal(ghostInstallApprovalToken(f.manager.findInstalledInstance(f.id).approval), approval);
+  assert.equal(await fs.readFile(file, 'utf8'), '{');
+  assert.deepEqual(f.cleaned, []);
+  assert.deepEqual(f.terminalCleanup, []);
+});
+
+for (const leaseOnly of [false, true]) test(
+  `uninstall defers post-commit cleanup during a ${leaseOnly ? 'lease-only hold' : 'runtime hold'} and finishes after resume`, async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+  const forge = await allowForgeSource(f);
+  markGhostRecentlyUsed(f.id);
+  markGhostUnread(f.id, 'summary', 1);
+  assert.equal(loadGhostRecentIds().includes(f.id), true);
+
+  bindUninstallTestDb(t);
 
   const realRunExclusive = f.manager.runExclusiveMutation.bind(f.manager);
   t.mock.method(f.manager, 'runExclusiveMutation', async (...args) => {
@@ -897,6 +962,7 @@ for (const leaseOnly of [false, true]) test(
   await f.runtime.uninstall(f.id, ghostInstallApprovalToken(f.installed.approval), () => {});
 
   assert.equal(f.manager.findInstalledInstance(f.id) ?? null, null);
+  assert.deepEqual(forge.grants(), [], 'the removed installation must leave no Forge consent during a hold');
   assert.equal(loadGhostRecentIds().includes(f.id), true);
   assert.equal(readGhostUnread(f.id)?.at, 1);
   assert.deepEqual(f.pushes.filter((push) =>
@@ -1113,10 +1179,12 @@ for (const { recovering, leaseStaysHeld } of [
   assert.deepEqual(cleanupPushes(), ['ghosts:recent-usage-changed', 'ghosts:recommendations-changed', 'ghosts:badge']);
 });
 
-test('deferred uninstall cleanup aborts immediately when the same plugin is reinstalled mid-flush', async t => {
+for (const forgeInstall of [false, true]) test(
+  `deferred uninstall cleanup aborts immediately when the same plugin is reinstalled mid-flush by ${forgeInstall ? 'Forge' : 'manual installation'}`, async t => {
   installBrowserSubstitute(t);
-  const f = await fixture(t, { resident: false, badge: true });
+  const f = await fixture(t, { resident: false, badge: true, forge: forgeInstall });
   await f.runtime.reconcile();
+  const forge = await allowForgeSource(f);
 
   const ledgerEntered = Promise.withResolvers();
   const releaseLedger = Promise.withResolvers();
@@ -1150,8 +1218,14 @@ test('deferred uninstall cleanup aborts immediately when the same plugin is rein
   const resuming = f.runtime.resumeAfterDesktop();
   await ledgerEntered.promise;
   try {
-    const reinstalled = await f.manager.install(f.archive, { namespace: null, uiCapabilityApproved: true });
+    const reinstalled = await f.manager.install(f.archive, {
+      namespace: null, uiCapabilityApproved: true, ...(forgeInstall ? { installOrigin: 'agent-forge' } : {}),
+    });
     assert.ok(reinstalled.ghost);
+    assert.equal(isApprovedForgeInstallReceiver(f.manager.readApprovedInstallReceipt.bind(f.manager), reinstalled.ghost), forgeInstall);
+    assert.equal(installedGhostStoragePart(reinstalled.ghost), f.id);
+    assert.deepEqual(forge.grants(), [], 'a replacement cannot reuse the earlier Forge consent');
+    if (forgeInstall) await forge.store().grant(f.id, forge.source);
     markGhostRecentlyUsed(f.id);
     markGhostRecommendationInstalled(f.id);
     markGhostUnread(f.id, 'fresh unread', 99);
@@ -1162,6 +1236,7 @@ test('deferred uninstall cleanup aborts immediately when the same plugin is rein
   }
   assert.equal(await resuming, true);
 
+  assert.equal(forge.store().has(f.id, forge.source.sourceDir), forgeInstall, 'cleanup must preserve the new consent choice');
   assert.equal(loadGhostRecentIds().includes(f.id), true, 'fresh recent usage must survive');
   assert.equal(readGhostRecommendationEntries().some((entry) => entry.id === f.id), true, 'fresh recommendations must survive');
   assert.equal(readGhostUnread(f.id)?.at, 99, 'fresh unread must survive');
@@ -1282,4 +1357,191 @@ test('resume finishes post-uninstall cleanup registered by an in-flight uninstal
   assert.ok(f.pushes.some((push) => push.channel === 'ghosts:recent-usage-changed'));
   assert.ok(f.pushes.some((push) => push.channel === 'ghosts:badge' &&
     push.payload.ghostId === f.id && push.payload.unread === false));
+});
+
+test('review schedule ghost status during desktop hold', async t => {
+  const f = await fixture(t, { resident: false });
+  assert.ok(f.manager.ensureNamespaceMigrationCensus());
+  await f.runtime.reconcile();
+  const view = () => f.runtime.readScheduleGhosts()?.find(g => g.id === f.installed.manifest.id)?.enabled;
+  assert.equal(view(), true);
+  f.desktopEntered();
+  f.hold();
+  assert.deepEqual(await f.manager.setEnabled(installedGhostPhysicalRelId(f.installed), false), { ok: true });
+  assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === f.installed.manifest.id)?.enabled, false);
+  await f.runtime.reconcile();
+  const reads = async () => {
+    for (const method of ['list', 'listAsync', 'listReadOnly']) {
+      t.mock.method(f.manager, method, () => assert.fail('reading schedule status must not scan'));
+    }
+    try { assert.equal(view(), false); }
+    finally { t.mock.restoreAll(); }
+  };
+  await reads();
+  f.desktopExited();
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  await reads();
+});
+
+async function scheduleGhostFixture(t) {
+  const f = await fixture(t, { resident: false, ghostId: 'xd-feishu' });
+  await f.runtime.reconcile();
+  assert.ok(f.manager.ensureNamespaceMigrationCensus());
+  f.desktopEntered();
+  f.hold();
+  const invoke = makerScheduleIpcBindings({
+    assertWritable: () => assert.fail('status must be read-only'),
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+    getScheduleOperations: () => null,
+    getScheduleGhosts: () => f.runtime,
+  })['maker:schedule:script-capability-status'];
+  const statuses = () => invoke([], {
+    owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal,
+  }).statuses;
+  const initial = statuses();
+  assert.equal(initial.length, 7);
+  assert.deepEqual(initial.find(status => status.capability === 'feishu.read'), { capability: 'feishu.read', state: 'ok' });
+  assert.deepEqual(initial.find(status => status.capability === 'jira.read'),
+    { capability: 'jira.read', state: 'ghost-missing', ghostName: 'xd-atlassian' });
+  const registry = pluginInstanceRegistryPath(f.manager.approvalStateRoot());
+  for (const method of ['list', 'listAsync', 'listReadOnly', 'ensureNamespaceMigrationCensus']) {
+    t.mock.method(f.manager, method, () => assert.fail('status must not scan or rebuild the registry'));
+  }
+  const segments = installedGhostPhysicalRelId(f.installed).split('/');
+  const receipt = path.join(path.dirname(registry), ...segments.slice(0, -1), `${segments.at(-1)}.json`);
+  const marker = path.join(f.installed.dir, '.disabled');
+  return { ...f, registry, receipt, marker, statuses };
+}
+
+for (const schemaVersion of [1, 2]) {
+  test(`schedule Ghost status is empty for an empty v${schemaVersion} registry before census`, async t => {
+    const f = await scheduleGhostFixture(t);
+    const data = JSON.stringify({ schemaVersion, instances: {}, ...(schemaVersion === 2 ? { census: null } : {}) });
+    const versionPath = schemaVersion === 1
+      ? path.join(path.dirname(f.registry), 'plugin-instances.v1.json') : f.registry;
+    await fs.rm(f.registry);
+    await fs.writeFile(versionPath, data);
+    assert.deepEqual(f.statuses(), []);
+    assert.equal(await fs.readFile(versionPath, 'utf8'), data);
+  });
+}
+
+test('schedule Ghost status is empty if the registry file is missing', async t => {
+  const f = await scheduleGhostFixture(t);
+  await fs.rm(f.registry);
+  assert.deepEqual(f.statuses(), []);
+  await assert.rejects(fs.stat(f.registry), { code: 'ENOENT' });
+});
+
+test('schedule Ghost status is empty if the disabled marker point read fails with EIO', async t => {
+  const f = await scheduleGhostFixture(t);
+  const lstat = syncFs.lstatSync;
+  let hit = false;
+  t.mock.method(syncFs, 'lstatSync', (name, ...args) => {
+    if (name === f.marker) {
+      hit = true;
+      throw Object.assign(new Error('injected marker read failure'), { code: 'EIO' });
+    }
+    return lstat(name, ...args);
+  });
+  assert.deepEqual(f.statuses(), []);
+  assert.equal(hit, true);
+});
+
+test('schedule Ghost status is empty if the owner generation changes during a point read', async t => {
+  const f = await scheduleGhostFixture(t);
+  const lstat = syncFs.lstatSync;
+  let hit = false;
+  t.mock.method(syncFs, 'lstatSync', (name, ...args) => {
+    if (name === f.marker && !hit) {
+      hit = true;
+      commitVolatileAppSession('local', null, true);
+    }
+    return lstat(name, ...args);
+  });
+  assert.deepEqual(f.statuses(), []);
+  assert.equal(hit, true);
+});
+
+test('schedule Ghost status is empty if the install receipt point read fails with EIO', async t => {
+  const f = await scheduleGhostFixture(t);
+  assert.ok((await fs.stat(f.receipt)).isFile());
+  const open = syncFs.openSync;
+  let hit = false;
+  t.mock.method(syncFs, 'openSync', (name, ...args) => {
+    if (name === f.receipt) {
+      hit = true;
+      throw Object.assign(new Error('injected receipt read failure'), { code: 'EIO' });
+    }
+    return open(name, ...args);
+  });
+  assert.deepEqual(f.statuses(), []);
+  assert.equal(hit, true);
+});
+
+const snapshotFileChanges = {
+  'move away': file => syncFs.renameSync(file, file + '.moved'),
+  'replace inode': file => syncFs.renameSync(file + '.replacement', file),
+  'delete': file => syncFs.unlinkSync(file),
+  'rewrite in place': file => syncFs.appendFileSync(file, ' '),
+  'create': (file, bytes) => syncFs.writeFileSync(file, bytes, { flag: 'wx' }),
+};
+
+for (const target of ['registry', 'receipt', 'marker']) {
+  for (const [change, mutate] of Object.entries(snapshotFileChanges)) {
+    test(`schedule Ghost status is empty if ${target} changes after observation (${change})`, async t => {
+      const f = await scheduleGhostFixture(t);
+      const file = f[target];
+      const creating = change === 'create';
+      if (target === 'marker' && !creating) await fs.writeFile(file, '');
+      const bytes = target === 'marker' ? Buffer.alloc(0) : await fs.readFile(file);
+      if (creating && target !== 'marker') await fs.unlink(file);
+      if (change === 'replace inode') await fs.copyFile(file, file + '.replacement');
+
+      let hit = false;
+      const inject = () => {
+        assert.equal(hit, false);
+        mutate(file, bytes);
+        hit = true;
+      };
+      for (const method of ['lstatSync', 'openSync']) {
+        const original = syncFs[method];
+        t.mock.method(syncFs, method, (name, ...args) => {
+          if (!hit && !creating && target !== 'marker' && method === 'lstatSync' && name === f.marker) inject();
+          let result;
+          try {
+            result = original(name, ...args);
+          } catch (error) {
+            if (!hit && creating && name === file && error.code === 'ENOENT') inject();
+            throw error;
+          }
+          if (!hit && !creating && target === 'marker' && method === 'lstatSync' && name === file) inject();
+          return result;
+        });
+      }
+
+      const statuses = f.statuses();
+      assert.equal(hit, true);
+      assert.deepEqual(statuses, []);
+    });
+  }
+}
+
+test('schedule Ghost status is empty if a pending mutation journal appears after observation', async t => {
+  const f = await scheduleGhostFixture(t);
+  const receipts = new GhostInstallReceiptStore(() => path.dirname(f.registry));
+  const journal = receipts.pendingMutationPath(installedGhostPhysicalRelId(f.installed));
+  const lstat = syncFs.lstatSync;
+  let hit = false;
+  t.mock.method(syncFs, 'lstatSync', (name, ...args) => {
+    if (name === f.marker && !hit) {
+      syncFs.writeFileSync(journal, '{}', { flag: 'wx' });
+      hit = true;
+    }
+    return lstat(name, ...args);
+  });
+  const statuses = f.statuses();
+  assert.equal(hit, true);
+  assert.deepEqual(statuses, []);
 });

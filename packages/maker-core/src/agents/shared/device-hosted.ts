@@ -149,24 +149,42 @@ export function deviceHostedEnvironmentNote(hosted: DeviceHostedSession, _localW
     lines.push(`Additional workspace directories: ${[...new Set([...hosted.extraDirs, ...hosted.writableDirs])].map((dir) => `\`${dir}\``).join(', ')}.`);
   }
   lines.push(`Is a git repository: ${hosted.isGitRepo ? 'yes' : 'no'}.`);
+  if (hosted.mcpServers.includes('cindy')) {
+    lines.push('To show a local screenshot or image in your reply, prefer the Cindy media tool when available: call import_image with the workspace-relative path, then embed the returned xdt_image_urls entry as a Markdown image.');
+  }
   if (hosted.personalInstructions?.trim()) {
     lines.push('', "# The user's personal instructions", hosted.personalInstructions.trim());
   }
   return lines.join('\n');
 }
 
+const DEVICE_HOSTED_SEARCH_NOTE = [
+  'Search with the forwarded Bash tool. Use rg for content and rg --files for filenames.',
+  'If rg is unavailable, use grep -r and find (findstr /s and dir /s /b in cmd.exe).',
+  'Keep search stderr and the search exit status visible. Exit 1 from rg or grep means no matches. Report missing commands and read errors as search failures.',
+].join(' ');
+
 export function deviceHostedClaudeNote(hosted: DeviceHostedSession, localWorkingDir: string): string {
   const tools = DEVICE_HOSTED_EXEC_TOOL_NAMES.map((name) => deviceHostedExecToolName(name)).join(', ');
   return [
     deviceHostedEnvironmentNote(hosted, localWorkingDir),
-    `File and shell tools are provided as ${tools}. Use them wherever these instructions mention Bash, Read, Write, Edit or NotebookEdit; search files with Bash (rg, find).`,
+    `File and shell tools are provided as ${tools}. Use them wherever these instructions mention Bash, Read, Write, Edit or NotebookEdit.`,
+    DEVICE_HOSTED_SEARCH_NOTE,
+    '',
+    'Claude Code runs on the model computer. The project is on the task computer, where the forwarded `cindy_exec` file and shell tools run.',
+    'Claude Code reports its shadow working directory, platform, Git status and scratchpad in its native `Environment` on the model computer.',
+    "Use `# Workspace` for the project path and Git status and for the task computer's platform, OS version and shell.",
+    "Use the forwarded `cindy_exec` tools from the current workspace and prefer relative paths to find and read project files. Use the task computer's platform and shell syntax for commands, and follow the actual tool results.",
+    "Write temporary files needed by task tools through `cindy_exec` in the task workspace or the task computer's temporary directory, following `# Workspace` path rules. The native scratchpad is visible only on the model computer.",
+    'Give the user workspace-relative paths or delivered links for project files and artifacts.',
   ].join('\n');
 }
 
 export function deviceHostedPluginEngineNote(hosted: DeviceHostedSession, localWorkingDir: string): string {
   return [
     deviceHostedEnvironmentNote(hosted, localWorkingDir),
-    `The project is on another computer. Your own file and shell tools are turned off for this task; they could only reach this computer, not the project. Use the tools of the \`${DEVICE_HOSTED_EXEC_MCP_SERVER}\` MCP server for all file and command work: ${DEVICE_HOSTED_EXEC_TOOL_NAMES.join(', ')}. Search files with Bash (rg, find).`,
+    `The project is on another computer. Your own file and shell tools are turned off for this task; they could only reach this computer, not the project. Use the tools of the \`${DEVICE_HOSTED_EXEC_MCP_SERVER}\` MCP server for all file and command work: ${DEVICE_HOSTED_EXEC_TOOL_NAMES.join(', ')}.`,
+    DEVICE_HOSTED_SEARCH_NOTE,
   ].join('\n');
 }
 

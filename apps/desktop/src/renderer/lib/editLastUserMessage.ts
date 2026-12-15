@@ -7,6 +7,7 @@ import { emitPatch as emitSessionPatch } from '@/lib/sessionsBus';
 import {
   saveDraft as saveComposerDraft,
   plainTextToTiptapDoc,
+  clearComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
 import { parseChatQuoteSegments } from '@/lib/chatQuotes';
 import { quoteSegmentsToComposerDocument } from '@/lib/composerQuoteDocument';
@@ -79,11 +80,13 @@ const defaultDeps: CommitEditAndResendDeps = {
   dropMessagesFromClientId: (sessionId, clientId) =>
     makerChatStore.dropMessagesFromClientId(sessionId, clientId),
   sendMessage: (...args) => makerChatStore.sendMessage(...args),
-  saveDraftFallback: (sessionId, document, attachments) =>
+  saveDraftFallback: (sessionId, document, attachments) => {
+    clearComposerVoiceDictation(sessionId);
     saveComposerDraft(sessionId, {
       text: document,
       attachments,
-    }),
+    });
+  },
   hasPendingQueue: (sessionId) =>
     makerChatStore.getSnapshot(sessionId).pendingQueue.some(
       (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),

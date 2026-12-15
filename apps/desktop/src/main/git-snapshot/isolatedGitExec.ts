@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { promises as fs, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -13,8 +13,24 @@ import {
   type GitExecResult,
 } from '../worktree/gitExec';
 
-let emptyHooksDir: Promise<string> | null = null;
 const FILTER_DRIVER_CONFIG_KEY = /^filter\.(.*)\.(clean|smudge|process|required)$/is;
+let emptyHooksDirPath: string | null = null;
+let emptyHooksDirPending: Promise<string> | null = null;
+let emptyHooksDirExitRegistered = false;
+
+export function cleanupEmptyHooksDirSync(): void {
+  if (emptyHooksDirExitRegistered) {
+    process.removeListener('exit', cleanupEmptyHooksDirSync);
+    emptyHooksDirExitRegistered = false;
+  }
+  const dir = emptyHooksDirPath;
+  emptyHooksDirPath = null;
+  if (!dir) return;
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+  }
+}
 
 function canonicalGitConfigKey(key: string): string {
   const firstDot = key.indexOf('.');
@@ -70,10 +86,27 @@ function toGitConfigPath(filePath: string): string {
 }
 
 async function getEmptyHooksDir(): Promise<string> {
-  if (!emptyHooksDir) {
-    emptyHooksDir = fs.mkdtemp(path.join(os.tmpdir(), 'cindy-snapshot-hooks-'));
+  if (emptyHooksDirPath) {
+    const alive = await fs.stat(emptyHooksDirPath).then((st) => st.isDirectory(), () => false);
+    if (alive) return emptyHooksDirPath;
+    emptyHooksDirPath = null;
   }
-  return emptyHooksDir;
+  if (!emptyHooksDirPending) {
+    emptyHooksDirPending = fs
+      .mkdtemp(path.join(os.tmpdir(), 'cindy-snapshot-hooks-'))
+      .then((dir) => {
+        emptyHooksDirPath = dir;
+        if (!emptyHooksDirExitRegistered) {
+          emptyHooksDirExitRegistered = true;
+          process.once('exit', cleanupEmptyHooksDirSync);
+        }
+        return dir;
+      })
+      .finally(() => {
+        emptyHooksDirPending = null;
+      });
+  }
+  return emptyHooksDirPending;
 }
 
 export async function snapshotNoHooksArgs(): Promise<string[]> {

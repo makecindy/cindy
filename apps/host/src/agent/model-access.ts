@@ -1,6 +1,6 @@
 import { isProviderDisabled } from '@cindy/model-providers';
 import type { AuthRegion } from '@cindy/auth-client';
-import { createCredentialsSync, type CredentialsPayload } from '../../../desktop/src/main/model-access/credentialsSync.js';
+import { createCredentialsSync, type CredentialsPayload, type CredentialsRotationScope } from '../../../desktop/src/main/model-access/credentialsSync.js';
 import { getModelAccessCredentialsStore } from '../../../desktop/src/main/model-access/credentialsStore.js';
 import { createGatewayKeyRejectionReporter, keyFingerprint } from '../../../desktop/src/main/model-access/gatewayKeyRejectionCore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
@@ -8,25 +8,28 @@ import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import type { ModelAccessStatus } from '../../../desktop/src/shared/modelAccess.js';
 import { heldCredentialMessage } from './held-credentials.js';
+import type { BuiltinApiKeyWriter } from './provider-config.js';
 import { holdError } from './profile-hold.js';
 
 export function createHostModelAccess(options: {
   ownerId: string; region: AuthRegion;
-  readKey(): string | null; writeKey(value: string): boolean;
-  request(path: string, method: 'GET' | 'POST'): Promise<CredentialsPayload>;
+  cloudAuthenticated?: boolean;
+  readKey(): string | null; writeKey(value: string, assertCommit?: () => void): boolean;
+  request(path: string, method: 'GET' | 'POST', signal?: AbortSignal): Promise<CredentialsPayload>;
   publish(status: ModelAccessStatus): void;
   onKeyChanged(): void;
   isProfileHeld(): boolean;
   profileHoldGeneration(): number;
 }) {
   const owner = activeOwnerScopeKey();
+  const cloudAuthenticated = options.cloudAuthenticated ?? true;
   const log = createLogger('host-model-access');
   const metadata = getModelAccessCredentialsStore();
   let closed = false;
   const replaced = new Set<string>();
   const current = () => !closed && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
   const check = () => { if (!current()) throw new Error('MODEL_ACCESS_OWNER_CHANGED'); };
-  const enabled = () => current() && !isProviderDisabled(readModelDisableOverrides(), 'xd');
+  const enabled = () => cloudAuthenticated && current() && !isProviderDisabled(readModelDisableOverrides(), 'xd');
   const held = () => options.isProfileHeld();
   let pendingSync: 'silent' | 'normal' | null = null;
   const heldRefusal = () => holdError(heldCredentialMessage('the Cindy AI Key is not synchronized'));
@@ -41,8 +44,8 @@ export function createHostModelAccess(options: {
     if (!silent || pendingSync === null) pendingSync = silent ? 'silent' : 'normal';
     if (!held()) queueMicrotask(resume);
   };
-  const request = async (path: string, method: 'GET' | 'POST') => {
-    check(); const payload = await options.request(path, method); check(); return payload;
+  const request = async (path: string, method: 'GET' | 'POST', signal?: AbortSignal) => {
+    check(); const payload = await (signal ? options.request(path, method, signal) : options.request(path, method)); check(); return payload;
   };
   const store: typeof metadata = {
     getSource: () => metadata.getSource(),
@@ -51,6 +54,16 @@ export function createHostModelAccess(options: {
     setManualSource: () => { if (held()) throw heldRefusal(); metadata.setManualSource(); },
     clear: () => { if (held()) throw heldRefusal(); metadata.clear(); },
   };
+  function write(value: string, persist: typeof options.writeKey, assertCommit?: () => void) {
+    check();
+    const previous = options.readKey();
+    assertCommit?.();
+    if (!persist(value, assertCommit)) return false;
+    if (previous && previous !== value) replaced.add(keyFingerprint(previous));
+    try { options.onKeyChanged(); }
+    catch { log.warn('Codex refresh could not be scheduled after saving its new gateway key'); }
+    return true;
+  }
   const sync = createCredentialsSync({
     isProviderEnabled: enabled,
     captureOperationFence: () => {
@@ -62,17 +75,9 @@ export function createHostModelAccess(options: {
     },
     onSyncDeferred: defer,
     fetchCredentials: () => request('/api/model-access/credentials', 'GET'),
-    rotateCredentials: () => request('/api/model-access/credentials/rotate', 'POST'),
+    rotateCredentials: signal => request('/api/model-access/credentials/rotate', 'POST', signal),
     readXdKey: () => { check(); return options.readKey(); },
-    writeXdKey: async value => {
-      check();
-      const previous = options.readKey();
-      if (!options.writeKey(value)) return false;
-      if (previous && previous !== value) replaced.add(keyFingerprint(previous));
-      try { options.onKeyChanged(); }
-      catch { log.warn('Codex refresh could not be scheduled after saving its new gateway key'); }
-      return true;
-    },
+    writeXdKey: (value, guard) => write(value, options.writeKey, guard),
     store,
     onStatusChange: status => { if (current()) options.publish(status); },
     log,
@@ -86,10 +91,18 @@ export function createHostModelAccess(options: {
     log,
   });
   const gateway = {
-    get endpoint() { return current() ? metadata.getServerEndpoint()?.replace(/\/+$/, '') ?? '' : ''; },
+    get endpoint() { return cloudAuthenticated && current() ? metadata.getServerEndpoint()?.replace(/\/+$/, '') ?? '' : ''; },
     get credential() { return enabled() && metadata.getSource() === 'server' ? options.readKey() ?? '' : ''; },
   };
   return {
+    rotateForOwner(scope: CredentialsRotationScope, writer: BuiltinApiKeyWriter) {
+      return sync.rotateWithWriter(scope, (value, guard) => write(value, key => {
+        const checkCommit = () => { check(); writer.assertCurrent(); guard(); };
+        checkCommit();
+        writer.store('xd', key, checkCommit);
+        return true;
+      }, guard));
+    },
     gateway, sync, reportRejectedKey: rejection.reportUsedKey,
     reportCurrentKeyRejected: rejection.reportCurrentKey,
     isReplacedKey: (value: string) => current() && replaced.has(keyFingerprint(value)),
@@ -106,7 +119,12 @@ export function createHostModelAccess(options: {
     },
     resumeAfterProfileHold: resume,
     async start() {
-      check(); sync.handleAuthChange({ isAuthenticated: true, userId: options.ownerId, realm: options.region });
+      check();
+      if (!cloudAuthenticated) {
+        sync.handleAuthChange({ isAuthenticated: false, userId: null, realm: null });
+        return sync.getStatus();
+      }
+      sync.handleAuthChange({ isAuthenticated: true, userId: options.ownerId, realm: options.region });
       const status = await sync.sync(); check(); return status;
     },
     close() {

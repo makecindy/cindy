@@ -23,7 +23,10 @@
     "./classification": "./src/classification.ts",
     "./invocation": "./src/invocation.ts",
     "./remote-models": "./src/remoteModels.ts",
-    "./provider-use": "./src/providerUse.ts"
+    "./provider-use": "./src/providerUse.ts",
+    "./compact-model-name": "./src/compactModelName.ts",
+    "./subscription-identity": "./src/subscriptionIdentity.ts",
+    "./unified-selection": "./src/unifiedSelection.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

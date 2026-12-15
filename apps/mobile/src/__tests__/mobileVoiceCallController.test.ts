@@ -14,7 +14,7 @@ import type {
 
 type AudioCallbacks = {
   onChunk: (chunk: MobileRealtimeAudioChunk) => void;
-  onError: (error: Error, recovery?: { canRetry: boolean }) => void;
+  onError: (error: Error, recovery?: { canRetry: boolean; playbackFailed?: boolean }) => void;
   onPlaybackLevel: (event: { itemId: string; level: number; playedMs: number }) => void;
   onPlaybackFinished: (event: { itemId: string; playedMs: number }) => void;
 };
@@ -53,7 +53,7 @@ function makeHarness(overrides: Partial<MobileVoiceCallControllerDeps> = {}) {
     return { ok: true };
   });
 
-  const startAudioImpl = vi.fn(async (opts: AudioCallbacks & { sampleRate: number; playbackSampleRate: number }) => {
+  const startAudioImpl = vi.fn(async (opts: Parameters<MobileVoiceCallControllerDeps['startAudio']>[0]) => {
     audioStartCount += 1;
     audioCallbacks = {
       onChunk: opts.onChunk,
@@ -150,6 +150,102 @@ describe('MobileVoiceCallController', () => {
       phase: 'error',
       error: 'unsupported_host',
     });
+  });
+
+  it.each([1, 29, 31, 46])('keeps one heartbeat across a %i second audio startup', async (seconds) => {
+    const h = makeHarness();
+    const audio = Promise.withResolvers<MobileVoiceCallAudioHandle>();
+    h.startAudioImpl.mockReturnValueOnce(audio.promise);
+    const start = h.controller.start();
+    await vi.advanceTimersByTimeAsync(seconds * 1000);
+    expect(h.controller.getSnapshot().phase).toBe('microphone');
+    expect(h.audioHandle.playCue).not.toHaveBeenCalled();
+    const pings = () => h.invokes.filter(({ args }) => (args?.[0] as { op: string }).op === 'ping');
+    expect(pings()).toHaveLength(Math.floor(seconds / 15));
+    audio.resolve(h.audioHandle);
+    await start;
+    expect(h.controller.getSnapshot().phase).toBe('listening');
+    expect(h.audioHandle.playCue).toHaveBeenCalledExactlyOnceWith('connected');
+    await vi.advanceTimersByTimeAsync((76 - seconds) * 1000);
+    expect(pings().map(({ args }) => args?.[0])).toEqual(
+      Array(5).fill({ op: 'ping', callId: 'call-1' }),
+    );
+    await h.controller.end();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds speaker setup and native capture together and retires a late handle', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    const audio = Promise.withResolvers<MobileVoiceCallAudioHandle>();
+    const h = makeHarness({ createSpeakerGate: () => gate.promise });
+    h.startAudioImpl.mockReturnValueOnce(audio.promise);
+    const settled = vi.fn();
+    void h.controller.start().then(settled);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(h.startAudioImpl).not.toHaveBeenCalled();
+    expect(h.invokes.map(({ args }) => (args?.[0] as { op: string }).op)).toEqual(['start', 'ping', 'ping']);
+    gate.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(28_999);
+    expect(h.controller.getSnapshot().phase).toBe('microphone');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledOnce();
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'microphone' });
+    expect(h.invokes.at(-1)?.args).toEqual([{ op: 'end', callId: 'call-1' }]);
+    expect(vi.getTimerCount()).toBe(0);
+    const callbacks = h.startAudioImpl.mock.calls[0]![0];
+    expect(callbacks.signal?.aborted).toBe(true);
+    expect(callbacks.canStart?.()).toBe(false);
+    callbacks.onChunk(makePcmChunk(2560));
+    callbacks.onError(new Error('late error'));
+    audio.resolve(h.audioHandle);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+    expect(h.audioHandle.playCue).not.toHaveBeenCalled();
+    expect(h.controller.getSnapshot().error).toBe('microphone');
+    expect(h.invokes.at(-1)?.args).toEqual([{ op: 'end', callId: 'call-1' }]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not announce a late capture if the desktop rejects a startup heartbeat', async () => {
+    const h = makeHarness();
+    const audio = Promise.withResolvers<MobileVoiceCallAudioHandle>();
+    h.startAudioImpl.mockReturnValueOnce(audio.promise);
+    const start = h.controller.start();
+    await vi.advanceTimersByTimeAsync(14_999);
+    h.invokeImpl.mockRejectedValueOnce(new Error('call_ended'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'connection' });
+    await start;
+    audio.resolve(h.audioHandle);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+    expect(h.audioHandle.playCue).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts a late speaker gate after cancellation without ending the replacement call', async () => {
+    const gate = { begin: vi.fn(), push: vi.fn(), finish: vi.fn(), abort: vi.fn() };
+    const pending = Promise.withResolvers<typeof gate>();
+    const h = makeHarness({
+      createSpeakerGate: vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(undefined),
+      createCallId: vi.fn().mockReturnValueOnce('first').mockReturnValue('next'),
+    });
+    const settled = vi.fn();
+    void h.controller.start().then(settled);
+    await vi.advanceTimersByTimeAsync(16_000);
+    await h.controller.end();
+    expect(settled).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    await h.controller.start();
+    pending.resolve(gate);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(gate.abort).toHaveBeenCalledOnce();
+    expect(gate.begin).not.toHaveBeenCalled();
+    expect(h.startAudioImpl).toHaveBeenCalledOnce();
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', callId: 'next' });
+    expect(h.invokes.filter(({ args }) => (args?.[0] as { op: string }).op === 'end')
+      .map(({ args }) => args?.[0])).toEqual([{ op: 'end', callId: 'first' }]);
+    await h.controller.end();
   });
 
   it('runs full-duplex start, coalesced uplink audio, downlink playback, barge-in, mute, and end', async () => {
@@ -321,6 +417,33 @@ describe('MobileVoiceCallController', () => {
       phase: 'error',
       error: 'microphone',
     });
+  });
+
+  it.each([false, true])('recovers failed playback while muted=%s without retaining the active item', async (muted) => {
+    const h = makeHarness();
+    await h.controller.start();
+    if (muted) await h.controller.toggleMute();
+    const playbackEvent = {
+      type: 'realtime-audio-chunk' as const,
+      itemId: 'item-1',
+      seq: 1,
+      pcmBase64: 'AAAA',
+      sampleRate: 24_000,
+      done: true,
+    };
+    h.emitPush({ callId: 'call-1', event: playbackEvent });
+    expect(h.controller.getSnapshot().phase).toBe('preparing');
+    h.getAudioCallbacks()!.onError(new Error('Realtime audio playback failed.'), { canRetry: true, playbackFailed: true });
+    expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+    expect(h.controller.getSnapshot().phase).toBe('listening');
+    h.emitPush({ callId: 'call-1', event: playbackEvent });
+    expect(h.controller.getSnapshot().phase).toBe('listening');
+    await vi.advanceTimersByTimeAsync(60);
+    expect(h.getAudioStartCount()).toBe(2);
+    expect(h.controller.getSnapshot().muted).toBe(muted);
+    if (muted) expect(h.audioHandle.setCaptureMuted).toHaveBeenLastCalledWith(true);
+    h.emitPush({ callId: 'call-1', event: { type: 'realtime-thinking' } });
+    expect(h.controller.getSnapshot().phase).toBe('thinking');
   });
 
   it('handles explicit exit commands, cancellable 5s farewell countdown, and AskUser questions', async () => {
@@ -635,5 +758,62 @@ describe('MobileVoiceCallController', () => {
       olderHost.invokes.some((i) => (i.args?.[0] as { op?: string })?.op === 'play-opening-greeting'),
     ).toBe(false);
     await olderHost.controller.end();
+  });
+
+  it('throttles playback level bursts and skips silence no-ops while tracking played position and zero settle', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    const listener = vi.fn();
+    h.controller.subscribe(listener);
+
+    const silentChunk: MobileRealtimeAudioChunk = {
+      pcm16: new ArrayBuffer(640),
+      trace: { capturedAt: 0, convertedAt: 0, chunkIndex: 0, sampleRate: 16_000, durationMs: 20 },
+    };
+    for (let i = 0; i < 4; i += 1) {
+      vi.advanceTimersByTime(100);
+      h.getAudioCallbacks()!.onChunk(silentChunk);
+    }
+    expect(listener).not.toHaveBeenCalled();
+
+    for (let i = 0; i < 4; i += 1) {
+      vi.advanceTimersByTime(100);
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(640));
+    }
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0.5, playedMs: 100 });
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'speaking', level: 0.5 });
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    vi.advanceTimersByTime(20);
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0.8, playedMs: 220 });
+    expect(h.controller.getSnapshot().level).toBe(0.5);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    vi.advanceTimersByTime(45);
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0.51, playedMs: 265 });
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0.85, playedMs: 310 });
+    expect(h.controller.getSnapshot().level).toBe(0.85);
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    vi.advanceTimersByTime(10);
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0, playedMs: 320 });
+    expect(h.controller.getSnapshot().level).toBe(0);
+    expect(listener).toHaveBeenCalledTimes(4);
+
+    vi.mocked(h.audioHandle.stopPlayback).mockResolvedValueOnce(null as unknown as { itemId: string; playedMs: number });
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-2', level: 0.6, playedMs: 420 });
+    vi.advanceTimersByTime(10);
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-2', level: 0.9, playedMs: 520 });
+    await h.controller.interrupt();
+    const interruptCall = h.invokes.find((i) => (i.args?.[0] as { op?: string })?.op === 'interrupt');
+    expect(interruptCall?.args?.[0]).toMatchObject({
+      op: 'interrupt',
+      position: { itemId: 'item-2', playedMs: 520 },
+    });
+    await h.controller.end();
   });
 });

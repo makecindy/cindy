@@ -2,13 +2,21 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InteractionDecision, InteractionRequest, InteractionResolver } from '@cindy/maker-core';
+import { pendingInteractionResolvers, hasCurrentPendingChoice } from '../maker-ipc/pendingInteractionRegistry.js';
 import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
+import { submitIpcQuestionAnswer } from '../maker-ipc/asyncQuestionInput.js';
 import { createTurnNotificationRegistry } from '../maker-ipc/turnNotificationState.js';
 import { selectMakerBroadcastTargets } from '../maker-ipc/broadcastTargets';
 import { flushLocalDeltaBroadcastForSession } from '../maker-ipc/localDeltaBroadcast';
 import { createSharedPermission, guardSharedPermissionAnswer, type SharedPermission } from '../maker-ipc/sharedPermission';
 import { schedulePendingInteractionTimeout } from '../maker-ipc/interactionTimeout';
+import { migratedDecisionResolver } from '../maker-ipc/sessionExecutionActions';
 import { beginInteractionRoute, installDesktopInteractionHandler, type InteractionHandler, type InteractionSession } from '../maker-ipc/interactionRouter';
+import {
+  assertPluginInstallAlwaysAllowDecisionOrigin,
+  attributeSubmittedCard,
+  completeSharedProviderTrustDecision,
+} from '../maker-ipc/interactionResolveOrigin';
 import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, setSharedTaskInteractionReader, type SharedTaskPeerCapture } from '../device-link/sharedTaskDispatch.js';
 
 const source = readFileSync(new URL('../maker-ipc/register.ts', import.meta.url), 'utf8');
@@ -16,7 +24,7 @@ const ast = ts.createSourceFile('register.ts', source, ts.ScriptTarget.ES2022, t
 const names = new Set([
   'installDesktopInteractionListener', 'wakePresetSilentTurnForInteraction', 'clearPendingInteraction', 'publishWorkerQuestionState', 'hasPendingWorkerQuestion',
   'schedulePendingPermissionTimeout',
-  'resolvePendingInteraction', 'cancelPendingInteraction', 'defaultDecisionForPending',
+  'resolvePendingInteraction', 'cancelPendingInteraction', 'reconcilePendingAsyncQuestionNotPending', 'defaultDecisionForPending',
   'cleanupPendingAgentInteractionsForSession', 'takePendingInteractionsForSession',
   'bindSharedPermission', 'broadcastToAllWindows', 'sendToLocalMakerWindows', 'getPendingInteractionsForSession',
 ]);
@@ -49,7 +57,8 @@ if (!userActionSource) throw new Error('User action callback missing');
 const compiled = ts.transpileModule(`${functions.join('\n')}
 setSharedTaskInteractionReader(${interactionReaderSource});
 return { install: installDesktopInteractionListener,
-  answer: resolvePendingInteraction, cleanup: cleanupPendingAgentInteractionsForSession,
+  answer: resolvePendingInteraction, reconcile: reconcilePendingAsyncQuestionNotPending,
+  cleanup: cleanupPendingAgentInteractionsForSession,
   take: takePendingInteractionsForSession, broadcast: broadcastToAllWindows,
   userAction: ${userActionSource}, resolveFromIpc: ${resolveHandlerSource} };`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -64,21 +73,27 @@ function harness() {
     setExecutionPaused: (id: string, value: boolean) => { if (value) held.add(id); else held.delete(id); },
     onInteractionResolved: vi.fn(),
     onBotCapabilityRefreshReady: vi.fn(),
+    refreshTailRecovery: vi.fn(),
   };
   const listeners = new Map<string, InteractionResolver>();
-  const entries = new Map();
+  const entries = pendingInteractionResolvers;
+  const turn = { generation: 1, running: true };
   const dismiss = vi.fn();
   const dismissInteractionNotifications = vi.fn();
   const pendingSetup: Array<{ request: { kind: 'plugin_setup'; requestId: string } }> = [];
   const emptyBridge = { pendingSnapshots: () => [] };
   const deps = {
     maker: { getSession: () => ({ submitAsyncQuestionAnswer: vi.fn(async () => true) }) },
+    submitIpcQuestionAnswer,
+    isDeviceLinkInvoke: () => Boolean(sharedTask),
     createSharedPermission, guardSharedPermissionAnswer,
     getDeviceLinkInvokeContext: () => ({ sharedTask }),
     assertSharedTaskInteractionResolveCurrent,
     setSharedTaskInteractionReader,
     isPluginSetupInteractionDecision: () => false,
     assertResolveInteractionOrigin: vi.fn(), isPendingDesktopOnlyConfirmation: () => false,
+    assertPluginInstallAlwaysAllowDecisionOrigin,
+    completeSharedProviderTrustDecision,
     issueConfirmBridge: emptyBridge,
     mcpSetupBridge: emptyBridge, renameSessionsConfirmBridge: emptyBridge,
     orcaWorkerPermissionConfirmBridge: emptyBridge,
@@ -86,11 +101,13 @@ function harness() {
     getInputHandoffService: () => undefined,
     usageLimitAutoResume: { noteUserAction: vi.fn() },
     networkRecoveryAutoResume: { noteUserAction: vi.fn() },
+    scheduleBotRemoteResourceChangedForSession: vi.fn(),
     pendingInteractionResolvers: entries,
     isKnownOrcaWorkerSession: (id: string) => id === 'worker',
     broadcastSessionPatched: vi.fn(),
     agentInputCoordinatorHolder: coordinator, inputCoordinator: coordinator,
     schedulePendingInteractionTimeout,
+    migratedDecisionResolver,
     installDesktopInteractionHandler,
     shouldNotifyAgentIslandForSession: () => false,
     flushAssistantBlock: vi.fn(), onInteractionMessage: vi.fn(),
@@ -104,8 +121,7 @@ function harness() {
     invalidateWorkersByLeadSingleFlight: vi.fn(),
     dismissSessionInteractionNotifications: dismissInteractionNotifications,
     log: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
-    normalizeAndStampAskUserDecision: (decision: InteractionDecision) => decision,
-    isSessionSharedTaskActive: () => false,
+    attributeSubmittedCard, isTrustedAppRendererEvent: () => false,
     MAKER_PUSH: { INTERACTION_REQUEST: 'request', INTERACTION_DISMISSED: 'dismissed' },
     handleAgentIslandInteractionAfterBroadcast: vi.fn(), handleAgentIslandInteractionDismissed: vi.fn(),
     dismissRendererInteraction: dismiss, persistInteractionDecision: vi.fn(),
@@ -117,6 +133,7 @@ function harness() {
   const runtime = new Function(...Object.keys(deps), compiled)(...Object.values(deps)) as {
     install: (session: InteractionSession) => void;
     answer: (id: string, decision: InteractionDecision) => boolean;
+    reconcile: (sessionId: string, requestId: string) => boolean;
     cleanup: (id: string, reason: string) => void;
     take: (id: string) => Array<{ resolve: (decision: InteractionDecision) => void; sharedPermission?: SharedPermission }>;
     resolveFromIpc: (event: unknown, id: string, decision: InteractionDecision) => Promise<{ accepted: boolean }>;
@@ -127,7 +144,12 @@ function harness() {
     sessionId: entry.sessionId, requestId, reason, resolvedAs,
   }));
   const request = (id = 'permission', sessionId = 'task', kind: InteractionRequest['kind'] = 'permission', channel?: InteractionHandler, signal?: AbortSignal, isBlocking?: boolean, delivery?: 'async') => {
-    const session: InteractionSession = { id: sessionId, setInteractionListener: handler => { if (handler) listeners.set(sessionId, handler); } };
+    const session = {
+      id: sessionId,
+      instanceId: sessionId + '-instance',
+      getTurnGeneration: () => turn.generation,
+      setInteractionListener: (handler: InteractionResolver | null) => { if (handler) listeners.set(sessionId, handler); },
+    };
     runtime.install(session);
     const lease = channel ? beginInteractionRoute(session, {
       route: { sessionId, turnId: 'turn', origin: { kind: 'hook', source: 'test' }, interactionSurface: 'channel-card', timeoutMs: 10 * MINUTE },
@@ -139,13 +161,13 @@ function harness() {
     void promise.then(settled);
     return { promise, settled, lease };
   };
-  return { ...runtime, request, entries, dismiss, dismissInteractionNotifications, pendingSetup, patch: deps.broadcastSessionPatched,
+  return { ...runtime, request, entries, turn, invalidate: deps.scheduleBotRemoteResourceChangedForSession, dismiss, dismissInteractionNotifications, pendingSetup, patch: deps.broadcastSessionPatched,
     turnNotificationRegistry: deps.turnNotificationRegistry, touchUserSendInDb: deps.touchUserSendInDb,
     setPaused: (id: string, paused: boolean) => coordinator.setExecutionPaused(id, paused),
     setSharedTask: (peer?: SharedTaskPeerCapture) => { sharedTask = peer; } };
 }
 
-beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
+beforeEach(() => { pendingInteractionResolvers.clear(); vi.useFakeTimers(); vi.setSystemTime(0); });
 afterEach(() => { setSharedTaskInteractionReader(null); vi.clearAllTimers(); vi.useRealTimers(); });
 
 it.each(['permission', 'ask_user_question', 'plan_review'] as const)('wakes a preset-silent task while %s is pending', async kind => {
@@ -179,6 +201,34 @@ it.each(['permission', 'ask_user_question'] as const)('isolates parallel %s card
   await expect(second.promise).resolves.toEqual(decision);
 });
 
+it.each(['answer', 'skip', 'withdraw'] as const)('keeps queued async choices through turn completion until %s', async action => {
+  const h = harness();
+  const session = { instanceId: 'task-instance', isTurnRunning: () => h.turn.running, getTurnGeneration: () => h.turn.generation };
+  const hasChoice = () => hasCurrentPendingChoice('task', session);
+  const first = h.request('first', 'task', 'ask_user_question', undefined, undefined, false, 'async');
+  const cancelled = new AbortController();
+  const second = h.request('second', 'task', 'ask_user_question', undefined, cancelled.signal, false, 'async');
+  expect(hasChoice()).toBe(true);
+  h.turn.running = false;
+  h.cleanup('task', 'turn_idle_reconcile');
+  expect(hasChoice()).toBe(true);
+  expect(hasCurrentPendingChoice('other', session)).toBe(false);
+  expect(hasCurrentPendingChoice('task', { ...session, instanceId: 'replacement' })).toBe(false);
+  h.turn.generation++;
+  h.turn.running = true;
+  expect(hasChoice()).toBe(false);
+  h.turn.running = false;
+  h.answer('first', { kind: 'ask_user_question', answers: { color: 'blue' } });
+  await first.promise;
+  expect(hasChoice()).toBe(true);
+  if (action === 'withdraw') cancelled.abort();
+  else h.answer('second', action === 'skip' ? { kind: 'ask_user_question', answers: {}, dismissed: true }
+    : { kind: 'ask_user_question', answers: { color: 'red' } });
+  await second.promise;
+  expect(hasChoice()).toBe(false);
+  expect(h.invalidate).toHaveBeenCalledTimes(4);
+});
+
 it('publishes the Worker list badge with Island disabled until its last question is answered', async () => {
   const h = harness();
   const a = h.request('a', 'worker', 'ask_user_question');
@@ -204,6 +254,23 @@ it.each(['permission', 'ask_user_question', 'plan_review'] as const)('retires no
   h.setPaused('task', false);
   await expect(h.resolveFromIpc({}, 'request', decision)).resolves.toEqual({ accepted: true });
   await expect(pending.promise).resolves.toEqual(decision);
+  expect(h.dismissInteractionNotifications).toHaveBeenCalledExactlyOnceWith('task');
+});
+
+it('reconciles a stale async question through the live cancellation path', async () => {
+  const h = harness();
+  const pending = h.request('question', 'task', 'ask_user_question', undefined, undefined, false, 'async');
+
+  expect(h.reconcile('task', 'question')).toBe(true);
+  await expect(pending.promise).resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
+  expect(h.entries.has('question')).toBe(false);
+  expect(h.dismiss).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ sessionId: 'task' }),
+    'question',
+    'resolved',
+    'deny',
+    expect.objectContaining({ dismissed: true }),
+  );
   expect(h.dismissInteractionNotifications).toHaveBeenCalledExactlyOnceWith('task');
 });
 
@@ -277,7 +344,7 @@ it.each(['ask_user_question', 'plan_review'] as const)('rejects guest decisions 
   assertSharedTaskInvoke(peer, payload);
   await Promise.resolve();
   const [taken] = h.take('task');
-  expect(h.entries.get(kind).migrated).toBe(true);
+  expect(h.entries.get(kind)?.migrated).toBe(true);
   expect(() => assertSharedTaskInvoke(peer, payload)).toThrow('PERMISSION_DENIED');
   h.setSharedTask(peer);
   await expect(h.resolveFromIpc({}, kind, decision)).rejects.toThrow('PERMISSION_DENIED');
@@ -292,7 +359,7 @@ it('keeps an authorized shared-task permission answer available after IM takeove
   const h = harness();
   const p = h.request();
   const [taken] = h.take('task');
-  expect(h.entries.get('permission').migrated).not.toBe(true);
+  expect(h.entries.get('permission')?.migrated).not.toBe(true);
   h.setSharedTask({
     author: { sharedTaskId: 'shared', sessionId: 'task', memberId: 'guest', accountId: 'guest', displayName: 'Guest' },
     isCurrent: () => true, authorize: () => true,

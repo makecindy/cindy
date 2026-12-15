@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { makerApiFor } from '@/lib/makerTransport';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { clearComposerVoiceDictation, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { Spinner } from '@/components/ui/spinner';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -112,6 +112,7 @@ export function SessionBranchTreeDialog({
       setTree(result.tree);
       makerChatStore.reloadMessages(session.id);
       if (result.draftText) {
+        clearComposerVoiceDictation(session.id);
         saveDraft(session.id, {
           text: plainTextToTiptapDoc(result.draftText),
           attachments: [],

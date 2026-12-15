@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -52,6 +53,7 @@ import { useHomeRosterReader } from '@/session/HomeRosterContext';
 import { useTeammateRoster } from '@/session/useTeammateRoster';
 import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from '@/session/BotGroupAvatars';
+import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
 import { OFFLINE_AVATAR_OPACITY } from '@/session/BotGroupList';
 import { botGroupMemberLinks, orderedBotGroups } from '@/session/botGroupRemote';
 import { botGroupRoute } from '@/session/botGroupNavigation';
@@ -143,7 +145,7 @@ function IncomingShareGroupTile({
       ]}
       onPress={onPress}
     >
-      <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} variant="row" />
+      <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} variant="row" picture={{ name, url: botGroupPictureFromAvatar(row.item.display.avatar) }} />
       <Text numberOfLines={1} style={styles.companionName}>{name}</Text>
       <Text numberOfLines={1} style={styles.metadata}>{subtitle}</Text>
     </Pressable>
@@ -228,7 +230,7 @@ export default function IncomingShareScreen() {
           .filter((session) =>
             (session.deviceLinkDeviceId === device.deviceId || (session.source !== 'plugin-page' && session.canonicalDeviceId === device.deviceId))
             && session.status === 'active'
-            && session.source !== 'bot' && session.orcaRole !== 'worker')
+            && session.source !== 'bot' && isTaskListSession(session))
           .map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }))
         : []));
       const publishDirectory = () => {
@@ -239,7 +241,7 @@ export default function IncomingShareScreen() {
       await Promise.all(listed.map(async ({ device, canOpen }, index) => {
         const publish = (sessions: RemoteSession[]) => {
           taskGroups[index] = sessions.filter((session) => session.status === 'active' && session.source !== 'bot'
-            && session.orcaRole !== 'worker').map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }));
+            && isTaskListSession(session)).map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }));
           publishDirectory();
         };
         if (!current()) return;

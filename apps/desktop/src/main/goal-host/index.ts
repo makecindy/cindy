@@ -1,3 +1,4 @@
+import { DESKTOP_SLEEP_WORK_GATE, isLocalSleepExecution } from '../sleepAware.js';
 import { randomUUID } from 'node:crypto';
 
 import type { Maker } from '@cindy/maker-core';
@@ -6,10 +7,12 @@ import { accountUsageLimitFromExhaustedResets } from '../../shared/accountUsageL
 import { isOpenCodeGoProvider, opencodeGoUsageEndpoint } from '../../shared/opencodeGoUsage.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { readOpenCodeGoAccountUsage } from '../maker-host/provider-account-usage.js';
+import { readZhipuLimitAfterError } from '../usage/zhipuCodingPlanLimit.js';
 import { providerRoutingForModel } from '../maker-host/provider-route.js';
 import { createLogger } from '../logger.js';
 import {
   hasRestoredCodexQuota,
+  isStartupInterruptedAutoResumeEnabled,
   probeWaitingHostConnectivity,
   readLocalSubscriptionTaskUsageLimit,
   acquirePendingAgentSwitchForDirectSend,
@@ -21,7 +24,8 @@ import {
   tryGoalModelGroupRecovery,
 } from '../maker-ipc/register.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
-import { createMessage } from '../localDb/ipc/messages.js';
+import { getSelfDeviceId } from '../device-link/index.js';
+import { commitDesktopGoalEdit, createMessage } from '../localDb/ipc/messages.js';
 import { readGoalSettings, writeGoalSettings } from '../maker-host/goal-settings-store.js';
 import { getSessionRowSnapshot, touchSessionActivityInDb } from '../localDb/ipc/sessions.js';
 import {
@@ -62,7 +66,13 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
   const logger = createLogger('goal-host');
   const storage = new GoalStorage(deps.getDb);
   const controller = new GoalController({
+    sleepGate: DESKTOP_SLEEP_WORK_GATE,
+    isLocalSleepExecution: async (sessionId) => {
+      const route = deps.maker.getSession(sessionId) ?? await getSessionRowSnapshot(sessionId);
+      return isLocalSleepExecution({ createOpts: route ?? {} }, getSelfDeviceId());
+    },
     storage,
+    commitEdit: commitDesktopGoalEdit,
     pendingHandoff: agentHandoffPending,
     onIntervention: onUiSessionIntervention,
     getSession: (id): SessionLike | undefined => deps.maker.getSession(id),
@@ -76,6 +86,13 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
     isSessionInTurn,
     ensureInputReady: ensureGoalInputReady,
     isInputBlocked: isGoalInputBlocked,
+    shouldAutoResumeDormantGoal: async (sessionId) => {
+      if (!isStartupInterruptedAutoResumeEnabled()) return false;
+      if (isSessionSharedTaskActive(sessionId)) return false;
+      const row = await getSessionRowSnapshot(sessionId);
+      if (!row || row.status !== 'active' || row.hiddenAt != null || !row.workingDir) return false;
+      return await ensureGoalInputReady(sessionId) && !isSessionSharedTaskActive(sessionId);
+    },
     stopActiveGoalTurn: stopActiveGoalTurnForClear,
     beforeDispatchUserTurn: deps.beforeDispatchUserTurn,
     onUndispatchedUserTurn: deps.onUndispatchedUserTurn,
@@ -107,6 +124,10 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
       const row = await getSessionRowSnapshot(sessionId);
       const { providerId, modelId } = resolveSessionRuntimeRoute(sessionId, agentKind, row);
       const provider = providerId && getActiveCatalog().providers.find(p => p.id === providerId);
+      if (turnError !== undefined && providerId && provider && row && !sessionUsesOtherMachineAccount(row)) {
+        const plan = await readZhipuLimitAfterError(sessionId, agentKind, providerId, modelId);
+        if (plan?.limited) return plan;
+      }
       if (provider && isOpenCodeGoProvider(provider, agentKind)) {
         if (turnError === undefined || !row || sessionUsesOtherMachineAccount(row)) return null;
         const route = providerRoutingForModel(provider, agentKind, modelId ?? undefined);

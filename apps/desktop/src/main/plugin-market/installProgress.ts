@@ -1,7 +1,7 @@
 import type { DownloadProgress } from '../../shared/downloadProgress.js';
 import type { PluginMarketInstallProgress } from '../../shared/pluginMarket.js';
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
-import { createDownloadProgressReporter, type DownloadOptions } from '../downloader/index.js';
+import { createDownloadProgressReporter, type DownloadOptions } from '../downloader/service.js';
 
 export interface PluginInstallProgress {
   readonly callbacks: Pick<DownloadOptions, 'onProgress' | 'onRetry' | 'onVerifying'>;
@@ -48,6 +48,7 @@ export function createPluginInstallProgress(
       if (prompt.uiCapabilityApproval !== undefined) {
         reported.uiCapabilityApproval = prompt.uiCapabilityApproval;
       }
+      if (prompt.composerPetApproval !== undefined) reported.composerPetApproval = prompt.composerPetApproval;
       if (prompt.requestOutcome) {
         const inner = prompt.requestOutcome;
         reported.requestOutcome = async (request) => {

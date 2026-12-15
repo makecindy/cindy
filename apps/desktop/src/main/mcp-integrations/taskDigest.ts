@@ -1,4 +1,5 @@
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
 import { redactLocalPathText } from '../maker-ipc/coldPiRehydrationFailure.js';
 import type {
   TaskDigestCurrentRoute,
@@ -28,6 +29,9 @@ export interface TaskDigestSessionFacts {
 
 export interface TaskDigestActivity {
   phase: string;
+  queueBlock?: TaskDigestWire['queue_block'];
+  currentTurnActive?: boolean;
+  currentActionSummary?: string | null;
   source?: string;
   interactionKind?: string | null;
   startedAtMs?: number | null;
@@ -73,12 +77,14 @@ export interface TaskDigestDeps {
     readActivity(deviceId: string, sessionId: string): Promise<TaskDigestActivity | null>;
     readLastExchange(deviceId: string, sessionId: string): Promise<TaskDigestExchange>;
     readError?(deviceId: string, sessionId: string, activity: TaskDigestActivity | null, facts: TaskDigestSessionFacts): Promise<string | null>;
+    readRuntime?(deviceId: string, sessionId: string, callerSessionId?: string): Promise<TaskDigestActivity | null>;
     readQueueState?(deviceId: string, sessionId: string): Promise<{ queuedCount: number | null; queuePaused?: boolean }>;
     prStatus(deviceId: string, sessionId: string): Promise<string | null>;
   };
 }
 
 export function fallbackDigestPhase(activity: TaskDigestActivity | null): TaskDigestPhase {
+  if (activity?.currentTurnActive === true && activity.phase !== 'needs-interaction') return 'running';
   switch (activity?.phase) {
     case 'provisioning':
       return 'provisioning';
@@ -196,7 +202,7 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
         };
       }
       if (!facts || facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '那台电脑上没有这件任务' };
-      const [activity, exchange, prStatus, deviceName, queueState] = await Promise.all([
+      const [listed, exchange, prStatus, deviceName, queueState] = await Promise.all([
         settle(() => remote.readActivity(deviceId, sessionId), null),
         settle(() => remote.readLastExchange(deviceId, sessionId), { lastUserAsk: null, lastAssistantLine: null }),
         settle(() => remote.prStatus(deviceId, sessionId), null),
@@ -206,6 +212,13 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
           { queuedCount: null },
         ),
       ]);
+      const checkIdle = !facts.shared && !watched && !!args.callerSessionId
+        && listed?.phase === 'idle' && !listed.currentTurnActive && !listed.currentActionSummary;
+      const checkQueue = !facts.shared && !queueState.queuePaused && !!queueState.queuedCount;
+      const runtime = checkIdle || checkQueue
+        ? await settle(() => remote.readRuntime?.(deviceId, sessionId, args.callerSessionId) ?? Promise.resolve(null), null)
+        : null;
+      const activity = checkIdle && runtime ? runtime : listed;
       const phase = watched?.phase ?? fallbackDigestPhase(activity);
       const error = !facts.shared && (phase === 'errored' || (activity?.phase === 'idle' && !watched))
         ? await settle(() => remote.readError?.(deviceId, sessionId, activity, facts) ?? Promise.resolve(null), null)
@@ -222,6 +235,7 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
             : await settle(() => remote.deviceName(remoteRoute.provider_device_id!), null);
         }
       }
+      const queueBlock = checkQueue ? runtime?.queueBlock : undefined;
       const remoteFacts = remoteRoute === facts.route ? facts : { ...facts, route: remoteRoute };
       return {
         ok: true,
@@ -231,7 +245,7 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
           exchange, prStatus, error,
           local: false,
           device: watched?.deviceName ?? deviceName ?? deviceId,
-          queuedCount: queueState.queuedCount,
+          queuedCount: queueState.queuedCount, queueBlock,
           queuePaused: facts.shared ? undefined : queueState.queuePaused,
           suggestedRoute: null,
           runtimeGeneration: activity?.runtimeGeneration ?? facts.runtimeGeneration ?? null,
@@ -240,7 +254,8 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
     }
 
     const facts = await deps.local.readSession(key);
-    if (!facts || facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '找不到这件任务,它可能已被删除' };
+    if (!facts) return { ok: false, errorCode: 'NOT_FOUND', message: '没有找到这件任务，请先核对任务 ID。' };
+    if (facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '这件任务已删除。' };
     const [activity, exchange, prStatus, queuedCount] = await Promise.all([
       settle(() => deps.local.readActivity(key), null),
       settle(() => deps.local.readLastExchange(key), { lastUserAsk: null, lastAssistantLine: null }),
@@ -260,10 +275,14 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
         failure: { phase, error: watched?.error ?? null, errorReason: watched?.errorReason ?? null },
       }), null)
       : null;
+    const currentBlock = activity?.queueBlock && !facts.shared && queuedCount !== 0
+      ? (await settle(() => deps.local.readActivity(key), null))?.queueBlock
+      : undefined;
     return {
       ok: true,
       digest: assemble({
         key, now, watched, facts, activity, exchange, prStatus, queuedCount, suggestedRoute, error,
+        queueBlock: currentBlock,
         queuePaused: facts.shared ? undefined : deps.local.queuePaused?.(key),
         local: true,
         device: null,
@@ -284,6 +303,7 @@ function assemble(input: {
   prStatus: string | null;
   queuedCount: number | null;
   queuePaused?: boolean;
+  queueBlock?: TaskDigestWire['queue_block'];
   suggestedRoute: TaskDigestRoute | null;
   runtimeGeneration: number | null;
   local: boolean;
@@ -309,12 +329,21 @@ function assemble(input: {
     : (activity && 'lastRouteChange' in activity
       ? activity.lastRouteChange ?? null
       : input.facts.lastRouteChange ?? null);
+  const queueBlock = !input.facts.shared && input.queuedCount !== 0 && !input.queuePaused
+    ? visibleSessionQueueBlock(input.queueBlock)
+    : undefined;
+  const currentActionSummary = queueBlock?.code === 'STARTUP_FAILED' && (phase === 'finished' || phase === 'idle')
+    ? '任务启动失败，队首消息待处理'
+    : !input.facts.shared && typeof activity?.currentActionSummary === 'string'
+      ? activity.currentActionSummary.trim()
+      : undefined;
   return {
     session_id: input.key,
     device: input.device,
     ...(input.facts.pinned !== undefined && { pinned: input.facts.pinned }),
     title: watched?.title || input.facts.title,
     phase,
+    ...(currentActionSummary ? { current_action_summary: currentActionSummary } : {}),
     elapsed_minutes: minutesSince(input.now, since),
     idle_minutes: minutesSince(input.now, watched?.lastActivityAt ?? activity?.lastActivityAtMs),
     last_user_ask: input.facts.shared ? null : input.exchange.lastUserAsk,
@@ -327,6 +356,7 @@ function assemble(input: {
     suggested_route: input.suggestedRoute,
     pr_status: input.prStatus,
     queued_count: input.queuedCount,
+    ...(queueBlock && { queue_block: queueBlock }),
     ...(input.queuePaused === undefined ? {} : { queue_paused: input.queuePaused }),
     follower_bot_id: watched?.followerBotId ?? null,
     creator_bot_id: watched?.creatorBotId ?? null,

@@ -14,9 +14,10 @@ import { getAuthState, getDeviceId } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
-import { createIpcError, type IpcErrorCode } from '../../shared/ipc-errors.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
+import { PROVIDER_SHARE_ACTIONABLE_CODES as ACTIONABLE_CODES, rethrowProviderShareError } from './providerShareListAuthority.js';
 import { createProviderShareDelegationChecks, providerShareDelegationErrorKind, type DelegationCheckInput,
   type DelegationCheckResult } from './providerShareDelegationChecks.js';
 import { agentNetSelectionKey, isAgentNetActive, agentNetAllowsLegacy, agentNetOnlyEncryptedByUser, agentNetRelayConnected } from './agentNetRuntime.js';
@@ -24,29 +25,15 @@ import { agentNetSharingAlias, agentNetSharingInvitation, agentNetSharingInvitat
   listAgentNetProviderShares, rememberAgentNetSharingAliases, rememberAgentNetSharingGuest, rememberAgentNetSharingHost,
   rememberAgentNetSharingService, requestAgentNetSharing, retireAgentNetSharingGuest, selectedAgentNetSharingRoute,
   forgetAgentNetProviderShareMember, invalidateAgentNetProviderListAuthority, captureAgentNetProviderShareMemberCommit,
-  type ProviderShareMemberCommit,
   type AgentNetSharingRoute } from './agentNetSharing.js';
 import { agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, grantAgentNetProviderExecutor, revokeAgentNetProviderExecutor, checkAgentNetProviderExecutor, hasAgentNetProviderShareInLists } from './agentNetSharing.js';
+import { addProviderShareAlias, createProviderShareAliasApi, PRIVATE_PROVIDER_SHARE_IDENTITY_CARD, type ProviderShareAliasApi } from './providerShareAliasApiCore.js';
 import { grantLinkedProviderShareExecutor, linkedProviderShareExecutorProof, revokeLinkedProviderShareExecutor,
   waitLinkedProviderShareExecutorProof } from './agentNetLinkedShares.js';
 
-const ACTIONABLE_CODES: Readonly<Record<string, IpcErrorCode>> = {
-  NOT_FOUND: 'NOT_FOUND',
-  CONFLICT: 'PRECONDITION_FAILED',
-  PERMISSION_DENIED: 'PERMISSION_DENIED',
-  INVALID_PARAMS: 'INVALID_PARAMS',
-  BAD_REQUEST: 'INVALID_PARAMS',
-  RATE_LIMITED: 'PRECONDITION_FAILED',
-  PROVIDER_SHARE_LINK_USED: 'PROVIDER_SHARE_LINK_USED',
-  PROVIDER_SHARE_LINK_EXPIRED: 'PROVIDER_SHARE_LINK_EXPIRED',
-  PROVIDER_SHARE_SELF: 'PROVIDER_SHARE_SELF',
-  PROVIDER_SHARE_ALREADY_MEMBER: 'PROVIDER_SHARE_ALREADY_MEMBER',
-  PROVIDER_SHARE_IDENTITY_INVALID: 'PROVIDER_SHARE_IDENTITY_INVALID',
-  PROVIDER_SHARE_NOT_HOST_DEVICE: 'PROVIDER_SHARE_NOT_HOST_DEVICE',
-  PROVIDER_SHARE_CROSS_REGION_DISABLED: 'PROVIDER_SHARE_CROSS_REGION_DISABLED',
-};
+export { rethrowProviderShareError };
+
 const ALLOWED_REDACTED_CODES = Object.keys(ACTIONABLE_CODES);
-const PRIVATE_IDENTITY_CARD = 'private-device';
 
 function captureScope() {
   const key = activeOwnerScopeKey();
@@ -59,33 +46,6 @@ function captureScope() {
   };
 }
 
-export function rethrowProviderShareError(error: unknown): never {
-  const row = error && typeof error === 'object'
-    ? error as { code?: unknown; statusCode?: unknown; status?: unknown; httpStatus?: unknown; retryAt?: unknown }
-    : {};
-  const code = row.code;
-  const mapped = typeof code === 'string' && Object.hasOwn(ACTIONABLE_CODES, code) ? ACTIONABLE_CODES[code] : undefined;
-  const status = typeof row.statusCode === 'number' ? row.statusCode
-    : typeof row.status === 'number' ? row.status
-      : typeof row.httpStatus === 'number' ? row.httpStatus : undefined;
-  const retryAt = typeof row.retryAt === 'number' && Number.isFinite(row.retryAt) ? row.retryAt : undefined;
-  const rateLimited = code === 'RATE_LIMITED' || status === 429;
-  if (mapped) {
-    const ipcError = createIpcError(mapped, 'Provider share request rejected');
-    if (rateLimited) {
-      Object.assign(ipcError, { statusCode: 429, ...(retryAt !== undefined ? { retryAt } : {}) });
-    }
-    throw ipcError;
-  }
-  if (code === 'NETWORK_ERROR') {
-    const ipcError = createIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share service unreachable');
-    if (rateLimited) {
-      Object.assign(ipcError, { statusCode: 429, ...(retryAt !== undefined ? { retryAt } : {}) });
-    }
-    throw ipcError;
-  }
-  throw error;
-}
 
 const legacyProviderShareApi = createProviderShareApi({
   captureScope,
@@ -120,14 +80,11 @@ function scopedApi(route: AgentNetSharingRoute): ProviderShareApi {
     catch (error) { rethrowProviderShareError(error); }
   } });
 }
-function aliasApi(category: 'members' | 'requests' | 'invitations', id: string) {
-  const route = agentNetSharingAlias('provider-share', category, id);
-  return { route, api: route ? scopedApi(route) : legacyProviderShareApi };
-}
-function addAlias(route: AgentNetSharingRoute, category: 'members' | 'requests' | 'invitations', id: string): void {
-  const latest = agentNetSharingRoute('provider-share', route.resourceId) ?? route;
-  rememberAgentNetSharingAliases(latest, { [category]: [...new Set([...(latest.aliases?.[category] ?? []), id])] });
-}
+const desktopAliasStore = {
+  route: (resourceId: string) => agentNetSharingRoute('provider-share', resourceId),
+  rememberAliases: (route: AgentNetSharingRoute, aliases: NonNullable<AgentNetSharingRoute['aliases']>) =>
+    rememberAgentNetSharingAliases(route, aliases),
+};
 const listingApi = createProviderShareApi({ captureScope, request: async (path, options) => {
   const received = path.endsWith('/received');
   const legacy = () => serverApiFetch<unknown>(path, { method: options.method, body: options.body,
@@ -149,77 +106,36 @@ async function readProviderShareList<T>(received: boolean, read: () => Promise<T
     throw new ProviderShareListUnavailableError([], scope.isCurrent);
   }
 }
-type CreateLink = ProviderShareApi['createLink'];
-type SetMember = ProviderShareApi['setMember'];
-type CreateLinkInput = Omit<Parameters<CreateLink>[0], 'identityCard'> & { identityCard?: string };
-export const providerShareApi: Omit<ProviderShareApi, 'createLink' | 'setMember'> & {
-  createLink(input: CreateLinkInput, assertCurrent?: () => void): ReturnType<CreateLink>;
-  setMember(...input: Parameters<SetMember>): Promise<Awaited<ReturnType<SetMember>> & { authorityCommit: ProviderShareMemberCommit }>;
-} = {
-  ...legacyProviderShareApi,
+const aliasProviderShareApi = createProviderShareAliasApi({
+  legacy: legacyProviderShareApi,
+  scoped: route => scopedApi(route),
+  active: () => isAgentNetActive(),
+  allowsLegacy: () => agentNetAllowsLegacy(),
+  selectedRoute: () => selectedAgentNetSharingRoute('provider-share'),
+  alias: (category, id) => agentNetSharingAlias('provider-share', category, id),
+  route: resourceId => agentNetSharingRoute('provider-share', resourceId),
+  rememberService: route => rememberAgentNetSharingService(route),
+  rememberHost: (resourceId, route) => rememberAgentNetSharingHost('provider-share', resourceId, route),
+  rememberAliases: (route, aliases) => rememberAgentNetSharingAliases(route, aliases),
+  rememberGuest: (route, memberId) => rememberAgentNetSharingGuest(route, memberId),
+  retireGuest: resourceId => retireAgentNetSharingGuest('provider-share', resourceId),
+  forgetMember: (memberId, route) => forgetAgentNetProviderShareMember(memberId, route),
+  captureMemberCommit: (memberId, route) => captureAgentNetProviderShareMemberCommit(memberId, route),
+  identityCard: (purpose, nonce) => fetchIdentityCard(purpose, nonce),
+  deviceId: () => getDeviceId(),
+  sha256Hex: value => sha256Hex(value),
+  captureScope: () => captureScope(),
+});
+export const providerShareApi: ProviderShareAliasApi = {
+  ...aliasProviderShareApi,
   listOwned: () => readProviderShareList(false, () => listingApi.listOwned()),
   listReceived: () => readProviderShareList(true, () => listingApi.listReceived()),
-  async createLink(input, assertCurrent) {
-    const scope = captureScope();
-    const route = selectedAgentNetSharingRoute('provider-share');
-    if (!route && isAgentNetActive()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Agent-Net is not ready');
-    const identityCard = route?.v === 3 ? PRIVATE_IDENTITY_CARD
-      : input.identityCard ?? await fetchIdentityCard('share-link', sha256Hex(`${getDeviceId()}:${input.providerId}`));
-    if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
-    assertCurrent?.();
-    const payload = { ...input, identityCard };
-    if (!route) return legacyProviderShareApi.createLink(payload);
-    rememberAgentNetSharingService(route);
-    const result = await scopedApi(route).createLink(payload);
-    rememberAgentNetSharingHost('provider-share', result.shareId, route);
-    addAlias({ ...route, resourceId: result.shareId }, 'invitations', sha256Hex(result.invitation));
-    return result;
-  },
-  preview: invitation => aliasApi('invitations', sha256Hex(invitation)).api.preview(invitation),
-  async sendRequest(invitation, card) {
-    const { route, api } = aliasApi('invitations', sha256Hex(invitation));
-    const result = await api.sendRequest(invitation, route?.v === 3 ? PRIVATE_IDENTITY_CARD : card);
-    if (route) addAlias(route, 'requests', result.requestId);
-    return result;
-  },
-  async getRequest(id) {
-    const { route, api } = aliasApi('requests', id), result = await api.getRequest(id);
-    if (route && result.status === 'approved') {
-      if (result.shareId !== route.resourceId || !result.memberId) throw new Error('INVALID_AGENT_NET_SHARING_ADMISSION');
-      const next = route.hostDeviceId !== getDeviceId() ? rememberAgentNetSharingGuest(route, result.memberId) : route;
-      addAlias(next, 'members', result.memberId);
-    }
-    return result;
-  },
-  async approve(id) {
-    const { route, api } = aliasApi('requests', id), result = await api.approve(id);
-    if (route) {
-      if (result.shareId !== route.resourceId) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-      addAlias(route, 'members', result.memberId);
-    }
-    return result;
-  },
-  reject: id => aliasApi('requests', id).api.reject(id),
-  withdraw: id => aliasApi('requests', id).api.withdraw(id),
-  async setMember(id, action) {
-    const scope = captureScope();
-    const { route, api } = aliasApi('members', id);
-    const commit = captureAgentNetProviderShareMemberCommit(id, route);
-    const result = await api.setMember(id, action);
-    if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
-    const proof = commit(result.status);
-    return { ...result, authorityCommit: { ...proof,
-      isCurrent: () => scope.isCurrent() && proof.isCurrent(), allowsResume: () => scope.isCurrent() && proof.allowsResume() } };
-  },
-  async leave(id) {
-    const { route, api } = aliasApi('members', id); await api.leave(id);
-    forgetAgentNetProviderShareMember(id, route);
-    if (route) retireAgentNetSharingGuest('provider-share', route.resourceId);
-  },
 };
 
 export function providerShareHiddenByEncryptedOnly(shareId: string): boolean {
-  return agentNetOnlyEncryptedByUser() && !agentNetSharingRoute('provider-share', shareId);
+  if (!agentNetOnlyEncryptedByUser()) return false;
+  try { return !agentNetSharingRoute('provider-share', shareId); }
+  catch { return true; }
 }
 
 export function isLegacyProviderShareAvailabilityAllowed(): boolean {
@@ -250,12 +166,17 @@ export function isAgentNetProviderShare(shareId: string | undefined, controller?
 export function resolveAgentNetProviderShareLink(input: string): { invitation: string; identityCard?: string; api: ProviderShareApi } | null {
   const parsed = agentNetSharingInvitationRoute(input, 'provider-share'); if (!parsed) return null;
   const api = scopedApi(parsed.route);
-  return { invitation: parsed.invitation, ...(parsed.route.v === 3 ? { identityCard: PRIVATE_IDENTITY_CARD } : {}), api: { ...api,
+  return { invitation: parsed.invitation, ...(parsed.route.v === 3 ? { identityCard: PRIVATE_PROVIDER_SHARE_IDENTITY_CARD } : {}), api: { ...api,
     async preview(invitation) {
-      const result = await api.preview(invitation);
+      const result = await api.preview(invitation).catch((error: unknown) => {
+        if (isIpcError(error) && error.code === 'PROVIDER_SHARE_ALREADY_MEMBER') {
+          try { rememberAgentNetSharingGuest(parsed.route); } catch { }
+        }
+        throw error;
+      });
       if (result.shareId !== parsed.route.resourceId) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
       const route = rememberAgentNetSharingGuest(parsed.route);
-      addAlias(route, 'invitations', sha256Hex(invitation)); return result;
+      addProviderShareAlias(desktopAliasStore, route, 'invitations', sha256Hex(invitation)); return result;
     },
     async sendRequest(invitation, card) {
       await this.preview(invitation);

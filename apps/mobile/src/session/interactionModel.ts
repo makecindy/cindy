@@ -43,12 +43,14 @@ export {
   planReviewPlan,
   readRequestId,
   remoteInteractionHandling,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   REMOTE_PLUGIN_SETUP_ACTION_KINDS,
   REMOTE_PLUGIN_SETUP_ERROR_CODES,
   REMOTE_PLUGIN_SETUP_PHASES,
   selectActivePendingInteraction,
   selectionFromAnswer,
   sessionScopedPermissionSuggestions,
+  sharedProviderCredentialTrustInfo,
   sortPendingInteractions,
   visibleAskOptions,
   type AskQuestion,
@@ -59,9 +61,10 @@ export {
   type RemotePluginSetupPhase,
   type RemotePluginSetupPresentation,
   type RemotePluginSetupStep,
+  type SharedProviderCredentialTrustInfo,
 } from '@cindy/maker-shared/interaction';
 
-export type MobilePermissionDecisionAction = 'allow-once' | 'always-allow';
+export type MobilePermissionDecisionAction = 'allow-once' | 'always-allow' | 'trust-share';
 
 export function buildMobilePermissionCardState(input: {
   armedDecision: MobilePermissionDecisionAction | null;
@@ -73,14 +76,14 @@ export function buildMobilePermissionCardState(input: {
   title: string;
 } {
   const isHighRisk = !!input.presentation.riskSummary;
-  const armed = input.armedDecision !== null;
+  const armedHighRisk = isHighRisk && (input.armedDecision === 'allow-once' || input.armedDecision === 'always-allow');
   return {
     canShowAlwaysAllow: input.presentation.canAlwaysAllow && !isHighRisk,
     isHighRisk,
     riskWarningText: input.presentation.riskSummary
-      ? (armed ? i18n.t('interaction.permission.armedRiskWarning') : input.presentation.riskSummary)
+      ? (armedHighRisk ? i18n.t('interaction.permission.armedRiskWarning') : input.presentation.riskSummary)
       : null,
-    title: isHighRisk && armed ? i18n.t('interaction.permission.armedHighRiskTitle') : input.presentation.title,
+    title: armedHighRisk ? i18n.t('interaction.permission.armedHighRiskTitle') : input.presentation.title,
   };
 }
 

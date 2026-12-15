@@ -1,20 +1,24 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import os from 'node:os';
+import path from 'node:path';
 import type { Duplex } from 'node:stream';
 import {
-  adaptPluginNodeProcess, applyHarnessModelEnv, mergeMissingEnv, pluginNodeEnvironment, type PluginNodeProcess,
+  adaptPluginNodeProcess, applyHarnessModelEnv, mergeMissingEnv, pluginNodeEnvironment,
+  resolvePluginProcessCwd, type PluginNodeProcess,
 } from '../../../desktop/src/main/cindy-brain/nodeRuntimeProcessAdapter.js';
 import { createPluginControlPipe } from '../../../desktop/src/main/cindy-brain/nodeRuntimePipe.js';
 import {
-  GhostNodeRuntimeBroker, type GhostNodeRuntimeBrokerDeps, type ResolvePluginChildExtraEnv,
+  GhostNodeRuntimeBroker,
+  resolvePluginChildCwd,
+  type GhostNodeRuntimeBrokerDeps,
+  type ResolvePluginChildExtraEnv,
 } from '../../../desktop/src/main/cindy-brain/nodeRuntimeBroker.js';
 import { toolchainThreadCapEnv } from '../../../desktop/src/main/maker-host/toolchain-thread-cap.js';
 
-export function createNodePluginProcessFactory(workerEntry: string) {
+export function createNodePluginProcessFactory(workerEntry: string, assertNewWork?: () => void) {
   return (
     entryPath: string,
-    _cwd: string,
+    cwd: string,
     ghostId: string,
     childArgs?: string[],
     inheritEnv = false,
@@ -22,12 +26,13 @@ export function createNodePluginProcessFactory(workerEntry: string) {
     resolveExtraEnv?: ResolvePluginChildExtraEnv,
     overrideEnv?: Readonly<Record<string, string>>,
   ) => {
+    assertNewWork?.();
     if (childArgs !== undefined) {
       const env = pluginNodeEnvironment(ghostId, process.env, inheritEnv);
       mergeMissingEnv(env, resolveExtraEnv?.(env));
       applyHarnessModelEnv(env, overrideEnv);
       const child = spawn(process.execPath, [entryPath, ...childArgs], {
-        cwd: os.tmpdir(), env,
+        cwd: resolvePluginChildCwd(cwd, path.dirname(entryPath)), env,
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       });
       const events = new EventEmitter();
@@ -49,7 +54,7 @@ export function createNodePluginProcessFactory(workerEntry: string) {
       return adaptPluginNodeProcess(native, true);
     }
     const child = spawn(process.execPath, [workerEntry, entryPath], {
-      cwd: os.tmpdir(), env: pluginNodeEnvironment(ghostId, process.env, inheritEnv),
+      cwd: resolvePluginProcessCwd(), env: pluginNodeEnvironment(ghostId, process.env, inheritEnv),
       stdio: ['ignore', 'pipe', 'pipe', 'overlapped'], windowsHide: true,
     });
     const control = child.stdio[3] as Duplex;
@@ -73,8 +78,9 @@ export function createNodePluginProcessFactory(workerEntry: string) {
 export function createHostNodeRuntimeBroker(
   workerEntry: string,
   deps: Omit<GhostNodeRuntimeBrokerDeps, 'spawnProcess' | 'spawnChildProcess'>,
+  assertNewWork?: () => void,
 ) {
-  const spawn = createNodePluginProcessFactory(workerEntry);
+  const spawn = createNodePluginProcessFactory(workerEntry, assertNewWork);
   return new GhostNodeRuntimeBroker({
     ...deps,
     spawnProcess: (entryPath, cwd, ghostId, inheritEnv) => spawn(entryPath, cwd, ghostId, undefined, inheritEnv),

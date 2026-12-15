@@ -1,38 +1,81 @@
+import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import type { ScheduleEventProjection } from '@cindy/maker-shared/schedule-events';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { isTransientRemoteError } from '@/device-link/remoteRetry';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
-import { loadSharedSessionScheduleIndex } from '@/session/scheduleIndex';
+import { invalidateScheduleIndexForDevice, loadSharedSessionScheduleIndex } from '@/session/scheduleIndex';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
+import {
+  confirmMobileScheduleRunRead,
+  markMobileScheduleRunsReadOptimistically,
+  publishMobileReplayedScheduleReads,
+  revertMobileScheduleRunRead,
+} from '@/session/remoteReadReplay';
 
 type ScheduleReadTransport = Pick<MobileMakerTransport, 'schedule'>;
+
+function isRetryableScheduleReadError(error: unknown): boolean {
+  return isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error);
+}
 
 export async function markSessionScheduleRunsRead(
   maker: ScheduleReadTransport,
   sessionId: string,
   deviceId: string,
   isActive: () => boolean = () => true,
-  options: { archived?: boolean; onIndex?: (index: Map<string, RemoteSessionScheduleInfo>) => void } = {},
+  options: {
+    archived?: boolean;
+    knownUnreadRunIds?: readonly string[];
+    onIndex?: (index: Map<string, RemoteSessionScheduleInfo>) => void;
+    queueTransientReplay?: boolean;
+  } = {},
 ): Promise<string[]> {
   if (!sessionId || !deviceId || !isActive()) return [];
-  const index = await loadSharedSessionScheduleIndex(deviceId, maker, isActive, {
+  const owner = getMobileAuthOwner();
+  const queueTransientReplay = options.queueTransientReplay ?? true;
+  const index = options.knownUnreadRunIds ? undefined : await loadSharedSessionScheduleIndex(deviceId, maker, isActive, {
     includeHistory: options.archived,
     coalesceEvents: false,
   });
-  if (!isActive()) return [];
-  options.onIndex?.(index);
-  const info = index.get(sessionId);
-  const unreadRunIds = info?.unreadRunIds ?? [];
+  if (!isActive() || !isMobileAuthOwnerCurrent(owner)) return [];
+  if (index) options.onIndex?.(index);
+  const info = index?.get(sessionId);
+  const unreadRunIds = options.knownUnreadRunIds ?? info?.unreadRunIds ?? [];
   if (unreadRunIds.length === 0) return [];
+  markMobileScheduleRunsReadOptimistically(deviceId, sessionId, unreadRunIds);
   const results = await Promise.allSettled(
-    unreadRunIds.map((runId) => !isActive() ? Promise.reject(new Error('READ_INACTIVE')) : maker.schedule.markRunRead(runId)),
+    unreadRunIds.map(async (runId) => {
+      if (!isActive() || !isMobileAuthOwnerCurrent(owner)) throw new Error('READ_INACTIVE');
+      await maker.schedule.markRunRead(runId);
+    }),
   );
+  if (isMobileAuthOwnerCurrent(owner)) {
+    results.forEach((result, i) => {
+      const runId = unreadRunIds[i];
+      if (!runId) return;
+      if (result.status === 'fulfilled') {
+        confirmMobileScheduleRunRead(deviceId, runId);
+      } else if (queueTransientReplay && isRetryableScheduleReadError(result.reason)) {
+        markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [runId], { pendingReplay: true });
+      } else {
+        revertMobileScheduleRunRead(deviceId, runId);
+      }
+    });
+  }
+  const marked = unreadRunIds.filter((_, i) => results[i].status === 'fulfilled');
+  if (marked.length > 0 && isMobileAuthOwnerCurrent(owner)) {
+    if (info) {
+      remoteScheduleEventStore.apply(deviceId, { type: 'read', scheduleId: info.scheduleId });
+    } else {
+      invalidateScheduleIndexForDevice(deviceId);
+      publishMobileReplayedScheduleReads(deviceId);
+    }
+  }
   const transientError = results.find(
-    (result): result is PromiseRejectedResult => result.status === 'rejected' && isTransientRemoteError(result.reason),
+    (result): result is PromiseRejectedResult => result.status === 'rejected' && isRetryableScheduleReadError(result.reason),
   )?.reason;
   if (transientError) throw transientError;
-  const marked = unreadRunIds.filter((_, i) => results[i].status === 'fulfilled');
-  if (marked.length > 0 && info) remoteScheduleEventStore.apply(deviceId, { type: 'read', scheduleId: info.scheduleId });
   return marked;
 }
 

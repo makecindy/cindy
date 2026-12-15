@@ -17,11 +17,11 @@ const emptyParamRejection = 'fixture API error (400): ' + JSON.stringify({
 });
 const success = { type: 'done', message: { stopReason: 'stop', content: [{ type: 'text', text: 'OK' }], usage: { input: 3, output: 1, cacheRead: 2 } } };
 const modernRegistry = { getProvider() {}, getRegisteredNativeProvider() {} };
-function fixture(legacy = false) {
+function fixture(legacy = false, routeModel = model) {
   let now = 1000000000;
   const files = new Map<string, string>();
   const handlers = new Map<string, (...args: any[]) => any>();
-  const rules = [{ ...model, providerId: 'connection', routeKey }];
+  const rules = [{ ...routeModel, providerId: 'connection', routeKey }];
   files.set('/agent/pi-cache-compatibility.json', JSON.stringify(rules));
   let writeFails = false;
   const removalFailures = new Map<string, (name: string) => string | undefined>();
@@ -90,6 +90,41 @@ function fixture(legacy = false) {
 }
 
 describe('Pi native cache recovery', () => {
+  const responsesModel = { ...model, api: 'openai-responses' };
+  const responsesBody = { model: 'wire', input: 'OK', prompt_cache_options: { ttl: '30m' } };
+  const opaque = failure('fixture API error (400): {"error":{"code":"upstream_rejected","message":"The upstream rejected the request","type":"invalid_request_error"}}');
+  const explicit = failure('400: {"error":{"param":"prompt_cache_options","message":"Unsupported parameter: prompt_cache_options"}}');
+
+  it.each([['opaque', opaque], ['explicit', explicit]] as const)(
+    'recovers an options-only Responses request and learns the successful %s contrast for its route', async (evidence, rejected) => {
+      const h = fixture(false, responsesModel);
+      h.fresh();
+      const stripped = { model: 'wire', input: 'OK' };
+      expect(await h.request([rejected, success], {}, undefined, responsesModel, responsesBody)).toEqual([success]);
+      expect(h.record()).toMatchObject({ evidence });
+      h.fresh();
+      await h.request([success], {}, undefined, responsesModel, responsesBody);
+      await h.request([success], {}, undefined, { ...responsesModel, baseUrl: 'https://other.invalid' }, responsesBody);
+      expect(h.sent).toEqual([responsesBody, stripped, stripped, responsesBody]);
+    },
+  );
+
+  it.each([
+    { events: [failure('400: {"error":{"param":"temperature","message":"unsupported"}}')], attempts: 1 },
+    { events: [[{ type: 'start' }, opaque]], attempts: 1 },
+    { events: [opaque, opaque], attempts: 2 },
+  ])('preserves the failure and skips learning after $attempts Responses attempt(s): $events', async ({ events, attempts }) => {
+    const h = fixture(false, responsesModel);
+    h.fresh();
+    const output = await h.request(events, {}, undefined, responsesModel, responsesBody);
+    expect(output.at(-1)?.type).toBe('error');
+    expect(h.sent).toHaveLength(attempts);
+    expect(h.record()).toBeUndefined();
+    h.fresh();
+    await h.request([success], {}, undefined, responsesModel, responsesBody);
+    expect(h.sent.at(-1)).toEqual(responsesBody);
+  });
+
   const strictModel = { ...model, compat: { supportsStrictMode: true } };
   const strictBody: typeof body & { tools: Array<{ type: string; function: {
     name: string; strict: boolean; parameters: { type: string; additionalProperties?: boolean };
@@ -288,8 +323,9 @@ describe('Pi native cache recovery', () => {
     h.startUser();
     const ctx = { model: selected, modelRegistry: { getProvider: vi.fn() } };
     const hook = h.handlers.get('before_provider_request')!;
-    const payload = { ...body, service_tier: 'priority' };
-    expect((await hook?.({ payload }, ctx)) ?? payload).toEqual({ model: 'wire', messages: body.messages, service_tier: 'priority' });
+    const payload = { ...body, service_tier: 'priority', prompt_cache_options: { ttl: '30m' } };
+    expect((await hook?.({ payload }, ctx)) ?? payload).toEqual({ model: 'wire', messages: body.messages, service_tier: 'priority',
+      ...(api === 'openai-responses' ? {} : { prompt_cache_options: payload.prompt_cache_options }) });
     expect(ctx.modelRegistry.getProvider).not.toHaveBeenCalled();
     expect(payload).toHaveProperty('prompt_cache_key', 'cache');
     const restarted = fixture(true);

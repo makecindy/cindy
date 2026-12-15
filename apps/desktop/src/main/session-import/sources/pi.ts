@@ -2,7 +2,7 @@ import { createReadStream, promises as fsp, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { app } from 'electron';
+import { getUserDataDir } from '../../userDataPath.js';
 
 import { migrationNativeContext } from '../../session-share/migrationNativeContext.js';
 import { writeMigratedTranscript } from '../../session-share/migrationTranscriptWriter.js';
@@ -18,7 +18,8 @@ import type {
   SourceSession,
   VerifyOutcome,
 } from '../types.js';
-import { blocksText, hasCindyInjection, hasCindyToolCall, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
+import { peerEditionPiSessionRoots } from '../peerEditions.js';
+import { blocksText, cleanUserText, hasCindyInjection, hasCindyToolCall, isInjectedContextText, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
 
 interface PiLocator {
   file: string;
@@ -39,7 +40,7 @@ function piSessionRoots(homeDir = os.homedir()): string[] {
 }
 
 export function cindyPiAgentHome(): string {
-  return path.join(app.getPath('userData'), 'pi-agent-home');
+  return path.join(getUserDataDir(), 'pi-agent-home');
 }
 
 interface PiEntry {
@@ -96,7 +97,9 @@ export function parsePiEntry(entry: PiEntry, sdkSessionId: string): NormalizedMe
   const createdAt = toMs(entry.raw.timestamp) || toMs(m.timestamp) || Date.now();
   const base = { uuid: entry.id, sdkSessionId };
   if (m.role === 'user') {
-    const text = piText(m.content).trim();
+    const cleaned = cleanUserText(piText(m.content)).trim();
+    const hasAgentsMarkdownBody = /^# AGENTS\.md instructions[ \t]*\r?\n\s*[^\s<]/.test(cleaned);
+    const text = !hasAgentsMarkdownBody && isInjectedContextText(cleaned) ? '' : cleaned;
     const images = piImages(m.content);
     if (!text && !images.length) return [];
     return [{ key: `${entry.id}-user`, role: 'user', content: text, images: images.length ? images : undefined, agentMeta: base, createdAt }];
@@ -134,14 +137,18 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
   const sessions: SourceSession[] = [];
   let unreadableCount = 0;
   const cindyHome = ctx.cindyUserDataDir ? path.resolve(ctx.cindyUserDataDir, 'pi-agent-home') : null;
-  for (const root of piSessionRoots(ctx.homeDir)) {
-    if (cindyHome && path.resolve(root).startsWith(cindyHome)) continue;
+  const ownRoot = cindyHome ? path.join(cindyHome, 'sessions') : null;
+  const peerRoots = new Set(peerEditionPiSessionRoots(ctx.peerEditionUserDataDirs ?? []).map((root) => path.resolve(root)));
+  for (const root of new Set([...piSessionRoots(ctx.homeDir).map((dir) => path.resolve(dir)), ...peerRoots, ...(ownRoot ? [ownRoot] : [])])) {
+    const ownEdition = root === ownRoot;
+    if (!ownEdition && cindyHome && root.startsWith(cindyHome)) continue;
+    const peerEdition = peerRoots.has(root);
     for (const f of await walkFiles(root, (name) => name.endsWith('.jsonl'), { maxDepth: 2 })) {
       if (f.size === 0) continue;
       const header = parseJsonLine((await readFirstLine(f.file)) ?? '');
       if (!header || header.type !== 'session' || !str(header.id)) { unreadableCount += 1; continue; }
       let title = '';
-      let ranByCindy = false;
+      let ranByCindy = ownEdition;
       for await (const line of readLines(f.file, { maxBytes: 256 * 1024 })) {
         const obj = parseJsonLine(line);
         if (obj?.type === 'session_info' && str(obj.name)) {
@@ -169,7 +176,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
         sizeBytes: f.size,
         locator: JSON.stringify({ file: f.file } satisfies PiLocator),
         ...(version > 3 ? { unsupportedVersion: `v${version}` } : {}),
-        ...(ranByCindy ? { ranByCindy: true } : {}),
+        ...(peerEdition ? { peerEdition: true } : ranByCindy ? { ranByCindy: true } : {}),
       });
     }
   }
@@ -193,7 +200,7 @@ function importedPiFile(sourceSessionId: string, ctx: ReadContext): { newId: str
 async function materialize(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization> {
   const { file } = JSON.parse(session.locator) as PiLocator;
   const { newId, target } = importedPiFile(session.sourceSessionId, ctx);
-  await writeMigratedTranscript(createReadStream(file), target, { agent: 'pi', sessionId: newId, cwd: session.cwd ?? os.homedir() });
+  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { agent: 'pi', sessionId: newId, cwd: session.cwd ?? os.homedir() }, ctx.assertCurrent);
   return { sdkSessionId: target };
 }
 

@@ -35,7 +35,7 @@ import type {
 } from '../types/capabilities.js';
 import type { CapabilityRoutingPolicy } from '../types/capability-routing.js';
 import { NotSupportedError } from '../types/capabilities.js';
-import type { AgentCredentialMode, AuthLoginOptions } from '../interfaces/auth-adapter.js';
+import type { AgentCredentialMode, AuthLoginOptions, CodexAccountReadRetryIdentity } from '../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 import type {
   MemoryStatus,
@@ -99,6 +99,7 @@ export interface CodexMcpThreadContextArgs {
   memoryEnabled?: boolean;
   remoteHostId?: string;
   vendorOptions: Record<string, unknown>;
+  refreshDisabledPolicy?: boolean;
 }
 
 export interface McpToolApprovalContext {
@@ -143,6 +144,7 @@ export interface PiExtraSpawnConfig {
     token: string;
     servers: PiMcpServerRef[];
     botMemoryFacade?: boolean;
+    directGhostCall?: boolean;
   } | null;
   mcpEnv?: Record<string, string>;
   disposeSessionCtx?: () => void;
@@ -161,7 +163,7 @@ export type PiNativeApi =
   | 'mistral-conversations'
   | 'openai-codex-responses';
 
-export type PiNativeThinkingLevel = 'off' | Exclude<Effort, 'ultra'>;
+export type PiNativeThinkingLevel = 'off' | Exclude<Effort, 'ultra' | 'persistent'>;
 
 export interface PiNativeModelCost {
   input: number;
@@ -210,6 +212,15 @@ export interface RemoteAgentFileOps {
 export interface PiRemoteFileOps extends RemoteAgentFileOps {
   mkdirp(dir: string): Promise<void>;
   writeFile(file: string, content: string, mode?: number): Promise<void>;
+  writeFileAtomic?(
+    file: string,
+    content: string,
+    opts?: { mode?: number; expectedWriter?: string },
+  ): Promise<boolean>;
+  rmFileIfWriterMatches?(
+    file: string,
+    expectedWriter: string,
+  ): Promise<boolean>;
   rm(fileOrDir: string, opts?: { recursive?: boolean }): Promise<void>;
 }
 
@@ -219,6 +230,7 @@ export type PiGatewayModelSpec = Pick<
 >;
 
 export interface PiNativeProviderSpec {
+  nativeAuth?: { file: string; assertCurrent(): void; persistSessionAuth?(sessionFile: string): void };
   adapterProvider?: string;
   id: string;
   sourceProviderId?: string;
@@ -271,6 +283,7 @@ export interface PiExtraSpawnConfigContext {
   mcpCallerAttested?: boolean;
   recordMcpToolResults?: boolean;
   remoteHostId?: string | null;
+  previewOnly?: boolean;
 }
 
 export type CodexSubagentRoutingProfile = 'default' | 'configured' | 'oauth-default' | 'smart';
@@ -356,12 +369,25 @@ export interface CodexLocalCredentialModeSwitchContext {
 }
 
 export interface RefreshLocalModelsOptions {
+  assertCurrent?: () => void;
+  assertDeliveryCurrent?: () => void;
+  signal?: AbortSignal;
   [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
   providerId?: string;
   credentialMode?: AgentCredentialMode;
   onSupportedModels?: (models: unknown[]) => void;
   throwOnError?: boolean;
   onModelsListed?: (models: readonly CodexModelListItem[]) => void | Promise<void>;
+}
+
+export function assertModelRefreshCurrent(options?: RefreshLocalModelsOptions): void {
+  options?.signal?.throwIfAborted();
+  options?.assertCurrent?.();
+}
+
+export function assertModelRefreshDeliveryCurrent(options?: RefreshLocalModelsOptions): void {
+  options?.signal?.throwIfAborted();
+  (options?.assertDeliveryCurrent ?? options?.assertCurrent)?.();
 }
 
 export interface ClaudeSubagentTaskRegistration {
@@ -561,6 +587,11 @@ export type CodexNativeRequestCatalog =
   | { kind: 'unconfirmed' };
 
 export interface AgentDeps {
+  codexReconnectSleepGate?: (options: StartSessionOptions) => {
+    now(): number;
+    hold(): boolean;
+    subscribeAwake(listener: () => void): () => void;
+  } | undefined;
   resolveSessionEnvironment?: (sessionId: string) => Promise<{ identity: string; assertCurrent?(): void } | undefined>;
   getDisabledSkillPaths?: () => readonly string[] | Promise<readonly string[]>;
   scanLocalCustomizations?: (
@@ -570,7 +601,7 @@ export interface AgentDeps {
   getManagedSkills?: () => Promise<Array<AgentSkillCommand & {
     claudeCommandName: string;
   }>>;
-  prepareCodexSkills?: (codexHome: string) => Promise<void>;
+  prepareCodexSkills?: (codexHome: string, sourceCodexHome?: string) => Promise<void>;
   turnChangeCapture?: TurnChangeCaptureHooks;
   auth: AuthAdapter;
   runtimeConfig: AgentRuntimeConfig;
@@ -601,6 +632,7 @@ export interface AgentDeps {
   resolvePiManagedPackageResources?: (options?: {
     snapshotRoot?: string;
     startupTraceId?: string;
+    palettePreview?: boolean;
   }) => Promise<{
     extensions: string[];
     skills: Array<{ path: string; name: string; description?: string }>;
@@ -759,6 +791,11 @@ export interface AgentDeps {
 
   needsCodexFastCatalog?: (providerId: string | null | undefined, modelId: string) => boolean;
 
+  resolveCodexModelSupportsAudioInput?: (
+    providerId: string | null | undefined,
+    modelId: string,
+  ) => boolean | null;
+
   resolveCodexThreadContextWindow?: (
     providerId: string | null | undefined,
     modelId: string,
@@ -830,6 +867,8 @@ export interface AgentDeps {
   ) => Promise<T>;
   registerCodexTextOnlyPolicy?: (threadId: string, disabled: () => boolean) => () => void;
   registerCodexMcpThreadContext?: (args: CodexMcpThreadContextArgs) => void;
+  registerCodexDescendantMcpProbe?: (args: { threadId: string; sessionInstanceId: string; workingDir: string; probe: () => Promise<boolean> }) => void;
+  resolveDisabledBuiltinPluginIds?: (workingDir: string) => string[];
   prepareCodexMcpToolCancellation?: (
     args: Pick<CodexMcpThreadContextArgs, 'sessionId' | 'threadId'> & { sessionInstanceId: string },
   ) => () => void;
@@ -884,14 +923,18 @@ export interface AgentDeps {
   makerMemory?: MakerMemoryManager;
 
   getGhostRosterPrompt?: (ctx: { workingDir?: string }) => string;
+  getGhostRosterSnapshot?: (ctx: { workingDir?: string }) => { prompt: string; visibleCount: number | null };
 
   getMcpToolApprovalPolicy?: (context: McpToolApprovalContext) => McpToolApprovalPolicy;
   getMcpToolApprovalEvidence?: (context: McpToolApprovalContext) => unknown;
 
-  prepareCodexResumeSession?: (threadId: string, context?: { codexHome: string; providerId?: string }) => Promise<string | void>;
+  prepareCodexResumeSession?: (threadId: string, context?: { codexHome: string; providerId?: string; sourceCodexHome?: string }) => Promise<string | void>;
+  isCurrentCodexImport?: (input: {
+    sessionId: string; threadId: string; providerId: string; rolloutPath: string;
+  }) => Promise<boolean>;
   getCodexServerCompactionPreference?: () => boolean | null;
   recordCodexThreadLocation?: (threadId: string, codexHome: string, rolloutPath?: string) => Promise<void>;
-  resolveCodexThreadStorage?: (threadId: string, options?: { readOnly?: boolean }) => Promise<{ historyHome: string; sqliteHome: string; rolloutPath?: string } | undefined>;
+  resolveCodexThreadStorage?: (threadId: string, options?: { readOnly?: boolean; skipLegacyDiscovery?: boolean }) => Promise<{ historyHome: string; sqliteHome: string; rolloutPath?: string } | undefined>;
   createCodexAuthTokenReader?: (providerId?: string) => () => Promise<import('./codex/app-server/external-auth.js').CodexChatgptTokens>;
 
   registerCodexSystemPromptForThread?: (args: {
@@ -911,6 +954,8 @@ export interface AgentDeps {
     reasoningEffort?: Effort | '';
   }) => void;
 
+  getCodexBudgetResponse?: (sessionId: string, threadId: string, turnId: string) => { requestId?: string | null; normalized?: true } | undefined;
+  hasCodexUpstreamServerError?: (sessionId: string, threadId: string, turnId: string) => boolean;
   getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;
 
   getObservedCodexUpstreamCapacity?: (sessionId: string, threadId: string) => CodexUpstreamCapacitySignal | undefined;
@@ -919,6 +964,12 @@ export interface AgentDeps {
     sessionId: string,
     listener: (event: { threadId: string; signal: CodexUpstreamCapacitySignal }) => void,
   ) => () => void;
+
+  registerCodexReviewerRouteContext?: (args: {
+    sessionId: string;
+    threadId: string;
+    model: string;
+  }) => void;
 
   getCodexSubagentIdentity?: (args: { childThreadId: string }) => {
     model: string;
@@ -995,6 +1046,7 @@ export interface OneShotOptions {
   responseInstructions?: string;
   beforeDispatch?: (route?: { model?: string }) => boolean | Promise<boolean>;
   dispatchAdmitted?: () => boolean;
+  admitDefaultSubscription?: () => AbortSignal | undefined;
 }
 
 export type OneShotErrorReason = 'timeout' | 'auth' | 'network' | 'malformed';
@@ -1131,6 +1183,7 @@ export class TurnDispatchRejectedError extends Error {
   readonly diagnostic?:
     | 'pi-retry-history-frame-too-large'
     | 'pi-retry-history-unavailable'
+    | 'pi-retry-context-unavailable'
     | 'acp-image-prompt-too-large'
     | 'shared-turn-busy'
     | 'shared-turn-stopped';
@@ -1157,6 +1210,7 @@ export class TurnDispatchRejectedError extends Error {
 }
 
 export interface DeviceHostedSession {
+  acpSkillsAllowed?: true;
   workingDir: string;
   extraDirs: string[];
   writableDirs: string[];
@@ -1174,7 +1228,7 @@ export interface DeviceHostedSession {
   guest?: boolean;
   guestHome?: string;
   guestProvider?: DeviceHostedGuestProvider;
-  controllerManagedSkills?: { claudePluginRoots: string[] };
+  controllerManagedSkills?: { claudePluginRoots: string[]; hostedManagedSkillDirs?: string[] };
   linkActivity?: () => DeviceHostedLinkActivity;
   onClaudeConfigDir?: (configDir: string) => void;
 }
@@ -1234,6 +1288,7 @@ export interface StartSessionOptions {
   sessionId?: string;
   sessionInstanceId?: string;
   isNewMakerTask?: () => Promise<boolean>;
+  startupSignal?: AbortSignal;
   workingDir: string;
   workspaceKind?: WorkspaceKind;
   projectDir?: string | null;
@@ -1241,6 +1296,7 @@ export interface StartSessionOptions {
   deviceHosted?: DeviceHostedSession;
   model: string;
   contextWindowBudget?: number;
+  subscriptionReservePercent?: number;
   providerId?: string | null;
   effort?: Effort;
   fastMode?: boolean | 'ultrafast';
@@ -1273,6 +1329,22 @@ export interface StartSessionOptions {
   ghostRosterSnapshot?: string;
   reviewMode?: true;
   readOnlyTools?: true;
+  restoreWorktreeTools?: true;
+  imProjectQuery?: {
+    requested: boolean;
+    allowGroupHistory?: boolean;
+    imLazyWorktree?: boolean;
+    snapshot?: {
+      commit: string;
+      activated?: boolean;
+      isOwnerTurn?(): boolean;
+      captureFullAccess?(sessionId: string, sessionInstanceId: string): (() => boolean) | undefined;
+      read(operation: string, args: Record<string, unknown>): Promise<string>;
+      document?(args: Record<string, unknown>, current: () => boolean): Promise<string>;
+      activate(signal: AbortSignal): Promise<void>;
+    };
+    invoke?: (config: unknown, tool: string, input: Record<string, unknown>, isCurrent: () => boolean) => Promise<string>;
+  };
   reviewReadPaths?: string[];
   permissionMode?: PermissionMode;
   planMode?: boolean;
@@ -1323,6 +1395,7 @@ export interface ModelRequestRoute {
 }
 export interface ModelRequestInput extends ModelRequestRoute {
   phase: 'select' | 'payload';
+  requestIdentity?: import('./shared/tool-lifecycle.js').ModelRequestIdentity;
   request?: Record<string, unknown>;
   retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
   failure?: 'request-too-large';
@@ -1334,7 +1407,14 @@ export type ModelRequestControl = (input: ModelRequestInput) => Promise<{
   request?: Record<string, unknown>;
 }>;
 
+export const REVIEW_LIVE_DELIVERY = Symbol('reviewLiveDelivery');
+
 export interface SendOptions {
+  readonly [REVIEW_LIVE_DELIVERY]?: {
+    readonly threadId: string;
+    check(): void;
+    received(turnId: string): void;
+  };
   readonly [MODEL_REQUEST_CONTROL]?: ModelRequestControl;
   readonly [PI_CACHE_RECOVERY_EXPECTATION]?: import('./pi/cache-compatibility.js').PiCacheCompatibility;
   readonly [ASYNC_QUESTION_ANSWER]?: true;
@@ -1363,7 +1443,7 @@ export type TurnPermissionOrigin =
   | { kind: 'desktop' }
   | {
       kind: 'im';
-      channel: 'feishu' | 'discord' | 'slack' | 'wechat' | 'telegram' | 'dingtalk' | 'wecom' | 'imessage';
+      channel: 'feishu' | 'discord' | 'slack' | 'wechat' | 'telegram' | 'dingtalk' | 'wecom' | 'imessage' | 'cindy';
       taskId?: string;
     }
   | { kind: 'scheduler' }
@@ -1466,7 +1546,20 @@ export interface AgentMcpServerToolsReport {
   tools: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
 }
 
+export interface ExtraDirsUpdateOptions {
+  rollback?: true;
+  assertCurrent?(): void;
+}
+
+export type AgentMcpSyncResult =
+  | { status: 'unchanged' }
+  | { status: 'synced'; added: readonly string[]; removed: readonly string[]; updated?: readonly string[] }
+  | { status: 'requires-recycle' }
+  | { status: 'unsupported' };
+
 export interface AgentSessionHandle {
+  revalidateCodexAccountReadRetry?(identity: CodexAccountReadRetryIdentity): Promise<() => void>;
+  setSubscriptionTurnGuard?(admit: () => AbortSignal | undefined): void;
   guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
   applyHostedRuntimeSelection?(
@@ -1477,6 +1570,7 @@ export interface AgentSessionHandle {
   getCodexContextWindowInfo?(): Promise<CodexContextWindowInfo | null>;
   readMcpServerTools?(serverName: string): Promise<AgentMcpServerToolsReport | null>;
   callNativeToolCatalog?(method: string, args: unknown[]): Promise<unknown>;
+  syncMcpServers?(opts?: { signal?: AbortSignal }): Promise<AgentMcpSyncResult>;
   readonly id: string;
   readonly requestSessionId?: string;
   readonly agentKind: EngineKind;
@@ -1548,6 +1642,10 @@ export interface AgentSessionHandle {
 
   getCloseDiagnostics?(): Record<string, string | number | boolean | null> | undefined;
 
+  readCurrentContext?(): {
+    routeGeneration: string;
+    sample?: { usedTokens: number; sampledAt: number; contextWindow?: number };
+  };
   getUsageSnapshot(): UsageSnapshot;
   getPendingTurnUsage?(): Record<string, unknown> | undefined;
   isCompactingDeliveredReply?(): boolean;
@@ -1600,9 +1698,11 @@ export interface AgentSessionHandle {
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
 
   getSessionTree?(): Promise<SessionTreeSnapshot>;
+  readonly navigationDispatchGuard?: boolean;
   navigateSessionTree?(
     entryId: string,
     options?: NavigateSessionTreeOptions,
+    beforeDispatch?: () => void,
   ): Promise<NavigateSessionTreeResult>;
 
   setFastMode?(enabled: boolean | 'ultrafast'): Promise<void>;
@@ -1612,7 +1712,7 @@ export interface AgentSessionHandle {
     dirs: string[],
     libraryRoot?: string | null,
     remote?: { hostId: string; directories: string[] },
-    options?: { rollback: true },
+    options?: ExtraDirsUpdateOptions,
   ): Promise<void>;
 
   requiresRuntimeRecycleForExtraDirs?(): boolean;
@@ -1623,13 +1723,16 @@ export interface AgentSessionHandle {
 
   getFastMode?(): boolean | 'ultrafast';
   getEffort?(): Effort | null;
+  getEffectiveEffort?(): Effort | null;
 
   previewRewindFiles?(userUuid: string): Promise<RewindFilesResult>;
 
+  readonly finalDispatchGuard?: boolean;
   commitRewindFiles?(
     userUuid: string,
     priorAssistantUuid: string,
     opts?: RewindCommitOptions,
+    beforeDispatch?: () => void,
   ): Promise<undefined | RewindCommitResult>;
 
   isTurnRunning?(): boolean;
@@ -1741,7 +1844,7 @@ export abstract class BaseAgent {
   }
 
   async scanAtResources(opts: ScanAtResourcesOptions): Promise<ScanAtResourcesResult> {
-    return scanWorkspaceFileResources(opts.workingDir, opts.cap, { query: opts.query });
+    return scanWorkspaceFileResources(opts.workingDir, opts.cap, { query: opts.query, signal: opts.signal });
   }
 
   async listCustomizations(opts: ListCustomizationsOptions): Promise<ListCustomizationsResult> {
@@ -1812,7 +1915,7 @@ export abstract class BaseAgent {
     return this.throwNotSupported('memory:set', 'not-implemented');
   }
 
-  async resetMemory(): Promise<MemoryResetResult> {
+  async resetMemory(_assertCurrent?: () => void): Promise<MemoryResetResult> {
     return this.throwNotSupported('memory:reset', 'not-implemented');
   }
 

@@ -272,6 +272,7 @@ describe('SearchResultTaskMenu', () => {
     );
     expect(labels).toEqual([
       'pin',
+      'markAsUnread',
       'rename',
       'muteNotifications',
       'copySessionLink',
@@ -875,9 +876,11 @@ describe('SearchResultTaskMenu', () => {
     });
     const workerItem = makeResult({
       id: 'worker-no-drag',
-      title: 'Deploy worker',
+      title: 'Deploy archived Worker',
+      status: 'archived',
       orcaRole: 'worker',
     });
+    const activeWorker = makeResult({ id: 'worker-hidden', title: 'Deploy active Worker', orcaRole: 'worker' });
     const sharedGuest = makeResult({
       id: 'shared-no-drag',
       title: 'Deploy shared',
@@ -886,7 +889,7 @@ describe('SearchResultTaskMenu', () => {
     });
 
     renderSearchResults({
-      results: [localItem, remoteItem, workerItem, sharedGuest],
+      results: [localItem, remoteItem, workerItem, activeWorker, sharedGuest],
       liveSessions: [
         buildFallbackSessionFromSearchSummary(localItem.session),
         buildFallbackSessionFromSearchSummary(remoteItem.session, 'connected'),
@@ -962,6 +965,7 @@ describe('SearchResultTaskMenu', () => {
     ) as HTMLButtonElement;
     expect(workerButton.getAttribute('draggable')).toBe('false');
     expect(workerButton.getAttribute('data-split-group-drag-source')).toBeNull();
+    expect(document.querySelector('[data-session-id="worker-hidden"]')).toBeNull();
 
     const sharedButton = document.querySelector(
       '[data-session-id="shared-no-drag"] > button',
@@ -1062,4 +1066,22 @@ describe('SearchResultTaskMenu', () => {
       cancelRafSpy.mockRestore();
     }
   });
+});
+
+it('renders an indexed archived Worker even if the remote roster still says active', () => {
+  const indexed = makeResult({
+    id: 'archived-worker', title: 'Deploy archived Worker', status: 'archived',
+    deviceLinkDeviceId: 'exec', orcaRole: null,
+  });
+  const cached: Session = {
+    ...buildFallbackSessionFromSearchSummary(indexed.session),
+    status: 'active',
+    orcaRemoteLead: { leadDeviceId: 'lead-computer', leadDeviceName: 'Lead computer', leadSessionId: 'lead',
+      leadTitle: 'Lead task', workerLabel: 'developer' },
+  };
+  renderSearchResults({ results: [indexed], liveSessions: [cached], statusFilter: 'archived' });
+  const row = document.querySelector('[data-session-id="archived-worker"]');
+  expect(row).not.toBeNull();
+  fireEvent.contextMenu(row!, { clientX: 40, clientY: 40 });
+  expect(screen.queryByRole('menu')).toBeNull();
 });

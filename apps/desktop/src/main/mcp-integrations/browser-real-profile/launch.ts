@@ -141,9 +141,9 @@ export function annotateStatusData(
 }
 
 export function wrapRuntimeWithRealProfile(
-  inner: Pick<BrowserControlRuntime, 'call'>,
+  inner: Pick<BrowserControlRuntime, 'call' | 'dispose'>,
   deps: RealProfileLaunchDeps,
-): Pick<BrowserControlRuntime, 'call'> {
+): Pick<BrowserControlRuntime, 'call' | 'dispose'> {
   let lastApplied: ChromiumKind | null = null;
   let lastWarnings: BrowserProfileCopyWarning[] = [];
 
@@ -208,6 +208,7 @@ export function wrapRuntimeWithRealProfile(
       }
       return result;
     },
+    ...(inner.dispose ? { dispose: () => inner.dispose!() } : {}),
   };
 }
 

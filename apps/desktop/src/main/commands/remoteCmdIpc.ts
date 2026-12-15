@@ -1,7 +1,10 @@
 import { ipcMain } from 'electron';
 
 import { createLogger } from '../logger.js';
-import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+import { captureFilePeerScope } from '../device-link/filePeerScope.js';
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import { currentDeviceOperation, runDeviceCommand } from './remoteTaskCommandsCore.js';
 import { checkRemoteWorkingDir } from '../device-link/remote-workdir-guard.js';
 import { runShellCommand, type CmdExecutionResult } from './builtins.js';
 
@@ -16,27 +19,25 @@ export function registerRemoteCmdIpc(): void {
   _registered = true;
   ipcMain.handle(
     DESKTOP_CMD_RUN_CHANNEL,
-    async (_event, input: unknown): Promise<CmdExecutionResult> => {
-      const obj = requireObject(input, 'input');
-      const cmdLine = requireString(obj.cmdLine, 'cmdLine').trim();
-      const cwd = requireString(obj.cwd, 'cwd');
-      if (!cmdLine) throwIpcError('INVALID_PARAMS', 'cmdLine must not be empty');
-      const guardResult = await checkRemoteWorkingDir(cwd);
-      if (!guardResult.allowed) {
-        throwIpcError('INVALID_PARAMS', `working directory not allowed: ${cwd}`);
-      }
-      const resolvedCwd = guardResult.workingDir ?? cwd;
-      log.info('remote /cmd exec ▶', { cmdLine, cwd: resolvedCwd });
-      const result = await runShellCommand({ cmdLine, cwd: resolvedCwd });
-      log.info('remote /cmd exec ◀', {
-        cmdLine,
-        cwd: resolvedCwd,
-        exitCode: result.exitCode,
-        elapsedMs: result.elapsedMs,
-        timedOut: result.timedOut,
-        spawnError: result.spawnError ?? null,
+    async (event, input: unknown): Promise<CmdExecutionResult> => {
+      const operation = currentDeviceOperation();
+      const peer = getDeviceLinkInvokeContext()?.controllerDeviceId;
+      const owner = peer && captureFilePeerScope(peer);
+      const frame = event.senderFrame;
+      const check = () => {
+        operation?.();
+        if (owner && !owner()) throwIpcError('PERMISSION_DENIED', 'Device authority changed');
+        if (!peer && frame && (event.sender.isDestroyed() || event.sender.mainFrame !== frame))
+          throwIpcError('PERMISSION_DENIED', 'Command window changed');
+      };
+      return runDeviceCommand(input, check, checkRemoteWorkingDir, async command => {
+        log.info('remote /cmd exec ▶', command);
+        check();
+        const result = await runShellCommand(command);
+        log.info('remote /cmd exec ◀', { ...command, exitCode: result.exitCode, elapsedMs: result.elapsedMs,
+          timedOut: result.timedOut, spawnError: result.spawnError ?? null });
+        return result;
       });
-      return result;
     },
   );
   log.info('remote cmd IPC handler registered');

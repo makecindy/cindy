@@ -426,6 +426,41 @@ test('an ordinary failure drops the computer\'s other stand-ins without counting
   await assert.rejects(read('maker:get-capabilities', briefOffline), { code: 'DEVICE_OFFLINE' });
 });
 
+test('MODEL_VISIBILITY_NOT_READY keeps sibling stand-ins and coalesced failures return ok:false to all waiters', async () => {
+  const link = { getRemoteLinkCloseEpoch: () => 0 };
+  const continuity = createHostProviderGroupContinuity({
+    ownerKey: () => 'owner-a', isBoundaryPending: () => false, deviceLinkEndpoint: () => 'wss://relay.invalid', deviceLink: () => link,
+  });
+  const stamped = (value: Record<string, unknown>) => ({ ok: true as const, result: { ...value, providerContinuity: { stale: false, remainingMs: BUDGET_MS } } });
+  const read = (channel: string, request: () => Promise<unknown> | unknown) => continuity.read({
+    deviceId: 'mini', link, channel, args: [], ownFreshness: true, allowed: () => true,
+    request: async () => await request() as Awaited<ReturnType<Parameters<typeof continuity.read>[0]['request']>>,
+  });
+  await read('maker:get-capabilities', () => stamped({ caps: { chat: true } }));
+  const before = continuity.captureAccess('mini');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  const notReady = { ok: false as const, error: { code: 'MODEL_VISIBILITY_NOT_READY', message: 'directory not ready yet' } };
+  const leader = read('maker:provider:list', async () => {
+    calls += 1;
+    await gate;
+    return notReady;
+  });
+  const follower = read('maker:provider:list', async () => {
+    calls += 1;
+    return notReady;
+  });
+  release();
+  const [first, second] = await Promise.all([leader, follower]);
+  assert.equal(calls, 1);
+  assert.deepEqual(first, notReady);
+  assert.deepEqual(second, notReady);
+  assert.equal(before(), true);
+  const standIn = await read('maker:get-capabilities', briefOffline) as { ok: true; result: { providerContinuity: { stale: boolean } } };
+  assert.equal(standIn.result.providerContinuity.stale, true);
+});
+
 function continuityHarness() {
   const links = { current: { getRemoteLinkCloseEpoch: () => 0 } };
   const continuity = createHostProviderGroupContinuity({
@@ -623,12 +658,13 @@ test('the Host background invoke adapter: shared computers, account checks, the 
   };
   let link: HostGroupLink | null = connected;
   const runtime = createHostProviderGroupRuntime({
+    pluginGroups: null,
     ownerKey: () => owner, isBoundaryPending: () => boundary, deviceLink: () => link,
     listLocalProviders: async () => [], localDeviceName: () => 'This Mac', localAppVersion: () => '9.9.9',
     deviceLinkEndpoint: () => 'https://device-link.invalid',
     groups: { listProviderGroups: () => ({}), readProviderGroup: () => null }, listBindings: () => ({}), readSubscriptionPoolUsage: async () => undefined,
   });
-  assert.equal(runtime.knowsReceivedShares, false);
+  assert.equal(runtime.receivedShareState(), 'absent');
   await runtime.directory.readDeviceCatalog('mini');
   assert.deepEqual(calls, [{ peer: 'mini', channel: 'maker:provider:list', noResultCache: false }]);
   calls.length = 0;
@@ -703,4 +739,56 @@ test('the Host device link advances terminal close generations and only broadcas
   send('link-close', { reason: 'revoked' });
   await waitFor(() => host!.getRemoteLinkCloseEpoch('desk') === 4, 'the second revoke');
   assert.equal(pushes.length, 3);
+});
+
+test('plugin computer groups with local engine facts have the same read-only view as Desktop', async t => {
+  const providerId = 'acp-plugin:example:engine';
+  const f = await fixture(t, { pluginGroups: {
+    listEngines: async () => [{ key: 'example:engine', providerId, ghostId: 'example', harnessId: 'engine',
+      name: 'Example', availability: { state: 'available' }, models: [{ id: 'test', displayName: 'Test' }],
+      permissionModes: [], defaultPermissionMode: 'ask',
+    }],
+    readQuota: async () => [{ eligible: true, usage: { updatedAt: Date.now(),
+      windows: [{ label: 'quota', remainingPercent: 70, windowMinutes: 60 }] } }],
+  } });
+  const remoteProviderId = 'acp-plugin:_root__example:engine';
+  const remoteKey = 'device:mini:' + remoteProviderId;
+  f.peers.set('mini', (channel, args) => {
+    if (channel === 'maker:remote-agent:v1') return { ok: true, result: { version: 1, agents: [], maxRuns: 8, uploadChunkBytes: 1024, maxPayloadBytes: 1024,
+      virtualWorkspace: true, pluginEngines: true, pluginEngineGroupAssigned: true } };
+    if (channel === 'maker:list-plugin-engines') return { ok: true, result: [{
+      key: '_root__example:engine', providerId: remoteProviderId, ghostId: '_root__example', harnessId: 'engine',
+      name: 'Example', availability: { state: 'available' }, models: [{ id: 'test', displayName: 'Test' }],
+      remoteUse: { enabled: true, supported: true }, accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] },
+      reportsUsage: true, permissionModes: [], defaultPermissionMode: 'ask',
+    }] };
+    if (channel === 'maker:subscription-accounts') {
+      assert.deepEqual(args, [{ action: 'read', providerId: remoteProviderId }]);
+      return { ok: true, result: { providerId: remoteProviderId, configured: true, accounts: [
+        { id: 'first', paused: false, running: 0, status: 'limited', usage: { plugin: {
+          updatedAt: Date.now(), windows: [{ label: 'quota', remainingPercent: 0, windowMinutes: 60 }],
+        } } },
+        { id: 'second', paused: false, running: 0, status: 'ready', usage: { plugin: {
+          updatedAt: Date.now(), windows: [{ label: 'quota', remainingPercent: 80, windowMinutes: 60 }],
+        } } },
+      ] } };
+    }
+    return oldVersion();
+  });
+  f.desktopReplace(f.files.groups, { groups: { [providerId]: { members: [{ kind: 'local' },
+    { kind: 'device', agentDeviceId: 'mini', providerId: remoteProviderId }] } } });
+  f.hold();
+  const before = f.snapshot();
+  assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-plugin' }), { groupDeviceId: null, providerId });
+  await assert.rejects(f.command({ action: 'rebalance-suggestion', sessionId: 's-plugin' }), /UNSUPPORTED_CAPABILITY/);
+  const host = await f.command({ action: 'get', providerId });
+  const desktop = wire(await f.desktopRuntime().router.view(providerId, { includeGuestSupport: true }));
+  assert.deepEqual(host, desktop);
+  assert.deepEqual((host as { members: { key: string; state: string }[] }).members.map(member => [member.key, member.state]),
+    [['local', 'available'], [remoteKey, 'available']]);
+  assert.deepEqual(f.invokes.map(call => call.channel).sort(), [
+    'maker:list-plugin-engines', 'maker:remote-agent:v1', 'maker:subscription-accounts',
+  ].sort());
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.snapshot(), before);
 });

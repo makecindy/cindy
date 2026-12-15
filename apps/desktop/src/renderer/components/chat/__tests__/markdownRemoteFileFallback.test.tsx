@@ -8,6 +8,7 @@ import { toast } from '@/lib/toast';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import type { SessionFileOrigin } from '@/lib/sessionFileOrigin';
+import { parseRemoteMediaManualRetry, stripRemoteMediaRetry } from '../../../../shared/remoteMediaUrl';
 
 const label = (key: string) => i18n.t(key);
 const chatStat = vi.fn();
@@ -110,5 +111,30 @@ describe('remote references that cannot be fetched', () => {
     fireEvent.error(img);
     expect(await screen.findByText(label('chat.imageMissing.loading'))).toBeTruthy();
     expect(screen.queryByText(label('chat.imageMissing.remote'))).toBeNull();
+  });
+
+  it('decodes the remote media filename and exposes a working retry button when alt is empty', async () => {
+    const hash = 'c'.repeat(64);
+    const { container } = renderMarkdown(
+      `![](cindy-media://blobs/${hash}.png)`,
+      { kind: 'device', deviceId: 'dev-1' },
+      '/work',
+    );
+    const img = await waitFor(() => {
+      const el = container.querySelector('img');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    const initialSrc = img.getAttribute('src') ?? '';
+    expect(parseRemoteMediaManualRetry(initialSrc)).toBeUndefined();
+    fireEvent.error(img);
+    expect(await screen.findByText(`${hash}.png`)).toBeTruthy();
+    expect(screen.queryByText(/Y2luZHktbWVkaWE/)).toBeNull();
+    const retryBtn = await screen.findByRole('button', { name: `${label('commonUi.retry')}: ${hash}.png` });
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(container.querySelector('img')).toBeTruthy());
+    const retriedSrc = container.querySelector('img')?.getAttribute('src') ?? '';
+    expect(parseRemoteMediaManualRetry(retriedSrc)).toBeTruthy();
+    expect(stripRemoteMediaRetry(retriedSrc)).toBe(initialSrc);
   });
 });

@@ -172,7 +172,7 @@ export function OwnRemotePluginEngineDetail({
     () => engine.models.map((model) => ({ id: model.id, name: model.displayName || model.id })),
     [engine.models],
   );
-  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: engine.name, pluginModels: models });
+  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: engine.name });
   return (
     <div ref={taskHeader.rootRef} data-testid="own-remote-plugin-engine-detail" className="flex min-h-0 flex-1 flex-col">
       <ProviderAccountHeader icon={<RemoteEngineIcon engine={engine} size={18}/>} title={engine.name} titleMuted={engine.suspended} subtitle={entry.deviceName} badges={<><PluginTag size="detail"/><PluginHarnessTag engine={engine}/></>}
@@ -395,6 +395,7 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
       accounts.map((item) => item.account),
       engine.providerId,
       nowMs,
+      engine.name,
     );
     const shareById = new Map(
       (remotePool?.members ?? []).map((member) => [member.id, member.sharePercent]),

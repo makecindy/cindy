@@ -19,7 +19,7 @@ const log = desktopMakerLogger.child('memory-settings-store');
 export function inspectMemorySettings(ownerRoot: string) {
   return inspectSettingsFile({ filePath: () => settingsFilePath(ownerRoot), defaults: DEFAULTS, normalize,
     validate: (raw) => validateOptionalSettingsFields(raw, {
-      maker: isSettingBoolean, claudeCode: isSettingBoolean, codex: isSettingBoolean, pi: isSettingBoolean,
+      maker: isSettingBoolean, claudeCode: isSettingBoolean, codex: isSettingBoolean,
     }),
   });
 }
@@ -28,14 +28,13 @@ export interface MemorySettings {
   maker: boolean;
   claudeCode: boolean;
   codex: boolean;
-  pi: boolean;
+  pi?: boolean;
 }
 
 const DEFAULTS: MemorySettings = {
   maker: true,
   claudeCode: true,
   codex: true,
-  pi: true,
 };
 
 export const MEMORY_SETTINGS_KEYS = ['maker', 'claudeCode', 'codex', 'pi'] as const;
@@ -70,7 +69,6 @@ function normalize(raw: unknown): MemorySettings {
     maker: typeof r.maker === 'boolean' ? r.maker : DEFAULTS.maker,
     claudeCode: typeof r.claudeCode === 'boolean' ? r.claudeCode : DEFAULTS.claudeCode,
     codex: typeof r.codex === 'boolean' ? r.codex : DEFAULTS.codex,
-    pi: typeof r.pi === 'boolean' ? r.pi : DEFAULTS.pi,
   };
 }
 
@@ -102,7 +100,7 @@ export function readMemorySettingsState(): OverrideSettingsState<MemorySettings>
   return memorySettingsPublicState(currentStore().readState());
 }
 
-export function writeMemorySetting<K extends keyof MemorySettings>(
+export function writeMemorySetting<K extends Exclude<keyof MemorySettings, 'pi'>>(
   key: K,
   value: MemorySettings[K],
   options?: { preserveDefault?: boolean },
@@ -117,7 +115,7 @@ export function writeMemorySetting<K extends keyof MemorySettings>(
 export function preserveLegacyMakerMemoryDisabled(
   legacyRendererValue: boolean | null,
 ): MemorySettings {
-  const state = currentStore().readState();
+  const state = readMemorySettingsState();
   if (state.customizedKeys.includes('maker')) return state.value;
   if (legacyRendererValue === true) {
     return writeMemorySetting('maker', true, { preserveDefault: true }).value;

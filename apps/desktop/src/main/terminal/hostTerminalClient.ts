@@ -1,6 +1,8 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import type { HostClient } from '../host-delegation.js';
 import { TERMINAL_INVOKE, TERMINAL_PUSH } from '../maker-ipc/channels.js';
+import { HOST_TERMINAL_SHELL_READS } from '@cindy/maker-shared/host-channel-contract';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -40,9 +42,9 @@ export function registerHostTerminalClient(input: {
         }
       }
     };
-    sender.once('destroyed', invalidate);
-    sender.on('render-process-gone', invalidate);
-    sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    onceWebContentsEvent(sender, 'destroyed', invalidate);
+    onWebContentsEvent(sender, 'render-process-gone', invalidate);
+    onWebContentsEvent(sender, 'did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) invalidate();
     });
   };
@@ -89,16 +91,9 @@ export function registerHostTerminalClient(input: {
     id, cursor: cursor ?? 0, ...(generation ? { generation } : {}),
     ...(reattach === true ? { includeSession: true } : {}),
   }));
-  register(
-    TERMINAL_INVOKE.LIST_AVAILABLE_SHELLS,
-    '/api/terminal/list-available-shells',
-    () => ({}),
-  );
-  register(
-    TERMINAL_INVOKE.GET_DEFAULT_SHELL_PREF,
-    '/api/terminal/get-default-shell-pref',
-    () => ({}),
-  );
+  for (const { desktopChannel, hostPath } of Object.values(HOST_TERMINAL_SHELL_READS)) {
+    register(desktopChannel, hostPath, () => ({}));
+  }
   register(
     TERMINAL_INVOKE.SET_DEFAULT_SHELL_PREF,
     '/api/terminal/set-default-shell-pref',

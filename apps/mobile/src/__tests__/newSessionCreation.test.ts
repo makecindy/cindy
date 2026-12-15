@@ -403,6 +403,7 @@ describe('newSessionCreation pipeline', () => {
       's21',
       's22',
       's23',
+      'unsent-collab',
     ]) dismissNewSessionCreation(id);
   });
 
@@ -879,6 +880,24 @@ describe('newSessionCreation pipeline', () => {
       { ...sessionFromCreateResult({ sessionId: 's2' }, DRAFT), title: '登录失败排查' },
     ]);
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's2')?.title).toBe('登录失败排查');
+  });
+
+  it('首条消息只在听写草稿上带 voiceDictation,打字首条消息的入队数据保持原样', async () => {
+    const typedMaker = makeMaker();
+    startNewSessionCreation(makeParams('s-typed', typedMaker));
+    await flushPipeline();
+    const dictatedMaker = makeMaker();
+    startNewSessionCreation(makeParams('s-voice', dictatedMaker, { draft: { ...DRAFT, voiceDictation: true } }));
+    const optimistic = remoteSessionStore.getInputProjection('s-voice').pendingQueue[0];
+    expect(optimistic?.voiceDictation).toBe(true);
+    await flushPipeline();
+
+    const typed = typedMaker.input.enqueue.mock.calls[0]![1] as Record<string, unknown>;
+    const dictated = dictatedMaker.input.enqueue.mock.calls[0]![1] as Record<string, unknown>;
+    expect('voiceDictation' in typed).toBe(false);
+    expect(dictated.voiceDictation).toBe(true);
+    expect(dictated.persistedContent).toBe(typed.persistedContent);
+    expect(JSON.stringify(dictated.chatMessage)).not.toContain('voiceDictation');
   });
 
   it('首条消息 enqueue 前应用手机控制端准备的可信引用快照', async () => {
@@ -1785,6 +1804,22 @@ describe('newSessionCreation pipeline', () => {
       });
     }
 
+    it('keeps a dropped collaboration create failed without enqueueing the first message', async () => {
+      const maker = makeMaker({
+        createSession: vi.fn(async () => { throw new Error('[NOT_CONNECTED] reliable link stalled; pending abandoned'); }),
+      });
+      startNewSessionCreation(makeParams('unsent-collab', maker, {
+        collabDraft: { role: 'reviewer', agent: 'codex', model: null, permissionMode: 'auto', initialTask: 'check' },
+      }));
+      await flushPipeline();
+      expect(getNewSessionCreationTask('unsent-collab')).toMatchObject({
+        status: 'create-failed',
+        collabDraft: expect.objectContaining({ role: 'reviewer', initialTask: 'check' }),
+      });
+      expect(maker.input.enqueue).not.toHaveBeenCalled();
+      expect(editOutbox.update).not.toHaveBeenCalled();
+    });
+
     it('brings the collaboration draft back with the draft when a failed create returns to editing', async () => {
       const maker = withOrca(makeMaker({
         createSession: vi.fn(async () => { throw new Error('INVALID_PARAMS: cannot create session'); }),
@@ -2041,6 +2076,9 @@ describe('newSessionCreation pipeline', () => {
         order.push('routedRevalidate');
         return null;
       });
+      const routedBeforeCreate = vi.fn(async (id: string) => {
+        order.push(`routedBeforeCreate:${id}`);
+      });
       const routedOnCreated = vi.fn(async (id: string) => {
         order.push(`routedOnCreated:${id}`);
       });
@@ -2055,6 +2093,7 @@ describe('newSessionCreation pipeline', () => {
           confirmUnauthenticated: routedConfirm,
           revalidateDraftAfterAuth: routedRevalidate,
           authGateHint: 'codex-auth-hint',
+          beforeSessionCreate: routedBeforeCreate,
           onSessionCreated: routedOnCreated,
         };
       });
@@ -2078,6 +2117,7 @@ describe('newSessionCreation pipeline', () => {
         'resolveRoute:claude-code',
         'routedConfirm',
         'routedRevalidate',
+        'routedBeforeCreate:deferred-route-1',
         'create:codex:openai-official:gpt-5.4',
       ]);
 
@@ -2088,10 +2128,11 @@ describe('newSessionCreation pipeline', () => {
       expect(resolveModelRoute).toHaveBeenCalledTimes(1);
       expect(routedOnCreated).toHaveBeenCalledWith('deferred-route-1');
       expect(maker.input.enqueue).toHaveBeenCalledTimes(1);
-      expect(order.slice(5)).toEqual([
+      expect(order.slice(6)).toEqual([
         'openLink',
         'routedConfirm',
         'routedRevalidate',
+        'routedBeforeCreate:deferred-route-1',
         'create:codex:openai-official:gpt-5.4',
         'routedOnCreated:deferred-route-1',
       ]);

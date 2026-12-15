@@ -33,18 +33,39 @@ const event = {
   runtime: z.enum(['running', 'asleep']).optional(),
 };
 const turn = { agent: label, model: label.optional() };
+const requestIdentity = { requestId: label.optional(), requestStartedAt: count.optional() };
+const usageSegment = z.strictObject({
+  ...requestIdentity,
+  agentRole: z.enum(['main', 'subagent']).optional(),
+  subagentId: label.optional(), usageId: label.optional(), includedInTurnTotal: z.boolean().optional(),
+  inputTokens: count.optional(), outputTokens: count.optional(),
+  cacheReadTokens: count.optional(), cacheCreationTokens: count.optional(),
+  cacheCreate1hTokens: count.optional(), reasoningTokens: count.optional(),
+  model: text.optional(), modelConfirmed: z.boolean().optional(),
+  complete: z.boolean().optional(), requestBoundaryUnknown: z.boolean().optional(),
+});
 const eventScenario = z.discriminatedUnion('name', [
+  z.strictObject({ ...event, name: z.literal('did-subagent-usage'), data: z.strictObject({
+    ...turn, requests: z.array(usageSegment.extend({
+      agentRole: z.literal('subagent'), subagentId: label, usageId: label, includedInTurnTotal: z.literal(false),
+    })).min(1),
+  }) }),
   z.strictObject({ ...event, name: z.literal('did-turn-start'), data: z.strictObject(turn) }),
   z.strictObject({ ...event, name: z.literal('did-turn-end'), data: z.strictObject({
-    ...turn, durationMs: count, endReason: z.enum(['completed', 'interrupted', 'error']),
+    ...turn, turnStartedAt: count.optional(), durationMs: count, endReason: z.enum(['completed', 'interrupted', 'error']),
     usage: z.strictObject({
+      segmentsComplete: z.boolean().optional(),
       inputTokens: count.optional(), outputTokens: count.optional(),
       cacheReadTokens: count.optional(), cacheCreationTokens: count.optional(),
+      requests: z.array(usageSegment).optional(),
     }).optional(),
   }) }),
   z.strictObject({ ...event, name: z.literal(['did-session-created', 'did-session-archived', 'did-session-switched',
     'did-thinking-start', 'did-thinking-end', 'did-approval-start', 'did-approval-end',
     'did-user-input-start', 'did-user-input-end']), data: z.strictObject({}) }),
+  z.strictObject({ ...event, name: z.literal('did-session-updated'), data: z.strictObject({
+    changes: z.strictObject({ title: text.optional() }).optional(),
+  }) }),
   z.strictObject({ ...event, name: z.literal('did-message-created'), data: z.strictObject({
     role: z.enum(['user', 'assistant']), content: text,
   }) }),
@@ -77,7 +98,7 @@ const controlScenario = z.discriminatedUnion('name', [
   }) }),
   z.strictObject({ ...control, name: z.literal('will-model-request'), data: z.discriminatedUnion('phase', [
     z.strictObject({ phase: z.literal('select'), route }),
-    z.strictObject({ phase: z.literal('payload'), route, request: jsonObject }),
+    z.strictObject({ phase: z.literal('payload'), route, ...requestIdentity, request: jsonObject }),
   ]) }),
   z.strictObject({ ...control, name: z.literal('will-compose-context'), data: z.strictObject({ text }) }),
   z.strictObject({ ...control, name: z.literal('will-search-memory'), data: z.strictObject({

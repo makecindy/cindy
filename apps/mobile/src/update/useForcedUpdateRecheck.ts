@@ -1,7 +1,9 @@
 import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';
+import * as Application from 'expo-application';
 import * as Updates from 'expo-updates';
-import { APP_BINARY_VERSION } from '@/config/env';
+import { i18n } from '@/i18n';
+import { APP_BINARY_VERSION, ENDPOINT_MANIFEST_BASE_URL } from '@/config/env';
 import { fetchLatestRelease } from './fetchLatestRelease';
 import { createForcedUpdateRechecker } from './forcedUpdateRecheck';
 import {
@@ -11,6 +13,8 @@ import {
   getForcedUpdateTarget,
 } from './forcedUpdateStore';
 import { resolveUpdateChannelForDevice } from './canaryChannelStore';
+import { fetchTestFlightRelease } from './testFlightUpdate';
+import { createTestFlightForcedRechecker } from './testFlightForcedUpdateRecheck';
 import type { UpdateChannel } from '@cindy/maker-shared/update-channel';
 
 const RECHECK_TICK_MS = 30_000;
@@ -20,23 +24,39 @@ export function useForcedUpdateRecheck(
 ): void {
   useEffect(() => {
     let current = true;
-    const rechecker = createForcedUpdateRechecker({
-      fetchLatest: () => fetchLatestRelease(
-        Platform.OS === 'android' ? 'android' : 'ios',
-        undefined,
-        undefined,
-        channel,
-      ),
-      getCurrentRuntimeVersion: () => Updates.runtimeVersion,
-      getCurrentVersion: () => APP_BINARY_VERSION || null,
-      onCleared: clearForcedUpdate,
-      onStillForced: enterForcedUpdate,
-      getRevision: getForcedUpdateRevision,
-      getHeldTarget: getForcedUpdateTarget,
-      now: () => Date.now(),
-      isCurrent: () => current,
-      getAppState: () => AppState.currentState ?? "unknown",
-    });
+    const isTestFlightForced = getForcedUpdateTarget()?.source === 'testflight';
+    const rechecker = isTestFlightForced
+      ? createTestFlightForcedRechecker({
+          fetchLatest: () => fetchTestFlightRelease(ENDPOINT_MANIFEST_BASE_URL),
+          getCurrentVersion: () => APP_BINARY_VERSION || null,
+          getCurrentBuildNumber: () => Application.nativeBuildVersion ?? null,
+          getCurrentRuntimeVersion: () => Updates.runtimeVersion,
+          getLocale: () => i18n.language || '',
+          onCleared: clearForcedUpdate,
+          onStillForced: enterForcedUpdate,
+          getRevision: getForcedUpdateRevision,
+          getHeldTarget: getForcedUpdateTarget,
+          now: () => Date.now(),
+          isCurrent: () => current,
+          getAppState: () => AppState.currentState ?? 'unknown',
+        })
+      : createForcedUpdateRechecker({
+          fetchLatest: () => fetchLatestRelease(
+            Platform.OS === 'android' ? 'android' : 'ios',
+            undefined,
+            undefined,
+            channel,
+          ),
+          getCurrentRuntimeVersion: () => Updates.runtimeVersion,
+          getCurrentVersion: () => APP_BINARY_VERSION || null,
+          onCleared: clearForcedUpdate,
+          onStillForced: enterForcedUpdate,
+          getRevision: getForcedUpdateRevision,
+          getHeldTarget: getForcedUpdateTarget,
+          now: () => Date.now(),
+          isCurrent: () => current,
+          getAppState: () => AppState.currentState ?? "unknown",
+        });
 
     const subscription = AppState.addEventListener('change', (next) => {
       void rechecker.handleAppStateChange(next);

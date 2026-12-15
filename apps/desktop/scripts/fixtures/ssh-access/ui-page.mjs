@@ -18,7 +18,7 @@ export default {
   name: 'ssh-access',
   entry: './fixture.tsx',
   viewport: { width: 1000, height: 1000 },
-  real: 'RemoteControlSection and MyDevicesPanel: SshAccessSetting in this computer\'s card next to RemoteDesktopSetting (DefaultOverrideControls, the add-key dialog, ConfirmDialog, toasts), SshDeviceHostRow with useSshDeviceHosts on the other devices\' cards, and RemoteSection\'s SSH list and edit form for hosts of the person\'s own devices',
+  real: 'RemoteControlSection and MyDevicesPanel: SshAccessSetting in this computer\'s card next to RemoteDesktopSetting and RemotePowerControlSetting (DefaultOverrideControls, the add-key dialog, ConfirmDialog, toasts), SshDeviceHostRow with useSshDeviceHosts on the other devices\' cards, and RemoteSection\'s SSH list and edit form for hosts of the person\'s own devices',
   notCovered:
     'Main-process behaviour (authorized_keys writes, the sshd / Remote Login probe, enrollment over device-link, ~/.ssh/cindy.conf and cindy_known_hosts writes, host-key pinning) and real SSH connections, covered by src/main/ssh-access/__tests__ and packages/maker-remote-ssh tests; clipboard contents are not read back',
   stubs: {
@@ -51,6 +51,7 @@ export default {
     await toggle.waitFor();
     assert.equal(await self.locator('#settings-search-target-remote-ssh-access').count(), 1);
     await self.getByRole('switch', { name: await ui.t('remoteDesktop.allow') }).waitFor();
+    assert.equal(await self.getByRole('switch', { name: await ui.t('settings.devices.remotePowerControl') }).getAttribute('aria-checked'), 'false');
 
     const described = async (defaultKey) => k('descriptionWithDefault', { description: await k('description'), defaultNote: await k(defaultKey) });
 

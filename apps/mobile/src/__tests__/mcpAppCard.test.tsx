@@ -123,9 +123,12 @@ const state = vi.hoisted(() => ({
   showSessionOptions: vi.fn(),
   taskAction: vi.fn(),
   pageActivity: { attention: true },
+  pageActivityEpoch: 0,
+  pageActivityListeners: new Set<() => void>(),
   mode: 'light',
   platform: 'android',
   prepare: vi.fn(),
+  packageNative: false,
   random: 0,
   foreground: 'active',
   keyboardVisible: false,
@@ -136,12 +139,23 @@ const state = vi.hoisted(() => ({
   mounts: 0,
   webviews: [] as Array<any>,
 }));
+const storage = new Map<string, string>();
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: vi.fn(async (key: string) => storage.get(key) ?? null),
+    setItem: vi.fn(async (key: string, value: string) => { storage.set(key, value); }),
+    removeItem: vi.fn(async (key: string) => { storage.delete(key); }),
+  },
+}));
 vi.mock('../session/NativeMcpAppSurface', () => ({
   get mcpAppSurfaceAvailable() { return state.surfaceAvailable; },
   NativeMcpAppHost: ({ children, surfaceId }: any) => createElement('div', { 'data-host': surfaceId }, children),
   NativeMcpAppSlot: ({ surfaceId }: any) => createElement('div', { 'data-slot': surfaceId }),
 }));
-vi.mock('../session/mcpAppNativeDocument', () => ({ prepareMcpAppNativeDocument: state.prepare }));
+vi.mock('../session/mcpAppNativeDocument', () => ({
+  prepareMcpAppNativeDocument: state.prepare,
+  supportsNativeViewPackages: () => state.packageNative,
+}));
 vi.mock('react-native', () => ({
   View: ({ children, ref, onLayout }: any) => {
     if (onLayout) state.cardLayout = onLayout;
@@ -202,7 +216,8 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('@/components/AppText', () => ({
-  Text: ({ children }: { children: React.ReactNode }) => createElement('span', null, children),
+  Text: ({ children, accessibilityRole }: { children: React.ReactNode; accessibilityRole?: string }) =>
+    createElement('span', { role: accessibilityRole }, children),
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({
@@ -214,6 +229,8 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 }));
 vi.mock('expo-router', () => ({
   router: { push: state.push },
+  useFocusEffect: () => {},
+  useNavigation: () => ({ getState: () => undefined }),
   Stack: {
     Screen: () => null,
     Toolbar: Object.assign(({ children }: { children: React.ReactNode }) => <>{children}</>, {
@@ -267,7 +284,22 @@ vi.mock('../session/RenameSessionModal', () => ({ RenameSessionModal: () => null
 vi.mock('../session/SessionEntryRecovery', () => ({ SessionEntryStatus: () => null }));
 vi.mock('../session/remoteSessionStore', () => ({
   remoteSessionStore: {
-    subscribe: () => () => {}, getSessionLiveActivity: () => state.pageActivity,
+    subscribe: (listener: () => void) => {
+      state.pageActivityListeners.add(listener);
+      return () => { state.pageActivityListeners.delete(listener); };
+    },
+    getSessionLiveActivity: () => state.pageActivity,
+    getSessionActivityIncomingEpoch: () => state.pageActivityEpoch,
+    acknowledgeSessionAttentionOptimistically: () => {
+      state.pageActivity = { attention: false };
+      for (const listener of state.pageActivityListeners) listener();
+      return { cleared: true, incomingEpoch: state.pageActivityEpoch };
+    },
+    revertOptimisticSessionAttention: (_sessionId: string, epoch: number) => {
+      if (epoch !== state.pageActivityEpoch) return;
+      state.pageActivity = { attention: true };
+      for (const listener of state.pageActivityListeners) listener();
+    },
     getSessions: () => state.cachedSessions, getSessionDeviceId: () => undefined,
   },
 }));
@@ -293,6 +325,10 @@ vi.mock('@/theme', () => {
 import { McpAppCard } from '../session/McpAppCard';
 import { McpAppViewsProvider } from '../session/McpAppViews';
 import { PluginSessionPage } from '../session/PluginSessionPage';
+import {
+  hasMobilePendingRemoteReadsForDevice,
+  resetMobileRemoteReadReplayForTests,
+} from '../session/remoteReadReplay';
 import type { RemoteSession } from '../session/types';
 import { __testing as authOwnerTesting, getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 const doc = {
@@ -320,6 +356,8 @@ const changeAppState = (value: string) => {
 beforeEach(() => {
   vi.useFakeTimers();
   authOwnerTesting.reset();
+  resetMobileRemoteReadReplayForTests();
+  storage.clear();
   setMobileAuthOwner(`mcp-test-${++ownerTestCounter}`);
   state.random = 0;
   state.keyboardVisible = false;
@@ -327,11 +365,14 @@ beforeEach(() => {
   state.mounts = 0;
   state.webviews = [];
   state.surfaceAvailable = true;
+  state.packageNative = false;
   state.foreground = 'active';
   state.appStateListeners.clear();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   state.invoke.mockReset();
   state.cachedSessions = [];
+  state.pageActivity = { attention: true };
+  state.pageActivityEpoch = 0;
   state.maker.clearSessionAttention.mockClear();
   state.inject.mockReset();
   state.props = {};
@@ -505,6 +546,7 @@ it('rejects a Desktop-only descriptor without starting a native document or leav
   expect(state.prepare).not.toHaveBeenCalled();
   expect(container.querySelector('[data-testid="mcp-webview"]')).toBeNull();
   expect(container.textContent).toContain('mcpApps.loadFailed');
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('mcpApps.loadFailed');
   expect(state.invoke).toHaveBeenCalledWith('device', 'maker:mcp-apps:v1', [
     'task', { op: 'teardown', viewId: 'view', alreadyNotified: false },
   ]);
@@ -830,6 +872,23 @@ it.each(['light', 'dark'])('keeps saved text and requests a phone update on old 
   expect(container.querySelector('[data-testid="mcp-webview"]')).toBeNull();
 });
 
+it('only accepts the WebView update notice from the bound native proxy and closes the card', async () => {
+  const close = vi.fn(async () => {});
+  state.prepare.mockResolvedValue({ ...nativeDocument, close });
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" fallbackText="Saved text" />));
+  const notice = (key: string) => act(async () => state.props.onMessage({ nativeEvent: { data: JSON.stringify({
+    key, message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-webview-update-required' },
+  }) } }));
+  await notice('wrong-view-key');
+  expect(container.textContent).not.toContain('mcpApps.webViewUpdateRequired');
+  expect(close).not.toHaveBeenCalled();
+  await notice(state.prepare.mock.calls[0][1]);
+  expect(container.textContent).toContain('mcpApps.webViewUpdateRequired');
+  expect(container.textContent).toContain('Saved text');
+  expect(container.querySelector('[data-slot]')).toBeNull();
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it('hosts four independently bound visible cards without sharing bridge keys', async () => {
   await act(async () => render(<>{Array.from({ length: 4 }, (_, index) =>
     <McpAppCard key={index} deviceId="device" sessionId="task" clientId={String(index)} title="App" />)}</>));
@@ -966,7 +1025,7 @@ it.each([undefined, 'document-load'] as const)('uses the bound native Session re
   }
 });
 
-it('marks a loaded static Session only in the foreground and fences its released View', async () => {
+it.each(['success', 'background', 'permanent', 'unresponsive'] as const)('settles the eligible receipt for a loaded static Session (%s)', async outcome => {
   state.invoke.mockImplementation(async (_device, _channel, [id, input]) => {
     if (input.op === 'open-session') return id === 'static'
       ? { ...doc, viewId: id, readyWhen: 'document-load' } : { ...doc, viewId: id };
@@ -988,9 +1047,44 @@ it('marks a loaded static Session only in the foreground and fences its released
   expect(state.maker.clearSessionAttention).not.toHaveBeenCalled();
   await act(async () => changeAppState('active'));
   await act(async () => load());
+  if (outcome === 'background') state.maker.clearSessionAttention.mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'));
+  let reject!: (error: Error) => void;
+  if (outcome === 'permanent' || outcome === 'unresponsive') state.maker.clearSessionAttention.mockImplementationOnce(
+    () => new Promise((_resolve, fail) => { reject = fail; }),
+  );
   await act(() => vi.advanceTimersByTimeAsync(200));
   expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
   expect(container.textContent).not.toContain('Provider identity');
+  if (outcome === 'unresponsive') {
+    expect(state.pageActivity.attention).toBe(false);
+    await act(async () => reject(new Error('[DEVICE_UNRESPONSIVE] circuit open')));
+    expect(state.pageActivity.attention).toBe(false);
+    expect(hasMobilePendingRemoteReadsForDevice('provider')).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(state.maker.clearSessionAttention).toHaveBeenCalledTimes(1);
+    return;
+  }
+  if (outcome === 'permanent') {
+    expect(state.pageActivity.attention).toBe(false);
+    await act(async () => reject(new Error('PERMISSION_DENIED')));
+    expect(state.pageActivity.attention).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(state.maker.clearSessionAttention).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      state.pageActivityEpoch++;
+      state.pageActivity = { attention: true };
+      for (const listener of state.pageActivityListeners) listener();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(state.maker.clearSessionAttention).toHaveBeenCalledTimes(2);
+    return;
+  }
+  if (outcome === 'background') {
+    await act(async () => changeAppState('background'));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(state.maker.clearSessionAttention.mock.calls).toEqual([['static', 'passive'], ['static', 'passive']]);
+    return;
+  }
 
   const oldMessage = state.props.onMessage;
   const oldKey = state.prepare.mock.calls.at(-1)![1];
@@ -1004,6 +1098,63 @@ it('marks a loaded static Session only in the foreground and fences its released
   await act(async () => pageMessage('ui/initialize', {}, 1));
   expect(container.textContent).toContain('mcpApps.loadFailed');
   expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
+});
+
+it('retains the live plugin page View through a transient inactive state', async () => {
+  const close = vi.fn(async () => {});
+  state.prepare.mockResolvedValue({ ...nativeDocument, close });
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open-session') return { ...doc, viewId: 'static', readyWhen: 'document-load' };
+    if (input.op === 'poll') return new Promise(() => {});
+    return {};
+  });
+  await act(async () => render(<PluginSessionPage deviceId="provider"
+    session={{ id: 'static', title: 'static', source: 'plugin-page',
+      pluginSession: { instanceId: 'provider-plugin', name: 'Provider identity' } } as RemoteSession} />));
+  await act(async () => {
+    pageMessage('ui/notifications/sandbox-proxy-ready');
+    pageMessage('ui/notifications/sandbox-resource-loaded');
+  });
+  const slot = container.querySelector('[data-slot]');
+  const webview = container.querySelector('[data-testid="mcp-webview"]');
+  expect(slot).not.toBeNull();
+  expect(webview).not.toBeNull();
+
+  await act(async () => changeAppState('inactive'));
+  expect(container.querySelector('[data-slot]')).toBe(slot);
+  await act(async () => changeAppState('active'));
+  expect(container.querySelector('[data-slot]')).toBe(slot);
+  expect(container.querySelector('[data-testid="mcp-webview"]')).toBe(webview);
+  expect(state.mounts).toBe(1);
+  expect(close).not.toHaveBeenCalled();
+  const ops = state.invoke.mock.calls.map(([, , [, input]]) => input.op);
+  expect(ops.filter((op) => op === 'open-session' || op === 'teardown')).toEqual(['open-session']);
+});
+
+it('closes the plugin page View on background and opens a fresh one on return', async () => {
+  const close = vi.fn(async () => {});
+  state.prepare.mockResolvedValue({ ...nativeDocument, close });
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open-session') return { ...doc, viewId: 'static' };
+    if (input.op === 'poll') return new Promise(() => {});
+    return {};
+  });
+  await act(async () => render(<PluginSessionPage deviceId="provider"
+    session={{ id: 'static', title: 'static', source: 'plugin-page' } as RemoteSession} />));
+  const slot = container.querySelector('[data-slot]');
+  const webview = container.querySelector('[data-testid="mcp-webview"]');
+  expect(slot).not.toBeNull();
+  expect(webview).not.toBeNull();
+
+  await act(async () => changeAppState('background'));
+  expect(container.querySelector('[data-slot]')).toBeNull();
+  expect(close).toHaveBeenCalledOnce();
+  await act(async () => changeAppState('active'));
+  expect(container.querySelector('[data-slot]')).not.toBeNull();
+  expect(container.querySelector('[data-slot]')).not.toBe(slot);
+  expect(container.querySelector('[data-testid="mcp-webview"]')).not.toBe(webview);
+  const ops = state.invoke.mock.calls.map(([, , [, input]]) => input.op);
+  expect(ops.filter((op) => op === 'open-session' || op === 'teardown')).toEqual(['open-session', 'teardown', 'open-session']);
 });
 
 it.each([
@@ -1113,10 +1264,51 @@ it.each(['cindy-media://blobs/file.png', 'library:reports/one.pdf', 'handoff:000
     expect(container.querySelector('[data-slot]') === null).toBe(local);
   },
 );
-it.each(['MCP_APP_FILES_LOCAL_ONLY', '[PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY'])('renders a local-files Host refusal without a retry error (%s)', async message => {
+it.each([false, true])('delivers granted plugin files as data URLs (first read fails: %s)', async firstReadFails => {
+  const token = '00000000-0000-4000-8000-000000000001';
+  const url = `cindy-mcp-app://${doc.viewId}-view/__cindy/files/${token}`;
+  const read = vi.fn(async () => ({ offset: 0, size: 3, mimeType: 'image/png', data: 'AQID' }));
+  if (firstReadFails) read.mockRejectedValueOnce(new Error('MCP_APP_FILE_NOT_AUTHORIZED'));
+  let delivered = false;
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open') return { ...doc, files: 1 };
+    if (input.op === 'file-read') return read();
+    if (input.op === 'poll') {
+      if (delivered) return new Promise(() => {});
+      delivered = true;
+      return (firstReadFails ? [1, 2] : [1]).map(seq => ({ seq, message: {
+        jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { content: [
+          { type: 'text', text: 'File summary' },
+          { type: 'resource_link', uri: 'library:a.png', name: 'a', _meta: { 'cindy/file': { url, mimeType: 'image/png', size: 3 } } },
+        ] },
+      } }));
+    }
+    return {};
+  });
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="Plugin"
+    plugin={{ name: 'Plugin' }} fallbackText="Saved text" />));
+  await act(async () => state.props.onMessage({ nativeEvent: { data: JSON.stringify({ key: state.prepare.mock.calls[0][1],
+    message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready' } }) } }));
+  const summaries = () => state.inject.mock.calls.filter(([script]) => script.includes('File summary'));
+  await vi.waitFor(() => expect(summaries()).toHaveLength(firstReadFails ? 2 : 1));
+  if (firstReadFails) expect(summaries()[0][0]).not.toContain('cindy/file');
+  expect(summaries().at(-1)![0]).toContain('data:image/png;base64,AQID');
+  expect(read).toHaveBeenCalledTimes(firstReadFails ? 2 : 1);
+  const calls = state.invoke.mock.calls.map(call => call[2][1] as Record<string, unknown>);
+  expect(calls.find(input => input.op === 'open')).toMatchObject({ files: 1 });
+  expect(calls.find(input => input.op === 'file-read')).toEqual({ op: 'file-read', viewId: doc.viewId, token, offset: 0 });
+  expect(state.inject.mock.calls.some(([script]) => script.includes(url))).toBe(false);
+  expect(container.textContent).not.toContain('mcpApps.filesOnExecutionComputer');
+});
+
+it.each([
+  ['MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['[PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['[PRECONDITION_FAILED] MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', 'mcpApps.openOnPluginComputer'],
+])('keeps the saved summary on an execution-computer-only refusal (%s)', async (message, key) => {
   state.invoke.mockRejectedValueOnce(new Error(message));
   await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" fallbackText="Report" />));
-  expect(container.textContent).toContain('mcpApps.filesOnExecutionComputer');
+  expect(container.textContent).toContain(key);
   expect(container.textContent).toContain('Report');
   expect(container.querySelector('button, [data-testid="mcp-webview"]')).toBeNull();
 });
@@ -1222,4 +1414,63 @@ it('reopens only the first waiting card when scrolling another page offscreen fr
   await show(['a', 'b']);
   expect(opens.slice(7)).toEqual(['e', 'g']);
   expect(state.invoke.mock.calls.some(([, , [, input]]) => input.op === 'wait-for-view-slot')).toBe(false);
+});
+
+it('keeps the open-on-computer fallback for a plugin card on a phone without the native surface', async () => {
+  state.surfaceAvailable = false;
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card"
+    title="Plugin" plugin={{ name: 'Plugin' }} fallbackText="Saved text" />));
+  expect(container.textContent).toContain('mcpApps.openOnPluginComputer');
+  expect(container.textContent).toContain('Saved text');
+  expect(state.invoke).not.toHaveBeenCalled();
+});
+
+it.each([[false, false], [false, true], [true, false]])(
+  'falls back without requesting bundles when native=%s and executor=%s',
+  async (native, host) => {
+    state.packageNative = native;
+    const prepare = vi.fn(async () => host ? { assertCurrent: () => {}, invoke: vi.fn(), dispose: vi.fn() } : undefined);
+    const invoke = vi.fn(async (_device: string, _channel: string, [_, input]: unknown[]) => {
+      if ((input as { op?: string }).op === 'open') throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+      return {};
+    });
+    const view = new McpAppView(invoke, 'device', 'task', 'card', () => {}, () => {}, async () => {}, 0,
+      MCP_APP_DEFAULT_HEIGHT, true, undefined, undefined, false, prepare);
+    await view.open({});
+    expect(view.state.error).toBe('mcpApps.openOnPluginComputer');
+    expect(invoke.mock.calls[0]?.[2][1]).not.toHaveProperty('viewPackage');
+    expect(prepare).toHaveBeenCalledTimes(native ? 1 : 0);
+    await view.close();
+  },
+);
+
+it('binds a fresh phone proxy after reconnect and drops tool calls from the old binding', async () => {
+  state.getUserCloseEpoch.mockReturnValue(1);
+  try {
+    await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" />));
+    const originalKey = state.prepare.mock.calls[0][1];
+    const originalHandler = state.props.onMessage;
+    const emit = (handler: typeof originalHandler, key: string, message: Record<string, unknown>) => act(async () => {
+      handler({ nativeEvent: { data: JSON.stringify({ key, message: { jsonrpc: '2.0', ...message } }) } });
+    });
+    const ready = { method: 'ui/notifications/sandbox-proxy-ready' };
+    await emit(originalHandler, originalKey, ready);
+    await act(async () => changeAppState('background'));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    state.getUserCloseEpoch.mockReturnValue(2);
+    await act(async () => changeAppState('active'));
+    const nextKey = state.prepare.mock.calls[1][1];
+    const nextHandler = state.props.onMessage;
+    expect(nextKey).not.toBe(originalKey);
+    await emit(nextHandler, nextKey, ready);
+    const message = (id: number) => ({ id, method: 'tools/call', params: { name: 'save' } });
+    await emit(originalHandler, originalKey, message(1));
+    await emit(nextHandler, originalKey, message(2));
+    await emit(nextHandler, nextKey, message(3));
+    const requests = state.invoke.mock.calls.map(([, , [, input]]) => input);
+    expect(requests.filter(i => i.op === 'open')).toHaveLength(2);
+    expect(requests.filter(i => i.op === 'message').map(i => i.message)).toEqual([{ jsonrpc: '2.0', ...message(3) }]);
+  } finally {
+    state.getUserCloseEpoch.mockReturnValue(0);
+  }
 });

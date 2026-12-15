@@ -1,5 +1,6 @@
 import {
   activeScheduleFailures,
+  readPrecheckContext,
   classifyScheduleFailureReason,
   formatSubscriptionResetTime,
   isScheduleFailureSupersededBySession,
@@ -115,6 +116,8 @@ function worktreeRecycleDescriptionKey(reason: WorktreeRecycleStatus['reason']):
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDesc';
     case 'missing':
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleMissingDesc';
+    case 'locked':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleLockedDesc';
     case 'identity':
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleIdentityDesc';
     case 'storage':
@@ -364,9 +367,9 @@ export function buildEnvironmentHealthAlerts(
         brokenBySchedule.set(run.scheduleId, run);
       }
     }
-    const brokenSchedules = [...brokenBySchedule.values()].sort((a, b) =>
-      a.scheduleId.localeCompare(b.scheduleId),
-    );
+    const brokenSchedules = [...brokenBySchedule.values()]
+      .filter((run) => run.readAt == null)
+      .sort((a, b) => a.scheduleId.localeCompare(b.scheduleId));
     const now = inputs.now ?? Date.now();
     const classifiedFailures: AutomationFailureContext[] = brokenSchedules.map((run) => {
       const reason = classifyScheduleFailureReason(
@@ -391,6 +394,7 @@ export function buildEnvironmentHealthAlerts(
         errorMsg: run.errorMsg,
         missingPlugin: run.missingPlugin,
         prCheckDiagnosis: run.prCheckDiagnosis,
+        precheckContext: readPrecheckContext(run.precheckContext),
         reasonCategory: reason.category,
         ...(reason.resetAtMs !== undefined ? { resetAtMs: reason.resetAtMs } : {}),
       };

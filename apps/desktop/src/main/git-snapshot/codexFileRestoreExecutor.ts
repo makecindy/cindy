@@ -3,8 +3,11 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { createLogger } from '../logger';
-import { GitExecError } from '../worktree/gitExec';
-import { CodexFileRewindExecutionError } from './codexFileRewindExecutor';
+import { withWorktreeGitAdmission, GitExecError } from '../worktree/gitExec';
+import {
+  CodexFileRewindExecutionError,
+  findBlockedGitOperationMarker,
+} from './codexFileRewindExecutor';
 import type { CodexRewindPlan, CodexFileRestorePlan } from './codexFileRewindPlanner';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
 import {
@@ -38,6 +41,7 @@ export interface CodexFileRestoreExecutionResult {
 }
 
 interface CodexFileRestoreExecutorDeps {
+  beforeWrite?: () => void;
   gitExec: SnapshotCheckoutGitExec;
   createRollbackId: () => string;
   createShadowSavepoint: (
@@ -64,14 +68,6 @@ const defaultDeps: CodexFileRestoreExecutorDeps = {
   writeWorktreeTree: writeWorktreeTreeForPaths,
 };
 
-const BLOCKED_GIT_STATE_MARKERS = [
-  'MERGE_HEAD',
-  'rebase-merge',
-  'rebase-apply',
-  'CHERRY_PICK_HEAD',
-  'REVERT_HEAD',
-] as const;
-
 export async function executeCodexFileRestorePlan(
   plan: CodexRewindPlan,
   deps: Partial<CodexFileRestoreExecutorDeps> = {},
@@ -90,13 +86,16 @@ export async function executeCodexFileRestorePlanWithThreadRollback<T>(
     return { fileRestore: null, threadRollback: await hooks.commitThreadRollback(null) };
   }
 
-  return enqueueGitRepoWrite(plan.repoRoot, async () => {
+  const execute = async () => {
+    deps.beforeWrite?.();
     const fileRestore = await executeCodexFileRestorePlanLocked(plan, deps);
     try {
+      deps.beforeWrite?.();
       return { fileRestore, threadRollback: await hooks.commitThreadRollback(fileRestore) };
     } catch (err) {
       if (fileRestore.restoredFiles.length > 0 || fileRestore.deletedFiles.length > 0) {
         try {
+          deps.beforeWrite?.();
           await compensateCodexFileRestoreExecutionLocked(fileRestore, sessionId, deps);
         } catch (compErr) {
           hooks.onCompensationError?.(compErr, fileRestore);
@@ -104,7 +103,8 @@ export async function executeCodexFileRestorePlanWithThreadRollback<T>(
       }
       throw err;
     }
-  });
+  };
+  return enqueueGitRepoWrite(plan.repoRoot, () => deps.beforeWrite ? withWorktreeGitAdmission(deps.beforeWrite, execute) : execute());
 }
 
 export async function compensateCodexFileRestoreExecution(
@@ -390,15 +390,17 @@ async function makeWorktreeMatchCommit(
 
   protection?.onMutationStart();
   for (const { realAbs } of deletions) {
+    deps.beforeWrite?.();
     await fs.rm(realAbs, { recursive: true, force: true }).catch((err: unknown) => {
       if ((err as NodeJS.ErrnoException).code === 'ENOTDIR') return;
       throw err;
     });
-    await pruneEmptyParents(repoReal, realAbs);
+    await pruneEmptyParents(repoReal, realAbs, deps.beforeWrite);
   }
 
   if (toRestore.length > 0) {
     for (const { realAbs } of collisionsToClear) {
+      deps.beforeWrite?.();
       await fs.rm(realAbs, { recursive: true, force: true });
     }
     await withPathspecFile(
@@ -485,9 +487,10 @@ async function resolveRealPathInsideRepo(
   return { kind: 'ok', realAbs: path.join(parentReal, path.basename(absPath)) };
 }
 
-async function pruneEmptyParents(repoReal: string, realFilePath: string): Promise<void> {
+async function pruneEmptyParents(repoReal: string, realFilePath: string, beforeWrite?: () => void): Promise<void> {
   let dir = path.dirname(realFilePath);
   while (dir !== repoReal && dir.startsWith(repoReal + path.sep)) {
+    beforeWrite?.();
     try {
       await fs.rmdir(dir);
     } catch {
@@ -501,37 +504,14 @@ async function ensureNoActiveGitOperation(
   repoRoot: string,
   deps: CodexFileRestoreExecutorDeps,
 ): Promise<void> {
-  for (const marker of BLOCKED_GIT_STATE_MARKERS) {
-    let markerPath: string | null;
-    try {
-      markerPath = await resolveGitInternalPath(repoRoot, marker, deps);
-    } catch (err) {
-      throw toRewindGitFailed(err);
-    }
-    if (markerPath && (await pathExists(markerPath))) {
-      throw new CodexFileRewindExecutionError(
-        'REWIND_GIT_FAILED',
-        '文件回退需要 Git 仓库没有进行中的 merge/rebase/cherry-pick/revert，请先完成或中止当前 Git 操作',
-      );
-    }
+  try {
+    if (!(await findBlockedGitOperationMarker(repoRoot, deps.gitExec))) return;
+  } catch (err) {
+    throw toRewindGitFailed(err);
   }
-}
-
-async function resolveGitInternalPath(
-  repoRoot: string,
-  marker: string,
-  deps: CodexFileRestoreExecutorDeps,
-): Promise<string | null> {
-  const { stdout } = await deps.gitExec(['rev-parse', '--git-path', marker], repoRoot);
-  const gitPath = stdout.trim();
-  if (!gitPath) return null;
-  return path.isAbsolute(gitPath) ? gitPath : path.resolve(repoRoot, gitPath);
-}
-
-async function pathExists(filePath: string): Promise<boolean> {
-  return fs.lstat(filePath).then(
-    () => true,
-    () => false,
+  throw new CodexFileRewindExecutionError(
+    'REWIND_GIT_FAILED',
+    '文件回退需要 Git 仓库没有进行中的 merge/rebase/cherry-pick/revert，请先完成或中止当前 Git 操作',
   );
 }
 

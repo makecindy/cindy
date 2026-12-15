@@ -21,6 +21,7 @@ export type SkillhubBrowseApi = Pick<
 >;
 
 export interface SkillhubTarget {
+  deviceId?: string;
   name: string;
   ready: boolean;
   writable: boolean;

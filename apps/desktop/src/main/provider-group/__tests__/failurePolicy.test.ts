@@ -11,6 +11,8 @@ import {
   mixedPoolRecoveryDisposition,
   PROVIDER_GROUP_SUPERSEDED_ERROR,
   PROVIDER_GROUP_UNAVAILABLE_ERROR,
+  ProviderGroupCoolingError,
+  ProviderGroupUsageLimitError,
   providerGroupFailureSignals,
   providerGroupUnavailableError,
   type ProviderGroupFailurePhase,
@@ -64,15 +66,36 @@ it.each([
 });
 
 describe('decideProviderGroupFailure — the account on that computer', () => {
+  it.each([
+    'Check settings',
+    'Check quota or usage limit settings',
+    'authentication failed',
+    'HTTP 529 overloaded_error',
+    '[SUBSCRIPTION_ACCOUNT_LIMITED] Link this workspace',
+    '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] Link this workspace',
+    '[REMOTE_AGENT_DEVICE_UNREACHABLE] Link this workspace',
+  ])('keeps an action-required failure on the same account regardless of wording: %s', (message) => {
+    const signals = { reason: 'acp-action-required', message };
+    for (const phase of PHASES) expect(decideProviderGroupFailure(signals, phase)).toEqual(stay('action-required'));
+    expect(mixedPoolRecoveryDisposition(signals, false)).toBeNull();
+    expect(describeProviderGroupFailure(signals, decideProviderGroupFailure(signals, 'run'))).not.toHaveProperty('code');
+  });
+
   it.each<[string, InterruptedTurnErrorSignals, ReturnType<typeof switchTo>]>([
+    ['ACP quota', { reason: 'acp-usage-limit' }, switchTo('usage-limit')],
+    ['ACP login', { reason: 'acp-auth-required' }, switchTo('auth')],
+    ['ACP overload', { reason: 'acp-overloaded' }, switchTo('overload')],
+    ['legacy quota text', { message: 'quota exhausted' }, switchTo('usage-limit')],
     ['usage limit (Claude tag)', { sdkError: 'rate_limit' }, switchTo('usage-limit')],
     ['usage limit (Codex tag)', { codexErrorInfo: 'usageLimitExceeded' }, switchTo('usage-limit')],
     ['rate limit (Codex 0.156 tag)', { codexErrorInfo: 'rateLimitExceeded' }, switchTo('usage-limit')],
     ['billing depleted', { sdkError: 'billing_error' }, switchTo('usage-limit')],
+    ['confirmed Codex request budget', { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' }, switchTo('usage-limit')],
     ['xAI billing rejection', { errorStatus: 403, message: 'You have run out of credits or need a Grok subscription.' }, switchTo('usage-limit')],
     ['HTTP 429', { errorStatus: 429, message: 'rate limited' }, switchTo('usage-limit')],
     ['signed out (tag)', { sdkError: 'authentication_failed' }, switchTo('auth')],
     ['signed out (401)', { errorStatus: 401 }, switchTo('auth')],
+    ['disabled ACP model source', { reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' }, switchTo('auth')],
     ['upstream account denied', { reason: 'account_access_denied', message: 'Access denied' }, switchTo('auth')],
     ['Claude account on hold', {
       sdkError: 'account_on_hold',
@@ -220,6 +243,11 @@ describe('decideProviderGroupFailure — any computer would fail the same way (s
 });
 
 describe('decideProviderGroupFailure — not that computer’s problem (stay)', () => {
+  it('keeps the provider when the Orca Lead archived the Worker', () => {
+    expect(decideProviderGroupFailure({ message: `${SESSION_CLOSED_MID_TURN_MESSAGE} (Orca Lead requested Worker archive)`,
+      reason: 'orca_worker_archived_mid_turn' }, 'run')).toEqual(stay('local'));
+  });
+
   it('this computer closed the running session itself (Library sync, setting change, …)', () => {
     expect(decideProviderGroupFailure({ message: SESSION_CLOSED_MID_TURN_MESSAGE, reason: 'session_event_loop_crashed' }, 'run'))
       .toEqual(stay('local'));
@@ -236,6 +264,17 @@ describe('decideProviderGroupFailure — not that computer’s problem (stay)', 
     const error = providerGroupUnavailableError({ usageLimit: { resetAtMs: 5_000_000 } });
     for (const phase of PHASES) {
       expect(decideProviderGroupFailure({ message: error.message }, phase)).toEqual(stay('group-unavailable'));
+    }
+    const coolingError = providerGroupUnavailableError({
+      cooling: { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 },
+    });
+    expect(coolingError).toBeInstanceOf(ProviderGroupCoolingError);
+    expect(coolingError).not.toBeInstanceOf(ProviderGroupUsageLimitError);
+    expect(coolingError.message).toContain('[REMOTE_AGENT_GROUP_COOLING]');
+    expect(coolingError.message).toContain('\nmodel=claude-fable-5-2\nresetAtMs=1900000000000');
+    expect(coolingError.message).not.toContain('usage_limit_reached');
+    for (const phase of PHASES) {
+      expect(decideProviderGroupFailure({ message: coolingError.message }, phase)).toEqual(stay('group-unavailable'));
     }
   });
 
@@ -279,6 +318,7 @@ describe('mixedPoolRecoveryDisposition', () => {
     ['upstream-overload', { reason: 'upstream-overload', message: 'Selected model is at capacity.' }],
     ['serverOverloaded', { codexErrorInfo: 'serverOverloaded', message: 'capacity' }],
     ['HTTP 529', { errorStatus: 529, message: 'Overloaded' }],
+    ['confirmed Codex request budget', { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' }],
   ] as const)('allows immediate mixed-pool failover for %s', (_label, signals) => {
     expect(mixedPoolRecoveryDisposition(signals, false, false)).toBe('retry');
     expect(mixedPoolRecoveryDisposition(signals, false, true)).toBe('retry');
@@ -288,7 +328,21 @@ describe('mixedPoolRecoveryDisposition', () => {
   });
 
   it('keeps non-overload, non-rejection failures out of mixed-pool immediate retry', () => {
+    expect(mixedPoolRecoveryDisposition({ message: 'This request exceeds the available budget.' }, false, true)).toBeNull();
     expect(mixedPoolRecoveryDisposition({ errorStatus: 503, message: 'Service Unavailable' }, false, false)).toBeNull();
     expect(mixedPoolRecoveryDisposition({ errorStatus: 400, sdkError: 'invalid_request', message: 'bad' }, false, true)).toBeNull();
   });
+});
+
+it('preserves the model and the exact reset time for a local provider group cooling diagnosis', () => {
+  const error = providerGroupUnavailableError({ cooling: { model: 'team/model-x:preview', resetAtMs: 1_900_000_000_000 } });
+  expect(error.message).toBe('[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=team/model-x:preview\nresetAtMs=1900000000000');
+});
+
+it('omits unsafe cooling metadata from both the error text and the attached object', () => {
+  for (const model of ['api_key=fixture-value', 'Bearer sample', 'demo\nresetAtMs=1', 'demo\u202ealias', 'x{{resetAt}}']) {
+    const error = providerGroupUnavailableError({ cooling: { model, resetAtMs: 1_900_000_000_000 } });
+    expect(error.message).not.toContain(model);
+    expect(JSON.stringify(error)).not.toContain(model);
+  }
 });

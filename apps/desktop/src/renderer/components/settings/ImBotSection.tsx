@@ -46,17 +46,23 @@ import { TelegramBotSettings, useTelegramListStatus } from './TelegramBotSection
 import { WechatBotSettings, useWechatListStatus } from './WechatBotSection';
 import { WecomBotSettings, useWecomListStatus } from './WecomBotSection';
 import { showCindyGroup } from './imBotVisibility';
+import { isDeepLinkImBotApp, type DeepLinkImBotApp } from '../../../shared/deepLinkSchemes';
 
 const desktopOnlyTakeover = (id: string) => window.electronAPI?.hostClientMode === true &&
   (id === 'dingtalk' || id === 'wecom' || id === 'wechat');
 
 export type ImBotSettingsGroup = 'cindy' | 'personal';
+export type ImBotSettingsApp = DeepLinkImBotApp;
 
 export function isImBotSettingsGroup(value: string | null): value is ImBotSettingsGroup {
   return value === 'cindy' || value === 'personal';
 }
 
-type ImBotApp = 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x';
+export function isImBotSettingsApp(value: string | null): value is ImBotSettingsApp {
+  return isDeepLinkImBotApp(value);
+}
+
+type ImBotApp = DeepLinkImBotApp;
 type PersonalApp = Exclude<ImBotApp, 'slack' | 'x'>;
 
 interface AppDef {
@@ -69,8 +75,8 @@ interface AppDef {
 const APPS: readonly AppDef[] = [
   { id: 'wechat', icon: MessageCircle, personal: true },
   { id: 'feishu', icon: Feather, official: 'feishu', personal: true },
-  { id: 'wecom', icon: Briefcase, personal: true },
-  { id: 'dingtalk', icon: Zap, personal: true },
+  { id: 'wecom', icon: Briefcase, official: 'wecom', personal: true },
+  { id: 'dingtalk', icon: Zap, official: 'dingtalk', personal: true },
   { id: 'telegram', icon: Send, official: 'telegram', personal: true },
   { id: 'slack', icon: Hash, official: 'slack', personal: false },
   { id: 'discord', icon: Gamepad2, official: 'discord', personal: true },
@@ -98,6 +104,23 @@ function navForTarget(targetId: string | undefined): Nav {
   return def.personal ? { app, page: 'personal' } : { app, page: null };
 }
 
+function navForDeepLink(
+  targetApp: ImBotSettingsApp | null | undefined,
+  targetGroup: ImBotSettingsGroup | null,
+  cindyGroupAvailable: boolean,
+): Nav {
+  if (!targetApp) return null;
+  const def = APPS.find((item) => item.id === targetApp);
+  if (!def) return null;
+  if (targetGroup === 'cindy') {
+    return def.official && cindyGroupAvailable ? { app: def.id, page: 'official' } : { app: def.id, page: null };
+  }
+  if (targetGroup === 'personal') {
+    return def.personal ? { app: def.id, page: 'personal' } : { app: def.id, page: null };
+  }
+  return { app: def.id, page: null };
+}
+
 const OFFICIAL_TONE: Record<ChannelBadgeTone, ImBotStatusTone> = {
   ok: 'connected',
   progress: 'progress',
@@ -109,19 +132,59 @@ function AppIcon({ icon: Icon }: { icon: LucideIcon }) {
   return <SettingsRowIcon><Icon size={16} aria-hidden /></SettingsRowIcon>;
 }
 
-export function ImBotSection({ targetGroup: _targetGroup }: { targetGroup: ImBotSettingsGroup | null }) {
-  const { mode, dataOwnerId } = useAuth();
-  return <ImBotPages key={`${mode}:${dataOwnerId ?? 'none'}`} cindyGroupAvailable={showCindyGroup({ mode })} />;
+export function ImBotSection({
+  targetGroup,
+  targetApp = null,
+  targetConnectionId = null,
+  onConsumeTarget,
+}: {
+  targetGroup: ImBotSettingsGroup | null;
+  targetApp?: ImBotSettingsApp | null;
+  targetConnectionId?: string | null;
+  onConsumeTarget?: () => void;
+}) {
+  const { mode, dataOwnerId, isInitializing, ownerBoundaryPending } = useAuth();
+  return (
+    <ImBotPages
+      key={`${mode}:${dataOwnerId ?? 'none'}`}
+      cindyGroupAvailable={showCindyGroup({ mode })}
+      targetGroup={targetGroup}
+      targetApp={targetApp}
+      targetConnectionId={targetConnectionId}
+      onConsumeTarget={onConsumeTarget}
+      isInitializing={isInitializing}
+      ownerBoundaryPending={ownerBoundaryPending}
+    />
+  );
 }
 
-function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
+function ImBotPages({
+  cindyGroupAvailable,
+  targetGroup,
+  targetApp,
+  targetConnectionId,
+  onConsumeTarget,
+  isInitializing,
+  ownerBoundaryPending,
+}: {
+  cindyGroupAvailable: boolean;
+  targetGroup: ImBotSettingsGroup | null;
+  targetApp: ImBotSettingsApp | null;
+  targetConnectionId: string | null;
+  onConsumeTarget?: () => void;
+  isInitializing: boolean;
+  ownerBoundaryPending: boolean;
+}) {
   const { t } = useTranslation();
   const { entry, activation } = useSettingsSearchNavigation();
   const imPlugins = useImEntrancePlugins();
   const bots = useBotProfiles();
   const [official, setOfficial] = useState<OfficialImSummary>({});
   const [companionConnections, setCompanionConnections] = useState<BotImConnectionView[]>([]);
-  const [nav, setNav] = useState<Nav>(() => navForTarget(entry?.targetId) ?? navForTarget(entry?.fallbackTargetId));
+  const [pendingConnectionId, setPendingConnectionId] = useState<string | null>(targetConnectionId);
+  const [nav, setNav] = useState<Nav>(
+    () => navForTarget(entry?.targetId) ?? navForTarget(entry?.fallbackTargetId) ?? navForDeepLink(targetApp, targetGroup, cindyGroupAvailable),
+  );
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -178,15 +241,40 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
     setNav(target);
   }, [entry, activation]);
 
+  useLayoutEffect(() => {
+    if (isInitializing || ownerBoundaryPending) return;
+    const target = navForDeepLink(targetApp, targetGroup, cindyGroupAvailable);
+    if (!target) return;
+    setNav(target);
+    if (targetConnectionId) setPendingConnectionId(targetConnectionId);
+    if (onConsumeTarget) queueMicrotask(onConsumeTarget);
+  }, [targetApp, targetGroup, targetConnectionId, cindyGroupAvailable, onConsumeTarget, isInitializing, ownerBoundaryPending]);
+
+  useEffect(() => {
+    if (!nav || nav.app === 'projects' || nav.page !== 'official') return;
+    const def = APPS.find((item) => item.id === nav.app);
+    if (!def?.official) {
+      setNav({ app: nav.app, page: null });
+      return;
+    }
+    const summary = official[def.official];
+    if (!cindyGroupAvailable || (summary !== undefined && summary.visible === false)) {
+      setNav({ app: nav.app, page: null });
+    }
+  }, [nav, official, cindyGroupAvailable]);
+
   const navKey = nav ? `${nav.app}/${nav.page ?? ''}` : '';
   useLayoutEffect(() => {
     rootRef.current?.scrollIntoView({ block: 'start' });
   }, [navKey]);
 
-  const openApp = (app: ImBotApp | 'projects') =>
+  const openApp = (app: ImBotApp | 'projects') => {
+    setPendingConnectionId(null);
     setNav(app === 'projects' ? { app: 'projects', page: null } : { app, page: null });
+  };
   const appName = useCallback((id: ImBotApp) => t(`settings.imBot.apps.${id}`), [t]);
   const stepBack = useCallback(() => {
+    setPendingConnectionId(null);
     setNav((current) => {
       if (!current) return null;
       if (current.app === 'projects') {
@@ -211,8 +299,11 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
       back: stepBack,
       appName: def ? appName(def.id) : undefined,
       companionConnections,
+      initialConnectionId: pendingConnectionId,
+      consumeConnectionId: () => setPendingConnectionId(null),
+      applyCompanionConnections: (next) => setCompanionConnections(next.connections ?? []),
     };
-  }, [nav, officialVisible, stepBack, appName, companionConnections]);
+  }, [nav, officialVisible, stepBack, appName, companionConnections, pendingConnectionId]);
 
   const companionName = (id: string | null | undefined) =>
     id ? bots.find((bot) => bot.id === id)?.name ?? t('settings.imBot.replyTarget.missingCompanion') : null;

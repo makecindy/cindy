@@ -1,3 +1,4 @@
+import { routeSelectionGuidance } from '../shared/routeSelectionGuidance.js';
 import { z } from 'zod';
 
 import { AGENT_KIND } from './_enums.js';
@@ -7,8 +8,7 @@ import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 
 export const LOCAL_SCHEDULE_AGENT_DEVICE = 'local';
 
-const CUSTOM_ROUTE_SCHEDULE_GUIDANCE =
-  '用户已配置自定义路由（customRoutes）。当用户提及路由名或用途角色，或未指定具体模型由你挑选时，优先按 customRoutes[].name 与 note 匹配并传 modelGroup: id；只有用户指定具体模型或无匹配自定义路由时，再从具体模型列表中挑选。';
+const CUSTOM_ROUTE_SCHEDULE_GUIDANCE = routeSelectionGuidance('customRoutes', 'modelGroup');
 
 export function registerScheduleListModelsTool(
   registry: SchedulerToolRegistry,
@@ -24,6 +24,7 @@ export function registerScheduleListModelsTool(
       '列本机时会优先返回 customRoutes：用户自建的自定义路由 [{id, name, note?, models, strategy, effort?, sources, available?}]，schedule_create / schedule_update 的 modelGroup 传其 id，新建任务时按路由自动选路并持续托管。当用户提及路由名/用途或未指定具体模型时，优先按 name 与 note 选用匹配的 customRoutes。合并供应商路由在 mergedProviderRoutes 中单独列出（旧 host 仍可能只返回 modelGroups）。' +
       '要让任务每次新建时在别处运行：schedule_create / schedule_update 传同一个 agentDeviceId；model 取 codex / claude_code / pi 列表项的 id，providerId 取该模型 providers[].id（名称为 providers[].name，默认来源为 defaultProviderId）。' +
       'providers[].modelDetails 是该来源的实际目录资料，包含可用推理档位、速度及已知价格；cost 固定为 USD/百万 token；currency 只对应 displayPricing，优先按该来源展示报价与适用折扣比较。按任务能力与同币种价格推荐经济型号，不凭名称或前缀猜价格，缺价不等于免费，订阅参考价不等于实际扣费。保留用户已有选择，不批量改自动化。' +
+      'modelDetails.membershipSource 是可选的连接级选型依据：account-catalog 表示当前或恢复的账号目录列出，public-catalog 表示仅公共目录候选，user-configured 表示用户显式配置；缺失表示未知，均不保证上游授权。从具体 ChatGPT 订阅候选中自主选型时，在满足需求和用户指定路线的范围内优先 account-catalog；不因目录缺席判定不支持，不自动切换账号或付费来源。' +
       '只用于本机的定时任务；其它电脑上的定时任务不能设运行位置。' +
       '不传 agent 时还会返回 pluginEngines：该位置开放的插件执行引擎 [{providerId, name, available, message?, models:[{id, label, efforts?}]}]；用它时 modelAgentKind 传 acp（新建任务时 agentKind 也传 acp），providerId 传该项 providerId，model 传 models[].id，若在另一台电脑运行则同时传对应 agentDeviceId / modelAgentDeviceId，支持每次新建任务(可用 worktree)或绑定普通桌面任务。',
     inputShape: {

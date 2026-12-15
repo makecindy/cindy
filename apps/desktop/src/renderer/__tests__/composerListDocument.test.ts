@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import type { JSONContent } from '@tiptap/core';
 
+import { appendQuoteToComposerDocument } from '@/lib/composerQuoteDocument';
 import {
+  composerDocumentToPlainText,
   insertComposerDocumentForRestore,
   normalizeComposerDocumentJSON,
   plainTextToComposerDocument,
@@ -687,5 +689,18 @@ describe('properties from fix history', () => {
       ),
       opts(0x2b06),
     );
+  });
+});
+
+describe('composerDocumentToPlainText', () => {
+  it('keeps quote text so a quote-only draft is not treated as empty', () => {
+    const quoteOnly = appendQuoteToComposerDocument(null, { text: 'quoted line', sourcePath: 'a.ts', startLine: 3, endLine: 3 });
+    expect(composerDocumentToPlainText(quoteOnly)).toBe('quoted line');
+
+    const mixed = appendQuoteToComposerDocument(
+      { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'see ' }] }] },
+      { text: 'q' },
+    );
+    expect(composerDocumentToPlainText(mixed)).toBe('see q');
   });
 });

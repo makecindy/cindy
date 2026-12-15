@@ -1,3 +1,4 @@
+import { withProjectCheckout } from '../../shared/project-checkout.js';
 import {
   existsSync,
   mkdirSync,
@@ -275,6 +276,19 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   afterEach(async () => {
+    if (vi.isFakeTimers()) {
+      const key = runTmpScanKey(agentHome);
+      await vi.advanceTimersByTimeAsync(0);
+      for (let step = 0; step < 64; step += 1) {
+        const pending = runTmpScanTracker.pending.get(key);
+        if (!pending || pending.size === 0) break;
+        if (vi.getTimerCount() > 0) {
+          await vi.advanceTimersToNextTimerAsync();
+        } else {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      }
+    }
     vi.useRealTimers();
     vi.restoreAllMocks();
     await waitForRunTmpSweeps(agentHome);
@@ -339,6 +353,51 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       ...overrides,
     };
   }
+
+  const copyAuthModes = process.platform === 'win32' ? [true] : [false, true];
+  it.each(copyAuthModes)('loads run-scoped built-in auth and rebuilds on route changes (copied: %s)', async (copyAuth) => {
+    const authFile = path.join(agentHome, 'profile-auth.json');
+    const originalAuth = '{"native-fixture":{"type":"oauth"}}';
+    writeFileSync(authFile, originalAuth, { mode: 0o600 });
+    const persistSessionAuth = vi.fn((sessionFile: string) => {
+      writeFileSync(authFile, readFileSync(sessionFile));
+    });
+    const agent = new PiAgent(buildDeps({
+      resolvePiNativeProviders: async input => ({
+        env: {},
+        providers: input.providerId === 'native-fixture' ? [{
+          id: 'native-fixture', name: 'Native fixture', baseUrl: 'https://fixture.test',
+          nativeAuth: {
+            file: authFile, assertCurrent: () => undefined,
+            persistSessionAuth: copyAuth ? persistSessionAuth : undefined,
+          }, inheritModels: true,
+          models: [{ id: 'm', contextWindow: 200_000 }],
+        }] : [],
+      }),
+    }));
+    const handle = await agent.startSession({ ...opts(), providerId: 'native-fixture' });
+    const runtime = knobs.spawnedEnvs.at(-1)!.PI_CODING_AGENT_DIR!;
+    const sessionFile = path.join(runtime, 'auth.json');
+    expect(readFileSync(sessionFile, 'utf8')).toBe(originalAuth);
+    if (copyAuth) {
+      expect(realpathSync(sessionFile)).not.toBe(realpathSync(authFile));
+      const updatedAuth = '{"native-fixture":{"type":"oauth","expires":10}}';
+      writeFileSync(sessionFile, updatedAuth);
+      knobs.onEvent!({ type: 'agent_settled', messages: [] });
+      expect(persistSessionAuth).toHaveBeenCalledWith(sessionFile);
+      expect(readFileSync(authFile, 'utf8')).toBe(updatedAuth);
+    } else {
+      expect(realpathSync(sessionFile)).toBe(realpathSync(authFile));
+    }
+    expect(JSON.parse(readFileSync(path.join(runtime, 'models.json'), 'utf8')).providers).not.toHaveProperty('native-fixture');
+    expect(JSON.parse(readFileSync(knobs.spawnedEnvs.at(-1)!.CINDY_PI_SUBAGENT_RUNTIME_FILE!, 'utf8')))
+      .toMatchObject({ provider: 'native-fixture', model: 'm', allowParentModelInheritance: false });
+    expect(await handle.previewModelSwitch?.('m', { providerId: 'xd' })).toMatchObject({ action: 'rebuild' });
+    const refreshedBeforeClose = '{"native-fixture":{"type":"oauth","expires":20}}';
+    if (copyAuth) writeFileSync(sessionFile, refreshedBeforeClose);
+    await handle.close();
+    expect(readFileSync(authFile, 'utf8')).toBe(copyAuth ? refreshedBeforeClose : originalAuth);
+  });
 
   it('writes model-scoped compaction without replacing the inherited policy of other models or providers', async () => {
     const agent = new PiAgent(buildDeps({
@@ -944,10 +1003,22 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   it('does not dispose ctx on the success path (dispose is deferred to close())', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
     const agent = new PiAgent(buildDeps());
     const handle = await agent.startSession(opts());
-    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
     knobs.onEvent?.({ type: 'message_start' });
+    const isIdlePollDelay = (delay: unknown): boolean =>
+      typeof delay === 'number'
+      && delay > piSubagentRuns.PI_SUBAGENT_ACTIVE_POLL_MS
+      && delay <= piSubagentRuns.PI_SUBAGENT_IDLE_POLL_MS;
+    await vi.waitFor(() => {
+      expect(setTimeoutSpy.mock.calls.some(([, delay]) => isIdlePollDelay(delay))).toBe(true);
+    });
+    const refreshTimerHandle = setTimeoutSpy.mock.results[
+      setTimeoutSpy.mock.calls.findIndex(([, delay]) => isIdlePollDelay(delay))
+    ]?.value;
     expect(preparedMcpContext).toMatchObject({
       sessionId: 's1',
       sessionInstanceId: 'pi-instance-1',
@@ -958,7 +1029,8 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(disposed).toBe(0);
     expect(proxyDisposed).toBe(0);
     await handle.close();
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(2);
+    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(refreshTimerHandle);
     expect(disposed).toBe(1);
     expect(proxyDisposed).toBe(2);
   });
@@ -2786,6 +2858,158 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await handle.close();
   });
 
+  it.each(['read-only', 'request-only', 'review'] as const)('limits Pi startup tools for %s sessions', async mode => {
+    const handle = await new PiAgent(buildDeps()).startSession({
+      ...opts(), readOnlyTools: true,
+      ...(mode === 'review' ? { reviewMode: true, imProjectQuery: { requested: false, invoke: vi.fn() } } : {}),
+      ...(mode === 'request-only' ? { imProjectQuery: { requested: false } } : {}),
+    });
+    try {
+      const requestOnly = mode === 'request-only';
+      expect(repeatedArgValues(knobs.spawnedArgs.at(-1)!, '--tools')).toEqual([
+        requestOnly ? 'read,grep,find,ls,cindy_request_worktree' : 'read,grep,find,ls',
+      ]);
+      expect(knobs.spawnedEnvs.at(-1)).toMatchObject({
+        CINDY_PI_IM_PROJECT_QUERY: requestOnly ? '1' : '',
+        CINDY_PI_IM_QUERY_TOOLS: '',
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each(['valid', 'wrong-instance', 'inactive', 'activated', 'revoked', 'host-abort', 'cancelled', 'failed', 'interrupted'])(
+    'handles empty Pi completion for checkout request state %s', async scenario => {
+      const snapshot = { commit: 'c'.repeat(40), activated: scenario === 'activated', read: vi.fn(), activate: vi.fn() };
+      const query = { requested: false, snapshot };
+      const initial = await new PiAgent(buildDeps()).startSession({ ...opts(), readOnlyTools: true, imProjectQuery: query });
+      const continued = vi.fn(async () => {});
+      const resume = vi.fn(async () => ({ ...initial, send: continued }));
+      const handle = withProjectCheckout(initial, query, resume);
+      const terminals: unknown[] = [];
+      const consume = (async () => {
+        for await (const event of handle.events()) {
+          if (event.type === 'done' || event.type === 'error') terminals.push(event.data);
+        }
+      })();
+      try {
+        const token = scenario === 'wrong-instance' ? 'other' : knobs.spawnedEnvs.at(-1)!.CINDY_PI_TURN_TOOL_POLICY;
+        const request = () => knobs.onEvent?.({ type: 'extension_ui_request', method: 'notify', message: 'cindy:request-worktree:' + token });
+        await handle.send({ type: 'user', content: 'Build the project' });
+        if (scenario === 'inactive') request();
+        knobs.onEvent?.({ type: 'agent_start' });
+        if (scenario !== 'inactive') request();
+        const accepted = !['inactive', 'wrong-instance', 'activated'].includes(scenario);
+        expect(query.requested).toBe(accepted);
+        if (scenario === 'revoked') query.requested = false;
+        if (scenario === 'host-abort') await handle.abort();
+        if (scenario === 'interrupted') {
+          knobs.onExit?.({ code: 1, signal: null });
+        } else {
+          const stopReason = scenario === 'cancelled' ? 'aborted' : scenario === 'failed' ? 'error' : 'stop';
+          knobs.onEvent?.({ type: 'message_end', message: { role: 'assistant', stopReason, content: [] } });
+          knobs.onEvent?.({ type: 'agent_settled' });
+        }
+        await vi.waitFor(() => expect(terminals.length).toBeGreaterThan(0));
+        if (scenario === 'valid') {
+          expect(terminals[0]).toMatchObject({ status: 'completed', result: '' });
+          expect(terminals[0]).not.toHaveProperty('silentStop');
+          await vi.waitFor(() => expect(continued).toHaveBeenCalledOnce());
+          expect(continued).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Build the project') }), expect.anything());
+        } else if (!accepted || scenario === 'revoked') {
+          expect(terminals[0]).toMatchObject({ status: 'completed', silentStop: true });
+        } else if (scenario === 'interrupted') {
+          expect(terminals[0]).toMatchObject({ isTerminal: true });
+        } else {
+          expect(terminals.at(-1)).toMatchObject({ status: scenario === 'host-abort' ? 'cancelled' : scenario });
+        }
+        expect(snapshot.activate).toHaveBeenCalledTimes(Number(scenario === 'valid'));
+        expect(resume).toHaveBeenCalledTimes(Number(scenario === 'valid'));
+      } finally {
+        await handle.close();
+        knobs.onExit?.({ code: 0, signal: null });
+        await consume;
+      }
+    },
+  );
+
+  it('does not carry a checkout request into the next empty Pi turn', async () => {
+    const query = { requested: false, snapshot: { commit: 'c'.repeat(40), read: vi.fn(), activate: vi.fn() } };
+    const handle = await new PiAgent(buildDeps()).startSession({ ...opts(), readOnlyTools: true, imProjectQuery: query });
+    const done: unknown[] = [];
+    const consume = (async () => {
+      for await (const event of handle.events()) if (event.type === 'done') done.push(event.data);
+    })();
+    try {
+      const token = knobs.spawnedEnvs.at(-1)!.CINDY_PI_TURN_TOOL_POLICY;
+      for (const turn of [1, 2]) {
+        await handle.send({ type: 'user', content: 'Build' });
+        knobs.onEvent?.({ type: 'agent_start' });
+        if (turn === 1) knobs.onEvent?.({ type: 'extension_ui_request', method: 'notify', message: 'cindy:request-worktree:' + token });
+        knobs.onEvent?.({ type: 'agent_settled' });
+        await vi.waitFor(() => expect(done).toHaveLength(turn));
+      }
+      expect(done[0]).not.toHaveProperty('silentStop');
+      expect(done[1]).toMatchObject({ silentStop: true });
+    } finally {
+      await handle.close();
+      knobs.onExit?.({ code: 0, signal: null });
+      await consume;
+    }
+  });
+
+  it.each(['im', 'ordinary'])('requests an isolated worktree only from an active %s project query in this Pi process', async mode => {
+    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
+    const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history'),
+      ...(mode === 'ordinary' ? { snapshot } : {}) };
+    const handle = await new PiAgent(buildDeps({
+      mcpProviders: [{ name: 'cindy_group_history',
+        toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy_group_history', instance: {} }) }],
+      getMcpToolApprovalPolicy: () => 'auto-approve',
+    })).startSession({ ...opts(), readOnlyTools: true, imProjectQuery });
+    try {
+      const env = knobs.spawnedEnvs.at(-1)!;
+      expect(env.CINDY_PI_IM_PROJECT_QUERY).toBe('1');
+      expect(repeatedArgValues(knobs.spawnedArgs.at(-1)!, '--tools')).toEqual([
+        mode === 'ordinary'
+          ? 'cindy_request_worktree,cindy_project_query'
+          : 'read,grep,find,ls,cindy_request_worktree,cindy_project_query',
+      ]);
+      expect(env.CINDY_PI_REVIEW_ONLY).toBe('1');
+      const request = (token: string | undefined) => knobs.onEvent?.({
+        type: 'extension_ui_request', method: 'notify', message: 'cindy:request-worktree:' + token,
+      });
+      request(env.CINDY_PI_TURN_TOOL_POLICY);
+      expect(imProjectQuery.requested).toBe(false);
+      await handle.send({ type: 'user', content: 'Edit the project.' });
+      knobs.onEvent?.({ type: 'agent_start' });
+      const query = (token: string | undefined) => knobs.onEvent?.({
+        type: 'extension_ui_request', method: 'input', id: 'query-' + token, title: 'cindy:project-query:' + token,
+        placeholder: JSON.stringify({ operation: 'group_history', arguments_json: '{"query":"status"}' }),
+      });
+      query('another-process');
+      expect(imProjectQuery.invoke).not.toHaveBeenCalled();
+      query(env.CINDY_PI_TURN_TOOL_POLICY);
+      await vi.waitFor(() => expect(knobs.sent).toContainEqual(expect.objectContaining({
+        type: 'extension_ui_response', value: JSON.stringify({ text: 'scoped history' }),
+      })));
+      expect(env.CINDY_PI_IM_QUERY_TOOLS).toBe(mode === 'ordinary' ? 'snapshot' : '1');
+      if (mode === 'ordinary') {
+        knobs.onEvent?.({ type: 'extension_ui_request', method: 'input', id: 'snapshot-query',
+          title: 'cindy:project-query:' + env.CINDY_PI_TURN_TOOL_POLICY,
+          placeholder: JSON.stringify({ operation: 'snapshot_list', arguments_json: '{}' }) });
+        await vi.waitFor(() => expect(snapshot.read).toHaveBeenCalledWith('snapshot_list', {}));
+      }
+      expect(imProjectQuery.invoke).toHaveBeenCalledTimes(1);
+      request('another-process');
+      expect(imProjectQuery.requested).toBe(false);
+      request(env.CINDY_PI_TURN_TOOL_POLICY);
+      expect(imProjectQuery.requested).toBe(true);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('does not surface an aborted gateway error when Host stop beats agent_start', async () => {
     const handle = await new PiAgent(buildDeps()).startSession(opts());
     const events: Array<{ type: string; data?: unknown }> = [];
@@ -3248,22 +3472,37 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   it('disposes proxy token + MCP ctx when the pi process exits unexpectedly (crash), idempotent with close()', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
     const agent = new PiAgent(buildDeps());
     const handle = await agent.startSession(opts());
     expect(disposed).toBe(0);
     expect(proxyDisposed).toBe(0);
     expect(knobs.onExit).toBeTypeOf('function');
-    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
     knobs.onEvent?.({ type: 'message_start' });
+    const isIdlePollDelay = (delay: unknown): boolean =>
+      typeof delay === 'number'
+      && delay > piSubagentRuns.PI_SUBAGENT_ACTIVE_POLL_MS
+      && delay <= piSubagentRuns.PI_SUBAGENT_IDLE_POLL_MS;
+    await vi.waitFor(() => {
+      expect(setTimeoutSpy.mock.calls.some(([, delay]) => isIdlePollDelay(delay))).toBe(true);
+    });
+    const refreshTimerHandle = setTimeoutSpy.mock.results[
+      setTimeoutSpy.mock.calls.findIndex(([, delay]) => isIdlePollDelay(delay))
+    ]?.value;
 
     knobs.onExit!({ code: 1, signal: null });
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(2);
+    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+    const clearCountAfterExit = clearTimeoutSpy.mock.calls.filter(([id]) => id === refreshTimerHandle).length;
+    expect(clearCountAfterExit).toBe(1);
     expect(disposed).toBe(1);
     expect(closedInstance).toBe(1);
     await vi.waitFor(() => expect(proxyDisposed).toBe(2));
 
     await handle.close();
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(2);
+    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(clearTimeoutSpy.mock.calls.filter(([id]) => id === refreshTimerHandle)).toHaveLength(1);
     expect(disposed).toBe(1);
     expect(closedInstance).toBe(1);
     expect(proxyDisposed).toBe(2);
@@ -3993,6 +4232,221 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       await active.close();
       await originalRm(orphanedHome, { recursive: true, force: true });
       await originalRm(liveOwnerHome, { recursive: true, force: true });
+    }
+  });
+
+  it('bounds subagentRunnerExitErrors and clears them on dispose()', async () => {
+    const depsWithRunner = buildDeps();
+    const runnerExits: Array<() => void> = [];
+    depsWithRunner.spawnPiSubagentRunner = vi.fn(() => {
+      const listeners: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = [];
+      runnerExits.push(() => {
+        for (const fn of [...listeners]) fn(0, null);
+      });
+      return {
+        once(event: string, listener: (...args: unknown[]) => void) {
+          if (event === 'exit') {
+            listeners.push(listener as (code: number | null, signal: NodeJS.Signals | null) => void);
+          }
+          if (event === 'spawn') {
+            queueMicrotask(() => listener());
+          }
+        },
+        off() {},
+        send() { return true; },
+        kill() { return true; },
+      } as never;
+    });
+    const boundedAgent = new PiAgent(depsWithRunner);
+    const boundedAny = boundedAgent as unknown as {
+      subagentRunnerExitErrors: Map<string, string>;
+      launchSubagentRunner(req: {
+        runId: string;
+        runDir: string;
+        parentSessionId: string;
+      }): Promise<void>;
+    };
+
+    for (let i = 0; i < 300; i += 1) {
+      const runId = `run-${i}`;
+      await boundedAny.launchSubagentRunner({
+        runId,
+        runDir: path.join(agentHome, 'runtime', 'pi-subagent-runs', 's1', runId),
+        parentSessionId: 's1',
+      });
+      runnerExits.at(-1)?.();
+    }
+
+    expect(boundedAny.subagentRunnerExitErrors.size).toBe(256);
+    expect(boundedAny.subagentRunnerExitErrors.has('run-0')).toBe(false);
+    expect(boundedAny.subagentRunnerExitErrors.has('run-299')).toBe(true);
+
+    await boundedAgent.dispose();
+    expect(boundedAny.subagentRunnerExitErrors.size).toBe(0);
+  });
+
+  it('uses adaptive idle poll scheduling instead of a 500ms interval and clears it when RPC startup fails', async () => {
+    useFakePollClock();
+    const fakeSetInterval = globalThis.setInterval;
+    const fakeSetTimeout = globalThis.setTimeout;
+    const fakeClearTimeout = globalThis.clearTimeout;
+    const intervalDelays: unknown[] = [];
+    const timeoutCalls: Array<{ delay: unknown; handle: unknown }> = [];
+    const clearedTimeouts: unknown[] = [];
+    globalThis.setInterval = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+      intervalDelays.push(delay);
+      return fakeSetInterval(fn, delay, ...args);
+    }) as typeof setInterval;
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+      const handle = fakeSetTimeout(fn, delay, ...args);
+      timeoutCalls.push({ delay, handle });
+      return handle;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+      clearedTimeouts.push(id);
+      return fakeClearTimeout(id);
+    }) as typeof clearTimeout;
+    const collectRefreshHandles = () => timeoutCalls
+      .filter(({ delay }) => (
+        delay === piSubagentRuns.PI_SUBAGENT_IDLE_POLL_MS || delay === piSubagentRuns.PI_SUBAGENT_ACTIVE_POLL_MS
+      ))
+      .map(({ handle }) => handle);
+    try {
+      const agent = new PiAgent(buildDeps());
+      const handle = await settle(agent.startSession(opts()));
+      await pollUntil(() => {
+        expect(timeoutCalls.some(({ delay }) => delay === piSubagentRuns.PI_SUBAGENT_IDLE_POLL_MS)).toBe(true);
+      });
+      expect(intervalDelays.includes(piSubagentRuns.PI_SUBAGENT_ACTIVE_POLL_MS)).toBe(false);
+
+      const emptyA = handle.listBackgroundTasks?.();
+      const emptyB = handle.listBackgroundTasks?.();
+      expect(emptyA).toEqual([]);
+      expect(emptyA).toBe(emptyB);
+
+      await closeWithoutPolls(handle.close());
+
+      let releaseGetState!: () => void;
+      knobs.getStateGate = new Promise<void>((resolve) => { releaseGetState = resolve; });
+      knobs.getStateRejects = true;
+      timeoutCalls.length = 0;
+      clearedTimeouts.length = 0;
+      const failedAfterScan = agent.startSession({ ...opts(), sessionId: 's-rpc-fail-after-scan' });
+      void failedAfterScan.catch(() => undefined);
+      await pollUntil(() => {
+        expect(collectRefreshHandles().length).toBeGreaterThan(0);
+      });
+      const scheduledAfterScan = collectRefreshHandles();
+      releaseGetState();
+      await expect(settle(failedAfterScan)).rejects.toThrow('get_state rejected (mock)');
+      for (const timerHandle of scheduledAfterScan) {
+        expect(clearedTimeouts).toContain(timerHandle);
+      }
+
+      knobs.getStateGate = null;
+      knobs.getStateRejects = true;
+      let releaseInFlightScan!: () => void;
+      const scanGate = new Promise<void>((resolve) => { releaseInFlightScan = resolve; });
+      const inflightRoot = path.resolve(piSubagentRuns.piSubagentRunRoot(agentHome, 's-rpc-fail-inflight'));
+      let inflightScanStarted = false;
+      let inflightScanCalls = 0;
+      const realScan = piSubagentRuns.scanPiSubagentRuns;
+      const scanSpy = vi.spyOn(piSubagentRuns, 'scanPiSubagentRuns').mockImplementation(async function* (root, options) {
+        if (path.resolve(root) === inflightRoot) {
+          inflightScanCalls += 1;
+          inflightScanStarted = true;
+          await scanGate;
+        }
+        yield* realScan(root, options);
+      });
+      try {
+        timeoutCalls.length = 0;
+        clearedTimeouts.length = 0;
+        await expect(settle(agent.startSession({ ...opts(), sessionId: 's-rpc-fail-inflight' }))).rejects.toThrow('get_state rejected (mock)');
+        expect(inflightScanStarted).toBe(true);
+        const scansBeforeRelease = inflightScanCalls;
+        releaseInFlightScan();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(collectRefreshHandles()).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(piSubagentRuns.PI_SUBAGENT_IDLE_POLL_MS * 3);
+        expect(inflightScanCalls).toBe(scansBeforeRelease);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        releaseInFlightScan();
+        scanSpy.mockRestore();
+      }
+
+      await agent.dispose();
+      await settle(waitForRunTmpSweeps(agentHome));
+    } finally {
+      knobs.getStateGate = null;
+      knobs.getStateRejects = false;
+      globalThis.setInterval = fakeSetInterval;
+      globalThis.setTimeout = fakeSetTimeout;
+      globalThis.clearTimeout = fakeClearTimeout;
+    }
+  });
+
+  it('completes stale run-tmp sweep retries and yields without deadlocking when fake timers are active', async () => {
+    const { promises: fs } = await import('node:fs');
+    const originalRm = fs.rm.bind(fs);
+    const staleHomes = Array.from({ length: 10 }, (_, index) => {
+      const staleHome = path.join(agentHome, 'run-tmp', `stale-fake-clock-${index}`);
+      mkdirSync(staleHome, { recursive: true });
+      writeFileSync(
+        path.join(staleHome, '.cindy-owner.json'),
+        `${JSON.stringify({
+          version: 1,
+          ownerPid: 2_147_483_647,
+          createdAt: 1,
+          directoryName: path.basename(staleHome),
+        })}\n`,
+      );
+      return staleHome;
+    });
+    let transientFailures = 0;
+    const rmSpy = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      if (transientFailures === 0 && path.resolve(String(target)) === path.resolve(staleHomes[0]!)) {
+        transientFailures += 1;
+        const busy = Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+        throw busy;
+      }
+      return originalRm(target, options);
+    });
+    useFakePollClock();
+    const agent = new PiAgent(buildDeps());
+    const handle = await agent.startSession({
+      sessionId: 'fake-clock-sweep-cleanup',
+      workingDir: cwd,
+      model: 'm',
+    });
+    try {
+      const scanKey = runTmpScanKey(agentHome);
+      const deadline = performance.now() + 5_000;
+      for (;;) {
+        const pending = runTmpScanTracker.pending.get(scanKey);
+        if (pending && pending.size > 0) {
+          await Promise.all([...pending]);
+        }
+        if (
+          transientFailures === 1
+          && staleHomes.every((dir) => !existsSync(dir))
+          && (runTmpScanTracker.pending.get(scanKey)?.size ?? 0) === 0
+        ) {
+          break;
+        }
+        if (performance.now() >= deadline) {
+          throw new Error('stale run-tmp sweep did not complete under fake timers');
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      expect(vi.isFakeTimers()).toBe(true);
+      expect(transientFailures).toBe(1);
+      expect(staleHomes.every((dir) => !existsSync(dir))).toBe(true);
+    } finally {
+      rmSpy.mockRestore();
+      await handle.close();
     }
   });
 });

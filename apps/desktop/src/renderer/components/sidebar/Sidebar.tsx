@@ -15,12 +15,14 @@ import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeomet
 import { SidebarTopNav } from './SidebarTopNav';
 import { InboxUnreadReporter } from '@/hooks/useTaskListMode';
 import { TaskListModeToggle } from './TaskListModeToggle';
+import { PeerInboxBell } from '@/features/peer-inbox/PeerInboxBell';
 import { PluginUiSidebarSections, type PluginUiEntry } from '@/cindy-brain/PluginUiContributions';
 import { UpdateBanner } from './UpdateBanner';
 import { DatabaseSizeWarningBanner } from './DatabaseSizeWarningBanner';
 import { NativeBuildBanner } from './NativeBuildBanner';
 import { LocalNetworkBanner } from './LocalNetworkBanner';
 import { UserInfoSection } from './UserInfoSection';
+import { SectionErrorBoundary } from '@/components/error/SectionErrorBoundary';
 import { THEME_DECOR_PANE_PROPS } from '@/themes/decorationHooks';
 
 const RAIL_WIDTH = 78;
@@ -40,6 +42,7 @@ interface SidebarProps {
   onOpenStorage?: () => void;
   peekState?: SidebarPeekState | null;
   peekDrawerProps?: SidebarPeekDrawerProps;
+  contentErrorResetKey?: string;
 }
 
 export function Sidebar({
@@ -55,6 +58,7 @@ export function Sidebar({
   onOpenStorage,
   peekState = null,
   peekDrawerProps,
+  contentErrorResetKey,
   pluginSections,
   pluginSessionId = null,
 }: SidebarProps) {
@@ -164,6 +168,7 @@ export function Sidebar({
               className="ml-auto flex min-h-8 shrink-0 items-center pr-2"
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
             >
+              <PeerInboxBell />
               <TaskListModeToggle hasUnread={inboxUnread} />
             </div>
           )}
@@ -178,7 +183,13 @@ export function Sidebar({
             )}
 
             <div className="flex flex-1 flex-col overflow-hidden">
-              <InboxUnreadReporter.Provider value={setInboxUnread}>{upperContent}</InboxUnreadReporter.Provider>
+              <SectionErrorBoundary
+                source="sidebar-upper"
+                resetKey={contentErrorResetKey ?? (isRail ? 'rail' : 'full')}
+                compact
+              >
+                <InboxUnreadReporter.Provider value={setInboxUnread}>{upperContent}</InboxUnreadReporter.Provider>
+              </SectionErrorBoundary>
             </div>
             {!!pluginSections?.length && !isRail && (!isCollapsed || isPeek) &&
               <PluginUiSidebarSections entries={pluginSections} sessionId={pluginSessionId} />}

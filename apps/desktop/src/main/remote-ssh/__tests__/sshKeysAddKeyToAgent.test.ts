@@ -1,4 +1,8 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { renameSync, writeFileSync } from 'node:fs';
 
 const execFileMock = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', () => ({
@@ -8,7 +12,44 @@ vi.mock('node:child_process', () => ({
 import { addKeyToAgent } from '../ssh-keys.js';
 
 afterEach(() => {
-  execFileMock.mockClear();
+  execFileMock.mockReset();
+  vi.restoreAllMocks();
+});
+
+describe('addKeyToAgent temporary helper', () => {
+  it.each(['success', 'failure', 'replacement'])('closes the writer before dispatch and only removes its own file on %s', async mode => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'helper-lifetime-'));
+    try {
+      const fixture = path.join(root, 'fixture');
+      await fs.writeFile(fixture, 'inert');
+      vi.spyOn(os, 'tmpdir').mockReturnValue(root);
+      const open = fs.open;
+      let writer: fs.FileHandle | undefined;
+      vi.spyOn(fs, 'open').mockImplementation(async (file, flags, permissions) => {
+        const handle = await open(file, flags, permissions);
+        if (flags === 'wx') writer = handle;
+        return handle;
+      });
+      let descriptor: number | undefined;
+      let helper = '';
+      execFileMock.mockImplementationOnce((_command, _args, options, done) => {
+        descriptor = writer?.fd;
+        helper = options.env.SSH_ASKPASS;
+        if (mode === 'replacement') {
+          renameSync(helper, path.join(root, 'original'));
+          writeFileSync(helper, 'replacement');
+        }
+        done(mode === 'failure' ? new Error('fixture failure') : null, { stderr: '' });
+      });
+      const result = await addKeyToAgent({ privateKeyPath: fixture, passphrase: 'fixture' });
+      expect(descriptor).toBe(-1);
+      expect(result.success).toBe(mode !== 'failure');
+      if (mode === 'replacement') expect(await fs.readFile(helper, 'utf8')).toBe('replacement');
+      else await expect(fs.lstat(helper)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('addKeyToAgent — missing private key path', () => {

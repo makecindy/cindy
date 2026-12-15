@@ -525,6 +525,37 @@ describe('session group bulk lifecycle', () => {
     },
   );
 
+  it.each(['active', 'archived'] as const)('verifies remote members outside the cache before applying a %s project action', async status => {
+    const view = mount([], status);
+    const project = { scope: 'remote', projectKey: 'device:studio:/repo', workingDir: '/repo',
+      displayName: 'Demo', deviceLinkDeviceId: 'studio', deviceLinkDeviceName: 'Studio',
+      remoteMachineIdentity: { kind: 'device-link', label: 'Studio', displayLabel: 'Studio' },
+    } as ProjectNode;
+    const remoteIds = ['ordinary', 'bound', 'unreachable', 'other'];
+    const apply = vi.fn();
+    const invoke = vi.fn(async (device, channel, [request]) => {
+      expect(device).toBe('studio');
+      if (channel === 'maker:schedule:list') return [];
+      if (channel === 'local-db:sessions:get') {
+        if (request === 'unreachable') throw new Error('offline');
+        if (request === 'other') return null;
+        return session(request, { status, orcaRole: null, orcaRemoteLead: request === 'bound'
+          ? { leadDeviceId: 'a', leadDeviceName: 'A', leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'dev' }
+          : null });
+      }
+      expect(channel).toBe('local-db:sessions:project-archive');
+      expect(request.action).toBe(status === 'active' ? 'archive' : 'unarchive');
+      if (request.operation === 'preview') return remoteIds.map(id => ({ id, blocked: null, hasWorktree: false }));
+      apply(request.sessionId);
+      return 'updated';
+    });
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    await act(async () => { await view.result.current({ kind: 'project', project }); });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:get').map(([, , args]) => args[0])).toEqual(remoteIds);
+    expect(apply).toHaveBeenCalledExactlyOnceWith('ordinary');
+    expect(toast.error).toHaveBeenCalledWith(`ccAgent.sidebar.${status === 'active' ? 'archiveAll' : 'unarchiveAll'}.partialFailure:{"ok":1,"fail":2}`);
+  });
+
   it.each([false, true])('honours remote project confirmation (%s) on the selected device', async confirmed => {
     const view = mount([session('same')]);
     const project = { scope: 'remote', projectKey: 'device:studio:/repo', workingDir: '/repo',
@@ -535,6 +566,7 @@ describe('session group bulk lifecycle', () => {
     const invoke = vi.fn(async (device, channel, [request]) => {
       expect(device).toBe('studio');
       if (channel === 'maker:schedule:list') return [];
+      if (channel === 'local-db:sessions:get') return session(request);
       expect(channel).toBe('local-db:sessions:project-archive');
       expect(request.directory).toBe('/repo');
       if (request.operation === 'preview') return [
@@ -626,4 +658,47 @@ describe('session group bulk lifecycle', () => {
       discardDraft('project');
     }
   });
+
+  it.each(['active', 'archived'] as const)(
+    'logs refreshSessions timeout and still completes post-write cleanup in %s group mode',
+    async (status) => {
+      const logToMain = vi.fn();
+      Object.assign(window.electronAPI, { logToMain });
+      const target = session('eligible', { status });
+      const view = mount([target], status);
+      if (status === 'archived') {
+        vi.mocked(sessionService.restoreIfArchived).mockResolvedValueOnce({ ...target, status: 'active' });
+      }
+      view.options.refreshSessions.mockRejectedValueOnce(
+        new Error("Error invoking remote method 'local-db:sessions:list': Error: db worker RPC timeout"),
+      );
+
+      await act(async () => {
+        await view.result.current({ kind: 'dialogue', sessions: [target] });
+      });
+
+      if (status === 'archived') {
+        expect(emitRefresh).toHaveBeenCalledOnce();
+        expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.unarchiveAll.unarchived:{"count":1}');
+        expect(logToMain).toHaveBeenCalledWith(
+          'error',
+          'SessionGroupArchive',
+          expect.stringContaining('[unarchive all] refresh sessions failed'),
+        );
+      } else {
+        expect(view.options.navigate).toHaveBeenCalledWith('/cc-agent');
+        expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
+        expect(logToMain).toHaveBeenCalledWith(
+          'error',
+          'SessionGroupArchive',
+          expect.stringContaining('[archive all] refresh sessions failed'),
+        );
+      }
+      expect(logToMain).toHaveBeenCalledWith(
+        'error',
+        'SessionGroupArchive',
+        expect.stringContaining('db worker RPC timeout'),
+      );
+    },
+  );
 });

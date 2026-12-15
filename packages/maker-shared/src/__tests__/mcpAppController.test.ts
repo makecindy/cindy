@@ -183,6 +183,7 @@ describe('MCP App transport lifecycle', () => {
     ['MCP_APP_INVALID_RESOURCE', true],
     ['MCP_APP_INVALID_PAGINATION', true],
     ['MCP_APP_FILES_LOCAL_ONLY', true],
+    ['MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', true],
     ['MCP_APP_CONNECTION_CLOSED', true],
     ['MCP_APP_CONNECTION_LIMIT', true],
     ['MCP_PLUGIN_UNAVAILABLE', true],
@@ -831,4 +832,47 @@ it('discards a link authorization that arrives after document replacement', asyn
   expect(f.link).not.toHaveBeenCalled();
   expect(f.invoke.mock.calls.some(([, input]) => input.op === 'link-result')).toBe(false);
   await f.controller.close();
+});
+
+it.each([
+  { owner: 'new-owner', epoch: 1, error: 'MCP_APP_OWNER_CHANGED' },
+  { owner: 'old-owner', epoch: 2, error: 'MCP_APP_LINK_CLOSED' },
+])('returns a stale grant to its original peer on $error', async ({ owner, epoch, error }) => {
+  const slots = new McpAppViewSlots();
+  const control = (caller: string, op: string, callerOwner = 'old-owner', linkEpoch = 1) =>
+    slots.control(callerOwner, caller, 'peer', { op, openId: 'card' }, async () => {
+      throw new Error('MCP_APP_VIEW_LIMIT');
+    }, linkEpoch);
+  await expect(control('detached', 'open')).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+  await expect(control('sidebar', 'open')).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+  await expect(control('other-account', 'open', 'new-owner')).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+  slots.released('old-owner', 'detached', 'peer');
+  await expect(control('detached', 'wait-for-view-slot')).resolves.toBe(true);
+  await expect(control('detached', 'open', owner, epoch)).rejects.toThrow(error);
+  await expect(control('sidebar', 'wait-for-view-slot')).resolves.toBe(true);
+  const other = control('other-account', 'wait-for-view-slot', 'new-owner');
+  slots.cancelCaller('other-account');
+  await expect(other).resolves.toBe(false);
+});
+
+it('keeps readiness notifications in order and drops the old wrapper’s events during teardown', async () => {
+  const f = fixture();
+  let finishTeardown!: () => void;
+  f.invoke.mockImplementation(async (_session, input) => {
+    if (input.op === 'open') return { ...document, transport: 'sandbox' };
+    if (input.op === 'teardown') return new Promise<void>(resolve => { finishTeardown = resolve; });
+    return {};
+  });
+  await f.controller.open({});
+  const methods = ['sandbox-handshake-started', 'initialized', 'sandbox-result-delivered', 'size-changed', 'host-context-changed'];
+  const notices = methods.map(method => ({ jsonrpc: '2.0' as const, method: `ui/notifications/${method}` }));
+  notices.forEach(message => f.controller.receive(message));
+  const closed = f.controller.close();
+  await flush();
+  notices.forEach(message => f.controller.receive(message));
+  expect(f.state.mock.calls).toEqual(notices.map(message => [message]));
+  expect(f.post).not.toHaveBeenCalled();
+  expect(f.invoke.mock.calls.map(([, input]) => input.op)).toEqual(['open', 'teardown']);
+  finishTeardown();
+  await closed;
 });

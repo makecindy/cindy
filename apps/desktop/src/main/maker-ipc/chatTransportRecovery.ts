@@ -28,3 +28,17 @@ export function isTransientGetTransportReset(error: unknown): boolean {
   }
   return false;
 }
+
+const PROBE_NETWORK_CODES = new Set([
+  'REQUEST_TIMEOUT', 'ETIMEDOUT', 'ECONNREFUSED', 'ECONNABORTED', 'EHOSTUNREACH', 'ENETUNREACH',
+  'ENETDOWN', 'EHOSTDOWN', 'ENOTFOUND', 'EAI_AGAIN', 'ERR_TIMED_OUT', 'ERR_CONNECTION_TIMED_OUT',
+  'ERR_CONNECTION_REFUSED', 'ERR_INTERNET_DISCONNECTED', 'ERR_NETWORK_CHANGED', 'ERR_NAME_NOT_RESOLVED',
+  'ERR_PROXY_CONNECTION_FAILED', 'ERR_TUNNEL_CONNECTION_FAILED',
+]);
+
+export function isRetryableProbeTransportError(error: unknown): boolean {
+  if (isTransientGetTransportReset(error)) return true;
+  if (!(error instanceof Error) || 'status' in error) return false;
+  const code = 'code' in error ? error.code : error.message;
+  return typeof code === 'string' && PROBE_NETWORK_CODES.has(code);
+}

@@ -30,6 +30,7 @@ import {
   validRunningEngineTurnCount,
 } from '@/cindy-brain/GhostInstallConsentHost';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost';
+import { consentPluginIdentitySource } from '../../../shared/ghostPermissionDetail';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
 import type {
@@ -72,6 +73,12 @@ import {
   type LegacyManagedPlugin,
   type LegacyManagedPluginDetail,
 } from './remotePluginManagementClient';
+
+function remoteInstalledApprovalToken(ghost: InstalledGhost, kind: string): string {
+  return kind === 'uninstall' && ghost.approval.state === 'invalid' && ghost.approval.fingerprint
+    ? `invalid:${ghost.approval.fingerprint}`
+    : ghostInstallApprovalToken(ghost.approval);
+}
 
 export function RemotePluginCatalogSource({
   device,
@@ -401,7 +408,8 @@ export function RemotePluginCatalogSource({
                 </p>}
                 <GhostInstallConsentContent facts={consent.facts} origin={consent.origin} communityMarket={consent.communityMarket}
                   capabilityOnly={consent.purpose === 'ui-capability'} originSourceChanged={consent.originSourceChanged === true}
-                  originSource={consent.originSource} runningEngineTurnCount={consent.runningEngineTurnCount} />
+                  originSource={consent.originSource} runningEngineTurnCount={consent.runningEngineTurnCount}
+                  identitySource={consentPluginIdentitySource(consent)} />
               </>,
               confirmText: t(
                 consent.purpose === 'ui-capability' ? 'newChat.pluginUi.enable' : interruptEngineTurns
@@ -497,9 +505,11 @@ export function RemotePluginCatalogSource({
         const input = {
           operationId: id,
           kind,
-          ...(snapshot?.uiCapabilityApproval === true ? { uiConsentVersion: 1 } : {}),
+          ...(snapshot?.uiCapabilityApproval === true ? {
+            uiConsentVersion: snapshot.composerPetConsent === true && ['install', 'install-file', 'install-share'].includes(kind) ? 2 : 1,
+          } : {}),
           ...(ghost
-            ? { expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval) }
+            ? { expectedInstalledApproval: remoteInstalledApprovalToken(ghost, kind) }
             : {}),
           ...(item
             ? {
@@ -549,6 +559,7 @@ export function RemotePluginCatalogSource({
       projectState,
       projectReadStatus,
       snapshot?.uiCapabilityApproval,
+      snapshot?.composerPetConsent,
       snapshot?.installSource,
     ],
   );

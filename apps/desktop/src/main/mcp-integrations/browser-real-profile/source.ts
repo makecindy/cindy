@@ -346,6 +346,7 @@ export function detectDefaultHandlerFromOs(options?: {
 }
 
 export function resolveSourceBrowserFromOs(options?: {
+  preferredKind?: ChromiumKind;
   platform?: NodeJS.Platform;
   home?: string;
   env?: NodeJS.ProcessEnv;
@@ -360,6 +361,8 @@ export function resolveSourceBrowserFromOs(options?: {
     env: options?.env,
     exists: options?.exists,
   });
+  const preferred = installed.find(browser => browser.kind === options?.preferredKind);
+  if (preferred) return preferred;
   const defaultKind = detectDefaultHandlerFromOs({ platform, run: options?.run });
   return resolveSourceBrowser({ defaultKind, installed });
 }

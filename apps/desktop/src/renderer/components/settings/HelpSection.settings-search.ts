@@ -43,6 +43,16 @@ export const helpSettings = defineSettings({
     titleKey: 'settings.help.qnaTitle',
     sectionKey: 'settings.tabs.help',
   },
+  communityTitle: {
+    id: 'settings.help.communityTitle',
+    fallbackTargetId: 'settings-panel-help',
+    tab: 'help',
+    targetId: 'settings-search-settings-help-communityTitle',
+    titleKey: 'settings.help.communityTitle',
+    descriptionKey: 'settings.help.communityDescription',
+    aliases: ['反馈', '交流群', '社区', 'feedback', 'community'],
+    sectionKey: 'settings.tabs.help',
+  },
   linuxUpdatesTitle: {
     id: 'settings.help.linuxUpdates.title',
     fallbackTargetId: 'settings-panel-help',

@@ -6,6 +6,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 vi.setConfig({ testTimeout: process.platform === 'win32' ? 60_000 : 30_000 });
 
 import { TestDirectoryTemplate } from '../../../test/vitest/testDirectoryTemplate';
+import { readBranchDiff } from '../branchReader';
 import { listBranchCommits, readCommitDiff } from '../commitReader';
 import { runGit } from '../gitRunner';
 import type { ReviewScope } from '../types';
@@ -94,6 +95,41 @@ afterAll(async () => {
 });
 
 describe('git-review commitReader', () => {
+  it.each([
+    ['added', 'short'],
+    ['deleted', 'short'],
+    ['added', 'log'],
+    ['deleted', 'diff'],
+  ] as const)('separates a gitlink (%s, %s) from a same-name directory in commit and branch diffs', async (status, format) => {
+    const cwd = await initRepo();
+    await runGit(['config', 'diff.submodule', format], { cwd });
+    await fs.writeFile(path.join(cwd, 'seed.txt'), 'seed\n');
+    const seed = await commitAll(cwd, 'root');
+    const gitlink = async () => {
+      await runGit(['update-index', '--add', '--cacheinfo', '160000,' + seed + ',lib'], { cwd });
+    };
+    const directory = async () => {
+      await fs.mkdir(path.join(cwd, 'lib'));
+      await fs.writeFile(path.join(cwd, 'lib', 'child.txt'), 'child content\n');
+      await runGit(['add', 'lib/child.txt'], { cwd });
+    };
+    await (status === 'deleted' ? gitlink() : directory());
+    await runGit(['commit', '-m', 'before'], { cwd });
+    await runGit(['checkout', '-b', 'feature'], { cwd });
+    await runGit(['rm', '-r', '--cached', 'lib'], { cwd });
+    await (status === 'deleted' ? directory() : gitlink());
+    await runGit(['commit', '-m', 'after'], { cwd });
+    const oid = (await runGit(['rev-parse', 'HEAD'], { cwd })).stdout.trim();
+    const review = scope(cwd, 'feature');
+    for (const { diffs } of [await readCommitDiff(review, oid), await readBranchDiff(review, 'main')]) {
+      const pointer = diffs.find(diff => diff.path === 'lib');
+      expect(pointer).toMatchObject({ status, additions: Number(status === 'added'), deletions: Number(status === 'deleted') });
+      expect(pointer?.rawPatch).toContain('Subproject commit ' + seed);
+      expect(pointer?.rawPatch).not.toContain('child content');
+      expect(diffs.find(diff => diff.path === 'lib/child.txt')?.rawPatch).toContain('child content');
+    }
+  });
+
   it('lists branch commits from base..HEAD and reads a normal commit diff against first parent', async () => {
     const repoPath = await initRepo();
     await fs.writeFile(path.join(repoPath, 'note.txt'), 'one\n');

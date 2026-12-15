@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import type { SelfHostedRelayState } from '../../../shared/selfHostedRelay';
+import type {
+  AgentNetCredentialResetOutcome,
+  SelfHostedRelayState,
+} from '../../../shared/selfHostedRelay';
 
 export type AgentNetRemoteChange = NonNullable<SelfHostedRelayState['agentNetChangedBy']>;
+export type AgentNetIdentityRefusedReason = NonNullable<SelfHostedRelayState['agentNetIdentityRefusedReason']>;
+export type AgentNetLocalCredentialsUnreadable = NonNullable<SelfHostedRelayState['agentNetLocalCredentialsUnreadable']>;
 
 const STORAGE_KEY = 'remoteConnection.v2';
 
@@ -11,7 +16,8 @@ let onlyEncryptedValue = false;
 let changedByValue: AgentNetRemoteChange | null = null;
 let removedValue = false;
 let identityRefusedValue = false;
-let identityRefusedReasonValue: 'reenrollment-approval' | 'refused' | null = null;
+let identityRefusedReasonValue: AgentNetIdentityRefusedReason | null = null;
+let localCredentialsUnreadableValue: AgentNetLocalCredentialsUnreadable | null = null;
 export function getRemoteConnectionOnlyEncrypted(): boolean { return onlyEncryptedValue; }
 const listeners = new Set<() => void>();
 let storageSubscribed = false;
@@ -76,6 +82,7 @@ function applyState(state: SelfHostedRelayState): void {
   identityRefusedReasonValue = state.agentNetIdentityRefused === true
     ? (state.agentNetIdentityRefusedReason ?? 'refused')
     : null;
+  localCredentialsUnreadableValue = state.agentNetLocalCredentialsUnreadable ?? null;
   applyView(state.agentNetEnabled === true, state.agentNetOnlyEncrypted === true);
 }
 
@@ -89,13 +96,29 @@ function applyView(next: boolean, onlyEncrypted = onlyEncryptedValue): void {
   }
   notify();
 }
+
+class AgentNetPreferenceError extends Error {
+  readonly port?: number;
+
+  constructor(code: string, state: SelfHostedRelayState) {
+    super(code);
+    if (code === 'PORT_IN_USE') this.port = state.host.port;
+  }
+}
+
+function reportPreferenceError(error: unknown) {
+  const code = error instanceof Error ? error.message : 'FAILED';
+  const port = error instanceof AgentNetPreferenceError ? error.port : undefined;
+  window.dispatchEvent(new CustomEvent('agent-net-preference-error', { detail: { code, port } }));
+}
+
 export function setRemoteConnectionV2Enabled(next: boolean): Promise<void> {
   const api = window.electronAPI?.selfHostedRelay;
   if (!api) { applyView(next); return Promise.resolve(); }
   const epoch = ++hostEpoch;
   return api.command({ type: 'set-agent-net', enabled: next }).then((result) => {
     if (result.rejoin) window.dispatchEvent(new CustomEvent('agent-net-rejoin-result', { detail: { result: result.rejoin } }));
-    if (result.error) throw new Error(result.error);
+    if (result.error) throw new AgentNetPreferenceError(result.error, result.state);
     if (epoch === hostEpoch) applyState(result.state);
   });
 }
@@ -105,10 +128,20 @@ export function setRemoteConnectionOnlyEncrypted(next: boolean): Promise<void> {
   if (!api) { applyView(getRemoteConnectionV2Enabled(), next); return Promise.resolve(); }
   const epoch = ++hostEpoch;
   return api.command({ type: 'set-agent-net-encryption', enabled: next }).then((result) => {
-    if (result.error) throw new Error(result.error);
+    if (result.error) throw new AgentNetPreferenceError(result.error, result.state);
     if (epoch === hostEpoch) applyState(result.state);
   });
 }
+export function resetUnreadableAgentNetCredentials(): Promise<AgentNetCredentialResetOutcome> {
+  const api = window.electronAPI?.selfHostedRelay;
+  if (!api) return Promise.resolve('reconnecting');
+  const epoch = ++hostEpoch;
+  return api.command({ type: 'reset-unreadable-agent-net-credentials' }).then((result) => {
+    if (epoch === hostEpoch) applyState(result.state);
+    return result.credentialReset ?? 'reconnecting';
+  });
+}
+
 export function useRemoteConnectionV2(): {
   enabled: boolean;
   setEnabled: (next: boolean) => void;
@@ -117,15 +150,20 @@ export function useRemoteConnectionV2(): {
   changedBy: AgentNetRemoteChange | null;
   removed: boolean;
   identityRefused: boolean;
-  identityRefusedReason: 'reenrollment-approval' | 'refused' | null;
+  identityRefusedReason: AgentNetIdentityRefusedReason | null;
+  localCredentialsUnreadable: AgentNetLocalCredentialsUnreadable | null;
+  resetUnreadableCredentials: () => Promise<AgentNetCredentialResetOutcome>;
 } {
   const [enabled, setState] = useState<boolean>(getRemoteConnectionV2Enabled);
   const [onlyEncrypted, setOnlyEncryptedState] = useState(getRemoteConnectionOnlyEncrypted);
   const [changedBy, setChangedBy] = useState<AgentNetRemoteChange | null>(changedByValue);
   const [removed, setRemoved] = useState(removedValue);
   const [identityRefused, setIdentityRefused] = useState(identityRefusedValue);
-  const [identityRefusedReason, setIdentityRefusedReason] = useState<'reenrollment-approval' | 'refused' | null>(
+  const [identityRefusedReason, setIdentityRefusedReason] = useState<AgentNetIdentityRefusedReason | null>(
     identityRefusedReasonValue,
+  );
+  const [localCredentialsUnreadable, setLocalCredentialsUnreadable] = useState<AgentNetLocalCredentialsUnreadable | null>(
+    localCredentialsUnreadableValue,
   );
   useEffect(() => subscribe(() => {
     setState(getRemoteConnectionV2Enabled());
@@ -134,17 +172,15 @@ export function useRemoteConnectionV2(): {
     setRemoved(removedValue);
     setIdentityRefused(identityRefusedValue);
     setIdentityRefusedReason(identityRefusedReasonValue);
+    setLocalCredentialsUnreadable(localCredentialsUnreadableValue);
   }), []);
   const setEnabled = useCallback((next: boolean) => {
-    void setRemoteConnectionV2Enabled(next).catch((error) => {
-      window.dispatchEvent(new CustomEvent('agent-net-preference-error', { detail: { code: error instanceof Error ? error.message : 'FAILED' } }));
-    });
+    void setRemoteConnectionV2Enabled(next).catch(reportPreferenceError);
   }, []);
   const setOnlyEncrypted = useCallback((next: boolean) => {
-    void setRemoteConnectionOnlyEncrypted(next).catch((error) => {
-      window.dispatchEvent(new CustomEvent('agent-net-preference-error', { detail: { code: error instanceof Error ? error.message : 'FAILED' } }));
-    });
+    void setRemoteConnectionOnlyEncrypted(next).catch(reportPreferenceError);
   }, []);
+  const resetUnreadableCredentials = useCallback(() => resetUnreadableAgentNetCredentials(), []);
   return {
     enabled,
     setEnabled,
@@ -154,6 +190,8 @@ export function useRemoteConnectionV2(): {
     removed,
     identityRefused,
     identityRefusedReason,
+    localCredentialsUnreadable,
+    resetUnreadableCredentials,
   };
 }
 
@@ -164,6 +202,7 @@ export function _resetRemoteConnectionV2ForTests(): void {
   removedValue = false;
   identityRefusedValue = false;
   identityRefusedReasonValue = null;
+  localCredentialsUnreadableValue = null;
   listeners.clear();
   offHost?.(); offHost = null; hostEpoch++;
   if (storageSubscribed) {

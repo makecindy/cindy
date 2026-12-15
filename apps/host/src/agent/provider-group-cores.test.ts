@@ -35,3 +35,13 @@ test('the provider group command, runtime, store-view and session-group cores lo
     assert.match(loaded.stderr, chain, shell);
   }
 });
+
+test('the received-share poller core, its list authority and the Host share list load in plain Node without Electron', { timeout: 480_000 }, t => {
+  const link = '../../desktop/src/main/device-link';
+  const cores = load(t, `${link}/providerShareGuestCore.ts`, `${link}/providerShareListAuthority.ts`, `${link}/directoryThrottle.ts`,
+    '../src/agent/provider-share-received.ts');
+  assert.equal(cores.status, 0, cores.stderr);
+  const shell = load(t, `${link}/providerShareGuest.ts`);
+  assert.notEqual(shell.status, 0);
+  assert.match(shell.stderr, /ELECTRON_IMPORT: .*main\/authManager\.ts -> electron/);
+});

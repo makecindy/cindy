@@ -1,4 +1,7 @@
+import type { SavedTeamWorkerCreation } from '../orca/savedTeamCreation.js';
+import type { OrcaRosterReceipt } from '../orca/rosterReceipt.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
+import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -19,6 +22,7 @@ type CreateWorkerErrorCode =
   | 'WORKER_LIMIT_HARD_EXCEEDED'
   | 'DUPLICATE_LABEL'
   | 'WORKER_CREATION_IN_PROGRESS'
+  | 'WORKTREE_CREATION_FAILED'
   | 'BUDGET_MODEL_REQUIRES_API_MODE'
   | 'NO_PROVIDER_FOR_AGENT'
   | 'PROVIDER_ROUTE_UNAVAILABLE'
@@ -34,7 +38,12 @@ type CreateWorkerErrorCode =
   | 'REMOTE_WORKDIR_NOT_DIRECTORY'
   | 'REMOTE_WORKDIR_INVALID'
   | 'REMOTE_WORKDIR_UNAVAILABLE'
-  | 'DELIVERY_UNKNOWN';
+  | 'DELIVERY_UNKNOWN'
+  | 'USER_CANCELLED'
+  | 'CONFIRM_TIMEOUT'
+  | 'PERMISSION_DENIED'
+  | 'TEAM_ENDED_SKIPPED'
+  | 'CONFLICT';
 
 export const LOCAL_AGENT_DEVICE = 'local';
 
@@ -74,7 +83,7 @@ export interface WorkerCreationResolved {
   fastMode: boolean | 'ultrafast';
 }
 export interface WorkerCreationDefaults {
-  source: 'memory' | 'original-policy' | 'explicit';
+  source: 'memory' | 'original-policy' | 'explicit' | 'remote-default';
   fallbackReason?: string;
 }
 export interface CreateWorkerSuccessData {
@@ -84,6 +93,7 @@ export interface CreateWorkerSuccessData {
   executionDeviceId?: string;
   workerId: string;
   workerSessionId: string;
+  recovered?: boolean;
   workingDir?: string;
   worktree?: { path: string; branch: string };
   softLimitExceeded?: boolean;
@@ -96,7 +106,7 @@ export type CreateWorkerControlResult = ControlResult<CreateWorkerSuccessData, C
   limit?: WorkerLimitSnapshot;
 };
 
-export interface CreateWorkerDeps {
+export interface CreateWorkerDeps extends OrcaRosterReceipt {
   sessionId: string | undefined;
   vendorOptions?: Record<string, unknown>;
   getSessionContext?: () => {
@@ -111,7 +121,7 @@ export interface CreateWorkerDeps {
     model?: string;
     providerId?: string;
     modelGroup?: string;
-    effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+    effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
     fast?: boolean | 'ultrafast';
     label: string;
     workingDir?: string;
@@ -121,6 +131,7 @@ export interface CreateWorkerDeps {
     initialTask?: string;
     initialTaskImages?: string[];
     retryRejectedInitialTask?: boolean;
+    savedTeam?: SavedTeamWorkerCreation;
   }) => Promise<CreateWorkerControlResult>;
 }
 
@@ -152,7 +163,7 @@ export const createWorkerSpecSchema = z.object({
   agent: z
     .enum(['claude-code', 'codex', 'pi', 'acp'])
     .optional()
-    .describe('可选，省略按用户在创建 Worker 面板手工提交过的组合；没选过需指定 agent。记忆不可用且无法确定 agent 时，指定 agent 后重试。acp = 插件提供的执行引擎（list_available_models 的 plugin_engines），须同时传 provider_id。'),
+    .describe('可选，跨电脑有 remote_worker_default 时省略即可使用该默认值。其他情况省略时使用适用的手工组合，无法确定时需指定 agent。acp = 插件提供的执行引擎（list_available_models 的 plugin_engines），须同时传 provider_id。'),
   model: z
     .string()
     .optional()
@@ -172,7 +183,7 @@ export const createWorkerSpecSchema = z.object({
     .optional()
     .describe('可选，自定义路由 / 模型组 id(取 list_available_models 的 custom_routes[].id 或 merged_provider_routes[].id；跨电脑建 Worker 时先查目标 execution_device_id 的 list_available_models)。按路由自动选路并持续托管该 Worker；不能与 agent / model / provider_id / agent_device_id 同传，可搭配 execution_device_id / effort / fast。'),
   effort: z
-    .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+    .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
     .optional()
     .describe('可选, reasoning/thinking 强度。Codex GPT worker 支持 low/medium/high/xhigh，部分模型(如 GPT-5.6 Sol)还支持 max/ultra；Claude 支持到 max。显式传入时必须匹配所选 model 能力；当前 worker 模型都不把 minimal 作为可选档。'),
   fast: z
@@ -200,9 +211,9 @@ export const createWorkerSpecSchema = z.object({
     source_branch: z.string().min(1).max(1024)
       .refine((value) => value.trim().length > 0 && !value.startsWith('-') && !Array.from(value).some((character) => character.charCodeAt(0) < 32))
       .optional()
-      .describe('可选，源分支或提交；省略时：与 Lead 同一仓库时使用目标目录当前分支或提交；其他仓库优先使用该仓库的新任务源分支记忆，没有记忆再使用当前分支或提交。'),
+      .describe('可选，源分支或提交；省略时：与 Lead 同一仓库时使用目标目录当前分支或提交；其他仓库或另一台电脑上的项目优先使用该项目的新任务源分支记忆，没有可用记忆则使用当前分支或提交。'),
   }).strict().optional()
-    .describe('可选，为 Worker 新建自有 Git worktree，传 {} 使用默认源分支。仅支持本机有提交的 Git 项目；不支持 SSH 或 execution_device_id。working_dir 指定源项目，返回 working_dir 才是 Worker 实际目录。此选项按会话权限审批。归档 Worker 时按普通任务规则回收该 worktree，未提交改动先快照。'),
+    .describe('可选，为 Worker 新建自有 Git worktree，传 {} 使用默认源分支。适用于有提交的 Git 项目；SSH 不支持；指定 execution_device_id 时须提供目标电脑的 working_dir，且目标电脑须支持远程 Worker worktree。working_dir 指定源项目，返回 working_dir 才是 Worker 实际目录。此选项按会话权限审批。归档 Worker 时按普通任务规则回收该 worktree，未提交改动先快照。'),
   execution_device_id: z.string().trim().min(1).max(128).optional()
     .describe('可选，运行设备：同账号另一台电脑的设备 id，只能取 get_workspace_info 返回的 execution_devices 中 supported=true 的 device_id。指定后 Worker 的任务、目录、命令与文件都在那台电脑；省略则与 Lead 同一台。那台离线、未开启远程控制或版本过旧时创建失败，不会回退到本机。'),
   agent_device_id: z.string().trim().min(1).max(128).optional()
@@ -249,8 +260,11 @@ export function toWorkerLimitPayload(limit: WorkerLimitSnapshot | undefined): Re
   };
 }
 
+export const REMOTE_WORKER_DEFAULT_HINT = '跨电脑派活前先查 get_workspace_info。若有 remote_worker_default，普通 Worker 优先用该默认配置，优先级高于自动匹配的路由和手工记忆。传 execution_device_id 和任务参数，省略 agent、model、provider_id、agent_device_id、model_group 和 effort，由任务所在电脑填入默认值。用户指定的参数照传。默认模型不可用时告知用户，不要自行替换。';
+
 const DESCRIPTION = [
   '在当前 workflow 内创建新 worker session。',
+  REMOTE_WORKER_DEFAULT_HINT,
   '注:create_worker 建的是 Orca worker(session 级、持久、UI 可见),不是 subagent。若用户要的是 subagent(一次性、用完即弃),请用你自己的原生 subagent 机制(如 Codex 的 spawn_agent、Claude Code 的 Task 工具),不要用 create_worker。' +
   'Orca worker 永远不是 subagent 的替代品;你没有原生 subagent 机制时,如实告知用户并请他决定,不要拿 worker 顶替。',
   '用户一次要求创建 2 个及以上 Worker 时必须改用 create_workers；不要并行或连续多次调用 create_worker。',
@@ -265,7 +279,7 @@ const DESCRIPTION = [
   '- fast: 可选 boolean 或 "ultrafast"（仅支持该档位的 Codex 模型）, 是否给 worker 开启 Fast 模式 (更快输出)。用户明确说「fast / 快速 / 开/关 fast」时显式传。对 codex 与 pi worker 生效 (且需所选模型声明 supportsFastMode; 否则自动降级为关); claude-code worker 忽略此参数 (其 fast mode 在 agent 层为 no-op)。不传优先用适用的手工组合，否则按原策略用 New Maker 面板默认或 Lead 的 fastMode。',
   '- label: worker 短标识, 1-32 chars, 只能含字母、数字、-、_, 同 workflow 内唯一, 用于 switch_focus 定位',
   '- working_dir: 可选，Worker 所在主机上已存在的绝对目录。省略时继承 Lead 任务记录的工作目录（启动时的目录），不会跟随之后 cd 进入的 worktree。希望共用你当前的 worktree（含 git worktree add 自建的）时，请显式传其绝对路径；需要独立的新 worktree 时用 new_worktree。显式 working_dir / new_worktree 按会话权限审批。指定 execution_device_id 时目录属于那台电脑，省略由那台分配；校验失败不回退。',
-  '- new_worktree: 可选对象，为 Worker 新建自有 worktree；source_branch 可省略，与 Lead 同一仓库时默认目标目录当前分支或提交，其他仓库优先使用该仓库的新任务源分支记忆，再回退当前分支或提交。仅本机有提交的 Git 项目可用；SSH / execution_device_id 不支持，对话 Lead 需显式指定其他项目。返回 working_dir 为实际启动目录，worktree 包含自有检出目录和新分支；worktree_source 返回实际源分支与记忆失效/读取失败时的回退原因。归档按普通任务规则回收，未提交改动先快照。',
+  '- new_worktree: 可选对象，为 Worker 新建自有 worktree；source_branch 可省略，与 Lead 同一仓库时默认目标目录当前分支或提交，其他仓库或另一台电脑上的项目优先使用该项目的新任务源分支记忆，再回退当前分支或提交。适用于有提交的 Git 项目，SSH 不支持。指定 execution_device_id 时必须显式提供目标电脑上项目根目录的 working_dir，且目标电脑须支持远程 Worker worktree；不会改用别的电脑或目录。对话 Lead 创建 worktree 时也须显式指定项目。返回 working_dir 为实际启动目录，worktree 包含自有检出目录和新分支；Worker 在本机运行时，worktree_source 返回实际源分支及回退原因。归档按普通任务规则回收，未提交改动先快照。',
   '- execution_device_id: 可选，运行设备(同账号另一台电脑)的 device_id，只能取 get_workspace_info 的 execution_devices 里 supported=true 的值；指定后 Worker 的任务、目录、命令与文件都在那台电脑，结果仍自动回报给你。用户没有要求放到别的电脑时不要传。',
   '- agent_device_id: 可选，Agent 使用哪台电脑的远程供应商；"local" 为 Worker 工作电脑。指定 execution_device_id 时先用同参数的 list_available_models 查 model / provider_id / locations；省略位置优先使用适用的手工组合，否则按原策略跟 Lead（运行设备使用工作电脑默认）。',
   '- initial_task 的正文要自包含：目标、背景、边界与交付要求写进正文，文件只作补充并给绝对路径。返回的 file_access 说明这个 worker 能看到什么：lead_working_directory = 与你同一目录；own_worktree / explicit_directory = 同一台电脑的另一个目录（没有你未提交的文件，代码用提交或分支交接）；other_computer = 另一台电脑，读不到这台电脑的任何文件。',
@@ -278,6 +292,7 @@ const DESCRIPTION = [
   '- worker 数量达硬上限 → 返 WORKER_LIMIT_HARD_EXCEEDED (拒绝创建)；payload.user_report 是面向用户的现成句子（含剩余槽位与可行动作），逐字转告，不要只报错误码',
   '- label 与团队里现有的 worker 重复 → 返 DUPLICATE_LABEL（已归档 worker 的名字可以直接重新使用）',
   '- 同 label 的另一个 Worker 正在创建 → 返 WORKER_CREATION_IN_PROGRESS',
+  '- 远程 worktree 创建失败且已清理 → 返 WORKTREE_CREATION_FAILED。告知用户回执原因，修正后可以用同名重试。',
   '- 当前 lead session 不存在或没有 active team → 返 NOT_FOUND',
   '- role / label / model 等参数不合法 → 返 INVALID_PARAMS',
   '- 选了 tier=budget (openai-codex/ 或 codex/ 前缀模型) 但当前 Codex 不在 API key 模式 → 返 BUDGET_MODEL_REQUIRES_API_MODE: 应如实告知用户「该模型需切换到 API key 模式才能使用」, 不要擅自改用官方版顶替 (除非用户明确同意)。',
@@ -286,6 +301,11 @@ const DESCRIPTION = [
   '- DEVICE_LINK_ACCESS_REVOKED 表示模型电脑已撤销任务电脑的访问权限。请告知用户可在模型电脑上重新允许访问后重试。',
   '- 指定的运行设备或 agent_device_id 那台离线 / 未开启远程控制 → 返 REMOTE_AGENT_DEVICE_UNREACHABLE(分享来的供应商不可用 → REMOTE_AGENT_SHARE_*)；运行设备版本过旧 → 返 UNSUPPORTED_CAPABILITY。都不会改在本机创建：如实告知用户，由用户决定换设备或改在本机。',
 ].join('\n');
+
+export function createdWorkerRosterMember(workerId: string, label: string, role: string) {
+  const normalizedLabel = normalizeOrcaWorkerLabel(label);
+  return { workerId, label: normalizedLabel.ok ? normalizedLabel.value : label, role: role.trim() };
+}
 
 export function registerCreateWorkerTool(
   registry: XdtHelperToolRegistry,
@@ -318,6 +338,7 @@ export function registerCreateWorkerTool(
       if (modelGroupError) {
         return errorPayload('INVALID_PARAMS', modelGroupError);
       }
+      const receipt = await deps.captureRosterReceipt?.(ctx.sessionId);
       const result = await deps.createWorker({
         leadSessionId: ctx.sessionId,
         role,
@@ -350,6 +371,7 @@ export function registerCreateWorkerTool(
             : {}),
         });
       }
+      receipt?.confirmMembers([createdWorkerRosterMember(result.workerId, label, role)]);
       return okPayload({
         worker_id: result.workerId,
         worker_session_id: result.workerSessionId,
@@ -431,6 +453,7 @@ export function workerCreationRoutePayload(result: CreateWorkerSuccessData, requ
       ...(result.resolved.remoteHostId ? { remote_host_id: result.resolved.remoteHostId } : {}),
       effort: result.resolved.effort, fast: result.resolved.fastMode } : {}),
     ...(result.executionDeviceId ? { execution_device_id: result.executionDeviceId } : {}),
+    ...(result.recovered && result.executionDeviceId ? { execution_availability: 'unknown' as const } : {}),
     ...(result.defaults ? { defaults: { source: result.defaults.source,
       ...(result.defaults.fallbackReason ? { fallback_reason: result.defaults.fallbackReason } : {}) } } : {}),
   };

@@ -87,33 +87,38 @@ function requireId(value: unknown, name: string): string {
   return value;
 }
 
-export function createPluginBackgroundTaskHandlers(deps: PluginBackgroundTaskDeps) {
-  const requireDb = (pluginId: string): DbClient => {
-    const db = deps.currentDb();
-    if (!db) throwIpcError('PRECONDITION_FAILED', 'Task storage is unavailable');
-    if (!deps.isInstalled(pluginId)) throwIpcError('NOT_FOUND', 'Plugin is not installed');
-    return db;
-  };
+type BackgroundTaskReadDeps = Omit<PluginBackgroundTaskDeps, 'setHidden'>;
+
+function requireDb(deps: BackgroundTaskReadDeps, pluginId: string): DbClient {
+  const db = deps.currentDb();
+  if (!db) throwIpcError('PRECONDITION_FAILED', 'Task storage is unavailable');
+  if (!deps.isInstalled(pluginId)) throwIpcError('NOT_FOUND', 'Plugin is not installed');
+  return db;
+}
+
+export async function listPluginBackgroundTasks(deps: BackgroundTaskReadDeps, rawPluginId: unknown): Promise<{ items: PluginBackgroundTask[] }> {
+  const pluginId = requireId(rawPluginId, 'pluginId');
+  const db = requireDb(deps, pluginId);
+  const rows = await selectPluginHiddenTaskRows(db, pluginId);
+  if (deps.currentDb() !== db) throwIpcError('PRECONDITION_FAILED', 'Account changed');
   return {
-    list: async (rawPluginId: unknown): Promise<{ items: PluginBackgroundTask[] }> => {
-      const pluginId = requireId(rawPluginId, 'pluginId');
-      const db = requireDb(pluginId);
-      const rows = await selectPluginHiddenTaskRows(db, pluginId);
-      if (deps.currentDb() !== db) throwIpcError('PRECONDITION_FAILED', 'Account changed');
-      return {
-        items: rows.map((row) => ({
-          taskId: row.taskId,
-          title: row.title,
-          status: row.status === 'archived' ? 'archived' : 'active',
-          updatedAt: row.updatedAt,
-          running: deps.isRunning(row.taskId),
-        })),
-      };
-    },
+    items: rows.map((row) => ({
+      taskId: row.taskId,
+      title: row.title,
+      status: row.status === 'archived' ? 'archived' : 'active',
+      updatedAt: row.updatedAt,
+      running: deps.isRunning(row.taskId),
+    })),
+  };
+}
+
+export function createPluginBackgroundTaskHandlers(deps: PluginBackgroundTaskDeps) {
+  return {
+    list: (id: unknown) => listPluginBackgroundTasks(deps, id),
     reveal: async (rawPluginId: unknown, rawTaskId: unknown): Promise<{ ok: true }> => {
       const pluginId = requireId(rawPluginId, 'pluginId');
       const taskId = requireId(rawTaskId, 'taskId');
-      const db = requireDb(pluginId);
+      const db = requireDb(deps, pluginId);
       const [row] = await selectPluginHiddenTaskRows(db, pluginId, { taskId });
       if (!row) return { ok: true };
       await deps.setHidden({

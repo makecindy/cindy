@@ -16,22 +16,32 @@ export type StepCallback = (ev: MigrationStepEvent) => void;
 export async function convertAll(
   items: MigrationItem[],
   onStep: StepCallback,
+  assertBeforeWrite?: () => void,
+  assertDeliveryCurrent = assertBeforeWrite,
 ): Promise<ConvertSummary> {
   let successCount = 0;
   let skippedCount = 0;
   let failedCount = 0;
 
-  for (const item of items) {
+  let denied = false;
+  const check = () => {
+    try { assertBeforeWrite?.(); }
+    catch (error) { denied = true; throw error; }
+  };
+  for (const [index, item] of items.entries()) {
+    assertBeforeWrite?.();
     onStep({ itemId: item.id, status: 'running' });
+    assertBeforeWrite?.();
 
     let status: MigrationStepStatus;
     let detail: string | undefined;
 
     try {
-      const outcome = await dispatch(item);
+      const outcome = await dispatch(item, assertBeforeWrite && check);
       status = outcome.status;
       detail = outcome.detail;
     } catch (err) {
+      if (denied) throw err;
       status = 'failed';
       detail = err instanceof Error ? err.message : String(err);
     }
@@ -40,22 +50,25 @@ export async function convertAll(
     else if (status === 'skipped') skippedCount += 1;
     else if (status === 'failed') failedCount += 1;
 
+    const verify = status === 'success' && index === items.length - 1 ? assertDeliveryCurrent : assertBeforeWrite;
+    verify?.();
     onStep({ itemId: item.id, status, detail });
+    verify?.();
   }
 
   return { total: items.length, successCount, skippedCount, failedCount };
 }
 
-async function dispatch(item: MigrationItem): Promise<{ status: MigrationStepStatus; detail?: string }> {
+async function dispatch(item: MigrationItem, assertBeforeWrite?: () => void): Promise<{ status: MigrationStepStatus; detail?: string }> {
   switch (item.kind) {
     case 'agents-md':
-      return convertAgentsMd(item);
+      return convertAgentsMd(item, assertBeforeWrite);
     case 'agents':
-      return convertAgents(item);
+      return convertAgents(item, assertBeforeWrite);
     case 'hooks':
-      return convertHooks(item);
+      return convertHooks(item, assertBeforeWrite);
     case 'mcp':
-      return convertMcp(item);
+      return convertMcp(item, assertBeforeWrite);
     default: {
       const _exhaustive: never = item.kind;
       void _exhaustive;

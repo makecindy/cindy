@@ -14,9 +14,10 @@ export function createBotGroupMemberSearch(
     name: normalize(directoryLabel ? directoryLabel(member) : member.name),
     originalName: directoryLabel && member.displayName ? normalize(member.displayName) : '',
     details: directoryLabel
-      ? [member.name, member.displayName, member.orgName, member.department, member.departmentPath]
+      ? [member.name, member.displayName, member.ownerName, member.orgName, member.department, member.departmentPath]
           .flatMap(value => value ? [normalize(value)] : [])
       : [],
+    ownerName: directoryLabel && member.ownerName ? normalize(member.ownerName) : '',
   }));
   const pinyinByName = new Map<string, readonly string[]>();
 
@@ -45,13 +46,14 @@ export function createBotGroupMemberSearch(
     const phonetic: BotGroupMemberView[] = [];
     const directoryMatches: BotGroupMemberView[] = [];
     const originalNamePhonetic: BotGroupMemberView[] = [];
-    for (const { member, name, originalName, details } of roster) {
+    for (const { member, name, originalName, ownerName, details } of roster) {
       if (name === needle) exact.push(member);
       else if (name.startsWith(needle)) prefix.push(member);
       else if (name.includes(needle)) inner.push(member);
       else if (searchPinyin && matchesPinyin(name, phoneticNeedle)) phonetic.push(member);
       else if (details.some(value => value.includes(needle))) directoryMatches.push(member);
-      else if (searchPinyin && originalName && originalName !== name && matchesPinyin(originalName, phoneticNeedle)) {
+      else if (searchPinyin && ((originalName && originalName !== name && matchesPinyin(originalName, phoneticNeedle))
+        || (ownerName && matchesPinyin(ownerName, phoneticNeedle)))) {
         originalNamePhonetic.push(member);
       }
     }

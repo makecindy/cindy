@@ -65,6 +65,7 @@ const UNSAFE_SCOPED_DESKTOP_PREFIXES = [
 ];
 const UNSAFE_SCOPED_DESKTOP_EXACT = new Set([
 	"apps/desktop/src/main/index.ts",
+	"apps/desktop/src/renderer/index.tsx",
 	"apps/desktop/src/renderer/main.tsx",
 	"apps/desktop/src/renderer/App.tsx",
 ]);

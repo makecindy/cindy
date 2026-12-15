@@ -17,6 +17,7 @@ export type FilePeerCommand =
   | { action: 'accept'; connection: string; servers: DesktopIceServer[]; sdp: string }
   | { action: 'answer'; connection: string; sdp: string }
   | { action: 'receive'; connection: string; ticket: string; size: number; sink: string }
+  | { action: 'transcode-webm'; connection: string; ticket: string; size: number; sink: string }
   | { action: 'close'; connection: string };
 export interface FilePeerHostApi {
   onFinishTraffic(finish: () => Promise<{ sent: number; received: number }>): void;

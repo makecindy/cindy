@@ -247,6 +247,28 @@ describe('maker:agent:binary-version', () => {
     }
   });
 
+  it('coalesces concurrent probes for the same binary into a single subprocess', async () => {
+    const callbacks: Array<(error: Error | null, stdout: string, stderr: string) => void> = [];
+    h.fetchManifest.mockResolvedValue(null);
+    h.execFile.mockImplementation((
+      _binaryPath: string,
+      _args: string[],
+      _options: unknown,
+      callback: (error: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      callbacks.push(callback);
+    });
+
+    const first = invoke('claude-code', { checkLatest: true });
+    const second = invoke('claude-code', { checkLatest: true });
+    await vi.waitFor(() => expect(callbacks).toHaveLength(1));
+    expect(h.execFile).toHaveBeenCalledTimes(1);
+
+    callbacks[0](null, '2.1.337 (Claude Code)', '');
+    await expect(first).resolves.toMatchObject({ version: '2.1.337 (Claude Code)' });
+    await expect(second).resolves.toMatchObject({ version: '2.1.337 (Claude Code)' });
+  });
+
   it('rejects malformed options', async () => {
     await expect(invoke('codex', { checkLatest: 'yes' })).rejects.toThrow();
     await expect(invoke('codex', 'checkLatest')).rejects.toThrow();

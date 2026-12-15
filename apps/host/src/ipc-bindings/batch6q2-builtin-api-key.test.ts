@@ -415,6 +415,7 @@ for (const mode of ['client', 'embedded']) {
         admit: {
           'trusted-app-renderer': event => assert.equal(event, fromWindow),
           'trusted-main-shell-renderer': () => assert.fail('unexpected main shell IPC'),
+          'trusted-main-window-main-frame': () => assert.fail('unexpected main window IPC'),
         },
       });
       claimProxiedChannels(ipcMain, () => {}, routed);

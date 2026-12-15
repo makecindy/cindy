@@ -2,14 +2,24 @@ import { getColdStartValue, metadataDiskDeadline, putColdStartValue } from '../s
 import { displayProviderPayload } from '../session/coldStartProjection';
 import { actualSourceIdForModel, nativeDefaultSourceId, type ProviderView } from '@cindy/model-providers/registry';
 import { isPreconditionFailedRemoteError } from '@cindy/maker-shared/device-link-contract';
-import { MetadataSnapshotExpiry, isProviderAccessDeniedError, type ProviderMetadataContinuity, type ProviderPickerModel } from '@cindy/device-link';
+import { MetadataSnapshotExpiry, isProviderAccessDeniedError, isScopedPeer, MOBILE_BOUND_BYOK_PICKER_CAPABILITY, providerPickerListArgs, type MobileBoundByokCatalog, type ProviderMetadataContinuity, type ProviderPickerModel } from '@cindy/device-link';
+
+export const REMOTE_PROVIDER_AUTO_REFRESH_MIN_INTERVAL_MS = 5 * 60_000;
+export const REMOTE_PROVIDER_AUTO_REFRESH_ERROR_BACKOFF_MS = 30_000;
 
 export interface DeviceProvidersPayload {
   providers: ProviderView[];
+  mobileBoundByok?: MobileBoundByokCatalog;
   deferredProviderIds?: string[];
   providerContinuity?: ProviderMetadataContinuity;
   providerOrder?: string[];
   modelVisibilityOverrides?: Record<string, boolean>;
+}
+
+export function mobileProviderPickerListArgs(deviceId: string, retainedModel?: ProviderPickerModel) {
+  const [options] = providerPickerListArgs(retainedModel);
+  if (deviceId && !isScopedPeer(deviceId)) options!.capabilities.push(MOBILE_BOUND_BYOK_PICKER_CAPABILITY);
+  return [options];
 }
 
 export type DeviceProvidersFetcher = () => Promise<DeviceProvidersPayload>;
@@ -216,16 +226,31 @@ export function getCachedDeviceProviders(
   return saved ? displayProviderPayload(saved) : undefined;
 }
 
-export async function fetchDeviceProviders(
+function fetchDeviceProvidersInternal(
   deviceId: string,
   fetcher: DeviceProvidersFetcher,
+  retriedSuperseded: boolean,
 ): Promise<DeviceProvidersPayload> {
   const cached = getCachedDeviceProviders(deviceId);
-  if (cached) return cached;
+  if (cached) return Promise.resolve(cached);
   const fp = freshInflight.get(deviceId);
-  if (fp) return joinProviderRead(deviceId, fp, () => fetchDeviceProviders(deviceId, fetcher));
+  if (fp) {
+    return joinProviderRead(
+      deviceId,
+      fp,
+      (fromSuperseded) => fetchDeviceProvidersInternal(deviceId, fetcher, retriedSuperseded || fromSuperseded),
+      retriedSuperseded,
+    );
+  }
   const ip = inflight.get(deviceId);
-  if (ip) return joinProviderRead(deviceId, ip, () => fetchDeviceProviders(deviceId, fetcher));
+  if (ip) {
+    return joinProviderRead(
+      deviceId,
+      ip,
+      (fromSuperseded) => fetchDeviceProvidersInternal(deviceId, fetcher, retriedSuperseded || fromSuperseded),
+      retriedSuperseded,
+    );
+  }
 
   const startGen = deviceGen.get(deviceId) ?? 0;
   const isCurrent = (): boolean => (deviceGen.get(deviceId) ?? 0) === startGen;
@@ -235,6 +260,8 @@ export async function fetchDeviceProviders(
     .then((res) => {
       const payload: DeviceProvidersPayload = {
         providers: res?.providers ?? [],
+        ...(!isScopedPeer(deviceId) && res?.mobileBoundByok?.version === 1
+          && Array.isArray(res.mobileBoundByok.routes) ? { mobileBoundByok: res.mobileBoundByok } : {}),
         ...(res?.deferredProviderIds ? { deferredProviderIds: res.deferredProviderIds } : {}),
         ...(res?.providerOrder ? { providerOrder: res.providerOrder } : {}),
         ...(res?.providerContinuity !== undefined ? { providerContinuity: res.providerContinuity } : {}),
@@ -257,8 +284,8 @@ export async function fetchDeviceProviders(
       return payload;
     })
     .catch((e) => {
+      if (inflight.get(deviceId) === p) inflight.delete(deviceId);
       if (isCurrent()) {
-        inflight.delete(deviceId);
         if (!isDeviceProvidersSupersededError(e)) notifyDeviceProvidersError(deviceId, e);
       }
       throw e;
@@ -271,16 +298,32 @@ export async function fetchDeviceProviders(
   return p;
 }
 
+export async function fetchDeviceProviders(
+  deviceId: string,
+  fetcher: DeviceProvidersFetcher,
+): Promise<DeviceProvidersPayload> {
+  return fetchDeviceProvidersInternal(deviceId, fetcher, false);
+}
+
 function joinProviderRead(
   deviceId: string,
   pending: Promise<DeviceProvidersPayload>,
-  next: () => Promise<DeviceProvidersPayload>,
+  next: (fromSuperseded: boolean) => Promise<DeviceProvidersPayload>,
+  retriedSuperseded = false,
 ): Promise<DeviceProvidersPayload> {
   const generation = getDeviceProvidersGen(deviceId);
-  if (readGeneration.get(pending) === generation) return pending;
+  if (readGeneration.get(pending) === generation) {
+    if (retriedSuperseded) return pending;
+    return pending.catch((error: unknown) => {
+      if (isDeviceProvidersSupersededError(error) && getDeviceProvidersGen(deviceId) === generation) {
+        return next(true);
+      }
+      throw error;
+    });
+  }
   return pending.catch(() => undefined).then(() => {
     if (getDeviceProvidersGen(deviceId) !== generation) throw createSupersededProviderReadError('Provider read superseded');
-    return next();
+    return next(false);
   });
 }
 
@@ -298,11 +341,11 @@ export async function fetchDeviceProvidersFresh(
   fetcher: DeviceProvidersFetcher,
 ): Promise<DeviceProvidersPayload> {
   const fp = freshInflight.get(deviceId);
-  if (fp) return joinProviderRead(deviceId, fp, () => fetchDeviceProviders(deviceId, fetcher));
+  if (fp) return joinProviderRead(deviceId, fp, (fromSuperseded) => fetchDeviceProvidersInternal(deviceId, fetcher, fromSuperseded));
 
   const ip = inflight.get(deviceId);
   if (ip && readGeneration.get(ip) !== getDeviceProvidersGen(deviceId)) {
-    return joinProviderRead(deviceId, ip, () => fetchDeviceProviders(deviceId, fetcher));
+    return joinProviderRead(deviceId, ip, (fromSuperseded) => fetchDeviceProvidersInternal(deviceId, fetcher, fromSuperseded));
   }
   if (ip) {
     inflight.delete(deviceId);
@@ -318,6 +361,8 @@ export async function fetchDeviceProvidersFresh(
     .then((res) => {
       const payload: DeviceProvidersPayload = {
         providers: res?.providers ?? [],
+        ...(!isScopedPeer(deviceId) && res?.mobileBoundByok?.version === 1
+          && Array.isArray(res.mobileBoundByok.routes) ? { mobileBoundByok: res.mobileBoundByok } : {}),
         ...(res?.deferredProviderIds ? { deferredProviderIds: res.deferredProviderIds } : {}),
         ...(res?.providerOrder ? { providerOrder: res.providerOrder } : {}),
         ...(res?.providerContinuity !== undefined ? { providerContinuity: res.providerContinuity } : {}),
@@ -325,6 +370,7 @@ export async function fetchDeviceProvidersFresh(
           ? { modelVisibilityOverrides: res.modelVisibilityOverrides }
           : {}),
       };
+      if (freshInflight.get(deviceId) === p) freshInflight.delete(deviceId);
       if (isCurrent()) {
         if (!expiry.remember(deviceId, payload, requestedAt, () => expireDeviceProviders(deviceId))) {
           cache.delete(deviceId);
@@ -339,6 +385,7 @@ export async function fetchDeviceProvidersFresh(
       return payload;
     })
     .catch((error: unknown) => {
+      if (freshInflight.get(deviceId) === p) freshInflight.delete(deviceId);
       if (isCurrent() && !isDeviceProvidersSupersededError(error)) notifyDeviceProvidersError(deviceId, error);
       throw error;
     });
@@ -412,6 +459,54 @@ function notifyDeviceProvidersGen(
   for (const listener of genListeners.get(deviceId) ?? []) listener(reason);
 }
 
+const autoRefreshInflight = new Map<string, Promise<void>>();
+const autoRefreshNextAllowedAt = new Map<string, number>();
+const autoRefreshUnsupportedEpoch = new Map<string, number>();
+let autoRefreshGeneration = 0;
+
+export function isRemoteProviderAutoRefreshEligibleDevice(deviceId: string | undefined): deviceId is string {
+  return Boolean(deviceId && !isScopedPeer(deviceId) && !deviceId.startsWith('share:'));
+}
+
+export async function requestRemoteProviderModelsAutoRefresh(
+  deviceId: string,
+  connectionEpoch: number,
+  trigger: () => Promise<void>,
+  now: () => number = Date.now,
+): Promise<boolean> {
+  if (!isRemoteProviderAutoRefreshEligibleDevice(deviceId)) return false;
+  if (autoRefreshUnsupportedEpoch.get(deviceId) === connectionEpoch) return false;
+  if (autoRefreshInflight.has(deviceId)) return false;
+  const startedAt = now();
+  if ((autoRefreshNextAllowedAt.get(deviceId) ?? 0) > startedAt) return false;
+  const generation = autoRefreshGeneration;
+  let completed = false;
+  const flight = Promise.resolve()
+    .then(() => trigger())
+    .then(
+      () => {
+        completed = true;
+        if (generation === autoRefreshGeneration) {
+          autoRefreshNextAllowedAt.set(deviceId, now() + REMOTE_PROVIDER_AUTO_REFRESH_MIN_INTERVAL_MS);
+        }
+      },
+      (error: unknown) => {
+        if (generation !== autoRefreshGeneration) return;
+        if (isDeviceProvidersUnsupportedError(error)) {
+          autoRefreshUnsupportedEpoch.set(deviceId, connectionEpoch);
+          return;
+        }
+        autoRefreshNextAllowedAt.set(deviceId, now() + REMOTE_PROVIDER_AUTO_REFRESH_ERROR_BACKOFF_MS);
+      },
+    )
+    .finally(() => {
+      if (autoRefreshInflight.get(deviceId) === flight) autoRefreshInflight.delete(deviceId);
+    });
+  autoRefreshInflight.set(deviceId, flight);
+  await flight;
+  return completed;
+}
+
 export function clearAllDeviceProviders(): void {
   const ids = new Set<string>([
     ...cache.keys(),
@@ -426,6 +521,10 @@ export function clearAllDeviceProviders(): void {
   inflight.clear();
   freshInflight.clear();
   deviceFetchEpoch.clear();
+  autoRefreshGeneration += 1;
+  autoRefreshInflight.clear();
+  autoRefreshNextAllowedAt.clear();
+  autoRefreshUnsupportedEpoch.clear();
   for (const id of ids) {
     deviceGen.set(id, (deviceGen.get(id) ?? 0) + 1);
     notifyDeviceProvidersGen(id, 'clear');

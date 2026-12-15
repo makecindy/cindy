@@ -5,6 +5,13 @@ import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/us
 
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS,
+  acpTransientRebuildMaxAttemptsForReason,
+  autoResumeReasonForSignals,
   INTERRUPTED_TURN_EPISODE_WINDOW_MS,
   INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
   INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
@@ -12,6 +19,9 @@ import {
   interruptedTurnResumeDelayMs,
   isAcceptedTurnContinuationOnlyReason,
   isAcpTransientEntityNotFoundError,
+  isAcpTransientExecutorStepError,
+  isAcpTransientInvalidArgumentError,
+  isAcpTransientModelCatalogError,
   isContinuationOnlyAutoResumeReason,
   isAutoResumeUserMessage,
   isInterruptedTurnError,
@@ -177,6 +187,36 @@ describe('isInterruptedTurnError', () => {
         message: 'The upstream declined this request.',
       }),
     ).toBe(true);
+  });
+
+  it('accepts verified upstream-server-error from Codex SSE failure while keeping deterministic rejections blocked', () => {
+    const data = classifyCodexError(
+      {
+        message: 'stream disconnected before completion: The response stream failed before completion.',
+        codexErrorInfo: 'other',
+      },
+      undefined,
+      true,
+    ).data;
+    expect(data).toMatchObject({
+      reason: 'upstream-server-error',
+      message: 'The upstream model service returned a server error.',
+    });
+    expect(isInterruptedTurnError(data)).toBe(true);
+    expect(classifyTurnUsageLimit(data)).toBe(false);
+    expect(classifyTurnOverload(data)).toBe(false);
+    for (const blocked of [
+      { reason: 'upstream-server-error', codexErrorInfo: 'cyberPolicy' },
+      { reason: 'upstream-server-error', sdkError: 'content_filter' },
+      { reason: 'upstream-server-error', usageLimit: true },
+      { reason: 'upstream-server-error', errorStatus: 400 },
+      { reason: 'upstream-server-error', sdkError: 'invalid_request' },
+      { reason: 'upstream-server-error', codexErrorInfo: 'contextWindowExceeded' },
+      { reason: 'upstream-server-error', toolLoop: { kind: 'rotation', count: 5 } },
+      { reason: 'upstream-server-error', outputLimit: { kind: 'max_tokens' } },
+    ]) {
+      expect(isInterruptedTurnError(blocked as never)).toBe(false);
+    }
   });
 
   it('accepts the classified Codex reconnect-stalled reason', () => {
@@ -1333,6 +1373,363 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     expect(isInterruptedTurnError(signals)).toBe(expectedAutoResume);
   });
 
+  it.each<
+    [string, Parameters<typeof isInterruptedTurnError>[0], boolean, boolean]
+  >([
+    [
+      '本地 Antigravity ACP 已有可恢复上下文触发瞬态 400 放行自动续跑',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      },
+      true,
+      true,
+    ],
+    [
+      '远端/多账号作用域 Antigravity ACP 带 errorStatus=400 放行自动续跑',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'remote:mac-1:acp-plugin:_root__cindy-antigravity-acp:agy~acct2',
+        hasRecoverableSessionContext: true,
+        errorStatus: 400,
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      },
+      true,
+      true,
+    ],
+    [
+      '全新 Antigravity 会话首拍（hasRecoverableSessionContext=false）单来源不自动重试但保留 Bot 候选识别',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: false,
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      },
+      true,
+      false,
+    ],
+    [
+      '非 Antigravity ACP 引擎不放行 400',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__other-plugin:dsh',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      },
+      false,
+      false,
+    ],
+    [
+      '非 ACP / 自定义网关引擎不放行 400',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'custom-gateway',
+        hasRecoverableSessionContext: true,
+        errorStatus: 400,
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      },
+      false,
+      false,
+    ],
+    [
+      'Antigravity 带具体参数校验细节的确定性 400 不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        errorStatus: 400,
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument: unsupported model parameter',
+      },
+      false,
+      false,
+    ],
+    [
+      'Antigravity 字段级校验 400 不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        errorStatus: 400,
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Invalid value at contents[0]',
+      },
+      false,
+      false,
+    ],
+    [
+      '文案含 invalid_request 时不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        errorStatus: 400,
+        message: 'invalid_request: INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      },
+      false,
+      false,
+    ],
+    [
+      'Antigravity 显式 invalid_request 标签仍拦截不重试',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        sdkError: 'invalid_request',
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      },
+      true,
+      false,
+    ],
+    [
+      'Antigravity 结构化 errorStatus 为 403/422 等非 400 状态码仍拦截',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        errorStatus: 422,
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      },
+      false,
+      false,
+    ],
+    [
+      '已分类的 acp-auth-required 即使含同文案也不放行',
+      {
+        reason: 'acp-auth-required',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      },
+      false,
+      false,
+    ],
+  ])('Antigravity ACP 瞬态 400 边界：%s', (_label, signals, expectedClassifier, expectedAutoResume) => {
+    expect(isAcpTransientInvalidArgumentError(signals)).toBe(expectedClassifier);
+    expect(isInterruptedTurnError(signals)).toBe(expectedAutoResume);
+  });
+
+  it.each<
+    [string, Parameters<typeof isInterruptedTurnError>[0], boolean, boolean]
+  >([
+    [
+      '已有上下文的本地 Antigravity 会话遇到 agy 模型目录失效放行重建续跑',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+      },
+      true,
+      true,
+    ],
+    [
+      '远端/多账号作用域的执行器构造失败同样放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'remote:mac-1:acp-plugin:_root__cindy-antigravity-acp:agy~acct2',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
+      },
+      true,
+      true,
+    ],
+    [
+      '全新会话首拍遇到 agy 模型目录失效也放行重建',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: false,
+        message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
+      },
+      true,
+      true,
+    ],
+    [
+      '显式 model_not_found SDK 错误标签不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        sdkError: 'model_not_found',
+        hasRecoverableSessionContext: false,
+        message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
+      },
+      true,
+      false,
+    ],
+    [
+      '非 Antigravity ACP 引擎不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__other-plugin:dsh',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+      },
+      false,
+      false,
+    ],
+    [
+      '不带 agy 内部占位键的普通模型不存在不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): unknown model key gemini-4-nonexistent: model not found',
+      },
+      false,
+      false,
+    ],
+    [
+      '带结构化 HTTP 状态码的模型错误不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+      },
+      false,
+      false,
+    ],
+    [
+      '已分类的 acp-auth-required 即使含同文案也不放行',
+      {
+        reason: 'acp-auth-required',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+      },
+      false,
+      false,
+    ],
+  ])('Antigravity ACP 模型目录失效边界：%s', (_label, signals, expectedClassifier, expectedAutoResume) => {
+    expect(isAcpTransientModelCatalogError(signals)).toBe(expectedClassifier);
+    expect(isInterruptedTurnError(signals)).toBe(expectedAutoResume);
+  });
+
+  it('routes a stale agy model catalog through bounded continuation-only runtime rebuilds', () => {
+    const reason = autoResumeReasonForSignals({
+      reason: 'acp-request-failed',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+    });
+    expect(reason).toBe(ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
+    expect(isContinuationOnlyAutoResumeReason(reason)).toBe(true);
+    expect(acpTransientRebuildMaxAttemptsForReason(reason)).toBe(ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS);
+    expect(ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS).toBe(2);
+    expect(acpTransientRebuildMaxAttemptsForReason('acp-request-failed')).toBeUndefined();
+  });
+
+  it.each<
+    [string, Parameters<typeof isInterruptedTurnError>[0], boolean, boolean]
+  >([
+    [
+      '已有上下文的本地 Antigravity 会话遇到工具步骤缺失放行重建续跑',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      true,
+      true,
+    ],
+    [
+      '远端/多账号作用域的执行器工具步骤缺失同样放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'remote:mac-1:acp-plugin:_root__cindy-antigravity-acp:agy~acct2',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 12, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      true,
+      true,
+    ],
+    [
+      '全新会话无上下文时单来源不自动续跑',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: false,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      true,
+      false,
+    ],
+    [
+      '显式确定性 SDK 错误标签不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        sdkError: 'invalid_request',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      true,
+      false,
+    ],
+    [
+      '非 Antigravity ACP 引擎不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__other-plugin:dsh',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      false,
+      false,
+    ],
+    [
+      '非 CORTEX_STEP_TYPE_UNSPECIFIED 的执行器错误不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_RUN_COMMAND',
+      },
+      false,
+      false,
+    ],
+    [
+      '带结构化 HTTP 状态码不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        errorStatus: 400,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      false,
+      false,
+    ],
+    [
+      '非 acp-request-failed 原因即使含同文案也不放行',
+      {
+        reason: 'acp-auth-required',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      false,
+      false,
+    ],
+  ])('Antigravity ACP 执行器工具步骤缺失边界：%s', (_label, signals, expectedClassifier, expectedAutoResume) => {
+    expect(isAcpTransientExecutorStepError(signals)).toBe(expectedClassifier);
+    expect(isInterruptedTurnError(signals)).toBe(expectedAutoResume);
+  });
+
+  it('routes agy executor missing-tool-step failures through bounded continuation-only runtime rebuilds', () => {
+    const reason = autoResumeReasonForSignals({
+      reason: 'acp-request-failed',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+    });
+    expect(reason).toBe(ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON);
+    expect(isContinuationOnlyAutoResumeReason(reason)).toBe(true);
+    expect(acpTransientRebuildMaxAttemptsForReason(reason)).toBe(ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS);
+    expect(ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS).toBe(2);
+  });
+
   it('preserves waiting auto-resume across exact-instance runtime self-close only', () => {
     const valid = {
       closeReason: 'unexpected',
@@ -1370,5 +1767,6 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     g.guard.noteSessionReset(SID);
     expect(g.guard.hasObservedProgress(SID)).toBe(false);
     expect(ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS).toBe(2);
+    expect(ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS).toBe(2);
   });
 });

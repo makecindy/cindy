@@ -56,19 +56,27 @@ export async function persistProviderGroupRouteRow(sessionId: string, route: { a
     .where(eq(sessions.id, sessionId));
 }
 
+export interface AgentSwitchWriteAdmission {
+  assertCurrent?: () => void;
+  assertDeliveryCurrent?: () => void;
+}
+
 export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   sessionId: string,
   patch: AgentSwitchRowPatch,
   { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }: AgentSwitchRowPorts<OwnerScope>,
   modelChoiceCommit?: SessionModelChoiceCommit,
+  admission?: AgentSwitchWriteAdmission,
 ): Promise<void> {
   const ownerScope = captureOwnerScope();
-  const db = getDbClient().drizzle;
+  const client = getDbClient();
+  const db = client.drizzle;
   const nextSdkSessionId = patch.sdkSessionId ?? null;
   const setObj: Partial<typeof sessions.$inferInsert> = {
     agentKind: patch.agentKind,
     model: patch.model,
     sdkSessionId: nextSdkSessionId,
+    ...(nextSdkSessionId === null ? { contextTokens: 0 } : {}),
     updatedAt: Date.now(),
   };
   if (patch.providerId !== undefined) setObj.providerId = patch.providerId;
@@ -86,15 +94,29 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
     setObj.contextWindow = Math.floor(patch.contextWindow);
   }
   if (modelChoiceCommit) Object.assign(setObj, landedModelChoiceFields(modelChoiceCommit));
-  const [committed] = await db.update(sessions).set({ ...setObj, ...agentDeviceRouteFields(patch.agentDeviceId) })
-    .where(modelChoiceCommit ? sessionChoiceCommitPredicate(sessionId, modelChoiceCommit) : eq(sessions.id, sessionId))
-    .returning({
-      id: sessions.id, agentKind: sessions.agentKind, model: sessions.model,
-      agentDeviceId: sessions.agentDeviceId,
-      providerId: sessions.providerId, effort: sessions.effort, fastMode: sessions.fastMode,
-      scheduledModelBaseline: sessions.scheduledModelBaseline,
-    });
-  if (modelChoiceCommit) assertModelChoiceCurrent(!!committed);
+  const returningShape = {
+    id: sessions.id, agentKind: sessions.agentKind, model: sessions.model,
+    agentDeviceId: sessions.agentDeviceId,
+    providerId: sessions.providerId, effort: sessions.effort, fastMode: sessions.fastMode,
+    scheduledModelBaseline: sessions.scheduledModelBaseline,
+  };
+  const update = db.update(sessions).set({ ...setObj, ...agentDeviceRouteFields(patch.agentDeviceId) })
+    .where(modelChoiceCommit ? sessionChoiceCommitPredicate(sessionId, modelChoiceCommit) : eq(sessions.id, sessionId));
+  const assertDelivery = () => (admission?.assertDeliveryCurrent ?? admission?.assertCurrent)?.();
+  const readCommitted = () => db.select(returningShape).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  let committed: Awaited<ReturnType<typeof readCommitted>>[number] | undefined;
+  if (admission?.assertCurrent) {
+    const { sql: updateSql, params } = update.toSQL();
+    const result = await client.exec(updateSql, params, admission.assertCurrent);
+    if (modelChoiceCommit) assertModelChoiceCurrent(result.changes === 1);
+    if (result.changes === 0) return;
+    assertDelivery();
+    [committed] = await readCommitted();
+  } else {
+    [committed] = await update.returning(returningShape);
+    if (modelChoiceCommit) assertModelChoiceCurrent(!!committed);
+  }
+  assertDelivery();
   if (!committed || !isOwnerScopeCurrent(ownerScope)) return;
   broadcastSessionPatched(
     sessionId,
@@ -102,6 +124,7 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
       agentKind: patch.agentKind,
       model: patch.model,
       sdkSessionId: nextSdkSessionId,
+      ...(nextSdkSessionId === null ? { contextTokens: 0 } : {}),
       ...(patch.providerId !== undefined ? { providerId: patch.providerId } : {}),
       ...(patch.agentDeviceId !== undefined ? { agentDeviceId: patch.agentDeviceId } : {}),
       ...(persistableEffort !== undefined ? { effort: persistableEffort } : {}),
@@ -124,6 +147,7 @@ export async function applyAgentSwitchResumeFallbackAtomicallyWithPorts<OwnerSco
   boundaryClientId: string,
   content: unknown,
   { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched, rebroadcastAgentSwitchBoundary, log }: AgentSwitchFallbackPorts<OwnerScope>,
+  admission?: AgentSwitchWriteAdmission,
 ): Promise<void> {
   const ownerScope = captureOwnerScope();
   let boundaryContent: string;
@@ -132,14 +156,20 @@ export async function applyAgentSwitchResumeFallbackAtomicallyWithPorts<OwnerSco
   } catch {
     throwIpcError('INVALID_PARAMS', 'agent switch boundary content must be JSON serializable');
   }
-  await getDbClient().tx('session.agentSwitchFallback', {
+  const txArgs = {
     sessionId,
     boundaryClientId,
     boundaryContent,
     updatedAt: Date.now(),
-  });
+  };
+  if (admission?.assertCurrent) {
+    await getDbClient().tx('session.agentSwitchFallback', txArgs, undefined, admission.assertCurrent);
+  } else {
+    await getDbClient().tx('session.agentSwitchFallback', txArgs);
+  }
+  (admission?.assertDeliveryCurrent ?? admission?.assertCurrent)?.();
   if (!isOwnerScopeCurrent(ownerScope)) return;
-  broadcastSessionPatched(sessionId, { sdkSessionId: null }, ownerScope);
+  broadcastSessionPatched(sessionId, { sdkSessionId: null, contextTokens: 0 }, ownerScope);
   await rebroadcastAgentSwitchBoundary(sessionId, boundaryClientId, ownerScope).catch((err) => {
     log.warn('agent-switch fallback boundary broadcast failed', {
       sessionId,
@@ -153,13 +183,50 @@ export interface ParkedEngineSession {
   sdkSessionId: string;
   watermarkCreatedAt: number;
   watermarkRowid: number;
+  parkedContextTokens?: number | null;
+  parkedProviderId?: string | null;
+  parkedNativeResumeSupported?: boolean;
+}
+
+function readUnconsumedParkedReplayWatermark(
+  content: string,
+  sdkSessionId: string,
+  targetDbKind: DbEngineKind,
+  targetProviderId?: string | null,
+) {
+  try {
+    const boundary = JSON.parse(content) as {
+      resumed?: unknown;
+      consumed?: unknown;
+      toAgentKind?: unknown;
+      toProviderId?: unknown;
+      parkedReplayWatermark?: { sdkSessionId?: unknown; createdAt?: unknown; rowid?: unknown; contextTokens?: unknown };
+    } | null;
+    const cursor = boundary?.parkedReplayWatermark;
+    if (boundary?.resumed !== true || boundary.consumed !== false || cursor?.sdkSessionId !== sdkSessionId) return null;
+    if (boundary.toAgentKind !== targetDbKind || (targetDbKind === 'acp' && boundary.toProviderId !== targetProviderId)) return null;
+    if (typeof cursor.createdAt !== 'number' || !Number.isSafeInteger(cursor.createdAt) ||
+      typeof cursor.rowid !== 'number' || !Number.isSafeInteger(cursor.rowid) || cursor.rowid <= 0) return null;
+    return {
+      createdAt: cursor.createdAt,
+      rowid: cursor.rowid,
+      contextTokens: typeof cursor.contextTokens === 'number' && Number.isFinite(cursor.contextTokens) && cursor.contextTokens >= 0
+        ? cursor.contextTokens : undefined,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function findParkedEngineSession(
   sessionId: string,
-  targetDbKind: 'cc' | 'codex' | 'pi',
+  targetDbKind: DbEngineKind,
   fromAgentDeviceId?: string | null,
+  targetProviderId?: string | null,
 ): Promise<ParkedEngineSession | null> {
+  if (targetDbKind === 'acp' && (typeof targetProviderId !== 'string' || targetProviderId.length === 0)) {
+    return null;
+  }
   const db = getDbClient().drizzle;
   const [sessRow] = await db
     .select({ clearedAt: sessions.clearedAt })
@@ -192,19 +259,25 @@ export async function findParkedEngineSession(
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(50);
   let deviceMovedAfterBoundary = false;
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     let parsed: {
       fromAgentKind?: unknown;
       fromSdkSessionId?: unknown;
       fromAgentDeviceId?: unknown;
       toAgentDeviceId?: unknown;
+      fromContextTokens?: unknown;
+      fromProviderId?: unknown;
+      fromNativeResumeSupported?: unknown;
     };
     try {
       parsed = JSON.parse(row.content) as typeof parsed;
     } catch {
       continue;
     }
-    if (parsed.fromAgentKind !== targetDbKind) {
+    const matchesTarget = targetDbKind === 'acp'
+      ? parsed.fromAgentKind === 'acp' && parsed.fromProviderId === targetProviderId
+      : parsed.fromAgentKind === targetDbKind;
+    if (!matchesTarget) {
       if (parsed.toAgentDeviceId !== undefined) deviceMovedAfterBoundary = true;
       continue;
     }
@@ -220,20 +293,51 @@ export async function findParkedEngineSession(
       }
       if (boundaryDeviceId !== undefined && boundaryDeviceId !== fromAgentDeviceId) return null;
     }
-    if (
-      contextRebuild &&
-      (contextRebuild.createdAt > row.createdAt ||
-        (contextRebuild.createdAt === row.createdAt && contextRebuild.rowid > row.rowid))
-    ) {
+    if (parsed.fromNativeResumeSupported === false) {
       return null;
     }
     if (typeof parsed.fromSdkSessionId !== 'string' || parsed.fromSdkSessionId.length === 0) {
       return null;
     }
+    const arrival = rows[index + 1];
+    const pendingReplay = arrival && readUnconsumedParkedReplayWatermark(
+      arrival.content, parsed.fromSdkSessionId, targetDbKind, targetProviderId,
+    );
+    const watermark = pendingReplay ?? row;
+    if (arrival && pendingReplay && (
+      (clearedAt !== null && pendingReplay.createdAt <= clearedAt) ||
+      pendingReplay.createdAt > arrival.createdAt ||
+      (pendingReplay.createdAt === arrival.createdAt && pendingReplay.rowid >= arrival.rowid)
+    )) return null;
+    if (
+      contextRebuild &&
+      (contextRebuild.createdAt > watermark.createdAt ||
+        (contextRebuild.createdAt === watermark.createdAt && contextRebuild.rowid > watermark.rowid))
+    ) return null;
+    const departureContextTokens =
+      typeof parsed.fromContextTokens === 'number' &&
+      Number.isFinite(parsed.fromContextTokens) &&
+      parsed.fromContextTokens >= 0
+        ? parsed.fromContextTokens
+        : undefined;
+    const parkedContextTokens = pendingReplay?.contextTokens ?? departureContextTokens;
+    const parkedProviderId =
+      parsed.fromProviderId === null
+        ? null
+        : typeof parsed.fromProviderId === 'string'
+          ? parsed.fromProviderId
+          : undefined;
+    const parkedNativeResumeSupported =
+      typeof parsed.fromNativeResumeSupported === 'boolean'
+        ? parsed.fromNativeResumeSupported
+        : undefined;
     return {
       sdkSessionId: parsed.fromSdkSessionId,
-      watermarkCreatedAt: row.createdAt,
-      watermarkRowid: row.rowid,
+      watermarkCreatedAt: watermark.createdAt,
+      watermarkRowid: watermark.rowid,
+      ...(parkedContextTokens !== undefined ? { parkedContextTokens } : {}),
+      ...(parkedProviderId !== undefined ? { parkedProviderId } : {}),
+      ...(parkedNativeResumeSupported !== undefined ? { parkedNativeResumeSupported } : {}),
     };
   }
   return null;

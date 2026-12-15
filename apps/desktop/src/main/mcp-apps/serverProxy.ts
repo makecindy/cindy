@@ -51,19 +51,15 @@ class AppProxyServer extends McpServer {
       capabilities: ServerCapabilities;
     }>,
   ) {
-    super(
-      { name, version: '1.0.0' },
-      {
-        capabilities: {
-          tools: { listChanged: true },
-          resources: { listChanged: true, subscribe: true },
-          prompts: { listChanged: true },
-          completions: {},
-          logging: {},
-          tasks: { requests: { tools: { call: {} } } },
-        },
-      },
-    );
+    super({ name, version: '1.0.0' });
+    this.server.registerCapabilities({
+      tools: { listChanged: true },
+      resources: { listChanged: true, subscribe: true },
+      prompts: { listChanged: true },
+      completions: {},
+      logging: {},
+      tasks: { requests: { tools: { call: {} } } },
+    });
   }
 
   override connect(transport: Transport): Promise<void> {
@@ -267,7 +263,7 @@ function createAppServerProxy(
         } as McpAppRecord;
         await host.updateResult(sessionId, clientId, record, owner);
       } catch {
-        log.warn('MCP App card could not be stored');
+        log.warn('Interactive view card could not be stored');
         record = undefined;
       }
     }
@@ -293,13 +289,13 @@ function createAppServerProxy(
                   ...record,
                   result: {
                     isError: true,
-                    content: [{ type: 'text', text: 'MCP App tool execution failed' }],
+                    content: [{ type: 'text', text: 'Interactive view tool execution failed' }],
                   },
                 },
             owner,
           );
         } catch {
-          log.warn('MCP App failure card could not be stored');
+          log.warn('Interactive view failure card could not be stored');
         }
       }
       throw error;
@@ -308,7 +304,7 @@ function createAppServerProxy(
       try {
         await host.updateResult(sessionId, clientId, { ...record, result }, owner);
       } catch {
-        log.warn('MCP App result card could not be stored');
+        log.warn('Interactive view result card could not be stored');
       }
     }
     assertCurrent();

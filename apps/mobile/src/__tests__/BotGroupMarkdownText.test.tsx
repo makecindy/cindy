@@ -24,8 +24,13 @@ vi.mock('react-native', async () => {
     View: host('div'),
     ScrollView: host('section'),
     Text: host('span'),
-    Pressable: ({ children, onPress, disabled, testID }: any) => React.createElement('button', { onClick: onPress, disabled, 'data-testid': testID }, children),
+    Pressable: ({ children, onPress, onLongPress, disabled, testID, style, accessibilityRole }: any) => React.createElement('button', {
+      onClick: onPress, onContextMenu: onLongPress, disabled, 'data-testid': testID,
+      'data-role': accessibilityRole, 'data-style': JSON.stringify(flat(typeof style === 'function' ? style({ pressed: false }) : style)),
+    }, children),
     Switch: () => null,
+    Modal: ({ children }: any) => React.createElement('div', {}, children),
+    Alert: { alert: () => undefined },
     AppState: { addEventListener: () => ({ remove() {} }) },
     ActivityIndicator: () => null,
     Linking: { openURL: actions.open },
@@ -49,9 +54,10 @@ vi.mock('@/session/SelectionMenuText', async () => ({ SelectionMenuText: (await 
 vi.mock('@/session/ShareMessageCheckbox', () => ({ useCancelShareSelectionRowTap: () => null }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => undefined } }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['Copy', 'CircleAlert', 'Mail', 'CalendarDays', 'Folder', 'ChartColumn', 'Check', 'Info', 'Clock', 'MapPin', 'Coffee', 'Image', 'Users', 'Star'].map(name => [name, () => null])));
+vi.mock('lucide-react-native', () => Object.fromEntries(['Copy', 'CircleAlert', 'Mail', 'CalendarDays', 'Folder', 'ChartColumn', 'Check', 'Info', 'Clock', 'MapPin', 'Coffee', 'Image', 'Users', 'Star', 'Download', 'Grid2x2', 'Moon', 'Scan', 'Sun'].map(name => [name, () => null])));
 vi.mock('react-native-svg', () => Object.fromEntries(['default', 'Path', 'Rect', 'Ellipse', 'Polygon', 'Polyline', 'Line', 'Circle', 'Text'].map(name => [name, () => null])));
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
+vi.mock('@/session/PreviewChrome', () => ({ PreviewHeader: () => null, PreviewFooter: ({ children }: any) => createElement('footer', {}, children), PreviewIconButton: () => null }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'group-rich-test' } }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/session/MessageRenderer', async () => {
@@ -124,6 +130,18 @@ it('opens HTTP(S) links in rich group bodies while local and task links stay ine
   expect(actions.open).toHaveBeenCalledTimes(2);
 });
 
+it('opens a group external link once while the first open is still pending', async () => {
+  let settle!: () => void;
+  actions.open.mockImplementationOnce(() => new Promise<undefined>((resolve) => { settle = () => resolve(undefined); }));
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { richContent: true, content: '[网页](https://example.com/a)' })));
+  const span = [...node.querySelectorAll('span')].filter(el => el.textContent === '网页').at(-1)!;
+  await act(async () => { span.click(); span.click(); });
+  expect(actions.open).toHaveBeenCalledTimes(1);
+  await act(async () => { settle(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+  await act(async () => span.click());
+  expect(actions.open.mock.calls.map(call => call[0])).toEqual(['https://example.com/a', 'https://example.com/a']);
+});
+
 it('shows bare GitHub links as chip-filled short references in rich group bodies', async () => {
   await act(async () => root.render(createElement(BotGroupMarkdownText, {
     richContent: true,
@@ -152,6 +170,34 @@ it('reuses code coloring and block copy, diagram opening and formula rendering i
   expect(openDiagram).toHaveBeenCalledWith(diagram);
   expect(node.querySelector('[data-testid="botGroup.mathFormula"]')).not.toBeNull();
   expect(node.textContent).toContain('x²');
+});
+
+const GROUP_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="8" height="8" fill="#1976d2"/></svg>';
+const svgReply = '看图：\n\n```svg\n' + GROUP_SVG + '\n```';
+const byTestId = (id: string) => node.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+
+it('draws a closed svg fence in a rich group body and switches to its source', async () => {
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { authorKind: 'bot', richContent: true, content: svgReply })));
+  expect(byTestId('message.svgBlock')).not.toBeNull();
+  expect(byTestId('message.svgDrawing')).not.toBeNull();
+  expect(node.textContent).not.toContain('<rect');
+  await act(async () => byTestId('message.svgToggle')!.click());
+  expect(byTestId('message.svgDrawing')).toBeNull();
+  expect(node.textContent).toContain('<rect');
+});
+
+it('keeps a group svg drawing but offers no svg actions when the body is not interactive', async () => {
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { authorKind: 'bot', richContent: true, interactive: false, content: svgReply })));
+  expect(byTestId('message.svgDrawing')!.disabled).toBe(true);
+  expect(byTestId('message.svgToggle')).toBeNull();
+  expect(byTestId('message.svgCopy')).toBeNull();
+  expect(byTestId('message.svgViewOriginal')).toBeNull();
+});
+
+it('shows a group svg fence as plain source when rich content is off', async () => {
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { authorKind: 'bot', content: svgReply })));
+  expect(byTestId('message.svgBlock')).toBeNull();
+  expect(node.textContent).toContain('<rect');
 });
 
 it('keeps group image selection free of link, code-copy and diagram actions', async () => {
@@ -438,6 +484,75 @@ it.each([['ios', 'light'], ['ios', 'dark'], ['android', 'light'], ['android', 'd
   } finally { Platform.OS = 'ios'; }
 });
 
+it.each(['light', 'dark'] as const)('layers mixed mention runs without changing %s text selection', async mode => {
+  theme.mode = mode;
+  const self = { botId: 'self', name: '林知远 · 星河团队', avatar: '', avatarColor: '', status: 'active' as const };
+  const mention = '@' + self.name;
+  const mentionLabels = ['所有人', '所有伙伴', self.name];
+  const mentions = { all: true, allBots: true, botIds: ['self'] };
+  const context = { members: [self], mentions, serverBacked: true,
+    allLabels: ['所有人'], allBotsLabels: ['所有伙伴'], labels: mentionLabels, selfMemberId: 'self', onPress: vi.fn() };
+  const content = '@所有人 ' + mention + ' @所有伙伴';
+  const colors = palettes[mode];
+  const coloredRuns = () => Array.from(node.querySelectorAll('span[data-style]'), span => ({
+    text: span.textContent,
+    style: JSON.parse(span.getAttribute('data-style')!),
+  })).filter(run => run.style.backgroundColor);
+
+  await act(async () => root.render(createElement(BotGroupUserText, { content, mentionLabels, mentionContext: context })));
+  expect(node.textContent).toBe(content);
+  expect(node.querySelector('[data-uitextview="root"]')?.getAttribute('data-selectable')).toBe('true');
+  expect(coloredRuns()).toEqual([
+    { text: '@所有人', style: { color: colors.groupMentionText, backgroundColor: colors.groupMentionText + '24', fontWeight: '500' } },
+    { text: mention, style: { color: colors.groupMentionSelfForeground, backgroundColor: colors.groupMentionSelfBackground, fontWeight: '500' } },
+  ]);
+
+  await act(async () => root.render(createElement(BotGroupUserText, { content, mentionLabels, mentionContext: {
+    ...context, selfMemberId: undefined,
+  } })));
+  expect(coloredRuns().map(run => run.text)).toEqual(['@所有人']);
+
+  await act(async () => root.render(createElement(BotGroupMarkdownText, {
+    authorKind: 'user',
+    content: [content, '@**' + self.name + '**', '> ' + mention, '`' + mention + '`', '[' + mention + '](https://example.test)'].join('\n\n'),
+    mentionContext: context,
+    selectable: false,
+  })));
+  const coloredBadges = Array.from(node.querySelectorAll('div[data-style], button[data-style]'), el => ({
+    tag: el.tagName.toLowerCase(),
+    role: el.getAttribute('data-role'),
+    text: el.textContent,
+    style: JSON.parse(el.getAttribute('data-style')!),
+  })).filter(run => run.style.backgroundColor);
+  expect(coloredBadges.map(run => ({
+    tag: run.tag,
+    role: run.role,
+    text: run.text,
+    backgroundColor: run.style.backgroundColor,
+    borderRadius: run.style.borderRadius,
+    paddingHorizontal: run.style.paddingHorizontal,
+  }))).toEqual([
+    { tag: 'div', role: null, text: '@所有人', backgroundColor: colors.groupMentionText + '24', borderRadius: 4, paddingHorizontal: 5 },
+    { tag: 'button', role: 'link', text: mention, backgroundColor: colors.groupMentionSelfBackground, borderRadius: 4, paddingHorizontal: 5 },
+  ]);
+  expect(coloredRuns().filter(run => run.style.backgroundColor !== 'transparent')).toEqual([]);
+  expect(node.querySelector('[data-uitextview]')).toBeNull();
+
+  const spanishLabels = ['Todos', 'Todos los amigos', self.name];
+  await act(async () => root.render(createElement(BotGroupUserText, {
+    content: '@Todos @Todos los amigos ' + mention,
+    mentionLabels: spanishLabels,
+    mentionContext: { ...context, allLabels: ['Todos'], allBotsLabels: ['Todos los amigos'], labels: spanishLabels },
+  })));
+  expect(coloredRuns().map(run => run.text)).toEqual(['@Todos', mention]);
+
+  await act(async () => root.render(createElement(BotGroupUserText, { content: mention, mentionLabels, mentionContext: {
+    ...context, mentions: { all: false, botIds: [] },
+  } })));
+  expect(coloredRuns()).toEqual([]);
+  expect(node.querySelector('[data-role="link"]')?.textContent).toBe(mention);
+});
+
 it('reads 「@伙伴名 (所属用户)」 in a sent message as my own companion', () => {
   const mine = { botId: 'mine', actorKind: 'bot' as const, isOwned: true, ownerName: 'Me', name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const };
   const groupCindy = { botId: 'cindy', actorKind: 'bot' as const, assistant: true, name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const };
@@ -567,4 +682,24 @@ it.each([
       labels: members.map(member => member.name), serverBacked: true, onPress: vi.fn() },
   })));
   expect([...node.querySelectorAll('[data-role="link"]')].map(link => link.textContent)).toEqual(expected);
+});
+
+it('opens matching inline cindy-attachment links and leaves unknown attachment ids non-interactive', async () => {
+  const onOpenInlineAttachment = vi.fn();
+  const validId = '60000000-0000-4000-8000-000000000001';
+  const missingId = '60000000-0000-4000-8000-999999999999';
+  await act(async () => root.render(createElement(BotGroupMarkdownText, {
+    content: `[查看](cindy-attachment://${validId}) · [无效](cindy-attachment://${missingId})`,
+    authorKind: 'bot',
+    richContent: true,
+    inlineAttachmentIds: new Set([validId]),
+    onOpenInlineAttachment,
+  })));
+  const buttons = [...node.querySelectorAll('[data-role="button"]')];
+  expect(buttons.map(el => el.textContent)).toEqual(['查看']);
+  await act(async () => {
+    buttons[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  expect(onOpenInlineAttachment).toHaveBeenCalledWith(validId);
+  expect(node.textContent).toContain('无效');
 });

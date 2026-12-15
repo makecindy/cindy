@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  evaluateRelaunchActivityStatus,
   evaluateRelaunchBusyActivity,
   evaluateUnattendedRelaunchBusyActivity,
+  readNonResumableScheduleBusy,
 } from '../relaunchBusyActivity.js';
 
 const idle = {
@@ -235,5 +237,63 @@ describe('evaluateUnattendedRelaunchBusyActivity', () => {
     });
     expect(schedulerCalls).toBe(0);
     expect(r).toEqual({ busy: true, reasons: ['pi-subagent'] });
+  });
+});
+
+describe('readNonResumableScheduleBusy and evaluateRelaunchActivityStatus', () => {
+  it('treats running schedule turns whose sessions are in turn as resumable, and script/hook runs as non-resumable', async () => {
+    await expect(readNonResumableScheduleBusy(null, [])).resolves.toBe(false);
+    await expect(
+      readNonResumableScheduleBusy(
+        { hasRunningRuns: async () => true, listRunningRunSessionIds: async () => ['sched-sess'] },
+        ['sched-sess'],
+      ),
+    ).resolves.toBe(false);
+    await expect(
+      readNonResumableScheduleBusy(
+        { hasRunningRuns: async () => true, listRunningRunSessionIds: async () => ['sched-sess', null] },
+        ['sched-sess'],
+      ),
+    ).resolves.toBe(true);
+    await expect(
+      readNonResumableScheduleBusy(
+        { hasRunningRuns: async () => true, listRunningRunSessionIds: async () => ['other-sess'] },
+        ['sched-sess'],
+      ),
+    ).resolves.toBe(true);
+  });
+
+  it('reports hasNonResumableBackgroundWork false when the only running schedule is an active conversation turn', async () => {
+    const status = await evaluateRelaunchActivityStatus(
+      {
+        ...idle,
+        anySessionInTurn: () => true,
+        anySchedulerRunRunning: async () => true,
+        anyNonResumableSchedulerRunRunning: async () => false,
+      },
+      () => ['sched-sess'],
+    );
+    expect(status).toEqual({
+      busy: true,
+      activeTaskCount: 1,
+      hasNonResumableBackgroundWork: false,
+    });
+  });
+
+  it('reports hasNonResumableBackgroundWork true when a non-resumable schedule script is running alongside a turn', async () => {
+    const status = await evaluateRelaunchActivityStatus(
+      {
+        ...idle,
+        anySessionInTurn: () => true,
+        anySchedulerRunRunning: async () => true,
+        anyNonResumableSchedulerRunRunning: async () => true,
+      },
+      () => ['task-sess'],
+    );
+    expect(status).toEqual({
+      busy: true,
+      activeTaskCount: 1,
+      hasNonResumableBackgroundWork: true,
+    });
   });
 });

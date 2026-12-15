@@ -15,16 +15,19 @@ function rethrow(err: unknown): never {
 }
 
 export function createLearnOperations(deps: {
-  getController(): LearnOperationsController | null;
+  getController(): LearnOperationsController | null | Promise<LearnOperationsController | null>;
   isEnabled(): boolean;
+  readRuns?: () => Promise<{ runs: LearnRunPublic[]; ready: boolean }>;
+  preserveError?(error: unknown): boolean;
   warn(...args: unknown[]): void;
 }) {
   async function withController<T>(action: (controller: LearnOperationsController) => Promise<T>): Promise<T> {
     try {
-      const controller = deps.getController();
+      const controller = await deps.getController();
       if (!controller) throwIpcError('INTERNAL', 'learn host is not ready');
       return await action(controller);
     } catch (err) {
+      if (deps.preserveError?.(err)) throw err;
       rethrow(err);
     }
   }
@@ -39,10 +42,12 @@ export function createLearnOperations(deps: {
 
     async listRuns(): Promise<{ runs: LearnRunPublic[]; ready: boolean }> {
       try {
-        const controller = deps.getController();
+        if (deps.readRuns) return await deps.readRuns();
+        const controller = await deps.getController();
         if (!controller) return { runs: [], ready: false };
         return { runs: await controller.listRuns(), ready: true };
       } catch (err) {
+        if (deps.preserveError?.(err)) throw err;
         deps.warn('list-runs failed (returning empty):', err);
         return { runs: [], ready: false };
       }

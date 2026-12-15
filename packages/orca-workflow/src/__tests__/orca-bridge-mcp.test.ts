@@ -538,6 +538,53 @@ describe('orca_worker_bridge MCP helpers', () => {
     expect(readLeadHistory).toHaveBeenCalledTimes(2);
   });
 
+  it('reads one report of the owning Lead by report_id instead of transcript rows', async () => {
+    const workerLink: OrcaWorkerLink = {
+      workerId: 'worker-1',
+      workflowId: 'workflow-1',
+      workerSessionId: 'worker-session-1',
+      leadSessionId: 'lead-1',
+      leadSession: { sessionId: 'lead-1', agentKind: 'claude-code', workingDir: '/repo', model: 'claude-opus-4-7' },
+    };
+    const base = makeProvider({ workerLink });
+    const readLeadHistory = vi.fn();
+    const readLeadReport = vi.fn(async ({ reportId }: { reportId: string }) => reportId === 'report-1'
+      ? { report_id: 'report-1', from: 'Backend', total_chars: 20_000, offset: 16_000, text: 'tail', next_offset: null }
+      : null);
+    const provider = createOrcaWorkerBridgeMcpProvider({
+      getMaker: () => base.maker as unknown as Maker,
+      logger: makeLogger(),
+      persistUserMessage: vi.fn(),
+      wireSession: vi.fn(),
+      readLeadHistory,
+      readLeadReport,
+      orcaTeamStore: { getWorkerLink: vi.fn(async () => workerLink), updateWorkerStatus: vi.fn() },
+    });
+    const server = getServer(provider, {
+      agentKind: 'codex',
+      workingDir: '/repo',
+      sessionId: 'worker-session-1',
+      vendorOptions: { orcaRole: 'worker', orcaWorkerId: 'worker-1', orcaWorkerSessionId: 'worker-session-1' },
+    });
+    const tool = server._registeredTools.read_lead_history;
+
+    expect(parseToolJson(await tool.handler({ worker_id: 'worker-1', report_id: 'report-1', offset: 16_000 })))
+      .toMatchObject({ worker_id: 'worker-1', report_id: 'report-1', text: 'tail', next_offset: null });
+    expect(readLeadReport).toHaveBeenCalledWith({ leadSessionId: 'lead-1', reportId: 'report-1', offset: 16_000 });
+    expect(expectToolError(await tool.handler({ worker_id: 'worker-1', report_id: 'missing' })))
+      .toMatchObject({ error: 'report not found in your Lead', report_id: 'missing' });
+    expect(expectToolError(await tool.handler({ worker_id: 'forged-worker', report_id: 'report-1' })))
+      .toMatchObject({ error: 'worker identity mismatch' });
+    await expect(provider.invokeTool({
+      agentKind: 'codex',
+      workingDir: '/repo',
+      sessionId: 'worker-session-1',
+      vendorOptions: { orcaRole: 'worker', orcaWorkerId: 'worker-1', orcaWorkerSessionId: 'worker-session-1' },
+    }, 'read_lead_history', { worker_id: 'worker-1', report_id: '   ' })).rejects.toThrow();
+    expect(readLeadReport).toHaveBeenCalledTimes(2);
+    expect(readLeadHistory).not.toHaveBeenCalled();
+  });
+
   function makeWorkerBridgeLeadHarness(
     lead: FakeSession,
     dispatchInterAgentMessage?: OrcaBridgeMcpDeps['dispatchInterAgentMessage'],
@@ -859,6 +906,12 @@ describe('orca_worker_bridge MCP helpers', () => {
       source: 'worker',
       delivery: 'steer',
     });
+    expect(dispatch.mock.calls[1]?.[0]).not.toHaveProperty('reportSummary');
+
+    await h.server._registeredTools.send_to_lead.handler({
+      worker_id: 'worker-1', message: 'long report', summary: '两处回归已修复', outcome: 'blocked',
+    });
+    expect(dispatch.mock.calls[2]?.[0]).toMatchObject({ reportSummary: '两处回归已修复', reportOutcome: 'blocked' });
   });
 
   it('reports a queued steer fallback reason and still settles the worker report', async () => {
@@ -1914,6 +1967,248 @@ describe('orca_worker_bridge MCP helpers', () => {
       rawContent: 'routine heartbeat',
       silent: true,
     }));
+  });
+
+  it('rejects silent transcript fallback when an older Lead ignores report_id on forwarded read_lead_history', async () => {
+    const { maker } = makeProvider();
+    const forwardRemoteWorkerTool = vi.fn(async (_ctx, _tool, args: Record<string, unknown>) => {
+      if (args.report_id === 'report-supported') {
+        return {
+          content: [{ type: 'text' as const, text: JSON.stringify({ worker_id: 'worker-1', report_id: 'report-supported', text: 'full text', next_offset: null }) }],
+          isError: false,
+        };
+      }
+      if (args.report_id === 'report-missing') {
+        return {
+          content: [{ type: 'text' as const, text: JSON.stringify({ error: 'report not found in your Lead', report_id: 'report-missing' }) }],
+          isError: true,
+        };
+      }
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify({ worker_id: 'worker-1', messages: [{ role: 'user', text: 'transcript row' }], next_cursor: null, has_more: false }) }],
+        isError: false,
+      };
+    });
+    const provider = createOrcaWorkerBridgeMcpProvider({
+      getMaker: () => maker as unknown as Maker,
+      logger: makeLogger() as never,
+      persistUserMessage: async () => undefined,
+      wireSession: () => undefined,
+      forwardRemoteWorkerTool,
+      orcaTeamStore: {
+        async getWorkerLink() { return null; },
+        async updateWorkerStatus() { return undefined; },
+      },
+    });
+    const ctx = {
+      agentKind: 'codex' as const,
+      workingDir: '/repo',
+      sessionId: 'remote-worker-session',
+      mcpCallerKind: 'root' as const,
+      mcpCallerAttested: true,
+      vendorOptions: { orcaRemoteWorker: true },
+    };
+
+    const degraded = await provider.invokeTool(ctx, 'read_lead_history', { worker_id: 'worker-1', report_id: 'report-old-lead' });
+    expect(expectToolError(degraded)).toMatchObject({
+      code: 'REPORT_READ_UNSUPPORTED',
+      report_id: 'report-old-lead',
+    });
+
+    const supported = await provider.invokeTool(ctx, 'read_lead_history', { worker_id: 'worker-1', report_id: 'report-supported' });
+    expect(parseToolJson(supported)).toMatchObject({
+      worker_id: 'worker-1',
+      report_id: 'report-supported',
+      text: 'full text',
+    });
+
+    const missing = await provider.invokeTool(ctx, 'read_lead_history', { worker_id: 'worker-1', report_id: 'report-missing' });
+    expect(expectToolError(missing)).toMatchObject({
+      error: 'report not found in your Lead',
+      report_id: 'report-missing',
+    });
+
+    const transcript = await provider.invokeTool(ctx, 'read_lead_history', { worker_id: 'worker-1' });
+    expect(parseToolJson(transcript)).toMatchObject({
+      worker_id: 'worker-1',
+      messages: [{ role: 'user', text: 'transcript row' }],
+    });
+
+    await expect(
+      provider.invokeTool(ctx, 'read_lead_history', { worker_id: 'worker-1', report_id: '   ' }),
+    ).rejects.toThrow();
+  });
+
+  it('evicts closed Lead sessions on status change and bounds captured deltas, isFinal, and done results to 64 KiB', async () => {
+    const sessions = new Map<string, Session>();
+    let currentLeadId = 'lead-0';
+    const makeTrackableLead = (id: string) => {
+      const eventListeners: Array<(ev: AgentEvent) => void> = [];
+      const statusListeners: Array<(status: string) => void> = [];
+      let status = 'idle';
+      return {
+        id,
+        agentKind: 'claude-code' as const,
+        workDir: '/repo',
+        capabilities: {},
+        onEvent(cb: (ev: AgentEvent) => void) {
+          eventListeners.push(cb);
+          return () => {
+            const idx = eventListeners.indexOf(cb);
+            if (idx >= 0) eventListeners.splice(idx, 1);
+          };
+        },
+        onStatusChange(cb: (next: string) => void) {
+          statusListeners.push(cb);
+          return () => {
+            const idx = statusListeners.indexOf(cb);
+            if (idx >= 0) statusListeners.splice(idx, 1);
+          };
+        },
+        emit(ev: AgentEvent) {
+          for (const cb of [...eventListeners]) cb(ev);
+        },
+        async close() {
+          status = 'closed';
+          for (const cb of [...statusListeners]) cb('closed');
+        },
+        async send(_msg: unknown, opts?: SessionSendOptions) {
+          await opts?.onAccepted?.();
+          return ACCEPTED_SEND;
+        },
+        getStatus() {
+          return status;
+        },
+        isTurnRunning() {
+          return false;
+        },
+        listenerCount() {
+          return eventListeners.length + statusListeners.length;
+        },
+      };
+    };
+
+    const provider = createOrcaWorkerBridgeMcpProvider({
+      getMaker: () => ({
+        getSession: (id: string) => sessions.get(id),
+        listSessions: () => [...sessions.values()],
+      }) as unknown as Maker,
+      logger: makeLogger() as never,
+      persistUserMessage: async () => undefined,
+      wireSession: () => undefined,
+      orcaTeamStore: {
+        async getWorkerLink() {
+          return {
+            workerId: 'worker-1',
+            workflowId: 'wf-1',
+            workerSessionId: 'worker-session-1',
+            leadSessionId: currentLeadId,
+            leadSession: {
+              sessionId: currentLeadId,
+              agentKind: 'claude-code',
+              workingDir: '/repo',
+              model: 'claude-opus-4-6',
+            },
+          };
+        },
+        async updateWorkerStatus() {},
+      },
+    });
+    const ctx: McpProviderContext = {
+      agentKind: 'claude-code',
+      workingDir: '/repo',
+      sessionId: 'worker-session-1',
+      mcpCallerKind: 'root',
+      mcpCallerAttested: true,
+      vendorOptions: { orcaRole: 'worker', orcaWorkerId: 'worker-1', orcaWorkerSessionId: 'worker-session-1' },
+    };
+
+    const closedLeads: Array<ReturnType<typeof makeTrackableLead>> = [];
+    for (let i = 0; i < 20; i += 1) {
+      const lead = makeTrackableLead(`lead-closed-${i}`);
+      currentLeadId = lead.id;
+      sessions.set(lead.id, lead as unknown as Session);
+      await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' });
+      expect(lead.listenerCount()).toBe(2);
+      await lead.close();
+      sessions.delete(lead.id);
+      closedLeads.push(lead);
+    }
+    expect(closedLeads.every((lead) => lead.listenerCount() === 0)).toBe(true);
+
+    const liveLead = makeTrackableLead('lead-live');
+    currentLeadId = liveLead.id;
+    sessions.set(liveLead.id, liveLead as unknown as Session);
+    await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' });
+
+    const chunk = 'x'.repeat(1_000);
+    for (let i = 0; i < 200; i += 1) {
+      liveLead.emit({ type: 'text', data: { text: chunk, isFinal: false }, source: 'claude-code' } as AgentEvent);
+    }
+    liveLead.emit({ type: 'text', data: { text: 'TAIL_MARKER', isFinal: false }, source: 'claude-code' } as AgentEvent);
+
+    const deltaRead = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string };
+    expect(deltaRead.result).toHaveLength(64 * 1024);
+    expect(deltaRead.result.endsWith('TAIL_MARKER')).toBe(true);
+
+    liveLead.emit({
+      type: 'text',
+      data: { text: `${'a'.repeat(100_000)}FINAL_TAIL`, isFinal: true },
+      source: 'claude-code',
+    } as AgentEvent);
+    const finalRead = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string };
+    expect(finalRead.result).toHaveLength(64 * 1024);
+    expect(finalRead.result.endsWith('FINAL_TAIL')).toBe(true);
+
+    liveLead.emit({
+      type: 'done',
+      data: { result: `${'z'.repeat(100_000)}DONE_TAIL` },
+      source: 'claude-code',
+    } as AgentEvent);
+    const doneRead = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string };
+    expect(doneRead.result).toHaveLength(64 * 1024);
+    expect(doneRead.result.endsWith('DONE_TAIL')).toBe(true);
+
+    const acceptance = provider.prepareLeadReportAcceptance('lead-live');
+    expect(acceptance).toBeDefined();
+    acceptance?.accepted();
+    const duringAcceptance = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string; status: string };
+    expect(duringAcceptance.status).toBe('running');
+    expect(duringAcceptance.result).toBe('');
+    acceptance?.rollback();
+    const afterRollback = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string; status: string };
+    expect(afterRollback.status).toBe('done');
+    expect(afterRollback.result).toHaveLength(64 * 1024);
+    expect(afterRollback.result.endsWith('DONE_TAIL')).toBe(true);
+
+    const emojiAtBoundary = `a${'😀'.repeat(40_000)}END`;
+    liveLead.emit({
+      type: 'text',
+      data: { text: emojiAtBoundary, isFinal: true },
+      source: 'claude-code',
+    } as AgentEvent);
+    const finalEmojiRead = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string };
+    expect(finalEmojiRead.result.length).toBeLessThanOrEqual(64 * 1024);
+    expect(finalEmojiRead.result.isWellFormed()).toBe(true);
+    expect(finalEmojiRead.result.endsWith('END')).toBe(true);
+
+    liveLead.emit({ type: 'status', data: { isRunning: true }, source: 'claude-code' } as AgentEvent);
+    liveLead.emit({ type: 'text', data: { text: 'a', isFinal: false }, source: 'claude-code' } as AgentEvent);
+    const emojiChunk = '😀'.repeat(500);
+    for (let i = 0; i < 80; i += 1) {
+      liveLead.emit({ type: 'text', data: { text: emojiChunk, isFinal: false }, source: 'claude-code' } as AgentEvent);
+    }
+    liveLead.emit({ type: 'text', data: { text: 'END', isFinal: false }, source: 'claude-code' } as AgentEvent);
+    const deltaEmojiRead = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string };
+    expect(deltaEmojiRead.result.length).toBeLessThanOrEqual(64 * 1024);
+    expect(deltaEmojiRead.result.isWellFormed()).toBe(true);
+    expect(deltaEmojiRead.result.endsWith('END')).toBe(true);
+
+    const alreadyClosed = makeTrackableLead('lead-already-closed');
+    await alreadyClosed.close();
+    sessions.set(alreadyClosed.id, alreadyClosed as unknown as Session);
+    expect(provider.prepareLeadReportAcceptance(alreadyClosed.id)).toBeUndefined();
+    expect(alreadyClosed.listenerCount()).toBe(0);
   });
 });
 

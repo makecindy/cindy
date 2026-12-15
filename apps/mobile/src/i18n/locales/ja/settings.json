@@ -191,7 +191,7 @@
     "checking": "確認中",
     "checkingAccessibility": "更新を確認しています",
     "testFlightCheckingAccessibility": "コンテンツ更新を確認しています",
-    "testFlightUpdateManaged": "新しいテスト版は TestFlight からインストールしてください。",
+    "testFlightUpdateManaged": "新しいテスト版は TestFlight からインストールしてください。TestFlight で自動アップデートを有効にするとバックグラウンドで更新されます。",
     "testFlightNoContentUpdate": "利用できるコンテンツ更新はありません。",
     "testFlightContentUpdateUnavailable": "このビルドではコンテンツ更新を確認できません。",
     "googlePlayUpdateManaged": "新しいバージョンは Google Play から更新してください。",
@@ -243,7 +243,10 @@
     "liveActivityHint": "進行中のタスクをロック画面とDynamic Islandに表示します。通知とは別の設定で、互いに影響しません。",
     "liveActivitySystemOff": "iOSの設定で{{appName}}のライブアクティビティがオフになっています。表示するには設定でオンにしてください。",
     "liveActivityOpenSystem": "設定を開く",
-    "liveActivitySaveFailed": "この設定は今回の使用中は有効ですが、保存できませんでした。"
+    "liveActivitySaveFailed": "この設定は今回の使用中は有効ですが、保存できませんでした。",
+    "liveUpdates": "ライブアップデート",
+    "liveUpdatesHint": "進行中のタスクをロック画面とステータスバーに表示します。通知とは別の設定で、互いに影響しません。",
+    "liveUpdatesSystemOff": "Androidの設定で{{appName}}のライブアップデートがオフになっています。表示するには設定でオンにしてください。"
   },
   "about": {
     "sectionTitle": "このスマートフォンについて",
@@ -257,8 +260,8 @@
     "connecting": "Relay に接続中",
     "stopped": "Relay 未接続",
     "lastSynced": "最終同期 {{time}}",
-    "canSync": "リモートセッションを同期できます。",
-    "reconnectHint": "ネットワーク回復後、リモートセッションは自動的に再購読されます。",
+    "canSync": "リモートタスクを同期できます。",
+    "reconnectHint": "ネットワーク回復後、リモートタスクは自動的に再購読されます。",
     "resumeHint": "アプリに戻るか再ログインすると接続が回復します。"
   },
   "header": {
@@ -322,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "ログアウトしますか？",
-    "logoutConfirmRunning": "実行中のセッションがあります。セッションはパソコンで実行を続けますが、このスマートフォンでは受信・操作できなくなり、保存されたアカウントとローカルのリモートミラーも削除されます。",
-    "logoutHint": "このスマホのすべてのアカウントとリモートミラーを削除します。パソコン側のセッションには影響しません。",
+    "logoutConfirmRunning": "実行中のタスクがあります。タスクはパソコンで実行を続けますが、このスマートフォンでは受信・操作できなくなり、保存されたアカウントとローカルのリモートミラーも削除されます。",
+    "logoutHint": "このスマホのすべてのアカウントとリモートミラーを削除します。パソコン側のタスクには影響しません。",
     "logout": "ログアウト",
     "loggingOut": "ログアウト中",
     "loggingOutAccessibility": "ログアウトしています"
@@ -518,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 ＋ 十字キー上下",
       "triggerScroll": "表示中の内容をスクロール",
       "sendText": "入力した文字を送信",
-      "taskHint": "これらの操作はセッション画面で使えます。音声キーに設定したボタンは音声入力が優先され、離すと文字が入力欄に残ります。"
+      "taskHint": "これらの操作はタスク画面で使えます。音声キーに設定したボタンは音声入力が優先され、離すと文字が入力欄に残ります。"
     }
   },
   "projectInfo": {
@@ -632,7 +635,44 @@
     "unmuteNotifications": "通知のミュートを解除",
     "muteNotificationsHint": "このプロジェクトのタスクは既定でサイレントになります。通常完了時は通知・未読ドットを出さず、受信箱の「未処理」にも入りません。エラーや確認が必要な場合は通常どおり通知します。",
     "muteFailed": "プロジェクトの通知設定を更新できませんでした。もう一度お試しください。",
-    "mutedBadge": "ミュート中"
+    "mutedBadge": "ミュート中",
+    "startingClone": "クローンを開始しています…",
+    "shallowClone": "シャロークローン",
+    "shallowCloneHint": "最新のコミットのみ取得します（--depth 1）。大規模なリポジトリの取得が速くなります。",
+    "importCompletedToast": "プロジェクト「{{name}}」の準備ができました",
+    "importStatus": {
+      "failed": "失敗"
+    },
+    "importActions": {
+      "cancel": "クローンをキャンセル",
+      "cancelFailed": "クローンをキャンセルできませんでした",
+      "retry": "再試行",
+      "dismiss": "閉じる"
+    },
+    "importProgress": {
+      "connecting": "接続中…",
+      "cancelling": "キャンセル中…",
+      "phase": {
+        "enumerating": "オブジェクトを列挙中",
+        "counting": "オブジェクトを集計中",
+        "compressing": "オブジェクトを圧縮中",
+        "receiving": "受信中",
+        "resolving": "差分を解決中",
+        "checkout": "チェックアウト中",
+        "filtering": "ファイルをダウンロード中"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "5 分間進行がなかったため、クローンを中止しました。",
+      "timeout": "クローンがタイムアウトしました。",
+      "authFailed": "Git 認証に失敗しました。認証情報または SSH 鍵を確認してください。",
+      "notFound": "リポジトリが見つからないか、アクセス権限がありません。",
+      "networkError": "リポジトリのクローン中にネットワークエラーが発生しました。",
+      "diskFull": "ディスク容量が不足しているため、クローンできません。",
+      "directoryNotEmpty": "保存先フォルダはすでに存在し、空ではありません。",
+      "tooManyImports": "同時に実行中のクローンが多すぎます。完了を待つかキャンセルしてください。",
+      "unknown": "リポジトリをクローンできませんでした。URL と Git のアクセス権を確認してください。"
+    }
   },
   "navigation": {
     "unavailable": "対象のパソコンの設定を開けませんでした。オンラインでリモート操作が許可されているか確認し、古いバージョンの場合は Cindy を更新してください。"
@@ -690,5 +730,128 @@
   },
   "sharing": {
     "title": "共有とギフトカード"
+  },
+  "community": {
+    "sectionTitle": "コミュニティ",
+    "officialGroupLabel": "Cindy 公式コミュニティ",
+    "officialGroupHint": "Cindy 内の公式グループチャットに参加して、チームや他のユーザーとフィードバックや活用法を共有できます。"
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "診断とフィードバック",
+    "toggle": "クラッシュとエラーの診断を自動送信",
+    "footer": "ストア版では既定でオフ、TestFlight・Beta・Canary などのテスト版では既定でオンです。いつでもオフにできます。送信するのは匿名化したエラーの種類・エラーコード・件数のみで、チャット内容・添付ファイル・端末内の詳細なデバッグログは送信しません。",
+    "unconfigured": "このビルドでは診断の送信が設定されていません。",
+    "status": {
+      "idle": "送信待ちの診断はありません",
+      "uploading": "送信中…",
+      "pending": "送信待ち {{n}} 件",
+      "lastUpload": "前回の送信 {{time}}",
+      "lastUploadCode": "前回の送信 {{time}} · #{{code}}",
+      "waitingNetwork": "オンラインになると自動で再送します"
+    },
+    "snapshot": "現在の状態スナップショットを送信",
+    "upload": "診断記録を送信",
+    "sending": "送信中…",
+    "enabledFeedback": "オンにしました。クラッシュやエラーが起きると診断を自動送信します。",
+    "disabledFeedback": "オフにしました。端末内の送信待ち診断を消去しました。",
+    "saveFailed": "設定を保存できませんでした。再起動すると元に戻る場合があります。",
+    "result": {
+      "uploaded": "送信しました。番号 #{{code}}",
+      "uploadedCopied": "送信しました。番号 #{{code}} をコピーしました",
+      "uploadedNoCode": "送信しました",
+      "queuedOffline": "ネットワークに接続できません。オンラインになると自動で送信します。",
+      "queuedRetry": "まだ送信できていません。自動で再試行します。",
+      "offline": "ネットワークに接続できません。オンラインで再試行してください。",
+      "unconfigured": "このビルドでは診断の送信が設定されていません。",
+      "consentRequired": "診断を送信する前にプライバシーポリシーに同意してください。",
+      "consentUnknown": "プライバシーへの同意状態を確認できません。しばらくしてから再試行してください。",
+      "authPending": "ログイン状態を確認中です。しばらくしてから再試行してください。",
+      "busy": "送信中です。しばらくお待ちください。",
+      "disabled": "先にクラッシュとエラーの診断の自動送信をオンにしてください。",
+      "failed": "送信に失敗しました。しばらくしてから再試行してください。"
+    }
+  },
+  "mcp": {
+    "title": "MCP サーバー",
+    "description": "オンラインの Cindy デスクトップ上のカスタム HTTP / SSE MCP サーバーを管理します。",
+    "refresh": "更新",
+    "retry": "再試行",
+    "loading": "MCP サーバーを読み込み中…",
+    "deviceOffline": "このコンピューターはオフラインです。",
+    "emptyDevices": "利用可能なコンピューターがありません。",
+    "emptyServers": "カスタム MCP サーバーは設定されていません。",
+    "badges": {
+      "token": "トークン設定済み",
+      "headers": "ヘッダー {{count}} 件"
+    },
+    "actions": {
+      "addServer": "カスタム MCP サーバーを追加",
+      "add": "追加",
+      "save": "保存",
+      "edit": "サーバーを編集",
+      "setToken": "Bearer トークンを設定",
+      "replaceToken": "Bearer トークンを変更",
+      "removeToken": "Bearer トークンを削除",
+      "addHeader": "ヘッダーを追加または更新",
+      "removeHeader": "ヘッダーを削除",
+      "removeNamedHeader": "ヘッダーを削除: {{header}}",
+      "delete": "サーバーを削除"
+    },
+    "editor": {
+      "addTitle": "MCP サーバーを追加",
+      "editTitle": "MCP サーバーを編集",
+      "tokenTitle": "Bearer トークン",
+      "headerTitle": "カスタムヘッダー"
+    },
+    "fields": {
+      "url": "サーバー URL",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "表示名",
+      "namePlaceholder": "マイ MCP サーバー",
+      "transport": "トランスポート",
+      "token": "Bearer トークン",
+      "tokenPlaceholder": "Bearer トークンを貼り付け",
+      "headerName": "ヘッダー名",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "ヘッダー値",
+      "headerValuePlaceholder": "値を入力"
+    },
+    "confirm": {
+      "endpointChangeTitle": "サーバー URL を変更しますか？",
+      "endpointChangeBody": "URL を変更すると、この MCP サーバーは新しいエンドポイントに再接続します。",
+      "removeTokenTitle": "Bearer トークンを削除しますか？",
+      "removeTokenBody": "「{{name}}」の保存済み Bearer トークンを削除しますか？",
+      "removeHeaderTitle": "ヘッダーを削除しますか？",
+      "removeHeaderBody": "「{{name}}」からヘッダー「{{header}}」を削除しますか？",
+      "deleteTitle": "MCP サーバーを削除しますか？",
+      "deleteBody": "このコンピューターから「{{name}}」を削除しますか？"
+    },
+    "feedback": {
+      "added": "MCP サーバーを追加しました。",
+      "saved": "MCP サーバーを更新しました。",
+      "tokenSaved": "Bearer トークンを更新しました。",
+      "tokenRemoved": "Bearer トークンを削除しました。",
+      "headerSaved": "ヘッダーを保存しました。",
+      "headerRemoved": "ヘッダーを削除しました。",
+      "deleted": "MCP サーバーを削除しました。"
+    },
+    "errors": {
+      "loadDevicesFailed": "コンピューター一覧を読み込めませんでした。",
+      "hostUnsupported": "ヘッドレス Host ではカスタム MCP のリモート管理に対応していません。",
+      "updateRequired": "MCP サーバーをリモート管理するには、このコンピューターの Cindy を更新してください。",
+      "revoked": "このコンピューターのリモート操作が無効または取り消されています。",
+      "unavailable": "このコンピューターから MCP サーバーを読み込めませんでした。",
+      "changed": "このコンピューターの MCP 設定が変更されました。一覧を更新したため確認して再試行してください。",
+      "expired": "表示の有効期限が切れました。一覧を更新したため再試行してください。",
+      "clearCredentialsFirst": "URL を変更する前に Bearer トークンとカスタムヘッダーを削除してください。",
+      "invalidInput": "入力内容が無効です。確認して再試行してください。",
+      "invalidUrl": "認証情報や # を含まない有効な http:// または https:// URL を入力してください。",
+      "nameRequired": "サーバー名を入力してください。",
+      "tokenRequired": "Bearer トークンを入力してください。",
+      "invalidHeaderName": "有効な HTTP ヘッダー名を入力してください。",
+      "headerValueRequired": "ヘッダー値を入力してください。",
+      "unknownOutcome": "確認前に接続が中断されました。最新状態を確認するため一覧を更新しました。",
+      "actionFailed": "MCP サーバーを更新できませんでした。再試行してください。"
+    }
   }
 }

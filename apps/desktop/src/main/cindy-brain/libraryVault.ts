@@ -38,6 +38,7 @@ export type LibraryFailure = {
   message: string;
   retryable?: boolean;
   reason?: GhostLibraryErrorReason;
+  rootUnavailable?: true;
 };
 export type LibrarySuccess<T> = { ok: true } & T;
 export type LibraryResult<T> = LibrarySuccess<T> | LibraryFailure;
@@ -159,6 +160,7 @@ const WINDOWS_RESERVED_BASENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)
 const META_DIR = '.cindy-library';
 const META_FILE = 'meta.json';
 const USAGE_FILE = 'usage.json';
+const BACKUPS_DIR = 'backups';
 const USAGE_BATCH_SIZE = 32;
 
 export async function readLibraryUsageSnapshot(root: string): Promise<UsageCheckpoint | null> {
@@ -498,6 +500,10 @@ export async function readLibraryOverviewCold(
   return { state, reason, orphaned, usedBytes, fileCount };
 }
 const TMP_DIR = 'tmp';
+
+export const LIBRARY_VAULT_LAYOUT = {
+  metadata: META_DIR, meta: META_FILE, usage: USAGE_FILE, tmp: TMP_DIR, backups: BACKUPS_DIR,
+} as const;
 
 export function isLibraryPublishTempName(name: string): boolean {
   return /^\.cindy-library-publish-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/.test(name);
@@ -978,7 +984,7 @@ export class LibraryVault {
         } else {
           this.createdAncestorDirs = await this.mkdirRecordingCreated(this.root);
           await fs.promises.mkdir(this.tmpDir, { recursive: true });
-          await fs.promises.mkdir(path.join(this.metaDir, 'backups'), { recursive: true });
+          await fs.promises.mkdir(path.join(this.metaDir, BACKUPS_DIR), { recursive: true });
         }
       } catch (err) {
         if ((this.deps.locationKind ?? 'default') === 'custom' && (err as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -1102,6 +1108,10 @@ export class LibraryVault {
       const o = await this.open();
       if (!o.ok) return o;
     }
+    if (this.effectiveState() !== 'unavailable') {
+      const failure = await this.probeRoot();
+      if (failure) return failure;
+    }
     let diskFree: number | null = null;
     if (this.deps.getDiskFreeBytes) {
       try {
@@ -1153,14 +1163,44 @@ export class LibraryVault {
     return null;
   }
 
+  private async resolveLibraryRoot(): Promise<string | LibraryFailure> {
+    try {
+      if (!(await fs.promises.lstat(this.root, { bigint: true })).isDirectory()) {
+        return this.rootUnavailable('Library 根目录不是普通目录');
+      }
+      return await fs.promises.realpath(this.root);
+    } catch {
+      return this.rootUnavailable();
+    }
+  }
+
+  async probeRoot(requireOpenedIdentity = false): Promise<LibraryFailure | null> {
+    const root = await this.resolveLibraryRoot();
+    if (typeof root !== 'string') return root;
+    try {
+      await fs.promises.access(root, fs.constants.R_OK | fs.constants.X_OK);
+      if (requireOpenedIdentity && !(await this.isUsageDirectoryCurrent())) {
+        return this.rootUnavailable('Library 根目录身份已变更');
+      }
+      return null;
+    } catch {
+      return this.rootUnavailable();
+    }
+  }
+
+  private rootUnavailable(message = 'Library 根目录不可访问'): LibraryFailure {
+    return { ...fail('LIBRARY_UNAVAILABLE', message), rootUnavailable: true };
+  }
+
+  invalidateRootAvailability(): void {
+    this.state = 'unavailable';
+    this.unavailableReason ??= 'io';
+  }
+
   private async resolveTarget(relPath: string): Promise<{ target: string; realBase: string; usageTarget: string } | LibraryFailure> {
     const base = this.root;
-    let realBase: string;
-    try {
-      realBase = await fs.promises.realpath(base);
-    } catch {
-      return fail('LIBRARY_UNAVAILABLE', 'Library 根目录不可访问');
-    }
+    const realBase = await this.resolveLibraryRoot();
+    if (typeof realBase !== 'string') return realBase;
     const target = path.join(base, ...relPath.split('/'));
     if (!isInsideDir(base, target)) return fail('PATH_INVALID', 'path 越界');
     const realTarget = await resolvePathThroughAncestor(realBase, target);
@@ -1742,11 +1782,11 @@ export class LibraryVault {
         }
       } catch (err) {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
-        return this.tmpFailure(err, '分块写入失败(主机 IO 错误)');
+        return (await this.probeRoot(true)) ?? this.tmpFailure(err, '分块写入失败(主机 IO 错误)');
       }
       if (stagedChanged || !nextIdentity) {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
-        return fail('INTERNAL', '暂存文件在分块之间已变更，分块流已中止');
+        return (await this.probeRoot(true)) ?? fail('INTERNAL', '暂存文件在分块之间已变更，分块流已中止');
       }
       stream.stagedIdentity = nextIdentity;
       stream.hash.update(decoded.bytes);
@@ -2040,7 +2080,7 @@ export class LibraryVault {
       try {
         target = await fs.promises.realpath(this.root);
       } catch {
-        return fail('LIBRARY_UNAVAILABLE', 'Library 根目录不可访问');
+        return this.rootUnavailable();
       }
     } else {
       const reason = validateLibraryRelPath(rel, this.limits);
@@ -2213,6 +2253,11 @@ export class LibraryVault {
           try {
             dirents = await fs.promises.readdir(dir, { withFileTypes: true });
           } catch {
+            if (dir === listRoot) {
+              if (dir === base) return this.rootUnavailable();
+              const root = await this.resolveLibraryRoot();
+              if (typeof root !== 'string') return root;
+            }
             continue;
           }
           for (const entry of dirents) {
@@ -2246,6 +2291,9 @@ export class LibraryVault {
         }
       }
     } catch (err) {
+      if (listRoot === base) return this.rootUnavailable();
+      const root = await this.resolveLibraryRoot();
+      if (typeof root !== 'string') return root;
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return { ok: true as const, entries: [], hasMore: false, nextCursor: null };
       }
@@ -2813,21 +2861,27 @@ export class LibraryVault {
     }
   }
 
-  async resolveExistingFile(relPath: string): Promise<string | null> {
+  async resolveExistingFile(relPath: string, observeFailure?: (failure: LibraryFailure) => void): Promise<string | null> {
     const reason = validateLibraryRelPath(relPath, this.limits);
     if (reason) return null;
     const resolved = await this.resolveTarget(relPath);
-    if (!('target' in resolved)) return null;
+    if (!('target' in resolved)) {
+      observeFailure?.(resolved);
+      return null;
+    }
     const st = await this.lstatTarget(resolved.target);
     if (!st || !st.isFile()) return null;
     return resolved.target;
   }
 
-  async resolveDbTarget(relPath: string): Promise<string | null> {
+  async resolveDbTarget(relPath: string, observeFailure?: (failure: LibraryFailure) => void): Promise<string | null> {
     const reason = validateLibraryRelPath(relPath, this.limits);
     if (reason) return null;
     const resolved = await this.resolveTarget(relPath);
-    if (!('target' in resolved)) return null;
+    if (!('target' in resolved)) {
+      observeFailure?.(resolved);
+      return null;
+    }
     const st = await this.lstatTarget(resolved.target);
     if (st && !st.isFile() && !st.isSymbolicLink()) return null;
     if (!st?.isSymbolicLink()) return resolved.usageTarget;
@@ -2949,6 +3003,23 @@ export class LibraryVault {
         return this.tmpFailure(err, 'Library 用量扫描失败');
       }
     });
+  }
+
+  async invalidateStrict(): Promise<void> {
+    this.invalidating = true;
+    await this.runSerialized(async () => {
+      for (const stream of this.streams.values()) {
+        if (!await stream.isChainCurrent()) throw new Error('Library upload directory changed');
+        const stat = fs.lstatSync(stream.tmpAbs, { bigint: true, throwIfNoEntry: false });
+        if (stat) {
+          if (!stat.ino || !matchesStagedIdentity(stat, stream.stagedIdentity)) throw new Error('Library upload changed');
+          await fs.promises.unlink(stream.tmpAbs);
+        }
+        this.streams.delete(stream.streamId);
+        this.deps.onStreamClosed?.(stream.streamId);
+      }
+    });
+    await this.invalidate();
   }
 
   async invalidate(checkpointAllowed = true): Promise<void> {

@@ -5,6 +5,7 @@ import {
 } from '@cindy/model-providers';
 import type { AgentCapabilities, AgentKind } from '@/hooks/useAgentCapabilities';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
+import { matchSupportedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import type { NewTaskPluginEngineSelection } from '../../../shared/pluginEngines';
 import { pickCloudDraftModel } from '@/features/cloud-settings/cloudDraftCatalog';
 
@@ -22,7 +23,15 @@ export interface RemoteDraftDefaults {
     { effortByModel: Record<string, string>; fastByModel: Record<string, boolean | 'ultrafast'> }
   >;
   worktreeEnabled?: boolean;
+  worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
   selectedAgentKind?: AgentKind;
+  selectedAgentDevice?: {
+    deviceId: string;
+    providerId: string | null;
+    model: string;
+    effort: string;
+    fastMode: boolean | 'ultrafast';
+  };
   selectedModelGroup?: { type: 'route'; id: string } | null;
   selectedPluginEngine?: NewTaskPluginEngineSelection | null;
 }
@@ -174,7 +183,9 @@ function pickPermissionMode(
   raw: string | undefined,
 ): PermissionMode | undefined {
   if (!raw) return undefined;
-  return capabilities.permissionModes.some((p) => p.id === raw)
-    ? (raw as PermissionMode)
-    : undefined;
+  const matched = matchSupportedPermissionMode(
+    raw,
+    capabilities.permissionModes.map((p) => p.id),
+  );
+  return matched ? (matched as PermissionMode) : undefined;
 }

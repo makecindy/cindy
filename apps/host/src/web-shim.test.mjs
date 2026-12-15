@@ -161,6 +161,17 @@ test('browser local entry is unavailable without querying Host auth', async () =
   assert.equal(b.calls.length, 0);
 });
 
+test('browser splash skips the optional Host migration observer and can clean up startup progress', async () => {
+  const { api, calls, window } = browser();
+  const migration = api.localDb.migration;
+  assert.equal(migration.observeHost, undefined);
+  const unsubscribe = migration.onStartupProgress(() => {});
+  assert.equal(await migration.getStartupProgress(), null);
+  unsubscribe();
+  assert.equal(calls.length, 0);
+  assert.equal(window.__cindyRpcFailures?.length ?? 0, 0);
+});
+
 test('initializing auth preserves the actual Host auth verdict', async () => {
   for (const state of [
     { user: { id: 'test-user' }, mode: 'cloud', canEnterApp: true },
@@ -248,6 +259,17 @@ test('unsupported web actions cannot report a successful save or execution', asy
     await assert.rejects(action(), { code: 'HOST_CHANNEL_UNSUPPORTED' });
   }
   assert.equal(b.calls.length, 0);
+});
+
+test('buddy list and profile reads route through the Host buddy endpoints', async () => {
+  const b = browser((url, body) => (url === '/api/bots/list' ? [{ id: 'bot-1', name: 'Mochi' }] : { id: body.botId, name: 'Mochi' }));
+  const query = { lastReadAtByBotId: { 'bot-1': 5 }, locale: 'zh-CN' };
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.localDb.bots.list(query))), [{ id: 'bot-1', name: 'Mochi' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.localDb.bots.get('bot-1'))), { id: 'bot-1', name: 'Mochi' });
+  assert.deepEqual(JSON.parse(JSON.stringify(b.calls.map(({ url, body }) => ({ url, body })))), [
+    { url: '/api/bots/list', body: query },
+    { url: '/api/bots/get', body: { botId: 'bot-1' } },
+  ]);
 });
 
 test('the model groups API routes through the Host contract endpoints', async () => {
@@ -487,4 +509,35 @@ test('typed Host errors reach the renderer as [CODE] message; other failures as 
     const text = typeof body === 'string' ? body : JSON.stringify(body);
     await assert.rejects(b.api.localDb.sessions.list(), { code: `HTTP_${status}`, message: text });
   }
+});
+
+test('shortcut changes reach the Host as single operations, never as the page mirror', async () => {
+  const combo = { code: 'KeyJ', meta: true, ctrl: false, alt: false, shift: false };
+  const boot = { appShortcuts: { overrides: { 'rename-task': { ...combo, alt: true } }, platform: 'darwin' } };
+  const b = browser(() => ({ overrides: {}, platform: 'darwin' }), `window.__cindyBoot = ${JSON.stringify(boot)};\n${source}`);
+  await b.api.appShortcuts.setOverride('toggle-sidebar', combo);
+  await b.api.appShortcuts.clearOverride('toggle-sidebar');
+  await b.api.appShortcuts.resetAll();
+  assert.deepEqual(b.calls.map(call => [call.url, call.body]), [
+    ['/api/settings/shortcuts/set', { op: 'set', id: 'toggle-sidebar', combo }],
+    ['/api/settings/shortcuts/set', { op: 'clear', id: 'toggle-sidebar' }],
+    ['/api/settings/shortcuts/set', { op: 'reset' }],
+  ]);
+});
+
+test('sidebar changes reach the Host as single operations, never as the page mirror', async () => {
+  const saved = { pinnedOrder: ['local:/p'], hiddenProjectKeys: ['local:/a'], hiddenMainViewGhostIds: ['g'] };
+  const boot = { auth: { ownerId: 'owner-1' }, sidebar: { pinnedOrder: ['local:/stale'], hiddenProjectKeys: [], hiddenMainViewGhostIds: [] } };
+  const b = browser(() => saved, `window.__cindyBoot = ${JSON.stringify(boot)};\n${source}`);
+  const stamp = b.api.sidebarSettings.loadSnapshot();
+  const mutation = { kind: 'reorder', baseOrder: ['local:/stale'], order: ['local:/p'] };
+  assert.deepEqual(Array.from(await b.api.sidebarSettings.mutatePinnedOrder(mutation, stamp)), saved.pinnedOrder);
+  assert.equal(await b.api.sidebarSettings.setProjectHidden('/a', true, stamp), true);
+  assert.deepEqual(Array.from(await b.api.sidebarSettings.setMainViewHidden('g', true, stamp)), saved.hiddenMainViewGhostIds);
+  assert.deepEqual(b.calls.map(call => [call.url, call.body.value]), [
+    ['/api/settings/sidebar/set', { op: 'pinnedOrder', mutation, dataOwnerId: 'owner-1' }],
+    ['/api/settings/sidebar/set', { op: 'projectHidden', projectKey: '/a', hidden: true, dataOwnerId: 'owner-1' }],
+    ['/api/settings/sidebar/set', { op: 'mainViewHidden', ghostId: 'g', hidden: true, dataOwnerId: 'owner-1' }],
+  ]);
+  assert.deepEqual(Array.from(b.api.sidebarSettings.loadSnapshot().hiddenProjectKeys), saved.hiddenProjectKeys);
 });

@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { SLOW_FS_TIMEOUT_FACTOR } from '../test-support/slow-fs-timeout.ts';
-import { SLOW_FS_OPS, slowFsDelays } from './test-slow-fs.ts';
+import { SLOW_FS_FD_OPS, SLOW_FS_HANDLE_OPS, SLOW_FS_OPS, slowFsDelays } from './test-slow-fs.ts';
 
 const hostRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DELAY_MS = 30;
@@ -32,6 +32,8 @@ for (const [form, call] of Object.entries(forms)) {
   const steps = [
     ['mkdir', p(form + '-dir/nested'), { recursive: true }],
     ['writeFile', p(form + '-a'), form],
+    ['appendFile', p(form + '-a'), '+'],
+    ['cp', p(form + '-a'), p(form + '-d')],
     ['copyFile', p(form + '-a'), p(form + '-b')],
     ['rename', p(form + '-b'), p(form + '-c')],
     ['unlink', p(form + '-c')],
@@ -47,8 +49,53 @@ for (const [form, call] of Object.entries(forms)) {
     report.ms[key] = performance.now() - start;
   }
   report.results[form + ':content'] = fs.readFileSync(p(form + '-a'), 'utf8');
+  report.results[form + ':cp'] = fs.readFileSync(p(form + '-d'), 'utf8');
 }
-// A synchronous argument error still throws from the call itself, before any callback.
+for (const form of ['callback', 'sync']) {
+  const fd = fs.openSync(p(form + '-fd'), 'w');
+  const steps = [['write', fd, form], ['writev', fd, [Buffer.from('+'), Buffer.from('!')]], ['fsync', fd]];
+  for (const [op, ...args] of steps) {
+    const key = form + ':fd-' + op;
+    report.marked[key] = MARK in (form === 'callback' ? fs[op] : fs[op + 'Sync']);
+    const start = performance.now();
+    try { report.results[key] = await forms[form](op, ...args) ?? null; } catch (error) { report.errors[key] = error.code ?? String(error); }
+    report.ms[key] = performance.now() - start;
+  }
+  report.marked[form + ':fd-close'] = MARK in (form === 'callback' ? fs.close : fs.closeSync);
+  fs.closeSync(fd);
+  report.results[form + ':fd-content'] = fs.readFileSync(p(form + '-fd'), 'utf8');
+}
+const handle = await fs.promises.open(p('handle'), 'w');
+const handleSteps = [['write', 'h'], ['writev', [Buffer.from('v'), Buffer.from('w')]], ['writeFile', 'i'], ['appendFile', 'j'], ['sync'], ['datasync']];
+for (const [op, ...args] of handleSteps) {
+  const key = 'handle:' + op;
+  report.marked[key] = MARK in handle[op];
+  const start = performance.now();
+  try {
+    const value = await handle[op](...args);
+    report.results[key] = op === 'write' || op === 'writev' ? value.bytesWritten : value ?? null;
+  } catch (error) { report.errors[key] = error.code ?? String(error); }
+  report.ms[key] = performance.now() - start;
+}
+report.marked['handle:close'] = MARK in handle.close;
+await handle.close();
+report.results['handle:content'] = fs.readFileSync(p('handle'), 'utf8');
+for (const [name, chunks] of [['stream', ['stream']], ['stream-batched', ['batch', 'ed']]]) {
+  const stream = fs.createWriteStream(p(name));
+  const closed = new Promise(resolve => stream.on('close', resolve));
+  const start = performance.now();
+  await new Promise((resolve, reject) => {
+    stream.on('error', reject);
+    if (chunks.length > 1) {
+      stream.cork();
+      stream.write(chunks[0]);
+    }
+    stream.end(chunks.at(-1), resolve);
+  });
+  report.ms[name + ':finish'] = performance.now() - start;
+  await closed;
+  report.results[name + ':content'] = fs.readFileSync(p(name), 'utf8');
+}
 try { fs.rename(42, p('x'), () => {}); } catch (error) { report.errors.syncThrow = error.code; }
 fs.rmSync(dir, { recursive: true });
 const { slowFsScaledTimeout } = await import('./src/test-support/slow-fs-timeout.ts');
@@ -94,10 +141,30 @@ test('with the switch on, every form completes no earlier than the delay and kee
   for (const form of ['named', 'promises', 'callback', 'sync']) {
     for (const op of SLOW_FS_OPS) assert.equal(report.marked[`${form}:${op}`], true, `${form}:${op}`);
     assert.equal(report.results[`${form}:mkdir:nested`], path.join(path.dirname(String(report.results[`${form}:mkdir:nested`])), `${form}-dir`));
-    assert.equal(report.results[`${form}:content`], form);
+    assert.equal(report.results[`${form}:content`], `${form}+`);
+    assert.equal(report.results[`${form}:cp`], `${form}+`);
     assert.equal(report.errors[`${form}:rm:${form}-missing`], 'ENOENT');
     assert.deepEqual(Object.keys(report.errors).filter(key => key.startsWith(`${form}:`)), [`${form}:rm:${form}-missing`]);
   }
+  for (const form of ['callback', 'sync']) {
+    for (const op of SLOW_FS_FD_OPS) assert.equal(report.marked[`${form}:fd-${op}`], true, `${form}:fd-${op}`);
+    assert.equal(report.marked[`${form}:fd-close`], false);
+    assert.equal(report.results[`${form}:fd-write`], form.length);
+    assert.equal(report.results[`${form}:fd-writev`], 2);
+    assert.equal(report.results[`${form}:fd-fsync`], null);
+    assert.equal(report.results[`${form}:fd-content`], `${form}+!`);
+  }
+  for (const op of SLOW_FS_HANDLE_OPS) assert.equal(report.marked[`handle:${op}`], true, `handle:${op}`);
+  assert.equal(report.marked['handle:close'], false);
+  assert.deepEqual(Object.keys(report.errors).filter(key => key.startsWith('handle:')), []);
+  assert.equal(report.results['handle:write'], 1);
+  assert.equal(report.results['handle:writev'], 2);
+  for (const op of ['writeFile', 'appendFile', 'sync', 'datasync']) assert.equal(report.results[`handle:${op}`], null, op);
+  assert.equal(report.results['handle:content'], 'hvwij');
+  assert.equal(report.results['stream:content'], 'stream');
+  assert.equal(report.results['stream-batched:content'], 'batched');
+  assert.ok('stream:finish' in report.ms);
+  assert.ok('stream-batched:finish' in report.ms);
   for (const [key, ms] of Object.entries(report.ms)) assert.ok(ms >= DELAY_MS - 1, `${key} took ${ms}ms`);
   assert.equal(report.errors.syncThrow, 'ERR_INVALID_ARG_TYPE');
   assert.equal(report.scaled, 1000 * SLOW_FS_TIMEOUT_FACTOR);
@@ -117,10 +184,10 @@ test('the wrapped calls draw their delays from the seed in call order, 0 to 50ms
 test('without the switch nothing is wrapped and timeouts keep their plain value', { timeout: 60_000 }, () => {
   const report = probe({ CINDY_TEST_SLOW_FS: undefined });
   assert.equal(report.record, null);
-  assert.equal(Object.values(report.marked).length, 4 * SLOW_FS_OPS.length);
+  assert.equal(Object.values(report.marked).length, 4 * SLOW_FS_OPS.length + 2 * (SLOW_FS_FD_OPS.length + 1) + SLOW_FS_HANDLE_OPS.length + 1);
   assert.ok(Object.values(report.marked).every(marked => marked === false));
   assert.equal(report.errors.syncThrow, 'ERR_INVALID_ARG_TYPE');
-  assert.equal(report.results['named:content'], 'named');
+  assert.equal(report.results['named:content'], 'named+');
   assert.equal(report.scaled, 1000);
   assert.deepEqual(notices(report.stderr), []);
 });

@@ -1,8 +1,12 @@
+import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import { describe, expect, it, vi } from 'vitest';
 import type { MobileWorktreeDetectCwdResult } from '@/device-link/mobileMakerTransport';
+import { worktreeBranchGroups } from '@/session/worktreeBranchGroups';
+import { parseReleasedMobileWorktreeCreateResult } from './releasedMobileWorktreeCreateParser';
 import {
   applyWorktreePreferenceOnHost,
   buildWorktreeCreateRequest,
+  canSelectOnDemandWorktree,
   classifyWorktreePreferenceSeed,
   fallbackWorktreeName,
   formatWorktreeCreateFailure,
@@ -394,6 +398,28 @@ describe('initialWorktreeProbeEligibility(#4046 完全断网时探测起始态)'
   });
 });
 
+describe('on-demand worktree selection', () => {
+  const eligibility = { status: 'eligible' as const, baseRepo: '/project', sourceBranch: 'main' };
+
+  it('offers the mode only for eligible local engines on an updated Host', () => {
+    expect(canSelectOnDemandWorktree(eligibility, true, false)).toBe(true);
+    expect(canSelectOnDemandWorktree(eligibility, undefined, false)).toBe(false);
+    expect(canSelectOnDemandWorktree(eligibility, true, true)).toBe(false);
+    expect(canSelectOnDemandWorktree({ status: 'probing' }, true, false)).toBe(false);
+    expect(canSelectOnDemandWorktree({ status: 'ineligible', reason: 'alreadyInWorktree' }, true, false)).toBe(false);
+  });
+
+  it('keeps the selected branch and uses immediate isolation for remote engines or plugins', () => {
+    const props = { sessionId: 's', eligibility, sourceBranch: 'release', suggestedName: 'topic', recoveryKey: 'k' };
+    const eager = buildWorktreeCreateRequest(props);
+    expect(buildWorktreeCreateRequest({ ...props, ...onDemandWorktreeRequest(true, 'acp') })).toEqual(eager);
+    expect(buildWorktreeCreateRequest({ ...props, ...onDemandWorktreeRequest(true, 'pi', 'other') })).toEqual(eager);
+    expect(buildWorktreeCreateRequest({ ...props, ...onDemandWorktreeRequest(true, 'cc') })).toEqual({
+      ...eager, sourceBranch: 'release', agentKind: 'claude-code', onDemand: true,
+    });
+  });
+});
+
 describe('seedWorktreeEnabled', () => {
   it('只接受工作端明确 boolean;缺字段/异常形状不覆盖当前镜像', () => {
     expect(seedWorktreeEnabled({ worktreeEnabled: true })).toBe(true);
@@ -777,7 +803,10 @@ describe('worktree 名与 create 入参', () => {
     expect(request.name).toBe(fallbackWorktreeName(1_750_000_000_000));
   });
 
-  it('only accepts complete request-matching worktree:create responses', () => {
+  it.each([
+    ['production parser', parseWorktreeCreateResult],
+    ['released copy the Host lifecycle tests replay', parseReleasedMobileWorktreeCreateResult],
+  ] as const)('the %s only accepts complete request-matching worktree:create responses', (_label, parse) => {
     const request = {
       sessionId: 'session-1',
       baseRepo: '/repo',
@@ -797,14 +826,16 @@ describe('worktree 名与 create 入参', () => {
         recoveryKey: 'recovery-1',
       },
     };
-    expect(parseWorktreeCreateResult(success, request)).toEqual(success);
-    expect(parseWorktreeCreateResult({ ok: false, error: { kind: 'CONFLICT', message: 'exists' } }, request))
+    expect(parse(success, request)).toEqual(success);
+    expect(parse({ ok: false, error: { kind: 'CONFLICT', message: 'exists' } }, request))
       .toEqual({ ok: false, error: { kind: 'CONFLICT', message: 'exists' } });
     for (const malformed of [
       null,
       {},
       { ok: false, error: { kind: 'CONFLICT' } },
       { ok: false, error: { kind: 'CONFLICT', message: 'exists' }, meta: success.meta },
+      { ok: false, error: { kind: 'unknown', message: 'checkout failed' }, recoverable: true,
+        meta: { ...success.meta, generation: 'kept', backgroundCheckoutPending: true } },
       { ok: true, meta: success.meta, error: { kind: 'CONFLICT', message: 'exists' } },
       { ...success, meta: { ...success.meta, path: '' } },
       { ...success, meta: { ...success.meta, sessionId: 'other' } },
@@ -813,7 +844,7 @@ describe('worktree 名与 create 入参', () => {
       { ...success, meta: { ...success.meta, recoveryKey: undefined } },
       { ...success, meta: { ...success.meta, recoveryKey: 'other' } },
     ]) {
-      expect(parseWorktreeCreateResult(malformed, request)).toBeNull();
+      expect(parse(malformed, request)).toBeNull();
     }
   });
 });
@@ -851,5 +882,27 @@ describe('deferred offline worktree queuing', () => {
       .toEqual({ status: 'recovering' });
     expect(worktreeEligibilityFromError(Object.assign(new Error('peer timed out'), { code: 'FILE_PEER_TIMEOUT' })))
       .toEqual({ status: 'recovering' });
+  });
+});
+
+describe('worktree source branch options', () => {
+  const defaultRef = 'refs/remotes/origin/main';
+  const featureRef = 'refs/remotes/upstream/feature/example';
+
+  it('searches the remote display name and keeps the full ref distinct from a local branch', () => {
+    const local = ['main', 'upstream/feature/example'];
+    const groups = worktreeBranchGroups(local, defaultRef, [featureRef, defaultRef], 'UPSTREAM/feature');
+    expect(groups).toEqual({
+      count: 4, hasRemote: true, remoteBranches: [featureRef], localBranches: ['upstream/feature/example'],
+    });
+  });
+
+  it('preserves the default and local choices on old hosts with either response shape', () => {
+    expect(worktreeBranchGroups(['main'], defaultRef, undefined, '')).toEqual({
+      count: 2, hasRemote: true, remoteBranches: [defaultRef], localBranches: ['main'],
+    });
+    expect(worktreeBranchGroups(['main'], undefined, undefined, '')).toEqual({
+      count: 1, hasRemote: false, remoteBranches: [], localBranches: ['main'],
+    });
   });
 });

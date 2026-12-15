@@ -13,6 +13,14 @@ export default {
   cases: {
     default: { about: 'A failed automatic rebuild explains why and offers retry', data: { autoRestoreFailed: true } },
     narrow: { about: 'Failure copy and retry stay legible at 320px', viewport: { width: 320, height: 260 }, data: { autoRestoreFailed: true } },
+    'reference-check': { about: 'A manual retry explains the reference check and keeps the restore action available',
+      data: { manualFailure: 'references-unverified' } },
+    'auto-reference-check': { about: 'A send-time reference check explains why recovery paused',
+      data: { autoRestoreFailed: true, autoRestoreFailureReason: 'references-unverified' } },
+    'auto-in-use': { about: 'A send-time restore refused because another session uses the worktree says so',
+      data: { autoRestoreFailed: true, autoRestoreFailureReason: 'in-use' } },
+    'auto-state-changed': { about: 'A send-time restore refused because the folder changed says it was left untouched',
+      data: { autoRestoreFailed: true, autoRestoreFailureReason: 'state-changed' } },
     rebuildable: { about: 'A recycled worktree that sending can rebuild shows nothing', data: { autoRestoreFailed: false } },
     'older-host': { about: 'A host without the field keeps the original recycled prompt', data: {} },
   },
@@ -25,9 +33,21 @@ export default {
       return;
     }
     await slot.getByRole('button', { name: restore, exact: true }).waitFor();
+    if (ui.data.manualFailure) {
+      await slot.getByRole('button', { name: restore, exact: true }).click();
+      const alert = page.locator('[data-toast-id]');
+      await alert.waitFor();
+      assert.ok((await alert.innerText()).includes(await ui.t('chat.worktreeRestoreBanner.failures.referencesUnverified')));
+      assert.ok(await slot.getByRole('button', { name: restore, exact: true }).isEnabled());
+      return;
+    }
     const text = await slot.textContent();
     if (ui.data.autoRestoreFailed) {
-      assert.ok(text.includes(await ui.t('chat.worktreeRestoreBanner.failures.gitError')));
+      const failureKeys = {
+        'references-unverified': 'referencesUnverified', 'in-use': 'inUse', 'state-changed': 'stateChanged',
+      };
+      const failure = failureKeys[ui.data.autoRestoreFailureReason] ?? 'gitError';
+      assert.ok(text.includes(await ui.t(`chat.worktreeRestoreBanner.failures.${failure}`)));
     } else {
       assert.ok(text.includes(await ui.t('chat.worktreeRestoreBanner.text', { name: 'thoughtful-turing' })));
     }

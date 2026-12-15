@@ -7,7 +7,10 @@ vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] }, ipcMain
   handle: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler),
 } }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
-vi.mock('../../localDb/client/current', () => ({ getDbClient: vi.fn() }));
+vi.mock('../../localDb/client/current', async (original) => ({
+  ...await original<typeof import('../../localDb/client/current')>(),
+  getDbClient: vi.fn(),
+}));
 vi.mock('../../device-link/broadcast-tap', () => ({ tapWindowBroadcast: vi.fn() }));
 
 import { registerProjectAutomationIpc } from '../project-automation';

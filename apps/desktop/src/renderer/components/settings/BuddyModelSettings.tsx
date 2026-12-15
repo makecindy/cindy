@@ -41,7 +41,7 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
     }
     return [...byDevice.values()].sort((a, b) => a.name.localeCompare(b.name));
   }, [cloud, rosterRemote]);
-  const defaultChain = localBotSettingsTarget.useDefaultModelChain();
+  const { modelChain: defaultChain } = localBotSettingsTarget.useModelDefaults();
   const defaultCustomized = useSyncExternalStore(subscribeBotGlobalModel, isBotGlobalModelChainCustomized) !== false;
   const hiddenVendors = localBotSettingsTarget.useHiddenVendors();
   const failed = () => toast.error(t('modelGroups.buddies.saveFailed'));

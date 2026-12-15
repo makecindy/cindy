@@ -46,12 +46,13 @@ const BLOB_URL = `cindy-media://blobs/${BLOB_HASH}.png`;
 const ingestMedia = vi.hoisted(() => vi.fn());
 vi.mock('../cindy-media/ingest.js', () => ({ ingestMedia }));
 const removeRefById = vi.hoisted(() => vi.fn(async () => 1));
-const deleteZeroRefBlobRecord = vi.hoisted(() => vi.fn(async () => false));
-vi.mock('../cindy-media/ledger.js', () => ({ removeRefById, deleteZeroRefBlobRecord }));
+const mockDb = vi.hoisted(() => ({}));
+vi.mock('../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: mockDb }) }));
+vi.mock('../cindy-media/ledger.js', () => ({ removeRefById }));
+const recycleRolledBackBlob = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('../cindy-media/recycler.js', () => ({ recycleRolledBackBlob }));
 const blobResolveSafe = vi.hoisted(() => vi.fn());
-const deleteBlobFile = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('../cindy-media/blobStore.desktop.js', () => ({
-  deleteBlobFile,
   resolveSafe: blobResolveSafe,
   mimeForExt: (ext: string) =>
     (
@@ -100,7 +101,7 @@ describe('peer attachment materialization', () => {
       persistedContent: JSON.stringify({ images: [{ url: ref }] }),
     });
     const result = materialized.item as { files: Array<{ url: string }>; persistedContent: string };
-    expect(copyPeerAttachment).toHaveBeenCalledWith(metadata, expect.any(String));
+    expect(copyPeerAttachment).toHaveBeenCalledWith(expect.objectContaining(metadata), expect.any(String), undefined);
     expect(copyPeerAttachment).toHaveBeenCalledTimes(1);
     expect(result.files[0].url).toBe(BLOB_URL);
     expect(JSON.parse(result.persistedContent).images[0].url).toBe(BLOB_URL);
@@ -144,7 +145,6 @@ describe('peer attachment materialization', () => {
     ingestMedia
       .mockResolvedValueOnce({ hash: hashA, ext: '.png', mimeType: 'image/png', bytes: 11, url: `cindy-media://blobs/${hashA}.png`, deduplicated: false, refIds: ['ref-a'] })
       .mockResolvedValueOnce({ hash: hashB, ext: '.png', mimeType: 'image/png', bytes: 11, url: `cindy-media://blobs/${hashB}.png`, deduplicated: false, refIds: ['ref-b'] });
-    deleteZeroRefBlobRecord.mockResolvedValue(true);
     const refA = buildPeerAttachmentRef({ ticket: 'aaaaaaaa-0000-0000-0000-00000000000a', size: 11, sha256: hashA, mimeType: 'image/png' });
     const refB = buildPeerAttachmentRef({ ticket: 'aaaaaaaa-0000-0000-0000-00000000000b', size: 11, sha256: hashB, mimeType: 'image/png' });
     const enqueued = await materializeQueuedOssAttachmentsDeferred('sess-1', {
@@ -171,12 +171,12 @@ describe('peer attachment materialization', () => {
     await registry.discardClient('sess-1', 'client-1', survivor ?? undefined);
 
     expect(survivor).toBe(ownerId);
-    expect(removeRefById.mock.calls).toEqual([['ref-b']]);
-    expect(deleteBlobFile).toHaveBeenCalledWith(hashB, '.png');
-    expect(deleteBlobFile).not.toHaveBeenCalledWith(hashA, '.png');
+    expect(removeRefById.mock.calls).toEqual([['ref-b', mockDb]]);
+    expect(recycleRolledBackBlob).toHaveBeenCalledWith(hashB, mockDb);
+    expect(recycleRolledBackBlob).not.toHaveBeenCalledWith(hashA, mockDb);
 
     await registry.discardClient('sess-1', 'client-1');
-    expect(removeRefById.mock.calls).toEqual([['ref-b'], ['ref-a']]);
+    expect(removeRefById.mock.calls).toEqual([['ref-b', mockDb], ['ref-a', mockDb]]);
   });
 });
 
@@ -203,7 +203,7 @@ describe('queued attachment cleanup regression', () => {
         ],
       }),
     ).rejects.toThrow();
-    expect(removeRefById).toHaveBeenCalledWith('ref-1');
+    expect(removeRefById).toHaveBeenCalledWith('ref-1', mockDb);
     expect(removeRemote).toHaveBeenCalledWith('oss/second.pdf');
     expect(removeRemote).not.toHaveBeenCalledWith('oss/first.png');
   });
@@ -224,7 +224,6 @@ beforeEach(() => {
     refIds: ['ref-1'],
   });
   removeRefById.mockResolvedValue(1);
-  deleteZeroRefBlobRecord.mockResolvedValue(false);
   blobResolveSafe.mockImplementation((url: string) => ({
     absPath: `/blobs/${url.slice('cindy-media://blobs/'.length)}`,
     mimeType: 'image/png',
@@ -233,6 +232,45 @@ beforeEach(() => {
 });
 
 describe('normalizeUserMessage — device-link 出方向 OSS 引用物化', () => {
+  it.each([
+    [{ code: 'OSS_DOWNLOAD_STALLED' }, 'download_timeout'],
+    [{ code: 'OSS_DOWNLOAD_FAILED', status: 503 }, 'download_http_503'],
+    [{ code: 'OSS_DOWNLOAD_FAILED', status: '403?private' }, 'download_failed'],
+    [{ code: 'OSS_DOWNLOAD_EMPTY' }, 'download_empty'],
+    [{ name: 'AttachmentIntegrityError' }, 'integrity_mismatch'],
+    [{ message: 'AGENT_NET_MEDIA_SOURCE_UNAVAILABLE' }, 'media_backend_unavailable'],
+    [{ code: 'ENOSPC' }, 'local_storage_failed'],
+    [{ code: 'untrusted-private-code' }, 'unknown'],
+  ] as const)('reports only a safe reason for %j on both send paths', async (fields, reason) => {
+    const ref = buildAttachmentOssRef({ ossKey: 'k/file', size: 3, sha256: ATTACHMENT_SHA256 });
+    const error = Object.assign(new Error('private-path https://example.invalid/?private'), fields);
+    downloadToFile.mockRejectedValue(error);
+    const file = { type: 'file', path: ref };
+    const suffix = reason === 'unknown' ? '' : ` (${reason})`;
+    const failure = {
+      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
+      message: `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed${suffix}`,
+    };
+    await expect(normalizeUserMessage('sess-1', { type: 'user', content: [file] })).rejects.toMatchObject(failure);
+    await expect(materializeQueuedOssAttachmentsDeferred('sess-1', { files: [file] })).rejects.toMatchObject(failure);
+    expect(warn).toHaveBeenCalledWith('materialize queued oss attachment failed', { reason });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+  });
+
+  it.each([
+    ['FILE_PEER_DENIED', 'peer_denied'],
+    ['FILE_PEER_CANCELLED', 'peer_cancelled'],
+    ['FILE_PEER_ATTACHMENT_UNAVAILABLE', 'peer_unavailable'],
+    ['FILE_PEER_INTEGRITY', 'integrity_mismatch'],
+  ])('classifies %s without forwarding the ticket', async (message, reason) => {
+    const ref = buildPeerAttachmentRef({ ticket: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', size: 11, sha256: ATTACHMENT_SHA256, mimeType: 'image/png' });
+    copyPeerAttachment.mockRejectedValueOnce(new Error(message));
+    await expect(materializeQueuedOssAttachmentsDeferred('sess-1', { files: [{ path: ref }] })).rejects.toMatchObject({
+      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
+      message: `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (${reason})`,
+    });
+  });
+
   it('OSS 引用块 → 流式下载到临时文件 → path 变本地 → 删 OSS', async () => {
     const ref = buildAttachmentOssRef({
       ossKey: 'cindy/device-link/u/x.png',
@@ -490,7 +528,7 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
     expect(ingestMedia).toHaveBeenCalledTimes(5);
     readFile.mockRejectedValueOnce(Object.assign(new Error('fixture was removed'), { code: 'ENOENT' }));
     await expect(materializeQueuedOssAttachmentsDeferred('unknown', item)).resolves.toMatchObject({ item });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('materialize local image'), expect.objectContaining({ error: expect.stringContaining('fixture was removed') }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('materialize local image'), { reason: 'source_unavailable' });
     sessionRow.mockResolvedValue({ remoteHostId: 'ssh' });
     readFile.mockClear();
     await expect(materializeQueuedOssAttachmentsDeferred('ssh', item)).resolves.toMatchObject({ item });
@@ -516,20 +554,19 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
       if (url === blobs[1].url) throw fault;
       return { absPath: '/blobs/' + url.split('/').at(-1), mimeType: 'image/png' };
     });
-    deleteZeroRefBlobRecord.mockResolvedValue(true);
     const item = { persistedContent: JSON.stringify({ text: 'three images', images }) };
     const result = await materializeQueuedOssAttachmentsDeferred('derived', item);
     const saved = JSON.parse((result.item as typeof item).persistedContent);
     expect(saved).toEqual({ text: 'three images', images: [{ ...images[0], url: blobs[0].url }, images[1], { ...images[2], url: blobs[2].url }] });
     expect(ingestMedia.mock.calls[1][0].buffer).toEqual(Buffer.from('image-bytes'));
-    expect(warn).toHaveBeenCalledWith('materialize local image path failed, leaving ref', { error: String(fault) });
+    expect(warn).toHaveBeenCalledWith('materialize local image path failed, leaving ref', { reason: 'unknown' });
     expect(result.materializedParts?.map(part => part.refs[0])).toEqual([blobs[0].url, blobs[2].url]);
-    const failedRefs = stage === 'resolve' ? [['ref-1']] : [];
+    const failedRefs = stage === 'resolve' ? [['ref-1', mockDb]] : [];
     expect(removeRefById.mock.calls).toEqual(failedRefs);
-    expect(deleteBlobFile.mock.calls).toEqual(stage === 'resolve' ? [[blobs[1].hash, '.png']] : []);
+    expect(recycleRolledBackBlob.mock.calls).toEqual(stage === 'resolve' ? [[blobs[1].hash, mockDb]] : []);
     await result.cleanupBeforeAcceptance?.();
     await result.cleanupBeforeAcceptance?.();
-    expect(removeRefById.mock.calls).toEqual([...failedRefs, ['ref-0'], ['ref-2']]);
+    expect(removeRefById.mock.calls).toEqual([...failedRefs, ['ref-0', mockDb], ['ref-2', mockDb]]);
   });
 
   it('retains an uncertain-location raw image when its MIME cannot be identified', async () => {
@@ -727,7 +764,6 @@ describe('materializeDirectSendOssAttachments — message + persistUserMessage �
       mimeType: 'image/png',
       originalName: 'photo.png',
     });
-    deleteZeroRefBlobRecord.mockResolvedValue(true);
 
     const out = await materializeDirectSendOssAttachments(
       'sess-1',
@@ -737,9 +773,8 @@ describe('materializeDirectSendOssAttachments — message + persistUserMessage �
 
     await out.cleanupBeforeAcceptance?.();
 
-    expect(removeRefById).toHaveBeenCalledWith('ref-1');
-    expect(deleteZeroRefBlobRecord).toHaveBeenCalledWith(BLOB_HASH, expect.any(Number));
-    expect(deleteBlobFile).toHaveBeenCalledWith(BLOB_HASH, '.png');
+    expect(removeRefById).toHaveBeenCalledWith('ref-1', mockDb);
+    expect(recycleRolledBackBlob).toHaveBeenCalledWith(BLOB_HASH, mockDb);
     expect(removeRemote).not.toHaveBeenCalled();
 
     out.cleanupAfterAcceptance?.();

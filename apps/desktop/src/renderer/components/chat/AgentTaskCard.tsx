@@ -1,4 +1,4 @@
-import { reportedActivityLabel } from '@/features/right-sidebar/plugins/subagents/subagentFormat';
+import { piThinkingLabel, reportedActivityLabel } from '@/features/right-sidebar/plugins/subagents/subagentFormat';
 import type { TFunction } from 'i18next';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { Fragment, memo, useEffect, useMemo, useCallback, useState } from 'react';
@@ -19,7 +19,7 @@ import {
   deriveAgentTaskStatus,
   PI_SUBAGENT_TOOL_NAME,
   formatAgentTaskTitle,
-  isClaudeSubagentToolName,
+  isClaudeSubagentResult,
   isSubagentResultError,
   subagentSpawnReceiptName,
   subagentSpawnResultIndicatesRunning,
@@ -64,6 +64,7 @@ import { cn } from '@/lib/utils';
 import { formatModelShortLabel } from '@/lib/modelShortLabel';
 import { formatCompactTokens } from '@/lib/usageFormat';
 import { CODEX_SUBAGENT_EFFORTS } from '../../../shared/subagentModelSettings';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 const EFFORT_BADGE_LEVELS = new Set<string>(['minimal', ...CODEX_SUBAGENT_EFFORTS]);
 
@@ -239,11 +240,12 @@ export const AgentTaskCard = memo(function AgentTaskCard({
         ? undefined
         : subagentModel ?? codexSpawnModel),
   );
-  const effortRaw = isPiDurableSubagent
-    ? update?.reasoningEffort ?? readInputString(toolCall?.toolInput, ['reasoningEffort', 'thinking'])
-    : readInputString(toolCall?.toolInput, ['reasoningEffort']);
-  const effortLabel =
-    effortRaw && EFFORT_BADGE_LEVELS.has(effortRaw) ? t(`effortLevels.${effortRaw}`) : undefined;
+  const isPiSubagent = isPiDurableSubagent || toolCall?.toolName === PI_SUBAGENT_TOOL_NAME
+    || update?.provider === 'pi' && update.observedThinking !== undefined;
+  const effortRaw = readInputString(toolCall?.toolInput, ['reasoningEffort']);
+  const effortLabel = isPiSubagent
+    ? piThinkingLabel(update?.observedThinking === undefined ? toolCall?.observedThinking : update.observedThinking, t)
+    : effortRaw && EFFORT_BADGE_LEVELS.has(effortRaw) ? t(`effortLevels.${effortRaw}`) : undefined;
   const chipLabel = [modelLabel, effortLabel].filter(Boolean).join(' · ');
   const { expanded, setExpanded } = useExpandedBlockMemory(blockId);
   const toggle = useCallback(() => setExpanded((v) => !v), [setExpanded]);
@@ -278,11 +280,8 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     ?? (toolCall?.toolName?.startsWith('collab:')
       ? 'codex'
       : toolCall?.toolName === 'acp:subagent' ? 'acp' : toolCall?.toolName === PI_SUBAGENT_TOOL_NAME ? 'pi' : 'claude-code');
-  const claudeProtocolResult =
-    isSubagent
-    && (toolCall?.toolName !== undefined
-      ? isClaudeSubagentToolName(toolCall.toolName)
-      : provider === 'claude-code');
+  const claudeProtocolResult = isSubagent && isClaudeSubagentResult(toolCall?.toolName, provider);
+  const launchReceipt = subagentSpawnResultIndicatesRunning(toolCall?.toolName, result, provider);
 
   const status = isWorkflow
     ? (update?.status ?? historyFileStatus ?? (result ? 'completed' : 'running'))
@@ -291,7 +290,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
         durableStatus,
         resultIsLaunchReceipt:
           subagentSpawnReceiptName(toolCall?.toolName, toolCall?.toolInput, result) !== undefined
-          || subagentSpawnResultIndicatesRunning(toolCall?.toolName, result),
+          || launchReceipt,
         resultIsError: claudeProtocolResult && isSubagentResultError(result),
       });
   const reportedStatus = reportedActivityLabel(update?.reportedActivity, t);
@@ -313,11 +312,8 @@ export const AgentTaskCard = memo(function AgentTaskCard({
       readInputString(toolCall?.toolInput, ['prompt', 'description', 'task']),
   );
   const spawnReceiptName = subagentSpawnReceiptName(toolCall?.toolName, toolCall?.toolInput, result);
-  const resultIsPiLaunchReceipt = isPiDurableSubagent
-    && subagentSpawnResultIndicatesRunning(toolCall?.toolName, result);
-  const resultIsClaudeLaunchReceipt = !isPiDurableSubagent
-    && provider === 'claude-code'
-    && subagentSpawnResultIndicatesRunning(toolCall?.toolName, result);
+  const resultIsPiLaunchReceipt = isPiDurableSubagent && launchReceipt;
+  const resultIsClaudeLaunchReceipt = claudeProtocolResult && launchReceipt;
   const summary = spawnReceiptName
     ? (update
         ? detailText(update.summary)
@@ -390,14 +386,14 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     panelReachable;
   const openInPanel = useCallback(() => {
     if (!sessionId || !workflowTaskId) return;
-    void openBackgroundTasksTab(sessionId, { focusTaskId: workflowTaskId });
+    void settleUserSidebarOpen(openBackgroundTasksTab(sessionId, { focusTaskId: workflowTaskId }));
   }, [sessionId, workflowTaskId]);
   const openSubagentInPanel = useCallback(() => {
     if (!sessionId || !subagentFocusId) return;
-    void openSubagentsTab(sessionId, {
+    void settleUserSidebarOpen(openSubagentsTab(sessionId, {
       focusRunId: subagentFocusId,
       focusProvider: provider,
-    });
+    }));
   }, [provider, sessionId, subagentFocusId]);
 
   const workflowSummary = useMemo(() => {

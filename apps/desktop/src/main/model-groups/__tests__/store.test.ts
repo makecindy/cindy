@@ -10,12 +10,15 @@ const paths = vi.hoisted(() => ({ file: '' }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) },
 }));
-vi.mock('../../ownerContext.js', () => ({ ownerScopedPath: () => paths.file }));
+vi.mock(import('../../ownerContext.js'), async original => ({ ...await original(), ownerScopedPath: () => paths.file }));
 
 import {
+  MODEL_GROUP_SOURCE_PREFERENCE_LIMIT,
   MODEL_GROUP_EXPANDED_PREFIX,
   MODEL_GROUP_LIMITS,
   modelGroupAutoSwitchOn,
+  modelGroupSourceKey,
+  type ModelGroupSource,
   modelGroupsConfigForRemote,
   normalizeModelGroupsConfig,
   sanitizeModelGroupNote,
@@ -23,8 +26,26 @@ import {
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
-import { createModelGroupRuntime } from '../runtimeCore.js';
-import { readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from '../store.js';
+import {
+  invalidateMenubarRemoteCatalog,
+  onMenubarRouteConfigChanged,
+  readMenubarRouteConfig,
+  registerMenubarRouteCatalogRefresh,
+} from '../../menubar/routeConfig.js';
+import { botModelGroupsSignature } from '../botRoutes.js';
+import { createModelGroupRuntime, type ModelGroupRuntime } from '../runtimeCore.js';
+import { createModelGroupHandlers } from '../handlersCore.js';
+import type { ModelGroupRouteNotePorts } from '../routeNote.js';
+import {
+  commitModelGroupsConfig,
+  hasModelGroup,
+  inspectModelGroupsRevision,
+  readModelGroupsConfig,
+  readModelGroupsConfigForSelected,
+  readStoredModelGroupsConfig,
+  setModelGroupSourceCatalog,
+  writeModelGroupsConfig,
+} from '../store.js';
 
 const ROUTE = { id: 'r1', name: 'R', strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'a', model: 'gpt' }] };
 
@@ -58,6 +79,15 @@ afterEach(() => {
 });
 
 describe('model groups store', () => {
+  it('distinguishes an existing group from a deleted group without resolving its fallback model', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    writeModelGroupsConfig({ routes: [ROUTE] });
+    expect(hasModelGroup('r1')).toBe(true);
+    expect(hasModelGroup('missing')).toBe(false);
+    writeModelGroupsConfig({ routes: [] });
+    expect(hasModelGroup('r1')).toBe(false);
+  });
+
   it('reloads newly discovered local models after model catalog invalidation', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     let modelId = 'gpt-old';
@@ -66,6 +96,7 @@ describe('model groups store', () => {
       providerView('byok-openai', modelId, { source: 'organization', logoKind: 'openai-spectrum' }),
     ]);
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews,
       localAgents: () => ['codex'],
@@ -116,6 +147,7 @@ describe('model groups store', () => {
       await new Promise<void>((resolve) => { releaseWarm = resolve; });
     });
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews,
       warmLocalAccounts,
@@ -157,6 +189,182 @@ describe('model groups store', () => {
     expect(JSON.stringify(JSON.parse(fs.readFileSync(paths.file, 'utf8')))).not.toContain('autoSwitch');
   });
 
+  it('commits a remote smart routing save only against the revision it was read at', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const pool = { id: 'pool', name: 'Pool', strategy: 'order' as const, sources: [{ providerId: 'fixture' }] };
+    writeModelGroupsConfig({ routes: [ROUTE], sourceRoutes: [pool], autoName: { 'auto:codex': 'Daily' } });
+    const read = inspectModelGroupsRevision()!;
+    const renamed = { ...pool, name: 'Team pool' };
+    const saved = await commitModelGroupsConfig({ routes: [], sourceRoutes: [renamed] }, ['autoName'],
+      [{ id: pool.id, change: 'metadata' }], { expectedRevision: read, assertCurrent: () => {} });
+    expect(saved.config.routes.filter((route) => !route.parent)).toEqual([]);
+    expect(readStoredModelGroupsConfig()).toMatchObject({ routes: [], sourceRoutes: [renamed], autoName: { 'auto:codex': 'Daily' } });
+    expect(saved.revision).toBe(inspectModelGroupsRevision());
+    expect(saved.revision).not.toBe(read);
+
+    const onDisk = fs.readFileSync(paths.file, 'utf8');
+    await expect(commitModelGroupsConfig({ routes: [ROUTE] }, [], undefined, { expectedRevision: read, assertCurrent: () => {} }))
+      .rejects.toThrow(/^\[REVISION_CONFLICT\]/);
+    await expect(commitModelGroupsConfig({ routes: [ROUTE] }, [], undefined, {
+      expectedRevision: saved.revision,
+      assertCurrent: () => { throw new Error('[OWNER_CHANGED] the instance account changed'); },
+    })).rejects.toThrow('[OWNER_CHANGED]');
+    expect(fs.readFileSync(paths.file, 'utf8')).toBe(onDisk);
+  });
+
+  it('reports a damaged smart routing file to remote settings as unreadable and leaves the file on disk', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    fs.writeFileSync(paths.file, '{"routes": [');
+    const refreshAutoModelGroupRoutes = vi.fn(async () => undefined);
+    const handlers = createModelGroupHandlers({
+      runtime: () => ({ refreshAutoModelGroupRoutes, autoModelPriorities: async () => undefined }) as unknown as ModelGroupRuntime,
+      isDeviceLink: () => true,
+      deviceLinkOrigin: () => 'owner',
+      readSessionTarget: async () => null,
+      readTaskAccount: () => undefined,
+      routeNotePorts: {} as ModelGroupRouteNotePorts,
+    });
+    await expect(handlers.readForSettings()).resolves.toBeNull();
+    expect(fs.readFileSync(paths.file, 'utf8')).toBe('{"routes": [');
+    expect(refreshAutoModelGroupRoutes).not.toHaveBeenCalled();
+  });
+
+  it('applies explicit settings member edits, creates and removals by id while keeping unedited routes', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const route = { id: 'edit', name: 'Pool', strategy: 'order' as const, sources: [{ providerId: 'fixture' }] };
+    const pinned = { ...route, sources: [{ providerId: 'fixture', accountId: 'slot-a' }] };
+    const removed = { ...route, id: 'remove' };
+    const added = { ...pinned, id: 'new' };
+    const elsewhere = { ...route, id: 'added-in-another-window' };
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route, removed, elsewhere] });
+    const saved = writeModelGroupsConfig({ routes: [], sourceRoutes: [added, pinned] }, [], [
+      { id: removed.id, change: 'remove' },
+      { id: pinned.id, change: 'members' },
+      { id: added.id, change: 'members' },
+    ]);
+    expect(saved.sourceRoutes).toEqual([pinned, elsewhere, added]);
+  });
+
+  it.each(['openai', 'acp-plugin:fixture:pool'])('keeps %s pool membership and individual settings through reorder, pause and new accounts', (providerId) => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const whole = { providerId, weight: 5, tier: 'secondary' as const };
+    const route = { id: 'pool', name: 'Pool', strategy: 'order' as const, sources: [whole] };
+    const publish = (...ids: string[]) => setModelGroupSourceCatalog({
+      views: [], agents: [], available: () => true,
+      localAccounts: new Map([[providerId, ids.map(id => ({ id, label: id }))]]),
+    });
+    const read = () => readModelGroupsConfig().sourceRoutes![0]!;
+    const edit = (field: 'weight' | 'tier', patch: Partial<ModelGroupSource>) => writeModelGroupsConfig({
+      routes: [], sourceRoutes: [{ ...read(), sources: read().sources.map(row => row.accountId === 'a' ? { ...row, ...patch } : row) }],
+    }, [], [{ id: route.id, change: 'setting', key: modelGroupSourceKey({ providerId, accountId: 'a' }), field }]);
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route] });
+    publish('a', 'b');
+    edit('weight', { weight: undefined });
+    edit('tier', { tier: 'fallback' });
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [{ ...read(), sources: [...read().sources].reverse() }] },
+      [], [{ id: route.id, change: 'order' }]);
+    expect(readStoredModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([whole]);
+    publish('a');
+    expect(read().sources).toEqual([{ providerId, accountId: 'a', weight: 1, tier: 'fallback' }]);
+    publish('a', 'b', 'c');
+    expect(read().sources).toEqual([
+      { ...whole, accountId: 'b' }, { providerId, accountId: 'a', weight: 1, tier: 'fallback' }, { ...whole, accountId: 'c' },
+    ]);
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [{ ...read(), sources: [] }] }, [], [{ id: route.id, change: 'members' }]);
+    expect(readStoredModelGroupsConfig().sourceRoutes).toEqual([{ ...route, sources: [] }]);
+  });
+
+  it('saves a credits preference only for the edited account and route', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const source = { providerId: 'openai' };
+    const route = { id: 'with-credits', name: 'Work', strategy: 'order' as const, sources: [source] };
+    const other = { ...route, id: 'without-credits', name: 'Personal' };
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route, other] });
+    setModelGroupSourceCatalog({
+      views: [providerView('openai', 'gpt')], agents: ['codex'], available: () => true,
+      localAccounts: new Map([['openai', [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]]]),
+    });
+    const edit = (allowCredits: true | undefined) => {
+      const config = readModelGroupsConfig();
+      const routes = config.sourceRoutes!.map(item => item.id === route.id ? {
+        ...item, sources: item.sources.map(row => row.accountId === 'a' ? { ...row, allowCredits } : row),
+      } : item);
+      return writeModelGroupsConfig({ ...config, sourceRoutes: routes }, [], [{
+        id: route.id, change: 'setting', key: modelGroupSourceKey({ ...source, accountId: 'a' }), field: 'allowCredits',
+      }]);
+    };
+    const result = edit(true);
+    expect(readStoredModelGroupsConfig().sourceRoutes?.[0]?.accountSettings)
+      .toEqual([{ ...source, accountId: 'a', allowCredits: true }]);
+    expect(result.sourceRoutes?.filter(item => item.sources.some(row => row.allowCredits)).map(item => item.id)).toEqual([route.id]);
+    expect(result.routes.flatMap(item => item.candidates.filter(row => row.allowCredits).map(row => row.accountId))).toEqual(['a']);
+    expect(JSON.stringify(modelGroupsConfigForRemote(result, { includeSourceRoutes: true }))).not.toContain('allowCredits');
+    expect(edit(undefined).sourceRoutes?.flatMap(item => item.sources.filter(row => row.allowCredits))).toEqual([]);
+    expect(readStoredModelGroupsConfig().sourceRoutes?.[0]?.accountSettings).toBeUndefined();
+  });
+
+  it('saves credits opt-in for its own remote source and omits it from remote config and received shares', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const remote = { providerId: 'openai', agentDeviceId: 'studio', allowCredits: true as const };
+    const share = { ...remote, agentDeviceId: 'share:demo' };
+    writeModelGroupsConfig({
+      routes: [{ id: 'model-route', name: 'Model', strategy: 'order',
+        candidates: [remote, share].map(source => ({ ...source, agentKind: 'codex', model: 'gpt' })) }],
+      sourceRoutes: [{ id: 'provider-route', name: 'Provider', strategy: 'order', sources: [remote, share] }],
+      autoSources: { 'auto:openai': [remote, share] },
+    });
+    const stored = readStoredModelGroupsConfig();
+    const expected = [true, undefined];
+    expect(stored.routes[0]?.candidates.map(row => row.allowCredits)).toEqual(expected);
+    expect(stored.sourceRoutes?.[0]?.sources.map(row => row.allowCredits)).toEqual(expected);
+    expect(stored.autoSources?.['auto:openai']?.map(row => row.allowCredits)).toEqual(expected);
+    expect(JSON.stringify(modelGroupsConfigForRemote(stored, { includeSourceRoutes: true }))).not.toContain('allowCredits');
+  });
+
+  it('keeps a reordered account behind another provider after its sibling is removed', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const pool = { providerId: 'openai' };
+    const other = { providerId: 'other' };
+    const route = { id: 'pool', name: 'Pool', strategy: 'order' as const, sources: [pool, other] };
+    const publish = (...ids: string[]) => setModelGroupSourceCatalog({
+      views: [], agents: [], available: () => true,
+      localAccounts: new Map([[pool.providerId, ids.map(id => ({ id, label: id }))]]),
+    });
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route] });
+    publish('a', 'b');
+    const [a, b] = readModelGroupsConfig().sourceRoutes![0]!.sources;
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [{ ...route, sources: [other, b!, a!] }] },
+      [], [{ id: route.id, change: 'order' }]);
+    publish('b');
+    expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([other, b]);
+    expect(readStoredModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([pool, other]);
+  });
+
+  it('preserves new account order beyond the visible window and rejects stale or over-capacity row edits', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const providerId = 'openai';
+    const old = Array.from({ length: MODEL_GROUP_SOURCE_PREFERENCE_LIMIT }, (_, i) => ({ providerId, accountId: `old-${i}`, off: true }));
+    const route = { id: 'pool', name: 'Pool', strategy: 'order' as const, sources: [{ providerId }],
+      sourceOrder: old.slice(0, MODEL_GROUP_LIMITS.candidates).map(modelGroupSourceKey), accountSettings: old };
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route] });
+    const publish = (...active: string[]) => setModelGroupSourceCatalog({
+      views: [], agents: [], available: () => true,
+      localAccounts: new Map([[providerId, ['a', 'b', 'c'].map(id => ({ id, label: id, paused: !active.includes(id) }))]]),
+    });
+    publish('a', 'b');
+    const rows = readModelGroupsConfig().sourceRoutes![0]!.sources;
+    const update = { routes: [], sourceRoutes: [{ ...route, sources: [...rows].reverse() }] };
+    writeModelGroupsConfig(update, [], [{ id: route.id, change: 'order' }]);
+    expect(readModelGroupsConfig().sourceRoutes![0]!.sources.map(row => row.accountId)).toEqual(['b', 'a']);
+    const setting = { id: route.id, change: 'setting' as const, key: modelGroupSourceKey(rows[0]!), field: 'off' as const };
+    const stop = { routes: [], sourceRoutes: [{ ...route, sources: [{ ...rows[0]!, off: true }] }] };
+    expect(() => writeModelGroupsConfig(stop, [], [setting])).toThrow(/limit/);
+    publish('b', 'c');
+    expect(() => writeModelGroupsConfig(stop, [], [setting])).toThrow(/changed/);
+    expect(() => writeModelGroupsConfig(update, [], [{ id: route.id, change: 'order' }])).toThrow(/changed/);
+    expect(readStoredModelGroupsConfig().sourceRoutes![0]!.accountSettings).toEqual(old);
+  });
+
   it('keeps the exceptions of an automatic provider route on disk', () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     const vision = { when: { type: 'image' as const }, use: 'vision' as const };
@@ -174,6 +382,52 @@ describe('model groups store', () => {
     expect(readModelGroupsConfig().autoModelShown).toEqual(shown);
     writeModelGroupsConfig({ routes: [], autoModelShown: {} });
     expect(readModelGroupsConfig().autoModelShown).toBeUndefined();
+  });
+
+  it('keeps companion routing stable across remote completion orders and honors saved source order', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const plugin = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const devices = ['share:a', 'share:b'];
+    let slow = devices[0];
+    const runtime = createModelGroupRuntime({
+      scope: () => paths.file,
+      localViews: async () => [],
+      localAgents: () => ['codex'],
+      localSubscriptionQuota: () => null,
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations: async () => ({ locations: devices.map(agentDeviceId => ({ agentDeviceId })) }),
+      remoteViews: async id => {
+        if (id === slow) await Promise.resolve();
+        return { views: [providerView('openai', 'gpt')], stale: false };
+      },
+      remotePluginEngines: async () => [REMOTE_AGY(plugin)],
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+    });
+    const route = { ...ROUTE, candidates: [
+      { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt', merged: { id: 'auto:openai', model: 'gpt' } },
+      { agentKind: 'acp' as const, providerId: plugin, model: 'gemini-4-neon', merged: { id: 'auto:antigravity', model: 'gemini-4-neon' } },
+    ] };
+    const signature = () => botModelGroupsSignature([
+      { harness: 'codex', providerId: 'openai', model: 'gpt', effort: '', fastMode: false, modelGroup: route.id },
+    ], readModelGroupsConfigForSelected());
+    writeModelGroupsConfig({ routes: [route] });
+    await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+    const first = signature();
+    slow = devices[1];
+    runtime.invalidateRemoteCatalogs();
+    await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+    expect(signature()).toBe(first);
+    for (const id of ['auto:openai', 'auto:antigravity']) {
+      expect(readModelGroupsConfig().sourceRoutes?.find(r => r.id === id)?.sources.map(s => s.agentDeviceId)).toEqual(devices);
+    }
+    writeModelGroupsConfig({ routes: [route], autoSources: {
+      'auto:antigravity': [...devices].reverse().map(agentDeviceId => ({ providerId: plugin, agentDeviceId })),
+    } });
+    expect(signature()).not.toBe(first);
   });
 
   it('retains auto:antigravity across transient remotePluginEngines failures and degraded locations, and filters share probes via favoriteSource', async () => {
@@ -196,6 +450,7 @@ describe('model groups store', () => {
       ],
     }));
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews: async () => [],
       pluginEngines: () => [],
@@ -251,6 +506,7 @@ describe('model groups store', () => {
       ] : [],
     }));
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews: async () => [],
       pluginEngines: () => [],
@@ -302,6 +558,7 @@ describe('model groups store', () => {
       deviceId === 'share:agy-1' ? [REMOTE_AGY('acp-plugin:_root__cindy-antigravity-acp:agy')] : [],
     );
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews: async () => [],
       pluginEngines: () => [REMOTE_AGY('acp-plugin:_ns__local__agy-acp:agy')],
@@ -378,6 +635,7 @@ describe('model groups store', () => {
         return { views: [providerView('openai', 'gpt-new')], stale: false };
       });
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews: async () => [providerView('openai', 'gpt-local')],
       localAgents: () => ['codex'],
@@ -405,6 +663,68 @@ describe('model groups store', () => {
     expect(remoteViews).toHaveBeenCalledTimes(2);
   });
 
+  it('rebuilds menubar groups on a late remote catalog without delaying first paint or re-reading unchanged devices', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    vi.useFakeTimers();
+    const openai = (key: string) => providerView('openai', 'gpt', { subscriptionAccountKeys: [key] });
+    const remoteViews = vi.fn(async () => ({ views: [openai('remote')], stale: false }))
+      .mockImplementationOnce(() => new Promise<never>(() => {}))
+      .mockResolvedValueOnce({ views: [], stale: true });
+    const runtime = createModelGroupRuntime({
+      scope: () => paths.file,
+      localViews: async () => [openai('local')],
+      localAgents: () => ['codex'],
+      localSubscriptionQuota: () => null,
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations: async () => ({ locations: [{ agentDeviceId: 'peer-mac' }] }),
+      remoteViews,
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+    });
+    registerMenubarRouteCatalogRefresh(runtime.refreshAutoModelGroupRoutes, runtime);
+    const read = () => readMenubarRouteConfig({ remoteMaxAgeMs: 10 * 60_000 });
+    const changed = vi.fn(() => readModelGroupsConfig().sourceRoutes?.find(route => route.id === 'auto:openai')?.sources);
+    const unsubscribe = onMenubarRouteConfigChanged(changed);
+    try {
+      expect((await read()).sourceRoutes ?? []).toEqual([]);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(runtime.needsRemoteCatalogRecovery('peer-mac')).toBe(true);
+      await runtime.refreshAutoModelGroupRoutes();
+      expect(remoteViews).toHaveBeenCalledTimes(1);
+      await read();
+      await vi.advanceTimersByTimeAsync(0);
+      await read();
+      expect(remoteViews).toHaveBeenCalledTimes(2);
+      expect(changed).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await read();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(changed).toHaveBeenCalledTimes(2);
+      expect(changed).toHaveReturnedWith([
+        { providerId: 'openai' }, { providerId: 'openai', agentDeviceId: 'peer-mac' },
+      ]);
+      await read();
+      expect(remoteViews).toHaveBeenCalledTimes(3);
+      expect(runtime.needsRemoteCatalogRecovery('peer-mac')).toBe(false);
+      expect(runtime.needsRemoteCatalogRecovery('another-mac')).toBe(true);
+      expect(runtime.needsRemoteCatalogRecovery(null)).toBe(false);
+      invalidateMenubarRemoteCatalog();
+      await read();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(remoteViews).toHaveBeenCalledTimes(4);
+      expect(changed).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+      registerMenubarRouteCatalogRefresh(async () => undefined);
+      runtime.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('lets a display-only refresh draw from an older remote catalog while routing keeps the shared TTL', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     let clock = 300_000;
@@ -412,6 +732,7 @@ describe('model groups store', () => {
     const remotePluginEngines = vi.fn(async () => [] as PluginEngineView[]);
     let localFails = false;
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews: async () => { if (localFails) throw new Error('local catalog unavailable'); return []; },
       localAgents: () => ['codex'],
@@ -457,5 +778,53 @@ describe('model groups store', () => {
     await expect(runtime.refreshAutoModelGroupRoutes({ requireLocalCatalog: true })).rejects.toThrow('MODEL_GROUP_LOCAL_CATALOG_UNAVAILABLE');
     await settle();
     expect(remoteViews).toHaveBeenCalledTimes(3);
+  });
+
+  it('persists, preserves via keep, normalizes, and clears autoName overrides', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-groups-autoname-'));
+    paths.file = path.join(dir, 'model-groups.json');
+    try {
+      const saved = writeModelGroupsConfig(normalizeModelGroupsConfig({
+        routes: [ROUTE],
+        autoName: { 'auto:openai': '  主力 OpenAI  ', 'manual:bad': 'ignored', 'auto:empty': '   ' },
+      }));
+      expect(saved.autoName).toEqual({ 'auto:openai': '主力 OpenAI' });
+      expect(readModelGroupsConfig().autoName).toEqual({ 'auto:openai': '主力 OpenAI' });
+
+      const kept = writeModelGroupsConfig({ routes: [ROUTE] }, ['autoName']);
+      expect(kept.autoName).toEqual({ 'auto:openai': '主力 OpenAI' });
+
+      const cleared = writeModelGroupsConfig({ routes: [ROUTE], autoName: {} });
+      expect(cleared.autoName).toBeUndefined();
+      expect(readModelGroupsConfig().autoName).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists, preserves via keep, normalizes, and clears reservePercent and autoReservePercent', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-groups-reserve-'));
+    paths.file = path.join(dir, 'model-groups.json');
+    try {
+      const saved = writeModelGroupsConfig(normalizeModelGroupsConfig({
+        routes: [{ ...ROUTE, reservePercent: 10 }],
+        sourceRoutes: [{ id: 'sr-1', name: 'Claude Pool', strategy: 'order', reservePercent: 20, sources: [{ providerId: 'anthropic' }] }],
+        autoReservePercent: { 'auto:anthropic': 15, 'auto:zero': 0, 'auto:over': 100, 'auto:float': 12.5, 'manual:bad': 10 },
+      }));
+      expect(saved.routes[0]?.reservePercent).toBe(10);
+      expect(saved.sourceRoutes?.[0]?.reservePercent).toBe(20);
+      expect(saved.autoReservePercent).toEqual({ 'auto:anthropic': 15 });
+      expect(readModelGroupsConfig().autoReservePercent).toEqual({ 'auto:anthropic': 15 });
+
+      const kept = writeModelGroupsConfig({ routes: [{ ...ROUTE, reservePercent: 10 }] }, ['autoReservePercent']);
+      expect(kept.autoReservePercent).toEqual({ 'auto:anthropic': 15 });
+
+      const cleared = writeModelGroupsConfig({ routes: [ROUTE], autoReservePercent: {} });
+      expect(cleared.routes[0]?.reservePercent).toBeUndefined();
+      expect(cleared.autoReservePercent).toBeUndefined();
+      expect(readModelGroupsConfig().autoReservePercent).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

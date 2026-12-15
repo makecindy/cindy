@@ -5,7 +5,7 @@ import type { ViewInstance } from 'react-native';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ComponentProps } from 'react';
 import { AccessibilityInfo, BackHandler, findNodeHandle, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
-  cancelAnimation, Easing, runOnJS, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming, type SharedValue,
+  cancelAnimation, Easing, runOnJS, runOnUI, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -17,7 +17,7 @@ import { mobileDrawerSpring, motionDuration, motionEasing } from '@/theme/tokens
 import type { RemoteSessionListItem } from './sessionList';
 import type { SidebarSessionRemovalBridge } from './sessionRemovalNavigation';
 import { MobileHome } from './HomeSurface';
-import { PaneEdgeInsetProvider, usePaneEdgeInset, useSessionPaneDivider } from './SessionPaneDivider';
+import { PANE_DIVIDER_BAND, PaneEdgeInsetProvider, usePaneEdgeInset, useSessionPaneDivider } from './SessionPaneDivider';
 import { NativeHistoryHost, NativeHistorySlot, NativeTaskDrawerHost, taskDrawerHandoffAvailable } from './NativeResidentHistory';
 import { HomePresentationFocus } from './HomePresentationFocus';
 import { LocalHomeList } from './ResidentHomeList';
@@ -28,10 +28,13 @@ import { useWallpaper } from '@/theme/wallpaper';
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
 const DRAWER_CLOSE_VELOCITY = -800;
 const DRAWER_EXIT_SPRING_WATCHDOG_MS = 1000;
+const FLOATING_MODAL_SETTLE_TIMEOUT_MS = 600;
 const DRAWER_OPEN_DISTANCE_RATIO = 1 / 3;
 const DRAWER_OPEN_VELOCITY = 800;
 const DRAWER_STRETCH = 120;
 const DRAWER_HOME_TRAVEL = 96;
+
+type FloatingModalPhase = 'idle' | 'presenting' | 'presented' | 'dismissing';
 
 export function rubberBand(offset: number): number {
   'worklet';
@@ -54,9 +57,10 @@ export function useSessionListDrawerMotion(initialProgress = 0): SessionListDraw
   return useMemo(() => ({ progress, dragX, tracking, settling }), [progress, dragX, tracking, settling]);
 }
 
-export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen, onCancel, onSettle, onSwipeBack }: {
+export function useSessionListDrawerOpenGesture({ motion, enabled, overlayMounted, width, onOpen, onCancel, onSettle, onSwipeBack }: {
   motion: SessionListDrawerMotion;
   enabled: boolean;
+  overlayMounted: boolean;
   width: number;
   onOpen(): void;
   onCancel(): void;
@@ -66,6 +70,11 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen
   const insets = useSafeAreaInsets();
   const panelWidth = Math.max(1, width + insets.left);
   const reduceMotion = useReduceMotionEnabled();
+  const startProgress = useSharedValue(0);
+  const enabledShared = useSharedValue(enabled);
+  const mountedShared = useSharedValue(overlayMounted);
+  useLayoutEffect(() => { mountedShared.value = overlayMounted; }, [mountedShared, overlayMounted]);
+  useLayoutEffect(() => { enabledShared.value = enabled; }, [enabled, enabledShared]);
   return useMemo(() => {
     const { progress, dragX, tracking, settling } = motion;
     const pan = Gesture.Pan().enabled(enabled)
@@ -86,20 +95,21 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen
         cancelAnimation(progress);
         settling.value = false;
         dragX.value = 0;
-        progress.value = Math.max(0, Math.min(1, event.translationX / panelWidth));
+        startProgress.value = mountedShared.value && progress.value > 0 && progress.value < 1 ? progress.value : 0;
+        progress.value = Math.max(0, Math.min(1, startProgress.value + event.translationX / panelWidth));
         tracking.value = true;
         runOnJS(onOpen)();
       })
       .onUpdate((event) => {
         'worklet';
         if (!tracking.value) return;
-        progress.value = Math.max(0, Math.min(1, event.translationX / panelWidth));
+        progress.value = Math.max(0, Math.min(1, startProgress.value + event.translationX / panelWidth));
       })
-      .onEnd((event) => {
+      .onEnd((event, success) => {
         'worklet';
-        if (!tracking.value) return;
+        if (!tracking.value || success === false || !enabledShared.value) return;
         tracking.value = false;
-        const released = Math.max(0, Math.min(1, event.translationX / panelWidth));
+        const released = Math.max(0, Math.min(1, startProgress.value + event.translationX / panelWidth));
         progress.value = released;
         const opened = released > DRAWER_OPEN_DISTANCE_RATIO || event.velocityX > DRAWER_OPEN_VELOCITY;
         if (opened) {
@@ -110,18 +120,37 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen
             })
             : 1;
         } else {
+          if (!mountedShared.value) progress.value = 0;
           runOnJS(onCancel)();
         }
         runOnJS(onSettle)(opened);
       })
-      .onFinalize(() => {
+      .onFinalize((event) => {
         'worklet';
         if (!tracking.value) return;
         tracking.value = false;
+        const eventProgress = typeof event?.translationX === 'number'
+          ? Math.max(0, Math.min(1, startProgress.value + event.translationX / panelWidth))
+          : 0;
+        const released = Math.max(progress.value, eventProgress);
+        const velocityX = typeof event?.velocityX === 'number' ? event.velocityX : 0;
+        const opened = enabledShared.value && (released > DRAWER_OPEN_DISTANCE_RATIO || velocityX > DRAWER_OPEN_VELOCITY);
+        if (opened) {
+          progress.value = released;
+          settling.value = reduceMotion === false && released < 1;
+          progress.value = settling.value
+            ? withSpring(1, { ...mobileDrawerSpring, velocity: velocityX / panelWidth }, () => {
+              settling.value = false;
+            })
+            : 1;
+          runOnJS(onSettle)(true);
+          return;
+        }
+        if (!mountedShared.value) progress.value = 0;
         runOnJS(onCancel)();
         runOnJS(onSettle)(false);
       });
-  }, [enabled, motion, onCancel, onOpen, onSettle, onSwipeBack, panelWidth, reduceMotion]);
+  }, [enabled, enabledShared, mountedShared, motion, onCancel, onOpen, onSettle, onSwipeBack, panelWidth, reduceMotion, startProgress]);
 }
 
 export function SessionListDrawer(props: ComponentProps<typeof SessionListDrawerSurface>) {
@@ -130,11 +159,15 @@ export function SessionListDrawer(props: ComponentProps<typeof SessionListDrawer
   return <TaskDrawerPresentation element={<SessionListDrawerSurface {...props} motion={presentation.motion} />} />;
 }
 
-export function SessionListDrawerSurface({ currentSessionId, persistent = false, newSessionInSystemBar = false, aboveSystemBar = false,
-  onClose, onClosed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight, onColumnReady, retainPresentation = false,
+export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, currentBotId, currentGroupId, persistent = false, newSessionInSystemBar = false, aboveSystemBar = false,
+  onClose, onClosed, onModalDismissed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight: requestedRetainedHeight, onColumnReady, retainPresentation = false, immediateExit = false,
 }: {
   currentSessionId: string;
+  currentDeviceId?: string;
+  currentBotId?: string;
+  currentGroupId?: string;
   retainPresentation?: boolean;
+  immediateExit?: boolean;
   topInset?: number;
   persistent?: boolean;
   newSessionInSystemBar?: boolean;
@@ -142,6 +175,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   retainedHeight?: number;
   onClose(): void;
   onClosed?(): void;
+  onModalDismissed?(): void;
   onColumnReady?(): void;
   onSelectSession?(item: RemoteSessionListItem): void;
   runNavigation(action: () => void): void;
@@ -175,7 +209,11 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   const shownWidth = homeWidth ?? Math.max(1, width);
   const panelWidth = Math.max(1, shownWidth + insets.left);
   const dismissingRef = useRef(false);
-  const [mounted, setMounted] = useState(open);
+  const [keepMounted, setMounted] = useState(open);
+  const mounted = open || keepMounted;
+  if (open && !keepMounted) setMounted(true);
+  const retainedHeight = requestedRetainedHeight
+    ?? (persistent && sharedList ? Math.max(1, window.height - (topInset ?? insets.top)) : undefined);
   const retainHome = !!NativeHistoryHost && !!NativeHistorySlot
     && retainedHeight !== undefined && retainedHeight > 0;
   const [prepared, setPrepared] = useState(false);
@@ -186,7 +224,6 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     const handle = requestIdleCallback(() => setPrepared(true));
     return () => cancelIdleCallback(handle);
   }, [retainHome, prepared]);
-  if (open && !mounted) setMounted(true);
   const mountedRef = useRef(mounted);
   mountedRef.current = mounted;
   const openRef = useRef(open);
@@ -255,24 +292,19 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     wasMountedRef.current = mounted;
     if (!wasMounted || mounted) return;
     if (columnCollapsed.current) { columnCollapsed.current = false; return; }
+    if (openRef.current) return;
     onClosedRef.current?.();
   }, [mounted]);
-  const homeContentRef = useRef<ViewInstance>(null);
-  useEffect(() => {
-    if (!open || persistent) return;
-    const timer = setTimeout(() => {
-      const node = findNodeHandle(homeContentRef.current);
-      if (node != null) AccessibilityInfo.setAccessibilityFocus(node);
-    }, motionDuration.enter);
-    return () => clearTimeout(timer);
-  }, [open, persistent]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open) dismissingRef.current = false;
   }, [open]);
-  useEffect(() => {
-    const animate = reduceMotion === false && !persistent && !dismissingRef.current;
-    if (open) {
+  const openIntent = useSharedValue(open);
+  useLayoutEffect(() => {
+    openIntent.value = open;
+    if (!open) return;
+    runOnUI((animate: boolean) => {
+      'worklet';
+      if (!openIntent.value) return;
       closeVelocity.value = null;
       if (tracking.value || settling.value) return;
       const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
@@ -281,49 +313,72 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
       progress.value = animate && effective < 1
         ? withSpring(1, mobileDrawerSpring)
         : 1;
-      return;
-    }
-    if (!mountedRef.current) return;
-    const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
-    progress.value = effective;
-    dragX.value = 0;
-    if (!animate || effective === 0) {
+    })(reduceMotion === false && !persistent && !dismissingRef.current);
+  }, [closeVelocity, dragX, open, openIntent, panelWidth, persistent, progress, reduceMotion, settling, tracking]);
+
+  useEffect(() => {
+    if (open || !mountedRef.current) return;
+    const floatingModalPendingShow = !persistent && aboveSystemBar && !handoff && !floatingModalShownRef.current;
+    if (reduceMotion !== false || persistent || dismissingRef.current || immediateExit || floatingModalPendingShow) {
+      cancelAnimation(progress);
       progress.value = 0;
+      dragX.value = 0;
       finishClose();
       return;
     }
-    const releaseVel = closeVelocity.value;
-    if (releaseVel !== null) {
-      closeVelocity.value = 0;
-      let exitActive = true;
-      const completeExit = () => {
-        if (!exitActive || openRef.current) return;
-        exitActive = false;
-        clearTimeout(watchdog);
-        finishClose();
-      };
-      const watchdog = setTimeout(() => {
+    let exitActive = true;
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    const completeExit = () => {
+      if (!exitActive || openRef.current) return;
+      exitActive = false;
+      clearTimeout(watchdog);
+      finishClose();
+    };
+    const armWatchdog = (duration: number) => {
+      if (!exitActive) return;
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => {
         if (!exitActive || openRef.current) return;
         progress.value = 0;
         completeExit();
-      }, DRAWER_EXIT_SPRING_WATCHDOG_MS);
-      progress.value = withSpring(0, { ...mobileDrawerSpring, velocity: releaseVel }, (finished) => {
-        'worklet';
-        if (finished) runOnJS(completeExit)();
-      });
-      return () => {
-        exitActive = false;
-        clearTimeout(watchdog);
-      };
-    }
-    const remainingDuration = motionDuration.exit * effective;
-    progress.value = withTiming(
-      0,
-      { duration: remainingDuration, easing: Easing.bezier(...motionEasing.in) },
-    );
-    const closeTimer = setTimeout(finishClose, remainingDuration);
-    return () => clearTimeout(closeTimer);
-  }, [closeVelocity, dragX, finishClose, open, panelWidth, progress, reduceMotion, persistent, tracking, settling]);
+      }, duration);
+    };
+    runOnUI(() => {
+      'worklet';
+      if (openIntent.value) return;
+      const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
+      progress.value = effective;
+      dragX.value = 0;
+      if (effective === 0) {
+        runOnJS(finishClose)();
+        return;
+      }
+      const releaseVel = closeVelocity.value;
+      if (releaseVel !== null) {
+        closeVelocity.value = 0;
+        runOnJS(armWatchdog)(DRAWER_EXIT_SPRING_WATCHDOG_MS);
+        progress.value = withSpring(0, { ...mobileDrawerSpring, velocity: releaseVel }, (finished) => {
+          'worklet';
+          if (finished) runOnJS(completeExit)();
+        });
+        return;
+      }
+      const remainingDuration = motionDuration.exit * effective;
+      runOnJS(armWatchdog)(remainingDuration);
+      progress.value = withTiming(
+        0,
+        { duration: remainingDuration, easing: Easing.bezier(...motionEasing.in) },
+        (finished) => {
+          'worklet';
+          if (finished) runOnJS(completeExit)();
+        },
+      );
+    })();
+    return () => {
+      exitActive = false;
+      clearTimeout(watchdog);
+    };
+  }, [aboveSystemBar, closeVelocity, dragX, finishClose, handoff, immediateExit, open, openIntent, panelWidth, progress, reduceMotion, persistent]);
 
   useEffect(() => {
     if (!open || persistent) return;
@@ -376,7 +431,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
       dragX.value = 0;
       progress.value = withSpring(1, { ...mobileDrawerSpring, velocity: velocityX / panelWidth });
     };
-    const panel = Gesture.Pan().enabled(!persistent)
+    const panel = Gesture.Pan().enabled(!persistent && open)
       .hitSlop({ right: -edgeInset })
       .activeOffsetX(-16)
       .failOffsetX(16)
@@ -394,7 +449,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
         'worklet';
         settleSlide(event.translationX, event.velocityX);
       });
-    const scrim = Gesture.Pan().enabled(!persistent)
+    const scrim = Gesture.Pan().enabled(!persistent && open)
       .onTouchesDown((event, manager) => {
         'worklet';
         const touch = event.allTouches[0];
@@ -434,22 +489,22 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
         settleSlide(event.translationX, event.velocityX);
       });
     return { panel, scrim };
-  }, [closeFromGesture, closeVelocity, dragX, edgeInset, enterHome, getEdgeLeft, home, homeAt, homeEntered, panelWidth, persistent, progress, stretch]);
+  }, [closeFromGesture, closeVelocity, dragX, edgeInset, enterHome, getEdgeLeft, home, homeAt, homeEntered, open, panelWidth, persistent, progress, stretch]);
 
   const scrimStyle = useAnimatedStyle(() => ({
     opacity: Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth)),
   }));
-  const panelStyle = useAnimatedStyle(() => ({
+  const panelSizeStyle = useAnimatedStyle(() => ({
     width: Math.max(1, panelWidth + stretch.value),
-    transform: [
-      {
-        translateX: panelOffset.value,
-      },
-    ],
+  }));
+  const panelSlideStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: panelOffset.value }],
   }));
 
 
   const residentEdgeInset = usePaneEdgeInset();
+  const rowSwipeInset = persistent ? residentEdgeInset
+    : retainHome && resize ? PANE_DIVIDER_BAND / 2 : edge.rowInset;
   const idleEdgeGesture = useMemo(() => Gesture.Pan().enabled(false), []);
 
   const homeHost = useRef({ onSelectSession, runNavigation });
@@ -457,31 +512,113 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   const selectHomeSession = useCallback((item: RemoteSessionListItem) => homeHost.current.onSelectSession?.(item), []);
   const runHomeNavigation = useCallback((action: () => void) => homeHost.current.runNavigation(action), []);
   const selectsSession = !!onSelectSession;
-  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={persistent ? residentEdgeInset : edge.rowInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} currentSessionId={currentSessionId}
-    newSessionInSystemBar={newSessionInSystemBar} newSessionInHeader={!persistent}
+  const highlightSidebarSelection = persistent && Platform.OS === 'ios' && Platform.isPad === true;
+  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={rowSwipeInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} currentSessionId={currentSessionId} currentDeviceId={currentDeviceId} currentBotId={currentBotId} currentGroupId={currentGroupId}
+    highlightSidebarSelection={highlightSidebarSelection} newSessionInSystemBar={newSessionInSystemBar} newSessionInHeader={!persistent}
     onSelectSession={selectsSession ? selectHomeSession : undefined} runNavigation={runHomeNavigation} /></PaneEdgeInsetProvider>,
-  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, currentSessionId, newSessionInSystemBar, persistent, residentEdgeInset, edge.rowInset, selectsSession, selectHomeSession, runHomeNavigation]);
+  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, newSessionInSystemBar, persistent, rowSwipeInset, selectsSession, selectHomeSession, runHomeNavigation]);
+  const drawerStateConverged = presentedPersistent === persistent && !(handoff && !retainHome);
+  const showSurface = mounted && !collapsingColumn && !(sharedList && retainHome && persistent && !handoff);
+  const floatingModalVisible = showSurface && ((!persistent && aboveSystemBar) || !!handoff);
+  const showColumnOverlay = showSurface && (persistent || !aboveSystemBar);
+  const coordinateIosFloatingModal = Platform.OS === 'ios';
+  const [floatingModalHosted, setFloatingModalHosted] = useState(floatingModalVisible);
+  if (drawerStateConverged && floatingModalVisible && !floatingModalHosted) setFloatingModalHosted(true);
+  const [floatingModalPhase, setFloatingModalPhase] = useState<FloatingModalPhase>(
+    () => (floatingModalVisible ? (coordinateIosFloatingModal ? 'presenting' : 'presented') : 'idle'),
+  );
+  if (drawerStateConverged) {
+    if (coordinateIosFloatingModal) {
+      if (floatingModalVisible && floatingModalPhase === 'idle') setFloatingModalPhase('presenting');
+      else if (!floatingModalVisible && floatingModalPhase === 'presented') setFloatingModalPhase('dismissing');
+    } else {
+      const desiredPhase: FloatingModalPhase = floatingModalVisible ? 'presented' : 'idle';
+      if (floatingModalPhase !== desiredPhase) setFloatingModalPhase(desiredPhase);
+    }
+  }
+  const listActive = mounted && !collapsingColumn
+    && (!coordinateIosFloatingModal || persistent || !aboveSystemBar || floatingModalPhase === 'presented');
+  const contentInteractive = open && (!sharedList || !retainHome || listActive);
+  const homeContentRef = useRef<ViewInstance>(null);
+  useEffect(() => {
+    if (!contentInteractive || persistent) return;
+    const timer = setTimeout(() => {
+      const node = findNodeHandle(homeContentRef.current);
+      if (node != null) AccessibilityInfo.setAccessibilityFocus(node);
+    }, motionDuration.enter);
+    return () => clearTimeout(timer);
+  }, [contentInteractive, persistent]);
+
   const RetainedHost = NativeTaskDrawerHost ?? NativeHistoryHost;
   const retainedHome = retainHome && (prepared || mounted) && RetainedHost ? sharedList
-    ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={mounted && !collapsingColumn} onDock={persistent && handoff ? finishHandoff : undefined}>{homeContent}</SharedTaskListContent>
+    ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={listActive} onDock={persistent && handoff ? finishHandoff : undefined}>{homeContent}</SharedTaskListContent>
     : <RetainedHost key="home" surfaceId={surfaceId}
     testID="sessionDrawer.retainedHost" pointerEvents="none" accessibilityElementsHidden
     style={{ position: 'absolute', width: shownWidth, height: retainedHeight }}>
     <LocalHomeList><HomePresentationFocus active={mounted && !collapsingColumn}>{homeContent}</HomePresentationFocus></LocalHomeList>
   </RetainedHost> : null;
-  const showSurface = mounted && !collapsingColumn && !(sharedList && retainHome && persistent && !handoff);
-  const floatingModalVisible = showSurface && ((!persistent && aboveSystemBar) || !!handoff);
-  const showColumnOverlay = showSurface && (persistent || !aboveSystemBar);
-  const [floatingModalHosted, setFloatingModalHosted] = useState(floatingModalVisible);
-  if (floatingModalVisible && !floatingModalHosted) setFloatingModalHosted(true);
+  const floatingModalPhaseRef = useRef<FloatingModalPhase>(floatingModalPhase);
+  floatingModalPhaseRef.current = floatingModalPhase;
+  const nativeModalVisible = coordinateIosFloatingModal
+    ? floatingModalPhase === 'presenting' || floatingModalPhase === 'presented'
+    : floatingModalVisible;
   const floatingModalVisibleRef = useRef(floatingModalVisible);
   floatingModalVisibleRef.current = floatingModalVisible;
-  const prevFloatingModalVisibleRef = useRef(false);
+  const nativeModalVisibleRef = useRef(nativeModalVisible);
+  nativeModalVisibleRef.current = nativeModalVisible;
+  const onModalDismissedRef = useRef(onModalDismissed);
+  onModalDismissedRef.current = onModalDismissed;
+  const prevNativeModalVisibleRef = useRef(false);
   const modalPresentedAtRef = useRef<number | null>(null);
+  const floatingModalShownRef = useRef(false);
+  const prevNativeModalVisibleSyncRef = useRef(nativeModalVisible);
+  if (nativeModalVisible !== prevNativeModalVisibleSyncRef.current) {
+    prevNativeModalVisibleSyncRef.current = nativeModalVisible;
+    floatingModalShownRef.current = false;
+  }
   useEffect(() => {
-    const prev = prevFloatingModalVisibleRef.current;
-    prevFloatingModalVisibleRef.current = floatingModalVisible;
-    if (floatingModalVisible && !prev) {
+    if (!coordinateIosFloatingModal) return;
+    if (floatingModalPhase === 'presenting') {
+      const timer = setTimeout(() => {
+        if (floatingModalPhaseRef.current !== 'presenting') return;
+        const wanted = floatingModalVisibleRef.current;
+        const nextPhase: FloatingModalPhase = wanted ? 'presented' : 'dismissing';
+        floatingModalPhaseRef.current = nextPhase;
+        if (wanted) floatingModalShownRef.current = true;
+        setFloatingModalPhase(nextPhase);
+        mobileDebugLog('warn', 'lifecycle', 'task drawer modal', {
+          event: 'show-timeout',
+          open: openRef.current,
+          mounted: mountedRef.current,
+          wanted,
+        });
+      }, FLOATING_MODAL_SETTLE_TIMEOUT_MS);
+      return () => clearTimeout(timer);
+    }
+    if (floatingModalPhase === 'dismissing') {
+      const timer = setTimeout(() => {
+        if (floatingModalPhaseRef.current !== 'dismissing') return;
+        floatingModalShownRef.current = false;
+        modalPresentedAtRef.current = null;
+        const wanted = floatingModalVisibleRef.current;
+        const nextPhase: FloatingModalPhase = wanted ? 'presenting' : 'idle';
+        floatingModalPhaseRef.current = nextPhase;
+        setFloatingModalPhase(nextPhase);
+        mobileDebugLog('warn', 'lifecycle', 'task drawer modal', {
+          event: 'dismiss-timeout',
+          open: openRef.current,
+          mounted: mountedRef.current,
+          wanted,
+        });
+        if (nextPhase === 'idle') onModalDismissedRef.current?.();
+      }, FLOATING_MODAL_SETTLE_TIMEOUT_MS);
+      return () => clearTimeout(timer);
+    }
+  }, [coordinateIosFloatingModal, floatingModalPhase]);
+  useEffect(() => {
+    const prev = prevNativeModalVisibleRef.current;
+    prevNativeModalVisibleRef.current = nativeModalVisible;
+    if (nativeModalVisible && !prev) {
       modalPresentedAtRef.current = Date.now();
       const activeNativeModals = getActiveNativeModalCount();
       mobileDebugLog(activeNativeModals > 0 ? 'warn' : 'info', 'lifecycle', 'task drawer modal', {
@@ -491,7 +628,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
         handoff: !!handoff,
         activeNativeModals,
       });
-    } else if (!floatingModalVisible && prev) {
+    } else if (!nativeModalVisible && prev) {
       const elapsedMs = modalPresentedAtRef.current !== null
         ? Math.max(0, Date.now() - modalPresentedAtRef.current)
         : undefined;
@@ -504,43 +641,71 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
         ...(elapsedMs !== undefined ? { elapsedMs } : {}),
       });
     }
-  }, [floatingModalVisible, handoff, mounted, open, persistent]);
+  }, [nativeModalVisible, handoff, mounted, open, persistent]);
   useEffect(() => () => {
-    if (!floatingModalVisibleRef.current) return;
+    if (!nativeModalVisibleRef.current) return;
     mobileDebugLog('warn', 'lifecycle', 'task drawer modal', {
       event: 'unmount-while-visible',
       open: openRef.current,
       mounted: mountedRef.current,
+      phase: floatingModalPhaseRef.current,
     });
   }, []);
   const handleFloatingModalShow = useCallback(() => {
+    const phase = floatingModalPhaseRef.current;
+    const wanted = floatingModalVisibleRef.current;
+    if (coordinateIosFloatingModal) {
+      if (phase === 'presenting') {
+        const nextPhase: FloatingModalPhase = wanted ? 'presented' : 'dismissing';
+        floatingModalPhaseRef.current = nextPhase;
+        if (wanted) floatingModalShownRef.current = true;
+        setFloatingModalPhase(nextPhase);
+      }
+    } else if (wanted) {
+      floatingModalShownRef.current = true;
+    }
     mobileDebugLog('info', 'lifecycle', 'task drawer modal', {
       event: 'show',
       open: openRef.current,
       mounted: mountedRef.current,
+      wanted,
       activeNativeModals: getActiveNativeModalCount(),
     });
-  }, []);
+  }, [coordinateIosFloatingModal]);
   const handleFloatingModalDismiss = useCallback(() => {
     const elapsedMs = modalPresentedAtRef.current !== null
       ? Math.max(0, Date.now() - modalPresentedAtRef.current)
       : undefined;
-    if (!floatingModalVisibleRef.current) modalPresentedAtRef.current = null;
+    const phase = floatingModalPhaseRef.current;
+    const accepted = !coordinateIosFloatingModal || phase === 'dismissing';
+    if (accepted) {
+      floatingModalShownRef.current = false;
+      modalPresentedAtRef.current = null;
+      if (coordinateIosFloatingModal) {
+        const nextPhase: FloatingModalPhase = floatingModalVisibleRef.current ? 'presenting' : 'idle';
+        floatingModalPhaseRef.current = nextPhase;
+        setFloatingModalPhase(nextPhase);
+        if (nextPhase === 'idle') onModalDismissedRef.current?.();
+      }
+    }
     mobileDebugLog('info', 'lifecycle', 'task drawer modal', {
       event: 'dismiss',
       open: openRef.current,
       mounted: mountedRef.current,
       stillVisible: floatingModalVisibleRef.current,
+      phase,
+      ignored: !accepted,
       ...(elapsedMs !== undefined ? { elapsedMs } : {}),
     });
-  }, []);
+  }, [coordinateIosFloatingModal]);
   const panel = (handoffShell: boolean) => <Animated.View style={[styles.panel, { paddingLeft: insets.left, paddingTop: topInset ?? insets.top, width: panelWidth },
         persistent && wallpaper !== 'none' && { backgroundColor: 'transparent' },
-        (!persistent || handoffShell) && panelStyle,
+        (!persistent || handoffShell) && panelSizeStyle,
+        (!persistent || handoffShell) && panelSlideStyle,
         handoffShell && { width: handoff!.width, paddingTop: handoff!.top, backgroundColor: 'transparent', borderRightWidth: 0 },
       ]} testID="sessionDrawer.panel">
-        <View ref={homeContentRef} style={styles.content} pointerEvents={open ? 'auto' : 'none'}
-          accessibilityElementsHidden={!open} importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}>
+        <View ref={homeContentRef} style={styles.content} pointerEvents={contentInteractive ? 'auto' : 'none'}
+          accessibilityElementsHidden={!contentInteractive} importantForAccessibility={contentInteractive ? 'auto' : 'no-hide-descendants'}>
           {retainHome && NativeHistorySlot ? <NativeHistorySlot surfaceId={surfaceId} selected={!handoffShell && (!sharedList || (focused || retainPresentation) && !persistent)}
             onDock={persistent && !handoffShell && taskDrawerHandoffAvailable ? finishHandoff : undefined}
             testID="sessionDrawer.retainedSlot" style={styles.content} />
@@ -559,16 +724,16 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     </GestureDetector> : null}
     {persistent && retainHome && NativeTaskDrawerHost && !handoffShell ? panel(false)
       : <GestureDetector gesture={gestures.panel}>{panel(handoffShell)}</GestureDetector>}
-    {edge.edge && !handoffShell ? <Animated.View pointerEvents="box-none" style={[styles.edge, panelStyle]}>
+    {edge.edge && !handoffShell ? <Animated.View pointerEvents="box-none" style={[styles.edge, panelSizeStyle, panelSlideStyle]}>
       {edge.edge}
     </Animated.View> : null}
   </View>
   </GestureDetector>;
   return <>{retainedHome}
-    {floatingModalHosted ? <Modal key="floating" animationType="none" transparent visible={floatingModalVisible}
+    {floatingModalHosted ? <Modal key="floating" animationType="none" transparent visible={nativeModalVisible}
       onRequestClose={onClose} onShow={handleFloatingModalShow} onDismiss={handleFloatingModalDismiss}
       supportedOrientations={['portrait', 'portrait-upside-down', 'landscape-left', 'landscape-right']}>
-      {floatingModalVisible ? (
+      {floatingModalVisible && nativeModalVisible ? (
         <GestureHandlerRootView style={[styles.window, { width: window.width, height: window.height }]}>{overlay(!!handoff)}</GestureHandlerRootView>
       ) : null}
     </Modal> : null}

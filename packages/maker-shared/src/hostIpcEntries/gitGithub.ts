@@ -1,4 +1,5 @@
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
+import { hostSessionPrRef } from './gitWorktree.js';
 
 const text = { type: 'string' } as const;
 const bounded = (maxLength: number) => ({ type: 'string', maxLength, nonBlank: true }) as const;
@@ -74,6 +75,14 @@ const read = object({ method: enumText('get_pr_status', 'get_pr_details', 'get_p
 const queries = { type: 'array', items: json, maxItems: 100 } as const;
 const results = { type: 'array', items: json, maxItems: 10 } as const;
 const statusOptions = optional(object({ refresh: optional(boolean) }));
+const sessionId = bounded(512);
+const refInput = { type: 'oneOf', variants: [
+  object({ sessionId, action: enumText('list') }),
+  object({ sessionId, action: enumText('add'), url: bounded(2048) }),
+  object({ sessionId, action: enumText('reorder'), ids: { type: 'array', items: bounded(512), maxItems: 1000 } }),
+  object({ sessionId, action: enumText('remove', 'restore', 'pin', 'unpin'), id: bounded(512) }),
+] } as const;
+const watchArgs = [bounded(32768), bounded(64)] as const;
 
 export const GIT_GITHUB_IPC: readonly HostIpcEntry[] = [
   { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:github-app:access', params: [], result: appAccess, timeoutMs: 20_000 },
@@ -90,5 +99,8 @@ export const GIT_GITHUB_IPC: readonly HostIpcEntry[] = [
   { contractVersion: 1, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', channel: 'git-context:github-star:add', params: [], result: { ...boolean, nullable: true }, timeoutMs: 15_000 },
   { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:github-star:check', params: [], result: { ...boolean, nullable: true }, timeoutMs: 15_000 },
   { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:mr-status', params: [queries, statusOptions], result: results, timeoutMs: 30_000 },
+  { contractVersion: 1, audience: ['local'], access: 'write', readActions: ['list'], sender: 'trusted-app-renderer', channel: 'git-context:pr-refs:manage', params: [refInput], result: { type: 'array', items: hostSessionPrRef }, timeoutMs: 30_000 },
   { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:pr-status', params: [queries, statusOptions], result: results, timeoutMs: 30_000 },
+  { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:unwatch', params: watchArgs, result: { type: 'void' }, timeoutMs: 20_000 },
+  { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:watch', params: watchArgs, result: { type: 'void' }, timeoutMs: 20_000 },
 ];

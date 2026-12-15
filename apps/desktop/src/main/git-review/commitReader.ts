@@ -1,6 +1,6 @@
 import { runGit, GitRunError } from './gitRunner.js';
-import { parseGitDiff, parseGitDiffs } from './diffParser.js';
-import { isSafeBranchBaseRef, listBranchBaseCandidates, pickDefaultBranchBaseCandidate } from './branchReader.js';
+import { IGNORE_WHITESPACE_PATCH_ARGS, parseGitDiff, parseGitDiffs } from './diffParser.js';
+import { indexTreeDiffs, isSafeBranchBaseRef, listBranchBaseCandidates, pickDefaultBranchBaseCandidate } from './branchReader.js';
 import {
   buildCappedDiffData,
   CAPPED_DIFF_HARD_FILE_COUNT_GUARD,
@@ -289,7 +289,7 @@ async function readRawCommitDiff(
   const pathspecs = [change.oldPath, change.path]
     .filter((p): p is string => Boolean(p))
     .map(literalPathspec);
-  const whitespaceArgs = options.ignoreWhitespace ? ['-w'] : [];
+  const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
   if (identity.firstParentOid) {
     const { stdout } = await runGit(
       ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '-z', '--no-color', '-M', identity.firstParentOid, identity.oid, '--', ...pathspecs],
@@ -309,16 +309,16 @@ async function readRawCommitDiffs(
   identity: CommitIdentity,
   options: ReviewDiffReadOptions = {},
 ): Promise<string> {
-  const whitespaceArgs = options.ignoreWhitespace ? ['-w'] : [];
+  const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
   if (identity.firstParentOid) {
     const { stdout } = await runGit(
-      ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '-z', '--no-color', '-M', identity.firstParentOid, identity.oid],
+      ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '--submodule=short', '-z', '--no-color', '-M', identity.firstParentOid, identity.oid],
       { cwd: repoRoot, maxStdoutBytes: COMMIT_DIFF_MAX_STDOUT_BYTES },
     );
     return stdout;
   }
   const { stdout } = await runGit(
-    ['diff-tree', '--root', '--no-commit-id', '-r', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '-z', '--no-color', '-M', identity.oid],
+    ['diff-tree', '--root', '--no-commit-id', '-r', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '--submodule=short', '-z', '--no-color', '-M', identity.oid],
     { cwd: repoRoot, maxStdoutBytes: COMMIT_DIFF_MAX_STDOUT_BYTES },
   );
   return stdout;
@@ -342,16 +342,15 @@ export async function readCommitDiff(
   const summaryEntries = await readCommitSummaryEntries(scope.repoRoot, identity, changes, options);
   const capped = buildCappedDiffData(summaryEntries);
   if (capped) return { commitOid: identity.oid, diffs: [], capped };
-  const parsedByPath = new Map<string, FileDiff>();
+  let parsedByPath: Map<string, FileDiff>;
   try {
-    for (const diff of parseGitDiffs(await readRawCommitDiffs(scope.repoRoot, identity, options), {
+    const parsed = parseGitDiffs(await readRawCommitDiffs(scope.repoRoot, identity, options), {
       source: 'commit',
       kind: 'text',
-    })) {
-      parsedByPath.set(diff.path, diff);
-    }
+    });
+    parsedByPath = await indexTreeDiffs(scope.repoRoot, changes, parsed);
   } catch {
-    parsedByPath.clear();
+    parsedByPath = new Map();
   }
   const diffs: FileDiff[] = [];
   for (const change of changes) {

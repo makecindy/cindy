@@ -96,6 +96,14 @@ export class PendingMarkerStore {
     );
   }
 
+  countPending(): number {
+    try {
+      return this.deps.fs.readdirSync(this.deps.dir).filter((name) => isPendingName(name) && !isClaimName(name)).length;
+    } catch {
+      return 0;
+    }
+  }
+
   claimAll(): ClaimedMarker[] {
     let names: string[];
     try {

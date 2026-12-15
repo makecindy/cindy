@@ -78,6 +78,11 @@ try {
         '{"status":"occupied","pid":' + $ownerPid.ToString([Globalization.CultureInfo]::InvariantCulture) + '}'
       )
       [Console]::Out.Flush()
+      if ($env:CINDY_SINGLETON_VERIFY_OWNER -eq '1') {
+        # Keep the startup mutex through identity verification and the caller's lease.
+        [void][Console]::In.ReadLine()
+        exit 0
+      }
       exit 3
     }
   }
@@ -255,6 +260,7 @@ export async function acquireWindowsPackagedInstanceBarrier(options: {
   programName: string;
   selfPid?: number;
   timeoutMs?: number;
+  verifyClientOwner?: (pid: number) => Promise<boolean>;
 }): Promise<WindowsPackagedInstanceBarrierLease> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_ACQUIRE_TIMEOUT_MS;
   const singletonNames = processSingletonNames(options.programName);
@@ -268,6 +274,7 @@ export async function acquireWindowsPackagedInstanceBarrier(options: {
         CINDY_SINGLETON_WINDOW_CLASS: singletonNames.windowClass,
         CINDY_SINGLETON_WINDOW_TITLE: options.userDataDir,
         CINDY_SINGLETON_SELF_PID: String(options.selfPid ?? process.pid),
+        CINDY_SINGLETON_VERIFY_OWNER: options.verifyClientOwner ? '1' : '0',
         CINDY_SINGLETON_WAIT_MS: String(timeoutMs),
       },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -278,18 +285,23 @@ export async function acquireWindowsPackagedInstanceBarrier(options: {
   try {
     const { line } = await waitForBarrierStatus(child, timeoutMs);
     status = parseBarrierStatus(line);
+    if (status.status === 'occupied') {
+      if (!await options.verifyClientOwner?.(status.pid)) {
+        throw new Error(
+          `local profile database adoption deferred: legacy packaged instance ${status.pid} is using shared userData`,
+        );
+      }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error('Windows packaged-instance barrier lost while verifying the client');
+      }
+    }
   } catch (error) {
-    child.kill();
+    child.stdin.end();
     await waitForExit(child);
     throw error;
   }
-  if (status.status !== 'acquired') {
+  if (status.status !== 'acquired' && status.status !== 'occupied') {
     await waitForExit(child);
-    if (status.status === 'occupied') {
-      throw new Error(
-        `local profile database adoption deferred: legacy packaged instance ${status.pid} is using shared userData`,
-      );
-    }
     throw new Error('local profile database adoption deferred: packaged startup barrier is busy');
   }
 

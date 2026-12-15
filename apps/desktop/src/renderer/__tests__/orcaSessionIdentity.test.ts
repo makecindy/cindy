@@ -6,6 +6,10 @@ import {
   getSessionRouteOwnerId,
   isOrcaLeadSession,
   isOrcaWorkerSession,
+  isOrcaWorkerHistory,
+  isArchivedOrcaWorkerSession,
+  isSearchableSession,
+  isTaskListSession,
   orcaWorkerSessionRoute,
   resolveSessionRoute,
 } from '@/lib/orcaSessionIdentity';
@@ -64,6 +68,15 @@ describe('orcaSessionIdentity', () => {
     expect(isOrcaWorkerSession({ orcaRole: 'worker' })).toBe(true);
     expect(isOrcaWorkerSession({ orcaRole: 'lead' })).toBe(false);
     expect(isOrcaWorkerSession({})).toBe(false);
+    expect(isTaskListSession({
+      orcaRemoteLead: {
+        leadDeviceId: 'm1',
+        leadDeviceName: 'M1',
+        leadSessionId: 'lead-1',
+        leadTitle: 'Lead',
+        workerLabel: 'developer',
+      },
+    })).toBe(false);
   });
 
   it('keeps Orca display titles cosmetic only', () => {
@@ -71,6 +84,53 @@ describe('orcaSessionIdentity', () => {
     expect(formatOrcaLeadTitle('Implement task')).toBe('Implement task');
     expect(formatOrcaWorkerTitle('')).toBe('Orca Worker: Ready');
     expect(formatOrcaWorkerTitle('Implement task')).toBe('Orca Worker: Implement task');
+  });
+
+  it('excludes all Workers from the sidebar task list while keeping archived Worker history searchable', () => {
+    const rows = [
+      { id: 'ordinary', orcaRole: null, status: 'active' },
+      { id: 'lead', orcaRole: 'lead' as const, status: 'active' },
+      { id: 'live-worker', orcaRole: 'worker' as const, status: 'active' },
+      { id: 'archived-root', orcaRole: 'worker' as const, status: 'archived', workingDir: '/repo' },
+      { id: 'archived-child', orcaRole: 'worker' as const, status: 'archived', workingDir: '/repo/child' },
+      { id: 'deleted-worker', orcaRole: 'worker' as const, status: 'deleted' },
+    ];
+    expect(rows.filter(isTaskListSession).map(row => row.id)).toEqual([
+      'ordinary', 'lead',
+    ]);
+    expect(rows.filter(row => isSearchableSession(row)).map(row => row.id)).toEqual([
+      'ordinary', 'lead', 'archived-root', 'archived-child',
+    ]);
+    expect(rows.filter(isArchivedOrcaWorkerSession).map(row => row.id)).toEqual(['archived-root', 'archived-child']);
+  });
+
+  it('distinguishes archived execution Workers from released history that still has active status', () => {
+    const lead = { leadDeviceId: 'device', leadDeviceName: 'Work', leadSessionId: 'lead', leadTitle: 'Team', workerLabel: 'Worker' };
+    const stopped = { ...lead, releasedAt: 1, runtimeClosed: true as const };
+    const archived = { status: 'archived', orcaRole: null, orcaRemoteLead: stopped };
+    expect(isSearchableSession(archived, 'archived')).toBe(true);
+    expect(isArchivedOrcaWorkerSession(archived)).toBe(true);
+    expect(isArchivedOrcaWorkerSession({ ...archived, orcaRemoteLead: lead })).toBe(true);
+    expect(isArchivedOrcaWorkerSession({ ...archived, orcaRemoteLead: null })).toBe(false);
+    expect(isOrcaWorkerHistory({ status: 'active', orcaRemoteLead: lead })).toBe(false);
+    expect(isOrcaWorkerHistory({ status: 'active', orcaRemoteLead: stopped })).toBe(true);
+    for (const orcaRemoteLead of [lead, { ...lead, releasedAt: 1 }, stopped]) {
+      expect(isArchivedOrcaWorkerSession({ status: 'active', orcaRemoteLead })).toBe(false);
+    }
+  });
+
+  it.each([null, { leadSessionId: 'deleted-lead' }])('opens archived Worker history independently of its old Lead %j', async workflow => {
+    const api = electronApiMock();
+    api.localDb.orcaWorkflows.getByWorkerSession.mockResolvedValue(workflow);
+    await expect(resolveSessionRoute('worker/archived', { orcaRole: 'worker', status: 'archived' })).resolves.toBe('/cc-agent/worker%2Farchived');
+    expect(api.localDb.orcaWorkflows.getByWorkerSession).not.toHaveBeenCalled();
+  });
+
+  it('reads archived status when a secondary-window or deep-link entry supplies only an id', async () => {
+    const api = electronApiMock();
+    api.localDb.sessions.get.mockResolvedValue({ orcaRole: 'worker', status: 'archived' });
+    await expect(resolveSessionRoute('archived-worker')).resolves.toBe('/cc-agent/archived-worker');
+    expect(api.localDb.orcaWorkflows.getByWorkerSession).not.toHaveBeenCalled();
   });
 
   it('extracts the canonical owner from a resolved session route', () => {

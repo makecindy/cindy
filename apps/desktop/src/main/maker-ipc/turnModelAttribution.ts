@@ -3,6 +3,7 @@ import { parseImDefaultRouteRecord } from '../im/shared/channelDefaultRoute.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { OTHER_PLUGIN } from '../product-token-usage/dimensions.js';
 import { messages, sessions } from '../localDb/schema.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { makerToDbEngineKind } from '../../shared/agentKindConversion.js';
 import { isAutoResumeUserMessage } from './interruptedTurnAutoResume.js';
 import { recordTurnModelChange, type TurnModelIdentity } from './turnModelChange.js';
@@ -12,6 +13,7 @@ export interface TurnModelAttributionPorts<Owner> {
   maker: { getSession(sessionId: string): { agentKind: EngineKind; model: string; remoteHostId?: string | null; agentDeviceId?: string | null } | undefined | null };
   captureModelChoice?(model: string, harness?: string, providerId?: string | null, group?: string): ((automatic?: boolean) => Promise<void>) | undefined;
   pluginTokenAttribution?(providerId: string | null, model: string): { harness: string; provider: string; modelFamily?: string };
+  getLocalDeviceId(): string | null;
   getSessionProvider(sessionId: string): string | null;
   captureDataOwnerBroadcastScope(): Owner;
   isDataOwnerBroadcastScopeCurrent(owner: Owner): boolean;
@@ -38,13 +40,16 @@ function channelChoseModel(raw: string | null, current: TurnModelIdentity) {
 }
 
 export function createTurnModelAttribution<Owner>({
-  maker, captureModelChoice, pluginTokenAttribution, getSessionProvider, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent,
+  maker, captureModelChoice, pluginTokenAttribution, getSessionProvider, getLocalDeviceId, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent,
   enqueueDurableWrite, patchMessageAgentMeta, createDbMessage, log,
 }: TurnModelAttributionPorts<Owner>): (sessionId: string, clientId: string) => void {
   return (sessionId, clientId) => {
     const live = maker.getSession(sessionId);
     if (!live) return;
+    const providerDeviceId = live.remoteHostId || isProviderShareAgentDeviceId(live.agentDeviceId)
+      ? null : live.agentDeviceId ?? getLocalDeviceId();
     const current: TurnModelIdentity = {
+      ...(providerDeviceId && { providerDeviceId }),
       agentKind: live.agentKind, model: live.model, providerId: getSessionProvider(sessionId),
     };
     const choiceProvider = live.remoteHostId ? null : current.providerId;

@@ -20,6 +20,7 @@ export function bindImRuntimeFixture(
     translate: key => t(key),
     enqueueDurableWrite: (_id, _label, write) => write(),
     redactToolInputForUntrustedBoundary,
+    recordStartupError: () => {},
     sessionCreated: () => {},
     sessionPatched: () => {},
     ...overrides,

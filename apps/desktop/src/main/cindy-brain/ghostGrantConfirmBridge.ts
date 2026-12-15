@@ -37,7 +37,7 @@ export type GhostGrantConfirmDecision =
       confirmed: true;
       allowDirs?: boolean;
     }
-  | { confirmed: false; reason: 'cancelled' | 'timeout' | 'session_closed' | 'session_aborted' };
+  | { confirmed: false; reason: 'cancelled' | 'timeout' | 'session_closed' | 'session_aborted' | 'lifecycle_invalidated' };
 
 export interface GhostGrantConfirmInteractionSnapshot extends GhostGrantConfirmPayload {
   kind: 'ghost_grant_confirm';
@@ -126,9 +126,23 @@ export class GhostGrantConfirmBridge {
   }
 
   cleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted'): void {
-    for (const [requestId, entry] of Array.from(this.pending.entries())) {
-      if (entry.sessionId !== sessionId) continue;
-      this.settle(requestId, { confirmed: false, reason }, reason);
+    this.captureCleanupForSession(sessionId, reason)();
+  }
+
+  captureCleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted'): () => void {
+    const entries = Array.from(this.pending.entries()).filter(([, entry]) => entry.sessionId === sessionId);
+    return () => {
+      for (const [requestId, entry] of entries) {
+        if (this.pending.get(requestId) !== entry) continue;
+        this.settle(requestId, { confirmed: false, reason }, reason);
+      }
+    };
+  }
+
+  invalidate(ghostId: string): void {
+    for (const [requestId, entry] of this.pending) {
+      if (entry.request.ghostId === ghostId)
+        this.settle(requestId, { confirmed: false, reason: 'lifecycle_invalidated' }, 'lifecycle_invalidated');
     }
   }
 
@@ -150,7 +164,7 @@ export class GhostGrantConfirmBridge {
       sessionId: entry.sessionId,
       requestId,
       reason: dismissReason,
-      resolvedAs: 'deny',
+      ...(decision.reason === 'lifecycle_invalidated' ? {} : { resolvedAs: 'deny' }),
     });
   }
 

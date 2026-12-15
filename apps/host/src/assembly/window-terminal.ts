@@ -4,6 +4,7 @@ import { createHostWindowTerminal, type HostWindowTerminalDeps } from '../ipc-bi
 
 export function assembleWindowTerminal(ports: {
   profileDir: string;
+  assertNewWork?: () => void;
   readOwnerStamp: () => DataOwnerPushStamp;
   isAppSessionBoundaryPending: () => boolean;
   isHeldForDesktop: () => boolean;
@@ -13,6 +14,7 @@ export function assembleWindowTerminal(ports: {
 }) {
   return {
     windowTerminal: createHostWindowTerminal({
+      assertNewWork: ports.assertNewWork,
       currentOwner: () => ports.readOwnerStamp().dataOwnerId,
       currentRevision: () => String(ports.readOwnerStamp().ownerGeneration),
       held: () => ports.isAppSessionBoundaryPending() || ports.isHeldForDesktop(),

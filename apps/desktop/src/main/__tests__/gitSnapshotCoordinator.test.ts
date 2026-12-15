@@ -89,6 +89,74 @@ describe('durable snapshot dispatch intent', () => {
     expect(deps.recordTurnAttempt).toHaveBeenCalledOnce();
     expect(deps.resolveAnchor).not.toHaveBeenCalled();
   });
+
+  it('gives dispatch intent its own budget separate from turn-start snapshot capture', async () => {
+    vi.useFakeTimers();
+    const pendingIntent = deferred<{ attemptId: string; anchor: string }>();
+    const snapshotStarted = deferred<void>();
+    const pendingSnapshot = deferred<ShadowSavepointResult>();
+    const deps = makeDeps({
+      dispatchIntentTimeoutMs: 120,
+      snapshotTimeoutMs: 50,
+      recordTurnAttempt: () => pendingIntent.promise,
+      createShadowSavepoint: vi.fn(() => {
+        snapshotStarted.resolve();
+        return pendingSnapshot.promise;
+      }),
+    });
+    const coordinator = new GitSnapshotCoordinator(deps);
+    const start = coordinator.onTurnStart('s1');
+    await vi.advanceTimersByTimeAsync(80);
+    pendingIntent.resolve({ attemptId: 'a1', anchor: 'm1' });
+    await snapshotStarted.promise;
+    await vi.advanceTimersByTimeAsync(30);
+    pendingSnapshot.resolve(savepointResult('commit-1'));
+    await start;
+    expect(deps.createShadowSavepoint).toHaveBeenCalledOnce();
+  });
+
+  it('logs stage diagnostics when dispatch intent times out', async () => {
+    vi.useFakeTimers();
+    const pending = deferred<{ attemptId: string; anchor: string }>();
+    const deps = makeDeps({
+      dispatchIntentTimeoutMs: 50,
+      recordTurnAttempt: (_sessionId, _options, trace) => {
+        if (trace) {
+          trace.anchorSource = 'caller';
+          trace.stage = 'attempt-write';
+        }
+        return pending.promise;
+      },
+    });
+    const coordinator = new GitSnapshotCoordinator(deps);
+    const result = coordinator.onTurnStart('s1', undefined, { anchor: 'm1' });
+    const rejected = expect(result).rejects.toThrow(/^\[SNAPSHOT_DISPATCH_INTENT_TIMEOUT\]/);
+    await vi.advanceTimersByTimeAsync(50);
+    await rejected;
+    expect(deps.logger.warn).toHaveBeenCalledWith(
+      '[git-snapshot] dispatch intent unavailable; send not authorized',
+      expect.objectContaining({
+        sessionId: 's1',
+        stage: 'attempt-write',
+        anchorSource: 'caller',
+        timeoutMs: 50,
+      }),
+    );
+  });
+
+  it('skips dispatch intent and snapshot capture when shouldSkipDispatchIntent is true', async () => {
+    const recordTurnAttempt = vi.fn();
+    const deps = makeDeps({
+      shouldSkipDispatchIntent: () => true,
+      recordTurnAttempt,
+    });
+    const coordinator = new GitSnapshotCoordinator(deps);
+    await coordinator.onTurnStart('s1', undefined, { anchor: 'm1' });
+    expect(recordTurnAttempt).not.toHaveBeenCalled();
+    expect(deps.getSessionContext).not.toHaveBeenCalled();
+    expect(deps.createShadowSavepoint).not.toHaveBeenCalled();
+    expect(coordinator.hasPendingTurnStart('s1')).toBe(false);
+  });
 });
 
 function deferred<T>() {
@@ -848,7 +916,7 @@ describe('GitSnapshotCoordinator', () => {
       createShadowSavepoint: vi.fn().mockImplementation(
         async (_repo: string, input: CreateShadowSavepointInput) => {
           if (typeof input.label === 'function') {
-            label = await input.label({ diffStat: ' a.ts | 1 +', diffText: '+x' });
+            label = await input.label(['a.ts']);
           }
           return savepointResult('hash');
         },
@@ -998,10 +1066,7 @@ describe('GitSnapshotCoordinator', () => {
           if (typeof input.label !== 'function') {
             return savepointResult('hash-t1');
           }
-          label = input.label({
-            diffStat: ' src/a.ts | 1 +\n src/b.ts | 2 +-\n 2 files changed',
-            diffText: '+x',
-          });
+          label = input.label(['src/a.ts', 'src/b.ts']);
           return savepointResult('hash-after');
         }),
     });
@@ -1097,7 +1162,7 @@ describe('per-repo snapshot timeout backoff', () => {
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(4);
   });
 
-  it('escalates backoff exponentially up to 10 minutes and resets after a successful savepoint', async () => {
+  it('escalates backoff exponentially up to 15 minutes and resets after a successful savepoint', async () => {
     vi.useFakeTimers();
     let shouldTimeout = true;
     const deps = makeDeps({
@@ -1138,7 +1203,7 @@ describe('per-repo snapshot timeout backoff', () => {
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(5);
 
-    await vi.advanceTimersByTimeAsync(10 * 60_000 - 1_000);
+    await vi.advanceTimersByTimeAsync(15 * 60_000 - 1_000);
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(5);

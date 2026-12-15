@@ -8,6 +8,9 @@ import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import {
   askMobileSessionRebalance,
+  readMobilePluginGroupSwitchOffer,
+  acceptMobilePluginGroupSwitchOffer,
+  matchesMobilePluginGroupMember,
   applyMobileSessionRebalancePreferencePatch,
   offerMobileSessionRebalance,
   prefetchMobileSessionRebalance,
@@ -233,5 +236,28 @@ describe('offerMobileSessionRebalance', () => {
     await offer(invoke, name);
     expect(alert).not.toHaveBeenCalled();
     expect(decisions(invoke)).toEqual([]);
+  });
+});
+
+describe('plugin group continuation', () => {
+  const memberKey = 'device:mini:acp-plugin:instance:engine';
+  const suggestion = { kind: 'plugin-switch', memberKey, label: 'Mini' };
+
+  it('offers a switch only on the error continuation path and sends a nonpersistent decision only on acceptance', async () => {
+    const invoke = invoker(suggestion);
+    await prefetchMobileSessionRebalance(invoke, 'pc', 'acp');
+    await offer(invoke, 'acp');
+    const candidate = await readMobilePluginGroupSwitchOffer(invoke, 'pc', 'acp');
+    expect(candidate).toEqual({ memberKey, label: 'Mini' });
+    expect(alert).not.toHaveBeenCalled();
+    expect(decisions(invoke)).toEqual([]);
+    expect(await acceptMobilePluginGroupSwitchOffer(invoke, 'pc', 'acp', candidate!.memberKey)).toBe(true);
+    expect(decisions(invoke)).toEqual([{ action: 'rebalance-decision', sessionId: 'acp', memberKey, remember: false }]);
+    expect(matchesMobilePluginGroupMember(candidate!, { agentDeviceId: 'mini', providerId: 'acp-plugin:instance:engine' })).toBe(true);
+    expect(matchesMobilePluginGroupMember(candidate!, { agentDeviceId: 'other', providerId: 'acp-plugin:instance:engine' })).toBe(false);
+  });
+
+  it.each([reply('auto'), { ...suggestion, memberKey: 'share:other' }, new Error('old host')])('does not offer a plugin switch for %j', async raw => {
+    expect(await readMobilePluginGroupSwitchOffer(invoker(raw), 'pc', 'acp')).toBeNull();
   });
 });

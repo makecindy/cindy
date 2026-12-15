@@ -152,11 +152,11 @@ vi.mock('../runtime.js', () => ({
 import { registerSubscriptionAccountsIpc } from '../ipc.js';
 import { onSubscriptionAccountsChanged, readSubscriptionUsage } from '../runtime.js';
 import { broadcast } from '../../device-link/index.js';
-import { accountDirectory, accountOwnerPrefix, migrateLegacyCodexAccounts, readBoundClaudeConfigDir, readLegacyCodexAccountId, normalizePoolFile,
+import { accountDirectory, accountOwnerPrefix, deleteAccountBindings, migrateLegacyCodexAccounts, readAccountBinding, readBoundClaudeConfigDir, readLegacyCodexAccountId, normalizePoolFile,
   readProviderBoundAccountIds, updatePool, writeAccountBindings } from '../store.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../shared/subscriptionAccounts.js';
 import { mapIpcErrorToI18nKey } from '../../../shared/ipcError.js';
-import { AccountServiceUnreachableError } from '../accountServiceError.js';
+import { AccountServiceUnreachableError, PluginAccountLoginError } from '../accountServiceError.js';
 import { legacyCodexAccountCanRun, openAiRouteAllowsModel, setLegacyCodexAccountPaused } from '../legacyAccountAccess.js';
 import {
   normalizePlacementFile,
@@ -266,6 +266,9 @@ describe('legacy Codex account upgrade', () => {
     await writeAccountBindings(['native:first'], 'openai', 'third', 'openai-sub-12345678');
     expect([...readProviderBoundAccountIds('openai', 'openai-sub-12345678')]).toEqual(['third']);
     expect([...readProviderBoundAccountIds('anthropic', 'openai-sub-12345678')]).toEqual([]);
+    await deleteAccountBindings(['native:first'], 'openai');
+    expect(readAccountBinding('native:first', 'openai')).toBeUndefined();
+    expect(readAccountBinding('native:other', 'anthropic')?.accountId).toBe('third');
   });
   it('checks the merged route model and remote grants independently of the old connection', () => {
     expect(openAiRouteAllowsModel('gpt-model', { remote: true, ownComputer: true })).toBe(false);
@@ -487,6 +490,12 @@ describe('upgrade split repair', () => {
 });
 
 describe('subscription management boundary', () => {
+  it.each(['anthropic', 'openai'] as const)('accepts moving the built-in default %s account to its own provider', async providerId => {
+    const command = { action: 'place', providerId, accountId: 'default', target: null };
+    await expect(invoke(command)).resolves.toEqual({ accounts: [] });
+    expect(h.execute).toHaveBeenLastCalledWith(command);
+  });
+
   it('forwards valid plugin status retries only for local settings reads', async () => {
     const read = { action: 'read', providerId: 'acp-plugin:antigravity:agy' };
     const accountId = 'cindy-0123456789ab-00000000-0000-4000-8000-000000000001';
@@ -562,6 +571,59 @@ describe('subscription management boundary', () => {
     h.execute.mockRejectedValue(new Error('codex_provider_managed_auth'));
     const error = await invoke({ action: 'connect', target: 'default', providerId: 'openai', loginKey: 'login' }).catch(error => error);
     expect(mapIpcErrorToI18nKey(error)).toBe('ipcError.SUBSCRIPTION_CODEX_PROVIDER_AUTH');
+  });
+
+  it.each([
+    ['Codex CLI unavailable', 'codex_binary_missing'],
+    ['codex_binary_missing', 'codex_binary_missing'],
+    ['Codex account request failed', 'codex_login_unconfirmed'],
+    ['not_a_subscription', 'codex_login_unconfirmed'],
+    ['login_failed', 'codex_login_failed'],
+  ])('reports a fixed local OpenAI sign-in detail for %s', async (reason, detail) => {
+    h.execute.mockRejectedValue(new Error(reason));
+    const command = { action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'retry' };
+    await expect(invoke(command)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${detail}`);
+    await expect(invoke({ ...command, providerId: 'anthropic' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
+    await expect(invoke({ action: 'read', providerId: 'openai' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
+    h.context = {};
+    await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
+  });
+
+  it('does not forward an unrecognized reason that resembles a known Codex failure', async () => {
+    h.execute.mockRejectedValue(new Error('Codex account request failed: fixture-detail'));
+    const command = { action: 'add', providerId: 'openai', loginKey: 'new' };
+    await expect(invoke(command)).rejects.toThrow(/^\[SUBSCRIPTION_ACCOUNT_FAILED\] Could not update the subscription account$/);
+    expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
+      { action: 'add', providerId: 'openai', reason: 'Error' });
+  });
+
+  it.each([
+    { action: 'add' },
+    { action: 'create' },
+    { action: 'connect', target: 'new' },
+  ])('preserves the ChatGPT verification hint on $action', async command => {
+    h.execute.mockRejectedValue(new Error('not_a_subscription'));
+    await expect(invoke({ ...command, providerId: 'openai', loginKey: 'new' }))
+      .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_unconfirmed');
+  });
+
+  it.each([
+    ['login', 'plugin_login_failed'],
+    ['confirmation', 'plugin_login_unconfirmed'],
+  ] as const)('limits the %s stage to local plugin sign-in commands', async (stage, detail) => {
+    const command = { action: 'add', providerId: 'acp-plugin:sample:engine', loginKey: 'test' };
+    const generic = '[SUBSCRIPTION_ACCOUNT_FAILED] Could not update the subscription account';
+    h.execute.mockRejectedValue(new Error(detail));
+    await expect(invoke(command)).rejects.toThrow(generic);
+    h.execute.mockRejectedValue(new PluginAccountLoginError(stage));
+    for (const input of [command, { ...command, action: 'create' }, { ...command, action: 'login', accountId: 'default' }])
+      await expect(invoke(input)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${detail}`);
+    expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
+      { action: 'login', providerId: command.providerId, reason: 'login_failed' });
+    await expect(invoke({ action: 'read', providerId: command.providerId })).rejects.toThrow(generic);
+    await expect(invoke({ ...command, providerId: 'anthropic' })).rejects.toThrow(generic);
+    h.context = {};
+    await expect(invoke(command)).rejects.toThrow(generic);
   });
 
   it('logs the fixed plugin reason and limits the detailed hint to local account management', async () => {

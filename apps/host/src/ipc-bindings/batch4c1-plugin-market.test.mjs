@@ -129,6 +129,7 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   const logs = [];
   const route = createHostIpcRoute({
     instanceId: 'fixture-host', readOwnerStamp: () => owner, isOwnerBoundaryPending: () => boundaryPending,
+    assertWritable: assert.fail,
     bindings, entries: PLUGIN_MARKET_IPC, log: event => logs.push(event),
   });
   const exercised = new Set();
@@ -319,6 +320,7 @@ test('concurrent author-usage callers cancel independently', { timeout: 30_000 }
   });
   const route = createHostIpcRoute({
     instanceId: 'fixture-host', readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false,
+    assertWritable: assert.fail,
     bindings: pluginMarketIpcBindings({ pluginMarket: {
       reads, owner: () => owner, isBoundaryPending: () => false,
     } }),

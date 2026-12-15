@@ -107,10 +107,31 @@ function sourceNotice(consent: Consent, t: Translate): string | undefined {
   return undefined;
 }
 
+function identityScope(consent: Consent): "public" | "organization" | undefined {
+  if (consent.pluginScope === "public" || consent.pluginScope === "organization") return consent.pluginScope;
+  if (consent.origin === "market" || consent.origin === "forge") return "organization";
+  const kind = consent.installationSource?.kind;
+  if (kind === "market") return "public";
+  return kind === "official" || kind === "unknown" || kind === undefined ? undefined : "organization";
+}
+
+function identityLabelKey(item: PluginPermissionItem, consent: Consent): string {
+  if (item.labelKey !== "networkSecretOrganizationIdentity") return item.labelKey;
+  return identityScope(consent) === "public" ? "networkSecretPublicIdentity" : item.labelKey;
+}
+
 export function pluginConsentPresentation(consent: Consent, t: Translate, deviceName?: string,
   allowance: PluginConsentAllowance = pluginConsentAllowance(null, declaredPluginConsent(consent, ""))) {
   const sourceChanged = !allowance.allow && allowance.reason === "source-changed";
   const facts = consent.facts;
+  const pageFeatureLines = (pages: PluginPermissionItem["pageBrowserFeatures"]) =>
+    (pages ?? []).flatMap(({ uri, features }) => {
+      const names = features.flatMap(feature => feature === "worker" ? [t("plugins.management.permissions.pageWorker")]
+        : feature === "wasm" ? [t("plugins.management.permissions.pageWasm")] : []);
+      return names.length ? [t("plugins.management.permissions.pageBrowserFeatures", {
+        page: uri, features: names.join(t("message.listSeparator")),
+      })] : [];
+    });
   const detailOf = (item: PluginPermissionItem) =>
     [
       item.detailKey
@@ -120,6 +141,7 @@ export function pluginConsentPresentation(consent: Consent, t: Translate, device
           })
         : "",
       item.detail,
+      ...pageFeatureLines(item.pageBrowserFeatures),
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -127,7 +149,7 @@ export function pluginConsentPresentation(consent: Consent, t: Translate, device
     items.map((item) => ({
       title:
         (prefix ? t("plugins.management.permissions." + prefix) + " · " : "") +
-        t("plugins.management.permissions." + item.labelKey, {
+        t("plugins.management.permissions." + identityLabelKey(item, consent), {
           ...item.labelArgs,
           defaultValue: item.kind,
         }),
@@ -136,7 +158,7 @@ export function pluginConsentPresentation(consent: Consent, t: Translate, device
   const granted = facts.kind === "install" ? facts.permissions : facts.added;
   const highRiskFirst = (items: PluginPermissionItem[]) =>
     [...items.filter(isPinnedHighRiskPermission), ...items.filter((item) => !isPinnedHighRiskPermission(item))];
-  const titleOf = (item: PluginPermissionItem) => t("plugins.management.permissions." + item.labelKey, {
+  const titleOf = (item: PluginPermissionItem) => t("plugins.management.permissions." + identityLabelKey(item, consent), {
     ...item.labelArgs,
     defaultValue: item.kind,
   });
@@ -197,9 +219,8 @@ export function pluginConsentPresentation(consent: Consent, t: Translate, device
       count: highRiskLines.length }), lines: highRiskLines } : undefined,
     unchanged:
       facts.kind === "update"
-        ? t("plugins.management.permissions.unchanged", {
-            count: facts.unchangedCount,
-          })
+        ? [t("plugins.management.permissions.unchanged", { count: facts.unchangedCount }),
+            ...pageFeatureLines(facts.unchangedPageBrowserFeatures)].join("\n")
         : undefined,
     oauth:
       facts.kind === "update" && facts.builtinOauthClientChanged

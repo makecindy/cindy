@@ -31,6 +31,7 @@ vi.mock('react-router-dom', () => ({
 }));
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent: () => true }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
   getDataOwnerGeneration: () => 1,
   isDataOwnerGenerationCurrent: () => true,
   isDataOwnerPushCurrent: () => true,

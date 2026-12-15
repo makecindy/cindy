@@ -11,6 +11,39 @@ import { BUNDLED_CATALOG } from '../builtin.js';
 import { modelProtocolComparison } from '../modelProtocol.js';
 
 describe("standard provider catalog", () => {
+  it('hides retired MiMo China API candidates while preserving exact metadata lookup', () => {
+    const upstream = 'https://api.xiaomimimo.com/v1';
+    const candidates = providerModelsForRoute(upstream, 'openai-chat');
+    expect(candidates.map(row => row.id)).not.toContain('mimo-v2.5');
+    expect(candidates.map(row => row.id)).not.toContain('mimo-v2.5-pro');
+    expect(providerModelRecord('mimo-v2.5', upstream, 'openai-chat')).toMatchObject({
+      contextWindow: 1_048_576,
+      execution: { pi: { compat: { requiresReasoningContentOnAssistantMessages: true } } },
+    });
+  });
+
+  it('hides the retired NVIDIA NIM model from route candidates but preserves its exact metadata', () => {
+    const upstream = 'https://integrate.api.nvidia.com/v1';
+    const modelId = 'deepseek-ai/deepseek-v4.1-flash';
+    const candidates = providerModelsForRoute(upstream);
+    expect(candidates.map(row => row.id)).not.toContain(modelId);
+    expect(candidates.map(row => row.id)).toContain('nvidia/nemotron-3.5-lightning-30b-a3b');
+    expect(providerModelRecord(modelId, upstream)).toMatchObject({
+      id: modelId,
+      name: 'DeepSeek V4.1 Flash',
+      upstream,
+      contextWindow: 1_000_000,
+      maxOutput: 384_000,
+      modalities: { input: ['text', 'image'], output: ['text'] },
+      supportsImageInput: true,
+      reasoning: true,
+      efforts: ['high', 'max'],
+      execution: { pi: { api: 'openai-completions', headers: { 'NVCF-POLL-SECONDS': '3600' } } },
+    });
+    expect(providerModelsForRoute('https://opencode.ai/zen/go/v1').map(row => row.id))
+      .toContain('deepseek-v4.1-flash');
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)('routes newly discovered Copilot Responses models in %s', agent => {
     const baseUrl = 'https://api.individual.githubcopilot.com';
     const ids = ['gpt-6.2-sol', 'future-with-override', 'undeclared', 'claude-fable-5'];

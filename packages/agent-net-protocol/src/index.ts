@@ -1,28 +1,11 @@
 export const AGENT_NET_VERSION = 2;
 export * from './sharingOrigins.js';
+export * from './mediaRoute.js';
 export const API = '/api/agent-net';
 export const MAX_FRAME_BYTES = 64 * 1024;
 export const MAX_CONTROL_BYTES = 1024 * 1024;
 export const MAX_MEDIA_OBJECT_BYTES = 2 * 1024 * 1024 * 1024 + MAX_FRAME_BYTES;
 export const MAX_MEDIA_BINARY_CHUNK_BYTES = 8 * 1024 * 1024;
-export const MEDIA_PLAINTEXT_CHUNK_BYTES = 1024 * 1024;
-export const MEDIA_ENCRYPTED_HEADER_BYTES = 221;
-export const MEDIA_TRANSFER_DIRECT = 'direct-v1';
-export const MEDIA_TRANSFER_HEADER = 'x-agent-net-media-transfer';
-export interface DirectMediaRequest { method: 'GET' | 'PUT' | 'POST'; url: string; headers: Record<string, string>; expiresAt: number }
-export function directMediaRequestValid(value: unknown): value is DirectMediaRequest {
-  if (!value || typeof value !== 'object') return false;
-  const request = value as Record<string, unknown>;
-  if (!['GET', 'PUT', 'POST'].includes(request.method as string) || typeof request.url !== 'string' || request.url.length > 4096
-    || !Number.isSafeInteger(request.expiresAt) || !request.headers || typeof request.headers !== 'object' || Array.isArray(request.headers)) return false;
-  const headers = Object.entries(request.headers as Record<string, unknown>);
-  if (headers.length > 16 || !headers.every(([name, header]) => /^[A-Za-z0-9-]{1,64}$/.test(name) && typeof header === 'string' && header.length <= 1024
-    && !/[\r\n]/.test(header) && !['authorization', 'cookie', 'host'].includes(name.toLowerCase()))) return false;
-  try {
-    const url = new URL(request.url);
-    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password && !url.hash;
-  } catch { return false; }
-}
 export interface AgentNetMediaKey { slot: string; networkId: string; grantId?: string; id: string; headerSha256: string; contentType: string;
   sharedTask?: { sharedTaskId: string; deviceId: string } }
 export function agentNetMediaBinding(slot: string): string {
@@ -272,6 +255,26 @@ export function delegationPayload(d: Omit<Delegation, 'signature'>): string {
 }
 export function sharingIdentityPayload(networkId: string, rootPublicKey: string, deviceId: string, signingKey: string): string {
   return JSON.stringify(['cindy-agent-net/sharing-identity/2', networkId, rootPublicKey, deviceId, signingKey]);
+}
+export const SHARING_ACCOUNT_SCHEME = 'AgentNetAccount';
+export const PROVIDER_SHARE_MEMBERSHIPS_FEATURE = 'provider-share-memberships-v1';
+export const MAX_PROVIDER_SHARE_MEMBERSHIPS = 512;
+export function sharingAccountPayload(deviceId: string, signingKey: string): string {
+  return JSON.stringify(['cindy-agent-net/sharing-account/1', deviceId, signingKey]);
+}
+export interface ProviderShareMembership { shareId: string; networkId: string; rootPublicKey: string; }
+export function providerShareMembershipsValid(value: unknown): value is { memberships: ProviderShareMembership[] } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const memberships = (value as { memberships?: unknown }).memberships;
+  const valid = (item: unknown): item is ProviderShareMembership => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const m = item as ProviderShareMembership;
+    return typeof m.shareId === 'string' && ID_PATTERN.test(m.shareId)
+      && typeof m.networkId === 'string' && ID_PATTERN.test(m.networkId)
+      && typeof m.rootPublicKey === 'string' && KEY_PATTERN.test(m.rootPublicKey) && /[AEIMQUYcgkosw048]$/.test(m.rootPublicKey);
+  };
+  return Array.isArray(memberships) && memberships.length <= MAX_PROVIDER_SHARE_MEMBERSHIPS && memberships.every(valid)
+    && new Set(memberships.map(m => m.shareId)).size === memberships.length;
 }
 export function guestRequestPath(path: string, networkId: string, delegationId: string): string {
   return JSON.stringify(['cindy-agent-net/guest-request/2', path, networkId, delegationId]);

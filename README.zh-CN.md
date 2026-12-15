@@ -47,7 +47,7 @@ Cindy 是一个**免费、开源（Apache-2.0）的 AI Agent，电脑和手机�
 | **不只写代码** | 操作桌面应用（Computer Use）、内置浏览器或你自己的 Chrome、安卓设备；生成 Word、PPT、Excel，生成图片和视频，语音对话。 |
 | **从聊天软件交办** | 微信、飞书/Lark、钉钉、企业微信、Slack、Telegram、Discord。 |
 | **自动化** | Cron、定时间隔和 Webhook 触发；可持续推进的长期目标。 |
-| **记忆与扩展** | 持久记忆、可复用的 Skill、SkillHub、沙箱插件、MCP 与 [MCP Apps](docs/mcp-apps.md)；伙伴可以有自己的角色、Skill 和日常工作。 |
+| **记忆与扩展** | 持久记忆、可复用的 Skill、SkillHub、沙箱插件、MCP 与 [交互视图](docs/mcp-apps.md)；伙伴可以有自己的角色、Skill 和日常工作。 |
 | **回答** | 图表、表格和交互控件直接显示在对话里，桌面和手机都支持。 |
 | **平台** | macOS · Windows · Linux · iOS · Android。客户端免费，有国际版和中国版。 |
 

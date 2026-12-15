@@ -4,6 +4,7 @@ export interface SocketUplink {
   readonly kind: 'agent-net';
   readonly devices: DeviceView[];
   readonly notifications?: boolean;
+  readonly relayRttMs?: number | null;
   probeRelay?(): void;
   readonly delegations?: Delegation[];
   readonly delegationRequests?: DelegationRequest[];
@@ -24,6 +25,7 @@ export interface SocketClient {
   connect(): Promise<SocketUplink>;
   directory?(signal?: AbortSignal): Promise<DeviceView[]>;
   directorySnapshot?(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }>;
+  resetMediaRoutes?(): void;
 }
 export interface SocketDiscovery { start(): void; updatePort?(port: number): void; close(): void; }
 export interface PeerRule {
@@ -47,6 +49,7 @@ export interface PortableSocketOptions {
   initialCandidates?: ReadonlyMap<string, { address: string; port: number }>;
   initialPeerPathPreferences?: Readonly<Record<string, import('./types.js').PathPreference>>;
   deferRelay?: boolean;
+  verifyUpgradeRefusal?: boolean;
   peerRule?: PeerRule;
   onDirectory?(directory: DeviceView[]): void;
   onRelayConnected?(attempt: number): void;

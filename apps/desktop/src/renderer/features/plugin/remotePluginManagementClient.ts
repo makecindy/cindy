@@ -107,6 +107,8 @@ export function parsePluginManagementMarketPage(value: unknown): PluginMarketPag
       if ((key === 'official' || key === 'community') && count === undefined) return true;
       return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0;
     }) || (data.counts.official ?? 0) + (data.counts.community ?? 0) > data.counts.public
+      || (data.counts.organizationAdopted !== undefined && (!Number.isSafeInteger(data.counts.organizationAdopted)
+        || data.counts.organizationAdopted < 0 || data.counts.organizationAdopted > data.counts.public))
       || data.counts.all !== data.counts.public + data.counts.organization + data.counts.personal + data.counts.custom)))
     throw new Error('INVALID_RESPONSE');
   return { ...data, ...snapshot.market };
@@ -142,6 +144,7 @@ export function parsePluginManagementSnapshot(value: unknown): PluginManagementS
     (data.localShares !== undefined && data.localShares !== true) ||
     (data.installFile !== undefined && typeof data.installFile !== 'boolean') ||
     (data.installSource !== undefined && data.installSource !== true) ||
+    (data.composerPetConsent !== undefined && data.composerPetConsent !== true) ||
     (data.uiCapabilityApproval !== undefined && data.uiCapabilityApproval !== true) ||
     !data.ghosts.every(
       (g) =>

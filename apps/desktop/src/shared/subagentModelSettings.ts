@@ -4,7 +4,7 @@ export interface SubagentModelSettings {
   codexSmartSubagentRouting: boolean;
 }
 
-export const CODEX_SUBAGENT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export const CODEX_SUBAGENT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 
 export type SubagentModelSettingsPatch = Partial<SubagentModelSettings>;
 

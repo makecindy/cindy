@@ -72,6 +72,7 @@ const COMPACT_SCHEDULE_KEYS = [
   'modelAgentDeviceId',
   'agentDeviceId',
   'modelGroupId',
+  'modelSelectionWarning',
   'prTrigger',
   'nextFireAt',
   'lastFiredAt',

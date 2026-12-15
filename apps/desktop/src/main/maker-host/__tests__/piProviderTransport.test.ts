@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { classifyCodexError } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
 import * as openaiCompletions from '@earendil-works/pi-ai/api/openai-completions';
+import * as bedrockAdapter from '@earendil-works/pi-ai/api/bedrock-converse-stream';
 import { SseTranslator } from '@cindy/anthropic-responses-bridge';
 import { PROVIDER_MODEL_CATALOG, BUNDLED_CATALOG, buildUserProvider, modelProtocolComparison, parseModelsListResponse, mergeDiscoveredRuntimeModels, providerPresetModelRecord } from '@cindy/model-providers';
 import { probePiProvider, createPiProviderFetch, handlePiProviderRequest, hostCredentialEndpointAllowed, invocationModelRecord, nativeBridgeApiKey, NATIVE_ADAPTER_ERROR_BODY_LIMIT, NATIVE_BRIDGE_SESSION_HEADER, readBoundedResponseText, sanitizePiAssistantContent } from '../pi-provider-transport.js';
@@ -9,6 +10,9 @@ import { withCopilotForwardHeaders } from '../copilot-account-url.js';
 
 vi.mock('@earendil-works/pi-ai/api/openai-completions', async (importOriginal) => ({
   ...await importOriginal<typeof import('@earendil-works/pi-ai/api/openai-completions')>(),
+}));
+vi.mock('@earendil-works/pi-ai/api/bedrock-converse-stream', async importOriginal => ({
+  ...await importOriginal<typeof import('@earendil-works/pi-ai/api/bedrock-converse-stream')>(),
 }));
 
 const reply = [
@@ -805,6 +809,63 @@ it('reads only a prefix of native adapter error bodies', async () => {
 
 
 describe('native provider failure diagnostics', () => {
+  it.each([
+    [403, 'AccessDeniedException', 'permission'],
+    [429, 'ThrottlingException', 'rate_limit'],
+    [503, 'ServiceUnavailableException', 'provider_unavailable'],
+  ])('retains safe Bedrock HTTP %s metadata through the Claude translator', async (status, errorCode, category) => {
+    const row = PROVIDER_MODEL_CATALOG.providers['amazon-bedrock'][0];
+    const requestId = '12345678-1234-1234-1234-123456789abc';
+    const sdk = vi.spyOn(bedrockAdapter, 'streamSimple').mockImplementationOnce(() => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: 'error', error: { errorMessage: 'private prompt Bearer test-redaction-placeholder-token',
+          diagnostics: [{ type: 'bedrock_response_failure', details: { status, errorCode, requestId,
+            body: 'private response', authorization: 'private credential' } }] } };
+      },
+    }) as never);
+    try {
+      const send = createPiProviderFetch({ row, providerId: 'amazon-bedrock', apiKey: '', fetchImpl: vi.fn() });
+      const text = await (await send('https://unused.invalid', {
+        body: JSON.stringify({ model: row.id, input: 'ping', stream: true }),
+      })).text();
+      expect(text).toContain(`HTTP ${status}`);
+      expect(text).toContain(`category=${category}`);
+      expect(text).toContain(`errorCode=${errorCode}`);
+      expect(text).toContain(`providerRequest=${requestId}`);
+      const translator = new SseTranslator(row.id);
+      const translated = text.split('\n').filter(line => line.startsWith('data: '))
+        .flatMap(line => translator.push(JSON.parse(line.slice(6))));
+      expect(translated.find(event => event.event === 'error')?.data.error)
+        .toMatchObject({ message: expect.stringContaining(`providerRequest=${requestId}`) });
+      expect(JSON.stringify(translated)).not.toMatch(/private|test-redaction-placeholder-token/);
+      expect(text).not.toMatch(/private|test-redaction-placeholder-token/);
+    } finally { sdk.mockRestore(); }
+  });
+
+  it.each([
+    null, {}, { type: 'other', details: { status: 403 } },
+    { type: 'bedrock_response_failure', details: null },
+    Array.from({ length: 33 }, () => ({ type: 'bedrock_response_failure', details: { status: 403 } })),
+    { type: 'bedrock_response_failure', details: { status: '403', errorCode: 'private-code', requestId: 'private-request' } },
+    { type: 'bedrock_response_failure', details: { status: 403.5, errorCode: 'x'.repeat(10000), requestId: 'x'.repeat(10000) } },
+    { type: 'bedrock_response_failure', details: { status: 200, errorCode: 'AccessDeniedException\nprivate', requestId: '12345678-1234-1234-1234-123456789abc\nprivate' } },
+  ])('omits malformed or private Bedrock diagnostic fields (%#)', async diagnostic => {
+    const row = PROVIDER_MODEL_CATALOG.providers['amazon-bedrock'][0];
+    const sdk = vi.spyOn(bedrockAdapter, 'streamSimple').mockImplementationOnce(() => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: 'error', error: { errorMessage: 'private prompt', diagnostics: Array.isArray(diagnostic) ? diagnostic : [diagnostic] } };
+      },
+    }) as never);
+    try {
+      const send = createPiProviderFetch({ row, providerId: 'amazon-bedrock', apiKey: '', fetchImpl: vi.fn() });
+      const text = await (await send('https://unused.invalid', {
+        body: JSON.stringify({ model: row.id, input: 'ping' }),
+      })).text();
+      expect(text).toContain('category=unknown');
+      expect(text).not.toMatch(/HTTP|errorCode=|providerRequest=|private/);
+    } finally { sdk.mockRestore(); }
+  });
+
   const row = PROVIDER_MODEL_CATALOG.providers.together.find(
     row => row.execution.pi.api === 'openai-completions',
   )!;

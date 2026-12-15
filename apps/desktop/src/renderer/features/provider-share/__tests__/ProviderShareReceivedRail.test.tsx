@@ -371,6 +371,51 @@ describe('ProviderShareReceivedDetail', () => {
   const consentSwitch = () =>
     screen.findByRole('switch', { name: 'providerShare.received.credentialConsent.ariaLabel:{"name":"Magi","provider":"Cindy AI"}' });
 
+  it.each([true, false])('keeps a saved trust change when a pre-save refresh returns (initial=%s)', async (initial) => {
+    const staleRead = Promise.withResolvers<{ skip: boolean }>();
+    const reads = vi.fn().mockResolvedValueOnce({ skip: initial }).mockReturnValueOnce(staleRead.promise);
+    command.mockImplementation(async (cmd: { action: string; skip?: boolean }) => {
+      if (cmd.action === 'received') return received;
+      if (cmd.action === 'get-credential-consent') return reads();
+      if (cmd.action === 'set-credential-consent') return { skip: cmd.skip };
+      throw new Error('unexpected ' + cmd.action);
+    });
+    render(<ProviderShareReceivedDetail share={share} />);
+    const toggle = await consentSwitch();
+    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
+
+    fireEvent.focus(window);
+    expect(reads).toHaveBeenCalledTimes(2);
+    await act(async () => { fireEvent.click(toggle); });
+    expect(toggle.getAttribute('aria-checked')).toBe(String(!initial));
+    expect(toggle.hasAttribute('disabled')).toBe(false);
+
+    await act(async () => staleRead.resolve({ skip: initial }));
+    expect(toggle.getAttribute('aria-checked')).toBe(String(!initial));
+  });
+
+  it('ignores older refreshes after a newer read returns', async () => {
+    const staleRead = Promise.withResolvers<{ skip: boolean }>();
+    const reads = vi.fn().mockResolvedValueOnce({ skip: false }).mockReturnValueOnce(staleRead.promise)
+      .mockResolvedValueOnce({ skip: true });
+    command.mockImplementation(async (cmd: { action: string }) => {
+      if (cmd.action === 'received') return received;
+      if (cmd.action === 'get-credential-consent') return reads();
+      throw new Error('unexpected ' + cmd.action);
+    });
+    render(<ProviderShareReceivedDetail share={share} />);
+    const toggle = await consentSwitch();
+    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
+
+    fireEvent.focus(window);
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    await act(async () => staleRead.resolve({ skip: false }));
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+  });
+
   it.each([
     { initial: true, outcome: 'success' },
     { initial: true, outcome: 'failure' },

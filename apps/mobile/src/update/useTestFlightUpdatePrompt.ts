@@ -1,25 +1,43 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { Alert, AppState, Linking, Platform } from 'react-native';
 import * as Application from 'expo-application';
+import * as Updates from 'expo-updates';
 import { i18n } from '@/i18n';
 import {
   APP_BINARY_VERSION,
   DESKTOP_PACKAGE_VERSION,
   ENDPOINT_MANIFEST_BASE_URL,
   IS_TESTFLIGHT_BUILD,
+  MOBILE_VISUAL_MOCK_ENABLED,
   REVIEW_MODE,
 } from '@/config/env';
 import type { BundleUpdateCheckOutcome } from './manualUpdateCheck';
+import { enterForcedUpdate } from './forcedUpdateStore';
 import { mobileUpdateNoticeStore } from './mobileUpdateNoticeStore';
 import {
   createTestFlightUpdateCoordinator,
+  DEDICATED_TESTFLIGHT_VERSION,
+  evaluateTestFlightUpdate,
   fetchTestFlightRelease,
   shouldCheckTestFlightUpdate,
   TESTFLIGHT_FALLBACK_URL,
+  toForcedTestFlightTarget,
   type TestFlightUpdateTarget,
 } from './testFlightUpdate';
+import {
+  readDismissedTestFlightBuild,
+  writeDismissedTestFlightBuild,
+} from './testFlightUpdateStorage';
+import { testFlightUpdateStore } from './testFlightUpdateStore';
 
 let sharedCoordinator: ReturnType<typeof createTestFlightUpdateCoordinator> | null = null;
+
+export function dismissTestFlightUpdate(buildNumber?: string): void {
+  const targetBuild = buildNumber ?? testFlightUpdateStore.getSnapshot().available?.buildNumber;
+  if (!targetBuild) return;
+  testFlightUpdateStore.dismiss(targetBuild);
+  sharedCoordinator?.markDismissed(targetBuild);
+}
 
 function getSharedTestFlightCoordinator(): ReturnType<typeof createTestFlightUpdateCoordinator> {
   if (!sharedCoordinator) {
@@ -28,9 +46,22 @@ function getSharedTestFlightCoordinator(): ReturnType<typeof createTestFlightUpd
       fetchLatest: () => fetchTestFlightRelease(ENDPOINT_MANIFEST_BASE_URL),
       getCurrentVersion: () => APP_BINARY_VERSION || null,
       getCurrentBuildNumber: () => Application.nativeBuildVersion ?? null,
+      getCurrentRuntimeVersion: () => Updates.runtimeVersion,
       getLocale: () => i18n.language || '',
+      getDismissedBuildNumber: () => testFlightUpdateStore.getSnapshot().dismissedBuildNumber,
+      readDismissedBuildNumber: readDismissedTestFlightBuild,
+      writeDismissedBuildNumber: writeDismissedTestFlightBuild,
+      onStateChange: ({ evaluation, dismissedBuildNumber }) => {
+        testFlightUpdateStore.applyEvaluation(evaluation, dismissedBuildNumber);
+      },
+      onForcedUpdate: (target) => {
+        enterForcedUpdate(toForcedTestFlightTarget(target));
+      },
       onUpdateAvailable: (target, markDismissed) => {
-        promptTestFlightUpdate(target, markDismissed);
+        promptTestFlightUpdate(target, () => {
+          markDismissed();
+          testFlightUpdateStore.dismiss(target.buildNumber);
+        });
       },
     });
   }
@@ -63,6 +94,7 @@ export function promptTestFlightUpdate(
     buildNumber: target.buildNumber,
     formalVersion: target.formalVersion,
     currentBuildNumber: Application.nativeBuildVersion ?? undefined,
+    nativeShellChanged: target.nativeShellChanged,
     testflightUrl: target.testflightUrl,
     fallbackNotes: target.releaseNotes?.trim(),
     noticeVersion: target.noticeVersion,
@@ -72,7 +104,9 @@ export function promptTestFlightUpdate(
     onUpdate: () => {
       void openTestFlightUpdate(target);
     },
-    onDismiss,
+    onDismiss: onDismiss ?? (() => {
+      dismissTestFlightUpdate(target.buildNumber);
+    }),
   });
 }
 
@@ -91,6 +125,39 @@ export function isDedicatedTestFlightUpdateEnabled(): boolean {
   });
 }
 
+function applyVisualMockTestFlightUrl(url: string | null | undefined): void {
+  if (!MOBILE_VISUAL_MOCK_ENABLED || !url) return;
+  const queryIndex = url.indexOf('?');
+  if (queryIndex < 0) return;
+  const params = new URLSearchParams(url.slice(queryIndex + 1));
+  const mode = params.get('visualTestFlightUpdate');
+  if (!mode) return;
+  if (mode === 'clear') {
+    testFlightUpdateStore.resetForTest();
+    return;
+  }
+  const sameRuntime = mode === 'silent';
+  const evaluation = evaluateTestFlightUpdate({
+    currentVersion: DEDICATED_TESTFLIGHT_VERSION,
+    currentBuildNumber: '2026120701',
+    currentRuntimeVersion: 'visual-mock-rt-1',
+    locale: i18n.language || 'zh-CN',
+    latest: {
+      tfVersion: DEDICATED_TESTFLIGHT_VERSION,
+      buildNumber: '2026120901',
+      formalVersion: '0.1.57',
+      runtimeVersion: sameRuntime ? 'visual-mock-rt-1' : 'visual-mock-rt-2',
+      testflightUrl: 'https://testflight.apple.com/join/Nt5eWFqx',
+      releaseNotesByLocale: {
+        'zh-Hans': '• 修复 iOS 端滚动列表、语音输入与语音通话稳定性问题\n• 新增原生音频与通知适配能力，建议前往 TestFlight 更新整包',
+        'en-US': '• Improved iOS list scrolling, voice input, and call stability\n• Includes native audio and notification updates via TestFlight',
+      },
+    },
+  });
+  testFlightUpdateStore.resetForTest();
+  testFlightUpdateStore.applyEvaluation(evaluation, null);
+}
+
 export function useTestFlightUpdatePrompt({
   auto = false,
   enabled = true,
@@ -104,6 +171,15 @@ export function useTestFlightUpdatePrompt({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!auto || !MOBILE_VISUAL_MOCK_ENABLED) return;
+    void Linking.getInitialURL().then(applyVisualMockTestFlightUrl).catch(() => undefined);
+    const subscription = Linking.addEventListener('url', (event) => {
+      applyVisualMockTestFlightUrl(event.url);
+    });
+    return () => subscription.remove();
+  }, [auto]);
 
   useEffect(() => {
     if (!auto || !enabled || !gateEnabled) return;

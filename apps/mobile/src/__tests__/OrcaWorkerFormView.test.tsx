@@ -2,6 +2,8 @@
 import { act, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import { parseOrcaTeamWorkers } from '@cindy/maker-shared/orca-team';
+import { normalizePluginEngines, setCachedPluginEngines } from '@/session/pluginEngines';
 import {
   OrcaTeamPanelView,
   OrcaWorkerDispatchView,
@@ -26,8 +28,8 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('lucide-react-native', () => ({
   Archive: () => null,
-  ChevronDown: () => null,
-  ChevronUp: () => null,
+  ChevronDown: () => <span data-testid="chevron-down" />,
+  ChevronUp: () => <span data-testid="chevron-up" />,
   CirclePause: () => null,
   CircleStop: () => null,
   Ellipsis: () => null,
@@ -79,6 +81,7 @@ vi.mock('@/session/ContextSheet', () => {
       value,
       valueTestID,
       label,
+      detail,
     }: {
       testID?: string;
       onPress?(): void;
@@ -88,9 +91,10 @@ vi.mock('@/session/ContextSheet', () => {
       value?: string;
       valueTestID?: string;
       label?: string;
+      detail?: string;
     }) => (
       <div>
-        <button data-testid={testID} disabled={disabled} onClick={onPress}>{label}</button>
+        <button data-testid={testID} disabled={disabled} onClick={onPress}>{label}{detail}</button>
         {value ? <span data-testid={valueTestID}>{value}</span> : null}
         {trailingAction ? (
           <button
@@ -113,6 +117,38 @@ vi.mock('@/session/ContextSheet', () => {
     ContextSheetNote: ({ text, testID }: { text: string; testID?: string }) => <div data-testid={testID}>{text}</div>,
   };
 });
+
+const moreSettingsForm = (props: { busy?: boolean; executionDevicesError?: string } = {}) => (
+  <OrcaWorkerFormView
+    agents={['codex']}
+    busy={false}
+    customRoleMode={false}
+    form={{ role: 'developer', agent: 'codex', permissionMode: 'auto', model: null, initialTask: '' }}
+    onAgentChange={() => {}}
+    onChange={() => {}}
+    onPermissionChange={() => {}}
+    onPickDirectory={() => {}}
+    onPickModel={() => {}}
+    onRemoveRole={() => {}}
+    onSelectRole={() => {}}
+    roles={['developer']}
+    rolesEditable
+    {...props}
+  />
+);
+
+const mountMoreSettings = () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  return {
+    container,
+    render: (props: { busy?: boolean; executionDevicesError?: string } = {}) => act(async () => root.render(moreSettingsForm(props))),
+    row: () => container.querySelector<HTMLButtonElement>('[data-testid="collab.moreSettings"]')!,
+    chevron: () => container.querySelector<HTMLElement>('[data-testid="chevron-up"], [data-testid="chevron-down"]')?.dataset.testid,
+    open: () => container.querySelector('[data-testid="collab.agentOptions"]') !== null,
+    unmount: () => act(async () => root.unmount()),
+  };
+};
 
 it.each([false, true])('keeps the work computer editable after choosing a model computer (work chosen first=%s)', async workFirst => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -147,6 +183,42 @@ it.each([false, true])('keeps the work computer editable after choosing a model 
     expect(changed).toHaveBeenLastCalledWith({ executionDeviceId: undefined });
     expect(container.querySelector<HTMLSelectElement>('[data-testid="collab.executionDevice"]')?.value).toBe('__lead__');
   } finally { await act(async () => root.unmount()); }
+});
+
+it.each([false, true])('shows the effective Worker model in the team list and management card (remote=%s)', async remote => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const providerId = 'acp-plugin:example:engine';
+  const lead = 'summary-lead';
+  const execution = 'summary-worker';
+  for (const device of [lead, execution]) {
+    setCachedPluginEngines(device, normalizePluginEngines([{
+      providerId, name: 'Engine', models: [{ id: 'active', displayName: device + ' model' }],
+    }]), true);
+  }
+  const [worker] = parseOrcaTeamWorkers([{
+    id: 'w', sessionId: 's', session: { agentKind: 'codex', model: 'old' },
+    modelIdentity: { agentKind: 'acp', providerId, model: 'active', effort: null },
+    ...(remote && { executionDevice: { deviceId: execution, remoteSessionId: 'remote-s', reachable: true } }),
+  }]);
+  const expected = 'Engine · ' + (remote ? execution : lead) + ' model';
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(
+      <OrcaTeamPanelView deviceId={lead} busy={false} loading={false} workers={[worker!]}
+        settings={{ workerSoftLimit: 3, workerHardLimit: 6, workerIdleReleaseMinutes: 10 }}
+        onCreateWorker={vi.fn()} onEndTeam={vi.fn()} onWorkerPress={vi.fn()} onWorkerLongPress={vi.fn()} />,
+    ));
+    expect(container.querySelector('[data-testid="collab.worker.w"]')?.textContent).toContain(expected);
+    await act(async () => root.render(
+      <OrcaWorkerManageView deviceId={lead} worker={worker!} busy={false} canUpdateWorker
+        onOpen={vi.fn()} onArchive={vi.fn()} onDispatch={vi.fn()} onEdit={vi.fn()} onIdle={vi.fn()} />,
+    ));
+    expect(container.querySelector('[data-testid="collab.workerInfoCard"]')?.textContent).toContain(expected);
+  } finally {
+    await act(async () => root.unmount());
+    for (const device of [lead, execution]) setCachedPluginEngines(device, [], false);
+  }
 });
 
 it('exposes explicit Worker management controls and enforces capability/reachability gates', async () => {
@@ -263,4 +335,55 @@ it('exposes explicit Worker management controls and enforces capability/reachabi
   } finally {
     await act(async () => root.unmount());
   }
+});
+
+it('disables More settings without a chevron while an execution-device error keeps the section open', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const view = mountMoreSettings();
+  try {
+    await view.render({ executionDevicesError: 'boom' });
+    expect(view.container.textContent).toContain('boom');
+    expect(view.open()).toBe(true);
+    expect.soft(view.row().disabled).toBe(true);
+    expect.soft(view.chevron()).toBeUndefined();
+    await act(async () => view.row().click());
+    expect(view.open()).toBe(true);
+    await view.render();
+    expect(view.row().disabled).toBe(false);
+    expect(view.chevron()).toBe('chevron-down');
+    expect(view.open()).toBe(false);
+    await act(async () => view.row().click());
+    expect(view.open()).toBe(true);
+    expect(view.chevron()).toBe('chevron-up');
+  } finally { await view.unmount(); }
+});
+
+it('lets one click collapse a section an execution-device error held open once the error clears', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const view = mountMoreSettings();
+  try {
+    await view.render();
+    await act(async () => view.row().click());
+    expect(view.open()).toBe(true);
+    await view.render({ executionDevicesError: 'boom' });
+    expect(view.row().disabled).toBe(true);
+    expect(view.chevron()).toBeUndefined();
+    await act(async () => view.row().click());
+    expect(view.open()).toBe(true);
+    await view.render();
+    expect(view.row().disabled).toBe(false);
+    expect(view.open()).toBe(true);
+    await act(async () => view.row().click());
+    expect(view.open()).toBe(false);
+    expect(view.chevron()).toBe('chevron-down');
+  } finally { await view.unmount(); }
+});
+
+it('disables More settings while the form is busy like the other rows', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const view = mountMoreSettings();
+  try {
+    await view.render({ busy: true });
+    expect(view.row().disabled).toBe(true);
+  } finally { await view.unmount(); }
 });

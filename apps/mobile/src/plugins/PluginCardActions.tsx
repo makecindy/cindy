@@ -1,3 +1,4 @@
+import { useDeadlineNow } from '@/hooks/useDeadlineNow';
 import { cardPrLinkKey } from '@cindy/maker-shared';
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -29,6 +30,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
   View,
@@ -44,7 +46,8 @@ import {
   type PluginPageFetchResult,
 } from "@cindy/device-link";
 import { Text, TextInput } from "@/components/AppText";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkStatus } from "@/device-link/deviceLinkStateStore";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -68,6 +71,7 @@ import { PluginCardRecipients } from "./PluginCardRecipients";
 import { invokePlugin } from "./pluginClient";
 import { PluginModelPicker } from "./PluginModelPicker";
 import { PluginNativeIntent } from "./PluginNativeIntent";
+import { canPausePreview, usePluginPreviewResume } from "./usePluginPreviewResume";
 import {
   PluginStructuredCard,
   findCardTitleLink,
@@ -82,6 +86,17 @@ import { Check, CircleMinus, CircleX, Clock, ExternalLink, GitBranch, RotateCcw,
 import { prStatusVisual } from '@/session/prStatusVisual';
 import { taskAutoArchive } from './taskAutoArchive';
 import { formatByteSize } from '@cindy/maker-shared/file-preview';
+import {
+  GHOST_CARD_PENDING_LEGACY_MS,
+  GHOST_CARD_PENDING_UNCONFIRMED_MS,
+  ghostCardPendingNotice,
+  normalizeGhostCardPendingLabel,
+  parseGhostCardPendingView,
+  resolveGhostCardBusy,
+  shouldReleaseGhostCardLocalClick,
+  type GhostCardLocalClick,
+  type GhostCardPendingView,
+} from '@cindy/maker-shared/ghost-card-action';
 
 interface Action extends StructuredAction {
   id: string;
@@ -95,6 +110,7 @@ interface Action extends StructuredAction {
   toggle?: { on: boolean; title: string; hint?: string };
   displayParts?: string[];
   prState?: PrStatusKind;
+  pendingLabel?: string;
 }
 interface PrSettingsMeta { title?: string; lines: string[] }
 const PR_STATES: readonly PrStatusKind[] = ["open", "draft", "merged", "closed"];
@@ -138,11 +154,12 @@ function parsePrSettingsMeta(value: unknown): PrSettingsMeta | undefined {
     : [];
   return title || lines.length ? { ...(title ? { title } : {}), lines } : undefined;
 }
-function parse(value: unknown): {
+type ParsedCard = {
   pluginId: string;
   revision: string;
   items: Action[];
   form: GhostCardFormField[] | null;
+  formKey: string;
   changeAction?: string;
   mail?: MailCardData | null;
   legacyMail?: boolean;
@@ -152,8 +169,18 @@ function parse(value: unknown): {
   prStatus: PrStatusSlot[];
   taskArchive?: TaskArchive;
   structured?: StructuredParts;
-} | null {
+  pending?: GhostCardPendingView | null;
+};
+const parsedCards = new WeakMap<object, ParsedCard | null>();
+function parse(value: unknown): ParsedCard | null {
   if (!value || typeof value !== "object") return null;
+  const cached = parsedCards.get(value);
+  if (cached !== undefined) return cached;
+  const parsed = parseCard(value);
+  parsedCards.set(value, parsed);
+  return parsed;
+}
+function parseCard(value: unknown): ParsedCard | null {
   const data = value as Record<string, unknown>;
   if (
     typeof data.pluginId !== "string" ||
@@ -193,9 +220,11 @@ function parse(value: unknown): {
         typeof rawClear.selected === "boolean"
         ? { id: rawClear.id, label: rawClear.label, selected: rawClear.selected }
         : undefined;
-      const { icon: _icon, iconOnly: _iconOnly, disclosure: _disclosure, zone: _zone, modelSelect: _modelSelect, ...rest } = item;
+      const { icon: _icon, iconOnly: _iconOnly, disclosure: _disclosure, zone: _zone, modelSelect: _modelSelect, pendingLabel: rawPendingLabel, ...rest } = item;
+      const pendingLabel = normalizeGhostCardPendingLabel(rawPendingLabel);
       return {
         ...rest,
+        ...(pendingLabel ? { pendingLabel } : {}),
         ...parseStructuredActionHints(item as unknown as Record<string, unknown>),
         displayParts: displayParts?.length ? displayParts : undefined,
         ...(clearAction ? { clearAction } : { clearAction: undefined }),
@@ -203,6 +232,9 @@ function parse(value: unknown): {
     });
   const prSettings = parsePrSettingsMeta(data.prSettings);
   const structured = parseStructuredParts(data.structured);
+  const form = parseGhostCardForm(data.form);
+  const changeAction =
+    typeof data.changeAction === "string" ? data.changeAction : undefined;
   return {
     mail: parseMailCard(data.mail),
     legacyMail: data.legacyMail === true,
@@ -210,14 +242,15 @@ function parse(value: unknown): {
     pluginId: data.pluginId,
     revision: data.revision,
     items,
-    form: parseGhostCardForm(data.form),
-    changeAction:
-      typeof data.changeAction === "string" ? data.changeAction : undefined,
+    form,
+    formKey: changeAction ?? JSON.stringify(form),
+    changeAction,
     live: typeof data.live === "string" && data.live.length <= 64 ? data.live : undefined,
     ...(prSettings ? { prSettings } : {}),
     prStatus: parsePrStatusSlots(data.prStatus),
     ...(isTaskArchive(data.taskArchive) ? { taskArchive: { auto: data.taskArchive.auto } } : {}),
     ...(structured ? { structured } : {}),
+    pending: parseGhostCardPendingView(data),
   };
 }
 function isTaskArchive(value: unknown): value is TaskArchive {
@@ -230,12 +263,16 @@ export function PluginCardActions({
   callId,
   onOpenAttachment,
   onOpenSessionLink,
+  shortcutLabel,
+  onDismissShortcut,
   text,
 }: {
   data: unknown;
   deviceId?: string;
   sessionId: string;
   callId: string;
+  shortcutLabel?: string;
+  onDismissShortcut?: () => void;
   onOpenAttachment?: (url: string, name: string) => void;
   onOpenSessionLink?: (url: string) => void;
   text?: string;
@@ -245,6 +282,8 @@ export function PluginCardActions({
     <CardControls
       key={`${deviceId}:${sessionId}:${callId}:${parsed.pluginId}`}
       {...parsed}
+      shortcutLabel={shortcutLabel}
+      onDismissShortcut={onDismissShortcut}
       deviceId={deviceId}
       sessionId={sessionId}
       callId={callId}
@@ -257,6 +296,7 @@ export function PluginCardActions({
 function CardControls({
   form,
   changeAction,
+  formKey,
   mail,
   legacyMail,
   mailUpload,
@@ -268,14 +308,18 @@ function CardControls({
   prStatus,
   taskArchive,
   structured,
+  pending,
   deviceId,
   sessionId,
   callId,
   onOpenAttachment,
   onOpenSessionLink,
+  shortcutLabel,
+  onDismissShortcut,
   text,
 }: {
   structured?: StructuredParts;
+  pending?: GhostCardPendingView | null;
   text?: string;
   live?: string;
   prSettings?: PrSettingsMeta;
@@ -283,6 +327,7 @@ function CardControls({
   taskArchive?: TaskArchive;
   form: GhostCardFormField[] | null;
   changeAction?: string;
+  formKey: string;
   mail?: MailCardData | null;
   legacyMail?: boolean;
   mailUpload?: boolean;
@@ -292,6 +337,8 @@ function CardControls({
   deviceId: string;
   sessionId: string;
   callId: string;
+  shortcutLabel?: string;
+  onDismissShortcut?: () => void;
   onOpenAttachment?: (url: string, name: string) => void;
   onOpenSessionLink?: (url: string) => void;
 }) {
@@ -346,15 +393,9 @@ function CardControls({
   );
   const { getAccessToken } = useAuth();
   const readonly = history || ['sent', 'sending', 'unconfirmed', 'deleting', 'deleted'].includes(mail?.state ?? '');
-  const [countdownNow, setCountdownNow] = useState(Date.now);
-  useEffect(() => {
-    if (!mail?.pendingSend) return;
-    setCountdownNow(Date.now());
-    const timer = setInterval(() => setCountdownNow(Date.now()), 250);
-    return () => clearInterval(timer);
-  }, [mail?.pendingSend?.deadline]);
   const [historyExpanded, setHistoryExpanded] = useState(false);
-  const { invoke, status } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
+  const status = useDeviceLinkStatus();
   const focused = useIsFocused(),
     focusedRef = useRef(focused);
   focusedRef.current = focused;
@@ -367,11 +408,12 @@ function CardControls({
   useEffect(() => { if (readonly) uploadAbort.current?.abort(); }, [readonly]);
   const revisionRef = useRef(revision);
   revisionRef.current = revision;
+  const noticeClick = useRef<{ phase: 'preparing' | 'draining' | 'dispatched' } | null>(null);
+  const activeNoticePoll = useRef<{ pageId: string; reply: Promise<PluginPagePoll> } | undefined>(undefined);
   const page = useRef<string | undefined>(undefined);
   const [lease, setLease] = useState<string>();
-  const [foreground, setForeground] = useState(
-    AppState.currentState === "active",
-  );
+  const [appState, setAppState] = useState(AppState.currentState);
+  const foreground = appState === "active";
   const autoArchive = !history && !!taskArchive?.auto;
   const armedRef = useRef<boolean | undefined>(undefined);
   const unmergedArchivePr = useRef<{ card: string; keys: Set<string> } | null>(null);
@@ -396,7 +438,6 @@ function CardControls({
   const archiveHint = autoArchive && autoArchiveState !== "inactive" ? autoArchiveState : undefined;
   const [prompt, setPrompt] = useState<Action>();
   const [draft, setDraft] = useState("");
-  const formKey = changeAction ?? JSON.stringify(form);
   const formRetired = history || ['sent', 'deleted'].includes(mail?.state ?? '');
   useEffect(() => () => releaseGhostCardFormDelivery(JSON.stringify([deviceId, sessionId]), callId),
     [deviceId, sessionId, callId, formKey, formRetired]);
@@ -427,26 +468,57 @@ function CardControls({
   const [modelRequest, setModelRequest] = useState<PluginModelPickerRequest>();
   const lastAnsweredModel = useRef<string | undefined>(undefined);
   const [previewIntent, setPreviewIntent] = useState<Extract<NativeIntent, { kind: 'preview' }>>();
+  const { onAppState, onReceipt, reconnecting, confirmed, retaining } = usePluginPreviewResume(
+    focused ? previewIntent?.id : undefined, () => setPreviewIntent(undefined),
+  );
+  const holdingPreview = (reconnecting && status !== 'online') ||
+    (!!previewIntent && focused && status === 'online' && canPausePreview(appState));
   const dismissedPreviews = useRef(new Set<string>());
-  const [busyAction, setBusyAction] = useState<string>(),
+  const [localClick, setLocalClick] = useState<GhostCardLocalClick | null>(null),
     [unknown, setUnknown] = useState(false),
     [actionFailed, setActionFailed] = useState(false),
+    [pluginNotice, setPluginNotice] = useState(""),
     [answering, setAnswering] = useState(false);
+  const inFlightClick = useRef<GhostCardLocalClick | null>(null);
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+  const busyState = resolveGhostCardBusy(localClick, pending);
+  const busyAction = busyState?.actionId;
   const busy = busyAction !== undefined;
+  const busyText = (action: Action, fallback: string) => (busyAction === action.id && busyState?.label) || fallback;
+  const pendingNotice = busy ? null : ghostCardPendingNotice(pending);
+  useEffect(() => {
+    if (!localClick) return;
+    const inFlight = inFlightClick.current === localClick;
+    const release = () => {
+      if (shouldReleaseGhostCardLocalClick(localClick, {
+        revision: revisionRef.current, host: pendingRef.current, now: inFlight ? localClick.startedAt : Date.now(),
+      })) setLocalClick(currentClick => currentClick === localClick ? null : currentClick);
+    };
+    release();
+    if (inFlight) return;
+    const timer = setTimeout(release, Math.max(0, localClick.startedAt + GHOST_CARD_PENDING_LEGACY_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [localClick, revision, pending]);
+  const countdownNow = useDeadlineNow(
+    focused && foreground && mail && busyAction !== `mail:now:${mail.key}` ? mail.pendingSend?.deadline : undefined,
+    250,
+  );
   const current = () =>
     lifetime.current.active && isMobileAuthOwnerCurrent(lifetime.current.owner);
   useEffect(() => {
     sending.current = false;
     unconfirmedChange.current = false;
-    setBusyAction(undefined);
     setUnknown(false);
     setActionFailed(false);
+    setPluginNotice("");
   }, [revision]);
   useEffect(() => {
     const token = { active: true, owner: getMobileAuthOwner() };
     lifetime.current = token;
     const listener = AppState.addEventListener("change", (state) => {
-      setForeground(state === "active");
+      onAppState(state);
+      setAppState(state);
       setConfirm(undefined);
     });
     return () => {
@@ -463,6 +535,7 @@ function CardControls({
     if (!lease) return;
     if (!focused || !foreground || status !== "online") {
       setModelRequest(undefined);
+      if (holdingPreview) return;
       setPreviewIntent(undefined);
       if (current() && status === "online")
         void invokePlugin(invoke, deviceId, pluginId, "suspend", {
@@ -473,16 +546,29 @@ function CardControls({
     let disposed = false,
       timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
-      if (disposed || !current()) return;
+      const previous = activeNoticePoll.current;
+      if (previous?.pageId === lease) await previous.reply.catch(() => {});
+      if (disposed || !current() || page.current !== lease) return;
+      const clickAtPoll = noticeClick.current;
+      if (clickAtPoll?.phase === 'draining') {
+        timer = setTimeout(() => void poll(), 1000);
+        return;
+      }
+      const canShowNotices = clickAtPoll?.phase !== 'preparing';
+      const token = lifetime.current;
+      const pendingPoll = {
+        pageId: lease,
+        reply: invokePlugin<PluginPagePoll>(invoke, deviceId, pluginId, "poll", { pageId: lease, after: 0 }),
+      };
+      activeNoticePoll.current = pendingPoll;
       try {
-        const result = await invokePlugin<PluginPagePoll>(
-          invoke,
-          deviceId,
-          pluginId,
-          "poll",
-          { pageId: lease, after: 0 },
-        );
+        const result = await pendingPoll.reply;
+        if (canShowNotices && lifetime.current === token && current() && page.current === lease && noticeClick.current === clickAtPoll) {
+          const latestNotice = result.notifications?.map(item => typeof item?.text === "string" ? item.text.trim() : "").filter(Boolean).at(-1);
+          if (latestNotice) setPluginNotice(latestNotice);
+        }
         if (!disposed && current()) {
+          onReceipt();
           setConfirm(result.confirms[0]);
           setModelRequest(result.modelPickers?.find(request => request.requestId !== lastAnsweredModel.current));
           setPreviewIntent(result.intents?.find(
@@ -494,14 +580,17 @@ function CardControls({
         if (!disposed && current()) {
           setConfirm(undefined);
           setModelRequest(undefined);
-          setPreviewIntent(undefined);
+          if (!retaining()) setPreviewIntent(undefined);
           if (error instanceof Error && error.message.startsWith('[NOT_FOUND] ')
             && page.current === lease) {
             page.current = undefined;
             setLease(undefined);
+            if (shortcutSent.current) setActionFailed(true);
             return;
           }
         }
+      } finally {
+        if (activeNoticePoll.current === pendingPoll) activeNoticePoll.current = undefined;
       }
       if (!disposed && current()) timer = setTimeout(() => void poll(), 1000);
     };
@@ -510,7 +599,7 @@ function CardControls({
       disposed = true;
       if (timer) clearTimeout(timer);
     };
-  }, [lease, focused, foreground, status, invoke, deviceId, pluginId]);
+  }, [lease, focused, foreground, holdingPreview, status, invoke, deviceId, pluginId]);
   const submit = async (
     action: Action,
     text?: string,
@@ -536,21 +625,42 @@ function CardControls({
     const token = lifetime.current,
       expectedRevision = revision;
     const expectedChangeGeneration = changeGeneration.current;
+    const clickNotice: typeof noticeClick.current = passive ? null : { phase: 'preparing' };
     const valid = () =>
       token.active &&
       lifetime.current === token &&
+      (!clickNotice || noticeClick.current === clickNotice) &&
       isMobileAuthOwnerCurrent(token.owner);
+    let click: GhostCardLocalClick | null = null;
     if (!passive) {
       sending.current = true;
-      setBusyAction(action.id);
+      const seenClickId = pendingRef.current?.clickId;
+      click = {
+        actionId: action.id, ...(action.pendingLabel ? { label: action.pendingLabel } : {}), startedAt: Date.now(), revision,
+        ...(seenClickId ? { seenClickId } : {}),
+      };
+      inFlightClick.current = click;
+      setLocalClick(click);
       setActionFailed(false);
+      noticeClick.current = clickNotice;
+      setPluginNotice("");
     }
+    const endClick = () => {
+      if (inFlightClick.current === click) inFlightClick.current = null;
+      setLocalClick(currentClick => currentClick === click ? null : currentClick);
+    };
     let leaseFailed = false;
     try {
       if (!passive && action.submit) {
         await changeQueue.current;
         if (unconfirmedChange.current)
           throw new Error("CARD_FORM_SYNC_FAILED");
+      }
+      if (clickNotice) {
+        clickNotice.phase = 'draining';
+        const previousPoll = activeNoticePoll.current;
+        if (previousPoll && previousPoll.pageId === page.current) await previousPoll.reply.catch(() => {});
+        if (!valid()) return false;
       }
       if (!page.current) {
         let opened: { pageId: string };
@@ -579,6 +689,7 @@ function CardControls({
         page.current = opened.pageId;
         setLease(opened.pageId);
       }
+      if (clickNotice) clickNotice.phase = 'dispatched';
       await invoke(
         deviceId,
         REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -624,10 +735,24 @@ function CardControls({
       if (valid() && revisionRef.current === expectedRevision) {
         setPrompt(undefined);
         setDraft("");
-        if (!action.submit) {
+        if (pendingRef.current !== undefined) {
           sending.current = false;
-          setBusyAction(undefined);
+          if (click && inFlightClick.current === click) {
+            const delivered = { ...click, startedAt: Date.now() };
+            inFlightClick.current = null;
+            setLocalClick(currentClick => currentClick === click ? delivered : currentClick);
+          }
+        } else if (!(action.submit || (mail && action.id === `mail:now:${mail.key}`))) {
+          sending.current = false;
+          endClick();
+        } else if (click && inFlightClick.current === click) {
+          const delivered = { ...click, startedAt: Date.now() };
+          inFlightClick.current = null;
+          setLocalClick(currentClick => currentClick === click ? delivered : currentClick);
         }
+      } else if (click && inFlightClick.current === click) {
+        inFlightClick.current = null;
+        setLocalClick(currentClick => currentClick === click ? { ...click, startedAt: Date.now() } : currentClick);
       }
       if (valid()) {
         setActionFailed(false);
@@ -652,13 +777,39 @@ function CardControls({
           setUnknown(true);
         }
         if (!passive) {
-          setBusyAction(undefined);
+          endClick();
           sending.current = false;
         }
       }
       return false;
+    } finally {
+      if (clickNotice) clickNotice.phase = 'dispatched';
     }
   };
+  const shortcutSent = useRef(false);
+  const waitingForShortcut = !!onDismissShortcut && !previewIntent && !pluginNotice &&
+    !actionFailed && !unknown && !confirm && !modelRequest;
+  useEffect(() => {
+    if (!waitingForShortcut) return;
+    const timer = setTimeout(() => setUnknown(true), GHOST_CARD_PENDING_UNCONFIRMED_MS);
+    return () => clearTimeout(timer);
+  }, [waitingForShortcut]);
+  useEffect(() => {
+    if (!onDismissShortcut || shortcutSent.current) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || shortcutSent.current || !current()) return;
+      shortcutSent.current = true;
+      const action = items[0];
+      if (items.length !== 1 || !action || action.url !== undefined || action.prompt !== undefined ||
+          action.toggle || action.submit || form || mail || changeAction) {
+        setActionFailed(true);
+        return;
+      }
+      void submit(action).then(sent => { if (!sent && current()) setActionFailed(true); });
+    });
+    return () => { cancelled = true; };
+  }, [onDismissShortcut, items]);
   const choose = (action: Action) => {
     if (action.url) {
       if (ghostCardSessionLinkId(action.url)) {
@@ -672,7 +823,8 @@ function CardControls({
         return;
       }
       if (!["http:", "https:"].includes(url.protocol)) return;
-      void Linking.openURL(url.href).catch(() => setUnknown(true));
+      setActionFailed(false);
+      void Linking.openURL(url.href).catch(() => { if (current()) setActionFailed(true); });
     } else if (action.prompt !== undefined) {
       setPrompt(action);
       setDraft("");
@@ -757,7 +909,7 @@ function CardControls({
     </View>;
   }
   return (
-    <View style={[styles.root, mail && !history && styles.mailCard]}>
+    <View style={onDismissShortcut ? undefined : [styles.root, mail && !history && styles.mailCard]}>
       {modelRequest && lease && focused && foreground && status === 'online' && current() && !previewIntent && !confirm && !prompt ? (
         <PluginModelPicker key={modelRequest.requestId} request={modelRequest} deviceId={deviceId} pushRefreshActive={focused}
           onAnswer={async route => {
@@ -775,9 +927,10 @@ function CardControls({
           }}
         />
       ) : null}
-      {previewIntent && lease && focused && foreground && status === 'online' && current() ? (
+      {previewIntent && lease && focused && ((foreground && status === 'online') || holdingPreview) && current() ? (
         <PluginNativeIntent
           key={previewIntent.id}
+          reconnecting={reconnecting}
           intent={previewIntent}
           deviceId={deviceId}
           pushRefreshActive={focused}
@@ -786,20 +939,41 @@ function CardControls({
             const intentId = previewIntent.id;
             dismissedPreviews.current.add(intentId);
             setPreviewIntent(undefined);
+            onDismissShortcut?.();
             void invokePlugin(invoke, deviceId, pluginId, 'intent:ack', { pageId: lease, intentId })
               .catch(() => { if (lifetime.current === token && current()) setUnknown(true); });
           }}
-          readPreview={(url, offset, revision) => {
+          readPreview={async (url, offset, revision, options, signal) => {
+            await confirmed(signal);
             if (!current() || !focusedRef.current || AppState.currentState !== 'active')
-              return Promise.reject(new Error('PLUGIN_PAGE_CLOSED'));
+              throw new Error('PLUGIN_PAGE_CLOSED');
             return invokePlugin<PluginPageFetchResult>(invoke, deviceId, pluginId, 'preview:fetch', {
               pageId: lease, intentId: previewIntent.id, url, offset,
+              ...options,
               ...(revision ? { revision } : {}),
             });
           }}
           readMedia={() => Promise.reject(new Error('PLUGIN_PAGE_CLOSED'))}
         />
       ) : null}
+      {onDismissShortcut ? (!previewIntent && !confirm && !modelRequest ? (
+        <Modal transparent visible={focused && foreground} onRequestClose={onDismissShortcut}>
+          <View style={styles.scrim}>
+            <View style={[styles.dialog, styles.shortcutDialog]} accessibilityViewIsModal>
+              <ScrollView style={styles.shortcutScroll} contentContainerStyle={styles.shortcutContent}>
+                <Text style={styles.title}>{shortcutLabel}</Text>
+                {unknown || actionFailed || status !== 'online' ? (
+                  <Text style={styles.note}>{t(unknown ? 'plugins.pageUnconfirmed' : 'plugins.actionFailed')}</Text>
+                ) : pluginNotice ? <Text style={styles.note}>{pluginNotice}</Text> :
+                  <ActivityIndicator color={colors.textPrimary} />}
+              </ScrollView>
+              <Pressable accessibilityRole="button" style={styles.button} onPress={onDismissShortcut}>
+                <Text style={styles.label}>{t('plugins.cancel')}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
+      ) : null) : <>
       {structuredCard ? (
         <PluginStructuredCard
           lines={projectedLines}
@@ -807,6 +981,7 @@ function CardControls({
           items={items}
           liveStatus={live ? <LiveStatus label={live} /> : undefined}
           busyAction={busyAction}
+          busyLabel={busyState?.label}
           locked={busy || unknown || status !== "online"}
           choose={choose}
         />
@@ -972,7 +1147,9 @@ function CardControls({
             {mail.attachments.length && !form?.some(f => f.kind === 'mail-attachments') ? (
               <Text style={styles.note}>{mail.attachments.join(' · ')}</Text>
             ) : null}
-            <Text style={styles.note}>{mailCardStatus(mail, countdownNow)}</Text>
+            <Text style={[styles.note, styles.mailStatusNote]}>
+              {mailCardStatus(mail, countdownNow)}
+            </Text>
           </View>
         ) : null}
         {prStatus.map((slot) => <PrStatusRow key={slot.key} slot={slot} />)}
@@ -1260,7 +1437,8 @@ function CardControls({
             const host = action.url && !ghostCardSessionLinkId(action.url) ? linkHost(action.url) : undefined;
             const label = host ? t("plugins.openLinkHost", { host }) : action.label;
             const prSecondary = !!settingsAction && !primary && !host && !sendNow;
-            const disabled = action.disabled || busy || uploading || unknown || status !== "online" || (readonly && !mail?.pendingSend && !canCancelPreparing && !action.id.startsWith('mail:continue:'));
+            const externalLink = !!action.url && !ghostCardSessionLinkId(action.url);
+            const disabled = action.disabled || (!externalLink && (busy || uploading || unknown || status !== "online")) || (readonly && !mail?.pendingSend && !canCancelPreparing && !action.id.startsWith('mail:continue:'));
             return (
               <Pressable
                 key={action.id}
@@ -1288,7 +1466,7 @@ function CardControls({
                 ) : null}
                 <View style={styles.buttonContent}>
                   {busyAction === action.id ? <ActivityIndicator size="small" color={primary ? colors.ctaText : colors.textPrimary} /> : null}
-                  <Text style={[styles.label, styles.buttonText, compact && styles.compactLabel, primary && styles.sendLabel, host && styles.quietLabel]}>{label}</Text>
+                  <Text style={[styles.label, styles.buttonText, compact && styles.compactLabel, primary && styles.sendLabel, host && styles.quietLabel]}>{busyText(action, label)}</Text>
                 </View>
               </Pressable>
             );
@@ -1311,7 +1489,19 @@ function CardControls({
         <Text style={styles.note}>
           {t(unknown ? "plugins.pageUnconfirmed" : "plugins.actionFailed")}
         </Text>
+      ) : busyState?.slow || pendingNotice ? (
+        <Text accessibilityLiveRegion="polite" style={styles.note}>
+          {busyState?.slow ? t("plugins.actionSlow")
+            : pendingNotice?.kind === "rejected" ? (pendingNotice.note ?? t("plugins.actionRejected"))
+              : t("plugins.actionUnconfirmed")}
+        </Text>
       ) : null}
+      {pluginNotice ? (
+        <Text accessibilityLiveRegion="polite" style={styles.note}>
+          {pluginNotice}
+        </Text>
+      ) : null}
+      </>}
       <Modal
         visible={Boolean(focused && foreground && (prompt || confirm))}
         transparent
@@ -1669,6 +1859,9 @@ const makeStyles = (c: ThemeColors) =>
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,
     },
+    mailStatusNote: {
+      fontVariant: ["tabular-nums"],
+    },
     body: {
       color: c.textPrimary,
       fontSize: typeScale.bodySmall,
@@ -1692,6 +1885,9 @@ const makeStyles = (c: ThemeColors) =>
       backgroundColor: c.surface,
     },
     danger: { color: c.destructive },
+    shortcutDialog: { maxHeight: '90%' },
+    shortcutScroll: { flexGrow: 0, flexShrink: 1 },
+    shortcutContent: { gap: spacing.md },
     scrim: {
       flex: 1,
       alignItems: "center",

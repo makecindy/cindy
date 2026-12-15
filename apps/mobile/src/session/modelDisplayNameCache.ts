@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useSyncExternalStore } from 'react';
 
+import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { createModelNameCache } from '@cindy/maker-shared/model-name-cache';
 
 import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -31,7 +32,9 @@ export interface ModelDisplayCatalogState {
 }
 
 export function isModelCatalogPending(catalog: ModelDisplayCatalogState): boolean {
-  return !catalog.error && (catalog.loading || catalog.ready === false);
+  return catalog.error
+    ? catalog.ready !== true && isTransientRemoteError(catalog.error)
+    : catalog.loading || catalog.ready === false;
 }
 
 export interface ModelDisplayNameTarget {
@@ -39,6 +42,12 @@ export interface ModelDisplayNameTarget {
   providerId: string | null;
   agentKind: string;
   modelId: string;
+}
+
+export function recordModelDisplayName(target: ModelDisplayNameTarget, displayName: string): void {
+  if (!displayName.trim() || !target.modelId.trim()) return;
+  syncOwner();
+  cache.record(target, displayName, cache.getGeneration());
 }
 
 export function useModelDisplayName(
@@ -58,8 +67,11 @@ export function useModelDisplayName(
   useEffect(() => {
     if (!enabled || !nameToCache) return;
     cache.record({ deviceId, providerId, agentKind, modelId }, nameToCache, generation);
+    if (providerId === null && catalogProviderId) {
+      cache.record({ deviceId, providerId: catalogProviderId, agentKind, modelId }, nameToCache, generation);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, deviceId, providerId, agentKind, modelId, nameToCache]);
+  }, [enabled, deviceId, providerId, catalogProviderId, agentKind, modelId, nameToCache]);
   if (catalogName) return catalogName;
   return enabled && catalogPending ? cache.get({ deviceId, providerId, agentKind, modelId }) : undefined;
 }

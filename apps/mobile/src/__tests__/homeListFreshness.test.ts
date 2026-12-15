@@ -21,7 +21,7 @@ function createHarness(deviceIds: readonly string[]) {
     freshness.markFresh(
       deviceId,
       token,
-      truncated ? remoteSessionStore.captureDeviceSessionListMutationEpoch(deviceId) : null,
+      truncated ? remoteSessionStore.captureDeviceSessionListMembershipEpoch(deviceId) : null,
     );
   };
   const returnHome = async (options: { awayMs?: number; forceFull?: boolean } = {}) => {
@@ -33,7 +33,7 @@ function createHarness(deviceIds: readonly string[]) {
       now,
       deviceIds,
       freshness,
-      listMutationEpoch: (deviceId) => remoteSessionStore.captureDeviceSessionListMutationEpoch(deviceId),
+      listMutationEpoch: (deviceId) => remoteSessionStore.captureDeviceSessionListMembershipEpoch(deviceId),
     });
     for (const deviceId of plan.kind === 'full' ? deviceIds : plan.deviceIds) await hydrate(deviceId);
     return plan;
@@ -113,6 +113,47 @@ describe('Home list freshness on return', () => {
     for (const deviceId of ['big', 'small']) {
       remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', { sessionId: 'old', patch: { status: 'archived' } });
     }
+    expect(await home.returnHome()).toEqual({ kind: 'refill', deviceIds: ['big'] });
+    expect(home.listCalls()).toEqual(['big']);
+  });
+
+  it('does not re-pull a truncated device for routine metadata or usage pushes on loaded rows, but still re-pulls unknown rows', async () => {
+    const home = createHarness(['big']);
+    remoteSessionStore.upsertDeviceSession('big', 'big', {
+      id: 'loaded', status: 'active', title: 'loaded', source: 'desktop',
+      createdAt: '2026-10-20T00:00:00Z', updatedAt: '2026-10-20T00:00:00Z',
+    } as RemoteSession);
+    await home.hydrate('big', undefined, true);
+    home.invoke.mockClear();
+
+    remoteSessionStore.applyRemotePush('big', 'local-db:sessions:patched', {
+      sessionId: 'loaded',
+      patch: { title: 'Updated', preview: 'streaming', lastActivityAt: '2026-10-20T00:01:00Z' },
+    });
+    remoteSessionStore.applyRemotePush('big', 'usage:session-tokens-changed', {
+      sessionId: 'loaded',
+      totalTokens: 1234,
+    });
+    remoteSessionStore.applyRemotePush('big', 'usage:session-spend-changed', {
+      sessionId: 'loaded',
+      totalCostUsd: 0.42,
+    });
+    expect(await home.returnHome()).toEqual({ kind: 'refill', deviceIds: [] });
+    expect(home.listCalls()).toEqual([]);
+
+    remoteSessionStore.applyRemotePush('big', 'local-db:sessions:patched', {
+      sessionId: 'outside-window',
+      patch: { lastActivityAt: '2026-10-20T00:02:00Z' },
+    });
+    expect(await home.returnHome()).toEqual({ kind: 'refill', deviceIds: ['big'] });
+    expect(home.listCalls()).toEqual(['big']);
+
+    await home.hydrate('big', undefined, true);
+    home.invoke.mockClear();
+    remoteSessionStore.applyRemotePush('big', 'local-db:sessions:patched', {
+      sessionId: 'loaded',
+      patch: { hiddenAt: '2026-10-20T00:03:00Z' },
+    });
     expect(await home.returnHome()).toEqual({ kind: 'refill', deviceIds: ['big'] });
     expect(home.listCalls()).toEqual(['big']);
   });

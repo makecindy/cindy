@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
+
 function readStart(page: string) {
   const source = ts.createSourceFile(page, readFileSync(resolve(process.cwd(), 'app/sessions', page), 'utf8'),
     ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -34,7 +36,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       : Promise.resolve();
     const controller = { start: vi.fn(() => startReady), cancel: vi.fn(async () => {}) };
     const createController = vi.fn((_options: Record<string, unknown>) => controller);
-    const prewarmed = { credential: { settings: {} }, voiceContext: {}, asr: { stop: vi.fn(async () => {}) } };
+    const prewarmed = { credential: { settings: {}, asr: {} }, voiceContext: {}, asr: { stop: vi.fn(async () => {}) } };
     const startupSeq = { current: 0 };
     const setVoiceError = vi.fn();
     const bindings: Record<string, unknown> = {
@@ -55,6 +57,10 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       voiceStopGestureSelectionGuardRef: { current: false }, voiceSelectionUserOwnedRef: { current: false },
       voicePendingSelectionEchoesRef: { current: [] },
       deviceId: 'fixture-host', selectedDeviceId: 'fixture-host',
+      getLocales: () => [{ languageTag: 'en-NZ' }], i18n: { language: 'en' },
+      hydrateMobileSpokenLocale: async () => {}, recordObservedSpokenText: () => {},
+      resolveMobileOnDeviceSpeechLocale: () => 'en-NZ', warmOnDeviceSpeechAssets: () => {},
+      createMobileOnDeviceAsrProvider: () => ({}),
       setVoiceError, setVoiceState: vi.fn(), setVoiceReleaseToSendActive: vi.fn(),
       clearVoiceSpeakerFiltered: vi.fn(), showVoiceSpeakerFiltered: vi.fn(),
       isMobileRealtimeAudioAvailable: () => true,
@@ -70,7 +76,9 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       takeRefinementContextTail: (value: string) => value,
       buildMobileVoiceSessionRefinementContext: () => ({}), renderItems: [],
       formatRemoteError: String,
-      prewarmAgentOnTyping: () => {},
+      prewarmAgentOnTyping: () => {}, resumeHomeMoveIfIdle: vi.fn(),
+      voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'fixture-task',
+      NEW_SESSION_VOICE_DICTATION_SCOPE: 'new-session',
     };
     return { run: start(bindings), createGate, createController, controller, startupSeq, finishGate, pendingGate, finishStart, prewarmed, setVoiceError };
   }

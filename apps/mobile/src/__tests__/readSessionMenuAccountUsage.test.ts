@@ -77,6 +77,24 @@ describe("existing remote quota compatibility", () => {
       { id: '0', minutes: 300, remainingPercent: 80, resetsAt: (nowMs + 4 * 3_600_000) / 1000 },
       { id: '1', minutes: 10080, remainingPercent: 95, resetsAt: (nowMs + 7 * 24 * 3_600_000) / 1000 },
     ]);
+    const claudeOnlyReader = {
+      ...reader(),
+      getPluginEngineUsage: vi.fn(async () => ({
+        updatedAt: nowMs,
+        windows: [
+          { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 0, resetsAt: nowMs + 6 * 24 * 3_600_000 },
+        ],
+      })),
+    };
+    expect((await readSessionMenuAccountUsage(agyTask, claudeOnlyReader, undefined, 'Gemini 4 Neon')).windows).toEqual([]);
+    expect((await readSessionMenuAccountUsage(
+      { ...agyTask, model: 'claude-opus-4-7' } as RemoteSession,
+      claudeOnlyReader,
+      undefined,
+      'Claude Opus 4.7',
+    )).windows).toEqual([
+      { id: '0', minutes: 10080, remainingPercent: 0, resetsAt: (nowMs + 6 * 24 * 3_600_000) / 1000 },
+    ]);
     expect(r.getPluginEngineUsage).toHaveBeenCalledWith('demo:engine', 's1');
     await readSessionMenuAccountUsage({ ...task, agentDeviceId: 'box' } as RemoteSession, r);
     expect(r.getPluginEngineUsage).toHaveBeenLastCalledWith('demo:engine');

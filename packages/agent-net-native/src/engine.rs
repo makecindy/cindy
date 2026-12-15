@@ -271,7 +271,9 @@ impl NativeEngine {
             },
             "relayUdp" => self.configure_relay_udp(command),
             "relayStalled" => {
-                if let (Some(relay), Some(udp)) = (&mut self.relay_udp, &self.udp) { relay.note_stall(self.now, udp); }
+                if let (Some(relay), Some(udp)) = (&mut self.relay_udp, &self.udp) {
+                    relay.note_stall(self.now, udp, command["peer"].as_str());
+                }
                 Ok(Value::Null)
             },
             "poll" => self.poll(),

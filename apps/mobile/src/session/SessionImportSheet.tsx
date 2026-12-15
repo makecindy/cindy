@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Svg, { G, Path } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
@@ -6,13 +6,25 @@ import { Check, CircleCheck, CircleX, Clock, TriangleAlert } from 'lucide-react-
 import { REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
 import { FALLBACK_IMPORT_SOURCE_MARK, IMPORT_SOURCE_MARKS, IMPORT_SOURCE_NAMES, type ImportSourceKey } from '@cindy/maker-shared/import-source-marks';
 import { PROVIDER_LOGO_PATHS } from '@cindy/model-providers/branding';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+  type MobileAuthOwnerGeneration,
+} from '@/auth/authOwnerGeneration';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { MobileAgentMark } from '@/components/MobileAgentMark';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { invokeRemoteResourceAction, SESSION_IMPORT_REMOTE_COLLECTION, SESSION_IMPORT_REMOTE_PRIMITIVES } from '@/device-link/remoteResources';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { CompanionSheet } from './CompanionSheet';
+import { coldStartRelayKey } from './mobileColdStartCache';
 
 const COLLECTION = SESSION_IMPORT_REMOTE_COLLECTION;
 const [PRIMITIVE] = SESSION_IMPORT_REMOTE_PRIMITIVES;
@@ -20,6 +32,102 @@ const CONFIRM_COUNT = 50;
 const CONFIRM_BYTES = 1024 * 1024 * 1024;
 const MAX_KEYS = 400;
 const HARNESS: Record<string, string> = { cc: 'Claude Code', codex: 'Codex', pi: 'Pi' };
+const MAX_SESSION_IMPORT_CACHE = 16;
+const SESSION_IMPORT_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface SessionImportCacheScope {
+  owner: MobileAuthOwnerGeneration;
+  relayKey: string;
+  relayGeneration: number;
+}
+
+interface SessionImportCacheEntry {
+  deviceId: string;
+  scan: ScanData;
+  updatedAt: number;
+}
+
+const sessionImportScanCache = new Map<string, SessionImportCacheEntry>();
+
+export function clearSessionImportCache(): void {
+  sessionImportScanCache.clear();
+}
+
+function captureSessionImportScope(): SessionImportCacheScope | null {
+  const owner = getMobileAuthOwner();
+  if (owner.switching || !owner.accountKey.trim()) return null;
+  return {
+    owner,
+    relayKey: coldStartRelayKey(getActiveSelfHostedRelay()),
+    relayGeneration: getSelfHostedRelayRouteGeneration(),
+  };
+}
+
+function isSessionImportScopeCurrent(scope: SessionImportCacheScope | null): scope is SessionImportCacheScope {
+  if (!scope) return false;
+  return (
+    isMobileAuthOwnerCurrent(scope.owner)
+    && coldStartRelayKey(getActiveSelfHostedRelay()) === scope.relayKey
+    && getSelfHostedRelayRouteGeneration() === scope.relayGeneration
+  );
+}
+
+function sessionImportCacheKey(scope: SessionImportCacheScope, deviceId: string, locale: string): string {
+  return JSON.stringify([
+    scope.owner.accountKey,
+    scope.owner.generation,
+    scope.relayKey,
+    scope.relayGeneration,
+    deviceId,
+    locale,
+  ]);
+}
+
+function getCachedSessionImportScan(deviceId: string, locale: string): ScanData | undefined {
+  const scope = captureSessionImportScope();
+  if (!scope || !deviceId) return undefined;
+  const key = sessionImportCacheKey(scope, deviceId, locale);
+  const entry = sessionImportScanCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() - entry.updatedAt > SESSION_IMPORT_CACHE_TTL_MS) {
+    sessionImportScanCache.delete(key);
+    return undefined;
+  }
+  sessionImportScanCache.delete(key);
+  sessionImportScanCache.set(key, entry);
+  return entry.scan;
+}
+
+function putCachedSessionImportScan(
+  scope: SessionImportCacheScope | null,
+  deviceId: string,
+  locale: string,
+  scan: ScanData,
+): void {
+  if (!isSessionImportScopeCurrent(scope) || !deviceId) return;
+  const key = sessionImportCacheKey(scope, deviceId, locale);
+  sessionImportScanCache.delete(key);
+  sessionImportScanCache.set(key, { deviceId, scan, updatedAt: Date.now() });
+  while (sessionImportScanCache.size > MAX_SESSION_IMPORT_CACHE) {
+    const oldest = sessionImportScanCache.keys().next().value;
+    if (oldest === undefined) return;
+    sessionImportScanCache.delete(oldest);
+  }
+}
+
+function invalidateSessionImportDevice(deviceId: string): void {
+  for (const [key, entry] of sessionImportScanCache.entries()) {
+    if (entry.deviceId === deviceId) sessionImportScanCache.delete(key);
+  }
+}
+
+subscribeMobileAuthOwner(() => {
+  clearSessionImportCache();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  clearSessionImportCache();
+});
 
 interface Candidate {
   key: string; source: ImportSourceKey; title: string; group: string; groupName: string; dialogue: boolean;
@@ -45,6 +153,23 @@ export function ImportSourceMarkNative({ source, color, size = iconSize.md }: { 
   </Svg>;
 }
 
+const ImportCandidateRow = memo(function ImportCandidateRow({ candidate, selected, disabled, separated, onToggle }: {
+  candidate: Candidate; selected: boolean; disabled: boolean; separated: boolean; onToggle(key: string): void;
+}) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const { colors } = useTheme();
+  return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: selected, disabled: candidate.unsupported }} accessibilityLabel={candidate.title}
+    disabled={disabled} onPress={() => onToggle(candidate.key)} style={[styles.row, separated && styles.separator]} testID={`sessionImport.row.${candidate.key}`}>
+    <View style={[styles.check, selected && styles.checkOn, candidate.unsupported && styles.dim]}>{selected ? <Check size={iconSize.sm} strokeWidth={iconStroke.bold} color={colors.ctaText} /> : null}</View>
+    <View style={[styles.markSlot, candidate.unsupported && styles.dim]}><ImportSourceMarkNative source={candidate.source} color={colors.textPrimary} /></View>
+    <View style={styles.flex}>
+      <Text numberOfLines={1} style={[styles.title, candidate.unsupported && styles.dimText]}>{candidate.title}</Text>
+      {candidate.unsupported || candidate.archived ? <Text style={styles.count}>{candidate.unsupported ? t('devices.sessionImport.unsupported') : t('devices.sessionImport.archived')}</Text> : null}
+    </View>
+  </Pressable>;
+});
+
 export function SessionImportSheet({ visible, onClose, onClosed, deviceId, deviceName, online, onOpenSession }: {
   visible: boolean; onClose(): void; onClosed?(): void; deviceId: string; deviceName: string; online: boolean; onOpenSession(sessionId: string): void;
 }) {
@@ -53,7 +178,9 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { invoke, openLink } = useDeviceLinkActions();
-  const [scan, setScan] = useState<ScanData>();
+  const [scan, setScan] = useState<ScanData | undefined>(() =>
+    getCachedSessionImportScan(deviceId, i18n.language),
+  );
   const [job, setJob] = useState<JobData>();
   const [error, setError] = useState(false);
   const [query, setQuery] = useState('');
@@ -61,6 +188,10 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
+
+  useEffect(() => {
+    setScan(getCachedSessionImportScan(deviceId, i18n.language));
+  }, [deviceId, i18n.language]);
 
   const get = useCallback(async (id: string) => {
     await openLink(deviceId);
@@ -73,15 +204,19 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
 
   const load = useCallback(async (force: boolean) => {
     setError(false);
+    const cacheScope = captureSessionImportScope();
     try {
       const latest = await get('job:latest') as JobData | undefined;
       if (alive.current && latest?.status === 'running') setJob(latest);
       const data = await get(force ? 'scan:force' : 'scan') as ScanData | undefined;
-      if (alive.current && data?.kind === 'scan') setScan(data);
+      if (data?.kind === 'scan') {
+        putCachedSessionImportScan(cacheScope, deviceId, i18n.language, data);
+        if (alive.current) setScan(data);
+      }
     } catch {
       if (alive.current) setError(true);
     }
-  }, [get]);
+  }, [deviceId, get, i18n.language]);
 
   useEffect(() => {
     alive.current = true;
@@ -122,11 +257,14 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
     return gb ? `${nf.format(bytes / CONFIRM_BYTES)} GB` : `${nf.format(Math.max(1, bytes / 1048576))} MB`;
   };
 
-  const toggle = (key: string) => setSelected(prev => {
-    const next = new Set(prev);
-    if (next.has(key)) next.delete(key); else next.add(key);
-    return next;
-  });
+  const toggle = useCallback((key: string) => {
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+    setConfirming(false);
+  }, []);
 
   const start = async () => {
     if (busy || !online || picked.length === 0) return;
@@ -145,13 +283,17 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   };
 
   const stop = () => { if (job) void invokeRemoteResourceAction(invoke, { deviceId, deviceName }, { collectionId: COLLECTION, actionId: 'cancel', input: { requestId: job.requestId } }, i18n.language).catch(() => undefined); };
-  const done = () => { setJob(undefined); void load(true); };
+  const done = () => {
+    invalidateSessionImportDevice(deviceId);
+    setJob(undefined);
+    void load(true);
+  };
 
   const resultLine = (it: JobItem): { icon: React.ReactNode; text: string } => {
     const size = iconSize.sm;
     if (it.status === 'queued') return { icon: <Clock size={size} strokeWidth={iconStroke.regular} color={colors.textTertiary} />, text: tr('queued') };
     if (it.status === 'running') return { icon: <Clock size={size} strokeWidth={iconStroke.regular} color={colors.textTertiary} />, text: it.step === 'copy' ? tr('copy') : it.step === 'verify' ? tr('verify') : tr('messages', { count: it.messagesWritten }) };
-    if (it.status === 'action') return { icon: <TriangleAlert size={size} strokeWidth={iconStroke.regular} color={colors.warningFg} />, text: tr('missingDir') };
+    if (it.status === 'action') return { icon: <TriangleAlert size={size} strokeWidth={iconStroke.regular} color={colors.warningFg} />, text: it.issue === 'directory-unconfirmed' ? tr('folderUnconfirmed') : tr('missingDir') };
     if (it.status === 'failed') return { icon: <CircleX size={size} strokeWidth={iconStroke.regular} color={colors.statusError} />, text: tr(`failure.${it.issue ?? 'read-failed'}`) };
     if (it.status === 'cancelled') return { icon: <Clock size={size} strokeWidth={iconStroke.regular} color={colors.textTertiary} />, text: tr('cancelled') };
     const harness = it.harnessLabel || HARNESS[it.harness ?? 'cc'] || 'Claude Code';
@@ -213,18 +355,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
             <Text style={styles.count}>{tr('groupTasks', { count: items.length })}</Text>
           </View>
           <View style={styles.box}>
-            {items.map((c, i) => {
-              const on = selected.has(c.key);
-              return <Pressable key={c.key} accessibilityRole="checkbox" accessibilityState={{ checked: on, disabled: c.unsupported }} accessibilityLabel={c.title}
-                disabled={c.unsupported || !!job} onPress={() => { toggle(c.key); setConfirming(false); }} style={[styles.row, i > 0 && styles.separator]} testID={`sessionImport.row.${c.key}`}>
-                <View style={[styles.check, on && styles.checkOn, c.unsupported && styles.dim]}>{on ? <Check size={iconSize.sm} strokeWidth={iconStroke.bold} color={colors.ctaText} /> : null}</View>
-                <View style={[styles.markSlot, c.unsupported && styles.dim]}><ImportSourceMarkNative source={c.source} color={colors.textPrimary} /></View>
-                <View style={styles.flex}>
-                  <Text numberOfLines={1} style={[styles.title, c.unsupported && styles.dimText]}>{c.title}</Text>
-                  {c.unsupported || c.archived ? <Text style={styles.count}>{c.unsupported ? tr('unsupported') : tr('archived')}</Text> : null}
-                </View>
-              </Pressable>;
-            })}
+            {items.map((c, i) => <ImportCandidateRow key={c.key} candidate={c} selected={selected.has(c.key)} disabled={c.unsupported || !!job} separated={i > 0} onToggle={toggle} />)}
           </View>
         </View>)}
       </>}

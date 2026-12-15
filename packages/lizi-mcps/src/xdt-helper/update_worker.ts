@@ -1,3 +1,4 @@
+import type { OrcaRosterReceipt } from '../orca/rosterReceipt.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -5,7 +6,7 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult } from '../lizi_xdtHelperMcpServer.js';
 import { okPayload, errorPayload } from './_payload.js';
 
-export interface UpdateWorkerDeps {
+export interface UpdateWorkerDeps extends OrcaRosterReceipt {
   getSessionContext?: () => {
     sessionId?: string;
   };
@@ -62,6 +63,7 @@ export function registerUpdateWorkerTool(
       if (role === undefined && label === undefined) {
         return errorPayload('INVALID_PARAMS', 'role or label required');
       }
+      const receipt = await deps.captureRosterReceipt?.(ctx.sessionId);
       const result = await deps.updateWorker({
         callerLeadSessionId: ctx.sessionId,
         workerId: worker_id,
@@ -74,6 +76,7 @@ export function registerUpdateWorkerTool(
         }
         return errorPayload(result.errorCode, result.message);
       }
+      receipt?.confirmMembers([result]);
       return okPayload({
         worker_id: result.workerId,
         role: result.role,

@@ -554,6 +554,42 @@ it('only a confirmed schedule-enabled sync plugin can request its own account ro
   expect(handle).toHaveBeenCalledTimes(1);
 });
 
+it.each(['script', 'node'])('allows a resident %s sync plugin to read, switch and clear its host', async (runtime) => {
+  const handle = vi.fn(async () => ({ ok: true, selected: true, isPrimary: false, deviceId: 'b', deviceName: 'b', revision: 2 }));
+  const { a } = pair(handle);
+  if (runtime === 'script') a.g.manifest.launch = 'resident';
+  else a.g.manifest.node = { entry: 'node.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' };
+  expect(await a.svc.handle('example-sync', { op: 'automationHost' })).toMatchObject({ ok: true });
+  expect(await a.svc.handle('example-sync', { op: 'selectAutomationHost', revision: 1, useThisDevice: false, targetDeviceId: 'b' }))
+    .toMatchObject({ ok: true, deviceId: 'b' });
+  expect(handle).toHaveBeenLastCalledWith(
+    a.g,
+    'public/example-sync',
+    { revision: 1, useThisDevice: false, targetDeviceId: 'b', targetDeviceName: 'b' },
+    expect.any(Function),
+  );
+  expect(await a.svc.handle('example-sync', { op: 'selectAutomationHost', revision: 2, useThisDevice: false, clearAnyDevice: true }))
+    .toMatchObject({ ok: true });
+  expect(handle).toHaveBeenLastCalledWith(
+    a.g,
+    'public/example-sync',
+    { revision: 2, useThisDevice: false, clearAnyDevice: true },
+    expect.any(Function),
+  );
+  expect(await a.svc.handle('example-sync', { op: 'selectAutomationHost', revision: 1, useThisDevice: true, targetDeviceId: 'b' }))
+    .toMatchObject({ errorCode: 'INVALID_PARAMS' });
+  expect(await a.svc.handle('example-sync', { op: 'selectAutomationHost', revision: 1, useThisDevice: false, targetDeviceId: 'b', clearAnyDevice: true }))
+    .toMatchObject({ errorCode: 'INVALID_PARAMS' });
+  expect(await a.svc.handle('example-sync', { op: 'selectAutomationHost', revision: 1, useThisDevice: false, targetDeviceId: '工作电脑 😀' }))
+    .toMatchObject({ ok: true });
+  expect(handle).toHaveBeenLastCalledWith(a.g, 'public/example-sync',
+    { revision: 1, useThisDevice: false, targetDeviceId: '工作电脑 😀', targetDeviceName: null }, expect.any(Function));
+  for (const targetDeviceId of ['', 'a\0b', '\uD800', 'a'.repeat(129)]) {
+    expect(await a.svc.handle('example-sync', { op: 'selectAutomationHost', revision: 1, useThisDevice: false, targetDeviceId }))
+      .toMatchObject({ errorCode: 'INVALID_PARAMS' });
+  }
+});
+
 it('keeps automationHost polling isolated from bidirectional sync data traffic', async () => {
   let resolveHost!: (value: unknown) => void;
   const hostReq = vi.fn(() => new Promise(resolve => { resolveHost = resolve; }));
@@ -634,4 +670,128 @@ it('does not let an old successful pin clear a mismatch reported after reset', a
   await stale;
   await expect(a.svc.handle('example-sync', { op: 'request', peer: 'b', data: {} }))
     .resolves.toEqual({ ok: false, errorCode: 'SYNC_KEY_MISMATCH' });
+});
+
+it('backs off exponentially after consecutive timeouts per (instance, peer) and clears on reply', async () => {
+  const { a, b, frames, flush, ready, addPeer } = pair();
+  const c = addPeer('c');
+  await ready();
+  expect(await a.svc.handle('example-sync', { op: 'request', peer: 'c', data: {} }))
+    .toMatchObject({ errorCode: 'SYNC_CONNECTING' });
+  await flush();
+
+  const first = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: { seq: 1 } });
+  await vi.advanceTimersByTimeAsync(30_001);
+  expect(await first).toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
+  expect(a.log.warn).toHaveBeenCalledTimes(1);
+
+  const second = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: { seq: 2 } });
+  await vi.advanceTimersByTimeAsync(30_001);
+  expect(await second).toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
+  expect(a.log.warn).toHaveBeenCalledTimes(2);
+  expect(a.log.warn).toHaveBeenLastCalledWith(
+    'plugin-sync request timed out',
+    expect.objectContaining({ consecutiveTimeouts: 2, backoffMs: 30_000 }),
+  );
+
+  frames.length = 0;
+  expect(await a.svc.handle('example-sync', { op: 'request', peer: 'b', data: { seq: 3 } }))
+    .toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
+  expect(frames).toHaveLength(0);
+  expect(a.log.warn).toHaveBeenCalledTimes(2);
+
+  const otherPlugin = a.svc.handle('other-sync', { op: 'request', peer: 'b', data: { seq: 1 } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(frames).toHaveLength(1);
+  await flush();
+  await b.svc.handle('other-sync', { op: 'reply', requestId: b.delivered.at(-1)!.requestId, data: { ok: 'other' } });
+  await flush();
+  expect(await otherPlugin).toEqual({ ok: true, data: { ok: 'other' } });
+
+  const otherPeer = a.svc.handle('example-sync', { op: 'request', peer: 'c', data: { seq: 1 } });
+  await vi.advanceTimersByTimeAsync(0);
+  await flush();
+  await c.svc.handle('example-sync', { op: 'reply', requestId: c.delivered.at(-1)!.requestId, data: { ok: 'peer-c' } });
+  await flush();
+  expect(await otherPeer).toEqual({ ok: true, data: { ok: 'peer-c' } });
+
+  await vi.advanceTimersByTimeAsync(30_001);
+  const probeTimeout = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: { seq: 4 } });
+  await vi.advanceTimersByTimeAsync(30_001);
+  expect(await probeTimeout).toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
+  expect(a.log.warn).toHaveBeenLastCalledWith(
+    'plugin-sync request timed out',
+    expect.objectContaining({ consecutiveTimeouts: 3, backoffMs: 60_000 }),
+  );
+
+  frames.length = 0;
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(await a.svc.handle('example-sync', { op: 'request', peer: 'b', data: { seq: 5 } }))
+    .toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
+  expect(frames).toHaveLength(0);
+
+  await vi.advanceTimersByTimeAsync(15_001);
+  const recovered = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: { seq: 6 } });
+  await vi.advanceTimersByTimeAsync(0);
+  await flush();
+  await b.svc.handle('example-sync', { op: 'reply', requestId: b.delivered.at(-1)!.requestId, data: { alive: true } });
+  await flush();
+  expect(await recovered).toEqual({ ok: true, data: { alive: true } });
+
+  const postRecoveryTimeout = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: { seq: 7 } });
+  await vi.advanceTimersByTimeAsync(30_001);
+  expect(await postRecoveryTimeout).toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
+  expect(a.log.warn).toHaveBeenLastCalledWith(
+    'plugin-sync request timed out',
+    expect.objectContaining({ consecutiveTimeouts: 1 }),
+  );
+});
+
+it('clears timeout backoff on incoming plugin request, invalidatePeer, invalidate, and reset', async () => {
+  const { a, b, frames, flush, ready } = pair();
+  await ready();
+
+  const triggerBackoff = async () => {
+    for (let i = 0; i < 2; i++) {
+      const req = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: { i } });
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(await req).toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
+    }
+    frames.length = 0;
+    expect(await a.svc.handle('example-sync', { op: 'request', peer: 'b', data: {} }))
+      .toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
+    expect(frames).toHaveLength(0);
+  };
+
+  await triggerBackoff();
+  const inbound = b.svc.handle('example-sync', { op: 'request', peer: 'a', data: { ping: true } });
+  await vi.advanceTimersByTimeAsync(0);
+  await flush();
+  await a.svc.handle('example-sync', { op: 'reply', requestId: a.delivered.at(-1)!.requestId, data: { pong: true } });
+  await flush();
+  expect(await inbound).toEqual({ ok: true, data: { pong: true } });
+
+  const afterInbound = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: { ok: 1 } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(frames).toHaveLength(1);
+  await flush();
+  await b.svc.handle('example-sync', { op: 'reply', requestId: b.delivered.at(-1)!.requestId, data: { ok: 1 } });
+  await flush();
+  expect(await afterInbound).toEqual({ ok: true, data: { ok: 1 } });
+
+  await triggerBackoff();
+  a.svc.invalidatePeer('b');
+  const afterPeerInvalidate = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: { ok: 2 } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(frames).toHaveLength(1);
+  a.svc.invalidate('example-sync');
+  expect(await afterPeerInvalidate).toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
+
+  await triggerBackoff();
+  a.svc.invalidate('example-sync');
+  const afterInstanceInvalidate = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: { ok: 3 } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(frames).toHaveLength(1);
+  a.svc.reset();
+  expect(await afterInstanceInvalidate).toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
 });

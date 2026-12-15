@@ -13,7 +13,9 @@ export interface SessionMeta {
   permissionMode?: PermissionMode;
   fastMode?: boolean | 'ultrafast';
   planMode?: boolean;
+  creationSource?: 'scheduler';
   reviewMode?: true;
+  hiddenAt?: number | null;
   createdAt: number;
   updatedAt: number;
   sdkSessionId?: string;

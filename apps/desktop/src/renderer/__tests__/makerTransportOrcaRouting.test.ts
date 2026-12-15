@@ -15,7 +15,7 @@ async function primeOwnerFence(): Promise<void> {
   setDataOwnerGeneration('owner-a', 1);
 }
 
-function stubElectron() {
+function stubElectron(host = false) {
   const orcaSpies = {
     create: vi.fn(),
     getByLeadSession: vi.fn(),
@@ -23,6 +23,7 @@ function stubElectron() {
     listWorkersByLead: vi.fn(),
     addWorker: vi.fn(),
     updateWorkerStatus: vi.fn(),
+    onHostMembersChanged: vi.fn<(cb: (ids: string[] | null, owner?: unknown) => void) => () => void>(() => () => {}),
     onOrcaWorkerChanged: vi.fn<(cb: (p: unknown) => void) => () => void>(() => () => {}),
     createWorker: vi.fn(),
     switchFocus: vi.fn(),
@@ -39,7 +40,7 @@ function stubElectron() {
   >(() => () => {});
   vi.stubGlobal('window', {
     electronAPI: {
-      localDb: { orcaWorkflows: orcaSpies, sessionsPush: { onPatched } },
+      localDb: { orcaWorkflows: { ...orcaSpies, onHostMembersChanged: host ? orcaSpies.onHostMembersChanged : undefined }, sessionsPush: { onPatched } },
       deviceLink: { invoke, onRemotePush },
     },
   });
@@ -110,6 +111,33 @@ describe('orcaWorkflowsFor 路由', () => {
 });
 
 describe('subscribeOrcaWorkerChanged 分流', () => {
+  it('filters Host replay by retained lead, account generation and execution device at delivery and refresh', async () => {
+    const { orcaSpies, invoke } = stubElectron(true);
+    await primeOwnerFence();
+    const { setDataOwnerGeneration } = await import('@/contexts/dataOwnerGeneration');
+    const { subscribeOrcaWorkerChanged } = await import('@/lib/makerTransport');
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    const run = vi.fn<(current?: () => boolean) => void>();
+    subscribeOrcaWorkerChanged('lead', run);
+    const receive = orcaSpies.onHostMembersChanged.mock.calls[0][0];
+    const stamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+    receive(null);
+    receive(['other'], stamp);
+    receive(['lead'], { ...stamp, ownerGeneration: 0 });
+    expect(run).not.toHaveBeenCalled();
+    receive(null, stamp);
+    expect(run).toHaveBeenCalledOnce();
+    const check = run.mock.calls[0][0]!;
+    expect(check()).toBe(true);
+    setDataOwnerGeneration('owner-a', 2);
+    receive(['lead'], stamp);
+    expect(check()).toBe(false);
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('lead')]);
+    receive(null, { ...stamp, ownerGeneration: 2 });
+    expect(run).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it('本机 lead → 本机 onOrcaWorkerChanged,按 leadSessionId 过滤', async () => {
     const { orcaSpies, onRemotePush } = stubElectron();
     const { subscribeOrcaWorkerChanged } = await import('@/lib/makerTransport');

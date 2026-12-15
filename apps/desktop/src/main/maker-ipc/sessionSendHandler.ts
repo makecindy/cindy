@@ -13,6 +13,7 @@ export interface MakerSessionSendHandlerDeps<TResult = unknown> {
     createOpts?: unknown,
     sendOpts?: unknown,
   ): TResult | Promise<TResult>;
+  captureNewInput?: () => () => void;
   assertRemoteInputControlBoundary?(
     sessionId: string,
     opts: unknown,
@@ -35,9 +36,11 @@ export function registerMakerSessionSendHandler<TResult>(
       if (typeof sessionId !== 'string') {
         throwIpcError('INVALID_PARAMS', 'sessionId required');
       }
+      const check = deps.captureNewInput?.();
       const boundaryStamp = await deps.assertRemoteInputControlBoundary?.(sessionId, sendOpts);
       const mainOwnedBoundaryStamp =
         boundaryStamp && typeof boundaryStamp === 'object' ? boundaryStamp : undefined;
+      check?.();
       return await deps.sendToAgentAccepted(
         sessionId,
         message,

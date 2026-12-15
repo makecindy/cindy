@@ -1,6 +1,10 @@
 import {
   AUTO_REVIEW_CONTINUATION_POLICY,
+  GITHUB_READ_ONLY_QUERIES,
+  isReadOnlyGithubQueryArgs,
+  isReadOnlyShellInspectionCommand,
   normalizeAutoReviewUserIntent,
+  reviewAction,
   getAutoReviewActionTextLength,
   MAX_AUTO_REVIEW_ACTION_TEXT_CHARS,
   MAX_AUTO_REVIEW_AGENT_CONTEXT_CHARS,
@@ -19,6 +23,8 @@ import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import type { UtilityTextAttempt } from '../../shared/utilityTextResult.js';
+import { isCindyMemoryToolCall, isGuestTurnAuthority } from '../im/shared/channelToolPolicy.js';
+import { isConfirmedPublicRootGhostTool } from './mcp-tool-approval-policy.js';
 
 export type AutoReviewTextFailure = {
   failure: 'no_available_model' | 'quota_exhausted' | 'configuration_unavailable' | 'http_error'
@@ -40,6 +46,11 @@ export interface AutoPermissionReviewerDeps {
   logger: AutoPermissionReviewerLogger;
   managesRetries?: boolean;
   resolveRequestTimeoutMs?(request: AutoReviewRequest): number;
+  isPublicRootGhostTool?(target: {
+    ghostId: string;
+    namespace?: string | null;
+    tool: string;
+  }): boolean | null;
 }
 
 const MAX_REASON_CHARS = 240;
@@ -330,6 +341,170 @@ function hasNoUserIntent(intent: AutoReviewRequest['userIntent']): boolean {
     && normalized.earlierUserMessages.every((message) => !message.trim());
 }
 
+const CINDY_GHOST_CALL_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'mcp__cindy__ghost_call',
+  'mcp:cindy:ghost_call',
+  'cindy___ghost_call',
+  'mcp_cindy_ghost_call',
+]);
+const CINDY_GHOST_CALL_READ_KEYS: ReadonlySet<string> = new Set([
+  'ghost_id',
+  'namespace',
+  'tool',
+  'args',
+  'toolSummary',
+]);
+const GITHUB_CALL_TOOL_READ_KEYS: ReadonlySet<string> = new Set(['name', 'args', 'raw']);
+const GITHUB_LIST_TOOLS_READ_KEYS: ReadonlySet<string> = new Set(['category', 'query']);
+
+function parsePlainObject(value: unknown): Record<string, unknown> | null {
+  let candidate = value;
+  if (typeof candidate === 'string') {
+    try {
+      candidate = JSON.parse(candidate);
+    } catch {
+      return null;
+    }
+  }
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null;
+  return candidate as Record<string, unknown>;
+}
+
+function hasOnlyAllowedKeys(record: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  return Object.keys(record).every((key) => allowed.has(key));
+}
+
+function extractCindyGhostCallParams(toolName: string, input: unknown): Record<string, unknown> | null {
+  const normalized = toolName.toLowerCase();
+  if (CINDY_GHOST_CALL_TOOL_NAMES.has(normalized)) return parsePlainObject(input);
+  if (normalized === 'mcp:cindy') {
+    const rec = parsePlainObject(input);
+    if (rec?.serverName === 'cindy' && rec.toolName === 'ghost_call') {
+      return parsePlainObject(rec.toolParams);
+    }
+  }
+  return null;
+}
+
+function isReadOnlyCindyGithubGhostCall(
+  action: AutoReviewRequest['action'],
+  resolvePublicRootGhost: (target: {
+    ghostId: string;
+    namespace?: string | null;
+    tool: string;
+  }) => boolean | null,
+): boolean {
+  if (action.kind !== 'other' || !action.description) return false;
+  const envelope = parsePlainObject(action.description);
+  if (!envelope || typeof envelope.toolName !== 'string') return false;
+  const params = extractCindyGhostCallParams(envelope.toolName, envelope.input);
+  if (!params || !hasOnlyAllowedKeys(params, CINDY_GHOST_CALL_READ_KEYS)) return false;
+  if (params.ghost_id !== 'cindy-github') return false;
+  if (params.namespace !== null && params.namespace !== undefined) return false;
+  if (typeof params.tool !== 'string') return false;
+  if (params.toolSummary !== undefined && typeof params.toolSummary !== 'string') return false;
+  let isReadQuery = false;
+  if (params.tool === 'list_tools') {
+    if (params.args === undefined) {
+      isReadQuery = true;
+    } else {
+      const args = parsePlainObject(params.args);
+      isReadQuery = args !== null
+        && hasOnlyAllowedKeys(args, GITHUB_LIST_TOOLS_READ_KEYS)
+        && Object.values(args).every((value) => typeof value === 'string');
+    }
+  } else if (params.tool === 'pr_follow_settings') {
+    if (params.args === undefined) {
+      isReadQuery = true;
+    } else {
+      const args = parsePlainObject(params.args);
+      isReadQuery = args !== null && Object.keys(args).length === 0;
+    }
+  } else if (params.tool === 'call_tool') {
+    const call = parsePlainObject(params.args);
+    const callArgs = call?.args === undefined ? undefined : parsePlainObject(call.args);
+    isReadQuery = call !== null
+      && hasOnlyAllowedKeys(call, GITHUB_CALL_TOOL_READ_KEYS)
+      && typeof call.name === 'string'
+      && GITHUB_READ_ONLY_QUERIES.has(call.name)
+      && (call.raw === undefined || typeof call.raw === 'boolean')
+      && (call.args === undefined || (callArgs !== null && isReadOnlyGithubQueryArgs(callArgs)));
+  }
+  if (!isReadQuery) return false;
+  const confirmed = resolvePublicRootGhost({
+    ghostId: 'cindy-github',
+    namespace: params.namespace,
+    tool: params.tool,
+  });
+  if (confirmed === false) return false;
+  if (confirmed === null && params.namespace !== null) return false;
+  return true;
+}
+
+function isReadOnlyNetworkLookup(request: AutoReviewRequest): boolean {
+  const { action } = request;
+  if (action.kind !== 'network') return false;
+  if (reviewAction(action, request.workspaceRoots, {
+    platform: request.platform,
+    writableRoots: request.writableRoots,
+  }) === 'prompt-each-time') {
+    return false;
+  }
+  if (action.request !== undefined) {
+    const parsed = parsePlainObject(action.request);
+    if (!parsed) return false;
+    const method = typeof parsed.method === 'string' ? parsed.method.trim().toUpperCase() : undefined;
+    if (method && method !== 'GET' && method !== 'HEAD') return false;
+    if (parsed.body !== undefined && parsed.body !== null && parsed.body !== '') return false;
+  }
+  return true;
+}
+
+function isReadOnlyAutoReviewAction(
+  request: AutoReviewRequest,
+  resolvePublicRootGhost: (target: {
+    ghostId: string;
+    namespace?: string | null;
+    tool: string;
+  }) => boolean | null,
+): boolean {
+  const { action } = request;
+  if (action.kind === 'read') return true;
+  if (isReadOnlyCindyGithubGhostCall(action, resolvePublicRootGhost)) return true;
+  const { references } = splitAutoReviewUserReferences(
+    normalizeAutoReviewUserIntent(request.userIntent),
+  );
+  const hasCurrentUserReferences = references !== undefined;
+  if (action.kind === 'network' && hasCurrentUserReferences) {
+    return isReadOnlyNetworkLookup(request);
+  }
+  if (action.kind === 'exec') {
+    const cwdUnknown = action.cwdUnknown === true || (action.cwd !== undefined && action.cwd.trim() === '');
+    return isReadOnlyShellInspectionCommand(action.command, request.workspaceRoots, {
+      cwd: cwdUnknown ? undefined : action.cwd,
+      cwdUnknown,
+      platform: request.platform,
+      writableRoots: request.writableRoots,
+      allowReadOnlyGitFetch: hasCurrentUserReferences,
+      readOnlyAttachmentPaths: references?.readOnlyAttachmentPaths,
+    });
+  }
+  return false;
+}
+
+function isGuestMemoryAction(request: AutoReviewRequest): boolean {
+  if (!isGuestTurnAuthority(request.authorizationContext)) return false;
+  if (request.action.kind !== 'other' || !request.action.description) return false;
+  try {
+    const parsed: unknown = JSON.parse(request.action.description);
+    if (!parsed || typeof parsed !== 'object') return false;
+    const { toolName, input } = parsed as { toolName?: unknown; input?: unknown };
+    return typeof toolName === 'string' && isCindyMemoryToolCall(toolName, input);
+  } catch {
+    return false;
+  }
+}
+
 export function createAutoPermissionReviewer(
   deps: AutoPermissionReviewerDeps,
   timeoutPolicy: Readonly<AutoReviewTimeoutPolicy> = DEFAULT_AUTO_REVIEW_TIMEOUT_POLICY,
@@ -347,7 +522,18 @@ export function createAutoPermissionReviewer(
       });
       return null;
     }
-    if (!request.delegatedTask && request.action.kind !== 'read' && hasNoUserIntent(request.userIntent)) {
+    if (isGuestMemoryAction(request)) {
+      return {
+        verdict: 'ask',
+        reason: "Someone other than the owner asked for this. Reading or changing the owner's saved memory needs the owner's confirmation.",
+      };
+    }
+    const resolvePublicRootGhost = deps.isPublicRootGhostTool ?? isConfirmedPublicRootGhostTool;
+    if (
+      !request.delegatedTask
+      && hasNoUserIntent(request.userIntent)
+      && !isReadOnlyAutoReviewAction(request, resolvePublicRootGhost)
+    ) {
       return {
         verdict: 'ask',
         reason: 'No verified user request authorizes this action; confirm to proceed.',

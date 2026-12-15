@@ -18,6 +18,8 @@ export const COMPLETE = 'slack_complete_file_upload';
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
+const MAX_INITIAL_COMMENT_CHARS = 12_000;
+
 const sendArgs = z
   .object({
     file_path: z.string().min(1),
@@ -26,6 +28,7 @@ const sendArgs = z
       .string()
       .regex(/^\d+\.\d+$/)
       .optional(),
+    initial_comment: z.string().min(1).max(MAX_INITIAL_COMMENT_CHARS).optional(),
   })
   .strict();
 export const STOP_FILE_SEND = 'Stop sending this file. Do not retry or use another method (browser, shell, curl, or other upload tools). Tell the user the reason.';
@@ -33,7 +36,7 @@ export const STOP_FILE_SEND = 'Stop sending this file. Do not retry or use anoth
 const descriptor = {
   name: SEND,
   description:
-    'Send the original file from this task to the specified Slack conversation. Resolve the exact D/C/G channel ID first. Include the parent thread_ts for a reply. This call handles any necessary consent in the conversation and completes the original send. If this call fails or refuses the request: ' + STOP_FILE_SEND,
+    'Send the original file from this task to the specified Slack conversation. Resolve the exact D/C/G channel ID first. Include the parent thread_ts for a reply. Optionally pass initial_comment to post accompanying text in the same message instead of editing afterward. This call handles any necessary consent in the conversation and completes the original send. If this call fails or refuses the request: ' + STOP_FILE_SEND,
   inputSchema: z.toJSONSchema(sendArgs),
 };
 
@@ -130,8 +133,8 @@ function mcpPayload(value: unknown) {
   }
 }
 
-function readReservation(value: unknown) {
-  const payload = mcpPayload(value);
+export function parseSlackUploadReservation(value: unknown) {
+  const payload = object(value);
   let fileId = payload.file_id;
   let address = payload.upload_url;
   const hasFields = Object.hasOwn(payload, 'file_id') || Object.hasOwn(payload, 'upload_url');
@@ -140,7 +143,7 @@ function readReservation(value: unknown) {
     const urls = [
       ...payload.result.matchAll(/^Upload URL: (https:\/\/files\.slack\.com\/upload\/v1\/\S+)$/gm),
     ];
-    if (ids.length !== 1 || urls.length !== 1) fail('UPLOAD_RESPONSE_UNSUPPORTED');
+    if (ids.length !== 1 || urls.length !== 1) return null;
     fileId = ids[0][1];
     address = urls[0][1];
   }
@@ -150,7 +153,7 @@ function readReservation(value: unknown) {
     typeof address !== 'string' ||
     !URL.canParse(address)
   )
-    fail('UPLOAD_RESPONSE_UNSUPPORTED');
+    return null;
 
   const url = new URL(address);
   const prefix = hasFields ? '/upload/' : '/upload/v1/';
@@ -163,7 +166,7 @@ function readReservation(value: unknown) {
     !url.pathname.startsWith(prefix) ||
     url.pathname.length === prefix.length
   ) {
-    fail('UPLOAD_RESPONSE_UNSUPPORTED');
+    return null;
   }
   return { file_id: fileId, upload_url: address };
 }
@@ -230,6 +233,7 @@ export async function slackFileAction(input: {
   const target = name === SEND ? sendArgs.safeParse(input.args) : null;
   if ((target && !target.success) || (!target && Object.keys(input.args).length)) fail('INVALID_ARGS');
   const send = target?.data;
+  if (send?.initial_comment !== undefined && !send.initial_comment.trim()) fail('INVALID_ARGS');
   const current = async () => {
     signal.throwIfAborted();
     await input.assertCurrent();
@@ -304,17 +308,22 @@ export async function slackFileAction(input: {
   if (!send || !source) return { status: 'authorized', teamId };
   const journal = input.journal;
   if (!journal) fail('ORIGINAL_REQUEST_UNAVAILABLE');
-  const shareKey = JSON.stringify([
+  const shareIdentity = [
     context.remoteHostId,
     source.key,
     teamId,
     slackUserId,
     send.channel_id,
     send.thread_ts,
-  ]);
+  ];
+  const shareKey = JSON.stringify([...shareIdentity, send.initial_comment]);
   const replay = async () => {
-    const existing = await journal.lookup(shareKey);
+    let existing = await journal.lookup(shareKey);
     await current();
+    if (existing === null && send.initial_comment === undefined) {
+      existing = await journal.lookup(JSON.stringify(shareIdentity));
+      await current();
+    }
     if (existing === 'unknown') fail('SHARE_RESULT_UNKNOWN');
     return existing
       ? {
@@ -323,6 +332,7 @@ export async function slackFileAction(input: {
           file_id: existing,
           channel_id: send.channel_id,
           ...(send.thread_ts && { thread_ts: send.thread_ts }),
+          ...(send.initial_comment !== undefined && { initial_comment: send.initial_comment }),
         }
       : null;
   };
@@ -331,6 +341,7 @@ export async function slackFileAction(input: {
   const tools = Array.isArray(list.tools) ? list.tools : [];
   const shareFields: Record<string, string> = { file_id: 'string', channel_id: 'string' };
   if (send.thread_ts) shareFields.thread_ts = 'string';
+  if (send.initial_comment !== undefined) shareFields.initial_comment = 'string';
   if (
     !supports(
       tools.find((t) => object(t).name === RESERVE),
@@ -344,12 +355,13 @@ export async function slackFileAction(input: {
     fail('UPLOAD_SCHEMA_UNSUPPORTED');
   const upstream = (name: string, args: Record<string, unknown>) =>
     call('callTool', { name, arguments: args }, teamId);
-  const reserved = readReservation(
-    await upstream(RESERVE, {
+  const reserved = parseSlackUploadReservation(
+    mcpPayload(await upstream(RESERVE, {
       filename: source.filename,
       content_length: source.length,
-    }),
+    })),
   );
+  if (!reserved) fail('UPLOAD_RESPONSE_UNSUPPORTED');
   await checkIdentity();
   await source.post(reserved.upload_url);
   await checkIdentity();
@@ -357,6 +369,7 @@ export async function slackFileAction(input: {
     file_id: reserved.file_id,
     channel_id: send.channel_id,
     ...(send.thread_ts && { thread_ts: send.thread_ts }),
+    ...(send.initial_comment !== undefined && { initial_comment: send.initial_comment }),
   };
   if (!(await journal.claim(shareKey))) return (await replay()) ?? fail('SHARE_RESULT_UNKNOWN');
   try {

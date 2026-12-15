@@ -1,4 +1,5 @@
 import {
+  byokMessagesEffortOptions,
   PLUGIN_ENGINE_AGENT_KIND,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isByokRelayOnlyPluginEngine,
@@ -13,6 +14,7 @@ import {
   pluginEngineKeyFromProviderId,
   resolveHostRoutedPluginHarnessModelId,
   supportsPluginEngineHostProvider,
+  supportsPluginEngineHostModel,
   type PluginEngineEffort,
   type PluginEngineModel,
   type PluginEnginePermissionMode,
@@ -112,11 +114,29 @@ export function sameInstalledPluginHarness(
   return true;
 }
 
+type PluginRouteProvider = Pick<ProviderView, 'id' | 'auth'>
+  & Partial<Pick<ProviderView, 'source' | 'byokPluginModels' | 'byokPluginBindingInvalid'>>;
+
+export function boundByokPluginEffort(
+  engine: Pick<PluginEngineView, 'boundByokModels'> | null | undefined,
+  provider: PluginRouteProvider | undefined,
+  modelId: string,
+  requested?: unknown,
+) {
+  if (provider?.source !== 'organization' || !provider.id.startsWith('byok-')
+    || provider.byokPluginBindingInvalid || !engine?.boundByokModels?.[provider.id]?.includes(modelId)) return null;
+  const model = provider.byokPluginModels?.find(model =>
+    model.id === modelId && model.byokPluginEngine?.wireProtocol === 'anthropic-messages');
+  if (!model) return null;
+  const { efforts, defaultEffort } = byokMessagesEffortOptions(model);
+  return { efforts, defaultEffort, effort: efforts.find(value => value === requested) ?? defaultEffort };
+}
+
 export function resolveActivePluginEngine(
   engines: readonly PluginEngineChoice[],
   selection: PluginEngineSelection | null | undefined,
   draftPermissionMode?: PermissionMode | null,
-  providers?: readonly Pick<ProviderView, 'id' | 'auth'>[],
+  providers?: readonly PluginRouteProvider[],
 ): ActivePluginEngine | null {
   const key = selection ? pluginEngineKeyFromProviderId(selection.providerId) : null;
   if (!selection || !key) return null;
@@ -130,16 +150,19 @@ export function resolveActivePluginEngine(
       return null;
     }
     const modelId = selection.modelId?.trim();
-    if (!modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
+    if (!modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL || !supportsPluginEngineHostModel(engine, hostProviderId, modelId,
+      id => isHostModelXaiSubscription(id, providers?.find(provider => provider.id === id)))) return null;
     return {
       engine: { ...engine, providerId: selection.providerId },
       modelId,
       permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
-      effort: isPluginEngineEffort(selection.effort) ? selection.effort : null,
+      effort: engine.boundByokModels !== undefined
+        ? boundByokPluginEffort(engine, providers?.find(provider => provider.id === hostProviderId), modelId, selection.effort)?.effort ?? null
+        : isPluginEngineEffort(selection.effort) ? selection.effort : null,
     };
   }
   const engine = engines.find((item) => isSamePluginEngineChoice(item, selection));
-  if (!engine || !isPluginEngineSelectable(engine)) return null;
+  if (!engine || !isPluginEngineSelectable(engine) || engine.boundByokModels !== undefined) return null;
   const known = engine.models.some((model) => model.id === selection.modelId);
   const modelId = known ? selection.modelId : PLUGIN_ENGINE_DEFAULT_MODEL;
   return {
@@ -187,7 +210,7 @@ export function resolvePluginEngineSessionSwitchEffort(
 export function pluginEngineModelRows(
   engine: Pick<PluginEngineView,
     'models' | 'defaultModelAllowed' | 'hostModelRouting' | 'byokModelRelay'
-    | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'disabledModels'
+    | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'disabledModels' | 'boundByokModels'
   >,
   activeModelId?: string | null,
   purpose: PluginEngineEffortPurpose = 'new-task',

@@ -1,4 +1,5 @@
-export type SubagentProvider = 'claude-code' | 'codex' | 'pi' | 'acp';
+export const SUBAGENT_PROVIDERS = ['claude-code', 'codex', 'pi', 'acp'] as const;
+export type SubagentProvider = (typeof SUBAGENT_PROVIDERS)[number];
 
 export type SubagentRunStatus = 'running' | 'completed' | 'failed' | 'stopped';
 
@@ -50,6 +51,7 @@ export interface SubagentChildRun {
   status: SubagentRunStatus | 'queued' | 'unknown';
   model?: string;
   reasoningEffort?: string;
+  observedThinking?: string | null;
   usage?: SubagentRunUsage;
   awaitingApproval?: boolean;
   output?: string;
@@ -72,6 +74,7 @@ export interface SubagentRun {
   summary?: string;
   model?: string;
   reasoningEffort?: string;
+  observedThinking?: string | null;
   usage?: SubagentRunUsage;
   capabilities: SubagentCapabilities;
   startedAt: number;

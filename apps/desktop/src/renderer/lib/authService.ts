@@ -49,6 +49,7 @@ export interface AuthState {
   hasAccountDeletionReceipt: boolean;
   accountDeletionRestored: boolean;
   credentialStoreUnavailable: boolean;
+  recoveringSession?: boolean;
   hostUnavailable?: HostUnavailable;
 }
 
@@ -97,6 +98,7 @@ function normalizeAuthState(raw: Awaited<ReturnType<typeof window.electronAPI.au
     hasAccountDeletionReceipt: raw.hasAccountDeletionReceipt === true,
     accountDeletionRestored: raw.accountDeletionRestored === true,
     credentialStoreUnavailable: raw.credentialStoreUnavailable === true,
+    recoveringSession: raw.recoveringSession === true,
     ...hostUnavailableField(raw),
   };
 }

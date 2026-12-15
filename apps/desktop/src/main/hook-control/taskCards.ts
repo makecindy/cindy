@@ -166,7 +166,12 @@ export function createCardReplySender() {
     }).finally(() => { clearTimeout(timer); pending.delete(requestId); });
   }
   return {
-    result(response: ToolResponsePayload) { pending.get(response.replyTo)?.(response); },
+    result(response: ToolResponsePayload): boolean {
+      const resolve = pending.get(response.replyTo);
+      if (!resolve) return false;
+      resolve(response);
+      return true;
+    },
     async createBound(route: CardRecord['route'], create: Extract<FeishuCardRequest, { op: 'create' }>,
       transmit: (frame: HookMessage) => boolean) {
       const { op: _op, ...card } = create;

@@ -99,7 +99,9 @@ function MobileUpdateNoticeCard({
       ? `${entry.formalVersion ? `${entry.formalVersion} · ` : ''}${entry.currentBuildNumber} → ${entry.buildNumber}`
       : versionLabel;
     primaryLabel = t('update.openTestFlight');
-    defaultMessage = t('update.testFlightAvailableBody', { version: versionLabel });
+    defaultMessage = entry.nativeShellChanged
+      ? t('update.testFlightNativeAvailableBody', { version: versionLabel })
+      : t('update.testFlightAvailableBody', { version: versionLabel });
   } else if (entry.mode === 'post-update-notice') {
     title = t('update.notice.updatedTitle');
     const activeVer = state.notice?.version || entry.selectedVersion;

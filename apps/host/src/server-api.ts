@@ -1,6 +1,7 @@
 import { createServerApiClient, RequestNotSentError, type ApiFetchOptions } from '../../desktop/src/main/serverApiClient.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../desktop/src/main/appSessionState.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
+import type { DeviceView } from '@cindy/device-link';
 import { hostOutbound } from './outbound.mjs';
 
 export async function limitHostApiResponse(response: Response, maxBytes: number): Promise<Response> {
@@ -35,6 +36,7 @@ export function createHostServerApi(options: {
   return async function request<T>(path: string, init: ApiFetchOptions & {
     maxResponseBytes?: number;
     settleGithubRotation?: (receipt: GithubRotationReceipt) => void;
+    authAdmission?: () => boolean;
   }): Promise<T> {
     const settle = init.settleGithubRotation;
     if (settle && (path !== '/api/v1/github/user-token/refresh' || init.method !== 'POST'
@@ -61,8 +63,14 @@ export function createHostServerApi(options: {
       },
       auth: {
         getAccessToken: () => { check(); return options.token(); },
-        refresh: async (refreshOptions) => { check(); const refreshed = await options.refresh(refreshOptions); check(); return refreshed; },
-        invalidateSession: async reason => { check(); await options.invalidate(reason); },
+        refresh: async (refreshOptions) => {
+          check();
+          if (init.authAdmission?.() === false) return false;
+          const refreshed = await options.refresh(refreshOptions);
+          check();
+          return refreshed;
+        },
+        invalidateSession: async reason => { check(); if (init.authAdmission?.() === false) return; await options.invalidate(reason); },
       },
     });
     const settleReceipt = (receipt: GithubRotationReceipt) => {
@@ -80,4 +88,32 @@ export function createHostServerApi(options: {
     check();
     return result;
   };
+}
+
+export interface DeviceDirectoryReadGuard {
+  signal: AbortSignal;
+  assertCurrent(): void;
+}
+
+export interface AccountDeviceDirectory {
+  devices?: DeviceView[];
+  partial?: boolean;
+  encryptedOnly?: boolean;
+  accountDirectory?: boolean;
+}
+
+export async function requestAccountDeviceDirectory(
+  request: ReturnType<typeof createHostServerApi>, baseUrl: string, guard?: DeviceDirectoryReadGuard,
+): Promise<AccountDeviceDirectory> {
+  const result = await request<AccountDeviceDirectory>('/api/device-link/devices', {
+    baseUrl, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true,
+    ...(guard && {
+      signal: guard.signal,
+      beforeDispatch: () => guard.assertCurrent(),
+      skipAutoRefresh: true,
+      skipSessionInvalidation: true,
+    }),
+  });
+  guard?.assertCurrent();
+  return result;
 }

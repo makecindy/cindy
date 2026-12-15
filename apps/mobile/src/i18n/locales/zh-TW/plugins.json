@@ -52,6 +52,9 @@
   "notConnected": "未連線",
   "loadFailed": "無法載入插件資訊，請稍後重試。",
   "actionFailed": "操作未完成，請檢查連線後重試。",
+  "actionSlow": "網路較慢，仍在處理…",
+  "actionUnconfirmed": "上次點擊未得到確認，可以重試。",
+  "actionRejected": "這次操作沒有執行，請重試。",
   "reinstallCleanupPending": "上次插件解除安裝未完成，請稍後重試安裝",
   "reinstallStartupCleanupPending": "上次解除安裝尚未完成。Cindy 會在下次啟動時繼續清理，清理完成後即可重新安裝",
   "noResults": "沒有符合的插件。",
@@ -290,6 +293,7 @@
       "networkSecretGhCliDetail": "主機按需讀取本機 gh 登入令牌，並且只注入 GitHub API 請求；插件程式碼無法讀取或儲存令牌。若 gh 不可用，可在插件設定中填入備用 Personal Access Token。",
       "networkSecretOrganizationIdentity": "將使用你的 Cindy 企業身分作為憑證「{{name}}」",
       "networkSecretOrganizationIdentityDetail": "Cindy 會按需簽發短時身分斷言，僅由主機傳送給明確列出的服務網域；插件程式碼無法讀取或儲存令牌。",
+      "networkSecretPublicIdentity": "使用 Cindy 身分：向插件後端提供此插件專屬的固定 ID（不含電子郵件、手機號碼等聯絡方式）",
       "networkSecretOauth": "將引導你在 {{host}} 完成 OAuth 授權({{name}})",
       "networkSecretOauthDetail": "授權流程與全部令牌由主機代管，插件程式碼無法讀取；客戶端憑證由你在本插件詳情頁自填。下方為其申請的權限範圍(scopes)原文，請確認後再放行。",
       "networkConnections": "可連線你新增的 {{label}}",
@@ -322,6 +326,9 @@
       "routineEvents": "自動化事件",
       "mcpUi": "可在對話中顯示互動頁面",
       "mcpUiDomains": "頁面可連線網域：{{domains}}",
+      "pageBrowserFeatures": "{{page}}：{{features}}",
+      "pageWorker": "背景執行緒",
+      "pageWasm": "WASM",
       "uiPageAccess": "頁面：{{pages}}\n頁面可連線網域：{{domains}}\n頁面可呼叫工具：{{tools}}",
       "nodeSecretCount": "本機 Node 程式可取得 {{count}} 個已儲存憑證",
       "nodeSecretOne": "本機 Node 程式可取得 1 個已儲存憑證"
@@ -420,11 +427,11 @@
     "draft": "草稿"
   },
   "taskArchive": {
-    "now": "立即封存",
-    "pending": "離開此任務後將自動封存",
+    "now": "立即歸檔",
+    "pending": "離開此任務後將自動歸檔",
     "cancel": "取消",
-    "cancelled": "本次不會自動封存",
-    "archived": "已封存「{{title}}」",
+    "cancelled": "本次不會自動歸檔",
+    "archived": "已歸檔「{{title}}」",
     "undo": "撤銷"
   },
   "market": {

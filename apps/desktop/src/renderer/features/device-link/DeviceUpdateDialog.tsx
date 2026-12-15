@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, RefreshCw } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -46,6 +46,7 @@ const CLOUD_HOST_REASON_KEYS: Partial<Record<CloudHostUpdateReason, string>> = {
   not_delivered: 'settings.devices.updateDialog.cloudHost.reasonNotDelivered',
   release_unavailable: 'settings.devices.updateDialog.cloudHost.reasonReleaseUnavailable',
   expired: 'settings.devices.updateDialog.cloudHost.reasonExpired',
+  host_outdated: 'settings.devices.updateDialog.cloudHost.reasonHostOutdated',
 };
 
 const CLOUD_HOST_OUTCOME_KEYS: Record<CloudHostUpdateOutcome, string> = {
@@ -269,12 +270,15 @@ export function DeviceUpdateDialog({
     }
     const count = entry.activeTaskCount;
     if (count !== undefined && count > 0) {
-      return {
-        tone: 'busy' as const,
-        text: entry.hasNonResumableBackgroundWork
-          ? t('settings.devices.updateDialog.activityTasksAndBackground', { count })
-          : t('settings.devices.updateDialog.activityTasksOnly', { count }),
-      };
+      return entry.hasNonResumableBackgroundWork
+        ? {
+            tone: 'busy' as const,
+            text: t('settings.devices.updateDialog.activityTasksAndBackground', { count }),
+          }
+        : {
+            tone: 'resumable' as const,
+            text: t('settings.devices.updateDialog.activityTasksOnly', { count }),
+          };
     }
     if (count === 0 && entry.hasNonResumableBackgroundWork === true) {
       return {
@@ -466,6 +470,12 @@ export function DeviceUpdateDialog({
                             <CheckCircle2
                               size={14}
                               className="mt-0.5 shrink-0 text-[var(--status-success)]"
+                              aria-hidden
+                            />
+                          ) : activityNotice.tone === 'resumable' ? (
+                            <Info
+                              size={14}
+                              className="mt-0.5 shrink-0 text-[var(--text-secondary)]"
                               aria-hidden
                             />
                           ) : (

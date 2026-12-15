@@ -29,20 +29,22 @@ export async function surfaceSilentStopFailureWithPorts(
   cause: SilentStopFailureCause,
   ports: {
     createDbMessage: SilentStopTurnEndPorts['createDbMessage'];
-    broadcast(data: ReturnType<typeof buildSilentStopFailure>): void;
+    broadcast(data: ReturnType<typeof buildSilentStopFailure>, persistedClientId?: string): void;
     log: Pick<SilentStopTurnEndPorts['log'], 'warn'>;
   },
 ): Promise<void> {
   const data = buildSilentStopFailure(cause);
-  await ports.createDbMessage(sessionId, {
-    clientId: randomUUID(), role: 'error', content: data,
+  const clientId = randomUUID();
+  const persisted = await ports.createDbMessage(sessionId, {
+    clientId, role: 'error', content: data,
   }, { shouldBroadcast: () => false }).catch((err) => {
     ports.log.warn('silent-stop exhausted marker persist failed', {
       sessionId,
       error: err instanceof Error ? err.message : String(err),
     });
   });
-  ports.broadcast(data);
+  if (persisted?.clientId === clientId) ports.broadcast(data, clientId);
+  else ports.broadcast(data);
   ports.log.warn('silent-stop auto-resume paused — surfaced continue banner', {
     sessionId, silentStopFailureCause: cause,
   });

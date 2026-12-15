@@ -112,11 +112,14 @@ function sameLeadAttention(
 }
 
 const EMPTY_LEAD_ATTENTION: ReadonlyMap<string, OrcaLeadWorkerAttentionKind> = new Map();
+const EMPTY_ROW_SET: ReadonlySet<string> = new Set();
+const subscribeNever = () => () => {};
 let cachedAttentionKinds: ReadonlyMap<string, AttentionKind> | null = null;
 let cachedProjectionVersion = -1;
 let cachedStatuses: ReadonlyMap<string, SessionStatusInfo> | null = null;
 let cachedLeadAttention: ReadonlyMap<string, OrcaLeadWorkerAttentionKind> = EMPTY_LEAD_ATTENTION;
 let cachedMergedKinds: ReadonlyMap<string, AttentionKind> = new Map();
+let cachedActionableMergedKinds: ReadonlyMap<string, OrcaLeadWorkerAttentionKind> = EMPTY_LEAD_ATTENTION;
 
 let cachedLocalSessions: readonly Session[] | null = null;
 let cachedRemoteSessions: readonly Session[] | null = null;
@@ -197,6 +200,13 @@ function refreshCache(): void {
   const leadAttention = sameLeadAttention(next, cachedLeadAttention) ? cachedLeadAttention : next;
   if (leadAttention !== cachedLeadAttention || attentionKinds !== cachedAttentionKinds) {
     cachedMergedKinds = mergeOrcaLeadAttentionKinds(attentionKinds, leadAttention);
+    const nextActionable = new Map<string, OrcaLeadWorkerAttentionKind>();
+    for (const [id, kind] of cachedMergedKinds) {
+      if (kind === 'awaiting' || kind === 'error') nextActionable.set(id, kind);
+    }
+    if (!sameLeadAttention(nextActionable, cachedActionableMergedKinds)) {
+      cachedActionableMergedKinds = nextActionable.size === 0 ? EMPTY_LEAD_ATTENTION : nextActionable;
+    }
   }
   cachedStatuses = statuses;
   cachedAttentionKinds = attentionKinds;
@@ -206,11 +216,13 @@ function refreshCache(): void {
 
 const leadAttentionListeners = new Set<() => void>();
 const mergedKindsListeners = new Set<() => void>();
+const actionableMergedKindsListeners = new Set<() => void>();
 let unsubscribeUpstream: (() => void) | null = null;
 
 function onUpstreamChange(): void {
   const previousLeadAttention = cachedLeadAttention;
   const previousMergedKinds = cachedMergedKinds;
+  const previousActionableMergedKinds = cachedActionableMergedKinds;
   const previousRemoteQuestionLeadRows = cachedRemoteQuestionLeadRows;
   refreshCache();
   if (cachedLeadAttention !== previousLeadAttention || cachedRemoteQuestionLeadRows !== previousRemoteQuestionLeadRows) {
@@ -218,6 +230,9 @@ function onUpstreamChange(): void {
   }
   if (cachedMergedKinds !== previousMergedKinds) {
     for (const listener of [...mergedKindsListeners]) listener();
+  }
+  if (cachedActionableMergedKinds !== previousActionableMergedKinds) {
+    for (const listener of [...actionableMergedKindsListeners]) listener();
   }
 }
 
@@ -248,7 +263,11 @@ function subscribeDerived(listeners: Set<() => void>, listener: () => void): () 
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
-    if (leadAttentionListeners.size === 0 && mergedKindsListeners.size === 0) {
+    if (
+      leadAttentionListeners.size === 0
+      && mergedKindsListeners.size === 0
+      && actionableMergedKindsListeners.size === 0
+    ) {
       unsubscribeUpstream?.();
       unsubscribeUpstream = null;
     }
@@ -303,12 +322,31 @@ export function useOrcaLeadWorkerAttentionKind(
   return useSyncExternalStore(subscribeOrcaLeadWorkerAttention, getSnapshot, getSnapshot);
 }
 
-export function useOrcaLeadWorkerAttention(): ReadonlyMap<string, OrcaLeadWorkerAttentionKind> {
+export function useOrcaLeadWorkerAttention(
+  enabled = true,
+): ReadonlyMap<string, OrcaLeadWorkerAttentionKind> {
   return useSyncExternalStore(
-    subscribeOrcaLeadWorkerAttention,
-    getOrcaLeadWorkerAttention,
-    getOrcaLeadWorkerAttention,
+    enabled ? subscribeOrcaLeadWorkerAttention : subscribeNever,
+    enabled ? getOrcaLeadWorkerAttention : getEmptyLeadAttention,
+    enabled ? getOrcaLeadWorkerAttention : getEmptyLeadAttention,
   );
+}
+
+export function subscribeActionableAttentionKindsWithOrcaLeads(listener: () => void): () => void {
+  return subscribeDerived(actionableMergedKindsListeners, listener);
+}
+
+export function getActionableAttentionKindsWithOrcaLeads(): ReadonlyMap<string, OrcaLeadWorkerAttentionKind> {
+  refreshCache();
+  return cachedActionableMergedKinds;
+}
+
+function getEmptyLeadAttention(): ReadonlyMap<string, OrcaLeadWorkerAttentionKind> {
+  return EMPTY_LEAD_ATTENTION;
+}
+
+function getEmptyRowSet(): ReadonlySet<string> {
+  return EMPTY_ROW_SET;
 }
 
 export function getRemoteOrcaQuestionLeadRows(): ReadonlySet<string> {
@@ -316,8 +354,12 @@ export function getRemoteOrcaQuestionLeadRows(): ReadonlySet<string> {
   return cachedRemoteQuestionLeadRows;
 }
 
-export function useRemoteOrcaQuestionLeadRows(): ReadonlySet<string> {
-  return useSyncExternalStore(subscribeOrcaLeadWorkerAttention, getRemoteOrcaQuestionLeadRows, getRemoteOrcaQuestionLeadRows);
+export function useRemoteOrcaQuestionLeadRows(enabled = true): ReadonlySet<string> {
+  return useSyncExternalStore(
+    enabled ? subscribeOrcaLeadWorkerAttention : subscribeNever,
+    enabled ? getRemoteOrcaQuestionLeadRows : getEmptyRowSet,
+    enabled ? getRemoteOrcaQuestionLeadRows : getEmptyRowSet,
+  );
 }
 
 export function useSessionAttentionKindsWithOrcaLeads(): ReadonlyMap<string, AttentionKind> {
@@ -325,5 +367,15 @@ export function useSessionAttentionKindsWithOrcaLeads(): ReadonlyMap<string, Att
     subscribeSessionAttentionKindsWithOrcaLeads,
     getSessionAttentionKindsWithOrcaLeads,
     getSessionAttentionKindsWithOrcaLeads,
+  );
+}
+
+export function useActionableAttentionKindsWithOrcaLeads(
+  enabled = true,
+): ReadonlyMap<string, OrcaLeadWorkerAttentionKind> {
+  return useSyncExternalStore(
+    enabled ? subscribeActionableAttentionKindsWithOrcaLeads : subscribeNever,
+    enabled ? getActionableAttentionKindsWithOrcaLeads : getEmptyLeadAttention,
+    enabled ? getActionableAttentionKindsWithOrcaLeads : getEmptyLeadAttention,
   );
 }

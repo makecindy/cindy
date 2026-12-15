@@ -1,8 +1,10 @@
-import { BrowserWindow, dialog } from 'electron';
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
+import { BrowserWindow } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { isSshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
 import { t } from '../i18n.desktop.js';
 import { trackIsolatedRenderer } from '../lifecycle.js';
+import { confirmInWindow } from '../mainConfirmation.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { ResourceUsageWindowController } from '../resource-usage-window/controller.js';
 
@@ -206,7 +208,7 @@ export async function runSshWindowRequest(
   };
   parent.once('closed', abort);
   parent.once('hide', abort);
-  parent.webContents.on('did-start-navigation', navigation);
+  const offNavigation = onWebContentsEvent(parent.webContents, 'did-start-navigation', navigation);
   const contents = parent.webContents;
   const scope = AbortSignal.any([signal, lost.signal]);
   const target = `[${request.host}]:${request.port}`;
@@ -218,15 +220,18 @@ export async function runSshWindowRequest(
       const detail = changed
         ? t('settings.remote.hostKey.explanation').replace('{{host}}', () => target)
         : t('settings.remote.hostKey.firstCheck');
-      const { response } = await dialog.showMessageBox(parent, {
-        type: 'warning',
-        title: t(changed ? 'settings.remote.hostKey.title' : 'settings.remote.hostKey.review'),
-        message: changed ? `${request.previous}\n→ ${request.fingerprint}` : `${target}\n${request.fingerprint}`,
-        detail,
-        buttons: [t('settings.remote.add.cancel'), t('settings.remote.hostKey.trustFingerprint')],
-        defaultId: 0, cancelId: 0, noLink: true, signal: scope,
-      });
-      answer = response === 1;
+      answer = await confirmInWindow(
+        parent,
+        {
+          title: t(changed ? 'settings.remote.hostKey.title' : 'settings.remote.hostKey.review'),
+          message: changed ? `${request.previous}\n→ ${request.fingerprint}` : `${target}\n${request.fingerprint}`,
+          detail,
+          confirmText: t('settings.remote.hostKey.trustFingerprint'),
+          cancelText: t('settings.remote.add.cancel'),
+          confirmVariant: changed ? 'destructive' : 'default',
+        },
+        scope,
+      );
     } else {
       answer = await requestPassphrase(parent, target, scope);
     }
@@ -235,6 +240,6 @@ export async function runSshWindowRequest(
   } finally {
     parent.removeListener('closed', abort);
     parent.removeListener('hide', abort);
-    if (!contents.isDestroyed()) contents.removeListener('did-start-navigation', navigation);
+    offNavigation();
   }
 }

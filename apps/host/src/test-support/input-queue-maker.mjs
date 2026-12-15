@@ -12,8 +12,12 @@ export function createFakeMaker() {
     },
     listActiveSessions() { return [...sessions.values()]; },
     async closeSession(id) { sessions.delete(id); },
-    async closeSessionIfCurrent(session) {
-      if (sessions.get(session.id) === session) sessions.delete(session.id);
+    async closeSessionIfCurrent(session, _reason, options) {
+      if (sessions.get(session.id) !== session || (options?.onlyIfIdle && (session.isTurnRunning()
+        || session.listBackgroundTasks?.().length || session.countPendingWakeContinuations?.()))) return;
+      session.closing = true;
+      sessions.delete(session.id);
+      return 'closed';
     },
     async createSession(opts) {
       const listeners = new Set();
@@ -26,10 +30,16 @@ export function createFakeMaker() {
         workDir: opts.workingDir,
         remoteHostId: opts.remoteHostId ?? null,
         running: false,
+        closing: false,
+        backgroundTasks: [],
+        pendingWakeContinuations: 0,
         generation: 0,
         get stablePermissionModeState() { return { mode: session.options.permissionMode ?? 'ask', generation: 0 }; },
         get stablePlanModeState() { return { enabled: session.options.planMode ?? false, generation: 0 }; },
         isTurnRunning() { return session.running; },
+        hasStartedClosing() { return session.closing; },
+        listBackgroundTasks() { return session.backgroundTasks; },
+        countPendingWakeContinuations() { return session.pendingWakeContinuations; },
         getTurnGeneration() { return session.generation; },
         getCurrentTurnOrigin() { return session.sendOptions.at(-1)?.origin; },
         options: opts,

@@ -15,7 +15,7 @@ export function ghostUninstallStorageErrorCode(error: unknown): string {
 export function createGhostUninstallDataCleanup(ports: {
   withCredentialMutation(id: string, remove: () => void): Promise<void>;
   removeSecrets(id: string): void;
-  stores(): Readonly<Record<'kv' | 'published-models' | 'published-harnesses', Pick<GhostKvStore, 'remove'>>>;
+  stores(): Readonly<Record<'kv' | 'published-models' | 'published-harnesses' | 'mail-records', Pick<GhostKvStore, 'remove'>>>;
   removeDownloads(id: string, assertCurrent: () => void): Promise<void>;
   privateFiles(id: string): string;
   removeHandoff(id: string, assertCurrent: () => void): Promise<void>;

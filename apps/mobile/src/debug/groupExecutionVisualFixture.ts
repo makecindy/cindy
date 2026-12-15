@@ -39,9 +39,25 @@ export function groupExecutionVisualFixture(channel: string, args: unknown[]): u
       ] : [])];
   }
   const groupId = request?.ref?.id ?? request?.resourceRef?.id;
-  if (!groupId || ![GROUP, `${GROUP}-work`, `${GROUP}-cloud`, `${GROUP}-talk`, `${GROUP}-member`, `${GROUP}-legacy`, `${GROUP}-requesters`, `${GROUP}-peer`, `${GROUP}-read-only`].includes(groupId)) return undefined;
+  if (!groupId || ![GROUP, `${GROUP}-work`, `${GROUP}-cloud`, `${GROUP}-talk`, `${GROUP}-member`, `${GROUP}-legacy`, `${GROUP}-requesters`, `${GROUP}-peer`, `${GROUP}-read-only`, `${GROUP}-model-recovery`].includes(groupId)) return undefined;
   if (channel === 'maker:remote-resources:invoke') { if (request?.actionId === 'stop') { running = false; if (request.input?.scope === 'all') othersRunning = false; } return { effects: [] }; }
   if (channel !== 'maker:remote-resources:get') return undefined;
+  if (groupId.endsWith('-model-recovery')) {
+    const responders = members.slice(0, 2).map((member, index) => ({ ...member, name: 'Cindy', assistant: index === 0 }));
+    return {
+      ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: groupId },
+      revision: 'model-recovery', display: { title: 'Model recovery' }, actions: [], links: [],
+      blocks: [{ id: 'chat', primitive: BOT_GROUP_CHAT_PRIMITIVE, fallbackMarkdown: '', data: {
+        id: groupId, name: 'Model recovery', serverBacked: true, replyMode: 'mentioned', speakingMode: 'auto',
+        members: responders, plans: [], createdAt: NOW, updatedAt: NOW,
+        messages: [...responders.map(member => member.botId), null].map((authorBotId, index) => ({
+          id: `qa-failure-${index}`, sequence: index + 1, kind: 'notice', authorKind: 'system', authorBotId,
+          authorName: 'Cindy', content: '', noticeCode: 'member-failed', runtimeFailureCode: 'MODEL_UNAVAILABLE', createdAt: NOW + index,
+        })),
+        round: { status: 'idle', canContinue: false, speakers: [] },
+      } }],
+    };
+  }
   if (groupId.endsWith('-read-only')) return {
     ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: groupId },
     revision: 'read-only', display: { title: 'Design review' }, actions: [], links: [],

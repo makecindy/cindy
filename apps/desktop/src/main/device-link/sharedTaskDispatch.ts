@@ -6,6 +6,7 @@ import type { SharedTaskHost } from './sharedTaskHost.js';
 import * as subscriptions from './subscriptions.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES } from '../agent-app-update/constants.js';
+import { isCindyMemoryToolCall } from '../im/shared/channelToolPolicy.js';
 
 export type SharedTaskPeerCapture = NonNullable<ReturnType<SharedTaskHost['capturePeer']>>;
 export interface SharedTaskInteractionCapture {
@@ -65,6 +66,7 @@ const sessionReads = new Set([
   'local-db:sessions:get', 'local-db:messages:list', 'local-db:messages:view',
   'local-db:messages:view-intent', 'local-db:messages:work-details',
   'local-db:messages:around', 'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'local-db:messages:estimatedSessionValue', 'maker:input:get-projection',
   'maker:session-in-turn', 'maker:session-background-activity',
   'maker:session-background-tasks:list', 'maker:background-task:output-tail', 'maker:get-context-usage',
@@ -151,7 +153,11 @@ function assertSharedTaskInteractionResolve(
   const interaction = phase === 'invoke' ? readInteractionSession?.(args[0]) : undefined;
   if (phase === 'invoke' && (!interaction || interaction.sessionId !== sessionId)) deny();
   if (interaction?.hostOwnedConfirmation) deny();
-  if (interaction?.toolName && (OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES.has(interaction.toolName) || ['ghost_contribution_submit', 'ghost_cancel_plugin_review'].includes(interaction.toolName))) deny();
+  if (interaction?.toolName && (
+    OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES.has(interaction.toolName)
+    || ['ghost_contribution_submit', 'ghost_cancel_plugin_review'].includes(interaction.toolName)
+    || isCindyMemoryToolCall(interaction.toolName, undefined)
+  )) deny();
   const decision = record(args[1]);
   if (!decision || typeof decision.kind !== 'string' || !interactionDecisionKinds.has(decision.kind)) deny();
   if (decision.updatedInput !== undefined || decision.answeredBy !== undefined) deny();
@@ -245,8 +251,10 @@ export function assertSharedTaskInvoke(
   if (channel === 'device-link:media:fetch') {
     const request = record(args[0]);
     if (args.length !== 1 || !request || typeof request.url !== 'string' ||
-          Object.keys(request).some((key) => !['url', 'skipCache', 'thumbnail', 'prepareOnly', 'metadataOnly'].includes(key)) ||
+          Object.keys(request).some((key) => !['url', 'skipCache', 'thumbnail', 'prepareOnly', 'metadataOnly', 'videoCompat', 'reusable'].includes(key)) ||
         (request.metadataOnly !== undefined && typeof request.metadataOnly !== 'boolean') ||
+        (request.videoCompat !== undefined && request.videoCompat !== 'mp4') ||
+        (request.reusable !== undefined && typeof request.reusable !== 'boolean') ||
         !capture.authorize('attachment.read')) deny();
     return;
   }

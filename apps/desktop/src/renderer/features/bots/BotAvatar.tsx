@@ -1,6 +1,6 @@
 import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
 import { rewriteToRemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import cindyPresetAvatar from '@/assets/bot-presets/cindy.png';
 import dashPresetAvatar from '../../../../resources/legacy-teammate-avatars/dash.png';
@@ -14,10 +14,21 @@ import {
   normalizeBotAvatarHue,
   type BotAvatarHue,
 } from '../../../shared/botAvatarHue';
-import { CINDY_AVATAR_SCHEME_PREFIX, isCindyAvatarSentinel } from './botAvatarIdentity';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { CINDY_AVATAR_SCHEME_PREFIX, LIVE_BLACK_CAT_AVATAR, isCindyAvatarSentinel, isLiveBlackCatAvatar } from './botAvatarIdentity';
 import { useCachedCompanionAvatar, type CompanionAvatarSource } from './companionAvatarCache';
+import { AnimatedCompanionPortrait } from './animated-avatar/AnimatedCompanionPortrait';
+import { useCompanionAvatarState } from './animated-avatar/useCompanionAvatarState';
+import type { CompanionAvatarActivity } from './animated-avatar/companionAvatarState';
+import { useCompanionPortraitArt } from './animated-avatar/companionPortraitArt';
+import { useCompanionPortraitIndex } from './animated-avatar/companionPortraitIdentity';
 
-export { CINDY_AVATAR_SCHEME_PREFIX, isCindyAvatarSentinel };
+import type { CompanionCatState } from './companionCatState';
+import { useReportSidebarCompanionVisibility } from './companionSidebarVisibility';
+import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
+import { CindyCatSdfPet, CindyCatStaticSvg } from '@/features/cc-agent/CindyCatSdfPet';
+
+export { CINDY_AVATAR_SCHEME_PREFIX, LIVE_BLACK_CAT_AVATAR, isCindyAvatarSentinel, isLiveBlackCatAvatar };
 export { BOT_AVATAR_HUES, botAvatarHueForSeed, botAvatarInitial, normalizeBotAvatarHue, type BotAvatarHue };
 
 const HUE_TOKENS: Record<BotAvatarHue, string> = {
@@ -37,6 +48,8 @@ const BUNDLED_AVATAR_BY_SENTINEL: Readonly<Record<string, string>> = {
   'cindy://avatar/preset/dash': dashPresetAvatar,
   'cindy://avatar/preset/lizi': liziPresetAvatar,
 };
+
+const GLYPH_FONT_SIZE = 'clamp(10px, 1em, 55cqmin)';
 
 const SIZE_CLASSES = {
   xs: 'h-5 w-5 text-11',
@@ -63,13 +76,63 @@ export function botAvatarHueToken(value: string | null | undefined): string {
   return HUE_TOKENS[normalizeBotAvatarHue(value)];
 }
 
+export interface BotAvatarMotion {
+  ownerKey: string;
+  activity?: CompanionAvatarActivity | null;
+  animateWhenIdle?: boolean;
+  pokeOnClick?: boolean;
+}
+
+const LIVE_CAT_SIZE_PX: Record<BotAvatarSize, number> = {
+  xs: 24,
+  sm: 30,
+  strip: 38,
+  md: 44,
+  row: 44,
+  lg: 56,
+  xl: 64,
+};
+
 export interface BotAvatarProps {
   bot: { avatarUrl?: string | null; deviceId?: string; name: string; avatar?: string | null; avatarColor?: string | null };
   size?: BotAvatarSize;
   className?: string;
+  motion?: BotAvatarMotion;
+  liveState?: CompanionCatState;
+  interactive?: boolean;
+  livePriority?: 'high' | 'normal';
+  sidebarPresenceKey?: string;
 }
 
-export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
+export function BotAvatar(props: BotAvatarProps) {
+  return isLiveBlackCatAvatar(props.bot.avatar) ? <CatAvatar {...props} /> : <ProfileAvatar {...props} />;
+}
+
+function CatAvatar({ size = 'md', className, liveState, interactive, livePriority, sidebarPresenceKey }: BotAvatarProps) {
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const isDark = useIsDarkMode();
+  const visible = useReportSidebarCompanionVisibility(liveState ? sidebarPresenceKey : undefined, rootRef);
+  return (
+    <span
+      ref={rootRef}
+      aria-hidden={liveState && interactive ? undefined : true}
+      data-companion-live-cat={visible ? liveState : undefined}
+      data-companion-static-cat={liveState ? undefined : 'true'}
+      data-companion-cat-interactive={liveState && interactive ? 'true' : undefined}
+      draggable={false}
+      className={cn('inline-flex shrink-0 select-none items-center justify-center overflow-visible leading-none', SIZE_CLASSES[size], className)}
+      style={(size === 'row' || size === 'strip') ? { width: TEAMMATE_AVATAR[size], height: TEAMMATE_AVATAR[size] } : undefined}
+    >
+      {liveState && visible ? (
+        <CindyCatSdfPet companionState={liveState} size={LIVE_CAT_SIZE_PX[size]} interactive={interactive} priority={livePriority} />
+      ) : (
+        <CindyCatStaticSvg size={LIVE_CAT_SIZE_PX[size]} isDark={isDark} />
+      )}
+    </span>
+  );
+}
+
+function ProfileAvatar({ bot, size = 'md', className, motion }: BotAvatarProps) {
   const emoji = (bot.avatar ?? '').trim();
   const bundledArtwork = BUNDLED_AVATAR_BY_SENTINEL[emoji.toLowerCase()] ?? null;
   const publicArtwork = [bot.avatarUrl, emoji].find((value) => value?.startsWith('https://')) ?? null;
@@ -83,7 +146,14 @@ export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
   const candidateKey = candidates.join('\n');
   const [failed, setFailed] = useState<readonly string[]>([]);
   useEffect(() => setFailed([]), [candidateKey]);
-  const visibleArtwork = candidates.find((candidate) => !failed.includes(candidate)) ?? null;
+  const storedArtwork = candidates.find((candidate) => !failed.includes(candidate)) ?? null;
+  const presetShown = !!bundledArtwork && !publicArtwork;
+  const portraitIndex = useCompanionPortraitIndex(presetShown ? emoji : '', presetShown ? null : storedArtwork);
+  const portraitArt = useCompanionPortraitArt(portraitIndex);
+  const visibleArtwork = portraitArt && !failed.includes(portraitArt) ? portraitArt : storedArtwork;
+  const reducedMotion = useReducedMotion();
+  const motionState = useCompanionAvatarState(motion?.activity);
+  const animated = portraitIndex !== null && !!motion && !reducedMotion && (!!motion.animateWhenIdle || motionState !== 'idle');
   const glyph = !visibleArtwork && isSingleBotAvatarGrapheme(emoji) ? emoji : '';
   const fallbackInitial = botAvatarInitial(bot.name);
   const initial = waiting ? '' : fallbackInitial;
@@ -91,13 +161,22 @@ export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
     <span
       aria-hidden
       className={cn(
-        'inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-full leading-none',
+        'relative inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-full',
         SIZE_CLASSES[size],
         className,
       )}
-      style={{ backgroundColor: botAvatarHueToken(bot.avatarColor),
+      style={{ backgroundColor: botAvatarHueToken(bot.avatarColor), containerType: 'size',
         ...((size === 'row' || size === 'strip') ? { width: TEAMMATE_AVATAR[size], height: TEAMMATE_AVATAR[size] } : {}) }}
     >
+      {animated && motion && portraitIndex !== null && (
+        <AnimatedCompanionPortrait
+          portraitIndex={portraitIndex}
+          ownerKey={motion.ownerKey}
+          state={motionState}
+          pokeOnClick={motion.pokeOnClick}
+          className="absolute inset-0 h-full w-full"
+        />
+      )}
       {visibleArtwork ? (
         <img
           referrerPolicy="no-referrer"
@@ -109,9 +188,9 @@ export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
           className="pointer-events-none h-full w-full select-none rounded-full object-cover"
         />
       ) : glyph ? (
-        <span>{glyph}</span>
+        <span className="leading-none" style={{ fontSize: GLYPH_FONT_SIZE }}>{glyph}</span>
       ) : (
-        <span className="font-medium text-[var(--text-primary)]">{initial}</span>
+        <span className="font-medium leading-none text-[var(--text-primary)]" style={{ fontSize: GLYPH_FONT_SIZE }}>{initial}</span>
       )}
     </span>
   );

@@ -1,11 +1,13 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { orderEffortsForDisplay } from '@cindy/model-providers/effort-resolution';
 import { useTranslation } from 'react-i18next';
 
 import './slider.css';
@@ -15,7 +17,7 @@ import type { Effort } from '@/lib/userPreferences.types';
 import { effortTierColor, effortTierColorAt } from '@/themes/effortTierColors';
 
 export function EffortSlider({
-  stops,
+  stops: suppliedStops,
   value,
   recommended,
   unselectedLabel = null,
@@ -44,6 +46,7 @@ export function EffortSlider({
   className?: string;
 }) {
   const { t } = useTranslation();
+  const stops = useMemo(() => orderEffortsForDisplay(suppliedStops), [suppliedStops]);
   const trackRef = useRef<HTMLDivElement>(null);
   const [dragPos, setDragPos] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -104,6 +107,10 @@ export function EffortSlider({
 
   useEffect(() => {
     if (!dragging) return;
+    const savedCursor = document.body.style.cursor;
+    const savedUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'ew-resize';
+    document.body.style.userSelect = 'none';
     const onMove = (event: PointerEvent) => {
       if (event.pointerId !== pointerIdRef.current || disabled) return;
       draggingRef.current = true;
@@ -123,16 +130,24 @@ export function EffortSlider({
       draggingRef.current = false;
       setDragPos(null);
     };
+    const onKeyDownCancel = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      onCancel();
+    };
     if (disabled) onCancel();
     window.addEventListener('blur', onCancel);
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
     document.addEventListener('pointercancel', onCancel);
+    document.addEventListener('keydown', onKeyDownCancel, true);
     return () => {
+      document.body.style.cursor = savedCursor;
+      document.body.style.userSelect = savedUserSelect;
       window.removeEventListener('blur', onCancel);
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup', onUp);
       document.removeEventListener('pointercancel', onCancel);
+      document.removeEventListener('keydown', onKeyDownCancel, true);
     };
   }, [commit, disabled, dragging, positionFromEvent]);
 

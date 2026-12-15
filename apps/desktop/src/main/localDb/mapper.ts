@@ -1,9 +1,10 @@
+import { isBoundInboxSession } from '../hook-control/inboxBinding.js';
 import { normalizePrTrigger } from '@cindy/maker-scheduler/pr-trigger';
 import { projectHandoffPreview } from '../maker-ipc/agentHandoff.js';
-import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { getImSidebarSessionChannel } from '@cindy/maker-shared/session-list';
+import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { getHostAutoContinuePending, getHostInterruptedTurnStartedAt } from './sessionInterruptionBoot';
 import { readTaskMoveStateSafely } from '../task-migration/moveFence';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
@@ -103,6 +104,7 @@ type ScheduleRunInsert = typeof scheduleRuns.$inferInsert;
 type SessionRuntimeFields = Pick<Session, 'id' | 'agentKind' | 'agentDeviceId' | 'model' | 'providerId' | 'effort' | 'fastMode'> & {
   scheduledModelBaseline?: string | null;
   pendingModelChoice?: string | null;
+  sdkSessionId?: string | null;
 };
 export type SessionRuntimeProjector = (session: SessionRuntimeFields) => Partial<Session>;
 let sessionRuntimeProjector: SessionRuntimeProjector | null = null;
@@ -116,6 +118,7 @@ export function projectSessionRuntimeFields(session: SessionRuntimeFields): Part
 }
 
 export type SessionRowWithCount = SessionRow & {
+  archivedSchedule?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['archivedSchedule'];
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
   imChannel?: string | null;
@@ -159,8 +162,8 @@ export function finalizePlainPreview(
 function computePlainPreview(text: string, role: string | null | undefined): string | null {
   let next = text;
   if (isSyntheticTriggerText(next)) return null;
-  if (role === 'assistant') next = richAnswerText(stripInternalWebCitations(next));
-  const collapsed = markdownPreviewText(next);
+  if (role === 'assistant') next = stripInternalWebCitations(next);
+  const collapsed = markdownPreviewText(next, { maxChars: PREVIEW_MAX_CHARS });
   if (!collapsed) return null;
   return collapsed.length > PREVIEW_MAX_CHARS ? collapsed.slice(0, PREVIEW_MAX_CHARS) : collapsed;
 }
@@ -268,6 +271,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     snoozedAt: msToIso(row.snoozedAt),
     archivedAt: msToIso(row.archivedAt),
     inboxHandledAt: msToIso(row.inboxHandledAt),
+    ...(isBoundInboxSession(row) ? { imInboxBound: true } : {}),
     hiddenAt: msToIso(row.hiddenAt),
     notificationsMuted: !!row.notificationsMuted,
     userSendAt: msToIso(row.userSendAt),
@@ -277,6 +281,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     lastUserTurnFromAutomation: false,
     ...(imChannel ? { imChannel } : {}),
     ...(row.source === 'side-chat' && row.sideChatPromoted && { sideChatPromoted: true as const }),
+    ...(row.archivedSchedule !== undefined ? { archivedSchedule: row.archivedSchedule } : {}),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     orcaRole: row.orcaRole as OrcaRole | null,
     parentSessionId: row.parentSessionId,
@@ -291,6 +296,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     createdBySession: parseSessionCreatedBy(row.createdBySession ?? null),
     activeTurnStartedAt: row.activeTurnStartedAt ?? null,
     lastTurnEndedAt: row.lastTurnEndedAt ?? null,
+    lastTurnInboxPolicy: parseTurnInboxPolicy(row.lastTurnInboxPolicy),
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
     _count: { messages: row.messageCount },
@@ -468,7 +474,7 @@ export function sessionPatchToRow(
     pinnedAt?: string | null;
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
-    inboxHandled?: string | null;
+    inboxHandled?: string | null | { reopen: string };
     status?: SessionStatus;
     orcaRole?: OrcaRole | null;
     extraDirs?: string[];
@@ -509,7 +515,7 @@ export function sessionPatchToRow(
     out.snoozedAt = patch.snoozedUntil === null ? null : Date.now();
   }
   if (patch.notificationsMuted !== undefined) out.notificationsMuted = !!patch.notificationsMuted;
-  if (patch.inboxHandled !== undefined) out.inboxHandledAt = Date.now();
+  if (patch.inboxHandled !== undefined) out.inboxHandledAt = patch.inboxHandled && typeof patch.inboxHandled === 'object' ? null : Date.now();
   if (patch.status !== undefined) {
     out.status = patch.status;
     out.snoozedUntil = null;
@@ -517,6 +523,7 @@ export function sessionPatchToRow(
     out.archivedAt = patch.status === 'archived'
       ? (opts?.archivedAt !== undefined ? opts.archivedAt : Date.now())
       : null;
+    if (patch.status === 'active') out.lastTurnInboxPolicy = null;
   }
   if (patch.orcaRole !== undefined) out.orcaRole = patch.orcaRole;
   if (patch.extraDirs !== undefined) out.extraDirs = safeStringify(patch.extraDirs);

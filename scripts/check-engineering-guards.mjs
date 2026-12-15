@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { scanRepositoryComments } from './shared/comment-policy.mjs';
+import { SCAN_ROOTS as COMMENT_SCAN_ROOTS, scanRepositoryComments } from './shared/comment-policy.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASELINE_REL = 'scripts/engineering-guards-baseline.json';
 const BASELINE_PATH = path.join(ROOT, BASELINE_REL);
+const SOURCE_SCAN_ROOTS = ['apps', 'packages'];
 const SKIP_DIRS = new Set([
   'node_modules',
   '.git',
@@ -45,7 +47,9 @@ export const STRICT_RULES = [
   'noSvgDirectAnimation',
   'noOptionalChainingOnSecurityHooks',
   'noUnsafeInodeIsInteger',
+  'noSignedBigintInodeComparison',
   'noOrdinaryComments',
+  'noUnapprovedNativeMessageBox',
 ];
 
 export const RATCHET_RULES = [
@@ -101,6 +105,17 @@ const SECURITY_HOOK_METHOD_NAMES = new Set([
 ]);
 const SECURITY_NAV_EVENTS = new Set(['will-navigate', 'will-redirect']);
 const STAT_FUNC_NAMES = new Set(['stat', 'lstat', 'fstat', 'statSync', 'lstatSync', 'fstatSync']);
+const NATIVE_MESSAGE_BOX_ALLOWLIST = new Set([
+  'apps/desktop/src/main/agent-island/archiveConfirmation.ts',
+  'apps/desktop/src/main/agent-island/service.ts',
+  'apps/desktop/src/main/installCliCommand.ts',
+  'apps/desktop/src/main/logSupport.ts',
+  'apps/desktop/src/main/region-screenshot/index.ts',
+  'apps/desktop/src/main/region-screenshot/save.ts',
+  'apps/desktop/src/main/remote-desktop/privacyScreen.ts',
+  'apps/desktop/src/main/rsb-browser-webauthn.ts',
+  'apps/desktop/src/main/setup-migration/transferPrompt.ts',
+]);
 
 function hasOptionalChainInExpression(ts, expr) {
   let cur = expr;
@@ -584,6 +599,21 @@ export function scanFileSource(relPath, code) {
         add('noBareConsoleLog', lineOf(sf, node), 'use unified logger instead of bare console.log');
       }
 
+      if (
+        inDesktopMain &&
+        !NATIVE_MESSAGE_BOX_ALLOWLIST.has(rel) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === 'dialog' &&
+        node.expression.name.text === 'showMessageBox'
+      ) {
+        add(
+          'noUnapprovedNativeMessageBox',
+          lineOf(sf, node),
+          'use confirmInWindow/confirmThreeInWindow from mainConfirmation.ts instead of dialog.showMessageBox',
+        );
+      }
+
       if (inDesktopPreload && ts.isPropertyAccessExpression(node.expression)) {
         const obj = node.expression.expression.getText(sf);
         const prop = node.expression.name.text;
@@ -740,6 +770,31 @@ export function scanFileSource(relPath, code) {
       }
     }
 
+    if (ts.isBinaryExpression(node)) {
+      const op = node.operatorToken.kind;
+      const isOrderOp =
+        op === ts.SyntaxKind.GreaterThanToken ||
+        op === ts.SyntaxKind.GreaterThanEqualsToken ||
+        op === ts.SyntaxKind.LessThanToken ||
+        op === ts.SyntaxKind.LessThanEqualsToken;
+      if (isOrderOp) {
+        const unwrap = (expr) => (ts.isParenthesizedExpression(expr) ? unwrap(expr.expression) : expr);
+        const left = unwrap(node.left);
+        const right = unwrap(node.right);
+        const isInoExpr = (expr) =>
+          (ts.isPropertyAccessExpression(expr) && expr.name.text === 'ino') ||
+          (ts.isIdentifier(expr) && /(?:^|_)ino(?:de)?$/i.test(expr.text));
+        const isZeroBigInt = (expr) => ts.isBigIntLiteral(expr) && expr.text === '0n';
+        if ((isInoExpr(left) && isZeroBigInt(right)) || (isZeroBigInt(left) && isInoExpr(right))) {
+          add(
+            'noSignedBigintInodeComparison',
+            lineOf(sf, node),
+            'do not compare bigint inode with > 0n / <= 0n / < 0n / >= 0n (Node BigIntStats uses signed int64 and turns NTFS file IDs >= 2^63 negative); use !== 0n or === 0n',
+          );
+        }
+      }
+    }
+
     if (inDesktopMain && ts.isNewExpression(node) && node.expression.getText(sf) === 'BrowserWindow') {
       inspectBrowserWindowExpr(ts, sf, node, add);
     }
@@ -791,9 +846,35 @@ export function scanFileSource(relPath, code) {
   return hits;
 }
 
-function walkSourceFiles(rootDir) {
+function listGitScanFiles(rootDir) {
+  const result = spawnSync(
+    'git',
+    ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--deduplicate', '--', ...COMMENT_SCAN_ROOTS],
+    { cwd: rootDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    if (result.stderr.startsWith('fatal: not a git repository')) return undefined;
+    throw new Error(`git ls-files failed: ${result.stderr.trim()}`);
+  }
+  return result.stdout.split('\0').filter(Boolean).sort();
+}
+
+function isSourceFile(rel) {
+  return /\.[cm]?[jt]sx?$/.test(rel) && !isTestFile(rel);
+}
+
+function walkSourceFiles(rootDir, gitFiles) {
+  if (gitFiles) {
+    return gitFiles.filter((rel) =>
+      SOURCE_SCAN_ROOTS.some((root) => rel.startsWith(`${root}/`)) &&
+      !rel.split('/').some((part) => SKIP_DIRS.has(part)) &&
+      isSourceFile(rel) &&
+      fs.statSync(path.join(rootDir, rel), { throwIfNoEntry: false })?.isFile()
+    );
+  }
+
   const files = [];
-  const scanRoots = ['apps', 'packages'];
   function walk(dir) {
     if (!fs.existsSync(dir)) return;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -801,22 +882,23 @@ function walkSourceFiles(rootDir) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full);
-      } else if (/\.[cm]?[jt]sx?$/.test(entry.name)) {
+      } else {
         const rel = toPosix(path.relative(rootDir, full));
-        if (!isTestFile(rel)) files.push(rel);
+        if (isSourceFile(rel)) files.push(rel);
       }
     }
   }
-  for (const r of scanRoots) walk(path.join(rootDir, r));
+  for (const root of SOURCE_SCAN_ROOTS) walk(path.join(rootDir, root));
   return files.sort();
 }
 
 const FAST_PREFILTER_RE =
-  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(/;
+  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b/;
 
 export function scanRepository(rootDir = ROOT) {
   const allHits = [];
-  for (const rel of walkSourceFiles(rootDir)) {
+  const gitFiles = listGitScanFiles(rootDir);
+  for (const rel of walkSourceFiles(rootDir, gitFiles)) {
     const code = fs.readFileSync(path.join(rootDir, rel), 'utf8');
     if (
       rel !== 'apps/desktop/forge.config.ts' &&
@@ -828,7 +910,7 @@ export function scanRepository(rootDir = ROOT) {
     }
     allHits.push(...scanFileSource(rel, code));
   }
-  allHits.push(...scanRepositoryComments(rootDir));
+  allHits.push(...scanRepositoryComments(rootDir, gitFiles));
   return allHits;
 }
 

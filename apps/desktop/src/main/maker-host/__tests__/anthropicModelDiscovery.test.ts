@@ -328,14 +328,54 @@ describe('mapAnthropicSdkModels', () => {
   it('名称里只有上下文长度(1M)时不当作版本号,改用目录名称或按 id 推导', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     const out = mapAnthropicSdkModels([
-      { value: 'opus[1m]', displayName: 'Opus (1M context)', description: 'Opus 5.5 with 1M context · Best' },
-      { value: 'sonnet[1m]', displayName: 'Sonnet (1M context)', description: 'Sonnet 5.6 with 1M context · New' },
+      { value: 'opus[1m]', displayName: 'Opus (1M context)', description: 'Opus 5.6 with 1M context · Most capable' },
+      { value: 'sonnet[1m]', displayName: 'Sonnet (1M context)', description: 'Sonnet 9.9 with 1M context · New' },
     ]);
     expect(out.map(({ model }) => [model.id, model.name])).toEqual([
-      ['claude-opus-5-5', 'Opus 5.5'],
-      ['claude-sonnet-5-6', 'Sonnet 5.6'],
+      ['claude-opus-5-6', 'Opus 5.6'],
+      ['claude-sonnet-9-9', 'Sonnet 9.9'],
     ]);
+    expect(out[0]!.model).toMatchObject({
+      contextWindow: 1_000_000,
+      contextWindowVerified: true,
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      defaultEffort: 'high',
+    });
+    expect(out[1]!.model.contextWindowVerified).toBeUndefined();
     expect(out.every(({ model }) => model.discoveredMetadata?.name === undefined)).toBe(true);
+  });
+
+  it('目录已登记的 Opus 5.6 与 Sonnet 5.6 在 SDK 省略能力字段时继承官方窗口与五档推理', () => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    const out = mapAnthropicSdkModels([
+      { value: 'default', resolvedModel: 'claude-opus-5-6[1m]', displayName: 'Default (recommended)' },
+      { value: 'sonnet', resolvedModel: 'claude-sonnet-5-6', displayName: 'Sonnet' },
+    ]);
+    expect(out.map(({ model }) => ({
+      id: model.id,
+      name: model.name,
+      contextWindow: model.contextWindow,
+      contextWindowVerified: model.contextWindowVerified,
+      efforts: model.efforts,
+      defaultEffort: model.defaultEffort,
+    }))).toEqual([
+      {
+        id: 'claude-opus-5-6',
+        name: 'Opus 5.6',
+        contextWindow: 1_000_000,
+        contextWindowVerified: true,
+        efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        defaultEffort: 'high',
+      },
+      {
+        id: 'claude-sonnet-5-6',
+        name: 'Sonnet 5.6',
+        contextWindow: 1_000_000,
+        contextWindowVerified: true,
+        efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        defaultEffort: 'high',
+      },
+    ]);
   });
 
   it('简称与说明的系列不符、版本多于两段或缺说明时放弃,不猜', () => {
@@ -1173,7 +1213,7 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
 });
 
 describe('Claude 5.5 目录基线', () => {
-  it('Haiku 5.5 / Sonnet 5.5 能力缺席时取目录五档(默认 medium)', () => {
+  it('Haiku 5.5 / Sonnet 5.5 能力缺席时取目录五档(默认 high)', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     const out = mapAnthropicSdkModels([
       { value: 'claude-haiku-5-5', displayName: 'Haiku 5.5' },
@@ -1182,7 +1222,7 @@ describe('Claude 5.5 目录基线', () => {
     for (const entry of out) {
       expect(entry.model).toMatchObject({
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
         contextWindow: 1_000_000,
       });
     }

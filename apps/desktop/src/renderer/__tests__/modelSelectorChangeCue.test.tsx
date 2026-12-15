@@ -15,7 +15,10 @@ vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useO
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
-    t: (key: string, options?: Record<string, string | number>) => (options?.defaultValue as string | undefined) ?? key,
+    t: (key: string, options?: Record<string, string | number>) =>
+      key === 'newChat.modelSelector.trigger.currentAndNext'
+        ? `Current: ${options?.current} · Next message: ${options?.next}`
+        : (options?.defaultValue as string | undefined) ?? key,
     i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' },
   }),
 }));
@@ -148,6 +151,17 @@ describe('ModelSelector · changeCue 一次性描边轻提示', () => {
     Object.defineProperty(matchedEnd, 'animationName', { value: 'model-selector-change-cue' });
     fireEvent(cue, matchedEnd);
     expect(screen.queryByTestId('model-selector-change-cue')).toBeNull();
+  });
+
+  it('names the current and next model when a manual choice is pending beside a separate effort control', () => {
+    render(<ModelSelector {...createProps({
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      selectionPreparation: 'pending',
+      currentSelection: { agentKind: 'claude-code', model: 'claude-sonnet-4-6', providerId: 'previous-source', effort: null, fastMode: false },
+    })} />);
+
+    expect(screen.getByRole('button', { name: /Current: .*previous-source.*Next message: .*Claude Sonnet 4.6.*Anthropic/ })).toBeTruthy();
   });
 
   it('拆分强度胶囊（useMorphPopover + showEffortShortcut）下仅在外壳渲染单个提示层', () => {

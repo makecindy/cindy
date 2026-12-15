@@ -181,21 +181,21 @@ export class BlueBubblesApi {
   sendText(chatGuid: string, message: string, tempGuid: string): Promise<{ guid: string }> {
     return this.request('POST', '/api/v1/message/text', { chatGuid, message, tempGuid, method: chatGuid.split(';')[1] === '+' ? this.groupSendMethod : 'apple-script' });
   }
-  sendFile(chatGuid: string, data: Uint8Array, name: string, tempGuid: string): Promise<{ guid: string }> {
-    if (data.byteLength > BLUEBUBBLES_MAX_BYTES) throw new BlueBubblesApiError('BLUEBUBBLES_FILE_TOO_LARGE');
+  sendFile(chatGuid: string, data: Blob | Uint8Array, name: string, tempGuid: string): Promise<{ guid: string }> {
     const form = new FormData();
     form.set('chatGuid', chatGuid);
     form.set('tempGuid', tempGuid);
     form.set('method', chatGuid.split(';')[1] === '+' ? this.groupSendMethod : 'apple-script');
     form.set('name', name);
-    form.set('attachment', new Blob([new Uint8Array(data)]), name);
-    return this.request('POST', '/api/v1/message/attachment', form);
+    form.set('attachment', data instanceof Blob ? data : new Blob([new Uint8Array(data)]), name);
+    return this.request('POST', '/api/v1/message/attachment', form, false, 15 * 60_000);
   }
-  async unregisterWebhook(url: string): Promise<void> {
+  async unregisterWebhook(url: string, beforeDelete?: () => void): Promise<void> {
     const rows = await this.request<Array<{ id: number; url: string }>>('GET', '/api/v1/webhook');
     if (!Array.isArray(rows)) throw new BlueBubblesApiError('BLUEBUBBLES_INVALID_WEBHOOKS');
     for (const row of rows.filter(item => item.url === url)) {
       if (!Number.isSafeInteger(row.id) || row.id <= 0) throw new BlueBubblesApiError('BLUEBUBBLES_INVALID_WEBHOOK');
+      beforeDelete?.();
       await this.request('DELETE', `/api/v1/webhook/${row.id}`);
     }
   }

@@ -118,6 +118,16 @@ it('writes one atomic rename for a mark+seed+prune report', () => {
   }
 });
 
+it('drops legacy group failure read keys when reading or normalizing persisted state', () => {
+  fs.writeFileSync(file(), JSON.stringify({
+    positions: { 'bot-1': 500, 'thread:failure.group.run.1': 100 },
+    acknowledgedPositions: { 'bot-1': 500, 'thread:failure.group.run.1': 100 },
+  }, null, '\t'));
+  expect(loadBotReadState()).toEqual({ 'bot-1': 500 });
+  expect(loadAcknowledgedBotReadState()).toEqual({ 'bot-1': 500 });
+  expect(markBotReadPositions({ 'thread:failure.group.run.2': 200 })).toEqual([]);
+});
+
 it('leaves the same inode and no broadcast when an older seed is trimmed by the 2,000-entry bound', () => {
   const positions: Record<string, number> = {};
   for (let i = 0; i < 2000; i += 1) positions['bot-' + i] = 10_000 - i;

@@ -4,6 +4,22 @@ import { isProviderAccessDeniedError, parseProviderShareReceivedCatalogs, scrubS
 import type { ProviderView } from '@cindy/model-providers/registry';
 
 import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from '../auth/authOwnerGeneration';
+import { displayProviderShareEntries } from '../session/coldStartProjection';
+import {
+  getColdStartRelayGeneration,
+  getColdStartRelayKey,
+  getColdStartScope,
+  getColdStartValue,
+  metadataDiskDeadline,
+  putColdStartValue,
+  subscribeColdStart,
+  subscribeColdStartRelayRoute,
+} from '../session/mobileColdStartCache';
+import {
   isDeviceProvidersUnsupportedError,
   orderDeviceProviders,
   type DeviceProvidersPayload,
@@ -154,10 +170,39 @@ const pendingNotifications = new Set<string>();
 const expiryKeys = new Map<string, Set<string>>();
 const expiryKey = (deviceId: string, shareId: string) => JSON.stringify([deviceId, shareId]);
 const inflight = new Map<string, Promise<ProviderShareCatalogEntry[]>>();
+const refreshSeq = new Map<string, number>();
 const generations = new Map<string, number>();
 const listeners = new Map<string, Set<(entries: ProviderShareCatalogEntry[]) => void>>();
 
 const generationOf = (deviceId: string): number => generations.get(deviceId) ?? 0;
+
+function canUseColdStartShares(): boolean {
+  const scope = getColdStartScope();
+  if (!scope) return false;
+  const owner = getMobileAuthOwner();
+  if (owner.switching) return false;
+  if (!owner.accountKey || scope.accountKey !== owner.accountKey) return false;
+  return scope.relayKey === getColdStartRelayKey();
+}
+
+function diskProviderShares(deviceId: string): ProviderShareCatalogEntry[] | undefined {
+  if (!canUseColdStartShares()) return undefined;
+  const stored = getColdStartValue('providerShares', deviceId);
+  return stored ? displayProviderShareEntries(stored) : undefined;
+}
+
+function sharesDiskDeadline(
+  entries: readonly ProviderShareCatalogEntry[],
+  requestedAt: { wall: number; mono: number },
+): number {
+  let deadline = requestedAt.wall + PROVIDER_METADATA_TRUST_MS;
+  for (const share of entries) {
+    if (share.status === 'active' && share.payload) {
+      deadline = Math.min(deadline, metadataDiskDeadline(share.payload, requestedAt));
+    }
+  }
+  return deadline;
+}
 
 interface Retention {
   deviceId: string;
@@ -205,6 +250,9 @@ function removeCatalogEntry(deviceId: string, shareId: string, notify: boolean):
   const next = entries.filter(entry => entry.shareId !== shareId);
   if (next.length === entries.length) return false;
   cache.set(deviceId, next);
+  if (canUseColdStartShares()) {
+    putColdStartValue('providerShares', deviceId, next);
+  }
   const key = expiryKey(deviceId, shareId);
   expiry.forget(key);
   expiryKeys.get(deviceId)?.delete(key);
@@ -261,13 +309,15 @@ function pruneExpiredRetention(deviceId: string): boolean {
 }
 
 export function isProviderShareCatalogComplete(deviceId: string): boolean | undefined {
-  return completeness.get(deviceId);
+  const live = completeness.get(deviceId);
+  if (live !== undefined) return live;
+  return diskProviderShares(deviceId) !== undefined ? false : undefined;
 }
 
 export function getCachedProviderShareCatalogs(deviceId: string): ProviderShareCatalogEntry[] | undefined {
   if (pruneExpiredRetention(deviceId)) scheduleCatalogNotification(deviceId);
   const entries = cache.get(deviceId);
-  if (!entries) return undefined;
+  if (!entries) return diskProviderShares(deviceId);
   const checked = entries.map(share => ({ share, valid: expiry.valid(expiryKey(deviceId, share.shareId)) }));
   if (checked.every(row => row.valid)) return entries;
   return checked.map(row => row.valid ? row.share : { ...row.share, payload: null });
@@ -280,7 +330,13 @@ export function subscribeProviderShareCatalogs(
   const bucket = listeners.get(deviceId) ?? new Set<(entries: ProviderShareCatalogEntry[]) => void>();
   bucket.add(listener);
   listeners.set(deviceId, bucket);
+  const offColdStart = subscribeColdStart(() => {
+    if (cache.has(deviceId)) return;
+    const disk = diskProviderShares(deviceId);
+    if (disk) listener(disk);
+  });
   return () => {
+    offColdStart();
     bucket.delete(listener);
     if (bucket.size === 0) listeners.delete(deviceId);
   };
@@ -289,23 +345,39 @@ export function subscribeProviderShareCatalogs(
 export function refreshProviderShareCatalogs(
   deviceId: string,
   fetcher: () => Promise<unknown>,
+  options?: { force?: boolean },
 ): Promise<ProviderShareCatalogEntry[]> {
   const pending = inflight.get(deviceId);
-  if (pending) return pending;
+  if (pending && !options?.force) return pending;
   const startGeneration = generationOf(deviceId);
+  const owner = getMobileAuthOwner();
+  const capturedRelayGeneration = getColdStartRelayGeneration();
+  const seq = (refreshSeq.get(deviceId) ?? 0) + 1;
+  refreshSeq.set(deviceId, seq);
   const requestedAt = { wall: Date.now(), mono: performance.now() };
   const request = Promise.resolve()
     .then(fetcher)
     .then(parseProviderShareCatalogsResult, (error: unknown) => {
       if (isDeviceProvidersUnsupportedError(error)) return { entries: [], ready: true };
-      if (isProviderAccessDeniedError(error) && generationOf(deviceId) === startGeneration) {
+      if (
+        isProviderAccessDeniedError(error)
+        && generationOf(deviceId) === startGeneration
+        && refreshSeq.get(deviceId) === seq
+        && isMobileAuthOwnerCurrent(owner)
+        && getColdStartRelayGeneration() === capturedRelayGeneration
+      ) {
         evictProviderShareCatalogs(deviceId);
       }
       throw error;
     })
     .then((result) => {
       const parsed = result.entries;
-      if (generationOf(deviceId) !== startGeneration) return parsed;
+      if (
+        generationOf(deviceId) !== startGeneration
+        || refreshSeq.get(deviceId) !== seq
+        || !isMobileAuthOwnerCurrent(owner)
+        || getColdStartRelayGeneration() !== capturedRelayGeneration
+      ) return parsed;
       completeness.set(deviceId, result.ready);
       const invalid = new Set<string>();
       for (const share of parsed) {
@@ -370,6 +442,9 @@ export function refreshProviderShareCatalogs(
         }
       }
       cache.set(deviceId, merged);
+      if (canUseColdStartShares() && (result.ready || merged.length > 0)) {
+        putColdStartValue('providerShares', deviceId, merged, sharesDiskDeadline(merged, requestedAt));
+      }
       notifyCatalogs(deviceId, merged);
       return merged;
     });
@@ -385,6 +460,9 @@ export function refreshProviderShareCatalogs(
 const evictedShareVersions = new Map<string, number>();
 
 export function evictProviderShareCatalogs(deviceId: string): void {
+  if (canUseColdStartShares()) {
+    putColdStartValue('providerShares', deviceId, null);
+  }
   evictedShareVersions.delete(deviceId);
   clearDeviceRetention(deviceId);
   pendingNotifications.delete(deviceId);
@@ -395,6 +473,7 @@ export function evictProviderShareCatalogs(deviceId: string): void {
   completeness.delete(deviceId);
   cache.delete(deviceId);
   inflight.delete(deviceId);
+  refreshSeq.delete(deviceId);
   generations.set(deviceId, generationOf(deviceId) + 1);
   for (const listener of listeners.get(deviceId) ?? []) listener([]);
 }
@@ -417,8 +496,12 @@ export function clearAllProviderShareCatalogs(): void {
   payloadDeadlines.clear();
   expiry.clear(); expiryKeys.clear();
   inflight.clear();
+  refreshSeq.clear();
   for (const id of ids) generations.set(id, generationOf(id) + 1);
   for (const bucket of [...listeners.values()]) {
     for (const listener of [...bucket]) listener([]);
   }
 }
+
+subscribeMobileAuthOwner(() => clearAllProviderShareCatalogs());
+subscribeColdStartRelayRoute(() => clearAllProviderShareCatalogs());

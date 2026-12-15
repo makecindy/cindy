@@ -57,6 +57,18 @@ function aliasedMap(update: AgentTaskUpdate): Map<string, AgentTaskUpdate> {
 }
 
 describe('listSessionTasks 配对', () => {
+  it('does not invent a background task for an ordinary ACP call and respects an explicit provider', () => {
+    const call = baseMessage({
+      clientId: 'c1', role: 'tool_use', toolUseId: 't1', content: { toolName: 'Agent', acpKind: 'think' },
+    });
+    const messages = [call, toolResult('c2', 't1', '<tool_use_error>example</tool_use_error>')];
+    expect(listSessionTasks({ messages, taskUpdates: undefined, isSessionStreaming: true }))
+      .toEqual({ running: [], completed: [] });
+    const taskUpdates = aliasedMap(makeUpdate({ taskId: 'child', parentToolUseId: 't1', provider: 'acp' }));
+    expect(listSessionTasks({ messages, taskUpdates, isSessionStreaming: true }).completed)
+      .toMatchObject([{ provider: 'acp', status: 'completed' }]);
+  });
+
   it('Task toolCall 按 toolUseId 配上 update,一行,key = taskId', () => {
     const update = makeUpdate({
       taskId: 'task-1',
@@ -484,19 +496,73 @@ describe('listSessionTasks 共用 subagent_runs 状态', () => {
 });
 
 describe('listSessionTasks 后台 Bash', () => {
-  it('run_in_background=true 的 Bash 进列表,kind=bash,标题 description ?? command', () => {
-    const { running } = listSessionTasks({
+  it('does not list a rejected background launch as a completed command', () => {
+    const messages = [
+      toolUse('c1', 'toolu-1', 'Bash', { run_in_background: true, command: 'check' }),
+      toolResult('r1', 'toolu-1', '<tool_use_error>Permission denied</tool_use_error>'),
+    ];
+    expect(listSessionTasks({ messages, taskUpdates: undefined, isSessionStreaming: false }))
+      .toEqual({ running: [], completed: [] });
+  });
+
+  it('启动回执在任务更新缺少 taskType 时仍保持运行中', () => {
+    const update = makeUpdate({ taskId: 'job-1', parentToolUseId: 'toolu-bg' });
+    const { running, completed } = listSessionTasks({
       messages: [
-        toolUse('c1', 'toolu-1', 'Bash', { run_in_background: true, command: 'pnpm dev' }),
-        toolUse('c2', 'toolu-2', 'Bash', {
-          run_in_background: true,
-          command: 'pnpm test:unit',
-          description: 'Run unit tests',
-        }),
+        toolUse('call', 'toolu-bg', 'Bash', { command: 'sleep 300', run_in_background: true }),
+        toolResult('receipt', 'toolu-bg', 'Command running in background with ID: job-1.'),
       ],
-      taskUpdates: undefined,
+      taskUpdates: aliasedMap(update),
       isSessionStreaming: true,
     });
+
+    expect(running).toMatchObject([{ taskId: 'job-1', kind: 'bash', status: 'running' }]);
+    expect(completed).toEqual([]);
+  });
+
+  it('历史 Bash 没有结果或任务更新时按停止收口', () => {
+    const { running, completed } = listSessionTasks({
+      messages: [
+        toolUse('call', 'toolu-history', 'Bash', { command: 'sleep 300', run_in_background: true }),
+      ],
+      taskUpdates: undefined,
+      isSessionStreaming: false,
+    });
+
+    expect(running).toEqual([]);
+    expect(completed).toMatchObject([{ kind: 'bash', status: 'stopped', toolUseId: 'toolu-history' }]);
+  });
+
+  it.each([true, false])('groups a Bash launch by its command lifecycle (streaming=%s)', (isSessionStreaming) => {
+    const messages = [
+      toolUse('call', 'toolu-bg', 'Bash', { command: 'echo started', run_in_background: true }),
+      toolResult('receipt', 'toolu-bg', 'Command running in background with ID: job-1.'),
+    ];
+    for (const status of ['running', 'completed', 'failed', 'stopped'] as const) {
+      const update = makeUpdate({ taskId: 'job-1', parentToolUseId: 'toolu-bg', taskType: 'local_bash', status });
+      const lists = listSessionTasks({ messages, taskUpdates: aliasedMap(update), isSessionStreaming });
+      const row = { taskId: 'job-1', kind: 'bash', toolUseId: 'toolu-bg', status };
+      expect(lists.running).toMatchObject(status === 'running' ? [row] : []);
+      expect(lists.completed).toMatchObject(status === 'running' ? [] : [row]);
+    }
+  });
+
+  it('lists only launched background Bash calls while permission is pending for another command', () => {
+    const messages = [
+      toolUse('c1', 'toolu-1', 'Bash', { run_in_background: true, command: 'pnpm dev' }),
+      toolUse('c2', 'toolu-2', 'Bash', {
+        run_in_background: true,
+        command: 'pnpm test:unit',
+        description: 'Run unit tests',
+      }),
+    ];
+    const taskUpdates = new Map<string, AgentTaskUpdate>();
+    const read = () => listSessionTasks({ messages, taskUpdates, isSessionStreaming: true });
+    expect(read()).toEqual({ running: [], completed: [] });
+    taskUpdates.set('toolu-1', makeUpdate({ taskId: 'first', parentToolUseId: 'toolu-1', taskType: 'local_bash' }));
+    expect(read()).toMatchObject({ running: [{ taskId: 'first' }], completed: [] });
+    taskUpdates.set('toolu-2', makeUpdate({ taskId: 'second', parentToolUseId: 'toolu-2', taskType: 'local_bash' }));
+    const { running } = read();
     expect(running).toHaveLength(2);
     expect(running[0]).toMatchObject({ kind: 'bash', title: 'pnpm dev', provider: 'claude-code' });
     expect(running[1]).toMatchObject({ kind: 'bash', title: 'Run unit tests' });

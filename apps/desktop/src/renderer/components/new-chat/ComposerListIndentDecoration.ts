@@ -271,12 +271,9 @@ export function buildListIndentDecorations(
     lineEndOffset = block.content.size;
     flushLine();
 
-    const compatibilityMatch = (line: (typeof lines)[number]) => {
-      return matchListPrefix(line.text);
-    };
     const lineMatches = lines.map((line) => ({
       line,
-      match: compatibilityMatch(line),
+      match: /[\r\n]/.test(line.text) ? null : matchListPrefix(line.text),
     }));
     const hasFallbackLine = lineMatches.some(({ line, match }) => {
       if (!match) return false;
@@ -288,11 +285,10 @@ export function buildListIndentDecorations(
         voiceReplacementRange !== null &&
         voiceReplacementRange.from < contentBase + line.end &&
         voiceReplacementRange.to > contentBase + line.start;
-      const hasCjkPunctuation = hasCjkContextPunctuation(line.text);
       return (
         line.hasInlineAtom ||
         overlapsSlashCommandPill ||
-        (lines.length > 1 && (overlapsVoiceReplacement || hasCjkPunctuation))
+        (lines.length > 1 && (overlapsVoiceReplacement || hasCjkContextPunctuation(line.text)))
       );
     });
     const matchedPrefixes = lineMatches
@@ -328,8 +324,7 @@ export function buildListIndentDecorations(
       });
     }
 
-    const addLineDecoration = (line: (typeof lines)[number]) => {
-      const match = compatibilityMatch(line);
+    const addLineDecoration = ({ line, match }: (typeof lineMatches)[number]) => {
       if (!match) {
         if (hasFallbackLine && lines.length > 1 && line.end > line.start) {
           const hasCjkPunctuation = hasCjkContextPunctuation(line.text);
@@ -388,11 +383,9 @@ export function buildListIndentDecorations(
     };
 
     if (lines.length === 1) {
-      const [line] = lines;
-      const match = line && compatibilityMatch(line);
+      const [{ line, match }] = lineMatches;
       const prefix = match ? line.text.slice(0, match.prefixLength) : '';
       const body = line && match ? line.text.slice(match.prefixLength) : '';
-      const from = line ? contentBase + line.start : contentBase;
       const hasLongAlphanumericBody = LONG_ALPHANUMERIC_BODY_RE.test(body);
       const prefixHasCjkPunctuation =
         match !== null && hasCjkContextPunctuation(line.text, 0, match.prefixLength);
@@ -466,7 +459,7 @@ export function buildListIndentDecorations(
         );
       }
     } else {
-      lines.forEach(addLineDecoration);
+      lineMatches.forEach(addLineDecoration);
     }
 
     return false;

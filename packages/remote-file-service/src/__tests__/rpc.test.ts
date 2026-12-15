@@ -80,6 +80,61 @@ describe('remote-file-service RPC end-to-end', () => {
     } finally { fetcher.mockRestore(); }
   });
 
+  it('streams Slack files above 100 MiB and enforces the 1 GB boundary before uploading', async () => {
+    await client.connect();
+    const input = { workdir, file: 'blob.bin' };
+    const file = path.join(workdir, input.file);
+    await fs.truncate(file, 1_000_000_001);
+    await expect(client.request('inspectSlackFile', input)).rejects.toThrow('FILE_EMPTY_OR_TOO_LARGE');
+    await fs.truncate(file, 1_000_000_000);
+    expect((await client.request('inspectSlackFile', input)).length).toBe(1_000_000_000);
+    const size = 100 * 1024 * 1024 + 1;
+    await fs.truncate(file, size);
+    const snapshot = await client.request('inspectSlackFile', input);
+    let received = 0;
+    let largest = 0;
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+      const reader = (init?.body as ReadableStream<Uint8Array>).getReader();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        received += value.byteLength;
+        largest = Math.max(largest, value.byteLength);
+      }
+      return new Response(null);
+    });
+    try {
+      const request = { ...input, snapshot, url: 'https://files.slack.com/upload/large' };
+      expect(await client.request('postSlackFile', request)).toEqual({ uploaded: true });
+      expect(fetcher.mock.calls[0][1]).toMatchObject({
+        headers: { 'Content-Length': String(size) }, duplex: 'half', redirect: 'error',
+      });
+      expect(received).toBe(size);
+      expect(largest).toBeLessThanOrEqual(1024 * 1024);
+    } finally { fetcher.mockRestore(); }
+  });
+
+  it('stops a Slack stream if the source changes after the first chunk', async () => {
+    await client.connect();
+    const input = { workdir, file: 'blob.bin' };
+    const file = path.join(workdir, input.file);
+    await fs.truncate(file, 2 * 1024 * 1024);
+    const snapshot = await client.request('inspectSlackFile', input);
+    let firstChunk = 0;
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+      const reader = (init?.body as ReadableStream<Uint8Array>).getReader();
+      firstChunk = (await reader.read()).value?.length ?? 0;
+      await fs.appendFile(file, 'changed');
+      await reader.read();
+      return new Response(null);
+    });
+    try {
+      const request = { ...input, snapshot, url: 'https://files.slack.com/upload/changed' };
+      await expect(client.request('postSlackFile', request)).rejects.toThrow('Slack file upload did not complete');
+      expect(firstChunk).toBeGreaterThan(0);
+    } finally { fetcher.mockRestore(); }
+  });
+
   it('handshake reports matching schema version', async () => {
     const info = await client.connect();
     expect(info.schemaVersion).toBe(FILE_SERVICE_SCHEMA_VERSION);
@@ -472,5 +527,53 @@ describe('remote-file-service statAbs & readFileChunkAbs (outside-workdir read-o
     await expect(
       client.request('readFileChunkAbs', { absPath: outsideDir, offset: 0, length: 64 }),
     ).rejects.toMatchObject({ code: 'OPERATION_FAILED' });
+  });
+});
+
+describe('remote-file-service client write failures', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('cleans pending requests and timers when stream.write throws', async () => {
+    vi.useFakeTimers();
+    const closed = new Error('closed');
+    const writes: number[] = [];
+    let stdout: ((chunk: string) => void) | undefined;
+    const stream: FileServiceStream = {
+      write: (data) => {
+        const frame = JSON.parse(String(data)) as { id: number };
+        writes.push(frame.id);
+        if (frame.id === 1) throw closed;
+        stdout?.(`${JSON.stringify({
+          id: frame.id,
+          ok: true,
+          result: { relPath: 'b.txt', type: 'file', size: 1, mtimeMs: 0 },
+        })}\n`);
+      },
+      onStdout: (callback) => {
+        stdout = callback;
+        return () => { stdout = undefined; };
+      },
+      onStderr: () => () => {},
+      onClose: () => () => {},
+      onError: () => () => {},
+      kill: () => {},
+    };
+    const client = new FileServiceClient({ stream, requestTimeoutMs: 1000 });
+    try {
+      await expect(client.request('stat', { workdir: '/w', relPath: 'a.txt' })).rejects.toBe(closed);
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(client.request('stat', { workdir: '/w', relPath: 'b.txt' })).resolves.toEqual({
+        relPath: 'b.txt',
+        type: 'file',
+        size: 1,
+        mtimeMs: 0,
+      });
+      expect(writes).toEqual([1, 2]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      client.dispose();
+    }
   });
 });

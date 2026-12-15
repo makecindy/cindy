@@ -24,7 +24,7 @@ import { RightSidebarToggle } from '@/components/layout/RightSidebarToggle';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
 import { TabBar, TabStrip, TabTitleLabel, type PopoutWindowOption } from './TabBar';
 import { EmptyState } from './EmptyState';
-import { getTabKind, hydrateTabState } from './registry';
+import { getTabKind, hydrateTabState, isTabKindDetachable } from './registry';
 import {
   addOrFocusSingletonTab,
   addTab,
@@ -72,6 +72,7 @@ import { moveTabToGroup } from './moveTab';
 import {
   DEFAULT_TAB_GROUP,
   getGroupActiveTabId,
+  getTabGroup,
   setGroupActiveTabId,
   tabGroupOf,
   subscribeTabGroups,
@@ -561,8 +562,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     [activeGlobalTabId, activeTabId, deviceLinkDeviceId, groupId, installedGhosts, pinnedTabs, remoteHostId, sessionId, soloMode, tabs],
   );
 
-  const revealContextRef = useRef({ activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds });
-  revealContextRef.current = { activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds };
+  const revealContextRef = useRef({ activeGlobalTabId, pinnedTabs, hostedTabIds });
+  revealContextRef.current = { activeGlobalTabId, pinnedTabs, hostedTabIds };
   useEffect(() => {
     if (!sessionId) return undefined;
     return subscribeRevealSessionTab((targetSessionId, tabId) => {
@@ -574,7 +575,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         }
         return;
       }
-      if (!context.inGroup(tabId) || isTabPoppedOut(tabId)) return;
+      if (getTabGroup(tabId) !== groupId || isTabPoppedOut(tabId)) return;
       setGroupActiveTabId(groupId, sessionId, tabId);
       const activeGlobal = context.activeGlobalTabId;
       if (activeGlobal && context.pinnedTabs.some((tab) => tab.id === activeGlobal)) {
@@ -699,9 +700,16 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     return off;
   }, [handleCycleTab, isPrimaryGroup, sessionId, soloMode]);
 
+  const activeTab = useMemo(
+    () => (activeTabId ? tabs.find((tab) => tab.id === activeTabId) ?? null : null),
+    [activeTabId, tabs],
+  );
   const handleDetachActiveTab = useMemo(
-    () => (onDetachTab && activeTabId ? () => onDetachTab(activeTabId) : undefined),
-    [activeTabId, onDetachTab],
+    () =>
+      onDetachTab && activeTab && isTabKindDetachable(activeTab.kind)
+        ? () => onDetachTab(activeTab.id)
+        : undefined,
+    [activeTab, onDetachTab],
   );
 
   const retainedHosts = useRetainedBrowserTabHosts(

@@ -62,14 +62,16 @@ import {
   fingerprintReviewCappedWorkspaceFiles,
   ReviewCappedWorkspaceChangedError,
 } from '../reviewCappedWorkspaceFingerprint.js';
+import { prepareReviewEvidence } from '../reviewPreparationCore.js';
 import {
+  desktopReviewEvidence,
   listReviewHistoricalAttachments,
   loadReviewEvidence,
   readReviewContextFingerprint,
   readReviewWorkspaceSnapshot,
   reviewBranchBaselineIsCurrent,
   reviewWorkspaceFingerprintIsCurrent,
-} from '../reviewEvidence.js';
+} from '../reviewEvidence.desktop.js';
 
 const tempDirs: string[] = [];
 
@@ -1070,6 +1072,63 @@ describe('loadReviewEvidence attachment boundaries', () => {
         explicitArtifactGrant: grant,
       }),
     ).rejects.toBeInstanceOf(ReviewArtifactAuthorizationError);
+  });
+
+  it.each([true, false])('prepares an external history attachment with native approval %s', async approved => {
+    const workingDir = await tempDir();
+    const dir = await tempDir();
+    const file = path.join(await fs.realpath(dir), 'notes.txt');
+    await fs.writeFile(file, 'snapshot for embedded review');
+    reviewRows.push({
+      role: 'user', content: JSON.stringify({ files: [{ name: 'notes.txt', path: file }] }),
+      agentMeta: null, createdAt: 1, id: 'history',
+    });
+    const events: string[] = [];
+    let snapshot: string | undefined;
+    const pending = prepareReviewEvidence({
+      sourceSessionId: 'source', workingDir, attachments: [], deviceLinkInvoke: false,
+      releaseInputAttachments: async () => {
+        if (snapshot) await expect(fs.stat(snapshot)).rejects.toHaveProperty('code', 'ENOENT');
+        events.push('released');
+      },
+    }, {
+      owner: { instanceId: 'embedded-test', processId: process.pid,
+        liveness: { version: 1, port: 1, token: 'embedded-review-fixture' } },
+      evidence: {
+        ...desktopReviewEvidence,
+        async loadReviewEvidence(input) {
+          events.push('load');
+          snapshot = input.explicitArtifactGrant.snapshotPaths?.get(file);
+          expect(snapshot).toBeTruthy();
+          expect(snapshot).not.toBe(file);
+          return desktopReviewEvidence.loadReviewEvidence(input);
+        },
+      },
+      async confirmArtifacts(items) {
+        events.push('confirm');
+        expect(items).toEqual([{ kind: 'external-path', label: 'notes.txt', path: file }]);
+        return approved;
+      },
+      selectWorkspace: async () => { throw new Error('unexpected workspace selection'); },
+      inReviewWorkspace: (_dir, task) => task(),
+      resolveRepoRoot: async () => null,
+      listTouchedDirs: async () => [],
+      loadAdditionalRepositories: async () => ({ repos: [], skipped: [], uncheckedDirs: 0 }),
+    });
+    if (!approved) {
+      await expect(pending).rejects.toThrow('[PERMISSION_DENIED]');
+      expect(events).toEqual(['confirm', 'released']);
+      return;
+    }
+    const prepared = await pending;
+    try {
+      expect(prepared.authorizedArtifactPaths).toEqual([file]);
+      expect(prepared.evidence.artifactExcerpts[0]?.content).toContain('snapshot for embedded review');
+      expect(events).toEqual(['confirm', 'load']);
+    } finally {
+      await prepared.cleanup?.();
+    }
+    expect(events).toEqual(['confirm', 'load', 'released']);
   });
 
   it('requires the same native grant for an external path recovered from task history', async () => {

@@ -112,3 +112,15 @@ it('tracks ScrollView intersections through scroll, resize, history prepend and 
   scroll.retain(['a']);
   expect(scroll.isVisible('b')).toBe(false);
 });
+
+it('only reports rows exposed below the floating header when scrolling or resizing', () => {
+  const scroll = new ScrollViewMessageVisibility();
+  scroll.setViewport(80, 300);
+  scroll.setLayout('failure', { y: 100, height: 35 });
+  scroll.setActive(true, 60);
+  expect(scroll.isVisible('failure')).toBe(false);
+  scroll.setViewport(65, 300);
+  expect(scroll.isVisible('failure')).toBe(true);
+  scroll.setActive(true, 80);
+  expect(scroll.isVisible('failure')).toBe(false);
+});

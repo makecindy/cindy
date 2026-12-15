@@ -33,6 +33,7 @@ export interface PluginMarketCounts {
   custom: number;
   official?: number;
   community?: number;
+  organizationAdopted?: number;
 }
 export interface PluginMarketPage {
   items: ManagedMarketItem[];
@@ -60,11 +61,12 @@ function invalid(): never {
 function parseCounts(value: unknown): PluginMarketCounts | null {
   if (value === undefined || value === null) return null;
   if (!record(value) || !COUNT_KEYS.every((key) => count(value[key]))) invalid();
-  for (const key of ["official", "community"] as const)
+  for (const key of ["official", "community", "organizationAdopted"] as const)
     if (value[key] !== undefined && !count(value[key])) invalid();
   const counts = value as unknown as PluginMarketCounts;
   if (
     (counts.official ?? 0) + (counts.community ?? 0) > counts.public ||
+    (counts.organizationAdopted ?? 0) > counts.public ||
     counts.all !==
       counts.public + counts.organization + counts.personal + counts.custom
   )
@@ -77,7 +79,13 @@ function parseCounts(value: unknown): PluginMarketCounts | null {
     custom: counts.custom,
     ...(counts.official !== undefined ? { official: counts.official } : {}),
     ...(counts.community !== undefined ? { community: counts.community } : {}),
+    ...(counts.organizationAdopted !== undefined ? { organizationAdopted: counts.organizationAdopted } : {}),
   };
+}
+
+export function pluginMarketFilterCount(counts: PluginMarketCounts | null, filter: PluginMarketFilter): number | undefined {
+  if (!counts) return undefined;
+  return filter === "organization" ? counts.organization + (counts.organizationAdopted ?? 0) : counts[filter];
 }
 
 const ITEM_FIELDS = ["pluginId", "ghostId", "namespace", "name", "description", "author", "publisherKind", "marketCategory", "scope",
@@ -170,13 +178,17 @@ export function pluginMarketAuthor(item: ManagedMarketItem): string | null {
   return item.sourceType === "server" && item.scope === "public" && item.publisherKind !== "official" ? null : item.author;
 }
 
-export function pluginMarketIconUri(item: Pick<ManagedMarketItem, "icon">, now = Date.now()): string | undefined {
+export function pluginMarketIconUri(
+  item: Pick<ManagedMarketItem, "icon">,
+  field: "url" | "thumbnailUrl" = "url",
+): string | undefined {
   const icon = item.icon;
-  if (!icon) return undefined;
+  const uri = icon?.[field];
+  if (!icon || typeof uri !== "string" || !uri || uri.length > 32768) return undefined;
   const expiresAt = Date.parse(icon.expiresAt);
-  if (!Number.isFinite(expiresAt) || expiresAt <= now) return undefined;
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return undefined;
   try {
-    return new URL(icon.url).protocol === "https:" ? icon.url : undefined;
+    return new URL(uri).protocol === "https:" ? uri : undefined;
   } catch {
     return undefined;
   }

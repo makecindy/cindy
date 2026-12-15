@@ -3,7 +3,17 @@ import { AppError, conflict, invalidParams, notFound, permissionDenied } from '.
 
 const MAX_SHARED_TASKS = 5;
 const MAX_JOINED_SHARED_TASKS = 5;
-const MAX_GUESTS = 2;
+export const LEGACY_MAX_GUESTS = 2;
+export const LEGACY_MAX_SNAPSHOT_GUESTS = 3;
+const MAX_GUESTS = 10;
+export const SHARED_TASK_EXTENDED_GUESTS_CAPABILITY = 'shared-task-extended-guests-v1';
+
+export interface SharedTaskServiceOptions {
+  deviceCapabilities?: (
+    accountId: string,
+    deviceId: string,
+  ) => Promise<readonly string[] | null | undefined> | readonly string[] | null | undefined;
+}
 
 export interface SharedTaskActor { accountId: string; deviceId: string }
 export interface SharedTaskGuest {
@@ -65,7 +75,20 @@ function validateActor(actor: SharedTaskActor): void {
 }
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 
-export function createSharedTaskService(repo: SharedTaskRepository, now: () => number = Date.now) {
+export function createSharedTaskService(
+  repo: SharedTaskRepository,
+  now: () => number = Date.now,
+  options: SharedTaskServiceOptions = {},
+) {
+  async function supportsExtendedGuests(accountId: string, deviceId: string): Promise<boolean> {
+    if (!options.deviceCapabilities) return true;
+    try {
+      const capabilities = await options.deviceCapabilities(accountId, deviceId);
+      return Array.isArray(capabilities) && capabilities.includes(SHARED_TASK_EXTENDED_GUESTS_CAPABILITY);
+    } catch {
+      return false;
+    }
+  }
   async function modify<T>(actor: SharedTaskActor, sharedTaskId: string, work: (sharedTask: StoredSharedTask, tx: SharedTaskTransaction) => Promise<T>, guestAccountId?: string): Promise<T> {
     validateActor(actor);
     const located = await repo.find(id(sharedTaskId));
@@ -127,7 +150,16 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
       if (typeof invitation !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(invitation)) throw notFound();
       const invite = await repo.findInvitation(digest(invitation));
       if (!invite) throw notFound();
-      return modify(actor, invite.sharedTaskId, async (sharedTask, tx) => {
+      const located = await repo.find(id(invite.sharedTaskId));
+      if (!located || located.status !== 'active') throw notFound();
+      const maxGuests = actor.accountId === located.ownerAccountId
+        ? MAX_GUESTS
+        : await supportsExtendedGuests(located.ownerAccountId, located.hostDeviceId)
+          ? MAX_GUESTS
+          : LEGACY_MAX_GUESTS;
+      return repo.transaction(located.ownerAccountId, async (tx) => {
+        const sharedTask = await tx.get(invite.sharedTaskId);
+        if (!sharedTask || sharedTask.status !== 'active') throw notFound();
         if (actor.accountId === sharedTask.ownerAccountId) {
           throw new AppError('SHARED_TASK_SELF_JOIN', 409, 'Use existing same-account device control');
         }
@@ -139,8 +171,8 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
           if (version !== member.version) await save(tx, sharedTask);
           return { sharedTaskId: sharedTask.sharedTaskId, memberId: member.memberId, status: member.status, created: false };
         }
-        if (sharedTask.guests.filter((item) => item.status === 'joined').length >= MAX_GUESTS) {
-          throw new AppError('SHARED_TASK_GUEST_LIMIT', 409, 'At most two guests per shared task');
+        if (sharedTask.guests.filter((item) => item.status === 'joined').length >= maxGuests) {
+          throw new AppError('SHARED_TASK_GUEST_LIMIT', 409, 'Shared task guest limit reached');
         }
         if (await tx.countJoinedActive() >= MAX_JOINED_SHARED_TASKS) {
           throw new AppError('SHARED_TASK_JOIN_LIMIT', 409, 'Joined shared task limit reached');
@@ -205,11 +237,26 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
       const isOwner = sharedTask.ownerAccountId === actor.accountId;
       const membership = sharedTask.guests.find((item) => item.accountId === actor.accountId);
       if (!isOwner && (sharedTask.status !== 'active' || membership?.status !== 'joined')) throw notFound();
+      let visibleGuests: SharedTaskGuest[];
+      if (!isOwner) {
+        visibleGuests = [membership!];
+      } else {
+        const joinedGuests = sharedTask.guests.filter((item) => item.status === 'joined');
+        if (
+          actor.deviceId === sharedTask.hostDeviceId
+          || joinedGuests.length <= LEGACY_MAX_SNAPSHOT_GUESTS
+          || await supportsExtendedGuests(actor.accountId, actor.deviceId)
+        ) {
+          visibleGuests = joinedGuests;
+        } else {
+          visibleGuests = joinedGuests.slice(0, LEGACY_MAX_SNAPSHOT_GUESTS);
+        }
+      }
       return {
         sharedTaskId: sharedTask.sharedTaskId, sessionId: sharedTask.sessionId, ownerAccountId: sharedTask.ownerAccountId,
         hostDeviceId: sharedTask.hostDeviceId, revision: sharedTask.revision, status: sharedTask.status, title: sharedTask.title,
         ...(sharedTask.sessionSource !== undefined ? { sessionSource: sharedTask.sessionSource } : {}),
-        guests: sharedTask.guests.filter((item) => item.status === 'joined').map((item) => ({
+        guests: visibleGuests.map((item) => ({
           memberId: item.memberId, accountId: item.accountId, version: item.version, deviceIds: [...item.deviceIds],
           displayName: item.displayName, joinedAt: item.joinedAt,
         })),

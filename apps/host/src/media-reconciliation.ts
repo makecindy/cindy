@@ -6,6 +6,7 @@ import { mediaRefs } from '../../desktop/src/main/localDb/schema.js';
 import type { LedgerDb } from '../../desktop/src/main/cindy-media/ledger.js';
 import { reconcileBlobs, summarizeReconciliation } from '../../desktop/src/main/cindy-media/storageReadCore.js';
 import { hostBlobStore } from './media-store.js';
+import { getHostProtectedDraftMediaUrlsSync } from './agent/composer-drafts.js';
 import { ownerDatabasePath } from './profile-path.mjs';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from './runtime-lock.js';
 
@@ -116,18 +117,37 @@ export async function reconcileHostMedia(profileDir: string, ownerId: string, db
   const report = await reconcileBlobs(hostBlobStore, db);
   const hashOf = (file: { absPath: string }) => path.basename(file.absPath).slice(0, 64);
   const candidates = new Set(report.orphanFiles.map(hashOf));
-  const referenced = candidates.size ? knownMediaReferences(profileDir, ownerId, db, candidates) : new Set<string>();
+  let referenced = candidates.size ? knownMediaReferences(profileDir, ownerId, db, candidates) : new Set<string>();
+  if (referenced && candidates.size) {
+    try {
+      for (const url of getHostProtectedDraftMediaUrlsSync(ownerId)) {
+        const parsed = hostBlobStore.parseBlobUrl(url);
+        if (parsed?.hash) referenced.add(parsed.hash);
+      }
+    } catch {
+      referenced = null;
+    }
+  }
   const orphanFiles = referenced
     ? report.orphanFiles.filter(file => !file.hardlinked && !referenced.has(hashOf(file)))
     : [];
   const unresolved = referenced === null || report.orphanFiles.some(file => file.hardlinked && !referenced.has(hashOf(file)));
   const summary = summarizeReconciliation({ ...report, orphanFiles });
-  const missingSamples = report.missingFiles.flatMap(({ hash, ext }) => {
+  const missing = report.missingFiles.flatMap(({ hash, ext }) => {
     try {
       if (typeof hash !== 'string' || !/^\.[a-z0-9]+$/.test(ext)) return [];
       hostBlobStore.resolveHashRef(hash, ext);
       return [hash + ext];
     } catch { return []; }
-  }).slice(0, 5);
-  return { ...summary, missingSamples, ...(unresolved && { orphanScanIncomplete: true }) };
+  });
+  return {
+    result: { ...summary, missingSamples: missing.slice(0, 5), ...(unresolved && { orphanScanIncomplete: true }) },
+    diagnostics: {
+      orphans: orphanFiles.map(file => file.absPath),
+      missing,
+      strayCount: summary.strayCount,
+      missingCount: summary.missingCount,
+      orphanScanIncomplete: unresolved,
+    },
+  };
 }

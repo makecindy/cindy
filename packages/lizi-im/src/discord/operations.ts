@@ -1,5 +1,6 @@
 import { decodeMessageId } from './codec.js';
-import { ChannelType, type Channel, type Client } from 'discord.js';
+import { loadDiscord } from './sdk.js';
+import type { Channel, Client } from 'discord.js';
 import { decodeDiscordLaneUserId, discordLaneOfChannel, discordLaneTargetChannelId, encodeDiscordLaneUserId, type DiscordLane } from './lane.js';
 
 export interface DiscordHistoryMessage {
@@ -20,6 +21,7 @@ export function discordOperationFailure(error: unknown): { ok: false; errorCode:
   if (error instanceof DiscordOperationError) return { ok: false, errorCode: error.code, ...(error.retryAfter !== undefined ? { retryAfter: error.retryAfter } : {}) };
   const e = error as { status?: number; code?: number; retry_after?: number; retryAfter?: number } | null;
   const code = e?.status === 403 || e?.code === 50001 || e?.code === 50013 ? 'DISCORD_PERMISSION_DENIED'
+    : e?.status === 413 || e?.code === 40005 ? 'FILE_EMPTY_OR_TOO_LARGE'
     : e?.status === 404 ? 'DISCORD_NOT_FOUND' : e?.status === 429 ? 'DISCORD_RATE_LIMITED' : 'DISCORD_OPERATION_UNCONFIRMED';
   const retryAfter = e?.retry_after ?? e?.retryAfter;
   return { ok: false, errorCode: code, ...(typeof retryAfter === 'number' ? { retryAfter } : {}) };
@@ -32,6 +34,7 @@ export function discordHistoryMessage(raw: unknown): DiscordHistoryMessage {
 }
 
 function guildTextLane(client: Client, channel: Channel): DiscordLane | null {
+  const { ChannelType } = loadDiscord();
   if (!('guildId' in channel)) return null;
   const lane = discordLaneOfChannel(channel.guildId, channel.id, channel);
   if (!lane) return null;
@@ -73,7 +76,10 @@ export function createDiscordOperations(deps: {
     assertGrant(laneId);
     return { client, lane };
   };
-  const target = async (laneId: string, permission: 'read' | 'send' | 'view' = 'read') => {
+  const target = async (
+    laneId: string,
+    permission: 'read' | 'send' | 'view' | 'manage' | 'poll' = 'read',
+  ) => {
     const { client, lane } = assertLane(laneId);
     const channel = lane
       ? await client.channels.fetch(discordLaneTargetChannelId(lane))
@@ -85,8 +91,16 @@ export function createDiscordOperations(deps: {
       if (!actual || encodeDiscordLaneUserId(actual) !== laneId) throw new DiscordOperationError('DISCORD_LANE_DENIED');
       if (!('permissionsFor' in channel)) throw new DiscordOperationError('DISCORD_PERMISSION_DENIED');
       const permissions = channel.permissionsFor(client.user!);
-      if (!permissions?.has('ViewChannel') || (permission === 'read' && !permissions.has('ReadMessageHistory')) ||
-          (permission === 'send' && !permissions.has(lane.threadId ? 'SendMessagesInThreads' : 'SendMessages'))) throw new DiscordOperationError('DISCORD_PERMISSION_DENIED');
+      const sendPerm = lane.threadId ? 'SendMessagesInThreads' : 'SendMessages';
+      if (
+        !permissions?.has('ViewChannel') ||
+        (permission === 'read' && !permissions.has('ReadMessageHistory')) ||
+        (permission === 'send' && !permissions.has(sendPerm)) ||
+        (permission === 'manage' && !permissions.has('ManageMessages')) ||
+        (permission === 'poll' && (!permissions.has(sendPerm) || !permissions.has('SendPolls')))
+      ) {
+        throw new DiscordOperationError('DISCORD_PERMISSION_DENIED');
+      }
     } else if (!('recipientId' in channel) || channel.recipientId !== deps.ownerId) throw new DiscordOperationError('DISCORD_LANE_DENIED');
     return { channel, client, lane };
   };
@@ -173,18 +187,42 @@ export function createDiscordOperations(deps: {
       const messages = page.messages.flat().map(discordHistoryMessage).filter(m => m.channelId === channel.id && !seen.has(m.id) && !!seen.add(m.id));
       return { messages, totalResults: page.total_results, nextOffset: offset + page.messages.length, incomplete: true };
     },
-    async send(laneId: string, text: string, replyTo?: string) {
+    async send(
+      laneId: string,
+      text: string,
+      replyToOrOpts?: string | { replyTo?: string; silent?: boolean },
+    ) {
       const { channel, client } = await target(laneId, 'send');
       assertLane(laneId);
-      const sent = await client.rest.post(`/channels/${channel.id}/messages`, { body: { content: text, allowed_mentions: { parse: [] }, ...(replyTo ? { message_reference: { message_id: replyTo, channel_id: channel.id, fail_if_not_exists: true } } : {}) } }) as { id: string };
+      const replyTo = typeof replyToOrOpts === 'string' ? replyToOrOpts : replyToOrOpts?.replyTo;
+      const silent = typeof replyToOrOpts === 'object' && replyToOrOpts !== null && replyToOrOpts.silent === true;
+      const sent = await client.rest.post(`/channels/${channel.id}/messages`, {
+        body: {
+          content: text,
+          allowed_mentions: { parse: [] },
+          ...(replyTo ? { message_reference: { message_id: replyTo, channel_id: channel.id, fail_if_not_exists: true } } : {}),
+          ...(silent ? { flags: 1 << 12 } : {}),
+        },
+      }) as { id: string };
       assertLane(laneId);
       return { messageId: sent.id, channelId: channel.id };
     },
-    async sendFile(laneId: string, file: string | Buffer, name?: string) {
+    async sendFile(
+      laneId: string,
+      file: string | Buffer,
+      name?: string,
+      opts?: { content?: string; replyTo?: string; silent?: boolean },
+    ) {
       const { channel } = await target(laneId, 'send');
       if (!channel.isSendable()) throw new DiscordOperationError('DISCORD_CHANNEL_UNAVAILABLE');
       assertLane(laneId);
-      const sent = await channel.send({ files: [{ attachment: file, name }], allowedMentions: { parse: [] } });
+      const sent = await channel.send({
+        ...(opts?.content ? { content: opts.content } : {}),
+        files: [{ attachment: file, name }],
+        allowedMentions: { parse: [] },
+        ...(opts?.replyTo ? { reply: { messageReference: opts.replyTo, failIfNotExists: true } } : {}),
+        ...(opts?.silent ? { flags: 1 << 12 } : {}),
+      });
       assertLane(laneId);
       return { messageId: sent.id, channelId: channel.id };
     },
@@ -205,6 +243,46 @@ export function createDiscordOperations(deps: {
       if (remove) await client.rest.delete(route); else await client.rest.put(route);
       assertLane(laneId);
       return { messageId };
+    },
+    async pin(laneId: string, messageId: string, unpin = false) {
+      if (!/^\d{1,25}$/.test(messageId)) throw new DiscordOperationError('DISCORD_INVALID_MESSAGE_ID');
+      const { client, channel } = await target(laneId, 'manage');
+      assertLane(laneId);
+      const route = `/channels/${channel.id}/pins/${messageId}` as const;
+      if (unpin) await client.rest.delete(route); else await client.rest.put(route);
+      assertLane(laneId);
+      return { messageId, pinned: !unpin };
+    },
+    async sendPoll(
+      laneId: string,
+      opts: {
+        question: string;
+        options: string[];
+        allowsMultipleAnswers?: boolean;
+        durationHours?: number;
+        replyTo?: string;
+        silent?: boolean;
+      },
+    ) {
+      const { channel, client } = await target(laneId, 'poll');
+      assertLane(laneId);
+      const duration = Math.min(168, Math.max(1, Math.round(opts.durationHours ?? 24)));
+      const sent = await client.rest.post(`/channels/${channel.id}/messages`, {
+        body: {
+          allowed_mentions: { parse: [] },
+          poll: {
+            question: { text: opts.question },
+            answers: opts.options.map((text) => ({ poll_media: { text } })),
+            duration,
+            allow_multiselect: opts.allowsMultipleAnswers === true,
+            layout_type: 1,
+          },
+          ...(opts.replyTo ? { message_reference: { message_id: opts.replyTo, channel_id: channel.id, fail_if_not_exists: true } } : {}),
+          ...(opts.silent ? { flags: 1 << 12 } : {}),
+        },
+      }) as { id: string };
+      assertLane(laneId);
+      return { messageId: sent.id, channelId: channel.id };
     },
   };
 }

@@ -4,7 +4,7 @@ import { createMakerLogger } from '../../desktop/src/main/maker-host/logger-adap
 
 const log = createMakerLogger('outbound-proxy');
 
-export const CHROMIUM_RULES_ELECTRON_VERSION = '42.11.12';
+export const CHROMIUM_RULES_ELECTRON_VERSION = '42.11.16';
 
 const SCUTIL_PATH = '/usr/sbin/scutil';
 const SCUTIL_TIMEOUT_MS = 1000;

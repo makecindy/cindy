@@ -200,6 +200,8 @@ export function useEnvironmentHealthAlerts({
       if (
         event.type === 'ready' ||
         event.type === 'changed' ||
+        event.type === 'read' ||
+        event.type === 'all-read' ||
         event.type === 'completed' ||
         event.type === 'failed' ||
         (event.type === 'skipped' && event.preRunCheckSucceeded === true)

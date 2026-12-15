@@ -29,6 +29,11 @@ describe('hasPersistedSessionHint', () => {
         makeDeps({ 'safe-storage/cindy_auth_session_v1.enc': true }),
       ),
     ).toBe(true);
+    expect(
+      hasPersistedSessionHint(
+        makeDeps({ 'safe-storage/cindy_auth_session_v1.enc.bak': true }),
+      ),
+    ).toBe(true);
   });
 
   it('legacy token 文件同样算存量会话', () => {

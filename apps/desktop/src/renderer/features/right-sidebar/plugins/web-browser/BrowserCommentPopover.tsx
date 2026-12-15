@@ -15,11 +15,13 @@ import {
   type BrowserCommentStyleChange,
 } from '../../../../../shared/browserComment';
 import type { BrowserCommentEditorDraft } from './browserCommentEditorDraft';
+import { isPlainUnconsumedEscape } from './lib/browserCommentEscape';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
 import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
 import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 
 interface BrowserCommentPopoverProps {
+  visible?: boolean;
   anchor: { x: number; y: number };
   submitting: boolean;
   designBaseline: BrowserCommentDesignBaseline | null;
@@ -29,6 +31,7 @@ interface BrowserCommentPopoverProps {
   onCancel: () => void;
   onPreviewDesign: (payload: BrowserCommentDesignPreviewPayload) => void;
   onResetDesign: () => void;
+  canHandleHostEscape?: (event: KeyboardEvent) => boolean;
 }
 
 const POPOVER_WIDTH = 300;
@@ -60,6 +63,7 @@ function isSameStyleValue(property: string, a: string, b: string): boolean {
 }
 
 export function BrowserCommentPopover({
+  visible = true,
   anchor,
   submitting,
   designBaseline,
@@ -69,6 +73,7 @@ export function BrowserCommentPopover({
   onCancel,
   onPreviewDesign,
   onResetDesign,
+  canHandleHostEscape,
 }: BrowserCommentPopoverProps) {
   const { t } = useTranslation();
   const [showStyles, setShowStyles] = useState(false);
@@ -216,14 +221,38 @@ export function BrowserCommentPopover({
     onSubmit(finalText, changes.length > 0 ? changes : undefined);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+  const submittingRef = useRef(submitting);
+  submittingRef.current = submitting;
+  const voiceBusyRef = useRef(voice.isBusy);
+  voiceBusyRef.current = voice.isBusy;
+
+  useEffect(() => {
+    if (!visible || !canHandleHostEscape) return;
+    const handleDocumentKeyDown = (event: KeyboardEvent) => {
+      if (voiceBusyRef.current) return;
+      if (event.target instanceof Node && rootRef.current?.contains(event.target)) return;
+      if (!canHandleHostEscape(event)) return;
+      event.preventDefault();
+      if (!submittingRef.current) onCancelRef.current();
+    };
+    document.addEventListener('keydown', handleDocumentKeyDown);
+    return () => document.removeEventListener('keydown', handleDocumentKeyDown);
+  }, [visible, canHandleHostEscape]);
+
+  const handleContainerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.isDefaultPrevented() || !isPlainUnconsumedEscape(e.nativeEvent)) return;
+    if (voice.isBusy) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!submitting) onCancel();
+  };
+
+  const handleTextareaKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       void handleSubmit();
-    } else if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
-      if (voice.isBusy) return;
-      e.preventDefault();
-      onCancel();
     }
   };
 
@@ -260,6 +289,7 @@ export function BrowserCommentPopover({
   return (
     <div
       ref={rootRef}
+      onKeyDown={handleContainerKeyDown}
       className={cn(
         'absolute z-page-float flex flex-col gap-2 rounded-lg border border-[var(--border-default)]',
         'bg-[var(--surface-elevated)] p-2.5 shadow-[shadow:var(--shadow-menu)]',
@@ -277,7 +307,7 @@ export function BrowserCommentPopover({
           value={voice.displayText}
           readOnly={voice.isBusy}
           onChange={(e) => onEditorDraftChange({ ...editorDraft, text: e.target.value })}
-          onKeyDown={handleKeyDown}
+          onKeyDown={handleTextareaKeyDown}
           rows={2}
           disabled={submitting}
           placeholder={t('rightSidebar.browser.commentPlaceholder')}

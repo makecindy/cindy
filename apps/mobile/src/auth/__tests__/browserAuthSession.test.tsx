@@ -21,6 +21,7 @@ const native = vi.hoisted(() => ({
   clearAnalyticsConsent: vi.fn(async () => {}),
   clearSpeaker: vi.fn(),
   retrySpeaker: vi.fn(),
+  prepareBeta: vi.fn(),
   appStates: new Set<(state: string) => void>(),
   links: new Set<(event: { url: string }) => void>(),
   open: vi.fn(),
@@ -72,7 +73,10 @@ vi.mock('expo-network', () => ({
 vi.mock('expo-web-browser', () => ({
   maybeCompleteAuthSession() {}, openAuthSessionAsync: native.open,
 }));
-vi.mock('expo-modules-core', () => ({ requireNativeModule: () => ({ addCustomField() {} }) }));
+vi.mock('expo-modules-core', () => ({
+  requireNativeModule: () => ({ addCustomField() {} }),
+  requireOptionalNativeModule: () => null,
+}));
 vi.mock('@/config/env', () => ({
   BUILD_AUTH_REGION: 'cn', MOBILE_REDIRECT_URL: 'cindycn://auth',
   WECHAT_APP_ID: '', WECHAT_UNIVERSAL_LINK: '',
@@ -158,7 +162,7 @@ vi.mock('@/session/mobileVoiceDictionaryCache', () => ({ setMobileVoiceDictionar
 vi.mock('@/session/mobileVoiceHistoryStore', () => ({ clearAllMobileVoiceInputHistories: async () => {} }));
 vi.mock('@/debug/visualMock', () => ({}));
 vi.mock('@/update/canaryChannelStore', () => ({ clearCanaryChannel: async () => {} }));
-vi.mock('@/update/betaChannelStore', () => ({ prepareBetaChannelForDevice: async () => {} }));
+vi.mock('@/update/betaChannelStore', () => ({ prepareBetaChannelForDevice: native.prepareBeta }));
 vi.mock('@/update/fetchLatestRelease', () => ({}));
 
 import { AuthApiError, accountVaultKey } from '@cindy/auth-client';
@@ -252,6 +256,7 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     native.clearAnalyticsConsent.mockClear();
     native.clearSpeaker.mockReset().mockResolvedValue(undefined);
     native.retrySpeaker.mockReset().mockResolvedValue(undefined);
+    native.prepareBeta.mockReset().mockResolvedValue(undefined);
     native.deleteSecure.mockReset().mockImplementation(async (key: string) => { native.storage.delete(key); });
     native.readSecure.mockReset().mockImplementation(async (key: string) => native.storage.get(key) ?? null);
     native.state = 0;
@@ -387,6 +392,36 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     expect(auth.authError).toBe('SESSION_EXPIRED');
     expect(native.storage.has(sessionKey)).toBe(false);
     expect(native.unregisterPush).toHaveBeenCalled();
+  });
+
+  it('starts legacy credential cleanup while device preparation is still pending', async () => {
+    let releasePreparation!: () => void;
+    native.prepareBeta.mockImplementation(async () => {
+      await new Promise<void>((resolve) => { releasePreparation = resolve; });
+    });
+    native.deleteSecure.mockClear();
+    await restartProvider();
+    expect(native.deleteSecure).toHaveBeenCalledWith('cindy.mobile.auth.accountRefreshToken');
+    expect(native.deleteSecure).toHaveBeenCalledWith('xdt.mobile.refreshToken');
+    expect(auth.initialized).toBe(false);
+    await act(async () => { releasePreparation(); });
+    expect(auth.initialized).toBe(true);
+  });
+
+  it('starts the persisted session read while the account vault read is still pending', async () => {
+    native.readSecure.mockClear();
+    let releaseVaultRead!: () => void;
+    native.readSecure.mockImplementation(async (key: string) => {
+      if (key === MOBILE_ACCOUNT_VAULT_KEY) {
+        await new Promise<void>((resolve) => { releaseVaultRead = resolve; });
+      }
+      return native.storage.get(key) ?? null;
+    });
+    await restartProvider();
+    expect(native.readSecure).toHaveBeenCalledWith(sessionKey);
+    expect(auth.initialized).toBe(false);
+    await act(async () => { releaseVaultRead(); });
+    expect(auth.initialized).toBe(true);
   });
 
   it('retries voiceprint cleanup on startup and foreground while signed out', async () => {

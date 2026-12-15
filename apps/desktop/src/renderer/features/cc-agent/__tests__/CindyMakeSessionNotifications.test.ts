@@ -24,15 +24,20 @@ const source = ts.createSourceFile('sidebar.tsx', readFileSync(resolve(
 const expanded = source.statements.find((statement): statement is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(statement) && statement.name?.text === 'ExpandedView',
 )!;
+const notifications = ts.createSourceFile('notifications.tsx', readFileSync(resolve(
+  process.cwd(), 'src/renderer/features/cc-agent/SessionNotificationProvider.tsx',
+), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const provider = notifications.statements.find((statement): statement is ts.FunctionDeclaration =>
+  ts.isFunctionDeclaration(statement) && statement.name?.text === 'SessionNotificationProvider',
+)!;
 const declarationNames = new Set([
-  'sessions', 'visibleRemoteSessionsForNotification', 'sessionsRef',
   'allSessionsForNotificationRef', 'remoteSessionsForNotificationRef',
   'unnamedLabelRef', 'fireSessionNotification',
 ]);
 const refNames = new Set([
   'sessionsRef', 'allSessionsForNotificationRef', 'remoteSessionsForNotificationRef', 'unnamedLabelRef',
 ]);
-const statements = expanded.body!.statements.filter(statement => {
+const statements = provider.body!.statements.filter(statement => {
   if (ts.isVariableStatement(statement)) {
     return statement.declarationList.declarations.some(declaration =>
       ts.isIdentifier(declaration.name) && declarationNames.has(declaration.name.text),
@@ -44,7 +49,7 @@ const statements = expanded.body!.statements.filter(statement => {
     && refNames.has(target.expression.text);
 });
 const emitted = ts.transpileModule(
-  statements.map(statement => statement.getText(source)).join('\n') + '\nreturn fireSessionNotification;',
+  statements.map(statement => statement.getText(notifications)).join('\n') + '\nreturn fireSessionNotification;',
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
 ).outputText;
 
@@ -52,7 +57,9 @@ const attentionStatements = expanded.body!.statements.filter(statement => {
   if (ts.isVariableStatement(statement)) {
     return statement.declarationList.declarations.some(declaration =>
       ts.isIdentifier(declaration.name)
-        && ['handleSessionClick', 'viewingOrdinarySession'].includes(declaration.name.text),
+        && [
+          'handleSessionClick', 'viewingOrdinarySession', 'activeLocalIslandActivity', 'activeLocalUnreadCompletion',
+        ].includes(declaration.name.text),
     );
   }
   if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false;
@@ -63,17 +70,22 @@ const attentionStatements = expanded.body!.statements.filter(statement => {
   const names = dependencies.elements.map(dependency => dependency.getText(source));
   return names.includes('viewedSessionId') && names.includes('viewingOrdinarySession');
 });
-if (attentionStatements.length !== 4) throw new Error('Missing production sidebar attention consumers');
+if (attentionStatements.length !== 7) throw new Error('Missing production sidebar attention consumers');
 const attentionCode = ts.transpileModule(
   attentionStatements.map(statement => statement.getText(source)).join('\n')
     .replaceAll('import.meta', 'importMeta'),
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
 
+type IslandActivity = { phase: string; attention: boolean; completionToken?: string; lastActivityAtMs?: number | null };
+
 function attentionSidebar() {
   const clearAttention = vi.fn();
+  const islandActivity = new Map<string, IslandActivity>();
   const bindings = {
     useCallback, useStableCallback, useEffect, window, isOrdinaryViewedSessionSource,
+    useAgentIslandActivity: (sessionId: string) => islandActivity.get(sessionId) ?? null,
+    getSessionDeviceId: (sessionId: string) => (sessionId === 'remote' ? 'host' : undefined),
     activeSessionRemoteReceiptKey: undefined, activeRemoteAttentionRev: 0,
     scheduleSessionIndex: new Map(), remoteScheduleIndex: new Map(),
     markAutomationSessionRunsRead: vi.fn(), clearSystemSessionAttention: clearAttention,
@@ -97,7 +109,11 @@ function attentionSidebar() {
     runningSessionIdsRef: { current: new Set() }, sidebarNotificationsRef: { current: new Set() },
     remoteWaitingRowsRef: { current: new Set<string>() },
     holdSidebarViewedPriority: vi.fn(), sidebarPriorityContext: (context: unknown) => context,
+    releaseManualUnreadHold: vi.fn(),
     clearNotification: vi.fn(), activeSessionIdRef: { current: 'shown' },
+    viewedSessionDeviceId: undefined,
+    viewedSessionDeviceIdRef: { current: undefined },
+    remoteProjectsStore: { pinSessionOrigin: vi.fn() },
     navigate: vi.fn(), resolveSessionRoute: async () => '/cc-agent/clicked',
     importMeta: { env: { DEV: false } }, perfLog: { debug: vi.fn() },
   };
@@ -111,7 +127,7 @@ function attentionSidebar() {
     const onSessionClick = consume(...Object.values(bindings), viewedSessionId, viewedSessionSource);
     return createElement('button', { onClick: () => onSessionClick(clickedSessionId) }, 'Open task');
   }
-  return { Component: SidebarAttention, clearAttention };
+  return { Component: SidebarAttention, clearAttention, islandActivity };
 }
 
 type NotificationSession = {
@@ -138,7 +154,7 @@ function dispatcher(local: NotificationSession[], remote: NotificationSession[] 
     useRef: (current: unknown) => ({ current }),
     useCallback: (callback: unknown) => callback,
     useStableCallback: (callback: unknown) => callback,
-    sessionsHook: { sessions: local.filter(session => session.status !== 'archived') },
+    sessionsRef: { current: local.filter(session => session.status !== 'archived' && !isCindyMakeSource(session.source)) },
     allSessionsForAttention: local.filter(session => !isCindyMakeSource(session.source)),
     allSessionsForNotification: local,
     remoteSessionsForNotification: remote,
@@ -314,6 +330,61 @@ describe('sidebar system attention consumers', () => {
     fireEvent(window, new Event('focus'));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open task' })));
     expect(clearAttention).not.toHaveBeenCalled();
+  });
+
+  it('clears the viewed local task once per unread completion while the window is focused', () => {
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const { Component, clearAttention, islandActivity } = attentionSidebar();
+    const view = render(createElement(Component, { viewedSessionId: 'shown' }));
+    clearAttention.mockClear();
+
+    islandActivity.set('shown', { phase: 'running', attention: false });
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    expect(clearAttention).not.toHaveBeenCalled();
+
+    islandActivity.set('shown', { phase: 'completed', attention: true, completionToken: 'turn-1' });
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    expect(clearAttention.mock.calls).toEqual([['shown']]);
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    expect(clearAttention.mock.calls).toEqual([['shown']]);
+
+    islandActivity.set('shown', { phase: 'completed', attention: false, completionToken: 'turn-1' });
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    islandActivity.set('shown', { phase: 'completed', attention: true, completionToken: 'turn-2' });
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    expect(clearAttention.mock.calls).toEqual([['shown'], ['shown']]);
+    hasFocus.mockRestore();
+  });
+
+  it('keeps the unread completion while the window is in the background until it regains focus', () => {
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const { Component, clearAttention, islandActivity } = attentionSidebar();
+    const view = render(createElement(Component, { viewedSessionId: 'shown' }));
+    clearAttention.mockClear();
+
+    islandActivity.set('shown', { phase: 'completed', attention: true, completionToken: 'turn-1' });
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    expect(clearAttention).not.toHaveBeenCalled();
+
+    hasFocus.mockReturnValue(true);
+    fireEvent(window, new Event('focus'));
+    expect(clearAttention.mock.calls).toEqual([['shown']]);
+    hasFocus.mockRestore();
+  });
+
+  it('leaves remote and plugin task completions to their own read paths', () => {
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const { Component, clearAttention, islandActivity } = attentionSidebar();
+    const view = render(createElement(Component, { viewedSessionId: 'remote' }));
+    clearAttention.mockClear();
+    islandActivity.set('remote', { phase: 'completed', attention: true, completionToken: 'turn-1' });
+    view.rerender(createElement(Component, { viewedSessionId: 'remote' }));
+    expect(clearAttention).not.toHaveBeenCalled();
+
+    islandActivity.set('plugin-page', { phase: 'completed', attention: true, completionToken: 'turn-1' });
+    view.rerender(createElement(Component, { viewedSessionId: 'plugin-page', viewedSessionSource: 'plugin-page' }));
+    expect(clearAttention).not.toHaveBeenCalled();
+    hasFocus.mockRestore();
   });
 
   it('clears the clicked task, including re-opening the already active task', async () => {

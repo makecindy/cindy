@@ -14,6 +14,15 @@ function dockBottom(
   return Math.max(restingBottom, keyboardHeight + keyboardGap);
 }
 
+export function dockKeyboardLiftDistance(
+  keyboardHeight: number,
+  restingBottom: number,
+  keyboardGap: number,
+): number {
+  "worklet";
+  return dockBottom(keyboardHeight, restingBottom, keyboardGap) - restingBottom;
+}
+
 type ViewProps = ComponentProps<typeof View>;
 
 export function DockKeyboardLift({
@@ -60,14 +69,17 @@ function TrackingLift({
   keyboardGap: number;
   children?: ReactNode;
 }) {
-  const keyboardHeight = useComposerDockKeyboardHeight();
+  const keyboardHeight = useComposerDockKeyboardHeight(active);
   const lift = useAnimatedStyle(
     () => ({
       transform: [
         {
           translateY: active
-            ? restingBottom -
-              dockBottom(keyboardHeight.value, restingBottom, keyboardGap)
+            ? -dockKeyboardLiftDistance(
+                keyboardHeight.value,
+                restingBottom,
+                keyboardGap,
+              )
             : 0,
         },
       ],
@@ -81,26 +93,58 @@ function TrackingLift({
   );
 }
 
-export function DockKeyboardViewportSpacer({ active }: { active: boolean }) {
-  return TRACKS ? <TrackingSpacer active={active} /> : null;
+export function DockKeyboardViewportSpacer({
+  active,
+  restingBottom = 0,
+  keyboardGap = 0,
+}: {
+  active: boolean;
+  restingBottom?: number;
+  keyboardGap?: number;
+}) {
+  return TRACKS ? (
+    <TrackingSpacer
+      active={active}
+      restingBottom={restingBottom}
+      keyboardGap={keyboardGap}
+    />
+  ) : null;
 }
-function TrackingSpacer({ active }: { active: boolean }) {
-  const keyboardHeight = useComposerDockKeyboardHeight();
+function TrackingSpacer({
+  active,
+  restingBottom,
+  keyboardGap,
+}: {
+  active: boolean;
+  restingBottom: number;
+  keyboardGap: number;
+}) {
+  const keyboardHeight = useComposerDockKeyboardHeight(active);
   const style = useAnimatedStyle(
-    () => ({ height: active ? keyboardHeight.value : 0 }),
-    [active],
+    () => ({
+      height: active
+        ? dockKeyboardLiftDistance(
+            keyboardHeight.value,
+            restingBottom,
+            keyboardGap,
+          )
+        : 0,
+    }),
+    [active, keyboardGap, restingBottom],
   );
   return <Reanimated.View pointerEvents="none" style={style} />;
 }
 
 export function DockKeyboardBottomSpacer({
+  active,
   restingBottom,
   keyboardGap,
 }: {
+  active: boolean;
   restingBottom: number;
   keyboardGap: number;
 }) {
-  const keyboardHeight = useComposerDockKeyboardHeight();
+  const keyboardHeight = useComposerDockKeyboardHeight(active);
   const style = useAnimatedStyle(
     () => ({
       height: dockBottom(keyboardHeight.value, restingBottom, keyboardGap),

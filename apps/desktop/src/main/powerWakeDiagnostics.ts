@@ -26,6 +26,7 @@ export interface ResponsivenessWindowLike {
 export interface PowerEventDiagnosticsDeps {
   powerMonitor: PowerMonitorLike;
   now?: () => number;
+  onPowerEvent?: (event: 'suspend' | 'resume', atMs: number) => void;
   logger?: Pick<typeof log, 'info' | 'warn'>;
 }
 
@@ -33,6 +34,11 @@ export function installPowerEventDiagnostics(deps: PowerEventDiagnosticsDeps): (
   const now = deps.now ?? (() => Date.now());
   const logger = deps.logger ?? log;
   let suspendedAtMs: number | null = null;
+  const reportPowerEvent = (event: 'suspend' | 'resume', atMs: number) => {
+    try {
+      deps.onPowerEvent?.(event, atMs);
+    } catch {}
+  };
 
   const stops = [
     onPowerMonitorEvent(
@@ -40,15 +46,18 @@ export function installPowerEventDiagnostics(deps: PowerEventDiagnosticsDeps): (
       () => {
         suspendedAtMs = now();
         logger.info('system suspend');
+        reportPowerEvent('suspend', suspendedAtMs);
       },
       { source: deps.powerMonitor },
     ),
     onPowerMonitorEvent(
       'resume',
       () => {
-        const sleptMs = suspendedAtMs === null ? null : Math.max(0, now() - suspendedAtMs);
+        const resumedAtMs = now();
+        const sleptMs = suspendedAtMs === null ? null : Math.max(0, resumedAtMs - suspendedAtMs);
         suspendedAtMs = null;
         logger.info('system resume', sleptMs === null ? {} : { sleptMs });
+        reportPowerEvent('resume', resumedAtMs);
       },
       { source: deps.powerMonitor },
     ),

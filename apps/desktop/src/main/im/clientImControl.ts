@@ -1,3 +1,4 @@
+import { HOST_IM_STATUS_ROUTES } from '@cindy/maker-shared/host-channel-contract';
 import { HOOK_CONTROL_INVOKE } from '../../shared/hookControlIpc.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import type { HostClient } from '../host-delegation.js';
@@ -9,15 +10,12 @@ type Owner = { dataOwnerId: string | null; ownerGeneration: number };
 type Status = { kind: string; appId?: string; reason?: string };
 
 const actions: Readonly<Partial<Record<string, string>>> = {
-  'telegramBot:get-status': 'list',
   'telegramBot:set-config': 'connect',
   'telegramBot:set-online': 'online',
   'telegramBot:disconnect': 'remove',
-  'feishuBot:get-state': 'list',
   'feishuBot:save': 'connect',
   'feishuBot:clear': 'remove',
   'feishuBot:reconnect': 'reconnect',
-  'discordBot:get-status': 'list',
   'discordBot:set-config': 'connect',
   'discordBot:reconnect': 'reconnect',
   'discordBot:disconnect': 'remove',
@@ -37,7 +35,10 @@ type HookControlChannel = (typeof HOOK_CONTROL_INVOKE)[keyof typeof HOOK_CONTROL
 export function registerUnsupportedClientHookControl(
   register: (channel: HookControlChannel, handler: () => never) => void,
 ): void {
-  for (const channel of Object.values(HOOK_CONTROL_INVOKE)) register(channel, rejectDesktopImChange);
+  for (const channel of Object.values(HOOK_CONTROL_INVOKE)) {
+    if (channel === HOOK_CONTROL_INVOKE.FEISHU_GROUPS_LIST || channel === HOOK_CONTROL_INVOKE.FEISHU_GROUP_SETTINGS_SET) continue;
+    register(channel, rejectDesktopImChange);
+  }
 }
 
 export function assertDesktopImWritable(provider: unknown): void {
@@ -46,7 +47,8 @@ export function assertDesktopImWritable(provider: unknown): void {
 
 export function createClientImControl(client: HostClient, readOwner: () => Owner | null) {
   return async (provider: Provider, channel: string, payload: unknown) => {
-    const action = Object.hasOwn(actions, channel) && actions[channel];
+    const action = channel === HOST_IM_STATUS_ROUTES[provider].desktopChannel
+      ? 'list' : Object.hasOwn(actions, channel) && actions[channel];
     if (!action) return rejectDesktopImChange();
     const owner = readOwner();
     if (!owner?.dataOwnerId) throw createIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
@@ -66,7 +68,7 @@ export function createClientImControl(client: HostClient, readOwner: () => Owner
       `/control/im-client/${provider}`, { ...operation, owner }, AbortSignal.timeout(60_000),
     ) as {
       status: Status; appId?: string | null; botUsername?: string | null; service?: string; ownerUserId?: string | null;
-      ownerOpenId?: string | null;
+      ownerOpenId?: string | null; lifecycleAnnouncement?: boolean;
       saveTimedOut?: boolean; saveErrorStatus?: Status; guilds?: unknown[];
       verdict?: 'connected' | 'conflict' | 'error' | 'pending';
     };
@@ -89,7 +91,9 @@ export function createClientImControl(client: HostClient, readOwner: () => Owner
     return {
       status,
       ownerUserId: state.ownerUserId ?? null,
-      ...(provider === 'telegram' ? { botUsername: state.botUsername ?? null } : { lifecycleAnnouncement: false }),
+      ...(provider === 'telegram'
+        ? { botUsername: state.botUsername ?? null }
+        : { lifecycleAnnouncement: state.lifecycleAnnouncement === true }),
       ...(state.saveErrorStatus && { saveErrorStatus: state.saveErrorStatus }),
       ...(state.saveTimedOut && { saveTimedOut: true }),
     };
@@ -128,12 +132,6 @@ function isTransientImReadError(error: unknown): boolean {
     failure?.code === 'CONNECTION_FAILED' || failure?.code === 'PRECONDITION_FAILED';
 }
 
-const stateChannels = {
-  telegram: 'telegramBot:get-status',
-  discord: 'discordBot:get-status',
-  feishu: 'feishuBot:get-state',
-} satisfies Record<Provider, string>;
-
 export function createClientImStatusRelay(
   read: ReturnType<typeof createClientImControl>,
   readOwner: () => Owner | null,
@@ -155,7 +153,7 @@ export function createClientImStatusRelay(
     const flight = { owner, changed: false };
     flights.set(provider, flight);
     const isCurrent = () => flights.get(provider) === flight && matches(owner, readOwner());
-    const readState = () => read(provider, stateChannels[provider], undefined);
+    const readState = () => read(provider, HOST_IM_STATUS_ROUTES[provider].desktopChannel, undefined);
     const refresh = async () => {
       do {
         flight.changed = false;

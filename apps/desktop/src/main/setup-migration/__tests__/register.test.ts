@@ -31,9 +31,11 @@ const h = vi.hoisted(() => {
     deps: undefined as SetupMigrationServiceDeps | undefined,
     normalize: undefined as ((raw: unknown) => PersistedSetupMigrationState) | undefined,
     disk: '',
+    cache: null as { disk: string; value: PersistedSetupMigrationState } | null,
     instance: null as object | null,
     mainContents: {},
-    appSession: { dataOwnerId: 'owner-a', generation: 12 },
+    appSession: { dataOwnerId: 'owner-a' as string | null, generation: 12 },
+    boundaryPending: false,
     assertTrustedRenderer: vi.fn(),
   };
 });
@@ -43,11 +45,16 @@ vi.mock('../../maker-host/override-settings-file.js', () => ({
   createOverrideSettingsFile: (options: { label: string; defaults: PersistedSetupMigrationState; normalize(raw: unknown): PersistedSetupMigrationState }) => {
     if (options.label !== 'setup-migration') throw new Error('unexpected settings store');
     h.normalize = options.normalize;
-    const read = () => options.normalize(JSON.parse(h.disk || JSON.stringify(options.defaults)));
+    const load = () => options.normalize(JSON.parse(h.disk || JSON.stringify(options.defaults)));
+    const read = () => (h.cache ??= { disk: h.disk, value: load() }).value;
     return {
       read,
+      invalidateIfChanged: () => {
+        if (h.cache && h.cache.disk !== h.disk) h.cache = null;
+      },
       writePatchAtomic: async (patch: Partial<PersistedSetupMigrationState>) => {
         h.disk = JSON.stringify(options.normalize({ ...read(), ...patch }));
+        h.cache = { disk: h.disk, value: load() };
       },
     };
   },
@@ -79,7 +86,7 @@ vi.mock('../transfer.js', () => ({
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: h.blocked,
   getActiveAppSession: () => h.appSession,
-  isAppSessionBoundaryPending: () => false,
+  isAppSessionBoundaryPending: () => h.boundaryPending,
   ownerScopedUserDataPath: h.blocked,
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
@@ -162,6 +169,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   h.disk = '';
+  h.cache = null;
   h.oldBearer.mockClear();
   h.blocked.mockClear();
 });
@@ -176,22 +184,51 @@ describe('real setup-migration registration callbacks', () => {
     expect(handle({ sender: {} }, 12)).toBeNull();
     expect(handle(event, 12)).toEqual(intent);
     expect(handle(event, 12)).toBeNull();
-    handle(event, 12, intent);
-    h.appSession = { dataOwnerId: 'owner-b', generation: 13 };
-    try {
-      expect(handle(event, 12, intent)).toBeNull();
-      expect(handle(event, 13)).toBeNull();
-    } finally {
-      h.appSession = { dataOwnerId: 'owner-a', generation: 12 };
+    for (const dataOwnerId of ['owner-a', 'owner-b']) {
+      handle(event, 12, intent);
+      h.appSession = { dataOwnerId, generation: 13 };
+      try {
+        expect(handle(event, 12, intent)).toBeNull();
+        expect(handle(event, 13)).toBeNull();
+      } finally {
+        h.appSession = { dataOwnerId: 'owner-a', generation: 12 };
+      }
     }
     const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
     try {
+      handle(event, 12, intent);
+      clock.mockReturnValue(30_999);
+      expect(handle(event, 12)).toEqual(intent);
+      clock.mockReturnValue(1000);
       handle(event, 12, intent);
       clock.mockReturnValue(31_000);
       expect(handle(event, 12)).toBeNull();
     } finally {
       clock.mockRestore();
     }
+  });
+  it('rejects ineligible reload intent writes and preserves saved navigation through rejected reads', () => {
+    const handle = h.ipcHandle.mock.calls.find(([channel]) => channel === SETUP_MIGRATION_IPC.RELOAD_RESUME)?.[1];
+    const reloadResume = (sender: object, generation: number, resume?: unknown) => handle({ sender }, generation, resume);
+    const main = h.mainContents;
+    const other = {};
+    const intent = { action: 'walkthrough', itemIds: ['mcp-token:docs'] };
+    const withSessionState = (session: typeof h.appSession, pending: boolean, run: () => void) => {
+      const saved = [h.appSession, h.boundaryPending] as const;
+      [h.appSession, h.boundaryPending] = [session, pending];
+      try { run(); } finally { [h.appSession, h.boundaryPending] = saved; }
+    };
+    expect(reloadResume(other, 12, intent)).toBeNull();
+    expect(reloadResume(main, 12)).toBeNull();
+    const signedOut = { dataOwnerId: null, generation: 12 };
+    withSessionState(signedOut, false, () => expect(reloadResume(main, 12, intent)).toBeNull());
+    expect(reloadResume(main, 12)).toBeNull();
+    withSessionState(h.appSession, true, () => expect(reloadResume(main, 12, intent)).toBeNull());
+    expect(reloadResume(main, 12)).toBeNull();
+    reloadResume(main, 12, intent);
+    withSessionState(signedOut, false, () => expect(reloadResume(main, 12)).toBeNull());
+    withSessionState(h.appSession, true, () => expect(reloadResume(main, 12)).toBeNull());
+    expect(reloadResume(main, 12)).toEqual(intent);
   });
   it('retains the copied flag through actual normalization and fake disk round trips', async () => {
     const normalized = normalize(stateWith([item({ mcpCredentialsCopied: true })]));
@@ -204,6 +241,19 @@ describe('real setup-migration registration callbacks', () => {
     expect(deps().checklistItemDone(second.lastRun!.checklist[0])).toBe(true);
     expect(h.oldBearer).not.toHaveBeenCalled();
     expect(h.blocked).not.toHaveBeenCalled();
+  });
+
+  it('reads checklist completion and dismissal written to the state file by the Host process', async () => {
+    const computer = item({ id: 'computer-use:computer', kind: 'computer-use', label: 'Computer', ref: 'computer' });
+    const remote = item({ id: 'remote-desktop', kind: 'remote-desktop', label: 'Remote desktop', ref: undefined });
+    await deps().writeState(normalize(stateWith([computer, remote])));
+    expect(deps().readState().lastRun!.checklist.map((entry) => entry.done === true)).toEqual([false, false]);
+
+    h.disk = JSON.stringify(stateWith([{ ...computer, done: true }, remote]));
+    expect(deps().readState().lastRun!.checklist.map((entry) => entry.done === true)).toEqual([true, false]);
+
+    h.disk = JSON.stringify({ lastRun: null, suggestionDismissed: true, pendingMigrationOffer: false });
+    expect(deps().readState()).toEqual({ lastRun: null, suggestionDismissed: true });
   });
 
   it.each([undefined, false, 'true', 1, null])('drops malformed copy flags without inventing completion: %j', (flag) => {
@@ -416,4 +466,15 @@ describe('setup migration Skill scans', () => {
     ).resolves.toBe(true);
     expect(h.scanAllSkills).toHaveBeenCalledTimes(2);
   });
+});
+
+it('sends a client configuration import to the Host with the selected installation approval', async () => {
+  const send = vi.fn(async () => {});
+  const { registerSetupMigration } = await import('../register.js');
+  registerSetupMigration({ hostClient: true, setHostPluginEnabled: send, getMaker: h.blocked,
+    getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked, getMainWindow: h.blocked, getLegacyMigrated: h.blocked });
+  const ghost = { instanceKey: 'restored', enabled: false, approval: 'approved-revision' };
+  await expect(deps().apply.setPluginEnabled(ghost, true)).resolves.toBeUndefined();
+  expect(send).toHaveBeenCalledExactlyOnceWith(ghost, true);
+  expect(h.blocked).not.toHaveBeenCalled();
 });

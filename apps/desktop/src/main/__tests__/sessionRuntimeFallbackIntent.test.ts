@@ -49,6 +49,7 @@ function harness() {
     pendingSessionRuntimeFallbackRebuilds: new WeakMap(),
     withSendToSessionLock: withLock,
     performSessionAgentSwitch: switchAgent,
+    releaseProviderGroup: vi.fn(async () => {}),
     agentSwitchDeps: {},
     acceptSessionRuntimeMutation: accept,
     applySessionRuntimeSelection: apply,
@@ -103,6 +104,27 @@ describe('automatic runtime selection respects the user send boundary', () => {
     expect(h.switchAgent).toHaveBeenCalledTimes(crossHarness ? 1 : 0);
     expect(h.apply).toHaveBeenCalledTimes(crossHarness ? 0 : 1);
     expect(bindCommittedRoute).toHaveBeenCalledTimes(crossHarness ? 1 : 0);
+  });
+
+  it('forwards scheduledModelSwitch without mutating permanent bindings when recovering a scheduled model group', async () => {
+    const h = harness();
+    h.readCandidate.mockResolvedValue({ isBot: false, candidate: null });
+    h.groupCandidate.mockResolvedValue({
+      candidate: h.candidate,
+      scheduledModelSwitch: true,
+    } as Awaited<ReturnType<typeof h.groupCandidate>>);
+    expect(await h.run('session', 1, 1, true, undefined, { accountUnavailable: true, hasImages: false })).toMatchObject({
+      outcome: 'switched',
+    });
+    expect(h.switchAgent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sessionId: 'session',
+        targetAgentKind: 'claude-code',
+        scheduledModelSwitch: true,
+        preserveModelGroupBinding: true,
+      }),
+    );
   });
 
   it('keeps the manual offer and the next automatic hop after persisting a same-harness switch', async () => {

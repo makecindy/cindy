@@ -1,5 +1,17 @@
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
+import { linkBotToCollabSession } from '../../localDb/orcaTeamStore.js';
+import * as schema from '../../localDb/schema.js';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { readHostCollaborationSettings } from '../../maker-host/collaborationSettingsCore.js';
 import { resolveAgentCredentialMode, type AgentKind } from '@cindy/maker-core';
+import { beginComputerDriverMaintenance, pauseComputerDriverMaintenanceForClientUpgrade } from '../../host-platform/computer-maintenance-lease';
 import { describe, expect, it, vi } from 'vitest';
 import { remoteWorkerProjectFailure } from '../../../renderer/features/cc-agent/collaborationErrors';
 import { throwOrcaServiceFailure } from '../orcaServiceFailure';
@@ -85,6 +97,55 @@ describe('Worker running on another device (execution device)', () => {
     recordRemoteWorker: vi.fn(async () => undefined),
     discardRemoteWorker: vi.fn(async () => undefined),
     ...overrides,
+  });
+
+  it('applies the Lead computer default to remote AI assignments without reading local Worker memory', async () => {
+    const choice = { agent: 'codex', model: 'remote-only', effort: 'high' } as const;
+    const { deps, service } = remoteDeps({
+      readCollaborationSettings: () => ({ workerSoftLimit: 3, workerHardLimit: 5, remoteWorkerModel: choice }),
+      getCreationSelection: vi.fn(),
+    });
+    const request = { leadSessionId: 'lead-1', role: 'developer', label: 'build', useCreationPrefs: true, executionDeviceId: 'other' };
+    expect(await service.createWorker(request)).toMatchObject({
+      ok: true, resolved: choice, defaults: { source: 'remote-default' },
+    });
+    expect(deps.openRemoteWorker).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'other', ...choice }));
+    expect(deps.getCreationSelection).not.toHaveBeenCalled();
+    expect(deps.getProviderRoutingContext).not.toHaveBeenCalled();
+  });
+
+  it('keeps the execution computer policy until a remote default is set and never retries a rejected default', async () => {
+    const request = { leadSessionId: 'lead-1', role: 'developer', label: 'build',
+      executionDeviceId: 'other', useCreationPrefs: true, agent: 'codex' as const };
+    const original = remoteDeps();
+    expect(await original.service.createWorker(request)).toMatchObject({
+      ok: true, defaults: { source: 'original-policy' }, resolved: { model: 'device-default-model', effort: null },
+    });
+    const rejection = { ok: false, errorCode: 'INVALID_PARAMS', message: 'effort unavailable' } as const;
+    const { service, deps } = remoteDeps({
+      readCollaborationSettings: () => ({ workerSoftLimit: 3, workerHardLimit: 5,
+        remoteWorkerModel: { agent: 'codex', model: 'remote-only', effort: 'high' } }),
+      openRemoteWorker: vi.fn(async () => rejection),
+    });
+    expect(await service.createWorker(request)).toEqual(rejection);
+    expect(deps.openRemoteWorker).toHaveBeenCalledOnce();
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ agent: 'codex', effort: 'low' }, { agent: 'codex', model: 'remote-only', effort: 'low' }],
+    [{ agent: 'codex', model: 'remote-only' }, { agent: 'codex', model: 'remote-only', effort: 'high' }],
+    [{ agent: 'pi', model: 'specific' }, { agent: 'pi', model: 'specific', effort: null }],
+    [{ agent: 'codex', model: 'saved', useCreationPrefs: false }, { model: 'saved', effort: null }],
+    [{ agent: 'codex', botId: 'companion' }, { model: 'device-default-model', effort: null }],
+    [{ modelGroup: 'team-route' }, { model: 'device-default-model', effort: null }],
+  ] as const)('respects remote overrides %j', async (overrides, expected) => {
+    const { service } = remoteDeps({
+      readCollaborationSettings: () => ({ workerSoftLimit: 3, workerHardLimit: 5,
+        remoteWorkerModel: { agent: 'codex', model: 'remote-only', effort: 'high' } }),
+    });
+    expect(await service.createWorker({ leadSessionId: 'lead-1', role: 'developer', label: 'build',
+      executionDeviceId: 'other', useCreationPrefs: true, ...overrides })).toMatchObject({ ok: true, resolved: expected });
   });
 
   it('creates the task on the device, records a proxy worker and skips local model admission', async () => {
@@ -178,6 +239,47 @@ describe('Worker running on another device (execution device)', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
     expect(deps.openRemoteWorker).not.toHaveBeenCalled();
+  });
+
+  it('refuses a remote Worker worktree before reserving a slot while desktop maintenance is paused', async () => {
+    const { deps, service } = remoteDeps({
+      admitRemoteWorktreeCreation: beginComputerDriverMaintenance,
+      findPendingOwnedWorker: async () => undefined,
+    });
+    const paused = pauseComputerDriverMaintenanceForClientUpgrade();
+    expect(paused).not.toBeNull();
+    try {
+      const result = await service.createWorker({
+        leadSessionId: 'lead-1', role: 'dev', label: 'a', agent: 'codex', executionDeviceId: 'office',
+        workingDir: '/remote/project', worktree: { sourceBranch: 'main' },
+      });
+      expect(result).toMatchObject({ ok: false, message: expect.stringContaining('Driver maintenance is paused') });
+      expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
+      expect(deps.openRemoteWorker).not.toHaveBeenCalled();
+    } finally {
+      paused?.release();
+    }
+  });
+
+  it('lets a tool retry an attached Worktree Worker through the existing label admission', async () => {
+    const { deps, service } = remoteDeps({
+      findPendingOwnedWorker: async () => ({ workerId: 'committed-worker', attached: true }),
+      admitRemoteWorktreeCreation: () => () => {},
+      listWorkersByLead: vi.fn(async () => [{ id: 'committed-worker', label: 'tester', status: 'idle' as const }]),
+      openRemoteWorker: vi.fn(async () => ({
+        ok: true as const, proxySessionId: 'committed-proxy', remoteSessionId: 'committed-remote',
+        proxySession: { title: 'Tester', agentKind: 'codex', model: 'test-model', effort: null, permissionMode: 'auto', fastMode: false } as const,
+        agent: 'codex' as const, model: 'test-model', workingDir: '/remote/checkout', worktree: { branch: 'cindy/checkout', path: '/remote/checkout' },
+      })),
+      recordRemoteWorker: vi.fn(async () => ({ recovered: true as const })),
+    });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1', role: 'tester', label: 'tester', agent: 'codex', executionDeviceId: 'office',
+      workingDir: '/remote/project', worktree: {}, useCreationPrefs: true,
+    });
+    expect(result).toMatchObject({ ok: true, workerId: 'committed-worker', recovered: true });
+    expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
+    expect(deps.openRemoteWorker).toHaveBeenCalledWith(expect.objectContaining({ workerId: 'committed-worker' }));
   });
 
   it('keeps SSH execution on its original SSH host', async () => {
@@ -560,6 +662,34 @@ it('boots a Worker with the selected group route and leaves the first dispatch r
   }));
 });
 
+it.each([
+  { modelGroup: 'src:luna', routeTaskEffort: 'low', context: { effort: 'low', taskEffort: true }, resultEffort: 'low' },
+  { modelGroup: 'custom-luna', routeTaskEffort: 'xhigh', context: { effort: 'xhigh', taskEffort: true }, resultEffort: 'high' },
+  { modelGroup: 'src:luna', routeTaskEffort: 'future-tier', context: undefined, resultEffort: 'high' },
+  { modelGroup: 'src:luna', routeTaskEffort: undefined, context: undefined, resultEffort: 'high' },
+  { modelGroup: 'src:luna', routeTaskEffort: null, context: undefined, resultEffort: 'low' },
+  { modelGroup: 'src:luna', routeTaskEffort: null, context: undefined, resultEffort: 'low', withoutFallback: true },
+])('resolves a Worker route once with the expected effort for $routeTaskEffort on $modelGroup', async ({
+  modelGroup, routeTaskEffort, context, resultEffort, withoutFallback,
+}) => {
+  const prepare = vi.fn(async () => ({
+    token: 'group-receipt',
+    route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null, effort: resultEffort },
+  }));
+  const { deps } = createDeps({ modelGroupStart: { prepare } });
+  const result = await createOrcaWorkerCreationService(deps).createWorker({
+    leadSessionId: 'lead-1', role: 'developer', label: 'developer-1',
+    ...(withoutFallback ? {} : { agent: 'claude-code' as const, model: 'claude-sonnet-4-6', providerId: 'xd' }),
+    effort: 'medium', modelGroup, routeTaskEffort,
+  });
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(modelGroup, {
+    keptModelName: withoutFallback ? 'gpt-5.5' : 'claude-sonnet-4-6',
+    ...(context ? { context } : {}),
+  });
+  expect(result).toMatchObject({ ok: true, resolved: { effort: resultEffort } });
+  expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ effort: resultEffort, modelGroupStart: 'group-receipt' }));
+});
+
 it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit effort, and fails closed when unavailable', async () => {
   const prepare = vi.fn()
     .mockResolvedValueOnce({
@@ -731,6 +861,134 @@ function createDeps(overrides: Partial<OrcaWorkerCreationDeps> = {}) {
     service: createOrcaWorkerCreationService(deps),
   };
 }
+
+describe('Worker creation lease at local write boundaries', () => {
+  it.each(['bootstrap', 'worker record', 'role', 'companion lookup', 'authorized'] as const)(
+    'honors the original lease during %s', async stage => {
+      const db = new Database(':memory:');
+      let revoked = false;
+      const afterRead = (point: string) => { if (stage === point) revoked = true; };
+      const check = () => { if (revoked) throw new Error('creation lease revoked'); };
+      db.function('profile_status', () => {
+        queueMicrotask(() => afterRead('companion lookup'));
+        return 'active';
+      });
+      db.exec(`
+        CREATE TABLE effects (name TEXT);
+        CREATE VIEW bot_profiles AS SELECT 'buddy' AS id, 'Buddy' AS display_name, '' AS avatar,
+          '' AS avatar_color, profile_status() AS status, 1 AS current_version;
+        CREATE TABLE bot_session_links (id TEXT, bot_id TEXT, session_id TEXT UNIQUE, profile_version INTEGER,
+          role TEXT, route_key TEXT, created_at INTEGER, archived_at INTEGER);
+      `);
+      const record = db.prepare('INSERT INTO effects VALUES (?)');
+      const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+      setCurrentDbClient(client, 'worker-creation-fixture');
+      try {
+        const { service } = createDeps({
+          resolveBotWorkerSpec: async botId => ({ ok: true, botId, displayName: 'Buddy', agent: 'codex' }),
+          bootstrapSession: async (opts, assertLease) => {
+            await Promise.resolve().then(() => afterRead('bootstrap'));
+            assertLease?.();
+            record.run('session');
+            return { session: { id: opts.id!, agentKind: 'codex' }, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+          },
+          addOrUpdateWorker: async () => { record.run('worker'); await Promise.resolve().then(() => afterRead('worker record')); },
+          markOrcaRoleIfNeeded: async (_id, _role, assertLease) => {
+            await Promise.resolve().then(() => afterRead('role'));
+            assertLease?.();
+            record.run('role');
+          },
+          linkBotToCollabSession: async (bot, id, assertLease) => Boolean(await linkBotToCollabSession(bot, id, assertLease)),
+        });
+        const result = await service.createWorkerInTeam({
+          teamId: 'team-1', leadSessionId: 'lead-1', label: 'tail', role: 'reviewer', agent: 'codex', botId: 'buddy', assertLease: check,
+        }, async () => check());
+        const expected = stage === 'bootstrap' ? [] : stage === 'role' || stage === 'worker record' ? ['session', 'worker'] : ['session', 'worker', 'role'];
+        expect(db.prepare('SELECT name FROM effects ORDER BY rowid').pluck().all()).toEqual(expected);
+        expect(db.prepare('SELECT count(*) FROM bot_session_links').pluck().get()).toBe(stage === 'authorized' ? 1 : 0);
+        expect(result).toMatchObject(stage === 'authorized' ? { ok: true } : { ok: false, message: 'creation lease revoked' });
+      } finally {
+        clearCurrentDbClient(client);
+        db.close();
+      }
+    },
+  );
+});
+
+describe('Worker creation rollback after bootstrap', () => {
+  function rollbackFixture(stage: 'reservation renewal' | 'worker record' | 'role', options: { loseLease: boolean; loseLeaseOnRelease?: boolean }) {
+    let revoked = false;
+    const check = () => { if (revoked) throw new Error('creation lease revoked'); };
+    const failAt = (point: typeof stage) => {
+      if (point !== stage) return;
+      if (options.loseLease) revoked = true;
+      throw new Error(`${point} failed`);
+    };
+    const fixture = createDeps({
+      bootstrapSession: async opts => ({
+        session: { id: opts.id!, agentKind: 'codex' },
+        didInjectOrcaInstructions: true,
+        didInjectProjectContext: false,
+        releaseIfCurrent: async () => {
+          fixture.calls.push(`releaseIfCurrent:${opts.id}`);
+          if (options.loseLeaseOnRelease) revoked = true;
+        },
+      }),
+      renewWorkerCreationReservation: async () => {
+        if (stage !== 'reservation renewal') return true;
+        if (options.loseLease) revoked = true;
+        return false;
+      },
+      addOrUpdateWorker: async worker => { fixture.calls.push(`addOrUpdateWorker:${worker.id}`); failAt('worker record'); },
+      markOrcaRoleIfNeeded: async () => { failAt('role'); },
+    });
+    fixture.deps.archiveWorkerSession = vi.fn(async (sessionId, beforeMutation) => {
+      await beforeMutation?.();
+      fixture.calls.push(`archiveWorkerSession:${sessionId}`);
+    });
+    const create = () => fixture.service.createWorkerInTeam({
+      teamId: 'team-1', leadSessionId: 'lead-1', label: 'tail', role: 'reviewer', agent: 'codex', assertLease: check,
+    });
+    return { ...fixture, create };
+  }
+
+  it.each(['reservation renewal', 'worker record', 'role'] as const)(
+    'releases only the session it created after the lease is lost at %s', async stage => {
+      const { calls, deps, create } = rollbackFixture(stage, { loseLease: true });
+      const result = await create();
+      expect(result).toMatchObject({ ok: false, message: 'creation lease revoked' });
+      expect(calls.filter(call => !call.startsWith('addOrUpdateWorker'))).toEqual([`releaseIfCurrent:${WORKER_SESSION_ID}`]);
+      expect(deps.closeWorkerSession).not.toHaveBeenCalled();
+      expect(deps.archiveWorkerSession).not.toHaveBeenCalled();
+      expect(deps.forgetWorkerSession).not.toHaveBeenCalled();
+      expect(deps.removeWorker).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['reservation renewal', 'worker record', 'role'] as const)(
+    'rolls back through its own session handle while the lease holds at %s', async stage => {
+      const { calls, deps, create } = rollbackFixture(stage, { loseLease: false });
+      const result = await create();
+      expect(result.ok).toBe(false);
+      expect(calls.filter(call => !call.startsWith('addOrUpdateWorker'))).toEqual([
+        `releaseIfCurrent:${WORKER_SESSION_ID}`,
+        `forgetWorkerSession:${WORKER_SESSION_ID}`,
+        `archiveWorkerSession:${WORKER_SESSION_ID}`,
+        ...(stage === 'role' ? ['removeWorker:worker-1'] : []),
+      ]);
+      expect(deps.closeWorkerSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('stops the shared rollback once the lease is lost while releasing the session', async () => {
+    const { calls, deps, create } = rollbackFixture('role', { loseLease: false, loseLeaseOnRelease: true });
+    const result = await create();
+    expect(result).toMatchObject({ ok: false, message: 'creation lease revoked' });
+    expect(calls.filter(call => !call.startsWith('addOrUpdateWorker'))).toEqual([`releaseIfCurrent:${WORKER_SESSION_ID}`]);
+    expect(deps.archiveWorkerSession).not.toHaveBeenCalled();
+    expect(deps.removeWorker).not.toHaveBeenCalled();
+  });
+});
 
 describe('plugin engine Worker', () => {
   const PROVIDER = 'acp-plugin:dsh-acp:dsh';
@@ -1346,6 +1604,31 @@ describe('OrcaWorkerCreationService', () => {
       local.service.createWorker({ leadSessionId: 'lead-1', role: 'reviewer', agent: 'codex', label: 'reviewer' }),
     ).resolves.toMatchObject({ ok: true });
     expect(local.deps.ensureRemoteReadyForSessionStart).toBeUndefined();
+  });
+
+  it.each([undefined, 'peer'])('uses the imported hard limit when reserving a worker on %s', async executionDeviceId => {
+    const profile = await mkdtemp(path.join(os.tmpdir(), 'worker-reservation-'));
+    try {
+      const { deps, service } = createDeps({
+        readCollaborationSettings: () => readHostCollaborationSettings(profile),
+        async withLeadSendLock(_lead, reserve) {
+          await promisify(execFile)(process.execPath, ['-e', 'require("node:fs").writeFileSync(process.argv[1], process.argv[2])',
+            path.join(profile, 'collaboration-settings.json'), JSON.stringify({ workerHardLimit: 1, workerSoftLimit: 1 })]);
+          return reserve();
+        },
+        openRemoteWorker: vi.fn(), recordRemoteWorker: vi.fn(), discardRemoteWorker: vi.fn(),
+        reserveWorkerCreation: vi.fn(async ({ hardLimit }) => hardLimit <= 1
+          ? { ok: false as const, errorCode: 'WORKER_LIMIT_HARD_EXCEEDED' as const }
+          : { ok: true as const, occupiedSlotsBefore: 1 }),
+      });
+      const result = await service.createWorker({ leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', agent: 'codex', executionDeviceId });
+      expect(result).toMatchObject({ ok: false, errorCode: 'WORKER_LIMIT_HARD_EXCEEDED', limit: { workerHardLimit: 1 } });
+      expect(deps.reserveWorkerCreation).toHaveBeenCalledWith(expect.objectContaining({ hardLimit: 1 }));
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(deps.openRemoteWorker).not.toHaveBeenCalled();
+    } finally {
+      await rm(profile, { recursive: true, force: true });
+    }
   });
 
   it('counts terminal workers toward the hard limit before any creation side effects', async () => {
@@ -2305,7 +2588,16 @@ describe('OrcaWorkerCreationService', () => {
           : [{ id: 'gpt-5.5', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', supportsFastMode: true }]
       )),
       getProviderRoutingContext: vi.fn(async () => providerRoutingContext({
-        pi: [{ id: 'xd', name: 'XD Gateway', models: ['pi-fast-model'], fastModels: ['pi-fast-model'] }],
+        pi: [
+          { id: 'openai', name: 'ChatGPT', models: ['pi-fast-model'], fastModels: ['pi-fast-model'],
+            modelDetailsByModel: { 'pi-fast-model': {
+              contextWindow: 128_000, efforts: ['low', 'medium', 'high'], defaultEffort: 'high', membershipSource: 'public-catalog',
+            } } },
+          { id: 'other-account', name: 'Other account', models: ['pi-fast-model'], fastModels: ['pi-fast-model'],
+            modelDetailsByModel: { 'pi-fast-model': {
+              contextWindow: 128_000, efforts: ['low', 'medium', 'high'], defaultEffort: 'high', membershipSource: 'account-catalog',
+            } } },
+        ],
       })),
     });
 
@@ -2316,6 +2608,7 @@ describe('OrcaWorkerCreationService', () => {
         agent: 'pi',
         label: 'reviewer',
         model: 'pi-fast-model',
+        providerId: 'openai',
         fast: true,
       }),
     ).resolves.toMatchObject({
@@ -2329,6 +2622,7 @@ describe('OrcaWorkerCreationService', () => {
     expect(deps.buildCreateOptsWithStderr).toHaveBeenCalledWith(expect.objectContaining({
       agentKind: 'pi',
       model: 'pi-fast-model',
+      providerId: 'openai',
       fastMode: true,
     }));
   });
@@ -2938,6 +3232,51 @@ describe('OrcaWorkerCreationService', () => {
       providerId: 'custom-codex',
       model: 'codex/budget',
     }));
+  });
+
+  it.each([
+    { explicit: undefined, visible: 'alternate', expected: 'alternate' },
+    { explicit: 'anthropic', visible: 'alternate', expected: 'anthropic' },
+    { explicit: undefined, visible: null, expected: null },
+  ])('uses the advertised source when a Codex Lead creates a Claude Worker: %j', async ({ explicit, visible, expected }) => {
+    const model = 'claude-sonnet-4-6';
+    const getVisibleProviderResolver = vi.fn(async () => () => visible);
+    const { deps, service } = createDeps({
+      getProviderRoutingContext: async () => ({
+        ...providerRoutingContext({
+          'claude-code': ['anthropic', 'alternate'].map(id => ({ id, name: id, models: [model] })),
+          codex: [],
+        }),
+        getVisibleProviderResolver,
+      }),
+    });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', agent: 'claude-code', model, providerId: explicit,
+    });
+    if (expected === null) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    } else {
+      expect(result).toMatchObject({ ok: true, resolved: { providerId: expected } });
+      expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ providerId: expected }));
+    }
+    expect(getVisibleProviderResolver).toHaveBeenCalledTimes(explicit ? 0 : 1);
+  });
+
+  it('uses the first visible model when a cross-agent worker has no saved model', async () => {
+    const models = ['hidden', 'default-off', 'visible'];
+    const getVisibleProviderResolver = vi.fn(async () => (model: string) => model === 'visible' ? 'alternate' : null);
+    const { service, deps } = createDeps({
+      getAvailableModels: () => models.map(id => ({ id })),
+      getProviderRoutingContext: async () => ({
+        ...providerRoutingContext({ 'claude-code': [{ id: 'alternate', name: 'Alternate', models }], codex: [] }),
+        getVisibleProviderResolver,
+      }),
+    });
+    const result = await service.createWorker({ leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', agent: 'claude-code' });
+    expect(result).toMatchObject({ ok: true, resolved: { model: 'visible', providerId: 'alternate' } });
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ model: 'visible', providerId: 'alternate' }));
+    expect(getVisibleProviderResolver).toHaveBeenCalledTimes(1);
   });
 
   it('returns a route-specific error when no connected provider offers an explicit worker model', async () => {
@@ -3828,7 +4167,11 @@ describe('Worker tool defaults follow the submitted panel route atomically', () 
     expect(await service.createWorker(request)).toMatchObject({ ok: true, defaults: { source: 'memory' }, resolved: { model: 'no-effort', effort: null } });
   });
   it.each([{}, { agent: 'codex' as const }, { model: 'gpt-5.4' }])('restores the entire route for %j', async explicit => {
-    const { service, deps } = createDeps({ getCreationSelection: () => saved });
+    const { service, deps } = createDeps({
+      getCreationSelection: () => saved,
+      readCollaborationSettings: () => ({ workerSoftLimit: 3, workerHardLimit: 5,
+        remoteWorkerModel: { agent: 'pi', model: 'remote-only', effort: 'low' } }),
+    });
     const result = await service.createWorker({ ...request, ...explicit });
     expect(result).toMatchObject({ ok: true, defaults: { source: 'memory' }, resolved: {
       agent: 'codex', model: 'gpt-5.4', providerId: 'xd', agentDeviceId: null, effort: 'high', fastMode: true,
@@ -3898,5 +4241,272 @@ describe('Worker tool defaults follow the submitted panel route atomically', () 
       await service.createWorker({ ...request, agent: 'codex', ...(kind === 'execution' ? { executionDeviceId: 'device' } : {}), useCreationPrefs: kind !== 'manual' });
       expect(getCreationSelection).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('Worker hidden inheritance and workspace placement', () => {
+  it('propagates hiddenAt from a hidden Lead to both local and remote-execution proxy Workers', async () => {
+    let seq = 0;
+    const { service, deps } = createDeps({
+      getActiveTeamByLead: vi.fn(async (leadSessionId) => ({ id: 'team-1', leadSessionId })),
+      createId: vi.fn(() => `worker-${++seq}`),
+      getLeadSessionRow: vi.fn(async () => buildOrcaLeadSessionSnapshot({
+        id: 'lead-hidden',
+        agentKind: 'codex',
+        workspaceKind: 'dialogue',
+        workingDir: '/dialogues/lead-hidden',
+        hiddenAt: 1700000000000,
+        model: 'gpt-5.5',
+        effort: 'high',
+        permissionMode: 'auto',
+      })),
+      resolveWorkerWorkingDir: vi.fn(async (dir) => dir),
+      openRemoteWorker: vi.fn(async (input) => ({
+        ok: true as const,
+        proxySessionId: 'proxy-hidden',
+        remoteSessionId: 'remote-hidden',
+        proxySession: {
+          title: input.title,
+          agentKind: 'codex',
+          model: 'gpt-5.5',
+          effort: 'high',
+          permissionMode: input.permissionMode,
+          fastMode: false,
+        },
+        agent: 'codex' as const,
+        model: 'gpt-5.5',
+        workingDir: '/remote/work',
+      })),
+      recordRemoteWorker: vi.fn(async () => undefined),
+      discardRemoteWorker: vi.fn(async () => undefined),
+    });
+
+    const localResult = await service.createWorker({
+      leadSessionId: 'lead-hidden',
+      role: 'developer',
+      label: 'eval-run-1',
+      agent: 'codex',
+      workingDir: '/dialogues/lead-hidden/eval-runs/59514941-05d1-41bc-aba4-421148d5525f',
+    });
+    expect(localResult).toMatchObject({ ok: true, hidden: true });
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceKind: 'dialogue',
+      workingDir: '/dialogues/lead-hidden/eval-runs/59514941-05d1-41bc-aba4-421148d5525f',
+      hiddenAt: expect.any(Number),
+    }));
+
+    const remoteResult = await service.createWorker({
+      leadSessionId: 'lead-hidden',
+      role: 'developer',
+      label: 'eval-remote-1',
+      agent: 'codex',
+      executionDeviceId: 'mac-mini',
+    });
+    expect(remoteResult).toMatchObject({ ok: true, hidden: true });
+    expect(deps.openRemoteWorker).toHaveBeenCalledWith(expect.objectContaining({
+      hidden: true,
+    }));
+    expect(deps.recordRemoteWorker).toHaveBeenCalledWith(expect.objectContaining({
+      proxySession: expect.objectContaining({ hiddenAt: expect.any(Number) }),
+    }));
+  });
+
+  it('normalizes Windows casing, long-path prefixes, UNC paths, and bounded canonicalization during containment checks', async () => {
+    let seq = 0;
+    const resolvedDirs = new Map<string, string>([
+      ['/req/win-case', '\\\\?\\c:\\users\\alice\\lead\\eval-runs\\uuid-1'],
+      ['/req/unc-child', '\\\\?\\UNC\\server\\share\\repo\\packages\\app'],
+      ['/req/posix-same-tail', '/server/share/repo/packages/app'],
+      ['/req/symlink-child', '/private/var/dialogues/lead-symlink/eval-runs/uuid-2'],
+    ]);
+    const canonicalizeDirectory = vi.fn(async (dir: string) => (
+      dir === '/var/dialogues/lead-symlink' ? '/private/var/dialogues/lead-symlink' : dir
+    ));
+    const { service, deps } = createDeps({
+      getActiveTeamByLead: vi.fn(async (leadSessionId) => ({ id: 'team-1', leadSessionId })),
+      createId: vi.fn(() => `worker-${++seq}`),
+      resolveWorkerWorkingDir: vi.fn(async (dir) => resolvedDirs.get(dir) ?? dir),
+      canonicalizeDirectory,
+    });
+
+    vi.mocked(deps.getLeadSessionRow).mockResolvedValue(buildOrcaLeadSessionSnapshot({
+      id: 'lead-win-dialogue',
+      agentKind: 'codex',
+      workspaceKind: 'dialogue',
+      workingDir: 'C:\\Users\\Alice\\Lead',
+      model: 'gpt-5.5',
+      effort: 'high',
+      permissionMode: 'auto',
+    }));
+
+    const winCaseRes = await service.createWorker({
+      leadSessionId: 'lead-win-dialogue',
+      role: 'developer',
+      label: 'win-case',
+      agent: 'codex',
+      workingDir: '/req/win-case',
+    });
+    expect(winCaseRes.ok).toBe(true);
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      workspaceKind: 'dialogue',
+    }));
+
+    vi.mocked(deps.getLeadSessionRow).mockResolvedValue(buildOrcaLeadSessionSnapshot({
+      id: 'lead-unc-project',
+      agentKind: 'codex',
+      workspaceKind: 'project',
+      workingDir: '\\\\Server\\Share\\Repo',
+      projectDir: '\\\\Server\\Share\\Repo',
+      model: 'gpt-5.5',
+      effort: 'high',
+      permissionMode: 'auto',
+    }));
+
+    const uncChildRes = await service.createWorker({
+      leadSessionId: 'lead-unc-project',
+      role: 'developer',
+      label: 'unc-child',
+      agent: 'codex',
+      workingDir: '/req/unc-child',
+    });
+    expect(uncChildRes.ok).toBe(true);
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      workspaceKind: 'project',
+      projectDir: '\\\\Server\\Share\\Repo',
+    }));
+
+    const posixSameTailRes = await service.createWorker({
+      leadSessionId: 'lead-unc-project',
+      role: 'developer',
+      label: 'posix-same-tail',
+      agent: 'codex',
+      workingDir: '/req/posix-same-tail',
+    });
+    expect(posixSameTailRes.ok).toBe(true);
+    expect(vi.mocked(deps.bootstrapSession).mock.lastCall?.[0]).not.toHaveProperty('projectDir');
+
+    vi.mocked(deps.getLeadSessionRow).mockResolvedValue(buildOrcaLeadSessionSnapshot({
+      id: 'lead-symlink',
+      agentKind: 'codex',
+      workspaceKind: 'dialogue',
+      workingDir: '/var/dialogues/lead-symlink',
+      model: 'gpt-5.5',
+      effort: 'high',
+      permissionMode: 'auto',
+    }));
+
+    canonicalizeDirectory.mockClear();
+    const symlinkRes = await service.createWorker({
+      leadSessionId: 'lead-symlink',
+      role: 'developer',
+      label: 'symlink-child',
+      agent: 'codex',
+      workingDir: '/req/symlink-child',
+    });
+    expect(symlinkRes.ok).toBe(true);
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      workspaceKind: 'dialogue',
+    }));
+    expect(canonicalizeDirectory).toHaveBeenCalledTimes(1);
+    expect(canonicalizeDirectory).toHaveBeenCalledWith('/var/dialogues/lead-symlink');
+  });
+
+  it('keeps dialogue kind only for directories inside a dialogue Lead workspace and inherits projectDir inside a project Lead', async () => {
+    let seq = 0;
+    const { service, deps } = createDeps({
+      getActiveTeamByLead: vi.fn(async (leadSessionId) => ({ id: 'team-1', leadSessionId })),
+      createId: vi.fn(() => `worker-${++seq}`),
+      resolveWorkerWorkingDir: vi.fn(async (dir) => dir),
+    });
+
+    vi.mocked(deps.getLeadSessionRow).mockResolvedValue(buildOrcaLeadSessionSnapshot({
+      id: 'lead-dialogue',
+      agentKind: 'codex',
+      workspaceKind: 'dialogue',
+      workingDir: '/dialogues/lead-dialogue',
+      hiddenAt: null,
+      model: 'gpt-5.5',
+      effort: 'high',
+      permissionMode: 'auto',
+    }));
+
+    const nestedRes = await service.createWorker({
+      leadSessionId: 'lead-dialogue',
+      role: 'developer',
+      label: 'nested',
+      agent: 'codex',
+      workingDir: '/dialogues/lead-dialogue/eval-runs/uuid-1',
+    });
+    expect(nestedRes.ok).toBe(true);
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      workspaceKind: 'dialogue',
+      workingDir: '/dialogues/lead-dialogue/eval-runs/uuid-1',
+    }));
+    expect(vi.mocked(deps.bootstrapSession).mock.lastCall?.[0]).not.toHaveProperty('hiddenAt');
+
+    const siblingRes = await service.createWorker({
+      leadSessionId: 'lead-dialogue',
+      role: 'developer',
+      label: 'sibling-prefix',
+      agent: 'codex',
+      workingDir: '/dialogues/lead-dialogue-other/repo',
+    });
+    expect(siblingRes.ok).toBe(true);
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      workspaceKind: 'project',
+      workingDir: '/dialogues/lead-dialogue-other/repo',
+    }));
+
+    const traversalRes = await service.createWorker({
+      leadSessionId: 'lead-dialogue',
+      role: 'developer',
+      label: 'traversal-outside',
+      agent: 'codex',
+      workingDir: '/dialogues/lead-dialogue/../outside-repo',
+    });
+    expect(traversalRes.ok).toBe(true);
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      workspaceKind: 'project',
+      workingDir: '/dialogues/lead-dialogue/../outside-repo',
+    }));
+
+    vi.mocked(deps.getLeadSessionRow).mockResolvedValue(buildOrcaLeadSessionSnapshot({
+      id: 'lead-project',
+      agentKind: 'codex',
+      workspaceKind: 'project',
+      workingDir: '/repos/main/packages/app',
+      projectDir: '/repos/main',
+      model: 'gpt-5.5',
+      effort: 'high',
+      permissionMode: 'auto',
+    }));
+
+    const subpackageRes = await service.createWorker({
+      leadSessionId: 'lead-project',
+      role: 'developer',
+      label: 'subpackage',
+      agent: 'codex',
+      workingDir: '/repos/main/packages/shared',
+    });
+    expect(subpackageRes.ok).toBe(true);
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      workspaceKind: 'project',
+      workingDir: '/repos/main/packages/shared',
+      projectDir: '/repos/main',
+    }));
+
+    const otherRepoRes = await service.createWorker({
+      leadSessionId: 'lead-project',
+      role: 'developer',
+      label: 'other-repo',
+      agent: 'codex',
+      workingDir: '/repos/other',
+    });
+    expect(otherRepoRes.ok).toBe(true);
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      workspaceKind: 'project',
+      workingDir: '/repos/other',
+    }));
+    expect(vi.mocked(deps.bootstrapSession).mock.lastCall?.[0]).not.toHaveProperty('projectDir');
   });
 });

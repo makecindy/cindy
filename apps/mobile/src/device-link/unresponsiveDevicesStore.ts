@@ -1,11 +1,13 @@
 import { useSyncExternalStore } from 'react';
 import { DeviceLinkError, type DeviceLinkErrorCode } from '@cindy/device-link';
+import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import {
   createDeviceResponsivenessBreaker,
   type BreakerSendSlot,
   type BreakerSettleOutcome,
+  type ExpediteProbeOptions,
 } from '@cindy/maker-shared/device-responsiveness';
 
 const unresponsive = new Set<string>();
@@ -77,6 +79,13 @@ export function isDeviceProbeDue(deviceId: string): boolean {
   return breaker.probeDue(deviceId);
 }
 
+export function expediteDeviceResponsivenessProbe(
+  deviceId: string,
+  options?: ExpediteProbeOptions,
+): boolean {
+  return breaker.expediteProbe(deviceId, options);
+}
+
 export const DEVICE_RESPONSIVENESS_PROBE_CHANNEL = 'local-db:sessions:list';
 
 export function buildDeviceResponsivenessProbeArgs(): unknown[] {
@@ -90,7 +99,7 @@ export function createDeviceSendCohort(deviceId: string): number {
 let appActive = true;
 let appLifecycleEpoch = 0;
 const slotLifecycle = new WeakMap<BreakerSendSlot, {
-  epoch: number; active: boolean; network: ReturnType<typeof localNetworkStore.getSnapshot>;
+  startedAt: number; epoch: number; active: boolean; network: ReturnType<typeof localNetworkStore.getSnapshot>;
 }>();
 
 export function noteAppLifecycleState(state: string): void {
@@ -113,7 +122,7 @@ export function acquireDeviceSendSlot(
 ): BreakerSendSlot {
   const slot = breaker.acquire(deviceId, cohort, options);
   if (slot.decision === 'reject') throw createDeviceUnresponsiveError(deviceId);
-  slotLifecycle.set(slot, { epoch: appLifecycleEpoch, active: appActive, network: localNetworkStore.getSnapshot() });
+  slotLifecycle.set(slot, { startedAt: Date.now(), epoch: appLifecycleEpoch, active: appActive, network: localNetworkStore.getSnapshot() });
   return slot;
 }
 
@@ -127,6 +136,15 @@ export function settleDeviceSend(
     ? 'inconclusive'
     : outcome;
   breaker.settle(deviceId, slot, effective);
+  if (effective === 'timeout') {
+    const issued = slotLifecycle.get(slot);
+    if (issued) {
+      const durationMs = Math.max(0, Date.now() - issued.startedAt);
+      if (durationMs >= 10_000 || unresponsiveDevicesStore.has(deviceId)) {
+        recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs });
+      }
+    }
+  }
 }
 
 export function clearDeviceResponsivenessTrackingFor(deviceId: string): void {

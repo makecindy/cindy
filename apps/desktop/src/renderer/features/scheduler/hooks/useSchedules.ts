@@ -34,10 +34,12 @@ export function useSchedules(): UseSchedulesResult {
   }, []);
 
   useEffect(() => {
+    const scheduleApi = window.electronAPI?.maker?.schedule;
+    if (!scheduleApi) return;
     void schedulesStore.ensure().catch(() => {
     });
     const refreshRuntimeState = (): void => {
-      const getRuntimeState = window.electronAPI.maker.schedule.getRuntimeState;
+      const getRuntimeState = scheduleApi.getRuntimeState;
       if (!getRuntimeState) return;
       const revision = runtimeRevisionRef.current;
       void getRuntimeState()
@@ -49,7 +51,7 @@ export function useSchedules(): UseSchedulesResult {
         .catch(() => {
         });
     };
-    const off = window.electronAPI.maker.schedule.onEvent((raw, ownerStamp) => {
+    const off = scheduleApi.onEvent?.((raw, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
       const ev = raw as SchedulerEvent;
       if (ev.type === 'runtime-state') {

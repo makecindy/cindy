@@ -1,3 +1,4 @@
+import { orderEffortsForDisplay } from "@cindy/model-providers/effort-resolution";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { ChevronDown } from 'lucide-react-native';
@@ -164,7 +165,7 @@ export function ComposerModelEffortPill({
                 state: shownEffort === null ? 'on' as const : 'off' as const,
               }]
             : []),
-          ...shortcut.efforts.map((effort) => ({
+          ...orderEffortsForDisplay(shortcut.efforts).map((effort) => ({
             id: `${EFFORT_ACTION}${effort}`,
             title: effort === shortcut.recommended && shortcut.recommendedLabel
               ? `${shortcut.labelOf(effort)} · ${shortcut.recommendedLabel}`

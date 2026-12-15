@@ -1,3 +1,4 @@
+import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
@@ -9,6 +10,7 @@ import {
   readPiSubagentTranscriptPage,
 } from '@cindy/maker-core/pi-subagent-runs';
 import {
+  SUBAGENT_PROVIDERS,
   type SubagentCapabilities,
   type SubagentProvider,
   type SubagentRunDetailResponse,
@@ -263,13 +265,6 @@ export function createSubagentReadService(ports: SubagentReadServicePorts) {
     return newestDiagnosticUpdatedAt;
   }
 
-  const SUBAGENT_PROVIDERS = [
-    'claude-code',
-    'acp',
-    'codex',
-    'pi',
-  ] as const satisfies readonly SubagentProvider[];
-
   const isParentPiSessionLive = ports.isParentPiSessionLive ?? (() => true);
 
   function maskUnavailableResume<
@@ -378,6 +373,7 @@ export function createSubagentReadService(ports: SubagentReadServicePorts) {
         }
         projectedRun = {
           ...run,
+          observedThinking: commonObservedThinking(status.tasks),
           children: status.tasks.map((task) => ({
             id: task.childId,
             ...(() => {
@@ -392,6 +388,7 @@ export function createSubagentReadService(ports: SubagentReadServicePorts) {
             status: task.status,
             model: task.model,
             reasoningEffort: task.thinking,
+            observedThinking: task.observedThinking,
             usage: {
               ...(typeof task.toolUses === 'number' ? { toolUses: task.toolUses } : {}),
               ...(task.usage

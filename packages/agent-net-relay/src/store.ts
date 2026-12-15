@@ -33,6 +33,7 @@ export interface RelayStore {
   delegationRequests(): DelegationRequest[];
   primaryNetworkId(): string | undefined;
   tenantRequests(): TenantRequestRecord[];
+  tenantInvites(): Array<{ expiresAt: number }>;
   sharingStorage(): SharingStorage;
   transaction<T>(update: (state: State) => T | Promise<T>): Promise<T>;
   settled(): Promise<void>;
@@ -79,6 +80,7 @@ export class Store implements RelayStore {
   delegationRequests(): DelegationRequest[] { return structuredClone(this.state.delegationRequests ?? []); }
   primaryNetworkId(): string | undefined { return this.state.primaryNetworkId; }
   tenantRequests(): TenantRequestRecord[] { return Object.values(structuredClone(this.state.tenantRequests ?? {})); }
+  tenantInvites(): Array<{ expiresAt: number }> { return Object.values(structuredClone(this.state.tenantInvites ?? {})); }
   sharingStorage(field: 'sharing' | 'privateSharing' = 'sharing'): SharingStorage {
     return { read: () => structuredClone(this.state[field] ?? emptySharingState()), revision: () => this.revision,
       transaction: work => this.transaction(async state => {

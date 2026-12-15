@@ -19,6 +19,7 @@ const workerHeader = (count: number) => `[Auto-bridged batch: ${count} worker re
 export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | null {
   if (item.origin?.kind !== 'orca' && item.origin?.kind !== 'session') return null;
   if (item.sourcePlugin || item.botTaskCoordination || item.sharedTaskAuthor ||
+      item.feishuGuestScope || item.channelGuestInput ||
       (item.origin.kind !== 'session' && (item.taskActionRequiresAuthorization || Object.hasOwn(item, TASK_ACTION_INPUT_GUARD))) ||
       queuedAppMessageGuard(item) || item.directSessionRecovery || item.waitingForRemoteAccount ||
       item.autoResume || item.autoResumeInfo || item.recoveryCheckpoint || item.retrySourceClientId ||
@@ -62,7 +63,8 @@ export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | n
   if (item.origin?.kind === 'session') {
     if (item.origin.pluginReply || item.origin.groupThread || item.origin.groupRequest ||
         !item.origin.senderSessionId) return null;
-    return `session:${JSON.stringify([item.origin.senderSessionId, item.origin.senderBotId ?? ''])}`;
+    const receipt = item.origin.dispatchReceipt ? [`receipt:${item.origin.dispatchReceipt.status ?? ''}`] : [];
+    return `session:${JSON.stringify([item.origin.senderSessionId, item.origin.senderBotId ?? '', ...receipt])}`;
   }
   return null;
 }

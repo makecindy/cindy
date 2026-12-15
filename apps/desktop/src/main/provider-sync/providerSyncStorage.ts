@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import type { ProviderSyncStorage } from './providerSyncCore.js';
+import type { ProviderUseRecorderStorage } from './providerUseRecorderCore.js';
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
@@ -31,7 +32,26 @@ export function providerSyncFileName(chatEndpoint: string | null | undefined): s
   return `${createHash('sha256').update(endpoint).digest('hex').slice(0, 16)}.json`;
 }
 
-export function createProviderSyncFileStorage(ports: {
+export function providerUseRecordFileName(chatEndpoint: string | null | undefined): string {
+  return `record-${providerSyncFileName(chatEndpoint)}`;
+}
+
+interface RecordFile {
+  v: number;
+  devices: Record<string, unknown>;
+}
+
+const RECORD_DEFAULTS: RecordFile = { v: 1, devices: {} };
+
+function normalizeRecord(raw: unknown): RecordFile {
+  const source = isRecord(raw) ? raw : {};
+  return {
+    v: typeof source.v === 'number' ? source.v : 1,
+    devices: isRecord(source.devices) ? source.devices : {},
+  };
+}
+
+export interface ProviderSyncFilePorts {
   account(): string | null;
   filePath(): string;
   assertWritable?: () => void;
@@ -39,13 +59,26 @@ export function createProviderSyncFileStorage(ports: {
     info(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
   };
-}): ProviderSyncStorage {
-  const file = createOverrideSettingsFile<StoredFile>({
+}
+
+export function createProviderSyncFileStorage(ports: ProviderSyncFilePorts): ProviderSyncStorage {
+  return createAccountFile(ports, { label: 'provider-sync', defaults: DEFAULTS, normalize });
+}
+
+export function createProviderUseRecordFileStorage(ports: ProviderSyncFilePorts): ProviderUseRecorderStorage {
+  return createAccountFile(ports, { label: 'provider-use-record', defaults: RECORD_DEFAULTS, normalize: normalizeRecord });
+}
+
+function createAccountFile<T extends object>(
+  ports: ProviderSyncFilePorts,
+  shape: { label: string; defaults: T; normalize(raw: unknown): T },
+): ProviderSyncStorage {
+  const file = createOverrideSettingsFile<T>({
     filePath: ports.filePath,
-    defaults: DEFAULTS,
-    normalize,
+    defaults: shape.defaults,
+    normalize: shape.normalize,
     log: ports.log,
-    label: 'provider-sync',
+    label: shape.label,
     scopeKey: () => ports.account() ?? '',
     maxBytes: MAX_FILE_BYTES,
     preserveUnreadableFile: true,
@@ -67,7 +100,7 @@ export function createProviderSyncFileStorage(ports: {
       assertAccount(account);
       await file.updateAtomic((current) => {
         assertAccount(account);
-        return normalize(change(current.value));
+        return shape.normalize(change(current.value));
       });
     },
   };

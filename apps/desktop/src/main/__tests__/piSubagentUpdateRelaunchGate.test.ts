@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 
 import { describe, expect, it } from 'vitest';
 
@@ -81,13 +82,13 @@ describe('PI Subagent reclaim before an update relaunch', () => {
     expect(macScript).toContain('exitKillAfterSeconds');
     const relaunch = source.slice(source.indexOf('async function executeRelaunch('));
     const gate = relaunch.indexOf('const subagentGate = await reclaimSubagentRunnersForRelaunch(');
-    const attempts = relaunch.indexOf('incrementApplyAttempts();');
+    const attempts = relaunch.indexOf('const applyAttempts = incrementApplyAttempts();');
     const windows = relaunch.indexOf('executeUpdateWindows(readyFilePath, theme);');
-    const mac = relaunch.indexOf('executeUpdateMacOS(readyFilePath);');
+    const mac = relaunch.indexOf('executeUpdateMacOS(readyFilePath, applyAttempts);');
     expect(gate).toBeGreaterThan(-1);
     expect(attempts).toBeGreaterThan(gate);
     expect(windows).toBeGreaterThan(gate);
-    expect(mac).toBeGreaterThan(gate);
+    expect(mac).toBeGreaterThan(attempts);
   });
 
   it('cancels the relaunch instead of exiting when the reclaim is unconfirmed', () => {
@@ -113,8 +114,25 @@ describe('PI Subagent reclaim before an update relaunch', () => {
   });
 
   it('keeps every relaunch entry point on the awaited path', () => {
-    expect([...source.matchAll(/(?<!void )executeRelaunch\((?:resolved|theme)(?:,[^)]*)?\)/g)]).toHaveLength(0);
-    expect(source).toContain('void executeRelaunch(resolved);');
-    expect(source).toContain('void executeRelaunch(theme);');
+    const tree = ts.createSourceFile('updateService.ts', source, ts.ScriptTarget.Latest, true);
+    const entries: Array<{ theme: string; dispatch: ts.SyntaxKind; options: string | undefined }> = [];
+    const unguardedCalls: ts.CallExpression[] = [];
+    function visit(node: ts.Node): void {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        if (node.expression.text === 'executeRelaunch') {
+          entries.push({ theme: node.arguments[0].getText(tree), dispatch: node.parent.kind, options: node.arguments[1]?.getText(tree) });
+        }
+        if (node.expression.text === 'executeRelaunchUnguarded') unguardedCalls.push(node);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(tree);
+    expect(entries).toEqual([
+      { theme: 'theme', dispatch: ts.SyntaxKind.VoidExpression, options: '{ autoPolicy: policy }' },
+      { theme: 'resolvedRelaunchTheme', dispatch: ts.SyntaxKind.AwaitExpression, options: expect.stringContaining('shouldProceed') },
+      { theme: 'resolved', dispatch: ts.SyntaxKind.VoidExpression, options: undefined },
+    ]);
+    expect(unguardedCalls).toHaveLength(1);
+    expect(unguardedCalls[0].parent.kind).toBe(ts.SyntaxKind.AwaitExpression);
   });
 });

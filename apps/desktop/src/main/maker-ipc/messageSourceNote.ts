@@ -6,6 +6,7 @@ import {
   readMessageSourcePlugin,
   type MessageSourceDevice,
   type MessageSourcePlugin,
+  type MessageSourceSendToSessionHint,
 } from '@cindy/maker-shared/message-source';
 import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { readForwardedRequestSource } from '../../shared/forwardedRequest.js';
@@ -36,10 +37,7 @@ function forwardedRequestClause(receipt: unknown): { text: string; speaksForUser
 
 export function buildWireMessageSourceNote(
   fields: WireMessageSourceFields | undefined,
-  opts: { visibleText?: string; autoResume?: boolean; silentTurn?: boolean; sendToSession?: {
-    agentKind: 'claude-code' | 'codex' | 'pi';
-    supportsRemote: boolean;
-  } } = {},
+  opts: { visibleText?: string; autoResume?: boolean; silentTurn?: boolean; sendToSession?: MessageSourceSendToSessionHint } = {},
 ): string | null {
   if (opts.autoResume) return null;
   const silentNote = opts.silentTurn === true ? buildSilentTurnWireNote(opts.sendToSession) : null;

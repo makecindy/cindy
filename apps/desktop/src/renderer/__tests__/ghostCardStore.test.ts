@@ -7,13 +7,17 @@ import {
   ensureCard,
   ensureSessionCards,
   getGhostCardEntry,
+  getGhostCardPending,
   getGhostCardSnapshot,
   ingestCardPush,
+  refreshGhostCardPending,
   retainLocalCardSession,
   subscribeGhostCards,
 } from '@/cindy-brain/ghostCardStore';
 
 import { markGhostCardSuperseded } from '@cindy/maker-shared/ghost-card-form';
+import type { GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
+import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { findSessionPrCard, projectPrCard } from '@/cindy-brain/useSessionPrCard';
 
 type GetCardResult = { card: { ghostId: string; html: string; height: number } | null };
@@ -34,6 +38,7 @@ function mockApi(
 
 afterEach(() => {
   __resetGhostCardStoreForTest();
+  ownerTesting.reset();
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
 
@@ -47,6 +52,76 @@ const push = (callId: string, over: Partial<Parameters<typeof ingestCardPush>[0]
 });
 
 describe('ghostCardStore', () => {
+  it.each(['done', 'rejected', 'account-change'] as const)('does not restore a late lock after %s', async outcome => {
+    const read = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+    const view = { actionId: 'save', clickId: 'saveclick1', label: 'Saving', phase: 'slow' } as const;
+    let publish!: (payload: { callId: string; pending: GhostCardPendingView | null }) => void;
+    (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
+      onCardPending: (listener: typeof publish) => { publish = listener; },
+      getCardPendingSnapshot: vi.fn().mockResolvedValue({}).mockReturnValueOnce(Promise.resolve({})).mockReturnValueOnce(read.promise),
+    } };
+    subscribeGhostCards(vi.fn());
+    const refresh = refreshGhostCardPending('card');
+    const newer = outcome === 'rejected' ? { ...view, phase: 'rejected' as const, note: 'Declined' } : null;
+    if (outcome === 'account-change') setDataOwnerGeneration('next', 1);
+    else publish({ callId: 'card', pending: newer });
+    read.resolve({ card: view, unrelated: view });
+    expect(await refresh).toBe(outcome !== 'account-change');
+    expect(getGhostCardPending('card')).toEqual(newer);
+    expect(getGhostCardPending('unrelated')).toBeNull();
+  });
+
+  it.each(['rejected', 'unconfirmed'] as const)('ignores legacy locks and old %s records on a failed retry', async phase => {
+    const view = { actionId: 'save', clickId: 'previous1', label: 'Saving', phase };
+    (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
+      onCardPending: vi.fn(),
+      getCardPendingSnapshot: async () => ({ card: view, legacy: { actionId: 'save', clickId: 'legacy123', phase: 'pending' } }),
+    } };
+    expect(await refreshGhostCardPending('card')).toBe(false);
+    expect(await refreshGhostCardPending('legacy')).toBe(false);
+    expect(getGhostCardPending('card')).toBeNull();
+    expect(getGhostCardPending('legacy')).toBeNull();
+  });
+
+  it.each(['slow', null] as const)('merges unaffected snapshot cards after a %s push', async (phase) => {
+    const snapshot = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+    const view = { actionId: 'pr:publish', clickId: 'initial', phase: 'pending' } as const;
+    const newer = phase ? { ...view, phase } : null;
+    let pushPending!: (payload: { callId: string; pending: GhostCardPendingView | null }) => void;
+    (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
+      onCardPending: (listener: typeof pushPending) => { pushPending = listener; },
+      getCardPendingSnapshot: () => snapshot.promise,
+    } };
+    subscribeGhostCards(vi.fn());
+    pushPending({ callId: 'second', pending: newer });
+    snapshot.resolve({ first: view, second: view });
+    await snapshot.promise;
+    expect(getGhostCardPending('first')).toEqual(view);
+    expect(getGhostCardPending('second')).toEqual(newer);
+  });
+
+  it('clears pending views and reloads the snapshot when the renderer changes accounts', async () => {
+    const oldSnapshot = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+    const nextSnapshot = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+    const view = { actionId: 'pr:publish', clickId: 'initial', phase: 'slow' } as const;
+    let pushPending!: (payload: { callId: string; pending: GhostCardPendingView | null }) => void;
+    (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
+      onCardPending: (listener: typeof pushPending) => { pushPending = listener; },
+      getCardPendingSnapshot: vi.fn().mockReturnValueOnce(oldSnapshot.promise).mockReturnValueOnce(nextSnapshot.promise),
+    } };
+    setDataOwnerGeneration('first', 1);
+    subscribeGhostCards(vi.fn());
+    pushPending({ callId: 'old-pushed', pending: view });
+    expect(getGhostCardPending('old-pushed')).toEqual(view);
+    setDataOwnerGeneration('second', 2);
+    oldSnapshot.resolve({ 'old-snapshot': view });
+    nextSnapshot.resolve({ 'new-snapshot': view });
+    await nextSnapshot.promise;
+    expect(getGhostCardPending('old-pushed')).toBeNull();
+    expect(getGhostCardPending('old-snapshot')).toBeNull();
+    expect(getGhostCardPending('new-snapshot')).toEqual(view);
+  });
+
   it.each([
     { sessionId: 'old', animatedHtml: '<b>live</b>', state: 'done' as const },
     { sessionId: 'old', animatedHtml: '<b>live</b>', state: null },

@@ -97,6 +97,19 @@ describe('mergeCooling', () => {
 describe('writeProviderGroupCooling (real file)', () => {
   beforeEach(() => { caseDir = fs.mkdtempSync(path.join(tmpDir, 'case-')); });
 
+  it('persists plugin-group device keys without widening ordinary or remote group validation', async () => {
+    const providerId = 'acp-plugin:_ns__org__example:engine';
+    const member = 'device:' + 'd'.repeat(128) + ':' + providerId;
+    const until = Date.now() + 60_000;
+    const expected = { [providerId]: { [member]: { 'model:example-model': until } } };
+    await coolingStore.writeProviderGroupCooling({
+      [providerId]: { ...expected[providerId], ['share:peer:' + providerId]: { '': until },
+        ['device:peer:acp-plugin:example:engine']: { '': until } },
+    });
+    expect(coolingStore.readProviderGroupCooling()).toEqual(expected);
+    expect(JSON.parse(fs.readFileSync(path.join(caseDir, 'provider-group-cooling.json'), 'utf8')).cooling).toEqual(expected);
+  });
+
   it('clears an account after pending writes without reviving its cooldown on restart', async () => {
     const until = Date.now() + 3_600_000;
     const oldWrite = coolingStore.writeSubscriptionAccountCooling({ anthropic: {
@@ -181,6 +194,35 @@ describe('writeProviderGroupCooling (real file)', () => {
     const restarted = await import('../coolingStore.js');
     expect(restarted.readProviderGroupCooling().openai).toEqual(next);
     expect(restarted.readProviderGroupCooling().anthropic).toEqual(current.anthropic);
+  });
+
+  it('clears specific subscription account cooling scopes on disk without dropping sibling scopes or accounts', async () => {
+    const until = Date.now() + 3_600_000;
+    const write = coolingStore.writeSubscriptionAccountCooling({
+      anthropic: {
+        default: { 'claude:fable': until, 'claude:opus': until, '': until },
+        second: { 'claude:fable': until },
+      },
+      openai: { default: { 'model:gpt-6-astra': until } },
+    });
+    const clearSome = coolingStore.clearSubscriptionAccountCooling('anthropic', 'default', ['claude:fable', 'claude:opus']);
+    await Promise.all([write, clearSome]);
+    const expected = {
+      anthropic: {
+        default: { '': until },
+        second: { 'claude:fable': until },
+      },
+      openai: { default: { 'model:gpt-6-astra': until } },
+    };
+    expect(JSON.parse(fs.readFileSync(path.join(caseDir, 'subscription-account-cooling.json'), 'utf8')).cooling).toEqual(expected);
+    await coolingStore.clearSubscriptionAccountCooling('anthropic', 'default', ['']);
+    // reset-modules: verify partial subscription cooling deletion survives a fresh store instance.
+    vi.resetModules();
+    const restarted = await import('../coolingStore.js');
+    expect(restarted.readSubscriptionAccountCooling()).toEqual({
+      anthropic: { second: { 'claude:fable': until } },
+      openai: { default: { 'model:gpt-6-astra': until } },
+    });
   });
 
   it('clears specific plugin engine cooling scopes on disk without dropping sibling scopes or accounts', async () => {

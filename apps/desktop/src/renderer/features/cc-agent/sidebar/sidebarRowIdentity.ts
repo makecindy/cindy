@@ -19,6 +19,7 @@ export interface SidebarRowIdentity {
 export function resolveSidebarRowIdentity(input: {
   session: Session;
   taskInfoFields: readonly TaskInfoField[];
+  pinnedRow?: boolean;
   inboxMode: boolean;
   sourceLabel?: string;
   hideRemoteIcon?: boolean;
@@ -29,6 +30,7 @@ export function resolveSidebarRowIdentity(input: {
   const {
     session,
     taskInfoFields,
+    pinnedRow = false,
     inboxMode,
     sourceLabel,
     hideRemoteIcon = false,
@@ -37,7 +39,7 @@ export function resolveSidebarRowIdentity(input: {
     remoteIconConnectionStatus,
   } = input;
 
-  const showProject = taskInfoFields.includes('project');
+  const showProject = taskInfoFields.includes('project') || pinnedRow;
   const showProjectName = taskInfoFields.includes('projectName');
   const showHarness = taskInfoFields.includes('harness');
   const showAutomation = taskInfoFields.includes('automation');
@@ -45,7 +47,7 @@ export function resolveSidebarRowIdentity(input: {
   const showRemote = taskInfoFields.includes('remote');
 
   const projectDir = sessionTaskProjectIconDirectory(session);
-  const isUngroupedProjectContext = inboxMode || sourceLabel !== undefined;
+  const isUngroupedProjectContext = inboxMode || sourceLabel !== undefined || pinnedRow;
   const isArchived = session.status === 'archived';
   const leftSlotTakenBySpecial =
     session.source === 'plugin-page' ||

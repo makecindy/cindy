@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement, type ReactElement } from 'react';
+import userEvent from '@testing-library/user-event';
 import type { WebviewTag } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,9 +12,16 @@ import {
   _resetNativePopupTabsForTests,
   registerNativePopupTab,
 } from '../../../lib/nativePopupTabs';
+import {
+  clearAllBrowserTabNavigations,
+  queueBrowserTabNavigation,
+  settleBrowserTabNavigation,
+} from '../../../lib/browserTabNavigation';
 import { browserWebviewPool } from '../../../lib/browserWebviewPool';
 import * as sidebarTabs from '../../../store';
 import { BrowserTabBody } from '../BrowserTabBody';
+import { getTabKind, hydrateTabState } from '../../../registry';
+import '../index';
 import { useLocalHtmlAutoReload } from '../useLocalHtmlAutoReload';
 
 const toastMocks = vi.hoisted(() => ({
@@ -62,6 +70,9 @@ vi.mock('@/components/ui/dropdown-menu', () => {
         }),
         children,
       ),
+    DropdownMenuSub: () => null,
+    DropdownMenuSubTrigger: () => null,
+    DropdownMenuSubContent: () => null,
     DropdownMenuTrigger: ({ children }: { children: React.ReactNode }) =>
       react.createElement(react.Fragment, null, children),
     DropdownMenuContent: ({ children }: { children: React.ReactNode }) =>
@@ -98,6 +109,8 @@ vi.mock('../useLocalHtmlAutoReload', () => ({
 vi.mock('../../../lib/browserWebviewPool', () => ({
   browserWebviewPool: {
     release: vi.fn(),
+    park: vi.fn(),
+    projectToSlot: vi.fn(),
     peek: vi.fn(() => poolMocks.currentWrapper
       ? { wrapper: poolMocks.currentWrapper, webview: null }
       : null),
@@ -123,6 +136,11 @@ function makeBrowserState(
     resourceAlert: null,
     navigate: browserNavigate,
     reload: vi.fn(),
+    reuseNavigation: (url, reloadIfSame) => {
+      if (url !== browserState.url) return false;
+      if (reloadIfSame) browserState.reload();
+      return true;
+    },
     goBack: vi.fn(),
     goForward: vi.fn(),
     stop: vi.fn(),
@@ -166,6 +184,14 @@ function renderBrowserTab(
   });
 }
 
+const bookmarkStorageKey = 'xdt:browserBookmarks:v1:none';
+
+function seedStartPageBookmark() {
+  const url = 'https://example.com/';
+  localStorage.setItem(bookmarkStorageKey, JSON.stringify([{ url, title: 'Example', favicon: null }]));
+  return url;
+}
+
 describe('BrowserTabBody navigation', () => {
   beforeEach(() => {
     _resetNativePopupTabsForTests();
@@ -187,6 +213,7 @@ describe('BrowserTabBody navigation', () => {
 
   afterEach(() => {
     cleanup();
+    localStorage.removeItem(bookmarkStorageKey);
     _resetNativePopupTabsForTests();
     poolMocks.currentWrapper = null;
     document.getElementById('browser-webview-pool')?.remove();
@@ -202,6 +229,7 @@ describe('BrowserTabBody navigation', () => {
 
     render(renderBrowserTab('about:blank'));
 
+    expect(screen.queryByText('rightSidebar.browser.bookmarks.empty')).toBeNull();
     expect(nativePopupHook).toHaveBeenLastCalledWith(
       'surface-oauth',
       'session-a',
@@ -269,7 +297,7 @@ describe('BrowserTabBody navigation', () => {
     );
   });
 
-  it('keeps a hidden wrapper in its tab slot without navigating or reparenting on activation', () => {
+  it('keeps a hidden wrapper parked in the pool without navigating or reparenting on activation', () => {
     const parking = document.createElement('div');
     parking.id = 'browser-webview-pool';
     document.body.appendChild(parking);
@@ -279,18 +307,29 @@ describe('BrowserTabBody navigation', () => {
 
     const view = render(renderBrowserTab('https://example.com/persisted', vi.fn(), false));
 
-    const hiddenSlot = sharedWrapper.parentElement;
-    expect(hiddenSlot).not.toBe(parking);
+    expect(sharedWrapper.parentElement).toBe(parking);
+    expect(browserWebviewPool.park).toHaveBeenCalledWith('tab-browser', expect.any(HTMLElement));
     expect(browserNavigate).not.toHaveBeenCalled();
+
+    const slot = view.container.querySelector<HTMLElement>('[data-browser-tab-slot="tab-browser"]')!;
+    vi.spyOn(slot, 'getBoundingClientRect').mockReturnValue({
+      x: 400, y: 80, left: 400, top: 80, right: 1000, bottom: 720, width: 600, height: 640,
+      toJSON: () => ({}),
+    } as DOMRect);
 
     view.rerender(renderBrowserTab('https://example.com/persisted', vi.fn(), true));
 
-    expect(sharedWrapper.parentElement).toBe(hiddenSlot);
+    expect(sharedWrapper.parentElement).toBe(parking);
+    expect(browserWebviewPool.projectToSlot).toHaveBeenCalledWith(
+      'tab-browser',
+      slot,
+      expect.objectContaining({ left: 400, top: 80, width: 600, height: 640 }),
+    );
     expect(browserNavigate).toHaveBeenCalledOnce();
     expect(browserNavigate).toHaveBeenCalledWith('https://example.com/persisted');
   });
 
-  it('parks an opener webview without releasing it when the shell unmounts', () => {
+  it('parks an opener webview in place without releasing or reparenting when the shell unmounts', () => {
     const parking = document.createElement('div');
     parking.id = 'browser-webview-pool';
     document.body.appendChild(parking);
@@ -299,9 +338,11 @@ describe('BrowserTabBody navigation', () => {
     browserState = makeBrowserState({ wrapper: sharedWrapper });
     const view = render(renderBrowserTab('https://www.taptap.cn/'));
 
+    vi.mocked(browserWebviewPool.park).mockClear();
     view.unmount();
 
     expect(sharedWrapper.parentElement).toBe(parking);
+    expect(browserWebviewPool.park).toHaveBeenCalledWith('tab-browser', expect.any(HTMLElement));
     expect(browserWebviewPool.release).not.toHaveBeenCalled();
   });
 
@@ -329,7 +370,49 @@ describe('BrowserTabBody navigation', () => {
 
     expect(sharedWrapper.isConnected).toBe(false);
     expect(replacement.isConnected).toBe(true);
-    expect(replacement.parentElement).not.toBe(parking);
+    expect(replacement.parentElement).toBe(parking);
+  });
+
+  it('preserves a live background guest URL instead of overwriting it with stale tab state', () => {
+    const parking = document.createElement('div');
+    parking.id = 'browser-webview-pool';
+    document.body.appendChild(parking);
+    parking.appendChild(sharedWrapper);
+    poolMocks.currentWrapper = sharedWrapper;
+    browserState = makeBrowserState({
+      wrapper: sharedWrapper,
+      url: 'http://127.0.0.1:8721/level-2',
+    });
+
+    render(renderBrowserTab('http://127.0.0.1:8721/start', vi.fn(), true));
+
+    expect(browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it('handles guest shortcuts when the tab webview inside the pool wrapper has focus', () => {
+    const parking = document.createElement('div');
+    parking.id = 'browser-webview-pool';
+    document.body.appendChild(parking);
+    const ownWebview = document.createElement('webview') as HTMLElement;
+    ownWebview.tabIndex = 0;
+    sharedWrapper.appendChild(ownWebview);
+    parking.appendChild(sharedWrapper);
+    poolMocks.currentWrapper = sharedWrapper;
+    browserState = makeBrowserState({ wrapper: sharedWrapper, canGoBack: true });
+    const close = vi.spyOn(sidebarTabs, 'closeTab').mockResolvedValue(undefined);
+    try {
+      render(renderBrowserTab('https://example.com/'));
+      const command = vi.mocked(window.electronAPI.onRsbBrowserCommand).mock.lastCall![0];
+      ownWebview.focus();
+      expect(document.activeElement).toBe(ownWebview);
+      act(() => command({ command: 'go-back' }));
+      act(() => command({ command: 'close-tab' }));
+      expect(browserState.goBack).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledWith('session-a', 'tab-browser');
+    } finally {
+      ownWebview.remove();
+      close.mockRestore();
+    }
   });
 
   it('only exposes page comments while a WebView generation exists', () => {
@@ -617,6 +700,96 @@ describe('BrowserTabBody navigation', () => {
     expect(patchState).toHaveBeenCalledWith({ url: 'https://www.google.com/' });
   });
 
+  it.each(['{Enter}', ' ', 'outside focus'])(
+    'keeps focus usable when opening a start-page bookmark with %s',
+    async (activation) => {
+      const user = userEvent.setup();
+      const url = seedStartPageBookmark();
+      const patchState = vi.fn();
+      browserState = makeBrowserState({ url: 'about:blank' });
+      const outside = document.createElement('button');
+      document.body.append(outside);
+      try {
+        const view = render(renderBrowserTab('about:blank', patchState));
+        const tile = screen.getByRole('button', { name: 'Example' });
+        if (activation === 'outside focus') {
+          act(() => outside.focus());
+          fireEvent.click(tile);
+        } else {
+          act(() => tile.focus());
+          await user.keyboard(activation);
+        }
+        expect(browserNavigate).toHaveBeenCalledWith(url);
+
+        view.rerender(renderBrowserTab(url, patchState));
+        expect(screen.queryByRole('button', { name: 'Example' })).toBeNull();
+        if (activation === 'outside focus') {
+          expect(document.activeElement).toBe(outside);
+        } else {
+          const address = screen.getByRole('button', { name: url });
+          expect(document.activeElement).toBe(address);
+          fireEvent.keyDown(address, { key: 'F5', code: 'F5' });
+          expect(browserState.reload).toHaveBeenCalledOnce();
+        }
+      } finally {
+        outside.remove();
+      }
+    },
+  );
+
+  it.each(['open', 'edit'] as const)(
+    'does not navigate to an address draft when you %s a start-page bookmark',
+    async (action) => {
+      const user = userEvent.setup();
+      const url = seedStartPageBookmark();
+      browserState = makeBrowserState({ url: 'about:blank' });
+      const patchState = vi.fn(({ url: nextUrl }: { url: string }) => {
+        view.rerender(renderBrowserTab(nextUrl, patchState));
+      });
+      const view = render(renderBrowserTab('about:blank', patchState));
+      await user.click(screen.getByRole('button', { name: 'rightSidebar.browser.newTab' }));
+      const address = screen.getByRole('textbox');
+      await waitFor(() => expect(document.activeElement).toBe(address));
+      await user.clear(address);
+      await user.type(address, 'draft.example');
+      const tile = screen.getByRole('button', { name: 'Example' });
+      if (action === 'open') {
+        await user.click(tile);
+        expect(browserNavigate.mock.calls).toEqual([[url]]);
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: url }));
+      } else {
+        await act(async () => { fireEvent.contextMenu(tile); });
+        const editor = await screen.findByRole('dialog');
+        await waitFor(() => expect(editor.contains(document.activeElement)).toBe(true));
+        expect(browserNavigate).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('keeps the focused bookmark mounted while reloading a blank tab', () => {
+    seedStartPageBookmark();
+    const reload = vi.fn();
+    browserState = makeBrowserState({ url: 'about:blank', reload });
+    const view = render(renderBrowserTab('about:blank'));
+    const tile = screen.getByRole('button', { name: 'Example' });
+    act(() => tile.focus());
+
+    fireEvent.keyDown(tile, { key: 'F5', code: 'F5' });
+    expect(reload).toHaveBeenCalledOnce();
+    browserState = { ...browserState, isLoading: true };
+    view.rerender(renderBrowserTab('about:blank'));
+
+    expect(screen.getByRole('button', { name: 'Example' })).toBe(tile);
+    expect(document.activeElement).toBe(tile);
+    expect(screen.getByRole('button', { name: 'rightSidebar.browser.stop' })).toBeTruthy();
+
+    browserState = { ...browserState, isLoading: false };
+    view.rerender(renderBrowserTab('about:blank'));
+    expect(document.activeElement).toBe(tile);
+    fireEvent.keyDown(tile, { key: 'F5', code: 'F5' });
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
   it('does not patch about:blank back over a user-entered navigation before loading flips true', () => {
     browserState = makeBrowserState({
       url: 'about:blank',
@@ -625,6 +798,7 @@ describe('BrowserTabBody navigation', () => {
     const patchState = vi.fn();
     const view = render(renderBrowserTab('about:blank', patchState));
 
+    expect(screen.getByText('rightSidebar.browser.bookmarks.empty')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.browser.newTab' }));
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: 'baidu.com' } });
@@ -920,6 +1094,56 @@ describe('BrowserTabBody hidden audio', () => {
     expect(browserNavigate).not.toHaveBeenCalled();
   });
 
+  it('keeps a parked page muted across a settings round trip until it is visible again', () => {
+    const webview = makeFakeWebview();
+    browserState = makeBrowserState({ webview });
+    const visible = () => renderBrowserTab(browserState.url);
+    const hidden = () => renderBrowserTab(browserState.url, vi.fn(), false);
+    const view = render(visible());
+    view.rerender(hidden());
+    expect(webview.muted).toBe(true);
+    view.unmount();
+    expect(webview.muted).toBe(true);
+
+    const restored = render(hidden());
+    expect(webview.muted).toBe(true);
+    restored.rerender(visible());
+    expect(webview.muted).toBe(false);
+    expect(browserState.reload).not.toHaveBeenCalled();
+    expect(browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('restores the original mute state (%s) after the visible host unmounts', (muted) => {
+    const webview = makeFakeWebview({ muted });
+    browserState = makeBrowserState({ webview });
+    render(renderBrowserTab(browserState.url)).unmount();
+    expect(webview.muted).toBe(true);
+    render(renderBrowserTab(browserState.url));
+    expect(webview.muted).toBe(muted);
+  });
+
+  it('keeps a late-attaching guest muted after its hidden host unmounts', () => {
+    const webview = makeFakeWebview({ attached: false });
+    browserState = makeBrowserState({ webview });
+    render(renderBrowserTab(browserState.url, vi.fn(), false)).unmount();
+    webview.attached = true;
+    webview.dispatchEvent(new Event('dom-ready'));
+    expect(webview.muted).toBe(true);
+    render(renderBrowserTab(browserState.url));
+    expect(webview.muted).toBe(false);
+  });
+
+  it('leaves the page audible when a replacement host is already visible', () => {
+    const webview = makeFakeWebview();
+    browserState = makeBrowserState({ webview });
+    const first = render(renderBrowserTab(browserState.url));
+    const second = render(renderBrowserTab(browserState.url));
+    first.unmount();
+    expect(webview.muted).toBe(false);
+    second.unmount();
+    expect(webview.muted).toBe(true);
+  });
+
   it('mutes the visible page while the window is minimized', () => {
     const webview = makeFakeWebview();
     browserState = makeBrowserState({ webview });
@@ -953,5 +1177,210 @@ describe('BrowserTabBody hidden audio', () => {
       webview.dispatchEvent(new Event('dom-ready'));
     });
     expect(webview.muted).toBe(true);
+  });
+
+  it('mutes a parked guest that attaches after unmount and retries restoring on readiness', () => {
+    const webview = makeFakeWebview({ attached: false });
+    browserState = makeBrowserState({ webview });
+    render(renderBrowserTab(browserState.url)).unmount();
+
+    webview.attached = true;
+    webview.dispatchEvent(new Event('dom-ready'));
+    expect(webview.muted).toBe(true);
+
+    webview.attached = false;
+    render(renderBrowserTab(browserState.url));
+    expect(webview.muted).toBe(true);
+    webview.attached = true;
+    webview.dispatchEvent(new Event('dom-ready'));
+    expect(webview.muted).toBe(false);
+  });
+
+  it('only mutes when the last visible host leaves and respects a minimized remount', () => {
+    const webview = makeFakeWebview();
+    browserState = makeBrowserState({ webview });
+    const previous = render(renderBrowserTab(browserState.url));
+    const current = render(renderBrowserTab(browserState.url));
+    previous.unmount();
+    expect(webview.muted).toBe(false);
+    current.unmount();
+    expect(webview.muted).toBe(true);
+
+    vi.stubGlobal('__cindyWindowHidden', true);
+    try {
+      render(renderBrowserTab(browserState.url));
+      expect(webview.muted).toBe(true);
+      act(() => emitWindowHidden(false));
+      expect(webview.muted).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('BrowserTabBody queued plugin preview navigation', () => {
+  beforeEach(() => {
+    clearAllBrowserTabNavigations();
+    nativePopupHook.mockReturnValue({
+      ...makeBrowserState({ wrapper: null, webview: null, url: 'about:blank' }),
+      closed: false,
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        platform: 'darwin',
+        onRsbBrowserFocusUrlBar: vi.fn(() => vi.fn()),
+        onRsbBrowserCommand: vi.fn(() => vi.fn()),
+        onWindowHiddenChange: vi.fn(() => vi.fn()),
+      },
+    });
+  });
+
+  afterEach(() => {
+    clearAllBrowserTabNavigations();
+    cleanup();
+    vi.clearAllMocks();
+    browserState = makeBrowserState();
+  });
+
+  it('stabilizes live audio after the tab state is hydrated again', () => {
+    const url = 'https://example.com/audio';
+    const plugin = getTabKind('web-browser');
+    const patchState = vi.fn();
+    const hydrate = (isAudible: boolean) =>
+      hydrateTabState(plugin, { url, title: '', favicon: null, isAudible }) as { isAudible: boolean };
+    browserState = makeBrowserState({ url, isAudible: true });
+    const view = render(renderBrowserTab(url, patchState, true, hydrate(false)));
+    expect(patchState).toHaveBeenCalledExactlyOnceWith({ isAudible: true });
+
+    view.rerender(renderBrowserTab(url, patchState, true, hydrate(true)));
+    view.rerender(renderBrowserTab(url, patchState, true, hydrate(true)));
+    expect(patchState).toHaveBeenCalledTimes(1);
+
+    browserState = makeBrowserState({ url, isAudible: false });
+    view.rerender(renderBrowserTab(url, patchState, true, hydrate(true)));
+    view.rerender(renderBrowserTab(url, patchState, true, hydrate(false)));
+    expect(patchState).toHaveBeenCalledTimes(2);
+    expect(patchState).toHaveBeenLastCalledWith({ isAudible: false });
+  });
+
+  it('navigates an already-mounted visible tab in place and reloads when URL matches', () => {
+    const patchState = vi.fn();
+    browserState = makeBrowserState({ url: 'http://localhost:8792/_studio/?view=single' });
+    render(renderBrowserTab('http://localhost:8792/_studio/?view=single', patchState, true));
+    browserNavigate.mockClear();
+    vi.mocked(browserState.reload).mockClear();
+
+    act(() => {
+      queueBrowserTabNavigation('tab-browser', 'http://localhost:8794/_studio/?view=wall', { reloadIfSame: true });
+    });
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith('http://localhost:8794/_studio/?view=wall');
+
+    browserState.url = 'http://localhost:8794/_studio/?view=wall';
+    act(() => {
+      queueBrowserTabNavigation('tab-browser', 'http://localhost:8794/_studio/?view=wall', { reloadIfSame: true });
+    });
+    expect(browserState.reload).toHaveBeenCalledOnce();
+  });
+
+  it('loads the rolled-back address on first reveal when a deferred preview write fails', () => {
+    const previous = 'http://localhost:8792/single';
+    const next = 'http://localhost:8792/wall';
+    const pending = queueBrowserTabNavigation('tab-browser', next, { deferred: true });
+    browserState = makeBrowserState({ wrapper: null, url: '' });
+    const patchState = vi.fn();
+    const view = render(renderBrowserTab(next, patchState, false));
+    browserState.wrapper = document.createElement('div');
+    view.rerender(renderBrowserTab(next, patchState, true));
+    expect(browserNavigate).not.toHaveBeenCalled();
+
+    view.rerender(renderBrowserTab(previous, patchState, true));
+    act(() => settleBrowserTabNavigation('tab-browser', pending, false));
+
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith(previous);
+  });
+
+  it('loads the restored preview on a mounted tab without saving the stale guest address or metadata', () => {
+    const displayed = 'http://localhost:8792/single';
+    const previous = 'http://localhost:8792/wall';
+    const next = 'http://localhost:8792/failed';
+    browserState = makeBrowserState({ url: displayed, title: 'Old preview', isAudible: true });
+    const patchState = vi.fn();
+    const view = render(renderBrowserTab(displayed, patchState, false));
+    patchState.mockClear();
+
+    queueBrowserTabNavigation('tab-browser', previous);
+    const pending = queueBrowserTabNavigation('tab-browser', next, { deferred: true });
+    view.rerender(renderBrowserTab(next, patchState, false));
+    view.rerender(renderBrowserTab(previous, patchState, false));
+    act(() => settleBrowserTabNavigation('tab-browser', pending, false, previous));
+    expect(patchState).not.toHaveBeenCalled();
+    expect(browserNavigate).not.toHaveBeenCalled();
+
+    view.rerender(renderBrowserTab(previous, patchState, true));
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith(previous);
+    expect(patchState).not.toHaveBeenCalled();
+  });
+
+  it('keeps a manual address navigation when the older preview write finishes', async () => {
+    const previous = 'http://localhost:8792/single';
+    const preview = 'http://localhost:8792/wall';
+    const manual = 'http://localhost:8792/manual';
+    browserState = makeBrowserState({ url: previous });
+    const patchState = vi.fn();
+    const view = render(renderBrowserTab(previous, patchState, true));
+    const pending = queueBrowserTabNavigation('tab-browser', preview, { deferred: true });
+    view.rerender(renderBrowserTab(preview, patchState, true));
+
+    fireEvent.click(screen.getByRole('button', { name: preview }));
+    const address = screen.getByRole('textbox');
+    fireEvent.change(address, { target: { value: manual } });
+    fireEvent.keyDown(address, { key: 'Enter' });
+    act(() => settleBrowserTabNavigation('tab-browser', pending, true));
+
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith(manual);
+    expect(patchState).toHaveBeenLastCalledWith(expect.objectContaining({ url: manual }));
+  });
+
+  it.each(['stop', 'goBack', 'goForward'] as const)(
+    'restores the committed address when %s cancels a deferred preview',
+    (command) => {
+      const committed = 'http://localhost:8792/single';
+      const deferred = 'http://localhost:8792/wall';
+      browserState = makeBrowserState({
+        url: committed, isLoading: true, canGoBack: true, canGoForward: true,
+      });
+      const patchState = vi.fn();
+      const view = render(renderBrowserTab(committed, patchState));
+      const pending = queueBrowserTabNavigation('tab-browser', deferred, { deferred: true });
+      view.rerender(renderBrowserTab(deferred, patchState));
+      expect(patchState).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: `rightSidebar.browser.${command}` }));
+      expect(browserState[command]).toHaveBeenCalledOnce();
+      expect(patchState).toHaveBeenCalledExactlyOnceWith({ url: committed });
+
+      view.rerender(renderBrowserTab(committed, patchState));
+      act(() => settleBrowserTabNavigation('tab-browser', pending, true));
+      expect(browserNavigate).not.toHaveBeenCalled();
+    },
+  );
+
+  it('defers queued navigation while hidden without letting stale browser.url clobber state.url', () => {
+    const patchState = vi.fn();
+    browserState = makeBrowserState({ url: 'http://localhost:8792/_studio/?view=single' });
+    const view = render(renderBrowserTab('http://localhost:8792/_studio/?view=single', patchState, false));
+    browserNavigate.mockClear();
+    patchState.mockClear();
+
+    act(() => {
+      queueBrowserTabNavigation('tab-browser', 'http://localhost:8794/_studio/?view=wall', { reloadIfSame: true });
+    });
+    view.rerender(renderBrowserTab('http://localhost:8794/_studio/?view=wall', patchState, false));
+    expect(browserNavigate).not.toHaveBeenCalled();
+    expect(patchState).not.toHaveBeenCalledWith({ url: 'http://localhost:8792/_studio/?view=single' });
+
+    view.rerender(renderBrowserTab('http://localhost:8794/_studio/?view=wall', patchState, true));
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith('http://localhost:8794/_studio/?view=wall');
   });
 });

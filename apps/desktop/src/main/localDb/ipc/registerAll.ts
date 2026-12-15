@@ -1,6 +1,7 @@
 import { refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
 import { listPluginSessionStatuses } from '../../maker-ipc/pluginObserveTasks.js';
+import { completeSessionsOnDesktop } from '../completeSessions.desktop.js';
 import { isTaskBusyForArchive } from '../../task-management/service.js';
 import { reconcileDeletedTaskViewState } from '../../mcp-apps/viewStateStore.js';
 import { registerCompanionImport } from '../../bot-import/registration.js';
@@ -85,6 +86,7 @@ function startMediaRefCompensationReconcile(
 }
 
 export interface RegisterLocalDbIpcOpts {
+  reopenVideoSettlementForSession?: (sessionId: string) => Promise<void>;
   isSessionTurnPendingCompletion?: (sessionId: string) => boolean;
   readHistoryLiveMessages?: (sessionId: string) => import('../../../renderer/lib/ccAgent.types').Message[];
   resolveContextWindow?: RegisterSessionIpcOpts['resolveContextWindow'];
@@ -193,6 +195,7 @@ export function registerLocalDbIpc(opts: RegisterLocalDbIpcOpts = {}): void {
     }));
 
   registerSessionIpc(getCurrentDbClientUserId, {
+    completeInbox: id => completeSessionsOnDesktop([id], isTaskBusyForArchive),
     isBusyForArchive: isTaskBusyForArchive,
     isBusyForProjectArchive: isTaskBusyForArchive,
     readSessionStatuses: ids => listPluginSessionStatuses(ids, isDeviceLinkInvoke() ? 'device-link' : 'local'),
@@ -201,7 +204,7 @@ export function registerLocalDbIpc(opts: RegisterLocalDbIpcOpts = {}): void {
     applyContextWindowBudget: opts.applyContextWindowBudget,
     localPluginWorktrees: opts.localPluginWorktrees,
   });
-  registerMessageIpc(opts.isSessionTurnPendingCompletion, opts.readHistoryLiveMessages);
+  registerMessageIpc(opts.isSessionTurnPendingCompletion, opts.readHistoryLiveMessages, undefined, opts.reopenVideoSettlementForSession);
   registerRemoteHistoryIpc();
   registerHistoryQueryIpc();
   registerBotIpc((id, subject, initialTitle) => { void refineCreatedTaskTitle(id, subject, { initialTitle }); });

@@ -29,11 +29,14 @@ export default {
     'chat-layout': { about: 'Find the chat layout, choose Wide, preview and keep a custom width', data: { tab: 'appearance', chatLayout: true } },
     'chat-layout-narrow': { about: 'Compact chat layout controls stay usable below Wallpaper in a narrow Settings window',
       viewport: { width: 800, height: 820 }, data: { tab: 'appearance', chatLayout: true } },
+    'chat-layout-minimum': { about: 'Saved chat width leaves room for the slider at the minimum window width',
+      viewport: { width: 360, height: 820 }, data: { tab: 'appearance', chatLayout: true } },
     ...Object.fromEntries(['none', 'cindy-window'].flatMap(background => [0.5, 1].map(visibility => [
       `glass-${background}-${visibility * 100}`, { about: 'Background sources share readable translucent cards', data: { tab: 'appearance', glassBackground: background, visibility } },
     ]))),
     'appearance-desktop-hidden': { about: 'Hidden desktop retains blur 12 with a disabled slider', data: { tab: 'appearance', hiddenBackground: 'none' } },
     'appearance-wallpaper-hidden': { about: 'Hidden wallpaper retains blur 12 with a disabled slider', data: { tab: 'appearance', hiddenBackground: 'cindy-window' } },
+    'shortcuts-unsupported-macos': { about: 'macOS 13 neither exposes nor indexes the unsupported away shortcut', data: { tab: 'shortcuts', osRelease: '22.6.0', awayOverride: true } },
     'personalization-custom': { about: 'Custom auxiliary slots forward search IDs to real model selector buttons', data: { tab: 'personalization', customAuxiliary: true } },
     'worktree-model-naming': { about: 'Model naming defaults off, can be found in search, and clears its override on reset', data: { tab: 'personalization', worktreeModelNaming: true } },
     'accessories-escape': { about: 'Escape returns from a device through Accessories to keyboard shortcuts', data: { tab: 'shortcuts' } },
@@ -43,15 +46,87 @@ export default {
     'voice-input-narrow': { about: 'Speech model and refresh controls fit in a narrow settings window', viewport: { width: 800, height: 820 }, data: { tab: 'voice-input' } },
     'voice-realtime-recommended': { about: 'Recommended realtime model and refresh controls fit in settings', data: { tab: 'voice-input', voiceMode: 'recommended' } },
     'voice-realtime-custom': { about: 'Custom realtime model and refresh controls fit in settings', viewport: { width: 800, height: 820 }, data: { tab: 'voice-input', voiceMode: 'custom' } },
+    'sidebar-back-stays-put': {
+      about:
+        'Scrolled to the last settings category in a short window, the back arrow and title stay visible and clickable (#14830)',
+      data: { tab: 'about', sidebarScrolled: true },
+      viewport: { width: 760, height: 400 },
+    },
     ...Object.fromEntries([
     'general', 'appearance', 'personalization', 'voice-input', 'shortcuts',
     'remote-control', 'import', 'builtin-tools', 'storage', 'help', 'about', 'agent-island', 'usage', 'billing', 'shared-tasks', 'ghosts',
   ].map(tab => [tab === 'general' ? 'default' : tab, { about: `Real ${tab} settings and all rendered rows`, data: { tab } }])),
   },
   async check(page, ui) {
+    if (ui.data.sidebarScrolled) {
+      const aside = page.locator('aside[aria-label]').first();
+      const back = aside.getByRole('button', { name: await ui.t('settings.back'), exact: true });
+      const lastTab = aside.locator('[role="tab"]').last();
+      await lastTab.scrollIntoViewIfNeeded();
+      await page.waitForFunction(() => {
+        const el = document.querySelector('aside [role="tablist"]')?.lastElementChild;
+        const scroller = el?.closest('.overflow-y-auto');
+        if (!scroller) return false;
+        return scroller.scrollTop > 0 || scroller.scrollHeight <= scroller.clientHeight;
+      });
+      const box = await back.boundingBox();
+      if (!box) throw Error('back arrow is not rendered');
+      const asideBox = await aside.boundingBox();
+      assert.ok(box.height > 0, 'back arrow has no height');
+      assert.ok(
+        box.y >= asideBox.y - 1 && box.y + box.height <= asideBox.y + asideBox.height + 1,
+        `back arrow is outside the sidebar viewport (arrow ${box.y}..${box.y + box.height}, sidebar ${asideBox.y}..${asideBox.y + asideBox.height})`,
+      );
+      const hitBack = await page.evaluate((label) => {
+        const button = [...document.querySelectorAll('aside button')].find(
+          (el) => el.getAttribute('aria-label') === label,
+        );
+        if (!button) return false;
+        const rect = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return !!hit && (hit === button || button.contains(hit));
+      }, await ui.t('settings.back'));
+      assert.ok(hitBack, 'back arrow is not the hit target at its own centre');
+      await ui.capture('sidebar-scrolled');
+      return;
+    }
     const panel = page.getByRole('tabpanel');
     await panel.waitFor();
+    if (ui.data.osRelease === '22.6.0') {
+      assert.equal(await page.locator('#settings-shortcut-away-guard').count(), 0);
+      assert.equal(await page.getByRole('button', { name: await ui.t('settings.shortcuts.resetAll'), exact: true }).count(), 0);
+    }
     assert.equal(await panel.getAttribute('id'), `settings-panel-${ui.data.tab}`);
+    if (ui.case === 'help') {
+      const community = panel.getByRole('button', { name: await ui.t('settings.help.joinCommunity') });
+      const openAssistant = panel.getByRole('button', { name: await ui.t('settings.help.openAssistant') });
+      const drawer = page.getByRole('complementary', { name: await ui.t('settings.help.panelAriaLabel') });
+      const back = page.getByRole('button', { name: await ui.t('settings.back'), exact: true });
+      const checkClosed = async () => {
+        await drawer.waitFor({ state: 'hidden' });
+        await community.press('Tab');
+        const viewport = await page.locator('#root').evaluate(root => ({
+          scroll: root.scrollLeft,
+          overflow: root.scrollWidth - root.clientWidth,
+          focused: Boolean(root.querySelector('aside[aria-hidden="true"] :focus')),
+        }));
+        assert.deepEqual(viewport, { scroll: 0, overflow: 0, focused: false });
+        assert.ok(await back.evaluate(button => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        }), 'Back must remain reachable after tabbing past the last settings control');
+      };
+      await checkClosed();
+      await openAssistant.click();
+      const handle = drawer.getByRole('separator', { name: await ui.t('diffPanel.shell.resizeHandleAria') });
+      await handle.focus();
+      assert.ok(await handle.evaluate(el => el === document.activeElement));
+      await page.keyboard.press('Escape');
+      await checkClosed();
+      await openAssistant.click();
+      await drawer.getByRole('button', { name: await ui.t('diffPanel.shell.closeAria'), exact: true }).click();
+      await checkClosed();
+    }
     if (ui.data.tab === 'voice-input') {
       const row = panel.locator(ui.data.voiceMode ? '#settings-search-voice-conversation-realtime-model' : '#settings-search-voice-conversation-speech-model');
       const select = row.getByRole('combobox');
@@ -103,7 +178,8 @@ export default {
       const defaultPreviewWidth = (await previewColumn.boundingBox()).width;
       await ui.capture('wide-default');
 
-      const track = await slider.locator('xpath=ancestor::*[contains(@class,"cindy-slider")][1]').boundingBox();
+      const sliderRoot = widthRow.locator('.cindy-slider');
+      const track = await sliderRoot.boundingBox();
       const thumb = await slider.boundingBox();
       const widthBounds = await widthRow.boundingBox();
       assert.ok(track.width >= 100 && track.height >= 36 && track.x + track.width <= widthBounds.x + widthBounds.width,
@@ -121,6 +197,10 @@ export default {
       assert.ok((await previewColumn.boundingBox()).width > defaultPreviewWidth);
       await page.mouse.up();
       assert.equal(await savedWidth(), String(preview));
+      assert.ok(await restoreWidth.isVisible());
+      const savedTrack = await sliderRoot.boundingBox();
+      assert.ok(savedTrack.width >= 100, 'The preview and reset action must leave a usable slider after saving');
+      if (ui.viewport.width === 360) assert.equal(savedTrack.width, track.width);
       await slider.press('Home');
       assert.equal(await slider.getAttribute('aria-valuetext'), '50%');
       const minimumPreviewWidth = (await previewColumn.boundingBox()).width;
@@ -145,6 +225,9 @@ export default {
       assert.equal(await savedMode(), 'wide');
       assert.equal(await restoreWidth.count(), 0);
       const findWidth = async target => {
+        if (!await search.isVisible()) {
+          await page.getByRole('button', { name: await ui.t('settings.title'), exact: true }).click();
+        }
         await search.fill(await ui.t('settings.appearance.chatLayout.width'));
         await page.locator('[id="settings-search-result-appearance.chatWidth"]').click();
         await page.waitForFunction(id => document.getElementById(id)?.classList.contains('settings-search-target-highlight'), target);
@@ -349,13 +432,6 @@ export default {
         for (const control of await classical.all()) assert.equal(await control.getAttribute('data-setting-id'), 'general.classicalLanguage');
       }
     }
-    if (ui.data.customAuxiliary) {
-      for (const slot of ['preferred', 'fallback1', 'fallback2']) {
-        const trigger = panel.locator('button[data-setting-id="settings.auxiliaryModels.' + slot + '.label"]');
-        assert.equal(await trigger.count(), 1);
-        assert.equal(await trigger.getAttribute('aria-haspopup'), 'listbox');
-      }
-    }
     for (let i = 0; i < 20; i++) {
       const disclosure = panel.locator('button[aria-expanded="false"]:not([aria-haspopup]):not([role="combobox"]):not([data-state])').first();
       if (!await disclosure.count()) break;
@@ -389,5 +465,19 @@ export default {
     assert.equal(await panel.getAttribute('id'), 'settings-panel-' + ui.data.tab);
     assert.ok(await target.isVisible());
     await ui.capture('search-target');
+    if (ui.data.customAuxiliary) {
+      const preferred = 'settings.auxiliaryModels.preferred.label';
+      await search.fill(await ui.t(preferred));
+      await page.locator('[id="settings-search-result-' + preferred + '"]').click();
+      await panel.locator('#settings-panel-model-groups #settings-search-target-personalization-auxiliary-models.settings-search-target-highlight').waitFor();
+      assert.equal(await panel.getAttribute('id'), 'settings-panel-providers');
+      for (const slot of ['preferred', 'fallback1', 'fallback2']) {
+        const trigger = panel.locator('button[data-setting-id="settings.auxiliaryModels.' + slot + '.label"]');
+        await trigger.waitFor();
+        assert.equal(await trigger.count(), 1);
+        assert.equal(await trigger.getAttribute('aria-haspopup'), 'listbox');
+      }
+      await ui.capture('auxiliary-search-target');
+    }
   },
 };

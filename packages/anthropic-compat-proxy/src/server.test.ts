@@ -29,6 +29,7 @@ import {
   createVllmResponsesCompatibilityRule,
   dedupeDuplicateToolUseIds,
   repairToolExchangeAdjacency,
+  stripEmptyThinkingFromBody,
   stripEncryptedContentFromBody,
 } from './transform.js';
 import { createXaiModelInputRecoveryRule } from './xai-model-input.js';
@@ -175,24 +176,50 @@ describe('stateless Responses reasoning recovery', () => {
     expect(upstream.bodies.map((body) => JSON.parse(body))).toEqual([request, recovered]);
   });
 
-  it('recovers the named encrypted reasoning rejection after the missing-item retry', async () => {
+  it.each([
+    { name: 'full stateless history', link: {} },
+    { name: 'history linked to a response', link: { previous_response_id: 'resp_prior' } },
+    { name: 'history linked to a conversation', link: { conversation: 'conv_prior' } },
+  ])('recovers encrypted reasoning after the missing-item retry with $name', async ({ link }) => {
+    const linked = Object.keys(link).length > 0;
     const foreignSealed = { type: 'reasoning', id: 'rs_foreign_sealed', encrypted_content: 'foreign' };
-    const invalid = JSON.stringify({ error: {
+    const anotherForeign = { type: 'reasoning', id: 'rs_another_foreign', encrypted_content: 'foreign-2' };
+    const anotherReference = { type: 'item_reference', id: anotherForeign.id };
+    const preserved = [
+      ...retained.slice(2),
+      { type: 'reasoning', summary: [] },
+      { type: 'function_call_output', call_id: 'call_2', output: '{"encrypted_content":"business-data"}' },
+    ];
+    const invalid = (id: string) => JSON.stringify({ error: {
       code: 'invalid_encrypted_content',
-      message: 'The encrypted content for item rs_foreign_sealed could not be verified. Reason: Encrypted content could not be decrypted or parsed.',
+      message: `The encrypted content for item ${id} could not be verified. Reason: Encrypted content could not be decrypted or parsed.`,
     } });
-    const upstream = await startFakeUpstream((idx, _body, res) => {
-      res.writeHead(idx === 0 ? 404 : idx === 1 ? 400 : 200, { 'content-type': 'application/json' });
-      res.end([missing, invalid, '{"output":[]}'][idx] ?? invalid);
+    const upstream = await startFakeUpstream((_idx, body, res) => {
+      const { input } = JSON.parse(body) as {
+        input: Array<{ id?: string; type?: string; encrypted_content?: string | null }>;
+      };
+      const missingId = input.some((item) => item.id === stale.id && item.encrypted_content === null)
+        ? stale.id
+        : !linked && input.some((item) => item.type === 'item_reference' && item.id === anotherReference.id) &&
+          !input.some((item) => item.type === 'reasoning' && item.id === anotherReference.id)
+          ? anotherReference.id : undefined;
+      const rejected = input.find((item) => item.type === 'reasoning' && (
+        item.id === foreignSealed.id || (!linked && item.id === anotherForeign.id)
+      ))?.id;
+      res.writeHead(missingId ? 404 : rejected ? 400 : 200, { 'content-type': 'application/json' });
+      res.end(missingId ? missing.replace(stale.id, missingId) : rejected ? invalid(rejected) : '{"output":[]}');
     });
     upstreamClose = upstream.close;
     proxy = await createAnthropicCompatProxy({
       upstream: upstream.url, transformRequest: [], recoveryRules: [missingReasoningItemRecoveryRule],
     });
-    const request = { store: false, input: [stale, foreignSealed, ...retained] };
+    const remaining = [anotherForeign, anotherReference, ...retained.slice(0, 2)];
+    const afterMissing = [foreignSealed, ...remaining, ...preserved];
+    const request = { store: false, ...link, input: [stale, ...afterMissing] };
+    const recovered = linked ? [...remaining, ...preserved] : preserved;
     expect(await post(proxy.url, request)).toEqual({ status: 200, text: '{"output":[]}' });
-    expect(upstream.bodies.map((body) => JSON.parse(body).input))
-      .toEqual([request.input, [foreignSealed, ...retained], retained]);
+    expect(upstream.bodies.map((body) => JSON.parse(body)))
+      .toEqual([request, { ...request, input: afterMissing }, { ...request, input: recovered }]);
   });
 
   it('passes through a chunked 404 above the inspection cap without dropping bytes or retrying', async () => {
@@ -863,6 +890,25 @@ describe('anthropic-compat-proxy loopback port guard', () => {
       { type: 'start' },
       { type: 'failure', failure: 'client-aborted' },
     ]);
+  });
+
+  it('settles request-scoped transform state for each locally handled route', async () => {
+    const onRequestSettled = vi.fn();
+    const requestTransform: RequestTransform = vi.fn((body) => body);
+    requestTransform.onRequestSettled = onRequestSettled;
+    proxy = await createAnthropicCompatProxy({
+      upstream: 'http://127.0.0.1:1',
+      routingTransform: () => ({
+        localHandler: async ({ res }) => { res.writeHead(200).end('{}'); },
+      }),
+      transformRequest: [requestTransform],
+    });
+
+    for (const model of ['first', 'second']) {
+      expect((await post(proxy.url, { model })).status).toBe(200);
+    }
+    expect(requestTransform).not.toHaveBeenCalled();
+    expect(onRequestSettled.mock.calls).toEqual([[1], [2]]);
   });
 
   it('settles request-scoped transform state after a non-2xx response', async () => {
@@ -1995,11 +2041,14 @@ async function postWithAuth(url: string, body: unknown, authorization: string): 
   return { status: res.status, text: await res.text() };
 }
 
-async function postMessages(url: string): Promise<{ status: number; text: string }> {
+async function postMessages(
+  url: string,
+  body: unknown = { model: 'claude-test', messages: [{ role: 'user', content: 'hi' }] },
+): Promise<{ status: number; text: string }> {
   const res = await fetch(`${url}/v1/messages?beta=true`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'thread-id': 'thread-a' },
-    body: JSON.stringify({ model: 'claude-test', messages: [{ role: 'user', content: 'hi' }] }),
+    body: JSON.stringify(body),
   });
   return { status: res.status, text: await res.text() };
 }
@@ -2837,6 +2886,13 @@ const THINKING_ERROR_BODY = JSON.stringify({
   },
 });
 
+const WHITESPACE_THINKING_ERROR_BODY = JSON.stringify({
+  error: {
+    type: 'invalid_request_error',
+    message: 'messages.167.content.0.thinking: each thinking block must contain non-whitespace thinking',
+  },
+});
+
 describe('anthropic-compat-proxy mixed sync+async transform chain', () => {
   it('awaits async transforms in order and keeps sync passthrough', async () => {
     const order: string[] = [];
@@ -2937,61 +2993,94 @@ function anthropicBodyWithEmptyThinking(): unknown {
 }
 
 describe('anthropic-compat-proxy empty-thinking recovery', () => {
-  it('strips empty thinking blocks and retries once on the thinking 400', async () => {
+  it.each([
+    { kind: 'empty', thinking: '', error: THINKING_ERROR_BODY },
+    { kind: 'space', thinking: ' ', error: WHITESPACE_THINKING_ERROR_BODY },
+    { kind: 'newline', thinking: '\n', error: WHITESPACE_THINKING_ERROR_BODY },
+  ])('strips only the $kind thinking block on retry and subsequent requests', async ({ thinking, error }) => {
     const upstream = await startFakeUpstream((idx, _body, res) => {
       if (idx === 0) {
         res.writeHead(400, { 'content-type': 'application/json' });
-        res.end(THINKING_ERROR_BODY);
+        res.end(error);
       } else {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: true }));
       }
     });
     upstreamClose = upstream.close;
-    let marked: { threadId: string; model: string } | null = null;
+    const controller = createThreadStripController();
     proxy = await createAnthropicCompatProxy({
       upstream: upstream.url,
-      transformRequest: [],
-      recoveryRules: [createEmptyThinkingRecoveryRule({
+      transformRequest: [createActiveStripTransform({
+        controller,
         enabled: () => true,
-        onRetry: (threadId, model) => { marked = { threadId, model }; },
+        strip: stripEmptyThinkingFromBody,
+      })],
+      recoveryRules: [createEmptyThinkingRecoveryRule({
+        onRetry: (threadId, model) => controller.markActive(threadId, model),
       })],
     });
 
-    const r = await post(proxy.url, anthropicBodyWithEmptyThinking());
-
-    expect(r.status).toBe(200);
-    expect(upstream.bodies).toHaveLength(2);
-    expect(upstream.bodies[0]).toContain('"thinking":""');
-    expect(upstream.bodies[1]).not.toContain('"thinking":""');
-    expect(marked).toEqual({ threadId: 'thread-a', model: 'claude-sonnet-4-6' });
-  });
-
-  it('does not retry when there is no empty thinking block to strip (content-bearing block survives)', async () => {
-    const upstream = await startFakeUpstream((_idx, _body, res) => {
-      res.writeHead(400, { 'content-type': 'application/json' });
-      res.end(THINKING_ERROR_BODY);
-    });
-    upstreamClose = upstream.close;
-    proxy = await createAnthropicCompatProxy({
-      upstream: upstream.url,
-      transformRequest: [],
-      recoveryRules: [createEmptyThinkingRecoveryRule({ enabled: () => true })],
-    });
-
-    const r = await post(proxy.url, {
+    const kept = [
+      { type: 'thinking', thinking: 'real reasoning', signature: 'valid-signature' },
+      { type: 'text', text: 'ok' },
+      { type: 'tool_use', id: 'tool_1', name: 'lookup', input: {} },
+    ];
+    const request = (content: unknown[]) => ({
       model: 'claude-sonnet-4-6',
-      messages: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'real reasoning', signature: '' }] }],
+      messages: [
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool_1', content: 'done' }] },
+      ],
     });
+    const original = request([{ type: 'thinking', thinking, signature: '' }, ...kept]);
+    const cleaned = request(kept);
 
-    expect(r.status).toBe(400);
-    expect(upstream.bodies).toHaveLength(1);
+    expect((await postMessages(proxy.url, original)).status).toBe(200);
+    expect(upstream.bodies.map((body) => JSON.parse(body))).toEqual([original, cleaned]);
+    expect((await postMessages(proxy.url, original)).status).toBe(200);
+    expect(upstream.bodies.map((body) => JSON.parse(body))).toEqual([original, cleaned, cleaned]);
   });
 
-  it('does not retry a second time after the retry still returns the thinking 400', async () => {
+  const nonempty = {
+    model: 'claude-sonnet-4-6',
+    messages: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'real reasoning', signature: '' }] }],
+  };
+
+  it.each([
+    { kind: 'empty warning with nonempty thinking', original: nonempty, error: THINKING_ERROR_BODY },
+    { kind: 'whitespace warning with nonempty thinking', original: nonempty, error: WHITESPACE_THINKING_ERROR_BODY },
+    {
+      kind: 'invalid signature',
+      original: anthropicBodyWithEmptyThinking(),
+      error: JSON.stringify({ error: { message: 'messages.1.content.0.thinking.signature: Invalid signature in thinking block' } }),
+    },
+    {
+      kind: 'empty text',
+      original: anthropicBodyWithEmptyThinking(),
+      error: JSON.stringify({ error: { message: 'messages.1.content.0: text content blocks must contain non-whitespace text' } }),
+    },
+  ])('passes through the 400 without retry for $kind', async ({ original, error }) => {
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(400, { 'content-type': 'application/json' });
-      res.end(THINKING_ERROR_BODY);
+      res.end(error);
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      recoveryRules: [createEmptyThinkingRecoveryRule()],
+    });
+
+    expect(await postMessages(proxy.url, original)).toEqual({ status: 400, text: error });
+    expect(upstream.bodies).toEqual([JSON.stringify(original)]);
+  });
+
+  it.each([THINKING_ERROR_BODY, WHITESPACE_THINKING_ERROR_BODY])('retries only once on repeated 400s: %s', async (error) => {
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(error);
     });
     upstreamClose = upstream.close;
     proxy = await createAnthropicCompatProxy({
@@ -3000,7 +3089,7 @@ describe('anthropic-compat-proxy empty-thinking recovery', () => {
       recoveryRules: [createEmptyThinkingRecoveryRule({ enabled: () => true })],
     });
 
-    const r = await post(proxy.url, anthropicBodyWithEmptyThinking());
+    const r = await postMessages(proxy.url, anthropicBodyWithEmptyThinking());
 
     expect(r.status).toBe(400);
     expect(upstream.bodies).toHaveLength(2);
@@ -3643,6 +3732,38 @@ describe('anthropic-compat-proxy localHandler(路由决策交本地 handler,不�
     const r2 = await post(proxy.url, { model: 'claude-opus-4-8', messages: [] });
     expect(r2.status).toBe(200);
     expect(gateway.bodies).toHaveLength(1);
+  });
+
+  it('tees local handler responses to localResponseObserver without changing the response', async () => {
+    const gateway = await startFakeUpstream((_i, _b, res) => { res.writeHead(200); res.end('{}'); });
+    upstreamClose = gateway.close;
+    const observed: Array<{ status: number; base: string; url: string; headers: Record<string, string> }> = [];
+    let streamed = '';
+    proxy = await createAnthropicCompatProxy({
+      upstream: gateway.url,
+      transformRequest: [],
+      routingTransform: () => ({
+        localHandler: async ({ res }) => {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.write('event: message_start\ndata: {"message":{"id":"msg_local"}}\n\n');
+          res.end('event: message_stop\ndata: {}\n\n');
+        },
+      }),
+      localResponseObserver: (ctx) => {
+        observed.push({ status: ctx.status, base: ctx.upstreamBase, url: ctx.url, headers: ctx.responseHeaders });
+        return { onData: chunk => { streamed += chunk.toString('utf8'); } };
+      },
+    });
+    const r = await post(proxy.url, { model: 'chatgpt/gpt-5.5', messages: [] });
+    expect(r.status).toBe(200);
+    expect(r.text).toContain('message_start');
+    expect(observed).toHaveLength(1);
+    expect(observed[0]).toMatchObject({ status: 200, base: 'local-handler' });
+    expect(observed[0].url).toContain('/v1/responses');
+    expect(observed[0].headers['content-type']).toBe('text/event-stream');
+    expect(streamed).toContain('message_start');
+    expect(streamed).toContain('message_stop');
+    expect(gateway.bodies).toHaveLength(0);
   });
 
   it('handler 抛错且未写头 → 502 fail-open;上游不受影响', async () => {

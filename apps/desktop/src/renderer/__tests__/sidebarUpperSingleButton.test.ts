@@ -22,7 +22,7 @@ describe('sidebar 顶部 + New 单按钮(delayed-create)', () => {
     const matches = sidebarSource.match(/navigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeGenericNewMakerRouteState\(location.pathname\)\s*\}\)/g);
     expect(matches).not.toBeNull();
     expect(matches!.length).toBeGreaterThanOrEqual(1);
-    expect(sidebarSource).toContain("function makeNewMakerRouteState(workspacePrompt: 'generic' | 'dialogue')");
+    expect(sidebarSource).toContain('makeProjectNewMakerRouteState');
     expect(sidebarSource).not.toContain('requestId: Date.now()');
   });
 
@@ -69,10 +69,11 @@ describe('Project 行内 + 也对标统一 New(delayed-create)', () => {
     expect(projectNodeSource).toContain('<SquarePen size={14} strokeWidth={2} />');
   });
 
-  it('handleCreateInProject 调用 patchDraft({workingDir}) 后 navigate /cc-agent/new', () => {
+  it('handleCreateInProject 通过统一路由 state 切换到目标项目并进入 /cc-agent/new', () => {
     expect(sidebarSource).toContain('workingDir: project.workingDir');
-    expect(sidebarSource).toContain('deviceLinkDeviceId: project.deviceLinkDeviceId');
-    expect(sidebarSource).toMatch(/navigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeNewMakerRouteState\('dialogue'\)\s*\}\)/);
+    expect(sidebarSource).toContain('deviceId: project.deviceLinkDeviceId ?? null');
+    expect(sidebarSource).toContain('state: makeProjectNewMakerRouteState({');
+    expect(sidebarSource).not.toContain('patchNewMakerDraft');
   });
 
 

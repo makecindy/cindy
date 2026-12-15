@@ -37,7 +37,7 @@ export interface MobileUsageWidgetSource {
   id: string;
   kind: 'subscription' | 'balance';
   name: string;
-  logo: 'claude' | 'codex' | 'grok' | 'kimi' | 'cindy' | null;
+  logo: 'claude' | 'codex' | 'grok' | 'kimi' | 'cindy' | 'google' | 'route' | null;
   monogram: string;
   value: string | null;
   unit: string | null;
@@ -52,6 +52,19 @@ export interface MobileUsageWidgetSource {
   stale?: boolean;
   unusedAtReset?: boolean;
   detail?: MobileUsageWidgetDetail;
+  accountCount?: number;
+}
+
+export interface MobileUsageWidgetRoute extends MobileUsageWidgetSource {
+  sourceId?: string;
+  title?: string;
+  children?: MobileUsageWidgetRoute[];
+}
+
+export interface MobileUsageWidgetRouting {
+  defaultScope: string;
+  scopes: { id: string; label: string; sources: MobileUsageWidgetRoute[] }[];
+  allModelsLabel?: string;
 }
 
 export interface MobileUsageWidgetDetail {
@@ -83,11 +96,13 @@ export interface MobileUsageWidgetSnapshot {
   locale: string;
   moneySymbol: string;
   sources: MobileUsageWidgetSource[];
+  routing?: MobileUsageWidgetRouting;
   usage: {
     scope: 'local' | 'all';
     days: string[];
     daily: MobileUsageWidgetDay[];
     models?: { name: string; harness: 'claude-code' | 'codex' | 'pi' | 'auxiliary' | 'acp' }[];
+    otherModelTokens?: { name: string; tokens: number }[];
   };
   strings: Record<string, string>;
 }
@@ -242,6 +257,7 @@ export interface MobileGoalStatusPayload {
   usageResetAt: number | null;
   startedAt: number;
   lastReason: string | null;
+  waitingSince?: number | null;
 }
 
 export interface MobileGoalStatusUpdate {
@@ -345,9 +361,71 @@ export interface MobileSessionAgentSwitchResult {
   deferred?: boolean;
 }
 
+export const CREATE_SESSION_AND_ENQUEUE_CHANNEL = 'maker:session:create-and-enqueue';
+
+export interface CreateSessionAndEnqueueModelRoute {
+  routeId: string;
+  isSourceRoute?: boolean;
+  taskEffort?: string;
+  hasImages?: boolean;
+  keptModelName?: string;
+}
+
+export interface CreateSessionAndEnqueueWorktree {
+  onDemand?: boolean;
+  agentKind?: string;
+  sparseProfile?: string;
+  workingDir: string;
+  baseRepo?: string;
+  sourceBranch?: string;
+  recoveryKey?: string;
+}
+
+export interface CreateSessionAndEnqueueRequest {
+  id: string;
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+  model: string;
+  workingDir?: string;
+  projectDir?: string;
+  workspaceKind?: 'project' | 'dialogue';
+  title?: string;
+  effort?: string;
+  displayReasoning?: string;
+  permissionMode?: string;
+  providerId?: string;
+  planMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
+  deferRuntimeStart?: boolean;
+  extraDirs?: string[];
+  writableDirs?: string[];
+  agentDeviceId?: string;
+  remoteHostId?: string;
+  modelRoute?: CreateSessionAndEnqueueModelRoute;
+  worktree?: CreateSessionAndEnqueueWorktree;
+  orcaEnable?: Record<string, unknown>;
+  firstMessage: Record<string, unknown>;
+  enqueueOpts?: { sendAtMs?: number };
+}
+
+export interface CreateSessionAndEnqueueResult {
+  status: 'accepted' | 'archived' | 'deleted';
+  sessionId: string;
+  agentKind?: string;
+  workDir?: string;
+  session?: Record<string, unknown>;
+  projection?: Record<string, unknown>;
+  worktreeProvisioning?: boolean;
+  worktreeFallbackToBaseDir?: boolean;
+  modelRouteApplied?: boolean;
+  resolvedModelRoute?: Record<string, unknown>;
+  orcaApplied?: boolean;
+  orcaError?: string;
+}
+
 export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'ghosts:composer-list',
   'maker:create-session',
+  CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   'maker:get-capabilities',
   'maker:provider:list',
   'local-db:sessions:get',
@@ -363,6 +441,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'local-db:messages:view-intent',
   'local-db:messages:around',
   'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'maker:send',
   'maker:list-active',
   'maker:set-model',
@@ -376,6 +455,9 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:set-session-model-pref',
   'maker:apply-new-maker-draft-pref',
   'maker:get-new-maker-defaults',
+  'maker:composer-draft:get',
+  'maker:composer-draft:list',
+  'maker:composer-draft:mutate',
   'maker:apply-new-maker-worktree-pref',
   'maker:get-new-maker-worktree-branch-pref',
   'maker:apply-new-maker-worktree-branch-pref',
@@ -449,6 +531,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:schedule:mark-schedule-runs-read',
   'maker:schedule:delete-run',
   'notification:clear-session-attention',
+  'notification:mark-session-unread',
   'maker:project-automation:remove-schedule',
   'maker:input:get-projection',
   'maker:input:enqueue',
@@ -474,6 +557,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'fs:mkdir-p',
   'worktree:detect-cwd',
   'worktree:list-branches',
+  'worktree:list-sparse-profiles',
   'worktree:suggest-name',
   'worktree:create',
   'worktree:discard-precreated',
@@ -491,7 +575,16 @@ const PERMANENT_REMOTE_ERROR_MARKERS = [
   'DEVICE_UNRESPONSIVE',
 ] as const;
 
+export const PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS = [
+  'CINDY_APP_UPGRADING',
+  'CINDY_UPSTREAM_DISCONNECTED',
+  'CINDY_UPSTREAM_SUPERSEDED',
+  'CINDY_DAEMON_UPGRADING',
+  'REMOTE_DAEMON_STOPPED',
+] as const;
+
 const TRANSIENT_REMOTE_ERROR_MARKERS = [
+  ...PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
   'DbClient not ready',
   'NOT_CONNECTED',
   'LINK_NOT_OPEN',
@@ -510,6 +603,7 @@ const DEFAULT_MAX_ATTEMPTS = 6;
 export interface RemoteRetryOptions {
   maxAttempts?: number;
   sleep?: (ms: number) => Promise<void>;
+  shouldRetry?: (error: unknown) => boolean;
 }
 
 export function isMobileRemoteInvokeChannel(channel: string): channel is MobileRemoteInvokeChannel {
@@ -704,7 +798,9 @@ export async function withTransientRemoteRetry<T>(
       return await operation();
     } catch (err) {
       lastError = err;
-      const canRetry = attempt < maxAttempts - 1 && isTransientRemoteError(err);
+      const canRetry = attempt < maxAttempts - 1
+        && isTransientRemoteError(err)
+        && (opts.shouldRetry ? opts.shouldRetry(err) : true);
       if (!canRetry) throw err;
       await sleep(backoffMs(attempt));
     }

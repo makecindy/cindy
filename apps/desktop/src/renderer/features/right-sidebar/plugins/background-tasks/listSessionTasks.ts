@@ -1,8 +1,8 @@
+import { isAgentTaskToolCall } from '@cindy/maker-shared/message-normalize';
 import {
+  backgroundBashResultIndicatesRunning,
   deriveAgentTaskStatus,
-  isAgentTaskToolName,
-
-  isClaudeSubagentToolName,
+  isClaudeSubagentResult,
   isSubagentResultError,
 
   lookupSubagentRunStatus,
@@ -225,13 +225,12 @@ export function listSessionTasks(input: {
     if (msg.role !== 'tool_use') continue;
     const { toolName, toolInput, toolUseId } = readToolCall(msg);
 
-    const isTaskTool = isAgentTaskToolName(toolName);
+    const update = findUpdate(taskUpdates, toolUseId, msg.clientId);
+    const isTaskTool = isAgentTaskToolCall(toolName, msg, update);
     const isWorkflowTool = toolName === 'Workflow';
     const isBackgroundBash =
       toolName === 'Bash' && isRecord(toolInput) && toolInput.run_in_background === true;
     if (!isTaskTool && !isWorkflowTool && !isBackgroundBash) continue;
-
-    const update = findUpdate(taskUpdates, toolUseId, msg.clientId);
 
     let settled = toolUseId !== undefined && settledToolUseIds.has(toolUseId);
     let resultContent: unknown = settled && toolUseId
@@ -243,6 +242,11 @@ export function listSessionTasks(input: {
         settled = true;
         resultContent = messages[j].content;
       }
+    }
+
+    if (isBackgroundBash && !update && !msg.agentMeta?.agentTaskStatus) {
+      if (isSessionStreaming && !settled) continue;
+      if (typeof resultContent === 'string' && isSubagentResultError(resultContent)) continue;
     }
 
     const derivedTaskId =
@@ -257,8 +261,8 @@ export function listSessionTasks(input: {
     const kind = deriveKind(toolName, update);
     const resultText = typeof resultContent === 'string' ? resultContent : undefined;
     const persistedStatus = msg.agentMeta?.agentTaskStatus;
-    const resultIsError = isClaudeSubagentToolName(toolName) && isSubagentResultError(resultText);
-    const durableStatus = isWorkflowTool
+    const resultIsError = isClaudeSubagentResult(toolName, update?.provider) && isSubagentResultError(resultText);
+    const durableStatus = isWorkflowTool || isBackgroundBash
       ? undefined
       : lookupSubagentRunStatus(subagentRunStatuses, toolUseId, update);
     const status: AgentTaskStatus = isWorkflowTool
@@ -271,8 +275,9 @@ export function listSessionTasks(input: {
             durableStatus,
 
             resultIsLaunchReceipt:
-              subagentSpawnReceiptName(toolName, toolInput, resultText) !== undefined
-              || subagentSpawnResultIndicatesRunning(toolName, resultText),
+              backgroundBashResultIndicatesRunning(toolName, toolInput, resultText)
+              || subagentSpawnReceiptName(toolName, toolInput, resultText) !== undefined
+              || subagentSpawnResultIndicatesRunning(toolName, resultText, update.provider),
             resultIsError,
           })
         : normalizeAgentTaskTerminalStatus(durableStatus)

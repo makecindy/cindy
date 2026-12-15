@@ -16,6 +16,7 @@ vi.mock('@/session/SessionMenuPrLinks', () => ({ SessionMenuPrLinks: () => null 
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { Alert } from 'react-native';
 import {
   SessionMenuSheet,
   type SessionMenuSheetProps,
@@ -30,12 +31,14 @@ vi.mock("react-native", async () => {
     children,
     onPress,
     testID,
+    accessibilityLabel,
   }: {
     children?: ReactNode;
     onPress?: () => void;
     testID?: string;
+    accessibilityLabel?: string;
   }) =>
-    createElement("div", { onClick: onPress, "data-testid": testID }, children);
+    createElement("div", { onClick: onPress, "data-testid": testID, "aria-label": accessibilityLabel }, children);
   return {
     Platform: { OS: 'android' },
     View: view,
@@ -176,6 +179,26 @@ it("opening at rename goes straight to the editor and cancel closes the sheet", 
     await click("session.renameCancelButton");
     expect(props.onClose).toHaveBeenCalledOnce();
     expect(props.onRename).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('only dispatches detail deletion after the destructive confirmation', async () => {
+  const onDelete = vi.fn();
+  const props = baseProps({ initialView: 'menu', onDelete,
+    session: { id: 'a', title: 'Task', status: 'active' } as SessionMenuSheetProps['session'] });
+  const { root, click } = await renderSheet(props);
+  try {
+    vi.mocked(Alert.alert).mockClear();
+    await click('session.deleteButton');
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(Alert.alert).toHaveBeenCalledOnce();
+    const confirm = vi.mocked(Alert.alert).mock.calls[0]?.[2]?.find((button) => button.style === 'destructive');
+    expect(confirm?.onPress).toBeTypeOf('function');
+    await act(async () => confirm!.onPress!());
+    expect(props.onClose).toHaveBeenCalledOnce();
+    expect(onDelete).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
   }
@@ -381,4 +404,26 @@ it('filters mixed questions and restores the selection after a single-source tas
   } finally {
     await act(async () => { setQuestionFilterPreference(false); root.unmount(); });
   }
+});
+
+it('shows the paginated count in the menu and list and delegates loading earlier questions', async () => {
+  const model = {
+    questions: [{ clientId: 'indexed', rowKey: '', preview: 'Earlier question', isOwn: true }],
+    current: () => 'indexed',
+    hasOlder: true,
+    hasMoreCount: true,
+    loadingEarlier: false,
+    onLoadEarlier: vi.fn(),
+    onJump: vi.fn(),
+  };
+  const { host, root, click } = await renderSheet(baseProps({ initialView: 'menu', myQuestions: model }));
+  try {
+    const entry = host.querySelector('[data-testid="session.myQuestions.entry"]');
+    expect(entry?.textContent).toContain('1+ 条');
+    expect(entry?.getAttribute('aria-label')).toContain('1+ 条');
+    await click('session.myQuestions.entry');
+    expect(host.textContent).toContain('1+ 条');
+    await click('session.myQuestions.loadEarlier');
+    expect(model.onLoadEarlier).toHaveBeenCalledOnce();
+  } finally { await act(async () => root.unmount()); }
 });

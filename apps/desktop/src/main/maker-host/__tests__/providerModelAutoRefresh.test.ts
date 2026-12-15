@@ -5,9 +5,11 @@ import type { BuiltinRefreshableProviderId } from '../../../shared/providerModel
 
 import {
   createAppFocusAutoRefreshTracker,
+  createBackgroundCatalogCheckScheduler,
   createProviderModelRefreshCoordinator,
   PROVIDER_MODEL_AUTO_REFRESH_COOLDOWN_MS,
   PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS,
+  PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS,
   PROVIDER_MODEL_FOREGROUND_BACKGROUND_THRESHOLD_MS,
 } from '../provider-model-auto-refresh.js';
 
@@ -17,6 +19,10 @@ function view(
   source: 'builtin' | 'user' = 'builtin',
 ): ProviderView {
   return { id, connected, source } as unknown as ProviderView;
+}
+
+function codexAccount(id: string, connected = true): ProviderView {
+  return { ...view(id, connected, 'user'), auth: { method: 'oauth', native: 'codex' } };
 }
 
 function deferred(): {
@@ -43,6 +49,109 @@ describe('provider model auto-refresh coordinator', () => {
     });
     await coordinator.requestAutoRefresh('startup');
     expect(refreshProvider).toHaveBeenCalledExactlyOnceWith(kind);
+  });
+
+  it('refreshes standalone Codex accounts separately from built-ins and pool members', async () => {
+    const refreshProvider = vi.fn(async () => undefined);
+    const refresh = vi.fn(async () => true);
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [
+        view('openai', false),
+        codexAccount('extra-codex'),
+        codexAccount('offline-codex', false),
+        { ...view('custom-api', true, 'user'), auth: { method: 'apiKey' } },
+        { ...codexAccount('pool-member'), subscriptionAccountPool: 'openai' },
+      ],
+      refreshStandaloneCodex: refresh,
+      refreshProvider,
+      now: () => 1_000,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+
+    await coordinator.requestAutoRefresh('startup', ['openai']);
+    expect(refresh).not.toHaveBeenCalled();
+    await coordinator.requestAutoRefresh('model-selector-open');
+    expect(refresh).toHaveBeenCalledExactlyOnceWith('extra-codex', expect.any(Function));
+    expect(refreshProvider).toHaveBeenCalledExactlyOnceWith('openai');
+  });
+
+  it('retries only the unapplied Codex snapshot on network recovery and cools down after success', async () => {
+    let now = 1_000;
+    const refresh = vi.fn(async (_id: string) => true).mockResolvedValueOnce(false);
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [codexAccount('first'), codexAccount('second')],
+      refreshStandaloneCodex: refresh,
+      refreshProvider: vi.fn(), now: () => now, log: { debug: vi.fn(), warn: vi.fn() },
+    });
+
+    await coordinator.requestAutoRefresh('model-selector-open');
+    now += PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS - 1;
+    await coordinator.requestAutoRefresh('foreground');
+    expect(refresh.mock.calls.map(([id]) => id)).toEqual(['first', 'second']);
+    await coordinator.requestAutoRefresh('network-restored');
+    await coordinator.requestAutoRefresh('network-restored');
+    expect(refresh.mock.calls.map(([id]) => id)).toEqual(['first', 'second', 'first']);
+  });
+
+  it('discards a stale provider list and retries an unapplied snapshot after the failure cooldown', async () => {
+    let scope = 1;
+    let now = 0;
+    const refresh = vi.fn(async () => false);
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [codexAccount('extra-codex')],
+      refreshStandaloneCodex: refresh,
+      refreshProvider: vi.fn(), getScopeKey: () => scope, now: () => now, log: { debug: vi.fn(), warn: vi.fn() },
+    });
+    const stale = coordinator.requestAutoRefresh('model-selector-open');
+    scope++;
+    await stale;
+    expect(refresh).not.toHaveBeenCalled();
+    await coordinator.requestAutoRefresh('model-selector-open');
+    expect(refresh).toHaveBeenCalledOnce();
+    now += PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS;
+    await coordinator.requestAutoRefresh('foreground');
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects stale Codex delivery after an account change and allows the new scope to refresh', async () => {
+    let scope = 1;
+    const refresh = vi.fn(async (_id: string, assertCurrent: () => void) => {
+      if (scope === 1) {
+        scope++;
+        assertCurrent();
+      }
+      return true;
+    });
+    const warn = vi.fn();
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [codexAccount('extra-codex')],
+      refreshStandaloneCodex: refresh,
+      refreshProvider: vi.fn(), getScopeKey: () => scope, now: () => 1_000, log: { debug: vi.fn(), warn },
+    });
+    await coordinator.requestAutoRefresh('foreground');
+    expect(warn).toHaveBeenCalledOnce();
+    await coordinator.requestAutoRefresh('foreground');
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not replay a queued forced Codex refresh under a different account', async () => {
+    let scope = 1;
+    const refresh = vi.fn(async () => true).mockImplementationOnce(async () => {
+      scope++;
+      return true;
+    });
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [codexAccount('extra-codex')],
+      refreshStandaloneCodex: refresh,
+      refreshProvider: vi.fn(), getScopeKey: () => scope, now: () => 1_000, log: { debug: vi.fn(), warn: vi.fn() },
+    });
+    await Promise.all([
+      coordinator.requestAutoRefresh('foreground'),
+      coordinator.requestAutoRefresh('startup'),
+    ]);
+    expect(refresh).toHaveBeenCalledOnce();
+    await coordinator.requestAutoRefresh('foreground');
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
   it('refreshes the public image catalog before manual OpenAI discovery', async () => {
@@ -475,5 +584,113 @@ describe('app focus auto-refresh tracker', () => {
 
     tracker.sync(true);
     expect(onMeaningfulForeground).not.toHaveBeenCalled();
+  });
+});
+
+describe('change-driven background catalog checks', () => {
+  it('skips upstream provider refreshes when the conditional catalog check reports unchanged', async () => {
+    let now = 10_000;
+    const listProviders = vi.fn(async () => [view('xd', true), view('openai', true)]);
+    const refreshProvider = vi.fn(async () => undefined);
+    const refreshCatalog = vi.fn(async () => ({ changed: false }));
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders,
+      refreshProvider,
+      refreshCatalog,
+      now: () => now,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+
+    const first = await coordinator.checkCatalogInBackground();
+    expect(first).toEqual({
+      checked: true,
+      changed: false,
+      nextDelayMs: PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS,
+    });
+    expect(refreshCatalog).toHaveBeenCalledOnce();
+    expect(listProviders).not.toHaveBeenCalled();
+    expect(refreshProvider).not.toHaveBeenCalled();
+
+    now += 60 * 60_000;
+    const skipped = await coordinator.checkCatalogInBackground();
+    expect(skipped).toEqual({
+      checked: false,
+      changed: false,
+      nextDelayMs: PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS - 60 * 60_000,
+    });
+    expect(refreshCatalog).toHaveBeenCalledOnce();
+  });
+
+  it('forces connected built-in provider refreshes only when the catalog actually changed', async () => {
+    let now = 1_000;
+    const refreshProvider = vi.fn(async () => undefined);
+    const refreshCatalog = vi
+      .fn<() => Promise<{ changed: boolean }>>()
+      .mockResolvedValueOnce({ changed: false })
+      .mockResolvedValueOnce({ changed: true });
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [view('xd', true), view('anthropic', true), view('xai', false)],
+      refreshProvider,
+      refreshCatalog,
+      now: () => now,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+
+    await coordinator.requestAutoRefresh('startup');
+    expect(refreshProvider).toHaveBeenCalledTimes(2);
+
+    now += PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS;
+    await expect(coordinator.checkCatalogInBackground()).resolves.toMatchObject({
+      checked: true,
+      changed: false,
+    });
+    expect(refreshProvider).toHaveBeenCalledTimes(2);
+
+    now += PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS;
+    await expect(coordinator.checkCatalogInBackground()).resolves.toMatchObject({
+      checked: true,
+      changed: true,
+    });
+    expect(refreshCatalog).toHaveBeenCalledTimes(2);
+    expect(refreshProvider).toHaveBeenCalledTimes(4);
+    expect(refreshProvider).toHaveBeenNthCalledWith(3, 'xd');
+    expect(refreshProvider).toHaveBeenNthCalledWith(4, 'anthropic');
+  });
+
+  it('schedules jittered background checks, honors remaining nextDelayMs, and stops cleanly', async () => {
+    vi.useFakeTimers();
+    try {
+      const check = vi
+        .fn<() => Promise<{ checked: boolean; changed: boolean; nextDelayMs: number }>>()
+        .mockResolvedValueOnce({ checked: false, changed: false, nextDelayMs: 60 * 60_000 })
+        .mockResolvedValueOnce({
+          checked: true,
+          changed: false,
+          nextDelayMs: PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS,
+        });
+      const scheduler = createBackgroundCatalogCheckScheduler({
+        check,
+        intervalMs: PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS,
+        jitterMs: 10_000,
+        random: () => 0.5,
+      });
+
+      scheduler.start();
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS + 4_999);
+      expect(check).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(check).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(60 * 60_000 + 5_000);
+      expect(check).toHaveBeenCalledTimes(2);
+
+      scheduler.stop();
+      await vi.advanceTimersByTimeAsync(PROVIDER_MODEL_BACKGROUND_CATALOG_CHECK_INTERVAL_MS * 3);
+      expect(check).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
+import type { SchedulerEvent } from '@cindy/maker-scheduler';
 vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }),
@@ -40,7 +41,7 @@ import {
 import { sessionRowKey } from '../sessionRowKey';
 import { getInboxWorkingRow } from '../inboxWorkingRegistry';
 import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
-import { TaskInbox } from '../TaskInbox';
+import { TaskInbox, useTaskInboxSettlement } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
 import { useInboxWorkingTask } from '../useInboxWorkingTask';
@@ -143,7 +144,7 @@ it('moves only the waiting or finished device’s task to Pending without a list
   expect(rows(pending)).toEqual([null]);
 });
 
-it('keeps a running local task with an unanswered question in Pending without its waiting dot', () => {
+it.each(['local', 'remote'])('keeps a running %s task with an unanswered question in Pending', origin => {
   let statuses = new Map<string, SessionStatusInfo>();
   const listeners = new Set<() => void>();
   const snapshot = vi.spyOn(makerChatStore, 'getRunningSnapshot').mockImplementation(() => statuses);
@@ -158,6 +159,13 @@ it('keeps a running local task with an unanswered question in Pending without it
   });
   try {
     const task = { id: 'asking', title: 'Asking', status: 'active' } as Session;
+    if (origin === 'remote') {
+      task.deviceLinkDeviceId = 'studio';
+      remoteProjectsStore.setDeviceSessions('studio', 'Studio', [task]);
+      remoteProjectsStore.applyScheduleRunPatch('studio', {
+        scheduleId: 'job', runId: 'r1', sessionId: task.id, status: 'bound',
+      });
+    }
     const running = new Set([task.id]);
     const view = render(<TaskInbox sessions={[task]} priorityContext={{ runningSessionIds: running, attentionSessionIds: new Set() }}
       activeSessionId={task.id} runningSessionIds={running} attachedSessionIds={new Set()} notifications={new Set()}
@@ -205,6 +213,48 @@ it('guards actions in a window without a sidebar while a remote task starts', ()
   } finally {
     act(() => clearSessionStarting(session.id));
   }
+});
+
+it('uses an in-flight remote run only for its own row while activity is missing', () => {
+  const session = { id: 'scheduled', source: 'scheduler', status: 'active', deviceLinkDeviceId: 'studio' } as Session;
+  const sessions = [session, { ...session, deviceLinkDeviceId: 'other' }, { ...session, deviceLinkDeviceId: undefined }];
+  remoteProjectsStore.setDeviceSessions('studio', 'Studio', [session]);
+  const empty = new Set<string>();
+  const view = render(<TaskInbox sessions={sessions} activeSessionId={session.id}
+    priorityContext={{ runningSessionIds: empty, attentionSessionIds: empty }}
+    runningSessionIds={empty} attachedSessionIds={empty} notifications={empty}
+    onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
+  const [pending, working] = view.container.querySelectorAll('section');
+  const read = remoteProjectsStore.beginDeviceScheduleIndexRead('studio');
+  act(() => {
+    read.commit(new Map(), [{ runId: 'r1', sessionId: session.id, silenced: true }]);
+    read.release();
+  });
+  expect(working.querySelectorAll('[data-testid="row"]')).toHaveLength(1);
+  expect(working.querySelector('[data-device="studio"]')).toBeTruthy();
+  expect(pending.querySelectorAll('[data-testid="row"]')).toHaveLength(2);
+  for (const phase of ['needs-interaction', 'error', 'completed']) {
+    act(() => applyRemoteSessionActivity('studio', { sessionId: session.id, phase, attention: true }));
+    expect(pending.querySelector('[data-device="studio"]')).toBeTruthy();
+  }
+});
+
+it('shows a newly bound remote run as working even after an earlier completion was read', () => {
+  const session = { id: 'recurring', source: 'scheduler', status: 'active', deviceLinkDeviceId: 'studio' } as Session;
+  remoteProjectsStore.setDeviceSessions('studio', 'Studio', [session]);
+  act(() => applyRemoteSessionActivity('studio', { sessionId: session.id, phase: 'completed', attention: false }));
+  const empty = new Set<string>();
+  const view = render(<TaskInbox sessions={[session]} activeSessionId={session.id}
+    priorityContext={{ runningSessionIds: empty, attentionSessionIds: empty }}
+    runningSessionIds={empty} attachedSessionIds={empty} notifications={empty}
+    onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
+  const [, working] = view.container.querySelectorAll('section');
+  act(() => remoteProjectsStore.applyScheduleRunPatch('studio', {
+    scheduleId: 'job', runId: 'r2', sessionId: session.id, status: 'bound',
+  }));
+  expect(working.querySelector('[data-device="studio"]')).toBeTruthy();
+  act(() => remoteProjectsStore.applyScheduleRunPatch('studio', { scheduleId: 'job', runId: 'r2', sessionId: session.id, status: 'terminal' }));
+  expect(working.querySelector('[data-device="studio"]')).toBeFalsy();
 });
 
 it('keeps an unread remote automation in Pending when there is no activity replay', () => {
@@ -384,6 +434,43 @@ it('immediately removes a held task and restores it if the remote completion is 
   expect(view.container.querySelector('section > button')?.lastElementChild?.textContent).toBe('0');
   await act(async () => cancel());
   expect(view.container.querySelector('section')?.querySelector('[data-testid="row"]')?.textContent).toBe('a');
+});
+
+it.each([false, true])('settles a pinned open task completed from a partner row (hover=%s)', async hovered => {
+  const a = { id: 'a', status: 'active', title: 'A', pinnedAt: '2026-12-09T00:00:00Z' } as Session;
+  const b = { id: 'b', status: 'active', title: 'B' } as Session;
+  const props: Parameters<typeof TaskInbox>[0] = {
+    activeSessionId: 'a', sessions: [a, b], onAction: vi.fn(),
+    priorityContext: { runningSessionIds: new Set(), attentionSessionIds: new Set(), heldPriorityRanks: new Map([['a', 1]]) },
+    runningSessionIds: new Set(), attachedSessionIds: new Set(), notifications: new Set(),
+    onSessionClick: () => {}, onRename: () => {}, onTogglePin: () => {}, onScheduleAction: () => {},
+  };
+  function Sidebar({ showInbox, viewedId }: { showInbox: boolean; viewedId: string }) {
+    const settlement = useTaskInboxSettlement(viewedId);
+    return <>
+      <button onClick={() => settlement.settleMarkedRead(a, 'a')}>Complete partner</button>
+      {showInbox && <TaskInbox {...props} activeSessionId={viewedId} completionSettlement={settlement} />}
+    </>;
+  }
+  const view = render(<Sidebar showInbox viewedId="a" />);
+  const pending = () => Array.from(view.container.querySelectorAll('section')[0].querySelectorAll('[data-testid="row"]')).map(row => row.textContent);
+  expect(pending()).toEqual(['a', 'b']);
+  if (hovered) fireEvent.mouseOver(screen.getByRole('button', { name: 'complete:b' }));
+  fireEvent.click(screen.getByText('Complete partner'));
+  await waitFor(() => expect(pending()).toEqual(['b']));
+  expect(props.onAction).not.toHaveBeenCalled();
+  view.rerender(<Sidebar showInbox={false} viewedId="a" />);
+  view.rerender(<Sidebar showInbox viewedId="a" />);
+  expect(pending()).toEqual(['b']);
+  view.rerender(<Sidebar showInbox viewedId="b" />);
+  view.rerender(<Sidebar showInbox={false} viewedId="a" />);
+  fireEvent.click(screen.getByText('Complete partner'));
+  view.rerender(<Sidebar showInbox viewedId="a" />);
+  expect(pending()).toEqual(['b']);
+  view.rerender(<Sidebar showInbox viewedId="b" />);
+  view.rerender(<Sidebar showInbox viewedId="a" />);
+  if (hovered) fireEvent.mouseOut(screen.getByRole('button', { name: 'complete:b' }));
+  expect(pending()).toContain('a');
 });
 
 it('keeps the new viewed task settled when an older completion returns late', async () => {
@@ -662,6 +749,34 @@ describe('clearing Pending', () => {
     expect(view.container.querySelector('[data-inbox-cleared]')).not.toBeNull();
     expect(document.querySelector('[data-confetti-burst]')).toBeNull();
   });
+});
+
+it.each([
+  { type: 'read', scheduleId: 'daily' },
+  { type: 'all-read' },
+] as const)('clears the visible automation alert after $type without remounting', async (event) => {
+  let readAt: number | undefined;
+  const listSidebarIndexRuns = vi.fn(async () => ({
+    runs: [{
+      runId: 'last-failure', scheduleId: 'daily', scheduleName: 'Daily digest',
+      scheduleStatus: 'active', status: 'failed', firedAt: 100, readAt,
+    }],
+  }));
+  const onEvent = vi.fn((_listener: (event: SchedulerEvent) => void) => () => {});
+  vi.stubGlobal('electronAPI', { maker: { schedule: { listSidebarIndexRuns, onEvent } } });
+  try {
+    const { result } = renderHook(() => useEnvironmentHealthAlerts({ enabled: true, localSessions: [] }));
+    await waitFor(() => expect(result.current.alerts.map((alert) => alert.fingerprint))
+      .toContain('automation-stalled:daily:last-failure'));
+
+    readAt = 120;
+    await act(async () => { onEvent.mock.calls[0]![0](event); });
+
+    expect(listSidebarIndexRuns).toHaveBeenCalledTimes(2);
+    expect(result.current.alerts).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('dismisses the automation alert box after clicking View and skips restarts, overloads, and superseded auto-resume failures', async () => {

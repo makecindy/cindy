@@ -163,7 +163,17 @@ describe('cindy_helper session control tools', () => {
     });
   });
 
-  it('releases a stop point addressed with the same local:: id used to set it', async () => {
+  it('resumes only the named paused message when a queued message id is given', async () => {
+    const { deps, registry } = setup();
+    expect(parse(await registry.call('release_session_queue_hold', {
+      session_id: 'target', queued_message_id: 'queued-1',
+    }))).toMatchObject({ ok: true, session_id: 'target' });
+    expect(deps.releaseQueueHold).toHaveBeenCalledWith({
+      callerSessionId: 'caller-session', targetSessionId: 'target', queuedMessageId: 'queued-1',
+    });
+  });
+
+  it('releases a paused message addressed with the same local:: id used to pause it', async () => {
     const { deps, registry } = setup();
     expect(parse(await registry.call('release_session_queue_hold', { session_id: 'local::target-local' })))
       .toMatchObject({ ok: true, session_id: 'target-local', held: false });
@@ -291,10 +301,13 @@ describe('cindy_helper session control tools', () => {
         workflow: null,
         source: 'live',
         turnGeneration: 3,
+        contextTokens: 0,
         startedAtMs: null,
         lastActivityAtMs: null,
         currentActionSummary: null,
         gracefulStopState: 'none',
+        localAppToolPolicy: 'client-only',
+        permissionMode: 'bypassPermissions',
         routeSource: {
           kind: 'local',
           providerDeviceId: 'local',
@@ -307,7 +320,9 @@ describe('cindy_helper session control tools', () => {
     });
     const runtime = parse(await registry.call('get_session_runtime', {}));
     expect(runtime).toMatchObject({
+      local_app_tool_policy: 'client-only', permission_mode: 'bypassPermissions',
       ok: true,
+      context_tokens: 0,
       route_source: {
         managed_by: 'model-group',
         model_group: { id: 'expert', name: '专家' },
@@ -754,6 +769,86 @@ describe('cindy_helper session control tools', () => {
         reason: 'provider_safety_refusal',
         from: { harness: 'claude-code', model: 'claude-opus-4-6', provider_id: 'anthropic', provider_device_id: 'local' },
         to: { harness: 'codex', model: 'gpt-5.6', provider_id: 'openai', provider_device_id: 'share:team-1' },
+      },
+    });
+  });
+
+  it('validates and forwards harness="acp" plugin-engine runtime patches', async () => {
+    const { deps, registry } = setup();
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      harness: 'acp',
+      expected_generation: 0,
+    }))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      harness: 'acp',
+      provider_id: 'openai',
+      expected_generation: 0,
+    }))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      harness: 'acp',
+      provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      fast: true,
+      expected_generation: 0,
+    }))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+
+    vi.mocked(deps.setSessionRuntime).mockResolvedValueOnce({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      generation: 2,
+      effectiveProfile: {
+        agentKind: 'codex',
+        model: 'gpt-5',
+        providerId: 'openai',
+        effort: 'medium',
+        fastMode: false,
+      },
+      pendingMutation: {
+        generation: 2,
+        source: 'agent',
+        profile: {
+          agentKind: 'acp',
+          agentDeviceId: 'studio-mac',
+          model: 'default',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          effort: 'high',
+          fastMode: false,
+        },
+      },
+    });
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      harness: 'acp',
+      provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      provider_device_id: 'studio-mac',
+      effort: 'high',
+      expected_generation: 1,
+    }))).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      pending: {
+        profile: {
+          harness: 'acp',
+          provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          provider_device_id: 'studio-mac',
+          model: 'default',
+          effort: 'high',
+        },
+      },
+    });
+    expect(deps.setSessionRuntime).toHaveBeenCalledWith({
+      targetSessionId: 'target',
+      expectedGeneration: 1,
+      patch: {
+        harness: 'acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        agentDeviceId: 'studio-mac',
+        model: 'default',
+        effort: 'high',
       },
     });
   });

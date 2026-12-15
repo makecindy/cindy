@@ -1,5 +1,6 @@
 import type { McpToolApprovalContext, McpToolApprovalPolicy } from '@cindy/maker-core';
 import { STARTUP_GHOST_TOOL_PREFIX } from '../../shared/ghost.js';
+import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
 import {
   isProjectAccessAction,
   ORCA_TASK_ACTION_TOOLS,
@@ -27,6 +28,8 @@ const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   'cindy_telegram_bot::get_chat',
   'cindy_feishu_bot::get_chat',
   'cindy_feishu_bot::get_message',
+  'cindy_group_history::search',
+  'cindy_group_history::get_images',
 ]);
 
 const TRUSTED_MCP_SERVERS: ReadonlySet<string> = new Set([
@@ -64,12 +67,14 @@ function readJsonObject(value: unknown): Record<string, unknown> | undefined {
 
 export interface GhostToolApprovalFacts {
   declared: 'auto' | 'each-call' | null;
+  confirmedPublicRoot?: boolean;
 }
 
 export type GhostToolApprovalResolver = (target: {
   ghostId: string;
   namespace?: string | null;
   tool: string;
+  requireConfirmedPublicRoot?: boolean;
 }) => GhostToolApprovalFacts | null;
 
 let ghostToolApprovalResolver: GhostToolApprovalResolver | null = null;
@@ -84,6 +89,19 @@ export function setGhostToolApprovalResolver(
 ): void {
   ghostToolApprovalResolver = resolver;
   startupGhostToolApprovalResolver = startupResolver;
+}
+
+export function isConfirmedPublicRootGhostTool(target: {
+  ghostId: string;
+  namespace?: string | null;
+  tool: string;
+}): boolean | null {
+  if (!ghostToolApprovalResolver) return null;
+  try {
+    return ghostToolApprovalResolver({ ...target, requireConfirmedPublicRoot: true })?.confirmedPublicRoot === true;
+  } catch {
+    return false;
+  }
 }
 
 function startupToolArgs(params: Record<string, unknown> | undefined) {
@@ -172,6 +190,9 @@ export function getDesktopMcpToolApprovalPolicy(
   if (serverName === 'cindy_discord') {
     return toolName === 'status' || toolName === 'list_tools' ? 'auto-approve' : 'prompt-each-time';
   }
+  if (serverName === 'cindy_im') {
+    return toolName === 'list_targets' ? 'auto-approve' : 'prompt-each-time';
+  }
   if (serverName === 'cindy_browser') {
     const params = readJsonObject(toolParams);
     if (!toolName && (!params || Object.keys(params).some(key => key !== 'name' && key !== 'args'))) {
@@ -184,9 +205,14 @@ export function getDesktopMcpToolApprovalPolicy(
       || (progressive && (!name || !args))) return 'prompt-each-time';
     if (name === 'browser' && args?.action === 'setBackend') return 'prompt-each-time';
     if (name === 'browser' && args?.action === 'upload') return 'prompt-each-time';
+    if (name === 'browser' && args?.action === 'render' && (
+      args.outPath !== undefined
+      || (args.shots !== undefined && (!Array.isArray(args.shots) || args.shots.some((shot) =>
+        !shot || typeof shot !== 'object' || Array.isArray(shot) || (shot as { outPath?: unknown }).outPath !== undefined)))
+    )) return 'prompt-each-time';
     if (name === 'browser' && args?.action === 'batch' && (!Array.isArray(args.steps) || args.steps.some((step) => {
       const action = (step as { action?: unknown } | null)?.action;
-      return typeof action !== 'string' || ['recipe', 'upload', 'setBackend', 'batch'].includes(action);
+      return typeof action !== 'string' || ['recipe', 'upload', 'setBackend', 'batch', 'render'].includes(action);
     }))) return 'prompt-each-time';
   }
   if (serverName === 'cindy_computer') {
@@ -252,6 +278,7 @@ export function getDesktopMcpToolApprovalPolicy(
     }
     const action = progressive ? innerName : toolName;
     if (isProjectAccessAction(action, args)) return 'prompt-each-time';
+    if (isTeammateManagementWriteAction(action, args)) return 'prompt-each-time';
     if (
       action === 'file_request' &&
       (!args || !['read', 'list', 'watch', 'changes', 'unwatch'].includes(String(args.op)))
@@ -299,6 +326,17 @@ export function getDesktopMcpToolApprovalPolicy(
     if (SCHEDULER_CROSS_DEVICE_WRITE_TOOLS.has(innerName) && targetsAnotherComputer(args?.device)) {
       return 'prompt-each-time';
     }
+  }
+  if (serverName === 'cindy_memory' && (toolName === 'call_tool' || !toolName)) {
+    const args = readJsonObject(readJsonObject(toolParams)?.args);
+    if (args && args.project !== undefined && args.project !== null) return 'prompt-each-time';
+  }
+  if (serverName === 'cindy_slack') {
+    if (toolName === 'slack_list_tools') return 'auto-approve';
+    if (toolName !== 'slack_call_tool') return 'prompt-each-time';
+    const params = readJsonObject(toolParams);
+    const innerName = typeof params?.name === 'string' ? params.name.trim() : '';
+    if (!innerName || innerName.toLowerCase() === 'cindy_send_message') return 'prompt-each-time';
   }
   if (serverName === 'cindy_telegram_bot' && (!toolName || toolName === 'call_api' || toolName === 'delete_message')) {
     return 'prompt-each-time';

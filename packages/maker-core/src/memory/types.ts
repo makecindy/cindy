@@ -59,6 +59,7 @@ export interface MemoryConfig {
   maxShardBytes: number;
   hardShardBytes: number;
   maxIndexBytes: number;
+  hardIndexBytes: number;
   maxDescriptionLen: number;
   maxTitleLen: number;
   maxSlugLen: number;
@@ -68,17 +69,20 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
   maxShardBytes: 2048,
   hardShardBytes: 8192,
   maxIndexBytes: 4096,
+  hardIndexBytes: 12288,
   maxDescriptionLen: 200,
   maxTitleLen: 100,
   maxSlugLen: 64,
 };
 
 export type MemoryErrorCode =
+  | 'invalid-scope'
   | 'invalid-type'
   | 'invalid-slug'
   | 'invalid-frontmatter'
   | 'invalid-filename'
   | 'shard-too-large'
+  | 'index-too-large'
   | 'description-too-long'
   | 'title-too-long'
   | 'description-has-newline'

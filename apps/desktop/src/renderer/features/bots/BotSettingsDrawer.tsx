@@ -25,18 +25,20 @@ export function BotSettingsDrawer() {
   const devices = useDeviceLinkDeviceList();
   const remoteBots = cloudRemoteBots(cloud, useRemoteBots());
   const remoteMatch = matchPath('/bots/remote/:deviceId/:botId', location.pathname);
+  const groupMatch = matchPath('/bots/groups/:groupId', location.pathname);
+  const settingsBotId = groupMatch ? searchParams.get('settingsBot') : null;
+  const settingsDeviceId = groupMatch ? searchParams.get('settingsDevice') : null;
   const remoteBot = remoteBots.find(
     (item) =>
-      item.id === remoteMatch?.params.botId && item.deviceId === remoteMatch?.params.deviceId,
+      (remoteMatch && item.id === remoteMatch.params.botId && item.deviceId === remoteMatch.params.deviceId) ||
+      (groupMatch && settingsDeviceId && settingsBotId && item.id === settingsBotId && item.deviceId === settingsDeviceId),
   );
-  const groupMatch = matchPath('/bots/groups/:groupId', location.pathname);
   const match =
     remoteMatch || groupMatch
       ? null
       : (matchPath('/bots/:botId/*', location.pathname) ??
         matchPath('/bots/:botId', location.pathname));
-  const settingsBotId = groupMatch ? searchParams.get('settingsBot') : null;
-  const localBot = remoteMatch
+  const localBot = remoteMatch || settingsDeviceId
     ? null
     : (bots.find((candidate) => candidate.id === (settingsBotId ?? match?.params.botId)) ?? null);
   const bot = localBot && cloud.demotedBotIds.includes(localBot.id) ? null : localBot;
@@ -48,6 +50,7 @@ export function BotSettingsDrawer() {
     requestedPage === 'model' ||
     requestedPage === 'voice' ||
     requestedPage === 'channels' ||
+    requestedPage === 'automations' ||
     requestedPage === 'wallpaper'
       ? requestedPage
       : initialPage;
@@ -99,6 +102,7 @@ export function BotSettingsDrawer() {
         next.delete('settings');
         next.delete('settingsPage');
         next.delete('settingsBot');
+        next.delete('settingsDevice');
         return next;
       },
       { replace: true },
@@ -151,9 +155,9 @@ export function BotSettingsDrawer() {
                 <X size={17} />
               </Dialog.Close>
             </header>
-            {groupMatch && bot ? (
+            {groupMatch && (bot || remoteBot) ? (
               <p className="shrink-0 border-b border-[var(--border-default)] px-5 py-3 text-12 leading-5 text-[var(--text-secondary)]">
-                {t('bots.groupChat.server.settings.capabilityScope', { name: bot.name })}
+                {t('bots.groupChat.server.settings.capabilityScope', { name: (bot ?? remoteBot)!.name })}
               </p>
             ) : null}
             {remoteBot ? (
@@ -161,7 +165,7 @@ export function BotSettingsDrawer() {
                 key={`${remoteBot.deviceId}:${remoteBot.id}:${open}:${localInitialPage}`}
                 bot={remoteBot}
                 controlOff={homeControlOff(cloudCompanionAt(cloud, remoteBot.deviceId, remoteBot.id) ?? undefined, devices)}
-                initialPage={localInitialPage}
+                initialPage={localInitialPage === 'automations' ? 'home' : localInitialPage}
                 beforeCloseRef={beforeCloseRef}
                 onWallpaperPageChange={setWallpaperPreviewOpen}
                 onBack={performClose}

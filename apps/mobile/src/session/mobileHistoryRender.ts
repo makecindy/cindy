@@ -25,6 +25,7 @@ export function buildMobileHistoryRenderItems(options: {
   sessionId: string;
   sessionSource?: string | null;
   pendingQuestionIds?: ReadonlySet<string>;
+  keepHiddenTurnBoundaries?: boolean;
   pendingHandoff?: ReadonlySet<string>;
   onOrderedOverlayTail?(row: RemoteMessage): void;
   staleTail?: ReadonlySet<string>;
@@ -54,6 +55,7 @@ export function buildMobileHistoryRenderItems(options: {
         sessionId: options.sessionId,
         sessionSource: options.sessionSource,
         pendingQuestionIds: options.pendingQuestionIds,
+        keepHiddenTurnBoundaries: options.keepHiddenTurnBoundaries,
         preserveSourceOrder: true,
       }, taskUpdates: options.taskUpdates,
     }).items,
@@ -76,15 +78,32 @@ export function buildMobileHistoryRenderItems(options: {
         : item.type === 'message' || item.type === 'thinking' ? [item.message.source.clientId]
         : item.type === 'tool_group' || item.type === 'tool_media' ? item.tools.map((tool) => tool.source.clientId)
         : item.type === 'agent_task' && item.toolCall ? [item.toolCall.source.clientId] : [],
-      rebuild: (item, children, deferred) => item.type === 'work_group'
-        ? { ...item, children: children as MobileWorkChildItem[], deferred }
-        : item.type === 'subagent_group' ? { ...item, childItems: children, deferred } : item,
+      rebuild: (item, children, deferred) => {
+        if (item.type === 'work_group') {
+          const nextChildren = children as MobileWorkChildItem[];
+          const foldedCount = item.key.startsWith('work-summary-')
+            ? Math.max(0, nextChildren.length - Math.max(0, item.openTail ?? 0))
+            : nextChildren.length;
+          const hasRunningTools = item.hasRunningTools === true
+            || deferred?.hasRunningTools === true
+            || nextChildren.slice(0, foldedCount).some(
+              (child) => child.type === 'work_group' && child.hasRunningTools === true,
+            );
+          return {
+            ...item,
+            children: nextChildren,
+            ...(hasRunningTools ? { hasRunningTools: true } : {}),
+            deferred,
+          };
+        }
+        return item.type === 'subagent_group' ? { ...item, childItems: children, deferred } : item;
+      },
     },
   });
 }
 
 export function buildMobileSessionRenderWindow({
-  history, raw, previousRenderState, forkOrigin, errorTailClientId, activeErrorClientId,
+  history, raw, previousRenderState, forkOrigin, errorTailClientId, activeError,
 }: {
   history: Parameters<typeof buildMobileHistoryRenderItems>[0];
   raw: Parameters<typeof buildMobileStreamingRenderWindow>[0];
@@ -95,13 +114,19 @@ export function buildMobileSessionRenderWindow({
   } | null;
   forkOrigin?: MobileForkOrigin | null;
   errorTailClientId?: string | null;
-  activeErrorClientId?: string | null;
+  activeError?: {
+    clientId?: string | null;
+    targetClientId?: string | null;
+    message: string;
+    reason?: string | null;
+  } | null;
 }) {
   if (history.snapshot.ready && raw.prefixCache) raw.prefixCache.current = null;
   const builtWindow = history.snapshot.ready ? null : buildMobileStreamingRenderWindow(raw);
   let orderedOverlayTail: RemoteMessage | undefined;
   const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({
-    ...history, cacheKey: raw.cacheKey, onOrderedOverlayTail: row => { orderedOverlayTail = row; },
+    ...history, cacheKey: raw.cacheKey, keepHiddenTurnBoundaries: raw.options.keepHiddenTurnBoundaries,
+    onOrderedOverlayTail: row => { orderedOverlayTail = row; },
   });
   const readingTail = resolveHistoryReadingTail(
     history.snapshot.ready ? history.snapshot.items : undefined, raw.messages, orderedOverlayTail,
@@ -111,13 +136,19 @@ export function buildMobileSessionRenderWindow({
     historyItems,
     forkOrigin,
   );
-  const hasHiddenError = Boolean(errorTailClientId || activeErrorClientId);
+  const hasHiddenError = Boolean(errorTailClientId || activeError);
   if (hasHiddenError) {
-    items = items.filter(
-      (item) => !(item.type === 'message' && item.message.role === 'error'
-        && (item.message.source.clientId === errorTailClientId
-          || item.message.source.clientId === activeErrorClientId)),
-    );
+    items = items.filter((item) => {
+      if (item.type !== 'message' || item.message.role !== 'error') return true;
+      const { source, rawError, errorReason } = item.message;
+      if (!activeError) return source.clientId !== errorTailClientId;
+      if (activeError.clientId) return source.clientId !== activeError.clientId;
+      const replyTo = source.agentMeta?.replyToClientId;
+      return !readingTail?.clientId || source.clientId !== readingTail.clientId
+        || Boolean(activeError.targetClientId && replyTo && activeError.targetClientId !== replyTo)
+        || rawError !== activeError.message
+        || Boolean(activeError.reason && errorReason && activeError.reason !== errorReason);
+    });
   }
   const committed = previousRenderState?.sessionId === history.sessionId ? previousRenderState : null;
   const previous = committed?.items ?? [];

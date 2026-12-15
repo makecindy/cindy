@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { composerPetApproval, getPluginHostUi } from '@cindy/plugin-protocol';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -8,6 +10,7 @@ import { ghostTaskEventApproved, validateGhostManifest, type InstalledGhost } fr
 import { hasPluginHostToolGroupApproval } from '../taskCapability';
 import { handlePluginHostToolRequest } from '../hostToolSlot';
 import { getPluginHostToolCaller } from '../../mcp-integrations/hostToolCaller';
+import type { GhostSnapshotMutationRequest } from '../ghostSnapshotCapability';
 
 import {
   createGhostInstallReceipt,
@@ -188,6 +191,26 @@ describe('GhostInstallReceiptStore cleanup', () => {
       skillContentSha256: {},
     });
   }
+
+  it('keeps old receipt data usable without granting pet events and round-trips explicit approval', async () => {
+    const base = createSetupReceipt();
+    const parsed = validateGhostManifest({
+      schemaVersion: 3, id: 'hello', name: 'Hello', version: '1.0.0', kind: 'chip', entry: 'main.js', minCindyVersion: '0.1.180',
+      mcpApps: { ui: { resources: [{ uri: 'ui://a', file: 'index.html' }], tools: {} },
+        host: { views: [{ id: 'a', title: 'A', resourceUri: 'ui://a' }], composerPet: { view: 'a', width: 48, height: 48 } } },
+    });
+    if (!parsed.ok) throw new Error(parsed.reason);
+    const manifest = parsed.manifest;
+    const approvedComposerPet = composerPetApproval(getPluginHostUi(manifest));
+    expect(approvedComposerPet).toBeTruthy();
+    const legacy = createGhostInstallReceipt({ ...base, manifest });
+    await store.write(legacy);
+    const prior = store.read('hello');
+    expect(prior.state).toBe('approved');
+    if (prior.state === 'approved') expect(prior.receipt.approvedComposerPet).toBeUndefined();
+    await store.write(createGhostInstallReceipt({ ...base, manifest, approvedComposerPet }));
+    expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { approvedComposerPet } });
+  });
 
   it('commits a disabled receipt without snapshot work and still verifies re-enabling', async () => {
     const base = createSetupReceipt();
@@ -430,6 +453,63 @@ describe('GhostInstallReceiptStore cleanup', () => {
     });
 
     await expect(store.remove('hello')).rejects.toThrow('state root unreadable');
+  });
+
+  it('serializes corrupt receipt cleanup with newer skill snapshot publication', async () => {
+    const original = createSetupReceipt();
+    await store.write(original);
+    const receiptPath = path.join(stateRoot, 'hello.json');
+    await fs.promises.writeFile(receiptPath, '{broken');
+    const invalid = store.readForRecovery('hello', undefined, true);
+    expect(invalid.state).toBe('invalid');
+    if (invalid.state !== 'invalid' || invalid.fingerprint === undefined) throw new Error('invalid receipt fingerprint missing');
+    let releaseEnsure!: () => void;
+    let markEnsureStarted!: () => void;
+    const ensureStarted = new Promise<void>(resolve => { markEnsureStarted = resolve; });
+    const release = new Promise<void>(resolve => { releaseEnsure = resolve; });
+    const mutate = async ({ parentDir, targetName, operation }: GhostSnapshotMutationRequest) => {
+      if (operation === 'ensure') {
+        await fs.promises.mkdir(path.join(parentDir, targetName), { recursive: true });
+        await fs.promises.writeFile(path.join(parentDir, targetName, 'SKILL.md'), 'new');
+        markEnsureStarted();
+        await release;
+        return;
+      }
+      await fs.promises.rm(path.join(parentDir, targetName), { recursive: true, force: true });
+    };
+    const lockedStore = new GhostInstallReceiptStore(() => stateRoot, mutate);
+    const next = createGhostInstallReceipt({
+      ...original,
+      revision: crypto.randomUUID(),
+      manifest: { ...original.manifest, skill: { items: [{ dir: 'skills/demo', name: 'demo', description: 'Demo' }] } },
+      skillContentSha256: { 'skills/demo': 'a'.repeat(64) },
+    });
+    const publish = lockedStore.write(next);
+    await ensureStarted;
+    const removalRejected = expect(lockedStore.remove('hello', 'invalid', invalid.fingerprint))
+      .rejects.toThrow('Cannot identify the installed approval');
+    releaseEnsure();
+    await Promise.all([publish, removalRejected]);
+    expect(lockedStore.read('hello')).toMatchObject({ state: 'approved', receipt: { revision: next.revision } });
+    expect(fs.existsSync(lockedStore.skillSnapshotRoot('hello', next.revision))).toBe(true);
+    expect(await fs.promises.readFile(path.join(lockedStore.skillSnapshotRoot('hello', next.revision), 'SKILL.md'), 'utf8')).toBe('new');
+  });
+
+  it('refuses corrupt receipt cleanup after a newer receipt was published', async () => {
+    const original = createSetupReceipt();
+    await store.write(original);
+    await fs.promises.writeFile(path.join(stateRoot, 'hello.json'), '{broken');
+    const invalid = store.readForRecovery('hello', undefined, true);
+    if (invalid.state !== 'invalid' || invalid.fingerprint === undefined) throw new Error('invalid receipt fingerprint missing');
+    const next = createGhostInstallReceipt({ ...original, revision: crypto.randomUUID() });
+    await store.write(next);
+    const snapshot = path.join(stateRoot, 'skill-snapshots', 'hello', next.revision);
+    await fs.promises.mkdir(snapshot, { recursive: true });
+    await fs.promises.writeFile(path.join(snapshot, 'SKILL.md'), 'new');
+    await expect(store.remove('hello', 'invalid', invalid.fingerprint))
+      .rejects.toThrow('Cannot identify the installed approval');
+    expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { revision: next.revision } });
+    expect(await fs.promises.readFile(path.join(snapshot, 'SKILL.md'), 'utf8')).toBe('new');
   });
 
   it('propagates transient snapshot-root IO failures from synchronous recovery', () => {

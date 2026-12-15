@@ -52,6 +52,16 @@ beforeEach(() => {
 });
 
 describe('provider share renderer reads', () => {
+  it('keeps a confirmed removal on Pi send-gate reads without contacting the owner again', async () => {
+    invoke.mockResolvedValue({ ok: true, result: { binaryReady: true } });
+    const probe = () => handleProviderShareInvoke(deps, 'share:s1', 'maker:agent:status', ['pi']);
+    await expect(probe()).resolves.toEqual({ binaryReady: true });
+    resolveShare.mockRejectedValue(new Error('[REMOTE_AGENT_SHARE_REMOVED] share removed'));
+    await expect(probe()).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
+    await expect(handleProviderShareInvoke(deps, 'share:s1', 'maker:provider:list', [])).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
   it('passes the picker and send-gate reads to the owner computer only', async () => {
     invoke.mockResolvedValue({ ok: true, result: ['claude-code'] });
     await expect(handleProviderShareInvoke(deps, 'share:s1', 'maker:list-available-agents', [])).resolves.toEqual(['claude-code']);

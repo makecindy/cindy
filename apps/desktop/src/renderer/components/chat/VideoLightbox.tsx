@@ -19,6 +19,11 @@ import { useVideoContextMenu } from './useVideoContextMenu';
 import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewFooter, PreviewScrim } from './PreviewChrome';
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
+import {
+  isRemoteMediaUrl,
+  nextRemoteMediaManualRetryToken,
+  toRemoteMediaManualRetryUrl,
+} from '../../../shared/remoteMediaUrl';
 
 interface VideoLightboxProps {
   trackPresence?: boolean;
@@ -64,6 +69,11 @@ function VideoLightboxContent({
   const Media = kind === 'audio' ? 'audio' : 'video';
   const [isVisible, setIsVisible] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [manualRetry, setManualRetry] = useState<{ src: string; token: string } | null>(null);
+  const mediaSrc =
+    manualRetry?.src === src && isRemoteMediaUrl(src)
+      ? toRemoteMediaManualRetryUrl(src, manualRetry.token)
+      : src;
   const isClosingRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -84,12 +94,12 @@ function VideoLightboxContent({
     const el = videoRef.current;
     if (!el || isClosingRef.current) return;
     const unregister = registerMedia(el);
-    el.setAttribute('src', src);
+    el.setAttribute('src', mediaSrc);
     return () => {
       unregister();
       releaseMediaElement(el);
     };
-  }, [kind, src]);
+  }, [kind, mediaSrc]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => setIsVisible(true));
@@ -271,7 +281,11 @@ function VideoLightboxContent({
               className="rounded-full border border-[var(--border-default)] px-4 py-2 text-sm"
               onClick={() => {
                 setFailed(false);
-                videoRef.current?.load();
+                if (isRemoteMediaUrl(src)) {
+                  setManualRetry({ src, token: nextRemoteMediaManualRetryToken() });
+                } else {
+                  videoRef.current?.load();
+                }
               }}
             >
               {t('attachmentPreview.retry')}

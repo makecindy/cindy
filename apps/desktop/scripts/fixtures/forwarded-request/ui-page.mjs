@@ -6,7 +6,7 @@ export default {
   stubs: {
     'src/renderer/lib/makerChatStore': { partial: "import { makerChatStore as real } from './src/renderer/lib/makerChatStore'; export const makerChatStore = { ...real, reloadMessages: () => {} };" },
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
-    'src/renderer/features/bots/botStore': 'const profiles = []; export const useBotProfiles = () => profiles; export const canonicalBotSessionId = () => undefined;',
+    'src/renderer/features/bots/botStore': 'const profiles = []; export const getBotProfiles = () => profiles; export const useBotProfiles = getBotProfiles; export const canonicalBotSessionId = () => undefined;',
     'src/renderer/components/chat/GhostToolCard': 'export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle"; export const GhostToolCard = () => null; export const MailCardEditor = () => null;',
   },
   cases: {
@@ -33,6 +33,19 @@ export default {
       assert.equal(await letter.getAttribute('aria-expanded'), 'false');
       await letter.click();
       assert.equal(await letter.getAttribute('aria-expanded'), 'true');
+      const pillMetrics = await letter.evaluate((button) => {
+        const titleEl = button.querySelector('span');
+        const chevron = button.lastElementChild;
+        const buttonRect = button.getBoundingClientRect();
+        const chevronRect = chevron?.getBoundingClientRect();
+        const paddingRight = Number.parseFloat(getComputedStyle(button).paddingRight) || 0;
+        return {
+          titleTruncated: titleEl ? titleEl.scrollWidth > titleEl.clientWidth + 1 : true,
+          trailingGap: chevronRect ? buttonRect.right - chevronRect.right - paddingRight : Number.POSITIVE_INFINITY,
+        };
+      });
+      assert.equal(pillMetrics.titleTruncated, false, 'expanded letter pill should not truncate a short title');
+      assert.ok(pillMetrics.trailingGap <= 2, `expanded letter pill left ${pillMetrics.trailingGap.toFixed(1)}px trailing space`);
     }
     if (['task', 'fork', 'rewind', 'quote'].includes(ui.case)) {
       const expand = page.getByRole('button', { name: await ui.t('chat.userMessage.expandLongMessage'), exact: true });

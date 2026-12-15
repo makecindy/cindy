@@ -111,6 +111,7 @@ export function createCodexPickerHarness(input: {
   env.agentSwitchDeps = switchDeps;
   const beforeSend = vm.runInContext(closure('pendingAgentSwitchApplyHolder'), context) as (id: string) => Promise<{ release(): void }>;
   const transactionDeps: MakerSendTransactionDeps = {
+    planOrcaRosterNote: async () => null,
     getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
     statDirectory: async () => ({ isDirectory: () => true }),
     getSession: id => maker.getSession(id), closeSession: id => maker.closeSession(id),

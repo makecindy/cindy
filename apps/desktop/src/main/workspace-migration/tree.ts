@@ -1,4 +1,4 @@
-import { constants, promises as fs } from 'node:fs';
+import { constants, lstatSync, promises as fs, statSync, type BigIntStats } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
@@ -17,10 +17,23 @@ export async function entry(file: string) {
   });
 }
 
+export function workspaceEntryIdentity(info: BigIntStats): string {
+  return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+}
+
 export async function directoryIdentity(dir: string): Promise<string> {
   const info = await entry(dir);
   if (!info?.isDirectory() || info.isSymbolicLink()) throw new Error('DIRECTORY_CHANGED');
-  return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+  return workspaceEntryIdentity(info);
+}
+
+export function directoryDeviceInode(dir: string, follow = false): string | null {
+  try {
+    const info = (follow ? statSync : lstatSync)(dir, { bigint: true });
+    return info.isDirectory() && info.ino !== 0n ? `${info.dev}:${info.ino}` : null;
+  } catch {
+    return null;
+  }
 }
 
 function relocatedLink(link: string, relativeFile: string, logicalRoot: string): string {

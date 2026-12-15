@@ -1,3 +1,4 @@
+import { PluginNavIcon } from '@/cindy-brain/PluginNavIcon';
 import { useState } from 'react';
 import {
   AppWindow,
@@ -62,8 +63,12 @@ export function GhostMainViewNavEntry({
   const active = activeMatch?.params.ghostId === item.instanceId;
   const Icon = MAIN_VIEW_ICONS[item.icon];
   const icon = (
-    <Icon
-      aria-hidden="true"
+    <PluginNavIcon
+      fallback={Icon}
+      src={item.navIconDataUrl}
+      staticSrc={item.navIconStaticDataUrl}
+      playbackDurationMs={item.navIconPlaybackDurationMs}
+      selected={active}
       size={variant === 'row' ? 15 : 18}
       strokeWidth={1.8}
       className="shrink-0"

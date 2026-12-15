@@ -2,6 +2,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import en from '../i18n/locales/en/common.json';
 
 const {
   anyActivityBlockingRelaunch, relaunchToUpdate, openExternal, updateStatus, dismissState,
@@ -23,7 +24,9 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, unknown>) => {
       const templates: Record<string, string> = {
-        'update.banner.confirmBusyActivities': 'Restarting will interrupt {{activities}}.',
+        'update.banner.confirmBusyActivities': 'Restarting will stop {{activities}}.',
+        'update.banner.confirmBusyResumable': en.update.banner.confirmBusyResumable,
+        'update.banner.confirmBusyMixed': en.update.banner.confirmBusyMixed,
         'update.banner.activityJoiner': ', ',
         'update.banner.activityJoinerPair': ' and ',
         'update.banner.activityJoinerLast': ', and ',
@@ -388,7 +391,7 @@ describe('UpdateBanner relaunch activity summary', () => {
     return (value) => settle(value);
   }
 
-  const namedHint = "Restarting will interrupt Cindy and Mika's replies and a background command.";
+  const namedHint = "After restarting, eligible work resumes automatically: Cindy and Mika's replies. Restarting stops a background command.";
 
   it('names every interrupting activity and can still be cancelled', async () => {
     withDescribe(async () => ({
@@ -416,7 +419,7 @@ describe('UpdateBanner relaunch activity summary', () => {
     }));
     render(<UpdateBanner isCollapsed={false} />);
     fireEvent.click(screen.getByRole('button', { name: 'update.banner.ariaExpanded' }));
-    const hint = "Restarting will interrupt a teammate's reply.";
+    const hint = "After restarting, eligible work resumes automatically: a teammate's reply.";
     expect(await screen.findByText(hint)).toBeTruthy();
     expect(screen.queryByText('3c4c962a-1111-4111-8111-111111111111')).toBeNull();
     expect(relaunchToUpdate).not.toHaveBeenCalled();
@@ -498,10 +501,12 @@ describe('formatRelaunchActivityHint builds a complete sentence', () => {
     'update.banner.activityNameJoinerLast': ', and ',
   };
 
-  it('uses a full English sentence and pluralizes teammate names', () => {
+  it('uses full English sentences distinguishing resumable, non-resumable, and mixed activities', () => {
     const t = translate({
       ...shared,
-      'update.banner.confirmBusyActivities': 'Restarting will interrupt {{activities}}.',
+      'update.banner.confirmBusyActivities': 'Restarting will stop {{activities}}.',
+      'update.banner.confirmBusyResumable': en.update.banner.confirmBusyResumable,
+      'update.banner.confirmBusyMixed': en.update.banner.confirmBusyMixed,
       'update.banner.activity.companion': "a teammate's reply",
       'update.banner.activity.companionOne': "{{names}}'s reply",
       'update.banner.activity.companionOther': "{{names}}'s replies",
@@ -511,28 +516,30 @@ describe('formatRelaunchActivityHint builds a complete sentence', () => {
     expect(formatRelaunchActivityHint(t, {
       categories: ['background-command'],
       companionNames: [],
-    })).toBe('Restarting will interrupt a background command.');
+    })).toBe('Restarting will stop a background command.');
     expect(formatRelaunchActivityHint(t, {
       categories: ['companion'],
       companionNames: ['Cindy'],
-    })).toBe("Restarting will interrupt Cindy's reply.");
+    })).toBe("After restarting, eligible work resumes automatically: Cindy's reply.");
     expect(formatRelaunchActivityHint(t, {
       categories: ['companion', 'background-command'],
       companionNames: ['Cindy', 'Mika'],
-    })).toBe("Restarting will interrupt Cindy and Mika's replies and a background command.");
+    })).toBe("After restarting, eligible work resumes automatically: Cindy and Mika's replies. Restarting stops a background command.");
     expect(formatRelaunchActivityHint(t, {
       categories: ['companion', 'conversation', 'background-command'],
       companionNames: [],
-    })).toBe("Restarting will interrupt a teammate's reply, a chat in progress, and a background command.");
+    })).toBe("After restarting, eligible work resumes automatically: a teammate's reply and a chat in progress. Restarting stops a background command.");
     expect(formatRelaunchActivityHint(t, {
       categories: ['companion'],
       companionNames: ['Ada', 'Bea', 'Cleo', 'Dora'],
-    })).toBe("Restarting will interrupt a teammate's reply.");
+    })).toBe("After restarting, eligible work resumes automatically: a teammate's reply.");
   });
 
-  it('says in Japanese that the restart will interrupt the activity', () => {
+  it('builds Japanese sentences for resumable and non-resumable activities', () => {
     const t = translate({
-      'update.banner.confirmBusyActivities': '再起動すると、{{activities}}が中断されます。',
+      'update.banner.confirmBusyActivities': '再起動すると、{{activities}}は停止されます。',
+      'update.banner.confirmBusyResumable': '再起動後、{{activities}}は自動的に再開されます。',
+      'update.banner.confirmBusyMixed': '再起動後、{{resumable}}は自動で再開されますが、{{nonResumable}}は停止されます。',
       'update.banner.activityJoiner': '、',
       'update.banner.activityJoinerPair': '、',
       'update.banner.activityJoinerLast': '、',
@@ -546,20 +553,22 @@ describe('formatRelaunchActivityHint builds a complete sentence', () => {
     expect(formatRelaunchActivityHint(t, {
       categories: ['background-command'],
       companionNames: [],
-    })).toBe('再起動すると、バックグラウンドコマンドが中断されます。');
+    })).toBe('再起動すると、バックグラウンドコマンドは停止されます。');
     expect(formatRelaunchActivityHint(t, {
       categories: ['companion'],
       companionNames: ['Cindy'],
-    })).toBe('再起動すると、仲間 Cindyの返信が中断されます。');
+    })).toBe('再起動後、仲間 Cindyの返信は自動的に再開されます。');
     expect(formatRelaunchActivityHint(t, {
       categories: ['companion'],
       companionNames: ['Cindy', 'Mika'],
-    })).toBe('再起動すると、仲間 CindyとMikaの返信が中断されます。');
+    })).toBe('再起動後、仲間 CindyとMikaの返信は自動的に再開されます。');
   });
 
-  it('keeps the Chinese warning readable for one or more teammates', () => {
+  it('keeps the Chinese summary clear for resumable, non-resumable, and mixed activities', () => {
     const t = translate({
-      'update.banner.confirmBusyActivities': '重启会中断{{activities}}。',
+      'update.banner.confirmBusyActivities': '重启会中止{{activities}}。',
+      'update.banner.confirmBusyResumable': '重启后会自动继续{{activities}}。',
+      'update.banner.confirmBusyMixed': '重启后会自动继续{{resumable}}，但会中止{{nonResumable}}。',
       'update.banner.activityJoiner': '、',
       'update.banner.activityJoinerPair': '、',
       'update.banner.activityJoinerLast': '、',
@@ -572,8 +581,12 @@ describe('formatRelaunchActivityHint builds a complete sentence', () => {
       'update.banner.activity.backgroundCommand': '后台命令',
     });
     expect(formatRelaunchActivityHint(t, {
+      categories: ['companion', 'conversation'],
+      companionNames: ['Cindy', 'Mika'],
+    })).toBe('重启后会自动继续伙伴 Cindy、Mika 的回复、正在进行的对话。');
+    expect(formatRelaunchActivityHint(t, {
       categories: ['companion', 'conversation', 'background-command'],
       companionNames: ['Cindy', 'Mika'],
-    })).toBe('重启会中断伙伴 Cindy、Mika 的回复、正在进行的对话、后台命令。');
+    })).toBe('重启后会自动继续伙伴 Cindy、Mika 的回复、正在进行的对话，但会中止后台命令。');
   });
 });

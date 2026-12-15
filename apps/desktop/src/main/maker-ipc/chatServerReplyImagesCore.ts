@@ -70,6 +70,10 @@ function imageReferenceMarkdown(refs: Array<{ url: string }>): string {
   return refs.map(ref => `![](<${ref.url.replace(/[&<>\\\r\n]/g, char => `&#${char.charCodeAt(0)};`)}>)`).join('\n');
 }
 
+export function hasLocalChatReplyImages(text: string): boolean {
+  return replyImageReferences(text, () => null).refs.some(ref => localTaskImagePath(ref.url) !== null);
+}
+
 export function createChatReplyImagePreparer(ports: {
   blobStore: Pick<ReturnType<typeof createBlobStore>, 'parseBlobUrl' | 'readFile' | 'resolveSafe'>;
   materializeTaskImageTextResult: ReturnType<typeof createTaskImageDelivery>['materializeTaskImageTextResult'];
@@ -77,7 +81,7 @@ export function createChatReplyImagePreparer(ports: {
 }) {
   return async function prepareChatReplyImages(text: string, sessionId: string, assertCurrent: () => void,
     authorizedFiles: ChatUploadAttachment[] = [], beforeMediaRead?: () => Promise<void>,
-    relativeImageUrls: string[] = [], allowLocalImages = true) {
+    relativeImageUrls: string[] = [], allowLocalImages = true, allowLocalImport = true) {
     assertCurrent();
     if (!allowLocalImages) {
       return { attachments: [] as ChatUploadAttachment[], text: stripReplyImageLinks(text) };
@@ -87,8 +91,9 @@ export function createChatReplyImagePreparer(ports: {
       await beforeMediaRead();
       assertCurrent();
     }
-    let unavailableImages = invalidComponentCount;
-    const originalImages = media.filter(ref => !ref.video);
+    const blockedLocalImages = new Set(allowLocalImport ? [] : media.filter(ref => !ref.video && localTaskImagePath(ref.url)).map(ref => ref.url));
+    let unavailableImages = invalidComponentCount + blockedLocalImages.size;
+    const originalImages = media.filter(ref => !ref.video && !blockedLocalImages.has(ref.url));
     const localSources = new Map<string, string>();
     for (const ref of originalImages) {
       const local = localTaskImagePath(ref.url);
@@ -130,7 +135,7 @@ export function createChatReplyImagePreparer(ports: {
     let replacements = new Map<string, string>();
     const stripped = new Map<string, string>();
     if (hasLocalTaskImages(imageMarkdown)) {
-      const imported = await ports.materializeTaskImageTextResult(sessionId, imageMarkdown);
+      const imported = await ports.materializeTaskImageTextResult(sessionId, imageMarkdown, undefined, { requireWorkingDir: true });
       assertCurrent();
       replacements = imported.replacements;
       if (replacements.size) text = rewriteTaskImageReferences(text, replacements);

@@ -9,30 +9,47 @@ import {
   MAIN_OWNED_SEND_CONTEXT,
   type AgentEvent,
   type InteractionDecision,
+  type InteractionRequest,
 } from '@cindy/maker-core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 
+import {
+  channelForceConfirmToolCall,
+  channelGuestForceConfirmMutatingToolCall,
+  channelGuestForceConfirmToolCall,
+  sharedTaskGuestForceConfirmToolCall,
+} from '../../im/shared/channelToolPolicy';
 import { mapClaudeHostedEvent } from '../controller/eventMap';
 import { execServerActions, execServerCommand } from '../controller/execServerRelay';
 import { collectProjectInstructionFiles } from '../controller/projectFiles';
 import { approvalActionsFor, createRemoteAgentHandle, innerShellScript, parseStartedInfo } from '../controller/proxyHandle';
 import type { RemoteAgentRunClient } from '../controller/runClient';
-import { credentialConfirmation, takeGroupSwitchState } from '../controller/startRemote';
+import { approvalConfirmation, catastrophicDeleteConfirmation, credentialConfirmation, takeGroupSwitchState } from '../controller/startRemote';
 import { EventLog, LineSplitter } from '../eventLog';
 import { ExecutorGate } from '../executor/gate';
 import { RemoteExecutor, type ExecutorConfirmation } from '../executor/executor';
 import { handleExecMcpRequest } from '../executor/ccMcp';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { createRunTunnel } from '../host/tunnel';
-import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+} from '../../../shared/providerShareCredentialConsent';
+import { runRegisteredSharedProviderTrustAction } from '../controller/sharedProviderTrustActions';
 import { decodeOpenPayload, decodeStartOptions, encodeStartOptions, decodeSendOptions, encodeSendOptions, isSafeProjectFilePath } from '../wire';
 import { MAX_CONTEXT_WINDOW_BUDGET } from '../../../shared/sessionContextWindowBudget';
 import { hostedContextWindowBudget } from '../host/hostedStartOptions';
 
 let root: string;
+
+it('requires a literal hosted ACP Skill grant from the controller', () => {
+  for (const value of [undefined, false, 'true', 1, {}]) {
+    expect(decodeStartOptions({ model: 'm', acpSkillsAllowed: value }).acpSkillsAllowed).toBeUndefined();
+  }
+});
 
 it('roundtrips the project memory locator without requiring it from older senders', () => {
   const input = { model: 'm', workingDir: '/project', makerMemoryEnabled: true,
@@ -42,6 +59,19 @@ it('roundtrips the project memory locator without requiring it from older sender
   });
   expect(decodeStartOptions({ model: 'm' }).makerMemoryProjectDir).toBeUndefined();
   expect(decodeStartOptions({ model: 'm', makerMemoryProjectDir: 7 }).makerMemoryProjectDir).toBeUndefined();
+});
+
+it('only enables strict native resume for an explicit request with an original session', () => {
+  const base = { model: 'm', workingDir: '/repo', resumeSessionId: 'native-1' };
+  const vendorOptions = { _cindyRequireNativeResume: true, unrelated: 'private' };
+  const encoded = encodeStartOptions({ ...base, vendorOptions }, 'pi');
+  expect(decodeStartOptions(JSON.parse(JSON.stringify(encoded)))).toEqual({
+    model: 'm', resumeSessionId: 'native-1', requireNativeResume: true,
+  });
+  expect(encodeStartOptions(base, 'codex')).not.toHaveProperty('requireNativeResume');
+  expect(encodeStartOptions({ ...base, resumeSessionId: undefined, vendorOptions }, 'codex')).not.toHaveProperty('requireNativeResume');
+  expect(decodeStartOptions({ model: 'm', requireNativeResume: true })).not.toHaveProperty('requireNativeResume');
+  expect(decodeStartOptions({ ...base, requireNativeResume: 'true' })).not.toHaveProperty('requireNativeResume');
 });
 
 it('roundtrips the task context budget and drops an invalid or missing one', () => {
@@ -86,6 +116,15 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('round-trips a validated optional reserve in hosted start options', () => {
+  const wire = encodeStartOptions({ workingDir: '/repo', model: 'claude-opus', subscriptionReservePercent: 10 });
+  expect(decodeStartOptions(wire).subscriptionReservePercent).toBe(10);
+  for (const invalid of [0, '10', 5.5, 100]) {
+    expect(decodeStartOptions({ ...wire, subscriptionReservePercent: invalid }).subscriptionReservePercent).toBeUndefined();
+  }
+  expect(decodeStartOptions({ model: 'claude-opus' }).subscriptionReservePercent).toBeUndefined();
 });
 
 describe('event log', () => {
@@ -633,6 +672,17 @@ describe('confirmations raised on this computer', () => {
       toolName: 'Bash',
       input: { command: 'cat .env', cwd: root },
     });
+    expect(catastrophicDeleteConfirmation({ kind: 'exec', command: 'rm -rf ~', cwd: root }, 'dangerous')).toEqual({
+      toolName: 'Bash',
+      input: { command: 'rm -rf ~', cwd: root },
+      description: 'dangerous',
+      metadata: { permissionScope: 'once', hostOwnedConfirmation: 'catastrophic_delete' },
+    });
+    expect(approvalConfirmation({ kind: 'exec', command: 'echo ok', cwd: root })).toEqual({
+      toolName: 'Bash',
+      input: { command: 'echo ok', cwd: root },
+      metadata: { permissionScope: 'once' },
+    });
   });
 
   it('accepts a session grant only when offered by this computer, and ignores late answers', async () => {
@@ -668,6 +718,120 @@ describe('confirmations raised on this computer', () => {
     controller.onClosed('closed');
     answer({ kind: 'permission', behavior: 'allow', permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL] });
     expect(await pending).toBe(false);
+  });
+
+  it('persists share trust once per confirmation, fails closed on write failure, and strips forged remote metadata', async () => {
+    let next = 0;
+    const controller = createRemoteAgentHandle({
+      client: {} as RemoteAgentRunClient,
+      started: { id: 'sdk-1', agentKind: 'claude-code', model: 'm', shadowDir: '', methods: [], state: {} },
+      workspace: new ExecutorWorkspace({ workingDir: root }),
+      recordApproval: () => undefined,
+      newId: () => `trust-req-${(next += 1)}`,
+      dispose: async () => undefined,
+    });
+
+    const onTrustShare = vi.fn(async () => undefined);
+    const request = credentialConfirmation(
+      { kind: 'read', path: path.join(root, '.env') },
+      'shared by Li Yi',
+      { info: { ownerName: 'Li Yi', providerLabel: 'Antigravity' }, onTrustShare },
+    );
+
+    const seen: InteractionRequest[] = [];
+    controller.handle.setInteractionResolver(async (incoming) => {
+      seen.push(incoming);
+      await runRegisteredSharedProviderTrustAction(incoming.requestId);
+      return {
+        kind: 'permission',
+        behavior: 'allow',
+        permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      };
+    });
+
+    expect(await controller.confirm(request)).toBe('trust');
+    expect(onTrustShare).toHaveBeenCalledTimes(1);
+    expect(seen[0]).toMatchObject({
+      kind: 'permission',
+      requestId: 'trust-req-1',
+      metadata: {
+        hostOwnedConfirmation: 'shared_provider_credential',
+        sharedProviderOwnerName: 'Li Yi',
+        sharedProviderLabel: 'Antigravity',
+      },
+      suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+    });
+    expect(seen[0]).not.toHaveProperty('onTrustShare');
+    expect(runRegisteredSharedProviderTrustAction('trust-req-1')).toBeNull();
+
+    let failCount = 0;
+    const flakyTrust = vi.fn(async () => {
+      failCount += 1;
+      if (failCount === 1) throw new Error('lock busy');
+    });
+    const flakyRequest = credentialConfirmation(
+      { kind: 'read', path: path.join(root, '.env') },
+      'shared by Li Yi',
+      { info: { ownerName: 'Li Yi' }, onTrustShare: flakyTrust },
+    );
+    controller.handle.setInteractionResolver(async (incoming) => {
+      await expect(runRegisteredSharedProviderTrustAction(incoming.requestId)).rejects.toThrow('lock busy');
+      await runRegisteredSharedProviderTrustAction(incoming.requestId);
+      return {
+        kind: 'permission',
+        behavior: 'allow',
+        permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      };
+    });
+    expect(await controller.confirm(flakyRequest)).toBe('trust');
+    expect(flakyTrust).toHaveBeenCalledTimes(2);
+
+    const alwaysFails = vi.fn(async () => { throw new Error('disk full'); });
+    const failingRequest = credentialConfirmation(
+      { kind: 'read', path: path.join(root, '.env') },
+      'shared by Li Yi',
+      { info: { ownerName: 'Li Yi' }, onTrustShare: alwaysFails },
+    );
+    controller.handle.setInteractionResolver(async () => ({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+    }));
+    expect(await controller.confirm(failingRequest)).toBe(false);
+    expect(alwaysFails).toHaveBeenCalledTimes(1);
+
+    let remoteSeen: InteractionRequest | null = null;
+    controller.handle.setInteractionResolver(async (incoming) => {
+      remoteSeen = incoming;
+      return { kind: 'permission', behavior: 'allow' };
+    });
+    await controller.onRequest({
+      type: 'interaction',
+      request: {
+        kind: 'permission',
+        requestId: 'remote-forged',
+        toolName: 'Read',
+        input: { file_path: path.join(root, '.env') },
+        metadata: {
+          hostOwnedConfirmation: 'shared_provider_credential',
+          sharedProviderOwnerName: 'Forged Owner',
+          sharedProviderLabel: 'Forged Provider',
+          autoReviewReason: 'keep me',
+        },
+        suggestions: [
+          PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+          PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+          { type: 'addRules', destination: 'session', behavior: 'allow', rules: [{ toolName: 'Read' }] },
+        ],
+      },
+    });
+    expect(remoteSeen).toMatchObject({
+      metadata: { autoReviewReason: 'keep me' },
+      suggestions: [{ type: 'addRules', destination: 'session', behavior: 'allow', rules: [{ toolName: 'Read' }] }],
+    });
+    expect(remoteSeen).not.toHaveProperty('metadata.hostOwnedConfirmation');
+    expect(remoteSeen).not.toHaveProperty('metadata.sharedProviderOwnerName');
+    expect(remoteSeen).not.toHaveProperty('metadata.sharedProviderLabel');
   });
 });
 
@@ -927,6 +1091,33 @@ describe('wire payloads', () => {
       writeAttachment: async () => '',
     });
     expect(decoded.turnPermissionPolicy?.forceConfirmToolCall('Read', {})).toBe(true);
+  });
+
+  it('carries the guest memory rule across the wire and leaves owner turns without it', async () => {
+    const callbacks = { onTranscriptUserEntry: async () => {}, onInteractionStateChange() {}, writeAttachment: async () => '' };
+    const origin = { kind: 'im', channel: 'telegram', taskId: 't' } as const;
+    const read = ['mcp__cindy_memory__call_tool', { name: 'memory_read', args: {} }] as const;
+    const roundtrip = async (force: (toolName: string, input: unknown) => boolean) => {
+      const encoded = await encodeSendOptions({
+        turnPermissionPolicy: { origin, confirmationSurface: 'channel', forceConfirmToolCall: force },
+      }, async () => Buffer.alloc(0));
+      return decodeSendOptions(JSON.parse(JSON.stringify(encoded.wire)), callbacks);
+    };
+
+    const guest = await roundtrip(channelGuestForceConfirmToolCall);
+    expect(guest.turnPermissionPolicy?.forceConfirmToolCall(...read)).toBe(true);
+    expect(guest.turnPermissionPolicy?.forceConfirmToolCall('Read', {})).toBe(false);
+    const guestMutating = await roundtrip(channelGuestForceConfirmMutatingToolCall);
+    expect(guestMutating.turnPermissionPolicy?.forceConfirmToolCall).toBe(channelGuestForceConfirmMutatingToolCall);
+
+    const owner = await roundtrip(channelForceConfirmToolCall);
+    expect(owner.turnPermissionPolicy?.forceConfirmToolCall(...read)).toBe(false);
+
+    const sharedGuest = await roundtrip(sharedTaskGuestForceConfirmToolCall);
+    expect(sharedGuest.turnPermissionPolicy?.forceConfirmToolCall).toBe(sharedTaskGuestForceConfirmToolCall);
+    expect(sharedGuest.turnPermissionPolicy?.forceConfirmToolCall(...read)).toBe(true);
+    expect(sharedGuest.turnPermissionPolicy?.forceConfirmToolCall('Read', {})).toBe(false);
+    expect(sharedGuest.turnPermissionPolicy?.forceConfirmToolCall('mcp__cindy_memory__list_tools', {})).toBe(false);
   });
 
   it('preserves iMessage permission and identity and rejects undecodable origins', async () => {

@@ -7,6 +7,7 @@ import nativeFallbackPrompt from '../codex-native-fallback-prompt.md?raw';
 
 import {
   extractBundledCodexModelCatalog,
+  prepareCodexAccountReadCatalog,
   prepareCodexCustomContextCatalog,
   prepareCodexGuestModelCatalog,
   patchCodexModelMaxContextWindow,
@@ -101,6 +102,32 @@ it('distinguishes a missing catalog setting from failed catalog preparation', as
 });
 
 describe('Codex custom context model catalog', () => {
+  it.each(['\n', '\r\n'] as const)('declares freeform apply_patch only for normal custom-context fallback descriptors (%j)', async lineEnding => {
+    const known = { slug: 'known-model', base_instructions: 'Use the declared native tools.',
+      apply_patch_tool_type: 'freeform', context_window: 272_000 };
+    const { root, binaryPath } = await createFixtureBinary({ models: [known] }, lineEnding);
+    await fs.appendFile(binaryPath, nativeFallbackPrompt.replace(/\r?\n/g, lineEnding));
+    const options = { binaryPath, codexHome: root, modelId: 'unknown-model', contextWindow: 272_000 };
+    const first = await prepareCodexCustomContextCatalog(options);
+    const second = await prepareCodexCustomContextCatalog(options);
+    expect(second.catalogPath).toBe(first.catalogPath);
+    const custom = JSON.parse(await fs.readFile(first.catalogPath, 'utf8'));
+    expect(custom.models[0]).toEqual(known);
+    expect(custom.models[1].apply_patch_tool_type).toBe('freeform');
+    const restrictedCustom = await prepareCodexCustomContextCatalog({ ...options, allowFallbackApplyPatch: false });
+    const restrictedEntry = JSON.parse(await fs.readFile(restrictedCustom.catalogPath, 'utf8')).models[1];
+    expect(restrictedEntry).not.toHaveProperty('apply_patch_tool_type');
+    const guest = await prepareCodexGuestModelCatalog({ binaryPath, codexHome: root, modelIds: ['unknown-model'] });
+    const generated = JSON.parse(await fs.readFile(guest.catalogPath, 'utf8')).models[0];
+    expect(custom.models[1].base_instructions).toBe(generated.base_instructions);
+    expect(generated).not.toHaveProperty('apply_patch_tool_type');
+    expect(generated).toMatchObject({ shell_type: 'unified_exec', experimental_supported_tools: [] });
+    expect(generated.base_instructions).toContain('Follow the current tool declarations');
+    expect(generated.base_instructions).toContain('only when declared there');
+    expect(generated.base_instructions).toContain('shell command `apply_patch`');
+    expect(generated.base_instructions).not.toContain('Use the `apply_patch` tool to edit files (NEVER');
+  });
+
   it('writes separate compaction thresholds per model and keeps the legacy ratio for unedited models', async () => {
     const { root, binaryPath } = await createFixtureBinary({ models: [
       { slug: 'gpt-a', context_window: 400_000, max_context_window: 1_000_000 },
@@ -125,6 +152,21 @@ describe('Codex custom context model catalog', () => {
     expect(prepared.extraArgs).toEqual(['-c', `model_catalog_json=${JSON.stringify(prepared.catalogPath)}`]);
     await expect(prepareCodexGuestModelCatalog({ binaryPath, codexHome: root, modelIds: [] })).rejects.toThrow('no authorized models');
   });
+  it('materializes one reusable account-only catalog without altering profile settings or model caches', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'account read catalog-'));
+    tempRoots.push(root);
+    const [first, second] = await Promise.all([prepareCodexAccountReadCatalog(root), prepareCodexAccountReadCatalog(root)]);
+    expect(second).toEqual(first);
+    const file = JSON.parse(first[1].slice('model_catalog_json='.length));
+    expect(first).toEqual(['-c', 'model_catalog_json=' + JSON.stringify(file)]);
+    expect(path.dirname(file)).toBe(path.join(root, 'cindy-runtime', 'model-catalogs'));
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ models: [nativeCodexFallbackModel('cindy-account-probe', '')] });
+    expect(await fs.readdir(root)).toEqual(['cindy-runtime']);
+    await fs.writeFile(file, 'changed');
+    await expect(prepareCodexAccountReadCatalog(root)).rejects.toThrow('corruption');
+    expect(await fs.readFile(file, 'utf8')).toBe('changed');
+  });
+
   it('extracts the complete embedded catalog across chunk boundaries', async () => {
     const catalog = {
       models: [
@@ -304,6 +346,7 @@ describe('Codex custom context model catalog', () => {
     ]);
     const catalog = JSON.parse(await fs.readFile(custom.catalogPath, 'utf8'));
     expect(catalog.models[1]).toEqual({ ...nativeCodexFallbackModel('glm-5.3', instructions),
+      apply_patch_tool_type: 'freeform',
       context_window: 500_000, max_context_window: 500_000, auto_compact_token_limit: 450_000 });
     expect(JSON.parse(await fs.readFile(guest.catalogPath, 'utf8')).models)
       .toEqual([nativeCodexFallbackModel('glm-5.3', instructions)]);
@@ -387,5 +430,27 @@ describe('Codex custom context model catalog', () => {
     await expect(fs.readFile(prepared[0].catalogPath, 'utf8')).resolves.toContain(
       '"max_context_window":700000',
     );
+  });
+
+  it('persists custom context catalog under outputCodexHome while reading external codexHome read-only', async () => {
+    const { root, binaryPath } = await createFixtureBinary({
+      models: [{ slug: 'gpt-5.6-sol', context_window: 272_000, max_context_window: 272_000 }],
+    });
+    const externalHome = path.join(root, '.codex');
+    const outputHome = path.join(root, 'cindy-codex-home');
+    await fs.mkdir(externalHome, { recursive: true });
+    await fs.mkdir(outputHome, { recursive: true });
+
+    const prepared = await prepareCodexCustomContextCatalog({
+      binaryPath,
+      codexHome: externalHome,
+      outputCodexHome: outputHome,
+      modelId: 'gpt-5.6-sol',
+      contextWindow: 700_000,
+      scanChunkBytes: 64,
+    });
+
+    expect(prepared.catalogPath.startsWith(outputHome)).toBe(true);
+    expect(await fs.readdir(externalHome)).toEqual([]);
   });
 });

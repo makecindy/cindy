@@ -4,6 +4,7 @@ import {
   type SessionInterruptionState,
 } from '@cindy/maker-shared/session-activity';
 import type { RemoteSessionActivityPhase } from '@/features/device-link/remoteSessionActivityStore';
+import { isInterruptedAwaitingAnswer } from '@/hooks/usePendingAlertAttention';
 
 export type CollapsedAttentionTone = 'error' | 'done';
 export type CollapsedProjectAttentionTone = CollapsedAttentionTone;
@@ -17,6 +18,7 @@ interface CollapsedAttentionInput {
   notifications: ReadonlySet<string>;
   attentionKinds: ReadonlyMap<string, AttentionKind>;
   urgentSessionIds: ReadonlySet<string>;
+  remoteUnreadScheduleRows?: ReadonlySet<string>;
   remotePhaseOf: (
     sessionId: string,
     deviceId?: string | null,
@@ -34,13 +36,14 @@ export function resolveCollapsedAttention({
   notifications,
   attentionKinds,
   urgentSessionIds,
+  remoteUnreadScheduleRows,
   remotePhaseOf,
 }: CollapsedAttentionInput): CollapsedAttentionSummary {
   let hasDone = false;
   const errorSessionIds: string[] = [];
 
   for (const session of sessions) {
-    if (hasPendingSessionInterruption(session)) {
+    if (hasPendingSessionInterruption(session) && !isInterruptedAwaitingAnswer(session.id)) {
       errorSessionIds.push(session.id);
       continue;
     }
@@ -52,6 +55,12 @@ export function resolveCollapsedAttention({
     if (remotePhase) {
       if (remotePhase === 'error') errorSessionIds.push(session.id);
       else if (remotePhase === 'completed') hasDone = true;
+      continue;
+    }
+    if (session.deviceLinkDeviceId) {
+      if (remoteUnreadScheduleRows?.has(`${session.deviceLinkDeviceId}:${session.id}`)) {
+        hasDone = true;
+      }
       continue;
     }
 

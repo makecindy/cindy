@@ -13,6 +13,9 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/lib/toast', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuthUser: () => null,
+}));
 
 vi.mock('@/hooks/useExperimentalFeatures', () => ({
   EXPERIMENTAL_FEATURES: [],

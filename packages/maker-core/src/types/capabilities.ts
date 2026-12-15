@@ -142,6 +142,7 @@ export interface ModelDescriptor {
   cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
   maxOutputTokens?: number;
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
 }
 
 export interface EffortDescriptor {
