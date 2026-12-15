@@ -1560,6 +1560,12 @@ const CHAT_BRIDGE_DEFAULT_CAPABILITIES: ChatBridgeCapabilities = {
   forceAutoToolChoice: true,
 };
 
+function omitDefaultCodexChatOutputBudget(payload: unknown): unknown {
+  if (!isPlainObject(payload)) return payload;
+  return Object.fromEntries(Object.entries(payload).filter(([key]) =>
+    key !== 'max_tokens' && key !== 'max_completion_tokens'));
+}
+
 function isGoogleGeminiChatUpstream(upstream: string): boolean {
   try {
     return new URL(upstream).hostname === 'generativelanguage.googleapis.com';
@@ -1793,7 +1799,19 @@ function createChatBridgeDecision(
           || (isOfficialAnthropicUpstream(standard.upstream) && (standard.contextWindow ?? 0) >= 1_000_000))) {
           appendCommaSeparatedHeaderToken(nativeHeaders, 'anthropic-beta', 'context-1m-2025-08-07');
         }
+        const requestedOutputTokens = typeof body.max_output_tokens === 'number'
+          && Number.isSafeInteger(body.max_output_tokens) && body.max_output_tokens > 0
+          ? body.max_output_tokens : undefined;
+        const customCodexChatAdapter = route.providerSource === 'user'
+          && route.routing.wireProtocol === 'openai-chat'
+          && standard.execution.pi.api === 'openai-completions';
+        const omitDefaultOutputTokens = customCodexChatAdapter
+          && standard.maxOutput === undefined
+          && requestedOutputTokens === undefined;
         const nativeRow = { ...standard,
+          ...(customCodexChatAdapter && standard.maxOutput === undefined && requestedOutputTokens !== undefined
+            ? { maxOutput: Math.min(requestedOutputTokens, standard.contextWindow ?? requestedOutputTokens) }
+            : {}),
           supportsFastMode: selected?.supportsFastMode ?? standard.supportsFastMode,
         };
         const chatProfile = standard.execution.pi.api === 'openai-completions'
@@ -1822,6 +1840,7 @@ function createChatBridgeDecision(
             }
             return response;
           },
+          ...(omitDefaultOutputTokens ? { onPayload: omitDefaultCodexChatOutputBudget } : {}),
         });
         return handlePiProviderRequest(nativeFetch, { ...body, model: actualModel } as import('@cindy/responses-chat-bridge').ResponsesRequest, res);
       }
