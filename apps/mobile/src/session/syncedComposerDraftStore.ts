@@ -37,20 +37,28 @@ const entryMutationEpochs = new Map<string, number>();
 const ownerIndexEdits = new Map<string, Map<string, boolean>>();
 let storeResetEpoch = 0;
 
-function trimMemoryCache(): void {
+function trimMemoryCache(protectedKey?: string): void {
   if (memoryCache.size <= MAX_MEMORY_ENTRIES) return;
   for (const [key, entry] of [...memoryCache]) {
     if (memoryCache.size <= MAX_MEMORY_ENTRIES) break;
-    if (persistTimers.has(key) || entry.dirtyText === true || Boolean(entry.pendingClear)) continue;
+    if (
+      key === protectedKey ||
+      persistTimers.has(key) ||
+      entry.dirtyText === true ||
+      Boolean(entry.pendingClear) ||
+      (entry.pendingRemovedAttachmentIds?.length ?? 0) > 0
+    ) {
+      continue;
+    }
     memoryCache.delete(key);
   }
 }
 
-function trimMutationEpochs(): void {
+function trimMutationEpochs(protectedKey?: string): void {
   if (entryMutationEpochs.size <= MAX_MUTATION_EPOCH_ENTRIES) return;
   for (const key of [...entryMutationEpochs.keys()]) {
     if (entryMutationEpochs.size <= MAX_MUTATION_EPOCH_ENTRIES) break;
-    if (persistTimers.has(key) || memoryCache.has(key)) continue;
+    if (key === protectedKey || persistTimers.has(key) || memoryCache.has(key)) continue;
     entryMutationEpochs.delete(key);
   }
 }
@@ -277,7 +285,7 @@ export async function readSyncedComposerDraft(
     if (!parsed) return undefined;
     memoryCache.delete(cKey);
     memoryCache.set(cKey, parsed);
-    trimMemoryCache();
+    trimMemoryCache(cKey);
     updatePresenceIndex(accountKey, deviceId, sessionKey, parsed);
     return parsed;
   } catch {
@@ -294,9 +302,10 @@ export function writeSyncedComposerDraft(
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return;
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  const nextEpoch = (entryMutationEpochs.get(cKey) ?? 0) + 1;
   entryMutationEpochs.delete(cKey);
-  entryMutationEpochs.set(cKey, (entryMutationEpochs.get(cKey) ?? 0) + 1);
-  trimMutationEpochs();
+  entryMutationEpochs.set(cKey, nextEpoch);
+  trimMutationEpochs(cKey);
   const prevTimer = persistTimers.get(cKey);
   if (prevTimer) {
     clearTimeout(prevTimer);
@@ -310,10 +319,10 @@ export function writeSyncedComposerDraft(
   }
   memoryCache.delete(cKey);
   memoryCache.set(cKey, entry);
-  trimMemoryCache();
   updatePresenceIndex(accountKey, deviceId, sessionKey, entry);
   if (options?.immediate) {
     flushEntryToStorage(accountKey, deviceId, sessionKey, entry);
+    trimMemoryCache(cKey);
     return;
   }
   const timer = setTimeout(() => {
@@ -322,6 +331,7 @@ export function writeSyncedComposerDraft(
     flushEntryToStorage(accountKey, deviceId, sessionKey, latest);
   }, PERSIST_DEBOUNCE_MS);
   persistTimers.set(cKey, timer);
+  trimMemoryCache(cKey);
 }
 
 export function recordPendingRemoteDraftClear(
