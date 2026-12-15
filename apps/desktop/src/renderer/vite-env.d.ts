@@ -4734,6 +4734,7 @@ interface ElectronAPI {
   setUpdateRelaunchTheme: (theme: 'light' | 'dark') => void;
   // E4D 毛玻璃:family 切换/启动通知 main 开关 vibrancy(仅 CINDY 透壁纸)
   theme: {
+    attachedMode?: 'light' | 'dark';
     setSidebarWidth: (width: number) => void;
     applyVibrancy: (
       familyId: string,

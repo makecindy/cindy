@@ -192,6 +192,10 @@ function mainProcessHasPersistedSession(): boolean {
 function initLoginFirstLaunchLightGate(): boolean {
   if (firstLaunchLightSession !== null) return firstLaunchLightSession;
   try {
+    const attachedMode = window.electronAPI?.theme?.attachedMode;
+    if (attachedMode && localStorage.getItem(STORAGE_KEY) === null) {
+      localStorage.setItem(STORAGE_KEY, attachedMode);
+    }
     const hasShownMarker = localStorage.getItem(LOGIN_FIRST_LAUNCH_KEY) !== null;
     firstLaunchLightSession = decideLoginFirstLaunchLight({
       hasShownMarker,
