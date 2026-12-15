@@ -476,6 +476,42 @@ it('consumes only this window, form and account generation picker proof', async 
   await expect(updateProjectInfo(request, authorization)).rejects.toThrow('AUTHORIZATION_REQUIRED');
 });
 
+it('registers a symlinked task folder only by the real path its picker proof names, and not after an account switch', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-add-folder-')));
+  try {
+    const real = path.join(root, 'real');
+    const linked = path.join(root, 'linked');
+    await fs.mkdir(real);
+    await fs.symlink(real, linked);
+    const scopeId = projectDirectoryGrantScope(h.stamp, 'sidebar-folder');
+    const picked = await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId,
+      senderId: 7,
+      directory: linked,
+    });
+    expect(picked).toBe(real);
+    const create = (directory: string, stamp = h.stamp) => updateProjectInfo(
+      { ...stamp, create: true, projectKey: `local:${directory}`, field: 'profile', value: {}, projectGrantScope: 'sidebar-folder' },
+      projectRendererAuthorization(7, 'sidebar-folder', stamp, vi.fn(), () => {}),
+    );
+
+    await expect(create(linked)).rejects.toThrow('AUTHORIZATION_REQUIRED');
+    expect(h.register).not.toHaveBeenCalled();
+    await create(picked);
+    expect(h.register).toHaveBeenCalledTimes(1);
+    expect(h.register.mock.calls[0]![0]).toBe(real);
+
+    h.register.mockClear();
+    await issueWritableDirectoryPickerGrant({ useCanonicalPath: true, scopeId, senderId: 7, directory: linked });
+    h.stamp = { dataOwnerId: 'a', ownerGeneration: 2 };
+    await expect(create(picked)).rejects.toThrow('AUTHORIZATION_REQUIRED');
+    expect(h.register).not.toHaveBeenCalled();
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it('retains/revokes existing access without a picker but requires proof for a read-to-write upgrade', async () => {
   const directory = path.resolve('project-reference');
   h.directories = { 'local:/repo': [{ path: directory, access: 'read' }] };
