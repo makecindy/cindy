@@ -1,3 +1,4 @@
+import { captureContributionScope } from './pluginContributionScopeCore.js';
 import { z } from 'zod';
 import { visibilityAudienceSchema } from '../../../../desktop/src/shared/pluginAuthor.js';
 import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
@@ -939,8 +940,10 @@ const installed = z.object({ instanceId: id, expected: z.object({
 const pluginPage = z.object({ pluginId: id, cursor: z.string().max(4096).optional() }).strict();
 
 function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope,
-  requester: () => PublisherRequester, prepared: Map<string, DocumentRegistration>): RequestOperation | null {
-  const scope = { assertCurrent: grant.assertBeforeCommit, assertDeliveryCurrent: grant.assertCurrent };
+  requester: () => PublisherRequester, prepared: Map<string, DocumentRegistration>,
+  transferScope: () => ReturnType<typeof captureContributionScope>): RequestOperation | null {
+  const scope = name === 'plugin-contributions:prepare' || name === 'plugin-contributions:submit'
+    ? transferScope() : { assertCurrent: grant.assertBeforeCommit, assertDeliveryCurrent: grant.assertCurrent };
   function owned(value: unknown) {
     const key = id.parse(value);
     if (prepared.get(key) !== grant.registration) retired();
@@ -1154,7 +1157,8 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       if (method) return payload => roomCalls.run({ grant }, () => readChat(method, ctx, payload));
     }
     if (area === 'plugins') return bindContribution(() => plugin ??= createHostPluginContribRuntime(input.plugin(life)),
-      name, grant, () => requester(grant, req), prepared);
+      name, grant, () => requester(grant, req), prepared,
+      () => captureContributionScope(req, grant, getHostDocumentLifetime(req), ports, lease));
     if (area === 'sessionTools') {
       const action = projectActions.get(name);
       if (action) return value => {
