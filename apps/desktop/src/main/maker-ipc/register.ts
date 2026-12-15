@@ -146,6 +146,7 @@ import { createUserSession } from '../localDb/ipc/createUserSession.js';
 import { resolveSessionContextWindow } from '../../shared/sessionContextWindow.js';
 import { createPluginTaskReviewResolver } from './pluginTaskReviewContext.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type OrcaWorkerApprovalContext } from './orcaWorkerApprovalContext.js';
+import { createOrcaLeadReviewContext } from './orcaLeadReviewContext.js';
 import { createPluginTargetReviewLoader } from '../cindy-brain/pluginTargetReview.js';
 import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
 import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginTaskError, type PluginTaskService } from './pluginTaskService.js';
@@ -380,7 +381,7 @@ import {
   toSessionDispatchOutcome, verifyPiResponsesCompletion, PI_CACHE_RECOVERY_EXPECTATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
   INHERITED_CAPABILITY_SELECTION, MAIN_OWNED_SEND_CONTEXT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, TurnDispatchRejectedError,
 } from '@cindy/maker-core';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, readAutoReviewUserText, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent } from './autoReviewUserIntent.js';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, readAutoReviewUserText, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent } from './autoReviewUserIntent.js';
 import { redactEventForRenderer } from './rendererEventRedaction.js';
 import { getPluginEngineHandoffWindow, getPluginEngineResumeSupport } from '../maker-host/pluginEngineModelCache.js';
 import { listPluginEngineViews, pluginEngineDescriptors, pluginEngineModelsOf, pluginEngineSettingsOf, registerPluginEnginesIpc } from './pluginEnginesIpc.js';
@@ -703,6 +704,7 @@ import { snapshotSessionBackgroundTasks } from './sessionBackgroundTasksSnapshot
 import { registerAtContextListIpc } from './atContextListIpc.js';
 import { listAtResourceProjectRoots } from './atResourceProjectRoots.js';
 import { readAtContextUsage, scanAtResourceCatalog, withManagedWorktreeAtResourceRoots } from './atResourcesCore.js';
+import { withAtResourceRequest } from './atResourceRequests.js';
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
 import * as cindyChatAttachments from '../cindy-media/chatAttachments.js';
 import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
@@ -767,6 +769,7 @@ import {
   supersedeRetriedUserTurn,
   updateMessageContent,
 } from '../localDb/ipc/messages.js';
+import { readWorkerAutoReviewHistoryPage } from '../localDb/agentHandoffHistory.js';
 import { invalidateWorkersByLeadSingleFlight } from '../localDb/ipc/orcaWorkerListSingleFlight.js';
 import { finalizePlainPreview, messageToCamel, setSessionRuntimeProjector } from '../localDb/mapper.js';
 import { visibleMessageText, visibleMessageTextForConversationSearch } from '../localDb/conversationSearch.pure.js';
@@ -3643,8 +3646,21 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
     authorizationEpoch: (sessionId, token, peer) => {
       const saved = savedNetworkRecoveryWaits.get(sessionId);
       if (saved?.token !== token) return null;
-      const read = saved.record.remoteRead ?? saved.record.endedRemoteRun;
-      if (!read?.shareIdentity || read.target !== peer) return null;
+      const { record } = saved;
+      const read = record.remoteRead ?? record.endedRemoteRun;
+      if (!read) {
+        if (record.kind !== 'queue-head' || record.reason !== 'remote-device' ||
+          record.undispatchedQueueHead !== true || record.startupInterruptedAt !== undefined ||
+          record.errorReason === REMOTE_RUN_ENDED_REASON) return null;
+        const shareId = parseProviderShareAgentDeviceId(record.agentDeviceId);
+        const target = parseProviderSharePeer(peer);
+        if (!shareId || target?.role !== 'host' || target.shareId !== shareId) return null;
+        const share = findReceivedShareForExecution(shareId);
+        return share?.status === 'active' && share.hostDeviceId === target.deviceId
+          ? providerShareAccessEpoch(shareId)
+          : null;
+      }
+      if (!read.shareIdentity || read.target !== peer) return null;
       const shareId = parseProviderShareAgentDeviceId(read.deviceId);
       const target = parseProviderSharePeer(peer);
       if (!shareId || target?.role !== 'host' || target.shareId !== shareId) return null;
@@ -8610,6 +8626,7 @@ export interface RegisterMakerIpcOptions {
   builtinApiKeyDeps: BuiltinApiKeyBridgeDeps;
   onAnySessionTurnKeepaliveChange?: (isRunning: boolean) => void;
   refreshXdGatewayModels(): Promise<void>;
+  requestByokPickerRefresh(): void;
   waitForAccountProviderModelsReady(): Promise<void>;
   onProviderModelAutoRefreshConfigured(): void;
 }
@@ -9780,6 +9797,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     refreshBuiltinModels: refreshProviderModelsManually,
     requestModelsAutoRefresh: requestProviderModelAutoRefresh,
+    requestByokPickerRefresh: () => options.requestByokPickerRefresh(),
     scanLocalCli: () => scanLocalCliAuth(createLocalCliScanDeps()),
     setModelsDisabled: (providerId, modelIds, disabled) =>
       setModelsDisabled(providerId, modelIds, disabled),
@@ -10533,7 +10551,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   ipcMain.handle(
     MAKER_INVOKE.SCAN_AT_RESOURCES,
-    (event, kind: unknown, params: unknown) => {
+    (event, kind: unknown, params: unknown, source?: unknown) => {
       const remote = isDeviceLinkInvoke();
       if (!remote) assertTrustedAppRendererEvent(event);
       const owner = captureDataOwnerBroadcastScope();
@@ -10558,9 +10576,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           },
         })
         : listAtResourceProjectRoots;
-      return scanAtResourceCatalog(kind, params, registeredRoots, check,
+      return withAtResourceRequest(remote ? undefined : event.sender, source, signal => scanAtResourceCatalog(kind, params, registeredRoots, check,
         remote ? undefined : (root, assertCurrent) => prepareAtResourceSkillLinks(JSON.stringify(owner), root, assertCurrent,
-          warning => log.warn('shared project skill link warning', { warning })));
+          warning => log.warn('shared project skill link warning', { warning })), undefined, signal));
     },
   );
 
@@ -16470,7 +16488,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...(params.autoReviewUserText !== undefined ? {
               [AUTO_REVIEW_SOURCE_CONTENT]: typeof params.autoReviewUserText === 'string' ? params.autoReviewUserText : '',
               ...(typeof params.autoReviewUserText === 'string' ? {} : params.autoReviewUserText.kind === 'delegated-continuation' ? {
-                [AUTO_REVIEW_USER_INTENT]: restoreAutoReviewUserIntent(await readAutoReviewHistory(targetSessionId)),
+                [AUTO_REVIEW_USER_INTENT]: restoreDelegatedAutoReviewIntent(await readAutoReviewHistory(targetSessionId)),
                 [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const,
               } : { [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(params.autoReviewUserText) ?? '' }),
             } : {}),
@@ -16602,7 +16620,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(params.autoReviewUserText !== undefined ? {
             [AUTO_REVIEW_SOURCE_CONTENT]: typeof params.autoReviewUserText === 'string' ? params.autoReviewUserText : '',
             ...(typeof params.autoReviewUserText === 'string' ? {} : params.autoReviewUserText.kind === 'delegated-continuation' ? {
-              [AUTO_REVIEW_USER_INTENT]: restoreAutoReviewUserIntent(await readAutoReviewHistory(targetSessionId)),
+              [AUTO_REVIEW_USER_INTENT]: restoreDelegatedAutoReviewIntent(await readAutoReviewHistory(targetSessionId)),
               [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const,
             } : { [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(params.autoReviewUserText) ?? '' }),
           } : {}),
@@ -23519,8 +23537,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const readAutoReviewHistory = async (sessionId: string) => {
     await drainPersistQueue();
+    const owner = getCurrentDbClientSnapshot();
+    const session = maker.getSession(sessionId);
+    if (owner && session?.stablePermissionModeState?.mode === 'auto' && !session.remoteHostId && !session.agentDeviceId) {
+      return readWorkerAutoReviewHistoryPage(sessionId, owner);
+    }
     return readAutoReviewHistoryPage(sessionId);
   };
+  const reviewOrcaLead = createOrcaLeadReviewContext({
+    getOwner: () => isAppSessionBoundaryPending() ? null : getCurrentDbClientSnapshot(),
+    getSession: id => maker.getSession(id),
+    drainLeadHistory: drainPersistQueue,
+  });
   const loadPluginTargetReview = createPluginTargetReviewLoader({
     owner: getCurrentDbClientSnapshot,
     drain: drainPersistQueue,
@@ -23539,7 +23567,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         instanceId: session.instanceId, turnGeneration: session.getTurnGeneration() };
     },
   });
-  setAutoReviewContextResolver(orcaWorkerApproval.reviewContext(createPluginTaskReviewResolver(loadPluginTargetReview)));
+  setAutoReviewContextResolver(orcaWorkerApproval.reviewContext(reviewOrcaLead(createPluginTaskReviewResolver(loadPluginTargetReview))));
 
   pluginTargetReviewReady = true;
 

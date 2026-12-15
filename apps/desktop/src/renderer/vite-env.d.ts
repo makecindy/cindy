@@ -4830,6 +4830,7 @@ interface ElectronAPI {
   /** 只在设备终端窗口的 preload 里存在。 */
   deviceTerminal: import('../shared/deviceTerminal').DeviceTerminalApi;
   remoteDesktop: import('../shared/remoteDesktop').RemoteDesktopApi;
+  aiVirtualDisplay: import('../shared/aiVirtualDisplay').AiVirtualDisplayApi;
   localNetwork: import('../shared/localNetwork').LocalNetworkApi;
   selfHostedRelay: import('../shared/selfHostedRelay').SelfHostedRelayApi;
   sharedTask: {
@@ -5284,14 +5285,18 @@ interface ElectronAPI {
   worktreeSyncBranch: (req: import('../shared/worktreeBranchSync').BranchSyncRequest) => Promise<import('../shared/worktreeBranchSync').BranchSyncReply>;
   worktreeWorkspaceClutterSummary?: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary>;
   worktreeWorkspaceClutterSummaryV2?: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary>;
+  worktreeWorkspaceClutterSummaryV3?: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary>;
   worktreeCleanupCandidates?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse>;
   worktreeCleanupCandidatesV2?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest & { refreshSizes?: boolean; sizesStale?: boolean; cacheOnly?: boolean }) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse>;
+  worktreeCleanupCandidatesV3?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest & { refreshSizes?: boolean; sizesStale?: boolean; cacheOnly?: boolean; viewId?: string } & import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse>;
   worktreeOpenMultiboxUi?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiResult>;
+  worktreeCurrentSize?: (request: { sessionId: string; viewId: string; cancel?: boolean }) => Promise<{ bytes: number; measuredAt: number } | null>;
   worktreeCleanupIdle?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult>;
   worktreeGetAutoCleanupPolicy?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
   worktreeSetAutoCleanupPolicy?: (patch: import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
   worktreeStorageOverview?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
   worktreeStorageOverviewV2?: (refreshSizes: boolean, cacheOnly?: boolean) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
+  worktreeStorageOverviewV3?: (refreshSizes: boolean, cacheOnly?: boolean, viewId?: string, baseRepo?: string, page?: import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
   worktreeListBranches: (req: {
     baseRepo: string;
   }) => Promise<import('@/lib/worktree.types').ListBranchesResp>;
@@ -6492,6 +6497,7 @@ interface ElectronAPI {
   // ── Dialog（v0.6 新增） ────────────────────────────────────────────────────
   dialog: {
     /** 打开系统目录选择对话框，返回用户选中的目录路径（取消时 path=null）。 */
+    previewProjectImport: (params: { parent: string; name: string; projectGrantScope: string }) => Promise<string>;
     showOpenDirectory: (params?: {
       defaultPath?: string;
       writableGrantScope?: string;
@@ -7241,6 +7247,7 @@ interface ElectronAPI {
     scanAtResources: (
       agentKind: 'claude-code' | 'codex' | 'pi',
       params: { workingDir: string; cap?: number; query?: string },
+      requestSource?: string,
     ) => Promise<{
       success: boolean;
       error?: string;

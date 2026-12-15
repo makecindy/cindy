@@ -6,6 +6,10 @@ import {
   withDesktopDevNodeOptions,
 } from '../shared/desktop-dev-node-options.mjs';
 
+test('defaults the desktop development heap to 12 GiB', () => {
+  assert.equal(withDesktopDevNodeOptions({}).NODE_OPTIONS, '--max-old-space-size=12288');
+});
+
 test('adds the development heap headroom without dropping inherited options', () => {
   const result = withDesktopDevNodeOptions({ NODE_OPTIONS: '--trace-warnings' });
 

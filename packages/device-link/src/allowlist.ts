@@ -58,6 +58,10 @@ import {
   REMOTE_DESKTOP_THUMBNAIL_TIMEOUT_MS,
 } from './remoteDesktopThumbnail.js';
 import {
+  AI_VIRTUAL_DISPLAY_CHANNEL,
+  AI_VIRTUAL_DISPLAY_TIMEOUT_MS,
+} from './aiVirtualDisplay.js';
+import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_CHANNELS,
 } from './remoteResources.js';
@@ -435,6 +439,7 @@ export const REMOTE_INVOKE_ALLOWLIST: ReadonlySet<string> = new Set([
   'device-link:plugin-oauth:v3',
   'device-link:remote-desktop:v1',
   REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
+  AI_VIRTUAL_DISPLAY_CHANNEL,
   ...CORE_INVOKE_CHANNELS,
   ...EXTENDED_INVOKE_CHANNELS,
 ]);
@@ -510,6 +515,7 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   [COMPOSER_DRAFT_MUTATE_CHANNEL]: COMPOSER_DRAFT_MUTATE_TIMEOUT_MS,
   "device-link:remote-desktop:v1": REMOTE_DESKTOP_INVOKE_MS,
   [REMOTE_DESKTOP_THUMBNAIL_CHANNEL]: REMOTE_DESKTOP_THUMBNAIL_TIMEOUT_MS,
+  [AI_VIRTUAL_DISPLAY_CHANNEL]: AI_VIRTUAL_DISPLAY_TIMEOUT_MS,
   'desktop-cmd:run': 40_000,
   'worktree:create': 300_000,
   'worktree:restore-for-session': 300_000,

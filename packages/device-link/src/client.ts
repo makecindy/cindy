@@ -634,6 +634,7 @@ interface PendingReliableMessage {
   authorizeSend?: () => boolean;
   ephemeral?: boolean;
   sendGuard?: OutboundSendGuard;
+  sanitizedRevokedReply?: boolean;
 }
 
 type ReliableSendPhase = 'down' | 'awaiting-confirm' | 'ready';
@@ -1427,7 +1428,9 @@ export class DeviceLinkClient {
   private moveRelayPendingToDirect(deviceId: string): number {
     const peer = this.peerTransport.get(deviceId);
     if (!peer?.reliable || !this.isPeerSendReady(peer)) return 0;
-    const moving = [...peer.pending.values()].filter(pending => pending.sent && pending.path === 'relay');
+    const moving = [...peer.pending.values()].filter(
+      pending => pending.sent && pending.path === 'relay' && !pending.sendGuard,
+    );
     if (moving.length === 0) return 0;
     this.stallDiagnostics.record('send', { outcome: 'moved-to-direct', dst: diagnosticRef(deviceId),
       moved: moving.length, transport: this.transportDiagnostic(deviceId) });
@@ -1789,7 +1792,10 @@ export class DeviceLinkClient {
     this.pendingInboundLinkOffers.delete(dst);
     const peer = this.peerTransport.get(dst);
     if (peer && reason !== 'transport-timeout') this.clearStalledPeerRecovery(peer);
-    if (direction === 'inbound' && reason !== 'transport-timeout') this.releaseInboundPeer(dst);
+    if (direction === 'inbound' && reason !== 'transport-timeout') {
+      this.retireInboundPendingFrames(dst);
+      this.releaseInboundPeer(dst);
+    }
     if (direction === 'inbound') {
       if (isProviderSharePeer(dst)) {
         this.clearProviderShareDirectLease(dst);
@@ -2306,6 +2312,34 @@ export class DeviceLinkClient {
       || peer?.unlinkedLegacyResponseIds.has(requestId) === true;
     this.sendPeerEnvelope(env, allowClosed, undefined, sendGuard ?? options);
     if (peer?.unlinkedLegacyResponseIds.has(requestId)) peer.unlinkedLegacyResponseIds.delete(requestId);
+  }
+
+  retireInboundPendingFrames(dst: string): number {
+    const peer = this.peerTransport.get(dst);
+    if (!peer) return 0;
+    peer.acceptedInboundLinkOpen = null;
+    if (peer.pending.size === 0) return 0;
+    let retired = 0;
+    for (const [seq, pending] of peer.pending) {
+      if (
+        (pending.envelope.kind !== 'invoke-result' && pending.envelope.kind !== 'push')
+        || isTransportSkipPayload(pending.envelope.payload)
+        || pending.sanitizedRevokedReply
+      ) {
+        continue;
+      }
+      if (pending.envelope.kind === 'invoke-result' && pending.sendGuard?.revokedPayload) {
+        this.replacePendingInvokeResultPayload(peer, seq, pending, pending.sendGuard.revokedPayload);
+        retired += 1;
+        continue;
+      }
+      this.replacePendingWithSkip(peer, seq, pending);
+      retired += 1;
+    }
+    if (retired > 0) {
+      this.dropDiscardablePendingPrefix(dst, peer, false, 'after inbound authorization revocation');
+    }
+    return retired;
   }
 
   sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
@@ -2937,6 +2971,7 @@ export class DeviceLinkClient {
     pending.preparedPayload = prepared;
     pending.bytes = nextBytes;
     pending.sendGuard = undefined;
+    pending.sanitizedRevokedReply = true;
     pending.expiresAt = undefined;
     resetReliableSendRound(pending);
     pending.sent = false;
@@ -7333,6 +7368,7 @@ export class DeviceLinkClient {
     const budget = this.recoveryPassBudget();
     let framesSpent = 0;
     const head = peer.pending.values().next().value;
+    const guardedRelayHeadPending = head?.sent && head.path === 'relay' && head.sendGuard !== undefined;
     const headCoolingOnOrderedRelay = Boolean(
       !opts.ignoreInterval
       && head?.sent
@@ -7364,6 +7400,7 @@ export class DeviceLinkClient {
         continue;
       }
       if (pending.path === 'direct' && pending.sent && !opts.ignoreInterval) {
+        if (guardedRelayHeadPending) continue;
         this.detachDirectPath(dst, 'ack-timeout');
         return;
       }

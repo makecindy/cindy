@@ -4253,6 +4253,7 @@ export function ChatInput({
 
   const [atState, setAtState] = useState<AtPanelState>({ kind: 'loading' });
   const atScanSeqRef = useRef(0);
+  const [atRequestSource] = useState(() => crypto.randomUUID());
   const atLastScanQueryRef = useRef('');
   const atQueryScanTimerRef = useRef<number | null>(null);
   useEffect(
@@ -4297,6 +4298,7 @@ export function ChatInput({
         normalizedQuery || undefined,
         remoteDeviceId,
         {
+          requestSource: atRequestSource,
           sessionId,
           includeLocalContext: !remoteDeviceId,
           includeTaskHistory: !!normalizedQuery,
@@ -4334,7 +4336,7 @@ export function ChatInput({
           setAtState({ kind: 'error', message: m });
         });
     },
-    [workingDir, paletteAgentKind, isRemoteSession, sessionId, deviceLinkDeviceId, t],
+    [workingDir, paletteAgentKind, isRemoteSession, sessionId, deviceLinkDeviceId, atRequestSource, t],
   );
 
   const syntheticAtQuery = useMemo(

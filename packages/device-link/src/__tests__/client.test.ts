@@ -30,6 +30,7 @@ import {
   MAX_TRANSPORT_CHUNK_BYTES,
   MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES,
   TRANSPORT_PENDING_PUSH_MAX_AGE_MS,
+  TRANSPORT_RETRY_INTERVAL_MS,
   TRANSPORT_RETRY_PASS_BUDGET,
   encodeReliableFrames,
   makeTransportSkipPayload,
@@ -38,6 +39,7 @@ import {
   parseTransportPayload,
 } from '../transport.js';
 import { PLUGIN_SYNC_CHANNEL } from '../pluginSyncProtocol.js';
+import { DL_REMOTE_TERMINAL_EVENT_CHANNEL } from '../remoteTerminal.js';
 import { deflateRawBase64Sync, inflateRawBase64TextBounded } from '../nodeCompression.js';
 import {
   DEVICE_LINK_CAPABILITY_PUSH_DEFLATE_V1,
@@ -14639,6 +14641,117 @@ describe('直连优先、中继兜底(Device Link direct path)', () => {
       for (const result of sockets.mock.results) expect(result.value.closed).toBeNull();
     } finally {
       for (const client of [host, a, b]) client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  function makeGuardedRelayPair() {
+    const relay = new MemoryRelay();
+    const sockets = vi.spyOn(relay, 'makeWebSocket');
+    const timing = { transportRetryIntervalMs: TRANSPORT_RETRY_INTERVAL_MS };
+    const host = makeRelayClient(relay, 'desktop', timing);
+    const phone = makeRelayClient(relay, 'phone', timing, { remoteControlEnabled: false });
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const received: unknown[] = [];
+    host.onFrame(env => {
+      if (env.kind === 'link-open') host.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
+    });
+    phone.onFrame(env => { if (env.kind === 'push') received.push(env.payload); });
+    const open = async (): Promise<RelayWs> => {
+      host.start(); phone.start();
+      await pump();
+      const opening = phone.openLink('desktop', { controllerName: 'Phone', protocolVersion: 1, appVersion: '1' });
+      await pump(); await opening;
+      return sockets.mock.results.find(({ value }) => value.ownerId === 'desktop')!.value;
+    };
+    const output = { sessionId: 'term-test', generation: 'g1', event: { type: 'data', seq: 1, chunk: 'sample' } };
+    const dropPush = () => relay.dropNext((sender, env) => sender === 'desktop' && env.kind === 'push');
+    return { relay, host, phone, pump, received, open, output, dropPush };
+  }
+
+  it.each(['delivered', 'lost', 'mixed'])('preserves guarded relay retries on direct attach (%s)', async scenario => {
+    vi.useFakeTimers();
+    const { relay, host, phone, pump, received, open, output, dropPush } = makeGuardedRelayPair();
+    const attachAtMs = 50;
+    try {
+      const socket = await open();
+      if (scenario === 'lost') dropPush();
+      host.sendPush('phone', DL_REMOTE_TERMINAL_EVENT_CHANNEL, output, undefined, { isAuthorized: () => true });
+      await pump();
+      expect(received).toHaveLength(scenario === 'lost' ? 0 : 1);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(1);
+      if (scenario === 'mixed') {
+        dropPush();
+        host.sendPush('phone', 'ordinary', 'next');
+      }
+      const initialWrites = scenario === 'mixed' ? 2 : 1;
+      expect(reliableKinds(socket.sent, 'push')).toBe(initialWrites);
+      await vi.advanceTimersByTimeAsync(attachAtMs);
+      const direct = connectDirect({ id: 'desktop', client: host }, { id: 'phone', client: phone });
+      await pump();
+      expect(reliableKinds(socket.sent, 'push')).toBe(initialWrites);
+      if (scenario === 'lost') {
+        await vi.advanceTimersByTimeAsync(TRANSPORT_RETRY_INTERVAL_MS - attachAtMs - 1);
+        expect(reliableKinds(socket.sent, 'push')).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+        await pump();
+        expect(reliableKinds(socket.sent, 'push')).toBe(2);
+      }
+      await vi.advanceTimersByTimeAsync(TRANSPORT_DELAYED_ACK_MS);
+      await pump();
+      expect(reliableKinds(direct.frames.toRight, 'push')).toBe(scenario === 'mixed' ? 1 : 0);
+      expect(reliableKinds(relay.deliveredTo.get('phone'), 'push')).toBe(1);
+      expect(received).toEqual([
+        { channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: output },
+        ...(scenario === 'mixed' ? [{ channel: 'ordinary', payload: 'next' }] : []),
+      ]);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(0);
+    } finally {
+      host.stop(); phone.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('waits for a guarded relay gap before judging a migrated direct frame (direct lost=%s)', async directLost => {
+    vi.useFakeTimers();
+    const { relay, host, phone, pump, received, open, output, dropPush } = makeGuardedRelayPair();
+    try {
+      const socket = await open();
+      dropPush();
+      dropPush();
+      host.sendPush('phone', DL_REMOTE_TERMINAL_EVENT_CHANNEL, output, undefined, { isAuthorized: () => true });
+      await vi.advanceTimersByTimeAsync(TRANSPORT_RETRY_INTERVAL_MS);
+      dropPush();
+      host.sendPush('phone', 'ordinary', 'next');
+      const attachAtMs = 50;
+      await vi.advanceTimersByTimeAsync(attachAtMs);
+      const direct = connectDirect({ id: 'desktop', client: host }, { id: 'phone', client: phone });
+      direct.drop.toRight = directLost;
+      await pump();
+      expect(reliableKinds(direct.frames.toRight, 'push')).toBe(1);
+      expect(received).toEqual([]);
+      await vi.advanceTimersByTimeAsync(2 * TRANSPORT_RETRY_INTERVAL_MS - attachAtMs - 1);
+      expect(reliableKinds(socket.sent, 'push')).toBe(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(direct.isOpen()).toBe(true);
+      expect(reliableKinds(socket.sent, 'push')).toBe(4);
+      await pump();
+      await vi.advanceTimersByTimeAsync(TRANSPORT_DELAYED_ACK_MS);
+      await pump();
+      expect(host.getReliableSendQueueDepth('phone')).toBe(directLost ? 1 : 0);
+      await vi.advanceTimersByTimeAsync(TRANSPORT_RETRY_INTERVAL_MS);
+      await pump();
+      await vi.advanceTimersByTimeAsync(TRANSPORT_DELAYED_ACK_MS);
+      await pump();
+      expect(direct.closeReasons).toEqual(directLost ? ['ack-timeout', 'channel-closed'] : []);
+      expect(reliableKinds(relay.deliveredTo.get('phone'), 'push')).toBe(directLost ? 2 : 1);
+      expect(received).toEqual([
+        { channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: output },
+        { channel: 'ordinary', payload: 'next' },
+      ]);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(0);
+    } finally {
+      host.stop(); phone.stop();
       vi.useRealTimers();
     }
   });

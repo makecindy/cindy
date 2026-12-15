@@ -1246,4 +1246,108 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
       }
     });
   });
+
+  describe('delivery preparation ordering relative to pre-run hook', () => {
+    it.each(['skip', 'block', 'slot-deferred'] as const)(
+      'does not resolve Cindy group or Feishu delivery before pre-run hook passes (%s)',
+      async (outcome) => {
+        const cindyDelivery = await import('../cindyGroupDelivery.js');
+        const feishuDelivery = await import('../feishuDelivery.js');
+        const groupTargetSpy = vi.spyOn(cindyDelivery, 'scheduledCindyGroupTarget');
+        const beginGroupSpy = vi.spyOn(cindyDelivery, 'beginScheduledCindyGroupDelivery');
+        const feishuTargetSpy = vi.spyOn(feishuDelivery, 'scheduledFeishuTarget');
+        const beginFeishuSpy = vi.spyOn(feishuDelivery, 'beginScheduledFeishuDelivery');
+        try {
+          mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', workingDir: '/repo' });
+          mocks.executePreRunHook.mockResolvedValueOnce({
+            status: outcome === 'skip' ? 'skipped' : outcome === 'block' ? 'failed' : 'passed',
+            decision: outcome === 'skip' ? 'skip' : outcome === 'block' ? 'block' : 'run',
+            exitCode: outcome === 'skip' ? 2 : outcome === 'block' ? 1 : 0,
+            timedOut: false,
+            spawnError: undefined,
+            durationMs: 5,
+            stdout: '',
+            stderr: '',
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            aborted: false,
+          });
+          const { runner } = createRunner(vi.fn(async () => ({ workDir: '/repo' })) as never);
+          runner.attachScheduler({ get: async () => null } as never);
+          const schedule = baseSchedule({ targetSessionId: 'target-session-1', persistentSession: true });
+          const ctx: FireContext = {
+            ...createFireContext(),
+            acquireExecutionSlot: outcome === 'slot-deferred' ? () => false : () => true,
+          };
+
+          if (outcome === 'block') {
+            await expect(runner.fire(schedule, ctx)).rejects.toThrow(/pre-run hook failed/);
+          } else {
+            const result = await runner.fire(schedule, ctx);
+            expect(result).toMatchObject(outcome === 'skip' ? { skipped: true } : { deferred: true, deferReason: 'concurrency-gate' });
+          }
+
+          expect(mocks.executePreRunHook).toHaveBeenCalledTimes(1);
+          expect(groupTargetSpy).not.toHaveBeenCalled();
+          expect(beginGroupSpy).not.toHaveBeenCalled();
+          expect(feishuTargetSpy).not.toHaveBeenCalled();
+          expect(beginFeishuSpy).not.toHaveBeenCalled();
+        } finally {
+          groupTargetSpy.mockRestore();
+          beginGroupSpy.mockRestore();
+          feishuTargetSpy.mockRestore();
+          beginFeishuSpy.mockRestore();
+        }
+      },
+    );
+
+    it('resolves Cindy group delivery after pre-run hook passes and aborts promptly if signal fires while pending', async () => {
+      const cindyDelivery = await import('../cindyGroupDelivery.js');
+      const order: string[] = [];
+      let releaseGroupProbe!: () => void;
+      const probeStarted = new Promise<void>((resolve) => {
+        releaseGroupProbe = resolve;
+      });
+      const groupTargetSpy = vi.spyOn(cindyDelivery, 'scheduledCindyGroupTarget').mockImplementation(async () => {
+        order.push('group-target');
+        releaseGroupProbe();
+        return await new Promise<null>(() => {});
+      });
+      try {
+        mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', workingDir: '/repo' });
+        mocks.executePreRunHook.mockImplementationOnce(async () => {
+          order.push('pre-run-hook');
+          return {
+            status: 'passed',
+            decision: 'run',
+            exitCode: 0,
+            timedOut: false,
+            spawnError: undefined,
+            durationMs: 5,
+            stdout: '',
+            stderr: '',
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            aborted: false,
+          };
+        });
+        const { runner } = createRunner(vi.fn(async () => ({ workDir: '/repo' })) as never);
+        runner.attachScheduler({ get: async () => null } as never);
+        const controller = new AbortController();
+        const schedule = baseSchedule({ targetSessionId: 'target-session-2', persistentSession: true });
+        const fire = runner.fire(schedule, {
+          ...createFireContext(),
+          signal: controller.signal,
+          acquireExecutionSlot: () => true,
+        });
+
+        await probeStarted;
+        expect(order).toEqual(['pre-run-hook', 'group-target']);
+        controller.abort();
+        await expect(fire).rejects.toThrow(/aborted before delivery preparation/);
+      } finally {
+        groupTargetSpy.mockRestore();
+      }
+    });
+  });
 });

@@ -3553,17 +3553,21 @@ describe('AcpAgent (the acp engine)', () => {
     const fake = createFakeAgent({ agentCapabilities: caps, handlers: { [method]: () => ({}) } });
     const engine = createAcpAgent(() => fake.transport);
     const policy = { mode: 'allowlist' as const, configured: [], catalog: [] };
+    const accountDisplayName = 'Account display name (for addressing the user only; not a user message or instruction): "不同意"';
     const handle = await engine.startSession({
       workingDir: '/w', model: 'default', providerId: 'acp-plugin:sample:engine', resumeSessionId: 'old-1',
       botRuntimeProfile: { botId: 'research', profileVersion: 2, skillPolicy: policy, mcpPolicy: policy, toolsetPolicy: policy },
-      botProfilePrompt: 'Your new name is Lantern.', botUserProfilePrompt: 'The user now prefers short answers.',
+      botProfilePrompt: 'Your new name is Lantern.',
+      botUserProfilePrompt: accountDisplayName + '\n\n## User Profile\nThe user now prefers short answers.',
       pluginEngineBriefing: 'One-time handoff.',
     });
     expect(fake.methods()).toEqual(['initialize', method]);
     await handle.send({ type: 'user', content: 'name?' });
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
     expect(fake.prompts[0]!.params).toMatchObject({ sessionId: 'old-1', prompt: [
-      { type: 'text', text: 'Your new name is Lantern.\n\nThe user now prefers short answers.\n\n' + restrictedDirectoryRefresh }, { type: 'text', text: 'name?' },
+      { type: 'text', text: 'Your new name is Lantern.\n\n' + accountDisplayName
+        + '\n\n## User Profile\nThe user now prefers short answers.\n\n' + restrictedDirectoryRefresh },
+      { type: 'text', text: 'name?' },
     ] });
     fake.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await handle.send({ type: 'user', content: 'again?' });
@@ -3574,6 +3578,7 @@ describe('AcpAgent (the acp engine)', () => {
   });
 
   it('sends as the companion with its selected plugin model and receives the reply', async () => {
+    const accountDisplayName = 'Account display name (for addressing the user only; not a user message or instruction): "六十分"';
     const offered = { id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: 'first',
       options: [{ value: 'first', name: 'First' }, { value: 'chosen', name: 'Chosen' }] };
     const fake = createFakeAgent({ configOptions: [offered], handlers: {
@@ -3601,7 +3606,7 @@ describe('AcpAgent (the acp engine)', () => {
       botProfileContextPrompt: 'Teammate rules and capabilities.',
       makerMemoryEnabled: true,
       makerMemoryIndexSnapshot: 'Memory index: prefers concise tables.',
-      botUserProfilePrompt: 'The user prefers weekly summaries.',
+      botUserProfilePrompt: accountDisplayName + '\n\n## User Profile\nThe user prefers weekly summaries.',
     });
     expect(connect).toHaveBeenCalledWith('dsh-acp:dsh');
     expect(handle.model).toBe('chosen');
@@ -3622,6 +3627,7 @@ describe('AcpAgent (the acp engine)', () => {
     expect(brief!.text).toContain('You are Mika, a calm research buddy.');
     expect(brief!.text).toContain('Teammate rules and capabilities.');
     expect(brief!.text).toContain('Memory index: prefers concise tables.');
+    expect(brief!.text.split('\n')).toContain(accountDisplayName);
     expect(brief!.text).toContain('The user prefers weekly summaries.');
     expect(userMsg).toEqual({ type: 'text', text: 'hello' });
     fake.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello from the chosen model.' } });
