@@ -44,6 +44,7 @@ export type ModelGroupTurnSwitchCause =
 
 export interface ModelGroupTurnSwitchNoteDetail {
   source: string;
+  destination?: string;
   usesCredits?: true;
 }
 
@@ -86,6 +87,7 @@ export interface ModelGroupTurnDecisionSwitch {
   fromLabel: string;
   toLabel: string;
   fromSource?: string;
+  toSource?: string;
   usesCredits?: true;
   decisionId?: string;
   target: {
@@ -134,7 +136,7 @@ export interface ModelGroupStatefulPick {
 export interface ModelGroupTurnRoutingDeps {
   clearAlignment?(sessionId: string, expected: ModelGroupPendingAlignment): void;
   readBinding(sessionId: string): Promise<ModelGroupSessionBinding | null> | ModelGroupSessionBinding | null;
-  readTaskAccount?(sessionId: string, providerId: string): string | undefined;
+  readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   config(): ModelGroupsConfig | Promise<ModelGroupsConfig>;
   candidateFacts(
     route: ModelGroupRoute,
@@ -174,8 +176,10 @@ export async function evaluateModelGroupBeforeSend(
   const storedBinding = await deps.readBinding(sessionId);
   const bindingActive = !!storedBinding && modelGroupCandidateBaseKey(storedBinding.pickedKey) === currentBaseKey;
   const recordedAccountId = bindingActive ? modelGroupCandidateAccountId(storedBinding.pickedKey) : undefined;
+  const nativeSessionId = current.agentKind === 'acp' && !currentLocation && !current.remoteHostId && !current.readOnlyLocal
+    ? current.sdkSessionId : undefined;
   const currentAccountId = recordedAccountId && !currentLocation
-    ? deps.readTaskAccount?.(sessionId, current.providerId) ?? recordedAccountId
+    ? deps.readTaskAccount?.(sessionId, current.providerId, nativeSessionId) ?? recordedAccountId
     : recordedAccountId;
   const currentKey = bindingActive
     ? modelGroupCandidateKey({
@@ -264,7 +268,8 @@ export async function evaluateModelGroupBeforeSend(
     isBelowReserveInTrace(currentTrace)
     || quotaBelowReserve(currentFact?.windows, currentFact?.inner, currentReservePercent, now).hit
   );
-  const currentUnavailable = turn.forceCurrentUnavailable === true
+  const nativeAccountMismatch = !!nativeSessionId && currentAccountId !== recordedAccountId;
+  const currentUnavailable = turn.forceCurrentUnavailable === true || nativeAccountMismatch
     ? true
     : currentInRoute
       ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace) || currentBelowReserve)
@@ -388,8 +393,12 @@ export async function evaluateModelGroupBeforeSend(
       && modelGroupCandidateHasQuota(candidate, fact, now, route)
       && modelGroupAlignmentFitsContext(contextTokens, Math.max(current.contextWindow ?? 0, currentWindow ?? 0), fact.contextWindow, candidate.agentKind === 'acp')
       && (!turn.hasImages || fact.acceptsImage === true)) {
-      const planned = switchTo('alignment', { ...fullPick, index });
-      if (planned.action === 'switch') return { ...planned, alignment };
+      const planned = switchTo('alignment', { ...fullPick, index }, {
+        fromSource: currentTrace?.sourceName ?? current.providerId,
+      });
+      if (planned.action === 'switch') {
+        return { ...planned, alignment, toSource: fullPick.trace[index].sourceName };
+      }
     }
     deps.clearAlignment?.(sessionId, alignment);
   }

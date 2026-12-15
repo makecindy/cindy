@@ -52,7 +52,11 @@ import {
   activeManagedProfileName,
 } from './browser-real-profile/index.js';
 import { createBrowserBackendIpcHandlers } from './browser-backend/settings-ipc.js';
-import { readCdpBrowserCommandLine, terminateManagedChromePortOwner } from './browser-backend/proxy-auth.js';
+import {
+  readCdpBrowserCommandLine,
+  terminateManagedChromePortOwner,
+  windowsChromeProcessControl,
+} from './browser-backend/proxy-auth.js';
 import {
   createUserBrowserLauncher,
   openExtensionStoreInUserBrowser,
@@ -78,6 +82,7 @@ import type { createUserRecipeWriter, WriteUserRecipeResult } from '../browser-r
 
 export interface BrowserRuntimePorts {
   tempDir(): string;
+  deviceName(): string;
   managedLaunch?: Pick<ManagedBrowserConfigOptions, 'cdpPort' | 'executablePath' | 'headless' | 'useMockKeychain'>;
   settings: ReturnType<typeof createBrowserBackendSettingsStore>;
   recipes: ReturnType<typeof createUserRecipeLoader> & ReturnType<typeof createUserRecipeWriter>;
@@ -259,6 +264,7 @@ function createManagedRuntime(route: BrowserProxyRoute): BrowserControlRuntime {
     createBrowserControlRuntime({
       config: buildManagedConfig(merged),
       logSink: browserRuntimeLogSink,
+      windowsChromeProcessControl,
     }),
   ) as BrowserControlRuntime;
 }
@@ -280,6 +286,7 @@ const directBrowserRuntime = createBrowserControlRuntime({
     ...(rememberedCopiedLoginsCdpPort ? { cdpPort: rememberedCopiedLoginsCdpPort } : {}),
   }),
   logSink: browserRuntimeLogSink,
+  windowsChromeProcessControl,
 });
 
 const externalChromeBackend = new ExternalChromeBackend(
@@ -349,6 +356,7 @@ function createUserBrowserBackend(): UserBrowserBackend {
     getPageControl: () => userBrowserPageControlProvider(),
     getLauncher: control => createUserBrowserLauncher(control.bridge),
     getUnavailableReason: () => userBrowserUnavailableReason?.() ?? 'plugin-missing',
+    getDeviceName: () => ports.deviceName(),
     resolveUploadRoots: async (sessionId) => [
       artifactSessionRoot(nodePath.join(app.getPath('temp'), 'cindy-browser-artifacts'), sessionId),
       ...(await resolveSessionUploadRoots(sessionId)),

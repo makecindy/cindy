@@ -1,4 +1,4 @@
-import { readOrcaWorkerModelIdentity } from '@cindy/device-link';
+import { isSharedTaskPeer, readOrcaWorkerModelIdentity } from '@cindy/device-link';
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
@@ -521,6 +521,14 @@ function startRemoteLeadRequest(
   requestId: number,
 ): Promise<WorkersRefreshResult> {
   const leadDeviceId = getStickySessionDeviceId(leadSessionId);
+  if (isSharedTaskPeer(leadDeviceId)) {
+    const unavailable = Promise.resolve().then(() => entry.requestSeq === requestId
+      ? writeWorkersSnapshot(leadSessionId, entry, requestId, 'failed', entry.snapshot.workers)
+      : failedWorkersResult(leadSessionId, entry));
+    entry.inFlight = unavailable;
+    finishLeadRequest(leadSessionId, entry, unavailable);
+    return unavailable;
+  }
   const request = projectionWorkflowsFor(leadSessionId, leadDeviceId)
     .listWorkersByLead(leadSessionId)
     .then((records) => {

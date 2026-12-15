@@ -28,7 +28,7 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
   'maker:bot-group:list': {
     'result|0': { ok: 'required', groups: 'required' } satisfies ResultFields<Groups>,
     'result|1': {
-      ok: 'required', errorCode: 'required', message: 'required', retryAt: 'optional',
+      ok: 'required', errorCode: 'required', message: 'required', retryAt: 'optional', retryAfterMs: 'optional', slowmodeScope: 'optional',
     } satisfies ResultFields<Failure>,
     'result|0.groups[]': {
       conversationKind: 'required',
@@ -72,7 +72,12 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
       supportsTopicMode: 'optional',
       chatMode: 'optional',
       topicPostPermission: 'optional',
+      chatModeChangedSeq: 'optional',
       supportsMessageDelete: 'optional',
+      supportsSlowmode: 'optional',
+      slowmodeSeconds: 'optional',
+      topicPostSlowmodeSeconds: 'optional',
+      supportsTopicLock: 'optional',
       lastMessage: 'required',
       lastReplyAt: 'required',
       incomingMessageTimes: 'required',

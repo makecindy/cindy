@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import { chmod, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -59,11 +60,23 @@ export class AskpassHost {
   private dir: string | null = null;
   private server: http.Server | null = null;
   private preparing: Promise<void> | null = null;
+  private lifecycleGeneration = 0;
+  private exitCleanupRegistered = false;
   private readonly key = randomBytes(32);
   private readonly routes = new Map<string, string>();
   private readonly probe: ProcessProbe;
   private readonly uid: number;
   private readonly platform: NodeJS.Platform;
+  private readonly onProcessExit = () => {
+    this.exitCleanupRegistered = false;
+    const dir = this.dir;
+    this.dir = null;
+    if (!dir) return;
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+    }
+  };
 
   constructor(private readonly deps: AskpassHostDeps) {
     this.platform = deps.platform ?? process.platform;
@@ -112,11 +125,17 @@ export class AskpassHost {
   }
 
   async close(): Promise<void> {
+    this.lifecycleGeneration += 1;
+    if (this.exitCleanupRegistered) {
+      process.removeListener('exit', this.onProcessExit);
+      this.exitCleanupRegistered = false;
+    }
     const server = this.server;
     this.server = null;
-    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (this.dir) await rm(this.dir, { recursive: true, force: true }).catch(() => undefined);
+    const dir = this.dir;
     this.dir = null;
+    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 
   private async doPrepare(): Promise<void> {
@@ -126,24 +145,46 @@ export class AskpassHost {
       if (alive) return;
       await this.close();
     }
+    const generation = this.lifecycleGeneration;
     const dir = await mkdtemp(path.join(this.deps.tmpRoot ?? os.tmpdir(), 'cindy-ih-'));
-    await chmod(dir, 0o700);
-    const socket = path.join(dir, 's');
-    await writeFile(path.join(dir, 'askpass'), askpassHelperScript(socket), { mode: 0o700 });
-    const server = http.createServer((req, res) => void this.handle(req, res));
-    server.requestTimeout = 0;
-    server.headersTimeout = 10_000;
-    server.timeout = 0;
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(socket, () => {
-        server.off('error', reject);
-        resolve();
+    let server: http.Server | null = null;
+    try {
+      await chmod(dir, 0o700);
+      const socket = path.join(dir, 's');
+      await writeFile(path.join(dir, 'askpass'), askpassHelperScript(socket), { mode: 0o700 });
+      server = http.createServer((req, res) => void this.handle(req, res));
+      server.requestTimeout = 0;
+      server.headersTimeout = 10_000;
+      server.timeout = 0;
+      const listeningServer = server;
+      await new Promise<void>((resolve, reject) => {
+        listeningServer.once('error', reject);
+        listeningServer.listen(socket, () => {
+          listeningServer.off('error', reject);
+          resolve();
+        });
       });
-    });
-    await chmod(socket, 0o600).catch(() => undefined);
-    this.dir = dir;
-    this.server = server;
+      await chmod(socket, 0o600).catch(() => undefined);
+      if (this.lifecycleGeneration !== generation) {
+        await new Promise<void>((resolve) => listeningServer.close(() => resolve()));
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        return;
+      }
+      this.dir = dir;
+      this.server = listeningServer;
+      if (!this.exitCleanupRegistered) {
+        this.exitCleanupRegistered = true;
+        process.once('exit', this.onProcessExit);
+      }
+    } catch (error) {
+      if (server) {
+        await new Promise<void>((resolve) => {
+          try { server!.close(() => resolve()); } catch { resolve(); }
+        });
+      }
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {

@@ -54,7 +54,7 @@ const host = vi.hoisted(() => ({
   pluginPoolSources: new Map<string, LocalPluginEngineAccountSource[] | null>(),
   pluginProbeOverride: null as ((providerId: string, model?: string, accountId?: string, options?: { mode?: 'cached' | 'budget' | 'wait' }) => Promise<{ available: boolean; pending: boolean }>) | null,
   pluginPoolReads: 0,
-  pluginTaskAccount: vi.fn<(sessionId: string, providerId: string) => string | undefined>(),
+  pluginTaskAccount: vi.fn<(sessionId: string, providerId: string, nativeSessionId?: string | null) => string | undefined>(),
   subscriptionTaskAccount: vi.fn<(sessionId: string, providerId: string) => string | undefined>(),
   providerGroups: new Set<string>(),
   providerGroupChangedListeners: new Set<(providerId: string) => void>(),
@@ -473,6 +473,60 @@ it('routes by the plugin window model IDs and applies shared windows to every mo
   const shared = await resolver.resolve({ selection });
   expect(shared).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
   expect(shared.trace.slice(0, 3).map(row => row.why)).toEqual(['limited', 'limited', 'limited']);
+});
+
+it('keeps resolved empty scopes excluded after the only nonempty model window expires', async () => {
+  const engine: PluginEngineView = {
+    key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: [{ id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  host.engines = [engine];
+  host.route = {
+    ...route, strategy: 'order',
+    candidates: [{ agentKind: 'acp', providerId: engine.providerId, model: 'claude-opus-4-7' }, route.candidates[0]!],
+  };
+  const now = Date.now();
+  const windows = [
+    { label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: now - 1, windowMinutes: 300, models: ['gemini-4-neon'] },
+    { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 86_400_000, windowMinutes: 10_080, models: [] },
+  ];
+  host.quotaSources = [pluginEngineSource(engine, { updatedAt: now, windows }, now)];
+  const resolved = await resolver.resolve({ selection: { type: 'route', id: route.id } });
+  expect(resolved).toMatchObject({ outcome: 'routed', route: { providerId: engine.providerId, model: 'claude-opus-4-7' } });
+  expect(resolved.trace[0]).toMatchObject({ state: 'picked' });
+});
+
+it('falls back to group labels when every ACP plugin window has an empty models array', async () => {
+  const models = ['claude-opus-4-7', 'gemini-4-neon'];
+  const engine: PluginEngineView = {
+    key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: models.map(id => ({ id, displayName: id })),
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  host.engines = [engine];
+  host.route = {
+    ...route, strategy: 'headroom',
+    candidates: [
+      ...models.map(model => ({ agentKind: 'acp' as const, providerId: engine.providerId, model })),
+      route.candidates[0],
+    ],
+  };
+  const now = Date.now();
+  const resetsAt = now + 86_400_000;
+  const windows = [
+    { label: 'Gemini models · 5h', remainingPercent: 95, resetsAt, windowMinutes: 300, models: [] },
+    { label: 'Gemini models · weekly', remainingPercent: 80, resetsAt, windowMinutes: 10_080, models: [] },
+    { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080, models: [] },
+    { label: 'Unused', remainingPercent: 0, resetsAt, windowMinutes: 300, models: [] },
+  ];
+  host.quotaSources = [pluginEngineSource(engine, { updatedAt: now, windows }, now)];
+  const resolved = await resolver.resolve({ selection: { type: 'route', id: route.id } });
+  expect(resolved).toMatchObject({ outcome: 'routed', route: { providerId: engine.providerId, model: 'gemini-4-neon' } });
+  expect(resolved.trace.slice(0, 2)).toMatchObject([
+    { model: 'claude-opus-4-7', why: 'limited' },
+    { model: 'gemini-4-neon', state: 'picked', quota: { usedPercent: 20 } },
+  ]);
 });
 
 it('skips exhausted, cooling, paused, or signed-out remote pools in recovery switchOffer and refreshes stale remote quota', async () => {
@@ -1142,6 +1196,45 @@ it('does not pin unavailable inner provider-group probes and invalidates cache o
   expect(host.providerGroupPick).toHaveBeenCalledTimes(3);
 });
 
+it.each([
+  { native: 'thread-a', paused: true, autoSwitch: true, expected: 'switch' },
+  { native: 'thread-a', paused: false, autoSwitch: true, expected: 'switch' },
+  { native: 'thread-a', paused: true, autoSwitch: false, expected: 'keep' },
+  { native: 'thread-b', paused: true, autoSwitch: true, expected: 'keep' },
+  { native: null, paused: true, autoSwitch: true, expected: 'keep' },
+])('checks the persisted ACP thread on bot wake ($native, paused $paused, automatic switching $autoSwitch)', async ({ native, paused, autoSwitch, expected }) => {
+  const providerId = 'acp-plugin:agy:agy';
+  const current = { agentKind: 'acp' as const, providerId, model: 'gemini-4-neon' };
+  host.engines = [{
+    key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: [{ id: current.model, displayName: 'Gemini 4 Neon' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  }];
+  const selected = { ...current, accountId: 'b' };
+  host.route = {
+    id: 'bot-accounts', name: 'Accounts', strategy: 'order', ...(autoSwitch ? {} : { autoSwitch: false }),
+    candidates: [{ ...current, accountId: 'a' }, selected],
+  };
+  host.binding = {
+    selection: { type: 'route', id: host.route.id }, pickedKey: modelGroupCandidateKey(selected), at: 1,
+  };
+  host.pluginPoolSources.set(providerId, [
+    { id: 'a', label: 'A', paused, usable: !paused, running: 0 },
+    { id: 'b', label: 'B', paused: false, usable: true, running: 0 },
+  ]);
+  host.pluginTaskAccount.mockImplementation((_sessionId, _providerId, thread) => thread === 'thread-a' ? 'a' : 'b');
+  const decision = await desktopModelGroupRuntime.evaluateTurnRouting('bot-task', {
+    ...current, source: 'bot', sdkSessionId: native, lastTurnEndedAt: Date.now() - 1_000,
+  }, { autoResume: true });
+  if (expected === 'switch') {
+    expect(decision).toMatchObject({
+      action: 'switch', cause: 'preflight-unavailable', crossAccount: true, crossEngine: false, target: selected,
+    });
+  } else {
+    expect(decision).toMatchObject({ action: 'keep', reason: autoSwitch ? 'cache-warm' : 'auto-switch-off' });
+  }
+});
+
 it('reads live ACP reportedModelDetails via listPluginEngineViewsWithDetails in desktopResolver', async () => {
   const providerId = 'acp-plugin:custom-acp:custom';
   host.engines = [
@@ -1482,7 +1575,30 @@ it.each([false, true])('routes a shared Antigravity pool by the requested model 
     expect(host.quotaRouting?.pools).toHaveLength(0);
     await select(gemini, true);
     await select(opus, false);
-    for (const [index, account] of accounts.entries()) account.windows = originalWindows[index]!;
+    for (const [index, account] of accounts.entries()) {
+      account.windows = originalWindows[index]!.map(window => ({ ...window, models: [] }));
+      account.routing = { models: [], coolingScopes: {} };
+    }
+    reader.refresh();
+    await reader.settled();
+    expect(host.quotaRouting?.pools).toHaveLength(0);
+    await select(gemini, true);
+    await select(opus, false);
+    for (const [index, account] of accounts.entries()) {
+      account.windows = originalWindows[index]!;
+      account.routing = originalRouting;
+    }
+    other.windows = originalWindows[reversed ? 0 : 1]!.map(window => ({ ...window, models: [] }));
+    other.routing = { models: [], coolingScopes: {} };
+    reader.refresh();
+    await reader.settled();
+    expect(host.quotaRouting?.pools).toHaveLength(0);
+    await select(gemini, true);
+    await select(opus, false);
+    for (const [index, account] of accounts.entries()) {
+      account.windows = originalWindows[index]!;
+      account.routing = originalRouting;
+    }
     delete other.routing;
     reader.refresh();
     await reader.settled();

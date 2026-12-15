@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream, existsSync } from 'node:fs';
+import { appendFile, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,6 +44,110 @@ function packageName(label: string, region: Region) {
   return `cindy-host-${label}-${target}-${region}`;
 }
 
+export const HOST_PACKAGE_TARGETS = ['linux-x64', 'darwin-arm64', 'win32-x64', 'win32-arm64'] as const;
+export type HostPackageTarget = typeof HOST_PACKAGE_TARGETS[number];
+
+export function isSupportedHostPackageTarget(value: string): value is HostPackageTarget {
+  return (HOST_PACKAGE_TARGETS as readonly string[]).includes(value);
+}
+
+export function expectedWindowsPeMachine(arch: string): number {
+  if (arch === 'x64') return 0x8664;
+  if (arch === 'arm64') return 0xaa64;
+  throw new Error(`Unsupported Windows PE architecture: ${arch}`);
+}
+
+export function assertWindowsPeBinary(binary: Buffer, arch: string, label: string): void {
+  assert.ok(binary.length >= 0x40, `${label} must be a PE binary`);
+  assert.equal(binary.subarray(0, 2).toString(), 'MZ', `${label} must be a PE binary`);
+  const header = binary.readUInt32LE(0x3c);
+  assert.ok(header + 6 <= binary.length, `${label} PE header out of bounds`);
+  assert.equal(binary.readUInt32LE(header), 0x4550, `${label} PE signature`);
+  assert.equal(binary.readUInt16LE(header + 4), expectedWindowsPeMachine(arch), `${label} must target ${arch}`);
+}
+
+export function windowsAtomicRenameTarget(arch: string): string {
+  if (arch === 'arm64') return 'aarch64-pc-windows-msvc';
+  if (arch === 'x64') return 'x86_64-pc-windows-msvc';
+  throw new Error(`Unsupported Windows atomic rename architecture: ${arch}`);
+}
+
+function defaultWindowsRustc(): string {
+  const candidates = [
+    process.env.RUSTC,
+    process.env.USERPROFILE ? path.join(process.env.USERPROFILE, '.cargo', 'bin', 'rustc.exe') : undefined,
+    path.join(os.homedir(), '.cargo', 'bin', 'rustc.exe'),
+  ].filter((candidate): candidate is string => Boolean(candidate));
+  return candidates.find(candidate => existsSync(candidate)) ?? 'rustc';
+}
+
+export type StageWindowsAtomicRenameOptions = {
+  source: string;
+  destination: string;
+  cacheDir: string;
+  arch: string;
+  resolveRustc?: () => string;
+  rustcVersion?: (rustc: string) => string;
+  compile?: (rustc: string, args: string[]) => void;
+};
+
+export async function stageWindowsAtomicRenameHelper(
+  options: StageWindowsAtomicRenameOptions,
+): Promise<{ cached: boolean; binaryPath: string; cacheKey: string }> {
+  const rustTarget = windowsAtomicRenameTarget(options.arch);
+  const rustc = (options.resolveRustc ?? defaultWindowsRustc)();
+  const version = (options.rustcVersion ?? ((cmd: string) =>
+    execFileSync(cmd, ['-V'], { encoding: 'utf8', windowsHide: true }).trim()))(rustc);
+  const sourceBytes = await readFile(options.source);
+  const cacheKey = createHash('sha256')
+    .update(rustTarget)
+    .update('\0')
+    .update(version)
+    .update('\0')
+    .update(sourceBytes)
+    .digest('hex');
+  const cacheEntryDir = path.join(options.cacheDir, cacheKey);
+  const cachedBinary = path.join(cacheEntryDir, 'cindy-windows-atomic-rename.exe');
+  await mkdir(path.dirname(options.destination), { recursive: true });
+  try {
+    assertWindowsPeBinary(await readFile(cachedBinary), options.arch, 'windows-atomic-rename');
+    await copyFile(cachedBinary, options.destination);
+    return { cached: true, binaryPath: options.destination, cacheKey };
+  } catch {
+  }
+  const buildDir = await mkdtemp(path.join(os.tmpdir(), 'cindy-host-atomic-rename-build-'));
+  const built = path.join(buildDir, 'cindy-windows-atomic-rename.exe');
+  try {
+    const args = [
+      options.source, '--edition=2021',
+      '-C', 'opt-level=s', '-C', 'panic=abort', '--target', rustTarget,
+      '-o', built,
+    ];
+    if (options.compile) {
+      options.compile(rustc, args);
+    } else {
+      execFileSync(rustc, args, { timeout: 180_000, windowsHide: true, stdio: 'inherit' });
+    }
+    assertWindowsPeBinary(await readFile(built), options.arch, 'windows-atomic-rename');
+    await mkdir(cacheEntryDir, { recursive: true });
+    const staged = `${cachedBinary}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await copyFile(built, staged);
+      await rename(staged, cachedBinary).catch(async (error: unknown) => {
+        const existing = await readFile(cachedBinary).catch(() => null);
+        if (!existing) throw error;
+        assertWindowsPeBinary(existing, options.arch, 'windows-atomic-rename');
+      });
+    } finally {
+      await rm(staged, { force: true });
+    }
+    await copyFile(built, options.destination);
+    return { cached: false, binaryPath: options.destination, cacheKey };
+  } finally {
+    await rm(buildDir, { recursive: true, force: true });
+  }
+}
+
 export function sqliteVecLipoArgs(file: string): string[] {
   return [file, '-verify_arch', 'arm64'];
 }
@@ -79,33 +183,43 @@ async function build(output: string, commit: string) {
   } else if (platform === 'darwin') {
     run('lipo', sqliteVecLipoArgs(vec), repo);
   } else {
-    const binary = await readFile(vec);
-    assert.equal(binary.subarray(0, 2).toString(), 'MZ', 'sqlite-vec must be a PE binary');
-    const header = binary.readUInt32LE(0x3c);
-    assert.equal(binary.readUInt32LE(header), 0x4550, 'sqlite-vec PE signature');
-    assert.equal(binary.readUInt16LE(header + 4), 0x8664, 'sqlite-vec must target x64');
+    assertWindowsPeBinary(await readFile(vec), process.arch, 'sqlite-vec');
   }
 
   const archives: Archive[] = [];
   await mkdir(output, { recursive: true });
-  const buildEnv = { ...process.env, NODE_ENV: 'production', NODE_OPTIONS: '--max-old-space-size=8192' };
-  for (const region of regions) {
-    const name = packageName(label, region);
-    const dir = path.join(output, name);
-    const endpointOptions = { allowEnvOverride: false, authRegion: region };
-    run(process.execPath, [pnpm, '--filter', 'desktop', 'exec', 'vite', 'build', '--config', path.posix.basename(HOST_PACKAGE_RENDERER_CONFIG)], repo, {
-      ...buildEnv, ...desktopClientBuildEnv(endpointOptions),
-    });
-    run(process.execPath, ['scripts/build.mjs', '--region', region, '--output', dir], host, buildEnv);
-    const release = await checkRelease(dir, region);
-    if (tag) assert.equal(release.version, label);
-    const file = `${name}.tar.gz`;
-    const archive = path.join(output, file);
-    const flags = platform === 'linux' ? ['--sort=name', '--owner=0', '--group=0', '--numeric-owner'] : [];
-    run(tarExecutable(), [...flags, '-czf', file, name], output);
-    archives.push({ region, version: release.version, file, sha256: await sha256(archive),
-      inventorySha256: await sha256(path.join(dir, 'SHA256SUMS.json')) });
-    await rm(dir, { recursive: true });
+  const ownedAtomicRenameCacheDir = process.env.CINDY_HOST_ATOMIC_RENAME_CACHE_DIR
+    ? null
+    : await mkdtemp(path.join(os.tmpdir(), 'cindy-host-atomic-rename-'));
+  const atomicRenameCacheDir = ownedAtomicRenameCacheDir
+    ?? path.resolve(process.env.CINDY_HOST_ATOMIC_RENAME_CACHE_DIR!);
+  const buildEnv = {
+    ...process.env,
+    NODE_ENV: 'production',
+    NODE_OPTIONS: '--max-old-space-size=8192',
+    CINDY_HOST_ATOMIC_RENAME_CACHE_DIR: atomicRenameCacheDir,
+  };
+  try {
+    for (const region of regions) {
+      const name = packageName(label, region);
+      const dir = path.join(output, name);
+      const endpointOptions = { allowEnvOverride: false, authRegion: region };
+      run(process.execPath, [pnpm, '--filter', 'desktop', 'exec', 'vite', 'build', '--config', path.posix.basename(HOST_PACKAGE_RENDERER_CONFIG)], repo, {
+        ...buildEnv, ...desktopClientBuildEnv(endpointOptions),
+      });
+      run(process.execPath, ['scripts/build.mjs', '--region', region, '--output', dir], host, buildEnv);
+      const release = await checkRelease(dir, region);
+      if (tag) assert.equal(release.version, label);
+      const file = `${name}.tar.gz`;
+      const archive = path.join(output, file);
+      const flags = platform === 'linux' ? ['--sort=name', '--owner=0', '--group=0', '--numeric-owner'] : [];
+      run(tarExecutable(), [...flags, '-czf', file, name], output);
+      archives.push({ region, version: release.version, file, sha256: await sha256(archive),
+        inventorySha256: await sha256(path.join(dir, 'SHA256SUMS.json')) });
+      await rm(dir, { recursive: true });
+    }
+  } finally {
+    if (ownedAtomicRenameCacheDir) await rm(ownedAtomicRenameCacheDir, { recursive: true, force: true });
   }
   const index: PackageIndex = { target, commit, label, archives };
   await writeFile(path.join(output, 'host-package-index.json'), JSON.stringify(index, null, 2) + '\n');
@@ -198,7 +312,7 @@ if (import.meta.main) {
   const output = process.env.HOST_OUT ?? (process.env.RUNNER_TEMP && path.join(process.env.RUNNER_TEMP, 'host-release'));
   const mode = process.argv[2];
   assert.ok(mode === 'build' || mode === 'smoke', 'Expected build or smoke');
-  assert.ok(target === 'linux-x64' || target === 'darwin-arm64' || target === 'win32-x64', 'Unsupported package target');
+  assert.ok(isSupportedHostPackageTarget(target), 'Unsupported package target');
   assert.equal(target, process.env.HOST_TARGET, 'Run on the native target');
   assert.ok(output && path.isAbsolute(output), 'HOST_OUT must be an absolute path');
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();

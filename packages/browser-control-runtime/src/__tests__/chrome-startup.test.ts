@@ -5,11 +5,13 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { launchOpenClawChrome } from '../_generated/extension/src/browser/chrome.js';
+import { launchOpenClawChrome, stopOpenClawChrome } from '../_generated/extension/src/browser/chrome.js';
 import { CHROME_STDERR_HINT_MAX_CHARS } from '../_generated/extension/src/browser/cdp-timeouts.js';
 import { readChromeVersion, type ChromeVersion } from '../_generated/extension/src/browser/chrome.diagnostics.js';
 import { resolveBrowserConfig, resolveProfile } from '../_generated/extension/src/browser/config.js';
 import { ensureOutputDirectory } from '../_generated/extension/src/browser/output-directories.js';
+import { monitorChromeStartup, type WindowsChromeProcessControl } from '../shim/chrome-startup.js';
+import { runWithManagedLaunchGuard } from '../shim/managed-launch-guard.js';
 
 vi.mock('node:child_process', async (original) => ({
   ...await original<typeof import('node:child_process')>(),
@@ -52,6 +54,7 @@ type StartupPlan = 'ready' | 'bootstrap' | 'ENOENT' | 'EACCES' | 'exit' | {
   stderrDelayMs?: number;
   keepStderrOpen?: boolean;
   removeExecutable?: boolean;
+  createPreferences?: boolean;
 };
 let plans: StartupPlan[];
 let statErrors: Map<string, string>;
@@ -73,10 +76,11 @@ class FakeChrome extends EventEmitter {
 }
 let children: FakeChrome[];
 
-function launch(executablePath?: string, profileExecutablePath?: string, headless = true) {
+function launch(executablePath?: string, profileExecutablePath?: string, headless = true, localLaunchTimeoutMs?: number) {
   const resolved = resolveBrowserConfig({
     headless,
     executablePath,
+    localLaunchTimeoutMs,
     defaultProfile: 'Cindy',
     profiles: { Cindy: { cdpPort: 18800, color: '#00D9C5', executablePath: profileExecutablePath } },
   });
@@ -145,6 +149,7 @@ beforeEach(() => {
         }
         if (typeof plan === 'object') {
           if (plan.removeExecutable) executables.delete(String(executable));
+          if (plan.createPreferences) preferencesExist = true;
           proc.exitCode = plan.exitCode;
           proc.emit('exit', plan.exitCode, null);
           const finish = () => {
@@ -171,6 +176,136 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.mocked(fs.readlinkSync).mockReset().mockImplementation(() => { throw new Error('no singleton lock'); });
+});
+
+it('keeps waiting for Windows Chrome discovery after the launcher exits cleanly', async () => {
+  const proc = new FakeChrome();
+  const startup = monitorChromeStartup(proc as unknown as ChildProcess);
+  const discovery = Promise.withResolvers<string>();
+  try {
+    const ready = startup.wait(discovery.promise);
+    proc.exitCode = 0;
+    proc.emit('exit', 0, null);
+    discovery.resolve('CDP ready');
+    await expect(ready).resolves.toBe('CDP ready');
+  } finally {
+    startup.dispose();
+    proc.stderr.destroy();
+  }
+});
+
+describe('Windows Chrome launcher handoff', () => {
+  function withProcessControl(control: WindowsChromeProcessControl, timeoutMs?: number) {
+    return runWithManagedLaunchGuard(undefined, () => launch(undefined, undefined, true, timeoutMs), control);
+  }
+
+  const listener = { pid: 2001, createdAt: 1 };
+
+  it('records the verified listener after delayed discovery and stops that process only', async () => {
+    plans = [{ exitCode: 0 }];
+    vi.mocked(readChromeVersion).mockRejectedValueOnce(new Error('discovery pending'));
+    const find = vi.fn<WindowsChromeProcessControl['find']>().mockResolvedValue(listener);
+    const close = vi.fn<WindowsChromeProcessControl['close']>().mockResolvedValue(true);
+    const started = withProcessControl({ find, close });
+    await vi.advanceTimersByTimeAsync(200);
+    const running = await started;
+    expect(running.pid).toBe(listener.pid);
+    expect(running.pid).not.toBe(children[0].pid);
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({
+      cdpPort: 18800,
+      userDataDir: running.userDataDir,
+      executablePath: userChrome,
+    }), expect.any(Number));
+
+    await running.confirmWindowsLaunch?.();
+    await stopOpenClawChrome(running);
+    expect(close).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledWith(expect.objectContaining({ userDataDir: running.userDataDir }), listener);
+    expect(children[0].kill).not.toHaveBeenCalled();
+  });
+
+  it('verifies a launcher that exits between HTTP discovery and final readiness', async () => {
+    const find = vi.fn<WindowsChromeProcessControl['find']>().mockResolvedValue(listener);
+    const close = vi.fn<WindowsChromeProcessControl['close']>().mockResolvedValue(true);
+    const running = await withProcessControl({ find, close });
+    expect(find).not.toHaveBeenCalled();
+    children[0].exitCode = 0;
+    children[0].emit('exit', 0, null);
+    await running.confirmWindowsLaunch?.();
+    expect(running.pid).toBe(listener.pid);
+    expect(running.windowsHandoff?.listener).toEqual(listener);
+  });
+
+  it('rejects HTTP discovery with an unverified owner and never tries to close it', async () => {
+    plans = [{ exitCode: 0 }];
+    const find = vi.fn<WindowsChromeProcessControl['find']>().mockResolvedValue(null);
+    const close = vi.fn<WindowsChromeProcessControl['close']>();
+    await expect(withProcessControl({ find, close })).rejects.toThrow('listener ownership could not be verified');
+    expect(find).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    expect(children[0].kill).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the listener changes before final readiness', async () => {
+    plans = [{ exitCode: 0 }];
+    const find = vi.fn<WindowsChromeProcessControl['find']>()
+      .mockResolvedValueOnce(listener)
+      .mockResolvedValue({ ...listener, createdAt: listener.createdAt + 1 });
+    const close = vi.fn<WindowsChromeProcessControl['close']>();
+    const running = await withProcessControl({ find, close });
+    await expect(running.confirmWindowsLaunch?.()).rejects.toThrow('listener ownership could not be verified');
+    expect(close).not.toHaveBeenCalled();
+    expect(children[0].kill).not.toHaveBeenCalled();
+  });
+
+  it.each(['discovery', 'ownership'])('uses the same startup deadline for %s after a clean exit', async (phase) => {
+    plans = [{ exitCode: 0 }];
+    const timeoutMs = 1_000;
+    if (phase === 'discovery') vi.mocked(readChromeVersion).mockRejectedValue(new Error('not ready'));
+    const blocked = Promise.withResolvers<null>();
+    const find = vi.fn<WindowsChromeProcessControl['find']>(() => blocked.promise);
+    const close = vi.fn<WindowsChromeProcessControl['close']>();
+    const failed = expect(withProcessControl({ find, close }, timeoutMs)).rejects.toThrow(
+      phase === 'discovery' ? 'Timed out waiting for Chrome CDP' : 'listener ownership could not be verified',
+    );
+    await vi.advanceTimersByTimeAsync(timeoutMs);
+    await failed;
+    expect(find).toHaveBeenCalledTimes(phase === 'discovery' ? 0 : 1);
+    expect(close).not.toHaveBeenCalled();
+    expect(children[0].kill).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops an owned bootstrap listener before spawning the main browser', async () => {
+    preferencesExist = false;
+    plans = [{ exitCode: 0, createPreferences: true }, 'ready'];
+    const find = vi.fn<WindowsChromeProcessControl['find']>().mockResolvedValue(listener);
+    const close = vi.fn<WindowsChromeProcessControl['close']>(async () => {
+      expect(children).toHaveLength(1);
+      return true;
+    });
+    const running = await withProcessControl({ find, close });
+    expect(close).toHaveBeenCalledOnce();
+    expect(running.pid).toBe(children[1].pid);
+    expect(children[0].kill).not.toHaveBeenCalled();
+  });
+
+  it('still aborts on a termination signal during discovery', async () => {
+    const probe = Promise.withResolvers<ChromeVersion>();
+    vi.mocked(readChromeVersion).mockImplementation(() => probe.promise);
+    const find = vi.fn<WindowsChromeProcessControl['find']>();
+    const close = vi.fn<WindowsChromeProcessControl['close']>();
+    const pending = withProcessControl({ find, close });
+    const failed = expect(pending).rejects.toMatchObject({ signal: 'SIGTERM' });
+    await vi.advanceTimersByTimeAsync(0);
+    children[0].signalCode = 'SIGTERM';
+    children[0].emit('exit', null, 'SIGTERM');
+    children[0].stderr.end();
+    children[0].emit('close', null, 'SIGTERM');
+    await failed;
+    expect(find).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
 });
 
 describe('managed Chrome startup failures', () => {

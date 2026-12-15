@@ -49,7 +49,7 @@ export interface DeviceOpsPorts extends HostTaskWriteAdmissionDeps {
   } | null;
   orca(): Pick<HostOrca, 'workerRoles' | 'workerRolesOwnerId' | 'workerLifecyclePorts' | 'captureMemberRequest' | 'memberPorts' | 'controllerInvoke'> | null;
   maker(): { getSession(id: string): { isTurnRunning(): boolean } | undefined | null } | null;
-  mirror: Roles['mirror'];
+  mirror?: Roles['mirror'];
   captureMaintenance(): { createFromTemplate?: Scheduler['createFromTemplate'] | null } | null;
   hostSsh(): TerminalSource['ssh'] | null;
   terminal?: Terminal;
@@ -131,10 +131,11 @@ export function createWave4DeviceOpsBridge(p: DeviceOpsPorts) {
   }
 
   function roles(request?: Request) {
-    if (typeof p.mirror !== 'function') unavailable();
+    const mirror = p.mirror;
+    if (typeof mirror !== 'function') unavailable();
     return createWorkerRolesIdentity({
       ...authority(request), getOrca: () => p.orca(), held: () => !!p.heldReason(),
-      mirror: (snapshot, owner) => p.mirror(snapshot, owner),
+      mirror: (snapshot, owner) => mirror.call(p, snapshot, owner),
     });
   }
 

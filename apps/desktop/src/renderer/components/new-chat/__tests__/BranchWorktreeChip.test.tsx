@@ -1860,7 +1860,7 @@ it('opens conflict details and invokes Agent handoff when a diverged branch has 
 it('progressively reveals AI workspace cleanup by clutter tier, supports 7-day red-dot snooze, and opens inline guide', async () => {
   const onOrganizeWorkspace = vi.fn();
   const clutterApi = vi.fn();
-  Object.assign(window.electronAPI, { worktreeWorkspaceClutterSummary: clutterApi });
+  Object.assign(window.electronAPI, { worktreeWorkspaceClutterSummaryV3: clutterApi });
 
   clutterApi.mockResolvedValueOnce({
     localBranchCount: 4,
@@ -2113,7 +2113,7 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
   it('explains a branch-only reminder when the direct cleanup scan returns no worktrees', async () => {
     const cleanupIdle = vi.fn();
     Object.assign(window.electronAPI, {
-      worktreeWorkspaceClutterSummary: vi.fn().mockResolvedValue({
+      worktreeWorkspaceClutterSummaryV3: vi.fn().mockResolvedValue({
         localBranchCount: 20, cindyBranchCount: 0, worktreeCount: 0, idleWorktreeCount: 0,
         activeWorktreeCount: 0, failedCleanupCount: 0, protectedWorktreePaths: [], tier: 'urgent',
       }),
@@ -2165,6 +2165,18 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
           idleDays: 16,
         },
         {
+          path: '/repo/.cindy-worktrees/unchecked',
+          name: 'unchecked-worktree',
+          managed: true, category: 'caution', unchecked: true, dirtyFiles: 0, unpushedCommits: 0,
+          merged: false, hasKeepSentinel: false, failedRecycle: false, idleDays: 0,
+        },
+        {
+          path: '/repo/.cindy-worktrees/unpushed',
+          name: 'unpushed-worktree',
+          managed: true, category: 'caution', dirtyFiles: 0, unpushedCommits: 1,
+          merged: false, hasKeepSentinel: false, failedRecycle: false, idleDays: 3,
+        },
+        {
           path: '/repo/.cindy-worktrees/live',
           name: 'cindy/live',
           branch: 'cindy/live',
@@ -2193,7 +2205,7 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
       customized: false,
     });
     Object.assign(window.electronAPI, {
-      worktreeWorkspaceClutterSummary: clutterApi,
+      worktreeWorkspaceClutterSummaryV3: clutterApi,
       worktreeCleanupCandidates: candidatesApi,
       worktreeCleanupIdle: cleanApi,
       worktreeGetAutoCleanupPolicy: getPolicyApi,
@@ -2205,15 +2217,19 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     fireEvent.click(await screen.findByTestId('workspace-cleanup-entry'));
     await waitFor(() => expect(candidatesApi).toHaveBeenCalledWith({ baseRepo: '/repo' }));
 
-    const cleanBtn = await screen.findByTestId('run-direct-cleanup-btn');
-    await act(async () => {
-      fireEvent.click(cleanBtn);
-    });
+    const uncheckedRow = (await screen.findByText('unchecked-worktree')).closest('label')!;
+    const unpushedRow = screen.getByText('unpushed-worktree').closest('label')!;
+    expect(uncheckedRow.querySelector('input[type=checkbox]')).toHaveProperty('disabled', true);
+    fireEvent.click(uncheckedRow.querySelector('input[type=checkbox]')!);
+    fireEvent.click(unpushedRow.querySelector('input[type=checkbox]')!);
+    fireEvent.click(await screen.findByTestId('run-direct-cleanup-btn'));
+    expect(cleanApi).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByTestId('confirm-direct-cleanup-btn'));
     await waitFor(() =>
       expect(cleanApi).toHaveBeenCalledWith({
         baseRepo: '/repo',
-        paths: ['/repo/.cindy-worktrees/old-merged'],
-        allowUnpushed: false,
+        paths: ['/repo/.cindy-worktrees/old-merged', '/repo/.cindy-worktrees/unpushed'],
+        allowUnpushed: true,
         deleteMergedBranches: true,
       }),
     );
@@ -2373,5 +2389,53 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(null));
     await openPopover();
     expect(screen.queryByTestId('worktree-sparse-profile-error')).toBeNull();
+  });
+
+  it('retries failed directory detection when reopening the popover or clicking retry', async () => {
+    setupCheckout();
+    const detect = vi.fn()
+      .mockRejectedValueOnce(new Error('probe timeout'))
+      .mockRejectedValueOnce(new Error('probe timeout'))
+      .mockResolvedValueOnce({
+        gitInstalled: true,
+        isGitRepo: true,
+        isInsideWorktree: false,
+        repoRoot: '/repo',
+        currentBranch: 'main',
+        supportsCheckout: true,
+        supportsRecoveryKeyDiscard: true,
+      });
+    Object.assign(window.electronAPI, { worktreeDetectCwd: detect });
+    const onBaseRepoChange = vi.fn();
+    const onDetectViewChange = vi.fn();
+
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onBaseRepoChange={onBaseRepoChange}
+        onDetectViewChange={onDetectViewChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await waitFor(() =>
+      expect(onDetectViewChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cwd: '/repo', status: 'failed' }),
+      ),
+    );
+    expect(detect).toHaveBeenCalledTimes(1);
+
+    await openPopover();
+    await waitFor(() => expect(detect).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId('worktree-detect-error')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('worktree-detect-retry-btn'));
+    await waitFor(() => expect(onBaseRepoChange).toHaveBeenLastCalledWith('/repo'));
+    expect(detect).toHaveBeenCalledTimes(3);
+    expect(screen.queryByTestId('worktree-detect-error')).toBeNull();
   });
 });

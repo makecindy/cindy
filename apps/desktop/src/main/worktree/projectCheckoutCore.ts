@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { invokeProjectQuery } from '../hook-control/projectQueryToolsCore.js';
+import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { readProjectSnapshot } from './projectSnapshotCore.js';
 import { getForRead, captureOwnerStamp } from './worktreeStore.js';
@@ -55,6 +56,10 @@ export async function prepareProjectCheckout(id: string, opts: CreateSessionOpti
     requested: false, invoke: invokeProjectQuery,
     snapshot: {
       commit, activate,
+      isOwnerTurn() {
+        guard();
+        return !isSharedGuestTurnActive(id);
+      },
       async document(args, current) {
         guard();
         await checkReservation(meta);
