@@ -6,6 +6,7 @@ import {
   clearPluginEngineBackgroundActivity,
   createClaudeSessionActivityResponseObserver,
   getClaudeSessionBackgroundActivity,
+  getSessionBackgroundDisplayActivity,
   hasWorkingBackgroundCommand,
   listActiveClaudeBackgroundActivitySessions,
   listClaudeBackgroundCommandWorkSessions,
@@ -660,6 +661,25 @@ describe('claude-session-background-activity', () => {
       expect(broadcasts).toHaveLength(2);
       rt.emit(true, task('resumed', 'running'));
       expect(listSessionBackgroundDisplayActivity()).toEqual([sid]);
+      rt.dispose();
+    });
+
+    it('只剩原生子代理时重新打开会话，单条快照与列表和推送保持一致', () => {
+      const sid = 'codex-reopen';
+      const rt = runtime(sid);
+      expect(getSessionBackgroundDisplayActivity(sid)).toBe(false);
+      rt.emit(true, task('agent-a', 'running'));
+      noteClaudeSessionTurnState(sid, false);
+      rt.emit(true, task('agent-a', 'running'));
+      expect(broadcasts).toEqual([{ sessionId: sid, active: true }]);
+      expect(listSessionBackgroundDisplayActivity()).toEqual([sid]);
+      expect(getSessionBackgroundDisplayActivity(sid)).toBe(true);
+      expect(getSessionBackgroundDisplayActivity('other')).toBe(false);
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(false);
+      rt.emit(false, task('agent-a', 'completed'));
+      expect(broadcasts.at(-1)).toEqual({ sessionId: sid, active: false });
+      expect(listSessionBackgroundDisplayActivity()).toEqual([]);
+      expect(getSessionBackgroundDisplayActivity(sid)).toBe(false);
       rt.dispose();
     });
 

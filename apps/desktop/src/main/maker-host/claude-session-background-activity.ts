@@ -244,6 +244,10 @@ export function bindCodexSubagentActivity(
   };
 }
 
+export function getSessionBackgroundDisplayActivity(sessionId: string): boolean {
+  return states.get(sessionId)?.displayActive === true;
+}
+
 export function listSessionBackgroundDisplayActivity(): string[] {
   const ids: string[] = [];
   for (const [sessionId, st] of states) {

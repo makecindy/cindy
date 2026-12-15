@@ -1892,6 +1892,7 @@ import {
   bindCodexSubagentActivity,
   clearClaudeSessionBackgroundActivity,
   getClaudeSessionBackgroundActivity,
+  getSessionBackgroundDisplayActivity,
   listClaudeBackgroundCommandWorkSessions,
   listSessionBackgroundDisplayActivity,
   noteClaudeSessionTurnState,
@@ -9335,7 +9336,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   ipcMain.handle(MAKER_INVOKE.SESSION_BACKGROUND_ACTIVITY, (_e, sessionId: unknown) => {
     if (typeof sessionId !== 'string') throwIpcError('INVALID_PARAMS', 'sessionId required');
-    return { active: getClaudeSessionBackgroundActivity(sessionId) };
+    return { active: getSessionBackgroundDisplayActivity(sessionId) };
   });
 
   ipcMain.handle(MAKER_INVOKE.LIST_SESSION_BACKGROUND_ACTIVITY, () => {
