@@ -42,6 +42,7 @@ interface State {
   listSequence: number;
   live: Map<string, Live>; pins: Map<string, () => void>; connections: Map<string, DeviceLinkClient>;
   transportBackoff: Map<string, { failures: number; retryAt: number; parked?: boolean }>;
+  unlistedGuestRoutes: Set<string>;
   binding?: { client: RoutedDeviceLinkClient; options: Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> };
   writes: Promise<void>;
   livePending: Map<string, Promise<Live>>;
@@ -184,7 +185,7 @@ async function stateFor(context: MobileSharingContext): Promise<State> {
     if (!/^[A-Za-z0-9_-]{43}$/.test(seed)) throw new Error('AGENT_NET_SHARING_SEED_UNREADABLE');
     const state: State = { key, context, book, storage, seed, guard, business: new Map(), ownedPrivateTasks: new Map(),
       ordinaryOwnedTaskSources: { sequence: 0, tasks: new Map() }, listSequence: 0,
-      live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), livePending: new Map(), writes: Promise.resolve() };
+      live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), unlistedGuestRoutes: new Set(), livePending: new Map(), writes: Promise.resolve() };
     guard(); current = state; return state;
   })();
   pending = { key, value }; try { return await value; } finally { if (pending?.value === value) pending = null; }
@@ -262,11 +263,25 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
     const privateMember = mobileAgentNetSharingEnabled() && member && !member.delegation && member.certificate.networkId.startsWith('private:')
       && privateSharingRelay?.base === member.base && privateSharingRelay.root === member.rootPublicKey ? member : null;
     const origins = new Map<string, SharingSource>();
+    const unlistedGuestRoutes = new Set<string>();
     for (const route of state.book.routes) {
       if (route.v === 3 && privateMember && privateMember.certificate.networkId === route.networkId
-        && privateMember.rootPublicKey === route.rootPublicKey) continue;
+        && privateMember.rootPublicKey === route.rootPublicKey) {
+        const unlistedKey = routeKey(route), backoff = state.transportBackoff.get(unlistedKey);
+        unlistedGuestRoutes.add(unlistedKey);
+        if (backoff?.parked && backoff.retryAt !== Number.MAX_SAFE_INTEGER) {
+          state.transportBackoff.delete(unlistedKey);
+          state.connections.get(unlistedKey)?.stop();
+          state.connections.delete(unlistedKey);
+          state.pins.get(unlistedKey)?.();
+          state.pins.delete(unlistedKey);
+          install(state, route);
+        }
+        continue;
+      }
       origins.set(originKey(route), route);
     }
+    state.unlistedGuestRoutes = unlistedGuestRoutes;
     for (const origin of state.book.origins ?? []) origins.set(originKey(origin), origin);
     if (member) {
       const route: SharingOrigin = { server: member.base, networkId: member.certificate.networkId,
@@ -501,7 +516,7 @@ function install(state: State, route: Route): void {
         if (status === 400 || status === 403 || status === 404) {
           const failures = (backoff?.failures ?? 0) + 1;
           const delayMs = MOBILE_SHARING_4XX_BACKOFF_MS[Math.min(failures - 1, MOBILE_SHARING_4XX_BACKOFF_MS.length - 1)];
-          const parked = status === 404 && failures >= 3;
+          const parked = status === 404 && failures >= 3 && !state.unlistedGuestRoutes.has(key);
           state.transportBackoff.set(key, { failures, retryAt: Date.now() + delayMs, ...(parked ? { parked: true } : {}) });
         }
         throw error;
@@ -533,7 +548,7 @@ function install(state: State, route: Route): void {
             const status = mobileSharingStatusOf(error);
             if (status === 400 || status === 403 || status === 404) {
               renewRejectedFailures += 1;
-              if (status === 404 && renewRejectedFailures >= 3) {
+              if (status === 404 && renewRejectedFailures >= 3 && !state.unlistedGuestRoutes.has(key)) {
                 state.transportBackoff.set(key, {
                   failures: renewRejectedFailures,
                   retryAt: Date.now() + MOBILE_SHARING_4XX_BACKOFF_MS[MOBILE_SHARING_4XX_BACKOFF_MS.length - 1],
