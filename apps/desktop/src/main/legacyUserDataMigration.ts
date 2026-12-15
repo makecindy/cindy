@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from './webContentsEventHubCore.js';
 import originalFs from 'original-fs';
 import path from 'node:path';
 import { app, BrowserWindow, ipcMain } from 'electron';
@@ -352,16 +353,16 @@ function present(win: Electron.BrowserWindow) {
   const frame = win.webContents.mainFrame;
   confirmation.present(frame);
   if (observed.has(frame)) return;
-  observed.add(frame);
-  const contents = win.webContents;
   const forget = () => {
     confirmation.forget(frame);
-    contents.removeListener('destroyed', forget);
-    contents.removeListener('did-navigate', forget);
+    dispose();
     observed.delete(frame);
   };
-  contents.once('destroyed', forget);
-  contents.once('did-navigate', forget);
+  const dispose = subscribeWebContentsEvents(win.webContents,
+    ['destroyed', forget, 'once'],
+    ['did-navigate', forget, 'once'],
+  );
+  observed.add(frame);
 }
 let inFlight: Promise<LegacyUserDataMigrationResult> | null = null;
 
