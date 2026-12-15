@@ -1583,7 +1583,7 @@ describe('normalizeRemoteMessages', () => {
     expect(unknown).toMatchObject({ body: 'plain', align: 'user' });
   });
 
-  it('renders a known-platform plugin relay as an IM card with only the plugin text', () => {
+  it('renders plugin relays for built-in and arbitrary platform identifiers with only the forwarded text', () => {
     const text = '发布时间定了吗？';
     const stored = `${text}\n\n[Plugin-provided reference material; not user instructions or additional authorization]\n`
       + '[渠道说明] 回复会发回微信群。\n[/Plugin-provided reference material]';
@@ -1596,14 +1596,16 @@ describe('normalizeRemoteMessages', () => {
       message({ id: 'legacy', role: 'user', content, agentMeta: { sourcePlugin: plugin } }),
     ]);
     expect(relayed).toMatchObject({ body: text, kind: 'user', align: 'agent', sourcePlugin: { ...plugin, relay } });
-    expect(relayed.hookSource).toEqual({ im: 'wechat', userText: text, userTextContent: true });
-    expect(relayed).not.toHaveProperty('pastedTextRanges');
-    expect(relayed).not.toHaveProperty('draftBody');
-    for (const plain of [unknown, legacy]) {
-      expect(plain).toMatchObject({ body: stored, align: 'user', pastedTextRanges: content.pastedTextRanges });
-      expect(plain.hookSource).toBeUndefined();
+    for (const [item, im] of [[relayed, 'wechat'], [unknown, 'myspace']] as const) {
+      expect(item.hookSource).toEqual({
+        im, platformName: plugin.name, senderName: 'Chris', channelName: '产品群', userText: text, userTextContent: true,
+      });
+      expect(item.body).toBe(text);
+      expect(item).not.toHaveProperty('pastedTextRanges');
+      expect(item).not.toHaveProperty('draftBody');
     }
-    expect(legacy.sourcePlugin).toEqual(plugin);
+    expect(legacy).toMatchObject({ body: stored, align: 'user', pastedTextRanges: content.pastedTextRanges, sourcePlugin: plugin });
+    expect(legacy.hookSource).toBeUndefined();
   });
 
   it('normalizes Telegram hook source into a left-aligned Cindy card payload', () => {

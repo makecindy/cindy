@@ -24,7 +24,10 @@ class CindyChatNotificationsModule : Module() {
     AsyncFunction("resume") {
       appContext.reactContext?.getSharedPreferences("cindy-chat-background", android.content.Context.MODE_PRIVATE)?.edit()?.putBoolean("paused", false)?.apply()
     }
-    OnCreate { ChatConnectionService.refreshRequested = { sendEvent("refreshRequested") } }
+    OnCreate {
+      ChatConnectionService.refreshRequested = { force -> sendEvent("refreshRequested", mapOf("force" to force)) }
+      ChatConnectionService.onRefreshListenerAttached()
+    }
     OnDestroy { ChatConnectionService.refreshRequested = null }
     AsyncFunction("setIdentity") { actor: String ->
       val context = appContext.reactContext ?: return@AsyncFunction

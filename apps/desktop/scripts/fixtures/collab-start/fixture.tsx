@@ -511,7 +511,10 @@ void mountPage({
         deviceId: 'studio', remoteSessionId: 'studio-developer', deviceName: 'Mac Studio',
         reachable: false, workingDir: '/projects/cindy',
       },
-    }, appendExistingWorkers[1]] : [...appendExistingWorkers];
+    }, appendExistingWorkers[1]] : appendExistingWorkers.map(member =>
+      ctx.case === 'append-composer-archive' && member.executionDevice
+        ? { ...member, worktreeBranch: 'cindy/fixture-researcher' }
+        : member);
     const pausedAppend = Promise.withResolvers<void>();
     let rejectReviewer = teamEntry && (ctx.case === 'partial' || ctx.case.startsWith('append-partial'));
     let rejectDeveloper = ctx.case === 'append-permission-retry';

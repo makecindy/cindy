@@ -20,6 +20,40 @@ export type WorktreeRestoreStatus =
     }
   | { state: 'gone'; worktreePath: string };
 
+export type ManagedWorktreeReadiness = 'ready' | 'gone' | 'retry';
+
+export type UnownedWorktreeStatState = 'directory' | 'enoent' | 'other';
+
+export interface UnownedManagedWorktreeProbes {
+  statPath(targetPath: string): Promise<UnownedWorktreeStatState>;
+  isRecycleTransitioning(): Promise<boolean>;
+}
+
+export async function resolveUnownedManagedWorktreeReadiness(
+  worktreePath: string,
+  expectedWorkingDir: string,
+  probes: UnownedManagedWorktreeProbes,
+): Promise<ManagedWorktreeReadiness> {
+  try {
+    if (await probes.isRecycleTransitioning()) return 'retry';
+
+    const expectedState = await probes.statPath(expectedWorkingDir);
+    if (expectedState === 'directory') return 'ready';
+    if (expectedState !== 'enoent') return 'retry';
+
+    if (path.resolve(expectedWorkingDir) !== path.resolve(worktreePath)) {
+      const rootState = await probes.statPath(worktreePath);
+      if (rootState !== 'enoent') return 'retry';
+    }
+
+    const parsed = parseManagedWorktreePath(worktreePath);
+    if (!parsed) return 'retry';
+    return (await probes.statPath(parsed.baseRepo)) === 'directory' ? 'gone' : 'retry';
+  } catch {
+    return 'retry';
+  }
+}
+
 export interface ParsedManagedPath {
   baseRepo: string;
   name: string;
