@@ -209,6 +209,96 @@ describe('desktop user bubble preference', () => {
       } finally {
         document.documentElement.style.removeProperty('--custom-ext-bubble-role');
       }
+
+      const srgbTheme = {
+        ...githubDark,
+        id: 'custom-github-dark-srgb',
+        colors: {
+          ...githubDark.colors,
+          'text-secondary': 'color(srgb 0.6 0.6 0.6)',
+          'text-secondary-mid': 'color(srgb 60% 60% 60% / 1)',
+        },
+      };
+      themeService.applyTheme(srgbTheme);
+      const srgbBg = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
+      expect(srgbBg).toBe(fullHexBg);
+      expect(contrastRatio(srgbBg, '#999999')).toBeGreaterThanOrEqual(4.5);
+
+      const colorMixTheme = {
+        ...githubDark,
+        id: 'custom-github-dark-color-mix',
+        colors: {
+          ...githubDark.colors,
+          'text-secondary': 'color-mix(in srgb, #888, #aaa)',
+          'text-secondary-mid': 'color-mix(in srgb, #888, #aaa)',
+        },
+      };
+      const originalSetProperty = CSSStyleDeclaration.prototype.setProperty;
+      const originalGetPropertyValue = CSSStyleDeclaration.prototype.getPropertyValue;
+      const originalGetComputedStyle = window.getComputedStyle;
+      const probeColors = new WeakMap<CSSStyleDeclaration, string>();
+      vi.spyOn(CSSStyleDeclaration.prototype, 'setProperty').mockImplementation(function (
+        this: CSSStyleDeclaration,
+        property: string,
+        value: string | null,
+        priority?: string,
+      ) {
+        if (property === 'color' && value && (value.startsWith('color-mix(') || value.startsWith('oklch('))) {
+          probeColors.set(this, value);
+          return;
+        }
+        return originalSetProperty.call(this, property, value, priority);
+      });
+      vi.spyOn(CSSStyleDeclaration.prototype, 'getPropertyValue').mockImplementation(function (
+        this: CSSStyleDeclaration,
+        property: string,
+      ) {
+        if (property === 'color' && probeColors.has(this)) {
+          return probeColors.get(this)!;
+        }
+        return originalGetPropertyValue.call(this, property);
+      });
+      vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudoElt?: string | null) => {
+        if (element instanceof HTMLElement && probeColors.has(element.style)) {
+          const raw = probeColors.get(element.style)!;
+          return {
+            color: raw.startsWith('color-mix(') ? 'color(srgb 0.6 0.6 0.6)' : 'oklch(0.68 0 0)',
+          } as CSSStyleDeclaration;
+        }
+        return originalGetComputedStyle.call(window, element, pseudoElt);
+      });
+
+      themeService.applyTheme(colorMixTheme);
+      const colorMixBg = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
+      expect(colorMixBg).toBe(fullHexBg);
+      expect(contrastRatio(colorMixBg, '#999999')).toBeGreaterThanOrEqual(4.5);
+
+      const oklchTheme = {
+        ...githubDark,
+        id: 'custom-github-dark-oklch',
+        colors: {
+          ...githubDark.colors,
+          'text-secondary': 'oklch(0.68 0 0)',
+          'text-secondary-mid': 'oklch(0.68 0 0)',
+        },
+      };
+      vi.stubGlobal('OffscreenCanvas', class {
+        getContext() {
+          return {
+            fillStyle: '',
+            fillRect: () => undefined,
+            getImageData: () => ({ data: new Uint8ClampedArray([153, 153, 153, 255]) }),
+          };
+        }
+      });
+      try {
+        themeService.applyTheme(oklchTheme);
+        const oklchBg = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
+        expect(oklchBg).toBe(fullHexBg);
+        expect(contrastRatio(oklchBg, '#999999')).toBeGreaterThanOrEqual(4.5);
+      } finally {
+        vi.unstubAllGlobals();
+      }
     } finally {
       unmount();
     }

@@ -15,6 +15,7 @@ import {
 } from '@/themes/theme-service';
 import type { Theme } from '@/themes/types';
 import {
+  compositeOver,
   parseCssColorComposited,
   toHex,
   type Rgb,
@@ -27,6 +28,67 @@ let preference: UserBubblePreference | undefined;
 const BUBBLE_TEXT_ROLE_IDS = ['text-primary', 'text-secondary', 'text-secondary-mid'] as const;
 const MIN_ROLE_CONTRAST = 4.5;
 const CSS_COLOR_LITERAL_RE = /^(?:#|(?:rgba?|hsla?)\()/i;
+const COLOR_SRGB_RE = /^color\(\s*srgb\s+([^/)]+?)(?:\s*\/\s*([^)]+))?\s*\)$/i;
+const NON_LITERAL_COLOR_KEYWORD_RE = /^(?:inherit|initial|unset|revert|revert-layer|currentcolor)$/i;
+
+function parseSrgbChannel(token: string): number | null {
+  const trimmed = token.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (trimmed === 'none') return 0;
+  if (trimmed.endsWith('%')) {
+    const numStr = trimmed.slice(0, -1).trim();
+    if (!numStr) return null;
+    const num = Number(numStr);
+    return Number.isFinite(num) ? Math.min(1, Math.max(0, num / 100)) : null;
+  }
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? Math.min(1, Math.max(0, num)) : null;
+}
+
+function parseColorSrgbComposited(raw: string, over: Rgb | null): Rgb | null {
+  const match = COLOR_SRGB_RE.exec(raw.trim());
+  if (!match) return null;
+  const parts = match[1].trim().split(/\s+/);
+  if (parts.length !== 3) return null;
+  const r = parseSrgbChannel(parts[0]);
+  const g = parseSrgbChannel(parts[1]);
+  const b = parseSrgbChannel(parts[2]);
+  if (r === null || g === null || b === null) return null;
+  const alpha = match[2] === undefined ? 1 : parseSrgbChannel(match[2]);
+  if (alpha === null) return null;
+  const rgb: Rgb = {
+    r: Math.round(r * 255),
+    g: Math.round(g * 255),
+    b: Math.round(b * 255),
+  };
+  return alpha < 1 && over ? compositeOver(rgb, alpha, over) : rgb;
+}
+
+function parseDirectCssColor(raw: string, baseRgb: Rgb): Rgb | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (CSS_COLOR_LITERAL_RE.test(trimmed)) {
+    return parseCssColorComposited(trimmed, baseRgb);
+  }
+  return parseColorSrgbComposited(trimmed, baseRgb);
+}
+
+function rasterizeBrowserColor(cssColor: string, baseRgb: Rgb): Rgb | null {
+  if (typeof OffscreenCanvas === 'undefined') return null;
+  try {
+    const canvas = new OffscreenCanvas(1, 1);
+    const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.fillStyle = toHex(baseRgb);
+    ctx.fillRect(0, 0, 1, 1);
+    ctx.fillStyle = cssColor;
+    ctx.fillRect(0, 0, 1, 1);
+    const data = ctx.getImageData(0, 0, 1, 1).data;
+    return { r: data[0], g: data[1], b: data[2] };
+  } catch {
+    return null;
+  }
+}
 
 function resolveCssVars(
   raw: string,
@@ -90,12 +152,13 @@ function resolveBrowserColor(cssValue: string, baseRgb: Rgb): Rgb | null {
   }
   const probe = document.createElement('span');
   probe.style.display = 'none';
-  probe.style.color = cssValue;
-  if (!probe.style.color) return null;
+  probe.style.setProperty('color', cssValue);
+  if (!probe.style.getPropertyValue('color')) return null;
   document.documentElement.appendChild(probe);
   try {
     const computed = getComputedStyle(probe).color.trim();
-    return CSS_COLOR_LITERAL_RE.test(computed) ? parseCssColorComposited(computed, baseRgb) : null;
+    if (!computed) return null;
+    return parseDirectCssColor(computed, baseRgb) ?? rasterizeBrowserColor(computed, baseRgb);
   } finally {
     probe.remove();
   }
@@ -104,11 +167,9 @@ function resolveBrowserColor(cssValue: string, baseRgb: Rgb): Rgb | null {
 function parseColorForMode(raw: string | null, baseRgb: Rgb, allowBrowserProbe: boolean): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const parsed = CSS_COLOR_LITERAL_RE.test(trimmed)
-    ? parseCssColorComposited(trimmed, baseRgb)
-    : null;
-  const rgb = parsed ?? (allowBrowserProbe ? resolveBrowserColor(trimmed, baseRgb) : null);
+  if (!trimmed || NON_LITERAL_COLOR_KEYWORD_RE.test(trimmed)) return null;
+  const rgb = parseDirectCssColor(trimmed, baseRgb)
+    ?? (allowBrowserProbe ? resolveBrowserColor(trimmed, baseRgb) : null);
   return rgb ? toHex(rgb) : null;
 }
 
