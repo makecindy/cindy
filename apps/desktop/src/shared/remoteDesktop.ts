@@ -120,6 +120,7 @@ export interface NativeBinaryFrame extends Omit<NativeCaptureFrame, 'jpeg'> {
 }
 export interface NativeUnchangedFrame {
   unchanged: true;
+  coalescing?: true;
   cursor: RemoteDesktopCursor | null;
 }
 export interface NativeTextureFrame extends Omit<NativeCaptureFrame, 'jpeg'> {

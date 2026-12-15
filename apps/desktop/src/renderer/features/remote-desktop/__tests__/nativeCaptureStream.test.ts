@@ -296,6 +296,32 @@ it.each([30, 60])('coalesces the last Mac GPU burst update at %i fps and stops a
   stream.stop();
 });
 
+it('skips stale Mac GPU refreshes during coalescing but still recovers the final texture', async () => {
+  const { canvas, track } = setup();
+  Object.assign(canvas, { remove: vi.fn() });
+  vi.spyOn(document.body, 'appendChild').mockImplementation((node) => node);
+  vi.stubGlobal('navigator', { platform: 'MacIntel', userAgent: '' });
+  const encoded = vi.fn(async () => 4);
+  const texture = { width: 1920, height: 1080, pacedFps: 60, cursor: null };
+  const quiet = { unchanged: true as const, cursor: null };
+  const read = vi.fn()
+    .mockResolvedValueOnce({ ...texture, textureId: 'first' })
+    .mockResolvedValueOnce({ ...texture, textureId: 'second' })
+    .mockResolvedValue({ ...quiet, coalescing: true });
+  const stream = await nativeCaptureStream(
+    read, () => true, vi.fn(), undefined, 60, undefined, encoded, () => true,
+  );
+  await vi.advanceTimersByTimeAsync(76);
+  expect(track.requestFrame).toHaveBeenCalledTimes(2);
+  expect(encoded).not.toHaveBeenCalled();
+  read.mockResolvedValueOnce({ ...texture, textureId: 'last' }).mockResolvedValue(quiet);
+  encoded.mockResolvedValueOnce(4).mockResolvedValue(5);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(track.requestFrame).toHaveBeenCalledTimes(4);
+  expect(encoded).toHaveBeenCalledTimes(2);
+  stream.stop();
+});
+
 async function isolatedPicture(fps: number, platform = 'MacIntel') {
   const h = setup();
   vi.stubGlobal('navigator', { platform, userAgent: '' });

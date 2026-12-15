@@ -177,7 +177,8 @@ export async function nativeCaptureStream(
       const now = performance.now();
       cursor(frame.cursor);
       report(now, false);
-      if (pendingPicture) void checkStillPicture(now);
+      if (frame.coalescing) pendingPicture = null;
+      else if (pendingPicture) void checkStillPicture(now);
       lastFrame = now;
       return true;
     }

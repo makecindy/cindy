@@ -171,7 +171,10 @@ export class MacGpuCapture {
       : await this.source.next(this.session, keyframe || flush, timeout);
     if (!frame) {
       if (this.first || keyframe || flush) throw new Error('DESKTOP_GPU_MISSING_FRAME');
-      return this.closed || !current() ? null : { unchanged: true, cursor };
+      if (this.closed || !current()) return null;
+      return this.deferredChange === undefined
+        ? { unchanged: true, cursor }
+        : { unchanged: true, cursor, coalescing: true };
     }
     this.inFlight++;
     let released = false;
@@ -195,7 +198,7 @@ export class MacGpuCapture {
         arrivedAt - this.lastSentAt < IDLE_FRAME_MS && change <= DESKTOP_MOTION.changedShare) {
       this.deferredChange = change;
       release();
-      return { unchanged: true, cursor };
+      return { unchanged: true, cursor, coalescing: true };
     }
     this.deferredChange = undefined;
     this.lastSentAt = arrivedAt;

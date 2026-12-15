@@ -46,8 +46,10 @@ it('coalesces tiny background updates and delivers their final surface even afte
   released[1]();
   for (let i = 0; i < 3; i++) {
     await vi.advanceTimersByTimeAsync(17);
-    expect(await owner.frame(false)).toEqual({ unchanged: true, cursor: null });
+    expect(await owner.frame(false)).toEqual({ unchanged: true, cursor: null, coalescing: true });
   }
+  source.next.mockResolvedValueOnce(null);
+  expect(await owner.frame(false)).toEqual({ unchanged: true, cursor: null, coalescing: true });
   expect(textures.sendSharedTexture).toHaveBeenCalledTimes(2);
   expect(source.release).toHaveBeenCalledTimes(5);
   await vi.advanceTimersByTimeAsync(17);
@@ -56,7 +58,7 @@ it('coalesces tiny background updates and delivers their final surface even afte
   expect(source.next).toHaveBeenLastCalledWith(session, true, 17, true);
   released[2]();
   source.next.mockResolvedValueOnce(null);
-  expect(await owner.frame(false)).toMatchObject({ unchanged: true });
+  expect(await owner.frame(false)).toEqual({ unchanged: true, cursor: null });
   expect(source.next).toHaveBeenLastCalledWith(session, false, 17, true);
   owner.stop();
 });
@@ -94,7 +96,7 @@ it('flushes an update that missed every sample and stops sampling while input is
   await owner.frame(false);
   released[1]();
   await vi.advanceTimersByTimeAsync(17);
-  expect(await owner.frame(false)).toMatchObject({ unchanged: true });
+  expect(await owner.frame(false)).toMatchObject({ unchanged: true, coalescing: true });
   await vi.advanceTimersByTimeAsync(51);
   expect(await owner.frame(false)).toHaveProperty('textureId');
   expect(source.next).toHaveBeenLastCalledWith(session, true, 17, true);
