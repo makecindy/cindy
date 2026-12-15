@@ -7,6 +7,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { getDbClient } from '../../localDb/client/current';
 import { botProfiles, botSessionLinks, sessions as sessionsTable } from '../../localDb/schema';
 import { ChannelReplyUnavailableError, onChannelTurn } from '../../maker-ipc/channelTurnSignal';
+import { registerImLaneIdleReleaseProbe } from '../../maker-ipc/idleReleaseInputGates';
 import { readChannelReplyInput } from './replyInput';
 import { hasFeishuOutputAssociation } from '../feishu/notificationOrigin';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
@@ -346,6 +347,9 @@ export function createImOrchestrator(
   const unregisterVendorOptionsResolver = registerSwitchedSessionVendorOptionsResolver(
     (sessionId) => turnRunner.vendorOptionsForSession(sessionId),
   );
+  const unregisterIdleReleaseProbe = registerImLaneIdleReleaseProbe(
+    (sessionId) => turnRunner.hasActiveWorkFor?.(sessionId) === true,
+  );
   const slash = createSlashHandlers(adapter, repo, cards, turnRunner);
   const source = options.inboundSource === 'teammate' ? 'teammate'
     : runtime.personalTransport?.(adapter.channel) === adapter.im ? 'personal' : undefined;
@@ -411,6 +415,7 @@ export function createImOrchestrator(
       offCard?.();
       stopFileRecovery?.();
       unregisterVendorOptionsResolver();
+      unregisterIdleReleaseProbe();
       if (registry.get(instanceKey) === orchestrator) registry.delete(instanceKey);
     },
   };

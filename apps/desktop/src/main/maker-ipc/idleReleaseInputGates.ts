@@ -41,3 +41,22 @@ export function hasScheduledIdleReleaseAutoResume(
     coordinator.hasQueuedAutoResume(sessionId)
   );
 }
+
+type ImLaneIdleReleaseProbe = (sessionId: string) => boolean;
+const imLaneIdleReleaseProbes = new Set<ImLaneIdleReleaseProbe>();
+
+export function registerImLaneIdleReleaseProbe(probe: ImLaneIdleReleaseProbe): () => void {
+  imLaneIdleReleaseProbes.add(probe);
+  return () => { imLaneIdleReleaseProbes.delete(probe); };
+}
+
+export function isImLaneBusyForIdleRelease(sessionId: string): boolean {
+  for (const probe of imLaneIdleReleaseProbes) {
+    try {
+      if (probe(sessionId)) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}

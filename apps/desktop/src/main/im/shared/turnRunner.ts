@@ -528,6 +528,7 @@ export interface ImTurnRunner {
   prewireAttachedSession(botContextId: string, userId: string, scopeKey?: string): Promise<void>;
   detachFromSession(sessionId: string): void;
   hasActiveWork(): boolean;
+  hasActiveWorkFor?(sessionId: string): boolean;
   disposeAllSessions(): Promise<void>;
   detachIdleCompanionGroup(botContextId: string, chatId: string): void;
   disposeOneSession(sessionId: string): Promise<void>;
@@ -6473,6 +6474,23 @@ export function createTurnRunner(
           return true;
         }
       }
+      return false;
+    },
+    hasActiveWorkFor(sessionId) {
+      if (wiringInFlight.has(sessionId) || runtimePreparations.has(sessionId) || coldWiringVendorOptions.has(sessionId)) return true;
+      for (const turn of preWireTurns) if (turn.sessionId === sessionId) return true;
+      const state = sessionStates.get(sessionId);
+      if (!state) return false;
+      if (
+        state.queue.length > 0 ||
+        state.sendQueue.length > 0 ||
+        state.scheduledTranspond !== null ||
+        state.pendingTranspondFinals > 0 ||
+        state.dispatchRetryTimer !== null ||
+        state.detachDrainPromise !== null ||
+        state.disposalIntent !== undefined
+      ) return true;
+      for (const owner of claimedInputs.values()) if (owner === state) return true;
       return false;
     },
     disposeAllSessions,

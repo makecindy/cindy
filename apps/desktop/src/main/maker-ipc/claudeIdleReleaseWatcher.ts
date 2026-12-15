@@ -53,6 +53,18 @@ AND NOT EXISTS (SELECT 1 FROM session_goals g WHERE g.session_id = s.id AND g.st
 export const ORDINARY_CLAUDE_TASK_SQL = ordinaryTaskSql('cc');
 export const ORDINARY_CODEX_TASK_SQL = ordinaryTaskSql('codex');
 export const ORDINARY_PLUGIN_ENGINE_TASK_SQL = ordinaryTaskSql('acp');
+const botImLaneTaskSql = (dbAgentKind: 'cc' | 'codex' | 'acp') => `SELECT s.id FROM sessions s
+WHERE s.id = ? AND s.status = 'active' AND s.source = 'bot'
+AND s.agent_device_id IS NULL
+AND s.sdk_session_id = ? AND s.sdk_session_id != '<pending>'
+AND s.agent_kind = '${dbAgentKind}' AND s.remote_host_id IS NULL AND s.orca_role IS NULL
+AND EXISTS (SELECT 1 FROM bot_session_links b WHERE b.session_id = s.id AND b.role IN ('canonical', 'channel') AND b.archived_at IS NULL)
+AND NOT EXISTS (SELECT 1 FROM orca_workers w WHERE w.session_id = s.id)
+AND NOT EXISTS (SELECT 1 FROM orca_teams t WHERE t.lead_session_id = s.id AND t.status = 'active')
+AND NOT EXISTS (SELECT 1 FROM session_goals g WHERE g.session_id = s.id AND g.status != 'complete')`;
+export const BOT_IM_LANE_CLAUDE_TASK_SQL = botImLaneTaskSql('cc');
+export const BOT_IM_LANE_CODEX_TASK_SQL = botImLaneTaskSql('codex');
+export const BOT_IM_LANE_PLUGIN_ENGINE_TASK_SQL = botImLaneTaskSql('acp');
 
 const policy = resolveIdleResidentReclaimPolicy();
 const MEMORY_READ_TIMEOUT_MS = 2_000;
@@ -98,6 +110,16 @@ export function createOrdinaryIdleReleaseTaskCheck(
   return async (id, sdkSessionId) => Boolean(
     await getDbClient().queryOne(ordinaryTaskSql, [id, sdkSessionId]),
   );
+}
+
+export function createOrdinaryOrBotLaneIdleReleaseTaskCheck(
+  getDbClient: () => Pick<DbClient, 'queryOne'>,
+  ordinarySql: string,
+  botLaneSql: string,
+): ClaudeIdleReleaseDeps['isOrdinaryTask'] {
+  const ordinary = createOrdinaryIdleReleaseTaskCheck(getDbClient, ordinarySql);
+  const botLane = createOrdinaryIdleReleaseTaskCheck(getDbClient, botLaneSql);
+  return async (id, sdkSessionId) => await ordinary(id, sdkSessionId) || await botLane(id, sdkSessionId);
 }
 
 export function createIdleReleaseRuntimeClose(
