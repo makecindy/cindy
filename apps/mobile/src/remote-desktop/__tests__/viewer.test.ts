@@ -23,7 +23,7 @@ const desktopTransform = vm.runInNewContext(
   maxZoom: number;
 };
 
-function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
+function viewer(rtc = false, frameCallback = true, nativeMedia = false, android = false) {
   const messages: Array<{
     type: string;
     epoch: string;
@@ -176,6 +176,8 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
     },
     window: {
       RTCPeerConnection: rtc ? Peer : undefined,
+      navigator: { userAgent: android ? "Android 16; wv" : "iPhone" },
+      devicePixelRatio: android ? 3 : 1,
       get orientation() {
         return orientation;
       },
@@ -192,8 +194,8 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
     },
     setInterval: (fn: () => void) => intervals.push(fn),
     clearInterval() {},
-    setTimeout: () => 1,
-    clearTimeout() {},
+    setTimeout: android ? setTimeout : () => 1,
+    clearTimeout: android ? clearTimeout : () => {},
     requestAnimationFrame: (fn: (time: number) => void) => {
       frames.set(++id, fn);
       return id;
@@ -1803,6 +1805,47 @@ describe("remote desktop network status layer", () => {
 });
 
 describe("remote desktop three-segment backdrop", () => {
+  it("limits only the blurred Android backdrop and draws the last update after motion ends", () => {
+    vi.useFakeTimers();
+    try {
+      const v = viewer(true, true, false, true);
+      v.send({ type: "init", epoch: "bg", width: 1920, height: 1080, trickleIce: true });
+      v.playVideo();
+      v.videoFrame();
+      v.frame();
+      v.frame();
+      v.frame();
+      expect(v.elements["bg-canvas"]).toMatchObject({ width: 100, height: 150 });
+      expect(v.elements.video.style).toMatchObject({ width: "400px", height: "225px" });
+      v.bgDraws.length = 0;
+      v.send({ type: "control", enabled: true });
+      v.send({ type: "mode", mode: "touch" });
+      v.pointer("pointerdown", 1, 200, 300);
+      v.pointer("pointerup", 1, 200, 300);
+      v.frame();
+      expect(v.bgDraws).toHaveLength(0);
+      for (let i = 0; i < 5; i++) v.videoFrame();
+      expect(v.bgDraws).toHaveLength(0);
+      vi.advanceTimersByTime(100);
+      expect(v.bgDraws).toHaveLength(3);
+      expect(v.bgDraws[0][0]).toBe(v.elements.video);
+      v.elements.stage.clientWidth = 600;
+      v.elements.stage.clientHeight = 400;
+      v.send({ type: "viewport", fillHeight: false });
+      v.frame();
+      expect(v.elements["bg-canvas"]).toMatchObject({ width: 150, height: 100 });
+      expect(v.bgDraws).toHaveLength(6);
+      v.videoFrame();
+      v.send({ type: "stop" });
+      v.frame();
+      v.bgDraws.length = 0;
+      vi.advanceTimersByTime(200);
+      expect(v.bgDraws).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([true, false])(
     "only repaints live video on media progress (frame callbacks: %s)",
     (callback) => {

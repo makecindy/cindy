@@ -231,6 +231,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   const bg = find("bg") || null,
     bgCanvas = find("bg-canvas") || null,
     bgContext = bgCanvas ? bgCanvas.getContext("2d") : null;
+  const reducedBackdrop =
+    config.desktop ||
+    (!config.nativeMedia && /\bAndroid\b/i.test(window.navigator?.userAgent || ""));
   let dw = 1920,
     dh = 1080,
     viewerSized = false,
@@ -514,6 +517,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       stopBackgroundLoop();
       return;
     }
+    if (
+      reducedBackdrop &&
+      bgLoopFrame !== null &&
+      bgAxis === seg.axis &&
+      bgLayout?.vw === vw && bgLayout.vh === vh &&
+      bgLayout.w === seg.w && bgLayout.h === seg.h
+    ) return;
+    bgLayout = { vw, vh, w: seg.w, h: seg.h };
     bg.style.display = "block";
     bgAxis = seg.axis;
     const originX = 0;
@@ -559,7 +570,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               h: seg.sideH,
             },
           ];
-    bgDpr = config.desktop ? 0.25 : Math.min(2, window.devicePixelRatio || 1);
+    bgDpr = reducedBackdrop ? 0.25 : Math.min(2, window.devicePixelRatio || 1);
     const bw = Math.round(vw * bgDpr),
       bh = Math.round(vh * bgDpr);
     if (bgCanvas.width !== bw || bgCanvas.height !== bh) {
@@ -570,13 +581,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     startBackgroundLoop();
   }
   let bgRects = null,
+    bgLayout = null,
     bgAxis = "x",
     bgDpr = 1,
     bgDrawFrame = null,
     bgLoopFrame = null,
     bgDrawnAt = -Infinity,
     bgTrailing = null;
-  const bgDesktopIntervalMs = 100;
+  const bgIntervalMs = reducedBackdrop ? 100 : 0;
   function drawBackground() {
     if (!bgContext || !bgRects) return;
     const useVideo =
@@ -633,9 +645,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     bgLoopFrame = frame;
   }
   function drawStreamingBackground() {
-    const wait = config.desktop
-      ? bgDesktopIntervalMs - (performance.now() - bgDrawnAt)
-      : 0;
+    const wait = bgIntervalMs - (performance.now() - bgDrawnAt);
     if (wait <= 0) {
       clearTimeout(bgTrailing);
       bgTrailing = null;
