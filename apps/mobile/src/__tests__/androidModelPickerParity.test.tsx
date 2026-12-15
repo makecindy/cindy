@@ -1171,7 +1171,6 @@ describe("Android legacy model sheet exposes permissions as a standalone row lik
     expect(document.activeElement).toBe(search);
     expect(search.value).toBe('Relay');
     if (tablet) {
-      // A resizing or delayed IME event must not reset the search or dismiss the sheet while typing.
       native.window = { width: 540, height: 390 };
       render(createElement(ModelPickerSheet, props as never));
       expect(document.activeElement).toBe(search);

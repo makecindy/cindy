@@ -251,7 +251,6 @@ function LegacyModelPickerSheetBody({
       const search = searchInputRef.current;
       if (next.kind === 'options' && Platform.OS === 'android' && search?.isFocused()) {
         const screen = Dimensions.get('screen');
-        // The list stays mounted behind the options page; release its hidden editor without clearing the query.
         if (Math.min(screen.width, screen.height) >= 600) search.blur();
       }
       secondaryAnimatingRef.current = true;
