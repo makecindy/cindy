@@ -49,6 +49,40 @@ describe('invitation validity', () => {
     expect(screen.queryByText(k('revokeUnsupported'))).toBeNull();
   });
 
+  it('rejects malformed pasted text before host preview and allows a corrected link', async () => {
+    mocks.previewInvite.mockRejectedValueOnce(new Error('PERMISSION_DENIED'));
+    render(<ChatInviteDialog onClose={vi.fn()} />);
+    const field = screen.getByRole('textbox', { name: k('inviteLink') });
+    const submit = screen.getByRole('button', { name: k('previewInvite') });
+    fireEvent.change(field, { target: { value: 'not-a-valid-invite' } });
+    await act(async () => { fireEvent.click(submit); });
+    expect((await screen.findByRole('alert')).textContent).toBe(k('invalidInvite'));
+    expect(mocks.previewInvite).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: link } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => { fireEvent.click(submit); });
+    expect(mocks.previewInvite).toHaveBeenCalledExactlyOnceWith({ link });
+    expect((await screen.findByRole('alert')).textContent).toBe(k('requestFailed'));
+    await act(async () => { fireEvent.click(submit); });
+    expect(await screen.findByText('Room')).toBeTruthy();
+    expect(mocks.acceptInvite).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'x'.repeat(43),
+    'cindycn://chat-invite/' + 'x'.repeat(43),
+    'See https://example.test/chat-invite/' + 'b'.repeat(32) + '.',
+    'https://example.test/g/join-us',
+    'cindydev://public-group/hello',
+  ])('keeps supported pasted invitation forms on the normal preview path (%#)', async value => {
+    render(<ChatInviteDialog onClose={vi.fn()} />);
+    fireEvent.change(screen.getByRole('textbox', { name: k('inviteLink') }), { target: { value } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: k('previewInvite') })); });
+    expect(mocks.previewInvite).toHaveBeenCalledExactlyOnceWith({ link: value });
+    expect(await screen.findByText('Room')).toBeTruthy();
+    expect(mocks.acceptInvite).not.toHaveBeenCalled();
+  });
+
   it('previews a public address as a public group rather than an invitation from someone', async () => {
     mocks.previewInvite.mockResolvedValue({ ok: true, groupId: 'room', name: 'Room', expiresAt: null, reusable: true, joined: false, publicAddress: 'cindy' });
     await act(async () => { render(<ChatInviteDialog initialLink="cindy://public-group/cindy" onClose={vi.fn()} />); });

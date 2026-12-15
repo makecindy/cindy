@@ -116,9 +116,11 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     steps: bots.map(({ id }, position) => ({ position, botId: id, status: 'pending' })) };
   const writes: Array<Record<string, unknown>> = [];
   const changes: string[] = [];
-  const hooks: { retryAt?: number; before?(): void; after?(): void | Promise<void>; snapshot?(): void | Promise<void> } = {};
+  const hooks: { retryAt?: number; before?(): void; after?(): void | Promise<void>; snapshot?(): void | Promise<void>;
+    invite?(route: string): void } = {};
   const dispatch = (route: string, body: Record<string, unknown>) => {
     calls.push(route);
+    if (route === '/invite-links/preview' || route === '/public-addresses/preview') hooks.invite?.(route);
     if (hooks.retryAt && route.startsWith(base + '/threads?'))
       throw new ServerApiError('RATE_LIMITED', 429, 'deferred', hooks.retryAt);
     if (route === '/me') return { actor: person, deviceId: 'device', capabilities: { companionHome: true,

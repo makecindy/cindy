@@ -1541,7 +1541,7 @@ describe('chat interaction controls', () => {
     const joined = vi.fn();
     render(<StrictMode><ChatInviteDialog onClose={vi.fn()} onJoined={joined} /></StrictMode>);
     expect(mocks.previewInvite).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole('textbox', { name: k('inviteLink') }), { target: { value: 'cindy://chat-invite/test' } });
+    fireEvent.change(screen.getByRole('textbox', { name: k('inviteLink') }), { target: { value: 'cindy://chat-invite/' + 'a'.repeat(43) } });
     fireEvent.click(screen.getByRole('button', { name: k('previewInvite') }));
     await screen.findByText('Invited group');
     expect(mocks.acceptInvite).not.toHaveBeenCalled();

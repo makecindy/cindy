@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { ZodError } from 'zod';
 import type { ChatServerApi } from '@cindy/maker-shared/botGroupChat';
+import { ChatResponseError } from '../../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import type { ChatRoomPorts, RoomEffects } from '../../../../desktop/src/main/maker-ipc/chatRoomOperationsCore.js';
 import type { InviteShareAccess } from '../../../../desktop/src/main/maker-ipc/chatInviteSharesCore.js';
 import {
@@ -50,6 +52,14 @@ export interface ChatServerReadsPorts {
 
 export class ChatReadDeferred extends Error {
   constructor(readonly retryAt: number) { super('RATE_LIMITED'); }
+}
+
+const INVITE_REFUSALS = new Set(['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE']);
+
+export function inviteRefusal(error: unknown): string | undefined {
+  if (error instanceof ZodError) return 'INVALID_INPUT';
+  if (error instanceof ChatResponseError && INVITE_REFUSALS.has(error.message)) return error.message;
+  return undefined;
 }
 
 const THREAD_PAGE_SIZE = 50;

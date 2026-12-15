@@ -6,7 +6,7 @@ import { ChatOperationReceipts, createChatRoomOperations, type ChatRoomPorts } f
 import type { DbMaintenanceSources } from './maintenanceDbSourcesCore.js';
 import { createDbWorkspaceMaintenancePorts, createWave4MaintenanceRuntime, type MaintenanceRuntimePorts } from './maintenanceRuntime.js';
 import { createHostSessionImportRuntime } from './sessionImportRuntime.js';
-import { createChatServerReadsRuntime, type ChatReadsIdentity, type ChatServerReadsPorts } from './chatServerReadsRuntime.js';
+import { createChatServerReadsRuntime, inviteRefusal, type ChatReadsIdentity, type ChatServerReadsPorts } from './chatServerReadsRuntime.js';
 import type { createRoomGrantSource } from './roomGrantSource.js';
 import { createGroupRoomsExecutionRuntime } from './groupRoomsExecutionRuntime.js';
 import { createHostPluginContribRuntime, type HostPluginContribPorts } from './pluginContribRuntime.js';
@@ -1158,9 +1158,14 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     check();
     const api = createChatRoomOperations(queries as ChatRoomPorts, authority, receipts);
     const query = api[method] as (input: unknown) => Promise<object>;
-    const result = await query(request);
+    let refusal: string | undefined;
+    const result = await query(request).catch(error => {
+      refusal = method === 'previewInvite' ? inviteRefusal(error) : undefined;
+      if (!refusal) throw error;
+      return undefined;
+    });
     check();
-    return { ok: true, ...result };
+    return refusal ? { ok: false, errorCode: refusal } : { ok: true, ...result };
   }
   function bind(area: ExternalArea, name: string, req: Request, grant: Wave4Scope): RequestOperation | null {
     const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };

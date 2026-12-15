@@ -5,6 +5,7 @@ import { HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry } from '@cindy/m
 import { announceHostWindowKey } from '../../../desktop/src/main/host-delegation.js';
 import { createHostWindowRoles } from '../../../desktop/src/main/hostWindowRoleCore.js';
 import { setCurrentDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createRoomFixture } from './wave4-group-rooms.fixture.js';
 import { createWave4GroupRoomWindowCapabilities } from './wave4-group-rooms-window.js';
@@ -163,6 +164,42 @@ test('listThreads delivers the service retry deadline and defers the next index 
     assert.deepEqual(result.body.result, { ok: false, errorCode: 'RATE_LIMITED', retryAt });
   }
   assert.equal(f.calls.filter(path => path.includes('/threads?')).length, 1);
+});
+
+test('previewInvite answers unusable invitations with the native refusal codes and keeps other failures opaque', async t => {
+  const f = await fixture(t);
+  const a = await f.window('main');
+  await a.start();
+  const preview = prefix + 'previewInvite';
+  const malformed = await a.room(preview, { link: 'not-a-valid-invite' });
+  assert.equal(malformed.status, 200, JSON.stringify(malformed.body));
+  assert.deepEqual(malformed.body.result, { ok: false, errorCode: 'INVALID_INPUT' });
+  assert.equal(f.calls.includes('/invite-links/preview'), false);
+  const refusals = [
+    ['INVITATION_NOT_FOUND', 404, 'T'.repeat(43), '/invite-links/preview'],
+    ['INVITATION_UNAVAILABLE', 410, 'T'.repeat(43), '/invite-links/preview'],
+    ['ADDRESS_NOT_FOUND', 404, 'cindy://public-group/open-room', '/public-addresses/preview'],
+    ['ADDRESS_UNAVAILABLE', 410, 'cindy://public-group/open-room', '/public-addresses/preview'],
+  ] as const;
+  for (const [code, status, link, route] of refusals) {
+    f.hooks.invite = reached => {
+      assert.equal(reached, route);
+      throw new ServerApiError(code, status, 'invitation detail ' + link);
+    };
+    const refused = await a.room(preview, { link });
+    assert.equal(refused.status, 200, code + JSON.stringify(refused.body));
+    assert.deepEqual(refused.body.result, { ok: false, errorCode: code });
+  }
+  f.hooks.invite = () => { throw new ServerApiError('INVITE_STORE_CORRUPT', 409, 'internal invitation detail'); };
+  const internal = await a.room(preview, { link: 'T'.repeat(43) });
+  assert.notEqual(internal.status, 200);
+  assert.equal(internal.body.result, undefined);
+  assert.doesNotMatch(JSON.stringify(internal.body), /INVITE_STORE_CORRUPT|internal invitation detail|T{43}/);
+  delete f.hooks.invite;
+  assert.equal((await a.retire()).status, 200);
+  const retired = await a.room(preview, { link: 'not-a-valid-invite' });
+  assert.notEqual(retired.status, 200);
+  assert.equal(retired.body.result, undefined);
 });
 
 test('lost cursor and reply responses cannot trigger a second dispatch', async t => {

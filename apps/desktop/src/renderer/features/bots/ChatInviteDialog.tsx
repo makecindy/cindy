@@ -1,3 +1,4 @@
+import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED } from '@cindy/maker-shared/botGroupChat';
 import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -104,6 +105,10 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
         setExpiresAt(result.expiresAt); setReusable(result.reusable); setNow(Date.now());
         setRevoked(false); setRevokeUnsupported(false); revokeOperation.current = crypto.randomUUID();
       } else if (!preview) {
+        if (!fromLink && !parseGroupPublicAddress(link) && !parseChatInvitationShareId(link) && !parseChatInvitationToken(link)) {
+          setError(t(key('invalidInvite')));
+          return;
+        }
         const result = await api().previewInvite({ link });
         if (!current()) return;
         if (!result.ok) {
