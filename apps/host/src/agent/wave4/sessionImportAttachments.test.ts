@@ -17,7 +17,7 @@ import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { forgetProjectRootIdentity, recordProjectRoot } from '../../../../desktop/src/main/projectDirectoryStore.js';
 import { antigravityAdapter } from '../../../../desktop/src/main/session-import/sources/antigravity.js';
 import { deepseekAdapter } from '../../../../desktop/src/main/session-import/sources/deepseek.js';
-import { opencodeAdapter } from '../../../../desktop/src/main/session-import/sources/opencode.js';
+import { opencodeAdapter, parseOpenCodeMessage } from '../../../../desktop/src/main/session-import/sources/opencode.js';
 import { captureImportRequest, ImportAdmissionError, installImportRuntime, withImportRequest } from '../../../../desktop/src/main/session-import/sessionImportOwnership.js';
 import type { ImportJobView, SourceAdapter } from '../../../../desktop/src/main/session-import/types.js';
 import { createMessageSink } from '../../../../desktop/src/main/session-import/writer.js';
@@ -815,4 +815,137 @@ test('desktop message sink skips missing or unreadable local images without logg
       ImportAdmissionError,
     );
   });
+});
+
+test('parseOpenCodeMessage converts local file URLs with spaces and escapes on Windows and POSIX while rejecting UNC, plain, and malformed URLs', () => {
+  const winExpected = 'D:\\work space\\repo\\image #1.png';
+  const winUrl = pathToFileURL(winExpected, { windows: true }).href;
+  const winLocalhostExpected = 'D:\\work space\\repo\\image #1%20copy.png';
+  const winLocalhostUrl = 'file://localhost/D:/work%20space/repo/image%20%231%2520copy.png';
+  const winRejected = [
+    'file://server/share/image.png',
+    'file://127.0.0.1/D:/image.png',
+    'file:////server/share/image.png',
+    'file:///%5C%5Cserver%5Cshare%5Cimage.png',
+    'file://user:pass@localhost/D:/image.png',
+    'file:///D:/image.png?v=1',
+    'file:///D:/image.png#frag',
+    'file:///D:/bad%ZZ.png',
+    'file:///D:/nul%00.png',
+    'file:///D:/a%2Fb.png',
+    'file:///D:/a%5Cb.png',
+    'file:/D:/image.png',
+    'file:///tmp/image.png',
+    winExpected,
+    '/tmp/work space/repo/image #1.png',
+    'https://example.com/image.png',
+  ];
+  const winMsgs = parseOpenCodeMessage({
+    id: 'oc-win',
+    role: 'user',
+    createdAt: 1000,
+    data: {},
+    parts: [
+      { type: 'text', text: 'win images' },
+      { type: 'file', mime: 'image/png', url: winUrl },
+      { type: 'file', mime: 'image/png', url: winLocalhostUrl },
+      { type: 'file', mime: 'image/png', url: `data:image/png;base64,${INLINE_PNG_B64}` },
+      ...winRejected.map(url => ({ type: 'file', mime: 'image/png', url })),
+    ],
+  }, { windows: true });
+  assert.equal(winMsgs.length, 1);
+  assert.deepEqual(winMsgs[0]!.images, [
+    { mimeType: 'image/png', filePath: winExpected },
+    { mimeType: 'image/png', filePath: winLocalhostExpected },
+    { mimeType: 'image/png', base64Data: INLINE_PNG_B64 },
+  ]);
+  for (const img of winMsgs[0]!.images!.slice(0, 2)) {
+    assert.ok(img.filePath);
+    assert.equal(path.win32.isAbsolute(img.filePath), true);
+    assert.equal(path.win32.resolve(img.filePath), img.filePath);
+  }
+
+  const posixExpected = '/tmp/work space/repo/image #1.png';
+  const posixUrl = pathToFileURL(posixExpected, { windows: false }).href;
+  const posixLocalhostExpected = '/tmp/work space/repo/image #1%20copy.png';
+  const posixLocalhostUrl = 'file://localhost/tmp/work%20space/repo/image%20%231%2520copy.png';
+  const posixRejected = [
+    'file://server/share/image.png',
+    'file://127.0.0.1/tmp/image.png',
+    'file:////server/share/image.png',
+    'file://user:pass@localhost/tmp/image.png',
+    'file:///tmp/image.png?v=1',
+    'file:///tmp/image.png#frag',
+    'file:///tmp/bad%ZZ.png',
+    'file:///tmp/nul%00.png',
+    'file:///tmp/a%2Fb.png',
+    'file:/tmp/image.png',
+    posixExpected,
+    'https://example.com/image.png',
+  ];
+  const posixMsgs = parseOpenCodeMessage({
+    id: 'oc-posix',
+    role: 'user',
+    createdAt: 1000,
+    data: {},
+    parts: [
+      { type: 'text', text: 'posix images' },
+      { type: 'file', mime: 'image/png', url: posixUrl },
+      { type: 'file', mime: 'image/png', url: posixLocalhostUrl },
+      ...posixRejected.map(url => ({ type: 'file', mime: 'image/png', url })),
+    ],
+  }, { windows: false });
+  assert.equal(posixMsgs.length, 1);
+  assert.deepEqual(posixMsgs[0]!.images, [
+    { mimeType: 'image/png', filePath: posixExpected },
+    { mimeType: 'image/png', filePath: posixLocalhostExpected },
+  ]);
+  for (const img of posixMsgs[0]!.images!) {
+    assert.ok(img.filePath);
+    assert.equal(path.posix.isAbsolute(img.filePath), true);
+    assert.equal(path.posix.resolve(img.filePath), img.filePath);
+  }
+});
+
+test('OpenCode host import accepts escaped local file URLs with spaces and # while ignoring UNC, plain, and malformed URLs', { timeout }, async t => {
+  const f = await createAttachmentFixture(t, [opencodeAdapter]);
+  const spacedDir = path.join(f.authorizedDir, 'work space');
+  fs.mkdirSync(spacedDir, { recursive: true });
+  const escapedImage = path.join(spacedDir, 'image #1.png');
+  fs.writeFileSync(escapedImage, LOCAL_PNG);
+
+  const ocKey = writeOpenCodeFixture(f.home, f.authorizedDir, [
+    { mime: 'image/png', url: pathToFileURL(escapedImage).href },
+    { mime: 'image/png', url: `data:image/png;base64,${INLINE_PNG_B64}` },
+    { mime: 'image/png', url: f.allowedImage },
+    { mime: 'image/png', url: 'file://server/share/vault-secret.png' },
+    { mime: 'image/png', url: 'file:///D:/bad%ZZ.png' },
+    { mime: 'image/png', url: `${pathToFileURL(f.allowedImage).href}?v=1` },
+    { mime: 'image/png', url: `${pathToFileURL(f.allowedImage).href}#frag` },
+    { mime: 'image/png', url: pathToFileURL(f.outsideImage).href },
+  ]);
+
+  const openedForbidden: string[] = [];
+  const origOpen = fs.promises.open;
+  t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof fs.promises.open>) => {
+    const p = String(args[0]);
+    if (p.includes('outside-secret-vault') || p.includes('vault-secret.png') || p.includes('allowed.png')) {
+      openedForbidden.push(p);
+    }
+    return origOpen.apply(fs.promises, args);
+  });
+
+  const job = await f.runtime.start(f.callCtx(), [ocKey]);
+  const terminal = await f.waitTerminal(job.requestId);
+  assert.equal(terminal.status, 'done');
+  assert.deepEqual(terminal.items.map(i => [i.key, i.status]), [[ocKey, 'ready']]);
+  assert.deepEqual(openedForbidden, []);
+
+  const parsed = f.readUserMessages().map(raw => JSON.parse(raw));
+  const ocMsg = parsed.find(m => typeof m === 'object' && m?.text === 'OpenCode mixed text');
+  assert.ok(ocMsg, 'expected OpenCode message');
+  assert.equal(ocMsg.images.length, 2);
+  const ocBytes = ocMsg.images.map((img: { url: string }) => fs.readFileSync(hostBlobStore.resolveSafe(img.url).absPath));
+  assert.deepEqual(ocBytes, [LOCAL_PNG, INLINE_PNG]);
+  assert.equal(f.countCommittedSessions(), 1);
 });
