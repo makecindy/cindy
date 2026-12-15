@@ -1620,7 +1620,6 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
         ids.add(row.shareId);
         if (!source.route) continue;
         let route = known.find(r => r.resourceId === row.shareId);
-        // Read before the first status overwrite below so a paused -> active transition stays observable.
         let previousGuestStatus: string | undefined;
         if (!received && row.hostDeviceId === getDeviceId()) {
           rememberAgentNetSharingHost('provider-share', row.shareId, resourceRoute(source.route, 'provider-share', row.shareId, row.hostDeviceId));

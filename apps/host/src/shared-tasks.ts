@@ -117,6 +117,7 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
       },
     });
   }
+  const sourceKey = (r: AgentNetSharingRoute) => originKey(r) + (r.v === 3 && (r.guest || r.memberId) ? ':guest' : ':owner');
   function api(id: string) { return apiFor(routeFor(id) ?? null); }
   const tasks = {
     async list(): Promise<SharedTaskListing> {
@@ -124,7 +125,7 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
       const sources = new Map<string, AgentNetSharingRoute | null>();
       if (net.allowLegacy()) sources.set('legacy', null);
       for (const r of [...known, ...load(2).services ?? [], ...load(3).services ?? [], net.service()]) {
-        if (r && !r.retired) sources.set(originKey(r) + (r.v === 3 && (r.guest || r.memberId) ? ':guest' : ':owner'), r);
+        if (r && !r.retired) sources.set(sourceKey(r), r);
       }
       if (!sources.size) throw new Error('DEVICE_LINK_NOT_CONNECTED');
       const previousIds = await journalIds();
@@ -163,7 +164,7 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
         }
         if (origin && !page.authorityIncomplete) {
           for (const existing of known) {
-            if (!existing.guest || existing.retired || originKey(existing) !== originKey(origin)) continue;
+            if (!existing.guest || existing.retired || sourceKey(existing) !== sourceKey(origin)) continue;
             if (!originIds.has(existing.resourceId)) {
               remember({ ...existing, retired: true });
             }

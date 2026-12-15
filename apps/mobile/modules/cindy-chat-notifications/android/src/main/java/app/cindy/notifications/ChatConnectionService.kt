@@ -26,7 +26,6 @@ import java.util.concurrent.TimeUnit
 internal data class ChatConnection(val owner: String, val actor: String, val base: String, val token: String,
   val title: String, val stopLabel: String, val preview: Boolean, val language: String = "en",
   val taskBase: String = "", val taskUser: String = "") {
-  /** Socket-level identity: presentation-only changes (title, preview, language) keep the same transport. */
   fun sameTransport(other: ChatConnection) =
     owner == other.owner && base == other.base && actor == other.actor && token == other.token
 }
@@ -133,8 +132,6 @@ class ChatConnectionService : Service() {
     stopForeground(STOP_FOREGROUND_REMOVE)
     super.onDestroy()
   }
-  // Socket callbacks capture the config they were created with; compare by transport identity so a
-  // presentation-only update (preview/language) that reuses the socket does not invalidate them.
   private fun current(config: ChatConnection) = !stopped && configuration?.owner == config.owner &&
     active?.sameTransport(config) == true
   private fun get(config: ChatConnection, path: String): String {

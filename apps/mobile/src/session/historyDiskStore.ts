@@ -99,8 +99,6 @@ function hashCharRange(
   state[3] = h4;
 }
 
-// The digest decides whether a write can be skipped, so it must cover the whole text: a sampled
-// digest would treat an edit at an unsampled position as "unchanged" and leave a stale snapshot.
 function contentDigest(text: string, bytes: number): string {
   const len = text.length;
   const state: [number, number, number, number] = [
