@@ -1,9 +1,9 @@
-import { and, asc, desc, eq, gt, gte, lt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, lt, inArray, isNotNull, isNull, ne, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 
 import type { HistoryCompanion } from '@cindy/mcps';
 import { historyCompanionJson, parseHistoryCompanion, teammateHistoryFilter } from './historyCompanion';
 import { getDbClient } from './client/current';
-import { historyPageWithinBudget } from './historyPageBudget';
+import { HistoryPageBudget, historyPageWithinBudget } from './historyPageBudget';
 import { sessions, messages } from './schema';
 import { fetchMessageCounts } from './messageCounts.js';
 import { messageToCamel } from './mapper';
@@ -322,6 +322,80 @@ export interface HistoryMessage {
 }
 
 const MAX_WORKDIR_SESSION_RESOLUTION = 5000;
+const HYDRATION_BATCH_MAX_BYTES = 1024 * 1024;
+const HYDRATION_ALLOWANCE_GROWTH = 4;
+
+interface HistoryMessageScope {
+  sessionIds: string[] | null;
+  dropSessionTableConds: boolean;
+  workdirCandidates: string[] | null;
+}
+
+const indexedColumn = (column: SQLWrapper): SQLWrapper => column;
+const unindexedColumn = (column: SQLWrapper): SQLWrapper => sql`+${column}`;
+
+function historyMessageConds(
+  params: GetMessagesParams,
+  scope: HistoryMessageScope,
+  column: (column: SQLWrapper) => SQLWrapper,
+): Array<SQL | undefined> {
+  const conds: Array<SQL | undefined> = [];
+  if (!params.includeRewound) conds.push(isNull(column(messages.rewindAt)));
+  if (scope.sessionIds !== null && scope.sessionIds.length > 0) {
+    conds.push(inArray(column(messages.sessionId), scope.sessionIds));
+  }
+  if (!scope.dropSessionTableConds) {
+    if (scope.workdirCandidates !== null) {
+      conds.push(inArray(column(sessions.workingDir), scope.workdirCandidates));
+    }
+    if (params.agentKind !== null) conds.push(eq(column(sessions.agentKind), params.agentKind));
+  }
+  if (params.fromMs !== null) conds.push(gte(column(messages.createdAt), params.fromMs));
+  if (params.toMs !== null) conds.push(lt(column(messages.createdAt), params.toMs));
+  if (params.pluginProgressInputId !== undefined) {
+    conds.push(eq(column(messages.role), 'assistant'),
+      sql`json_extract(${messages.agentMeta}, '$.pluginProgressInputId') = ${params.pluginProgressInputId}`,
+      sql`json_extract(${messages.agentMeta}, '$.failedSamplingAttempt') IS NULL`);
+  }
+  if (params.roles !== null && params.roles.length > 0) {
+    conds.push(inArray(column(messages.role), params.roles));
+  }
+  if (params.cursor) {
+    const { createdAt: c, id, rowid } = params.cursor;
+    const tieBreaker = rowid === undefined
+      ? params.order === 'desc'
+        ? lt(column(messages.id), id)
+        : sql`${column(messages.id)} > ${id}`
+      : params.order === 'desc'
+        ? lt(column(messageRowid), rowid)
+        : gt(column(messageRowid), rowid);
+    conds.push(or(
+      params.order === 'desc' ? lt(column(messages.createdAt), c) : sql`${column(messages.createdAt)} > ${c}`,
+      and(eq(column(messages.createdAt), c), tieBreaker),
+    ));
+  }
+  return conds;
+}
+
+function hydrationBatchEnd(
+  candidates: ReadonlyArray<{ storedBytes: number }>,
+  start: number,
+  remaining: number,
+  growth: number,
+): number {
+  const allowance = Math.min(HYDRATION_BATCH_MAX_BYTES, remaining * growth);
+  let estimated = Number(candidates[start].storedBytes) || 0;
+  let end = start + 1;
+  while (end < candidates.length) {
+    const next = Number(candidates[end].storedBytes) || 0;
+    const withinAllowance = estimated + next <= allowance;
+    const mayFitAtBudgetEdge = estimated < remaining && next <= remaining;
+    if (!withinAllowance && !mayFitAtBudgetEdge) break;
+    estimated += next;
+    end++;
+  }
+  return end;
+}
 
 export async function getMessagesForHistory(
   params: GetMessagesParams,
@@ -363,100 +437,89 @@ export async function getMessagesForHistory(
     }
   }
 
-  const conds = [];
-  if (!params.includeRewound) conds.push(isNull(messages.rewindAt));
-  if (sessionIdsToFilter !== null && sessionIdsToFilter.length > 0) {
-    conds.push(inArray(messages.sessionId, sessionIdsToFilter));
-  }
-  if (!dropSessionTableConds) {
-    if (workdirCandidates !== null) {
-      conds.push(inArray(sessions.workingDir, workdirCandidates));
-    }
-    if (params.agentKind !== null) conds.push(eq(sessions.agentKind, params.agentKind));
-  }
-  if (params.fromMs !== null) conds.push(gte(messages.createdAt, params.fromMs));
-  if (params.toMs !== null) conds.push(lt(messages.createdAt, params.toMs));
-  if (params.pluginProgressInputId !== undefined) {
-    conds.push(eq(messages.role, 'assistant'),
-      sql`json_extract(${messages.agentMeta}, '$.pluginProgressInputId') = ${params.pluginProgressInputId}`,
-      sql`json_extract(${messages.agentMeta}, '$.failedSamplingAttempt') IS NULL`);
-  }
-  if (params.roles !== null && params.roles.length > 0) {
-    conds.push(inArray(messages.role, params.roles));
-  }
-
-  if (params.cursor) {
-    const { createdAt: c, id, rowid } = params.cursor;
-    const tieBreaker = rowid === undefined
-      ? params.order === 'desc'
-        ? lt(messages.id, id)
-        : sql`${messages.id} > ${id}`
-      : params.order === 'desc'
-        ? lt(messageRowid, rowid)
-        : gt(messageRowid, rowid);
-    if (params.order === 'desc') {
-      conds.push(
-        or(
-          lt(messages.createdAt, c),
-          and(eq(messages.createdAt, c), tieBreaker),
-        ),
-      );
-    } else {
-      conds.push(
-        or(
-          sql`${messages.createdAt} > ${c}`,
-          and(eq(messages.createdAt, c), tieBreaker),
-        ),
-      );
-    }
-  }
-
+  const scope = { sessionIds: sessionIdsToFilter, dropSessionTableConds, workdirCandidates };
   const fetchLimit = params.limit + 1;
 
-  const rows = await db
+  const candidates = await db
     .select({
-      m: messages,
+      id: messages.id,
       rowid: messageRowid,
-      sWorkingDir: sessions.workingDir,
-      sAgentKind: sessions.agentKind,
-      sTitle: sessions.title,
+      createdAt: messages.createdAt,
+      storedBytes: sql<number>`octet_length(${messages.content})
+        + COALESCE(octet_length(${messages.agentMeta}), 0)
+        + COALESCE(octet_length(${sessions.title}), 0)
+        + COALESCE(octet_length(${sessions.workingDir}), 0)`,
     })
     .from(messages)
     .innerJoin(sessions, eq(messages.sessionId, sessions.id))
-    .where(and(...conds))
+    .where(and(...historyMessageConds(params, scope, indexedColumn)))
     .orderBy(orderFn(messages.createdAt), orderFn(!params.cursor || params.cursor.rowid !== undefined
       ? messageRowid
       : messages.id))
     .limit(fetchLimit);
 
-  const sliced = rows.slice(0, params.limit);
-  const items: HistoryMessage[] = historyPageWithinBudget(sliced.map((r) => {
-    const camel = messageToCamel(r.m);
-    return {
-      id: camel.id,
-      clientId: camel.clientId,
-      sessionId: camel.sessionId,
-      sessionWorkingDir: r.sWorkingDir,
-      sessionAgentKind: r.sAgentKind,
-      sessionTitle: r.sTitle,
-      role: camel.role,
-      content: camel.content,
-      toolUseId: camel.toolUseId,
-      agentMeta: camel.agentMeta,
-      createdAt: r.m.createdAt,
-      rewindAt: r.m.rewindAt,
-    };
-  }));
-  const hasMore = rows.length > items.length;
-  const last = items[items.length - 1];
+  const sliced = candidates.slice(0, params.limit);
+  const budget = new HistoryPageBudget();
+  const items: HistoryMessage[] = [];
+  const recheckConds = historyMessageConds(params, scope, unindexedColumn);
+  let consumed = 0;
+  let allowanceGrowth = 1;
+  pageLoop: while (consumed < sliced.length && !budget.full) {
+    const batchEnd = hydrationBatchEnd(sliced, consumed, budget.remaining, allowanceGrowth);
+    const batch = sliced.slice(consumed, batchEnd);
+    const rows = await db
+      .select({
+        m: messages,
+        sWorkingDir: sessions.workingDir,
+        sAgentKind: sessions.agentKind,
+        sTitle: sessions.title,
+      })
+      .from(messages)
+      .innerJoin(sessions, eq(messages.sessionId, sessions.id))
+      .where(and(inArray(messages.id, batch.map((candidate) => candidate.id)), ...recheckConds));
+    const rowsById = new Map(rows.map((row) => [row.m.id, row]));
+    for (const candidate of batch) {
+      const row = rowsById.get(candidate.id);
+      if (row) {
+        const item = historyMessageFromRow(row);
+        if (!budget.tryAdd(item)) break pageLoop;
+        items.push(item);
+      }
+      consumed++;
+    }
+    allowanceGrowth *= HYDRATION_ALLOWANCE_GROWTH;
+  }
+  const hasMore = candidates.length > consumed;
+  const last = sliced[consumed - 1];
   const nextCursor: HistoryCursor | null = hasMore && last
     ? {
       createdAt: last.createdAt,
       id: last.id,
-      ...(typeof sliced[items.length - 1]?.rowid === 'number'
-        ? { rowid: sliced[items.length - 1].rowid }
-        : {}),
+      ...(typeof last.rowid === 'number' ? { rowid: last.rowid } : {}),
     }
     : null;
   return { items, nextCursor, hasMore };
+}
+
+function historyMessageFromRow(r: {
+  m: typeof messages.$inferSelect;
+  sWorkingDir: string | null;
+  sAgentKind: string;
+  sTitle: string;
+}): HistoryMessage {
+  const camel = messageToCamel(r.m);
+  return {
+    id: camel.id,
+    clientId: camel.clientId,
+    sessionId: camel.sessionId,
+    sessionWorkingDir: r.sWorkingDir,
+    sessionAgentKind: r.sAgentKind,
+    sessionTitle: r.sTitle,
+    role: camel.role,
+    content: camel.content,
+    toolUseId: camel.toolUseId,
+    agentMeta: camel.agentMeta,
+    createdAt: r.m.createdAt,
+    rewindAt: r.m.rewindAt,
+  };
 }
