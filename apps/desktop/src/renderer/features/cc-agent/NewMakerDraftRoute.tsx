@@ -8743,6 +8743,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         const isCurrentPage = stillOnSubmittingPage;
         const isCurrentSubmission = () => isCurrentPage() && isCurrentDataOwner();
+        const readSourceDraftSnapshot = () => {
+          flushDraft(NEW_MAKER_DRAFT_KEY);
+          return JSON.stringify([getComposerDraft(NEW_MAKER_DRAFT_KEY), getDraft()]);
+        };
+        const submittedDraftSnapshot = readSourceDraftSnapshot();
+        const consumeSubmittedDraft = (rememberPermission: () => void) => {
+          if (!isCurrentDataOwner() || readSourceDraftSnapshot() !== submittedDraftSnapshot) return;
+          if (isCurrentPage()) rememberPermission();
+          clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+          setAlternateModel(null);
+          resetDraftWorkspaceAfterSend();
+        };
         let resolvedDisplayedBranch: string | null | undefined;
         let resolvedBranchPreferenceError = false;
         if (
@@ -8940,7 +8952,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               ...(isRemoteProjectDraft && effectiveRemoteHostId ? { remoteHostId: effectiveRemoteHostId } : {}),
             });
         if (!proceed) return;
-        if (!isCurrentPage()) return;
+        if (!isCurrentSubmission()) return;
         if (isDeviceLinkDraft) {
           if (!effectiveDeviceLinkDeviceId) {
             throw new Error(t('ccAgent.draft.createSessionFailed'));
@@ -9007,7 +9019,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               reservation,
               isCurrentDataOwner,
             );
-            if (!isCurrentPage()) return;
+            if (!isCurrentPage()) {
+              await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
+              return;
+            }
             if (!reservationRecorded) {
               await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
               throw new RemotePrecreatedWorktreeCleanupPendingError({
@@ -9021,7 +9036,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               let resp: ReturnType<typeof parseRemoteWorktreeCreateResult>;
               try {
                 name = await resolveTaskWorktreeName(objective, name);
-                if (!isCurrentPage()) return;
+                if (!isCurrentPage()) {
+                  await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
+                  return;
+                }
                 if (!isCurrentDataOwner()) throw new RemotePrecreatedWorktreeOwnerChangedError();
                 setWtCreatingInfo({ branch: getBranchName(name), startedAt });
                 const createRequest: RemoteWorktreeCreateRequest = {
@@ -9091,7 +9109,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               setWtCreatingInfo(null);
             }
           }
-          if (!isCurrentPage()) return;
+          if (!precreatedWorktree && !isCurrentPage()) return;
           presetSessionId ??= makeDraftSessionId();
           const createArgs = resolveDeviceLinkSubmission({
             agentKind: isRoutedPluginEngine ? goalBaseRoute.persistedAgentKind : persistedAgentKind,
@@ -9137,7 +9155,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               prebindDeviceModelGroupSession(goalModelGroupOwner, presetSessionId, goalModelGroup, modelGroupRoute.route, ...goalRouteTaskBinding),
               new Promise<void>((resolve) => { bindTimer = setTimeout(resolve, 2_000); }),
             ]).finally(() => clearTimeout(bindTimer));
-            if (!isCurrentPage()) return;
+            if (!precreatedWorktree && !isCurrentPage()) return;
             if (!isCurrentDataOwner()) {
               throw new RemotePrecreatedWorktreeOwnerChangedError();
             }
@@ -9175,7 +9193,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (remoteWorkdirMessage) throw new Error(remoteWorkdirMessage);
             throw err;
           });
-          if (!isCurrentPage()) return;
           if (presetSessionId && precreatedWorktree) {
             created = { sessionId: remoteSessionId, workDir: remoteWorkingDir };
           }
@@ -9186,12 +9203,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             throw new RemotePrecreatedWorktreeOwnerChangedError();
           }
           rememberCreatedWorkspace();
-          rememberRemotePermission(
-            deviceId,
-            createArgs.permissionMode,
-            shouldRememberRemotePermission,
-            remoteStoredPermission,
-          );
           goalSessionId = remoteSessionId;
           if (goalModelGroup && goalModelGroupOwner && modelGroupRoute?.outcome === 'routed' && pluginRoute?.outcome !== 'routed') {
             let bindTimer: ReturnType<typeof setTimeout> | undefined;
@@ -9199,7 +9210,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               bindDeviceModelGroupSession(goalModelGroupOwner, remoteSessionId, goalModelGroup, modelGroupRoute.route, ...(goalRouteTaskEffort ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] : [])),
               new Promise<boolean>(resolve => { bindTimer = setTimeout(() => resolve(false), 2_000); }),
             ]).finally(() => clearTimeout(bindTimer));
-            if (!isCurrentSubmission()) return;
+            if (!isCurrentDataOwner()) return;
             if (goalBindingConfirmed) {
               commitDeviceModelGroupDecision(goalModelGroupOwner, modelGroupRoute);
               writeDeviceModelGroupRouteNote(goalModelGroupOwner, remoteSessionId, buildModelGroupRouteNote(
@@ -9207,7 +9218,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 keptModelNameForGroupNote(goalBaseRoute.persistedAgentKind, goalBaseRoute.providerId, goalBaseRoute.model),
                 t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName,
               ));
-            } else toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
+            } else if (isCurrentPage()) toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
           }
           if (remoteGoalTitle && remoteGoalTitlePreviewId !== remoteSessionId) {
             if (remoteGoalTitlePreviewId) {
@@ -9300,8 +9311,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             } catch {
             }
           })();
-          submission.clearIfUnchanged();
-          navigate(`/cc-agent/${remoteSessionId}`, { replace: true });
+          consumeSubmittedDraft(() => rememberRemotePermission(
+            deviceId,
+            createArgs.permissionMode,
+            shouldRememberRemotePermission,
+            remoteStoredPermission,
+          ));
+          if (isCurrentPage()) navigate(`/cc-agent/${remoteSessionId}`, { replace: true });
           return;
         }
         const useLocalGoalWorktree = Boolean(
@@ -9312,7 +9328,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         );
         goalSessionId = localDraftSessionIdRef.current;
         optimisticGoalTitle = normalizeAutoTitle(objective);
-        if (optimisticGoalTitle) emitAutoTitlePreview(goalSessionId, optimisticGoalTitle);
         let goalWorktreeName = '';
         let goalWorktreeBranchName = '';
         if (useLocalGoalWorktree) {
@@ -9336,6 +9351,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           goalWorktreeBranchName = getBranchName(goalWorktreeName);
           setWtCreatingInfo({ branch: goalWorktreeBranchName, startedAt, sessionId: goalSessionId });
         }
+        if (optimisticGoalTitle) emitAutoTitlePreview(goalSessionId, optimisticGoalTitle);
         const newSession = await createSession({
           id: goalSessionId,
           agentKind: persistedAgentKind,
@@ -9351,7 +9367,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           writableDirs: effectiveWritableDirs,
           providerId: chatInitialProviderId ?? null,
         });
-        if (!isCurrentPage()) return;
+        if (!isCurrentDataOwner()) return;
         if (!newSession) {
           if (optimisticGoalTitle) emitAutoTitlePreviewCleared(goalSessionId);
           if (createSessionErrorHandledRef.current && createSessionErrorRef.current) {
@@ -9404,14 +9420,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             setProgress: (progress) => worktreeCreationStore.set(newSession.id, progress),
             clearProgress: () => worktreeCreationStore.clear(newSession.id),
           });
-          if (!isCurrentPage()) return;
+          if (!isCurrentDataOwner()) return;
           await refreshWorktreeForSession(newSession.id);
-          if (!isCurrentPage()) return;
+          if (!isCurrentDataOwner()) return;
         }
         rememberCreatedWorkspace();
-        if (shouldRememberPermission && isCurrentSubmission()) {
-          setDraftPermissionMode(chatInitialPermissionMode);
-        }
         {
           const iso = new Date().toISOString();
           sessionsStore.patchLocal(newSession.id, { userSendAt: iso, updatedAt: iso });
@@ -9430,7 +9443,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             );
             if (!isCurrentDataOwner()) return;
             const result = await window.electronAPI.maker.enableOrca(newSession.id, orcaOptions);
-            if (!isCurrentPage()) return;
+            if (!isCurrentDataOwner()) return;
             deferredUiAssignment = createDeferredUiAssignment({
               options: orcaOptions,
               workerSessionId: result.workerSessionId,
@@ -9455,17 +9468,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         if (goalModelGroup && !goalModelGroupOwner && modelGroupRoute?.outcome === 'routed' && pluginRoute?.outcome !== 'routed') {
           goalBindingConfirmed = await bindModelGroupSession(newSession.id, goalModelGroup, modelGroupRoute.route, ...(goalRouteTaskEffort ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] : []));
-          if (!isCurrentSubmission()) return;
-          if (!goalBindingConfirmed) toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
+          if (!isCurrentDataOwner()) return;
+          if (isCurrentPage() && !goalBindingConfirmed) toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
         }
         let goalAccepted = false;
         try {
           if (newTaskTeam) {
-            if (!isCurrentSubmission()) return;
+            if (!isCurrentDataOwner()) return;
             releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(newSession.id);
             rememberRecoverableHandoff(newSession.id, 'goal', objective);
-            navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
-            submittedTeamWorkspace = JSON.stringify(getDraft());
+            if (isCurrentPage()) navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
             const team = await startNewTaskTeam(newSession.id, newTaskTeam, objective, { goalInputBeforeMs: Date.now(), leadTitle: newSession.title });
             if (!isCurrentDataOwner()) return;
             if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
@@ -9486,7 +9498,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             await setGoal();
           }
           goalAccepted = true;
-          if (newTaskTeam && !isCurrentDataOwner()) return;
+          if (!isCurrentDataOwner()) return;
           acceptTeamLeadInput?.();
           writePluginModelRouteNote(newSession.id, pluginRoute);
           if (!goalModelGroup || goalModelGroupOwner || modelGroupRoute?.outcome !== 'routed' || goalBindingConfirmed) {
@@ -9518,8 +9530,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           throw err;
         }
         makerChatStore.autoNameSession(newSession.id, objective, capabilityAgentKind);
-        if (!newTaskTeam || JSON.stringify(getDraft()) === submittedTeamWorkspace) submission.clearIfUnchanged();
-        if (!newTaskTeam && stillOnSubmittingPage()) {
+        consumeSubmittedDraft(() => {
+          if (shouldRememberPermission) setDraftPermissionMode(chatInitialPermissionMode);
+        });
+        if (!newTaskTeam && isCurrentPage()) {
           navigate(`/cc-agent/${newSession.id}`, {
             replace: true,
             state: orcaWorkersRevealState ? { orcaWorkersReveal: orcaWorkersRevealState } : undefined,
