@@ -1606,6 +1606,25 @@ describe('CreateWorkerPopover', () => {
       .queryByText('orca.createWorker.initialTaskLabel:', { exact: false })).toBeNull();
   });
 
+  it('updates the new team assignment hint when one member has instructions', async () => {
+    setUpNewTaskFavorites('new-team-assignment-hint');
+    render(<CreateWorkerPopover open leadSessionId="lead" projectSelectionEnabled={false} onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', onSubmit: vi.fn() }} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const template = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.developmentReview' });
+    await waitFor(() => expect(template.disabled).toBe(false));
+    fireEvent.click(template);
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    expect(canvas.getByText('orca.teamView.leadAssignsWork', { exact: false })).toBeTruthy();
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+    const task = screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' });
+    fireEvent.change(task, { target: { value: 'Review the release notes' } });
+    expect(canvas.getByText('orca.teamView.unassignedByLead', { exact: false })).toBeTruthy();
+    expect(await screen.findByText('orca.teamView.waitForLead')).toBeTruthy();
+    fireEvent.change(task, { target: { value: '   ' } });
+    expect(canvas.getByText('orca.teamView.leadAssignsWork', { exact: false })).toBeTruthy();
+  });
+
   it('prefills only single creation and keeps append examples out of submitted tasks', async () => {
     const owner = 'append-starter-tasks';
     setUpNewTaskFavorites(owner);
@@ -1643,13 +1662,15 @@ describe('CreateWorkerPopover', () => {
     await changeRole('tester');
     expect(task().value).toBe('');
     expect(task().placeholder).toBe('orca.createWorker.templates.tester.example');
-    expect(screen.getAllByText('orca.teamView.leadAssignsWork', { exact: false })).toHaveLength(2);
+    expect(canvas.getByText('orca.teamView.leadAssignsWork', { exact: false })).toBeTruthy();
+    expect(screen.getByText('orca.teamView.waitForLead')).toBeTruthy();
     fireEvent.change(task(), { target: { value: 'Only check the release notes' } });
     await changeRole('reviewer');
     expect(task().value).toBe('Only check the release notes');
     await addRole('tester');
     expect(task().value).toBe('');
-    expect(screen.getAllByText('orca.teamView.unassignedByLead', { exact: false })).toHaveLength(2);
+    expect(canvas.getByText('orca.teamView.unassignedByLead', { exact: false })).toBeTruthy();
+    expect(screen.getByText('orca.teamView.waitForLead')).toBeTruthy();
     fireEvent.click(canvas.getByRole('button', { name: role('reviewer') }));
     expect(task().value).toBe('Only check the release notes');
     const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers' });

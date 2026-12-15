@@ -310,7 +310,7 @@ export function WorkerTeamView({
       : invalidMember ? t('orca.teamView.invalidMember')
         : !reachesLimit && aboveSoftLimit ? t('orca.rolePill.softLimitHint', { count: softLimit })
           : favorites.readFailure ? t('orca.teamView.favorites.unavailable') + (import.meta.env.DEV ? ` (${favorites.readFailure})` : '') : undefined);
-  const assignmentHint = existingMembers && draft.members.some(({ values }) => values.initialTask.trim())
+  const assignmentHint = draft.members.some(({ values }) => values.initialTask.trim())
     ? t('orca.teamView.unassignedByLead') : t('orca.teamView.leadAssignsWork');
   const footerHint = reachesLimit ? capacityMessage : submitHint;
   const canSubmit = !archivingExistingMember && limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember && !cards.some(card => card.error);
@@ -1157,7 +1157,7 @@ export function WorkerTeamView({
                   className="mr-auto flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
                   {footerWarning ? <TriangleAlert size={14} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />
                     : !footerHint && <Clock3 size={13} className="shrink-0" aria-hidden />}
-                  <span>{footerWarning ?? footerHint ?? (existingMembers ? assignmentHint : t('orca.teamView.waitForLead'))}</span>
+                  <span>{footerWarning ?? footerHint ?? t('orca.teamView.waitForLead')}</span>
                 </p>}
                 {full && onOpenLimitSettings && (
                   <Button type="button" size="sm" variant="secondary" tone="quiet" onClick={() => {
