@@ -55,6 +55,7 @@ export async function nativeCaptureStream(
   fps = 15,
   onMotion?: (moving: boolean) => void,
   encodedFrames?: (track: MediaStreamTrack) => Promise<number | undefined>,
+  drawTexture?: (textureId: string, canvasId: string) => boolean,
 ): Promise<{
   stream: MediaStream;
   stop(): void;
@@ -143,11 +144,20 @@ export async function nativeCaptureStream(
       if (pendingPicture === picture) pendingPicture = null;
     }
   };
+  const resize = (width: number, height: number) => {
+    if (sourceWidth === width && sourceHeight === height) return;
+    sourceWidth = width;
+    sourceHeight = height;
+    const portrait = mac && notifyCrop && width < height && width >= 64;
+    canvas.width = portrait ? Math.ceil(width / 4) * 4 : width + (mac ? width % 2 : 0);
+    notifyCrop?.(portrait && canvas.width !== width ? width : 0);
+    canvas.height = height + (mac ? height % 2 : 0);
+  };
   const draw = async () => {
     const current = epoch;
-    const frame = await read(needPicture);
+    let frame = await read(needPicture);
     sourcePaced = !!(mac && frame && typeof frame === 'object' &&
-      'jpegBytes' in frame && frame.pacedFps === fps);
+      'pacedFps' in frame && frame.pacedFps === fps);
     if (!frame || stopped || !alive() || current !== epoch) return false;
     if (typeof frame === 'object' && 'unchanged' in frame) {
       if (needPicture) return false;
@@ -158,30 +168,38 @@ export async function nativeCaptureStream(
       lastFrame = now;
       return true;
     }
-    const jpeg =
-      typeof frame === 'string' ? frame : 'jpegBytes' in frame ? frame.jpegBytes : frame.jpeg;
-    if (!jpeg?.length) return false;
     pendingPicture = null;
     const before =
       mac && !needPicture && !held && encodedFrames && track &&
       performance.now() - lastPicture >= STILL_UPDATE_MS
         ? encodedFrames(track).catch(() => undefined)
         : undefined;
-    const bytes = typeof jpeg === 'string' ? decodeFrameBytes(jpeg) : jpeg;
-    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+    let bitmap: ImageBitmap | undefined;
+    let bytes: Uint8Array<ArrayBuffer> | undefined;
     try {
-      if (stopped || !alive() || current !== epoch) return false;
-      if (sourceWidth !== bitmap.width || sourceHeight !== bitmap.height) {
-        sourceWidth = bitmap.width;
-        sourceHeight = bitmap.height;
-        const portrait = mac && notifyCrop && sourceWidth < sourceHeight && sourceWidth >= 64;
-        canvas.width = portrait
-          ? Math.ceil(sourceWidth / 4) * 4
-          : sourceWidth + (mac ? sourceWidth % 2 : 0);
-        notifyCrop?.(portrait && canvas.width !== sourceWidth ? sourceWidth : 0);
-        canvas.height = sourceHeight + (mac ? sourceHeight % 2 : 0);
+      if (typeof frame === 'object' && 'textureId' in frame) {
+        if (!canvas.id) {
+          canvas.id = 'cindy-mac-texture-' + crypto.randomUUID();
+          canvas.hidden = true;
+          document.body.appendChild(canvas);
+        }
+        resize(frame.width, frame.height);
+        if (!drawTexture?.(frame.textureId, canvas.id)) {
+          frame = await read(true);
+          if (!frame || stopped || !alive() || current !== epoch ||
+              (typeof frame === 'object' && ('textureId' in frame || 'unchanged' in frame))) return false;
+          sourcePaced = false;
+        }
       }
-      context.drawImage(bitmap, 0, 0);
+      if (typeof frame === 'string' || !('textureId' in frame)) {
+        const jpeg = typeof frame === 'string' ? frame : 'jpegBytes' in frame ? frame.jpegBytes : frame.jpeg;
+        if (!jpeg?.length) return false;
+        bytes = typeof jpeg === 'string' ? decodeFrameBytes(jpeg) : jpeg;
+        bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+        if (stopped || !alive() || current !== epoch) return false;
+        resize(bitmap.width, bitmap.height);
+        context.drawImage(bitmap, 0, 0);
+      }
       pushFrame();
       const now = performance.now();
       lastPicture = now;
@@ -190,16 +208,21 @@ export async function nativeCaptureStream(
       }
       const change = typeof frame === 'string' ? undefined : frame.change;
       if (typeof change === 'number') report(now, change > DESKTOP_MOTION.changedShare);
-      else sample(bytes, bitmap, now);
+      else if (bytes && bitmap) sample(bytes, bitmap, now);
       cursor(typeof frame === 'string' ? null : frame.cursor);
       needPicture = false;
       lastFrame = now;
       return true;
     } finally {
-      bitmap.close();
+      bitmap?.close();
     }
   };
-  if (!(await draw())) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+  try {
+    if (!(await draw())) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+  } catch (error) {
+    if (canvas.id) canvas.remove();
+    throw error;
+  }
   const stream = canvas.captureStream(0);
   track = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined;
   if (typeof track?.requestFrame === 'function') {
@@ -213,6 +236,7 @@ export async function nativeCaptureStream(
     if (timer) clearTimeout(timer);
     timer = null;
     stream.getTracks().forEach((track) => track.stop());
+    if (canvas.id) canvas.remove();
     canvas.width = canvas.height = 1;
   };
   const pull = async () => {

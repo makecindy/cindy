@@ -618,6 +618,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               }
               return undefined;
             },
+            api.drawNativeTexture,
           );
           if (current !== generation) {
             result.stop();

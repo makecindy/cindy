@@ -2281,7 +2281,7 @@ export function registerRemoteDesktopIpc(
     stopLockScreen();
     stopUnlockScreen();
   };
-  ipcMain.handle(DESKTOP_LOCAL.NATIVE_FRAME, async (event, lease: unknown, keyframe: unknown) => {
+  ipcMain.handle(DESKTOP_LOCAL.NATIVE_FRAME, async (event, lease: unknown, keyframe: unknown, texture?: unknown) => {
     if (captureWindow.retiringSender(event)) return null;
     captureWindow.assertSender(event);
     if (
@@ -2296,15 +2296,21 @@ export function registerRemoteDesktopIpc(
     }
     if (videoPaused || preparingPrivacy) return null;
     const generation = offerGeneration;
-    const jpeg = await (
+    const current = () => generation === offerGeneration && event.sender === host &&
+      videoLease === lease && !videoPaused && remoteDesktop.hasLease(lease);
+    const frame = await (
       nativeWayland()
         ? hyprlandCapture.frame(nativeDisplay, nativeOverlay, nativeSettings)
         : typeof keyframe === 'boolean'
-          ? nativeCapture.frame(nativeDisplay, nativeOverlay, nativeSettings, { unchanged: true, keyframe })
+          ? nativeCapture.frame(nativeDisplay, nativeOverlay, nativeSettings, {
+              unchanged: true, keyframe,
+              ...(process.platform === 'darwin' && texture === true
+                ? { texture: { target: event.sender, current } }
+                : {}),
+            })
           : nativeCapture.frame(nativeDisplay, nativeOverlay, nativeSettings)
     ).catch(() => null);
-    if (generation !== offerGeneration || !remoteDesktop.hasLease(lease)) return null;
-    return jpeg;
+    return current() ? frame : null;
   });
   if (gpuCaptureEnabled()) prepareWindowsGpuCapture();
   ipcMain.handle(DESKTOP_LOCAL.GPU_CAPTURE, async (event, lease: unknown, fallback?: unknown) => {

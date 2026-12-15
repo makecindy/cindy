@@ -649,6 +649,26 @@ API_AVAILABLE(macos(12.3))
 }
 @end
 
+static int serveCursor(CGDirectDisplayID display) {
+  signal(SIGPIPE, SIG_IGN);
+  CursorImageCache *cache = [CursorImageCache new];
+  NSDictionary *previous = nil;
+  char byte;
+  while (read(STDIN_FILENO, &byte, 1) == 1) {
+    @autoreleasepool {
+      if (byte != 'c') return 2;
+      NSDictionary *value = readCursor(CGDisplayBounds(display), cache);
+      if (![previous isEqual:value]) {
+        NSData *data = value ? [NSJSONSerialization dataWithJSONObject:value options:0 error:NULL] : nil;
+        if (data ? !writeFrameData(data) : write(STDOUT_FILENO, "null", 4) != 4) return 5;
+        previous = value;
+      }
+      if (write(STDOUT_FILENO, "\n", 1) != 1) return 5;
+    }
+  }
+  return 0;
+}
+
 // SCShareableContent can fail while macOS switches login state (unlock, fast
 // user switching). Retry briefly inside this helper before failing the capture.
 static const int contentAttempts = 6;
@@ -722,6 +742,13 @@ int main(int argc, const char *argv[]) {
     // Any plain CG display call completes the connection setup first and
     // avoids it, so warm up before validating the display id.
     CGMainDisplayID();
+    if (argc == 3 && strcmp(argv[1], "--cursor-only") == 0) {
+      char *end = NULL;
+      unsigned long display = strtoul(argv[2], &end, 10);
+      if (!*argv[2] || *end || display > UINT32_MAX || !CGDisplayIsOnline((uint32_t)display)) return 2;
+      if (!CGPreflightScreenCaptureAccess()) return 3;
+      return serveCursor((CGDirectDisplayID)display);
+    }
     // Desktop sessions and local recordings opt into deferred encoding.
     // Configured: <display> (cursor-overlay|video)[-demand] <fps> <quality> <physical max edge, 0 = logical> <max JPEG bytes> [excluded | window:<id>]
     BOOL configured = NO;

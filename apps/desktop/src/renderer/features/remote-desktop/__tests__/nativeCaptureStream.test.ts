@@ -46,6 +46,27 @@ function stubBase64Support(native: boolean) {
   Object.defineProperty(RuntimeBytes, 'fromBase64', { value: native ? fromBase64 : undefined });
   vi.stubGlobal('Uint8Array', RuntimeBytes);
 }
+it.each([true, false])('draws Mac textures on the outgoing track or recovers with a fresh JPEG (GPU %s)', async (works) => {
+  const { canvas, bitmap, track } = setup();
+  const remove = vi.fn();
+  Object.assign(canvas, { remove });
+  vi.spyOn(document.body, 'appendChild').mockImplementation((node) => node);
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+  const read = vi.fn()
+    .mockResolvedValueOnce({ textureId: 'surface', width: 1665, height: 2560, pacedFps: 60, cursor: null })
+    .mockResolvedValueOnce({ jpegBytes: new Uint8Array([1, 2]), cursor: null })
+    .mockResolvedValue(null);
+  const draw = vi.fn(() => works);
+  const owner = await nativeCaptureStream(read, () => true, vi.fn(), undefined, 60, undefined, undefined, draw);
+  expect(draw).toHaveBeenCalledWith('surface', expect.stringMatching(/^cindy-mac-texture-/));
+  expect(read.mock.calls).toEqual(works ? [[true]] : [[true], [true]]);
+  expect(createImageBitmap).toHaveBeenCalledTimes(works ? 0 : 1);
+  expect(canvas.width).toBe(works ? 1666 : bitmap.width);
+  expect(track.requestFrame).toHaveBeenCalledOnce();
+  owner.stop();
+  expect(remove).toHaveBeenCalledOnce();
+  expect(track.stop).toHaveBeenCalledOnce();
+});
 it.each([true, false])('preserves JPEG bytes with native base64 support = %s', async (native) => {
   setup();
   const encoded = '/9j/2Q==';

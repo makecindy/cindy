@@ -1,0 +1,182 @@
+import { isRemoteDesktopCursor, type RemoteDesktopCursor } from '@cindy/device-link';
+import { app, sharedTexture, type WebContents } from 'electron';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import type { NativeTextureFrame, NativeUnchangedFrame } from '../../shared/remoteDesktop';
+import { createLogger } from '../logger';
+
+const log = createLogger('remote-desktop:mac-gpu');
+const requireNative = createRequire(import.meta.url);
+const MAX_IN_FLIGHT = 3;
+
+interface MacSurface {
+  handle: Buffer;
+  owner: object;
+  width: number;
+  height: number;
+  change: number;
+}
+interface MacScreen {
+  open(display: number, fps: number, edge: number, overlay: boolean, excluded: number[]): object;
+  next(session: object, keyframe: boolean, timeout: number): Promise<MacSurface | null>;
+  release(owner: object): void;
+  close(session: object): void;
+}
+export interface MacGpuOptions {
+  target: WebContents;
+  display: string;
+  fps: number;
+  edge: number;
+  excluded: number[];
+  cursorHelper?: string;
+  current(): boolean;
+}
+
+export function macGpuCaptureEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return process.platform === 'darwin' && env.XDT_REMOTE_DESKTOP_MAC_GPU_CAPTURE === '1' &&
+    env.XDT_DISABLE_HARDWARE_ACCELERATION !== '1' &&
+    typeof sharedTexture?.importSharedTexture === 'function';
+}
+
+function loadMacScreen(): MacScreen {
+  const base = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources');
+  return requireNative(path.join(base, 'tools/remote-desktop/cindy-macos-gpu.node')) as MacScreen;
+}
+
+function openCursor(helper: string, display: string) {
+  const child = spawn(helper, ['--cursor-only', display], { stdio: 'pipe' });
+  let cursor: RemoteDesktopCursor | null = null;
+  let pending = 0;
+  let failed = false;
+  let input = '';
+  const fail = () => { failed = true; };
+  child.on('error', fail);
+  child.on('exit', fail);
+  child.stdin.on('error', fail);
+  child.stdout.on('error', fail);
+  child.stderr.resume();
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => {
+    if (failed) return;
+    input += chunk;
+    if (input.length > 256 * 1024) return fail();
+    if (!input.endsWith('\n')) return;
+    try {
+      if (input !== '\n') {
+        const next: unknown = JSON.parse(input);
+        if (next !== null && !isRemoteDesktopCursor(next)) return fail();
+        cursor = next;
+      }
+      input = '';
+      pending = 0;
+    } catch { fail(); }
+  });
+  return {
+    read() {
+      if (failed || (pending && performance.now() - pending > 3000))
+        throw new Error('DESKTOP_GPU_CURSOR_UNAVAILABLE');
+      if (!pending) {
+        pending = performance.now();
+        child.stdin.write('c');
+      }
+      return cursor;
+    },
+    stop() {
+      child.stdin.end();
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const timer = setTimeout(() => child.kill('SIGKILL'), 2000);
+      timer.unref();
+      child.once('exit', () => clearTimeout(timer));
+    },
+  };
+}
+
+export class MacGpuCapture {
+  private readonly session: object;
+  private readonly cursor?: ReturnType<typeof openCursor>;
+  private closed = false;
+  private first = true;
+  private inFlight = 0;
+
+  constructor(
+    readonly options: MacGpuOptions,
+    private readonly source: MacScreen = loadMacScreen(),
+    private readonly textures = sharedTexture,
+  ) {
+    const { display, fps, edge, cursorHelper, excluded } = options;
+    this.session = source.open(Number(display), fps, edge, !!cursorHelper, excluded);
+    try {
+      if (cursorHelper) this.cursor = openCursor(cursorHelper, display);
+    } catch (error) {
+      source.close(this.session);
+      throw error;
+    }
+  }
+
+  stop(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.source.close(this.session);
+    this.cursor?.stop();
+  }
+
+  async frame(keyframe: boolean): Promise<NativeTextureFrame | NativeUnchangedFrame | null> {
+    const { target, fps, current } = this.options;
+    if (this.closed || !current() || target.isDestroyed()) return null;
+    if (this.inFlight >= MAX_IN_FLIGHT) throw new Error('DESKTOP_GPU_FRAME_BACKLOG');
+    const cursor = this.cursor?.read() ?? null;
+    const frame = await this.source.next(this.session, keyframe, this.first ? 1500 : Math.ceil(1000 / fps));
+    if (!frame) {
+      if (this.first || keyframe) throw new Error('DESKTOP_GPU_MISSING_FRAME');
+      return this.closed || !current() ? null : { unchanged: true, cursor };
+    }
+    this.inFlight++;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.inFlight--;
+      this.source.release(frame.owner);
+    };
+    if (this.closed || !current() || target.isDestroyed()) {
+      release();
+      return null;
+    }
+    const { width, height, change } = frame;
+    const textureId = randomUUID();
+    let imported: Electron.SharedTextureImported;
+    try {
+      imported = this.textures.importSharedTexture({
+        textureInfo: {
+          codedSize: { width, height },
+          pixelFormat: 'bgra',
+          handle: { ioSurface: frame.handle },
+          timestamp: Math.round(performance.now() * 1000),
+          colorSpace: { primaries: 'bt709', matrix: 'rgb', transfer: 'srgb', range: 'full' },
+        },
+        allReferencesReleased: release,
+      });
+    } catch (error) {
+      release();
+      throw error;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.textures.sendSharedTexture({ frame: target.mainFrame, importedSharedTexture: imported }, textureId),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('DESKTOP_GPU_TRANSFER_TIMEOUT')), 750);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      imported.release();
+    }
+    if (this.closed || !current() || target.isDestroyed()) return null;
+    if (this.first) log.info('Mac IOSurface delivered', { width, height, fps });
+    this.first = false;
+    return { textureId, width, height, change, cursor, pacedFps: fps };
+  }
+}

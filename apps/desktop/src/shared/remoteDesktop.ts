@@ -122,10 +122,17 @@ export interface NativeUnchangedFrame {
   unchanged: true;
   cursor: RemoteDesktopCursor | null;
 }
+export interface NativeTextureFrame extends Omit<NativeCaptureFrame, 'jpeg'> {
+  textureId: string;
+  width: number;
+  height: number;
+  pacedFps: number;
+}
 export type NativeVideoFrame =
   | string
   | NativeCaptureFrame
   | NativeBinaryFrame
+  | NativeTextureFrame
   | NativeUnchangedFrame
   | null;
 export interface DesktopCaptureApi {
@@ -139,6 +146,7 @@ export interface DesktopCaptureApi {
     lease: string,
     keyframe?: boolean,
   ): Promise<NativeVideoFrame>;
+  drawNativeTexture?(textureId: string, canvasId: string): boolean;
   nativeAudio?(lease: string): Promise<Uint8Array>;
   liveScreenFrames?(lease: string, keyframe: boolean): Promise<Uint8Array[] | null>;
   gpuCapture?(lease: string): Promise<boolean>;
