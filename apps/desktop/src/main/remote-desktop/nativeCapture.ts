@@ -206,6 +206,8 @@ async function binary(): Promise<string> {
           '-weak_framework',
           'ScreenCaptureKit',
           '-framework',
+          'CoreAudio',
+          '-framework',
           'CoreMedia',
           '-framework',
           'CoreVideo',
@@ -223,6 +225,29 @@ async function binary(): Promise<string> {
     building = null;
   });
   return building;
+}
+
+let captureServiceProbe: Promise<boolean> | undefined;
+let captureServiceRetryAt = 0;
+
+export function macCaptureServicesReady(): Promise<boolean> {
+  if (process.platform !== 'darwin') return Promise.resolve(true);
+  if (captureServiceProbe) return captureServiceProbe;
+  if (performance.now() < captureServiceRetryAt) return Promise.resolve(false);
+  captureServiceProbe = binary()
+    .then((helper) =>
+      exec(helper, ['--check-coreaudio'], { timeout: 1200, killSignal: 'SIGKILL' }),
+    )
+    .then(() => true)
+    .catch(() => {
+      captureServiceRetryAt = performance.now() + 5000;
+      log.warn('macOS capture services unavailable, skipping Chromium screen enumeration');
+      return false;
+    })
+    .finally(() => {
+      captureServiceProbe = undefined;
+    });
+  return captureServiceProbe;
 }
 
 async function photographMacWindowStandalone(

@@ -1069,6 +1069,8 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
         '-weak_framework',
         'ScreenCaptureKit',
         '-framework',
+        'CoreAudio',
+        '-framework',
         'CoreMedia',
         '-framework',
         'CoreVideo',

@@ -72,6 +72,7 @@ const h = vi.hoisted(() => ({
   setExcludedWindows: vi.fn(),
   preparePrivacy: vi.fn(async () => {}),
   getSources: vi.fn(),
+  macCaptureServicesReady: vi.fn(async () => true),
   handoff: null as null | { windowId: number; pid: number },
   input: vi.fn(),
   viewHeartbeat: vi.fn(),
@@ -311,6 +312,7 @@ vi.mock('../nativeCapture', async (original) => {
   const actual = await original<typeof import('../nativeCapture')>();
   return {
     ...actual,
+    macCaptureServicesReady: h.macCaptureServicesReady,
     NativeDesktopCapture: class {
       stop = h.nativeStop;
       frame = h.nativeFrame;
@@ -492,6 +494,7 @@ beforeEach(() => {
   h.setExcludedWindows.mockClear();
   h.preparePrivacy.mockReset().mockResolvedValue(undefined);
   h.getSources.mockClear();
+  h.macCaptureServicesReady.mockReset().mockResolvedValue(true);
   h.handoff = null;
   h.input.mockReset();
   h.viewHeartbeat.mockClear();
@@ -1252,6 +1255,51 @@ it('routes native input failure to control release rather than capture teardown'
   expect(h.dispose).not.toHaveBeenCalled();
 });
 
+it('skips Chromium enumeration for native Mac video without weakening the screen permission check', async () => {
+  const offer = () => h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    { fps: 60, quality: 'auto', audio: false },
+    true,
+    'attempt',
+  );
+  h.screenPermission = 'denied';
+  const denied = offer();
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await expect(denied).rejects.toThrow('DESKTOP_SCREEN_PERMISSION_REQUIRED');
+  h.screenPermission = 'granted';
+  const pending = offer();
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  const command = h.owner.send.mock.calls[0][1];
+  expect(command).toMatchObject({ nativeCapture: true, cursorOverlay: true });
+  expect(command.sourceId).toBeUndefined();
+  expect(h.macCaptureServicesReady).not.toHaveBeenCalled();
+  expect(h.getSources).not.toHaveBeenCalled();
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+  await pending;
+});
+
+it('keeps the Mac host off Chromium enumeration when the isolated CoreAudio probe times out', async () => {
+  h.macCaptureServicesReady.mockResolvedValueOnce(false);
+  const pending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    { fps: 60, quality: 'auto', audio: true },
+    true,
+    'attempt',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  expect(h.macCaptureServicesReady).toHaveBeenCalledOnce();
+  expect(h.getSources).not.toHaveBeenCalled();
+  const command = h.owner.send.mock.calls[0][1];
+  expect(command).toMatchObject({ nativeCapture: true, cursorOverlay: true });
+  expect(command.sourceId).toBeUndefined();
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+  await pending;
+});
+
 it('negotiates cursor-free capture on darwin only when requested', async () => {
   vi.stubGlobal('process', { ...process, platform: 'darwin' });
   expect((await h.deps.capabilities()).cursorOverlay).toBe(true);
@@ -1869,7 +1917,7 @@ it.each([true, false])(
       'attempt',
     );
     h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-    await flush();
+    await waitForHostOffer();
     const owner = h.owner;
     const grant = owner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
     const callback = vi.fn();
@@ -1913,7 +1961,7 @@ it('revokes audio recovery with the lease and never grants it to an audio-off re
     'attempt',
   );
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-  await flush();
+  await waitForHostOffer();
   const oldOwner = h.owner;
   const oldGrant = oldOwner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), oldOwner.send.mock.calls[0][1].id, 'answer');
@@ -1925,7 +1973,7 @@ it('revokes audio recovery with the lease and never grants it to an audio-off re
   expect(callback).toHaveBeenLastCalledWith({});
   const replacement = offer();
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-  await flush();
+  await waitForHostOffer();
   const owner = h.owner;
   const grant = owner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
   oldGrant(oldRequest, callback);

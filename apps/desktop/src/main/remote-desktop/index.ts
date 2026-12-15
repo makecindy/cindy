@@ -90,6 +90,7 @@ import { transferDesktopClipboard, transferDesktopClipboardContent } from './cli
 import {
   NativeDesktopCapture,
   clearX11CaptureDisplayCache,
+  macCaptureServicesReady,
   resolveX11CaptureDisplay,
 } from './nativeCapture';
 import { HyprlandCapture, supportsHyprlandCapture } from './hyprlandCapture';
@@ -199,6 +200,8 @@ const permissions = new RemoteDesktopPermissionsService({
       if (!isCurrent() || signal.aborted || !access || !access.capture || !access.control) return false;
     }
     if (permission === 'accessibility') return requestDesktopInputPermission(isCurrent, signal, 'postEvents');
+    if (process.platform === 'darwin' && !(await macCaptureServicesReady())) return false;
+    if (signal.aborted || !isCurrent()) return false;
     await enumerateDesktopSources(
       () =>
         desktopCapturer.getSources({
@@ -787,6 +790,8 @@ async function sources(
     systemPreferences.getMediaAccessStatus('screen') !== 'granted'
   )
     throw new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED');
+  if (process.platform === 'darwin' && !(await macCaptureServicesReady()))
+    throw new Error('DESKTOP_VIDEO_TIMEOUT');
   return enumerateDesktopSources(
     () =>
       desktopCapturer.getSources({
@@ -962,7 +967,13 @@ async function offer(
             return false;
           }
         })();
-      if (!windowsLocked) {
+      const nativeMacVideoOnly =
+        process.platform === 'darwin' &&
+        !settings?.audio &&
+        (cursorOverlay === true || hasExcludedWindows());
+      if (nativeMacVideoOnly && systemPreferences.getMediaAccessStatus('screen') !== 'granted')
+        throw new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED');
+      if (!windowsLocked && !nativeMacVideoOnly) {
         try {
           const started = performance.now();
           const available = await sources(

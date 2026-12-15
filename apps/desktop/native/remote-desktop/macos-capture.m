@@ -7,6 +7,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
+#import <CoreAudio/CoreAudio.h>
 #import <dlfcn.h>
 #import <errno.h>
 #import <pthread.h>
@@ -706,6 +707,14 @@ static BOOL parseCaptureMode(
 
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
+    if (argc == 2 && strcmp(argv[1], "--check-coreaudio") == 0) {
+      AudioObjectPropertyAddress devices = {
+        kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+      };
+      UInt32 size = 0;
+      OSStatus status = AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devices, 0, NULL, &size);
+      return status == noErr ? 0 : 6;
+    }
     // SkyLight can deadlock in initDisplayState() on some macOS 13 systems
     // (seen on dual-GPU MacBookPro14,3) when a display-status query is the
     // first display API call in a process: CGDisplayIsOnline() below resolves

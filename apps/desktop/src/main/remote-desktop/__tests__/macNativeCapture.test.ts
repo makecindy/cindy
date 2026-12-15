@@ -2,15 +2,15 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { REMOTE_DESKTOP_OFFER_BUDGET } from '@cindy/device-link';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ spawn: vi.fn() }));
-vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: vi.fn() }));
+const h = vi.hoisted(() => ({ spawn: vi.fn(), execFile: vi.fn() }));
+vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: h.execFile }));
 vi.mock('electron', () => ({
   app: { isPackaged: true },
   nativeImage: {},
   screen: { getAllDisplays: () => [{ id: 1, scaleFactor: 2 }] },
 }));
 vi.mock('../windowsHost', () => ({ openWindowsDesktopConnection: vi.fn() }));
-import { NativeDesktopCapture, photographMacWindow } from '../nativeCapture';
+import { NativeDesktopCapture, macCaptureServicesReady, photographMacWindow } from '../nativeCapture';
 import { MacCaptureReply } from '../macCaptureReply';
 
 const owners: NativeDesktopCapture[] = [];
@@ -24,6 +24,7 @@ beforeEach(() => {
     }),
   );
   h.spawn.mockReset();
+  h.execFile.mockReset();
 });
 afterEach(() => {
   owners.splice(0).forEach((o) => o.stop());
@@ -48,6 +49,27 @@ function setup(encodeOnRequest = false) {
   owners.push(owner);
   return { child, owner };
 }
+
+it('bounds and shares the Mac audio service probe and retries after a stalled service recovers', async () => {
+  vi.useFakeTimers({ toFake: ['performance'] });
+  h.execFile
+    .mockImplementationOnce((_file, _args, _opts, done) => done(new Error('timed out')))
+    .mockImplementationOnce((_file, _args, _opts, done) => done(null, ''));
+  const first = macCaptureServicesReady();
+  expect(macCaptureServicesReady()).toBe(first);
+  await expect(first).resolves.toBe(false);
+  expect(h.execFile).toHaveBeenCalledWith(
+    expect.stringContaining('cindy-macos-desktop-capture'),
+    ['--check-coreaudio'],
+    { timeout: 1200, killSignal: 'SIGKILL' },
+    expect.any(Function),
+  );
+  await expect(macCaptureServicesReady()).resolves.toBe(false);
+  expect(h.execFile).toHaveBeenCalledOnce();
+  vi.advanceTimersByTime(5001);
+  await expect(macCaptureServicesReady()).resolves.toBe(true);
+  expect(h.execFile).toHaveBeenCalledTimes(2);
+});
 
 it.each([
   ['auto', 60, ['60', '0.8', '2560', '1500000']],
