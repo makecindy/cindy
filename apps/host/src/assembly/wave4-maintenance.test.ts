@@ -428,9 +428,9 @@ test('undo and reapply in one window reach the event stream of the other window 
   const id = await f.seed();
   const main = f.openWindow('main'), secondary = (await f.connect())('secondary');
   const owner = getActiveDataOwnerPushStamp();
-  const update = (state: string) => (event: Record<string, unknown>) => {
+  const update = (state: string, afterSequence = 0) => (event: Record<string, unknown>) => {
     const payload = event.payload as { sessionId?: string; summary?: { id?: string; workspaceState?: string } } | undefined;
-    return event.type === 'plugin_push' && event.channel === 'maker:turn-change-set:updated'
+    return Number(event.seq) > afterSequence && event.type === 'plugin_push' && event.channel === 'maker:turn-change-set:updated'
       && payload?.sessionId === 'task' && payload.summary?.id === id && payload.summary.workspaceState === state;
   };
   assert.equal((await main.send<{ changed: boolean }>(apply, ['task', id, 'undo'])).changed, true);
@@ -438,7 +438,7 @@ test('undo and reapply in one window reach the event stream of the other window 
   assert.deepEqual(undone.ownerStamp, owner);
   assert.equal(await f.note(), 'old\n');
   assert.equal((await secondary.send<{ changed: boolean }>(apply, ['task', id, 'reapply'])).changed, true);
-  const reapplied = await main.heard(update('applied'));
+  const reapplied = await main.heard(update('applied', Number(undone.seq)));
   assert.deepEqual(reapplied.ownerStamp, owner);
   assert.equal(await f.note(), 'new\n');
 });
