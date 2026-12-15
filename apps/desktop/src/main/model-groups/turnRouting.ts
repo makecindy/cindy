@@ -9,6 +9,7 @@ import {
   modelGroupCandidateAccountId,
   modelGroupCandidateBaseKey,
   modelGroupCandidateKey,
+  modelGroupUsesAlignment,
   promptCacheTtlMsForProvider,
   type ModelGroupAgentKind,
   type ModelGroupAppliedException,
@@ -408,7 +409,18 @@ export async function evaluateModelGroupBeforeSend(
     ? isAutoModelGroupId(target.route.parent?.id ?? '') && target.route.candidates[currentIdx]?.off === true
     : !!boundRoute && isAutoModelGroupId(boundRoute.parent?.id ?? '')
       && boundRoute.candidates.some((c) => c.off === true && modelGroupCandidateKey(c) === currentKey);
-  if (disabledInAutoRoute) {
+  const localAlignmentRoute = !currentLocation && !sshHostId && !current.readOnlyLocal && modelGroupUsesAlignment(route.strategy);
+  const closedLocalSource = localAlignmentRoute && currentCandidate?.off === true;
+  const mergedRow = currentCandidate?.via?.key;
+  const isEnabledLocalPeer = (candidate: ModelGroupCandidate) => !!mergedRow
+    && candidate.via?.key === mergedRow && !candidate.off && !candidate.agentDeviceId;
+  const closedMemberWithPeers = closedLocalSource && route.candidates.some(isEnabledLocalPeer);
+  if (closedLocalSource && !closedMemberWithPeers && !currentBelowReserve && !turn.forceCurrentUnavailable && !(turn.hasImages && currentFact?.acceptsImage === false)
+    && currentFact && (modelGroupCandidateHasQuota({ ...currentCandidate, off: false }, currentFact, now)
+      || (currentFact.available && currentCandidate.allowCredits && currentFact.credits))) {
+    return { action: 'keep', reason: 'current-optimal' };
+  }
+  if (disabledInAutoRoute || closedLocalSource) {
     const eligibleFacts = facts.map((fact, idx): ModelGroupCandidateFacts => {
       const key = modelGroupCandidateKey(route.candidates[idx]);
       const eligible = key !== currentKey && !excludedCandidateKeys?.has(key);
@@ -425,9 +437,11 @@ export async function evaluateModelGroupBeforeSend(
     const needsImage = turn.hasImages === true && eligibleFacts.some((fact, idx) => isUsable(fact, idx) && fact.acceptsImage);
     const preferFitting = route.strategy === 'expiring' && contextTokens > 0
       && eligibleFacts.some((fact, idx) => isUsable(fact, idx) && (!needsImage || fact.acceptsImage) && fitsContext(idx));
-    const compatibleFacts = preferFitting
-      ? eligibleFacts.map((fact, idx) => fitsContext(idx) ? fact : { ...fact, available: false })
-      : eligibleFacts;
+    const preferMergedPeer = closedMemberWithPeers && eligibleFacts.some((fact, idx) =>
+      isEnabledLocalPeer(route.candidates[idx]) && isUsable(fact, idx) && (!needsImage || fact.acceptsImage));
+    const compatibleFacts = eligibleFacts.map((fact, idx) =>
+      (preferFitting && !fitsContext(idx)) || (preferMergedPeer && !isEnabledLocalPeer(route.candidates[idx]))
+        ? { ...fact, available: false } : fact);
     const pickInput: ModelGroupStatefulPickInput = {
       selection,
       groupName: target.groupName,
