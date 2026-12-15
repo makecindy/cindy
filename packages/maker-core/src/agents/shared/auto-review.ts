@@ -3184,11 +3184,14 @@ function gitBranchOrTagIsReadOnly(sub: 'branch' | 'tag', args: readonly string[]
     if (!optionsEnded && token.startsWith('-') && token !== '-') {
       if (token.startsWith('--')) {
         const name = token.split('=', 1)[0]!;
-        if (name === '--list') {
+        const isListFlag = name === '--list';
+        const isNoListFlag = name.length >= 6 && '--no-list'.startsWith(name);
+        if ((isListFlag || isNoListFlag) && token.includes('=')) return false;
+        if (isListFlag) {
           explicitList = true;
           continue;
         }
-        if (name.length >= 6 && '--no-list'.startsWith(name)) {
+        if (isNoListFlag) {
           explicitList = false;
           continue;
         }
