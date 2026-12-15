@@ -800,6 +800,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     ...deps.fileOps,
     assertCurrent,
     refuseWhileHeld,
+    captureWriteAdmission: () => captureHostTaskWriteAdmission({
+      readOwnerStamp: getActiveDataOwnerPushStamp,
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
+      profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+      assertWritable: () => { assertCurrent(); refuseWhileHeld(); },
+    }),
   });
   registry.register(MAKER_INVOKE.SESSION_IN_TURN, ([sessionId]) => {
     assertCurrent();

@@ -19,6 +19,7 @@ export interface HostDeviceLinkFileOpsPorts {
 export interface HostFileOpRegistrationDeps extends HostDeviceLinkFileOpsPorts {
   assertCurrent: () => void;
   refuseWhileHeld: () => void;
+  captureWriteAdmission?: () => () => void;
 }
 
 export interface HostInvokeRegistrar {
@@ -78,6 +79,7 @@ export function registerHostFileOpChannels(
   const handleFileBrowserRemoteOp = createFileBrowserRemoteOpHandler({
     checkRemoteWorkingDir: (dir) => checkRemoteWorkingDir(dir),
     getRipgrepBinaryPath: () => resolveRipgrepBinaryPath(),
+    captureWriteAdmission: () => (deps.captureWriteAdmission ? deps.captureWriteAdmission() : deps.refuseWhileHeld),
     assertWriteAllowed: () => deps.refuseWhileHeld(),
     assertCurrent: () => deps.assertCurrent(),
     capabilities: {

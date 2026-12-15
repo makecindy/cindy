@@ -23,6 +23,7 @@ import {
   type RemoteWorkingDirCheckResult,
 } from '../device-link/remote-workdir-guard.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { sharedTaskFileOperation } from '../device-link/sharedTaskDispatch.js';
 import { assertSharedTaskWorkdir } from '../device-link/sharedTaskFileAccess.js';
@@ -117,6 +118,7 @@ export type WorkdirExecution =
 export interface FileBrowserRemoteOpPorts {
   checkRemoteWorkingDir: (workdir: string) => Promise<RemoteWorkingDirCheckResult>;
   getRipgrepBinaryPath: () => string;
+  captureWriteAdmission?: () => () => void;
   assertWriteAllowed?: () => void;
   assertCurrent?: () => void;
   capabilities?: {
@@ -218,7 +220,10 @@ export function createFileBrowserRemoteOpHandler(
     }
 
     const isReadOnlyOp = READ_ONLY_FILE_BROWSER_REMOTE_OPS.has(args.op);
-    if (!isReadOnlyOp) ports.assertWriteAllowed?.();
+    const assertWriteAllowed = isReadOnlyOp
+      ? undefined
+      : (ports.captureWriteAdmission?.() ?? ports.assertWriteAllowed);
+    assertWriteAllowed?.();
 
     const guardResult = await ports.checkRemoteWorkingDir(args.workdir);
     ports.assertCurrent?.();
@@ -279,7 +284,7 @@ export function createFileBrowserRemoteOpHandler(
     }
 
     ports.assertCurrent?.();
-    if (!isReadOnlyOp) ports.assertWriteAllowed?.();
+    assertWriteAllowed?.();
 
     if (sharedTask && sharedTaskEndpoint) {
       const current = await assertSharedTaskWorkdir(sharedTask, args.workdir, sharedTaskOperation!);
@@ -294,18 +299,21 @@ export function createFileBrowserRemoteOpHandler(
       }
       const hostId = exec.hostId;
       const gate =
-        sharedTask && sharedTaskEndpoint
+        (sharedTask && sharedTaskEndpoint) || assertWriteAllowed
           ? {
               beforeSend: async () => {
-                const latest = await assertSharedTaskWorkdir(
-                  sharedTask,
-                  args.workdir,
-                  sharedTaskOperation!,
-                );
-                if (latest.remoteHostId !== hostId)
-                  throw new Error(
-                    '[PERMISSION_DENIED] Shared task working directory endpoint mismatch',
+                assertWriteAllowed?.();
+                if (sharedTask && sharedTaskEndpoint) {
+                  const latest = await assertSharedTaskWorkdir(
+                    sharedTask,
+                    args.workdir,
+                    sharedTaskOperation!,
                   );
+                  if (latest.remoteHostId !== hostId)
+                    throw new Error(
+                      '[PERMISSION_DENIED] Shared task working directory endpoint mismatch',
+                    );
+                }
               },
             }
           : undefined;
@@ -314,7 +322,7 @@ export function createFileBrowserRemoteOpHandler(
       return result;
     }
 
-    const result = await executeLocalOp(ports, args, workdir, writeContent);
+    const result = await executeLocalOp(ports, args, workdir, writeContent, assertWriteAllowed);
     ports.assertCurrent?.();
     return result;
   };
@@ -325,7 +333,9 @@ async function executeLocalOp(
   args: RemoteOpArgs,
   workdir: string,
   writeContent: string | undefined,
+  assertWriteAllowed?: () => void,
 ): Promise<unknown> {
+  const mutationOptions = assertWriteAllowed ? { beforeMutation: assertWriteAllowed } : undefined;
   switch (args.op) {
     case 'fileUrl': {
       if (!ports.fileUrl) return badRemoteOp('REMOTE_UNSUPPORTED');
@@ -364,23 +374,33 @@ async function executeLocalOp(
           args.relPath ?? '',
           writeContent ?? '',
           args.expectedResolvedPath,
+          mutationOptions,
         );
         return { ok: true as const, ...r };
       } catch (err) {
+        if (isIpcError(err)) throw err;
         return badRemoteOp(String(err));
       }
     }
     case 'createFile': {
       try {
-        return { ok: true as const, stat: await createFile(workdir, args.relPath ?? '') };
+        return {
+          ok: true as const,
+          stat: await createFile(workdir, args.relPath ?? '', mutationOptions),
+        };
       } catch (err) {
+        if (isIpcError(err)) throw err;
         return badRemoteOp(String(err));
       }
     }
     case 'createFolder': {
       try {
-        return { ok: true as const, stat: await createFolder(workdir, args.relPath ?? '') };
+        return {
+          ok: true as const,
+          stat: await createFolder(workdir, args.relPath ?? '', mutationOptions),
+        };
       } catch (err) {
+        if (isIpcError(err)) throw err;
         return badRemoteOp(String(err));
       }
     }
@@ -388,17 +408,24 @@ async function executeLocalOp(
       try {
         return {
           ok: true as const,
-          stat: await renameEntry(workdir, args.fromRel ?? '', args.toRel ?? ''),
+          stat: await renameEntry(
+            workdir,
+            args.fromRel ?? '',
+            args.toRel ?? '',
+            mutationOptions,
+          ),
         };
       } catch (err) {
+        if (isIpcError(err)) throw err;
         return badRemoteOp(String(err));
       }
     }
     case 'deleteEntry': {
       try {
-        await deleteEntry(workdir, args.relPath ?? '');
+        await deleteEntry(workdir, args.relPath ?? '', mutationOptions);
         return { ok: true as const };
       } catch (err) {
+        if (isIpcError(err)) throw err;
         return badRemoteOp(String(err));
       }
     }

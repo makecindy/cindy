@@ -111,6 +111,7 @@ test('Node Host Device Link wires file, path, and file-browser channels with sec
 
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'controller'] });
   let held = null;
+  let holdGeneration = 0;
   const onlineListeners = new Set();
   const notifyOnlineCheck = () => {
     for (const listener of [...onlineListeners]) listener();
@@ -143,6 +144,7 @@ test('Node Host Device Link wires file, path, and file-browser channels with sec
     subscribe: () => () => {},
     disableShareAvailability: async () => {},
     profileHold: () => held,
+    profileHoldGeneration: () => holdGeneration,
     fileOps: {
       getRipgrepBinaryPath: () => path.join(sandbox, 'nonexistent-rg'),
     },
@@ -489,5 +491,73 @@ test('Node Host Device Link wires file, path, and file-browser channels with sec
     assert.equal(createdAfterRelease.ok, true);
     assert.equal(createdAfterRelease.result.ok, true);
     assert.equal(fs.existsSync(path.join(workdir, 'after-release.txt')), true);
+  });
+
+  await t.test('rechecks profileHold and hold generation at mutation boundary when hold changes mid-flight', async () => {
+    const originalRealpath = fs.promises.realpath;
+    const pauseNextRealpath = (matchBasename) => {
+      let release;
+      let hitResolve;
+      const hit = new Promise((resolve) => {
+        hitResolve = resolve;
+      });
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      let armed = true;
+      fs.promises.realpath = async (...args) => {
+        const result = await originalRealpath.apply(fs.promises, args);
+        if (armed && typeof args[0] === 'string' && path.basename(args[0]) === matchBasename) {
+          armed = false;
+          hitResolve();
+          await gate;
+        }
+        return result;
+      };
+      return { hit, release };
+    };
+
+    const deleteTarget = path.join(workdir, 'midflight-delete.txt');
+    fs.writeFileSync(deleteTarget, 'keep-me');
+    try {
+      const pause = pauseNextRealpath('midflight-delete.txt');
+      const deletePromise = invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [
+        { op: 'deleteEntry', workdir, relPath: 'midflight-delete.txt' },
+      ]);
+      await pause.hit;
+      held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: desktop holds profile';
+      holdGeneration += 1;
+      pause.release();
+      const deleteRes = await deletePromise;
+      assert.equal(deleteRes.ok, false, JSON.stringify(deleteRes));
+      assert.match(JSON.stringify(deleteRes.error), /HOST_PROFILE_IN_USE_BY_DESKTOP/);
+      assert.equal(fs.existsSync(deleteTarget), true);
+    } finally {
+      fs.promises.realpath = originalRealpath;
+      held = null;
+      holdGeneration += 1;
+    }
+
+    const writeTarget = path.join(workdir, 'midflight-write.txt');
+    fs.writeFileSync(writeTarget, 'original');
+    try {
+      const pause = pauseNextRealpath('midflight-write.txt');
+      const writePromise = invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [
+        { op: 'writeFile', workdir, relPath: 'midflight-write.txt', content: 'stale-write' },
+      ]);
+      await pause.hit;
+      holdGeneration += 1;
+      pause.release();
+      const writeRes = await writePromise;
+      assert.equal(writeRes.ok, false, JSON.stringify(writeRes));
+      assert.match(JSON.stringify(writeRes.error), /Profile ownership changed/);
+      assert.equal(fs.readFileSync(writeTarget, 'utf8'), 'original');
+      assert.deepEqual(
+        fs.readdirSync(workdir).filter((name) => name.includes('.xdt-tmp')),
+        [],
+      );
+    } finally {
+      fs.promises.realpath = originalRealpath;
+    }
   });
 });

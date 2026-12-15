@@ -22,6 +22,7 @@ export {
   type DirEntry,
   type FileReadResult,
   type FileChunkResult,
+  type FileMutationOptions,
   type FileStat,
   type ListDirOptions,
 } from './scanner.js';
