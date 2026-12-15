@@ -6714,6 +6714,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
           ipcRenderer.invoke('local-db:bots:skills:delete', botId, slug),
       },
       memory: {
+        review: (body: unknown): Promise<string> => ipcRenderer.invoke('local-db:bots:memory:review', body),
+        lesson: (body: { botId: string; sessionId: string; messageId: string; body: string }): Promise<void> =>
+          ipcRenderer.invoke('local-db:bots:memory:lesson', body),
         list: (botId: string, query?: string): Promise<unknown> =>
           ipcRenderer.invoke('local-db:bots:memory:list', botId, query),
         read: (botId: string, filename: string): Promise<unknown> =>

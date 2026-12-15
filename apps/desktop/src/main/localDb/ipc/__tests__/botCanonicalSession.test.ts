@@ -3117,6 +3117,30 @@ describe('Bot canonical Session lifecycle', () => {
     expect(fresh.ok && fresh.sessionId).not.toBe(first.sessionId);
   });
 
+  it('creates an independent local chat once without a root message or changing the canonical target', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const request = { botId: 'bot-1', rootSessionId: created.session.id, rootClientId: 'b3723648-6abe-4a31-a4d4-a3b32a4fce1a', independent: true };
+    const channel = 'local-db:bots:dm-thread:ensure';
+    const [first, retry] = await Promise.all([invoke(channel, request), invoke(channel, request)]);
+    expect(first.ok).toBe(true);
+    expect(first.sessionId).not.toBe(created.session.id);
+    expect(retry.sessionId).toBe(first.sessionId);
+    expect([first.created, retry.created].filter(Boolean)).toHaveLength(1);
+    expect(h.sqlite!.prepare('SELECT count(*) AS n FROM messages WHERE session_id IN (?, ?)').get(first.sessionId, created.session.id)).toEqual({ n: 0 });
+    const { readBotDmThreadContextNote } = await import('../../../maker-ipc/botDmThreadContext');
+    expect(await readBotDmThreadContextNote(first.sessionId)).toBeNull();
+    const profile = await invoke('local-db:bots:get', 'bot-1');
+    expect(profile.sessions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: created.session.id, role: 'canonical' }),
+      expect.objectContaining({ id: first.sessionId, role: 'thread', independentChat: true }),
+    ]));
+    await expect(invoke(channel, { ...request, rootSessionId: first.sessionId })).resolves.toMatchObject({ ok: false });
+    await expect(runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel },
+      async () => h.handlers.get(channel)!({}, request))).rejects.toThrow();
+  });
+
   it.each(['local', 'remote'])('opens one private-chat topic per main-chat message via %s, with its own context note and timeline entry', async (entry) => {
     const topicInvoke = async (channel: string, body: unknown): Promise<any> => entry === 'local' ? invoke(channel, body)
       : runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel }, () => h.handlers.get(channel)!({}, body));

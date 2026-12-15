@@ -6036,6 +6036,8 @@ interface ElectronAPI {
         delete: (botId: string, slug: string) => Promise<void>;
       };
       memory: {
+        review: (body: unknown) => Promise<string>;
+        lesson: (body: { botId: string; sessionId: string; messageId: string; body: string }) => Promise<void>;
         list: (
           botId: string,
           query?: string,

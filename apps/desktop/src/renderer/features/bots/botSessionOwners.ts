@@ -29,7 +29,9 @@ export function botRouteForOwnedSession(
   if (!bot) return null;
   const botRoute = `/bots/${encodeURIComponent(bot.id)}`;
   const canonicalSessionId = canonicalBotSession(bot)?.id;
-  if (canonicalSessionId === sessionId) return { route: `${botRoute}/session/${encodeURIComponent(sessionId)}`, consumesAlert: false };
+  if (canonicalSessionId === sessionId || bot.sessions.some(row => row.id === sessionId && row.role === 'thread' && row.independentChat && row.status === 'active')) {
+    return { route: `${botRoute}/session/${encodeURIComponent(sessionId)}`, consumesAlert: false };
+  }
   return { route: `/cc-agent/${encodeURIComponent(sessionId)}`, consumesAlert: false };
 }
 

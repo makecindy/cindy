@@ -1,3 +1,7 @@
+import { reviewBuddyChat } from '../../maker-ipc/botReviewCore.js';
+import { requestUtilityText } from '../../utility-model/oneShotCandidates.js';
+import { isCompanionShadowed } from '../../companion-cloud/homes.js';
+import { isProjectProtectedFromHibernation, isTaskWaitingOrPendingForArchive } from '../../task-management/service.js';
 import { ensureDmThread, listDmThreads, type EnsureBotDmThreadResult } from '../botDmThreadOperationsCore.js';
 import { emitSessionCreated } from './sessionCreatedBroadcast.js';
 import { readBotProfileSource } from '../../../shared/botProfileSources.js';
@@ -236,6 +240,7 @@ function scopedBotPermissionSync(guard: () => void) {
 }
 
 export async function ensureBotDmThreadSession(input: {
+  independent?: boolean;
   botId: string;
   rootSessionId: string;
   rootClientId: string;
@@ -308,6 +313,18 @@ async function readProfile(
       return readEffectiveBotModelChain(config);
     },
   });
+  owner.assertCurrent();
+  const sessions = projected.sessions;
+  if (sessions.some(item => item.independentChat)) {
+    owner.assertCurrent();
+    for (const item of sessions) {
+      if (!item.independentChat || item.status !== 'active' || botHasPendingChoice(item.id) || isBotTurnRunning(item.id)) continue;
+      if (isProjectProtectedFromHibernation(item.id)) continue;
+      if (await isTaskWaitingOrPendingForArchive(item.id).catch(() => true)) continue;
+      owner.assertCurrent();
+      Object.assign(item, { canArchiveChat: true });
+    }
+  }
   owner.assertCurrent();
   return { ...projected, hasPendingChoice: botHasPendingChoice(canonicalSessionId) };
 }
@@ -1128,6 +1145,18 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     owner.assertCurrent();
     return skills;
   });
+  ipcMain.handle('local-db:bots:memory:review', (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const maker = getMakerIfReady();
+    if (isDeviceLinkInvoke() || !maker) throwIpcError('PRECONDITION_FAILED', 'Local buddy required');
+    return reviewBuddyChat(input, getDbClient(), captureBotOperationOwner().assertCurrent,
+      (prompt, options) => requestUtilityText(maker, prompt, options));
+  });
+  ipcMain.handle('local-db:bots:memory:lesson', (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local buddy required');
+    return memory.lesson(input, getDbClient);
+  });
   ipcMain.handle('local-db:bots:memory:list', (event, id, query) => {
     assertTrustedAppRendererEvent(event);
     return memory.list(id, query);
@@ -1159,7 +1188,8 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     if (!parseBotDmThreadRouteKey(`dm-thread:${rootSessionId}:${rootClientId}`)) {
       throwIpcError('INVALID_PARAMS', '话题的原消息无效');
     }
-    return ensureBotDmThreadSession({ botId, rootSessionId, rootClientId }, onCreatedTopic);
+    if (body.independent === true && (remote || isCompanionShadowed(botId))) throwIpcError('PERMISSION_DENIED', 'Local buddy required');
+    return ensureBotDmThreadSession({ botId, rootSessionId, rootClientId, independent: body.independent === true }, onCreatedTopic);
   });
   ipcMain.handle('local-db:bots:dm-thread:list', async (event, raw: unknown) => {
     const remote = isDeviceLinkInvoke();

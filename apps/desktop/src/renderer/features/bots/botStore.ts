@@ -139,6 +139,8 @@ export interface BotSessionProjection {
   role?: 'canonical' | 'delegation' | 'history' | 'group' | 'channel' | 'thread' | 'routine';
   groupId?: string;
   threadRoot?: { rootSessionId: string; rootClientId: string };
+  independentChat?: boolean;
+  canArchiveChat?: boolean;
   profileVersion?: number;
   runtimeSnapshot?: {
     profileVersion: number;

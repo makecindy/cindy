@@ -20,7 +20,7 @@ declare module './family-ports.js' {
 const channels = ['maker:collaboration-settings:reset', 'maker:collaboration-settings:set'] as const;
 const fields = makerCollaborationSettingsFamily.resultFields['maker:collaboration-settings:get'];
 
-const memoryChannels = ['local-db:bots:memory:delete', 'local-db:bots:memory:list', 'local-db:bots:memory:read', 'local-db:bots:memory:update'] as const;
+const memoryChannels = ['local-db:bots:memory:delete', 'local-db:bots:memory:list', 'local-db:bots:memory:read', 'local-db:bots:memory:update', 'local-db:bots:memory:lesson', 'local-db:bots:memory:review'] as const;
 const commonFields = { filename: 'required', type: 'required', title: 'required', updatedAt: 'required' } as const;
 const detail = { result: { ...commonFields, body: 'required' } } as const;
 const records = ['local-db:bots:projects:set', 'maker:companion-cloud:set-sync'] as const;
@@ -44,6 +44,7 @@ function captureBindings(ctx: HostAssemblyContext) {
       lease.assertCurrent();
     },
     makerMemory: () => manager ?? null,
+    review: writer.review,
     refreshCompanionResources(session) { assertRuntime(); return writer.refresh(session); },
     publish: ctx.publish,
     trustedWindow(call) {

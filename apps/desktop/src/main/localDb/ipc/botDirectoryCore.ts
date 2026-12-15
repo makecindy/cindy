@@ -1,7 +1,7 @@
 import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseBotGroupIdFromRouteKey } from '../../../shared/botGroupChat.js';
-import { parseBotDmThreadRouteKey } from '../../../shared/botDmThread.js';
+import { BUDDY_CHAT_PREFIX, parseBotDmThreadRouteKey } from '../../../shared/botDmThread.js';
 import { BOT_FAILURE_REASONS, isBotFailureAttentionWorthy, type BotFailureReason } from '../../../shared/botFailureReason.js';
 import { botInvitationProgress } from '../../../shared/botInvitation.js';
 import { type BotModelRoute, normalizeBotModelChain } from '../../../shared/botModelChain.js';
@@ -351,6 +351,7 @@ export async function readBotProfileProjection(
           role: link.role,
           ...(groupId ? { groupId } : {}),
           ...(threadRoot ? { threadRoot } : {}),
+          ...(link.role === 'thread' && !link.archivedAt && link.routeKey?.startsWith(BUDDY_CHAT_PREFIX) ? { independentChat: true } : {}),
           profileVersion: link.profileVersion,
           runtimeSnapshot: runtimeBySession.has(row.id)
             ? (() => {

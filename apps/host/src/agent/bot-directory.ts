@@ -91,7 +91,9 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
         readModelChain: config => ports.modelProjection(config, { readProviders }),
       });
       owner.assertCurrent();
-      return result;
+      const { dailyFreshContext: _daily, ...capabilities } = result.capabilities;
+      const sessions = result.sessions.map(({ independentChat: _local, ...session }) => session);
+      return { ...result, capabilities, sessions };
     };
   }
 

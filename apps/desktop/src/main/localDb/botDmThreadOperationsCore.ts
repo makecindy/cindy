@@ -1,6 +1,6 @@
 import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { and, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
-import { botDmThreadRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../shared/botDmThread.js';
+import { botDmThreadRouteKey, buddyChatRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../shared/botDmThread.js';
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
 import { privateBotWorkspace } from '../maker-ipc/botWorkspaceRuntime.js';
@@ -42,10 +42,18 @@ export async function ensureDmThread(owner: CreatePorts, input: {
   botId: string;
   rootSessionId: string;
   rootClientId: string;
+  independent?: boolean;
 }): Promise<EnsureBotDmThreadResult> {
   const { client, guard } = owner;
   const db = client.drizzle;
-  const routeKey = botDmThreadRouteKey(input.rootSessionId, input.rootClientId);
+  const routeKey = input.independent ? buddyChatRouteKey(input.rootClientId) : botDmThreadRouteKey(input.rootSessionId, input.rootClientId);
+  if (input.independent) {
+    const [home] = await db.select({ id: botProfiles.id }).from(botProfiles).where(and(
+      eq(botProfiles.id, input.botId), eq(botProfiles.status, 'active'), isNull(botProfiles.hiddenAt),
+      eq(botProfiles.canonicalSessionId, input.rootSessionId),
+    )).limit(1);
+    if (!home) return { ok: false, errorCode: 'BOT_UNAVAILABLE', message: '伙伴当前不可用' };
+  }
   const [existing] = await db
     .select({ sessionId: botSessionLinks.sessionId })
     .from(botSessionLinks)
@@ -89,7 +97,7 @@ export async function ensureDmThread(owner: CreatePorts, input: {
   owner.assertCurrent();
   const workspace = await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir, assertWritable: owner.assertCurrent });
   const now = Date.now();
-  const [root] = await db.select({ role: messages.role, content: messages.content })
+  const [root] = input.independent ? [] : await db.select({ role: messages.role, content: messages.content })
     .from(messages).where(and(eq(messages.sessionId, input.rootSessionId),
       eq(messages.clientId, input.rootClientId), isNull(messages.rewindAt))).limit(1);
   const subject = root ? extractMessagePreview(root.content, root.role) ?? '' : '';
@@ -110,6 +118,7 @@ export async function ensureDmThread(owner: CreatePorts, input: {
         routeKey,
         rootSessionId: input.rootSessionId,
         rootClientId: input.rootClientId,
+        ...(input.independent ? { independent: true } : {}),
         session: { ...botSessionPayload(row), permissionMode: canonical?.permissionMode ?? row.permissionMode },
       }, undefined, guard);
       committed = true;

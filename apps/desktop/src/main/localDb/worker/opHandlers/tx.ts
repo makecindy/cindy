@@ -1,3 +1,4 @@
+import { buddyChatRouteKey } from '../../../../shared/botDmThread.js';
 import { createBotLanePermissionTransactions } from './botLanePermissionTx.js';
 import { createBotProfileTransactions } from './botCreateProfileTx.js';
 import { applyManualAcpRebuild } from '../../manualAcpRebuild.js';
@@ -1103,7 +1104,8 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
   const routeKey = expectString(p.routeKey, 'routeKey');
   const rootSessionId = expectString(p.rootSessionId, 'rootSessionId');
   const rootClientId = expectString(p.rootClientId, 'rootClientId');
-  if (routeKey !== `dm-thread:${rootSessionId}:${rootClientId}`) throw new Error('Thread lane route key does not match its root');
+  const independent = p.independent === true;
+  if (routeKey !== (independent ? buddyChatRouteKey(rootClientId) : `dm-thread:${rootSessionId}:${rootClientId}`)) throw new Error('Thread lane route key does not match its root');
   const s = asRecord(p.session, 'session');
   const sessionId = expectString(s.id, 'session.id');
   const createdAt = expectNumber(s.createdAt, 'session.createdAt');
@@ -1114,7 +1116,12 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
     if (!profile || profile.status !== 'active') {
       throw Object.assign(new Error('伙伴当前不可用'), { code: 'BOT_UNAVAILABLE' });
     }
-    const root = db.prepare(`SELECT 1 FROM messages m
+    const root = independent ? db.prepare(`SELECT 1 FROM bot_profiles p
+      JOIN bot_session_links l ON l.bot_id = p.id AND l.session_id = p.canonical_session_id
+      JOIN sessions s ON s.id = l.session_id
+      WHERE p.id = ? AND p.canonical_session_id = ? AND p.hidden_at IS NULL
+        AND l.role = 'canonical' AND l.archived_at IS NULL
+        AND s.source = 'bot' AND s.status = 'active'`).get(botId, rootSessionId) : db.prepare(`SELECT 1 FROM messages m
       INNER JOIN bot_session_links l ON l.session_id = m.session_id
       INNER JOIN sessions s ON s.id = m.session_id
       WHERE m.session_id = ? AND m.client_id = ? AND m.role IN ('user', 'assistant') AND m.rewind_at IS NULL
@@ -1136,7 +1143,7 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
     const permission = botsReconcileLanePermission(db, { sessionId });
     return { sessionId, created: true,
       ...(permission.canonicalSessionId ? { permissionRepairCanonicalSessionId: permission.canonicalSessionId } : {}) };
-  })();
+  }).immediate();
 }
 
 function botsArchiveChannelLanes(

@@ -27,6 +27,7 @@ import { companionPortraitHubKey, sameCompanionActivity } from './animated-avata
 import { RemoteCompanionAvatar } from './animated-avatar/RemoteCompanionAvatar';
 import { BotChatContentActions } from './BotChatContentActions';
 import { BotGlanceButton } from './BotGlancePopover';
+import { BotChatLibrary } from './BotChatLibrary';
 import { preloadBotSettingsDrawer } from './botRoutePreload';
 import { useBotProfiles } from './botStore';
 import { useCompanionCloud } from './companionCloudStore';
@@ -42,6 +43,7 @@ export interface BotChatIdentity {
   avatar?: string | null;
   avatarColor?: string | null;
   canonicalChat?: boolean;
+  localChatLibrary?: boolean;
 }
 
 function useOpenBotSettings() {
@@ -69,6 +71,9 @@ function BotSessionActions({
     cloud.actors.some((actor) => actor.externalId === bot.id && !!actor.homeDeviceId);
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--titlebar-icon))]">
+      {bot.localChatLibrary && !bot.deviceId && bot.sessionId ? (
+        <BotChatLibrary key={JSON.stringify([bot.id, bot.sessionId])} botId={bot.id} sessionId={bot.sessionId} />
+      ) : null}
       {bot.canonicalChat ? <BotAddToGroupMenu botId={bot.id} deviceId={bot.deviceId} name={bot.name} /> : null}
       {bot.sessionId ? (
         <BotGlanceButton bot={bot} cloudHome={homeKnown} rightSidebarHost={rightSidebarHost} />
