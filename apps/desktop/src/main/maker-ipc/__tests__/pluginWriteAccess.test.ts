@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { withSessionRestartLock, withSendToSessionLock, sendToSessionLocks } from '../sendToSessionLock.js';
 import { isPluginTaskPermissionAllowed, PluginTaskError } from '../pluginTaskService.js';
 import { PluginWriteAccessGate } from '../pluginWriteAccessGate.js';
+import { remoteWorkerSteerLead } from '../orcaRemoteWorkerSteerCore.js';
 import { invalidateSessionPermissionRecoveries, withSessionPermissionChange } from '../sessionPermissionChange.js';
 import { changeSessionPermissionMode } from '../../im/shared/permissionModeControl.js';
 import { hasLocalAgentVisibleRuntime, registerLocalAgentVisibleRuntime, takeOverLocalAgentVisibleSession } from '../../local-agent/visibleSessions.js';
@@ -586,21 +587,39 @@ describe('new user input waits outside execution fences',()=>{
  const sendStart=source.indexOf('      sendToAgentAccepted: async (sessionId, message, createOpts, sendOpts) => {');
  const sendText=source.slice(sendStart,source.indexOf('      assertRemoteInputControlBoundary:',sendStart));
  const sendJs=ts.transpileModule(`return {${sendText}}.sendToAgentAccepted;`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- const enqueueStart=source.indexOf('    MAKER_INVOKE.INPUT_ENQUEUE,');
- const enqueueText=source.slice(source.indexOf('      const sid = requireSessionId(sessionId);',enqueueStart),source.indexOf('      if (parsed.durableDelivery)',enqueueStart));
- const enqueueJs=ts.transpileModule(`return async function(event,sessionId,item){${enqueueText}};`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const enqueueChannel = '    MAKER_INVOKE.INPUT_ENQUEUE,';
+ const enqueueStart = source.indexOf(enqueueChannel);
+ const enqueueEnd = source.indexOf('      if (parsed.durableDelivery)', enqueueStart);
+ if (enqueueStart < 0 || enqueueEnd < enqueueStart) throw new Error('INPUT_ENQUEUE permission boundary not found');
+ const enqueueText = source.slice(enqueueStart + enqueueChannel.length, enqueueEnd);
+ const enqueueJs = ts.transpileModule(`return (${enqueueText}});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
  it.each(['send','enqueue'].flatMap(entry=>[false,true].map(switchOwner=>({entry,switchOwner}))))('$entry waits for permission and rejects changed owner=$switchOwner',async({entry,switchOwner})=>{
   const f=fixture();let release!:()=>void;
   const prior=withSessionPermissionChange('task',()=>new Promise<void>(r=>{release=r;}));
   await vi.waitFor(()=>expect(release).toBeTypeOf('function'));
   const dispatch=vi.fn(async()=>({}));
-  const deps={handoffProvisioningHolder:null,withSessionPermissionChange,getCurrentDbClientSnapshot:()=>ownership.current,throwIpcError:(code:string,message:string)=>{throw Object.assign(Error(message),{code});},sendToAgentAccepted:dispatch,isDeviceLinkInvoke:()=>false,attachTrustedDesktopSendContext:(_m:unknown,o:unknown)=>o,requireSessionId:(id:string)=>id,assertReviewExternalInputAllowed:async()=>{},assertTrustedAppRendererEvent:()=>{},prepareSharedTaskInput:dispatch,requireQueuedMessage:(x:unknown)=>x};
+  const deps = {
+    handoffProvisioningHolder: null, withSessionPermissionChange, remoteWorkerSteerLead,
+    getCurrentDbClientSnapshot: () => ownership.current,
+    throwIpcError: (code: string, message: string) => { throw Object.assign(Error(message), { code }); },
+    sendToAgentAccepted: dispatch, isDeviceLinkInvoke: () => false,
+    attachTrustedDesktopSendContext: (_m: unknown, o: unknown) => o,
+    requireSessionId: (id: string) => id, assertReviewExternalInputAllowed: async () => {},
+    assertTrustedAppRendererEvent: () => {}, prepareSharedTaskInput: dispatch, requireQueuedMessage: (x: unknown) => x,
+  };
   const run=new Function(...Object.keys(deps),entry==='send'?sendJs:enqueueJs)(...Object.values(deps));
-  const result=(entry==='send'?run('task','hello',{},{}):run({},'task',{})).then((v:unknown)=>v,(e:Error)=>e);
+  const result = entry === 'send' ? run('task', 'hello', {}, {}) : run({}, 'task', {});
   await Promise.resolve();await Promise.resolve();expect(dispatch).not.toHaveBeenCalled();
   await withSendToSessionLock('task',async()=>{});
-  if(switchOwner)f.changeOwner();release();await prior;const value=await result;
-  if(switchOwner){expect(value).toMatchObject({code:'PRECONDITION_FAILED'});expect(dispatch).not.toHaveBeenCalled();}
-  else expect(dispatch).toHaveBeenCalledOnce();
+  if (switchOwner) f.changeOwner();
+  release();
+  await prior;
+  if (switchOwner) {
+    await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(dispatch).not.toHaveBeenCalled();
+  } else {
+    await result;
+    expect(dispatch).toHaveBeenCalledOnce();
+  }
  });
 });
