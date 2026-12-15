@@ -23,6 +23,8 @@ import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recove
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 
+export { isModelGroupRecoverySource };
+
 export interface ExhaustedProviderGroupScope {
   ownerDeviceId: string | null;
   providerId: string;
@@ -72,8 +74,6 @@ export interface ModelGroupSwitchOfferDeps {
 function isModelGroupAgentKind(value: unknown): value is ModelGroupAgentKind {
   return value === 'cc' || value === 'codex' || value === 'pi' || value === 'acp';
 }
-
-export { isModelGroupRecoverySource } from './recoveryPick.js';
 
 export interface ModelGroupRecoveryRequest {
   scheduled?: boolean;

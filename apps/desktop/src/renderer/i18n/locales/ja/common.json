@@ -24567,6 +24567,8 @@
         "error": "エラー"
       },
       "worker": "Worker",
+      "reorderWorker": "{{name}} の順序を変更",
+      "reorderListHint": "ドラッグして並べ替えます。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "Worker 合計 {{totalCount}} · 稼働中 {{activeCount}}",
       "statusAria": "ステータス {{status}}",
@@ -24579,6 +24581,7 @@
       "layoutMenuLabel": "Worker リストの表示方式",
       "layoutTabs": "タブ",
       "layoutDropdown": "ドロップダウン",
+      "reorderHint": "ドラッグして並べ替えます。このコンピューターに順序を保存します。",
       "scrollWorkersLeft": "前の Worker を表示",
       "scrollWorkersRight": "次の Worker を表示",
       "scrollWorkersLeftEdge": "すでに先頭の Worker を表示しています",

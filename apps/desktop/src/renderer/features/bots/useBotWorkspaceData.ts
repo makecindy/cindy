@@ -15,7 +15,11 @@ import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
-import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import {
+  useRemoteProjectSessions,
+  useRemoteInitialDiscoverySettled,
+  useRemoteBootstrapLoadingDeviceIds,
+} from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
   getRemoteTurnInboxPolicy,
@@ -56,6 +60,7 @@ import {
   parseQualifiedSessionRef,
   resolveSessionCreatorKeys,
   useTaskCreatorIndex,
+  useBotFollowScopesReady,
   withGroupAssistantSessions,
 } from './botFollowScopes';
 import { isBotPrimaryGeneratedFile } from './botGeneratedArtifacts';
@@ -108,6 +113,8 @@ export interface BotWorkspaceTasksSummary {
   awaitingCount: number;
   errorCount: number;
   unreadDoneCount: number;
+  unreadDoneKeys: string[];
+  initialSnapshotReady?: boolean;
 }
 
 export interface BotWorkspaceInboxContext {
@@ -324,6 +331,7 @@ export function classifyBotWorkspaceTasks(
     awaitingCount: shared.awaitingCount,
     errorCount: shared.errorCount,
     unreadDoneCount: shared.unreadDoneCount,
+    unreadDoneKeys: shared.unreadDoneKeys,
   };
 }
 
@@ -584,8 +592,12 @@ export function useBotNestedTasksMap(
   partners: readonly SidebarPartnerDescriptor[],
   excludedSessionKeys?: ReadonlySet<string>,
 ): ReadonlyMap<string, BotWorkspaceTasksSummary> {
-  const { sessions: local } = useCCSessions({ includeArchived: 'active' });
+  const { sessions: local, isLoading, error } = useCCSessions({ includeArchived: 'active' });
   const remote = useRemoteProjectSessions();
+  const remoteDiscoverySettled = useRemoteInitialDiscoverySettled();
+  const remoteLoadingDeviceIds = useRemoteBootstrapLoadingDeviceIds();
+  const followScopesReady = useBotFollowScopesReady();
+  const initialSnapshotReady = !isLoading && !error && followScopesReady && remoteDiscoverySettled && remoteLoadingDeviceIds.size === 0;
   const creators = useTaskCreatorIndex();
   const cloud = useCompanionCloud();
   const cindyIds = useRemoteCindyIds();
@@ -650,24 +662,28 @@ export function useBotNestedTasksMap(
       const matched = (byCreator.get(entry.creatorKey) ?? []).filter(
         (task) => task.id !== entry.sessionId,
       );
-      if (matched.length === 0) continue;
+      if (matched.length === 0 && !initialSnapshotReady) continue;
       result.set(
         entry.rowKey,
-        classifyBotWorkspaceTasks(
-          matched,
-          displayRunningSessionIds,
-          attentionKinds,
-          localActivityMap,
-          getRemoteSessionActivity,
-          localRunningSnapshot,
-          Infinity,
-          inboxContext,
-          { nowMs },
-        ),
+        {
+          ...classifyBotWorkspaceTasks(
+            matched,
+            displayRunningSessionIds,
+            attentionKinds,
+            localActivityMap,
+            getRemoteSessionActivity,
+            localRunningSnapshot,
+            Infinity,
+            inboxContext,
+            { nowMs },
+          ),
+          initialSnapshotReady,
+        },
       );
     }
     return result;
   }, [
+    initialSnapshotReady,
     nowMs,
     partnerKeys,
     byCreator,

@@ -429,6 +429,7 @@ export default {
         await pill(row).click();
         for (const title of titles) await dialog.getByText(title, { exact: true }).waitFor();
         assert.equal(await dialog.locator('.provider-task-row').count(), titles.length);
+        await page.locator('[role="tooltip"]').first().waitFor({ state: 'detached' });
         await page.keyboard.press('Escape');
         await dialog.waitFor({ state: 'hidden' });
       }

@@ -24567,6 +24567,8 @@
         "error": "有誤"
       },
       "worker": "Worker",
+      "reorderWorker": "更 {{name}} 之序",
+      "reorderListHint": "曳之以遷。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 個 Worker · {{activeCount}} 方行",
       "statusAria": "狀 {{status}}",
@@ -24579,6 +24581,7 @@
       "layoutMenuLabel": "Worker 列表之陳法",
       "layoutTabs": "平列",
       "layoutDropdown": "垂列",
+      "reorderHint": "曳之以遷。序存於此機。",
       "scrollWorkersLeft": "左觀更多 Worker",
       "scrollWorkersRight": "右觀更多 Worker",
       "scrollWorkersLeftEdge": "已至最左之 Worker",

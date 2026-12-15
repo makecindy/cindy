@@ -24567,6 +24567,8 @@
         "error": "發生錯誤"
       },
       "worker": "Worker",
+      "reorderWorker": "調整 {{name}} 的順序",
+      "reorderListHint": "拖曳排序。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 個 Worker · {{activeCount}} 執行中",
       "statusAria": "狀態 {{status}}",
@@ -24579,6 +24581,7 @@
       "layoutMenuLabel": "Worker 列表顯示方式",
       "layoutTabs": "平鋪",
       "layoutDropdown": "下拉",
+      "reorderHint": "拖曳排序。順序會記在這台電腦上。",
       "scrollWorkersLeft": "向左查看更多 Worker",
       "scrollWorkersRight": "向右查看更多 Worker",
       "scrollWorkersLeftEdge": "已是最左側的 Worker",
