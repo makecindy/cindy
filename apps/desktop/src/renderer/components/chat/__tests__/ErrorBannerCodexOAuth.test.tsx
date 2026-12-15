@@ -461,6 +461,27 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(retry).not.toHaveBeenCalled();
   });
 
+  it.each(['cc', 'codex', 'pi'] as const)('keeps the ordinary tail continuation after switching from ACP to %s', async agentKind => {
+    const resume = vi.fn(async () => {});
+    render(<ErrorTailErrorBanner agentKind={agentKind} sessionSource="desktop" errorText={mediaError}
+      errorReason="acp-request-failed" onContinue={resume} onDismiss={vi.fn()} />);
+    expect(screen.getByText('chat.errorBanner.acpInlineMediaLimit')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.continueWithText' })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' })); });
+    expect(resume).toHaveBeenCalledOnce();
+  });
+
+  it('does not replay an unresolved or remote ACP media error through ordinary retry', () => {
+    const continuation = vi.fn(async () => {});
+    const props = { errorText: mediaError, onContinue: continuation, onDismiss: vi.fn() };
+    const { rerender } = render(<ErrorTailErrorBanner {...props} />);
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    rerender(<ErrorTailErrorBanner {...props} agentKind="acp" agentDeviceId="peer" sessionSource="desktop" />);
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.continueWithText' })).toBeNull();
+    expect(continuation).not.toHaveBeenCalled();
+  });
+
   it('explains inline media history without offering a local action for a remote task or rewriting quota errors', () => {
     const { rerender } = render(<ErrorBanner agentKind="acp" sessionSource="desktop" agentDeviceId="peer"
       error={mediaError} onContinueAfterError={vi.fn()} onRetry={vi.fn()} />);
