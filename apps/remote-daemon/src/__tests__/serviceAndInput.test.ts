@@ -114,7 +114,7 @@ describe('OS service manager & NativeInputBridge', () => {
     expect(calls[0]?.args).toContain('-File');
   });
 
-  it('only migrates an authorized legacy task from a verified bundle and retries a failed action update', async () => {
+  it('only migrates an authorized legacy task from a verified bundle and preserves registration on spawn failure', async () => {
     const sourceDir = path.join(tmpRoot, 'bundle');
     const state = path.join(tmpRoot, 'state');
     await fs.mkdir(state);
@@ -130,13 +130,54 @@ describe('OS service manager & NativeInputBridge', () => {
       .rejects.toThrow('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
     expect(await fs.readdir(state)).toEqual([path.basename(unit)]);
     expect(runCommand).not.toHaveBeenCalled();
-    runCommand.mockRejectedValueOnce(new Error('scheduler busy'));
-    await expect(migrateWindowsDaemonTask(options)).rejects.toThrow('scheduler busy');
+    runCommand.mockRejectedValueOnce(Object.assign(new Error('spawn failed'), { code: 'ENOENT' }));
+    await expect(migrateWindowsDaemonTask(options)).rejects.toThrow('spawn failed');
+    expect(runCommand).toHaveBeenCalledTimes(1);
     expect(await fs.readFile(unit, 'utf8')).toBe('old registration');
     await migrateWindowsDaemonTask(options);
     expect(runCommand.mock.calls[1]?.[1].at(-1)).toBe('-MigrateOnly');
-    expect(await fs.readFile(unit, 'utf8')).toContain('cindy-remote-launcher.exe');
+    const script = await fs.readFile(unit, 'utf8');
+    expect(script).toContain('cindy-remote-launcher.exe');
+    expect(script).toMatch(/Get-ScheduledTask .* -ErrorAction Stop/);
+    expect(script).toContain("if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return }");
     expect(await fs.readdir(state)).toHaveLength(2);
+  });
+
+  it.each(['recovered', 'revoked', 'unavailable'])('limits Windows launcher migration retries: %s', async (outcome) => {
+    const state = path.join(tmpRoot, 'state');
+    await fs.mkdir(state);
+    await fs.writeFile(path.join(state, 'cindy-remote-launcher.exe'), 'launcher');
+    const unit = path.join(state, 'cindy-remote-daemon-register.ps1');
+    await fs.writeFile(unit, 'old registration');
+    let authorized = true;
+    const busy = Object.assign(new Error('scheduler busy'), { code: 1 });
+    const runCommand = vi.fn(async (_file: string, _args: string[]) => ({ stdout: '', stderr: '' }))
+      .mockRejectedValueOnce(busy);
+    if (outcome === 'unavailable') runCommand.mockRejectedValueOnce(busy);
+
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const migration = migrateWindowsDaemonTask({
+        daemonRoot: tmpRoot, release: { version: '0.2.0', sourceDir: tmpRoot },
+        authorized: () => authorized, runCommand,
+      }).catch(error => error);
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+      expect(runCommand).toHaveBeenCalledTimes(1);
+      if (outcome === 'revoked') authorized = false;
+      await vi.runAllTimersAsync();
+      expect(await migration).toBe(outcome === 'unavailable' ? busy : undefined);
+      expect(runCommand).toHaveBeenCalledTimes(authorized ? 2 : 1);
+      for (const [file, args] of runCommand.mock.calls) {
+        expect(file).toBe('powershell.exe');
+        expect(args.at(-1)).toBe('-MigrateOnly');
+      }
+      const registration = await fs.readFile(unit, 'utf8');
+      if (outcome === 'recovered') expect(registration).toContain('cindy-remote-launcher.exe');
+      else expect(registration).toBe('old registration');
+      expect(await fs.readdir(state)).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('unregisters before the managed Windows process exits but stops the tree on an external uninstall', async () => {
