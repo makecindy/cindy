@@ -20726,7 +20726,8 @@
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
         "teammates": "Aufgaben von Freunden",
-        "im": "IM-Aufgaben"
+        "im": "IM-Aufgaben",
+        "emptyProjects": "Leere Projekte"
       },
       "filterCreatorsNone": "Alle ausblenden",
       "filterSelectedCreators": "{{count}} ausgewählt",

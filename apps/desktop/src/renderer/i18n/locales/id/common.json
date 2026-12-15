@@ -20708,7 +20708,8 @@
         "automations": "Tugas otomasi",
         "taskCreated": "Tugas dari tugas lain",
         "teammates": "Tugas rekan",
-        "im": "Tugas IM"
+        "im": "Tugas IM",
+        "emptyProjects": "Proyek kosong"
       },
       "filterCreatorsNone": "Sembunyikan semua",
       "filterSelectedCreators": "{{count}} dipilih",

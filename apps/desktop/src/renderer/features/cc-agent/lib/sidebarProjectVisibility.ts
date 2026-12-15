@@ -72,6 +72,26 @@ export function findProjectRepresentativeKey(
   );
 }
 
+export function mergeSidebarFocusProjects<T extends Pick<ProjectNode, 'projectKey'>>(
+  projects: readonly T[],
+  pinnedProjects: readonly T[],
+  localPlatform: ProjectKeyComparisonScope,
+): T[] {
+  if (pinnedProjects.length === 0) return Array.from(projects);
+  const seenComparisonKeys = buildProjectKeyComparisonSet(
+    projects.map((project) => project.projectKey),
+    localPlatform,
+  );
+  const extraPinned: T[] = [];
+  for (const project of pinnedProjects) {
+    const comparisonKey = projectKeyComparisonKey(project.projectKey, localPlatform);
+    if (comparisonKey != null && seenComparisonKeys.has(comparisonKey)) continue;
+    if (comparisonKey != null) seenComparisonKeys.add(comparisonKey);
+    extraPinned.push(project);
+  }
+  return extraPinned.length === 0 ? Array.from(projects) : [...projects, ...extraPinned];
+}
+
 export function isSessionInProjectComparisonSet(
   session: SidebarProjectSession,
   projectComparisonKeys: ReadonlySet<string>,
