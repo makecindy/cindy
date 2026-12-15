@@ -9,6 +9,7 @@ interface Slot {
   fastByModel: Record<string, boolean | 'ultrafast'>;
 }
 
+const MAX_MIRRORED_SESSIONS = 128;
 const store = new Map<string, Map<string, Slot>>();
 
 const listeners = new Set<() => void>();
@@ -37,6 +38,14 @@ function getSlot(sessionId: string, agent: AgentKind, providerId: string, create
   if (!bySlot) {
     if (!create) return undefined;
     bySlot = new Map();
+    store.set(sessionId, bySlot);
+    while (store.size > MAX_MIRRORED_SESSIONS) {
+      const oldest = store.keys().next().value;
+      if (oldest === undefined) break;
+      store.delete(oldest);
+    }
+  } else if (create) {
+    store.delete(sessionId);
     store.set(sessionId, bySlot);
   }
   const k = slotKey(agent, providerId);

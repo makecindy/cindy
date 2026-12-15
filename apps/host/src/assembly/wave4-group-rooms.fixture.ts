@@ -98,6 +98,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   t.after(() => { clearCurrentDbClient(client); opened.db.close(); });
   const readOwner = getActiveDataOwnerPushStamp;
   const calls: string[] = [];
+  const warnings: string[] = [];
   const events = createEventHub();
   const self = randomUUID(), groupId = randomUUID(), rootId = randomUUID();
   const person = { id: self, externalId: 'fixture', kind: 'human', name: 'Human' };
@@ -116,7 +117,10 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     steps: bots.map(({ id }, position) => ({ position, botId: id, status: 'pending' })) };
   const writes: Array<Record<string, unknown>> = [];
   const changes: string[] = [];
-  const hooks: { retryAt?: number; before?(): void; after?(): void | Promise<void>; snapshot?(): void | Promise<void> } = {};
+  const hooks: {
+    retryAt?: number; before?(): void; after?(): void | Promise<void>; snapshot?(): void | Promise<void>;
+    preview?(allowedCodes: readonly string[]): unknown;
+  } = {};
   const dispatch = (route: string, body: Record<string, unknown>) => {
     calls.push(route);
     if (hooks.retryAt && route.startsWith(base + '/threads?'))
@@ -161,6 +165,12 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     assert.equal(typeof options.baseUrl, 'string');
     options.beforeHop?.(String(options.baseUrl));
     const route = url.slice(3);
+    if (hooks.preview && (route === '/invite-links/preview' || route === '/public-addresses/preview')) {
+      calls.push(route);
+      assert.equal(options.redactErrorDetails, true);
+      assert.equal(options.skipAutoRefresh, true);
+      return await hooks.preview(options.allowedRedactedErrorCodes ?? []) as T;
+    }
     const mutation = options.method !== 'GET' && route.startsWith('/conversations');
     if (mutation) hooks.before?.();
     options.beforeDispatch?.();
@@ -232,7 +242,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     profileDir: profile, runtime: { owner: ownerId }, account: { authenticated: true, realm: 'global' },
     currentSessionToken: token, accountUser: { id: ownerId }, admission: occupancy.admission,
     taskWriteAdmission: authority, assertHostIpcWritable: authority.assertWritable, eventHub: events,
-    captureWave4: owners.capture, serverApi, hostLog: { warn: (msg: string) => context.diagnostic(msg) },
+    captureWave4: owners.capture, serverApi, hostLog: { warn(msg: string) { warnings.push(msg); context.diagnostic(msg); } },
     inputQueue: { profileHoldGeneration: authority.profileHoldGeneration, isTurnRunning: deny, isTurnRecovering: deny },
     captureMaintenance: deny, hostWriteRefusal: () => state.held ? 'held' : null,
     generatedImages: {}, hostAutoTitle: {}, hostSessionStop: { ipc: {} }, hostAuxiliaryModels: {},
@@ -304,7 +314,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     };
   }
   calls.length = 0;
-  return { window, groupId, rootId, planId, plan, bots, members, hooks, writes, calls, profile, self, releaseLease: occupancy.release,
+  return { window, groupId, rootId, planId, plan, bots, members, hooks, writes, calls, warnings, profile, self, releaseLease: occupancy.release,
     stop: () => entry.stopExecution(),
     hold() { state.held = true; state.generation++; entry.stopExecution(); },
     revoke(demote = false) { ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '2',

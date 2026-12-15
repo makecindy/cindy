@@ -90,6 +90,7 @@ export function ErrorTailErrorBanner({
   silentEncryptedRetryEnabled,
   onForkStripEncrypted,
   forkStripEncryptedRunning,
+  onContinueInCopy,
   onDiagnose,
   errorReason,
   errorCreatedAt,
@@ -123,6 +124,7 @@ export function ErrorTailErrorBanner({
   silentEncryptedRetryEnabled?: boolean;
   onForkStripEncrypted?: () => void | Promise<void>;
   forkStripEncryptedRunning?: boolean;
+  onContinueInCopy?: () => Promise<void>;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   errorReason?: string | null;
   errorCreatedAt?: string | number | null;
@@ -182,6 +184,7 @@ export function ErrorTailErrorBanner({
       silentEncryptedRetryEnabled={silentEncryptedRetryEnabled}
       onForkStripEncrypted={onForkStripEncrypted}
       forkStripEncryptedRunning={forkStripEncryptedRunning}
+      onContinueInCopy={onContinueInCopy}
       onDiagnose={onDiagnose}
       sessionSource={sessionSource}
       className={className}

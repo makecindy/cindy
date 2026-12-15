@@ -1,6 +1,9 @@
 import path from 'node:path';
 import { buildRemoteDaemonPaths } from '../paths.js';
 
+export const WINDOWS_LAUNCHER = 'cindy-remote-launcher.exe';
+export const WINDOWS_TASK_RETRY_EXIT_CODE = 75;
+
 export interface PlatformServiceSpec {
   platform: NodeJS.Platform;
   serviceName: string;
@@ -139,8 +142,24 @@ WantedBy=default.target
   const serviceName = `${slug}-remote-daemon`;
   const unitPath = path.win32.join(paths.stateDir, `${serviceName}-register.ps1`);
   const taskArg = `${psDoubleQuoteArg(paths.supervisorFile, 'entry')} supervise --root ${psDoubleQuoteArg(paths.root, 'daemonRoot')}`;
-  const content = `$ErrorActionPreference = 'Stop'
-$action = New-ScheduledTaskAction -Execute ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -Argument ${psSingleQuote(taskArg, 'taskArg')}
+  const launcher = path.win32.join(paths.stateDir, WINDOWS_LAUNCHER);
+  const launcherArgs = `${psDoubleQuoteArg(nodeExecutable, 'nodeExecutable')} ${taskArg}`;
+  const content = `\uFEFFparam([switch]$MigrateOnly)
+$ErrorActionPreference = 'Stop'
+$action = New-ScheduledTaskAction -Execute ${psSingleQuote(launcher, 'launcher')} -Argument ${psSingleQuote(launcherArgs, 'launcherArgs')}
+if ($MigrateOnly) {
+  try {
+    $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${psSingleQuote(serviceName, 'serviceName')} -ErrorAction Stop
+    if ($task -and @($task.Actions).Count -eq 1 -and $task.Actions[0].Execute -eq ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -and $task.Actions[0].Arguments -eq ${psSingleQuote(taskArg, 'taskArg')}) {
+      Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Action $action | Out-Null
+    }
+  } catch {
+    if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*,Get-ScheduledTask') { return }
+    if ($_.CategoryInfo.Category -in 'PermissionDenied', 'SecurityError', 'ObjectNotFound') { throw }
+    exit ${WINDOWS_TASK_RETRY_EXIT_CODE}
+  }
+  return
+}
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
