@@ -176,7 +176,7 @@ describe('RolePillDropdown worker effort label', () => {
     { kind: 'custom route', model: 'gpt-6.2-sol', route: '专家', name: 'GPT-6.2 Sol' },
     { kind: 'direct model', model: 'gpt-6.2-sol', route: undefined, name: 'GPT-6.2 Sol' },
     { kind: 'uncatalogued model', model: 'custom-provider/review-v2', route: '专家', name: 'custom-provider/review-v2' },
-    { kind: 'unresolved route', model: '', route: '专家', name: '专家' },
+    { kind: 'unresolved route', model: undefined, route: '专家', name: '专家' },
   ])('shows the model and source in the dropdown and tooltip for a $kind', async ({ model, route, name }) => {
     const current = worker({ model, modelGroupRouteName: route, effort: 'high' });
     const menu = renderDropdown(current);
