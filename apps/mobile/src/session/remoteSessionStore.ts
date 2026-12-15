@@ -1266,9 +1266,14 @@ function scheduleErrorLiveActivityExpiryTimer(): void {
   }, delay);
 }
 
-function deleteSessionLiveActivity(sessionId: string): boolean {
+function deleteSessionLiveActivity(
+  sessionId: string,
+  options?: { preserveManualUnreadHold?: boolean },
+): boolean {
   if (errorLiveActivityExpiresAt.delete(sessionId)) scheduleErrorLiveActivityExpiryTimer();
-  reconcileManualUnreadHoldsForActivity(sessionId, undefined);
+  if (!options?.preserveManualUnreadHold) {
+    reconcileManualUnreadHoldsForActivity(sessionId, undefined);
+  }
   const changed = sessionLiveActivity.delete(sessionId);
   if (changed) bumpHomeStatusVersion();
   return changed;
@@ -3912,7 +3917,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
     changed = pendingInteractionsAuthoritative.delete(sessionId) || changed;
     changed = invalidateInputProjectionForOffline(sessionId) || changed;
     bumpInputProjectionAuthorityEpoch(sessionId);
-    changed = deleteSessionLiveActivity(sessionId) || changed;
+    changed = deleteSessionLiveActivity(sessionId, { preserveManualUnreadHold: true }) || changed;
     changed = sessionGoalStatus.delete(sessionId) || changed;
     changed = sessionTaskUpdates.delete(sessionId) || changed;
     changed = sessionParkedTaskUpdates.delete(sessionId) || changed;

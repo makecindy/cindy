@@ -2105,10 +2105,8 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
       () => new Promise<{ marked: boolean; completionToken?: string }>((resolve) => { resolveRpc = resolve; }),
     );
     const pendingMark = actions.markSessionUnread(viewedSession);
-    // Hold must be active immediately before the RPC settles so an early host push is not auto-acked.
     expect(remoteSessionStore.isManualUnreadHeld('unread-viewed', 'host')).toBe(true);
 
-    // Simulate host push beating the RPC reply (bumping incomingEpoch from 0 to 1).
     remoteSessionStore.applySessionActivity('host', {
       sessionId: 'unread-viewed',
       phase: 'completed',
@@ -2120,12 +2118,10 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(remoteSessionStore.isManualUnreadHeld('unread-viewed', 'host')).toBe(true);
     expect(remoteSessionStore.getSessionLiveActivity('unread-viewed', 'host')?.completionToken).toBe('viewed-tok-1');
 
-    // Leaving the viewed screen releases the hold while preserving the unread marker for the next visit.
     unregisterViewed();
     expect(remoteSessionStore.isManualUnreadHeld('unread-viewed', 'host')).toBe(false);
     expect(remoteSessionStore.getSessionLiveActivity('unread-viewed', 'host')?.attention).toBe(true);
 
-    // Re-viewing and failing a new mark-unread RPC must release its hold cleanly.
     const unregisterAgain = remoteSessionStore.registerViewedSession('unread-viewed', 'host');
     mocks.invoke.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] notification:mark-session-unread'));
     await expect(actions.markSessionUnread(viewedSession)).resolves.toBe(false);
@@ -2153,7 +2149,6 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     );
     const pendingMark = actions.markSessionUnread(oldCopy);
 
-    // While the RPC is in flight on an epoch-0 task, a newer copy on new-host takes ownership.
     const newCopy = {
       ...oldCopy,
       deviceLinkDeviceId: 'new-host',
@@ -2169,7 +2164,7 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(remoteSessionStore.getSessionLiveActivity('displaced-unread')).toBeNull();
   });
 
-  it('releases the bound manual-unread hold when reconnect snapshots replace the token without any running push', async () => {
+  it('preserves bound manual-unread hold across offline sweep and releases it when reconnect snapshots replace the token', async () => {
     mount('host');
     const reconnectedSession = {
       ...task,
@@ -2187,7 +2182,9 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     await expect(actions.markSessionUnread(reconnectedSession)).resolves.toBe(true);
     expect(remoteSessionStore.isManualUnreadHeld('unread-reconnect', 'host')).toBe(true);
 
-    // Reconnect snapshot reporting the same manual completion token preserves the hold.
+    remoteSessionStore.markDeviceOffline('host');
+    expect(remoteSessionStore.getSessionLiveActivity('unread-reconnect', 'host')).toBeNull();
+
     remoteSessionStore.setActiveSessionSnapshots('host', [{
       sessionId: 'unread-reconnect',
       isTurnRunning: false,
@@ -2197,7 +2194,6 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     }]);
     expect(remoteSessionStore.isManualUnreadHeld('unread-reconnect', 'host')).toBe(true);
 
-    // Reconnect snapshot directly replaces the manual marker with a new turn's completion token (no running push received).
     remoteSessionStore.setActiveSessionSnapshots('host', [{
       sessionId: 'unread-reconnect',
       isTurnRunning: false,
@@ -2208,7 +2204,6 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(remoteSessionStore.getSessionLiveActivity('unread-reconnect', 'host')?.completionToken).toBe('new-turn-tok-2');
     expect(remoteSessionStore.isManualUnreadHeld('unread-reconnect', 'host')).toBe(false);
 
-    // Also verify running snapshot followed by a new completion snapshot releases the hold immediately on running.
     remoteSessionStore.setActiveSessionSnapshots('host', [{
       sessionId: 'unread-reconnect',
       isTurnRunning: false,
