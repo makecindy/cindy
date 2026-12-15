@@ -9,7 +9,7 @@ import { createPluginFileAccess } from './pluginFileAccess.js';
 import { configurePluginAppearanceFiles } from './appearance.js';
 import { mediaTypeForLibraryPath } from '../cindy-brain/runtime/ghostFiles.js';
 import { ipcMain, shell, BrowserWindow, dialog, webContents } from 'electron';
-import { bindPluginUiResource, finishPluginUiAction, hasComposerAttachmentInWindow } from './hostUi.js';
+import { bindPluginUiResource, bindRemotePluginTaskResource, finishPluginUiAction, hasComposerAttachmentInWindow } from './hostUi.js';
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { nativePluginUi, parsePluginUiInterests } from './nativeRuntime.js';
 import { manageAppSettings } from '../app-settings/sections.js';
@@ -443,6 +443,25 @@ export function registerMcpAppsIpc(
           },
           shared ? undefined : parseMcpAppCindyLink,
           readDeviceLinkModelSelectionOrigin() === 'owner',
+          remote && !shared && readDeviceLinkModelSelectionOrigin() === 'owner'
+            ? async (targetSessionId, source) => {
+                const scope = await assertSession(targetSessionId);
+                if (scope.session.remoteHostId) throw new Error('MCP_APP_OWNER_ONLY');
+                return bindRemotePluginTaskResource(
+                  targetSessionId,
+                  source.instanceId,
+                  source.viewId,
+                  config => host.serverRevision(config),
+                  async () => {
+                    const latest = await assertSession(targetSessionId);
+                    if (latest.owner !== scope.owner || latest.session.clearedAt !== scope.session.clearedAt ||
+                        latest.session.remoteHostId)
+                      throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+                  },
+                  { title: scope.session.title, workingDir: scope.session.workingDir, model: scope.session.model },
+                );
+              }
+            : undefined,
         );
       };
       if (remote || !raw || typeof raw !== 'object') return await dispatch();

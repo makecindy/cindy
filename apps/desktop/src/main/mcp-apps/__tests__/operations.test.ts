@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { handleMcpAppOperation, handleMcpAppFrameOperation } from '../operations.js';
 import type { McpAppsHost } from '../host.js';
 import { MCP_APPS_MAX_BYTES } from '../protocol.js';
+import { MCP_APP_CINDY_LINKS, mcpAppSdkCacheText } from '../../../shared/mcpApps.js';
 function fixture() {
   const document = { viewId: 'view', html: '<!doctype html><p>Private App content</p>',
     csp: "default-src 'none'; connect-src https://private-app.example.invalid", prefersBorder: true,
@@ -191,4 +192,102 @@ it('only lets the local presenter subscribe to an offscreen eviction', async () 
   await expect(handleMcpAppOperation(f.host, 'device:phone', 'task', input)).rejects.toThrow('MCP_APP_OWNER_ONLY');
   await expect(handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', 'view', input, f.local.openLink)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
   expect(f.api.waitForRetentionRelease).toHaveBeenCalledExactlyOnceWith('renderer:1', 'task', 'view', 1234, undefined, 1200);
+});
+
+it('opens task resource views for same-account remote callers with SDK cache and viewPackage while blocking guests and composer actions', async () => {
+  const f = fixture();
+  const binding = {
+    id: 'quote-share:reader',
+    title: 'Reader',
+    serverId: 'quote-share',
+    serverRevision: 'rev',
+    resourceUri: 'ui://quote-share/reader',
+    assertCurrent() {},
+  };
+  const remoteResource = vi.fn(async () => binding);
+  const allowCindyLinks = vi.fn();
+  const hostWithLinks = { ...f.api, allowCindyLinks } as unknown as McpAppsHost;
+  const parseCindyLink = vi.fn((url: string) => ({ url, kind: 'session' as const, sessionId: 'task' }));
+  const sdk = { source: 'export const App = 1;' };
+  const hash = createHash('sha256').update(mcpAppSdkCacheText(sdk)).digest('hex');
+  f.api.openResource.mockImplementation(async (_caller, _session, _binding, _context, _openId, resolveSdkRef, acceptsViewPackage) => ({
+    ...f.document,
+    sdkRef: resolveSdkRef?.(sdk),
+    acceptsViewPackage,
+  } as unknown as typeof f.document));
+
+  const opened = await handleMcpAppOperation(
+    hostWithLinks,
+    'device:phone',
+    'task',
+    {
+      op: 'open-resource',
+      openId: 'open-1',
+      source: { instanceId: 'quote-share', viewId: 'reader' },
+      sdkCacheHashes: [hash],
+      viewPackage: 1,
+      context: { theme: 'dark', [MCP_APP_CINDY_LINKS]: true },
+    },
+    undefined,
+    undefined,
+    parseCindyLink as never,
+    true,
+    remoteResource,
+  );
+  expect(remoteResource).toHaveBeenCalledExactlyOnceWith('task', { instanceId: 'quote-share', viewId: 'reader' });
+  expect(opened).toEqual({ ...f.document, sdkRef: hash, acceptsViewPackage: true });
+  expect(f.api.openResource).toHaveBeenCalledWith(
+    'device:phone',
+    'task',
+    binding,
+    { theme: 'dark' },
+    'open-1',
+    expect.any(Function),
+    true,
+  );
+  expect(allowCindyLinks).toHaveBeenCalledWith('device:phone', 'task', f.document.viewId, expect.any(Function));
+
+  await expect(handleMcpAppOperation(
+    hostWithLinks,
+    'device:guest',
+    'task',
+    { op: 'open-resource', source: { instanceId: 'quote-share', viewId: 'reader' } },
+    undefined,
+    undefined,
+    undefined,
+    false,
+    remoteResource,
+  )).rejects.toThrow('MCP_APP_OWNER_ONLY');
+
+  await expect(handleMcpAppOperation(
+    hostWithLinks,
+    'device:phone',
+    null,
+    { op: 'open-resource', source: { instanceId: 'quote-share', viewId: 'reader' } },
+    undefined,
+    undefined,
+    undefined,
+    true,
+    remoteResource,
+  )).rejects.toThrow('MCP_APP_OWNER_ONLY');
+
+  await expect(handleMcpAppOperation(
+    hostWithLinks,
+    'device:phone',
+    'task',
+    {
+      op: 'open-resource',
+      openId: 'open-2',
+      source: {
+        instanceId: 'quote-share',
+        viewId: 'reader',
+        composerAction: { id: '00000000-0000-4000-8000-000000000001', contributionId: 'inline' },
+      },
+    },
+    undefined,
+    undefined,
+    undefined,
+    true,
+    remoteResource,
+  )).rejects.toThrow('MCP_APP_OWNER_ONLY');
 });

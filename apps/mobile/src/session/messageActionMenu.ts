@@ -1,6 +1,13 @@
 import { i18n } from '@/i18n';
+import type { PluginMessageMenuActionId } from './pluginTaskEntries';
 
-export type MobileMessageMenuActionId = 'read-aloud' | 'stop-read-aloud' | 'side-chat' | 'add-to-chat' | 'copy-link' | 'edit' | 'rewind' | 'delete';
+export type BuiltinMobileMessageMenuActionId = 'read-aloud' | 'stop-read-aloud' | 'side-chat' | 'add-to-chat' | 'copy-link' | 'edit' | 'rewind' | 'delete';
+export type MobileMessageMenuActionId = BuiltinMobileMessageMenuActionId | PluginMessageMenuActionId;
+
+export interface MobileMessageMenuPluginAction {
+  id: PluginMessageMenuActionId;
+  label: string;
+}
 
 export interface MobileMessageMenuItem {
   id: MobileMessageMenuActionId;
@@ -18,6 +25,7 @@ export function buildMobileMessageMenu(input: {
   canDelete: boolean;
   canEditInMenu?: boolean;
   canRewind: boolean;
+  pluginActions?: readonly MobileMessageMenuPluginAction[];
 }): MobileMessageMenuItem[] {
   const items: MobileMessageMenuItem[] = [];
   if (input.readAction) {
@@ -37,6 +45,16 @@ export function buildMobileMessageMenu(input: {
     items.push({ id: 'edit', label: i18n.t('message.renderer.controlEdit'), image: 'cindy-pencil' });
   }
   if (input.canRewind) items.push({ id: 'rewind', label: i18n.t('session.messageMenu.rewind'), image: 'cindy-undo-2' });
+  if (input.pluginActions?.length) {
+    input.pluginActions.forEach((pluginAction, index) => {
+      items.push({
+        id: pluginAction.id,
+        label: pluginAction.label,
+        image: 'puzzlepiece.extension',
+        ...(index === 0 && items.length > 0 ? { separatorBefore: true } : {}),
+      });
+    });
+  }
   if (input.canDelete) {
     items.push({
       id: 'delete',

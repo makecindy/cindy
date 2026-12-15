@@ -64,6 +64,21 @@ it('withdraws package negotiation on session links and never reads Device Link s
     links.onFrame.mock.calls[0]![0](frame);
     expect(callback).toHaveBeenCalledWith({ ...frame, payload: ordinaryOpen });
     expect(open.args[1]).toHaveProperty('viewPackage', 1);
+
+    const openResource = {
+      channel,
+      args: ['task', { op: 'open-resource', source: { instanceId: 'demo', viewId: 'reader' }, viewPackage: 1, context: {} }],
+    };
+    const ordinaryResource = {
+      channel,
+      args: ['task', { op: 'open-resource', source: { instanceId: 'demo', viewId: 'reader' }, context: {} }],
+    };
+    await expect(router.invoke(peer, openResource)).resolves.toEqual({ ok: true, result: 'session' });
+    expect(links.invoke).toHaveBeenLastCalledWith(peer, ordinaryResource, undefined, undefined);
+    const resourceFrame: Envelope = { v: PROTOCOL_VERSION, kind: 'invoke', src: peer, id: 'view-res', payload: openResource };
+    links.onFrame.mock.calls[0]![0](resourceFrame);
+    expect(callback).toHaveBeenLastCalledWith({ ...resourceFrame, payload: ordinaryResource });
+    expect(openResource.args[1]).toHaveProperty('viewPackage', 1);
   } finally {
     off();
   }

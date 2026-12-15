@@ -21,7 +21,9 @@ export const mcpAppOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('package-ready'), viewId: id, ticket: z.string().uuid() }).strict(),
   z.object({ op: z.literal('open-resource'), source: z.object({ instanceId: id, viewId: id,
     composerAction: z.object({ id: z.string().uuid(), contributionId: id }).strict().optional(),
-  }), openId: id.optional(), context: McpUiHostContextSchema.default({}) }),
+  }), openId: id.optional(),
+    sdkCacheHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(8).optional(),
+    context: McpUiHostContextSchema.default({}), viewPackage: z.literal(1).optional() }),
   z.object({ op: z.literal('cancel-open'), openId: id }),
   z.object({ op: z.literal('message'), viewId: id, message: z.unknown() }),
   z.object({ op: z.literal('poll'), viewId: id, after: z.number().int().nonnegative().default(0) }),
@@ -78,6 +80,10 @@ export async function handleMcpAppOperation(
   sessionPage?: (sessionId: string) => Promise<McpAppResourceBinding>,
   parseCindyLink?: ParseCindyLink,
   sameAccountRemote = false,
+  remoteResource?: (
+    sessionId: string,
+    source: { instanceId: string; viewId: string },
+  ) => Promise<McpAppResourceBinding>,
 ): Promise<unknown> {
   if (
     (sessionId !== null && !id.safeParse(sessionId).success) ||
@@ -118,15 +124,30 @@ export async function handleMcpAppOperation(
       return host.viewPackageOperation(caller, sessionId, input.viewId, input.ticket,
         input.op === 'package-read' ? input.offset : undefined);
     case 'open-resource': {
-      if (!local?.resource) throw new Error('MCP_APP_OWNER_ONLY');
-      if (input.source.composerAction && !input.openId) throw new Error('MCP_APP_INVALID_REQUEST');
-      const binding = input.source.composerAction
-        ? await local.resource(input.source, input.openId)
-        : await local.resource(input.source);
-      const document = await host.openResource(caller, sessionId, binding, input.context, input.openId);
-      if (parseCindyLink) host.allowCindyLinks(caller, sessionId, document.viewId, url => parseCindyLink(url)?.url);
-      local.supply(document, caller, input.context as Record<string, unknown>);
-      return { viewId: document.viewId, transport: 'sandbox', prefersBorder: document.prefersBorder } satisfies McpAppSandboxView;
+      if (local?.resource) {
+        if (input.source.composerAction && !input.openId) throw new Error('MCP_APP_INVALID_REQUEST');
+        const binding = input.source.composerAction
+          ? await local.resource(input.source, input.openId)
+          : await local.resource(input.source);
+        const document = await host.openResource(caller, sessionId, binding, input.context, input.openId);
+        if (parseCindyLink) host.allowCindyLinks(caller, sessionId, document.viewId, url => parseCindyLink(url)?.url);
+        local.supply(document, caller, input.context as Record<string, unknown>);
+        return { viewId: document.viewId, transport: 'sandbox', prefersBorder: document.prefersBorder } satisfies McpAppSandboxView;
+      }
+      if (local || !sameAccountRemote || !remoteResource || sessionId === null || input.source.composerAction)
+        throw new Error('MCP_APP_OWNER_ONLY');
+      const { [MCP_APP_CINDY_LINKS]: cindyLinks, ...context } = input.context;
+      const resolveSdkRef = input.sdkCacheHashes?.length
+        ? (sdk: NonNullable<McpAppDocument['sdk']>) => {
+          const hash = createHash('sha256').update(mcpAppSdkCacheText(sdk)).digest('hex');
+          return input.sdkCacheHashes!.includes(hash) ? hash : undefined;
+        } : undefined;
+      const acceptsViewPackage = sameAccountRemote && input.viewPackage === 1;
+      const binding = await remoteResource(sessionId, { instanceId: input.source.instanceId, viewId: input.source.viewId });
+      const document = await host.openResource(caller, sessionId, binding, context, input.openId, resolveSdkRef, acceptsViewPackage);
+      if (parseCindyLink && cindyLinks === true)
+        host.allowCindyLinks(caller, sessionId, document.viewId, url => parseCindyLink(url)?.url);
+      return document;
     }
     case 'cancel-open':
       await host.cancelOpen(caller, sessionId, input.openId);

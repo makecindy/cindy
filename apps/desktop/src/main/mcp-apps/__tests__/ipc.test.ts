@@ -1003,3 +1003,67 @@ describe('plugin page ghost_call approval policy', () => {
     expect(request).not.toHaveBeenCalled();
   });
 });
+
+it('serves remote task open-resource for same-account owners while blocking SSH sessions, guests, and global views', async () => {
+  state.plugin = {
+    host: {
+      views: [
+        { id: 'reader', title: 'Reader', resourceUri: 'ui://reader', scope: 'task' },
+        { id: 'global', title: 'Global', resourceUri: 'ui://global', scope: 'global' },
+      ],
+      capabilities: ['context', 'draft'],
+    },
+    config: { id: 'plugin', url: 'in-process://plugin', transport: 'in-process', plugin: { assertCurrent() {} } as AppServerConfig['plugin'] },
+  };
+  const remoteDoc = { viewId: 'v-remote', html: '<p>ok</p>', csp: "default-src 'none'", prefersBorder: false };
+  state.openResource.mockResolvedValue(remoteDoc);
+  state.remote = { controllerDeviceId: 'phone-1' };
+
+  const opened = await state.handle!(
+    { sender: { id: 0, isDestroyed: () => true } },
+    'task',
+    {
+      op: 'open-resource',
+      openId: 'open-remote-1',
+      source: { instanceId: 'local__reader', viewId: 'reader' },
+      context: { theme: 'dark', cindy: { input: { mode: 'msg' }, context: { messageId: 'm-1' }, selection: 'hello' } },
+    },
+  );
+  expect(opened).toEqual(remoteDoc);
+  expect(state.openResource).toHaveBeenCalledTimes(1);
+  const binding = state.openResource.mock.calls[0][2] as {
+    projectContext: (ctx: Record<string, unknown>) => Record<string, unknown>;
+    assertOperation: () => Promise<void>;
+  };
+  expect(binding.projectContext({
+    cindy: { input: { mode: 'msg' }, context: { messageId: 'm-1' }, selection: 'hello' },
+  })).toMatchObject({
+    source: { instanceId: 'local__reader', viewId: 'reader', sessionId: 'task' },
+    capabilities: ['context'],
+    input: { mode: 'msg' },
+    context: { messageId: 'm-1', sessionId: 'task' },
+    selection: 'hello',
+  });
+
+  await expect(state.handle!(
+    { sender: { id: 0, isDestroyed: () => true } },
+    'task',
+    { op: 'open-resource', source: { instanceId: 'local__reader', viewId: 'global' } },
+  )).rejects.toThrow('MCP_APP_INVALID_SCOPE');
+
+  state.session.remoteHostId = 'ssh-host';
+  await expect(state.handle!(
+    { sender: { id: 0, isDestroyed: () => true } },
+    'task',
+    { op: 'open-resource', source: { instanceId: 'local__reader', viewId: 'reader' } },
+  )).rejects.toThrow('MCP_APP_OWNER_ONLY');
+  await expect(binding.assertOperation()).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+
+  state.session.remoteHostId = null;
+  state.remote = { controllerDeviceId: 'guest-1', sharedTask: { sessionId: 'task', author: { sessionId: 'task' }, isCurrent: () => true, authorize: () => true } };
+  await expect(state.handle!(
+    { sender: { id: 0, isDestroyed: () => true } },
+    'task',
+    { op: 'open-resource', source: { instanceId: 'local__reader', viewId: 'reader' } },
+  )).rejects.toThrow();
+});

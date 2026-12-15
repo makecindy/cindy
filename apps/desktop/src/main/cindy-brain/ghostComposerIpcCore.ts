@@ -50,7 +50,7 @@ function boundRemoteCatalog(
     ? entries.map((entry) => (entry.iconDataUrl ? composerIconRef(entry.iconDataUrl) : undefined))
     : [];
   const result = entries.map<GhostComposerEntry>(
-    ({ manifest: { tools: _tools, ...manifest }, iconDataUrl: _icon, ...entry }, index) => ({
+    ({ manifest: { tools: _tools, ...manifest }, iconDataUrl: _icon, taskUi: _taskUi, ...entry }, index) => ({
       ...entry,
       manifest,
       ...(iconRefs[index] ? { iconRef: iconRefs[index] } : {}),
@@ -61,14 +61,19 @@ function boundRemoteCatalog(
     throwIpcError('PRECONDITION_FAILED', 'Plugin catalog metadata exceeds the response size limit');
   }
 
-  for (const field of ['tools', 'iconDataUrl'] as const) {
+  for (const field of ['taskUi', 'tools', 'iconDataUrl'] as const) {
     entries.forEach((entry, index) => {
-      const value = field === 'tools' ? entry.manifest.tools : entry.iconDataUrl;
+      const value = field === 'tools'
+        ? entry.manifest.tools
+        : field === 'taskUi'
+          ? entry.taskUi
+          : entry.iconDataUrl;
       if (value === undefined) return;
       if (field === 'iconDataUrl' && (iconOptions?.omitIcons || iconOptions?.known.has(iconRefs[index]!))) return;
       const addedBytes = Buffer.byteLength(JSON.stringify({ [field]: value }), 'utf8') - 1;
       if (bytes + addedBytes > MAX_REMOTE_COMPOSER_CATALOG_BYTES) return;
       if (field === 'tools') result[index].manifest.tools = entry.manifest.tools;
+      else if (field === 'taskUi') result[index].taskUi = entry.taskUi;
       else result[index].iconDataUrl = entry.iconDataUrl;
       bytes += addedBytes;
     });

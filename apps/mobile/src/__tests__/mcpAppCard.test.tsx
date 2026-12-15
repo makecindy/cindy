@@ -1336,3 +1336,45 @@ it.each([[false, false], [false, true], [true, false]])(
     await view.close();
   },
 );
+
+it('opens a task plugin resource view with cindy context, viewport scrolling, and clean teardown', async () => {
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) =>
+    input.op === 'open-resource'
+      ? { ...doc, readyWhen: 'document-load' }
+      : input.op === 'poll'
+        ? new Promise(() => {})
+        : {});
+  await act(async () => render(
+    <McpAppCard
+      deviceId="provider"
+      sessionId="task-42"
+      clientId="_ns__local__quote-share:reader"
+      title="Reader"
+      plugin={{ name: '划词助手' }}
+      resourceSource={{ instanceId: '_ns__local__quote-share', viewId: 'reader' }}
+      cindyContext={{ input: { mode: 'sheet' }, context: { sessionId: 'task-42', messageId: 'm1' }, selection: 'hello' }}
+    />,
+  ));
+  expect(state.invoke.mock.calls[0].slice(0, 2)).toEqual(['provider', 'maker:mcp-apps:v1']);
+  expect(state.invoke.mock.calls[0][2]).toEqual([
+    'task-42',
+    expect.objectContaining({
+      op: 'open-resource',
+      source: { instanceId: '_ns__local__quote-share', viewId: 'reader' },
+      context: expect.objectContaining({
+        [MCP_APP_CINDY_LINKS]: true,
+        cindy: { input: { mode: 'sheet' }, context: { sessionId: 'task-42', messageId: 'm1' }, selection: 'hello' },
+      }),
+    }),
+  ]);
+  expect(state.props.scrollEnabled).toBe(true);
+  await act(async () => {
+    pageMessage('ui/notifications/sandbox-proxy-ready');
+    pageMessage('ui/notifications/sandbox-resource-loaded');
+  });
+  await act(() => vi.advanceTimersByTimeAsync(45_000));
+  expect(container.textContent).not.toContain('mcpApps.loadFailed');
+  await act(async () => render(null));
+  await act(() => vi.advanceTimersByTimeAsync(1_000));
+  expect(state.invoke.mock.calls.some(([, , [, input]]) => input.op === 'teardown')).toBe(true);
+});

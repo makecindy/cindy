@@ -218,7 +218,7 @@ export function resolveRemoteInvokeTimeoutMs(
   const projectRequest = args?.[0] as { create?: unknown; repositoryUrl?: unknown } | undefined;
   if (channel === 'sidebar-settings:set-project-info' && projectRequest?.create === true && projectRequest.repositoryUrl) return PROJECT_CLONE_INVOKE_TIMEOUT_MS;
   const appRequest = args?.[1] as { op?: unknown } | undefined;
-  if (channel === 'maker:mcp-apps:v1' && (appRequest?.op === 'open' || appRequest?.op === 'open-session')) return MCP_APP_OPEN_TIMEOUT_MS;
+  if (channel === 'maker:mcp-apps:v1' && (appRequest?.op === 'open' || appRequest?.op === 'open-session' || appRequest?.op === 'open-resource')) return MCP_APP_OPEN_TIMEOUT_MS;
   const fileRequest = args?.[0] as { action?: unknown; timeoutMs?: unknown; videoCompat?: unknown } | undefined;
   if (channel === FILE_PEER_CHANNEL && fileRequest?.action === 'stream-rpc' && Number.isSafeInteger(fileRequest.timeoutMs)
     && (fileRequest.timeoutMs as number) > 15_000) return Math.min(fileRequest.timeoutMs as number, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS);

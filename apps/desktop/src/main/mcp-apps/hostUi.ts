@@ -270,3 +270,77 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
     },
   };
 }
+
+export function bindRemotePluginTaskResource(
+  sessionId: string,
+  instance: string,
+  viewId: string,
+  revision: (config: NonNullable<ReturnType<typeof readPluginHostUi>>['config']) => string,
+  assertScope?: () => Promise<void>,
+  task?: Record<string, unknown>,
+): McpAppResourceBinding {
+  const entry = readPluginHostUi(instance);
+  const view = entry?.host.views?.find(item => item.id === viewId);
+  if (!entry || !view || view.id === entry.host.composerPet?.view) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+  if (view.scope !== 'task') throw new Error('MCP_APP_INVALID_SCOPE');
+  const owner = activeOwnerScopeKey();
+  const capabilities = (entry.host.capabilities ?? []).filter(capability => capability === 'context');
+  const watching = new AbortController();
+  const assertBindingCurrent = () => {
+    if (watching.signal.aborted) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+    if (owner !== activeOwnerScopeKey() || readPluginHostUi(instance) !== entry) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+  };
+  const assertCurrent = () => {
+    assertBindingCurrent();
+    entry.config.plugin!.assertCurrent(sessionId);
+  };
+  assertCurrent();
+  const assertOperation = async () => { assertCurrent(); await assertScope?.(); assertCurrent(); };
+  const tools: Tool[] = [];
+  if (entry.host.settings?.length) tools.push(tool('settings', 'Read, update or reset this plugin’s registered settings.', {
+    operation: { enum: ['get', 'update', 'reset'] }, patch: { type: 'object' },
+  }, ['operation']));
+  return {
+    config: entry.config, id: `${instance}:${viewId}`, title: view.title, serverId: entry.config.id,
+    serverRevision: revision(entry.config), resourceUri: view.resourceUri,
+    ...(view.readyWhen === 'document-load' ? { readyWhen: 'document-load' as const } : {}),
+    assertCurrent, assertBindingCurrent, assertOperation, hostTools: tools,
+    async observeContext(_changed: () => void, signal: AbortSignal) {
+      const stop = () => { signal.removeEventListener('abort', stop); unlistenSession(); watching.abort(); };
+      const unlistenSession = onPagePermissionSessionChanged((id, patch) => {
+        if (id !== sessionId || !('clearedAt' in patch || 'status' in patch && patch.status !== 'active')) return;
+        stop();
+      });
+      signal.addEventListener('abort', stop, { once: true });
+      if (signal.aborted) stop();
+      return stop;
+    },
+    projectContext(context: McpUiHostContext) {
+      assertCurrent();
+      const supplied = context.cindy && typeof context.cindy === 'object' && !Array.isArray(context.cindy)
+        ? context.cindy as Record<string, unknown> : {};
+      const suppliedContext = supplied.context && typeof supplied.context === 'object' && !Array.isArray(supplied.context)
+        ? supplied.context as Record<string, unknown> : {};
+      const selection = typeof supplied.selection === 'string' ? supplied.selection.slice(0, 16_000) : '';
+      return {
+        source: { instanceId: instance, viewId, sessionId },
+        capabilities,
+        input: supplied.input && typeof supplied.input === 'object' && !Array.isArray(supplied.input) ? supplied.input : {},
+        ...(capabilities.includes('context') ? {
+          context: { ...suppliedContext, ...(task ? { task } : {}), sessionId },
+          selection,
+        } : {}),
+      };
+    },
+    async callHostTool(name, args, signal) {
+      await assertOperation(); signal.throwIfAborted();
+      if (!tools.some(item => item.name === name)) throw new Error('MCP_APP_TOOL_NOT_VISIBLE');
+      if (name === 'cindy.ui.settings') {
+        if (!['get', 'update', 'reset'].includes(String(args.operation))) throw new Error('MCP_APP_INVALID_REQUEST');
+        return result(await manageAppSettings({ operation: args.operation as 'get' | 'update' | 'reset',
+          section: `plugins.${instance}`, patch: args.patch as Record<string, unknown> | undefined }, assertOperation));
+      }
+      throw new Error('MCP_APP_TOOL_NOT_VISIBLE');
+    },
+  };
+}

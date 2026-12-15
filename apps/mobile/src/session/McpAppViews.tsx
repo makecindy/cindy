@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AppState, Linking, Platform, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { mcpAppFrameUrlAllowed } from '@cindy/maker-shared/mcp-apps';
+import type { McpAppResourceSource } from '@cindy/maker-shared/mcp-app-controller';
 import { navigateRemoteSettings, parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { router } from 'expo-router';
@@ -17,7 +18,7 @@ import { remoteSessionStore } from './remoteSessionStore';
 
 const Context = createContext<{
   foreground: boolean;
-  open(deviceId: string, sessionId: string, clientId: string, context: Record<string, unknown>, isPlugin: boolean, quotaVisible: () => boolean, placeholder: number, isPageSession?: boolean): McpAppView;
+  open(deviceId: string, sessionId: string, clientId: string, context: Record<string, unknown>, isPlugin: boolean, quotaVisible: () => boolean, placeholder: number, isPageSession?: boolean, resourceSource?: McpAppResourceSource): McpAppView;
 } | null>(null);
 export const useMcpAppViews = () => useContext(Context);
 export { NativeMcpAppSlot, mcpAppSurfaceAvailable };
@@ -29,7 +30,7 @@ export function McpAppViewsProvider({ children }: { children: ReactNode }) {
   const [, refresh] = useState(0);
   const [foreground, setForeground] = useState(AppState.currentState !== 'background');
   const changed = useCallback(() => { if (mounted.current) refresh((n) => n + 1); }, []);
-  const open = useCallback((deviceId: string, sessionId: string, clientId: string, context: Record<string, unknown>, isPlugin: boolean, quotaVisible: () => boolean, placeholder: number, isPageSession = false) => {
+  const open = useCallback((deviceId: string, sessionId: string, clientId: string, context: Record<string, unknown>, isPlugin: boolean, quotaVisible: () => boolean, placeholder: number, isPageSession = false, resourceSource?: McpAppResourceSource) => {
     const view = new McpAppView(invoke, deviceId, sessionId, clientId, changed,
       () => { views.current.delete(view); changed(); }, async (url, isCurrent) => {
         if (url.startsWith('cindy://')) {
@@ -75,7 +76,7 @@ export function McpAppViewsProvider({ children }: { children: ReactNode }) {
         if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password)
           throw new Error('MCP_APP_INVALID_LINK');
         await Linking.openURL(parsed.href);
-      }, getMobileAuthOwner().generation, placeholder, isPlugin, getUserCloseEpoch, onUserClose, isPageSession, prepareViewPackageLink);
+      }, getMobileAuthOwner().generation, placeholder, isPlugin, getUserCloseEpoch, onUserClose, isPageSession, prepareViewPackageLink, resourceSource);
     views.current.add(view);
     changed();
     void view.open(context, () => mounted.current && AppState.currentState !== 'background' && quotaVisible());
@@ -120,7 +121,7 @@ function McpAppWebView({ view }: { view: McpAppView }) {
   if (!document || !nativeDocument) return null;
   return <WebView ref={bind} source={nativeDocument.source}
     style={{ height: view.state.height, backgroundColor: colors.surface }}
-    scrollEnabled={view.isPageSession} bounces={false}
+    scrollEnabled={view.fillViewport} bounces={false}
     automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
     showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}
     originWhitelist={['*']} allowFileAccess={false} allowUniversalAccessFromFileURLs={false}

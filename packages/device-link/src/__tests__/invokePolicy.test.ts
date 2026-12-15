@@ -424,7 +424,7 @@ describe('properties from fix history', () => {
       {
         op: fc.oneof(
           fc.constantFrom('poll', 'call', 'reply', 'close', 'open', 'push', 'upload', 'start', 'audio', 'ping',
-            'end', 'interrupt', 'heartbeat', 'ice', 'open-session', 'set-muted', 'screens', 'capabilities'),
+            'end', 'interrupt', 'heartbeat', 'ice', 'open-session', 'open-resource', 'set-muted', 'screens', 'capabilities'),
           weird,
         ),
         action: fc.oneof(
@@ -451,6 +451,18 @@ describe('properties from fix history', () => {
     ),
   );
   const argsArb = fc.oneof(fc.constant(undefined), { arbitrary: fc.array(requestArb, { minLength: 1, maxLength: 3 }), weight: 6 });
+
+  it('grants open-resource the same MCP App open timeout budget as open and open-session', () => {
+    const openTimeout = resolveRemoteInvokeTimeoutMs('maker:mcp-apps:v1', ['task', { op: 'open', clientId: 'c1' }], 'mobile');
+    const sessionTimeout = resolveRemoteInvokeTimeoutMs('maker:mcp-apps:v1', ['task', { op: 'open-session' }], 'mobile');
+    const resourceTimeout = resolveRemoteInvokeTimeoutMs(
+      'maker:mcp-apps:v1',
+      ['task', { op: 'open-resource', source: { instanceId: 'quote-share', viewId: 'reader' } }],
+      'mobile',
+    );
+    expect(resourceTimeout).toBe(openTimeout);
+    expect(resourceTimeout).toBe(sessionTimeout);
+  });
 
   it('property: every controller wait fits inside the host orphan/outbox ceiling, on both controllers', () => {
     const hostCeilingMs = Math.max(30_000, ...Object.values(INVOKE_TIMEOUT_OVERRIDES_MS), ...ACTION_INVOKE_TIMEOUTS_MS);

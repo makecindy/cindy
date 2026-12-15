@@ -220,4 +220,61 @@ describe('remote composer catalog boundary', () => {
       expect(list).not.toHaveBeenCalled();
     },
   );
+
+  it('projects approved task-scoped host views and session/message contributions only for active plugins', () => {
+    const withTaskUi = (id: string, overrides: Partial<InstalledGhost> = {}): InstalledGhost => ({
+      ...ghost(id),
+      manifest: {
+        ...ghost(id).manifest,
+        schemaVersion: 3,
+        mcpApps: {
+          ui: {
+            resources: [
+              { uri: 'ui://demo/reader', file: 'ui/reader.html' },
+              { uri: 'ui://demo/global', file: 'ui/global.html' },
+            ],
+            tools: {},
+          },
+          host: {
+            views: [
+              { id: 'reader', title: 'Reader', resourceUri: 'ui://demo/reader', scope: 'task', readyWhen: 'document-load' },
+              { id: 'global', title: 'Global', resourceUri: 'ui://demo/global', scope: 'global' },
+            ],
+            contributions: [
+              { id: 'header-open', title: 'Open Reader', position: 'session.header', view: 'reader', arguments: { mode: 'compact' } },
+              { id: 'msg-quote', title: 'Quote Selection', position: 'message.menu', view: 'reader', match: { roles: ['assistant'] } },
+              { id: 'msg-tool-match', title: 'Tool Only', position: 'message.menu', view: 'reader', match: { tools: ['read'] } },
+              { id: 'msg-global', title: 'Global Entry', position: 'message.menu', view: 'global' },
+              { id: 'hidden-item', title: 'Hidden', position: 'session.header', view: 'reader', visible: false },
+              { id: 'tool-only', title: 'Run Tool', position: 'session.header', tool: 'draw' },
+              { id: 'inline-item', title: 'Inline', position: 'composer.toolbar', view: 'reader', composerAction: 'inline' },
+            ],
+          },
+        },
+      },
+      ...overrides,
+    });
+    const active = withTaskUi('reader-active');
+    const unapproved = withTaskUi('reader-pending', { approval: { state: 'invalid' } });
+    const dirDisabled = withTaskUi('reader-dir-off');
+    const plain = ghost('plain');
+
+    mocks.context.mockReturnValue({ channel: 'ghosts:composer-list' });
+    const result = createGhostComposerListHandler({
+      list: () => [active, unapproved, dirDisabled, plain],
+      disabledIds: () => ['reader-dir-off'],
+    })(event, '/repo');
+
+    expect(ghostComposerListSchema.safeParse(result).success).toBe(true);
+    expect(result[0].taskUi).toEqual({
+      views: [{ id: 'reader', title: 'Reader', readyWhen: 'document-load' }],
+      contributions: [
+        { id: 'header-open', title: 'Open Reader', position: 'session.header', view: 'reader', arguments: { mode: 'compact' } },
+        { id: 'msg-quote', title: 'Quote Selection', position: 'message.menu', view: 'reader', roles: ['assistant'] },
+      ],
+    });
+    expect(result[1].taskUi).toBeUndefined();
+    expect(result[2].taskUi).toBeUndefined();
+    expect(result[3].taskUi).toBeUndefined();
+  });
 });

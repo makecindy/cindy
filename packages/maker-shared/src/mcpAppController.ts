@@ -106,7 +106,10 @@ export class McpAppController {
   receive(message: AppRpc): void {
     if (this.stopped || !this.document || !message || message.jsonrpc !== '2.0') return;
     if (message.method === 'ui/notifications/sandbox-resource-loaded') {
-      if (!this.closing && this.waitsForDocumentLoad) this.completeStartup();
+      if (!this.closing && this.waitsForDocumentLoad) {
+        this.completeStartup();
+        if (this.resourceSource !== 'session') this.onState(message);
+      }
       return;
     }
     if (this.document.transport === 'sandbox') {
@@ -173,7 +176,7 @@ export class McpAppController {
   }
 
   private get waitsForDocumentLoad(): boolean {
-    return this.resourceSource === 'session' && this.document?.readyWhen === 'document-load';
+    return Boolean(this.resourceSource) && this.document?.readyWhen === 'document-load';
   }
 
   private completeStartup(): void {

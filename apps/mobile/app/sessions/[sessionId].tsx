@@ -144,6 +144,7 @@ import {
   Settings,
   Square,
   Target,
+  Puzzle,
   Terminal,
   Timer,
   UsersRound,
@@ -474,6 +475,9 @@ import {
   ContextSheetRow,
 } from '@/session/ContextSheet';
 import { ComposerPluginPalette, ContextSheetPlugins } from '@/session/ContextSheetPlugins';
+import { PluginTaskViewSheet } from '@/session/PluginTaskViewSheet';
+import type { PluginTaskEntry, PluginTaskViewRequest } from '@/session/pluginTaskEntries';
+import { useSessionTaskPluginEntries } from '@/session/useSessionTaskPluginEntries';
 import { appendComposerPluginTrigger, detectComposerPluginTrigger, placeComposerPlugin } from '@/session/composerPlugins';
 import type { ComposerPlugin } from '@/session/remoteComposerPlugins';
 import {
@@ -1719,10 +1723,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const sideChatClosingIdsRef = useRef(new Set<string>());
   const sideChatMenuPendingRef = useRef<PendingSideChatMenuState>({ pending: false });
   const sideChatCreatingRef = useRef(false);
+  const [pluginTaskView, setPluginTaskView] = useState<PluginTaskViewRequest | null>(null);
+  const [pluginTaskViewOpen, setPluginTaskViewOpen] = useState(false);
+  const pluginTaskViewOpenRef = useRef(false);
+  pluginTaskViewOpenRef.current = pluginTaskViewOpen;
+  const pendingPluginTaskViewRef = useRef<PluginTaskViewRequest | null>(null);
   useEffect(() => {
     setSideChatsOpen(false);
     setSideChatClosing(sideChatClosingIdsRef.current.has(sessionId));
     sideChatMenuPendingRef.current.pending = false;
+    pendingPluginTaskViewRef.current = null;
+    setPluginTaskViewOpen(false);
+    setPluginTaskView(null);
   }, [deviceId, sessionId]);
   const [sessionSearchPendingOpen, setSessionSearchPendingOpen] = useState(false);
   const [queueSelectedClientId, setQueueSelectedClientId] = useState<string | null>(null);
@@ -3401,6 +3413,39 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       params: { deviceId, deviceName, liveScreen: liveScreenParam(screen) },
     });
   };
+  const taskPluginEntriesEnabled = Boolean(
+    liveScreensFocused
+    && deviceId
+    && currentSession
+    && !isSharedTaskPeer(deviceId)
+    && !currentSession.remoteHostId?.trim()
+    && !sessionManagedByHost
+    && !companionChat
+    && currentSession.orcaRole !== 'worker'
+    && !isDeviceAccessRevoked
+    && !isSharedTaskAccessRevoked,
+  );
+  const taskPluginEntries = useSessionTaskPluginEntries({
+    deviceId,
+    workingDir: currentSession?.workingDir ?? undefined,
+    enabled: taskPluginEntriesEnabled,
+    maker,
+  });
+  const openPluginTaskView = useCallback((request: PluginTaskViewRequest) => {
+    setPluginTaskView(request);
+    setPluginTaskViewOpen(true);
+  }, []);
+  const handleOpenPluginMessageMenu = useCallback((
+    entry: PluginTaskEntry,
+    message: { clientId: string; role: 'user' | 'assistant'; text: string },
+  ) => {
+    openPluginTaskView({
+      entry,
+      messageId: message.clientId,
+      messageRole: message.role,
+      selection: message.text,
+    });
+  }, [openPluginTaskView]);
   const homeNewSessionActionRef = newSessionActionRef;
   const handleDrawerNewSession = useCallback(() => {
     const openNew = () => {
@@ -3433,6 +3478,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const openSessionMenu = useCallback((view: SessionMenuView = 'menu') => {
     sideChatMenuPendingRef.current.pending = false;
     pendingQuestionJump.current = null;
+    pendingPluginTaskViewRef.current = null;
     setMenuInitialView(view);
     setSettingsOpen(true);
   }, []);
@@ -5718,7 +5764,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSessionSearchPendingOpen(false);
       setSearchOpen(true);
     }
-  }, [sessionSearchPendingOpen, deviceId, sessionId, jumpToMessage]);
+    const pendingPluginView = pendingPluginTaskViewRef.current;
+    pendingPluginTaskViewRef.current = null;
+    if (pendingPluginView) {
+      openPluginTaskView(pendingPluginView);
+    }
+  }, [sessionSearchPendingOpen, deviceId, sessionId, jumpToMessage, openPluginTaskView]);
   const selectSlashCommand = useCallback((command: MobileSlashCommand) => {
     pendingSkillSelectionRef.current = command.kind === 'agent-skill'
       ? { name: command.name, sid: sessionId }
@@ -12897,6 +12948,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   openTaskLiveScreen(screen);
                 },
               })),
+              ...taskPluginEntries.sessionHeaderEntries.map((entry) => ({
+                id: `plugin-${entry.key}`,
+                label: entry.label,
+                icon: Puzzle,
+                onPress: () => {
+                  pendingPluginTaskViewRef.current = { entry };
+                  setSettingsOpen(false);
+                },
+              })),
               {
                 id: 'files',
                 label: t('session.presentation.overview.actions.files.a11y'),
@@ -13029,6 +13089,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             target={memoryEntryTarget}
           />
         ) : null}
+        <MountOnFirstOpen open={pluginTaskViewOpen}>{() => (
+          <PluginTaskViewSheet
+            deviceId={deviceId}
+            onClose={() => setPluginTaskViewOpen(false)}
+            onClosed={() => {
+              if (!pluginTaskViewOpenRef.current) setPluginTaskView(null);
+            }}
+            request={pluginTaskView}
+            sessionId={sessionId}
+            visible={pluginTaskViewOpen}
+          />
+        )}</MountOnFirstOpen>
         <SessionSearchSheet
           activeIndex={activeSearchIndex}
           hasOlderMessages={hasOlderMessages && !isScheduleDetail}
@@ -13778,6 +13850,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     onCopyMessageLink={copyMessageLink}
                     onAddMessageToComposer={canUseComposer ? addMessageToComposer : undefined}
                     onSideChatMessage={canUseSideChats && currentSession?.source !== 'side-chat' ? askInSideChat : undefined}
+                    pluginMessageMenu={taskPluginEntriesEnabled ? taskPluginEntries.messageMenuEntries : undefined}
+                    onOpenPluginMessageMenu={taskPluginEntriesEnabled ? handleOpenPluginMessageMenu : undefined}
                     onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
                     retryErrorClientId={retryErrorClientId}
                     onRetryError={retryDismissedTailError}

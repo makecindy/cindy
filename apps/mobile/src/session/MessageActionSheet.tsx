@@ -5,6 +5,7 @@ import {
   Link2,
   MessageSquarePlus,
   Pencil,
+  Puzzle,
   Trash2,
   Undo2,
   Square,
@@ -15,10 +16,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '@/components/AppText';
 import { BlurBackdrop } from '@/session/BlurBackdrop';
 import { SheetModal } from '@/session/SheetModal';
-import type { MobileMessageMenuActionId, MobileMessageMenuItem } from '@/session/messageActionMenu';
+import type { BuiltinMobileMessageMenuActionId, MobileMessageMenuActionId, MobileMessageMenuItem } from '@/session/messageActionMenu';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
-const ACTION_ICONS: Record<MobileMessageMenuActionId, LucideIcon> = {
+const ACTION_ICONS: Record<BuiltinMobileMessageMenuActionId | 'plugin', LucideIcon> = {
   'read-aloud': Volume2,
   'stop-read-aloud': Square,
   'side-chat': MessageSquarePlus,
@@ -27,6 +28,7 @@ const ACTION_ICONS: Record<MobileMessageMenuActionId, LucideIcon> = {
   edit: Pencil,
   rewind: Undo2,
   delete: Trash2,
+  plugin: Puzzle,
 };
 
 export function MessageActionSheet({
@@ -79,7 +81,7 @@ export function MessageActionSheet({
         <View style={styles.actionCard} testID="message.actions.sheet">
           <BlurBackdrop intensity={32} overlayColor={colors.sheetActionSurface} />
           {items.map((item) => {
-            const Icon = ACTION_ICONS[item.id];
+            const Icon = ACTION_ICONS[item.id as BuiltinMobileMessageMenuActionId] ?? ACTION_ICONS.plugin;
             const color = item.destructive ? colors.destructive : colors.textPrimary;
             const disabled = disabledActions?.includes(item.id) === true;
             return (
@@ -98,7 +100,7 @@ export function MessageActionSheet({
                   ]}
                   testID={`message.actions.${item.id}`}
                 >
-                  <Icon color={color} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+                  {Icon ? <Icon color={color} size={iconSize.lg} strokeWidth={iconStroke.regular} /> : null}
                   <Text numberOfLines={1} style={[styles.actionLabel, item.destructive && styles.danger]}>
                     {item.label}
                   </Text>

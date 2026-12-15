@@ -833,3 +833,35 @@ it('discards a link authorization that arrives after document replacement', asyn
   expect(f.invoke.mock.calls.some(([, input]) => input.op === 'link-result')).toBe(false);
   await f.controller.close();
 });
+
+it('completes startup on document load for resource views declaring readyWhen document-load', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn();
+  const error = vi.fn();
+  const invoke = vi.fn(async (_session: string | null, input: Record<string, unknown>) =>
+    input.op === 'open-resource'
+      ? { ...document, readyWhen: 'document-load' as const }
+      : input.op === 'poll'
+        ? never()
+        : {});
+  const controller = new McpAppController(
+    invoke,
+    'task',
+    'plugin:reader',
+    vi.fn(),
+    state,
+    error,
+    undefined,
+    { instanceId: 'plugin', viewId: 'reader' },
+  );
+  await controller.open({ theme: 'light' });
+  expect(invoke).toHaveBeenCalledWith('task', expect.objectContaining({
+    op: 'open-resource',
+    source: { instanceId: 'plugin', viewId: 'reader' },
+  }));
+  controller.receive({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded' });
+  expect(state).toHaveBeenCalledWith({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded' });
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(error).not.toHaveBeenCalled();
+  await controller.close();
+});

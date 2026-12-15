@@ -9,6 +9,27 @@ import {
 export const COMPOSER_ICON_REF_RE = /^[0-9a-f]{32}$/;
 export const MAX_COMPOSER_KNOWN_ICONS = 512;
 
+const composerPluginTaskUiViewSchema = z.object({
+  id: z.string().min(1).max(64),
+  title: z.string().min(1).max(200),
+  readyWhen: z.literal('document-load').optional(),
+});
+
+const composerPluginTaskUiContributionSchema = z.object({
+  id: z.string().min(1).max(64),
+  title: z.string().min(1).max(200),
+  position: z.enum(['session.header', 'message.menu']),
+  view: z.string().min(1).max(64),
+  arguments: z.record(z.string(), z.unknown()).optional(),
+  roles: z.array(z.enum(['user', 'assistant'])).min(1).max(2).optional(),
+});
+
+export const composerPluginTaskUiSchema = z.object({
+  views: z.array(composerPluginTaskUiViewSchema).max(32),
+  contributions: z.array(composerPluginTaskUiContributionSchema).max(64),
+});
+export type ComposerPluginTaskUi = z.infer<typeof composerPluginTaskUiSchema>;
+
 export const composerPluginListSchema = z.array(z.object({
   manifest: z.object({
     id: z.string().min(1),
@@ -25,6 +46,7 @@ export const composerPluginListSchema = z.array(z.object({
   instanceKey: z.string().min(1).max(167).optional(),
   iconDataUrl: z.string().optional(),
   iconRef: z.string().regex(COMPOSER_ICON_REF_RE).optional(),
+  taskUi: composerPluginTaskUiSchema.optional(),
 }));
 export type ComposerPlugin = z.infer<typeof composerPluginListSchema>[number];
 

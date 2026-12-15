@@ -337,3 +337,9 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 ## 普通任务的跨电脑模型目录快照
 
 工具发现沿用 `maker:orca:remote-worker:caps` 和 `maker:orca:remote-worker:models`。执行端声明 `modelCatalogSnapshot: true` 后，发起端可传 `snapshotOnly: true` 避免主动发现供应商及刷新路由，可传 `omitLocations: true` 跳过供应商位置枚举。两个字段省略时沿用完整目录语义。旧执行端和未实现快照的 Host 不声明能力，工具发现省略该电脑的候选，普通任务创建和显式完整目录查询仍可用。每次显式跨电脑发现最多一次能力查询和一次目录查询，沿用原有同账号控制权限与通道。
+
+## 手机端会话内任务插件入口与远端 `open-resource`
+
+- `ghosts:composer-list` 条目追加可选 append-only 字段 `taskUi?: { views: Array<{ id, title, readyWhen? }>, contributions: Array<{ id, title, position: 'session.header' | 'message.menu', view, arguments?, roles? }> }`：仅对已启用、当前目录未禁用且 `mcpApps.host` 已批准的插件投影 `scope: 'task'` 视图及指向这些视图的 `session.header` / `message.menu` 贡献（排除隐藏项、动态项、行内输入框动作、`match.tools` / `match.plugins` 过滤项与宠物视图，并计入既有 `MAX_REMOTE_COMPOSER_CATALOG_BYTES` 预算）。不声明任务视图的插件省略 `taskUi`；旧客户端通过非严格 schema 自动忽略，旧宿主省略时新手机端静默不展示入口。
+- `maker:mcp-apps:v1` 的 `open-resource` 请求追加可选 `sdkCacheHashes` 与 `viewPackage: 1`，并面向同账号拥有者远控（`sameAccountRemote && !sharedTask && sessionId !== null && !source.composerAction`）开放 `scope: 'task'` 插件视图打开，返回与 `open` / `open-session` 一致的 `McpAppDocument`。远端绑定严格拒绝 `scope !== 'task'`、SSH 会话（`remoteHostId`）、共享任务访客与桌面窗口专属能力（不暴露 `draft`、`appearance`、`visibility`、`cindy.ui.open` 与 `cindy.ui.composerAction`），仅在插件获批时按最小权限保留 `context`（`selection` 限幅 16,000 字符）与无窗口依赖的 `cindy.ui.settings`，并监听会话清空/归档/删除即时失效。
+- `@cindy/device-link` 超时策略与 `@cindy/agent-net` 自管会话路由同步将 `open-resource` 纳入与 `open` / `open-session` 一致的打开超时与 `viewPackage` 降级处理。不新增通道、能力位、relay 帧或原生模块改动；旧宿主拒绝远端 `open-resource` 时手机端因缺失 `taskUi` 不会发起请求，行为不变。

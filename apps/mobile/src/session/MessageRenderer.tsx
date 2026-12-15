@@ -125,6 +125,7 @@ import {
   Send,
   Smartphone,
   Split,
+  Puzzle,
   Sparkles,
   Timer,
   Trash2,
@@ -428,6 +429,7 @@ import type {
   MobileMediaPlayerKind,
   MobileMediaPlayerStatus,
 } from '@/session/mediaPlayerWebViewHtml';
+import { isPluginMessageMenuActionId, type PluginMessageMenuEntries, type PluginTaskEntry } from '@/session/pluginTaskEntries';
 import { formatAgentSwitchLocationLabel, formatMobileSystemCard, handoffCoverageKey } from '@/session/systemCard';
 import { MobileBoundaryNotice } from '@/session/MobileBoundaryNotice';
 import { formatModelRecoveryAction, formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
@@ -682,6 +684,8 @@ interface MessageActions {
   onCopyMessageLink?: (clientId: string) => void;
   onAddMessageToComposer?: (clientId: string) => void;
   onSideChatMessage?: (text: string) => void;
+  pluginMessageMenu?: PluginMessageMenuEntries;
+  onOpenPluginMessageMenu?: (entry: PluginTaskEntry, message: { clientId: string; role: 'user' | 'assistant'; text: string }) => void;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   onQuoteSelection?: (quote: { text: string }) => void;
   onForkMessage?: (clientId: string, draft?: MobileMessageDraft) => void;
@@ -764,6 +768,8 @@ export function MessageRenderer({
   onCopyMessageLink,
   onAddMessageToComposer,
   onSideChatMessage,
+  pluginMessageMenu,
+  onOpenPluginMessageMenu,
   onDiagnoseError,
   retryErrorClientId,
   onRetryError,
@@ -1932,6 +1938,7 @@ export function MessageRenderer({
   );
   const stableAddMessageToComposer = useLatestHandler(onAddMessageToComposer);
   const stableSideChatMessage = useLatestHandler(onSideChatMessage);
+  const stableOpenPluginMessageMenu = useLatestHandler(onOpenPluginMessageMenu);
   const stableDiagnoseError = useLatestHandler(onDiagnoseError);
   const stableRetryError = useLatestHandler(onRetryError);
   const stableCopyMessageLink = useLatestHandler(onCopyMessageLink);
@@ -1965,6 +1972,8 @@ export function MessageRenderer({
     remoteDeviceId,
     onAddMessageToComposer: stableAddMessageToComposer,
     onSideChatMessage: stableSideChatMessage,
+    pluginMessageMenu,
+    onOpenPluginMessageMenu: stableOpenPluginMessageMenu,
     onDiagnoseError: stableDiagnoseError,
     retryErrorClientId,
     onRetryError: stableRetryError,
@@ -2031,6 +2040,8 @@ export function MessageRenderer({
     stableCopyMessageLink,
     stableAddMessageToComposer,
     stableSideChatMessage,
+    pluginMessageMenu,
+    stableOpenPluginMessageMenu,
     stableDiagnoseError,
     retryErrorClientId,
     stableRetryError,
@@ -4512,6 +4523,10 @@ function MessageBubble({
   useEffect(() => {
     if (isReadingThisMessage && readAction !== 'stopReadAloud') readAloudStopRef.current?.();
   }, [isReadingThisMessage, readAction]);
+  const rolePluginEntries = showCompletedActionBar && clientId && actions.onOpenPluginMessageMenu
+    && (item.message.kind === 'user' || item.message.kind === 'assistant')
+    ? (item.message.kind === 'user' ? actions.pluginMessageMenu?.user : actions.pluginMessageMenu?.assistant)
+    : undefined;
   const messageMenu = useMemo(() => buildMobileMessageMenu({
     readAction, canSideChat,
     canAddToChat,
@@ -4519,7 +4534,10 @@ function MessageBubble({
     canDelete,
     canEditInMenu: editInMenu && !editing,
     canRewind,
-  }), [readAction, canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
+    pluginActions: rolePluginEntries?.length
+      ? rolePluginEntries.map((entry) => ({ id: entry.actionId, label: entry.label }))
+      : undefined,
+  }), [readAction, canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, rolePluginEntries, i18nInstance.language]);
   const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
   const isCollapsedAutomation = Boolean(
     item.message.kind === 'user'
@@ -4648,8 +4666,19 @@ function MessageBubble({
     if (id === 'delete') return selectControlAction('delete');
     if (id === 'add-to-chat') return actions.onAddMessageToComposer?.(clientId);
     if (id === 'side-chat') return actions.onSideChatMessage?.(copyText);
+    if (isPluginMessageMenuActionId(id)) {
+      const entry = rolePluginEntries?.find((candidate) => candidate.actionId === id);
+      if (entry && (item.message.kind === 'user' || item.message.kind === 'assistant')) {
+        actions.onOpenPluginMessageMenu?.(entry, {
+          clientId,
+          role: item.message.kind,
+          text: copyText,
+        });
+      }
+      return;
+    }
     actions.onCopyMessageLink?.(clientId);
-  }, [actions, clientId, copyText, readAloud, selectControlAction]);
+  }, [actions, clientId, copyText, item.message.kind, readAloud, rolePluginEntries, selectControlAction]);
   const openMessageActionMenu = useCallback(() => {
     playHaptic('selection');
     if (usesSystemActionMenu()) {
@@ -4978,6 +5007,7 @@ function MessageBubble({
               disabled={disabled && !forkBusy}
               actions={messageMenu.map((item) => ({
                 image: item.image,
+                ...(isPluginMessageMenuActionId(item.id) ? { icon: Puzzle } : {}),
                 destructive: item.destructive,
                 disabled: actionBusy && (item.id === 'edit' || item.id === 'rewind' || item.id === 'delete'),
                 id: item.id,

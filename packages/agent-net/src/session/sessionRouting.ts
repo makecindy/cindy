@@ -27,7 +27,7 @@ function sessionInvokePayload(payload: InvokePayload): InvokePayload | null {
   const operation = payload.args?.[1];
   if (payload.channel !== 'maker:mcp-apps:v1' || !operation || typeof operation !== 'object' || !('op' in operation)) return payload;
   if (operation.op === 'package-read' || operation.op === 'package-ready') return null;
-  if ((operation.op === 'open' || operation.op === 'open-session') && 'viewPackage' in operation && operation.viewPackage === 1) {
+  if ((operation.op === 'open' || operation.op === 'open-session' || operation.op === 'open-resource') && 'viewPackage' in operation && operation.viewPackage === 1) {
     const { viewPackage: _capability, ...request } = operation;
     return { ...payload, args: [payload.args[0], request, ...payload.args.slice(2)] };
   }

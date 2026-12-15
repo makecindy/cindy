@@ -1,5 +1,5 @@
 import { mcpAppInitialHeight, parseMcpAppSource, parseMcpAppCustomMcp, isExceptionalPluginSource } from '@cindy/maker-shared/mcp-apps';
-import { MCP_APP_MAX_HEIGHT } from '@cindy/maker-shared/mcp-app-controller';
+import { MCP_APP_MAX_HEIGHT, type McpAppResourceSource } from '@cindy/maker-shared/mcp-app-controller';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Dimensions, Keyboard, Pressable, StyleSheet, View, type ViewInstance } from 'react-native';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
@@ -16,6 +16,8 @@ import { getLoadedMobileHeights, getMobileHeights, subscribeMobileHeights } from
 interface McpAppCardProps {
   initialHeight?: unknown;
   pageSession?: true;
+  resourceSource?: McpAppResourceSource;
+  cindyContext?: Record<string, unknown>;
   onPageReady?(ready: boolean): void;
   onManagePlugin?(): void;
   plugin?: unknown; customMcp?: unknown;
@@ -52,7 +54,7 @@ function MeasuredMcpAppCard(props: McpAppCardProps) {
   return <InteractiveMcpAppCard {...props} />;
 }
 
-function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = true, fallbackText, plugin, customMcp, initialHeight, pageSession, onPageReady, onManagePlugin }: McpAppCardProps) {
+function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = true, fallbackText, plugin, customMcp, initialHeight, pageSession, resourceSource, cindyContext, onPageReady, onManagePlugin }: McpAppCardProps) {
   const host = useMcpAppViews();
   const { colors, mode } = useTheme();
   const { t, i18n } = useTranslation();
@@ -124,10 +126,14 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
       '--color-text-primary': colors.textPrimary, '--color-text-secondary': colors.textSecondary,
       '--color-text-tertiary': colors.textTertiary, '--color-border-primary': colors.border, '--font-sans': 'system-ui, sans-serif',
     } },
-  }), [mode, colors, i18n.resolvedLanguage, i18n.language]);
+    ...(cindyContext ? { cindy: cindyContext } : {}),
+  }), [mode, colors, i18n.resolvedLanguage, i18n.language, cindyContext]);
   const contextRef = useRef(context);
   contextRef.current = context;
-  const isPlugin = !!plugin || pageSession === true;
+  const fillViewport = pageSession === true || !!resourceSource;
+  const isPlugin = !!plugin || fillViewport;
+  const resourceInstanceId = resourceSource?.instanceId;
+  const resourceViewId = resourceSource?.viewId;
   const open = host?.open;
   const hasHost = !!host;
   useEffect(() => {
@@ -152,10 +158,15 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
       setWatchQuota(true);
       return checkQuota.current();
     };
+    const stableResourceSource = resourceInstanceId && resourceViewId
+      ? { instanceId: resourceInstanceId, viewId: resourceViewId }
+      : undefined;
     const current = pageSession
       ? open(deviceId, sessionId, clientId, contextRef.current, isPlugin, quotaVisible, declaredHeight, true)
-      : open(deviceId, sessionId, clientId, contextRef.current, isPlugin, quotaVisible, declaredHeight);
-    if (pageSession && viewportHeight.current > 0) current.setViewport(measuredWidth, viewportHeight.current);
+      : stableResourceSource
+        ? open(deviceId, sessionId, clientId, contextRef.current, isPlugin, quotaVisible, declaredHeight, false, stableResourceSource)
+        : open(deviceId, sessionId, clientId, contextRef.current, isPlugin, quotaVisible, declaredHeight);
+    if (fillViewport && viewportHeight.current > 0) current.setViewport(measuredWidth, viewportHeight.current);
     else current.setWidth(measuredWidth);
     setView(current);
     const unsubscribe = current.subscribe(setState);
@@ -163,7 +174,7 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
       unsubscribe();
       void current.close();
     };
-  }, [open, hasHost, foreground, deviceId, sessionId, clientId, attempt, surfaceActive, quotaOffscreen, isPlugin, declaredHeight, pageSession]);
+  }, [open, hasHost, foreground, deviceId, sessionId, clientId, attempt, surfaceActive, quotaOffscreen, isPlugin, declaredHeight, pageSession, fillViewport, resourceInstanceId, resourceViewId]);
   useEffect(() => { if (!view?.closing) void view?.controller.context(context).catch(() => {}); }, [view, context]);
   const { error, loading, height, filesUnavailable } = state;
   const ready = pageSession === true && surfaceActive && foreground && state.ready === true
@@ -177,26 +188,26 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
     (error === 'mcpApps.sessionDisabled' || error === 'mcpApps.sessionUninstalled');
   const showSpinner = surfaceActive && loading;
   const showRetry = !!error && !pluginUnavailable && error !== 'mcpApps.openOnPluginComputer';
-  const containerStyle = pageSession ? styles.page : styles.card;
+  const containerStyle = fillViewport ? styles.page : styles.card;
   return (
     <View ref={card} collapsable={false} onLayout={() => { if (watchQuota) checkQuota.current(); }} style={[containerStyle, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-      {(!pageSession || showSpinner || showRetry) && <View style={styles.header}>
-        {!pageSession && <McpAppIdentity title={title} plugin={plugin} customMcp={customMcp} />}
+      {(!fillViewport || showSpinner || showRetry) && <View style={styles.header}>
+        {!fillViewport && <McpAppIdentity title={title} plugin={plugin} customMcp={customMcp} />}
         {showSpinner && <ActivityIndicator size="small" color={colors.textSecondary} />}
         {showRetry && <Pressable accessibilityRole="button" onPress={() => setAttempt((value) => value + 1)} style={styles.retry}>
           <Text style={[styles.action, { color: colors.textPrimary }]}>{t('mcpApps.retry')}</Text>
         </Pressable>}
       </View>}
-      {error && <Text accessibilityRole={pageSession ? 'alert' : undefined} style={[styles.error, { color: colors.textSecondary }]}>{t(error)}</Text>}
+      {error && <Text accessibilityRole={fillViewport ? 'alert' : undefined} style={[styles.error, { color: colors.textSecondary }]}>{t(error)}</Text>}
       {pluginUnavailable && onManagePlugin && <Pressable accessibilityRole="button" onPress={onManagePlugin} style={styles.retry}>
         <Text style={[styles.action, { color: colors.textPrimary }]}>{t('mcpApps.sessionPluginDetails')}</Text>
       </Pressable>}
       {filesUnavailable && <Text style={[styles.error, { color: colors.textSecondary }]}>{t('mcpApps.filesOnExecutionComputer')}</Text>}
       {(error || filesUnavailable) && fallbackText ? <Text selectable style={[styles.historyText, { color: colors.textPrimary }]}>{fallbackText}</Text> : null}
-      {!error && !filesUnavailable && <View ref={frame} collapsable={false} style={pageSession ? styles.page : { height }} onLayout={(event) => {
+      {!error && !filesUnavailable && <View ref={frame} collapsable={false} style={fillViewport ? styles.page : { height }} onLayout={(event) => {
         width.current = event.nativeEvent.layout.width;
         viewportHeight.current = event.nativeEvent.layout.height;
-        if (pageSession) view?.setViewport(width.current, viewportHeight.current);
+        if (fillViewport) view?.setViewport(width.current, viewportHeight.current);
         else view?.setWidth(width.current);
         revealFocus.current();
       }}>

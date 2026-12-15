@@ -457,7 +457,7 @@ export type MobileWorktreeCreateResult =
     };
 
 export interface MobileMakerTransport {
-  listComposerPlugins(workingDir?: string): Promise<ComposerPlugin[]>;
+  listComposerPlugins(workingDir?: string, options?: { omitIcons?: boolean }): Promise<ComposerPlugin[]>;
   predictNextPrompt(request: {
     sessionId: string;
     agentKind: MobileAgentKind | "acp";
@@ -1028,8 +1028,8 @@ export function createMobileMakerTransport({
     if (scope.isCatalogCurrent()) rememberComposerPluginCommands(deviceId, workingDir, resolved, fileOwner);
     return resolved;
   };
-  const listComposerPlugins = (workingDir?: string): Promise<ComposerPlugin[]> =>
-    fetchComposerPlugins(workingDir);
+  const listComposerPlugins = (workingDir?: string, options?: { omitIcons?: boolean }): Promise<ComposerPlugin[]> =>
+    fetchComposerPlugins(workingDir, options);
   const expandPluginText = async (text: string, workingDir?: string): Promise<string> => {
     if (isSharedTaskPeer(deviceId) || !parseGhostCommandWord(text) || splitGhostDirective(text)) return text;
     const cached = readCachedComposerPluginCommands(deviceId, workingDir, fileOwner);

@@ -14,7 +14,7 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({ getSafeDataOwnerPushStamp
 vi.mock('../../mcp-integrations/plugin-app-registry.js', () => ({ readPluginHostUi: () => boundary.entry }));
 vi.mock('../../appearance-settings-store.js', () => ({ readAppearanceSettings: () => ({}) }));
 vi.mock('../../appearance-settings-ipc.js', () => ({ updateAppearanceFromSettings: boundary.setAppearance }));
-import { bindPluginUiResource, finishPluginUiAction } from '../hostUi';
+import { bindPluginUiResource, bindRemotePluginTaskResource, finishPluginUiAction } from '../hostUi';
 import { releasePluginUiRegions } from '../visibility';
 import { markRsbWindowWebContentsId } from '../../right-sidebar-window/registry';
 import { pagePermissionSessionChanged } from '../pagePermissions';
@@ -400,4 +400,69 @@ it('keeps open-view actions on the existing main-window layout owner from a seco
     finishPluginUiAction('renderer:1', action.requestId, { opened: true });
     await expect(pending).resolves.toMatchObject({ content: [{ type: 'text', text: '{"opened":true}' }] });
   } finally { abort.abort(); await pending.catch(() => {}); }
+});
+
+it('binds remote task plugin views without desktop windows, strips desktop-only capabilities, and invalidates on session close', async () => {
+  const entry = boundary.entry as {
+    host: {
+      views: Array<{ id: string; title: string; resourceUri: string; scope?: string; readyWhen?: string }>;
+      capabilities: string[];
+      settings?: Array<{ id: string; title: string; type: 'boolean'; default: boolean }>;
+      composerPet?: { view: string };
+    };
+  };
+  entry.host.views.push({ id: 'pet', title: 'Pet', resourceUri: 'ui://pet', scope: 'task' });
+  entry.host.composerPet = { view: 'pet' };
+  entry.host.capabilities = ['context', 'draft', 'appearance', 'visibility'];
+  entry.host.settings = [{ id: 'compact', title: 'Compact', type: 'boolean', default: false }];
+  configurePluginSettings({
+    entries: () => [{ instance: 'plugin', title: 'Plugin', settings: entry.host.settings!, assertCurrent() {} }],
+    read: () => ({ compact: true }),
+    write: vi.fn(),
+  });
+
+  expect(() => bindRemotePluginTaskResource('task-a', 'plugin', 'global', () => 'rev')).toThrow('MCP_APP_INVALID_SCOPE');
+  expect(() => bindRemotePluginTaskResource('task-a', 'plugin', 'pet', () => 'rev')).toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+
+  const binding = bindRemotePluginTaskResource(
+    'task-a',
+    'plugin',
+    'task',
+    () => 'rev',
+    async () => {},
+    { title: 'Task A', workingDir: '/repo', model: 'claude' },
+  );
+  expect(binding.hostTools?.map(item => item.name)).toEqual(['cindy.ui.settings']);
+  const projected = binding.projectContext!({
+    cindy: {
+      input: { mode: 'quote' },
+      context: { messageId: 'm1', task: { title: 'Spoofed' }, sessionId: 'other' },
+      selection: 'x'.repeat(20_000),
+    },
+  });
+  expect(projected).toEqual({
+    source: { instanceId: 'plugin', viewId: 'task', sessionId: 'task-a' },
+    capabilities: ['context'],
+    input: { mode: 'quote' },
+    context: { messageId: 'm1', task: { title: 'Task A', workingDir: '/repo', model: 'claude' }, sessionId: 'task-a' },
+    selection: 'x'.repeat(16_000),
+  });
+  expect(projected).not.toHaveProperty('draft');
+  const signal = new AbortController().signal;
+  await expect(binding.callHostTool!('cindy.ui.open', { viewId: 'task' }, signal)).rejects.toThrow('MCP_APP_TOOL_NOT_VISIBLE');
+  await expect(binding.callHostTool!('cindy.ui.draft', { mode: 'read' }, signal)).rejects.toThrow('MCP_APP_TOOL_NOT_VISIBLE');
+  const settingsReply = await binding.callHostTool!('cindy.ui.settings', { operation: 'get' }, signal);
+  expect(JSON.parse((settingsReply.content[0] as { text: string }).text)).toMatchObject({ state: { value: { compact: true } } });
+
+  const abort = new AbortController();
+  const stop = await binding.observeContext!(vi.fn(), abort.signal);
+  try {
+    pagePermissionSessionChanged('other-task', { clearedAt: Date.now() });
+    expect(() => binding.assertBindingCurrent!()).not.toThrow();
+    pagePermissionSessionChanged('task-a', { status: 'archived' });
+    expect(() => binding.assertBindingCurrent!()).toThrow('MCP_APP_SESSION_UNAVAILABLE');
+  } finally {
+    stop();
+    abort.abort();
+  }
 });
