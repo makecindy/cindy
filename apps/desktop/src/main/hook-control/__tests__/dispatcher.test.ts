@@ -7289,6 +7289,32 @@ describe('on-demand official project dispatch', () => {
     }
   });
 
+  it('logs the underlying failure reason when on-demand worktree preparation fails', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
+    mkdirSync(path.join(root, '.git'));
+    const warn = vi.fn();
+    const { dep } = dialogueDep();
+    const { d, fr } = makeDispatcher({
+      config: { ...CONFIG, workspaces: { xdmaker: root } },
+      dialogue: dep,
+      onDemandWorktree: true,
+      log: { info: () => {}, warn },
+      prepareWorktree: async () => ({ ok: false, message: 'Worktree creation timed out after 300000ms' }),
+    });
+    try {
+      await d.handleDispatch('conn-1', dispatch(), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      await expect(fr.calls[0].projectAccess!.prepare()).rejects.toThrow(
+        imText('imBot.text.hook.dispatch.worktreeRetry'),
+      );
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Worktree creation timed out after 300000ms'));
+    } finally {
+      if (fr.pendingCount()) fr.finish();
+      await d.deactivateAccount();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('reuses the same binding for ten queries without creating a checkout and rejects an obsolete request', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
     try {

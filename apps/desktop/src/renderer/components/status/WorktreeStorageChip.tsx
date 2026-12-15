@@ -8,6 +8,7 @@ import {
   HardDrive,
   Info,
   Lock,
+  RefreshCw,
   Trash2,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -21,6 +22,7 @@ import { Select } from '@/components/ui/select';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useConfirmTaskArchive } from '@/features/cc-agent/hooks/useConfirmTaskArchive';
 import { useSessionLifecycleActions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import {
@@ -43,6 +45,7 @@ import {
   cleanupWorktreeBatches,
   selectWorktreeCleanupFailureToastKey,
 } from '@/lib/worktreeCleanupBatches';
+import { addReclaimedWorktreeBytes } from '../../../shared/worktreeWorkspaceClutter';
 import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 import type { CheckoutStatus } from '../../../shared/worktreeCheckout';
 import {
@@ -55,6 +58,7 @@ import {
   runWorktreeStorageCleanup,
   useWorktreeStorageSnapshot,
 } from './useWorktreeStorageSnapshot';
+import { useVisibleCurrentWorktreeSize } from './useVisibleCurrentWorktreeSize';
 import {
   computeWorktreeStorageViewModel,
   formatWorktreeStorageBytes,
@@ -78,7 +82,6 @@ export interface WorktreeStorageChipProps {
   onNavigateSession?: (session: Session) => void | Promise<void>;
 }
 
-const MAIN_REPO_LOADING_DELAY_MS = 240;
 const CHECKBOX_SWITCH_DEFAULT_BRANCH = 'switch-default-branch';
 const CHECKBOX_DELETE_SCHEDULES = 'delete-schedules';
 
@@ -215,6 +218,7 @@ function collectRiskLabels(
 ): string[] {
   const reasons: string[] = [];
   const { candidate } = item;
+  if (candidate.unchecked) reasons.push(t('ccAgent.worktreeStorage.notChecked'));
   if (!candidate.managed) {
     reasons.push(t('ccAgent.worktreeStorage.shortUnmanaged'));
   }
@@ -264,6 +268,8 @@ function formatLockTooltip(
     case 'unmanaged':
       base = t('ccAgent.worktreeStorage.lockUnmanaged');
       break;
+    case 'unchecked':
+      return t('ccAgent.worktreeStorage.notChecked');
     case 'check-unavailable':
       base = t('ccAgent.worktreeStorage.lockUnavailable');
       break;
@@ -297,6 +303,8 @@ function formatShortProtectionReason(
       }
       return base;
     }
+    case 'unchecked':
+      return t('ccAgent.worktreeStorage.notChecked');
     case 'check-unavailable':
       return t('ccAgent.worktreeStorage.shortUnavailable');
   }
@@ -387,6 +395,11 @@ interface PopoverBodyProps {
   aliasRepo: string | null;
   isWorktreeSession: boolean;
   isRefreshing: boolean;
+  hasMeasurement: boolean;
+  measurementProgress?: string;
+  retryLater?: boolean;
+  onRefresh: () => void;
+  onNextPage?: () => void;
   initialTab?: 'inUse' | 'reclaimable' | null;
   activeCleanAction: string | null;
   archiveBusyAction: string | null;
@@ -402,6 +415,11 @@ function WorktreeStoragePopoverBody({
   aliasRepo,
   isWorktreeSession,
   isRefreshing,
+  hasMeasurement,
+  measurementProgress,
+  retryLater,
+  onRefresh,
+  onNextPage,
   initialTab,
   activeCleanAction,
   archiveBusyAction,
@@ -524,7 +542,7 @@ function WorktreeStoragePopoverBody({
           setDoneNotice(
             t('ccAgent.worktreeStorage.cleanedDone', {
               count: result.removedCount,
-              size: formatWorktreeStorageBytes(result.reclaimedBytes),
+              size: result.reclaimedBytes === null ? t('ccAgent.worktreeStorage.notMeasured') : formatWorktreeStorageBytes(result.reclaimedBytes),
             }),
           );
           if (failureToastKey) {
@@ -565,7 +583,7 @@ function WorktreeStoragePopoverBody({
           actionKey: 'all',
           task: async () => {
             let removedCount = 0;
-            let reclaimedBytes = 0;
+            let reclaimedBytes: number | null = 0;
             let failedCount = 0;
             let busyCount = 0;
             let lockedFileCount = 0;
@@ -577,7 +595,7 @@ function WorktreeStoragePopoverBody({
                 deleteMergedBranches: autoPolicy.deleteMergedBranches,
               });
               removedCount += normalRes.removedCount;
-              reclaimedBytes += normalRes.reclaimedBytes;
+              reclaimedBytes = addReclaimedWorktreeBytes(reclaimedBytes, normalRes.reclaimedBytes);
               failedCount += normalRes.failedCount;
               busyCount += normalRes.busyCount;
               lockedFileCount += normalRes.lockedFileCount;
@@ -591,7 +609,7 @@ function WorktreeStoragePopoverBody({
                 deleteMergedBranches: false,
               });
               removedCount += residualRes.removedCount;
-              reclaimedBytes += residualRes.reclaimedBytes;
+              reclaimedBytes = addReclaimedWorktreeBytes(reclaimedBytes, residualRes.reclaimedBytes);
               failedCount += residualRes.failedCount;
               busyCount += residualRes.busyCount;
               lockedFileCount += residualRes.lockedFileCount;
@@ -605,7 +623,7 @@ function WorktreeStoragePopoverBody({
           setDoneNotice(
             t('ccAgent.worktreeStorage.cleanedDone', {
               count: result.removedCount,
-              size: formatWorktreeStorageBytes(result.reclaimedBytes),
+              size: result.reclaimedBytes === null ? t('ccAgent.worktreeStorage.notMeasured') : formatWorktreeStorageBytes(result.reclaimedBytes),
             }),
           );
           if (failureToastKey) {
@@ -730,21 +748,40 @@ function WorktreeStoragePopoverBody({
                 className="shrink-0 text-[var(--text-tertiary)]"
               />
             )}
+            <button
+              type="button"
+              aria-label={t('settings.worktreeStorage.rescan')}
+              disabled={isRefreshing || activeCleanAction !== null}
+              onClick={onRefresh}
+              className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              <RefreshCw size={12} aria-hidden />
+            </button>
+            {onNextPage && !retryLater && <button type="button" onClick={onNextPage} disabled={isRefreshing || activeCleanAction !== null}
+              className="rounded px-1 text-11 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]">
+              {t('ccAgent.worktreeStorage.nextBatch')}
+            </button>}
             <span
               data-testid="worktree-storage-total"
               className="text-18 font-semibold leading-tight tracking-tight tabular-nums text-[var(--text-primary)]"
             >
-              {formatWorktreeStorageBytes(model.totalBytes)}
+              {hasMeasurement ? formatWorktreeStorageBytes(model.totalBytes) : t('ccAgent.worktreeStorage.notMeasured')}
             </span>
           </div>
         </div>
+        {retryLater && <p role="status" className="mt-1 text-11 text-[var(--text-secondary)]">
+          {t('ccAgent.worktreeStorage.retryScanLater')}
+        </p>}
+        {measurementProgress && (
+          <p className="mt-1 text-11 tabular-nums text-[var(--text-secondary)]">{measurementProgress}</p>
+        )}
         <div className="mt-1 flex items-center gap-1.5 text-11 text-[var(--text-secondary)]">
           {isWorktreeSession && model.currentItem ? (
             <>
               <span className="min-w-0 truncate tabular-nums">
                 {t('ccAgent.worktreeStorage.currentSummary', {
                   name: model.currentItem.shortName,
-                  size: formatWorktreeStorageBytes(model.currentBytes),
+                  size: model.currentItem.candidate.sizeBytes === undefined ? t('ccAgent.worktreeStorage.notMeasured') : formatWorktreeStorageBytes(model.currentBytes),
                 })}
               </span>
               {onOpenCurrentDir && (
@@ -844,7 +881,7 @@ function WorktreeStoragePopoverBody({
                 </span>
               </span>
               <span className="shrink-0 text-11 font-medium tabular-nums text-[var(--text-primary)]">
-                {formatWorktreeStorageBytes(model.inUseBytes)}
+                {model.inUseItems.some(item => item.candidate.sizeBytes !== undefined) ? formatWorktreeStorageBytes(model.inUseBytes) : t('ccAgent.worktreeStorage.notMeasured')}
               </span>
             </button>
 
@@ -873,7 +910,7 @@ function WorktreeStoragePopoverBody({
                 </span>
               </span>
               <span className="shrink-0 text-11 font-medium tabular-nums text-[var(--text-primary)]">
-                {formatWorktreeStorageBytes(model.reclaimableBytes)}
+                {model.reclaimableItems.some(item => item.candidate.sizeBytes !== undefined) ? formatWorktreeStorageBytes(model.reclaimableBytes) : t('ccAgent.worktreeStorage.notMeasured')}
               </span>
             </button>
           </div>
@@ -923,7 +960,7 @@ function WorktreeStoragePopoverBody({
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         <span className="text-12 font-medium tabular-nums text-[var(--text-secondary)]">
-                          {formatWorktreeStorageBytes(item.sizeBytes)}
+                          {item.candidate.sizeBytes === undefined ? t('ccAgent.worktreeStorage.notMeasured') : formatWorktreeStorageBytes(item.sizeBytes)}
                         </span>
                         {canClean && (
                           <Tip
@@ -1089,7 +1126,7 @@ function WorktreeStoragePopoverBody({
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       <span className="text-12 font-medium tabular-nums text-[var(--text-secondary)]">
-                        {formatWorktreeStorageBytes(item.sizeBytes)}
+                        {item.candidate.sizeBytes === undefined ? t('ccAgent.worktreeStorage.notMeasured') : formatWorktreeStorageBytes(item.sizeBytes)}
                       </span>
                       {item.canArchive ? (
                         <Tip
@@ -1453,8 +1490,11 @@ export function WorktreeStorageChip({
   onArchiveSession,
   onNavigateSession,
 }: WorktreeStorageChipProps) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const { t, i18n } = useTranslation();
+  const { dataOwnerId, generation } = getDataOwnerGeneration();
+  const panelKey = JSON.stringify([dataOwnerId, generation, baseRepo, currentSessionId]);
+  const [openPanelKey, setOpenPanelKey] = useState<string | null>(null);
+  const open = openPanelKey === panelKey;
   const openTargetTabRef = useRef<'inUse' | 'reclaimable' | null>(null);
   const modalActiveRef = useRef(false);
   const handleModalActiveChange = useCallback((active: boolean) => {
@@ -1464,18 +1504,19 @@ export function WorktreeStorageChip({
     if (!nextOpen) {
       openTargetTabRef.current = null;
     }
-    setOpen(nextOpen);
-  }, []);
+    setOpenPanelKey(nextOpen ? panelKey : null);
+  }, [panelKey]);
 
   const canQuery =
     enabled &&
     Boolean(baseRepo) &&
     typeof window.electronAPI?.worktreeCleanupCandidates === 'function';
 
-  const { data, isInitialLoading, isRefreshing, isStale, activeCleanAction, refresh } =
+  const { data, hasLiveBranchState, hasSnapshot, isInitialLoading, isRefreshing, isStale, activeCleanAction, refresh } =
     useWorktreeStorageSnapshot({
       baseRepo,
       sessionId: currentSessionId,
+      currentPath: currentWorktreePath,
       enabled: canQuery,
       isRunning,
       popoverOpen: open,
@@ -1512,9 +1553,8 @@ export function WorktreeStorageChip({
   ]);
   const isCurrentSessionBusy =
     isRunning || Boolean(currentSessionId && runningSessionIds.has(currentSessionId));
-  const footerArchivePending = Boolean(archiveStatusPending || isStale);
+  const footerArchivePending = Boolean(archiveStatusPending);
 
-  const [delayedMainLoading, setDelayedMainLoading] = useState(false);
   const [archiveBusyAction, setArchiveBusyAction] = useState<string | null>(null);
   const [pendingMainArchive, setPendingMainArchive] =
     useState<PendingMainBranchArchivePrompt | null>(null);
@@ -1536,21 +1576,13 @@ export function WorktreeStorageChip({
   }, []);
 
   useEffect(() => {
-    setOpen(false);
+    setOpenPanelKey(null);
     setPendingMainArchive(null);
   }, [currentSessionId]);
 
-  useEffect(() => {
-    if (isWorktreeSession || !isInitialLoading) {
-      setDelayedMainLoading(false);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setDelayedMainLoading(true);
-    }, MAIN_REPO_LOADING_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [isWorktreeSession, isInitialLoading]);
-
+  const measuredCurrent = useVisibleCurrentWorktreeSize(
+    currentSessionId, enabled && data && isWorktreeSession ? currentWorktreePath : null,
+  );
   const model = useMemo(() => {
     if (!data) return null;
     return computeWorktreeStorageViewModel({
@@ -1561,6 +1593,7 @@ export function WorktreeStorageChip({
       activeSessions: sessions,
       runningSessionIds,
       suppressCurrentArchive: footerArchivePending,
+      currentSize: measuredCurrent,
     });
   }, [
     data,
@@ -1570,6 +1603,7 @@ export function WorktreeStorageChip({
     sessions,
     runningSessionIds,
     footerArchivePending,
+    measuredCurrent,
   ]);
 
   const currentSession = useMemo(
@@ -1580,7 +1614,10 @@ export function WorktreeStorageChip({
   const handleArchiveItem = useCallback(
     async (item: WorktreeStorageInUseItem): Promise<boolean> => {
       if (
-        !item.session ||
+        !item.canArchive || !item.session ||
+        ((item.isCurrent || (currentWorktreePath &&
+          normalizeWorktreePathKey(item.candidate.path) === normalizeWorktreePathKey(currentWorktreePath))) &&
+          (item.session.id !== currentSessionId || currentSession?.id !== currentSessionId)) ||
         archiveBusyActionRef.current !== null ||
         activeCleanActionRef.current !== null
       ) {
@@ -1592,11 +1629,11 @@ export function WorktreeStorageChip({
         const archived = onArchiveSession
           ? await onArchiveSession(item.session)
           : defaultArchiveRef.current
-            ? await defaultArchiveRef.current.archiveWorktree(item.session, item.sizeBytes)
+            ? await defaultArchiveRef.current.archiveWorktree(item.session, item.candidate.sizeBytes)
             : false;
         if (archived) {
           if (item.isCurrent) {
-            setOpen(false);
+            setOpenPanelKey(null);
             void refresh({ force: true });
           } else {
             await refresh({ force: true });
@@ -1608,7 +1645,7 @@ export function WorktreeStorageChip({
         if (mountedChipRef.current) setArchiveBusyAction(null);
       }
     },
-    [onArchiveSession, refresh],
+    [currentSession, currentSessionId, currentWorktreePath, onArchiveSession, refresh],
   );
 
   const handleStartArchiveMainBranch = useCallback(async () => {
@@ -1626,7 +1663,7 @@ export function WorktreeStorageChip({
     const checkoutApi = window.electronAPI?.worktreeCheckout;
     if (typeof checkoutApi !== 'function') return;
 
-    setOpen(false);
+    setOpenPanelKey(null);
     setArchiveBusyAction('archive-main');
     try {
       const targetBranch = model.defaultBranch;
@@ -1761,44 +1798,24 @@ export function WorktreeStorageChip({
     [onArchiveSession, refresh, t],
   );
 
-  if (isInitialLoading && (isWorktreeSession || delayedMainLoading)) {
-    return (
-      <>
-        <span
-          aria-hidden
-          className="shrink-0 select-none text-12 leading-none text-[var(--border-default)]"
-        >
-          |
-        </span>
-        <Tip text={t('ccAgent.worktreeStorage.loadingTip')} side="top">
-          <span
-            role="status"
-            data-testid="worktree-storage-loading"
-            aria-label={t('ccAgent.worktreeStorage.loadingTip')}
-            className="inline-flex shrink-0 items-center text-[var(--text-tertiary)]"
-          >
-            <Spinner size={11} />
-          </span>
-        </Tip>
-      </>
-    );
-  }
-
   if (!data || !model) {
     return null;
   }
 
   const isCleaning = activeCleanAction !== null;
   const primaryBytes = isWorktreeSession
-    ? (model.currentItem ? model.currentBytes : model.inUseBytes)
+    ? model.currentBytes
     : model.inUseBytes;
-  const showPrimary = primaryBytes > 0;
+  const showPrimary = primaryBytes > 0 || (isWorktreeSession && model.currentItem?.candidate.sizeBytes === 0);
   const showReclaimable = model.reclaimableItems.length > 0 && model.reclaimableBytes > 0;
   const showDiskLow =
     model.isDiskLow && model.diskFreeBytes !== null && model.diskFreePercent !== null;
+  const hasMeasurement = model.currentItem?.candidate.sizeBytes !== undefined ||
+    data.items.some((item) => item.sizeBytes !== undefined);
+  const showUnmeasured = !hasMeasurement && (!hasSnapshot || isStale || isWorktreeSession || data.items.length > 0 || (data.candidateCount ?? 0) > 0);
   const showStorageTrigger =
-    model.shouldRenderTrigger && (showPrimary || showReclaimable || showDiskLow);
-  const footerSegment: 'cleaning' | 'disk' | 'reclaimable' | 'current' | null = isCleaning
+    open || isWorktreeSession || data.candidateCount !== undefined || showUnmeasured || showDiskLow || (model.shouldRenderTrigger && (showPrimary || showReclaimable));
+  const footerSegment: 'cleaning' | 'disk' | 'reclaimable' | 'current' | 'unmeasured' = isCleaning
     ? 'cleaning'
     : showDiskLow
       ? 'disk'
@@ -1806,9 +1823,11 @@ export function WorktreeStorageChip({
         ? 'reclaimable'
         : showPrimary
           ? 'current'
-          : null;
-  const footerSegmentTab: 'inUse' | 'reclaimable' | null =
-    footerSegment === null ? null : footerSegment === 'current' ? 'inUse' : 'reclaimable';
+          : 'unmeasured';
+  const footerSegmentTab: 'inUse' | 'reclaimable' =
+    footerSegment === 'current' || (footerSegment === 'unmeasured' && model.inUseItems.length > 0)
+      ? 'inUse'
+      : 'reclaimable';
 
   const currentArchivableItem =
     isWorktreeSession &&
@@ -1820,7 +1839,7 @@ export function WorktreeStorageChip({
   const canArchiveMainFeatureBranch = Boolean(
     !isWorktreeSession &&
     !isCurrentSessionBusy &&
-    !footerArchivePending &&
+    !footerArchivePending && (!isStale || hasLiveBranchState) &&
     !currentSession?.worktreePath &&
     model.isMainOnFeatureBranch &&
     model.defaultBranch &&
@@ -1863,6 +1882,14 @@ export function WorktreeStorageChip({
         percent: model.diskFreePercent,
       }),
     );
+  }
+
+  const lastMeasured = footerSegment === 'current' && isWorktreeSession
+    ? model.currentItem?.candidate.sizeMeasuredAt : data.sizeMeasuredAt;
+  if (lastMeasured !== undefined) {
+    tooltipLines.push(t('ccAgent.worktreeStorage.lastMeasured', {
+      time: new Date(lastMeasured).toLocaleString(i18n?.resolvedLanguage),
+    }));
   }
 
   const diskLowColor = model.isDiskCritical ? 'text-[var(--error-fg)]' : 'text-[var(--warning-fg)]';
@@ -2012,7 +2039,7 @@ export function WorktreeStorageChip({
         {showStorageTrigger && (
           <Popover open={open} onOpenChange={handlePopoverOpenChange}>
             <Tip
-              text={tooltipLines.length === 0 ? null : tooltipLines.join(' · ')}
+              text={tooltipLines.length === 0 ? t('ccAgent.worktreeStorage.notCounted') : tooltipLines.join(' · ')}
               side="top"
               controlledOpen={open ? false : undefined}
               resetHoverOnControlChange
@@ -2078,6 +2105,9 @@ export function WorktreeStorageChip({
                       </span>
                     </span>
                   )}
+                  {footerSegment === 'unmeasured' && (
+                    <span>{t('ccAgent.worktreeStorage.notCounted')}</span>
+                  )}
                   {footerSegment === 'current' && (
                     <span data-testid="worktree-storage-seg-current" className="inline-flex items-center gap-1">
                       <FolderGit2
@@ -2120,7 +2150,14 @@ export function WorktreeStorageChip({
                   model={model}
                   aliasRepo={baseRepo}
                   isWorktreeSession={isWorktreeSession}
-                  isRefreshing={isRefreshing}
+                  isRefreshing={isRefreshing || isInitialLoading}
+                  hasMeasurement={hasMeasurement}
+                  retryLater={data.retryLater}
+                  measurementProgress={data.candidateCount === undefined ? undefined : t('ccAgent.worktreeStorage.measurementProgress', {
+                    measured: data.measuredCount ?? 0, total: data.candidateCount,
+                  })}
+                  onRefresh={() => void refresh({ force: true, refreshSizes: true })}
+                  onNextPage={data.nextCursor ? () => void refresh({ force: true, nextCursor: data.nextCursor }) : undefined}
                   initialTab={openTargetTabRef.current}
                   activeCleanAction={activeCleanAction}
                   archiveBusyAction={archiveBusyAction}
@@ -2143,7 +2180,7 @@ export function WorktreeStorageChip({
               disabled={footerBusy}
               onClick={() => {
                 if (currentArchivableItem) {
-                  setOpen(false);
+                  setOpenPanelKey(null);
                   void handleArchiveItem(currentArchivableItem);
                 } else if (canArchiveMainFeatureBranch) {
                   void handleStartArchiveMainBranch();

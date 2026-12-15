@@ -23,6 +23,7 @@ export interface HostDelegationConfig {
   readonly instanceId?: string;
 }
 
+import { nativeWindowPublicKey } from './hostWindowRoleCore.js';
 import { HOST_DELEGATION_ENV } from './hostDelegationEnv.js';
 
 export { HOST_DELEGATION_ENV };
@@ -54,6 +55,16 @@ export function resolveHostDelegation(input: {
   const instanceId = input.env.CINDY_HOST_INSTANCE?.trim();
   if (instanceId && !/^[a-zA-Z0-9-]{1,128}$/.test(instanceId)) throw new Error('Invalid Host instance identity');
   return { baseUrl: url.origin, token, ...(instanceId ? { instanceId } : {}) };
+}
+
+export function announceHostWindowKey(config: HostDelegationConfig | null, parent: NodeJS.Process = process) {
+  if (parent.env.CINDY_HOST_WINDOW_IPC !== '1') return;
+  delete parent.env.CINDY_HOST_WINDOW_IPC;
+  if (!parent.connected || !parent.send || !config?.instanceId) return;
+  const spki = nativeWindowPublicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
+  parent.send({ type: 'cindy-window-key-v1', instanceId: config.instanceId, spki }, (error: Error | null) => {
+    if (error) console.warn('[host] Window endorsement unavailable');
+  });
 }
 
 export interface HostClient {

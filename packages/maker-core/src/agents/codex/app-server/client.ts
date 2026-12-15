@@ -49,6 +49,7 @@ type EnvelopeScope = 'message' | 'params' | 'item' | 'turn';
 const ENVELOPE_MEMBER_RE = /\s*"((?:[^"\\]|\\.)*)"\s*:\s*/y;
 const ENVELOPE_SCALAR_RE = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
 const ENVELOPE_SEPARATOR_RE = /\s*([,}])/y;
+const ENVELOPE_PARAMS_END_RE = /\}\s*(?:,\s*"emittedAtMs"\s*:\s*-?(?:0|[1-9]\d*)\s*)?\}\s*$/;
 
 function recordEnvelopeMember(
   envelope: OversizedEnvelope,
@@ -124,11 +125,16 @@ function readEnvelopeMembers(text: string, envelope: OversizedEnvelope): void {
   }
 }
 
-function readTrailingMembers(line: string, closers: number): Record<string, unknown> | null {
+function readTrailingMembers(line: string, scope: 'params' | 'turn'): Record<string, unknown> | null {
   const tail = line.slice(-OVERSIZED_ENVELOPE_PEEK_CHARS);
-  const closing = new RegExp(String.raw`(?:\s*\}){${closers}}\s*$`).exec(tail);
-  if (!closing) return null;
-  const body = tail.slice(0, closing.index);
+  const paramsEnd = ENVELOPE_PARAMS_END_RE.exec(tail);
+  if (!paramsEnd) return null;
+  let body = tail.slice(0, paramsEnd.index);
+  if (scope === 'turn') {
+    body = body.trimEnd();
+    if (!body.endsWith('}')) return null;
+    body = body.slice(0, -1);
+  }
   for (let pos = body.indexOf(',"'); pos !== -1; pos = body.indexOf(',"', pos + 1)) {
     try {
       const members: unknown = JSON.parse(`{${body.slice(pos + 1)}}`);
@@ -143,9 +149,9 @@ function peekOversizedEnvelope(line: string): OversizedEnvelope {
   const envelope: OversizedEnvelope = {};
   readEnvelopeMembers(line.slice(0, OVERSIZED_ENVELOPE_PEEK_CHARS), envelope);
   if (envelope.turn) {
-    Object.assign(envelope.turn, readTrailingMembers(line, 3));
+    Object.assign(envelope.turn, readTrailingMembers(line, 'turn'));
   } else if (envelope.threadId === undefined || envelope.turnId === undefined) {
-    const params = readTrailingMembers(line, 2);
+    const params = readTrailingMembers(line, 'params');
     if (typeof params?.threadId === 'string') envelope.threadId ??= params.threadId;
     if (typeof params?.turnId === 'string') envelope.turnId ??= params.turnId;
   }
@@ -606,11 +612,8 @@ export class AppServerClient {
     let msg: IncomingMessage;
     try {
       msg = JSON.parse(line) as IncomingMessage;
-    } catch (e) {
-      this.logger.warn('invalid JSON line', {
-        message: (e as Error).message,
-        preview: line.slice(0, 200),
-      });
+    } catch {
+      this.logger.warn('invalid JSON line', { length: line.length });
       return;
     }
 
@@ -635,7 +638,7 @@ export class AppServerClient {
       void this.dispatchNotification(msg.method, (msg as { params?: unknown }).params);
       return;
     }
-    this.logger.warn('unrecognized incoming message', { preview: line.slice(0, 200) });
+    this.logger.warn('unrecognized incoming message', { length: line.length });
   }
 
   private handleOversizedLine(line: string): void {
