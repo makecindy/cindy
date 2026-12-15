@@ -1256,7 +1256,10 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       };
       function workspace(bot?: { id: unknown }) {
         const service = access();
-        const { getMaker, queueBusy, taskWriteAdmission, captureHome } = input.dbMaintenance ?? retired();
+        const {
+          getMaker, queueBusy, taskWriteAdmission, captureHome,
+          recycleCredentials, recycleMaintenance, publishWorktreeChanged,
+        } = input.dbMaintenance ?? retired();
         const home = bot && captureHome(bot.id, ctx);
         const deliver = () => { grant.assertCurrent(); service.deliver(); home?.deliver(); };
         const writer = {
@@ -1266,9 +1269,12 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         return createDbWorkspaceMaintenancePorts({
           profileDir: profile, lease: () => writer, documentRole, taskWriteAdmission, getMaker, queueBusy,
           homes: () => home?.homes ?? null,
+          recycleCredentials, recycleMaintenance, publishWorktreeChanged,
         });
       }
       switch (name) {
+        case 'worktree-recycle:list': return () => workspace().recycleList(ctx);
+        case 'worktree-recycle:control': return raw => workspace().recycleControl(ctx, raw);
         case 'worktree:cleanup-idle': return raw => workspace().cleanupIdle(ctx, raw);
         case 'local-db:maintenance:last-result': return () => workspace().lastResult(ctx);
         case 'local-db:bots:workspace-migration:status': return id => workspace({ id }).status(ctx, id);
