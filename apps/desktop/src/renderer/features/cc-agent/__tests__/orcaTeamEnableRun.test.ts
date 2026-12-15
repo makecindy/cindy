@@ -97,6 +97,30 @@ describe('Orca team enable progress', () => {
       .toHaveLength(storageAvailable ? 0 : 1);
   });
 
+  it('finishes team creation and only logs a warning when the roster read rejects', async () => {
+    hostCreation();
+    const leadSessionId = 'unreadable-team-order-roster';
+    const { setItem } = workerOrderStorage(leadSessionId);
+    const logToMain = vi.fn();
+    Object.assign(window.electronAPI, { logToMain, maker: { enableOrca: vi.fn(async () => firstCreated(leadSessionId)) } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState')
+      .mockResolvedValueOnce(noTeam).mockResolvedValue(teamWithFirst());
+    const roster = Promise.withResolvers<Awaited<ReturnType<typeof creationState.readOrcaCreationRoster>>>();
+    const readRoster = vi.spyOn(creationState, 'readOrcaCreationRoster').mockReturnValue(roster.promise);
+
+    await startNewTaskTeam(leadSessionId, { version: 1, draft, members }, 'First note to Lead');
+    const completed = await orcaTeamEnableRuns.getSnapshot().runs[0].queue.start();
+    expect(completed.status).toBe('finished');
+    expect(completed.members.map(({ progress }) => progress.status)).toEqual(['created', 'created']);
+    expect(readRoster).toHaveBeenCalledExactlyOnceWith(leadSessionId, null);
+    roster.reject(new Error('Roster read failed'));
+
+    await vi.waitFor(() => expect(logToMain).toHaveBeenCalledExactlyOnceWith(
+      'warn', 'orcaTeamEnableRun', 'Could not save the created team Worker order',
+    ));
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
   it.each(['local', 'remote'] as const)('prepends successful additions in panel order when %s finishes first, without reordering retries', async first => {
     hostCreation();
     const leadSessionId = 'appended-team-order';

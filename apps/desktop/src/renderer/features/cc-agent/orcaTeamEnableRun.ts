@@ -354,6 +354,8 @@ export const orcaTeamEnableRuns = {
         if (!roster || !prependOrcaWorkerOrder({ dataOwnerId: owner.dataOwnerId, leadDeviceId, leadSessionId }, batchIds, roster.workers)) {
           log.warn('Could not save the created team Worker order');
         }
+      }).catch(() => {
+        log.warn('Could not save the created team Worker order');
       });
     }
     return run;
