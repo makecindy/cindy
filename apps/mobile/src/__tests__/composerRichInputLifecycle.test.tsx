@@ -161,6 +161,11 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
   bridge.inject.mockImplementation((script: string) => runInNewContext(script, { window: { cindyComposer: page } }));
   root = createRoot(document.createElement('div'));
   let currentPasteHandlers = pasteHandlers;
+  const renderVisibility = (nextHidden: boolean, nextEditable = true) => {
+    hidden = nextHidden;
+    editable = nextEditable;
+    renderDocument(page.document);
+  };
   const renderDocument = (document: ComposerDocument, maxHeight = 264) => act(() => root!.render(createElement(ComposerRichInput, {
     ref, document, hidden, editable, onChangeDocument, onPasteImagesLoadFailed, ...currentPasteHandlers,
     accessibilityLabel: 'input', placeholder: '', height: 40, maxHeight, onHeightChange,
@@ -172,7 +177,7 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
     currentPasteHandlers = next;
     renderDocument(page.document);
   };
-  return { ref, page, send, onChangeDocument, onHeightChange, onPasteImagesLoadFailed, renderDocument, renderPasteHandlers };
+  return { ref, page, send, onChangeDocument, onHeightChange, onPasteImagesLoadFailed, renderDocument, renderPasteHandlers, renderVisibility };
 }
 
 it('reads the visible send snapshot and acknowledges it without replacing the editor', async () => {
@@ -1145,3 +1150,24 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
   finishHandoff();
   await running;
 });
+
+it.each(['hidden', 'read-only', 'collapsed then reopened'] as const)(
+  'drops stale Android WebView focus but keeps draft and caret after %s before ready',
+  (change) => {
+    Platform.OS = 'android';
+    const { ref, page, send, renderVisibility } = mount();
+    const draft = textComposerDocument('updated while loading');
+    act(() => ref.current?.focus());
+    act(() => ref.current?.applyDocumentAndFocusSelection(draft, 8));
+    renderVisibility(change !== 'read-only', change !== 'read-only');
+    if (change === 'collapsed then reopened') renderVisibility(false);
+    send({ type: 'ready' });
+    expect(page.document).toEqual(draft);
+    expect(page.applyDocument.mock.lastCall?.slice(1, 3)).toEqual([false, { nodeIndex: 0, offset: 8 }]);
+    expect(page.focus).not.toHaveBeenCalled();
+    expect(bridge.requestFocus).not.toHaveBeenCalled();
+    if (change !== 'collapsed then reopened') renderVisibility(false);
+    act(() => ref.current?.focus());
+    expect(bridge.requestFocus).toHaveBeenCalledOnce();
+  },
+);

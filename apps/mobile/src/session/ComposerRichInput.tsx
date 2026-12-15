@@ -1,5 +1,5 @@
 import { ComposerNativeInput, nativeComposerAvailable } from './ComposerNativeInput';
-import { forwardRef, useCallback, useEffect, useMemo, useRef } from 'react';
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { AppState, Platform, StyleSheet } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
@@ -227,8 +227,12 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       webSignatureRef.current = signature;
       applyDocument(document);
     }, [applyDocument, document]);
-    useEffect(() => {
-      if (!editable || hidden) pendingKeyboardRef.current = undefined;
+    useLayoutEffect(() => {
+      if (editable && !hidden) return;
+      pendingKeyboardRef.current = undefined;
+      if (Platform.OS !== 'android') return;
+      pendingFocusRef.current = false;
+      if (pendingDocumentRef.current) pendingDocumentRef.current.focusAfter = false;
     }, [editable, hidden]);
     useEffect(() => {
       inject(`window.cindyComposer.setConfig(${JSON.stringify(runtimeConfig)});`);
@@ -424,7 +428,8 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         inject(`window.cindyComposer.setConfig(${JSON.stringify(runtimeConfig)});`);
         const pending = pendingDocumentRef.current;
         pendingDocumentRef.current = null;
-        if (pending) applyDocument(pending.document, pending.focusAfter, pending.caret, pendingKeyboardRef.current);
+        const mayRestoreFocus = Platform.OS !== 'android' || (!hidden && runtimeConfig.editable);
+        if (pending) applyDocument(pending.document, mayRestoreFocus && pending.focusAfter, pending.caret, pendingKeyboardRef.current);
         else applyDocument(webDocumentRef.current.document);
         const pendingNodeInsertions = pendingNodeInsertionsRef.current;
         pendingNodeInsertionsRef.current = [];
@@ -433,7 +438,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         }
         if (pendingFocusRef.current) {
           pendingFocusRef.current = false;
-          focusEditor();
+          if (mayRestoreFocus) focusEditor();
         }
         return;
       }
