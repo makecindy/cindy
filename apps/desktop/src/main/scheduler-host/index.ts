@@ -69,6 +69,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   createBackgroundInterval?: SchedulerOptions['createBackgroundInterval'];
   runInBackground: NonNullable<SchedulerOptions['runInBackground']>;
   canTick?: SchedulerOptions['canTick'];
+  didSystemSuspendSince?: SchedulerOptions['didSystemSuspendSince'];
   assertScheduleAvailable?: (schedule: Schedule) => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
@@ -273,6 +274,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       createBackgroundInterval: runtime.createBackgroundInterval,
       runInBackground: (work) => runtime.runInBackground(work),
       canTick: runtime.canTick,
+      didSystemSuspendSince: runtime.didSystemSuspendSince,
       assertScheduleAvailable: runtime.assertScheduleAvailable,
       assertMutationAdmitted: runtime.assertMutationAdmitted,
       releaseScheduleProcesses: (id, exempt) => runScopes.release(id, exempt),

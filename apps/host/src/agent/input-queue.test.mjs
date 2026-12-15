@@ -140,7 +140,7 @@ import { applyLiveSessionSettings } from './session-settings.mjs';
 import { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
 import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/maker-ipc/acceptedCallbackRunner.ts';
 import { MCP_APP_MESSAGE_GUARD } from '../../../desktop/src/main/mcp-apps/message.ts';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreInterruptedContinuationScope } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
 import { AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_SOURCE_CONTENT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { GIT_SETTLEMENT_SEQUENCES } from '../../../desktop/src/main/maker-ipc/__tests__/gitBaselineSettlementSequences.ts';
@@ -3789,6 +3789,138 @@ test('the Auto-review context treats a running plugin-target input as unavailabl
 
   assert.equal(h.queue.acceptedInputProvenance('idle-task'), null);
   assert.equal((await resolve(request('idle-task'))).delegatedTask, undefined);
+});
+
+async function createLocalWorkerReviewFixture(t) {
+  const { createHostReviewContextResolver } = await import('./review-context.ts');
+  const { createOrcaLeadReviewContext } = await import('../../../desktop/src/main/maker-ipc/orcaLeadReviewContext.ts');
+  const { withAutoReviewContext, resolveAutoReviewDecision } = await import('../../../../packages/maker-core/src/agents/shared/auto-review-decision.ts');
+  const db = new Database(':memory:');
+  db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, source TEXT, created_at INTEGER NOT NULL);
+    CREATE TABLE messages (client_id TEXT, session_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
+    CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
+    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT, execution_device_id TEXT, remote_session_id TEXT);
+    INSERT INTO sessions VALUES ('lead', NULL, 'desktop', 1), ('worker', NULL, 'desktop', 1);
+    INSERT INTO orca_teams VALUES ('team', 'lead', 'active');
+    INSERT INTO orca_workers VALUES ('member', 'team', 'worker', NULL, NULL);`);
+  const owner = { client: createDbClientForHandle({ db, drizzle: drizzle(db) }), clientEpoch: 1, userId: 'input-queue-unit' };
+  const h = createHarness({ getOwner: () => owner, readAuthorizationHistory: undefined });
+  t.after(async () => { await h.queue.dispose(); db.close(); });
+  const session = await h.maker.createSession({ id: 'worker', agentKind: 'pi', model: 'test', workingDir: '/tmp', permissionMode: 'auto' });
+  session.running = true;
+  const prepareRequest = createHostReviewContextResolver({
+    acceptedInput: id => h.queue.acceptedInputProvenance(id),
+    reviewOrcaLead: createOrcaLeadReviewContext({
+      getOwner: () => owner,
+      getSession: id => h.maker.getSession(id),
+      drainLeadHistory: id => h.queue.drainHistory(id),
+    }),
+  });
+  const delegate = Object.assign(async () => ({ verdict: 'allow' }), { prepareRequest });
+  const review = (action, userIntent = 'Review the draft.') => withAutoReviewContext({
+    sessionId: 'worker', agentKind: 'pi', model: 'test', userIntent,
+    workspaceRoots: ['/tmp'], platform: process.platform, action,
+  }, delegate, prepared => resolveAutoReviewDecision(prepared, delegate));
+  const read = { kind: 'read', path: '/tmp/report.txt' };
+  const write = { kind: 'file-write', path: '/tmp/report.txt' };
+  const insertLeadInput = db.prepare("INSERT INTO messages VALUES (?, 'lead', 'user', 'Read the summary.', NULL, ?, ?, NULL)");
+  const addGuest = () => insertLeadInput.run('guest', JSON.stringify({
+    sharedTaskAuthor: { memberId: 'guest' }, delivery: 'turn', autoReviewUserText: 'Read the summary.',
+  }), 2);
+  const appendOwnerHistory = () => {
+    const meta = JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Review the draft.' });
+    for (let at = 3; at < 404; at++) insertLeadInput.run(`owner-${at}`, meta, at);
+  };
+  return { db, queue: h.queue, review, read, write, addGuest, appendOwnerHistory };
+}
+
+test('Host input queue drains the Lead before reviewing a local Worker action', { timeout: 10_000 }, async t => {
+  const { queue, review, read, write, addGuest } = await createLocalWorkerReviewFixture(t);
+  assert.equal((await review(read)).verdict, 'allow');
+  assert.equal((await review(write)).verdict, 'allow');
+
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const pendingWrite = queue.imBehindDurableWrites('lead', 'fixture-guest-input', async () => {
+    started.resolve();
+    await release.promise;
+    addGuest();
+  });
+  try {
+    await started.promise;
+    const pendingReview = review(write);
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    assert.equal((await pendingReview).verdict, 'ask');
+    assert.equal((await review(read)).verdict, 'allow');
+  } finally {
+    release.resolve();
+    await pendingWrite;
+  }
+});
+
+test('Host input queue preserves Worker revocation when an interrupted continuation replaces the current approval scope', { timeout: 10_000 }, async t => {
+  const { appendAutoReviewUserIntent, normalizeAutoReviewUserIntent } = await import('../../../../packages/maker-core/src/agents/shared/auto-review-decision.ts');
+  const { db, queue, review, read, write, addGuest } = await createLocalWorkerReviewFixture(t);
+  addGuest();
+  const addWorkerInput = db.prepare("INSERT INTO messages VALUES (?, 'worker', 'user', ?, NULL, ?, ?, NULL)");
+  addWorkerInput.run('worker-start', 'Review the draft.', JSON.stringify({
+    delivery: 'turn', autoReviewUserText: 'Review the draft.',
+  }), 3);
+  addWorkerInput.run('worker-resume', 'Continue the task.', JSON.stringify({
+    delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation', interrupted: true },
+  }), 4);
+
+  const history = await queue.readAutoReviewHistory('worker');
+  assert.equal(history.activeTurnInterrupted, true);
+  assert.equal(history.latestTurnStart?.clientId, 'worker-start');
+  assert.equal(history.orcaLeadRevocation?.workerSessionId, 'worker');
+  const restored = restoreInterruptedContinuationScope(history);
+  assert.equal(restored.scoped, true);
+  db.exec("UPDATE messages SET rewind_at=5 WHERE session_id='lead' AND client_id='guest'");
+  const userIntent = normalizeAutoReviewUserIntent(appendAutoReviewUserIntent('Review the draft.', 'Continue the task.', {
+    [AUTO_REVIEW_USER_INTENT]: restored.intent,
+  }));
+  assert.equal((await review(read, userIntent)).verdict, 'allow');
+  assert.equal((await review(write, userIntent)).verdict, 'ask');
+});
+
+for (const kind of ['owner inputs only', 'an older guest']) {
+  test(`Host input queue reviews long Lead history with ${kind}`, { timeout: 10_000 }, async t => {
+    const { review, read, write, addGuest, appendOwnerHistory } = await createLocalWorkerReviewFixture(t);
+    if (kind === 'an older guest') addGuest();
+    appendOwnerHistory();
+    const verdicts = [(await review(read)).verdict, (await review(write)).verdict];
+    assert.deepEqual(verdicts, ['allow', kind === 'an older guest' ? 'ask' : 'allow']);
+  });
+}
+
+test('Host input queue rejects a failed Lead history query', { timeout: 10_000 }, async t => {
+  const { db, review, read } = await createLocalWorkerReviewFixture(t);
+  assert.equal((await review(read)).verdict, 'allow');
+  db.exec('DROP TABLE messages');
+  assert.equal((await review(read)).verdict, 'block');
+});
+
+test('Host input queue rejects a Worker when membership changes during Lead history drain', { timeout: 10_000 }, async t => {
+  const { db, queue, review, read } = await createLocalWorkerReviewFixture(t);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const pendingWrite = queue.imBehindDurableWrites('lead', 'fixture-team-change', async () => {
+    started.resolve();
+    await release.promise;
+    db.exec("UPDATE orca_teams SET status='completed' WHERE id='team'");
+  });
+  try {
+    await started.promise;
+    const pendingReview = review(read);
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    assert.equal((await pendingReview).verdict, 'block');
+  } finally {
+    release.resolve();
+    await pendingWrite;
+  }
 });
 
 function holdSendLock(sessionId) {
