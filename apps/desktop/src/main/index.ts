@@ -22,7 +22,7 @@ import { beginDesktopDevInstance, type DesktopDevMode } from './devStartupStatus
 import { enterLegacyWriter, isHostProfileAdopted, AdmissionError } from '@cindy/maker-core/handover-gate';
 import { attachAdoptedDesktop, authenticatedClientSingleton } from './host-cutover-launch.js';
 import originalFs from 'original-fs';
-import { coldStartVerifier, type ReleasePin } from './releaseHandoverCore.js';
+import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop } from './profileHandoverLauncher.js';
 import { recoveryMessage, resolveRestart } from './profileHandoverRecovery.js';
 import { linuxCutoverPaths, linuxDesktopTarget } from './linuxCutoverBinding.js';
@@ -55,8 +55,6 @@ import {
 } from './devKeychainName.js';
 import { createKeychainMarkerIo } from './devKeychainMarkerIo.js';
 import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedNativeAbiSmoke.js';
-
-declare const __CINDY_MANAGED_RELEASE__: ReleasePin | null;
 
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
