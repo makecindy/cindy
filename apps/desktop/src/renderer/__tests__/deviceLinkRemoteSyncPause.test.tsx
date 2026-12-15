@@ -161,6 +161,29 @@ afterEach(() => {
 });
 
 describe('untrusted transport pauses background session sync', () => {
+  it.each(['trust', 'control'])('waits for both local control and trust when %s returns first', async (first) => {
+    const settings = Promise.withResolvers<object>();
+    getState.mockReturnValueOnce(settings.promise);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    act(() => listeners.onPresenceChanged({ ...peers[0], deviceName: 'old' }));
+    await settle();
+    expect(traffic('old')[SUBSCRIBE]).toBe(0);
+    settings.resolve({ linkStatus: 'online', disabledControlDeviceIds: ['old'], untrustedTransportDeviceIds: ['old'] });
+    await settle();
+
+    const trust = () => listeners.onUntrustedTransportChanged({ deviceId: 'old', untrusted: false });
+    const enable = () => listeners.onControlTargetChanged({ deviceId: 'old', enabled: true, disabledControlDeviceIds: [] });
+    act(first === 'trust' ? trust : enable);
+    await advance(FIVE_MINUTES);
+    expect(traffic('old')).toEqual({ [SESSIONS_LIST]: 0, [SUBSCRIBE]: 0, [PROJECT_ALIASES]: 0 });
+    expect(connected()).toEqual(['healthy']);
+
+    act(first === 'trust' ? enable : trust);
+    await settle();
+    expect(traffic('old')[SUBSCRIBE]).toBe(1);
+    expect(connected()).toContain('old');
+  });
+
   it('sends nothing to a peer reported untrusted at startup, and syncs once trust returns', async () => {
     getState.mockResolvedValue({
       linkStatus: 'online',

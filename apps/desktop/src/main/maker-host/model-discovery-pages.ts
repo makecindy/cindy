@@ -43,6 +43,8 @@ export async function collectModelDiscoveryPagesWithStatus(
   const origin = new URL(endpoint);
   const visited = new Set([origin.toString()]);
   const models = new Map<string, DiscoveredModel>();
+  const openRouterIds = isOpenRouterModelsUrl(endpoint) ? new Set<string>() : undefined;
+  const recordId = openRouterIds ? (id: string) => openRouterIds.add(id) : undefined;
   const append = (parsed: DiscoveredModel[]) => {
     for (const model of parsed) {
       if (models.size >= 10_000) break;
@@ -64,10 +66,11 @@ export async function collectModelDiscoveryPagesWithStatus(
   let current = origin;
   let complete = false;
   for (let count = 0; count < 100; count++) {
-    const parsed = parseModelsListResponse(page, endpoint);
+    const parsed = parseModelsListResponse(page, endpoint, recordId);
     if (!parsed) return count === 0 ? { models: null, complete: false } : partial();
     append(parsed);
-    if (models.size >= 10_000) return partial();
+    const collected = openRouterIds?.size ?? models.size;
+    if (collected >= 10_000) return partial();
     if (!page || typeof page !== 'object' || Array.isArray(page)) { complete = true; break; }
     const data = page as Record<string, unknown>;
     const next = new URL(current);
@@ -83,7 +86,7 @@ export async function collectModelDiscoveryPagesWithStatus(
       try { resolved = new URL(link, current); } catch { break; }
       if (resolved.origin !== origin.origin || resolved.pathname !== origin.pathname || resolved.username || resolved.password) break;
       next.href = resolved.href;
-    } else if (data.has_more === true || hasUnfollowedPagination(data, models.size)) break;
+    } else if (data.has_more === true || hasUnfollowedPagination(data, collected)) break;
     else { complete = true; break; }
     if (visited.has(next.toString())) break;
     visited.add(next.toString());

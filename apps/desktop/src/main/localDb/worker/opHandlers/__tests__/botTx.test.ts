@@ -881,7 +881,7 @@ describe('Bot named worker transactions', () => {
       .toBe('active');
   });
 
-  it('restores a legacy rotated canonical session with all messages, preferences, and references intact', () => {
+  function seedLegacyRotation() {
     db.exec(`
       ALTER TABLE sessions ADD COLUMN writable_dirs TEXT NOT NULL DEFAULT '[]';
       ALTER TABLE sessions ADD COLUMN notifications_muted INTEGER NOT NULL DEFAULT 0;
@@ -927,7 +927,7 @@ describe('Bot named worker transactions', () => {
 
     tx(db, { name: 'bots.createProfile', args: {
       id: 'mig-bot', displayName: 'Mig Bot', description: '', avatar: '', avatarColor: 'blue',
-      identitySource: 'identity', capabilitiesJson: JSON.stringify({ modelChain: [] }), now: 1,
+      identitySource: 'identity', capabilitiesJson: '{}', now: 1,
     } });
     tx(db, { name: 'bots.replaceCanonicalSession', args: {
       botId: 'mig-bot', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -953,6 +953,99 @@ describe('Bot named worker transactions', () => {
       VALUES ('mig-bot:canonical-rotated:mig-s2', 'mig-bot', 'mig-s2', 'canonical-rotated', ?, 10)`).run(
       JSON.stringify({ previousCanonicalSessionId: 'mig-s1', profileVersion: 1 }),
     );
+    return (transientSessionIds = ['mig-s2']) => tx(db, { name: 'bots.restoreRotatedCanonicalSession', args: {
+      botId: 'mig-bot', currentCanonicalSessionId: 'mig-s2', targetCanonicalSessionId: 'mig-s1',
+      transientSessionIds, now: 30,
+    } });
+  }
+
+  it.each([
+    ['ask', 'auto'],
+    ['bypassPermissions', 'ask'],
+    ['ask', 'bypassPermissions'],
+    ['auto', 'plan'],
+    ['auto', 'default'],
+    ['ask', 'acceptEdits'],
+  ])('restores the current permission change from %s to %s without reviving the archived mode', (previous, current) => {
+    const restore = seedLegacyRotation();
+    db.prepare("UPDATE sessions SET permission_mode = ? WHERE id = 'mig-s1'").run(previous);
+    tx(db, { name: 'bots.updateProfile', args: {
+      id: 'mig-bot', expectedCurrentVersion: 1, identitySource: 'updated', profileContentChanged: true,
+      capabilitiesJson: '{}', now: 20,
+    } });
+    tx(db, { name: 'bots.persistSessionPermission', args: { sessionId: 'mig-s2', mode: current } });
+    const readCanonical = () => db.prepare(`SELECT l.session_id, l.profile_version, s.permission_mode
+      FROM bot_session_links l JOIN sessions s ON s.id = l.session_id
+      WHERE l.bot_id = 'mig-bot' AND l.role = 'canonical' AND l.archived_at IS NULL`).all();
+    expect(readCanonical()).toEqual([{ session_id: 'mig-s2', profile_version: 2, permission_mode: current }]);
+    expect(restore()).toMatchObject({
+      restored: true, canonicalSessionId: 'mig-s1', restoredPatch: { permissionMode: current },
+    });
+    expect(restore()).toMatchObject({ restored: false, canonicalSessionId: 'mig-s1' });
+    expect(readCanonical()).toEqual([{ session_id: 'mig-s1', profile_version: 2, permission_mode: current }]);
+  });
+
+  function seedOtherBot() {
+    tx(db, { name: 'bots.createProfile', args: {
+      id: 'other', displayName: 'Other', description: '', avatar: '', avatarColor: 'red',
+      identitySource: 'identity', capabilitiesJson: '{}', now: 15,
+    } });
+  }
+
+  it.each([
+    "UPDATE sessions SET source = 'user' WHERE id = 'mig-s2'",
+    "UPDATE sessions SET status = 'deleted' WHERE id = 'mig-s2'",
+    "UPDATE sessions SET permission_mode = 'invalid' WHERE id = 'mig-s2'",
+    "UPDATE bot_session_links SET archived_at = 20 WHERE session_id = 'mig-s2'",
+    "UPDATE bot_session_links SET profile_version = 9 WHERE session_id = 'mig-s2'",
+    "UPDATE bot_profiles SET current_version = 2 WHERE id = 'mig-bot'",
+    "DELETE FROM bot_profile_versions WHERE bot_id = 'mig-bot'",
+    "UPDATE bot_profiles SET canonical_session_id = NULL WHERE id = 'mig-bot'",
+    "UPDATE bot_session_links SET bot_id = 'other' WHERE session_id = 'mig-s2'",
+    "UPDATE bot_session_links SET bot_id = 'other' WHERE session_id = 'mig-s1'",
+  ])('leaves archived permissions untouched for an invalid canonical source (%s)', invalidate => {
+    const restore = seedLegacyRotation();
+    seedOtherBot();
+    db.prepare("UPDATE sessions SET permission_mode = 'ask' WHERE id = 'mig-s1'").run();
+    db.exec(invalidate);
+    expect(restore()).toMatchObject({ restored: false });
+    expect(db.prepare("SELECT status, permission_mode, pinned_at FROM sessions WHERE id = 'mig-s1'").get())
+      .toEqual({ status: 'archived', permission_mode: 'ask', pinned_at: null });
+  });
+
+  it('does not merge a foreign intermediate session even when both endpoints belong to the bot', () => {
+    const restore = seedLegacyRotation();
+    seedOtherBot();
+    db.exec(`INSERT INTO sessions
+      (id, title, workspace_kind, model, effort, permission_mode, status, total_token_usage, total_cost_usd,
+       context_tokens, context_window, fast_mode, plan_mode_enabled, agent_kind, extra_dirs, source, created_at, updated_at)
+      VALUES ('foreign-session', 'Other', 'dialogue', 'other', '', 'ask', 'archived',
+        0, 0, 0, 0, 0, 0, 'pi', '[]', 'bot', 1, 2);
+      INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at, archived_at)
+      VALUES ('foreign', 'other', 'foreign-session', 1, 'history', 1, 2)`);
+    expect(restore(['foreign-session', 'mig-s2'])).toMatchObject({ restored: false });
+    expect(db.prepare("SELECT status FROM sessions WHERE id = 'foreign-session'").pluck().get()).toBe('archived');
+    expect(db.prepare("SELECT pinned_at FROM sessions WHERE id = 'mig-s2'").pluck().get()).toBe(99);
+  });
+
+  it('rolls back the permission, link version and retiring session if restore fails at the final event', () => {
+    const restore = seedLegacyRotation();
+    tx(db, { name: 'bots.updateProfile', args: {
+      id: 'mig-bot', expectedCurrentVersion: 1, canonicalPermissionMode: 'ask', now: 20,
+    } });
+    db.exec(`CREATE TRIGGER reject_restore BEFORE INSERT ON bot_lifecycle_events
+      WHEN NEW.event_type = 'canonical-rotation-reverted' BEGIN SELECT RAISE(ABORT, 'restore rejected'); END`);
+    expect(restore).toThrow('restore rejected');
+    expect(db.prepare(`SELECT s.id, s.status, s.permission_mode, l.role, l.profile_version
+      FROM sessions s JOIN bot_session_links l ON s.id = l.session_id ORDER BY s.id`).all()).toEqual([
+      { id: 'mig-s1', status: 'archived', permission_mode: 'auto', role: 'history', profile_version: 1 },
+      { id: 'mig-s2', status: 'active', permission_mode: 'ask', role: 'canonical', profile_version: 2 },
+    ]);
+    expect(db.prepare('SELECT canonical_session_id FROM bot_profiles').pluck().get()).toBe('mig-s2');
+  });
+
+  it('restores a legacy rotated canonical session with all messages, preferences, and references intact', () => {
+    seedLegacyRotation();
 
     db.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
       VALUES ('m-old-1', 'c-1', 'mig-s1', 'user', 'original question', 5, NULL),
@@ -1004,6 +1097,7 @@ describe('Bot named worker transactions', () => {
     expect(restored).toMatchObject({
       restored: true,
       canonicalSessionId: 'mig-s1',
+      restoredPatch: { permissionMode: 'auto' },
       restoredMessageCount: 2,
       updatedAt: 40,
       clearedAt: null,
