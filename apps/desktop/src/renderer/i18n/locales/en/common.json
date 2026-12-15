@@ -24694,6 +24694,7 @@
       "deviceUnreachable": "Status unavailable",
       "unknownDevice": "Another computer",
       "archiveRemoteWorkerConfirmDesc": "Removes it from this collaboration and stops the current round on {{device}}. The session, history and files on {{device}} are kept and marked “Collaboration ended”, so you can keep viewing them there.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Removes this Worker from the collaboration and stops the current round on {{device}}. Uncommitted changes in its worktree are saved as a snapshot before the directory is removed. You can restore it as a regular session on {{device}}.",
       "editWorkerAria": "Edit worker {{name}}"
     },
     "split": {

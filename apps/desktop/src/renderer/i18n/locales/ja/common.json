@@ -24553,6 +24553,7 @@
       "deviceUnreachable": "状態を取得できません",
       "unknownDevice": "別のパソコン",
       "archiveRemoteWorkerConfirmDesc": "この協同から外し、{{device}} で進行中のラウンドを停止します。{{device}} 上のタスク、履歴、ファイルは保持され「協同は終了しました」と表示されるので、そちらで引き続き確認できます。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "この Worker を協同から外し、{{device}} で進行中のラウンドを停止します。worktree 内の未コミットの変更は、ディレクトリを削除する前にスナップショットとして保存されます。{{device}} 上で通常のタスクとして復元できます。",
       "editWorkerAria": "Worker {{name}} を編集"
     },
     "split": {

@@ -38,6 +38,7 @@ import {
   RoutedDeviceLinkClient,
   type DeviceLinkClientOptions,
   DL_VOICE_CALL_EVENT_CHANNEL,
+  ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
   isBestEffortTeardownInvoke,
   isProviderSharePeer,
   isScopedPeer,
@@ -3475,6 +3476,14 @@ async function remoteInvokeLive(
       }
     }
     if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    if (channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL) {
+      const linkClient = client;
+      await ensureInvokeLinkReady(
+        () => !linkClient.isLinkReady(deviceId) || linkClient.needsLinkRecovery(deviceId),
+        () => openRemoteLink(deviceId, { observed: false, preSend }),
+        preSend,
+      );
+    }
     if (!isScopedPeer(deviceId)) {
       const accelerated = await tryPeerInvoke(deviceId, channel, args, async (peer, nextChannel, nextArgs) => {
         preSend();

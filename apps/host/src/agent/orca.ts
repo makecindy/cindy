@@ -807,6 +807,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
   }
   const createWorker: typeof lifecycle.createWorker = (params, check) =>
     trackCreation(async () => {
+      if (params.worktree !== undefined && params.executionDeviceId !== undefined)
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'This Lead host does not support remote Worker worktrees' };
       const checkNew = ports.captureNewWork?.();
       await alignWorkerPermissionMode();
       checkNew?.();

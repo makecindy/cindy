@@ -24978,6 +24978,7 @@
       "deviceUnreachable": "Estado indisponível",
       "unknownDevice": "Outro computador",
       "archiveRemoteWorkerConfirmDesc": "Remove-o desta colaboração e para a ronda atual em {{device}}. A tarefa, o histórico e os ficheiros em {{device}} são mantidos e assinalados como “Colaboração terminada”, para que possa continuar a consultá-los nesse dispositivo.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Remove este Worker da colaboração e interrompe a ronda atual em {{device}}. As alterações sem commit no worktree são guardadas numa captura instantânea antes de remover a pasta. Pode restaurá-lo como uma tarefa normal em {{device}}.",
       "editWorkerAria": "Editar Worker {{name}}",
       "workerCountSummary_many": "{{totalCount}} Workers · {{activeCount}} em execução"
     },

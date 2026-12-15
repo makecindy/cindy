@@ -24553,6 +24553,7 @@
       "deviceUnreachable": "暫不得其狀",
       "unknownDevice": "他機",
       "archiveRemoteWorkerConfirmDesc": "此將自本協同中移除之，並止 {{device}} 上方行之此輪。{{device}} 上之差事、記錄與卷皆存，標以「協同已結束」，可於彼機續覽。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "此將自本協同中移除之，並止 {{device}} 上方行之此輪。worktree 中未提交之變動先存為快照，乃回收其目錄。其後可於 {{device}} 上復此為常任務。",
       "editWorkerAria": "修 Worker {{name}}"
     },
     "split": {

@@ -24556,6 +24556,7 @@
       "deviceUnreachable": "暂时无法获取状态",
       "unknownDevice": "另一台电脑",
       "archiveRemoteWorkerConfirmDesc": "它会从这个协同里移除，并停止 {{device}} 上正在进行的这一轮。{{device}} 上的任务、记录和文件都会保留，标注「协同已结束」，可以在那台电脑上继续查看。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "它会从这个协同里移除，并停止 {{device}} 上正在进行的这一轮。worktree 中未提交的改动会先保存为快照，再回收目录。之后可以在 {{device}} 上将它作为普通任务恢复。",
       "editWorkerAria": "编辑 Worker {{name}}"
     },
     "split": {

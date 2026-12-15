@@ -175,7 +175,7 @@ import type { app } from 'electron';
 import type { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
 import type { requestAiVirtualDisplay } from '../ai-virtual-display';
 import type { remoteCredentialHost } from '../remote-desktop/credentialHost';
-import { AI_VIRTUAL_DISPLAY_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
+import { AI_VIRTUAL_DISPLAY_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, REMOTE_DESKTOP_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
 import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinks } from '@cindy/agent-net';
 import { isDeferredHistoryPush, deferredToolBoundary, buildHistoryWorkPatch, thinkingDeltaUpdatesWorkLine } from './historyViewPush';
 import { clearHistoryViewDeltas, withoutHistoryViewDeltaToken } from './historyViewDelta';
@@ -453,6 +453,7 @@ export interface DaemonInboundBridge {
 
 export interface InboundDispatchPorts {
   mobileBoundByok?: { project: typeof projectMobileBoundByokCatalog; admit: typeof admitMobileBoundByokSelection };
+  supportsOwnedWorkerWorktree?: boolean;
   captureMemberNotification?: () => NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>['memberNotification'];
   captureMemberAccess?: (peer: string, write: boolean) => MemberAccess;
   sameAccountCapabilities?: () => string[];
@@ -821,6 +822,7 @@ const PATH_GUARDED_CHANNELS: ReadonlyMap<string, 'workingDir' | 'baseRepo'> = ne
   ['maker:create-session', 'workingDir'],
   ['maker:session:create-and-enqueue', 'workingDir'],
   [ORCA_REMOTE_WORKER_OPEN_CHANNEL, 'workingDir'],
+  [ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, 'workingDir'],
   ['worktree:create', 'baseRepo'],
   ['worktree:sync-branch', 'baseRepo'],
   ['worktree:checkout', 'baseRepo'],
@@ -7172,6 +7174,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: false, error: { code: 'IPC_ERROR', message: code } };
     }
   }
+  if (payload.channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL) {
+    if (!isSameAccountController(src)) return channelNotAllowed(payload.channel);
+    if (!ports.supportsOwnedWorkerWorktree) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] Worker worktrees are unavailable on this execution host' } };
+    }
+  }
   if (payload.channel === SESSION_DELETE_STATUS_CHANNEL) {
     if (!isSameAccountController(src)) return channelNotAllowed(payload.channel);
     if (parseSessionDeletionStatusRequest(payload.args) === undefined) {
@@ -7720,7 +7728,27 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       && acceptedLinkControllers.get(src)?.githubPluginOrigin ? captureInboundController(src) : undefined;
     const catalogLinkCurrent = payload.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL && canVerifyCatalog(src)
       ? captureInboundController(src) : undefined;
+    const ownedWorkerLink = payload.channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL
+      ? captureInboundController(src) : undefined;
+    const assertOwnedWorkerAccess = ownedWorkerLink ? () => {
+      if (!ownedWorkerLink() || !isSameAccountController(src) ||
+          !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||
+          !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src))
+        throw new Error('[PERMISSION_DENIED] Worker worktree access changed');
+    } : undefined;
+    assertOwnedWorkerAccess?.();
+    const assertOwnedWorkerProject = ownedWorkerLink ? async (directory: string) => {
+      const result = await workingDirGuard?.(directory, { channel: ORCA_REMOTE_WORKER_WORKTREE_CHANNEL });
+      assertOwnedWorkerAccess?.();
+      if (result !== true && (!result || !result.allowed || result.source !== 'filesystem')) {
+        throw new Error('[PERMISSION_DENIED] Worker project must be an allowed local directory');
+      }
+    } : undefined;
     const guardedField = PATH_GUARDED_CHANNELS.get(payload.channel);
+    if (ownedWorkerLink && typeof args[0] === 'object' && args[0] !== null &&
+        'action' in args[0] && args[0].action === 'open' && !workingDirGuard) {
+      return channelNotAllowed(payload.channel);
+    }
     if (guardedField && workingDirGuard) {
       const dir = extractGuardedPath(args, guardedField);
       const options = args[0] as Record<string, unknown> | undefined;
@@ -7749,6 +7777,9 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
             message: `[${rejection.code}] ${rejection.message}`,
           },
         };
+      }
+      if (ownedWorkerLink && guardResult !== true && guardResult.allowed && guardResult.source !== 'filesystem') {
+        return channelNotAllowed(payload.channel);
       }
       if (guardResult !== true && guardResult.allowed) {
         if (guardResult.source === 'ssh' && (payload.channel === 'maker:create-session' || payload.channel === 'maker:session:create-and-enqueue')) {
@@ -7800,6 +7831,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         assertOrcaMemberAccess: getDeviceLinkInvokeContext()?.assertOrcaMemberAccess,
         prepareMemberReply: getDeviceLinkInvokeContext()?.prepareMemberReply,
         ...(assertMessageDeleteAccess ? { assertMessageDeleteAccess } : {}),
+        ...(assertOwnedWorkerAccess ? { assertOwnedWorkerAccess, assertOwnedWorkerProject } : {}),
         ...(workerPreferenceLink ? { assertWorkerPreferenceAccess: () => {
           if (!isSameAccountController(src) || !workerPreferenceLink() ||
               !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||

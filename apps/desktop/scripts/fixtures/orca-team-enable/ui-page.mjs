@@ -85,7 +85,10 @@ export default {
         const developer = await ui.t('orca.createWorker.templates.developer.name');
         const confirmText = await ui.t('newChat.collaboration.archiveWorkerConfirmConfirm');
         const remote = await archive('调研');
-        await remote.getByText(await ui.t('orca.rolePill.archiveRemoteWorkerConfirmDesc', { device: 'Mac Studio' }), { exact: true }).waitFor();
+        const remoteDescriptionKey = ui.role === 'before'
+          ? 'orca.rolePill.archiveRemoteWorkerConfirmDesc'
+          : 'orca.rolePill.archiveRemoteOwnedWorktreeConfirmDesc';
+        await remote.getByText(await ui.t(remoteDescriptionKey, { device: 'Mac Studio' }), { exact: true }).waitFor();
         await ui.capture('archive-confirmation');
         await remote.getByRole('button', { name: confirmText, exact: true }).click();
         await page.waitForFunction(() => document.querySelectorAll('[data-existing-team-member]').length === 1);
