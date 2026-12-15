@@ -8,7 +8,6 @@ import type {
   HistoryOrder,
   HistoryPage,
   HistoryReadErrorCode,
-  HistoryRole,
   XdtHelperHistoryDeps,
 } from '@cindy/mcps';
 import type { CompanionTranscriptMessage } from '../../shared/companionCloud.js';
@@ -80,14 +79,21 @@ export interface CloudHistorySessionMeta {
   title: string;
 }
 
+type HistoryWindow = Pick<GetMessagesArgs, 'fromMs' | 'toMs' | 'roles'>;
+
+function historyWindowMatcher({ fromMs, toMs, roles }: HistoryWindow) {
+  const roleSet = roles?.length ? new Set<string>(roles) : null;
+  return ({ createdAt, role }: { createdAt: number; role: string }) =>
+    (fromMs === null || createdAt >= fromMs)
+    && (toMs === null || createdAt < toMs)
+    && (!roleSet || roleSet.has(role));
+}
+
 export function mergeHistoryMessagesWithCloud(input: {
   localPage: HistoryPage<HistoryMessage>;
   cloudMessages: readonly CompanionTranscriptMessage[];
   cloudSession: CloudHistorySessionMeta;
-  filter: {
-    fromMs: number | null;
-    toMs: number | null;
-    roles: HistoryRole[] | null;
+  filter: HistoryWindow & {
     cursor: HistoryCursor | null;
     limit: number;
     order: HistoryOrder;
@@ -100,12 +106,10 @@ export function mergeHistoryMessagesWithCloud(input: {
   cloudFailed?: CompanionCloudHistoryFailure[];
 } {
   const { localPage, cloudMessages, cloudSession, filter, cloudIncomplete, cloudFailed } = input;
-  const roleSet = filter.roles && filter.roles.length > 0 ? new Set<string>(filter.roles) : null;
+  const matchesWindow = historyWindowMatcher(filter);
   const cloudAfterCursor: HistoryMessage[] = [];
   for (const msg of cloudMessages) {
-    if (roleSet && !roleSet.has(msg.role)) continue;
-    if (filter.fromMs !== null && msg.createdAt < filter.fromMs) continue;
-    if (filter.toMs !== null && msg.createdAt >= filter.toMs) continue;
+    if (!matchesWindow(msg)) continue;
     const text = formatCloudMessageText(msg);
     if (!text) continue;
     const id = HISTORY_CLOUD_ID_PREFIX + msg.id;
@@ -163,6 +167,7 @@ async function readLocalDedupRows(
   db: DbClient,
   sessionIds: readonly string[],
   cloudMessages: ReadonlyArray<{ id: string; createdAt: number }>,
+  matchesWindow: ReturnType<typeof historyWindowMatcher>,
   localCandidateIds?: readonly string[],
 ): Promise<LocalCloudDedupRow[]> {
   if (sessionIds.length === 0 || cloudMessages.length === 0) return [];
@@ -175,7 +180,7 @@ async function readLocalDedupRows(
     for (const row of rows) {
       if (seen.has(row.id)) continue;
       const removed = row.rewindAt !== null || row.role === 'message_tombstone';
-      if (candidates && !removed && !candidates.has(row.id)) continue;
+      if (!removed && (!matchesWindow(row) || (candidates && !candidates.has(row.id)))) continue;
       seen.add(row.id);
       collected.push({
         role: row.role,
@@ -233,6 +238,7 @@ interface CompanionCallerContext {
   callerRole: string | null;
   directSessionIds: string[];
   canonicalSession: CloudHistorySessionMeta | null;
+  hasActiveCanonicalSession: boolean;
 }
 
 async function resolveCompanionCallerContext(
@@ -315,22 +321,24 @@ async function resolveCompanionCallerContext(
       callerRole: callerLink?.role ?? null,
       directSessionIds,
       canonicalSession,
+      hasActiveCanonicalSession: primary?.role === 'canonical' && primary.archivedAt === null,
     },
   };
 }
 
-function selectDedupSessionIds(
-  directSessionIds: readonly string[],
+function selectOwnRoom(
+  { canonicalSession, directSessionIds, hasActiveCanonicalSession }: CompanionCallerContext,
   requestedSessionIds: readonly string[] | null | undefined,
   allowedSessionIds: readonly string[] | null | undefined,
-): { targetsOwnDirect: boolean; dedupSessionIds: string[] } {
-  const directSet = new Set(directSessionIds);
-  const allowedSet = allowedSessionIds ? new Set(allowedSessionIds) : null;
-  const matched = [...new Set(requestedSessionIds ?? directSessionIds)]
-    .filter((id) => directSet.has(id) && (!allowedSet || allowedSet.has(id)));
+): { session: CloudHistorySessionMeta; dedupSessionIds: string[] } | null {
+  if (!canonicalSession) return null;
+  const isSelected = (id: string) => (requestedSessionIds?.includes(id) ?? true)
+    && (allowedSessionIds?.includes(id) ?? true);
+  if (!isSelected(canonicalSession.id)
+    || (requestedSessionIds != null && !hasActiveCanonicalSession)) return null;
   return {
-    targetsOwnDirect: requestedSessionIds == null || matched.length > 0,
-    dedupSessionIds: matched,
+    session: canonicalSession,
+    dedupSessionIds: directSessionIds.filter(isSelected),
   };
 }
 
@@ -400,30 +408,25 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
       if (!unrestricted && caller.kind !== 'bot') return null;
 
       let groupAssertCurrent: (() => void) | undefined;
-      let shouldQueryOwn = false;
-      let dedupSessionIds: string[] = [];
+      let ownRoom: ReturnType<typeof selectOwnRoom> = null;
       if (caller.kind === 'bot') {
         const groupAuth = await authorizeGroupIfNeeded(callerSessionId, caller.context);
         if (!groupAuth.ok || !deps.isScopeCurrent(db)) return null;
         groupAssertCurrent = groupAuth.assertCurrent;
-        const selection = selectDedupSessionIds(
-          caller.context.directSessionIds,
-          requestedSessionIds,
-          scopedSessionIds,
-        );
-        shouldQueryOwn = selection.targetsOwnDirect && (!teammateId || teammateId === caller.context.botId);
-        dedupSessionIds = selection.dedupSessionIds;
+        if (!teammateId || teammateId === caller.context.botId) {
+          ownRoom = selectOwnRoom(caller.context, requestedSessionIds, scopedSessionIds);
+        }
       }
 
       const shouldQueryOthers = unrestricted
         && requestedSessionIds == null
         && (!teammateId || caller.kind !== 'bot' || teammateId !== caller.context.botId);
 
-      if (!shouldQueryOwn && !shouldQueryOthers) return null;
+      if (!ownRoom && !shouldQueryOthers) return null;
 
       const filter = { roles, fromMs, toMs };
       const [ownResult, otherResult] = await Promise.all([
-        shouldQueryOwn && caller.kind === 'bot'
+        ownRoom && caller.kind === 'bot'
           ? runtime.searchOwnRoom(caller.context.botId, query, filter)
           : Promise.resolve(null),
         shouldQueryOthers
@@ -446,19 +449,20 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         text: string;
         createdAt: number;
       }> = [];
-      if (ownResult && ownResult.hits.length > 0 && caller.kind === 'bot') {
+      if (ownRoom && ownResult && ownResult.hits.length > 0) {
         const localRows = await readLocalDedupRows(
           db,
-          dedupSessionIds,
+          ownRoom.dedupSessionIds,
           ownResult.hits.map((hit) => ({ id: hit.messageId, createdAt: hit.createdAt })),
+          historyWindowMatcher(filter),
           localCandidateIds,
         );
         if (!deps.isScopeCurrent(db)) return null;
         const matcher = buildLocalCloudMessageMatcher(localRows);
-        const canonicalId = caller.context.canonicalSession?.id;
+        const canonicalId = ownRoom.session.id;
         ownHits = ownResult.hits
           .filter((hit) => !matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt }))
-          .map((hit) => ({ ...hit, ...(canonicalId ? { sessionId: canonicalId } : {}) }));
+          .map((hit) => ({ ...hit, sessionId: canonicalId }));
       }
 
       try {
@@ -507,31 +511,23 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           return readBase();
         }
         if (!deps.isScopeCurrent(db)) return accountChanged;
-        if (caller.kind !== 'bot' || !caller.context.canonicalSession) return readBase();
+        if (caller.kind !== 'bot') return readBase();
 
         const groupAuth = await authorizeGroupIfNeeded(callerSessionId, caller.context);
         if (!deps.isScopeCurrent(db)) return accountChanged;
         if (!groupAuth.ok) return readBase();
 
-        const selection = selectDedupSessionIds(
-          caller.context.directSessionIds,
-          args.requestedSessionIds,
-          args.sessionIds,
-        );
-        if (!selection.targetsOwnDirect) return readBase();
+        const ownRoom = selectOwnRoom(caller.context, args.requestedSessionIds, args.sessionIds);
+        if (!ownRoom) return readBase();
 
         try {
           const runtime = deps.getRuntime();
           const cloudResult = await runtime?.readOwnRoomHistory(caller.context.botId).catch(() => null);
           if (!deps.isScopeCurrent(db)) return accountChanged;
 
-          const roleSet = args.roles?.length ? new Set<string>(args.roles) : null;
-          const windowMessages = (cloudResult?.messages ?? []).filter((msg) =>
-            (!roleSet || roleSet.has(msg.role))
-            && (args.fromMs === null || msg.createdAt >= args.fromMs)
-            && (args.toMs === null || msg.createdAt < args.toMs),
-          );
-          const localRows = await readLocalDedupRows(db, selection.dedupSessionIds, windowMessages);
+          const matchesWindow = historyWindowMatcher(args);
+          const windowMessages = (cloudResult?.messages ?? []).filter(matchesWindow);
+          const localRows = await readLocalDedupRows(db, ownRoom.dedupSessionIds, windowMessages, matchesWindow);
           if (!deps.isScopeCurrent(db)) return accountChanged;
 
           const localPage = await deps.readLocalMessages({
@@ -549,7 +545,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           }
           if (cloudResult.failed) return { ok: true, page: localPage, cloudFailed: [cloudResult.failed] };
 
-          const dedupSessions = new Set(selection.dedupSessionIds);
+          const dedupSessions = new Set(ownRoom.dedupSessionIds);
           for (const item of localPage.items) {
             if (item.clientId === undefined || !dedupSessions.has(item.sessionId)) continue;
             localRows.push({
@@ -563,7 +559,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           const merged = mergeHistoryMessagesWithCloud({
             localPage,
             cloudMessages: windowMessages.filter((msg) => !matcher.has(msg)),
-            cloudSession: caller.context.canonicalSession,
+            cloudSession: ownRoom.session,
             filter: args,
             cloudIncomplete: cloudResult.incomplete,
             cloudFailed: [],

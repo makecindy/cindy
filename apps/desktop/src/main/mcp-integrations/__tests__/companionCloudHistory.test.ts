@@ -362,15 +362,15 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       expect(searchOtherRooms).not.toHaveBeenCalled();
     });
 
-    it('skips DM cloud search when querying only a delegated child task or received delegation session', async () => {
+    it('skips room search when the selection contains only a child, delegated, or archived direct session', async () => {
       const { callbacks, searchOwnRoom, searchOtherRooms } = makeHarness();
-      for (const requested of [['child-1'], ['bot-a-delegated-in']]) {
+      for (const requested of [['child-1'], ['bot-a-delegated-in'], ['bot-a-old']]) {
         const res = await callbacks.searchCompanionRooms({
           query: 'status',
           localCandidateIds: [],
           callerSessionId: 'bot-a-main',
           requestedSessionIds: requested,
-          scopedSessionIds: ['bot-a-main', 'child-1', 'bot-a-delegated-in'],
+          scopedSessionIds: requested,
           scopeUnrestricted: false,
           roles: ['user', 'assistant'],
           fromMs: null,
@@ -675,6 +675,43 @@ describe('createCompanionCloudHistoryCallbacks', () => {
         ok: true, page: { items: [], hasMore: false, nextCursor: null },
       });
       expect(readOwnRoomHistory).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('keeps a selected archived direct session local (has active canonical: %s)', async (hasCanonical) => {
+      if (!hasCanonical) h.sqlite!.exec("DELETE FROM bot_session_links WHERE session_id = 'bot-a-main'");
+      insertLocalMessage({ id: 'archived', sessionId: 'bot-a-old', role: 'user', text: 'archived', createdAt: 1_000 });
+      const { getMessages, readOwnRoomHistory } = makeHarness();
+      const result = await getMessages(baseArgs({
+        callerSessionId: hasCanonical ? 'bot-a-main' : 'bot-a-old',
+        sessionIds: ['bot-a-old'], requestedSessionIds: ['bot-a-old'],
+      }));
+      expect(result).toMatchObject({ ok: true, page: { items: [{ id: 'archived', sessionId: 'bot-a-old' }] } });
+      expect(readOwnRoomHistory).not.toHaveBeenCalled();
+    });
+
+    it('matches delayed direct-room receipts only inside the window while honoring rewinds', async () => {
+      insertLocalMessage({
+        id: 'delayed', sessionId: 'bot-a-main', role: 'user', text: 'delayed', createdAt: 2_400,
+        clientId: 'chat-direct:exec:c1',
+      });
+      insertLocalMessage({
+        id: 'rewound', sessionId: 'bot-a-main', role: 'user', text: 'rewound', createdAt: 2_500,
+        clientId: 'chat-direct:exec:c2', rewindAt: 3_000,
+      });
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [
+            { id: 'c1', seq: '1', role: 'user', text: 'delayed', createdAt: 2_000 },
+            { id: 'c2', seq: '2', role: 'user', text: 'rewound', createdAt: 2_100 },
+          ],
+          incomplete: false,
+          failed: null,
+        })),
+      });
+      const beforeDelivery = await getMessages(baseArgs({ fromMs: 2_000, toMs: 2_400 }));
+      expect(beforeDelivery).toMatchObject({ ok: true, page: { items: [{ id: 'cloud:c1' }], hasMore: false } });
+      const afterDelivery = await getMessages(baseArgs({ fromMs: 2_000, toMs: 2_401 }));
+      expect(afterDelivery).toMatchObject({ ok: true, page: { items: [{ id: 'delayed' }], hasMore: false } });
     });
 
     it('bypasses cloud for ordinary tasks, remote ids, incompatible filters, child tasks, and blocked callers', async () => {
