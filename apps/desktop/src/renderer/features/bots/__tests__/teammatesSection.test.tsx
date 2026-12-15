@@ -7,6 +7,9 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLayoutEffect } from 'react';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { updateTeammateOrganization } from '../useTeammateOrganization';
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/makerChatStore', () => ({
@@ -278,6 +281,19 @@ describe('local companion avatar props', () => {
 });
 
 describe('one Cindy entry across devices', () => {
+  it('reads an organization write between the first render and subscription', () => {
+    function CommitOrganization() {
+      useLayoutEffect(() => {
+        expect(updateTeammateOrganization(getDataOwnerGeneration(), {
+          type: 'create', folder: { id: 'work', name: 'Work', parentId: null, collapsed: false },
+        })).toBe(true);
+      }, []);
+      return null;
+    }
+    render(<><TeammatesSection /><CommitOrganization /></>);
+    expect(screen.queryByRole('button', { name: 'Work' })).toBeTruthy();
+  });
+
   it('keeps cloud recovery separate from the legacy Cindy picker', async () => {
     mocks.profiles = [{ ...bot({ id: 'legacy-local', name: 'Legacy local' }), templateId: 'cindy' },
       bot({ id: 'cindy-default', name: 'Recovered Cindy' })];

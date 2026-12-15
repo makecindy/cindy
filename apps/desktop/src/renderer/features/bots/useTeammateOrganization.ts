@@ -168,6 +168,7 @@ export function useTeammateOrganization(ownerId: string | null, singletonCindyDe
       listeners.set(ownerId, ownerListeners);
       const unsubscribe = subscribeDataOwnerGeneration(refresh);
       window.addEventListener('storage', onStorage);
+      cached = undefined;
       return () => {
         ownerListeners.delete(refresh);
         if (!ownerListeners.size) listeners.delete(ownerId);
