@@ -64,7 +64,7 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
     value: !revoked && cachedGroups.has(cacheKey) ? { kind: 'ready', group: cachedGroups.get(cacheKey)! } : { kind: 'loading' } }));
   const recovery = useRef({ identity, hasGroup: false });
   if (recovery.current.identity !== identity) recovery.current = { identity, hasGroup: false };
-  const recoveryControl = useRef<{ identity: string; clear: () => void; schedule: () => void } | null>(null);
+  const recoveryControl = useRef<{ identity: string; awaitingCache: boolean; clear: () => void; schedule: (current: () => boolean) => void } | null>(null);
   const fresh = useRef(0);
   useEffect(() => {
     if (!host.deviceId || !groupId) return;
@@ -89,6 +89,8 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
       if (!resource || cancelled || !authority.current() || revision !== fresh.current || identityRef.current !== identity) return;
       const group = botGroupChatDataFromResource(resource)!;
       rememberCachedGroup(cacheKey, group); recovery.current.hasGroup = true;
+      const control = recoveryControl.current;
+      if (control?.identity === identity && control.awaitingCache) control.schedule(authority.current);
       setState({ identity, value: { kind: 'ready', group } });
     });
     return () => { cancelled = true; };
@@ -129,9 +131,9 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
         ? previous
         : { identity: owner, value: { kind: 'error', message: formatRemoteError(error) } });
       const code = botGroupErrorCode(error);
-      if (recovery.current.hasGroup && (isTransientRemoteError(error)
+      if ((isTransientRemoteError(error)
         || code === 'SERVICE_ERROR' || code === 'CHAT_UNAVAILABLE' || code === 'HOST_NOT_READY')
-        && recoveryControl.current?.identity === owner) recoveryControl.current.schedule();
+        && recoveryControl.current?.identity === owner) recoveryControl.current.schedule(authority.current);
     }
   }, [cacheKey, namespace, groupId, host, i18n.language, identity, invoke, openLink]);
 
@@ -144,13 +146,18 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const control = {
       identity,
-      clear: () => { clearTimeout(retryTimer); retryTimer = undefined; },
-      schedule: () => {
+      awaitingCache: false,
+      clear: () => { control.awaitingCache = false; clearTimeout(retryTimer); retryTimer = undefined; },
+      schedule: (current: () => boolean) => {
         control.clear();
         if (AppState.currentState !== 'active') return;
+        if (!recovery.current.hasGroup) {
+          control.awaitingCache = true;
+          return;
+        }
         retryTimer = setTimeout(() => {
           retryTimer = undefined;
-          if (identityRef.current === identity && AppState.currentState === 'active') reload();
+          if (current() && identityRef.current === identity && AppState.currentState === 'active') reload();
         }, READ_RECOVERY_MS);
       },
     };
