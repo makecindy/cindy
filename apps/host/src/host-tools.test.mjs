@@ -1063,6 +1063,29 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         coldHostDispatcher.handleToolResult('tavern', { callId: coldHostCallIds[0], ok: true, result: 'ok' });
         await coldHostCall;
         assert.equal(coldHostDispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+
+        let hostTimeoutState = 'off';
+        const hostTimeoutDispatcher = new GhostPipeDispatcher({
+          getGhost: id => (id === 'tavern' ? nodeGhost : null),
+          runtimeStateOf: () => hostTimeoutState,
+          spawn: async () => {
+            hostTimeoutState = 'starting';
+            return { ok: false, reason: '插件启动等待超时' };
+          },
+          sendToGhost: () => true,
+        });
+        const hostTimeoutRes = await hostTimeoutDispatcher.callGhostTool({
+          ghostId: 'tavern',
+          tool: 'page_action',
+          args: {},
+          sessionId: 'host-cold-timeout-page',
+          sharedGuest: true,
+        });
+        assert.equal(hostTimeoutRes.ok, false);
+        assert.equal(hostTimeoutDispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        hostTimeoutState = 'crashed';
+        hostTimeoutDispatcher.onRuntimeState('tavern', 'crashed');
+        assert.equal(hostTimeoutDispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
       } finally {
         nodeBroker.destroyAll();
         composedService.close();

@@ -1333,7 +1333,8 @@ it('publishes guest isolation before waking a cold plugin for both tool calls an
   f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'Run page action' }];
   f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
-  f.ghost.manifest.subscribe = { topics: ['tool-execution'] };
+  f.ghost.manifest.subscribe = { hooks: ['will-tool-call'], topics: ['tool-execution'] };
+  f.ghost.approvedControlPoints = ['will-tool-call'];
   f.ghost.approvedTaskEvents = ['tool-execution'];
   f.ghost.manifest.node = { entry: 'worker.js', rpc: true };
   f.ghost.dir = tempDir('ghost-cold-wake-guest-');
@@ -1524,6 +1525,93 @@ it('publishes guest isolation before waking a cold plugin for both tool calls an
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(payload(await sendGroup('after cold event runtime exit'))).toMatchObject({ ok: true, group_id: ROOM_ID });
     expect(posted).toHaveLength(2);
+
+    let timedOutState: 'off' | 'starting' | 'running' | 'crashed' = 'off';
+    const timedOutDispatcher = new GhostPipeDispatcher({
+      getGhost: id => (id === 'dashboard' ? f.ghost : null),
+      runtimeStateOf: () => timedOutState,
+      spawn: async () => {
+        timedOutState = 'starting';
+        return { ok: false, reason: '插件启动等待超时' };
+      },
+      sendToGhost: () => true,
+    });
+    const timedOutLookup = composePendingGhostCallLookup(
+      timedOutDispatcher,
+      { hasPendingSharedGuestRpcFor: id => broker.hasPendingSharedGuestRpcFor(id) },
+      gateway,
+    );
+    const timedOutPorts: PluginHostToolPorts = {
+      ...ports,
+      isSharedGuestCaller: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, timedOutLookup, isSharedGuestTurnActive),
+      createRuntime: (_server, caller) => {
+        const timedOutGroupChat = createGroupChatToolCallbacks({
+          getService: () => groupTools,
+          withAccountDataAccess: async (_sessionId, op) => {
+            const plugin = getPluginHostToolCaller();
+            const assertCurrent = async () => { plugin?.assertCurrent(); };
+            await assertCurrent();
+            const outcome = await op(assertCurrent);
+            await assertCurrent();
+            return outcome;
+          },
+          isSharedGuestCaller: () => {
+            const plugin = getPluginHostToolCaller();
+            if (!plugin) return false;
+            if (plugin.sharedGuest) return true;
+            return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, timedOutLookup, isSharedGuestTurnActive);
+          },
+        });
+        const server = createXdtHelperMcpServer({
+          groupChat: timedOutGroupChat,
+          authorizeCall: authorizePluginHostToolCall,
+        }, { agentKind: 'codex', workingDir: '', hostCaller: caller });
+        return { ...server.hostTools, close: () => server.close() };
+      },
+    };
+    const sendGroupTimedOut = (text: string) => handlePluginHostToolRequest('dashboard', {
+      type: 'host-tool-request',
+      server: 'cindy_helper',
+      tool: 'send_group_message',
+      args: { group_id: ROOM_ID, text },
+    }, () => true, timedOutPorts);
+
+    await expect(timedOutDispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'cold-timeout-shared-page',
+      sharedGuest: true,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'GHOST_CRASHED' });
+    expect(timedOutState).toBe('starting');
+    expect(timedOutLookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    expect(code(await sendGroupTimedOut('startup write after 30s readiness timeout'))).toBe('PERMISSION_DENIED');
+    timedOutState = 'running';
+    timedOutDispatcher.onRuntimeState('dashboard', 'running');
+    expect(code(await sendGroupTimedOut('late startup write once timed-out sandbox reaches running'))).toBe('PERMISSION_DENIED');
+    timedOutState = 'crashed';
+    timedOutDispatcher.onRuntimeState('dashboard', 'crashed');
+    expect(timedOutLookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(payload(await sendGroupTimedOut('after timed-out sandbox exits'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(3);
+
+    eventRunning = false;
+    eventWakeGate = new Promise<void>(() => undefined);
+    const releaseColdHookGuest = markSharedGuestSteer({ id: 'cold-hook-timeout', instanceId: 'inst-cold-hook' });
+    const coldHookResult = await gateway.screenControlPoint(
+      'will-tool-call',
+      { sessionId: 'cold-hook-timeout', engine: 'codex', phase: 'call', toolName: 'Bash', toolCallId: 'call-cold-timeout', input: { command: 'ls' } },
+      { pluginId: 'dashboard', onFailure: 'allow' },
+      15,
+    );
+    releaseColdHookGuest();
+    expect(coldHookResult).toEqual({ action: 'allow' });
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    expect(code(await sendGroup('startup write after cold hook wake timeout'))).toBe('PERMISSION_DENIED');
+    gateway.onRuntimeState('dashboard', 'crashed');
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(payload(await sendGroup('after cold hook timed-out sandbox exits'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(4);
   } finally {
     broker.destroyAll();
   }

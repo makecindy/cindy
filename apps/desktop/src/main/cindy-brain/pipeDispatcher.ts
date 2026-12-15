@@ -277,6 +277,16 @@ export class GhostPipeDispatcher {
       tokens.set(wakeToken, ownerScopeSnapshot);
       this.wakingSharedGuestCalls.set(storagePart, tokens);
     }
+    const preserveWakeIfRuntimeAlive = () => {
+      if (!wakeToken) return;
+      const state = this.deps.runtimeStateOf(storagePart);
+      if (state === 'off' || state === 'crashed' || state === 'fused') return;
+      if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) return;
+      const calls = this.unacknowledgedSharedGuestCalls.get(storagePart) ?? new Map<string, unknown>();
+      calls.set(callId, ownerScopeSnapshot);
+      this.unacknowledgedSharedGuestCalls.set(storagePart, calls);
+    };
+    let handedOffToPending = false;
     try {
       if (this.deps.runtimeStateOf(storagePart) !== 'running') {
         this.deps.log?.info('ghost tool waiting for sandbox readiness', {
@@ -335,6 +345,7 @@ export class GhostPipeDispatcher {
           this.observeUsage(() => { entry.usage = this.deps.prepareUsage?.(ghost, callId, tool, request.sessionId); });
         }
         this.pending.set(callId, entry);
+        handedOffToPending = true;
         releaseWakeToken();
         this.deps.onActivity?.(storagePart);
         this.armTimer(callId, entry);
@@ -349,6 +360,7 @@ export class GhostPipeDispatcher {
             return;
           }
           if (!accepted) {
+            preserveWakeIfRuntimeAlive();
             this.settle(callId, { ok: false, errorCode: 'GHOST_CRASHED', message: '电子脑离线,派发失败' });
           } else {
             entry.usageAccepted = true;
@@ -363,6 +375,7 @@ export class GhostPipeDispatcher {
         } catch { delivered(false); }
       });
     } finally {
+      if (!handedOffToPending) preserveWakeIfRuntimeAlive();
       releaseWakeToken();
     }
   }

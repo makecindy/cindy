@@ -164,6 +164,7 @@ interface PendingHook {
   ghostId: string;
   sessionId?: string;
   sharedGuest?: true;
+  woke?: boolean;
   delivered?: boolean;
   ownerScope: unknown;
   resolve(verdict: HookVerdict | null): void;
@@ -463,7 +464,7 @@ export class GhostSubscriptionGateway {
     this.unacknowledgedGuestHooks.delete(ghostId);
     this.deliveredGuestEventRuntimes.delete(ghostId);
     for (const [hookId, pending] of this.pendingHooks) {
-      if (pending.ghostId !== ghostId || pending.delivered !== true) continue;
+      if (pending.ghostId !== ghostId || (pending.delivered !== true && pending.woke !== true)) continue;
       this.pendingHooks.delete(hookId);
       pending.resolve(null);
     }
@@ -507,7 +508,7 @@ export class GhostSubscriptionGateway {
     this.pendingHooks.delete(hookId);
     if (
       preserveIfDelivered &&
-      pending.delivered === true &&
+      (pending.delivered === true || pending.woke === true) &&
       (pending.sharedGuest === true || (pending.sessionId ? isSharedGuestTurnActive(pending.sessionId) : false))
     ) {
       const hooks = this.unacknowledgedGuestHooks.get(pending.ghostId) ?? new Map<string, unknown>();
@@ -829,6 +830,8 @@ export class GhostSubscriptionGateway {
     void (async () => {
       if (pause?.aborted) return;
       if (!this.deps.isRunning(ghostId)) {
+        const waking = this.pendingHooks.get(hookId);
+        if (waking) waking.woke = true;
         const wokeBeforeDeadline = await Promise.race([
           this.deps.wake(ghost).then(() => true),
           verdictPromise.then(() => false),
@@ -944,6 +947,8 @@ export class GhostSubscriptionGateway {
         return;
       }
       if (!this.deps.isRunning(ghostId)) {
+        const waking = this.pendingHooks.get(hookId);
+        if (waking) waking.woke = true;
         const wokeBeforeDeadline = await Promise.race([
           this.deps.wake(ghost).then(() => true),
           verdictPromise.then(() => false),
