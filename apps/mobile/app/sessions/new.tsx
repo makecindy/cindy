@@ -1751,9 +1751,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       agentKind: draft.agentKind,
       hasFastModeCap: capabilities?.hasFastMode === true,
     });
+  const explicitSelectionOpen = devicePickerOpen || workspacePickerOpen || browseOpen
+    || createProjectOpen || createProjectPending.current;
+
   useNewSessionWorkspacePreferences({
     selectedDeviceId,
-    deferDefaultDevice: !!incomingShareBatch?.newSessionDevice,
+    deferDefaultDevice: !!incomingShareBatch?.newSessionDevice || (!!selectedDeviceId && explicitSelectionOpen),
     newSessionPreferences,
     setNewSessionPreferences,
     newSessionPreferencesLoaded,
@@ -2743,6 +2746,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     workspaceKindPreferenceOverridesRef,
     setNewSessionPreferences,
     userTouchedWorkspaceRef,
+    userTouchedDeviceRef,
     setWorkspacePickerOpen,
     initialWorkspaceKeyRef,
     loadBrowsePath,
@@ -4592,9 +4596,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const fallback = NEW_SESSION_AGENT_OPTIONS.find((option) => availableAgentKinds.has(option.kind));
     if (fallback && fallback.kind !== draft.agentKind) switchAgent(fallback.kind);
   }, [availableAgentKinds, draft.agentKind, switchAgent]);
-
-  const explicitSelectionOpen = devicePickerOpen || workspacePickerOpen || browseOpen
-    || createProjectOpen || createProjectPending.current;
 
   useNewSessionInitialWorkspace({
     selectedDeviceId,
