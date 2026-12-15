@@ -9,9 +9,11 @@ import { buildConversationShareSvgLayout } from '@/session/conversationShareSvgL
 import { lightColors } from '@/theme/tokens';
 import { InlineVideoPlayer } from '@/session/InlineVideoPlayer';
 
+const rangeView = vi.hoisted(() => vi.fn());
 const layoutView = vi.hoisted(() => vi.fn());
 vi.mock('react-native', () => ({
-  View: ({ children, style, onLayout }: any) => {
+  View: ({ children, style, onLayout, ...props }: any) => {
+    if (props.accessibilityRole === 'adjustable') rangeView({ ...props, onLayout });
     if (onLayout) layoutView(Object.assign({}, ...[style].flat(Infinity)), onLayout);
     return <div>{children}</div>;
   },
@@ -264,4 +266,71 @@ it('keeps each repeated item available inside row and grid layouts', async () =>
   expect(container.textContent).toContain('Laptop');
   expect(container.textContent).toContain('Chairs');
   expect(container.textContent).not.toContain('calculationUnavailable');
+});
+
+async function renderRange(messageKey: string) {
+  const send = vi.fn(async (_text: string) => true);
+  const source = [
+    { id: 'amount', kind: 'range', props: { label: 'Amount', min: 0, max: 100, step: 1 } },
+    { id: 'confirm', kind: 'form', props: { label: 'Confirm', send: { op: 'concat', args: ['Amount: ', { ref: 'amount' }] } } },
+  ].map((node, i) => JSON.stringify({ version: 1, seq: i + 1, op: 'create', ...node })).join('\n') + '\n';
+  await act(async () => root.render(<SessionQuickSendProvider value={send}>
+    <RichAnswer source={source} stateKey={`::${messageKey}:1`} complete renderMarkdown={text => text} />
+  </SessionQuickSendProvider>));
+  const range = () => rangeView.mock.calls.at(-1)![0];
+  const resize = (width: number) => act(() => range().onLayout({ nativeEvent: { layout: { width } } }));
+  const amount = () => snapshotRichAnswerValues('\n```cindy-ui\n' + source + '\n```',
+    { userId: 'mobile-rich-test', origin: null, messageKey })[1]?.amount;
+  return { range, resize, amount, send };
+}
+
+it('keeps the last valid slider value in the saved and submitted answer on split resize', async () => {
+  const { range, resize, amount, send } = await renderRange('resize-amount');
+  resize(628);
+  act(() => range().onResponderGrant({ nativeEvent: { locationX: 314 } }));
+  expect(amount()).toBe(50);
+  resize(328);
+  act(() => range().onResponderMove({ nativeEvent: { locationX: 314 } }));
+  const saved = amount();
+  expect(send).not.toHaveBeenCalled();
+  await act(async () => container.querySelector('button')!.click());
+  expect(send).toHaveBeenCalledExactlyOnceWith('Amount: 50');
+  expect(saved).toBe(50);
+});
+
+it('does not reactivate a cancelled slider drag when the pane returns to its previous width', async () => {
+  const { range, resize, amount } = await renderRange('restore-amount');
+  resize(628);
+  const original = range();
+  act(() => original.onResponderGrant({ nativeEvent: { locationX: 314 } }));
+  resize(328);
+  resize(628);
+  act(() => original.onResponderMove({ nativeEvent: { locationX: 614 } }));
+  expect(amount()).toBe(50);
+  act(() => range().onResponderGrant({ nativeEvent: { locationX: 164 } }));
+  resize(628);
+  act(() => range().onResponderMove({ nativeEvent: { locationX: 464 } }));
+  expect(amount()).toBe(75);
+  act(() => range().onResponderTerminate());
+  act(() => range().onResponderMove({ nativeEvent: { locationX: 614 } }));
+  expect(amount()).toBe(75);
+  act(() => range().onAccessibilityAction({ nativeEvent: { actionName: 'increment' } }));
+  expect(amount()).toBe(76);
+});
+
+it('does not pick from an unmeasured or stale slider and stops picking on release', async () => {
+  const { range, resize, amount } = await renderRange('ready-amount');
+  expect(range().onStartShouldSetResponder()).toBe(false);
+  resize(28);
+  expect(range().onMoveShouldSetResponder()).toBe(false);
+  resize(628);
+  const original = range();
+  resize(328);
+  expect(original.onStartShouldSetResponder()).toBe(false);
+  expect(range().onStartShouldSetResponder()).toBe(true);
+  act(() => range().onResponderGrant({ nativeEvent: { locationX: 89 } }));
+  act(() => range().onResponderRelease());
+  act(() => range().onResponderMove({ nativeEvent: { locationX: 314 } }));
+  act(() => original.onResponderGrant({ nativeEvent: { locationX: 614 } }));
+  expect(amount()).toBe(25);
 });

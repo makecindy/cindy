@@ -1118,10 +1118,16 @@ function AnswerRange({
 }) {
   const styles = useThemedStyles(makeStyles);
   const [width, setWidth] = useState(0);
+  const track = useRef({ width: 0, dragging: false });
   const range = richRange(node, value),
     usable = Math.max(1, width - 28);
   const clamp = (n: number) => Math.max(range.min, Math.min(range.max, n));
+  const canDrag = () => width > 28 && track.current.width === width;
+  const endDrag = () => {
+    if (track.current.width === width) track.current.dragging = false;
+  };
   const pick = (event: GestureResponderEvent) => {
+    if (!track.current.dragging || !canDrag()) return;
     const ratio = Math.max(
       0,
       Math.min(1, (event.nativeEvent.locationX - 14) / usable),
@@ -1151,12 +1157,22 @@ function AnswerRange({
           ),
         )
       }
-      onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
-      onStartShouldSetResponder={() => true}
-      onMoveShouldSetResponder={() => true}
+      onLayout={(event) => {
+        const next = event.nativeEvent.layout.width;
+        if (track.current.width !== next) track.current = { width: next, dragging: false };
+        setWidth(next);
+      }}
+      onStartShouldSetResponder={canDrag}
+      onMoveShouldSetResponder={canDrag}
       onResponderTerminationRequest={() => false}
-      onResponderGrant={pick}
+      onResponderGrant={(event) => {
+        if (!canDrag()) return;
+        track.current.dragging = true;
+        pick(event);
+      }}
       onResponderMove={pick}
+      onResponderRelease={endDrag}
+      onResponderTerminate={endDrag}
       style={styles.range}
     >
       <View pointerEvents="none" style={styles.rangeTrack} />
