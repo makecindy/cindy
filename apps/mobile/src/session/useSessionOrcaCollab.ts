@@ -550,11 +550,11 @@ export function useOrcaWorkerForm(params: {
     const source = makerRef.current;
     source.getCapabilities(agent)
       .then((raw) => {
+        if (generation !== convergeGenRef.current || makerRef.current !== source) return;
         const capabilities = normalizeMobileAgentCapabilities(raw);
-        if (capabilities && makerRef.current === source) {
+        if (capabilities) {
           setModelsByAgent((current) => ({ ...current, [agent]: capabilities.availableModels }));
         }
-        if (generation !== convergeGenRef.current || makerRef.current !== source) return;
         setForm((current) => (current.agent === agent && !current.modelSelectionExplicit
           && !orcaWorkerAgentElsewhere(current, leadAgentDeviceIdRef.current)
           ? { ...current, model: convergeOrcaWorkerModel(current.model, capabilities) }
@@ -860,6 +860,28 @@ export function useOrcaWorkerForm(params: {
     setModelsByAgent({});
   }, [executionMaker]);
 
+  const reconcileWorkerAgent = useCallback((draft: OrcaWorkerFormValue) => {
+    if (
+      draft.botId
+      || draft.modelSelectionExplicit
+      || draft.agent === 'acp'
+      || (draft.modelGroup && !draft.model)
+      || orcaWorkerAgentElsewhere(draft, leadAgentDeviceIdRef.current)
+    ) return;
+    const available = agentsRef.current;
+    const prefs = currentPrefs();
+    const wanted = !agentChosenRef.current && !leadModelActiveRef.current && available.includes(prefs.lastAgent)
+      ? prefs.lastAgent
+      : draft.agent;
+    const agent = available.includes(wanted) ? wanted : available[0];
+    if (!agent) return;
+    if (agent !== draft.agent) {
+      const { model } = orcaWorkerFormFromPrefs(prefs, agent);
+      setForm((current) => ({ ...current, agent, modelGroup: undefined, model }));
+    }
+    converge(agent);
+  }, [converge, currentPrefs]);
+
   useEffect(() => {
     if (!active) return undefined;
     let cancelled = false;
@@ -870,37 +892,11 @@ export function useOrcaWorkerForm(params: {
         if (next.length === 0) return;
         agentsRef.current = next;
         setAgents(next);
-        if (
-          formRef.current.botId
-          || formRef.current.modelSelectionExplicit
-          || formRef.current.agent === 'acp'
-          || (formRef.current.modelGroup && !formRef.current.model)
-          || orcaWorkerAgentElsewhere(formRef.current, leadAgentDeviceIdRef.current)
-        ) return;
-        const current = formRef.current.agent;
-        const remembered = currentPrefs().lastAgent;
-        const wanted = !agentChosenRef.current && !leadModelActiveRef.current && next.includes(remembered)
-          ? remembered
-          : current;
-        if (wanted === current && next.includes(current)) {
-          converge(current);
-          return;
-        }
-        const switched = next.includes(wanted) ? wanted : next[0]!;
-        const agentPrefs = currentPrefs().agents[switched];
-        setForm((value) => ({
-          ...value,
-          agent: switched,
-          modelGroup: undefined,
-          model: orcaWorkerAgentElsewhere(value)
-            ? null
-            : { id: agentPrefs.model, providerId: agentPrefs.providerId ?? null, effort: agentPrefs.effort, fast: agentPrefs.fast },
-        }));
-        converge(switched);
+        reconcileWorkerAgent(formRef.current);
       })
       .catch(() => undefined);
     return () => { cancelled = true; };
-  }, [active, connectionEpoch, converge, currentPrefs, executionMaker]);
+  }, [active, connectionEpoch, executionMaker, reconcileWorkerAgent]);
 
   const restore = useCallback((value: OrcaWorkerFormValue) => {
     beforeRemoteModel.current = undefined;
@@ -962,9 +958,11 @@ export function useOrcaWorkerForm(params: {
       const entries = roleEntriesRef.current ?? BUILTIN_ORCA_ROLE_ENTRIES;
       const entry = current.role !== original.role ? entries.find(item => item.role === current.role) : undefined;
       settleRoleRoute(restored, entry);
-      setForm(withRoleRoute(restored, entry));
+      const next = withRoleRoute(restored, entry);
+      setForm(next);
+      reconcileWorkerAgent(next);
     }
-  }, [settleRoleRoute, withRoleRoute]);
+  }, [reconcileWorkerAgent, settleRoleRoute, withRoleRoute]);
 
   const changeAgent = useCallback((agent: OrcaWorkerAgentKind) => {
     if (formRef.current.agent === agent) return;

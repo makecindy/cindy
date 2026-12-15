@@ -1729,6 +1729,95 @@ it('exposes sourceRoutesPayload and attaches merged source routes for Orca Worke
   }
 });
 
+it.each(['before', 'after'])('revalidates the ordinary model when the old response arrives %s leaving a buddy', async timing => {
+  const { createOrcaWorker } = await import('@/session/orcaTeam');
+  const defaults = defaultOrcaWorkerCreationPrefs();
+  saveOrcaWorkerCreationPrefs('user-1', {
+    ...defaults, lastAgent: 'claude-code',
+    agents: { ...defaults.agents, pi: { ...defaults.agents.pi, model: 'retired' } },
+  });
+  const createWorker = vi.fn(async (_input: unknown) => ({ workerSessionId: 'worker' }));
+  const maker = { ...fakeMaker(), orca: { ...oldComputer(), createWorker } } as unknown as MobileMakerTransport;
+  await act(async () => root.render(<Probe maker={maker} />));
+  await act(async () => { latest!.reset(); await flush(); });
+  const first = Promise.withResolvers<unknown>();
+  vi.mocked(maker.getCapabilities).mockReturnValueOnce(first.promise)
+    .mockResolvedValue({ availableModels: [model('pi-model')], supportsOrcaWorkerPermissionMode: true });
+  await act(async () => latest!.changeAgent('pi'));
+  expect(latest!.form.model?.id).toBe('retired');
+  await act(async () => latest!.selectCompanion('buddy'));
+  const finish = async () => {
+    first.resolve({ availableModels: [model('retired')] });
+    await flush();
+  };
+  if (timing === 'before') await act(finish);
+  expect(latest!.submission).toMatchObject({ botId: 'buddy', model: null });
+  await act(async () => latest!.selectCompanion('other'));
+  await act(async () => latest!.selectCompanion(undefined));
+  if (timing === 'after') await act(finish);
+  expect(latest!.submission).toMatchObject({ agent: 'pi', model: null });
+  expect(latest!.modelPicker.flatModelOptions.map(option => option.id)).toEqual(['pi-model']);
+  await createOrcaWorker(maker, 'lead', latest!.submission, []);
+  expect(createWorker.mock.calls[0]?.[0]).toMatchObject({ agent: 'pi' });
+  expect(createWorker.mock.calls[0]?.[0]).not.toHaveProperty('model');
+});
+
+it.each(['before', 'after'])('uses the available engines when their list arrives %s leaving a buddy', async timing => {
+  const agents = Promise.withResolvers<'codex'[]>();
+  const maker = fakeMaker();
+  vi.mocked(maker.listAvailableAgents).mockReturnValue(agents.promise);
+  await act(async () => root.render(<ExecutionProbe maker={maker} target={() => maker} enabled={false} />));
+  await act(async () => { latest!.reset(); await flush(); });
+  await act(async () => latest!.changeAgent('pi'));
+  await act(async () => latest!.selectCompanion('buddy'));
+  const finish = async () => { agents.resolve(['codex']); await flush(); };
+  if (timing === 'before') await act(finish);
+  expect(latest!.submission).toMatchObject({ botId: 'buddy', model: null });
+  await act(async () => latest!.selectCompanion(undefined));
+  if (timing === 'after') await act(finish);
+  expect(latest!.submission.agent).toBe('codex');
+  expect(maker.listAvailableAgents).toHaveBeenCalledTimes(1);
+});
+
+it('preserves a manually picked ordinary model outside the local catalog when leaving a buddy', async () => {
+  const maker = fakeMaker();
+  await act(async () => root.render(<Probe maker={maker} />));
+  await act(async () => { latest!.reset(); await flush(); });
+  await act(async () => latest!.changeAgent('codex'));
+  await act(async () => latest!.selectCompanion('buddy'));
+  const pending = Promise.withResolvers<unknown>();
+  vi.mocked(maker.getCapabilities).mockClear().mockReturnValueOnce(pending.promise);
+  await act(async () => latest!.selectCompanion(undefined));
+  expect(maker.getCapabilities).toHaveBeenLastCalledWith('codex');
+  await act(async () => {
+    await latest!.modelPicker.select({ agent: 'codex', modelId: 'picked', providerId: 'provider', effort: 'high', fast: false });
+  });
+  const picked = latest!.submission;
+  await act(async () => pending.resolve({ availableModels: [model('other')] }));
+  expect(latest!.submission).toEqual(picked);
+  vi.mocked(maker.getCapabilities).mockClear();
+  await act(async () => latest!.selectCompanion('buddy'));
+  await act(async () => latest!.selectCompanion(undefined));
+  expect(latest!.submission).toEqual(picked);
+  expect(maker.getCapabilities).not.toHaveBeenCalled();
+});
+
+it.each([
+  { kind: 'remote', route: { agentDeviceId: 'peer' } },
+  { kind: 'plugin', route: { agent: 'acp' } },
+  { kind: 'group', route: { modelGroup: { id: 'group', name: 'Group' }, model: null } },
+] as const)('skips local model lookup for a $kind route when leaving a buddy', async ({ route }) => {
+  const maker = fakeMaker();
+  await act(async () => root.render(<Probe maker={maker} />));
+  await act(async () => { latest!.restore({ ...latest!.form, ...route }); await flush(); });
+  const ordinary = latest!.submission;
+  vi.mocked(maker.getCapabilities).mockClear();
+  await act(async () => latest!.selectCompanion('buddy'));
+  await act(async () => latest!.selectCompanion(undefined));
+  expect(latest!.submission).toEqual(ordinary);
+  expect(maker.getCapabilities).not.toHaveBeenCalled();
+});
+
 it.each(['lead', 'manual'])('keeps the ordinary %s route after leaving a buddy and cancelling the picker', async source => {
   const maker = fakeMaker();
   const defaults = defaultOrcaWorkerCreationPrefs();
