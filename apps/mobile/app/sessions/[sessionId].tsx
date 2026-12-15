@@ -9078,12 +9078,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!composerDocumentHasContent(document) && attachmentsRef.current.length === 0 && getPendingUploadCount() === 0) {
       return;
     }
-    if (
-      remoteSessionStore.getInputProjection(sessionId).pendingQueue.some(
-        (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
-      )
-      || outboxRef.current.length > 0
-    ) {
+    const hasPendingInput = () => remoteSessionStore.getInputProjection(sessionId).pendingQueue.some(
+      (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
+    ) || getCurrentMobileOutboxRecords().some(
+      (record) => record.deviceId === deviceId && record.item.sessionId === sessionId,
+    );
+    if (hasPendingInput()) {
       setError(t('session.messageEdit.queueNotEmpty'));
       return;
     }
@@ -9095,11 +9095,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     composerInputRef.current?.blur();
     Keyboard.dismiss();
     try {
-      let updated: Awaited<ReturnType<typeof maker.rewindCommit>>;
+      let updated: Awaited<ReturnType<typeof maker.rewindCommit>> | null;
       try {
         updated = await commitMessageEditRewind({
           rewindCommit: (opts) => maker.rewindCommit(sessionId, editing.clientId, opts),
-          requestStop: () => { void maker.input.stop(sessionId).catch(() => undefined); },
+          requestStop: (opts) => maker.input.stop(sessionId, opts),
+          hasPendingInput,
           ...(messageEditingRef.current?.rollbackHint?.kind === 'conversation-only'
             ? { allowFileRestore: false as const }
             : {}),
@@ -9109,10 +9110,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (stillCurrent()) setError(messageEditErrorText(err) ?? humanizeRemoteError(err));
         return;
       }
-      remoteSessionStore.applySessionPatch(deviceId, sessionId, updated);
+      if (updated) remoteSessionStore.applySessionPatch(deviceId, sessionId, updated);
       if (!stillCurrent()) {
         persistMessageEditDraft(sessionId, { stash: editing.stashedDocument, replacement: resendDocument });
-        remoteSessionStore.invalidateSessionMessageWindow(sessionId, deviceId);
+        if (updated) remoteSessionStore.invalidateSessionMessageWindow(sessionId, deviceId);
         return;
       }
       const editVoiceDictationScope = voiceDictationScope();
@@ -9121,12 +9122,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       messageEditSeqRef.current += 1;
       messageEditingRef.current = null;
       setMessageEditing(null);
-      if (resendDocument !== document) {
+      if (!updated || resendDocument !== document) {
         composerInputRef.current?.applyDocumentAndSetSelection(
           resendDocument,
           composerDocumentProjectedText(resendDocument).length,
         );
         applyComposerDocument(resendDocument, { persist: false });
+      }
+      if (!updated) {
+        restoreMessageEditStash(editing, 'merge');
+        setError(t('session.messageEdit.queueNotEmpty'));
+        return;
       }
       const accepted = await send({
         documentOverride: resendDocument,
