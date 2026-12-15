@@ -1,8 +1,8 @@
 diff --git a/dist/es/shared/node-entry.js b/dist/es/shared/node-entry.js
-index 0c67f4b0befbb8af05adc5c4b0216cacbf8c169a..d270a376f10c5da4c36f8579914954c824804522 100644
+index 0c67f4b0befbb8af05adc5c4b0216cacbf8c169a..db99a8bdad5ade65a80a891735eea3e165382da0 100644
 --- a/dist/es/shared/node-entry.js
 +++ b/dist/es/shared/node-entry.js
-@@ -7226,10 +7226,12 @@
+@@ -7226,10 +7226,12 @@ const copyOwnPropertyLiveBinding = (t, index, { _, cnst, getDirectReturnFunction
          name: null
      });
      return (`${index}${cnst} d${_}=${_}Object.getOwnPropertyDescriptor(e,${_}k);${n}` +
@@ -19,7 +19,7 @@ index 0c67f4b0befbb8af05adc5c4b0216cacbf8c169a..d270a376f10c5da4c36f8579914954c8
  };
  const copyPropertyLiveBinding = (t, index, { _, cnst, getDirectReturnFunction, n }) => {
      const [left, right] = getDirectReturnFunction([], {
-@@ -16953,6 +16953,14 @@ function resetSourcemapCache(map, sourcemapChain) {
+@@ -16953,6 +16955,14 @@ function resetSourcemapCache(map, sourcemapChain) {
      }
  }
  function decodedSourcemap(map) {
@@ -34,3 +34,33 @@ index 0c67f4b0befbb8af05adc5c4b0216cacbf8c169a..d270a376f10c5da4c36f8579914954c8
      if (!map)
          return null;
      if (typeof map === 'string') {
+@@ -17795,7 +17805,9 @@ class Module {
+     }
+     toJSON() {
+         return {
+-            ast: this.info.ast,
++            ast: this.graph.lazyWatchAst
++                ? Object.getOwnPropertyDescriptor(this.info, 'ast')?.value
++                : this.info.ast,
+             attributes: this.info.attributes,
+             code: this.info.code,
+             customTransformCache: this.customTransformCache,
+@@ -21925,7 +21937,9 @@ class ModuleLoader {
+             cachedModule.originalCode === sourceDescription.code &&
+             !(await this.pluginDriver.hookFirst('shouldTransformCachedModule', [
+                 {
+-                    ast: cachedModule.ast,
++                    get ast() {
++                        return cachedModule.ast ??= parseAst(cachedModule.code, { jsx: module.options.jsx !== false });
++                    },
+                     attributes: cachedModule.attributes,
+                     code: cachedModule.code,
+                     id: cachedModule.id,
+@@ -23897,6 +23911,7 @@ async function rollupInternal(rawInputOptions, watcher) {
+     initialiseTimers(inputOptions);
+     await initWasm();
+     const graph = new Graph(inputOptions, watcher);
++    graph.lazyWatchAst = watcher !== null && rawInputOptions.watch?.lazyWatchAst === true;
+     // remove the cache object from the memory after graph creation (cache is not used anymore)
+     const useCache = rawInputOptions.cache !== false;
+     if (rawInputOptions.cache) {

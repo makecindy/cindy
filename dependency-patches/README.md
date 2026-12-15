@@ -25,6 +25,7 @@
 | `react-native-screens@4.30.1` | 1) iOS 顶栏菜单支持「保持展开」的复选：原实现每次顶栏更新都先清空再重建全部 bar button，展开中的菜单必然被关掉。补丁改为只在按钮列表真正变化时才赋值，顶栏里的普通按钮与菜单按钮在配置（菜单除外）不变时都复用原对象；菜单结构不变时原地写入勾选／副标题／禁用（整份替换会让打开的子菜单退回根层），并通过系统 `updateVisibleMenu` 把这些值同步到正在显示的菜单副本；复选项点击后由 JS 选中态更新勾选，避免改写 UIKit 传给回调的只读菜单项；子菜单支持 `subtitle`。2) 修复 `RNSScreenStackHeaderConfig.mm` 的三处 iOS 闪退：校验 `vc.parentViewController` 为 `UINavigationController` 实例而非裸强转；在 iOS 27.0 早期 beta 上用 `NSClassFromString(@"UIBarMinimization")` 与 `respondsToSelector:@selector(setNavigationBarMinimization:)` 防御未实现选择器崩溃；遍历 `config.reactSubviews` 前先拷贝快照避免快枚举中途修改异常。改变 iOS 原生指纹，需随冷更发版。 |
 | `react-native-uitextview@2.2.0` | 修复 iOS 长文本渲染闪烁、布局性能、文本选择与选择手柄滚动等问题，并支持自定义选择菜单操作。 |
 | `react-native-webview@14.0.1` | 将 Cindy 的文本引用操作并入 iOS 系统选择菜单，同时保留复制、翻译等系统操作。 |
+| `rollup@4.62.2` | 桌面开发构建的 ESM 监听器启用 `watch.lazyWatchAst`，缓存模块时保留插件提供或已读取的语法树。其余模块在重编译或插件请求语法树时解析，降低 Forge 常驻堆占用。升级时验证修改源码后能连续重编译，并复核已有的 source map 缓存和 CommonJS 属性描述符修复。 |
 
 SDK 58 升级已移除 `expo-image-manipulator` 的 HDR 方向补丁：58.0.16 已使用上游的渲染器路径。`react-native-screens` 的子菜单副标题已由上游实现，补丁保留菜单对象复用与实时勾选；Router 仍需透传 `subtitle`。WebView 补丁另将默认泛型从 `undefined` 改为 `unknown`，避免严格类型下 props 变成 `never`。
 

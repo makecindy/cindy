@@ -77,7 +77,7 @@ patchedDependencies:
   react-native-webview@14.0.1: 81b4154133c2dd3a2a4e6ab11eba932e168cf1e27f1e3fb204dffc4f89996a14
   react-native@0.85.3: 9442031604caa9cd185e0b2be6867055459fc3a6d2781296027989db098f972d
   react-native@0.88.1: 47d8148cba42e123822238e41de9d89be0bf7b5faa474014df44fec486acc724
-  rollup@4.62.2: 7ef53ca5a7e44d41cdbc0e10ea0475c928bddf13ad769cf15628579d0c4bfc98
+  rollup@4.62.2: cb7609f3ce6cbda774cf7cb51be4356dbb26c6bde9a7944c1c959cdf7f7aaa85
 
 importers:
 
@@ -20100,7 +20100,7 @@ snapshots:
     dependencies:
       magic-string: 0.30.21
       mlly: 1.8.2
-      rollup: 4.62.2(patch_hash=7ef53ca5a7e44d41cdbc0e10ea0475c928bddf13ad769cf15628579d0c4bfc98)
+      rollup: 4.62.2(patch_hash=cb7609f3ce6cbda774cf7cb51be4356dbb26c6bde9a7944c1c959cdf7f7aaa85)
 
   fix-path@5.0.0:
     dependencies:
@@ -23390,7 +23390,7 @@ snapshots:
       '@rolldown/binding-win32-arm64-msvc': 1.4.0
       '@rolldown/binding-win32-x64-msvc': 1.4.0
 
-  rollup@4.62.2(patch_hash=7ef53ca5a7e44d41cdbc0e10ea0475c928bddf13ad769cf15628579d0c4bfc98):
+  rollup@4.62.2(patch_hash=cb7609f3ce6cbda774cf7cb51be4356dbb26c6bde9a7944c1c959cdf7f7aaa85):
     dependencies:
       '@types/estree': 1.0.9
     optionalDependencies:
@@ -24145,7 +24145,7 @@ snapshots:
       picocolors: 1.1.1
       postcss-load-config: 6.0.1(jiti@2.7.0)(postcss@8.5.28)(tsx@4.23.1)(yaml@2.9.0)
       resolve-from: 5.0.0
-      rollup: 4.62.2(patch_hash=7ef53ca5a7e44d41cdbc0e10ea0475c928bddf13ad769cf15628579d0c4bfc98)
+      rollup: 4.62.2(patch_hash=cb7609f3ce6cbda774cf7cb51be4356dbb26c6bde9a7944c1c959cdf7f7aaa85)
       source-map: 0.7.6
       sucrase: 3.35.1
       tinyexec: 0.3.2
@@ -24546,7 +24546,7 @@ snapshots:
       fdir: 6.5.0(picomatch@4.0.5)
       picomatch: 4.0.5
       postcss: 8.5.28
-      rollup: 4.62.2(patch_hash=7ef53ca5a7e44d41cdbc0e10ea0475c928bddf13ad769cf15628579d0c4bfc98)
+      rollup: 4.62.2(patch_hash=cb7609f3ce6cbda774cf7cb51be4356dbb26c6bde9a7944c1c959cdf7f7aaa85)
       tinyglobby: 0.2.17
     optionalDependencies:
       '@types/node': 22.20.1
@@ -24563,7 +24563,7 @@ snapshots:
       fdir: 6.5.0(picomatch@4.0.5)
       picomatch: 4.0.5
       postcss: 8.5.28
-      rollup: 4.62.2(patch_hash=7ef53ca5a7e44d41cdbc0e10ea0475c928bddf13ad769cf15628579d0c4bfc98)
+      rollup: 4.62.2(patch_hash=cb7609f3ce6cbda774cf7cb51be4356dbb26c6bde9a7944c1c959cdf7f7aaa85)
       tinyglobby: 0.2.17
     optionalDependencies:
       '@types/node': 25.9.5
@@ -24580,7 +24580,7 @@ snapshots:
       fdir: 6.5.0(picomatch@4.0.5)
       picomatch: 4.0.5
       postcss: 8.5.28
-      rollup: 4.62.2(patch_hash=7ef53ca5a7e44d41cdbc0e10ea0475c928bddf13ad769cf15628579d0c4bfc98)
+      rollup: 4.62.2(patch_hash=cb7609f3ce6cbda774cf7cb51be4356dbb26c6bde9a7944c1c959cdf7f7aaa85)
       tinyglobby: 0.2.17
     optionalDependencies:
       '@types/node': 25.9.5

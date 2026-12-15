@@ -1335,6 +1335,7 @@ function devEnvEntries(env) {
   return [
     ['NODE_OPTIONS', env.NODE_OPTIONS],
     ['CINDY_AUTH_REGION', env.CINDY_AUTH_REGION],
+    ['CINDY_DEV_BUILD_ONCE', env.CINDY_DEV_BUILD_ONCE === '1' ? '1' : undefined],
     ['XDT_VOICE_INPUT_RECORD', env.XDT_VOICE_INPUT_RECORD],
     ['XDT_LOGIN_SCENARIO', env.XDT_LOGIN_SCENARIO],
     ['VITE_SPLASH_PHASE_FIXTURE', env.VITE_SPLASH_PHASE_FIXTURE],
@@ -1542,6 +1543,7 @@ export function buildDesktopDevStartupArgs({
   const startupArgs = argv.some((arg) => arg === '--endpoints-file' || arg.startsWith('--endpoints-file='))
     ? [`--endpoints-file=${path.resolve(targetRoot, endpointManifestFile)}`]
     : [];
+  if (argv.includes('--build-once')) startupArgs.push('--build-once');
   if (handoffProfile) startupArgs.push(...handoffElectronArgs(handoffProfile, handoffId));
   if (argv.includes(MOCK_KEYCHAIN_ARG) && !startupArgs.includes(MOCK_KEYCHAIN_ARG)) {
     startupArgs.push(MOCK_KEYCHAIN_ARG);

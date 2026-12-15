@@ -395,6 +395,22 @@ test("electron-forge start normalization collapses duplicate leading separators 
   );
 });
 
+test("build-once is opt-in and only consumed for Forge start", () => {
+  const env = {};
+  applyDesktopDevStartupConfig({ argv: [], env });
+  assert.equal(env.CINDY_DEV_BUILD_ONCE, undefined);
+  const argv = ["--region=global", "--build-once", "--isolated=test"];
+  applyDesktopDevStartupConfig({ argv, env });
+  assert.equal(env.CINDY_DEV_BUILD_ONCE, "1");
+  assert.equal(env.CINDY_AUTH_REGION, "global");
+  assert.deepEqual(normalizeElectronForgeStartArgs("electron-forge", ["start", ...argv]), [
+    "start", "--isolated=test",
+  ]);
+  assert.deepEqual(normalizeElectronForgeStartArgs("node", ["start", "--build-once"]), [
+    "start", "--build-once",
+  ]);
+});
+
 test("dev-local-env and dev-remote-env collapse duplicate -- before spawning electron-forge start", () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-dev-env-forge-"));
   const isWindows = process.platform === "win32";
@@ -403,13 +419,13 @@ test("dev-local-env and dev-remote-env collapse duplicate -- before spawning ele
     if (isWindows) {
       fs.writeFileSync(
         fakeForge,
-        `@echo off\r\n"${process.execPath}" -e "process.stdout.write(JSON.stringify(process.argv.slice(1)))" -- %*\r\n`,
+        `@echo off\r\n"${process.execPath}" -e "process.stdout.write(JSON.stringify([process.env.CINDY_DEV_BUILD_ONCE, ...process.argv.slice(1)]))" -- %*\r\n`,
         "utf8",
       );
     } else {
       fs.writeFileSync(
         fakeForge,
-        `#!${process.execPath}\nprocess.stdout.write(JSON.stringify(process.argv.slice(2)));\n`,
+        `#!${process.execPath}\nprocess.stdout.write(JSON.stringify([process.env.CINDY_DEV_BUILD_ONCE, ...process.argv.slice(2)]));\n`,
         { mode: 0o755 },
       );
     }
@@ -427,6 +443,7 @@ test("dev-local-env and dev-remote-env collapse duplicate -- before spawning ele
           "--",
           "--",
           "--region=cn",
+          "--build-once",
           "--isolated=test-case",
           "--use-mock-keychain",
         ],
@@ -442,7 +459,7 @@ test("dev-local-env and dev-remote-env collapse duplicate -- before spawning ele
       const received = JSON.parse(child.stdout);
       assert.deepEqual(
         received,
-        ["start", "--", "--isolated=test-case", "--use-mock-keychain"],
+        ["1", "start", "--", "--isolated=test-case", "--use-mock-keychain"],
         mode,
       );
     }
