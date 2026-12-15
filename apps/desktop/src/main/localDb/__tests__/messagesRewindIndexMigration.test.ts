@@ -34,8 +34,10 @@ function explainDetails(db: Database.Database, sqlText: string, params: unknown[
 }
 
 function seedSkewedStats(db: Database.Database, rewindIndexStat: string): void {
+  db.exec('ANALYZE');
+  const hasStat4 = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat4'").get() !== undefined;
+  if (hasStat4) db.exec("DELETE FROM sqlite_stat4 WHERE tbl IN ('messages', 'sessions')");
   db.exec(`
-    ANALYZE;
     DELETE FROM sqlite_stat1 WHERE tbl IN ('messages', 'sessions');
     INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES
       ('messages', 'idx_messages_session_created', '400000 2000 1'),
