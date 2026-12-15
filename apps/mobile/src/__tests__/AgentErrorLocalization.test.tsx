@@ -70,6 +70,20 @@ it('keeps a legacy snapshot deadline in cold history generic', async () => {
   expect(historical.rawError).toBe(message);
 });
 
+it('shows Claude sign-in recovery in both history and the live queue', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const reason = 'claude-session-login-mismatch';
+  const message = 'Claude Code cannot resume this session with the current sign-in.';
+  const summary = '当前登录无法继续这个 Claude Code 任务。请切回创建任务时的账号或 API 密钥，或新建任务。';
+  const [historical] = normalizeRemoteMessages([{ ...row(message), content: JSON.stringify({ message, reason }) }]);
+  expect(historical.body).toBe(summary);
+  expect(localizeAgentError(undefined, null, message)).not.toBe(summary);
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error: message, errorReason: reason } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain(summary);
+});
+
 it.each(['openai', 'xd'])('shows confirmed request budget guidance in history and the live queue for %s', async providerId => {
   await i18n.changeLanguage('zh-CN');
   const message = 'This request exceeds the available budget.';
