@@ -204,6 +204,73 @@ describe('runQuitDisposers', () => {
     expect(observer.completed).not.toHaveBeenCalled();
   });
 
+  let imRegistration: string | undefined;
+  function imQuitRegistration() {
+    if (imRegistration) return imRegistration;
+    const source = ts.createSourceFile('bootstrap-electron.ts', readFileSync(join(__dirname, '../bootstrap-electron.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
+    const registration = source.statements.find(node => ts.isExpressionStatement(node)
+      && ts.isCallExpression(node.expression) && ts.isIdentifier(node.expression.expression)
+      && node.expression.expression.text === 'onQuit' && ts.isStringLiteral(node.expression.arguments[0]!)
+      && node.expression.arguments[0].text === 'im');
+    if (!registration) throw new Error('Missing IM quit handler');
+    imRegistration = ts.transpileModule(registration.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    return imRegistration;
+  }
+
+  it.each(['recheck', 'both', 'mismatch', 'legacy', 'success', 'retire', 'launch'])(
+    'settles IM once before post-async cleanup during handover (%s)', async mode => {
+      vi.useFakeTimers();
+      const { onQuit, runQuitDisposers, observeQuitSteps } = await freshLifecycle();
+      const fault = vi.fn(), after = vi.fn(), launch = vi.fn();
+      observeQuitSteps({ fault, completed: vi.fn() });
+      const refused = new Error('Invalid managed Host release');
+      const disconnectError = new Error('IM disconnect failed');
+      const proceed = vi.fn(async () => {
+        if (mode === 'launch') throw refused;
+        launch();
+      });
+      const pendingManagedRetirement = vi.fn(() => {
+        if (mode === 'recheck' || mode === 'both') throw refused;
+        return mode === 'mismatch' || mode === 'legacy' ? undefined : proceed;
+      });
+      let finish!: () => void;
+      const closed = new Promise<void>(resolve => { finish = resolve; });
+      const stopImConnection = vi.fn(async (_reason: string) => {
+        await closed;
+        if (mode === 'both') throw disconnectError;
+      });
+      const retireDesktopTransports = vi.fn(async (_profile, _owner, _singleton, close: () => Promise<void>) => {
+        await close();
+        if (mode === 'retire') throw refused;
+      });
+      const deps = {
+        onQuit, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
+        hasManagedRetirement: () => mode !== 'legacy',
+        process: { platform: 'darwin', argv: ['--handover-to-host'], env: {} },
+        app: { isPackaged: true, getPath: () => watchdogTmpDir },
+        getActiveAppSession: () => ({ dataOwnerId: 'synthetic', generation: 1 }),
+      };
+      new Function(...Object.keys(deps), imQuitRegistration())(...Object.values(deps));
+      onQuit('after-im', after, 'post-async');
+      const quitting = runQuitDisposers();
+      await vi.advanceTimersByTimeAsync(0);
+      const ordinary = ['recheck', 'both', 'mismatch'].includes(mode);
+      expect(stopImConnection.mock.calls).toEqual([[ordinary ? 'quit' : 'profile-handover']]);
+      expect(after).not.toHaveBeenCalled();
+      expect(proceed).not.toHaveBeenCalled();
+      finish();
+      await quitting;
+      expect(after).toHaveBeenCalledOnce();
+      expect(stopImConnection).toHaveBeenCalledOnce();
+      expect(retireDesktopTransports).toHaveBeenCalledTimes(ordinary ? 0 : 1);
+      expect(proceed).toHaveBeenCalledTimes(mode === 'success' || mode === 'launch' ? 1 : 0);
+      expect(launch).toHaveBeenCalledTimes(mode === 'success' ? 1 : 0);
+      expect(fault).toHaveBeenCalledTimes(['recheck', 'both', 'retire', 'launch'].includes(mode) ? 1 : 0);
+      if (mode === 'both') expect(mocks.logger.error.mock.calls[0]?.[1].errors).toEqual([refused, disconnectError]);
+      else if (mode === 'recheck') expect(mocks.logger.error.mock.calls[0]?.[1]).toBe(refused);
+    },
+  );
+
   it.each([false, true])('keeps real bootstrap Codex and DB dependencies until Maker settles or times out (timeout=%s)', async (timesOut) => {
     vi.useFakeTimers();
     const { onQuit, runQuitDisposers } = await freshLifecycle();
