@@ -77,7 +77,7 @@ If you enable automatic worktree cleanup, processed tasks may hibernate after yo
 
 Select a model beside the message box and send your next message. If the engine changes, select the switch notice in the conversation to inspect the handoff. If a work log count appears, select the heading below it for details. When you switch back, the notice distinguishes a resumed session with updates from one with condensed updates. You can still scroll up to read the original messages.
 
-If Claude Code says the current sign-in can’t resume the session, switch back to the original account or API key on the computer running the task, then retry. To keep the current sign-in, start a new task. Cindy won’t automatically forward the message to another account.
+If Claude Code says the current sign-in can’t resume the session, switch back to the original account or API key on the computer running the task, then retry. If the message appeared after you moved the task to another computer, you can also choose **Switch back** on desktop to continue on the original one. To keep the current sign-in, choose **Continue in a copy with this account**. After you confirm, the copy sends the earlier conversation with the current account and the original task stays unchanged. You can also start a new task. Cindy won’t automatically forward the message to another account.
 
 ## Restore an archived task’s worktree
 

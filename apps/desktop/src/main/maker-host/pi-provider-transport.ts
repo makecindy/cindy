@@ -155,6 +155,7 @@ export interface PiProviderTransportOptions {
   apiKey: string;
   headers?: Record<string, string>;
   env?: Record<string, string>;
+  onPayload?: (payload: unknown) => unknown;
   fetchImpl: typeof fetch;
 }
 
@@ -373,6 +374,16 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     };
     const cloudflareGateway = model.provider === 'cloudflare-ai-gateway';
     const sessionId = nativeBridgeSessionId(init);
+    const addPriorityTier = options.row.supportsFastMode === true && request.service_tier === 'priority' &&
+      ['openai-responses', 'azure-openai-responses', 'openai-completions'].includes(model.api);
+    const onPayload = options.onPayload || addPriorityTier
+      ? (payload: unknown) => {
+        const transformed = options.onPayload ? options.onPayload(payload) : payload;
+        return addPriorityTier && transformed && typeof transformed === 'object' && !Array.isArray(transformed)
+          ? { ...transformed, service_tier: 'priority' }
+          : transformed;
+      }
+      : undefined;
     const routeHeaders = withOpenCodeGoSessionHeader(withProviderAppAttribution(model.baseUrl, options.headers), {
       providerId: options.providerId, catalogPresetId: options.catalogPresetId, upstream: model.baseUrl, sessionId,
     });
@@ -383,10 +394,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
       ...(!['google-vertex', 'bedrock-converse-stream'].includes(model.api)
         ? { fetch: diagnosticFetch } : {}),
       signal, maxRetries: 0,
-      ...(options.row.supportsFastMode === true && request.service_tier === 'priority' &&
-        ['openai-responses', 'azure-openai-responses', 'openai-completions'].includes(model.api)
-        ? { onPayload: (payload: unknown) => payload && typeof payload === 'object' && !Array.isArray(payload)
-          ? { ...payload, service_tier: 'priority' } : payload } : {}),
+      ...(onPayload ? { onPayload } : {}),
       reasoning: nativeThinkingLevel(request.reasoning?.effort, options.row, model),
       maxTokens: typeof request.max_output_tokens === 'number' ? Math.min(request.max_output_tokens, model.maxTokens) : model.maxTokens,
     });

@@ -94,6 +94,7 @@ const SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS = [
   'cc-agent.sidebar.filter.inbox.hideIm',
   'cc-agent.sidebar.filter.hideTaskCreated',
   'cc-agent.sidebar.filter.inbox.hideTaskCreated',
+  'cc-agent.sidebar.filter.hideEmptyProjects',
 ] as const;
 
 let sidebarFilterChangeVersion = 0;
@@ -553,6 +554,22 @@ export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void 
   }
 }
 
+export const HIDE_EMPTY_PROJECTS_KEY = 'cc-agent.sidebar.filter.hideEmptyProjects';
+
+export function loadHideEmptyProjects(): boolean {
+  try { return safeStorage()?.getItem(HIDE_EMPTY_PROJECTS_KEY) === 'true'; } catch { return false; }
+}
+
+export function persistHideEmptyProjects(hide: boolean): void {
+  try {
+    if (hide) safeStorage()?.setItem(HIDE_EMPTY_PROJECTS_KEY, 'true');
+    else safeStorage()?.removeItem(HIDE_EMPTY_PROJECTS_KEY);
+    notifySidebarFilterChange();
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist empty-projects hide filter:', err);
+  }
+}
+
 export function sidebarNarrowFilterCount(filter: {
   projects: FilterProjects;
   vendor: FilterVendor;
@@ -569,13 +586,16 @@ export function sidebarNarrowFilterCount(filter: {
 
 export function sidebarHideCount(filter: {
   creators?: FilterCreators;
+  groupBy?: FilterGroupBy;
   hideAutomations: boolean;
   hideIm?: boolean;
   hideTaskCreated?: boolean;
+  hideEmptyProjects?: boolean;
 }): number {
   return (filter.hideAutomations ? 1 : 0)
     + (filter.hideIm ? 1 : 0)
     + (filter.hideTaskCreated ? 1 : 0)
+    + (filter.hideEmptyProjects && filter.groupBy !== 'flat' ? 1 : 0)
     + (filter.creators === 'none' ? 1 : 0);
 }
 
@@ -584,10 +604,12 @@ export function sidebarContentFilterCount(filter: {
   vendor: FilterVendor;
   lastActivity: FilterLastActivity;
   creators: FilterCreators;
+  groupBy?: FilterGroupBy;
   hideAutomations: boolean;
   hideIm?: boolean;
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   hideTaskCreated?: boolean;
+  hideEmptyProjects?: boolean;
 }): number {
   return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter);
 }

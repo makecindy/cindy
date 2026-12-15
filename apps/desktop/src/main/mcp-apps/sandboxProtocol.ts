@@ -1,3 +1,4 @@
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { assetPrefix, type createPluginAssets } from './pluginAssets.js';
 import { McpAppWindowLimitError } from '@cindy/maker-shared/mcp-app-controller';
 import { withHostAppSdk } from '@cindy/maker-shared/mcp-app-sdk';
@@ -329,8 +330,8 @@ export function registerMcpAppProtocol(): void {
         if (entry.display?.carrier?.contents === contents) loseMcpAppDisplay(id, entry);
       }
     };
-    contents.on('destroyed', releaseContents);
-    contents.on('render-process-gone', releaseContents);
+    onWebContentsEvent(contents, 'destroyed', releaseContents);
+    onWebContentsEvent(contents, 'render-process-gone', releaseContents);
     const resourceMount = (frame: WebFrameMain | undefined) => {
       const sandbox = frame?.parent;
       if (!frame || frame.detached || !sandbox || !sandbox.url.startsWith('cindy-mcp-app:')) return;
@@ -343,7 +344,7 @@ export function registerMcpAppProtocol(): void {
           (display.sandboxFrame && sandbox !== display.sandboxFrame)) return;
       return { display, sandbox };
     };
-    contents.on('did-frame-navigate', (_event, url, _code, _status, isMainFrame, processId, routingId) => {
+    onWebContentsEvent(contents, 'did-frame-navigate', (_event, url, _code, _status, isMainFrame, processId, routingId) => {
       if (isMainFrame) releaseCaller();
       try {
         const frame = webFrameMain.fromId(processId, routingId);
@@ -380,8 +381,8 @@ export function registerMcpAppProtocol(): void {
         notifyMcpAppSandboxFailed(resource.sandbox, 'MCP_APP_RESOURCE_NAVIGATION_FAILED');
       } catch (error) { if (!isDisposedFrameError(error)) throw error; }
     };
-    contents.on('did-fail-provisional-load', resourceLoadFailed);
-    contents.on('did-fail-load', resourceLoadFailed);
+    onWebContentsEvent(contents, 'did-fail-provisional-load', resourceLoadFailed);
+    onWebContentsEvent(contents, 'did-fail-load', resourceLoadFailed);
     contents.on('before-input-event', (event, input) => {
       if (
         input.type !== 'keyDown' ||
