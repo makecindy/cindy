@@ -560,6 +560,7 @@ import {
 import { useVoiceDraftTapToStop } from '@/session/voiceDraftTapToStop';
 import { composerBottomContentPadding, composerGeometry } from '@/session/composerGeometry';
 import {
+  composerDraftEditedAt,
   discardDetachedComposerSend,
   persistComposerDraftBeforeDetach,
   persistDetachedComposerSend,
@@ -3549,7 +3550,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const applyComposerDocument = useCallback((
     value: ComposerDocument,
-    options?: { persist?: boolean },
+    options?: { persist?: boolean; preserveEditedAt?: boolean },
   ) => {
     const previousProjected = draftRef.current;
     composerDocumentRef.current = value;
@@ -3564,7 +3565,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     voiceDictionaryLearningTrackerRef.current?.inspectDraft(projected);
     voiceDictationMarks.noteDraft(voiceDictationScope(), projected);
     if (options?.persist !== false) {
-      saveComposerDocumentDraft(sessionId, value);
+      saveComposerDocumentDraft(sessionId, value, options);
       saveComposerDraft(sessionId, projected);
       const syncAction = resolveComposerDraftSyncAction(
         previousProjected,
@@ -3997,6 +3998,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const fallbackText = storedDraft ?? routeDraft ?? '';
       const ordered = resolveOrderedQuoteDraft(sessionId, fallbackText, hydratedQuotes);
       let nextDocument: ComposerDocument;
+      let draftEditedAt = storedDocument ? composerDraftEditedAt(storedDocument) : undefined;
       let hydratedQuotesIncluded = false;
       if (storedDocument) {
         nextDocument = storedDocument;
@@ -4020,15 +4022,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       if (!composerDocumentsEqual(composerDocumentRef.current, immediateDocumentSnapshot)) {
         nextDocument = composerDocumentRef.current;
+        draftEditedAt = composerDraftEditedAt(nextDocument);
         for (const quote of hydratedQuotes) {
           nextDocument = appendComposerNode(nextDocument, { type: 'quote', quote });
         }
       }
       clearQuotes(sessionId);
       if (recoveredSendAt !== undefined && deviceId) {
-        preserveRecoveredLocalDraft(deviceId, sessionId, composerDocumentProjectedText(nextDocument), recoveredSendAt);
+        preserveRecoveredLocalDraft(deviceId, sessionId, composerDocumentProjectedText(nextDocument), recoveredSendAt, draftEditedAt);
       }
-      applyComposerDocument(nextDocument);
+      applyComposerDocument(nextDocument, { preserveEditedAt: true });
       setComposerDraftHydrated(true);
     }).catch((error) => {
       if (cancelled || appliedRouteDraftRef.current !== key) return;

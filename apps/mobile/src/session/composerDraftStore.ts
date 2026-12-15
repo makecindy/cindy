@@ -15,6 +15,7 @@ const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingDocumentPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingStorageOperations = new Map<string, Promise<void>>();
 const documentDrafts = new Map<string, ComposerDocument>();
+const documentEditTimes = new WeakMap<ComposerDocument, number>();
 const mutationEpochs = new Map<string, number>();
 let mutationCounter = 0;
 let mutationEpochFloor = 0;
@@ -123,7 +124,7 @@ export function discardDetachedComposerSend(sessionId: string, clientId: string,
     if (draftSends.get(id)?.clientId !== clientId) return;
     const document = documentDrafts.get(id) ?? emptyComposerDocument();
     const done = { clientId };
-    const serialized = JSON.stringify({ ...document, pendingSend: done });
+    const serialized = serializeDraftDocument(id, document, done);
     if (detachedDraftBackups.has(id)) {
       await AsyncStorage.setItem(detachedDraftBackupKey(id), serialized);
       guard();
@@ -142,9 +143,8 @@ async function removeDetachedDraftBackup(id: string): Promise<void> {
   detachedDraftBackups.delete(id);
 }
 
-function serializeDraftDocument(sessionId: string, document: ComposerDocument): string {
-  const pendingSend = draftSends.get(sessionId);
-  return JSON.stringify(pendingSend ? { ...document, pendingSend } : document);
+function serializeDraftDocument(sessionId: string, document: ComposerDocument, pendingSend = draftSends.get(sessionId)): string {
+  return JSON.stringify(pendingSend ? { ...document, pendingSend, draftEditedAt: documentEditTimes.get(document) } : document);
 }
 
 function parseDraftDocument(raw: string): {
@@ -154,6 +154,7 @@ function parseDraftDocument(raw: string): {
   const value = JSON.parse(raw);
   const document = parseStoredComposerDocument(value);
   if (!document) return null;
+  if (Number.isFinite(value.draftEditedAt)) documentEditTimes.set(document, value.draftEditedAt);
   const pending = value.pendingSend;
   if (typeof pending?.clientId !== 'string') return { document };
   const before = parseStoredComposerDocument(pending.before);
@@ -235,9 +236,16 @@ export function saveComposerDraft(sessionId: string, text: string | null | undef
   schedulePersist(normalizedSessionId, key, value);
 }
 
-export function saveComposerDocumentDraft(sessionId: string, document: ComposerDocument): void {
+export function composerDraftEditedAt(document: ComposerDocument): number | undefined {
+  return documentEditTimes.get(document);
+}
+
+export function saveComposerDocumentDraft(
+  sessionId: string, document: ComposerDocument, options?: { preserveEditedAt?: boolean },
+): void {
   const normalizedSessionId = normalizeSessionId(sessionId);
   if (!normalizedSessionId) return;
+  if (!options?.preserveEditedAt) documentEditTimes.set(document, Date.now());
   const epochKey = documentEpochKey(normalizedSessionId);
   bumpMutationEpoch(epochKey);
   const detaching = draftDetachCheckpoints.has(normalizedSessionId);
@@ -446,7 +454,7 @@ export async function reconcileCommittedComposerDraft(
       const next = memory ?? stored ?? handoff.after;
       const done = { clientId };
       await AsyncStorage.multiSet([
-        [backup ? backupKey : documentKey, JSON.stringify({ ...next, pendingSend: done })],
+        [backup ? backupKey : documentKey, serializeDraftDocument(id, next, done)],
         [textKey, composerDocumentProjectedText(next)],
       ]);
       guard();
@@ -574,7 +582,7 @@ async function persistDraftDocument(id: string, document: ComposerDocument, isCu
 
   const key = backup ? detachedDraftBackupKey(id) : documentStorageKeyForSession(id);
   if (pending || document.nodes.length > 0) {
-    await AsyncStorage.setItem(key, JSON.stringify(pending ? { ...document, pendingSend: pending } : document));
+    await AsyncStorage.setItem(key, serializeDraftDocument(id, document, pending));
     if (pending && document.nodes.length === 0 && isCurrent() && clearedDocumentDrafts.delete(id)) {
       documentDrafts.set(id, document);
       trimMapCache(documentDrafts, pendingDocumentPersistTimers);

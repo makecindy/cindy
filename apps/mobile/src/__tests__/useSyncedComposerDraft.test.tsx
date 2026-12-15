@@ -2097,6 +2097,37 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toBe(cached);
   });
 
+  it.each(['latest B', '', '\n'])('supersedes an older unsynced edit with a newer recovered draft %j', async (draft) => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'sess-cold-recovery';
+    const olderClear = { baseRevision: 5, clearedAt: 1000, reason: 'sent' as const, requiresAck: true as const };
+    writeSyncedComposerDraft(deviceId, sessionKey, {
+      deviceId, sessionKey, text: 'older B', attachments: [], revision: 5, updatedAt: 4000, dirtyText: true, pendingClear: olderClear,
+    }, { immediate: true });
+    let visible = draft;
+    const invoke = vi.fn<RemoteInvoke>();
+    const hook = mountHook({
+      deviceId, sessionKey, invoke, connected: false, paused: true,
+      getCurrentText: () => visible,
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: (next) => { visible = next; },
+      onApplyRemoteAttachments: () => undefined,
+      onRemoteCleared: () => { visible = ''; },
+    });
+    preserveRecoveredLocalDraft(deviceId, sessionKey, draft, 3000, 5000);
+    hook.rerender({ paused: false });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(visible).toBe(draft);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(await readSyncedComposerDraft(deviceId, sessionKey)).toMatchObject({
+      text: draft, dirtyText: true, pendingClear: olderClear, revision: 5, updatedAt: 5000,
+    });
+    preserveRecoveredLocalDraft(deviceId, sessionKey, 'early draft', 3000, 4500);
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.text).toBe(draft);
+  });
+
   it('retains pendingClear when typing next draft offline and flushes clear before setText on reconnect', async () => {
     let text = 'old text';
     const ops: string[] = [];

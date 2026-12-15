@@ -437,9 +437,12 @@ describe('composerDraftStore', () => {
       await startup;
     }
     expect(outbox.getLocalSaves().map(({ record }) => record.item.clientId)).toEqual(['send-a']);
-    expect(await drafts.readComposerDocumentDraft(session)).toEqual(updated);
+    const latest = await drafts.readComposerDocumentDraft(session);
+    expect(latest).toEqual(updated);
+    const editedAt = drafts.composerDraftEditedAt(latest!);
+    expect(editedAt).toBeTypeOf('number');
     expect(JSON.parse(store.get(recoveryKey)!)).toMatchObject({
-      ...updated, pendingSend: { clientId: 'send-a', recovery: failed },
+      ...updated, draftEditedAt: editedAt, pendingSend: { clientId: 'send-a', recovery: failed },
     });
     expect(store.get(drafts.__testing.storageKeyForSession(session))).toBe(action === 'clear' ? undefined : 'latest B');
     expect(await drafts.readDetachedComposerSend(session, 'other-account', device)).toBeUndefined();
@@ -451,6 +454,21 @@ describe('composerDraftStore', () => {
     expect(outbox.getSnapshot().map(({ item }) => [item.clientId, item.text])).toEqual([['send-a', 'message A']]);
     expect(await drafts.readComposerDocumentDraft(session)).toEqual(updated);
     expect(JSON.parse(store.get(primaryKey)!)).toMatchObject(updated);
+  });
+
+  it('rehydrates the original local draft edit time without restamping the recovered draft', async () => {
+    const drafts = await import('@/session/composerDraftStore');
+    const { textComposerDocument } = await import('@/session/composerDocument');
+    const session = 's1';
+    const storedDraft = textComposerDocument('\n');
+    store.set(drafts.__testing.documentStorageKeyForSession(session), JSON.stringify({
+      ...storedDraft, pendingSend: { clientId: 'send-a' }, draftEditedAt: 5000,
+    }));
+    const opened = await drafts.readComposerDocumentDraft(session);
+    expect(opened).toEqual(storedDraft);
+    expect(drafts.composerDraftEditedAt(opened!)).toBe(5000);
+    drafts.saveComposerDocumentDraft(session, opened!, { preserveEditedAt: true });
+    expect(drafts.composerDraftEditedAt(opened!)).toBe(5000);
   });
 
   beforeEach(async () => {

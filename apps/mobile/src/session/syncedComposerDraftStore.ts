@@ -367,15 +367,19 @@ export function preserveRecoveredLocalDraft(
   sessionKey: string,
   text: string,
   recoveredSendAt: number,
+  draftEditedAt?: number,
 ): void {
   const cached = readSyncedComposerDraftSync(deviceId, sessionKey);
-  if (!cached?.pendingClear || cached.pendingClear.clearedAt >= recoveredSendAt ||
-    cached.dirtyText || cached.text.trim() || cached.attachments.length > 0) return;
+  if (!cached || cached.attachments.length > 0) return;
+  if (!cached.pendingClear && (!cached.dirtyText || draftEditedAt === undefined)) return;
+  const updatedAt = Math.max(recoveredSendAt, draftEditedAt ?? 0);
+  if ((cached.pendingClear?.clearedAt ?? 0) >= updatedAt || cached.updatedAt >= updatedAt ||
+    (draftEditedAt === undefined && (cached.dirtyText || cached.text.trim()))) return;
   writeSyncedComposerDraft(deviceId, sessionKey, {
     ...cached,
     text,
     dirtyText: true,
-    updatedAt: Math.max(cached.updatedAt, recoveredSendAt),
+    updatedAt,
   }, { immediate: true });
 }
 
