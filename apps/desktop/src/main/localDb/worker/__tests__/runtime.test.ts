@@ -2,14 +2,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   LogEvent,
   VecStatusEvent,
 } from '../../client/DbTransport.js';
 import type { DbWorkerRuntimeEvents } from '../runtime.js';
-import { createWorkerDatabase } from '../runtime.js';
+import { readSqliteMemoryLimits } from '../memoryLimits.js';
+import {
+  WORKER_SQLITE_ANALYSIS_LIMIT,
+  WORKER_WAL_AUTOCHECKPOINT_PAGES,
+  applyPragmas,
+  createWorkerDatabase,
+  createWorkerWalCheckpointController,
+} from '../runtime.js';
 
 describe('db worker runtime', () => {
   const tempDirs: string[] = [];
@@ -18,6 +25,19 @@ describe('db worker runtime', () => {
     for (const dir of tempDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('labels the configured SQLite cache and mapping limits without implying resident memory', () => {
+    const db = new Database(':memory:');
+    try {
+      db.pragma('cache_size = -32768');
+      expect(readSqliteMemoryLimits(db)).toEqual({ sqliteCacheTargetKiB: 32768 });
+      db.pragma('cache_size = 256');
+      expect(readSqliteMemoryLimits(db)).toEqual({});
+    } finally {
+      db.close();
+    }
+    expect(readSqliteMemoryLimits(db)).toEqual({});
   });
 
   it('keeps startup alive when schema drift history query fails', () => {
@@ -245,6 +265,88 @@ describe('db worker runtime', () => {
       expect(vecStatus[0].error).toBeTruthy();
     } finally {
       workerDb.close();
+    }
+  });
+
+  it('sets wal_autocheckpoint above the SQLite default to avoid frequent synchronous write stalls', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-wal-pragma-'));
+    tempDirs.push(dir);
+    const db = new Database(path.join(dir, 'wal.db'));
+    try {
+      applyPragmas(db);
+      expect(db.pragma('wal_autocheckpoint', { simple: true })).toBe(WORKER_WAL_AUTOCHECKPOINT_PAGES);
+      expect(db.pragma('journal_size_limit', { simple: true })).toBe(67108864);
+      expect(db.pragma('analysis_limit', { simple: true })).toBe(WORKER_SQLITE_ANALYSIS_LIMIT);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('debounces write notifications and runs passive WAL checkpoint once idle', () => {
+    vi.useFakeTimers();
+    const pragmaCalls: string[] = [];
+    const fakeDb = {
+      open: true,
+      inTransaction: false,
+      pragma: vi.fn((sql: string) => {
+        pragmaCalls.push(sql);
+        return [];
+      }),
+    } as unknown as Database.Database;
+    try {
+      const controller = createWorkerWalCheckpointController(fakeDb, makeEvents(), {
+        idleDelayMs: 500,
+      });
+      controller.notifyWrite();
+      vi.advanceTimersByTime(400);
+      expect(pragmaCalls).toEqual([]);
+
+      controller.notifyWrite();
+      vi.advanceTimersByTime(400);
+      expect(pragmaCalls).toEqual([]);
+
+      vi.advanceTimersByTime(100);
+      expect(pragmaCalls).toEqual(['wal_checkpoint(PASSIVE)']);
+
+      controller.notifyWrite();
+      controller.stop();
+      vi.advanceTimersByTime(1_000);
+      expect(pragmaCalls).toEqual(['wal_checkpoint(PASSIVE)']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips passive WAL checkpoint during an open transaction or corruption', () => {
+    vi.useFakeTimers();
+    const logs: LogEvent[] = [];
+    let corrupt = false;
+    const fakeDb = {
+      open: true,
+      inTransaction: true,
+      pragma: vi.fn(() => []),
+    } as unknown as Database.Database;
+    try {
+      const controller = createWorkerWalCheckpointController(
+        fakeDb,
+        { postLog: (event) => logs.push(event) },
+        {
+          idleDelayMs: 200,
+          isCorrupt: () => corrupt,
+        },
+      );
+      controller.notifyWrite();
+      vi.advanceTimersByTime(200);
+      expect(fakeDb.pragma).not.toHaveBeenCalled();
+
+      (fakeDb as unknown as { inTransaction: boolean }).inTransaction = false;
+      corrupt = true;
+      controller.notifyWrite();
+      vi.advanceTimersByTime(200);
+      expect(fakeDb.pragma).not.toHaveBeenCalled();
+      expect(logs).toEqual([]);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

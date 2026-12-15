@@ -10,6 +10,7 @@ const TOC_REL_PATH = path.join('.cindy', 'project-knowledge', 'TOC.md');
 const TOC_PROMPT_PATH = '.cindy/project-knowledge/TOC.md';
 
 const CACHE_TTL_MS = 5_000;
+const MAX_CACHE_ENTRIES = 256;
 const cache = new Map<string, { result: InjectResult; ts: number }>();
 const inflight = new Map<string, Promise<InjectResult>>();
 
@@ -38,7 +39,17 @@ export async function tryInjectProjectContext(workingDir: string): Promise<Injec
     pending.finally(() => inflight.delete(workingDir));
   }
   const result = await pending;
-  cache.set(workingDir, { result, ts: Date.now() });
+  const writtenAt = Date.now();
+  cache.delete(workingDir);
+  cache.set(workingDir, { result, ts: writtenAt });
+  if (cache.size > MAX_CACHE_ENTRIES) {
+    for (const [key, entry] of cache) {
+      if (writtenAt - entry.ts >= CACHE_TTL_MS || cache.size > MAX_CACHE_ENTRIES) {
+        cache.delete(key);
+      }
+      if (cache.size <= MAX_CACHE_ENTRIES) break;
+    }
+  }
   return result;
 }
 

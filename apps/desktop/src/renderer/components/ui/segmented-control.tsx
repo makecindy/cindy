@@ -12,6 +12,7 @@ export interface SegmentedOption<T extends string> {
   'aria-label'?: string;
   id?: string;
   'aria-controls'?: string;
+  'data-testid'?: string;
 }
 
 export type SegmentedDensity = 'xs' | 'sm' | 'md' | 'lg';
@@ -152,6 +153,7 @@ export function SegmentedControl<T extends string>({
             aria-label={option['aria-label']}
             aria-controls={option['aria-controls']}
             id={option.id}
+            data-testid={option['data-testid']}
             title={option.title}
             disabled={disabled || option.disabled}
             tabIndex={!disabled && index === entry ? 0 : -1}

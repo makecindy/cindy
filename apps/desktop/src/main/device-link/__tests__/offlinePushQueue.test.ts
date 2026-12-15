@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createOfflinePushQueue } from '../offlinePushQueue';
 
 describe('offline push queue', () => {
@@ -113,5 +113,40 @@ describe('offline push queue', () => {
     const queue = createOfflinePushQueue({ maxBytes: 4, estimateBytes: () => 5 });
     queue.enqueue('dev-1', { channel: 'big', topic: 'sessions', payload: { value: 1 } });
     expect(queue.size('dev-1')).toBe(0);
+  });
+
+  it('auto-sweeps expired idle entries on TTL and keeps byte totals accurate across coalesce and partial drain', () => {
+    vi.useFakeTimers();
+    try {
+      const queue = createOfflinePushQueue({
+        ttlMs: 1_000,
+        maxBytes: 20,
+        estimateBytes: (item) => Number((item.payload as { size?: number }).size ?? 5),
+      });
+      queue.enqueue('dev-1', {
+        channel: 'maker:status-changed',
+        topic: 'session:s1',
+        payload: { sessionId: 's1', size: 12 },
+      });
+      queue.enqueue('dev-1', {
+        channel: 'maker:status-changed',
+        topic: 'session:s1',
+        payload: { sessionId: 's1', size: 8 },
+      });
+      queue.enqueue('dev-1', {
+        channel: 'local-db:messages:created',
+        topic: 'sessions',
+        payload: { size: 12 },
+      });
+      expect(queue.size('dev-1')).toBe(2);
+      expect(queue.drain('dev-1', ['sessions'])).toHaveLength(1);
+      expect(queue.size('dev-1')).toBe(1);
+
+      vi.advanceTimersByTime(1_002);
+      expect(queue.snapshot('dev-1')).toEqual([]);
+      expect(queue.size('dev-1')).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

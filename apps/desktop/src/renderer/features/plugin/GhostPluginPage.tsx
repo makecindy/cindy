@@ -37,7 +37,6 @@ import {
   Activity,
   ArrowDownToLine,
   AlertTriangle,
-  Bot,
   ChevronDown,
   ChevronRight,
   MessageCircle,
@@ -385,7 +384,8 @@ export function GhostPluginPage(props: { embedded?: boolean; active?: boolean; o
     if (ghost) next.set('ghost', installedGhostStoragePart(ghost));
     setSearchParams(next, { replace: true });
   };
-  return <CatalogDeviceScope>{(device, online, generation, deviceControl) => snapshotId !== null
+  const openLocalSettings = searchParams.has('ghost') && searchParams.get('section') === 'settings' && searchParams.get('device') === 'local';
+  return <CatalogDeviceScope selectLocal={openLocalSettings}>{(device, online, generation, deviceControl) => snapshotId !== null
     ? <LocalPluginShareView key={`${generation}:${snapshotId}:${device?.deviceId ?? 'local'}`} snapshotId={snapshotId}
         deviceControl={deviceControl} onBack={() => closeShare()} onInstalled={closeShare} />
     : device
@@ -555,7 +555,10 @@ function LocalPluginCatalogSource({
     .map((ghost) => `${ghost.manifest.id}\0${ghost.dir}`)
     .sort()
     .join('\0');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ id: string; reviewPluginId?: string } | null>(null);
+  const selectedId = selection?.id ?? null;
+  const setSelectedId = useCallback((id: string | null) => setSelection(id ? { id } : null), []);
+  const [settingsTarget, setSettingsTarget] = useState<string | null>(null);
   const catalogOwnerKey = pluginCatalogOwnerKey(mode, dataOwnerId, dataOwnerGeneration, marketLocale);
   const catalogMemory = usePluginCatalogMemory(catalogOwnerKey, 'local');
   const catalogMemoryRef = useRef(catalogMemory);
@@ -832,6 +835,15 @@ function LocalPluginCatalogSource({
     setSelectedId(target);
     const next = new URLSearchParams(searchParams);
     next.delete('ghost');
+    if (next.get('section') === 'settings') {
+      marketDetailRequestRef.current += 1;
+      setSettingsTarget(target);
+      setMarketDetail(null);
+      next.delete('section');
+      if (next.get('device') === 'local') next.delete('device');
+    } else {
+      setSettingsTarget(null);
+    }
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
   useEffect(() => {
@@ -2176,9 +2188,13 @@ function LocalPluginCatalogSource({
     <PluginDetailHistoryBack active={active} onBack={backFromSelectedDetail} />
     <PluginCatalogView aside={panelAside} notice={recommendationNotice} overlay={publicationDialogView} detail={{ installed: {
       ghost: selectedGhost,
+      ...(active && settingsTarget !== null && settingsTarget === selectedId
+        ? { onSettingsRevealed: () => setSettingsTarget(null) } : {}),
       sharePluginId: selectedMarketInstall?.sourceType === 'server' && selectedMarketInstall.scope === 'public' ? selectedMarketInstall.pluginId : undefined,
       detail: selectedDetail,
       marketItem: selectedMarketInstall,
+      onShowDetails: selection?.reviewPluginId && selection.reviewPluginId === selectedMarketInstall?.pluginId
+        ? () => setSelectedId(selectedDetail.id) : undefined,
       onReviewChanged: () => void refreshMarket(true).catch(() => undefined),
       installationPending: selectedMarketInstall !== null && marketInstallBusyId === selectedMarketInstall.pluginId,
       panelStatus,
@@ -2396,6 +2412,11 @@ function LocalPluginCatalogSource({
           cache: installedGridCache,
           renderItem: index => {
             const item = primaryInstalledItems[index]!;
+            const select = (reviewPluginId?: string) => {
+              capturePluginCatalogScroll(`installed:${item.id}`);
+              setSelection({ id: item.id, reviewPluginId });
+            };
+            const market = item.marketItem;
             return (
               <GhostPluginCard
                 key={item.id}
@@ -2427,7 +2448,10 @@ function LocalPluginCatalogSource({
                 onReapprove={() => void handleRecoverInstall(item.id)}
                 effectiveEnabled={effectiveEnabled(item.id, item.enabled)}
                 onPrimary={() => handlePrimaryAction(item)}
-                onManage={() => { capturePluginCatalogScroll(`installed:${item.id}`); setSelectedId(item.id); }}
+                onManage={() => select()}
+                onReviews={mode === 'cloud' && !item.retirement && market?.sourceType === 'server' && market.scope !== 'personal'
+                  ? () => select(market.pluginId)
+                  : undefined}
                 onIconLoadError={handleMarketIconLoadError}
               />
             );
@@ -2863,6 +2887,7 @@ export function GhostPluginCard({
   effectiveEnabled,
   onPrimary,
   onManage,
+  onReviews,
   onIconLoadError,
 }: {
   item: Pick<GhostPluginListItem, 'id' | 'name' | 'description'> &
@@ -2882,6 +2907,7 @@ export function GhostPluginCard({
   effectiveEnabled?: boolean;
   onPrimary: () => void;
   onManage: () => void;
+  onReviews?: () => void;
   onIconLoadError?: () => void;
 }) {
   const { t } = useTranslation();
@@ -2911,6 +2937,7 @@ export function GhostPluginCard({
     const source = item.installationSource;
     installationLabel = t(`mcpApps.source.${source?.kind ?? 'unknown'}`, { namespace: source?.namespace });
   }
+  if (item.byokManagedBy) installationLabel = undefined;
   const visibleAuthor = origin === 'public' && publisherKind !== 'official' ? null : author;
   const sourceMarkLabel = !origin || (origin === 'public' && !hasPublicBadge) ? installationLabel : undefined;
   const installationMetadata = sourceMarkLabel ? undefined : installationLabel;
@@ -2951,8 +2978,6 @@ export function GhostPluginCard({
     canUse: item.canUse ?? false,
     tabPanel: item.tabPanel ?? false,
   });
-  const agentInvoked = !readOnly && !item.retirement && !needsReapproval && enabled && primary === 'manage'
-    ? t('settings.ghosts.page.agentInvoked') : null;
   const handleCardKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return;
     if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -3031,7 +3056,7 @@ export function GhostPluginCard({
         }
       />
       <span className="plugin-installed-row-identity flex min-w-0 flex-col pt-0.5">
-        <span className="plugin-installed-name-group flex min-w-0 flex-wrap items-center gap-x-2">
+        <span className="plugin-installed-name-group flex min-w-0 items-center gap-x-2">
           <span className="flex min-w-0 max-w-full items-center gap-2">
             <span
               className={cn('plugin-installed-name truncate text-15 font-medium', muted ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]')}
@@ -3045,18 +3070,12 @@ export function GhostPluginCard({
               <AttentionDot size={6} className="mt-px" />
             ) : null}
           </span>
-          <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
-            <PluginPublisherBadge origin={origin} kind={publisherKind} sourceLabel={sourceMarkLabel}
+          <span className="plugin-installed-row-badges flex shrink-0 items-center gap-x-1.5 empty:hidden">
+            <PluginPublisherBadge origin={origin} kind={publisherKind} sourceLabel={sourceMarkLabel} byokManaged={Boolean(item.byokManagedBy)}
               organizationAdopted={marketItem ? isOrganizationAdoptedPlugin(marketItem) : item.organizationAdopted === true} />
             {marketItem ? (
               <span className="plugin-installed-narrow-metrics hidden text-12 text-[var(--text-tertiary)]">
                 <PluginSharedUsage detail={marketItem} variant="list" leadingSeparator={false} />
-              </span>
-            ) : null}
-            {agentInvoked ? (
-              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-11 text-[var(--text-tertiary)]">
-                <Bot size={13} className="shrink-0" aria-hidden="true" />
-                <span className="min-w-0 truncate" title={agentInvoked}>{agentInvoked}</span>
               </span>
             ) : null}
           </span>
@@ -3111,7 +3130,15 @@ export function GhostPluginCard({
         {description}
       </span>
       {!readOnly ? (
-        <span className="plugin-installed-row-hover-actions plugin-installed-row-actions flex items-center justify-end gap-1">
+        <span className={cn('plugin-installed-row-hover-actions plugin-installed-row-actions flex items-center justify-end gap-1',
+          onReviews && 'min-w-0 flex-wrap')}>
+          {onReviews ? (
+            <Button type="button" variant="secondary" tone="quiet" size="sm" className="px-1.5"
+              aria-label={t('settings.ghosts.reviews.reviewPlugin', { name: item.name })}
+              onClick={stopAnd(onReviews)}>
+              {t('settings.ghosts.reviews.tab')}
+            </Button>
+          ) : null}
           <Tip text={t('settings.ghosts.page.manageAction')}>
             <Button
               type="button"

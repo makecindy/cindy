@@ -6,7 +6,9 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { PluginTaskError } from '../pluginTaskService.js';
+import { readPluginTaskMessages } from '../pluginTaskMessagesCore.js';
 import { getPluginTaskTeam, openPluginTask } from '../pluginTaskCore.js';
+import { getOrcaWorkspaceInfoReadOnly } from '../orcaDiagnostics.js';
 import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { PluginTaskRoute } from '../../../shared/pluginTasks.js';
@@ -119,6 +121,7 @@ function compile(text: string, deps: Record<string, unknown>) {
     savedPluginTaskRemoteRoute,
     applyPluginTaskModelRoute,
     resolvePluginTaskReadRoute,
+    readPluginTaskMessages,
     builtinAgentKindOrNull,
     agentSwitchPending: { get: () => undefined },
     snapshot: { client: { drizzle: { select: () => defaultQuery } } },
@@ -133,6 +136,14 @@ function compile(text: string, deps: Record<string, unknown>) {
 function handler(kind: string, next: string, deps: Record<string, unknown>) {
   const branch = source.slice(source.indexOf(`      case '${kind}':`), source.indexOf(`      case '${next}':`));
   return compile(`return async function(pluginId,request){switch(request.kind){${branch}}}`, deps);
+}
+
+function readSessionCallback(deps: Record<string, unknown>) {
+  const start = source.indexOf('      readSession: async (taskId, imLane) =>');
+  const end = source.indexOf('      scheduleAutoTitle:', start);
+  if (start < 0 || end <= start) throw new Error('Plugin task readSession callback fixture could not find its implementation');
+  const property = source.slice(start, end).trim().replace(/,$/, '');
+  return compile(`return ({${property}}).readSession;`, deps);
 }
 
 it.each(['other-computer', 'share:provider'])('uses the %s catalog in the production runtime controller', async agentDeviceId => {
@@ -350,14 +361,12 @@ it.each([
 });
 
 it.each(['other-computer', 'share:provider'])('keeps source %s in task configuration and revision across deferred relocation', async agentDeviceId => {
-  const start = source.indexOf('      readSession: async taskId =>');
-  const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
   const local = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: 'high', fastMode: false };
   const remote = { ...local, agentDeviceId };
   const row = { id: 'task', source: 'plugin', status: 'active', permissionMode: 'ask', ...local };
   const query = { from: () => query, where: () => query, limit: async () => [row] };
   let profile = { effective: local, pendingMutation: null as { profile: typeof remote } | null };
-  const read = compile(`return ({${property}}).readSession;`, {
+  const read = readSessionCallback({
     assertCurrent: () => {}, snapshot: { client: { drizzle: { select: () => query } } },
     sessions: {}, eq: () => true, pluginTaskConfigHash: createHash, readSessionRuntimeProfiles: async () => profile,
   });
@@ -373,15 +382,13 @@ it.each(['other-computer', 'share:provider'])('keeps source %s in task configura
 });
 
 it('keeps a verified remote provider group as the source while rejecting an unrelated executor', async () => {
-  const start = source.indexOf('      readSession: async taskId =>');
-  const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
   const configuration = { agentKind: 'codex', model: 'model', providerId: 'member-account', effort: 'high', fastMode: false, agentDeviceId: 'executor' };
   const row = { id: 'task', source: 'plugin', status: 'active', ...configuration };
   const query = { from: () => query, where: () => query, limit: async () => [row] };
   let group: { groupDeviceId: string; providerId: string } | null = { groupDeviceId: 'group-computer', providerId: 'group-account' };
   let pending = true;
   let unavailable = false;
-  const read = compile(`return ({${property}}).readSession;`, {
+  const read = readSessionCallback({
     assertCurrent: () => {}, snapshot: { client: { drizzle: { select: () => query } } },
     sessions: {}, eq: () => true, pluginTaskConfigHash: createHash,
     readSessionRuntimeProfiles: async () => ({ effective: configuration, pendingMutation: pending
@@ -442,11 +449,9 @@ it.each(['codex', 'cc'])('rechecks preferences after runtime admission waits for
 });
 
 it.each(['auto', 'acceptEdits'])('exposes independent Plan Mode alongside stored %s permission', async permissionMode => {
-  const start = source.indexOf('      readSession: async taskId =>');
-  const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
   const row = {id:'task',source:'plugin',agentKind:'codex',status:'active',permissionMode,planModeEnabled:true};
   const query = {from:()=>query,where:()=>query,limit:async()=>[row]};
-  const read = compile(`return ({${property}}).readSession;`, {assertCurrent:()=>{},snapshot:{client:{drizzle:{select:()=>query}}},sessions:{},eq:()=>true,pluginTaskConfigHash:createHash,readSessionRuntimeProfiles:async()=>null});
+  const read = readSessionCallback({assertCurrent:()=>{},snapshot:{client:{drizzle:{select:()=>query}}},sessions:{},eq:()=>true,pluginTaskConfigHash:createHash,readSessionRuntimeProfiles:async()=>null});
   const plan = await read('task');
   expect(plan).toMatchObject({permissionMode,planModeEnabled:true});
   row.planModeEnabled=false;
@@ -456,14 +461,12 @@ it.each(['auto', 'acceptEdits'])('exposes independent Plan Mode alongside stored
 });
 
 it.each(['codex', 'claude-code'] as const)('keeps the accepted next-input route stable when a deferred %s switch settles', async agentKind => {
-  const start = source.indexOf('      readSession: async taskId =>');
-  const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
   const old = {agentKind:'codex',providerId:'old-provider',model:'old',effort:'medium',fastMode:false};
   const next = {agentKind,providerId:'selected-provider',model:'selected',effort:'high',fastMode:false};
   const row = {id:'task',source:'plugin',status:'active',permissionMode:'ask',planModeEnabled:false,...old};
   let pending = true;
   const query = {from:()=>query,where:()=>query,limit:async()=>[row]};
-  const read = compile(`return ({${property}}).readSession;`, {
+  const read = readSessionCallback({
     assertCurrent:()=>{}, snapshot:{client:{drizzle:{select:()=>query}}}, sessions:{},eq:()=>true,pluginTaskConfigHash:createHash,
     readSessionRuntimeProfiles:async()=>({effective:pending ? old : next,pendingMutation:pending ? {profile:next} : null}),
   });
@@ -477,8 +480,6 @@ it.each(['codex', 'claude-code'] as const)('keeps the accepted next-input route 
 });
 
 it('keeps the accepted next-input route and revision stable when a deferred switch crosses an acp boundary', async () => {
-  const start = source.indexOf('      readSession: async taskId =>');
-  const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
   const old = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', effort: 'medium', fastMode: false, agentDeviceId: null as string | null };
   const next = { agentKind: 'acp' as const, providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-pro', effort: 'high', fastMode: false, agentDeviceId: 'mac-mini' };
   const row = { id: 'task', source: 'plugin', status: 'active', permissionMode: 'ask', planModeEnabled: false, ...old };
@@ -492,7 +493,7 @@ it('keeps the accepted next-input route and revision stable when a deferred swit
     runtimeSource: 'agent',
   };
   const query = { from: () => query, where: () => query, limit: async () => [row] };
-  const read = compile(`return ({${property}}).readSession;`, {
+  const read = readSessionCallback({
     assertCurrent: () => {},
     snapshot: { client: { drizzle: { select: () => query } } },
     sessions: {},
@@ -691,16 +692,47 @@ it.each(['pending', 'empty', 'incomplete', 'error'])('restores Lead input before
   else expect((await result).leadWorking).toBe(state === 'pending');
 });
 
-it('getTeam batches daily_session_usage and uses it for worker and coordinator totals', async () => {
+it('getTeam batches daily_session_usage and message costs for lifetime totals after clearing context', async () => {
   const msgQuery = { from: () => msgQuery, where: () => msgQuery, orderBy: () => msgQuery, limit: async () => [{ at: 1000 }] };
-  const leadQuery = { from: () => leadQuery, where: () => leadQuery, limit: async () => [{ totalTokenUsage: 0, totalCostCurrency: null, totalCostAmount: 0, totalCostIsApproximate: false }] };
+  const leadQuery = { from: () => leadQuery, where: () => leadQuery, limit: async () => [{ totalTokenUsage: 0, totalCostCurrency: null, totalCostAmount: 0, totalCostIsApproximate: false, clearedAt: 1600 }] };
   const groupBy = vi.fn(async () => [
     { sessionId: 'lead-task', tokens: 2653171 },
     { sessionId: 'worker-acp-sess', tokens: 11126624 },
   ]);
   const dailyQuery = { from: () => dailyQuery, where: () => dailyQuery, groupBy };
-  const select = vi.fn().mockReturnValueOnce(dailyQuery).mockReturnValueOnce(msgQuery)
-    .mockReturnValueOnce(msgQuery).mockReturnValueOnce(leadQuery);
+  const usageMsgRows = vi.fn(async () => [
+    {
+      sessionId: 'lead-task',
+      role: 'assistant',
+      createdAt: 1500,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 0.042, currency: 'USD', approximate: true, kind: 'value-estimate' },
+        turnUsageDetails: { inputTokens: 2000, outputTokens: 1000, cacheReadTokens: 0, cacheCreateTokens: 0, totalTokens: 3000, model: 'gpt-6-luna' },
+      }),
+    },
+    {
+      sessionId: 'worker-acp-sess',
+      role: 'assistant',
+      createdAt: Date.parse('2026-11-21T00:00:00Z'),
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          inputTokens: 100_000,
+          outputTokens: 50_000,
+          cacheReadTokens: 1_000_000,
+          cacheCreateTokens: 0,
+          totalTokens: 1_150_000,
+          model: 'gemini-4-neon',
+        },
+      }),
+    },
+  ]);
+  const usageMsgQuery = { from: () => usageMsgQuery, where: usageMsgRows };
+  const select = vi.fn()
+    .mockReturnValueOnce(dailyQuery)
+    .mockReturnValueOnce(usageMsgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(leadQuery);
   const epoch = { client: { drizzle: { select } } } as unknown as CurrentDbClientSnapshot;
   const result = await getPluginTaskTeam('plugin', 'lead-task', {
     readWorkerCompletion: async () => ({
@@ -712,6 +744,7 @@ it('getTeam batches daily_session_usage and uses it for worker and coordinator t
         totalCostCurrency: null,
         totalCostAmount: 0,
         totalCostIsApproximate: false,
+        clearedAt: Date.parse('2026-11-22T00:00:00Z'),
         permissionMode: 'bypassPermissions',
         providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
         fastMode: false,
@@ -734,8 +767,318 @@ it('getTeam batches daily_session_usage and uses it for worker and coordinator t
     },
   });
   expect(groupBy).toHaveBeenCalledOnce();
+  expect(usageMsgRows).toHaveBeenCalledOnce();
   expect(result.coordinatorUsage.tokens).toBe(2653171);
+  expect(result.coordinatorUsage.costUSD).toBeCloseTo(0.042, 6);
+  expect(result.coordinatorUsage.costBasis).toBe('reference');
   expect(result.workers[0].usage.tokens).toBe(11126624);
+  expect(result.workers[0].usage.costUSD).toBeCloseTo(1.2, 6);
+  expect(result.workers[0].usage.approximate).toBe(true);
+  expect(result.workers[0].usage.costBasis).toBe('reference');
+  expect(result.workers[0].usage.reason).toBeNull();
+});
+
+it('getTeam ties single-turn banded worker fallback to session route and custom budget state', async () => {
+  const at = Date.parse('2026-12-12T13:20:00Z');
+  const turnMeta = JSON.stringify({
+    nativeForkAnchor: { agentKind: 'codex' },
+    turnUsageDetails: {
+      providerId: 'openai',
+      billingSource: 'unknown',
+      model: 'gpt-6.3-astra',
+      inputTokens: 35_332,
+      outputTokens: 6_016,
+      cacheReadTokens: 396_160,
+      cacheCreateTokens: 0,
+      totalTokens: 437_508,
+      firstUserRound: true,
+    },
+  });
+  const msgQuery = { from: () => msgQuery, where: () => msgQuery, orderBy: () => msgQuery, limit: async () => [{ at: at - 1000 }] };
+  const leadQuery = {
+    from: () => leadQuery,
+    where: () => leadQuery,
+    limit: async () => [{
+      totalTokenUsage: 0,
+      totalCostCurrency: null,
+      totalCostAmount: 0,
+      totalCostIsApproximate: false,
+      contextWindow: 258_400,
+      contextWindowRuntime: 258_400,
+      contextTokens: 38_926,
+      clearedAt: null,
+      model: 'gpt-6.3-astra',
+      providerId: 'openai',
+      agentKind: 'codex',
+      parentSessionId: null,
+      forkedAtMessageId: null,
+      pendingModelChoice: null,
+    }],
+  };
+  const dailyQuery = { from: () => dailyQuery, where: () => dailyQuery, groupBy: async () => [] };
+  const usageMsgQuery = {
+    from: () => usageMsgQuery,
+    where: async () => [
+      { sessionId: 'worker-ok', role: 'assistant', createdAt: at, agentKind: 'codex', rewindAt: null, agentMeta: turnMeta },
+      { sessionId: 'worker-switched', role: 'assistant', createdAt: at, agentKind: 'codex', rewindAt: null, agentMeta: turnMeta },
+      { sessionId: 'worker-budget', role: 'assistant', createdAt: at, agentKind: 'codex', rewindAt: null, agentMeta: turnMeta },
+      { sessionId: 'worker-budget-error', role: 'assistant', createdAt: at, agentKind: 'codex', rewindAt: null, agentMeta: turnMeta },
+    ],
+  };
+  const select = vi.fn()
+    .mockReturnValueOnce(dailyQuery)
+    .mockReturnValueOnce(usageMsgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(leadQuery);
+  const epoch = { client: { drizzle: { select } } } as unknown as CurrentDbClientSnapshot;
+  const baseRow = {
+    createdAt: at - 2000,
+    activeTurnStartedAt: at - 1000,
+    lastTurnEndedAt: at,
+    totalTokenUsage: 437_508,
+    totalCostCurrency: null,
+    totalCostAmount: 0,
+    totalCostIsApproximate: false,
+    clearedAt: null,
+    permissionMode: 'bypassPermissions' as const,
+    providerId: 'openai',
+    fastMode: false,
+    contextWindow: 258_400,
+    contextWindowRuntime: 258_400,
+    contextTokens: 38_926,
+    model: 'gpt-6.3-astra',
+    agentKind: 'codex',
+    parentSessionId: null,
+    forkedAtMessageId: null,
+    pendingModelChoice: null,
+  };
+  const result = await getPluginTaskTeam('plugin', 'lead-task', {
+    readWorkerCompletion: async (_ep, sessionId) => ({
+      row: sessionId === 'worker-switched'
+        ? { ...baseRow, model: 'claude-sonnet-4-6', contextWindow: 200_000, contextWindowRuntime: 200_000 }
+        : baseRow,
+      completedAt: at,
+      status: 'done',
+    }),
+    hasCustomContextWindowBudget: (sessionId) => {
+      if (sessionId === 'worker-budget-error') throw new Error('unreadable');
+      return sessionId === 'worker-budget';
+    },
+    getCurrentDbClientSnapshot: () => epoch,
+    getTask: async (_pluginId, taskId) => ({ taskId }),
+    readWorkspace: async () => ({
+      ok: true,
+      workers: [
+        { worker_id: 'w1', session_id: 'worker-ok', status: 'done', label: 'ok' },
+        { worker_id: 'w2', session_id: 'worker-switched', status: 'done', label: 'switched' },
+        { worker_id: 'w3', session_id: 'worker-budget', status: 'done', label: 'budget' },
+        { worker_id: 'w4', session_id: 'worker-budget-error', status: 'done', label: 'budget-error' },
+      ],
+    }),
+    getSession: () => undefined,
+    readCapacity: (occupiedSlots) => ({ hardLimit: 8, occupiedSlots, remainingSlots: 8 - occupiedSlots }),
+    inputQueue: {
+      ensureQueueRestored: async () => undefined,
+      isQueueRestored: () => true,
+      getQueueControlSnapshot: () => ({ pendingQueue: [] }),
+    },
+  });
+  expect(result.workers[0].usage).toMatchObject({ costUSD: 0.68176, approximate: true, costBasis: 'reference', reason: null });
+  expect(result.workers[1].usage).toMatchObject({ costUSD: null, costBasis: 'unknown' });
+  expect(result.workers[2].usage).toMatchObject({ costUSD: null, costBasis: 'unknown' });
+  expect(result.workers[3].usage).toMatchObject({ costUSD: null, costBasis: 'unknown' });
+});
+
+it('getTeam includes archived workers for historical cost backfill without counting them in active capacity or exposing deleted sessions', async () => {
+  const at = Date.parse('2026-12-12T13:20:00Z');
+  const astraMeta = JSON.stringify({
+    nativeForkAnchor: { agentKind: 'codex' },
+    turnUsageDetails: {
+      providerId: 'openai',
+      billingSource: 'unknown',
+      model: 'gpt-6.3-astra',
+      inputTokens: 35_332,
+      outputTokens: 6_016,
+      cacheReadTokens: 396_160,
+      cacheCreateTokens: 0,
+      totalTokens: 437_508,
+      firstUserRound: true,
+    },
+  });
+  const msgQuery = { from: () => msgQuery, where: () => msgQuery, orderBy: () => msgQuery, limit: async () => [{ at: at - 1000 }] };
+  const leadQuery = { from: () => leadQuery, where: () => leadQuery, limit: async () => [{ totalTokenUsage: 0, totalCostCurrency: null, totalCostAmount: 0, totalCostIsApproximate: false, clearedAt: null }] };
+  const reservationsQuery = { from: () => reservationsQuery, where: async () => [{ id: 'res-1' }] };
+  const dailyQuery = { from: () => dailyQuery, where: () => dailyQuery, groupBy: async () => [] };
+  const usageMsgQuery = {
+    from: () => usageMsgQuery,
+    where: async () => [
+      { sessionId: 'worker-archived', role: 'assistant', createdAt: at, agentKind: 'codex', rewindAt: null, agentMeta: astraMeta },
+      { sessionId: 'worker-active', role: 'assistant', createdAt: at, agentKind: 'codex', rewindAt: null, agentMeta: astraMeta },
+    ],
+  };
+  const select = vi.fn()
+    .mockReturnValueOnce(dailyQuery)
+    .mockReturnValueOnce(usageMsgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(leadQuery)
+    .mockReturnValueOnce(reservationsQuery);
+  const epoch = { client: { drizzle: { select } } } as unknown as CurrentDbClientSnapshot;
+  const baseRow = {
+    createdAt: at - 2000,
+    activeTurnStartedAt: at - 1000,
+    lastTurnEndedAt: at,
+    totalTokenUsage: 437_508,
+    totalCostCurrency: null,
+    totalCostAmount: 0,
+    totalCostIsApproximate: false,
+    clearedAt: null,
+    permissionMode: 'bypassPermissions' as const,
+    providerId: 'openai',
+    fastMode: false,
+    contextWindow: 258_400,
+    contextWindowRuntime: 258_400,
+    contextTokens: 38_926,
+    model: 'gpt-6.3-astra',
+    agentKind: 'codex',
+    parentSessionId: null,
+    forkedAtMessageId: null,
+    pendingModelChoice: null,
+  };
+  const getSession = vi.fn(() => ({
+    isTurnRunning: () => false,
+    getTurnControlSnapshot: () => ({ pendingInteractionCount: 1 }),
+  }));
+  const result = await getPluginTaskTeam('plugin', 'lead-task', {
+    readWorkerCompletion: async (_ep, sessionId) => ({
+      row: {
+        ...baseRow,
+        status: sessionId === 'worker-archived' ? 'archived' : sessionId === 'worker-deleted' ? 'deleted' : 'active',
+      },
+      completedAt: at,
+      status: 'done',
+    }),
+    getCurrentDbClientSnapshot: () => epoch,
+    getTask: async (_pluginId, taskId) => ({ taskId }),
+    readWorkspace: async () => ({
+      ok: true,
+      workflow: { workflow_id: 'team-1', status: 'active' },
+      worker_count: 1,
+      workers: [
+        { worker_id: 'w1', session_id: 'worker-archived', status: 'done', archived: true, label: 'eval-archived' },
+        { worker_id: 'w2', session_id: 'worker-active', status: 'done', label: 'eval-active' },
+        { worker_id: 'w3', session_id: 'worker-deleted', status: 'done', archived: true, label: 'eval-deleted' },
+      ],
+    }),
+    getSession,
+    readCapacity: (occupiedSlots) => ({ hardLimit: 8, occupiedSlots, remainingSlots: 8 - occupiedSlots }),
+    inputQueue: {
+      ensureQueueRestored: async () => undefined,
+      isQueueRestored: () => true,
+      getQueueControlSnapshot: () => ({ pendingQueue: [] }),
+    },
+  });
+  expect(result.workers).toHaveLength(2);
+  expect(result.workers[0]).toMatchObject({
+    worker_id: 'w1',
+    archived: true,
+    waitingForUser: false,
+    usage: { costUSD: 0.68176, approximate: true, costBasis: 'reference', reason: null },
+  });
+  expect(result.workers[1]).toMatchObject({
+    worker_id: 'w2',
+    waitingForUser: true,
+  });
+  expect(result.workers[1]?.archived).toBeUndefined();
+  expect(result.capacity).toMatchObject({ occupiedSlots: 2, remainingSlots: 6, advisory: true });
+  expect(result.worker_count).toBe(1);
+});
+
+it('getOrcaWorkspaceInfoReadOnly skips live flow probes for archived workers and falls back to ended teams when includeArchived is true', async () => {
+  const getWorkerFlowStatus = vi.fn(async () => ({ isWorking: false, willQueue: false, queuedCount: 0, queuePaused: false }));
+  const getSessionStatus = vi.fn(() => 'idle');
+  const readSessionActivity = vi.fn(async () => null);
+  const readLatestTeam = vi.fn(async () => ({ id: 'team-ended', leadSessionId: 'lead-1', status: 'completed' }));
+  const listWorkersByTeamIncludingArchived = vi.fn(async () => [
+    {
+      id: 'w-arch',
+      sessionId: 'sess-arch',
+      status: 'done',
+      label: 'eval-1',
+      role: 'worker',
+      focused: false,
+      idleSince: null,
+      updatedAt: '2026-12-12T13:20:00Z',
+      archived: true,
+      session: { agentKind: 'codex' as const, model: 'gpt-6.3-astra', effort: 'high', workingDir: '/tmp/eval' },
+    },
+  ]);
+  const deps = {
+    readActiveTeam: async () => null,
+    readLatestTeam,
+    listWorkersByLead: async () => [],
+    listWorkersByTeamIncludingArchived,
+    getSessionStatus,
+    readSessionActivity,
+    getWorkerFlowStatus,
+    readLatestAssistantMessage: async () => '',
+  };
+
+  const withoutArchived = await getOrcaWorkspaceInfoReadOnly(deps, 'lead-1');
+  expect(withoutArchived.workflow).toBeNull();
+  expect(withoutArchived.workers).toEqual([]);
+  expect(readLatestTeam).not.toHaveBeenCalled();
+
+  const withArchived = await getOrcaWorkspaceInfoReadOnly(deps, 'lead-1', undefined, undefined, { includeArchived: true });
+  expect(withArchived.workflow).toEqual({ workflow_id: 'team-ended', lead_session_id: 'lead-1', status: 'completed' });
+  expect(withArchived.worker_count).toBe(0);
+  expect(withArchived.workers).toHaveLength(1);
+  expect(withArchived.workers[0]).toMatchObject({
+    worker_id: 'w-arch',
+    archived: true,
+    session_status: 'archived',
+    is_working: false,
+    queued_count: 0,
+  });
+  expect(getWorkerFlowStatus).not.toHaveBeenCalled();
+  expect(getSessionStatus).not.toHaveBeenCalled();
+  expect(readSessionActivity).not.toHaveBeenCalled();
+});
+
+it('getTeam handler forwards includeArchived to readWorkspace', async () => {
+  const getPluginTaskTeamSpy = vi.fn(async (_pluginId: string, taskId: string, deps: { readWorkspace: (id: string) => unknown }) => {
+    await deps.readWorkspace(taskId);
+    return { ok: true };
+  });
+  const getOrcaWorkspaceInfoReadOnlySpy = vi.fn(async () => ({ ok: true, workers: [] }));
+  const run = handler('getTeam', 'models', {
+    getPluginTaskTeam: getPluginTaskTeamSpy,
+    getCurrentDbClientSnapshot: () => ({}),
+    service: { get: vi.fn() },
+    inputCoordinator: {},
+    getOrcaWorkspaceInfoReadOnly: getOrcaWorkspaceInfoReadOnlySpy,
+    createOrcaDiagnosticsDeps: () => ({ tag: 'deps' }),
+    readPluginWorkerCompletion: vi.fn(),
+    maker: { getSession: vi.fn() },
+    workerCapacitySnapshot: vi.fn(),
+    readCollaborationSettings: vi.fn(),
+    getGatewayModelPricingForModel: vi.fn(async () => null),
+    getGatewayModelPricing: vi.fn(async () => null),
+    isSessionContextWindowBudgetCustomized: vi.fn(() => false),
+  });
+  await run('plugin', { kind: 'getTeam', taskId: 'lead-1', includeArchived: true });
+  expect(getOrcaWorkspaceInfoReadOnlySpy).toHaveBeenLastCalledWith({ tag: 'deps' }, 'lead-1', undefined, undefined, { includeArchived: true });
+  await run('plugin', { kind: 'getTeam', taskId: 'lead-1' });
+  expect(getOrcaWorkspaceInfoReadOnlySpy).toHaveBeenLastCalledWith({ tag: 'deps' }, 'lead-1', undefined, undefined, { includeArchived: false });
 });
 
 function createPluginTaskOpenFixture() {

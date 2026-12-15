@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "notification:mark-session-unread",
+  "row": "| `notification:mark-session-unread` | invoke | contract | — | 0 | `appBadgeService.ts` |",
+  "retiredDebt": false
+}

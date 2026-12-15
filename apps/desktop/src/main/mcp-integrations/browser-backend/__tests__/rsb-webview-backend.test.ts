@@ -144,6 +144,53 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
     } finally { await backend.dispose(); }
   });
 
+  it('forwards platform and clipboard reader for macOS editing shortcuts on native act press', async () => {
+    const wc = fakeWc();
+    const events: Array<{ type: string; keyCode: string; modifiers?: string[] }> = [];
+    const executeJavaScript = vi.fn(async (source: string) =>
+      source.includes('"type":"awaitObserved"')
+        ? { ok: true, observed: true, defaultPrevented: false }
+        : { ok: true },
+    );
+    const readClipboardText = vi.fn(() => 'from-clipboard');
+    Object.assign(wc, {
+      executeJavaScript,
+      sendInputEvent(this: WebContents, event: { type: string; keyCode: string; modifiers?: string[] }) {
+        expect(this).toBe(wc);
+        events.push(event);
+      },
+      removeListener: vi.fn(),
+      debugger: { isAttached: () => true, sendCommand: vi.fn(async () => ({})), on: vi.fn(), removeListener: vi.fn() },
+    });
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry([{ sessionId: 'owner', tabId: 't', webContentsId: 1 }], new Map([['t', wc]])),
+      getActiveSessionId: () => 'owner',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      logger: logger(),
+      platform: 'darwin',
+      readClipboardText,
+    });
+    try {
+      const selectReply = await backend.call({ action: 'act', targetId: 't', request: { kind: 'press', key: 'Meta+A' } });
+      expect(selectReply.ok).toBe(true);
+      expect(readClipboardText).not.toHaveBeenCalled();
+
+      const pasteReply = await backend.call({ action: 'act', targetId: 't', request: { kind: 'press', key: 'Meta+V' } });
+      expect(pasteReply.ok).toBe(true);
+      expect(readClipboardText).toHaveBeenCalledTimes(1);
+      expect(executeJavaScript).toHaveBeenLastCalledWith(
+        expect.stringContaining('"command":"paste","pasteText":"from-clipboard"'),
+        true,
+      );
+      expect(events).toEqual([
+        { type: 'keyDown', keyCode: 'A', modifiers: ['meta'] },
+        { type: 'keyUp', keyCode: 'A', modifiers: ['meta'] },
+        { type: 'keyDown', keyCode: 'V', modifiers: ['meta'] },
+        { type: 'keyUp', keyCode: 'V', modifiers: ['meta'] },
+      ]);
+    } finally { await backend.dispose(); }
+  });
+
   it('routes commands to the owning guest, rejects another session and releases listeners', async () => {
     const wc = fakeWc();
     const send = vi.fn(async (_method: string) => ({ root: { nodeId: 42 } }));
@@ -173,6 +220,52 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
       expect((await backend.call({ ...request, recipeCommand: { method: 'Cindy.end', sessionId } })).ok).toBe(true);
       expect(listeners.size).toBeLessThan(before);
     } finally { await backend.dispose(); }
+  });
+
+  it('reclaims active recipe sessions and debugger listeners when closing a tab', async () => {
+    const wc = fakeWc();
+    const listeners = new Set<unknown>();
+    Object.assign(wc, {
+      removeListener: vi.fn(),
+      debugger: {
+        isAttached: () => true,
+        sendCommand: vi.fn(async () => ({ root: { nodeId: 1 } })),
+        on: (_event: string, listener: unknown) => { listeners.add(listener); },
+        removeListener: (_event: string, listener: unknown) => { listeners.delete(listener); },
+      },
+    });
+    const hostWc = { id: 99, isDestroyed: () => false } as unknown as WebContents;
+    dispatchTabOpSpy.mockResolvedValue({ reqId: 'close-1', ok: true, tabId: 't-close' });
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry([{ sessionId: 'owner', tabId: 't-close', webContentsId: 1 }], new Map([['t-close', wc]])),
+      getActiveSessionId: () => 'owner',
+      bridge: { getHostWebContents: () => hostWc, logger: logger() },
+      logger: logger(),
+    });
+    try {
+      const begin = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't-close',
+        recipeCommand: { method: 'Cindy.begin' },
+      });
+      expect(begin.ok).toBe(true);
+      const sessionId = (begin.data as { sessionId: string }).sessionId;
+      const beforeCloseListeners = listeners.size;
+      expect(beforeCloseListeners).toBeGreaterThan(0);
+
+      const closed = await backend.call({ action: 'close', targetId: 't-close' });
+      expect(closed.ok).toBe(true);
+      expect(listeners.size).toBeLessThan(beforeCloseListeners);
+
+      const afterClose = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't-close',
+        recipeCommand: { method: 'DOM.getDocument', sessionId },
+      });
+      expect(afterClose.ok).toBe(false);
+    } finally {
+      await backend.dispose();
+    }
   });
 
   it('carries the agent cdp action through to the owning guest and releases the session', async () => {
@@ -215,6 +308,49 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
       expect((await run()).isError).toBeFalsy();
       expect(listeners.size).toBe(afterFirst);
     } finally { await client.close(); await server.close(); await backend.dispose(); }
+  });
+
+  it('rejects recipeCommand mouse events instead of silently dropping when viewport is zero-sized', async () => {
+    const wc = fakeWc();
+    const sent: string[] = [];
+    let viewport = { clientWidth: 0, clientHeight: 0 };
+    const send = vi.fn(async (method: string) => {
+      sent.push(method);
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: viewport };
+      }
+      return {};
+    });
+    Object.assign(wc, {
+      removeListener: vi.fn(),
+      debugger: { isAttached: () => true, sendCommand: send, on: vi.fn(), removeListener: vi.fn() },
+    });
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry([{ sessionId: 'owner', tabId: 't', webContentsId: 1 }], new Map([['t', wc]])),
+      getActiveSessionId: () => 'owner',
+      bridge: { getHostWebContents: () => null, logger: logger() }, logger: logger(),
+    });
+    try {
+      const begin = await backend.call({ action: 'recipeCommand', targetId: 't', recipeCommand: { method: 'Cindy.begin' } });
+      const sessionId = (begin.data as { sessionId: string }).sessionId;
+      const blocked = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't',
+        recipeCommand: { method: 'Input.dispatchMouseEvent', sessionId, params: { type: 'mousePressed', x: 50, y: 50 } },
+      });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.message).toMatch(/viewport has zero size \(0x0\)/);
+      expect(sent).not.toContain('Input.dispatchMouseEvent');
+
+      viewport = { clientWidth: 1280, clientHeight: 720 };
+      const allowed = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't',
+        recipeCommand: { method: 'Input.dispatchMouseEvent', sessionId, params: { type: 'mousePressed', x: 50, y: 50 } },
+      });
+      expect(allowed.ok).toBe(true);
+      expect(sent).toContain('Input.dispatchMouseEvent');
+    } finally { await backend.dispose(); }
   });
 });
 

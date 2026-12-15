@@ -24,6 +24,7 @@ import { installMobileAgentNetMedia, type MobileMediaPreparation } from './agent
 import { mobileAgentNetDiscovery } from './agentNetLan';
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation } from './agentNetProtocol';
 import { readMobileAgentNetDirectory, writeMobileAgentNetDirectory } from './agentNetDirectoryCache';
+import { AGENT_NET_MEDIA_DIRECTORY_WAIT_MS, DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS } from './networkWaitBudgets';
 import { verifyMobileAgentNetModeProof } from './agentNetMode';
 import { clearMobileAgentNetRefusal, mobileAgentNetIdentityRefused, recordMobileAgentNetRefusal } from './agentNetRefusal';
 import { connectMobileAgentNetSharingSession, mobileAgentNetSharingMediaTarget, mobileAgentNetSharingReachable,
@@ -137,6 +138,9 @@ export function mobileAgentNetPeerRoute(peer: string, mode?: 'passive') {
 export function mobileAgentNetRelayStalled(peer: string): void {
   if (!isScopedPeer(peer)) live()?.relayStalled(peer);
 }
+export function mobileAgentNetDirectStalled(peer: string): void {
+  if (!isScopedPeer(peer)) live()?.directStalled(peer);
+}
 export function mobileAgentNetPeerConnectedAt(peer: string): number | null { return peerConnectedAt.get(peer) ?? null; }
 export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: boolean }): void {
   if (options?.routeChanged) {
@@ -147,7 +151,17 @@ export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: bo
   resetMobileAgentNetMediaRoutes();
   currentMobileAgentNetIdentity()?.api.resetMediaRoutes();
   const socket = live();
-  if (options?.routeChanged) socket?.replaceRelayConnection(); else socket?.networkChanged();
+  if (options?.routeChanged) socket?.replaceRelayConnection();
+  else socket?.networkChanged({ resetWebRtcBackoff: false });
+}
+export function resetMobileAgentNetAfterSuspend(): void {
+  mobileWebRtc?.suspend();
+  rememberedDirect.clear();
+  lastKnownLocalIp = null;
+  peerConnectedAt.clear();
+  resetMobileAgentNetMediaRoutes();
+  currentMobileAgentNetIdentity()?.api.resetMediaRoutes();
+  live()?.resetSessionsAfterSuspend();
 }
 
 let deviceListReader: (() => Promise<readonly string[] | null>) | null = null;
@@ -257,7 +271,7 @@ async function prepareMediaUpload({ deviceId, signal, assertCurrent }: MobileMed
         check = () => { try { if (ready()) resolve(); } catch (error) { reject(error); } };
         mediaWaiters.add(check);
         signal?.addEventListener('abort', check, { once: true });
-        timer = setTimeout(resolve, 3_000);
+        timer = setTimeout(resolve, AGENT_NET_MEDIA_DIRECTORY_WAIT_MS);
         if (!preferencesLoaded) void waitForMobileAgentNetPreferences().then(() => { preferencesLoaded = true; check(); }, reject);
       });
     } finally {
@@ -405,7 +419,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       guard();
       if (!token) return null;
       const list = await apiFetchRaw<{ devices: { deviceId: string }[] }>('/api/device-link/devices', {
-        baseUrl: getOfficialDeviceLinkApiBaseUrl(), token, assertCurrent: guard, timeoutMs: 3_000,
+        baseUrl: getOfficialDeviceLinkApiBaseUrl(), token, assertCurrent: guard, timeoutMs: DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS,
       });
       guard();
       return list.devices.map(device => device.deviceId);

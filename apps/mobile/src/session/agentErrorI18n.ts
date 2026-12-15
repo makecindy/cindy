@@ -1,9 +1,11 @@
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpPluginUpdateInterruption,
+  isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
@@ -24,6 +26,7 @@ import {
   isMobileOverloadError,
   isMobileQuotaExhaustedError,
   isMobileStreamInterruptedError,
+  mobileRequestBudgetGuidance,
   parseMobileUpstreamStatus,
   resolveMobileExternalProviderName,
 } from './chatErrorExplain';
@@ -51,6 +54,7 @@ export function isTransientRetryableAgentError(message: string, reason?: unknown
   if (parseGeminiInputRateLimit(message) !== null) return false;
   if (localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return false;
   return reasonStr === UPSTREAM_SERVER_ERROR_REASON || reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'
+    || isAcpTransientExecutorStepErrorMessage(message, reasonStr)
     || isTlsCertificateError(message, reasonStr)
     || isMobileStreamInterruptedError(message, reasonStr)
     || isMobileOverloadError(message, reasonStr)
@@ -126,10 +130,14 @@ export function localizeAgentError(
 ): string | null {
   const companionGuidance = companionModelRequiredGuidance(message);
   if (companionGuidance) return companionGuidance;
+  if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return i18n.t('session.tail.claudeSessionLoginMismatch');
+  const budgetGuidance = mobileRequestBudgetGuidance(reason, i18n.t);
+  if (budgetGuidance) return budgetGuidance;
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});
   const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isAcpPluginUpdateInterruption(message, reasonStr)) return i18n.t('session.tail.acpPluginUpdateInterrupted');
+  if (isAcpTransientExecutorStepErrorMessage(message, reasonStr)) return i18n.t('session.tail.acpExecutorStepInterrupted');
   if (isProviderSafetyRefusalError(message, reasonStr)) {
     return provider
       ? i18n.t('session.tail.providerSafetyRefusalWithProvider', { provider })

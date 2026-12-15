@@ -55,11 +55,11 @@ vi.mock('@/features/bots/useRemoteBots', () => ({
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({}) }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => state.owner,
+  subscribeDataOwnerGeneration: () => () => {},
   isDataOwnerPushCurrent: (stamp: { dataOwnerId: string; ownerGeneration: number }) =>
     stamp.dataOwnerId === state.owner.dataOwnerId && stamp.ownerGeneration === state.owner.generation,
   isDataOwnerGenerationCurrent: (owner: typeof state.owner) =>
     owner.dataOwnerId === state.owner.dataOwnerId && owner.generation === state.owner.generation,
-  subscribeDataOwnerGeneration: () => () => {},
 }));
 vi.mock('@/lib/sessionStartingStore', () => ({ useStartingSessionIds: () => state.starting }));
 vi.mock('@/lib/sessionBackgroundActivityStore', () => ({

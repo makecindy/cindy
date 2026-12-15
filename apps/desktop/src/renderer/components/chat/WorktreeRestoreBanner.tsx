@@ -2,6 +2,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { FolderX, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { extractIpcError } from '../../../shared/ipcError';
@@ -78,7 +79,7 @@ export function WorktreeRestoreBanner({
   useEffect(() => {
     let cancelled = false;
     setPhase('hidden');
-    if (!sessionId || !online) return;
+    if (!sessionId || !online || isSharedTaskPeer(deviceId)) return;
     void (async () => {
       try {
         const api = window.electronAPI;

@@ -13,6 +13,24 @@ import { buildUserProvider } from '../user-provider.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
 describe('shared provider discovery', () => {
+  it('excludes OpenRouter batch-only models from interactive discovery', () => {
+    const discovered = parseModelsListResponse({ data: [
+      { id: 'deepseek/deepseek-v4.1-flash-1214', endpoints: ['/api/v1/chat/completions', '/api/v1/responses'] },
+      { id: 'deepseek/deepseek-v4.1-flash-1214:batch', endpoints: ['/api/v1/batches'] },
+      { id: 'legacy-model' },
+    ] }, 'https://openrouter.ai/api/v1/models')!;
+    expect(discovered.map(model => model.id)).toEqual([
+      'deepseek/deepseek-v4.1-flash-1214', 'legacy-model',
+    ]);
+    const models = mergeDiscoveredRuntimeModels([], discovered);
+    const provider = buildUserProvider({ id: 'openrouter', name: 'OpenRouter', runtimes: {
+      pi: { baseUrl: 'https://openrouter.ai/api/v1', models },
+    } });
+    expect(provider.models.pi?.map(model => model.id)).toEqual([
+      'deepseek/deepseek-v4.1-flash-1214', 'legacy-model',
+    ]);
+  });
+
   it.each([
     ['https://opencode.ai/zen/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/inference/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
@@ -507,10 +525,13 @@ describe('Sub2API Codex manifest reasoning', () => {
       { supported_reasoning_levels: [{ effort: 'none' }], default_reasoning_level: 'none' },
       { supported_reasoning_levels: ['none', 'low', 'high'], default_reasoning_level: 'high' },
       { supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }], default_reasoning_level: null },
+      { supported_reasoning_levels: ['future'] },
+      { supported_reasoning_levels: ['none', 'future'] },
+      { supported_reasoning_levels: ['high', { description: 'missing effort' }] },
     ];
     const models = parseModelsListResponse({ models: entries.map((entry, i) => ({ slug: `model-${i}`, ...entry })) })!;
     expect(models.map(model => model.discoveredMetadata?.efforts))
-      .toEqual([undefined, undefined, undefined, [], [], ['low', 'high'], ['low', 'high']]);
+      .toEqual([undefined, undefined, undefined, [], [], ['low', 'high'], ['low', 'high'], undefined, [], undefined]);
     expect(models[4].discoveredMetadata?.defaultEffort).toBeNull();
     expect(models[5].discoveredMetadata?.defaultEffort).toBe('high');
     expect(models[6].discoveredMetadata?.defaultEffort).toBeNull();
@@ -522,6 +543,16 @@ describe('Sub2API Codex manifest reasoning', () => {
       supported_reasoning_levels: [{ effort: 'high' }], default_reasoning_level: 'high',
     }] })!;
     expect(model.discoveredMetadata).toMatchObject({ efforts: [], defaultEffort: null });
+  });
+
+  it('applies the same rule to Sub2API values and OpenCode Go effort strings', () => {
+    const levels = ['high', 'future', 'low', 'high'];
+    const models = parseModelsListResponse({ data: [
+      { id: 'sub2api', reasoningEfforts: levels.map(value => ({ value })) },
+      { id: 'go', capabilities: { reasoning: { supported: true, effort: levels } } },
+      { id: 'go-disabled', capabilities: { reasoning: { supported: false, effort: levels } } },
+    ] }, 'https://opencode.ai/zen/go/v1/models')!;
+    expect(models.map(model => model.discoveredMetadata?.efforts)).toEqual([['high', 'low'], ['high', 'low'], []]);
   });
 });
 
@@ -617,6 +648,35 @@ describe('mergeDiscoveredRuntimeModels 排序', () => {
 });
 
 describe('Magpie discovery pricing and refresh cleanup', () => {
+  it.each([
+    {
+      id: 'team-route',
+      extra: 'persistent',
+      declaredDefault: 'medium',
+      efforts: ['high', 'persistent', 'medium'],
+      defaultEffort: 'medium',
+    },
+    {
+      id: 'gpt-6.3-astra',
+      extra: 'future',
+      declaredDefault: 'future',
+      efforts: ['high', 'medium'],
+      defaultEffort: 'high',
+    },
+  ])('refreshes $id with just its recognized manifest levels', ({ id, extra, declaredDefault, efforts, defaultEffort }) => {
+    const discovered = parseModelsListResponse({ data: [{ id, magpie_label: 'Astra · QA', owned_by: 'codex',
+      supported_reasoning_levels: ['high', extra, 'medium', 'high'].map(effort => ({ effort })),
+      default_reasoning_level: declaredDefault,
+    }] })!;
+    const build = (existing: ProviderRuntimeModelConfig[]) => buildUserProvider({
+      id: 'magpie', name: 'Magpie', runtimes: { codex: { baseUrl: 'https://magpie.example/v1',
+        models: mergeDiscoveredRuntimeModels(existing, discovered),
+      } },
+    }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models.codex![0];
+    expect(build([])).toMatchObject({ id, opaqueModelId: true, efforts, defaultEffort });
+    expect(build([{ id, name: id, reasoning: false }])).toMatchObject({ efforts: [], defaultEffort: null });
+  });
+
   it.each([
     'https://magpie.example/v1/models',
     undefined,

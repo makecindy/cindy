@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { createHostPullRequestReader, type GitlabCredentialReader } from './github-pr-read.js';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { createHostGitWatcher, type WatchHeadDirectory } from './git-watch.js';
-import type { SessionPrRefAction } from '@cindy/maker-shared';
+import type { PrStatusResult, SessionPrRefAction } from '@cindy/maker-shared';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { beginGithubConnect } from '../../../desktop/src/main/scheduler-host/webhook/githubConnect.js';
 import { checkGhBinary, createGithubSetup, type GithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
@@ -54,6 +54,7 @@ export interface GithubHostDeps {
   captureGitlabCredentialReader?: () => GitlabCredentialReader | null;
   watchDirectory?: WatchHeadDirectory;
   headChanged?: Parameters<typeof createHostGitWatcher>[0]['publish'];
+  statusChanged?: (owner: Stamp, status: PrStatusResult) => void;
   readGhToken?: () => ReturnType<ReturnType<typeof getSharedGhCliTokenSource>['readTokenDetailed']>;
   setup?: GithubSetup;
   outbound?: Pick<typeof hostOutbound, 'outboundFetch' | 'guardedOutboundFetch'>;
@@ -250,7 +251,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
       return { read, store, credentials, key: secretKey };
     }
 
-    async function readApp(attest?: (isCurrent: () => boolean) => void) {
+    async function readApp(attest?: (isCurrent: () => boolean) => void, allowRefresh = true) {
       if (!secretKey) return null;
       const { read, store, credentials, key } = await authorization();
       check();
@@ -264,7 +265,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
         return value.accessToken;
       };
       if (value.expiresAt > Date.now() + 120_000) return useGrant();
-      if (deps.held() || hold !== deps.profileHoldGeneration()) {
+      if (!allowRefresh || deps.held() || hold !== deps.profileHoldGeneration()) {
         if (value.expiresAt > Date.now()) return useGrant();
         if ('refreshPending' in value || 'recovery' in value) throw new Error('GITHUB_AUTHORIZATION_REFRESH_PENDING');
         return null;
@@ -355,6 +356,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
     deviceId: deps.deviceId ?? (() => 'local'),
     readGitlabToken: deps.readGitlabToken,
     captureGitlabCredentialReader: deps.captureGitlabCredentialReader,
+    statusChanged: deps.statusChanged,
     capture(ctx, github) {
       const op = admit(ctx);
       const generation = github ? appAccessGeneration : null;
@@ -377,14 +379,15 @@ export function createHostGithubService(deps: GithubHostDeps) {
       return {
         key: JSON.stringify([ctx.owner, op.base, generation]),
         held: deps.held(),
+        isHeld: () => deps.held(),
         holdGeneration: deps.profileHoldGeneration(),
         check: op.checkOwner,
         checkGithub,
         checkWrite() { checkGithub(); op.checkWriteBoundary(); },
-        async readToken() {
+        async readToken(allowRefresh) {
           const gh = await op.readGh(false);
           if (gh.ok) return { ...gh, source: 'gh-cli' as const };
-          const app = (await op.readApp(attestGithub).catch(unavailable))?.trim();
+          const app = (await op.readApp(attestGithub, allowRefresh).catch(unavailable))?.trim();
           if (app) return { ok: true as const, token: app, source: 'github-app' as const };
           const pat = (await op.readFallback(attestGithub).catch(unavailable))?.trim();
           return pat ? { ok: true as const, token: pat, source: 'plugin-pat' as const } : gh;

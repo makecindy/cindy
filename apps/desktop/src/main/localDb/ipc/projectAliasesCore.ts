@@ -2,7 +2,7 @@ import { desc } from 'drizzle-orm';
 import { normalizeProjectKey, projectKeyComparisonKey } from '../../../shared/projectKeys.js';
 import type { ProjectAlias } from '../../../shared/projectAliases.js';
 import type { DbClient } from '../client/DbClient.js';
-import { getDbClient } from '../client/current.js';
+import { getCurrentDbClientSnapshot, getDbClient } from '../client/current.js';
 import { projectAliases } from '../schema.js';
 import { requireString, throwIpcError } from '../../utils/ipcValidate.js';
 
@@ -46,11 +46,24 @@ export async function listProjectAliases(client: DbClient = getDbClient()): Prom
   return rows.map(aliasToCamel);
 }
 
+export interface ProjectAliasScope { client: DbClient; assertCurrent(): void; preSend?: () => void }
+
+export function bindProjectAliasOwner(owner: Pick<ProjectAliasScope, 'client' | 'assertCurrent'>): ProjectAliasScope {
+  const { client } = owner;
+  const original = getCurrentDbClientSnapshot();
+  const check = () => {
+    owner.assertCurrent();
+    if (getCurrentDbClientSnapshot() !== original || (!original && getDbClient() !== client)) throwIpcError('PRECONDITION_FAILED', 'Project alias database changed');
+  };
+  check();
+  return { client, assertCurrent: check, preSend: check };
+}
+
 export async function upsertProjectAlias(
   projectKeyRaw: unknown,
   aliasRaw: unknown,
   localPlatform: NodeJS.Platform = process.platform,
-  scope?: { client: DbClient; assertCurrent: () => void; preSend?: () => void },
+  scope?: ProjectAliasScope,
 ): Promise<ProjectAlias | null> {
   const projectKey = requireProjectKey(projectKeyRaw);
   const alias = sanitizeAlias(aliasRaw);

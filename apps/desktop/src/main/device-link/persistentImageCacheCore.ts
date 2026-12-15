@@ -22,7 +22,7 @@ export function createPersistentImageCache(ports: Pick<ReturnType<typeof createI
     return {
       async get(maxBytes: number) {
         assertCurrent();
-        const hit = await ports.integrationCacheGet(key, db);
+        const hit = await ports.integrationCacheGet(key, db, assertCurrent);
         assertCurrent();
         if (!hit || !hit.mimeType.startsWith('image/')) return null;
         const file = await fs.open(hit.absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(() => null);

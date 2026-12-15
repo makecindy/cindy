@@ -137,10 +137,31 @@
       "recheckA11y": "Voltar a procurar atualizações",
       "checkFailed": "Não foi possível procurar atualizações.",
       "listBadgeA11y": "Atualizar Cindy em {{name}} para {{version}}",
+      "noAvailableNow": "Sem atualizações instaláveis no canal atual",
+      "verifiedAt": "Verificado em {{time}}",
+      "checkAgain": "Procurar atualizações",
+      "unsupported": "Este computador não suporta a verificação remota de atualizações.",
+      "legacyChannel": "Este computador não conseguiu verificar a versão mais recente no canal atual.",
+      "downloadedTitle": "Versão {{version}} transferida",
+      "computerOffline": "O computador está offline. Volte a verificar assim que se voltar a ligar.",
+      "restartUnverified": "Não foi possível verificar a versão após reiniciar. Volte a verificar quando o computador se voltar a ligar.",
+      "installUnverified": "O Cindy não conseguiu confirmar a instalação. Verifique no computador de destino se existe um pedido do sistema ou uma instalação manual necessária.",
+      "idleInstall": "Instalar atualizações durante a inatividade",
+      "windowStart": "Hora de início",
+      "anyTime": "Sempre que estiver inativo",
+      "windowDuration": "Duração",
+      "windowHours_one": "{{count}} hora",
+      "windowHours_many": "{{count}} horas",
+      "windowHours_other": "{{count}} horas",
+      "desktopTimeZone": "Fuso horário do computador: {{zone}}",
+      "savingPolicy": "A guardar e a verificar no computador…",
+      "policyUnverified": "Não foi possível confirmar as definições guardadas. Verifique o computador e tente novamente.",
       "confirm": {
         "title": "Atualizar o Cindy em «{{name}}»?",
         "description": "O Cindy será atualizado de {{from}} para {{to}} e reiniciado nesse dispositivo. A ligação remota cairá brevemente.",
         "busyWarning": "Existem tarefas ou processos em segundo plano em execução nesse dispositivo. As tarefas de conversa elegíveis continuarão automaticamente após reiniciar, enquanto comandos em segundo plano e gerações em curso serão terminados.",
+        "interruptionHint": "O reinício pode interromper o trabalho. Os comandos em segundo plano e as gerações em curso podem parar.",
+        "localPermissionHint": "Se o sistema pedir permissão, alguém tem de a confirmar no computador de destino.",
         "linuxPermissionHint": "Instalações geridas de Linux podem pedir palavra-passe do sistema no computador de destino.",
         "windowsPermissionHint": "Instalações numa pasta protegida podem pedir permissão do sistema no computador de destino.",
         "action": "Atualizar agora"
@@ -222,6 +243,19 @@
         "handheld": "Portátil"
       },
       "defaultDetectedHint": "Predefinido · {{label}} detetado"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "Ativar o Agent-Net neste computador",
+      "enableDescription": "«{{name}}» ainda utiliza o Device Link antigo. Ative o Agent-Net para ligações encriptadas mais rápidas.",
+      "enableManualDescription": "«{{name}}» ainda utiliza o Device Link antigo. Abra Definições → Ligação remota nesse computador para ativar o Agent-Net.",
+      "updateTitle": "Atualize o Cindy para usar o Agent-Net",
+      "updateDescription": "«{{name}}» usa uma versão antiga com Device Link. Atualize o Cindy nesse computador para ativar o Agent-Net.",
+      "openSettings": "Abrir definições do Agent-Net no computador",
+      "openSettingsShort": "Abrir",
+      "opening": "A abrir…",
+      "openedOnComputer": "Definições de Ligação remota abertas em «{{name}}».",
+      "openFailed": "Não foi possível abrir as definições. Abra Definições → Ligação remota no computador.",
+      "dismiss": "Dispensar"
     }
   },
   "common": {
@@ -281,9 +315,15 @@
         "never": "Nunca esteve online",
         "unknown": "Hora da última ligação desconhecida",
         "justNow": "Online agora mesmo",
-        "minutesAgo": "Online há {{count}} minutos",
-        "hoursAgo": "Online há {{count}} horas",
-        "daysAgo": "Online há {{count}} dias",
+        "minutesAgo_one": "Online há {{count}} minuto",
+        "minutesAgo_other": "Online há {{count}} minutos",
+        "minutesAgo_many": "Online há {{count}} minutos",
+        "hoursAgo_one": "Online há {{count}} hora",
+        "hoursAgo_other": "Online há {{count}} horas",
+        "hoursAgo_many": "Online há {{count}} horas",
+        "daysAgo_one": "Online há {{count}} dia",
+        "daysAgo_other": "Online há {{count}} dias",
+        "daysAgo_many": "Online há {{count}} dias",
         "onDate": "Última vez online: {{date}}"
       }
     },
@@ -1054,7 +1094,11 @@
     "mrCount_other": "{{count}} MRs",
     "prMrCount_other": "{{count}} PRs",
     "mrCount_many": "{{count}} MRs",
-    "prMrCount_many": "{{count}} PRs"
+    "prMrCount_many": "{{count}} PRs",
+    "pin": "Fixar no topo",
+    "unpin": "Desafixar",
+    "pinned": "Fixadas",
+    "pinFailed": "Não foi possível alterar a fixação do amigo."
   },
   "companionProfile": {
     "avatar": "Avatar",
@@ -1140,7 +1184,10 @@
       "discord": "Discord"
     },
     "voice": "Chamada de voz",
-    "wallpaper": "Imagem de fundo"
+    "wallpaper": "Imagem de fundo",
+    "keepLocalProject": "Manter pasta do projeto local e automatizações",
+    "deleteDescriptionPurge": "Remove {{name}}, desliga chats de grupo e canais IM externos e limpa a pasta local, automatizações, histórico e worktrees. Esta ação não pode ser anulada.",
+    "deleteDescriptionKeepProject": "Remove {{name}} e desliga chats de grupo e canais IM externos, mantendo a pasta local, os ficheiros e as automatizações como projeto normal."
   },
   "companionImport": {
     "title": "Importar um amigo",
@@ -1255,7 +1302,7 @@
     "switchFailed": "Não é possível alterar o computador principal neste momento. Tente mais tarde.",
     "skillTargetOutdated": "«{{device}}» não pode receber Skills com conteúdo superior a 64 KB. {{name}} continua a funcionar no computador original. Escolha outro computador.",
     "skillTargetOutdated_skill": "«{{device}}» não pode receber o Skill «{{slug}}». O conteúdo tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua a funcionar no computador original. Escolha outro computador.",
-    "unknownDevice": "outro computador",
+    "unknownDevice": "Computador sem nome",
     "runsOn": "Em execução em «{{device}}»",
     "homeTitle": "Computador principal",
     "moveTo": "Mover para «{{device}}»",
@@ -1279,7 +1326,12 @@
     "switchConflict": "O computador principal de {{name}} já foi alterado, pelo que não foi movido",
     "homeOutdated": "O computador principal «{{device}}» tem uma versão antiga do Cindy. Atualize-a ou altere o computador principal nesse dispositivo",
     "homeUnreachable": "Não é possível contactar «{{device}}». Tem de estar online com a opção «Permitir que dispositivos da mesma conta controlem esta máquina» ativada",
-    "sendUnreachable": "A sua mensagem não chegou ao computador principal «{{device}}»; este pode estar offline. Pode continuar noutro computador."
+    "sendUnreachable": "A sua mensagem não chegou ao computador principal «{{device}}»; este pode estar offline. Pode continuar noutro computador.",
+    "deleteAction": "Eliminar amigo",
+    "deleteTitle": "Eliminar “{{name}}”?",
+    "deleteConfirm": "Eliminar amigo",
+    "deleteDescriptionPurge": "Remove {{name}} de imediato e desliga chats de grupo e canais IM externos. Quando o computador original voltar a ficar online, irá limpar em segundo plano a pasta local, automatizações, histórico e worktrees.",
+    "deleteDescriptionKeepProject": "Remove {{name}} de imediato e desliga chats de grupo e canais IM externos. Quando o computador original voltar a ficar online, irá manter em segundo plano a pasta local, os ficheiros e as automatizações como projeto normal."
   },
   "sessionImport": {
     "search": "Procurar tarefas ou pastas",
@@ -1298,6 +1350,7 @@
       "disk-full": "Não foi possível importar: espaço em disco insuficiente",
       "native-unloadable": "Não foi possível importar: o histórico original não pode ser carregado"
     },
+    "folderUnconfirmed": "Estado da pasta por confirmar",
     "folderMissing": "Pasta em falta",
     "retry": "Tentar novamente",
     "done": "Concluído",

@@ -316,4 +316,33 @@ describe('shared task media access', () => {
     await assertSharedTaskMedia('xdt-image://task/photo.png', capture);
     await expect(assertSharedTaskMedia('xdt-image://other/photo.png', capture)).rejects.toThrow();
   });
+  it('resolves percent-encoded bare local image paths on ENOENT for workdir and referenced outside files', async () => {
+    const encodedOutside = path.resolve('Application%20Support/CindyGlobal/preview.png');
+    const decodedOutside = path.resolve('Application Support/CindyGlobal/preview.png');
+    deps.realpath.mockImplementation(async (value: string) => {
+      const resolved = path.resolve(value);
+      if (resolved === encodedOutside) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return resolved;
+    });
+    deps.query.mockResolvedValue([
+      { rowid: 1, role: 'assistant', content: JSON.stringify(`![preview](${markdownPath(encodedOutside)})`), agentMeta: null },
+    ]);
+    await expect(
+      assertSharedTaskMedia(`xdt-file://local?path=${encodeURIComponent(encodedOutside)}`, capture),
+    ).resolves.toEqual({ file: decodedOutside });
+
+    const spaceRoot = path.resolve('My Project');
+    deps.session.mockResolvedValue({ workingDir: spaceRoot, remoteHostId: null });
+    const encodedInside = path.resolve('My%20Project/out.png');
+    const decodedInside = path.resolve('My Project/out.png');
+    deps.realpath.mockImplementation(async (value: string) => {
+      const resolved = path.resolve(value);
+      if (resolved === encodedInside) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return resolved;
+    });
+    await expect(
+      assertSharedTaskMedia(`xdt-file://local?path=${encodeURIComponent(encodedInside)}`, capture),
+    ).resolves.toBe(spaceRoot);
+    expect(deps.realpath).toHaveBeenCalledWith(decodedInside);
+  });
 });

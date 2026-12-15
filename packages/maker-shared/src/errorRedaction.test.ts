@@ -364,6 +364,14 @@ describe('redactSensitiveText', () => {
     ).toEqual({ usageLimit: false });
   });
 
+  it('distinguishes the inline media budget from an account budget in the same error', () => {
+    const media = 'mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+    expect(extractNonSecretErrorSignals(media)).toEqual({ usageLimit: false });
+    expect(extractNonSecretErrorSignals(media.toUpperCase())).toEqual({ usageLimit: false });
+    expect(extractNonSecretErrorSignals(`${media} | account budget exceeded`)).toEqual({ usageLimit: true });
+    expect(extractNonSecretErrorSignals(`HTTP 429: ${media}`)).toEqual({ errorStatus: 429, usageLimit: false });
+  });
+
   it('extracts parenthesized 404 status without matching token fragments', () => {
     expect(
       extractNonSecretErrorSignals(
@@ -639,6 +647,7 @@ describe('isProviderSafetyRefusalError', () => {
     ['Codex stream safety_violation JSON with status suffix', '{"type":"error","error":{"code":"safety_violation","message":"Output blocked"}} (HTTP 400)', undefined],
     ['Codex flattened output stream block', "OpenAI's safety system blocked the output stream (safety_violation).", undefined],
     ['OpenAI usage policy refusal', 'Invalid prompt: your prompt was flagged as potentially violating our usage policy.', undefined],
+    ['OpenAI cybersecurity Daybreak content refusal', "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you're doing authorized security work that requires more cyber permissive safeguards, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying.", undefined],
     ['Anthropic content filtering policy', 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"}}', undefined],
     ['Anthropic Opus 5.5 safeguards flagged with reasoning_extraction', "API Error: Opus 5.5's safeguards flagged this message. This may be a false positive. Try rephrasing or starting a new session. Details: [reasoning_extraction]", undefined],
     ['Claude model_refusal_no_fallback JSON', JSON.stringify({ type: 'system', subtype: 'model_refusal_no_fallback', api_refusal_category: 'reasoning_extraction' }), undefined],

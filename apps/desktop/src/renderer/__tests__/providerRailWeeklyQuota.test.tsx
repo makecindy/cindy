@@ -7,7 +7,7 @@ import { ModelPickerAccountProvider, useModelPickerAccount } from '@/components/
 import { SessionSubscriptionAccountProvider } from '@/components/new-chat/SessionSubscriptionAccount';
 import { ModelPoolQuotaSummary, useModelPoolQuota } from '@/components/new-chat/ModelPoolQuota';
 import { MixedBalanceLookupProvider } from '@/components/new-chat/MixedBalance';
-import type { ProviderShareReceived } from '@cindy/device-link';
+import { sharedTaskHostPeer, type ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderShareInsights } from '../../shared/providerShareInsights';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { ProviderShareQuotaViewingContext, useProviderShareQuotaViewing } from '@/features/provider-share/useProviderShareWeeklyQuota';
@@ -284,6 +284,7 @@ describe('provider weekly quota identity and windows', () => {
       plan: 'pro', planDisplayName: providerId === 'anthropic' ? (id === 'a' ? 'Ultra' : 'Pro') : undefined,
       usage: { claude: { sevenDay: { utilization: used } }, codex: { buckets: { codex: { secondary: { windowMinutes: 10080, usedPercent: used } } } } },
     });
+    const average = providerId === 'anthropic' ? '38' : '57';
     const pool = { providerId, kind: providerId === 'anthropic' ? 'anthropic' : 'openai', configured: true,
       accounts: [account('a', 66), account('b', 20), account('paused', 1, true)] };
     const command = vi.fn().mockResolvedValue(pool);
@@ -304,7 +305,7 @@ describe('provider weekly quota identity and windows', () => {
     expect(button.getAttribute('aria-description')).toContain('a@example.test · 每周 · 剩余 34%');
     expect(button.getAttribute('aria-description')).toContain('b@example.test · 每周 · 剩余 80%');
     expect(button.getAttribute('aria-description')).not.toContain('paused@example.test');
-    expect(button.querySelector('[data-weekly-remaining="57"]')).not.toBeNull();
+    expect(button.querySelector(`[data-weekly-remaining="${average}"]`)).not.toBeNull();
     expect(view.container.textContent).not.toContain('34% / 80%');
     expect(view.container.querySelector('[data-model-source-details]')?.getAttribute('title')).toContain('a@example.test');
     expect(view.container.querySelector('[data-model-source-details]')?.getAttribute('title')).toContain('b@example.test');
@@ -320,16 +321,17 @@ describe('provider weekly quota identity and windows', () => {
       : new Promise<typeof pool>(done => { resolve = done; }));
     act(() => changed({ providerId }));
     await act(async () => {});
-    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe('57%');
-    expect(button.querySelector('[data-weekly-remaining="57"]')).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe(`${average}%`);
+    expect(button.querySelector(`[data-weekly-remaining="${average}"]`)).not.toBeNull();
     const calls = command.mock.calls.length;
     act(() => { changed({ providerId }); changed({ providerId }); });
     expect(command).toHaveBeenCalledTimes(calls);
     await act(async () => resolve({ ...pool, accounts: [account('a', 100), account('b', 100)] }));
-    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe('57%');
+    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe(`${average}%`);
     await act(async () => resolve({ ...pool, accounts: [account('a', 70), account('b', 30)] }));
-    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe('50%');
-    expect(button.querySelector('[data-weekly-remaining="50"]')).not.toBeNull();
+    const settledAverage = providerId === 'anthropic' ? '34' : '50';
+    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe(`${settledAverage}%`);
+    expect(button.querySelector(`[data-weekly-remaining="${settledAverage}"]`)).not.toBeNull();
   });
   it.each([false, true])('counts a verified login once without hiding slots (one login: %s)', async (oneLogin) => {
     const account = (id: string, accountKey: string, utilization: number) => ({
@@ -349,6 +351,34 @@ describe('provider weekly quota identity and windows', () => {
     await act(async () => {});
     expect(result.current?.weightedPool).toMatchObject({ measuredMemberCount: oneLogin ? 1 : 2, usableNowPercent: oneLogin ? 100 : 50 });
     expect(result.current?.members.map((member) => member.remaining)).toEqual(oneLogin ? [100, 100] : [100, 100, 0]);
+  });
+
+  it('keeps a shared-task host account unassigned without asking the host or this computer', async () => {
+    const command = vi.fn().mockResolvedValue({ providerId: 'anthropic', configured: true, accounts: [] });
+    const invoke = vi.fn().mockResolvedValue({ providerId: 'anthropic', configured: true, accounts: [] });
+    let push: ((value: { deviceId: string; channel: string }, stamp?: unknown) => void) | undefined;
+    Object.assign(window, { electronAPI: {
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+      deviceLink: { invoke, onRemotePush: (listener: typeof push) => { push = listener; return () => {}; } },
+    } });
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    function Account() {
+      const account = useModelPickerAccount('anthropic');
+      return <span>{account ? `${account.identity ?? 'unassigned'}` : 'none'}</span>;
+    }
+    const tree = (deviceId: string) =>
+      <ModelPickerAccountProvider enabled providerIds={['anthropic']} deviceId={deviceId} taskId="task-1"><Account /></ModelPickerAccountProvider>;
+    const view = render(tree(peer));
+    await act(async () => {});
+    act(() => window.dispatchEvent(new Event('focus')));
+    await act(async () => {});
+    expect(push).toBeUndefined();
+    expect(view.container.textContent).toBe('unassigned');
+    expect(invoke).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+    view.rerender(tree('another-device'));
+    await act(async () => {});
+    expect(invoke).toHaveBeenCalledWith('another-device', 'maker:subscription-accounts', [{ action: 'preview', providerId: 'anthropic' }]);
   });
 
   it.each(['device', 'task', 'owner'] as const)('hides retained quota after a %s change and rejects the old reply', async change => {

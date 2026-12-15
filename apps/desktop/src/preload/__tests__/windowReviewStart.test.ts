@@ -1,11 +1,74 @@
 import path from 'node:path';
+import { writeFile } from 'node:fs/promises';
 import { getEventListeners } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setupWindow, disposeWindow, ipc, openedFiles, root, windowFixture, checkWindowDelivery } from './windowReview.fixture';
-import { consumeWindowReview, releaseWindowReview } from '../../main/reviewer/windowReviewStart';
+import { consumeWindowReview, releaseWindowReview, requestWindowReview } from '../../main/reviewer/windowReviewStart';
 
 beforeEach(setupWindow);
 afterEach(disposeWindow);
+it.each(['only', 'attachment'] as const)('delivers one review with one confirmation for external focus=%s through Host', async focus => {
+  await checkWindowDelivery(async (fixture, submit) => {
+    vi.stubGlobal('window', { electronAPI: { maker: fixture.api } });
+    await submit(fixture.click());
+  }, () => {}, false, focus);
+}, 120000);
+
+it.each([false, true])('reuses the original external focus permission with attachment=%s', async attachment => {
+  ipc.decision.mockResolvedValue(true);
+  const file = path.join(root, 'finding.txt');
+  const fixture = await windowFixture(async request => {
+    if (request.step !== 'start') return true;
+    const scope = request.scope as { operationId: string };
+    expect(await requestWindowReview(String(request.ticket), scope.operationId, String(request.child), 'review.confirm',
+      [{ kind: 'external-path', label: 'finding.txt', path: file }])).toBe(true);
+    return { ok: true };
+  });
+  const id = fixture.click();
+  await fixture.api.startReview({ ...fixture.request(id), focus: file,
+    attachments: attachment ? fixture.request(id).attachments : [] });
+  expect(ipc.decision).toHaveBeenCalledOnce();
+  expect(fixture.actions.filter(request => request.step === 'start')).toHaveLength(1);
+});
+
+it('rejects a changed file instead of reusing its original permission', async () => {
+  ipc.decision.mockResolvedValue(true);
+  const file = path.join(root, 'finding.txt');
+  const fixture = await windowFixture(async request => {
+    if (request.step === 'observe') throw new Error('Review was not accepted');
+    if (request.step !== 'start') return true;
+    await writeFile(file, 'replacement review material with a different size');
+    const scope = request.scope as { operationId: string };
+    return requestWindowReview(String(request.ticket), scope.operationId, String(request.child), 'review.confirm',
+      [{ kind: 'external-path', label: 'finding.txt', path: file }]);
+  });
+  await expect(fixture.send(fixture.click())).rejects.toThrow();
+  expect(ipc.decision).toHaveBeenCalledOnce();
+});
+
+it('still confirms an external file not granted by the original window', async () => {
+  ipc.decision.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  const fixture = await windowFixture(async request => {
+    if (request.step !== 'start') return true;
+    const scope = request.scope as { operationId: string };
+    return requestWindowReview(String(request.ticket), scope.operationId, String(request.child), 'review.confirm',
+      [{ kind: 'external-path', label: 'other.txt', path: path.join(root, 'other.txt') }]);
+  });
+  expect(await fixture.send(fixture.click())).toBe(false);
+  expect(ipc.decision).toHaveBeenCalledTimes(2);
+});
+
+it('does not reuse permissions after the operation is released', async () => {
+  const fixture = await startWindowReview();
+  const start = fixture.actions.find(request => request.step === 'start') as {
+    ticket: string; child: string; scope: { operationId: string };
+  };
+  releaseWindowReview(start.ticket, start.scope.operationId, start.child);
+  expect(() => requestWindowReview(start.ticket, start.scope.operationId, start.child, 'review.confirm',
+    [{ kind: 'external-path', label: 'finding.txt', path: path.join(root, 'finding.txt') }])).toThrow();
+  expect(ipc.decision).toHaveBeenCalledOnce();
+});
+
 it.each(['cancel','navigate','switch-back'] as const)('a %s during original-window confirmation leaves material unopened', async mode => {
   const { click, send, actions, owner, abort } = await windowFixture();
   ipc.decision.mockReset().mockImplementation(async () => {
