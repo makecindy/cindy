@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { AgentEvent } from '@cindy/maker-core';
+import { isSharedGuestMemoryBlocked } from '../../maker-host/sharedGuestMemoryGuard.js';
+import { isSharedGuestTurnActive, markSharedGuestSteer, withSharedGuestTurn } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { SilentStopAutoResumeGuard } from '../silentStopAutoResume.js';
 import { SilentStopTurnLeaseGate } from '../sessionTurnLease.js';
 import { handleSilentStopTurnEndWithPorts, type SilentStopTurnEndPorts } from '../silentStopTurnEnd.js';
@@ -20,14 +23,24 @@ function harness(mode: 'accepted' | 'rejected' | 'throw' = 'accepted') {
     noteHostTurnContinuationFailed: vi.fn(),
   };
   type Session = Parameters<typeof handleSilentStopTurnEndWithPorts>[0];
+  let generation = 1;
+  const listeners = new Set<(event: AgentEvent) => void>();
   const send = vi.fn<Session['sendHostTurnContinuation']>(async (_message, opts) => {
-    opts?.onTurnReserved?.(2);
+    generation += 1;
+    opts?.onTurnReserved?.(generation);
+    await opts?.afterTurnReserved?.();
     if (mode === 'throw') throw new Error('synthetic dispatch failure');
     if (mode === 'rejected') return { accepted: false, reason: 'provider-rejected-before-dispatch' };
     await opts?.onAccepted?.();
     return { accepted: true };
   });
-  const session = { id: 's', getTurnGeneration: () => 1, sendHostTurnContinuation: send } as unknown as Session;
+  const session = {
+    id: 's',
+    instanceId: 'inst-s',
+    getTurnGeneration: () => generation,
+    onEvent: (listener: (event: AgentEvent) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    sendHostTurnContinuation: send,
+  } as unknown as Session;
   const settle = vi.fn<SilentStopTurnEndPorts['settleSilentStopDone']>(async (_sessionId, _outcome, leaseId) => gate.settle('s', leaseId));
   const ports: SilentStopTurnEndPorts = {
     silentStopTurnLeaseGate: gate,
@@ -48,6 +61,22 @@ function harness(mode: 'accepted' | 'rejected' | 'throw' = 'accepted') {
     tick: () => { now += 60_000; },
     decide: () => guard.onSilentStop('s', now),
     run: (leaseId: string = 'lease') => handleSilentStopTurnEndWithPorts(session, now, leaseId, undefined, ports),
+    async sendAsGuest() {
+      const reserve = async (options: { afterTurnReserved?: () => void | Promise<void> }) => {
+        generation += 1;
+        await options.afterTurnReserved?.();
+        return { accepted: true } as never;
+      };
+      await withSharedGuestTurn(session, reserve)({});
+    },
+    steerAsGuest: () => markSharedGuestSteer(session),
+    startOwnerTurn() {
+      generation += 1;
+    },
+    finishTurn() {
+      const event = { type: 'done', source: 'claude-code', sessionInstanceId: 'inst-s', sessionTurnGeneration: generation, data: {} };
+      for (const listener of [...listeners]) listener(event as unknown as AgentEvent);
+    },
   };
 }
 
@@ -116,6 +145,46 @@ describe('silent-stop termination diagnostics', () => {
     expect(h.createDbMessage.mock.calls.map(call => call[1].role)).toEqual(['user']);
     expect(h.discardActivity).toHaveBeenCalledOnce();
     expect(h.coordinator.noteHostTurnContinuationFailed).not.toHaveBeenCalled();
+  });
+
+  it('keeps guest restrictions on the continuation of a guest turn', async () => {
+    const h = harness();
+    h.guard.noteUserSend('s');
+    await h.sendAsGuest();
+    h.finishTurn();
+    expect(isSharedGuestTurnActive('s')).toBe(false);
+    await h.run();
+    expect(h.send).toHaveBeenCalledOnce();
+    expect(isSharedGuestTurnActive('s')).toBe(true);
+    expect(isSharedGuestMemoryBlocked('s')).toBe(true);
+    h.finishTurn();
+    expect(isSharedGuestTurnActive('s')).toBe(false);
+    expect(isSharedGuestMemoryBlocked('s')).toBe(false);
+  });
+
+  it('does not restrict the continuation of a later owner turn', async () => {
+    const h = harness();
+    h.guard.noteUserSend('s');
+    await h.sendAsGuest();
+    h.finishTurn();
+    h.startOwnerTurn();
+    h.finishTurn();
+    await h.run();
+    expect(h.send).toHaveBeenCalledOnce();
+    expect(isSharedGuestTurnActive('s')).toBe(false);
+    expect(isSharedGuestMemoryBlocked('s')).toBe(false);
+  });
+
+  it('does not treat an owner turn with a withdrawn guest steer as a guest turn', async () => {
+    const h = harness();
+    h.guard.noteUserSend('s');
+    h.startOwnerTurn();
+    h.steerAsGuest()();
+    h.finishTurn();
+    await h.run();
+    expect(h.send).toHaveBeenCalledOnce();
+    expect(isSharedGuestTurnActive('s')).toBe(false);
+    expect(isSharedGuestMemoryBlocked('s')).toBe(false);
   });
 
   it('still broadcasts the bounded cause when writing the error row fails', async () => {

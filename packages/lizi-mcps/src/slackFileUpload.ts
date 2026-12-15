@@ -130,8 +130,8 @@ function mcpPayload(value: unknown) {
   }
 }
 
-function readReservation(value: unknown) {
-  const payload = mcpPayload(value);
+export function parseSlackUploadReservation(value: unknown) {
+  const payload = object(value);
   let fileId = payload.file_id;
   let address = payload.upload_url;
   const hasFields = Object.hasOwn(payload, 'file_id') || Object.hasOwn(payload, 'upload_url');
@@ -140,7 +140,7 @@ function readReservation(value: unknown) {
     const urls = [
       ...payload.result.matchAll(/^Upload URL: (https:\/\/files\.slack\.com\/upload\/v1\/\S+)$/gm),
     ];
-    if (ids.length !== 1 || urls.length !== 1) fail('UPLOAD_RESPONSE_UNSUPPORTED');
+    if (ids.length !== 1 || urls.length !== 1) return null;
     fileId = ids[0][1];
     address = urls[0][1];
   }
@@ -150,7 +150,7 @@ function readReservation(value: unknown) {
     typeof address !== 'string' ||
     !URL.canParse(address)
   )
-    fail('UPLOAD_RESPONSE_UNSUPPORTED');
+    return null;
 
   const url = new URL(address);
   const prefix = hasFields ? '/upload/' : '/upload/v1/';
@@ -163,7 +163,7 @@ function readReservation(value: unknown) {
     !url.pathname.startsWith(prefix) ||
     url.pathname.length === prefix.length
   ) {
-    fail('UPLOAD_RESPONSE_UNSUPPORTED');
+    return null;
   }
   return { file_id: fileId, upload_url: address };
 }
@@ -344,12 +344,13 @@ export async function slackFileAction(input: {
     fail('UPLOAD_SCHEMA_UNSUPPORTED');
   const upstream = (name: string, args: Record<string, unknown>) =>
     call('callTool', { name, arguments: args }, teamId);
-  const reserved = readReservation(
-    await upstream(RESERVE, {
+  const reserved = parseSlackUploadReservation(
+    mcpPayload(await upstream(RESERVE, {
       filename: source.filename,
       content_length: source.length,
-    }),
+    })),
   );
+  if (!reserved) fail('UPLOAD_RESPONSE_UNSUPPORTED');
   await checkIdentity();
   await source.post(reserved.upload_url);
   await checkIdentity();

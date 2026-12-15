@@ -31,7 +31,7 @@ export function useSessionMixedBalance(
   const { pools, settled } = useBalancePools(deviceId, scope?.targets ?? [], visible && !!scope);
   const readable = (target: string | null, providerId: string) =>
     !(target && isProviderShareAgentDeviceId(target)) && (pools.get(balancePoolKey(target, providerId))?.accounts.length ?? 0) > 0;
-  const probes = visible && scope && settled ? routeQuotaProbes(scope.payload, readable) : [];
+  const probes = visible && scope && settled ? routeQuotaProbes(scope.payload, readable, scope.expandedRouteId) : [];
   const calculate = useCallback((nowMs: number, readings: ReadonlyMap<string, number>) => {
     if (!scope) return { value: null, nextResetAtMs: null };
     const cachedProviders = getCachedDeviceProviders(deviceId)?.providers;

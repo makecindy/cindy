@@ -20,5 +20,6 @@ export const {
   subscriptionAccountErrorNotice,
   quotaFailureNotice,
   remoteAgentFailureNotice,
+  terminalErrorNotice,
   terminalErrorText,
 } = createTurnRetryNotices((...args) => imText(...args), () => getImLocale());

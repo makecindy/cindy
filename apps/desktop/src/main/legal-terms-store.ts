@@ -1,3 +1,4 @@
+import { acceptLegalTerms } from './stage5LocalPreferencesCore.js';
 import { app } from 'electron';
 import path from 'node:path';
 
@@ -38,17 +39,16 @@ export function readLegalTermsConsentStatus(): 'current' | 'outdated' | 'unknown
   return acceptedVersion === LEGAL_TERMS_VERSION ? 'current' : 'outdated';
 }
 
-export function acceptCurrentLegalTerms(): void {
-  acceptedThisSession = LEGAL_TERMS_VERSION;
-  try {
-    if (!store.isUnreadable() && store.read().acceptedVersion === LEGAL_TERMS_VERSION) return;
-    store.writePatch({ acceptedVersion: LEGAL_TERMS_VERSION });
-    log.info('legal terms accepted', { version: LEGAL_TERMS_VERSION });
-  } catch (err) {
-    log.warn('persist legal terms consent failed; treating as accepted for this session', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
+export function acceptCurrentLegalTerms(check = () => {}): void {
+  acceptLegalTerms(LEGAL_TERMS_VERSION, {
+    acceptSession: version => { acceptedThisSession = version; },
+    alreadySaved: () => !store.isUnreadable() && store.read().acceptedVersion === LEGAL_TERMS_VERSION,
+    save: acceptedVersion => store.writePatch({ acceptedVersion }),
+    saved: () => log.info('legal terms accepted', { version: LEGAL_TERMS_VERSION }),
+    persistFailed: error => log.warn('persist legal terms consent failed; treating as accepted for this session', {
+      error: error instanceof Error ? error.message : String(error),
+    }),
+  }, check);
 }
 
 export const __testing = {

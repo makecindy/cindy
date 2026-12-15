@@ -11,10 +11,11 @@ export interface RemoteSshDeps {
 }
 
 const INSTALL_CHANNEL = 'maker:remote-ssh:install-agent';
+const PREPARE_CHANNEL = 'maker:remote-ssh:prepare-codex-daemon';
 
 export const REMOTE_SSH_REPLY_SCOPE: HostReplyScopeClaim = {
   family: 'remote-ssh',
-  replyChannels: [INSTALL_CHANNEL],
+  replyChannels: [INSTALL_CHANNEL, PREPARE_CHANNEL],
   replyScope: ctx => captureReplyIdentity(() => ctx.remoteSsh.getSshRuntime()),
 };
 
@@ -25,7 +26,8 @@ export function createHostIpcLogger(logger: {
   warn(message: string, event: LogEvent): void;
 }) {
   return (event: LogEvent) => {
-    if (event.channel === 'maker:remote-ssh:list-codex-models' || event.channel === INSTALL_CHANNEL) return;
+    if (event.channel === 'maker:remote-ssh:list-codex-models'
+        || event.channel === INSTALL_CHANNEL || event.channel === PREPARE_CHANNEL) return;
     if (event.outcome === 'ok') logger.debug('ipc call', event);
     else logger.warn('ipc call', event);
   };
@@ -46,6 +48,7 @@ export const REMOTE_SSH_RESULT_FIELDS = {
     'result.result': { agentKind: 'required', ready: 'required', installed: 'required', installedVersion: 'required',
       nodeReady: 'required', nodeVersion: 'required', installDir: 'required', binaryPath: 'required', error: 'required' },
   },
+  [PREPARE_CHANNEL]: { result: { ready: 'required' } },
   'maker:remote-ssh:list-codex-models': {
     'result[]': { id: 'required', name: 'required', source: 'required', connected: 'required',
       agents: 'required', auth: 'required', routing: 'required', models: 'required' },
@@ -89,5 +92,6 @@ export function remoteSshIpcBindings(deps: RemoteSshDeps): Record<string, HostIp
     'maker:remote-ssh:list-codex-models': ([arg], ctx) =>
       runtime().codex.listProviders((arg as { id: string }).id, ctx.signal),
     [INSTALL_CHANNEL]: ([arg], ctx) => runtime().installCodex((arg as { id: string }).id, ctx.signal, ctx.checkBeforeReply),
+    [PREPARE_CHANNEL]: ([arg], ctx) => runtime().codex.prepareDaemon((arg as { id: string }).id, ctx.signal, ctx.checkBeforeReply),
   };
 }

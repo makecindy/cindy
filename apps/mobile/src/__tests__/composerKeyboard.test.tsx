@@ -7,6 +7,9 @@ import type {
   KeyboardMetrics,
 } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppForegroundStateForTests } from '@/platform/appForegroundState';
+import { GeometryContext } from '@/platform/geometryContext';
+import type { WindowGeometry } from '@/platform/windowGeometry';
 import { ComposerKeyboardAvoidingView } from '@/session/ComposerKeyboardAvoidingView';
 import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { __resetDockedKeyboardHeightsForTest } from '@/session/keyboardOverlap';
@@ -25,6 +28,8 @@ const native = vi.hoisted(() => ({
   metrics: undefined as KeyboardMetrics | undefined,
   reducedMotion: false as boolean | null,
   listeners: new Map<KeyboardEventName, Set<(event: KeyboardEvent) => void>>(),
+  appState: 'active' as 'active' | 'background' | 'inactive',
+  appStateListeners: new Set<(state: 'active' | 'background' | 'inactive') => void>(),
   schedule: vi.fn(),
   configure: vi.fn(),
   crossFade: vi.fn<() => Promise<boolean>>(),
@@ -60,6 +65,18 @@ vi.mock('react-native', async () => {
       ),
     Platform: native.platform,
     useWindowDimensions: () => native.viewport,
+    AppState: {
+      get currentState() {
+        return native.appState;
+      },
+      addEventListener: (
+        _event: string,
+        listener: (state: 'active' | 'background' | 'inactive') => void,
+      ) => {
+        native.appStateListeners.add(listener);
+        return { remove: () => { native.appStateListeners.delete(listener); } };
+      },
+    },
     Keyboard: {
       get isVisible() {
         return native.platform.OS === 'web' ? undefined : () => native.shown;
@@ -100,7 +117,47 @@ function NativeSheetProbe() {
   return null;
 }
 
-function Harness({ active = false, inset = 0, enabled = true, sheetOpen = false, nativeSheet = false }) {
+function Harness({
+  active = false,
+  inset = 0,
+  enabled = true,
+  sheetOpen = false,
+  nativeSheet = false,
+  adaptive = null,
+}: {
+  active?: boolean;
+  inset?: number;
+  enabled?: boolean;
+  sheetOpen?: boolean;
+  nativeSheet?: boolean;
+  adaptive?: WindowGeometry | null;
+}) {
+  return (
+    <GeometryContext.Provider value={adaptive}>
+      <HarnessInner
+        active={active}
+        inset={inset}
+        enabled={enabled}
+        sheetOpen={sheetOpen}
+        nativeSheet={nativeSheet}
+      />
+    </GeometryContext.Provider>
+  );
+}
+
+function HarnessInner({
+  active,
+  inset,
+  enabled,
+  sheetOpen,
+  nativeSheet,
+}: {
+  active: boolean;
+  inset: number;
+  enabled: boolean;
+  sheetOpen: boolean;
+  nativeSheet: boolean;
+}) {
   const keyboard = useMobileKeyboardState(enabled);
   useComposerCardTransition(active, keyboard, sheetOpen);
   return (
@@ -152,6 +209,21 @@ function height() {
 function padding() {
   return (container.firstElementChild as HTMLElement).style.paddingBottom;
 }
+
+it('lifts the composer by the window-local keyboard overlap in Duo Split View', () => {
+  native.viewport = { width: 466, height: 678, scale: 3, fontScale: 1 };
+  const geometry = { width: 466, height: 678, keyboardOverlap: 278 } as any;
+  act(() => root.render(<Harness adaptive={geometry} />));
+  const originalEvent = keyboardEvent(664, 278);
+  const event = { ...originalEvent, endCoordinates: { ...originalEvent.endCoordinates, width: 942 } };
+  emit('keyboardWillShow', event);
+  expect(height()).toBe(278);
+  expect(padding()).toBe('278px');
+  act(() => root.render(<Harness adaptive={{ ...geometry, keyboardOverlap: 310 }} />));
+  expect(height()).toBe(310);
+  emit('keyboardWillHide', event);
+  expect(height()).toBe(0);
+});
 
 describe('pending question input visibility', () => {
   let controls: ReturnType<typeof usePendingQuestionScroll>;
@@ -229,6 +301,9 @@ beforeEach(() => {
   native.metrics = undefined;
   native.reducedMotion = false;
   native.listeners.clear();
+  native.appState = 'active';
+  native.appStateListeners.clear();
+  resetAppForegroundStateForTests();
   native.schedule.mockReset();
   native.configure.mockReset();
   native.crossFade.mockReset().mockResolvedValue(false);
@@ -326,6 +401,19 @@ describe('composer keyboard geometry and motion', () => {
     const event = keyboardEvent();
     const floating = { ...event, endCoordinates: { ...event.endCoordinates, width: 250 } };
     emit('keyboardWillShow', floating);
+    expect(height()).toBe(0);
+  });
+
+  it('uses only the part of an iPad keyboard crossing the current window bottom', () => {
+    native.platform.isPad = true;
+    render();
+    const event = keyboardEvent();
+    emit('keyboardWillShow', { ...event, endCoordinates: { ...event.endCoordinates, screenX: 220 } });
+    expect(height()).toBe(0);
+    emit('keyboardWillChangeFrame', { ...event, endCoordinates: { ...event.endCoordinates,
+      screenX: -400, width: 1180, screenY: 740 } });
+    expect(height()).toBe(104);
+    emit('keyboardWillChangeFrame', { ...event, endCoordinates: { ...event.endCoordinates, screenX: -410 } });
     expect(height()).toBe(0);
   });
 
@@ -668,5 +756,97 @@ describe('composer keyboard geometry and motion', () => {
     expect(
       [...native.listeners.values()].every((listeners) => listeners.size === 0),
     ).toBe(true);
+    expect(native.appStateListeners.size).toBe(0);
+  });
+
+  it('treats offscreen and empty keyboard frames as hidden instead of substituting fallback height', () => {
+    render();
+    for (const endCoordinates of [
+      { screenX: 0, screenY: 844, width: 0, height: 0 },
+      { screenX: 0, screenY: 844, width: 390, height: 300 },
+      { screenX: 0, screenY: 0, width: 0, height: 0 },
+    ]) {
+      emit('keyboardWillShow', { ...keyboardEvent(), endCoordinates });
+      expect(height()).toBe(0);
+      expect(container.querySelector('output')?.getAttribute('data-visible')).toBe('false');
+      emit('keyboardDidShow', { ...keyboardEvent(), endCoordinates });
+      expect(height()).toBe(0);
+    }
+    emit('keyboardWillShow');
+    expect(height()).toBe(300);
+    emit('keyboardDidShow', {
+      ...keyboardEvent(),
+      endCoordinates: { screenX: 0, screenY: 844, width: 0, height: 0 },
+    });
+    expect(height()).toBe(0);
+    expect(container.querySelector('output')?.getAttribute('data-visible')).toBe('false');
+  });
+
+  it('ignores keyboard events originating from another app', () => {
+    render();
+    const foreign = (screenY = 544, h = 300): KeyboardEvent => ({
+      ...keyboardEvent(screenY, h),
+      isEventFromThisApp: false,
+    });
+    emit('keyboardWillShow', foreign());
+    emit('keyboardDidShow', foreign());
+    expect(height()).toBe(0);
+    emit('keyboardWillShow');
+    expect(height()).toBe(300);
+    emit('keyboardWillChangeFrame', foreign(444, 400));
+    emit('keyboardDidChangeFrame', foreign(444, 400));
+    expect(height()).toBe(300);
+  });
+
+  it('ignores a stale keyboardDidShow arriving after keyboardWillHide', () => {
+    render();
+    emit('keyboardWillShow');
+    expect(height()).toBe(300);
+    emit('keyboardWillHide');
+    expect(height()).toBe(0);
+    emit('keyboardDidShow');
+    expect(height()).toBe(0);
+    emit('keyboardDidHide');
+    expect(height()).toBe(0);
+    emit('keyboardWillShow');
+    emit('keyboardDidShow');
+    expect(height()).toBe(300);
+  });
+
+  it('uses AdaptiveWindow dimensions even when useWindowDimensions lags after unfolding', () => {
+    native.viewport = { width: 466, height: 678, scale: 3, fontScale: 1 };
+    const duoPortrait: WindowGeometry = {
+      width: 669,
+      height: 951,
+      insets: { top: 48, right: 0, bottom: 20, left: 0 },
+      regularWidth: true,
+      regularHeight: true,
+      barEdge: 'none',
+      regions: [{ x: 470, y: 0, width: 199, height: 48, kind: 'occlusion' }],
+      reservedRegionsSupported: true,
+    };
+    render({ adaptive: duoPortrait });
+    emit('keyboardWillShow', {
+      ...keyboardEvent(),
+      endCoordinates: { screenX: 0, screenY: 615, width: 669, height: 336 },
+    });
+    expect(height()).toBe(336);
+  });
+
+  it('reconciles stuck keyboard state when returning to foreground with no visible keyboard', () => {
+    render();
+    emit('keyboardWillShow');
+    emit('keyboardDidShow');
+    expect(height()).toBe(300);
+    native.shown = false;
+    native.metrics = undefined;
+    act(() => {
+      native.appState = 'background';
+      for (const listener of native.appStateListeners) listener('background');
+      native.appState = 'active';
+      for (const listener of native.appStateListeners) listener('active');
+    });
+    expect(height()).toBe(0);
+    expect(padding()).toBe('0px');
   });
 });

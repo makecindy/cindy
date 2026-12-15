@@ -19,6 +19,7 @@ import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessio
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { flushMainLogSync, initLogger } from '../../../desktop/src/main/logger.ts';
 import { createHostProviderConfig } from '../agent/provider-config.ts';
+import { writeModelContextLimit } from '../../../desktop/src/main/maker-host/model-context-limit-store.ts';
 import { createHostDeferredCodexRestart } from '../agent/codex-deferred-restart.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -312,6 +313,26 @@ function captureOutput(t: TestContext) {
   }
   return output;
 }
+
+test('Host settings snapshots preserve catalog capacity and refresh the exact connection budget', async t => {
+  const f = await createFixture(t);
+  for (const id of ['fixture-a', 'fixture-b']) {
+    await f.invoke('maker:provider:custom:create', connection({ id }), { codex: KEY_1 });
+  }
+  const budgets = async () => (await f.config.publicViewsReadOnly())
+    .filter(provider => ['fixture-a', 'fixture-b'].includes(provider.id))
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(provider => {
+      const model = provider.models.codex!.find(entry => entry.id === 'fixture-model')!;
+      return [model.contextWindow, model.contextWindowOverride];
+    });
+  const initial = await budgets();
+  assert.deepEqual(initial, [[8192, undefined], [8192, undefined]]);
+  writeModelContextLimit('codex', 'fixture-a', 'fixture-model', 525_000);
+  assert.deepEqual(await budgets(), [[8192, 525_000], initial[1]]);
+  writeModelContextLimit('codex', 'fixture-a', 'fixture-model', null);
+  assert.deepEqual(await budgets(), initial);
+});
 
 test('1. create stores keys and headers only encrypted, refreshes the catalog, and walks Codex prepare → finalize', { timeout: TEST_TIMEOUT_MS }, async t => {
   const f = await createFixture(t);
@@ -636,10 +657,10 @@ test('11. a hold at any write of a delete fails it before the row goes and lets 
 });
 
 test('12. after a Host restart only missing credentials or orphans remain, the sweeps clear orphans only, and a new connection inherits none', { timeout: TEST_TIMEOUT_MS }, async t => {
-  const f = await createFixture(t);
-  await f.invoke('maker:provider:custom:create', connection({ id: 'fx-keep', name: 'Kept' }), { codex: KEY_1 });
-  let orphans = 0;
-  for (const kind of ['create', 'update', 'delete']) {
+  for (const kind of ['create', 'update', 'delete'] as const) await t.test(kind, async subtest => {
+    const f = await createFixture(subtest);
+    await f.invoke('maker:provider:custom:create', connection({ id: 'fx-keep', name: 'Kept' }), { codex: KEY_1 });
+    let orphans = 0;
     for (let n = 1; ; n++) {
       const id = `fx-r${kind[0]}${n}`;
       if (kind === 'update') await f.invoke('maker:provider:custom:create', connection({ id, name: 'Old' }), { codex: KEY_1 });
@@ -668,9 +689,9 @@ test('12. after a Host restart only missing credentials or orphans remain, the s
       } }));
       assert.deepEqual(f.connection(id), { ...GONE, row: 'Fresh' }, label);
     }
-  }
-  assert.ok(orphans > 0, 'a create stopped before its row left credentials for the sweep');
-  assert.deepEqual(credentialsOf(f.connection('fx-keep')), { row: 'Kept', key: KEY_1, header: HEADER_1 });
+    if (kind === 'create') assert.ok(orphans > 0, 'a create stopped before its row left credentials for the sweep');
+    assert.deepEqual(credentialsOf(f.connection('fx-keep')), { row: 'Kept', key: KEY_1, header: HEADER_1 });
+  });
 });
 
 test('13. a call a hold stopped after it wrote is never completed later, and the desktop\'s own changes stand', { timeout: TEST_TIMEOUT_MS }, async t => {

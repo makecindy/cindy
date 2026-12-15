@@ -11,6 +11,7 @@ import {
   TurnDispatchRejectedError,
   TurnPermissionPolicyUnsupportedError,
   type AgentDeps,
+  type AgentMcpSyncResult,
   type AgentSessionHandle,
   type SendOptions,
   type StartSessionOptions,
@@ -20,6 +21,9 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_MODEL_NOT_OFFERED_MESSAGE,
+  byokModelRelayErrorMessage,
+  byokModelRelayErrorReason,
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
@@ -79,7 +83,7 @@ import {
   findModelOption,
   mapEffortValues,
 } from './capabilities.js';
-import { AcpConnection, AcpConnectionClosedError, AcpHandlerError, AcpRpcError, methodNotFound } from './connection.js';
+import { AcpConnection, AcpConnectionClosedError, AcpHandlerError, AcpRequestTimeoutError, AcpRpcError, methodNotFound } from './connection.js';
 import { encodeAcpElicitationResponse, parseAcpElicitationForm } from './elicitation.js';
 import {
   defusePluginEngineSlashMentions,
@@ -93,12 +97,14 @@ import {
   isAcpWriteToolKind,
   isAcpWriteWithinAllowedDirs,
 } from './sandbox.js';
-import type { AcpLineTransport, AcpTransportClosed } from './line-transport.js';
+import type { AcpByokModelEffort, AcpLineTransport, AcpTransportClosed } from './line-transport.js';
 import {
   ACP_ELICITATION_CREATE_METHOD,
   ACP_ERROR_AUTH_REQUIRED,
+  ACP_ERROR_RESOURCE_NOT_FOUND,
   ACP_PERMISSION_GATE_SCOPE,
   ACP_PROTOCOL_VERSION,
+  ACP_SET_MCP_SERVERS_METHOD,
   ACP_STEERING_METHOD,
   JSONRPC_INVALID_PARAMS,
   JSONRPC_METHOD_NOT_FOUND,
@@ -131,6 +137,10 @@ import {
 } from './protocol.js';
 import { AcpGenerationTiming } from './generation-timing.js';
 import { acpToolDisplayName, AcpUpdateTranslator, type AcpTurnOutcome } from './translator.js';
+import {
+  buildAcpMcpFingerprints,
+  diffMcpFingerprints,
+} from '../../mcp-hot-mount.js';
 
 const DEFAULT_CANCEL_GRACE_MS = 15_000;
 
@@ -148,6 +158,21 @@ export const ACP_IN_TURN_TEXT_IDLE_MS = 15_000;
 export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
 export const ACP_COMMAND_LIST_GRACE_MS = 3_000;
 const COMPACTING_STATUS = 'Compacting context…';
+const MAX_WAITING_TOOL_LABEL_CHARS = 48;
+
+function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
+  const raw = acpToolDisplayName(tool).replace(/\s+/g, ' ').trim();
+  if (!raw) return 'tool';
+  if (raw.length <= MAX_WAITING_TOOL_LABEL_CHARS) return raw;
+  return `${raw.slice(0, MAX_WAITING_TOOL_LABEL_CHARS - 1).trimEnd()}…`;
+}
+
+function formatAcpAwaitingOpenToolsStatus(openTools: readonly AcpToolCallFields[]): string | null {
+  if (openTools.length === 0) return null;
+  const label = formatAcpWaitingToolLabel(openTools[openTools.length - 1]!);
+  if (openTools.length === 1) return `Waiting for background tool: ${label}`;
+  return `Waiting for ${openTools.length} background tools: ${label}`;
+}
 
 const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
   '.png': 'image/png',
@@ -204,17 +229,46 @@ export type AcpVerificationRecovery = (
   probe: () => Promise<AcpRecord>, signal: AbortSignal,
 ) => Promise<'ready' | 'cancelled' | 'unavailable' | 'unconfirmed'>;
 
+export const ACP_CONTEXT_SNAPSHOT_MAX_BYTES = 32 * 1024;
+
+export interface AcpContextSnapshot {
+  snapshotId: string;
+  text: string;
+  skillCommandNames: readonly string[];
+}
+
+interface AcpContextSnapshotSource {
+  read(acceptedMcpServers: readonly string[]): Promise<AcpContextSnapshot | undefined>;
+  onApplied(nativeSessionId: string, snapshot: AcpContextSnapshot): void;
+  legacyBriefingPending(): boolean;
+  onLegacyBriefingSent(): void;
+}
+
+type AcpBriefingRefreshReason = 'compaction' | 'legacy-fallback';
+
+export interface AcpMcpSyncResolution {
+  readonly servers: readonly AcpMcpServer[];
+  readonly providerFingerprints?: ReadonlyMap<string, string>;
+  commit(): void;
+  discard(): void;
+}
+
 export interface OpenAcpSessionOptions {
   recoverVerification?: AcpVerificationRecovery;
   transport: AcpLineTransport;
   cwd: string;
   clientInfo: AcpClientInfo;
   mcpServers?: readonly AcpMcpServer[];
+  initialMcpProviderFingerprints?: ReadonlyMap<string, string>;
+  resolveMcpServers?: (previewOnly: boolean) => Promise<AcpMcpSyncResolution | null>;
   hostToolsOnly?: { mcpName: string; storageDirectory: string };
   requiredMcpServers?: readonly string[];
   getOrcaRole?: () => unknown;
   resumeSessionId?: string;
   personalSystemPrompt?: string;
+  contextSnapshot?: AcpContextSnapshotSource;
+  dynamicBriefing?: string;
+  compactionDynamicBriefing?: string;
   model?: string;
   requireSelectedModel?: boolean;
   effort?: Effort;
@@ -233,6 +287,7 @@ export interface OpenAcpSessionOptions {
   briefing?: string | ((acceptedMcpServers: readonly string[]) => string);
   refreshDurableBriefing?: (
     acceptedMcpServers: readonly string[],
+    reason: AcpBriefingRefreshReason,
   ) => Promise<AcpDurableBriefingRefreshResult | string>;
   initialContextWatermark?: AcpContextWatermarkState;
   onContextWatermarkChange?: (nativeSessionId: string, state: AcpContextWatermarkState) => void;
@@ -318,6 +373,12 @@ export class AcpNetworkError extends Error {
   }
 }
 
+class AcpModelNotOfferedError extends Error {
+  constructor(model: string, readonly hasAlternatives: boolean) {
+    super(`The agent does not offer model "${model}"`);
+  }
+}
+
 export class AcpModelCatalogUnavailableError extends Error {
   constructor(readonly requestedModel: string, readonly cause?: unknown) {
     super(
@@ -338,6 +399,14 @@ export class AcpRequiredMcpUnavailableError extends Error {
 
 export function requiredOrcaMcpServers(role: unknown): readonly string[] {
   return role === 'worker' ? ['cindy_orca', 'orca_worker_bridge'] : role === 'lead' ? ['cindy_orca'] : [];
+}
+
+function resumeRpcReason(error: AcpRpcError): string {
+  if (error.code === ACP_ERROR_RESOURCE_NOT_FOUND) return 'resource-not-found';
+  if (error.code === JSONRPC_METHOD_NOT_FOUND) return 'method-not-found';
+  if (error.code === JSONRPC_INVALID_PARAMS) return 'invalid-params';
+  if (/\bfailed to read session\b/i.test(error.peerMessage ?? '')) return 'session-read-failed';
+  return 'rpc-error';
 }
 
 export class AcpResumeUnavailableError extends Error {
@@ -361,13 +430,24 @@ export function filterMcpServers(
   return { accepted, dropped };
 }
 
-function authAware(error: unknown, init: AcpInitializeResult): unknown {
+function logAcpSignInRequired(logger: Logger | undefined, error: AcpRpcError): void {
+  if (!logger) return;
+  const reason = asRecord(error.data).reason;
+  const reasonCode = typeof reason === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(reason)
+    ? reason
+    : reason === undefined ? 'absent' : 'invalid';
+  logger.warn('acp: sign-in required', { method: error.method, code: error.code, reason: reasonCode });
+}
+
+function authAware(error: unknown, init: AcpInitializeResult, logger: Logger | undefined): unknown {
   const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
   if (classified?.kind === 'network-error') return new AcpNetworkError(classified, error);
   if (classified && classified.kind !== 'auth-required') return new AcpAccountError(classified, error);
-  return error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')
-    ? new AcpAuthRequiredError(init.authMethods)
-    : error;
+  if (error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')) {
+    logAcpSignInRequired(logger, error);
+    return new AcpAuthRequiredError(init.authMethods);
+  }
+  return error;
 }
 
 class AcpRouter {
@@ -424,6 +504,12 @@ class AcpRouter {
   }
 }
 
+const DIRECTORY_REVIEW_EXPIRED: AutoReviewDecision = {
+  verdict: 'block',
+  reason: 'Directory permissions changed; retry with the current scope.',
+  policyReason: true,
+};
+
 function userExtraDirsForHandshake(
   extraDirs: readonly string[] | undefined,
   libraryRoot: string | null | undefined,
@@ -459,7 +545,8 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     onRequest: (method, params, signal) => router.request(method, params, signal),
   });
   try {
-    const init = normalizeInitializeResult(await connection.request('initialize', {
+    const snapshotSource = opts.reviewMode || opts.hostToolsOnly ? undefined : opts.contextSnapshot;
+    const initializeResult = await connection.request('initialize', {
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
@@ -467,7 +554,9 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         ...(!opts.hostToolsOnly ? { subagents: {}, elicitation: { form: {} } } : {}),
       },
       clientInfo: { name: opts.clientInfo.name, version: opts.clientInfo.version, ...(opts.clientInfo.title ? { title: opts.clientInfo.title } : {}) },
-    }));
+      ...(snapshotSource ? { _meta: { cindy: { contextSnapshot: { version: 1 } } } } : {}),
+    });
+    const init = normalizeInitializeResult(initializeResult);
     if (init.protocolVersion !== ACP_PROTOCOL_VERSION) throw new AcpProtocolVersionError(init.protocolVersion);
     if (opts.reviewMode && !init.permissionGate) {
       throw new NotSupportedError('reviewMode', {
@@ -501,7 +590,30 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     if (application) {
       sessionParams._meta = { cindy: { hostToolsOnly: true, storageDirectory: application.storageDirectory } };
     }
-    if (init.agentCapabilities.sessionCapabilities.systemPrompt && opts.personalSystemPrompt) {
+    const acceptedMcpServers = accepted.map((server) => server.name);
+    const offer = asRecord(asRecord(asRecord(initializeResult._meta).cindy).contextSnapshot);
+    const limit = offer.maxUtf8Bytes;
+    let snapshot: AcpContextSnapshot | undefined;
+    let snapshotBytes: number | undefined;
+    if (snapshotSource && offer.version === 1 && typeof limit === 'number'
+      && Number.isSafeInteger(limit) && limit > 0) {
+      const budget = Math.min(limit, ACP_CONTEXT_SNAPSHOT_MAX_BYTES);
+      const candidate = await snapshotSource.read(acceptedMcpServers);
+      if (candidate) {
+        const utf8Bytes = Buffer.byteLength(candidate.text, 'utf8');
+        if (utf8Bytes <= budget) {
+          snapshot = candidate;
+          snapshotBytes = utf8Bytes;
+          sessionParams._meta = {
+            cindy: { contextSnapshot: { version: 1, snapshotId: snapshot.snapshotId, text: snapshot.text } },
+          };
+        } else {
+          opts.logger?.info('acp: Cindy context exceeds snapshot budget; using legacy briefing', { utf8Bytes, budget });
+        }
+      }
+    }
+    addByokModelEffortMeta(sessionParams, opts.transport.byokModelEffort);
+    if (!snapshot && init.agentCapabilities.sessionCapabilities.systemPrompt && opts.personalSystemPrompt) {
       sessionParams.systemPrompt = { mode: 'append', content: [{ type: 'text', text: opts.personalSystemPrompt }] };
     }
 
@@ -513,7 +625,10 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       const method = init.agentCapabilities.sessionCapabilities.resume
         ? 'session/resume'
         : init.agentCapabilities.loadSession ? 'session/load' : null;
-      if (!method) throw new AcpResumeUnavailableError(opts.resumeSessionId, 'unsupported');
+      if (!method) {
+        opts.logger?.warn('acp: session restore unavailable', { reason: 'unsupported' });
+        throw new AcpResumeUnavailableError(opts.resumeSessionId, 'unsupported');
+      }
       try {
         result = await connection.request(
           method,
@@ -521,11 +636,14 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           { onResult: onSessionOpened },
         );
       } catch (error) {
-        const mapped = authAware(error, init);
+        const mapped = authAware(error, init, opts.logger);
         if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
           || mapped instanceof AcpNetworkError
-          || error instanceof AcpConnectionClosedError) throw mapped;
+          || error instanceof AcpConnectionClosedError || error instanceof AcpRequestTimeoutError) throw mapped;
         if (error instanceof AcpRpcError && error.peerMessage && isNetworkishErrorMessage(error.peerMessage)) throw error;
+        opts.logger?.warn('acp: session restore unavailable', error instanceof AcpRpcError
+          ? { method, errorType: 'AcpRpcError', rpcCode: error.code, reason: resumeRpcReason(error) }
+          : { method, errorType: error instanceof Error ? 'Error' : 'unknown', reason: 'request-failed' });
         throw new AcpResumeUnavailableError(opts.resumeSessionId, 'failed', error);
       }
       sessionId = opts.resumeSessionId;
@@ -538,7 +656,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           { onResult: onSessionOpened },
         );
       } catch (error) {
-        throw authAware(error, init);
+        throw authAware(error, init, opts.logger);
       }
       const created = asNonEmptyString(result.sessionId);
       if (!created) throw new Error('ACP session/new returned no sessionId');
@@ -549,7 +667,11 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     if (application && asRecord(asRecord(result._meta).cindy).hostToolsOnly !== true) {
       throw new Error('[ACP_HOST_TOOLS_ONLY_UNCONFIRMED] The plugin engine did not confirm application tools only.');
     }
-    const acceptedMcpServers = accepted.map((server) => server.name);
+    const resultSnapshot = asRecord(asRecord(asRecord(result._meta).cindy).contextSnapshot);
+    if (snapshot && resultSnapshot.snapshotId !== snapshot.snapshotId) {
+      throw new Error('[ACP_CONTEXT_SNAPSHOT_UNCONFIRMED] The plugin engine did not confirm the Cindy context snapshot.');
+    }
+    const restoreLegacyBriefing = !snapshot && outcome !== 'new' && snapshotSource?.legacyBriefingPending();
     const session = new AcpSession({
       connection,
       init,
@@ -557,11 +679,15 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       configOptions: normalizeConfigOptions(result.configOptions),
       resumeOutcome: outcome,
       acceptedMcpServers,
+      acceptedMcpFingerprints: buildAcpMcpFingerprints(accepted, opts.initialMcpProviderFingerprints),
       droppedMcpServers: dropped,
       briefing: outcome === 'new'
-        ? typeof opts.briefing === 'function' ? opts.briefing(acceptedMcpServers) : opts.briefing ?? ''
+        ? snapshot ? opts.dynamicBriefing ?? ''
+          : typeof opts.briefing === 'function' ? opts.briefing(acceptedMcpServers) : opts.briefing ?? ''
         : '',
-      options: opts,
+      snapshotBytes,
+      onRestoredLegacyBriefing: restoreLegacyBriefing ? snapshotSource?.onLegacyBriefingSent : undefined,
+      options: snapshot ? { ...opts, skillCommandNames: snapshot.skillCommandNames } : opts,
     });
     router.attach(session, Array.isArray(result.configOptions));
     await session.applyInitialSelection(
@@ -571,6 +697,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       opts.reviewMode ? false : opts.planMode,
     );
     if (connection.closed) throw new AcpConnectionClosedError(connection.closed);
+    if (snapshot) snapshotSource?.onApplied(sessionId, snapshot);
     return session;
   } catch (error) {
     await connection.close().catch(() => {});
@@ -601,7 +728,10 @@ interface ActiveTurn {
   token: number;
   permissionTurnId: string | null;
   contextSelection: string;
+  contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'>;
   settled: boolean;
+  awaitingOpenTools?: boolean;
+  awaitingOpenToolsStatus?: string;
   cancelTimer: ReturnType<typeof setTimeout> | null;
   gate: TurnGate | null;
   compaction?: AcpCompaction;
@@ -714,6 +844,13 @@ function mergeGates(running: TurnGate, incoming: TurnGate): TurnGate {
   return { policy, toolsDisabled: running.toolsDisabled || incoming.toolsDisabled };
 }
 
+function addByokModelEffortMeta(params: AcpRecord, state?: AcpByokModelEffort): void {
+  const byokModelEffort = state?.read();
+  if (!byokModelEffort?.efforts.length) return;
+  const meta = asRecord(params._meta);
+  params._meta = { ...meta, cindy: { ...asRecord(meta.cindy), byokModelEffort } };
+}
+
 interface AcpSessionInit {
   connection: AcpConnection;
   init: AcpInitializeResult;
@@ -721,8 +858,11 @@ interface AcpSessionInit {
   configOptions: AcpConfigOption[];
   resumeOutcome: AcpResumeOutcome;
   acceptedMcpServers: string[];
+  acceptedMcpFingerprints: Map<string, string>;
   droppedMcpServers: string[];
   briefing: string;
+  snapshotBytes?: number;
+  onRestoredLegacyBriefing?: () => void;
   options: OpenAcpSessionOptions;
 }
 
@@ -767,12 +907,18 @@ export class AcpSession {
   private readonly reviewReadGrants: readonly ReviewReadGrant[];
   private extraDirs: string[];
   private readonly boundAdditionalDirs: string[];
+  private userReferenceDirs: string[];
   private writableDirs: string[];
   private libraryRoot: string | null | undefined;
   private directoryGeneration = 0;
-  private directoryGrantsDirty = false;
+  private reviewContextGeneration = 0;
+  private directoryGrantsDirty: boolean;
   private initialDirectoryBriefingPending: boolean;
-  private compactionDirectoryBriefingPending = false;
+  private compactionDynamicBriefingPending = false;
+  private readonly hasContextSnapshot: boolean;
+  private pendingSnapshotFootprintBytes: number | undefined;
+  private readonly compactionDynamicBriefing?: string;
+  private readonly onRestoredLegacyBriefing?: () => void;
   private readonly captureSessionId: string;
   private readonly cindySessionId: string | undefined;
   private readonly providerId: string | null | undefined;
@@ -787,11 +933,14 @@ export class AcpSession {
   private readonly expandSlashInvocation: ((text: string) => Promise<string | null>) | undefined;
   private readonly cancelGraceMs: number;
   private readonly onVendorOptionsChange: ((patch: Record<string, unknown>) => void) | undefined;
+  private readonly resolveMcpServers: OpenAcpSessionOptions['resolveMcpServers'];
+  private readonly requiredMcpServers: readonly string[];
   private readonly onEnded: (() => void) | undefined;
   private readonly queue = createAsyncQueue<AgentEvent>();
   private readonly translator: AcpUpdateTranslator;
   private readonly subagents: AcpSubagents;
-  private readonly acceptedMcpServers: readonly string[];
+  private acceptedMcpServers: readonly string[];
+  private mountedMcpFingerprints: Map<string, string>;
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
   private readonly getPersistentRoleBriefing: OpenAcpSessionOptions['getPersistentRoleBriefing'];
   private readonly pendingPrompts: QueuedPrompt[] = [];
@@ -809,7 +958,7 @@ export class AcpSession {
   private watermarkWindow = 0;
   private autoCompactBaseline = 0;
   private latestCompactedContext: number | null = null;
-  private durableBriefingRefreshPending = false;
+  private durableBriefingRefreshPending: AcpBriefingRefreshReason | null = null;
   private durableBriefingRefreshResolvedEmpty = false;
   private pendingDurableBriefingRefresh: string | null = null;
   private durableBriefingRefreshPromise: Promise<void> | null = null;
@@ -828,6 +977,7 @@ export class AcpSession {
   private sendChain: Promise<void> = Promise.resolve();
   private stopGeneration = 0;
   private readonly interactionControllers = new Set<AbortController>();
+  private waitingForInteractionAnswer = 0;
   private readonly capabilityListeners = new Set<(capabilities: Capabilities) => void>();
   private configOptions: AcpConfigOption[];
   private reportedContextWindow: number | undefined;
@@ -869,22 +1019,29 @@ export class AcpSession {
   private readonly autoReviewUnavailableNotice: ReturnType<typeof createAutoReviewUnavailableNotice>;
   private readonly autoReviewConfirmUndeliveredNotice: ReturnType<typeof createAutoReviewConfirmUndeliveredNotice>;
 
+  private readonly byokModelEffort?: AcpByokModelEffort;
+  private readonly byokRouteModel?: string;
+
   constructor(init: AcpSessionInit) {
     this.connection = init.connection;
+    this.byokModelEffort = init.options.transport.byokModelEffort;
+    this.byokRouteModel = this.byokModelEffort ? init.options.model : undefined;
     this.imagePromptByteLimit = init.options.imagePromptByteLimit;
     this.cwd = init.options.cwd;
     this.reviewMode = init.options.reviewMode === true;
     this.hostToolsOnly = !!init.options.hostToolsOnly;
     this.reviewReadGrants = this.reviewMode ? [...(init.options.reviewReadGrants ?? [])] : [];
     this.extraDirs = this.reviewMode ? [] : [...new Set((init.options.extraDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
-    this.boundAdditionalDirs = this.reviewMode || !init.init.agentCapabilities.sessionCapabilities.additionalDirectories
-      ? []
-      : userExtraDirsForHandshake(init.options.extraDirs, init.options.libraryRoot);
-    this.writableDirs = this.reviewMode ? [] : [...new Set((init.options.writableDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
     this.libraryRoot = this.reviewMode || (init.resumeOutcome === 'new' && init.options.libraryRoot === null)
       ? undefined
       : init.options.libraryRoot;
+    this.userReferenceDirs = this.reviewMode ? [] : userExtraDirsForHandshake(init.options.extraDirs, this.libraryRoot);
+    this.boundAdditionalDirs = this.reviewMode || !init.init.agentCapabilities.sessionCapabilities.additionalDirectories
+      ? []
+      : this.userReferenceDirs;
+    this.writableDirs = this.reviewMode ? [] : [...new Set((init.options.writableDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
     this.initialDirectoryBriefingPending = !this.reviewMode && init.resumeOutcome === 'new';
+    this.directoryGrantsDirty = !this.reviewMode && init.resumeOutcome !== 'new';
     this.captureSessionId = init.options.captureSessionId ?? init.sessionId;
     this.cindySessionId = init.options.cindySessionId;
     this.providerId = init.options.providerId;
@@ -898,6 +1055,9 @@ export class AcpSession {
     this.resumeOutcome = init.resumeOutcome;
     this.droppedMcpServers = init.droppedMcpServers;
     this.acceptedMcpServers = init.acceptedMcpServers;
+    this.mountedMcpFingerprints = init.acceptedMcpFingerprints;
+    this.resolveMcpServers = init.options.resolveMcpServers;
+    this.requiredMcpServers = init.options.requiredMcpServers ?? [];
     this.getOrcaRole = init.options.getOrcaRole;
     this.getPersistentRoleBriefing = init.options.getPersistentRoleBriefing;
     this.configOptions = init.configOptions;
@@ -929,7 +1089,11 @@ export class AcpSession {
       : init.resumeOutcome === 'new' ? init.briefing : init.options.resumedCompanionBriefing;
     this.pendingBriefing = briefing?.trim() ? briefing : null;
     this.initialBriefingDelivered = init.resumeOutcome !== 'new' || !this.pendingBriefing;
-    this.refreshDurableBriefing = this.reviewMode ? undefined : init.options.refreshDurableBriefing;
+    this.pendingSnapshotFootprintBytes = init.snapshotBytes;
+    this.hasContextSnapshot = init.snapshotBytes !== undefined;
+    this.compactionDynamicBriefing = this.hasContextSnapshot ? init.options.compactionDynamicBriefing : undefined;
+    this.onRestoredLegacyBriefing = init.onRestoredLegacyBriefing;
+    this.refreshDurableBriefing = this.reviewMode || this.hasContextSnapshot ? undefined : init.options.refreshDurableBriefing;
     this.onContextWatermarkChange = this.reviewMode ? undefined : init.options.onContextWatermarkChange;
     if (!this.reviewMode && init.resumeOutcome !== 'new' && init.options.initialContextWatermark) {
       const restored = init.options.initialContextWatermark;
@@ -939,13 +1103,11 @@ export class AcpSession {
       if (Number.isFinite(restored.contextWindow) && restored.contextWindow > 0) {
         this.watermarkWindow = Math.floor(restored.contextWindow);
       }
-      if (restored.briefingRefreshPending && this.refreshDurableBriefing) {
-        this.durableBriefingRefreshPending = true;
-        if (this.extraDirs.length > 0 || this.writableDirs.length > 0) {
-          this.compactionDirectoryBriefingPending = true;
-        }
-        void this.prefetchDurableBriefingRefresh();
-      }
+      if (restored.briefingRefreshPending) this.scheduleCompactionBriefing();
+    }
+    if (this.onRestoredLegacyBriefing && this.refreshDurableBriefing && !this.durableBriefingRefreshPending) {
+      this.durableBriefingRefreshPending = 'legacy-fallback';
+      void this.prefetchDurableBriefingRefresh();
     }
     if (!this.getOrcaRole?.()) this.readOrcaDiscoveryBriefing = init.options.bindOrcaDiscoveryBriefing?.({
       nativeId: init.sessionId,
@@ -1045,6 +1207,7 @@ export class AcpSession {
   }
 
   getEffort(): Effort | null {
+    if (this.byokModelEffort) return this.byokModelEffort.read().effort;
     return currentEffort(findEffortOption(this.configOptions));
   }
 
@@ -1063,6 +1226,74 @@ export class AcpSession {
   canResumeAfterClose(): boolean {
     const { loadSession, sessionCapabilities } = this.initializeResult.agentCapabilities;
     return sessionCapabilities.resume || loadSession;
+  }
+
+  async syncMcpServers(opts?: { signal?: AbortSignal }): Promise<AgentMcpSyncResult> {
+    if (this.ended || this.reviewMode || this.hostToolsOnly || !this.resolveMcpServers) {
+      return { status: 'unsupported' };
+    }
+    const preview = await this.resolveMcpServers(true);
+    if (!preview) return { status: 'unsupported' };
+    let previewDiff: ReturnType<typeof diffMcpFingerprints>;
+    try {
+      const { accepted } = filterMcpServers(preview.servers, this.initializeResult.agentCapabilities.mcpCapabilities);
+      const nextFingerprints = buildAcpMcpFingerprints(accepted, preview.providerFingerprints);
+      previewDiff = diffMcpFingerprints(this.mountedMcpFingerprints, nextFingerprints);
+    } finally {
+      preview.discard();
+    }
+    if (opts?.signal?.aborted || this.ended) return { status: 'unchanged' };
+    if (!previewDiff.changed) return { status: 'unchanged' };
+    if (!this.initializeResult.mcpHotReload) {
+      return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+    }
+    const live = await this.resolveMcpServers(false);
+    if (!live) {
+      return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+    }
+    let committed = false;
+    try {
+      const { accepted } = filterMcpServers(live.servers, this.initializeResult.agentCapabilities.mcpCapabilities);
+      const missingRequired = this.requiredMcpServers.filter((name) => !accepted.some((server) => server.name === name));
+      if (this.ended || opts?.signal?.aborted) {
+        return { status: 'unchanged' };
+      }
+      if (missingRequired.length > 0) {
+        return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+      }
+      const liveFingerprints = buildAcpMcpFingerprints(accepted, live.providerFingerprints);
+      const liveDiff = diffMcpFingerprints(this.mountedMcpFingerprints, liveFingerprints);
+      if (!liveDiff.changed) {
+        return { status: 'unchanged' };
+      }
+      try {
+        await this.connection.request(ACP_SET_MCP_SERVERS_METHOD, {
+          sessionId: this.id,
+          mcpServers: accepted,
+        });
+      } catch (error) {
+        this.logger?.warn('acp: native MCP hot-reload failed; falling back to recycle if resumable', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+      }
+      if (this.ended) {
+        return { status: 'unchanged' };
+      }
+      live.commit();
+      committed = true;
+      this.acceptedMcpServers = accepted.map((server) => server.name);
+      this.mountedMcpFingerprints = liveFingerprints;
+      this.onVendorOptionsChange?.({ cindyRuntimeMcpServerNames: [...this.acceptedMcpServers] });
+      return {
+        status: 'synced',
+        added: liveDiff.added,
+        removed: liveDiff.removed,
+        updated: liveDiff.updated,
+      };
+    } finally {
+      if (!committed) live.discard();
+    }
   }
 
   private hasBackgroundWork(): boolean {
@@ -1096,8 +1327,7 @@ export class AcpSession {
     const toolsDisabled = opts?.toolsDisabled === true;
     if (!policy && !toolsDisabled) return null;
     if (!this.initializeResult.permissionGate) {
-      if (policy) throw new TurnPermissionPolicyUnsupportedError('acp', this.selectedPermissionMode);
-      return null;
+      throw new TurnPermissionPolicyUnsupportedError('acp', this.selectedPermissionMode);
     }
     if (policy && this.permissionMode === 'bypassPermissions') {
       throw new TurnPermissionPolicyUnsupportedError('acp', 'bypassPermissions');
@@ -1150,7 +1380,8 @@ export class AcpSession {
     const gate = this.turnGate(opts);
     const turn = this.turn;
     if (this.ended || this.closing) throw new Error('ACP session is closed');
-    if (!turn || turn.cancelTimer || turn.verification || turn.compaction) throw new Error(NO_ACTIVE_TURN_TO_STEER);
+    if (!turn || turn.cancelTimer || turn.verification || turn.compaction
+      || this.waitingForInteractionAnswer > 0) throw new Error(NO_ACTIVE_TURN_TO_STEER);
     if (gate && !turn.gate && !this.reviewMode) throw new Error(NO_ACTIVE_TURN_TO_STEER);
     if (this.reviewMode) {
       await assertReviewMessageContentPaths(message.content, this.cwd, this.reviewReadGrants);
@@ -1158,7 +1389,9 @@ export class AcpSession {
     const prompt = await this.toPrompt(message);
     if (prompt.length === 0) throw new Error('Cannot send an empty message');
     if (this.ended || this.closing || this.connection.closed) throw new Error('ACP session is closed');
-    if (this.turn !== turn || turn.cancelTimer || turn.verification) throw new Error(NO_ACTIVE_TURN_TO_STEER);
+    if (this.turn !== turn || turn.cancelTimer || turn.verification || this.waitingForInteractionAnswer > 0) {
+      throw new Error(NO_ACTIVE_TURN_TO_STEER);
+    }
     if (this.readRoleBriefing?.() || requiredOrcaMcpServers(this.getOrcaRole?.()).some(name => !this.acceptedMcpServers.includes(name))) {
       throw new Error(NO_ACTIVE_TURN_TO_STEER);
     }
@@ -1184,7 +1417,7 @@ export class AcpSession {
       this.currentAutoReviewIntent = prevIntent;
       this.autoReviewIntentInitialized = prevInitialized;
       this.currentAutoReviewAuthority = prevAuthority;
-      this.autoReviewDecisionCache.clear();
+      this.invalidateReviewContext();
     };
     let result: AcpRecord;
     try {
@@ -1192,8 +1425,10 @@ export class AcpSession {
         onResult: (reply) => {
           if (reply.outcome === 'injected' && this.turn === turn) {
             this.clearInTurnTextIdleClose();
+            const wasAwaitingOpenTools = this.clearAwaitingOpenTools(turn);
             this.generationTiming.noteSteerInjected(this.now());
             this.emit(this.translator.flushPending());
+            if (wasAwaitingOpenTools) this.emitRunningStatus();
           }
         },
       });
@@ -1206,8 +1441,13 @@ export class AcpSession {
         this.logger?.warn('acp: agent advertised steering but does not handle it; later messages wait for the next turn');
         this.steeringOffered = false;
         this.refreshCapabilities();
+        throw error;
       }
-      throw error;
+      rollbackSteerIntent();
+      this.logger?.warn('acp: agent refused the steered message; it stays undelivered and waits for the next turn', {
+        code: error.code,
+      });
+      throw new Error(`${NO_ACTIVE_TURN_TO_STEER}: ${error.message}`);
     }
     switch (result.outcome) {
       case 'injected':
@@ -1229,7 +1469,7 @@ export class AcpSession {
   async abort(): Promise<void> {
     this.stopGeneration += 1;
     this.discardPendingPrompts();
-    this.autoReviewDecisionCache.clear();
+    this.invalidateReviewContext();
     const turn = this.turn;
     if (!turn) {
       this.backgroundPermission = null;
@@ -1261,6 +1501,10 @@ export class AcpSession {
   }
 
   async setModel(model: string, opts?: { effort?: Effort }): Promise<void> {
+    if (model === this.byokRouteModel && opts?.effort) {
+      await this.setEffort(opts.effort);
+      return;
+    }
     await this.selectModel(model);
     if (opts?.effort) {
       try {
@@ -1273,15 +1517,21 @@ export class AcpSession {
 
   private async selectModel(model: string): Promise<void> {
     const option = findModelOption(this.configOptions);
-    if (this.requireSelectedModel && model === 'default' && !option?.options.some(entry => entry.value === model)) {
-      if (!option || !this.initialModel) return;
-      model = this.initialModel;
+    if (model === 'default' && !option?.options.some(entry => entry.value === model)) {
+      if (!option || option.options.length === 0) return;
+      const fallback = [this.initialModel, option.currentValue, option.options[0]?.value]
+        .find((candidate): candidate is string =>
+          Boolean(candidate) && option.options.some((entry) => entry.value === candidate));
+      if (!fallback) return;
+      model = fallback;
     }
     if (!option) throw new NotSupportedError('switchModel', { supported: false, reason: 'sdk-missing' });
-    if (!option.options.some((entry) => entry.value === model)) throw new Error(`The agent does not offer model "${model}"`);
+    if (!option.options.some((entry) => entry.value === model)) {
+      throw new AcpModelNotOfferedError(model, option.options.length > 0);
+    }
     if (option.currentValue !== model) {
       await this.setConfigValue(option.id, model);
-      this.autoReviewDecisionCache.clear();
+      this.invalidateReviewContext();
       this.autoReviewUnavailableNotice.reset();
       this.autoReviewConfirmUndeliveredNotice.reset();
     }
@@ -1289,6 +1539,12 @@ export class AcpSession {
   }
 
   async setEffort(effort: Effort): Promise<void> {
+    if (this.byokModelEffort) {
+      if (!this.byokModelEffort.set(effort)) {
+        throw new RangeError('The selected effort is not offered by this enterprise model.');
+      }
+      return;
+    }
     const option = findEffortOption(this.configOptions);
     const mapped = mapEffortValues(option).find((entry) => entry.effort === effort);
     if (!option || !mapped) throw new NotSupportedError('effort', { supported: false, reason: 'sdk-missing' });
@@ -1327,7 +1583,7 @@ export class AcpSession {
       this.rememberNonPlanMode();
       if (option.currentValue !== planEntry.value) {
         await this.setConfigValue(option.id, planEntry.value);
-        this.autoReviewDecisionCache.clear();
+        this.invalidateReviewContext();
       }
       return;
     }
@@ -1340,7 +1596,7 @@ export class AcpSession {
       ?? mapped.find((entry) => entry.mode !== 'plan')?.value;
     if (targetValue && targetValue !== option.currentValue) {
       await this.setConfigValue(option.id, targetValue);
-      this.autoReviewDecisionCache.clear();
+      this.invalidateReviewContext();
     }
   }
 
@@ -1366,11 +1622,15 @@ export class AcpSession {
     const unchanged = normalized.length === this.extraDirs.length
       && normalized.every((dir, index) => dir === this.extraDirs[index])
       && nextLibraryRoot === this.libraryRoot;
-    if (unchanged) return;
+    const sameUserDirs = nextAdditionalDirs.length === this.userReferenceDirs.length
+      && nextAdditionalDirs.every((dir, index) => dir === this.userReferenceDirs[index]);
+    if (unchanged && sameUserDirs) return;
+    this.userReferenceDirs = nextAdditionalDirs;
     this.extraDirs = normalized;
     this.libraryRoot = nextLibraryRoot;
     this.directoryGeneration += 1;
-    this.autoReviewDecisionCache.clear();
+    if (sameUserDirs) this.autoReviewDecisionCache.clear();
+    else this.invalidateReviewContext();
     if (!this.initialDirectoryBriefingPending) this.directoryGrantsDirty = true;
   }
 
@@ -1382,7 +1642,7 @@ export class AcpSession {
     if (unchanged) return;
     this.writableDirs = normalized;
     this.directoryGeneration += 1;
-    this.autoReviewDecisionCache.clear();
+    this.invalidateReviewContext();
     if (!this.initialDirectoryBriefingPending) this.directoryGrantsDirty = true;
   }
 
@@ -1443,7 +1703,7 @@ export class AcpSession {
     };
   }
 
-  async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult> {
+  async compactSession(instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }): Promise<ManualCompactResult> {
     this.assertOpenForCompaction();
     await this.awaitAgentCommands();
     this.assertOpenForCompaction();
@@ -1465,7 +1725,9 @@ export class AcpSession {
     await beforeDispatch?.();
     this.assertOpenForCompaction();
     this.assertIdleForCompaction();
-    return this.runCompaction();
+    const assertCurrent = beforeDispatch?.assertCurrent;
+    assertCurrent?.();
+    return this.runCompaction(assertCurrent);
   }
 
   private assertOpenForCompaction(): void {
@@ -1492,16 +1754,11 @@ export class AcpSession {
     });
   }
 
-  private runCompaction(): Promise<ManualCompactResult> {
-    this.emit(this.translator.flushPending());
-    this.clearBackgroundSegmentClose();
-    this.clearInTurnTextIdleClose();
-    this.clearOpenToolCap();
-    this.autoCompactBaseline = 0;
-    this.latestCompactedContext = 0;
+  private runCompaction(assertCurrent?: () => void): Promise<ManualCompactResult> {
+    if (!assertCurrent) this.emit(this.translator.flushPending());
     return new Promise<ManualCompactResult>((resolve, reject) => {
       const turn: ActiveTurn = {
-        token: ++this.turnSeq,
+        token: this.turnSeq + 1,
         usageReceipts: [],
         allPromptsReportedThought: true,
         permissionTurnId: null,
@@ -1523,17 +1780,36 @@ export class AcpSession {
         },
       };
       turn.compaction!.timer.unref?.();
-      this.turn = turn;
-      this.backgroundPermission = null;
-      this.resetTurnChangeCaptureState();
       const usageModel = this.model;
       const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
       const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
-      this.pushCompactionEvent(this.compactionStatus(true));
-      this.connection.request('session/prompt', {
+      try {
+        assertCurrent?.();
+      } catch (error) {
+        clearTimeout(turn.compaction!.timer);
+        throw error;
+      }
+      this.clearBackgroundSegmentClose();
+      this.clearInTurnTextIdleClose();
+      this.clearOpenToolCap();
+      this.autoCompactBaseline = 0;
+      this.latestCompactedContext = 0;
+      this.turnSeq = turn.token;
+      this.turn = turn;
+      this.backgroundPermission = null;
+      this.resetTurnChangeCaptureState();
+      if (!assertCurrent) this.pushCompactionEvent(this.compactionStatus(true));
+      const params: AcpRecord = {
         sessionId: this.id,
         prompt: [{ type: 'text', text: `/${ACP_COMPACT_COMMAND}` }],
-      }, { timeoutMs: null }).then(
+      };
+      addByokModelEffortMeta(params, this.byokModelEffort);
+      const delivery = this.connection.request('session/prompt', params, { timeoutMs: null });
+      if (assertCurrent) {
+        this.emit(this.translator.flushPending());
+        this.pushCompactionEvent(this.compactionStatus(true));
+      }
+      delivery.then(
         (result) => {
           if (this.turn !== turn) return;
           const usage = normalizeTurnUsage(result);
@@ -1652,12 +1928,17 @@ export class AcpSession {
       try {
         await this.setModel(requestedModel);
       } catch (error) {
-        const mapped = authAware(error, this.initializeResult);
+        const mapped = authAware(error, this.initializeResult, this.logger);
         if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
           || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
           throw mapped;
         }
-        if (this.requireSelectedModel) throw error;
+        if (this.requireSelectedModel) {
+          if (requestedModel !== 'default' && error instanceof AcpModelNotOfferedError && error.hasAlternatives) {
+            throw new Error(ACP_MODEL_NOT_OFFERED_MESSAGE, { cause: error });
+          }
+          throw error;
+        }
         const modelOption = findModelOption(this.configOptions);
         if (
           this.resumeOutcome === 'new' &&
@@ -1745,25 +2026,45 @@ export class AcpSession {
           if (!this.reviewMode && !this.ended) this.trackAgentContext(0, true, replay);
         }
         return;
-      default:
+      default: {
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
         if (this.translator.isRejectedToolUpdate(update)) return;
         if (this.turn?.compaction) {
           this.logger?.debug('acp: dropped output of the compaction turn', { update: String(update.sessionUpdate) });
           return;
         }
-        this.emit(this.translator.handleUpdate(update));
+        const isToolUpdate = update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update';
+        const updatedToolCallId = isToolUpdate ? asNonEmptyString(update.toolCallId) : undefined;
+        const wasTrackedToolBeforeUpdate = Boolean(
+          updatedToolCallId && this.translator.getToolCall(updatedToolCallId),
+        );
+        const translatedEvents = this.translator.handleUpdate(update, !!this.turn && !replay);
+        this.emit(translatedEvents);
         if (this.turn) {
+          let awaitingStatusChanged = false;
+          if (this.turn.awaitingOpenTools) {
+            if (isToolUpdate && wasTrackedToolBeforeUpdate) {
+              awaitingStatusChanged = this.refreshAwaitingOpenTools(this.turn);
+            } else if (translatedEvents.length > 0) {
+              awaitingStatusChanged = this.clearAwaitingOpenTools(this.turn);
+            }
+          }
           if (update.sessionUpdate === 'agent_message_chunk') {
             const block = asRecord(update.content);
             if (!replay && block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
               delete this.turn.pendingAutoDenial;
             }
-            this.armInTurnTextIdleClose(this.turn);
-          } else {
+            if (translatedEvents.length > 0) {
+              this.armInTurnTextIdleClose(this.turn);
+            }
+          } else if (isToolUpdate && wasTrackedToolBeforeUpdate) {
+            if (this.translator.openTools().length === 0) {
+              this.clearInTurnTextIdleClose();
+            }
+          } else if (translatedEvents.length > 0) {
             this.clearInTurnTextIdleClose();
           }
-          if (this.observeTurnSpeedUpdate(update)) {
+          if (this.observeTurnSpeedUpdate(update) || awaitingStatusChanged) {
             this.emitRunningStatus();
           }
           if (
@@ -1779,6 +2080,7 @@ export class AcpSession {
         this.lastBackgroundAt = this.now();
         this.armOpenToolCap();
         this.armBackgroundSegmentClose();
+      }
     }
   }
 
@@ -1803,6 +2105,12 @@ export class AcpSession {
       this.inTurnTextIdleTimer = null;
       if (!this.ended && this.turn === turn && !turn.settled && !turn.compaction) {
         this.emit(this.translator.flushPendingText());
+        const waitingStatus = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+        if (waitingStatus) {
+          turn.awaitingOpenTools = true;
+          turn.awaitingOpenToolsStatus = waitingStatus;
+          this.emitRunningStatus();
+        }
       }
     }, ACP_IN_TURN_TEXT_IDLE_MS);
     this.inTurnTextIdleTimer.unref?.();
@@ -1814,16 +2122,48 @@ export class AcpSession {
     this.inTurnTextIdleTimer = null;
   }
 
+  private clearAwaitingOpenTools(turn: ActiveTurn | null = this.turn): boolean {
+    if (!turn?.awaitingOpenTools) return false;
+    turn.awaitingOpenTools = false;
+    delete turn.awaitingOpenToolsStatus;
+    return true;
+  }
+
+  private refreshAwaitingOpenTools(turn: ActiveTurn | null = this.turn): boolean {
+    if (!turn?.awaitingOpenTools) return false;
+    const nextWaiting = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+    if (!nextWaiting) {
+      turn.awaitingOpenTools = false;
+      delete turn.awaitingOpenToolsStatus;
+      return true;
+    }
+    if (nextWaiting !== turn.awaitingOpenToolsStatus) {
+      turn.awaitingOpenToolsStatus = nextWaiting;
+      return true;
+    }
+    return false;
+  }
+
   async handleRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
     if (method === 'session/request_permission' && (params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       if (this.hostToolsOnly && (this.closing || !this.isApplicationToolCall(params.toolCall, true))) {
         return { outcome: selected(firstOfKind(normalizePermissionOptions(params.options), ['reject_once'])) };
       }
-      return { outcome: await this.decidePermission(params, signal) };
+      this.waitingForInteractionAnswer += 1;
+      try {
+        return { outcome: await this.decidePermission(params, signal) };
+      } finally {
+        this.waitingForInteractionAnswer -= 1;
+      }
     }
     if (!this.hostToolsOnly && method === ACP_ELICITATION_CREATE_METHOD
       && (params.sessionId === undefined || params.sessionId === this.id || this.subagents.get(params.sessionId))) {
-      return this.handleElicitation(params, signal);
+      this.waitingForInteractionAnswer += 1;
+      try {
+        return await this.handleElicitation(params, signal);
+      } finally {
+        this.waitingForInteractionAnswer -= 1;
+      }
     }
     throw methodNotFound(method);
   }
@@ -1853,6 +2193,22 @@ export class AcpSession {
     if (this.imagePromptByteLimit !== undefined && this.connection.nextRequestBytes(method, params) > this.imagePromptByteLimit) {
       throw oversizedImagePrompt();
     }
+  }
+
+  private logSnapshotStartupFootprint(dynamicBriefingBytes = 0): void {
+    const snapshotBytes = this.pendingSnapshotFootprintBytes;
+    if (snapshotBytes === undefined) return;
+    this.pendingSnapshotFootprintBytes = undefined;
+    this.logger?.info('session startup context footprint', {
+      ...buildStartupContextFootprint({
+        engine: 'acp',
+        sessionMode: deriveContextSessionMode({ reviewMode: this.reviewMode }),
+        systemBlocks: {},
+        mcpServerNames: this.acceptedMcpServers,
+      }),
+      systemTotalBytes: snapshotBytes + dynamicBriefingBytes,
+      systemBlocks: { contextSnapshot: snapshotBytes, ...(dynamicBriefingBytes ? { dynamicBriefing: dynamicBriefingBytes } : {}) },
+    });
   }
 
   private pump(refreshAttempted = false): void {
@@ -1911,32 +2267,35 @@ export class AcpSession {
       .filter((part): part is string => Boolean(part?.trim()))
       .map((part) => part.trim())
       .join('\n\n');
+    let hasDynamicBriefing = false;
     if (ordinary) {
       const baseBriefing = refreshText ?? this.pendingBriefing;
       const discoveryText = roleBriefing || this.pendingLegacyRoleBriefing || this.getOrcaRole?.() ? undefined : discovery?.text;
       const currentRoleText = this.lastDeliveredRoleBriefing ?? this.getPersistentRoleBriefing?.();
-      const restoredRoleText = consumedDurableRefresh
+      const restoredRoleText = this.compactionDynamicBriefingPending
         && !deliveredRoleText
         && this.getOrcaRole?.()
         && currentRoleText
         && !baseBriefing?.includes(currentRoleText)
         ? currentRoleText
         : undefined;
-      const hostParts = [baseBriefing, discoveryText, this.pendingLegacyRoleBriefing, roleBriefing?.text, restoredRoleText];
+      const hostParts = [
+        baseBriefing,
+        this.compactionDynamicBriefingPending && !consumedInitialBriefing ? this.compactionDynamicBriefing : undefined,
+        discoveryText, this.pendingLegacyRoleBriefing, roleBriefing?.text, restoredRoleText,
+      ];
       let directoryGrantsText = '';
       if (!this.reviewMode) {
         const grantOptions = { bypassPermissions: this.permissionMode === 'bypassPermissions' };
         if (this.initialDirectoryBriefingPending) {
           directoryGrantsText = formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
-        } else if (this.directoryGrantsDirty) {
+        } else if (this.directoryGrantsDirty || this.compactionDynamicBriefingPending) {
           directoryGrantsText = formatPluginEngineDirectoryGrantsUpdate(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
-        } else if (this.compactionDirectoryBriefingPending) {
-          directoryGrantsText = formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
         }
         if (directoryGrantsText) hostParts.push(directoryGrantsText);
       }
       const briefing = hostParts.filter((part) => part?.trim()).join('\n\n');
-      if (consumedInitialBriefing) {
+      if (consumedInitialBriefing && !this.hasContextSnapshot) {
         this.logger?.info('session startup context footprint', {
           ...buildStartupContextFootprint({
             engine: 'acp',
@@ -1952,7 +2311,10 @@ export class AcpSession {
           }),
         });
       }
-      if (briefing) next.blocks.unshift({ type: 'text', text: defusePluginEngineSlashMentions(briefing, this.commandNames) });
+      if (briefing) {
+        hasDynamicBriefing = true;
+        next.blocks.unshift({ type: 'text', text: defusePluginEngineSlashMentions(briefing, this.commandNames) });
+      }
     }
     if (!this.reviewMode && this.libraryRoot !== undefined) {
       const promptText = next.blocks
@@ -2016,20 +2378,28 @@ export class AcpSession {
           options?.[AUTO_REVIEW_DELEGATED_CONTINUATION]);
       } catch { }
       if (!ordinary) return;
+      if (this.pendingSnapshotFootprintBytes !== undefined) {
+        const firstBlock = fitted.blocks[0];
+        this.logSnapshotStartupFootprint(hasDynamicBriefing && firstBlock?.type === 'text'
+          ? Buffer.byteLength(firstBlock.text, 'utf8')
+          : 0);
+      }
       this.pendingBriefing = null;
       if (consumedInitialBriefing) this.initialBriefingDelivered = true;
+      const consumedDynamicRefresh = this.compactionDynamicBriefingPending;
+      this.compactionDynamicBriefingPending = false;
       if (consumedDurableRefresh) {
-        this.durableBriefingRefreshPending = false;
+        this.durableBriefingRefreshPending = null;
         this.durableBriefingRefreshResolvedEmpty = false;
         this.pendingDurableBriefingRefresh = null;
         this.durableBriefingRefreshPromise = null;
-        this.publishContextWatermark();
+        this.onRestoredLegacyBriefing?.();
       }
+      if (consumedDurableRefresh || consumedDynamicRefresh) this.publishContextWatermark();
       this.readOrcaDiscoveryBriefing = undefined;
       if (deliveredRoleText) this.lastDeliveredRoleBriefing = deliveredRoleText;
       this.pendingLegacyRoleBriefing = undefined;
       this.initialDirectoryBriefingPending = false;
-      this.compactionDirectoryBriefingPending = false;
       this.directoryGrantsDirty = false;
       discovery?.onSent();
       roleBriefing?.onSent();
@@ -2037,10 +2407,12 @@ export class AcpSession {
   }
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
+    turn.contextSnapshot = undefined;
     this.translator.beginPrompt();
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
+    addByokModelEffortMeta(params, this.byokModelEffort);
     this.connection.request('session/prompt', params, { timeoutMs: null, onSent }).then(
       (result) => {
         if (this.turn !== turn) return;
@@ -2088,7 +2460,10 @@ export class AcpSession {
         }
         const denialSummary = !turn.cancelTimer && !this.closing && (stopReason === 'end_turn' || stopReason === 'cancelled')
           ? turn.pendingAutoDenial : undefined;
-        this.finishTurn(turn.token, { stopReason, denialSummary });
+        const contextSnapshot = asRecord(result).stopReason === 'end_turn' && !turn.cancelTimer && !this.closing
+          && this.contextSelectionPending === 0 && turn.contextSelection === this.reportedSelection
+          ? turn.contextSnapshot : undefined;
+        this.finishTurn(turn.token, { stopReason, denialSummary, contextSnapshot });
       },
       (error: unknown) => this.finishTurn(turn.token, this.errorOutcome(error)),
     );
@@ -2155,7 +2530,8 @@ export class AcpSession {
       usageModel: first.usageModel,
       ...(turn.usageReceipts.every(part => part.usageModel === first.usageModel && isDeepStrictEqual(part.usagePrice, first.usagePrice))
         ? first.usagePrice && { usagePrice: first.usagePrice }
-        : { usageParts: turn.usageReceipts }),
+        : {}),
+      usageParts: turn.usageReceipts,
     } : undefined;
     if (turn.compaction) {
       this.backgroundPermission = null;
@@ -2167,10 +2543,15 @@ export class AcpSession {
     this.backgroundPermission = turn.cancelTimer || 'error' in outcome || outcome.stopReason === 'cancelled' || outcome.stopReason === 'refusal'
       ? null
       : { permissionTurnId: turn.permissionTurnId, gate: turn.gate };
-    if (publishFinalStatus) {
+    const snapshot = 'stopReason' in outcome ? outcome.contextSnapshot : undefined;
+    const correctLiveReading = snapshot && (snapshot.contextTokens !== this.usage.contextTokens
+      || snapshot.contextWindow !== this.usage.contextWindow || snapshot.contextTokens === 0);
+    if (snapshot) this.usage = { ...this.usage, ...snapshot };
+    if (publishFinalStatus || correctLiveReading) {
       const finalStatus: AgentEvent = {
         type: 'status',
-        data: { status: 'running', ...this.generationTiming.statusData(this.usage, finishNow), isRunning: true },
+        data: { status: 'running', ...this.generationTiming.statusData(this.usage, finishNow), isRunning: true,
+          ...(snapshot && { contextSnapshotAuthoritative: true }) },
       };
       this.autoReviewAgentText.observe(finalStatus);
       this.queue.push(finalStatus);
@@ -2210,6 +2591,7 @@ export class AcpSession {
     }
     const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
     if (error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')) {
+      logAcpSignInRequired(this.logger, error);
       return { error: 'The agent needs you to sign in again.', reason: 'acp-auth-required' };
     }
     if (classified?.kind === 'network-error') {
@@ -2229,6 +2611,14 @@ export class AcpSession {
         signals: acpCindyErrorSignals(classified),
       };
     }
+    if (error instanceof AcpRpcError && error.method === 'session/prompt'
+      && /\brequest inline media budget exceeded\b/i.test(error.peerMessage ?? '')) {
+      return {
+        error: error.message,
+        reason: 'acp-request-failed',
+        signals: { sdkError: 'invalid_request', usageLimit: false },
+      };
+    }
     return { error: error instanceof Error ? error.message : String(error), reason: 'acp-request-failed' };
   }
 
@@ -2245,10 +2635,23 @@ export class AcpSession {
     this.armOpenToolCap();
   }
 
+  private currentRunningStatus(): string {
+    if (this.turn?.awaitingOpenTools) {
+      const waiting = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+      if (waiting) {
+        this.turn.awaitingOpenToolsStatus = waiting;
+        return waiting;
+      }
+      this.turn.awaitingOpenTools = false;
+      delete this.turn.awaitingOpenToolsStatus;
+    }
+    return 'running';
+  }
+
   private emitRunningStatus(now = this.now()): void {
     this.emit([{
       type: 'status',
-      data: { status: 'running', ...this.generationTiming.statusData(this.usage, now), isRunning: true },
+      data: { status: this.currentRunningStatus(), ...this.generationTiming.statusData(this.usage, now), isRunning: true },
     }]);
   }
 
@@ -2281,7 +2684,7 @@ export class AcpSession {
       this.onContextWatermarkChange(this.id, {
         peakContextTokens: this.peakContextTokens,
         contextWindow: this.watermarkWindow,
-        briefingRefreshPending: this.durableBriefingRefreshPending,
+        briefingRefreshPending: this.durableBriefingRefreshPending === 'compaction' || this.compactionDynamicBriefingPending,
       });
     } catch (error) {
       this.logger?.warn('acp: context watermark observer failed', { error: String(error) });
@@ -2291,17 +2694,19 @@ export class AcpSession {
   private markCompacted(nextUsed: number, nextWindow?: number): void {
     this.peakContextTokens = nextUsed > 0 ? Math.floor(nextUsed) : 0;
     if (nextWindow !== undefined && nextWindow > 0) this.watermarkWindow = nextWindow;
-    if (!this.reviewMode && this.refreshDurableBriefing && this.initialBriefingDelivered) {
-      this.durableBriefingRefreshPending = true;
-      this.durableBriefingRefreshResolvedEmpty = false;
-      this.pendingDurableBriefingRefresh = null;
-      this.durableBriefingRefreshPromise = null;
-      if (this.extraDirs.length > 0 || this.writableDirs.length > 0) {
-        this.compactionDirectoryBriefingPending = true;
-      }
-      void this.prefetchDurableBriefingRefresh();
-    }
+    if (this.initialBriefingDelivered || this.hasContextSnapshot) this.scheduleCompactionBriefing();
     this.publishContextWatermark();
+  }
+
+  private scheduleCompactionBriefing(): void {
+    if (this.reviewMode || (!this.hasContextSnapshot && !this.refreshDurableBriefing)) return;
+    this.compactionDynamicBriefingPending = true;
+    if (!this.refreshDurableBriefing) return;
+    this.durableBriefingRefreshPending = 'compaction';
+    this.durableBriefingRefreshResolvedEmpty = false;
+    this.pendingDurableBriefingRefresh = null;
+    this.durableBriefingRefreshPromise = null;
+    void this.prefetchDurableBriefingRefresh();
   }
 
   private trackAgentContext(used: number, compacted: boolean, replay: boolean): void {
@@ -2348,14 +2753,15 @@ export class AcpSession {
   }
 
   private prefetchDurableBriefingRefresh(): Promise<void> {
-    if (!this.durableBriefingRefreshPending || !this.refreshDurableBriefing || this.reviewMode || this.ended) {
+    const reason = this.durableBriefingRefreshPending;
+    if (!reason || !this.refreshDurableBriefing || this.reviewMode || this.ended) {
       return Promise.resolve();
     }
     if (this.durableBriefingRefreshPromise) return this.durableBriefingRefreshPromise;
     const promise = Promise.resolve()
-      .then(() => this.refreshDurableBriefing!(this.acceptedMcpServers))
+      .then(() => this.refreshDurableBriefing!(this.acceptedMcpServers, reason))
       .then((result) => {
-        if (!this.durableBriefingRefreshPending || this.ended) return;
+        if (this.durableBriefingRefreshPromise !== promise || !this.durableBriefingRefreshPending || this.ended) return;
         const text = typeof result === 'string' ? result : result.text;
         const skillNames = typeof result === 'string' ? [] : (result.skillCommandNames ?? []);
         for (const name of skillNames) {
@@ -2392,6 +2798,9 @@ export class AcpSession {
     const selectionStable = this.contextSelectionPending === 0
       && (!this.turn || this.turn.contextSelection === this.reportedSelection);
     if (selectionStable) {
+      if (this.turn && !this.turn.compaction && !replay && window !== undefined && Number.isSafeInteger(used)) {
+        this.turn.contextSnapshot = { contextTokens: used, contextWindow: window };
+      }
       if (window !== undefined && this.observeContextWindow && !this.ended) {
         const modelId = this.model;
         if (modelId) {
@@ -2422,7 +2831,7 @@ export class AcpSession {
             && used <= this.peakContextTokens * ACP_COMPACT_DROP_RATIO
             && this.peakContextTokens - used >= ACP_COMPACT_MIN_DROP_TOKENS
           ) {
-            this.logger?.info('acp: detected context compaction from usage drop; scheduling durable briefing refresh', {
+            this.logger?.info('acp: detected context compaction from usage drop; scheduling context refresh', {
               sessionId: this.id,
               previousPeak: this.peakContextTokens,
               nextUsed: used,
@@ -2464,7 +2873,7 @@ export class AcpSession {
     this.selectedPermissionMode = mode;
     this.permissionMode = mode === 'bypassPermissions' ? 'bypassPermissions' : 'ask';
     if (changed) {
-      this.autoReviewDecisionCache.clear();
+      this.invalidateReviewContext();
       this.autoReviewUnavailableNotice.reset();
       this.autoReviewConfirmUndeliveredNotice.reset();
     }
@@ -2507,7 +2916,7 @@ export class AcpSession {
     this.currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
     this.autoReviewIntentInitialized = true;
     this.currentAutoReviewAuthority = nextAuthority ? { ...nextAuthority } : nextAuthority;
-    this.autoReviewDecisionCache.clear();
+    this.invalidateReviewContext();
     this.autoReviewUnavailableNotice.reset();
     this.autoReviewConfirmUndeliveredNotice.reset();
   }
@@ -2553,6 +2962,11 @@ export class AcpSession {
     return 'prompt-each-time';
   }
 
+  private invalidateReviewContext(): void {
+    this.reviewContextGeneration += 1;
+    this.autoReviewDecisionCache.clear();
+  }
+
   private reviewAutoAction(
     action: ReviewableAction,
     opts?: {
@@ -2573,6 +2987,7 @@ export class AcpSession {
     const hostAutoApprove = opts?.hostAutoApprove === true;
     const hostShortcutOnly = opts?.hostShortcutOnly === true;
     const directoryGeneration = this.directoryGeneration;
+    const contextGeneration = this.reviewContextGeneration;
     const primaryRoot = this.deviceHostedWorkingDir ?? this.cwd;
     const agentContext = this.autoReviewAgentText.snapshot(opts?.toolDescription);
     const request: AutoReviewRequest = {
@@ -2594,12 +3009,18 @@ export class AcpSession {
     return withAutoReviewContext(request, this.reviewAutoPermissionActionDelegate, (prepared) => {
       if (this.ended || this.closing
         || request.userIntent !== this.currentAutoReviewIntent
-        || request.authorizationContext !== (this.currentAutoReviewAuthority ?? undefined)) {
+        || request.authorizationContext !== (this.currentAutoReviewAuthority ?? undefined)
+        || contextGeneration !== this.reviewContextGeneration) {
         return Promise.resolve({
           verdict: 'block',
-          reason: 'User instructions changed; retry against the current request.',
+          reason: directoryGeneration !== this.directoryGeneration
+            ? DIRECTORY_REVIEW_EXPIRED.reason
+            : 'User instructions changed; retry against the current request.',
           policyReason: true,
         });
+      }
+      if (directoryGeneration !== this.directoryGeneration) {
+        return Promise.resolve(DIRECTORY_REVIEW_EXPIRED);
       }
       cacheKey = JSON.stringify([prepared, hostAutoApprove, hostShortcutOnly]);
       pending = this.autoReviewDecisionCache.get(cacheKey);
@@ -2618,17 +3039,22 @@ export class AcpSession {
       if (this.ended || this.closing
         || request.userIntent !== this.currentAutoReviewIntent
         || request.authorizationContext !== (this.currentAutoReviewAuthority ?? undefined)
-        || this.autoReviewDecisionCache.get(cacheKey) !== pending) {
+        || contextGeneration !== this.reviewContextGeneration) {
         return {
           verdict: 'block',
-          reason: 'User instructions changed; retry against the latest authorization.',
+          reason: directoryGeneration !== this.directoryGeneration
+            ? DIRECTORY_REVIEW_EXPIRED.reason
+            : 'User instructions changed; retry against the latest authorization.',
           policyReason: true,
         };
       }
       if (directoryGeneration !== this.directoryGeneration) {
+        return decision.verdict === 'block' ? decision : DIRECTORY_REVIEW_EXPIRED;
+      }
+      if (this.autoReviewDecisionCache.get(cacheKey) !== pending) {
         return {
           verdict: 'block',
-          reason: 'Directory permissions changed; retry with the current scope.',
+          reason: 'User instructions changed; retry against the latest authorization.',
           policyReason: true,
         };
       }
@@ -2696,8 +3122,11 @@ export class AcpSession {
       else this.emit(settled);
       const scopedId = child ? child.taskId + '/' + fields.toolCallId : fields.toolCallId;
       this.notePermissionRejected(scopedId);
-      if (!child && this.turn && this.generationTiming.observeToolCall(scopedId, 'failed', this.now())) {
-        this.emitRunningStatus();
+      if (!child && this.turn) {
+        const speedChanged = this.generationTiming.observeToolCall(scopedId, 'failed', this.now());
+        const awaitingChanged = this.refreshAwaitingOpenTools(this.turn);
+        if (this.translator.openTools().length === 0) this.clearInTurnTextIdleClose();
+        if (speedChanged || awaitingChanged) this.emitRunningStatus();
       }
     };
     const noteAndRejectEarly = (denialText: string): AcpPermissionOutcome => {
@@ -2710,8 +3139,11 @@ export class AcpSession {
       else this.emit(combined);
       const scopedId = child ? child.taskId + '/' + nativeCall.toolCallId : nativeCall.toolCallId;
       this.notePermissionRejected(scopedId);
-      if (!child && this.turn && this.generationTiming.observeToolCall(scopedId, 'failed', this.now())) {
-        this.emitRunningStatus();
+      if (!child && this.turn) {
+        const speedChanged = this.generationTiming.observeToolCall(scopedId, 'failed', this.now());
+        const awaitingChanged = this.refreshAwaitingOpenTools(this.turn);
+        if (this.translator.openTools().length === 0) this.clearInTurnTextIdleClose();
+        if (speedChanged || awaitingChanged) this.emitRunningStatus();
       }
       return selected(reject);
     };
@@ -2768,13 +3200,23 @@ export class AcpSession {
         formatPermissionDenial('system', 'Subagent working directory does not match the session directory scope.'),
       );
     }
+    const wasTrackedBeforePermission = !child && Boolean(
+      fields && this.translator.getToolCall(fields.toolCallId),
+    );
     const { events, toolCall: nativeCall } = (child?.translator ?? this.translator)
       .noteToolCall(fields ?? { toolCallId: `acp-permission-${randomUUID()}` });
     if (child) this.subagents.tools(child, events);
     else this.emit(events);
     const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
-    if (!child && this.turn && this.generationTiming.observeToolCall(toolCall.toolCallId, toolCall.status, this.now())) {
-      this.emitRunningStatus();
+    if (!child && this.turn) {
+      const awaitingChanged = !wasTrackedBeforePermission
+        ? this.clearAwaitingOpenTools(this.turn)
+        : false;
+      if (!wasTrackedBeforePermission) this.clearInTurnTextIdleClose();
+      const speedChanged = this.generationTiming.observeToolCall(toolCall.toolCallId, toolCall.status, this.now());
+      if (speedChanged || awaitingChanged) {
+        this.emitRunningStatus();
+      }
     }
     const mcpTarget = resolveAcpMcpApprovalTarget(toolCall, this.acceptedMcpServers);
     const rejectDecision = (denialText: string): AcpPermissionOutcome => {
@@ -2782,8 +3224,13 @@ export class AcpSession {
       const settled = (child?.translator ?? this.translator).rejectToolCall(nativeCall.toolCallId, denialText);
       if (child) this.subagents.tools(child, settled);
       else this.emit(settled);
-      if (!child && this.turn && this.generationTiming.observeToolCall(toolCall.toolCallId, 'failed', this.now())) {
-        this.emitRunningStatus();
+      if (!child && this.turn) {
+        const speedChanged = this.generationTiming.observeToolCall(toolCall.toolCallId, 'failed', this.now());
+        const awaitingChanged = this.refreshAwaitingOpenTools(this.turn);
+        if (this.translator.openTools().length === 0) this.clearInTurnTextIdleClose();
+        if (speedChanged || awaitingChanged) {
+          this.emitRunningStatus();
+        }
       }
       return selected(reject);
     };
@@ -2832,10 +3279,10 @@ export class AcpSession {
     const input = toolCall.rawInput;
     const hasInputRecord = input !== null && typeof input === 'object' && !Array.isArray(input);
     const requestInput = hasInputRecord ? input as AcpRecord : input === undefined ? {} : { value: input };
+    const canonicalMcpToolName = mcpTarget ? `mcp__${mcpTarget.serverName}__${mcpTarget.toolName}` : undefined;
     const policyToolName = toolCall.kind && Object.hasOwn(ACP_KIND_POLICY_NAMES, toolCall.kind)
       ? ACP_KIND_POLICY_NAMES[toolCall.kind]
       : undefined;
-    const toolName = (gate?.policy ? policyToolName : undefined) ?? acpToolDisplayName(toolCall);
     if (gate?.policy && toolCall.kind === 'execute'
       && (typeof requestInput.command !== 'string' || requestInput.command.trim() === '')) {
       this.reportPermissionDenial({
@@ -2848,15 +3295,34 @@ export class AcpSession {
     }
     const canRunRoutine = gate?.policy?.origin.kind !== 'im'
       || toolCall.kind === 'read' || toolCall.kind === 'search';
-    const turnPolicyForcePrompt = Boolean(
-      gate?.policy && (
-        (policyToolName && this.policyForcesConfirmation(gate.policy, policyToolName, requestInput))
-        || (toolCall.name && toolCall.name !== policyToolName
-          && this.policyForcesConfirmation(gate.policy, toolCall.name, requestInput))
-        || (!policyToolName && !toolCall.name
-          && this.policyForcesConfirmation(gate.policy, acpToolDisplayName(toolCall), requestInput))
-      ),
-    );
+    let policyMatchedToolName: string | undefined;
+    if (gate?.policy) {
+      const candidates: string[] = [];
+      const addCandidate = (candidate: string | undefined): void => {
+        if (candidate && !candidates.includes(candidate)) candidates.push(candidate);
+      };
+      addCandidate(canonicalMcpToolName);
+      if (toolCall.kind === 'execute') {
+        addCandidate(policyToolName);
+        addCandidate(toolCall.name);
+      } else {
+        addCandidate(toolCall.name);
+        addCandidate(policyToolName);
+      }
+      if (candidates.length === 0) {
+        addCandidate(acpToolDisplayName(toolCall));
+      }
+      for (const candidate of candidates) {
+        if (this.policyForcesConfirmation(gate.policy, candidate, requestInput)) {
+          policyMatchedToolName = candidate;
+          break;
+        }
+      }
+    }
+    const turnPolicyForcePrompt = policyMatchedToolName !== undefined;
+    const toolName = canonicalMcpToolName
+      ?? (gate?.policy ? (policyMatchedToolName ?? policyToolName) : undefined)
+      ?? acpToolDisplayName(toolCall);
     if (gate?.policy && canRunRoutine && policyToolName && hasInputRecord && requestGate.routine === true
       && !turnPolicyForcePrompt) {
       let writeOutsideAllowedDirs = false;
@@ -2905,48 +3371,104 @@ export class AcpSession {
 
     let autoReviewDecision: AutoReviewDecision | undefined;
     if (inAutoReview || hostAutoApprove) {
-      const normalizationGeneration = this.directoryGeneration;
-      const primaryRoot = this.deviceHostedWorkingDir ?? this.cwd;
-      const reviewInput = (mcpTarget && this.getMcpToolApprovalEvidence?.({
-        ...mcpTarget,
-        toolParams: toolCall.rawInput,
-      })) ?? toolCall.rawInput;
-      const normalizedAction = await normalizeAcpToolCallForAutoReview({
-        toolCall,
-        mcpTarget,
-        reviewInput,
-        cwd: primaryRoot,
-        workspaceRoots: this.autoReviewWorkspaceRoots(primaryRoot),
-        writableRoots: this.autoReviewWritableRoots(primaryRoot),
-        libraryRoot: this.libraryRoot,
-        deviceHosted: this.deviceHostedWorkingDir !== undefined,
-      });
-      if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
-      if (normalizationGeneration !== this.directoryGeneration) {
-        const policyCause = 'Directory permissions changed; retry with the current scope.';
-        return rejectAutoReview(policyCause, policyCause);
+      const originalContext = this.reviewContextGeneration;
+      const originalStop = this.stopGeneration;
+      const originalTurn = this.turn;
+      const stopped = (): boolean => Boolean(
+        signal.aborted
+        || this.closing
+        || this.turn?.cancelTimer
+        || this.turn?.compaction
+        || this.stopGeneration !== originalStop
+        || this.turn !== originalTurn,
+      );
+      const modeChangedNow = (): boolean => this.selectedPermissionMode !== reviewPermissionMode
+        || (inAutoReview && this.getPlanMode() === true);
+      let normalizationGeneration = this.directoryGeneration;
+      const reviewCurrentScope = async (): Promise<AutoReviewDecision> => {
+        normalizationGeneration = this.directoryGeneration;
+        const primaryRoot = this.deviceHostedWorkingDir ?? this.cwd;
+        const reviewInput = (mcpTarget && this.getMcpToolApprovalEvidence?.({
+          ...mcpTarget,
+          toolParams: toolCall.rawInput,
+        })) ?? toolCall.rawInput;
+        const normalizedAction = await normalizeAcpToolCallForAutoReview({
+          toolCall,
+          mcpTarget,
+          reviewInput,
+          cwd: primaryRoot,
+          workspaceRoots: this.autoReviewWorkspaceRoots(primaryRoot),
+          writableRoots: this.autoReviewWritableRoots(primaryRoot),
+          libraryRoot: this.libraryRoot,
+          deviceHosted: this.deviceHostedWorkingDir !== undefined,
+        });
+        if (stopped()) {
+          return {
+            verdict: 'block',
+            reason: 'User instructions changed; retry against the latest authorization.',
+            policyReason: true,
+          };
+        }
+        if (originalContext !== this.reviewContextGeneration) {
+          return {
+            verdict: 'block',
+            reason: normalizationGeneration !== this.directoryGeneration
+              ? DIRECTORY_REVIEW_EXPIRED.reason
+              : 'User instructions changed; retry against the latest authorization.',
+            policyReason: true,
+          };
+        }
+        if (normalizationGeneration !== this.directoryGeneration) {
+          return DIRECTORY_REVIEW_EXPIRED;
+        }
+
+        const actionToReview = turnPolicyForcePrompt || nonOwnerImAction
+          ? toolAutoReviewAction(toolName, reviewInput, undefined, normalizedAction)
+          : normalizedAction;
+
+        return this.reviewAutoAction(actionToReview, {
+          hostAutoApprove,
+          hostShortcutOnly: !inAutoReview,
+          toolDescription: toolCall.title,
+        });
+      };
+
+      let decision = await reviewCurrentScope();
+      if (stopped()) return { outcome: 'cancelled' };
+      if (
+        decision === DIRECTORY_REVIEW_EXPIRED
+        && inAutoReview
+        && originalContext === this.reviewContextGeneration
+        && !modeChangedNow()
+      ) {
+        decision = await reviewCurrentScope();
+        if (stopped()) return { outcome: 'cancelled' };
       }
-
-      const actionToReview = turnPolicyForcePrompt || nonOwnerImAction
-        ? toolAutoReviewAction(toolName, reviewInput, undefined, normalizedAction)
-        : normalizedAction;
-
-      const decision = await this.reviewAutoAction(actionToReview, {
-        hostAutoApprove,
-        hostShortcutOnly: !inAutoReview,
-        toolDescription: toolCall.title,
-      });
-      if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
 
       const livePermissionMode = this.selectedPermissionMode;
       if (livePermissionMode === 'bypassPermissions') {
         return allowDecision();
       }
-      const modeChanged = livePermissionMode !== reviewPermissionMode
-        || (inAutoReview && this.getPlanMode() === true);
+      const modeChanged = modeChangedNow();
       if (!modeChanged) {
         if (decision.verdict === 'allow') {
-          return allowDecision();
+          const outcome = await allowDecision();
+          if (stopped()) return { outcome: 'cancelled' };
+          const allowed = outcome.outcome === 'selected' && allowOnce && outcome.optionId === allowOnce.optionId;
+          if (!allowed || (normalizationGeneration === this.directoryGeneration && originalContext === this.reviewContextGeneration)) {
+            return outcome;
+          }
+          decision = {
+            verdict: 'block',
+            reason: normalizationGeneration !== this.directoryGeneration
+              ? DIRECTORY_REVIEW_EXPIRED.reason
+              : 'User instructions changed; retry against the latest authorization.',
+            policyReason: true,
+          };
+        }
+        if (!inAutoReview && decision.verdict === 'block' && decision.policyReason === true
+          && (decision === DIRECTORY_REVIEW_EXPIRED || normalizationGeneration !== this.directoryGeneration)) {
+          return rejectAutoReview(decision.reason, decision.reason);
         }
         if (inAutoReview && decision.verdict === 'block') {
           const policyCause = decision.policyReason === true ? decision.reason : undefined;
@@ -2993,8 +3515,16 @@ export class AcpSession {
     };
     const request = annotatePermissionRequestForAutoReview(baseRequest, autoReviewDecision);
     const pauseId = request.requestId;
-    if (this.turn && this.generationTiming.pauseInteraction(pauseId, this.now())) {
-      this.emitRunningStatus();
+    if (this.turn) {
+      let awaitingChanged = false;
+      if (!child) {
+        this.clearInTurnTextIdleClose();
+        awaitingChanged = this.clearAwaitingOpenTools(this.turn);
+      }
+      const paused = this.generationTiming.pauseInteraction(pauseId, this.now());
+      if (paused || awaitingChanged) {
+        this.emitRunningStatus();
+      }
     }
     try {
       const decision = await untilAborted(resolver(request, controller.signal), controller.signal);
@@ -3062,8 +3592,13 @@ export class AcpSession {
       questions: form.questions,
     };
     const pauseId = request.requestId;
-    if (this.turn && this.generationTiming.pauseInteraction(pauseId, this.now())) {
-      this.emitRunningStatus();
+    if (this.turn) {
+      this.clearInTurnTextIdleClose();
+      const awaitingChanged = this.clearAwaitingOpenTools(this.turn);
+      const paused = this.generationTiming.pauseInteraction(pauseId, this.now());
+      if (paused || awaitingChanged) {
+        this.emitRunningStatus();
+      }
     }
     try {
       const decision = await untilAborted(resolver(request, controller.signal), controller.signal);
@@ -3364,7 +3899,7 @@ export class AcpSession {
     this.configOptions = normalizeConfigOptions(raw);
     this.rememberNonPlanMode();
     if (this.getPlanMode() !== prevPlanMode || this.model !== prevModel) {
-      this.autoReviewDecisionCache.clear();
+      this.invalidateReviewContext();
     }
     if (this.model !== prevModel) {
       this.generationTiming.setModel(this.model);
@@ -3378,11 +3913,20 @@ export class AcpSession {
     if (!option.options.some((entry) => entry.value === modeId)) return;
     this.configOptions = this.configOptions.map((entry) => entry.id === option.id ? { ...entry, currentValue: modeId } : entry);
     this.rememberNonPlanMode();
-    this.autoReviewDecisionCache.clear();
+    this.invalidateReviewContext();
   }
 
   private buildCapabilities(): Capabilities {
-    return buildAcpCapabilities({ ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands);
+    const capabilities = buildAcpCapabilities(
+      { ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands,
+    );
+    const byokEfforts = this.byokModelEffort?.read().efforts;
+    if (!byokEfforts) return capabilities;
+    return {
+      ...capabilities,
+      effort: byokEfforts.length ? { supported: true } : { supported: false, reason: 'sdk-missing' },
+      effortLevels: byokEfforts.map(id => ({ id, displayName: id })),
+    };
   }
 
   private applyAgentCommands(names: readonly string[]): void {
@@ -3396,6 +3940,7 @@ export class AcpSession {
   private refreshCapabilities(): void {
     const selection = this.contextSelection();
     if (selection !== this.reportedSelection) {
+      if (this.turn) this.turn.contextSnapshot = undefined;
       this.reportedSelection = selection;
       this.reportedContextWindow = undefined;
       this.autoCompactBaseline = 0;
@@ -3458,6 +4003,9 @@ export class AcpSession {
   }
 
   private connectionClosedOutcome(info: AcpTransportClosed): AcpTurnOutcome {
+    if (info.hostStopReason === 'byok-model-relay-revoked') {
+      return { error: byokModelRelayErrorMessage(info.byokBindingRemoved), reason: byokModelRelayErrorReason(info.byokBindingRemoved) };
+    }
     return {
       error: info.hostStopReason === 'plugin-update'
         ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE
@@ -3472,13 +4020,19 @@ export class AcpSession {
     }
     this.discardPendingPrompts();
     const turn = this.turn;
+    const relayRevoked = info.hostStopReason === 'byok-model-relay-revoked';
     if (turn) {
-      this.finishTurn(turn.token, info.reason === 'closed-by-client'
+      this.finishTurn(turn.token, info.reason === 'closed-by-client' && !relayRevoked
         ? { stopReason: 'cancelled' }
         : this.connectionClosedOutcome(info));
     } else {
       this.emit(this.translator.flushPending());
       this.emit(this.translator.settleOpenTools('interrupted'));
+    }
+    if (relayRevoked && (!turn || turn.compaction)) {
+      this.queue.push({ type: 'error', turnScope: 'background', data: {
+        message: byokModelRelayErrorMessage(info.byokBindingRemoved), reason: byokModelRelayErrorReason(info.byokBindingRemoved), isTerminal: true,
+      } });
     }
     this.clearBackgroundSegmentClose();
     this.clearInTurnTextIdleClose();
@@ -3521,10 +4075,11 @@ export class AcpSession {
 
   private endEvents(): void {
     if (this.ended) return;
+    this.logSnapshotStartupFootprint();
     this.subagents.close();
     this.ended = true;
     this.generationTiming.dispose();
-    this.autoReviewDecisionCache.clear();
+    this.invalidateReviewContext();
     this.notifyReportedModelDetails(undefined);
     this.modelDetailsListener = undefined;
     this.clearBackgroundSegmentClose();

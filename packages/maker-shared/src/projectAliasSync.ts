@@ -15,13 +15,27 @@ import {
 } from './projectOrderSync.js';
 
 export const PROJECT_SETTINGS_SET_CHANNEL = 'sidebar-settings:set-project-info';
-import { PROJECT_SYMBOLS, parseProjectSymbol, validProjectIcon } from './projectIcons.js';
+import {
+  PROJECT_SYMBOLS,
+  PROJECT_ICON_COLORS,
+  PROJECT_ICON_SOFT_COLORS,
+  parseProjectSymbol,
+  parseProjectLetters,
+  validProjectIcon,
+  isProjectIconGradient,
+} from './projectIcons.js';
 export * from './projectIcons.js';
 export const PROJECT_ALIASES_GET_CHANNEL = 'sidebar-settings:get-project-aliases';
 export const PROJECT_ALIASES_CHANGED_CHANNEL = 'local-db:project-aliases:changed';
-export const HOST_PROJECT_SETTINGS_VERSION = 10 as const;
+export const PROJECT_IMPORTS_LIST_CHANNEL = 'sidebar-settings:list-project-imports';
+export const PROJECT_IMPORTS_CANCEL_CHANNEL = 'sidebar-settings:cancel-project-import';
+export const PROJECT_IMPORTS_DISMISS_CHANNEL = 'sidebar-settings:dismiss-project-import';
+export const PROJECT_IMPORTS_CHANGED_CHANNEL = 'sidebar-settings:project-imports-changed';
+export const HOST_PROJECT_SETTINGS_VERSION = 12 as const;
 export const HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED = 9 as const;
 export const HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS = 10 as const;
+export const HOST_PROJECT_SETTINGS_VERSION_RICH_COLORS = 11 as const;
+export const HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT = 12 as const;
 const BRAND_SYMBOLS: ReadonlySet<string> = new Set(['CindyMark', 'BrandArrow']);
 
 export function hostProjectSymbols(settingsVersion: number | undefined) {
@@ -30,12 +44,21 @@ export function hostProjectSymbols(settingsVersion: number | undefined) {
     : PROJECT_SYMBOLS.filter((symbol) => !BRAND_SYMBOLS.has(symbol.name));
 }
 
+export function hostProjectIconColors(settingsVersion: number | undefined, letters = false) {
+  const rich = (settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_RICH_COLORS;
+  return PROJECT_ICON_COLORS.filter((color) =>
+    (rich || (!PROJECT_ICON_SOFT_COLORS.some((item) => item === color) && !isProjectIconGradient(color))) &&
+    (!letters || !isProjectIconGradient(color))
+  );
+}
+
 export function hostSupportsProjectIcon(icon: unknown, settingsVersion: number | undefined): boolean {
   const symbol = typeof icon === 'string' ? parseProjectSymbol(icon) : null;
+  const letters = typeof icon === 'string' ? parseProjectLetters(icon) : null;
+  const color = symbol?.color ?? letters?.color;
   return (
-    !symbol ||
-    !BRAND_SYMBOLS.has(symbol.name) ||
-    (settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS
+    (!color || hostProjectIconColors(settingsVersion).includes(color)) &&
+    (!symbol || !BRAND_SYMBOLS.has(symbol.name) || (settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS)
   );
 }
 
@@ -47,8 +70,10 @@ export interface HostProjectAliasesSnapshot {
   settingsSupported?: boolean;
   settingsVersion?: number;
   creationRoot?: string;
+  creationRootSource?: 'setting' | 'inferred' | 'default';
   folderAvailability?: import("./projectCreation.js").ProjectFolderAvailability;
   createdProjectKey?: string;
+  importJob?: import("./projectCreation.js").ProjectImportJob;
   platform: string;
   ownerStamp?: SyncedProjectOrderOwnerStamp;
 }
@@ -244,6 +269,7 @@ export function parseHostProjectAliasesSnapshot(raw: unknown): HostProjectAliase
   }
   return {
     aliases,
+    ...((value.creationRootSource === 'setting' || value.creationRootSource === 'inferred' || value.creationRootSource === 'default') && { creationRootSource: value.creationRootSource }),
     ...(typeof value.creationRoot === 'string' ? { creationRoot: value.creationRoot } : {}),
     ...(typeof value.createdProjectKey === 'string' && projectAliasComparisonKey(value.createdProjectKey, value.platform) ? { createdProjectKey: value.createdProjectKey } : {}),
     ...(value.directories !== undefined ? { directories } : {}),
@@ -409,6 +435,7 @@ function snapshotsEqual(
     a.settingsSupported === b.settingsSupported &&
     a.settingsVersion === b.settingsVersion &&
     a.creationRoot === b.creationRoot &&
+    a.creationRootSource === b.creationRootSource &&
     JSON.stringify(a.directories ?? {}) ===
       JSON.stringify(b.directories ?? {}) &&
     JSON.stringify(a.mutedProjects ?? []) ===

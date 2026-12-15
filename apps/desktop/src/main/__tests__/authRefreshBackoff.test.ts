@@ -236,3 +236,53 @@ describe('401 quick retry deadlines', () => {
     expect(backoff.serverRejectedToken(2)).toBe(false);
   });
 });
+
+describe('cold-start network backoff and bounded wakeup', () => {
+  it('uses short jittered startup retries before joining the long exponential backoff', () => {
+    let now = 1_000_000;
+    const backoff = new AuthRefreshBackoff(
+      () => now,
+      () => 0.5,
+    );
+    expect(backoff.deferColdStartNetwork(0)).toBe(2_250);
+    expect(backoff.deferColdStartNetwork(0)).toBe(4_500);
+    expect(backoff.deferColdStartNetwork(0)).toBe(9_000);
+    expect(backoff.deferColdStartNetwork(0)).toBe(90_000);
+    expect(backoff.deferColdStartNetwork(0)).toBe(180_000);
+  });
+
+  it('nudges a pure-network cold-start wait with bounded jitter without resetting the long deadline', () => {
+    let now = 1_000_000;
+    const backoff = new AuthRefreshBackoff(
+      () => now,
+      () => 0,
+    );
+    for (let i = 0; i < 4; i++) backoff.deferColdStartNetwork(0);
+    expect(backoff.runtimeRemaining(0)).toBe(60_000);
+    const longDeadline = now + backoff.remaining(0);
+    expect(backoff.nudgeColdStartNetworkRecovery(0)).toBe(true);
+    expect(backoff.runtimeRemaining(0)).toBe(1_000);
+    expect(backoff.nudgeColdStartNetworkRecovery(0)).toBe(false);
+    now += 1_000;
+    backoff.startRuntimeAttempt(0);
+    backoff.deferColdStartNetwork(0);
+    expect(now + backoff.remaining(0)).toBe(longDeadline);
+    expect(backoff.runtimeRemaining(0)).toBe(longDeadline - now);
+    expect(backoff.nudgeColdStartNetworkRecovery(0)).toBe(true);
+    expect(backoff.runtimeRemaining(0)).toBe(1_500);
+    backoff.release(0);
+    expect(backoff.runtimeRemaining(0)).toBe(0);
+  });
+
+  it('never shortens server cooldowns or 5xx/429 waits on cold-start network nudges', () => {
+    const now = 1_000_000;
+    const backoff = new AuthRefreshBackoff(
+      () => now,
+      () => 0,
+    );
+    expect(backoff.defer(0, now + 120_000)).toBe(120_000);
+    expect(backoff.nudgeColdStartNetworkRecovery(0)).toBe(false);
+    expect(backoff.runtimeRemaining(0)).toBe(120_000);
+    expect(backoff.deferColdStartNetwork(0)).toBe(120_000);
+  });
+});

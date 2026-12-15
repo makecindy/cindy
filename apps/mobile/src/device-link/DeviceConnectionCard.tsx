@@ -7,14 +7,43 @@ import { deviceManagementDotToken, deviceManagementStatusText } from '@/session/
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, radius, spacing, textStyles } from '@/theme/tokens';
 import type { DeviceManagementListProps } from './DeviceManagementList.types';
-import { devicePlatform, signalBars } from './deviceManagementConnection';
-import { formatDeviceListHighLoadAlert, formatDeviceListLiveHeadline, resolveLiveDeviceBusy } from './machineStatusPresentation';
+import { devicePlatform, signalBars, type DeviceConnectionReading } from './deviceManagementConnection';
+import {
+  formatDeviceListHighLoadAlert,
+  formatDeviceListLiveHeadline,
+  formatIdleStatus,
+  formatRunningTasksLabel,
+  resolveLiveDeviceBusy,
+} from './machineStatusPresentation';
 import { canProbeMobilePeerUpdate, type PeerUpdateConfirmTarget } from './peerAppUpdateStore';
 import { MobileDeviceIcon } from './MobileDeviceIcon';
 
 const routeIcons = { direct: ArrowUpRight, relay: Waypoints, deviceLink: Link2, offline: Unplug, pending: CircleDashed };
 const grades = ['unavailable', 'slow', 'fair', 'good', 'excellent'] as const;
 export const deviceSignalBarHeights = [4, 7, 10, 13] as const;
+
+export function formatDeviceConnectionSummary(
+  t: TFunction,
+  reading: DeviceConnectionReading | undefined,
+  online: boolean,
+): string | null {
+  if (!online) return null;
+  const path = reading?.path ?? 'pending';
+  const pathLabel = t('devices.management.connection.' + path);
+  let transport = reading?.transport ? t('devices.management.transport.' + reading.transport) : '';
+  if (path === 'relay' && transport) {
+    transport = reading?.transport === 'webrtc' ? t('devices.management.transport.turn')
+      : t('devices.management.transport.peerRelay', { transport });
+  }
+  const measured = reading?.rttMs;
+  const rtt = measured != null && Number.isFinite(measured) && measured >= 0 ? Math.round(measured) : null;
+  const bars = signalBars(rtt);
+  const latency = rtt === null
+    ? null
+    : t('devices.management.signal.rtt', { value: rtt === 0 && measured ? '<1' : rtt });
+  const quality = bars > 0 ? t('devices.management.signal.' + grades[bars]) : null;
+  return [pathLabel, transport, latency, quality].filter(Boolean).join(' · ');
+}
 
 export function deviceConnectionCardInfo(
   t: TFunction,
@@ -42,6 +71,9 @@ export function deviceConnectionCardInfo(
   const platform = devicePlatform(row.device.deviceId, row.device.platform);
   const platformLabel = t('devices.management.platform.' + platform);
   const status = (live && formatDeviceListLiveHeadline(live, t)) ?? deviceManagementStatusText(row);
+  const compactStatus = (live && (formatRunningTasksLabel(live.runningTasks, t) ?? formatIdleStatus(live.idleSeconds, t)))
+    ?? deviceManagementStatusText(row);
+  const compactSummary = `${platformLabel} · ${compactStatus}`;
   const pathLabel = t('devices.management.connection.' + path);
   let transport = reading?.transport ? t('devices.management.transport.' + reading.transport) : '';
   if (path === 'relay' && transport) {
@@ -58,7 +90,7 @@ export function deviceConnectionCardInfo(
     onBattery ? t('devices.management.liveStatus.onBattery') : null, alert, pathLabel, transport,
     bars ? latency : '', quality].filter(Boolean).join(', ');
   return {
-    id, platform, platformLabel, name, status, path, pathLabel, transport, bars, quality, latency, label,
+    id, platform, platformLabel, name, status, compactSummary, path, pathLabel, transport, bars, quality, latency, label,
     online: device.online, canOpen: row.canOpen, dotToken: deviceManagementDotToken(row, busy),
     alert, onBattery, updateTarget, updating,
     devicePlatformRaw: device.platform ?? null,

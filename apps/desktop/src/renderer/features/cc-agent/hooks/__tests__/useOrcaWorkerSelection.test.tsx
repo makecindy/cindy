@@ -15,12 +15,20 @@ import {
 
 const mocks = vi.hoisted(() => ({
   workers: [] as WorkerInfo[],
+  device: 'X',
+  writes: vi.fn(),
+  listeners: new Set<() => void>(),
   refresh: vi.fn(),
   createWorker: vi.fn<(input: Record<string, unknown>) => Promise<void>>(async () => undefined),
   switchFocus: vi.fn(async () => undefined),
   idleWorker: vi.fn(async () => ({ ok: true as const, workerId: 'worker-b' })),
   toastError: vi.fn(),
   getCapabilities: vi.fn(),
+}));
+
+vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  getSessionDeviceId: () => mocks.device,
+  remoteProjectsStore: { subscribe(fn: () => void) { mocks.listeners.add(fn); return () => mocks.listeners.delete(fn); } },
 }));
 
 vi.mock('../useWorkers', () => ({
@@ -38,6 +46,7 @@ vi.mock('@/lib/makerTransport', () => ({
   agentCapabilitiesForDevice: (...args: unknown[]) => mocks.getCapabilities(...args),
   orcaWorkflowsForDevice: () => ({ createWorker: mocks.createWorker }),
   orcaWorkflowsFor: () => ({
+    updateWorker: mocks.writes.bind(null, mocks.device),
     createWorker: mocks.createWorker,
     switchFocus: mocks.switchFocus,
     idleWorker: mocks.idleWorker,
@@ -45,7 +54,8 @@ vi.mock('@/lib/makerTransport', () => ({
   }),
 }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
@@ -112,6 +122,34 @@ describe('useOrcaWorkerSelection', () => {
     mocks.getCapabilities.mockReset().mockResolvedValue({ supportsOrcaWorkerProject: true, supportsOrcaWorkerModelGroup: true });
     __resetWorkerAttentionStoreForTest();
     mocks.createWorker.mockReset().mockResolvedValue(undefined);
+  });
+
+  it.each(['route', 'roundtrip', 'account'])('pins the edited member across a %s change', async mode => {
+    const { setDataOwnerGeneration } = await import('@/contexts/dataOwnerGeneration');
+    mocks.device = 'X';
+    mocks.writes.mockClear();
+    setDataOwnerGeneration('A', 1);
+    const { result, unmount } = renderHook(() => useOrcaWorkerSelection({ leadSessionId: 'lead-1' }), { wrapper });
+    act(() => result.current.handleOpenEditWorker('worker-a'));
+    const move = (device: string) => { mocks.device = device; for (const f of mocks.listeners) f(); };
+    if (mode === 'account') {
+      setDataOwnerGeneration('B', 2);
+      setDataOwnerGeneration('A', 3);
+    } else {
+      move('Y');
+      if (mode === 'roundtrip') move('X');
+    }
+    for (let i = 0; i < 2; i++) await act(async () => {
+      expect(await result.current.handleUpdateWorker({ label: 'edited' })).toBe(false);
+    });
+    expect(mocks.writes).not.toHaveBeenCalled();
+    act(() => result.current.handleOpenEditWorker('worker-a'));
+    await act(async () => {
+      expect(await result.current.handleUpdateWorker({ label: 'edited' })).toBe(true);
+    });
+    expect(mocks.writes.mock.calls).toEqual([[mocks.device, { leadSessionId: 'lead-1', workerId: 'worker-a', label: 'edited' }]]);
+    unmount();
+    expect(mocks.listeners.size).toBe(0);
   });
 
   it('acknowledges a done worker after switching focus and clears attention after success', async () => {
@@ -428,6 +466,24 @@ describe('useOrcaWorkerSelection', () => {
     if (expectedReads) expect(mocks.getCapabilities).toHaveBeenCalledWith('host-b', 'claude-code');
     expect(mocks.createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(fields));
   });
+  it.each([undefined, false, 'true', 'failure', true])('preflights the new dialogue capability before remote Worker creation: %s', async capability => {
+    if (capability === 'failure') mocks.getCapabilities.mockRejectedValue(new Error('offline'));
+    else mocks.getCapabilities.mockResolvedValue({ supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: capability });
+    const { result } = renderHook(() => useOrcaWorkerSelection({ leadSessionId: 'lead-1', deviceId: 'host-b' }), { wrapper });
+    await act(async () => {
+      await result.current.handleCreateWorker({ role: 'tester', agent: 'codex', model: 'gpt-5.4', providerId: null, initialTask: '', workerDialogue: true });
+    });
+    expect(mocks.getCapabilities).toHaveBeenCalledExactlyOnceWith('host-b', 'claude-code');
+    if (capability === true) {
+      expect(mocks.createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workerDialogue: true }));
+      expect(mocks.createWorker.mock.calls[0]![0]).not.toHaveProperty('workingDir');
+      expect(mocks.createWorker.mock.calls[0]![0]).not.toHaveProperty('worktree');
+    } else {
+      expect(mocks.createWorker).not.toHaveBeenCalled();
+      expect(mocks.toastError).toHaveBeenCalledWith('orca.workerProject.remoteUnsupported');
+    }
+  });
+
   it.each([undefined, false, 'true', 'failure'])('refuses a selected remote project if current capability is unavailable: %s', async capability => {
     if (capability === 'failure') mocks.getCapabilities.mockRejectedValue(new Error('offline'));
     else mocks.getCapabilities.mockResolvedValue({ supportsOrcaWorkerProject: capability });

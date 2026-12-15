@@ -235,6 +235,7 @@ export type RemoteVoiceCallRequest =
       inputGeneration: number;
       pcmBase64: string;
     }
+  | { op: 'submit-turn'; callId: string; inputId: string; text: string }
   | {
       op: 'finish-utterance';
       callId: string;
@@ -290,6 +291,7 @@ export type RemoteVoiceCallStartResult = {
   voice: string;
   playInteractionSound?: boolean;
   openingGreeting?: boolean;
+  submitRetainedText?: true;
 };
 
 export type RemoteVoiceCallOpeningGreetingResult = {
@@ -731,6 +733,12 @@ export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallReques
         sessionId,
         ...(locale ? { locale } : {}),
       };
+    }
+    case 'submit-turn': {
+      const callId = boundedNonEmptyString(raw.callId, 64);
+      const inputId = boundedNonEmptyString(raw.inputId, 128);
+      const text = boundedNonEmptyString(raw.text, 32_000);
+      return callId && inputId && text ? { op: 'submit-turn', callId, inputId, text } : null;
     }
     case 'finish-utterance': {
       const callId = boundedNonEmptyString(raw.callId, 64);

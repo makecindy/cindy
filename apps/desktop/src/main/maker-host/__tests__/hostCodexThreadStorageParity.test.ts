@@ -3,8 +3,10 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { configureOwnerContext } from '../../ownerContext.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
 import { legacyCodexAccountHome } from '../codex-account-path.js';
 import { CodexThreadLocations } from '../codex-thread-locations.js';
 import * as desktop from '../codex-thread-storage.js';
@@ -136,6 +138,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  clearCurrentDbClient();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   fs.rmSync(root, { recursive: true, force: true });
@@ -208,6 +211,78 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
       rolloutPath: file,
     });
   });
+  it.each(['unique', 'shared', 'separate-sqlite', 'ambiguous', 'other-owner', 'wrong-meta', 'missing-history',
+    'stale-turn', 'owner-changed', 'concurrent-record', 'write-denied', 'invalid-shape', 'directory-changed',
+    'remote-agent', 'remote-share', 'coexisting-remote-agent'] as const)(
+    'recovers a zero-filled owner index only from verified native state (%s)',
+    async (scenario) => {
+      const ownerDb = new Database(':memory:');
+      onTestFinished(() => { ownerDb.close(); });
+      ownerDb.exec('CREATE TABLE sessions (id TEXT, sdk_session_id TEXT, agent_kind TEXT, remote_host_id TEXT, agent_device_id TEXT); CREATE TABLE messages (session_id TEXT, role TEXT, created_at INTEGER, agent_meta TEXT)');
+      const anchor = { turnCompleted: true, nativeForkAnchor: { kind: 'turn', id: 'latest-turn', sdkSessionId: id, agentKind: 'codex' } };
+      const primaryDeviceId = scenario === 'remote-agent' ? 'other-device' : scenario === 'remote-share' ? 'share:owner' : null;
+      ownerDb.prepare("INSERT INTO sessions VALUES ('task', ?, 'codex', NULL, ?)").run(id, primaryDeviceId);
+      ownerDb.prepare("INSERT INTO messages VALUES ('task', 'assistant', 1, ?)").run(JSON.stringify(anchor));
+      if (scenario === 'coexisting-remote-agent') {
+        ownerDb.prepare("INSERT INTO sessions VALUES ('remote-task', ?, 'codex', NULL, 'other-device')").run(id);
+        ownerDb.prepare("INSERT INTO messages VALUES ('remote-task', 'assistant', 2, ?)").run(JSON.stringify(anchor));
+      }
+      setCurrentDbClient({ query: async (sql: string, params: unknown[]) => ownerDb.prepare(sql).all(...params) } as DbClient, h.owner!);
+      const home = scenario === 'shared' ? path.join(h.profile, 'codex-home') :
+        legacyCodexAccountHome(h.profile, scenario === 'other-owner' ? 'someone-else' : h.owner, 'account-a');
+      const file = rollout(home);
+      fs.appendFileSync(file, JSON.stringify({ type: 'event_msg', payload: { type: 'task_complete', turn_id: scenario === 'stale-turn' ? 'old-turn' : 'latest-turn' } }) + '\n');
+      const sqliteHome = scenario === 'separate-sqlite' ? legacyCodexAccountHome(h.profile, h.owner, 'account-state') : home;
+      fs.mkdirSync(sqliteHome, { recursive: true });
+      state(sqliteHome, file);
+      if (scenario === 'ambiguous') {
+        const second = legacyCodexAccountHome(h.profile, h.owner, 'account-b');
+        state(second, rollout(second));
+      }
+      if (scenario === 'wrong-meta') fs.writeFileSync(file, JSON.stringify({ type: 'session_meta', payload: { id: 'someone-else' } }));
+      if (scenario === 'missing-history') fs.unlinkSync(file);
+      const dir = path.join(legacyCodexAccountHome(h.profile, h.owner, 'thread-index'), 'locations');
+      fs.mkdirSync(dir, { recursive: true });
+      const pointer = path.join(dir, id + '.json');
+      const corrupt = scenario === 'invalid-shape' ? Buffer.from('null') : Buffer.alloc(292);
+      fs.writeFileSync(pointer, corrupt);
+      const b = binding();
+      await expect(b.readCodexThreadStorageReadOnly(id)).rejects.toThrow(/index is damaged/i);
+      expect(fs.readFileSync(pointer)).toEqual(corrupt);
+      if (scenario === 'owner-changed' || scenario === 'concurrent-record') {
+        const original = fsp.readdir;
+        vi.spyOn(fsp, 'readdir').mockImplementationOnce((async (...args: Parameters<typeof original>) => {
+          if (scenario === 'owner-changed') h.generation++;
+          else await index().record(id, file, home);
+          return Reflect.apply(original, fsp, args);
+        }) as typeof original);
+        await expect(b.resolveCodexThreadStorage(id)).rejects.toThrow(/index is damaged/i);
+        if (scenario === 'owner-changed') expect(fs.readFileSync(pointer)).toEqual(corrupt);
+        else expect(await index().read(id)).toBe(file);
+      } else if (scenario === 'write-denied') {
+        vi.spyOn(fsp, 'writeFile').mockRejectedValueOnce(Object.assign(Error('denied'), { code: 'EACCES' }));
+        await expect(b.resolveCodexThreadStorage(id)).rejects.toThrow(/index is damaged/i);
+        expect(fs.readFileSync(pointer)).toEqual(corrupt);
+      } else if (scenario === 'directory-changed') {
+        const native = fs.realpathSync.native;
+        vi.spyOn(fs.realpathSync, 'native').mockImplementation(((p: string) =>
+          p === dir ? path.join(root, 'unexpected-directory') : native(p)) as typeof native);
+        const before = snapshot(root);
+        await expect(b.resolveCodexThreadStorage(id)).rejects.toThrow(/index is damaged/i);
+        expect(snapshot(root)).toEqual(before);
+      } else if (['unique', 'shared', 'separate-sqlite', 'invalid-shape', 'coexisting-remote-agent'].includes(scenario)) {
+        const before = snapshot(home);
+        expect(await b.resolveCodexThreadStorage(id)).toEqual({ historyHome: home, sqliteHome, rolloutPath: file });
+        expect(await b.prepareCodexResumeSession(id)).toBe(file);
+        expect(await index().read(id)).toBe(file);
+        expect(snapshot(home)).toEqual(before);
+      } else {
+        await expect(b.resolveCodexThreadStorage(id)).rejects.toThrow(/index is damaged/i);
+        await expect(b.prepareCodexResumeSession(id)).rejects.toThrow(/index is damaged/i);
+        expect(fs.readFileSync(pointer)).toEqual(corrupt);
+      }
+    },
+  );
   it('keeps an unmaterialized indexed path instead of an external copy', async () => {
     const home = path.join(root, 'account-a');
     const file = path.join(home, 'sessions', `rollout-${id}.jsonl`);
@@ -316,6 +391,70 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
       rolloutPath: file,
     });
     expect(snapshot(root)).toEqual(before);
+  });
+  it('retains shared codex-home imported history while skipping external discovery under skipLegacyDiscovery', async () => {
+    const b = binding();
+    const sharedHome = path.join(h.profile, 'codex-home');
+    const importedFile = path.join(sharedHome, 'sessions', `rollout-imported-${id}.jsonl`);
+    fs.mkdirSync(path.dirname(importedFile), { recursive: true });
+    fs.writeFileSync(
+      importedFile,
+      JSON.stringify({
+        type: 'session_meta',
+        timestamp: '2026-11-14T00:00:00Z',
+        payload: {
+          id,
+          timestamp: '2026-11-14T00:00:00Z',
+          cwd: root,
+          originator: 'codex_cli_rs',
+          source: 'cli',
+          model_provider: 'openai',
+        },
+      }) + '\n',
+    );
+    expect(await b.resolveCodexThreadStorage(id, { skipLegacyDiscovery: true })).toEqual({
+      historyHome: sharedHome,
+      sqliteHome: sharedHome,
+      rolloutPath: importedFile,
+    });
+
+    const externalId = '22222222-2222-4222-8222-222222222222';
+    const externalHome = path.join(root, 'external-codex');
+    const externalFile = path.join(
+      externalHome,
+      'sessions',
+      `rollout-2026-11-14T00-00-00-${externalId}.jsonl`,
+    );
+    fs.mkdirSync(path.dirname(externalFile), { recursive: true });
+    fs.writeFileSync(
+      externalFile,
+      JSON.stringify({
+        type: 'session_meta',
+        timestamp: '2026-11-14T00:00:00Z',
+        payload: {
+          id: externalId,
+          timestamp: '2026-11-14T00:00:00Z',
+          cwd: root,
+          originator: 'codex_cli_rs',
+          source: 'cli',
+          model_provider: 'openai',
+        },
+      }) + '\n',
+    );
+    const sharedDb = new Database(path.join(sharedHome, 'state_1.sqlite'));
+    sharedDb.exec(
+      'CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, source TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT NOT NULL, approval_mode TEXT NOT NULL, tokens_used INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, archived_at INTEGER, model TEXT, reasoning_effort TEXT, thread_source TEXT, originator TEXT)',
+    );
+    sharedDb.close();
+    const prevCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = externalHome;
+    try {
+      expect(await b.resolveCodexThreadStorage(externalId, { skipLegacyDiscovery: true })).toBeUndefined();
+      expect(await index().readStorage(externalId)).toBeUndefined();
+    } finally {
+      if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = prevCodexHome;
+    }
   });
 });
 it('reads Desktop profile changes at call time and refuses a closed Host runtime', async () => {

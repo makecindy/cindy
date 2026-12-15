@@ -215,6 +215,13 @@ export interface XdtHelperHistoryDeps {
   }) => Promise<ControlResult<{ sessionIds: string[] | null }>>;
   listWorkdirs: (args: ListWorkdirsArgs) => Promise<ControlResult<{ page: HistoryPage<HistoryWorkdir> }>>;
   listSessions: (args: ListSessionsArgs) => Promise<ControlResult<{ page: HistoryPage<HistorySession> }>>;
+  listTasks?: (args: import('./list_tasks.js').ListTasksArgs) => Promise<
+    ControlResult<{ result: import('./list_tasks.js').HistoryTaskListResult }, string>
+  >;
+  resolveCallerTaskOwner?: (args: {
+    callerSessionId?: string;
+    teammateId?: string;
+  }) => Promise<ControlResult<import('./list_tasks.js').HistoryTaskCallerOwner, string>>;
   getMessages: (
     args: GetMessagesArgs,
   ) => Promise<ControlResult<{ page: HistoryPage<HistoryMessage> }, HistoryReadErrorCode>>;
@@ -233,6 +240,18 @@ export interface XdtHelperHistoryDeps {
     failed: Array<{ teammateId: string; teammateName: string; code: string }>;
     incomplete: boolean;
   } | null>;
+  listDispatchedTasks?: (args: {
+    callerSessionId: string;
+    sessionIds?: string[] | null;
+    includeArchived: boolean;
+    activeWithinMinutes: number | null;
+    cursor?: HistoryCursor | null;
+  }) => Promise<
+    ControlResult<
+      { rows: import('./list_dispatched_tasks.js').DispatchedTaskHostRow[]; total: number; remaining?: number },
+      string
+    >
+  >;
   taskDigest?: (args: {
     sessionId: string;
     callerSessionId?: string;

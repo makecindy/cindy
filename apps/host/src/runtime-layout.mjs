@@ -38,6 +38,10 @@ export function resolveSourceElectronBinary() {
   }
 }
 
+export function hostSavedTeamsToolsEnabled(layout, teamMode) {
+  return !layout.packaged && teamMode === '1';
+}
+
 export function hostRuntimeLayout() {
   if (release && (release.platform !== process.platform || release.arch !== process.arch
       || release.modules !== process.versions.modules)) {
@@ -48,6 +52,10 @@ export function hostRuntimeLayout() {
   const vec = process.platform === 'win32' ? 'vec0.dll' : process.platform === 'darwin' ? 'vec0.dylib' : 'vec0.so';
   return {
     packaged: Boolean(release),
+    sshManagerBundles: {
+      cc: release ? resource('ssh-managers', 'cc-mgr.mjs') : path.join(root, 'packages/maker-cc-manager/dist/cc-mgr.mjs'),
+      pi: release ? resource('ssh-managers', 'pi-manager.mjs') : path.join(root, 'packages/maker-pi-manager/dist/pi-manager.mjs'),
+    },
     version: release?.version ?? JSON.parse(fs.readFileSync(path.join(desktop, 'package.json'), 'utf8')).version,
     configDir: release ? resource('config') : path.join(root, 'config'),
     drizzleDir: release ? resource('drizzle') : path.join(desktop, 'drizzle'),
@@ -56,8 +64,12 @@ export function hostRuntimeLayout() {
     sqliteVecPath: release ? resource('native', vec) : path.join(desktop, 'native', 'sqlite-vec', `${process.platform}-${process.arch}`, vec),
     webDir: release ? resource('web') : path.join(desktop, '.vite', 'renderer', 'main_window'),
     shimPath: release ? resource('web', 'shim.js') : path.join(root, 'apps', 'web', 'shim.js'),
+    sessionImportProbe: release ? path.join(root, 'bin', 'session-import-probe.cjs') : path.join(desktop, 'src/main/session-import/importDirectoryProcess.ts'),
     snapshotWorker: release ? path.join(root, 'bin', 'snapshot-worker.cjs') : path.join(desktop, 'src', 'main', 'cindy-brain', 'ghostSnapshotWorkerProcess.ts'),
+    wechatSilkWorker: release ? path.join(root, 'bin', 'silk-worker.mjs') : path.join(desktop, 'src', 'main', 'im', 'wechat', 'silkWorker.ts'),
     libraryWorker: release ? path.join(root, 'bin', 'library-worker.mjs') : null,
+    directoryPinBinary: release ? resource('tools', 'windows-directory-pin', 'directory_pin.node')
+      : path.join(desktop, 'resources/tools/windows-directory-pin/directory_pin.node'),
     atomicRenameBinary: release ? resource('tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : null,
     atomicRenameSource: release ? null : path.join(desktop, 'native', 'windows-atomic-rename', 'main.rs'),
     nodeWorker: release ? path.join(root, 'bin', 'node-worker.cjs') : null,
@@ -74,4 +86,8 @@ export function hostRuntimeLayout() {
       ? { inventory: path.join(root, 'SHA256SUMS.json'), entry: release.chromiumExecutable } : undefined,
     harnessRoot: release ? resource('harnesses') : path.join(root, 'apps'),
   };
+}
+
+export function hasAgentNetRuntimeAssets(layout, fileExists = fs.existsSync) {
+  return Boolean(layout.packaged) || (fileExists(layout.agentNetWorker) && fileExists(layout.agentNetCore));
 }

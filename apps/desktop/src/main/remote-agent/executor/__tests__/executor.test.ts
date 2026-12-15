@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { handleExecMcpRequest } from '../ccMcp';
@@ -36,6 +37,8 @@ function makeExecutor(
     onBackgroundJobExit?: RemoteExecutorOptions['onBackgroundJobExit'];
     allowVideoRead?: boolean;
     videoMaxBytes?: number;
+    readTaskMedia?: RemoteExecutorOptions['readTaskMedia'];
+    compactToolCatalog?: boolean;
   } = {},
 ) {
   const workspace = new ExecutorWorkspace({ workingDir: project, aliases: extra.aliases });
@@ -52,6 +55,8 @@ function makeExecutor(
     ...(extra.onBackgroundJobExit ? { onBackgroundJobExit: extra.onBackgroundJobExit } : {}),
     ...(extra.allowVideoRead !== undefined ? { allowVideoRead: extra.allowVideoRead } : {}),
     ...(extra.videoMaxBytes !== undefined ? { videoMaxBytes: extra.videoMaxBytes } : {}),
+    ...(extra.readTaskMedia ? { readTaskMedia: extra.readTaskMedia } : {}),
+    ...(extra.compactToolCatalog !== undefined ? { compactToolCatalog: extra.compactToolCatalog } : {}),
     capture: {
       beforeWrite: async (p) => {
         captured.push(p);
@@ -261,6 +266,83 @@ describe('Claude Code style file tools', () => {
     expect(result.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
   });
 
+  it('rejects unreadable PNG pixels even when the image header and dimensions are intact', async () => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, '无法解码.png');
+    const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'blue' } }).png().toBuffer();
+    const damaged = Buffer.from(png);
+    const idat = damaged.indexOf('IDAT');
+    expect(idat).toBeGreaterThan(0);
+    damaged[idat + 4] = 0;
+    await expect(sharp(damaged).metadata()).resolves.toMatchObject({ width: 4, height: 4 });
+    fs.writeFileSync(file, damaged);
+
+    const failed = await executor.callTool('Read', { file_path: file });
+    expect(failed.isError).toBe(true);
+    expect(failed.content).toEqual([{ type: 'text', text: expect.stringContaining('could not be decoded') }]);
+    expect(text(failed)).toContain('无法解码.png');
+    const write = await executor.callTool('Write', { file_path: file, content: 'overwrite' });
+    expect(text(write)).toContain('has not been read yet');
+    expect(fs.readFileSync(file)).toEqual(damaged);
+
+    fs.writeFileSync(file, png);
+    const restored = await executor.callTool('Read', { file_path: file });
+    expect(restored.content).toEqual([{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
+  });
+
+  it('validates image headers and rejects empty, corrupted, and Git LFS pointer media files', async () => {
+    const { executor } = makeExecutor('normal', { allowVideoRead: true, videoMaxBytes: 1024 });
+    const lfsPointer = [
+      'version https://git-lfs.github.com/spec/v1',
+      `oid sha256:${'a'.repeat(64)}`,
+      'size 2679210',
+      '',
+    ].join('\n');
+
+    const emptyPng = path.join(project, 'empty.png');
+    const lfsPng = path.join(project, 'lfs.png');
+    const badPng = path.join(project, 'corrupted.png');
+    const jpegAsPng = path.join(project, 'misnamed.png');
+    const lfsMp4 = path.join(project, 'lfs.mp4');
+
+    fs.writeFileSync(emptyPng, Buffer.alloc(0));
+    fs.writeFileSync(lfsPng, lfsPointer, 'utf8');
+    fs.writeFileSync(badPng, '<html>404 Not Found</html>', 'utf8');
+    const jpeg = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).jpeg().toBuffer();
+    fs.writeFileSync(jpegAsPng, jpeg);
+    fs.writeFileSync(lfsMp4, lfsPointer, 'utf8');
+
+    const emptyResult = await executor.callTool('Read', { file_path: emptyPng });
+    expect(emptyResult.isError).toBe(true);
+    expect(emptyResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(emptyResult)).toContain('Image file is empty');
+
+    const lfsImageResult = await executor.callTool('Read', { file_path: lfsPng });
+    expect(lfsImageResult.isError).toBe(true);
+    expect(lfsImageResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(lfsImageResult)).toContain('Git LFS pointer');
+    expect(text(lfsImageResult)).toContain('git lfs pull');
+
+    const badResult = await executor.callTool('Read', { file_path: badPng });
+    expect(badResult.isError).toBe(true);
+    expect(badResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(badResult)).toContain('not a valid PNG, JPEG, GIF, or WebP image');
+
+    const misnamedResult = await executor.callTool('Read', { file_path: jpegAsPng });
+    expect(misnamedResult.isError).not.toBe(true);
+    expect(misnamedResult.content[0]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
+    fs.writeFileSync(jpegAsPng, jpeg.subarray(0, 12));
+    const truncated = await executor.callTool('Read', { file_path: jpegAsPng });
+    expect(truncated.isError).toBe(true);
+    expect(truncated.content).toEqual([{ type: 'text', text: expect.stringContaining('could not be decoded') }]);
+
+    const lfsVideoResult = await executor.callTool('Read', { file_path: lfsMp4 });
+    expect(lfsVideoResult.isError).toBe(true);
+    expect(lfsVideoResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(lfsVideoResult)).toContain('Git LFS pointer');
+    expect(text(lfsVideoResult)).toContain('git lfs pull');
+  });
+
   it('returns short videos as MCP resource blobs only when allowVideoRead is enabled, with size/empty guards and virtualized URI', async () => {
     const bytes = Buffer.from('00000018667479706d70343200000000', 'hex');
     const clip = path.join(project, 'preview clip.mp4');
@@ -377,6 +459,97 @@ describe('Claude Code style file tools', () => {
     expect(text(await executor.callTool('Write', { file_path: created, content: 'hi' }))).toContain('File created successfully');
     expect(fs.readFileSync(created, 'utf8')).toBe('hi');
     expect(captured).toEqual([file, created]);
+  });
+
+  it('writes media of the task by media_url through the same checks as content', async () => {
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from([0, 255, 13, 10, 26])]);
+    const own = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const foreign = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const asked: string[] = [];
+    const { executor } = makeExecutor('normal', {
+      readTaskMedia: async (url) => {
+        asked.push(url);
+        if (url === own) return { bytes: png, mimeType: 'image/png' };
+        throw new Error(`${url} is not media of this task.`);
+      },
+    });
+    const created = path.join(project, 'assets', 'cat.png');
+    expect(text(await executor.callTool('Write', { file_path: created, media_url: own }))).toContain('File created successfully');
+    expect(fs.readFileSync(created).equals(png)).toBe(true);
+
+    const existing = path.join(project, 'old.png');
+    fs.writeFileSync(existing, 'old');
+    const unread = await executor.callTool('Write', { file_path: existing, media_url: own });
+    expect(unread.isError).toBe(true);
+    expect(text(unread)).toContain('has not been read yet');
+    expect(fs.readFileSync(existing, 'utf8')).toBe('old');
+
+    const notOurs = await executor.callTool('Write', { file_path: path.join(project, 'x.png'), media_url: foreign });
+    expect(notOurs.isError).toBe(true);
+    expect(text(notOurs)).toContain('is not media of this task');
+    expect(fs.existsSync(path.join(project, 'x.png'))).toBe(false);
+
+    for (const mediaUrl of ['/etc/passwd', 'https://example.com/a.png', 'cindy-media://client-wallpaper/x.webp', 42]) {
+      const refused = await executor.callTool('Write', { file_path: path.join(project, 'y.png'), media_url: mediaUrl });
+      expect(refused.isError).toBe(true);
+      expect(text(refused)).toContain('media_url must be');
+    }
+    const both = await executor.callTool('Write', { file_path: path.join(project, 'z.png'), media_url: own, content: 'x' });
+    expect(both.isError).toBe(true);
+    expect(text(both)).toContain('either content or media_url');
+
+    const outsideFile = path.join(outside, 'cat.png');
+    expect((await executor.callTool('Write', { file_path: outsideFile, media_url: own })).isError).toBe(true);
+    expect(fs.existsSync(outsideFile)).toBe(false);
+
+    expect(asked).toEqual([own, own, foreign, own]);
+    expect(captured).toEqual([created]);
+  });
+
+  it('asks for a media write only once the media is there, and writes nothing once the call is stopped', async () => {
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from([1, 2, 3])]);
+    const own = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const steps: string[] = [];
+    let stopDuring: 'read' | 'confirm' | null = null;
+    const controller = { current: new AbortController() };
+    const { executor } = makeExecutor('normal', {
+      readTaskMedia: async () => {
+        steps.push('read');
+        if (stopDuring === 'read') controller.current.abort();
+        return { bytes: png, mimeType: 'image/png' };
+      },
+      confirm: async () => {
+        steps.push('confirm');
+        if (stopDuring === 'confirm') controller.current.abort();
+        return true;
+      },
+    });
+    const file = path.join(project, '.env');
+    try {
+      for (const moment of ['read', 'confirm'] as const) {
+        stopDuring = moment;
+        controller.current = new AbortController();
+        const stopped = await executor.callTool('Write', { file_path: file, media_url: own }, controller.current.signal);
+        expect(stopped.isError).toBe(true);
+        expect(fs.existsSync(file)).toBe(false);
+      }
+      expect(steps).toEqual(['read', 'read', 'confirm']);
+      stopDuring = null;
+      steps.length = 0;
+      expect((await executor.callTool('Write', { file_path: file, media_url: own })).isError).not.toBe(true);
+      expect(steps).toEqual(['read', 'confirm']);
+      expect(fs.readFileSync(file).equals(png)).toBe(true);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('keeps Write content-only when the task cannot read its media', async () => {
+    const { executor } = makeExecutor();
+    const result = await executor.callTool('Write', { file_path: path.join(project, 'cat.png'), media_url: `cindy-media://blobs/${'a'.repeat(64)}.png` });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('content must be a string');
+    expect(fs.existsSync(path.join(project, 'cat.png'))).toBe(false);
   });
 
   it('edits exact unique text, honours replace_all, keeps CRLF and creates files from an empty old_string', async () => {
@@ -692,6 +865,29 @@ describe('raw operations for Pi', () => {
 });
 
 describe('cindy_exec MCP endpoint', () => {
+  it('offers media_url on Write only when the task can read its media', () => {
+    const readTaskMedia: RemoteExecutorOptions['readTaskMedia'] = async (url) => {
+      throw new Error(`${url} is not media of this task.`);
+    };
+    const write = (executor: RemoteExecutor) => executor.toolDefinitions().find((tool) => tool.name === 'Write')!;
+    const plain = write(makeExecutor().executor);
+    expect(plain.inputSchema.properties.media_url).toBeUndefined();
+    expect(plain.inputSchema.required).toEqual(['file_path', 'content']);
+    expect(plain.description).not.toContain('media_url');
+
+    const full = write(makeExecutor('normal', { readTaskMedia }).executor);
+    expect(full.inputSchema.properties.media_url).toMatchObject({ type: 'string' });
+    expect(full.inputSchema.required).toEqual(['file_path']);
+    expect(full.description).toContain('media_url');
+
+    const compact = write(makeExecutor('normal', { readTaskMedia, compactToolCatalog: true }).executor);
+    expect(compact.inputSchema.properties.media_url).toEqual({ type: 'string' });
+    expect(compact.inputSchema.required).toEqual(['file_path']);
+    expect(compact.description).toBe('Write complete file contents, or a task image by media_url instead of content. Read first if it exists.');
+    expect(write(makeExecutor('normal', { compactToolCatalog: true }).executor).description)
+      .toBe('Write complete file contents. Read first if it exists.');
+  });
+
   it('initializes, lists the Claude Code style tools and calls them', async () => {
     const { executor } = makeExecutor();
     const post = async (body: unknown) => {

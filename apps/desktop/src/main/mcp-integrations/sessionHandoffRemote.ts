@@ -7,7 +7,20 @@ import {
   DL_SESSION_HANDOFF_CHANNEL,
   type InvokeResultPayload,
 } from '@cindy/device-link';
-import { issueRemoteTaskActionReceipt, releaseRemoteTaskActionReceipt } from '../maker-ipc/remoteTaskActionReceipt.js';
+import {
+  assertRemoteTaskActionReceiptCurrent,
+  confirmRemoteTaskActionReceiptAdmission,
+  issueRemoteTaskActionReceipt,
+  releaseRemoteTaskActionReceipt,
+} from '../maker-ipc/remoteTaskActionReceipt.js';
+import { TASK_ACTION_LEASE_VERSION } from '../maker-ipc/taskActionLease.js';
+import { captureTaskActionSyncGuard } from '../maker-ipc/taskActionAuthorization.js';
+import type {
+  SessionHandoffDelivery,
+  SessionHandoffSteerFallbackReason,
+} from '../maker-ipc/sessionHandoffCore.js';
+
+export type ReplyAccessBlock = 'remote-control' | 'controller-revoked';
 
 export interface QualifiedSessionTarget {
   deviceId: string;
@@ -19,9 +32,11 @@ export interface RemoteSessionHandoffRequest {
   action?: 'create';
   create?: RemoteSessionCreation;
   message: string;
-  sender: { sessionId: string; title?: string; messageClientId?: string } | { kind: 'plugin'; pluginId: string; name?: string };
+  delivery?: SessionHandoffDelivery;
+  sender: { sessionId: string; title?: string; messageClientId?: string; replyUnavailable?: true } | { kind: 'plugin'; pluginId: string; name?: string };
   requestSource?: ForwardedRequestSource;
   taskActionReceipt?: string;
+  taskActionLease?: typeof TASK_ACTION_LEASE_VERSION;
   silent?: boolean;
 }
 
@@ -29,15 +44,19 @@ export type RemoteSessionHandoffResult =
   | ({
       ok: true;
       agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
-      wakeKind: 'resumed' | 'already-active' | 'queued' | 'created';
+      wakeKind: 'resumed' | 'already-active' | 'queued' | 'created' | 'steered';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
+      queuedMessageId?: string;
+      steerFallbackReason?: SessionHandoffSteerFallbackReason;
+      replyAccess?: ReplyAccessBlock;
     } & Partial<RemoteSessionCreated>)
   | {
       ok: false;
       errorCode: RemoteSessionHandoffErrorCode;
       message: string;
       movedTo?: TaskMovedTo;
+      replyAccess?: ReplyAccessBlock;
     };
 
 export interface TaskMovedTo {
@@ -71,6 +90,7 @@ export type RemoteSessionHandoffErrorCode =
   | 'WORKTREE_UNAVAILABLE'
   | 'BUDGET_MODEL_REQUIRES_API_MODE'
   | 'PROVIDER_ROUTE_UNAVAILABLE'
+  | 'PERMISSION_DENIED'
   | 'TASK_MOVED'
   | 'TASK_MOVING';
 
@@ -86,9 +106,15 @@ const TARGET_REJECTIONS = new Set<string>([
   'WORKTREE_UNAVAILABLE',
   'BUDGET_MODEL_REQUIRES_API_MODE',
   'PROVIDER_ROUTE_UNAVAILABLE',
+  'PERMISSION_DENIED',
 ]);
 const AGENT_KINDS = new Set(['claude-code', 'codex', 'pi', 'acp']);
-const WAKE_KINDS = new Set(['resumed', 'already-active', 'queued']);
+const WAKE_KINDS = new Set(['resumed', 'already-active', 'queued', 'steered']);
+const STEER_FALLBACK_REASONS = new Set<SessionHandoffSteerFallbackReason>([
+  'STEER_UNSUPPORTED',
+  'INPUT_BOUNDARY_BUSY',
+  'STEER_UNCERTAIN',
+]);
 
 function encodedIpcCode(message: string): string | null {
   return /(?:^|:\s*(?:Error:\s*)?)\[([A-Z0-9_]+)]/.exec(message)?.[1] ?? null;
@@ -143,20 +169,25 @@ function transportFailure(
   }
 }
 
+export const LEGACY_TARGET_NEEDS_INBOUND_MESSAGE =
+  '对方电脑的 Cindy 版本较旧，只有本机允许其他电脑控制时才能把消息发过去，消息没有发出。更新对方电脑后可以直接发送，或在本机允许后重试。';
+
 export function createRemoteSessionHandoff(deps: {
   captureRequest?: (sessionId: string, supplement: string, target?: { sessionId?: string }) => Promise<CapturedAgentRequest>;
   captureAccess(): () => void;
+  inboundAccessBlock?(deviceId: string): ReplyAccessBlock | null;
   invoke(
     deviceId: string,
     channel: string,
     args: unknown[],
-    options?: { preSend?: () => void },
+    options?: { preSend?: () => void; onRequestWritten?: () => void },
   ): Promise<InvokeResultPayload>;
 }) {
   return async (
     target: QualifiedSessionTarget,
     request: {
       message: string;
+      delivery?: SessionHandoffDelivery;
       sender(): Promise<RemoteSessionHandoffRequest['sender']>;
       create?(): Promise<RemoteSessionCreation>;
       silent?: boolean;
@@ -182,13 +213,20 @@ export function createRemoteSessionHandoff(deps: {
     }
     let response: InvokeResultPayload;
     let taskActionReceipt: string | undefined;
+    let replyAccess: ReplyAccessBlock | undefined;
+    let supportsRemoteSteer = false;
     let mutationStarted = false;
+    let actionExpiredBeforeSend = false;
+    let requestWritten = false;
+    let continuedAfterWrite = false;
+    const assertActionSync = captureTaskActionSyncGuard();
     const releaseReceipt = () => {
       if (taskActionReceipt) releaseRemoteTaskActionReceipt(taskActionReceipt);
     };
     const finishTransportFailure = (code: string, message: string, responseReceived = false) => {
       const actual = code === 'IPC_ERROR' ? encodedIpcCode(message) : code;
-      const result = transportFailure(responseReceived && actual === 'BACKPRESSURE' ? 'UNKNOWN' : code, message);
+      const deliveryUncertain = requestWritten && (!responseReceived || continuedAfterWrite);
+      const result = transportFailure(deliveryUncertain || (responseReceived && actual === 'BACKPRESSURE') ? 'UNKNOWN' : code, message);
       if (result.errorCode !== 'DELIVERY_UNKNOWN') releaseReceipt();
       return result;
     };
@@ -206,7 +244,8 @@ export function createRemoteSessionHandoff(deps: {
         taskActionVersion?: unknown; plainRequestBody?: unknown; ordinaryCreateVersion?: unknown;
         ordinaryCreatePluginEngine?: unknown; ordinaryCreateModelGroup?: unknown;
         ordinaryCreateAutoTitle?: unknown; pluginCaller?: unknown;
-        ordinaryCreateBaseRef?: unknown; silentDelivery?: unknown;
+        ordinaryCreateBaseRef?: unknown; silentDelivery?: unknown; steerDelivery?: unknown;
+        taskActionLease?: unknown;
       } | null;
       if (capability?.taskActionVersion !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer must support task-action authorization before a message can be sent.' };
@@ -222,6 +261,12 @@ export function createRemoteSessionHandoff(deps: {
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support silent delivery (silent=true). No message was sent.' };
       if ('pluginId' in sender && capability.pluginCaller !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer does not support Plugin callers; no message was sent.' };
+      const lease = capability.taskActionLease === TASK_ACTION_LEASE_VERSION;
+      supportsRemoteSteer = capability.steerDelivery === 1;
+      replyAccess = deps.inboundAccessBlock?.(target.deviceId) ?? undefined;
+      if (!lease && replyAccess)
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE, replyAccess };
+      if (replyAccess && 'sessionId' in sender) sender = { ...sender, replyUnavailable: true };
       assertCurrent();
       const delivered = capability.plainRequestBody === 1 || !captured?.legacy ? captured : { ...captured, ...captured.legacy };
       const body = delivered?.message ?? request.message;
@@ -231,24 +276,49 @@ export function createRemoteSessionHandoff(deps: {
       }
       taskActionReceipt = issueRemoteTaskActionReceipt({ ...target, ...('pluginId' in sender
         ? { senderPluginId: sender.pluginId } : { senderSessionId: sender.sessionId }), message: body,
-        ...(creation ? { operation: creationOperation(creation) } : {}) }, assertCurrent);
+        ...(creation ? { operation: creationOperation(creation) } : {}) }, assertCurrent, { lease });
+      if (lease) {
+        try {
+          await assertRemoteTaskActionReceiptCurrent(taskActionReceipt);
+        } catch {
+          releaseReceipt();
+          return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
+        }
+      }
       const wire: RemoteSessionHandoffRequest = {
         sessionId: target.sessionId,
         ...(creation ? { action: 'create' as const, create: creation } : {}),
         message: body,
+        ...(!creation && request.delivery === 'steer' && supportsRemoteSteer ? { delivery: 'steer' as const } : {}),
         ...(source && (source.plainBody ? source.delegatedText !== undefined : source.userText != null)
           ? { requestSource: source } : {}),
         sender,
         taskActionReceipt,
+        ...(lease ? { taskActionLease: TASK_ACTION_LEASE_VERSION } : {}),
         ...(request.silent === true ? { silent: true } : {}),
       };
       mutationStarted = true;
       response = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL, [wire], {
-        preSend: assertCurrent,
+        onRequestWritten: () => { requestWritten = true; },
+        preSend: () => {
+          if (requestWritten) continuedAfterWrite = true;
+          assertCurrent();
+          try {
+            assertActionSync?.();
+          } catch (error) {
+            actionExpiredBeforeSend = true;
+            throw error;
+          }
+        },
       });
-      if (response.ok && (response.result as { ok?: boolean; wakeKind?: string } | null)?.ok === true
-        && ['resumed', 'already-active'].includes((response.result as { wakeKind: string }).wakeKind)) releaseReceipt();
     } catch (error) {
+      if (mutationStarted && (requestWritten || (error instanceof DeviceLinkError && error.inFlight === true))) {
+        return transportFailure('UNKNOWN', '');
+      }
+      if (actionExpiredBeforeSend) {
+        releaseReceipt();
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
+      }
       if (creation && !mutationStarted) {
         return error instanceof DeviceLinkError ? capabilityProbeFailure(error.code, error.message)
           : capabilityProbeFailure('IPC_ERROR', error instanceof Error ? error.message : '');
@@ -295,6 +365,23 @@ export function createRemoteSessionHandoff(deps: {
     ) {
       return transportFailure('UNKNOWN', '');
     }
+    if (result.wakeKind === 'resumed' || result.wakeKind === 'already-active' || result.wakeKind === 'steered') releaseReceipt();
+    else if (taskActionReceipt) confirmRemoteTaskActionReceiptAdmission(taskActionReceipt);
+    const remoteSteerFallbackReason =
+      typeof result.steerFallbackReason === 'string'
+      && STEER_FALLBACK_REASONS.has(result.steerFallbackReason as SessionHandoffSteerFallbackReason)
+        ? (result.steerFallbackReason as SessionHandoffSteerFallbackReason)
+        : undefined;
+    const effectiveSteerFallbackReason: SessionHandoffSteerFallbackReason | undefined =
+      remoteSteerFallbackReason ?? (
+        !creation && request.delivery === 'steer' && !supportsRemoteSteer && result.wakeKind === 'queued'
+          ? 'STEER_UNSUPPORTED'
+          : undefined
+      );
+    const queuedMessageId =
+      typeof result.queuedMessageId === 'string' && result.queuedMessageId
+        ? result.queuedMessageId.slice(0, 256)
+        : undefined;
     return {
       ...(creation ? {
         targetSessionId: target.sessionId,
@@ -317,10 +404,13 @@ export function createRemoteSessionHandoff(deps: {
       } : {}),
       ok: true,
       agentKind: result.agentKind as 'claude-code' | 'codex' | 'pi' | 'acp',
-      wakeKind: result.wakeKind as 'resumed' | 'already-active' | 'queued' | 'created',
+      wakeKind: result.wakeKind as 'resumed' | 'already-active' | 'queued' | 'created' | 'steered',
       targetTitle: typeof result.targetTitle === 'string' ? result.targetTitle : null,
       targetLastUserSendAt:
         typeof result.targetLastUserSendAt === 'string' ? result.targetLastUserSendAt : null,
+      ...(queuedMessageId ? { queuedMessageId } : {}),
+      ...(effectiveSteerFallbackReason ? { steerFallbackReason: effectiveSteerFallbackReason } : {}),
+      ...(replyAccess ? { replyAccess } : {}),
     };
   };
 }

@@ -25,9 +25,9 @@ enum CindyShortcutIntentError: Error, CustomLocalizedStringResourceConvertible {
     case .emptyInput:
       return "Enter text or attach a file to send."
     case .tooManyAttachments:
-      return "Attach up to (CindyShortcutsStore.maxAttachments) files."
+      return "Attach up to \(CindyShortcutsStore.maxAttachments) files."
     case .invalidAttachmentSize:
-      return "Each attachment must be nonempty and no larger than (CindyShortcutsStore.maxAttachmentBytes / (1024 * 1024)) MiB."
+      return "Each attachment must be nonempty and no larger than \(CindyShortcutsStore.maxAttachmentBytes / (1024 * 1024)) MiB."
     case .computerOffline(let name):
       return "\(name) is currently offline."
     case .noOnlineComputer:

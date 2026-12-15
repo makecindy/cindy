@@ -12,7 +12,7 @@ export type SettingsReadBoundary = 'immediate' | 'nextTask' | 'nextAgentStart' |
 export type SettingsReadPrivacy = 'value' | 'configured' | 'publicReference' | 'safeProjection';
 export const SETTINGS_READ_PLATFORMS = ['darwin', 'win32', 'linux'] as const;
 export const SETTINGS_READ_HARNESSES = ['claude-code', 'codex', 'pi'] as const;
-export const SETTINGS_READ_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export const SETTINGS_READ_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 export const SETTINGS_READ_IM_CHANNELS = ['global', 'feishu', 'slack', 'discord', 'wechat', 'telegram', 'dingtalk', 'wecom', 'imessage'] as const;
 export const SETTINGS_READ_SHORTCUT_IDS = [
   'command-palette', 'command-palette-commands', 'search-tasks', 'toggle-inbox',

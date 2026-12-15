@@ -46,6 +46,30 @@ describe('wecom teammate-owned connection', () => {
     expect(unbound.companionLane?.('zhangsan')).toEqual({ kind: 'guest-dm', userId: 'zhangsan' });
   });
 
+  it('rejects stale connections, other recipients and malformed group routes', () => {
+    const status = vi.fn().mockReturnValue({ kind: 'connected', appId: 'aibot-1' });
+    const owner = vi.fn().mockReturnValue('user-1');
+    const bot = vi.fn().mockReturnValue('buddy');
+    const adapter = buildWecomAdapter({ getOwnerUserId: owner, getStatus: status } as unknown as WecomIM,
+      interactions, CONFIG, { companionBotId: bot });
+    const input = { im: 'wecom', wecomDirectReply: { botContextId: 'aibot-1', companionId: 'buddy', userId: 'user-1' } };
+    const key = 'im:wecom:aibot-1:g:wrk-group';
+    expect(adapter.connectedOwnerChatForInput?.('buddy', input)).toBe('user-1');
+    expect(adapter.connectedChatForLane?.('buddy', key)).toBe(encodeWecomGroupLane('wrk-group'));
+    for (const invalid of ['im:feishu:aibot-1:g:wrk-group', 'im:wecom:other:g:wrk-group',
+      'im:wecom:aibot-1:g:', key + ':t:x', key + '/x', 'im:wecom:aibot-1:dm:user-1']) {
+      expect(adapter.connectedChatForLane?.('buddy', invalid)).toBeUndefined();
+    }
+    owner.mockReturnValue('new-user');
+    expect(adapter.connectedOwnerChatForInput?.('buddy', input)).toBeUndefined();
+    for (const change of [() => owner.mockReturnValue(''), () => bot.mockReturnValue('other'), () => status.mockReturnValue({ kind: 'disconnected' })]) {
+      owner.mockReturnValue('user-1'); bot.mockReturnValue('buddy');
+      change();
+      expect(adapter.connectedChatForLane?.('buddy', key)).toBeUndefined();
+      expect(adapter.connectedOwnerChatForInput?.('buddy', input)).toBeUndefined();
+    }
+  });
+
   it('keeps guest group approval policy intact under bypassPermissions while owner turns stay unrestricted', () => {
     const im = { getOwnerUserId: () => 'zhangsan' } as unknown as WecomIM;
     const adapter = buildWecomAdapter(im, interactions, CONFIG, { companionBotId: 'bot-mia' });
@@ -55,6 +79,61 @@ describe('wecom teammate-owned connection', () => {
     const guestPolicy = adapter.turnPermissionPolicyFor?.(guestEvent);
     expect(guestPolicy).toBeDefined();
     expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!) ?? false).toBe(false);
+  });
+
+  it('scopes channelToolScopeFor to verified owner identity and invalidates on connection or owner changes', () => {
+    let owner = 'zhangsan';
+    let status: { kind: 'connected'; appId: string } | { kind: 'idle' } = { kind: 'connected', appId: 'aibot-1' };
+    let companion: string | null = null;
+    let eventCurrent = true;
+    const adapter = buildWecomAdapter(
+      { getOwnerUserId: () => owner, getStatus: () => status } as unknown as WecomIM,
+      interactions,
+      CONFIG,
+      { companionBotId: () => companion },
+    );
+    const dmOwner = adapter.channelToolScopeFor?.({
+      channelName: 'wecom', senderId: 'zhangsan', chatId: 'zhangsan', contextId: 'aibot-1', messageId: 'm1',
+      text: 'hi', attachments: [], unsupported: [],
+      assertCurrent: () => { if (!eventCurrent) throw new Error('STALE'); },
+    });
+    expect(dmOwner).toEqual({
+      channel: 'wecom', botId: 'aibot-1', laneUserId: 'zhangsan', chatId: 'zhangsan', chatKind: 'direct',
+      requesterIsOwner: true, companion: false, assertCurrent: expect.any(Function),
+    });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'wecom', senderId: 'lisi', chatId: 'lisi', contextId: 'aibot-1', messageId: 'm2',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toMatchObject({ chatKind: 'direct', requesterIsOwner: false });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'wecom', senderId: encodeWecomGroupLane('wrk-1'), chatId: 'wrk-1', contextId: 'aibot-1', messageId: 'm3',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toMatchObject({ chatKind: 'group', requesterIsOwner: false });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'wecom', senderId: encodeWecomGroupLane('wrk-1'), chatId: 'wrk-1', contextId: 'aibot-1', messageId: 'm4',
+      text: 'hi', attachments: [], unsupported: [], speaker: { id: 'zhangsan', name: 'Owner', isOwner: true },
+    })).toMatchObject({ chatKind: 'group', requesterIsOwner: true });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'wecom', senderId: encodeWecomGroupLane('wrk-1'), chatId: 'wrk-1', contextId: 'aibot-1', messageId: 'm5',
+      text: 'hi', attachments: [], unsupported: [], speaker: { id: 'stale-owner', name: 'Old', isOwner: true },
+    })).toMatchObject({ chatKind: 'group', requesterIsOwner: false });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'wecom', senderId: '   ', chatId: '   ', contextId: 'aibot-1', messageId: 'm6',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toBeUndefined();
+
+    expect(() => dmOwner?.assertCurrent?.()).not.toThrow();
+    owner = 'other';
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('WECOM_OWNER_CHANGED');
+    owner = 'zhangsan';
+    status = { kind: 'idle' };
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('WECOM_CONNECTION_CHANGED');
+    status = { kind: 'connected', appId: 'aibot-1' };
+    companion = 'bot-mia';
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('WECOM_SCOPE_COMPANION_CHANGED');
+    companion = null;
+    eventCurrent = false;
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('STALE');
   });
 });
 

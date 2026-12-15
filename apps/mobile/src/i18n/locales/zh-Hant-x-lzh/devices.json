@@ -137,10 +137,30 @@
       "recheckA11y": "複查 Cindy 新版",
       "checkFailed": "暫未能查新版。",
       "listBadgeA11y": "更「{{name}}」之 Cindy 至 {{version}}",
+      "noAvailableNow": "今渠暫無可易之新版",
+      "verifiedAt": "核驗之時 {{time}}",
+      "checkAgain": "複查更新",
+      "unsupported": "此機不支遠程核查更新。",
+      "legacyChannel": "此機暫未能核實今渠之最新版。",
+      "downloadedTitle": "已取 {{version}}",
+      "computerOffline": "此機已離線，復連後可複查。",
+      "restartUnverified": "未能核實重啟後之現行版次。機復連後可複查。",
+      "installUnverified": "未能確證安裝既成。請往彼機察看是否須准許權柄或手裝。",
+      "idleInstall": "閒時自裝更新",
+      "windowStart": "起始之時",
+      "anyTime": "閒時不限時辰",
+      "windowDuration": "歷時",
+      "windowHours_one": "{{count}} 小時",
+      "windowHours_other": "{{count}} 小時",
+      "desktopTimeZone": "依彼機時區 {{zone}}",
+      "savingPolicy": "方存並向彼機複讀…",
+      "policyUnverified": "未能確證所設已存。請查彼機後再試。",
       "confirm": {
         "title": "更「{{name}}」上之 Cindy 乎？",
         "description": "將自 {{from}} 更至 {{to}}。更畢此機將重啟 Cindy，遠連暫斷。",
-        "busyWarning": "此機尚有行務或暗工，重啟必致中斷。",
+        "busyWarning": "此機尚有行務或暗工。合條件之對話事務將於更新重啟後自續，幕後指令與在途生成則止。",
+        "interruptionHint": "重啟或致差事中輟，幕後指令與在途生成或止。",
+        "localPermissionHint": "若系統索求准許，須於彼機確認。",
         "linuxPermissionHint": "Linux 受管所裝者，或須於彼機鍵入密令。",
         "windowsPermissionHint": "若裝於護目錄中，或須於彼機准許權柄。",
         "action": "即刻更新"
@@ -222,6 +242,19 @@
         "handheld": "掌中器"
       },
       "defaultDetectedHint": "常制 · 辨為 {{label}}"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "於此電腦啟 Agent-Net",
+      "enableDescription": "「{{name}}」猶用舊制 Device Link，啟 Agent-Net 則連線更速而密。",
+      "enableManualDescription": "「{{name}}」猶用舊制 Device Link，請於電腦入「規制 → 遠端連線」啟 Agent-Net。",
+      "updateTitle": "新此電腦以啟 Agent-Net",
+      "updateDescription": "「{{name}}」版本尚舊且猶用舊制 Device Link，請先新該電腦之 Cindy，乃可啟 Agent-Net。",
+      "openSettings": "於電腦啟 Agent-Net 規制",
+      "openSettingsShort": "往啟",
+      "opening": "方啟…",
+      "openedOnComputer": "已於「{{name}}」啟遠端連線之規制。",
+      "openFailed": "未能遙啟規制，請於電腦自入「規制 → 遠端連線」。",
+      "dismiss": "閉此示"
     }
   },
   "common": {
@@ -281,9 +314,12 @@
         "never": "未嘗上線",
         "unknown": "前次上線之時未明",
         "justNow": "方纔上線",
-        "minutesAgo": "{{count}} 分前上線",
-        "hoursAgo": "{{count}} 時前上線",
-        "daysAgo": "{{count}} 日前上線",
+        "minutesAgo_one": "{{count}} 分前上線",
+        "minutesAgo_other": "{{count}} 分前上線",
+        "hoursAgo_one": "{{count}} 時前上線",
+        "hoursAgo_other": "{{count}} 時前上線",
+        "daysAgo_one": "{{count}} 日前上線",
+        "daysAgo_other": "{{count}} 日前上線",
         "onDate": "前次上線 {{date}}"
       }
     },
@@ -635,6 +671,7 @@
       "summarySeparator": "、",
       "filterEmptyCopy": "可於顯示規制之「篩」中調之或重設。",
       "filterTeammatesHeading": "同伴",
+      "showTeammateTasks": "示同伴之務",
       "filterAnySource": "全",
       "filterHideAutomations": "隱自動之務",
       "filterHideAllTeammates": "皆不示",
@@ -1045,7 +1082,11 @@
     "mrCount_one": "MR {{count}} 個",
     "prMrCount_one": "PR {{count}} 個",
     "mrCount_other": "MR {{count}} 個",
-    "prMrCount_other": "PR {{count}} 個"
+    "prMrCount_other": "PR {{count}} 個",
+    "pin": "置首",
+    "unpin": "罷置首",
+    "pinned": "已置首",
+    "pinFailed": "同伴置首未能更易"
   },
   "companionProfile": {
     "avatar": "肖像",
@@ -1131,7 +1172,10 @@
       "discord": "Discord"
     },
     "voice": "語音通話",
-    "wallpaper": "桌布"
+    "wallpaper": "桌布",
+    "keepLocalProject": "保留本機專案目錄與自運",
+    "deleteDescriptionPurge": "刪 {{name}} 後，除其同伴之名，斷群聊與外道，並盡清本機目錄、自運、對話與 worktree。此舉不可復原。",
+    "deleteDescriptionKeepProject": "刪 {{name}} 後，除其同伴之名，斷群聊與外道，然仍留本機目錄、卷宗與自運，作常務專案續用。"
   },
   "companionImport": {
     "title": "納同伴",
@@ -1244,7 +1288,7 @@
     "switchFailed": "主力之機暫不能更換，請稍後再試。",
     "skillTargetOutdated": "「{{device}}」不能接收正文逾 64 KB 之技藝。「{{name}}」仍行於原機。請另擇一機。",
     "skillTargetOutdated_skill": "「{{device}}」不能接收技藝「{{slug}}」，其正文 {{bodyBytes, number}} 位元組，逾 64 KB。「{{name}}」仍行於原機。請另擇一機。",
-    "unknownDevice": "另一機",
+    "unknownDevice": "未名之機",
     "runsOn": "行於「{{device}}」",
     "homeTitle": "主力之機",
     "moveTo": "移至「{{device}}」",
@@ -1268,7 +1312,12 @@
     "switchConflict": "{{name}} 之主力機已變，此次未更換",
     "homeOutdated": "主力之機「{{device}}」上之 Cindy 版本較舊，請先更新之，或於彼機更換",
     "homeUnreachable": "今連不上「{{device}}」，彼須在線並開啟「允許同帳號裝置控制本機」",
-    "sendUnreachable": "訊尚未達主力之機「{{device}}」，彼或已離線。可易機續之。"
+    "sendUnreachable": "訊尚未達主力之機「{{device}}」，彼或已離線。可易機續之。",
+    "deleteAction": "刪同伴",
+    "deleteTitle": "刪「{{name}}」乎？",
+    "deleteConfirm": "刪同伴",
+    "deleteDescriptionPurge": "立除 {{name}} 之同伴名並斷群聊與外道；原機他日復連時，自於後台盡清本機目錄、自運、對話與 worktree。",
+    "deleteDescriptionKeepProject": "立除 {{name}} 之同伴名並斷群聊與外道；原機他日復連時，自於後台留其本機目錄、卷宗與自運為常務專案。"
   },
   "sessionImport": {
     "entry": "自他器納入",
@@ -1284,6 +1333,7 @@
     "emptyDescription": "Cindy 可納下列諸器中之差事。君用過此等器後，歸而再察即可。",
     "noMatch": "無合式之差事",
     "dialogue": "言談",
+    "folderUnconfirmed": "目錄存否未明",
     "folderMissing": "原卷匣已不存",
     "groupTasks_one": "差事 {{count}}",
     "groupTasks_other": "差事 {{count}}",

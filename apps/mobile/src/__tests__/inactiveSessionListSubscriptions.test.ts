@@ -21,9 +21,14 @@ describe('inactive session list subscriptions', () => {
     expect(store).toContain(
       'gate ? gate.subscribe(subscribe, notify) : subscribe(notify)',
     );
-    expect(store).toContain(
-      "usePausableRemoteSessionStoreSnapshot('sessions', remoteSessionStore.getVisibleSessions)",
+    const sessionsHook = store.slice(
+      store.indexOf('export function useRemoteSessions'),
+      store.indexOf('export function useRemoteSessionLinkTarget'),
     );
+    expect(sessionsHook).toContain('usePausableRemoteSessionStoreSnapshot(');
+    expect(sessionsHook).toContain("'sessions'");
+    expect(sessionsHook).toContain('remoteSessionStore.getVisibleSessions');
+    expect(sessionsHook).toContain('remoteSessionStore.subscribeSessionCatalog');
     const previewHook = store.slice(
       store.indexOf('export function useRemoteSessionMessagePreview'),
       store.indexOf('// 本地「最近消息」缓存持久化'),
@@ -48,6 +53,6 @@ describe('inactive session list subscriptions', () => {
     );
     expect(runningHook).toContain('usePausableRemoteSessionStoreSnapshot(');
     expect(runningHook).toContain('() => remoteSessionStore.isSessionRunning(sessionId)');
-    expect(runningHook).toContain('remoteSessionStore.subscribeHomeStatus');
+    expect(runningHook).toContain('remoteSessionStore.subscribeSessionRunning(sessionId, cb)');
   });
 });

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL,
-  COMPANION_CLOUD_MERGE_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION,
+  COMPANION_CLOUD_TARGETS_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION,
   PROVIDER_SHARE_RELAY_CAPABILITY, providerShareHostPeer, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL,
   remoteInputRefusal } from '@cindy/device-link';
 import { createHostDeviceLink } from '../src/device-link.ts';
@@ -24,6 +24,7 @@ import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } 
 import { setSessionRouteLockImplementation } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { botProjectMemoryReview } from '../../desktop/src/main/maker-ipc/botProjectMode.ts';
 import { botProfileDir } from '../../desktop/src/main/maker-ipc/botProfileFolder.ts';
+import { withBotProfileLocks } from '../../desktop/src/main/maker-ipc/botProfileLock.ts';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.ts';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.ts';
@@ -51,7 +52,9 @@ import { mergeCompanionsInto } from '../../desktop/src/main/companion-cloud/merg
 import { runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { createHostMessageStore } from '../src/message-store.ts';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { hostSchedulerWorkingDirectoryPorts } from '../src/agent/working-directory.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
+import { writeProjectsRootDirectory } from '../../desktop/src/main/projects-root-settings.ts';
 
 const until = async (check, reason, timeoutMs = 5000) => {
   const end = Date.now() + timeoutMs;
@@ -63,7 +66,7 @@ const until = async (check, reason, timeoutMs = 5000) => {
 
 const INSTALL_FIXTURE_TIMEOUT_MS = 30_000;
 
-export async function exerciseHostCompanion(t, ready) {
+export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   const home = await mkdtemp(path.join(os.tmpdir(), 'cindy-companion-runtime-'));
   const owner = 'companion-start-fixture';
   configureAppDataDir(home);
@@ -186,7 +189,7 @@ export async function exerciseHostCompanion(t, ready) {
     if (route === '/me') {
       meReads++;
       return { actor: { id: 'fixture-owner' }, deviceId: deviceMismatch ? 'different-device' : 'node-fixture',
-        capabilities: { companionHome: true, directRoomClaim: true } };
+        capabilities: { companionHome: true, directRoomClaim: true, companionDeleteDisposition: 1 } };
     }
     if (route === '/actors') {
       if (rejectDate) throw transientRead();
@@ -201,6 +204,12 @@ export async function exerciseHostCompanion(t, ready) {
       const moved = Object.hasOwn(body, 'homeDeviceId') && actor.homeDeviceId !== body.homeDeviceId;
       if (moved) actor.homeDeviceId = body.homeDeviceId;
       if (body.disabled === true) actor.disabled = true;
+      if (body.disabled === false) {
+        actor.disabled = false;
+        actor.deleteDisposition = null;
+      } else if (body.deleteDisposition === 'purge' || body.deleteDisposition === 'keep_project') {
+        actor.deleteDisposition = body.deleteDisposition;
+      }
       if (body.disabled === true) await pushDuringRetirement('patch');
       if (moved) {
         patchCount++;
@@ -216,7 +225,7 @@ export async function exerciseHostCompanion(t, ready) {
     }
     const preferenceStore = actorId === undefined ? accountPreferences : preferences;
     if (route.startsWith('/preferences') && method === 'GET') {
-      if (actorId === undefined && route.includes('companion.deleted.v1')) await pushDuringRetirement('marker');
+      if (actorId === undefined && route.includes('companion.deleted.v2')) await pushDuringRetirement('marker');
       if (actorId === undefined) accountPreferenceReads.push(route);
       else assert.equal(actorId, actor.id);
       return [...preferenceStore.values()];
@@ -356,10 +365,15 @@ export async function exerciseHostCompanion(t, ready) {
       },
     },
     profileHold: () => input.profileHoldReason(),
+    profileHoldGeneration: () => input.profileHoldGeneration(),
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => input.workingDirectoryRecovery()),
     schedulerQueue: () => input.schedulerQueue(),
     scriptBroker: { async call() { assert.fail('The companion plan only runs a pre-run check'); } },
     async bootstrapSession() { assert.fail('The pre-run check must skip before creating a task'); },
     restoreArchivedSessionForSend: async () => {},
+    getManagedWorktreeReadinessForSession: async (_id, dir) =>
+      lstat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
     listProviders: async () => [],
     agents: () => ['pi'],
     quietArchive: { lastUserActionAt: () => 0, isBusy: () => false, hasPendingInput: () => false, publish() {} },
@@ -446,7 +460,7 @@ export async function exerciseHostCompanion(t, ready) {
     openSocket: async url => openSocket(url),
     local: () => ({
       profileDir: home, listMcpServers: async () => [],
-      readEffectiveBotModelChain: async () => [{ harness: 'pi', providerId: 'fixture-provider', model: 'fixture-model' }],
+      readEffectiveBotModelChain: async () => [{ harness, providerId: 'fixture-provider', model: 'fixture-model' }],
       validateTaskModel: async () => true, memory: () => null, remoteControlEnabled: () => true,
       insertHistory: persistMessage, onSessionCreated() {},
       deleteProjectSchedules: scheduler.deleteCompanionProjectSchedules,
@@ -467,7 +481,7 @@ export async function exerciseHostCompanion(t, ready) {
       listDevices: deviceLink.listCompanionDevices, receiveVersion: deviceLink.getCompanionReceiveVersion, uploadAvatar: async () => { throw new Error('This fixture uses an emoji avatar'); },
     },
     supportsProjectAutomation: () => projectAutomation && scheduler.supportsProjectAutomation(),
-    changed: () => hub.publish({ type: 'companion_roster_changed' }), accountPreferenceChanged() {}, log,
+    changed: () => hub.publish({ type: 'companion_roster_changed' }), accountPreferenceChanged() {}, accountChangesResumed() {}, log,
   });
   t.after(async () => {
     current = false;
@@ -635,7 +649,11 @@ export async function exerciseHostCompanion(t, ready) {
   assert.deepEqual(await invoke(COMPANION_CLOUD_HAND_OVER_CHANNEL, [actor.externalId, 'next-device']), { ok: false, code: 'BUSY' });
   assert.deepEqual(await invoke(COMPANION_CLOUD_FLUSH_CHANNEL, [actor.externalId]), { ok: false, code: 'BUSY' });
   const sideEffectsBeforeMerge = [imported.size, preferences.size, patchCount];
-  assert.deepEqual(await invoke(COMPANION_CLOUD_MERGE_CHANNEL, [actor.externalId, ['other-copy']]), { ok: false, code: 'HOME_OUTDATED' });
+  for (const channel of ['maker:companion-cloud:merge', 'maker:companion-cloud:merge-cindy']) {
+    const reply = await desktop.invoke('node-fixture', { channel, args: [actor.externalId, ['other-copy']] });
+    assert.equal(reply.ok, false);
+    assert.equal(reply.error.code, 'CHANNEL_NOT_ALLOWED');
+  }
   assert.deepEqual([imported.size, preferences.size, patchCount], sideEffectsBeforeMerge);
   assert.equal(patchCount, 0);
   homeClock += 60_001;
@@ -805,6 +823,19 @@ export async function exerciseHostCompanion(t, ready) {
   };
   await refused(historyTask, 'non-canonical-input');
   await refused(canonical, 'other-owner-input', guest, providerShareHostPeer('fixture-share', 'node-fixture'));
+
+  const hiddenAt = Date.now();
+  const setProfileHidden = opened.db.prepare('UPDATE bot_profiles SET hidden_at=? WHERE id=?');
+  setProfileHidden.run(hiddenAt, actor.externalId);
+  assert.equal(await readSession(canonical, { forHandoff: true }), null);
+  await input.closeRuntime(canonical);
+  const hiddenInput = { clientId: 'hidden-companion-input', text: 'Reply to this hidden companion input' };
+  await enqueue(canonical, hiddenInput);
+  await until(() => maker.getSession(canonical)?.isTurnRunning(), 'The hidden companion did not receive its input');
+  await finishInput(hiddenInput.clientId, 'Reply from the hidden companion');
+  assert.equal(opened.db.prepare('SELECT hidden_at FROM bot_profiles WHERE id=?').get(actor.externalId).hidden_at, hiddenAt);
+  await refused(historyTask, 'hidden-companion-history-input');
+  setProfileHidden.run(null, actor.externalId);
 
   const authorization = await runtime.captureHome(actor.externalId);
   assert.ok(authorization);
@@ -1005,8 +1036,8 @@ export async function exerciseHostCompanion(t, ready) {
     await lstat(definitionPath);
     return { taskId, scheduleId: schedule.id, dir, definitionPath, task };
   };
-  const blankTask = { status: 'deleted', source: 'bot' };
-  const assertClean = async (id, fixture, expectedTask = { status: 'archived', source: 'desktop' }) => {
+  const blankTask = { status: 'deleted', source: 'desktop' };
+  const assertClean = async (id, fixture, expectedTask = { status: 'deleted', source: 'desktop' }) => {
     await until(() => !profileRow(id), 'a retired Host profile was not removed');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM bot_session_links WHERE bot_id=?').get(id).count, 0);
     assert.deepEqual(fixture.task.get(fixture.taskId), expectedTask);
@@ -1084,15 +1115,15 @@ export async function exerciseHostCompanion(t, ready) {
       await retireAtDesktop();
       changed(actorChanged);
       await assertClean(id, fixture);
-      assert.deepEqual(taskHistory(fixture.taskId), history);
-      assert.deepEqual((await loadAgentInputQueueSnapshotState(fixture.taskId)).items, unsent,
-        'ordinary archive keeps the previously retained unsent messages');
+      assert.deepEqual(taskHistory(fixture.taskId), [], 'default purge clears companion chat history');
+      assert.deepEqual((await loadAgentInputQueueSnapshotState(fixture.taskId)).items, [],
+        'default purge clears queued and unsent messages');
       assert.equal(lateInput?.ok, false, JSON.stringify(lateInput));
       assert.equal(remoteInputRefusal(lateInput.error?.message ?? ''), 'taskInactive');
       assert.ok(!(await loadAgentInputQueueSnapshotState(projectTaskId)).items.some(item => item.clientId === 'late-project-input'));
       assert.ok(!sent.some(item => item.id === projectTaskId));
       assert.equal(maker.getSession(projectTaskId), null);
-      assert.deepEqual(fixture.task.get(projectTaskId), { status: 'archived', source: 'desktop' });
+      assert.deepEqual(fixture.task.get(projectTaskId), { status: 'deleted', source: 'desktop' });
     } finally {
       afterRuntimeClosed = undefined;
       setSessionRouteLockImplementation(null);
@@ -1113,11 +1144,8 @@ export async function exerciseHostCompanion(t, ready) {
     const fixture = await installDeletionFixture(id);
     const action = await readDeletionAction(id);
     assert.equal((await phone.invoke('node-fixture', {
-      channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{ ...action, input: { confirmName: id } }],
+      channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{ ...action, input: {} }],
     }, 3500)).ok, false, 'another controller cannot use the deletion grant');
-    assert.equal((await desktop.invoke('node-fixture', {
-      channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{ ...action, input: { confirmName: 'wrong name' } }],
-    }, 3500)).ok, false);
     assert.equal(actor.disabled, undefined);
     await input.setInteractionLock(fixture.taskId, 'retire-queue', true);
     const item = { clientId: 'retire-pending-input', text: 'Do not dispatch after retirement', durableDelivery: true };
@@ -1128,7 +1156,7 @@ export async function exerciseHostCompanion(t, ready) {
     const granted = await readDeletionAction(id);
     retirementPush = { timing, active: false, started: Promise.withResolvers(), proceed: Promise.withResolvers() };
     try {
-      const receipt = await invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, [{ ...granted, input: { confirmName: id } }]);
+      const receipt = await invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, [{ ...granted, input: {} }]);
       assert.ok(receipt.effects.some(effect => effect.kind === 'refresh-collection'));
       assert.equal(receipt.effects.find(effect => effect.kind === 'toast')?.message.fallback, 'Buddy deleted');
       assert.equal(actor.disabled, true);
@@ -1235,20 +1263,53 @@ export async function exerciseHostCompanion(t, ready) {
     assert.equal(accountPreferenceReads.length, markerReads, 'merging does not even need a deletion-marker lookup');
   });
 
-  await t.test('a mismatched deletion marker leaves the disabled Host copy archived', async () => {
-    const id = 'mismatched-deletion';
+  await t.test('a legacy deletion marker without disposition leaves the disabled Host copy archived', async () => {
+    const id = 'legacy-deletion';
     const fixture = await installDeletionFixture(id);
     const key = `companion.deleted.v1:${actor.id}`;
-    accountPreferences.set(key, { key, value: 'other-actor', revision: 1 });
+    const dispositionKey = `companion.deletion-disposition.v1:${actor.id}`;
+    accountPreferences.set(key, { key, value: actor.id, revision: 1 });
     await request(`/actors/${actor.id}`, undefined, 'PATCH', {
       disabled: true, homeDeviceId: null, expectedHomeDeviceId: 'node-fixture',
     });
     changed(actorChanged);
-    await until(() => accountPreferenceReads.includes(`/preferences?key=${encodeURIComponent(key)}`), 'Host did not verify the marker');
+    await until(() => accountPreferenceReads.includes(`/preferences?key=${encodeURIComponent(dispositionKey)}`), 'Host did not check the legacy disposition');
     assert.equal(profileRow(id)?.status, 'archived');
     assert.deepEqual(fixture.task.get(fixture.taskId), { status: 'active', source: 'bot' });
     assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId));
     await lstat(fixture.definitionPath);
+  });
+
+  await writeProjectsRootDirectory(path.join(home, 'retained-projects'));
+  const waitForRetainedCopyCleanup = async (id, reason) => {
+    await until(() => !profileRow(id), reason);
+    await withBotProfileLocks([id], () =>
+      assert.rejects(lstat(botProfileDir(ownerScopedUserDataPath(), id)), { code: 'ENOENT' }));
+  };
+
+  await t.test('converges an offline-deleted Host companion using actor.deleteDisposition without preference lookup', async () => {
+    const id = 'offline-keep-project';
+    const fixture = await installDeletionFixture(id);
+    const markerReadsBefore = accountPreferenceReads.length;
+    await request(`/actors/${actor.id}`, undefined, 'PATCH', {
+      disabled: true, homeDeviceId: null, deleteDisposition: 'keep_project',
+    });
+    changed([{ type: 'actor.changed', entityId: actor.id, data: { homeDeviceId: null, disabled: true, deleteDisposition: 'keep_project' } }]);
+    await waitForRetainedCopyCleanup(id, 'Host did not converge offline-deleted companion using actor.deleteDisposition');
+    assert.equal(accountPreferenceReads.length, markerReadsBefore, 'actor.deleteDisposition avoids querying preference markers');
+    assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId), 'keep_project preserves project automation schedule');
+  });
+
+  await t.test('converges keep_project on an older server using only the v2 deletion marker', async () => {
+    const id = 'offline-keep-project-old-server';
+    const fixture = await installDeletionFixture(id);
+    const key = `companion.deleted.v2:${actor.id}`;
+    accountPreferences.set(key, { key, value: { actorId: actor.id, disposition: 'keep_project' }, revision: 1 });
+    await request(`/actors/${actor.id}`, undefined, 'PATCH', { disabled: true, homeDeviceId: null });
+    changed(actorChanged);
+    await waitForRetainedCopyCleanup(id, 'Host did not converge keep_project using the v2 deletion marker');
+    assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId));
+    assert.equal(accountPreferences.has(`companion.deleted.v1:${actor.id}`), false);
   });
 }
 

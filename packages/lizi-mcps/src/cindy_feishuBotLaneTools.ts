@@ -3,8 +3,9 @@ import path from 'node:path';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { feishuPermissionGuidance } from '@cindy/maker-shared/feishu-card-setup';
 
-import type { FeishuBotLaneScope } from './types.js';
+import type { FeishuBotLaneScope, FeishuReplyFileScope } from './types.js';
 
 const TEXT_MAX_CHARS = 30_000;
 const EMOJI_TYPE_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
@@ -26,12 +27,12 @@ function result(payload: Record<string, unknown>, isError = false): ToolResult {
   };
 }
 
-function noScope(): ToolResult {
+function noScope(hint = ''): ToolResult {
   return result(
     {
       ok: false,
       errorCode: 'NO_ACTIVE_FEISHU_SCOPE',
-      error: '该工具只在由飞书 / Lark 消息触发、且仍在进行中的轮次里可用。',
+      error: '该工具只在由飞书 / Lark 消息触发、且仍在进行中的轮次里可用。' + hint,
     },
     true,
   );
@@ -46,6 +47,8 @@ interface ApiErrorLike {
   code?: number;
   httpStatus?: number;
   apiMsg?: string;
+  missingPermissions?: readonly string[];
+  permissionApp?: { service: unknown; appId?: string };
   message?: string;
 }
 
@@ -59,7 +62,9 @@ function failure(err: unknown, action: string): ToolResult {
         action,
         ...(e.code !== undefined ? { code: e.code } : {}),
         ...(e.httpStatus !== undefined ? { http_status: e.httpStatus } : {}),
-        msg: e.apiMsg ?? e.message ?? 'unknown',
+        msg: e.code === 99991672
+          ? feishuPermissionGuidance(e.permissionApp?.service, e.permissionApp?.appId, e.missingPermissions ?? [])
+          : e.apiMsg ?? e.message ?? 'unknown',
       },
       true,
     );
@@ -168,6 +173,8 @@ async function pinCallApiTarget(
 export function registerFeishuLaneTools(
   server: McpServer,
   getLaneScope: () => FeishuBotLaneScope | null,
+  getReplyFileScope?: () => FeishuReplyFileScope | null,
+  hasScheduledCardDelivery?: () => boolean,
 ): void {
   const replyArg = z
     .string()
@@ -239,10 +246,26 @@ export function registerFeishuLaneTools(
     },
     async ({ path: absPath, display_name }) => {
       const scope = getLaneScope();
-      if (!scope) return noScope();
+      const reply = !scope ? getReplyFileScope?.() : null;
+      if (!scope && !reply) return noScope();
       if (!path.isAbsolute(absPath)) {
         return result({ ok: false, errorCode: 'PATH_NOT_ABSOLUTE', error: 'path 必须是绝对路径' }, true);
       }
+      if (reply) {
+        try {
+          const sent = await reply.sendFile(absPath, display_name);
+          if (!sent.ok || !sent.messageId) {
+            const code = sent.reason ?? 'DELIVERY_UNKNOWN';
+            return result({ ok: false, errorCode: code,
+              error: code === 'DELIVERY_UNKNOWN'
+                ? '附件未取得可确认的成功回执；状态已保留，请核对原对话记录，不要盲目重发。'
+                : '附件未送达，请按错误处理；不能报告已完成附件交付。',
+            }, true);
+          }
+          return result({ ok: true, messageId: sent.messageId });
+        } catch (err) { return failure(err, 'send_file'); }
+      }
+      if (!scope) return noScope();
       let sendPath = absPath;
       if (!scope.requesterIsOwner) {
         const real = await realPathInsideWorkingDir(scope.workingDir, absPath);
@@ -431,7 +454,7 @@ export function registerFeishuLaneTools(
     },
     async ({ method, path, params, data }) => {
       const scope = getLaneScope();
-      if (!scope) return noScope();
+      if (!scope) return noScope(hasScheduledCardDelivery?.() ? '如需在本次定时计划里发交互卡片，请用 interactive_card（op=create）；发文字直接写在回复里。' : '');
       const normalized = normalizePath(path);
       if (!normalized.startsWith('open-apis/')) {
         return result({ ok: false, errorCode: 'INVALID_PATH', error: 'path 必须以 /open-apis/ 开头。' }, true);

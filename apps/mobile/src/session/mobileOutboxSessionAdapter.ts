@@ -222,7 +222,14 @@ export function createOutboxMessageLeases(deps: OutboxMessageLeaseDeps) {
     const keys = new Set<string>();
     for (const record of deps.getRecords()) {
       if (record.chat) continue;
-      if (isDurableOutboxSettled(record) || deps.hidden(record)) continue;
+      if (deps.hidden(record)) continue;
+      if (isDurableOutboxSettled(record)) {
+        if (record.cleanupOutcome === 'cancelled' && record.cancelRequested && record.creation
+          && !record.creation.hostCreated && !record.prepared && !record.template) {
+          deps.dismissCancelled({ sessionId: record.item.sessionId, deviceId: record.deviceId });
+        }
+        continue;
+      }
       if (deps.isCreationHeld?.(record.item.sessionId)) continue;
       if (deps.restoreEditable(record)) continue;
       if (record.creation?.cancelled) {

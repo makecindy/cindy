@@ -1,6 +1,10 @@
 import type { CompanionCloudActor, CompanionCloudSnapshot } from '../../../shared/companionCloud';
 import type { RemoteBot } from './remoteBotRoster';
 
+export function isKeptLocal(cloud: CompanionCloudSnapshot, botId: string): boolean {
+  return !!cloud.localOnly?.some((entry) => entry.botId === botId);
+}
+
 export function withoutShadowedBots<T extends { id: string }>(bots: readonly T[], cloud: CompanionCloudSnapshot): T[] {
   const shadowed = new Set(cloud.demotedBotIds);
   const elsewhere = new Set(cloud.enabled && cloud.selfDeviceId ? cloud.actors.flatMap((actor) =>
@@ -53,10 +57,21 @@ export function cloudOnlyRemoteBots(cloud: CompanionCloudSnapshot, remoteBots: r
   });
 }
 
+export function dedupeMigratedRemoteBots(remoteBots: readonly RemoteBot[]): RemoteBot[] {
+  const onlineKeys = new Set<string>();
+  for (const bot of remoteBots) {
+    if (bot.online && bot.sessionId) onlineKeys.add(`${bot.id}\u0000${bot.sessionId}`);
+  }
+  if (onlineKeys.size === 0) return [...remoteBots];
+  return remoteBots.filter((bot) => bot.online || !bot.sessionId || !onlineKeys.has(`${bot.id}\u0000${bot.sessionId}`));
+}
+
 export function cloudRemoteBots(cloud: CompanionCloudSnapshot, remoteBots: readonly RemoteBot[]): RemoteBot[] {
-  if (!cloud.enabled) return [...remoteBots];
+  if (!cloud.enabled) return dedupeMigratedRemoteBots(remoteBots);
   const homes = new Map(cloud.actors.flatMap((actor) => actor.homeDeviceId ? [[actor.externalId, actor.homeDeviceId] as const] : []));
-  const listed = remoteBots.filter((bot) => { const home = homes.get(bot.id); return !home || home === bot.deviceId; });
+  const listed = dedupeMigratedRemoteBots(
+    remoteBots.filter((bot) => { const home = homes.get(bot.id); return !home || home === bot.deviceId; }),
+  );
   return [...listed, ...cloudOnlyRemoteBots(cloud, listed)];
 }
 

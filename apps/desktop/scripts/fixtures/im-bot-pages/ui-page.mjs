@@ -9,12 +9,22 @@ const MANY = [
 ].map(([name, description], index) => ({ ...MEI, id: `bot-many-${index}`, name, description }));
 const BUDDIES = { few: [MEI, DASH], many: MANY, none: [] };
 
+const FEISHU_DEDICATED = [{
+  id: 'a1b2c3d4e5f6',
+  botId: 'bot-dash',
+  channel: 'feishu',
+  createdAt: 1,
+  botContextId: 'cli_a9b8c7d6e5f4',
+  status: { kind: 'connected' },
+  identity: { username: null, ownerUserId: 'ou_1234' },
+}];
+
 export default {
   name: 'im-bot-pages',
   entry: './fixture.tsx',
   viewport: { width: 800, height: 900 },
-  real: 'ImBotSection list, per-app bot lists and bot pages (Telegram, WeChat), ImPersonalBotLayout, ImReplyTargetField, ImBotDefaultsCard, ImDefaultSettingsSection fields, ImChatSettingsCard (groups and DMs), Telegram persona page, settings rows, translations and themes',
-  notCovered: 'Project permission confirmation dialog, Official Cindy bots (local mode here; covered in the real Desktop), main-process routing of the reply target, live transports',
+  real: 'SettingsSidebar and SettingsSidebarNav in the combined Feishu case, ImBotSection list, per-app bot lists and bot pages (Feishu, Telegram, WeChat), ImPersonalBotLayout, ImReplyTargetField, ImBotDefaultsCard, ImDefaultSettingsSection fields, ImChatSettingsCard (groups and DMs), Telegram persona page, settings rows, translations and themes',
+  notCovered: 'Navigation to other settings pages, project permission confirmation dialog, Official Cindy bots (local mode here; covered in the real Desktop), main-process routing of the reply target, live transports',
   stubs: {
     'src/renderer/contexts/AuthContext': { partial: `export const useAuth = () => ({ mode: 'local', dataOwnerId: 'fixture-account', user: null });` },
     'src/renderer/features/bots/botStore': { partial: `const fallback = ${JSON.stringify(BUDDIES.few)}; export const useBotProfiles = () => globalThis.__imBotFixtureBuddies ?? fallback;` },
@@ -28,21 +38,23 @@ export default {
     'telegram-companion': { about: 'Telegram page handed to a teammate: Cindy-only rows fold away', data: { telegramCompanion: 'bot-mei', open: 'telegram' } },
     'telegram-fixed-model': { about: 'Telegram bot page whose default model is fixed: the first row of the model picker returns to automatic selection', data: { telegramCompanion: null, open: 'telegram', fixedModel: true } },
     'telegram-project': { about: 'Telegram page with a project: project picker + direct jump row to Projects and models', data: { telegramCompanion: null, telegramProject: '/Users/me/Projects/demo-shop', open: 'telegram' } },
+    'feishu-personal': {
+      about: 'Personal Feishu bot, notifications and reply preference',
+      data: { open: 'feishu', feishuPersonal: true },
+      viewport: { width: 800, height: 1450 },
+    },
+    'feishu-personal-companion': {
+      about: 'Personal Feishu bot handed to a companion keeps the same reply preference',
+      data: { open: 'feishu', feishuPersonal: true, feishuCompanion: 'bot-mei', companionConnections: FEISHU_DEDICATED, sidebar: true },
+      viewport: { width: 1120, height: 900 },
+    },
     'feishu-companion-bot': {
       about: 'Feishu app page listing an existing buddy-specific bot preserved after upgrade',
       data: {
         telegramCompanion: null,
         open: 'feishu',
-        listOnly: true,
-        companionConnections: [{
-          id: 'a1b2c3d4e5f6',
-          botId: 'bot-dash',
-          channel: 'feishu',
-          createdAt: 1,
-          botContextId: 'cli_a9b8c7d6e5f4',
-          status: { kind: 'connected' },
-          identity: { username: null, ownerUserId: 'ou_1234' },
-        }],
+        feishuDedicated: true,
+        companionConnections: FEISHU_DEDICATED,
       },
     },
     'telegram-chats': { about: 'Groups and DMs list: DM pinned first, one row per group with its status on the right; a paused group is marked', data: { telegramCompanion: null, open: 'telegram', deeper: 'chats' }, viewport: { width: 800, height: 1500 } },
@@ -82,6 +94,10 @@ export default {
       assert.ok(await page.getByText(await ui.t('settings.imBot.list.connected'), { exact: true }).isVisible());
       return;
     }
+    if (ui.data.open === 'feishu') {
+      assert.equal(await page.getByRole('switch', { name: await ui.t('bots.channels.feishuReply.progressCard') }).count(), 0);
+      await ui.capture('apps');
+    }
     await page.locator(`[data-im-bot-app="${ui.data.open}"]`).click();
     const rootTitle = await ui.t('settings.sections.imBot');
     await page.getByRole('button', { name: await ui.t('settings.imBot.nav.backTo', { page: rootTitle }) }).first().waitFor();
@@ -100,6 +116,53 @@ export default {
       return;
     }
     await page.locator('[data-im-bot-row="add"]').waitFor();
+    if (ui.data.open === 'feishu') {
+      const toggle = page.getByRole('switch', { name: await ui.t('bots.channels.feishuReply.progressCard') });
+      const reactions = page.getByRole('switch', { name: await ui.t('bots.channels.feishuReply.reactions') });
+      const check = async (emoji, progress) => {
+        await toggle.and(page.locator(':enabled')).waitFor();
+        assert.equal(await reactions.isChecked(), emoji);
+        assert.equal(await toggle.isChecked(), progress);
+      };
+      const dedicated = page.getByRole('button', { name: /cli_a9b8••••e5f4/ });
+      const personal = page.locator('[data-im-bot-row="personal"]');
+      const notifications = page.getByText(await ui.t('settings.imBot.rows.notifications'), { exact: true });
+      const trigger = ui.data.feishuDedicated ? dedicated : notifications;
+      await (ui.data.feishuDedicated ? dedicated : personal).waitFor();
+      assert.equal(await toggle.count(), 0);
+      assert.equal(await reactions.count(), 0);
+      await ui.capture('bots');
+      if (ui.data.feishuPersonal && ui.data.companionConnections) {
+        await dedicated.click();
+        await check(true, true);
+        await page.mouse.click(8, 8);
+        await toggle.waitFor({ state: 'visible' });
+        await toggle.click();
+        await check(true, false);
+        await ui.capture('dedicated');
+        await page.keyboard.press('Escape');
+        await toggle.waitFor({ state: 'hidden' });
+      }
+      if (ui.data.feishuPersonal) {
+        await personal.click();
+        await notifications.waitFor();
+        await ui.capture('connection');
+      }
+      await trigger.click();
+      await check(true, true);
+      await reactions.click();
+      await check(false, true);
+      await toggle.click();
+      await check(false, false);
+      await reactions.click();
+      await check(true, false);
+      if (ui.data.feishuDedicated) await page.keyboard.press('Escape');
+      else await page.getByRole('main').getByRole('button').first().click();
+      await toggle.waitFor({ state: 'hidden' });
+      await trigger.click();
+      await check(true, false);
+      return;
+    }
     if (ui.data.listOnly) return;
     await page.locator('[data-im-bot-row="personal"]').click();
     await page.getByText(await ui.t('settings.imBot.sections.connection'), { exact: true }).waitFor();

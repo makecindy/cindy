@@ -3,10 +3,7 @@ import {
   ChartColumn,
   Code,
   ContactRound,
-  Database,
-  Folder,
   Globe,
-  Image,
   MessageCircle,
   Podcast,
   Puzzle,
@@ -15,16 +12,19 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 
+import { DatabaseStackIcon } from '@/components/sidebar/DatabaseStackIcon';
+import { FolderOpenMotionIcon } from '@/components/sidebar/FolderOpenMotionIcon';
+import { ImageSunriseIcon } from '@/components/sidebar/ImageSunriseIcon';
 import type { GhostMainViewDecl, GhostMainViewIcon } from '../../shared/ghost';
 
 export const MAIN_VIEW_ICONS = {
   puzzle: Puzzle,
   globe: Globe,
   code: Code,
-  folder: Folder,
-  database: Database,
+  folder: FolderOpenMotionIcon,
+  database: DatabaseStackIcon,
   'chart-column': ChartColumn,
-  image: Image,
+  image: ImageSunriseIcon,
   'message-circle': MessageCircle,
   'calendar-days': CalendarDays,
   'tablet-smartphone': TabletSmartphone,

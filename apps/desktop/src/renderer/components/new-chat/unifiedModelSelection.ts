@@ -294,7 +294,7 @@ export function railItemKey(item: UnifiedRailItem): string {
 }
 
 export function buildUnifiedRail(
-  entries: readonly UnifiedModelEntry[],
+  entries: readonly Pick<ModelDisplayEntry, 'providerId'>[],
   sessionAgent?: AgentKind,
   providerOrder?: readonly string[],
 ): UnifiedRailItem[] {
@@ -316,7 +316,8 @@ export function buildUnifiedRail(
   return items;
 }
 
-export interface UnifiedListRow {
+export interface BuiltInUnifiedListRow {
+  boundPluginOnly?: never;
   anchor: UnifiedAnchor;
   entry: UnifiedModelEntry;
   favorite?: ModelFavoriteItem;
@@ -325,6 +326,22 @@ export interface UnifiedListRow {
   unavailable?: true;
   pluginEngine?: ResolvedPluginEngineFavorite;
 }
+
+export type ModelDisplayEntry = Pick<UnifiedModelEntry,
+  'providerId' | 'modelId' | 'displayName' | 'description' | 'group' | 'sortOrder' | 'icon' | 'availability' | 'upstreamAccess' | 'capabilities'>;
+
+export type BoundPluginDisplayEntry = ModelDisplayEntry & { recommended?: never };
+
+export type UnifiedListRow = BuiltInUnifiedListRow | (
+  Omit<BuiltInUnifiedListRow, 'entry' | 'boundPluginOnly' | 'favorite' | 'recent' | 'agentDeviceId' | 'pluginEngine'> & {
+    entry: BoundPluginDisplayEntry;
+    boundPluginOnly: true;
+    favorite?: ModelFavoriteItem;
+    recent?: never;
+    agentDeviceId?: never;
+    pluginEngine?: never;
+  }
+);
 
 function pluginEngineFavoriteStubEntry(resolved: ResolvedPluginEngineFavorite): UnifiedModelEntry {
   return {
@@ -366,7 +383,7 @@ export interface UnifiedListSection {
   rows: UnifiedListRow[];
 }
 
-function matchesQuery(entry: UnifiedModelEntry, q: string): boolean {
+function matchesQuery(entry: ModelDisplayEntry, q: string): boolean {
   if (!q) return true;
   return (
     entry.displayName.toLowerCase().includes(q) ||
@@ -391,12 +408,12 @@ function prefersEngineRail(
   return entry.nativeAgent === null || entry.nativeAgent === railAgent;
 }
 
-function clusterByProvider(
-  entries: readonly UnifiedModelEntry[],
+function clusterByProvider<T extends ModelDisplayEntry>(
+  entries: readonly T[],
   providerOrder?: readonly string[],
-): { providerId: string; items: UnifiedModelEntry[] }[] {
+): { providerId: string; items: T[] }[] {
   const clusterOrder: string[] = [];
-  const clusters = new Map<string, UnifiedModelEntry[]>();
+  const clusters = new Map<string, T[]>();
   for (const entry of entries) {
     let cluster = clusters.get(entry.providerId);
     if (!cluster) {
@@ -442,12 +459,14 @@ export function buildUnifiedListSections(args: {
   favorites: readonly ModelFavoriteItem[];
   recentModels?: readonly RecentModelItem[] | undefined;
   query: string;
-  matchesQuery?: (entry: UnifiedModelEntry, query: string) => boolean;
+  matchesQuery?: (entry: ModelDisplayEntry, query: string) => boolean;
+  boundPluginEntries?: readonly BoundPluginDisplayEntry[];
   rail: UnifiedRailFilter;
   effectiveEngineOf?: (entry: UnifiedModelEntry, favorite?: ModelConfigCopy) => UnifiedEngine;
   providerOrder?: readonly string[];
   recommendation?: { agent: AgentKind; providerId: string | null; modelId: string };
   resolveForeignFavorite?: (item: ModelFavoriteItem) => ForeignFavoriteRow | null;
+  resolveBoundPluginFavorite?: (item: ModelFavoriteItem) => BoundPluginDisplayEntry | null;
   resolvePluginEngineFavorite?: (item: ModelFavoriteItem) => ResolvedPluginEngineFavorite | null;
   matchesPluginEngineFavorite?: (resolved: ResolvedPluginEngineFavorite, query: string) => boolean;
   listHiddenProviderIds?: ReadonlySet<string>;
@@ -473,6 +492,17 @@ export function buildUnifiedListSections(args: {
 
   const favRows: UnifiedListRow[] = [];
   for (const item of favorites) {
+    const boundFavorite = args.resolveBoundPluginFavorite?.(item);
+    if (boundFavorite) {
+      if ((rail.kind !== 'all' && rail.kind !== 'favorites') || !matches(boundFavorite, q)) continue;
+      favRows.push({
+        anchor: { kind: 'fav', uid: item.uid, providerId: item.providerId, modelId: item.modelId },
+        entry: boundFavorite,
+        favorite: item,
+        boundPluginOnly: true,
+      });
+      continue;
+    }
     const pluginFavorite = args.resolvePluginEngineFavorite?.(item);
     if (pluginFavorite) {
       const matchesRail =
@@ -604,20 +634,26 @@ export function buildUnifiedListSections(args: {
       recommended.forEach((entry) => promoted.add(entry));
     }
   }
-  const clustered = clusterByProvider(visible.filter((entry) => !promoted.has(entry)), args.providerOrder);
-  const arranged =
-    rail.kind === 'engine'
-      ? arrangeEngineRailClusters(clustered, rail.agent, effectiveEngineOf)
-      : clustered;
+  const catalogEntries = visible.filter((entry) => !promoted.has(entry));
+  const boundEntries = (rail.kind === 'all' || rail.kind === 'provider')
+    ? (args.boundPluginEntries ?? []).filter(entry => matches(entry, q) &&
+      !args.listHiddenProviderIds?.has(entry.providerId) &&
+      (groupProviderId === null || entry.providerId === groupProviderId))
+    : [];
+  const arranged = rail.kind === 'engine'
+    ? arrangeEngineRailClusters(clusterByProvider(catalogEntries, args.providerOrder), rail.agent, effectiveEngineOf)
+    : clusterByProvider<UnifiedModelEntry | BoundPluginDisplayEntry>([...catalogEntries, ...boundEntries], args.providerOrder);
   for (const cluster of arranged) {
     sections.push({
       key: `group:provider:${cluster.providerId}`,
       kind: 'group',
       group: { type: 'provider' as const, providerId: cluster.providerId },
-      rows: cluster.items.map((entry) => ({
-        anchor: { kind: 'model', providerId: entry.providerId, modelId: entry.modelId },
-        entry,
-      })),
+      rows: cluster.items.map((entry): UnifiedListRow => {
+        const anchor = { kind: 'model' as const, providerId: entry.providerId, modelId: entry.modelId };
+        return entry.recommended === undefined
+          ? { anchor, entry, boundPluginOnly: true }
+          : { anchor, entry };
+      }),
     });
   }
   return sections;

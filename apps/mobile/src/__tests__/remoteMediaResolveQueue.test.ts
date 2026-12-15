@@ -257,6 +257,46 @@ describe('remoteMediaResolveQueue', () => {
     expect(resolve).toHaveBeenCalledTimes(1);
   });
 
+  it('detaches cancelled thumbnail waiters before a shared in-flight resolve finishes', async () => {
+    const { pending, resolve } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const thumb = { ...imageRequest('shared.png'), thumbnail: true };
+    const visible = queue.request(thumb);
+    const delivered = vi.fn();
+    const cancelled = vi.fn();
+    for (let i = 0; i < 8; i++) {
+      const controller = new AbortController();
+      void queue.request(thumb, { signal: controller.signal }).then(delivered, cancelled);
+      controller.abort();
+    }
+    await Promise.resolve();
+    expect(cancelled).toHaveBeenCalledTimes(8);
+    expect(cancelled).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('取消') }));
+    expect(queue.stats()).toEqual({ inFlight: 1, queued: 0 });
+
+    const result = resolvedMedia('shared.png');
+    pending[0]!.resolve(result);
+    await expect(visible).resolves.toBe(result);
+    expect(delivered).not.toHaveBeenCalled();
+    await expect(queue.request(thumb, { cachedOnly: true })).resolves.toBe(result);
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a returning row rejoin the same thumbnail after its last waiter leaves', async () => {
+    const { pending, resolve } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const thumb = { ...imageRequest('return.png'), thumbnail: true };
+    const controller = new AbortController();
+    const first = queue.request(thumb, { signal: controller.signal });
+    controller.abort();
+    const returning = queue.request(thumb);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    const result = resolvedMedia('return.png');
+    pending[0]!.resolve(result);
+    await expect(first).rejects.toThrow('取消');
+    await expect(returning).resolves.toBe(result);
+  });
+
   it('keeps a queued url alive when only one of multiple waiters aborts', async () => {
     const { pending, resolve } = manualResolver();
     const queue = createRemoteMediaResolveQueue({ resolve }, { maxConcurrent: 1 });

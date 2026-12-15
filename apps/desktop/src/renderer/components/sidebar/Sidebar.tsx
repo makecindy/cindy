@@ -21,6 +21,7 @@ import { DatabaseSizeWarningBanner } from './DatabaseSizeWarningBanner';
 import { NativeBuildBanner } from './NativeBuildBanner';
 import { LocalNetworkBanner } from './LocalNetworkBanner';
 import { UserInfoSection } from './UserInfoSection';
+import { SectionErrorBoundary } from '@/components/error/SectionErrorBoundary';
 import { THEME_DECOR_PANE_PROPS } from '@/themes/decorationHooks';
 
 const RAIL_WIDTH = 78;
@@ -33,13 +34,14 @@ interface SidebarProps {
   width?: number;
   isDragging?: boolean;
   forceMountFeatureContent?: boolean;
-  onDragStart?: (e: React.PointerEvent) => void;
+  onDragStart?: (e: React.PointerEvent, renderedWidth?: number) => void;
   onResetWidth?: () => void;
   onOpenUpdateNotice?: () => void;
   onOpenVersionNotice?: (version: string) => void;
   onOpenStorage?: () => void;
   peekState?: SidebarPeekState | null;
   peekDrawerProps?: SidebarPeekDrawerProps;
+  contentErrorResetKey?: string;
 }
 
 export function Sidebar({
@@ -55,6 +57,7 @@ export function Sidebar({
   onOpenStorage,
   peekState = null,
   peekDrawerProps,
+  contentErrorResetKey,
   pluginSections,
   pluginSessionId = null,
 }: SidebarProps) {
@@ -100,6 +103,7 @@ export function Sidebar({
         ? RAIL_WIDTH
         : (width ?? 260);
 
+  const maxWidth = isPeek && peekState !== 'pinning' ? '100vw' : 'var(--docked-sidebar-max-width)';
   return (
     <aside
       ref={sidebarRef}
@@ -126,7 +130,7 @@ export function Sidebar({
                 'transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:duration-0',
             ),
       )}
-      style={{ width: visualWidth }}
+      style={{ width: visualWidth, maxWidth }}
     >
       <div
         aria-hidden="true"
@@ -141,15 +145,15 @@ export function Sidebar({
           'transition-[opacity,visibility] duration-[200ms] ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:duration-0',
           isCollapsed && !isPeek ? 'invisible opacity-0' : 'visible opacity-100',
         )}
-        style={{ width: contentWidth }}
+        style={{ width: contentWidth, maxWidth }}
       >
         <div
-          className="flex h-[46px] w-full shrink-0 items-center"
+          className="flex w-full shrink-0 flex-wrap items-center"
           style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
         >
           <div
             aria-hidden
-            className="h-full shrink-0"
+            className="h-[46px] shrink-0"
             style={
               {
                 width: CHROME_ACTIONS_GEOMETRY.clusterWidth,
@@ -160,7 +164,7 @@ export function Sidebar({
           />
           {shouldMountFeatureContent && ownsTopNavScrollableRows && !isRail && (
             <div
-              className="ml-auto flex h-full shrink-0 items-center pr-2"
+              className="ml-auto flex min-h-8 shrink-0 items-center pr-2"
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
             >
               <TaskListModeToggle hasUnread={inboxUnread} />
@@ -177,7 +181,13 @@ export function Sidebar({
             )}
 
             <div className="flex flex-1 flex-col overflow-hidden">
-              <InboxUnreadReporter.Provider value={setInboxUnread}>{upperContent}</InboxUnreadReporter.Provider>
+              <SectionErrorBoundary
+                source="sidebar-upper"
+                resetKey={contentErrorResetKey ?? (isRail ? 'rail' : 'full')}
+                compact
+              >
+                <InboxUnreadReporter.Provider value={setInboxUnread}>{upperContent}</InboxUnreadReporter.Provider>
+              </SectionErrorBoundary>
             </div>
             {!!pluginSections?.length && !isRail && (!isCollapsed || isPeek) &&
               <PluginUiSidebarSections entries={pluginSections} sessionId={pluginSessionId} />}
@@ -201,7 +211,7 @@ export function Sidebar({
       {!isCollapsed && !isPeek && (
         <div
           className="absolute right-0 top-0 z-raised h-full w-[4px] cursor-col-resize group/handle"
-          onPointerDown={onDragStart}
+          onPointerDown={(event) => onDragStart?.(event, sidebarRef.current?.getBoundingClientRect().width)}
           onDoubleClick={onResetWidth}
         >
           <div className="absolute right-0 top-0 h-full w-px bg-transparent transition-colors group-hover/handle:bg-sidebar-action-icon" />

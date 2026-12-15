@@ -65,6 +65,45 @@ describe('session-level origin persistence and privacy boundaries', () => {
     expect((orcaAnchorOnly.agentMeta as { origin: unknown }).origin).toEqual({ kind: 'orca', senderLabel: 'QA' });
   });
 
+  it('redacts account-level and cross-project memoryReads for shared guests while keeping project reads', () => {
+    const mixed = {
+      id: 'm-reads-mixed',
+      role: 'assistant',
+      content: 'Checked',
+      agentMeta: {
+        memoryReads: [
+          { key: 'user_secret.md', title: 'Private Account Note', scope: 'user' },
+          { key: 'other_repo.md', title: 'Other Project Note' },
+          { key: 'project_rule.md', title: 'Repo Rule', scope: 'project' },
+        ],
+      },
+    };
+    const redactedMixed = redactMessageRowForSharedGuest(mixed);
+    expect(redactedMixed.agentMeta).toEqual({
+      memoryReads: [{ key: 'project_rule.md', title: 'Repo Rule', scope: 'project' }],
+    });
+
+    const userOnly = {
+      id: 'm-reads-user',
+      role: 'assistant',
+      content: 'Checked',
+      agentMeta: {
+        memoryReads: [{ key: 'user_secret.md', title: 'Private Account Note', scope: 'user' }],
+      },
+    };
+    expect(redactMessageRowForSharedGuest(userOnly).agentMeta).toEqual({});
+
+    const projectOnly = {
+      id: 'm-reads-project',
+      role: 'assistant',
+      content: 'Checked',
+      agentMeta: {
+        memoryReads: [{ key: 'project_rule.md', title: 'Repo Rule', scope: 'project' }],
+      },
+    };
+    expect(redactMessageRowForSharedGuest(projectOnly)).toBe(projectOnly);
+  });
+
   it('round-trips createdBySession through mapper without touching parentSessionId and tolerates corrupted JSON', () => {
     const origin = buildSessionCreatedBy({
       sessionId: 'origin-task-1',
@@ -151,6 +190,7 @@ describe('session-level origin persistence and privacy boundaries', () => {
         leadTitle: 'Secret team',
         workerLabel: 'worker-a',
       },
+      modelGroupCurrentBinding: { currentSelection: { type: 'route', id: 'private-route' } },
       modelGroupBinding: {
         selection: { type: 'route', id: 'private-route' },
         routeName: 'Private Pool',
@@ -171,13 +211,19 @@ describe('session-level origin persistence and privacy boundaries', () => {
       orcaRemoteLead: null,
     });
     expect(redactedRow).not.toHaveProperty('modelGroupBinding');
+    expect(redactedRow).not.toHaveProperty('modelGroupCurrentBinding');
     expect(redactedRow).not.toHaveProperty('runtimeLastRouteChange');
     expect(redactSharedGuestPush('local-db:sessions:created', { session: row })).toEqual({
       session: { id: 'shared-1', title: 'Shared task', createdBySession: null, orcaRemoteLead: null },
     });
     expect(redactSharedGuestPush('local-db:sessions:patched', {
       sessionId: 'shared-1',
-      patch: { createdBySession: row.createdBySession, modelGroupBinding: row.modelGroupBinding, runtimeLastRouteChange: row.runtimeLastRouteChange },
+      patch: {
+        createdBySession: row.createdBySession,
+        modelGroupBinding: row.modelGroupBinding,
+        modelGroupCurrentBinding: row.modelGroupCurrentBinding,
+        runtimeLastRouteChange: row.runtimeLastRouteChange,
+      },
     })).toEqual({ sessionId: 'shared-1', patch: { createdBySession: null } });
   });
 

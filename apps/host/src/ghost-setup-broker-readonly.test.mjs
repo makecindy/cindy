@@ -98,7 +98,7 @@ async function fixture(t) {
     log: log(), isProfileHeld: () => held, getUser: () => user,
     credentials: { read: key => secrets.get(key) ?? null, write: (key, value) => secrets.set(key, value),
       remove: key => secrets.delete(key) },
-    getLoginEmail: () => null, getSession: () => undefined, requestFileConfirmation: async () => false,
+    getLoginEmail: () => null, getSession: () => undefined, invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     onPluginStopped: () => {},
@@ -127,6 +127,7 @@ async function fixture(t) {
   const ipcRoute = createHostIpcRoute({
     instanceId: 'held-broker', entries: HOST_IPC_FAMILIES.ghosts,
     bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable: () => assert.fail('read crossed the write gate'),
   });

@@ -1,4 +1,6 @@
 import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { isAutomationGeneratedSession } from '@cindy/maker-shared/session-list';
+import type { RemoteSession } from '@/session/types';
 import { isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { createMobileMakerTransport, type MobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
@@ -319,12 +321,23 @@ export function isSessionBoundToScheduleInIndexCache(
   return scheduleBoundSessionsByDevice.get(deviceId)?.sessionIds.has(sessionId) === true;
 }
 
+export function archivedPageNeedsScheduleHistory(
+  deviceId: string,
+  sessionIds: readonly string[],
+  sessions: readonly RemoteSession[],
+): boolean {
+  const page = new Set(sessionIds);
+  return sessions.some(session => session.deviceLinkDeviceId === deviceId && page.has(session.id)
+    && isAutomationGeneratedSession(session) && session.archivedSchedule === undefined);
+}
+
 export function loadDeviceSessionScheduleIndex(
   deviceId: string,
   invoke: RemoteInvoke,
   canStart?: () => boolean,
+  includeHistory = false,
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
-  return loadSharedSessionScheduleIndex(deviceId, createMobileMakerTransport({ deviceId, invoke }), canStart, { coalesceEvents: true });
+  return loadSharedSessionScheduleIndex(deviceId, createMobileMakerTransport({ deviceId, invoke }), canStart, { includeHistory, coalesceEvents: true });
 }
 
 export async function loadSharedSessionScheduleIndex(
@@ -423,6 +436,13 @@ export function invalidateRunningSessionScheduleEntries(
   return next ?? current;
 }
 
+export function scheduleIndexSessionIdsForDevice(
+  sessions: readonly { id: string; deviceLinkDeviceId?: string | null }[],
+  deviceId: string,
+): string[] {
+  return sessions.filter(session => session.deviceLinkDeviceId === deviceId).map(session => session.id);
+}
+
 export function replaceSessionScheduleIndexEntries(
   current: Map<string, RemoteSessionScheduleInfo>,
   sessionIds: Iterable<string>,
@@ -485,6 +505,11 @@ function scheduleInfoEqual(a: RemoteSessionScheduleInfo, b: RemoteSessionSchedul
     && a.latestFailedRun?.finishedAt === b.latestFailedRun?.finishedAt
     && a.latestFailedRun?.scheduleId === b.latestFailedRun?.scheduleId
     && a.latestFailedRun?.scheduleStatus === b.latestFailedRun?.scheduleStatus
+    && a.latestFailedRun?.preRunBlocked === b.latestFailedRun?.preRunBlocked
+    && a.latestFailedRun?.scheduleName === b.latestFailedRun?.scheduleName
+    && a.latestFailedRun?.precheckContext?.code === b.latestFailedRun?.precheckContext?.code
+    && a.latestFailedRun?.precheckContext?.script === b.latestFailedRun?.precheckContext?.script
+    && a.latestFailedRun?.precheckContext?.failures === b.latestFailedRun?.precheckContext?.failures
     && a.latestFailedRun?.failureKind === b.latestFailedRun?.failureKind
     && a.latestFailedRun?.nextFireAt === b.latestFailedRun?.nextFireAt
     && a.latestFailedRun?.errorMsg === b.latestFailedRun?.errorMsg

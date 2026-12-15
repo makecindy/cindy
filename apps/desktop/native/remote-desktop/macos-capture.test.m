@@ -209,6 +209,193 @@ static void testFilteredCaptureTransitions(void) {
   puts("PASS filtered capture: idle, blank, suspend and resumed screen samples");
 }
 
+@interface TestExcludedWindow : NSObject <ExcludedWindowIdentity>
+@property(nonatomic, readonly) CGWindowID windowID;
+- (instancetype)initWithWindowID:(CGWindowID)windowID;
+@end
+@implementation TestExcludedWindow
+- (instancetype)initWithWindowID:(CGWindowID)windowID {
+  if ((self = [super init])) _windowID = windowID;
+  return self;
+}
+@end
+
+static void testCaptureModeParsing(void) {
+  BOOL configured = NO, separateCursor = NO, onRequest = NO;
+
+  const char *legacyArgs[] = {"macos-capture", "1"};
+  assert(parseCaptureMode(2, legacyArgs, &configured, &separateCursor, &onRequest));
+  assert(!configured && !separateCursor && !onRequest);
+
+  const char *legacyExcludedArgs[] = {"macos-capture", "1", "101,202"};
+  assert(parseCaptureMode(3, legacyExcludedArgs, &configured, &separateCursor, &onRequest));
+  assert(!configured && !separateCursor && !onRequest);
+
+  const char *videoArgs[] = {"macos-capture", "1", "video", "60", "0.9", "3840", "3000000"};
+  assert(parseCaptureMode(7, videoArgs, &configured, &separateCursor, &onRequest));
+  assert(configured && !separateCursor && !onRequest);
+
+  const char *videoDemandArgs[] = {
+    "macos-capture", "1", "video-demand", "60", "0.9", "3840", "3000000", "101,202"
+  };
+  assert(parseCaptureMode(8, videoDemandArgs, &configured, &separateCursor, &onRequest));
+  assert(configured && !separateCursor && onRequest);
+
+  const char *overlayArgs[] = {"macos-capture", "1", "cursor-overlay", "30", "0.8", "2560", "1500000"};
+  assert(parseCaptureMode(7, overlayArgs, &configured, &separateCursor, &onRequest));
+  assert(configured && separateCursor && !onRequest);
+
+  const char *overlayDemandArgs[] = {
+    "macos-capture", "1", "cursor-overlay-demand", "60", "0.9", "3840", "3000000", "101"
+  };
+  assert(parseCaptureMode(8, overlayDemandArgs, &configured, &separateCursor, &onRequest));
+  assert(configured && separateCursor && onRequest);
+
+  const char *badModeArgs[] = {"macos-capture", "1", "unknown", "60", "0.9", "3840", "3000000"};
+  assert(!parseCaptureMode(7, badModeArgs, &configured, &separateCursor, &onRequest));
+
+  const char *badArityArgs[] = {"macos-capture", "1", "video", "60"};
+  assert(!parseCaptureMode(4, badArityArgs, &configured, &separateCursor, &onRequest));
+
+  const char *videoWindowArgs[] = {
+    "macos-capture", "1", "video-demand", "60", "0.9", "3840", "3000000", "window:4242"
+  };
+  assert(captureHelperMain(8, videoWindowArgs) == 2);
+
+  puts("PASS capture mode parsing: video/video-demand preserve quality with baked cursor, reject window-only");
+}
+
+static void testExcludedWindowSelection(void) {
+  NSArray<NSNumber *> *expectedParsed = @[@101, @202];
+  assert([parseExcludedWindowIDs(@"101,202,101") isEqualToArray:expectedParsed]);
+  assert(parseExcludedWindowIDs(@"0") == nil);
+  assert(parseExcludedWindowIDs(@"101,") == nil);
+  assert(parseExcludedWindowIDs(@"-1") == nil);
+  assert(parseExcludedWindowIDs(@"abc") == nil);
+  assert(parseExcludedWindowIDs(@"4294967296") == nil);
+
+  CGRect primary = CGRectMake(0, 0, 1440, 900);
+  CGRect secondary = CGRectMake(1440, 0, 1920, 1080);
+  TestExcludedWindow *overlay = [[TestExcludedWindow alloc] initWithWindowID:100];
+  TestExcludedWindow *maskPrimary = [[TestExcludedWindow alloc] initWithWindowID:201];
+  TestExcludedWindow *maskSecondary = [[TestExcludedWindow alloc] initWithWindowID:202];
+
+  NSArray<NSNumber *> *overlayAndPrimary = @[@100, @201];
+  NSArray<NSNumber *> *bothMasks = @[@201, @202];
+  NSArray *overlayAndPrimaryWindows = @[overlay, maskPrimary];
+
+  NSMutableArray *matched = [NSMutableArray array];
+  BOOL allMatched = selectExcludedWindows(
+    overlayAndPrimary,
+    overlayAndPrimaryWindows,
+    primary,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      return NO;
+    },
+    matched
+  );
+  assert(allMatched && matched.count == 2);
+
+  matched = [NSMutableArray array];
+  BOOL missingSameDisplay = selectExcludedWindows(
+    overlayAndPrimary,
+    @[overlay],
+    primary,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      if (wid == 201) {
+        *boundsOut = primary;
+        *onScreenOut = YES;
+        return YES;
+      }
+      return NO;
+    },
+    matched
+  );
+  assert(!missingSameDisplay);
+
+  matched = [NSMutableArray array];
+  BOOL missingHiddenWindow = selectExcludedWindows(
+    overlayAndPrimary,
+    @[overlay],
+    primary,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      if (wid == 201) {
+        *boundsOut = secondary;
+        *onScreenOut = NO;
+        return YES;
+      }
+      return NO;
+    },
+    matched
+  );
+  assert(!missingHiddenWindow);
+
+  matched = [NSMutableArray array];
+  BOOL missingTargetDisplayMask = selectExcludedWindows(
+    bothMasks,
+    @[maskPrimary],
+    secondary,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      if (wid == 202) {
+        *boundsOut = secondary;
+        *onScreenOut = YES;
+        return YES;
+      }
+      return NO;
+    },
+    matched
+  );
+  assert(!missingTargetDisplayMask);
+
+  matched = [NSMutableArray array];
+  BOOL offDisplayOmitted = selectExcludedWindows(
+    bothMasks,
+    @[maskSecondary],
+    secondary,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      if (wid == 201) {
+        *boundsOut = primary;
+        *onScreenOut = YES;
+        return YES;
+      }
+      return NO;
+    },
+    matched
+  );
+  assert(offDisplayOmitted && matched.count == 1 && [(TestExcludedWindow *)matched[0] windowID] == 202);
+
+  matched = [NSMutableArray array];
+  BOOL emptyDisplayBounds = selectExcludedWindows(
+    bothMasks,
+    @[maskSecondary],
+    CGRectZero,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      if (wid == 201) {
+        *boundsOut = primary;
+        *onScreenOut = YES;
+        return YES;
+      }
+      return NO;
+    },
+    matched
+  );
+  assert(!emptyDisplayBounds);
+
+  matched = [NSMutableArray array];
+  BOOL unknownTarget = selectExcludedWindows(
+    @[@999],
+    @[],
+    primary,
+    ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+      return NO;
+    },
+    matched
+  );
+  assert(!unknownTarget);
+
+  puts("PASS excluded window selection: all matched, same-display/offscreen fail-closed, cross-display disjoint allowed");
+}
+
 static NSCursor *testCursor(uint8_t shade, NSPoint hotSpot) {
   NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:16 pixelsHigh:16
     bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
@@ -348,6 +535,8 @@ int main(int argc, const char *argv[]) {
   @autoreleasepool {
     testCaptureLifetime();
     testFrameVersions();
+    testCaptureModeParsing();
+    testExcludedWindowSelection();
     if (@available(macOS 12.3, *)) testFilteredCaptureTransitions();
     testCursorImageCache();
     testHand = [[NSCursor alloc] initWithImage:[[NSImage alloc] initWithSize:NSMakeSize(16, 16)]

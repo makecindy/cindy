@@ -175,24 +175,50 @@ describe('stateless Responses reasoning recovery', () => {
     expect(upstream.bodies.map((body) => JSON.parse(body))).toEqual([request, recovered]);
   });
 
-  it('recovers the named encrypted reasoning rejection after the missing-item retry', async () => {
+  it.each([
+    { name: 'full stateless history', link: {} },
+    { name: 'history linked to a response', link: { previous_response_id: 'resp_prior' } },
+    { name: 'history linked to a conversation', link: { conversation: 'conv_prior' } },
+  ])('recovers encrypted reasoning after the missing-item retry with $name', async ({ link }) => {
+    const linked = Object.keys(link).length > 0;
     const foreignSealed = { type: 'reasoning', id: 'rs_foreign_sealed', encrypted_content: 'foreign' };
-    const invalid = JSON.stringify({ error: {
+    const anotherForeign = { type: 'reasoning', id: 'rs_another_foreign', encrypted_content: 'foreign-2' };
+    const anotherReference = { type: 'item_reference', id: anotherForeign.id };
+    const preserved = [
+      ...retained.slice(2),
+      { type: 'reasoning', summary: [] },
+      { type: 'function_call_output', call_id: 'call_2', output: '{"encrypted_content":"business-data"}' },
+    ];
+    const invalid = (id: string) => JSON.stringify({ error: {
       code: 'invalid_encrypted_content',
-      message: 'The encrypted content for item rs_foreign_sealed could not be verified. Reason: Encrypted content could not be decrypted or parsed.',
+      message: `The encrypted content for item ${id} could not be verified. Reason: Encrypted content could not be decrypted or parsed.`,
     } });
-    const upstream = await startFakeUpstream((idx, _body, res) => {
-      res.writeHead(idx === 0 ? 404 : idx === 1 ? 400 : 200, { 'content-type': 'application/json' });
-      res.end([missing, invalid, '{"output":[]}'][idx] ?? invalid);
+    const upstream = await startFakeUpstream((_idx, body, res) => {
+      const { input } = JSON.parse(body) as {
+        input: Array<{ id?: string; type?: string; encrypted_content?: string | null }>;
+      };
+      const missingId = input.some((item) => item.id === stale.id && item.encrypted_content === null)
+        ? stale.id
+        : !linked && input.some((item) => item.type === 'item_reference' && item.id === anotherReference.id) &&
+          !input.some((item) => item.type === 'reasoning' && item.id === anotherReference.id)
+          ? anotherReference.id : undefined;
+      const rejected = input.find((item) => item.type === 'reasoning' && (
+        item.id === foreignSealed.id || (!linked && item.id === anotherForeign.id)
+      ))?.id;
+      res.writeHead(missingId ? 404 : rejected ? 400 : 200, { 'content-type': 'application/json' });
+      res.end(missingId ? missing.replace(stale.id, missingId) : rejected ? invalid(rejected) : '{"output":[]}');
     });
     upstreamClose = upstream.close;
     proxy = await createAnthropicCompatProxy({
       upstream: upstream.url, transformRequest: [], recoveryRules: [missingReasoningItemRecoveryRule],
     });
-    const request = { store: false, input: [stale, foreignSealed, ...retained] };
+    const remaining = [anotherForeign, anotherReference, ...retained.slice(0, 2)];
+    const afterMissing = [foreignSealed, ...remaining, ...preserved];
+    const request = { store: false, ...link, input: [stale, ...afterMissing] };
+    const recovered = linked ? [...remaining, ...preserved] : preserved;
     expect(await post(proxy.url, request)).toEqual({ status: 200, text: '{"output":[]}' });
-    expect(upstream.bodies.map((body) => JSON.parse(body).input))
-      .toEqual([request.input, [foreignSealed, ...retained], retained]);
+    expect(upstream.bodies.map((body) => JSON.parse(body)))
+      .toEqual([request, { ...request, input: afterMissing }, { ...request, input: recovered }]);
   });
 
   it('passes through a chunked 404 above the inspection cap without dropping bytes or retrying', async () => {
@@ -863,6 +889,25 @@ describe('anthropic-compat-proxy loopback port guard', () => {
       { type: 'start' },
       { type: 'failure', failure: 'client-aborted' },
     ]);
+  });
+
+  it('settles request-scoped transform state for each locally handled route', async () => {
+    const onRequestSettled = vi.fn();
+    const requestTransform: RequestTransform = vi.fn((body) => body);
+    requestTransform.onRequestSettled = onRequestSettled;
+    proxy = await createAnthropicCompatProxy({
+      upstream: 'http://127.0.0.1:1',
+      routingTransform: () => ({
+        localHandler: async ({ res }) => { res.writeHead(200).end('{}'); },
+      }),
+      transformRequest: [requestTransform],
+    });
+
+    for (const model of ['first', 'second']) {
+      expect((await post(proxy.url, { model })).status).toBe(200);
+    }
+    expect(requestTransform).not.toHaveBeenCalled();
+    expect(onRequestSettled.mock.calls).toEqual([[1], [2]]);
   });
 
   it('settles request-scoped transform state after a non-2xx response', async () => {
@@ -3643,6 +3688,38 @@ describe('anthropic-compat-proxy localHandler(路由决策交本地 handler,不�
     const r2 = await post(proxy.url, { model: 'claude-opus-4-8', messages: [] });
     expect(r2.status).toBe(200);
     expect(gateway.bodies).toHaveLength(1);
+  });
+
+  it('tees local handler responses to localResponseObserver without changing the response', async () => {
+    const gateway = await startFakeUpstream((_i, _b, res) => { res.writeHead(200); res.end('{}'); });
+    upstreamClose = gateway.close;
+    const observed: Array<{ status: number; base: string; url: string; headers: Record<string, string> }> = [];
+    let streamed = '';
+    proxy = await createAnthropicCompatProxy({
+      upstream: gateway.url,
+      transformRequest: [],
+      routingTransform: () => ({
+        localHandler: async ({ res }) => {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.write('event: message_start\ndata: {"message":{"id":"msg_local"}}\n\n');
+          res.end('event: message_stop\ndata: {}\n\n');
+        },
+      }),
+      localResponseObserver: (ctx) => {
+        observed.push({ status: ctx.status, base: ctx.upstreamBase, url: ctx.url, headers: ctx.responseHeaders });
+        return { onData: chunk => { streamed += chunk.toString('utf8'); } };
+      },
+    });
+    const r = await post(proxy.url, { model: 'chatgpt/gpt-5.5', messages: [] });
+    expect(r.status).toBe(200);
+    expect(r.text).toContain('message_start');
+    expect(observed).toHaveLength(1);
+    expect(observed[0]).toMatchObject({ status: 200, base: 'local-handler' });
+    expect(observed[0].url).toContain('/v1/responses');
+    expect(observed[0].headers['content-type']).toBe('text/event-stream');
+    expect(streamed).toContain('message_start');
+    expect(streamed).toContain('message_stop');
+    expect(gateway.bodies).toHaveLength(0);
   });
 
   it('handler 抛错且未写头 → 502 fail-open;上游不受影响', async () => {

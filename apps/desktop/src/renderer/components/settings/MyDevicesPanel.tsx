@@ -97,6 +97,7 @@ export interface MyDevicesCloudSlot {
   remoteDesktopReady(deviceId: string): boolean;
   remoteActionsReady?(deviceId: string): boolean;
   hideUniversalActions?(deviceId: string): boolean;
+  hostUpdateComputerId?(deviceId: string): string | null;
   status(
     deviceId: string,
   ): {
@@ -819,6 +820,7 @@ function MyDevicesPanelBody({
                                   deviceName: title,
                                   appVersion: d.appVersion,
                                   platform: d.platform,
+                                  cloudComputerId: cloud?.hostUpdateComputerId?.(d.deviceId) ?? null,
                                 })
                               }
                               className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-chip)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"

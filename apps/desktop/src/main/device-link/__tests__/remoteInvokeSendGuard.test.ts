@@ -2,14 +2,17 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DL_REMOTE_TERMINAL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, ProviderShareScopeChangedError, SSH_TUNNEL_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient, type InvokeResultPayload } from '@cindy/device-link';
 import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
 import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../../remote-agent/controller/runClient';
-import { isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
+import { invalidateProviderMetadataContinuity, invokeProviderMetadataContinuity, isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
+import { LIVE_SHARE_CATALOG_REQUEST, isLiveShareCatalogRead } from '../../../shared/controlledModelCatalog';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority.js';
+import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
+import { PLUGIN_ENGINES_INVOKE } from '../../../shared/pluginEngines';
 
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://example.invalid' }));
@@ -17,7 +20,8 @@ vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'ht
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const declarations = source.statements.filter((node): node is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(node) && ['remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-    'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'onRemoteLinkClosed'].includes(node.name?.text ?? ''));
+    'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'onRemoteLinkClosed',
+    'notifyRemoteLinkClosed'].includes(node.name?.text ?? ''));
 const compiled = ts.transpileModule(declarations.map(node => node.getText(source).replace(/^export /, '')).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
@@ -27,8 +31,9 @@ type PeerInvoke = (peer: string, channel: string, args: unknown[]) => Promise<un
 function loadAdapters(overrides: Record<string, unknown>) {
   const epochs = overrides.openLinkCloseEpochs as Map<string, number> ?? new Map<string, number>();
   const dependencies = {
-    DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+    DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
     parseProviderSharePeer, providerShareHostPeer,
+    isLiveShareCatalogRead, PLUGIN_ENGINES_INVOKE,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
     findReceivedShareForExecution: () => null,
     activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
@@ -45,6 +50,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     assertRemoteControlTargetEnabled: () => {},
     openLinkCloseEpochs: epochs,
     daemonOutboundLinks: new Set<string>(),
+    getActiveRemoteDaemonBridge: () => null,
     isDelegatedToLiveDaemon: () => false,
     invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: [] }),
     closeOutboundLinkViaRemoteDaemon: () => {},
@@ -61,6 +67,8 @@ function loadAdapters(overrides: Record<string, unknown>) {
     canUpgradeLinkedShareBackgroundLink: () => false,
     openRemoteLink: vi.fn(),
     responsivenessTracker: null,
+    broadcast: vi.fn(),
+    DEVICE_LINK_PUSH,
     ...overrides,
     client: { invoke: vi.fn(), closeLink: vi.fn(), isLinkReady: () => true, needsLinkRecovery: () => false, ...(overrides.client as object) },
   };
@@ -69,6 +77,50 @@ function loadAdapters(overrides: Record<string, unknown>) {
 
 const loadRemoteInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteInvoke;
 const loadBackgroundInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteBackgroundInvoke;
+
+it('negotiates the controller link for worktree archive before sending the request', async () => {
+  let ready = false;
+  const invoke = vi.fn<DeviceLinkClient['invoke']>(async (_peer, _payload, _timeout, options) => {
+    options?.preSend?.();
+    return ready ? { ok: true, result: { state: 'abandoned' } } : {
+      ok: false, error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] Worker worktree access changed' },
+    };
+  });
+  const openRemoteLink = vi.fn(async (_peer, options) => {
+    options.preSend();
+    ready = true;
+  });
+  const remoteInvoke = loadRemoteInvoke({ client: { invoke, isLinkReady: () => ready }, openRemoteLink });
+  const request = { action: 'abandon', sessionId: 'original' };
+  const preSend = vi.fn();
+  await expect(remoteInvoke('peer', ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, [request], { noResultCache: true, preSend }))
+    .resolves.toEqual({ ok: true, result: { state: 'abandoned' } });
+  expect(openRemoteLink).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('peer', {
+    channel: ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, args: [request],
+  }, undefined, expect.objectContaining({ preSend: expect.any(Function) }));
+  expect(preSend).toHaveBeenCalled();
+});
+
+it.each(['direct', 'daemon'] as const)('forwards handoff write receipts through remoteInvoke (%s)', async transport => {
+  const written = vi.fn();
+  const invoke = vi.fn<DeviceLinkClient['invoke']>(async (_peer, _payload, _timeout, options) => {
+    options?.preSend?.();
+    options?.onRequestWritten?.();
+    throw Object.assign(new DeviceLinkError('LINK_NOT_OPEN', 'lost after write'), { inFlight: true });
+  });
+  const reopen = vi.fn();
+  const remoteInvoke = loadRemoteInvoke({
+    client: { invoke }, invokeOutboundViaRemoteDaemon: invoke,
+    isDelegatedToLiveDaemon: () => transport === 'daemon', daemonOutboundLinks: new Set(['peer']), openRemoteLink: reopen,
+  });
+  await expect(remoteInvoke('peer', 'maker:session:handoff', [{}], {
+    preSend: () => {}, onRequestWritten: written,
+  })).rejects.toMatchObject({ inFlight: true });
+  expect(written).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(reopen).not.toHaveBeenCalled();
+});
 
 it.each(['signal', 'stop'] as const)('preserves shared input delivery across %s at the dispatch boundary', async cancel => {
   for (const phase of ['queued', 'sent'] as const) {
@@ -111,20 +163,23 @@ it('notifies only the explicitly closed peer after invalidating pending startup'
   const epochs = new Map<string, number>();
   const listeners = new Map<string, Set<() => void>>();
   const closeLink = vi.fn();
+  const broadcast = vi.fn();
   const { closeRemoteLink, onRemoteLinkClosed } = loadAdapters({ openLinkCloseEpochs: epochs,
-    remoteLinkCloseListeners: listeners, client: { closeLink } });
+    remoteLinkCloseListeners: listeners, client: { closeLink }, broadcast });
   const observedEpochs: Array<number | undefined> = [];
   const cancel = vi.fn(() => { observedEpochs.push(epochs.get('owner')); });
   const off = onRemoteLinkClosed('owner', cancel);
   closeRemoteLink('unrelated');
   expect(cancel).not.toHaveBeenCalled();
-  closeRemoteLink('owner');
+  expect(broadcast).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'unrelated', closeEpoch: 1 });
+  expect(closeRemoteLink('owner', 'win-a:c:1')).toBe(1);
   expect(cancel).toHaveBeenCalledTimes(1);
   expect(observedEpochs).toEqual([1]);
+  expect(broadcast).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'owner', closeEpoch: 1, closeToken: 'win-a:c:1' });
   expect(closeLink).toHaveBeenLastCalledWith('owner', 'user');
   off();
   expect(listeners.size).toBe(0);
-  closeRemoteLink('owner');
+  expect(closeRemoteLink('owner')).toBe(2);
   expect(cancel).toHaveBeenCalledTimes(1);
 });
 
@@ -167,6 +222,12 @@ it.each([
     const message = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
     if (mode === 'throw') await expect(catalog).rejects.toMatchObject({ code, message });
     else await expect(catalog).resolves.toEqual({ ok: false, error: { code: 'IPC_ERROR', message } });
+    const controlled = { emptyPluginListOnShareRefusal: true };
+    await expect(remoteBackgroundInvoke(sharePeer, PLUGIN_ENGINES_INVOKE.LIST, [], controlled))
+      .resolves.toEqual({ ok: true, result: [] });
+    const ordinary = remoteBackgroundInvoke(sharePeer, PLUGIN_ENGINES_INVOKE.LIST, []);
+    if (mode === 'throw') await expect(ordinary).rejects.toMatchObject({ code, message });
+    else await expect(ordinary).resolves.toEqual({ ok: false, error: { code: 'IPC_ERROR', message } });
   } finally {
     poller.unregister(run.runId);
     vi.useRealTimers();
@@ -190,6 +251,36 @@ it.each(['result', 'throw', 'cross-region'])(
     expect(read).toHaveBeenCalledExactlyOnceWith('share');
   },
 );
+
+it.each(['same-region', 'cross-region'])('reaches the standby instead of a warm owner snapshot (%s)', async region => {
+  invalidateProviderMetadataContinuity();
+  const marked = { ...standbyCatalog, providerContinuity: { stale: false, remainingMs: 60_000 } };
+  const offline = new DeviceLinkError('DEVICE_OFFLINE', 'owner unreachable');
+  const owner = vi.fn<(args: unknown[]) => Promise<InvokeResultPayload>>()
+    .mockResolvedValueOnce({ ok: true, result: marked })
+    .mockRejectedValue(offline);
+  const standby = vi.fn(async () => standbyCatalog);
+  const send = vi.fn((_peer: string, { args }: { args: unknown[] }) => owner(args));
+  const crossRegionInvoke = (peer: string, channel: string, args: unknown[], _timeout: number,
+    options?: { liveProviderMetadata?: true }) => options?.liveProviderMetadata
+    ? owner(args)
+    : invokeProviderMetadataContinuity(peer, channel, args, () => owner(args));
+  const read = loadBackgroundInvoke({
+    getReceivedShares: () => [receivedShare], invokeProviderMetadataContinuity, readShareAvailabilityCatalog: standby,
+    client: { invoke: send }, crossRegionInvoke, isCrossRegionProviderShareTarget: () => region === 'cross-region',
+  });
+  try {
+    await expect(read(sharePeer, 'maker:provider:list', [])).resolves.toMatchObject({ result: { providerContinuity: { stale: false } } });
+    await expect(read(sharePeer, 'maker:agent:status', ['codex'])).rejects.toBe(offline);
+    await expect(read(sharePeer, 'maker:provider:list', [])).resolves.toMatchObject({ result: { providerContinuity: { stale: false } } });
+    expect(standby).not.toHaveBeenCalled();
+    await expect(read(sharePeer, 'maker:provider:list', [LIVE_SHARE_CATALOG_REQUEST])).resolves.toEqual({ ok: true, result: standbyCatalog });
+    expect(owner.mock.calls).toEqual([[[]], [['codex']], [[]]]);
+    expect(standby).toHaveBeenCalledExactlyOnceWith('share');
+  } finally {
+    invalidateProviderMetadataContinuity();
+  }
+});
 
 it.each(['maker:get-capabilities', 'maker:list-available-agents'])(
   'keeps the picker usable after its companion read fails (%s)', async channel => {
@@ -450,6 +541,8 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
   const teardown = vi.fn();
   const deps = {
     DeviceLinkError, sharedTaskTopics: (_id: string, topics: string[]) => topics,
+    activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
+    isScopedPeer: () => false, acceptedHandshakeByPeer: new Map(), revokedByRemote: new Set<string>(),
     assertNotStandby: () => {}, assertRemoteControlTargetEnabled: () => {},
     assertRemoteControlTargetEnabledAfterReopen: () => {
       if (mode !== 'closed and disabled') return;
@@ -460,6 +553,7 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
     snapshotSubscriptions: () => [{ deviceId: 'host', topics }],
     openLinkCloseEpochs: epochs, ensureOnlineForRequest: async () => {},
     daemonOutboundLinks: new Set<string>(),
+    getActiveRemoteDaemonBridge: () => null,
     isDelegatedToLiveDaemon: () => false,
     invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: null }),
     requiresSessionLink: () => false, openRemoteLink: reopen,
@@ -508,7 +602,7 @@ it.each([
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -532,7 +626,7 @@ it.each([
     const epochs = new Map<string, number>();
     let onlineWaitCount = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -559,10 +653,11 @@ it.each([
       orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
       remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
       openLinkInFlight: new Map(),
-      revokedByRemote: new Set<string>(),
+      acceptedHandshakeByPeer: new Map(), revokedByRemote: new Set<string>(),
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {
         onlineWaitCount += 1;
         const isOpenLinkWait = phase === 'initial' ? onlineWaitCount === 1 : onlineWaitCount === 2;
@@ -627,7 +722,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -726,7 +821,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
     const epochs = new Map<string, number>();
     let authorized = true;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -753,10 +848,11 @@ it.each(['revoked', 'closed', 'valid'] as const)(
       orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
       remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
       openLinkInFlight: new Map(),
-      revokedByRemote: new Set<string>(),
+      acceptedHandshakeByPeer: new Map(), revokedByRemote: new Set<string>(),
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {},
       isScopedPeer: () => false,
       tryPeerInvoke: async () => null,
@@ -812,7 +908,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -837,7 +933,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
     const epochs = new Map<string, number>();
     let waitCalls = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -864,10 +960,11 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
       orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
       remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
       openLinkInFlight: new Map(),
-      revokedByRemote: new Set<string>(),
+      acceptedHandshakeByPeer: new Map(), revokedByRemote: new Set<string>(),
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {
         waitCalls += 1;
         if (waitCalls === 1) {
@@ -953,7 +1050,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -976,7 +1073,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
 
     const epochs = new Map<string, number>();
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -994,6 +1091,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
       openLinkCloseEpochs: epochs,
       daemonOutboundLinks: new Set<string>(),
       isDelegatedToLiveDaemon: () => true,
+      getActiveRemoteDaemonBridge: () => null,
       openOutboundLinkViaRemoteDaemon: daemonOpenLink,
       invokeOutboundViaRemoteDaemon: daemonInvoke,
       closeOutboundLinkViaRemoteDaemon: () => {},
@@ -1003,10 +1101,11 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
       orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
       remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
       openLinkInFlight: new Map(),
-      revokedByRemote: new Set<string>(),
+      acceptedHandshakeByPeer: new Map(), revokedByRemote: new Set<string>(),
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {},
       isScopedPeer: () => false,
       tryPeerInvoke: async () => null,
@@ -1052,3 +1151,138 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
     }
   },
 );
+
+it('refuses to reopen a closed link for remote voice call end cleanup', async () => {
+  const openRemoteLink = vi.fn();
+  const invoke = vi.fn();
+  const remoteInvoke = loadRemoteInvoke({
+    openRemoteLink,
+    client: {
+      isLinkReady: () => false,
+      needsLinkRecovery: () => true,
+      invoke,
+    },
+  });
+
+  await expect(
+    remoteInvoke('peer-voice', DL_VOICE_CALL_CHANNEL, [{ op: 'end', callId: 'call-1' }]),
+  ).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(openRemoteLink).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it.each([
+  { label: 'direct not ready', delegated: false, daemonLinked: false, ready: false, needsRecovery: false, invokes: 0 },
+  { label: 'direct needs recovery', delegated: false, daemonLinked: false, ready: true, needsRecovery: true, invokes: 0 },
+  { label: 'direct ready link closes mid-send', delegated: false, daemonLinked: false, ready: true, needsRecovery: false, invokes: 1 },
+  { label: 'daemon not linked', delegated: true, daemonLinked: false, ready: false, needsRecovery: false, invokes: 0 },
+  { label: 'daemon linked closes mid-send', delegated: true, daemonLinked: true, ready: false, needsRecovery: false, invokes: 1 },
+])('never reopens a closed link for SSH tunnel close cleanup ($label)', async ({ delegated, daemonLinked, ready, needsRecovery, invokes }) => {
+  const online = vi.fn();
+  const reopen = vi.fn();
+  const directInvoke = vi.fn().mockRejectedValue(new DeviceLinkError('LINK_NOT_OPEN', 'closed'));
+  const daemonInvoke = vi.fn().mockRejectedValue(new DeviceLinkError('LINK_NOT_OPEN', 'closed'));
+  const remoteInvoke = loadRemoteInvoke({
+    ensureOnlineForRequest: online,
+    openRemoteLink: reopen,
+    isDelegatedToLiveDaemon: () => delegated,
+    daemonOutboundLinks: daemonLinked ? new Set(['host']) : new Set<string>(),
+    invokeOutboundViaRemoteDaemon: daemonInvoke,
+    client: {
+      isLinkReady: () => ready,
+      needsLinkRecovery: () => needsRecovery,
+      invoke: directInvoke,
+    },
+  });
+
+  await expect(
+    remoteInvoke('host', SSH_TUNNEL_CHANNEL, [{ action: 'close', tunnelId: 'tunnel_0123456789abcdef' }], { noResultCache: true }),
+  ).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(online).not.toHaveBeenCalled();
+  expect(reopen).not.toHaveBeenCalled();
+  expect(delegated ? daemonInvoke : directInvoke).toHaveBeenCalledTimes(invokes);
+  expect(delegated ? directInvoke : daemonInvoke).not.toHaveBeenCalled();
+});
+
+it('still rejects late remote-terminal close without reopening when link needs recovery', async () => {
+  const reopen = vi.fn();
+  const invoke = vi.fn();
+  const remoteInvoke = loadRemoteInvoke({
+    openRemoteLink: reopen,
+    client: { isLinkReady: () => true, needsLinkRecovery: () => true, invoke },
+  });
+
+  await expect(
+    remoteInvoke('host', DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'close', sessionId: 'term-1' }]),
+  ).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(reopen).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it.each(['unlinked', 'ready', 'no listing', 'scoped', 'other invoke', 'closed during open'])(
+  'prepares the sessions push path before a manual unread mark: %s',
+  async mode => {
+    const epochs = new Map<string, number>();
+    let ready = mode === 'ready';
+    const openRemoteLink = vi.fn(async () => {
+      await Promise.resolve();
+      if (mode === 'closed during open') epochs.set('host', 1);
+      ready = true;
+    });
+    const readyAtSend: boolean[] = [];
+    const invoke = async () => {
+      readyAtSend.push(ready);
+      return { ok: true, result: null };
+    };
+    const subscriptions = [
+      { deviceId: 'host', topics: mode === 'no listing' ? ['session:s1'] : ['sessions'] },
+      { deviceId: 'other', topics: ['sessions'] },
+    ];
+    const remoteInvoke = loadRemoteInvoke({
+      openRemoteLink, openLinkCloseEpochs: epochs,
+      isScopedPeer: () => mode === 'scoped',
+      snapshotSubscriptions: (peer?: string) => subscriptions.filter(ref => !peer || ref.deviceId === peer),
+      client: { isLinkReady: () => ready, invoke },
+    });
+    const channel = mode === 'other invoke' ? 'maker:send' : 'notification:mark-session-unread';
+    const pending = remoteInvoke('host', channel, ['s1']);
+    if (mode === 'closed during open') {
+      await expect(pending).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+      expect(readyAtSend).toEqual([]);
+      return;
+    }
+    await expect(pending).resolves.toEqual({ ok: true, result: null });
+    expect(readyAtSend).toEqual([mode === 'unlinked' || mode === 'ready']);
+    expect(openRemoteLink).toHaveBeenCalledTimes(mode === 'unlinked' ? 1 : 0);
+  },
+);
+
+it('opens a control link before SSH tunnel open on an unowned session so subsequent tunnel close succeeds', async () => {
+  let ready = false;
+  const openRemoteLink = vi.fn(async () => { ready = true; });
+  const invoke = vi.fn(async (_peer: string, payload: { args?: unknown[] }) => {
+    const action = (payload.args?.[0] as { action?: string } | undefined)?.action;
+    if (action === 'open') return { ok: true as const, result: { tunnelId: 'tunnel_0123456789abcdef' } };
+    return { ok: true as const, result: { closed: true } };
+  });
+  const remoteInvoke = loadRemoteInvoke({
+    openRemoteLink,
+    client: {
+      isLinkReady: () => ready,
+      needsLinkRecovery: () => false,
+      invoke,
+    },
+  });
+
+  await expect(
+    remoteInvoke('host', SSH_TUNNEL_CHANNEL, [{ action: 'open', tunnelId: 'tunnel_0123456789abcdef' }], { noResultCache: true }),
+  ).resolves.toEqual({ ok: true, result: { tunnelId: 'tunnel_0123456789abcdef' } });
+  expect(openRemoteLink).toHaveBeenCalledTimes(1);
+  expect(ready).toBe(true);
+
+  await expect(
+    remoteInvoke('host', SSH_TUNNEL_CHANNEL, [{ action: 'close', tunnelId: 'tunnel_0123456789abcdef' }], { noResultCache: true }),
+  ).resolves.toEqual({ ok: true, result: { closed: true } });
+  expect(openRemoteLink).toHaveBeenCalledTimes(1);
+  expect(invoke).toHaveBeenCalledTimes(2);
+});

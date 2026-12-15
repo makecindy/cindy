@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { createLogger } from '../logger.js';
 import { gitExec, GitExecError, type GitExecOpts, type GitExecResult } from './gitExec.js';
+import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits.js';
 
 const log = createLogger('readOnlyGit');
 
@@ -11,6 +12,7 @@ export interface ReadOnlyGitBudget {
   signal?: AbortSignal;
   timeoutMs?: number;
   deadlineAtMs?: number;
+  assertBeforeSpawn?: () => void;
 }
 
 export const READ_ONLY_GIT_TIMEOUT_MS = 10_000;
@@ -40,10 +42,12 @@ export function readOnlyGitOptions(budget: ReadOnlyGitBudget = {}): GitExecOpts 
   return {
     repairSafeDirectory: false,
     disableAutoMaintenance: true,
+    disableFsMonitor: true,
     extraEnv: { ...READ_ONLY_GIT_ENV },
     ...(budget.signal ? { signal: budget.signal } : {}),
     ...(budget.timeoutMs !== undefined ? { timeoutMs: budget.timeoutMs } : {}),
     ...(budget.deadlineAtMs !== undefined ? { deadlineAtMs: budget.deadlineAtMs } : {}),
+    ...(budget.assertBeforeSpawn ? { assertBeforeSpawn: budget.assertBeforeSpawn } : {}),
   };
 }
 
@@ -121,9 +125,10 @@ export function readOnlyGitExec(
   budget: ReadOnlyGitBudget = {},
   overrides: GitExecOpts = {},
 ): Promise<GitExecResult> {
-  return gitExec(['-c', 'core.fsmonitor=false', ...args], cwd, {
+  return gitExec(args, cwd, {
     ...readOnlyGitOptions(budget),
     ...overrides,
+    disableFsMonitor: true,
     extraEnv: { ...READ_ONLY_GIT_ENV, ...overrides.extraEnv },
   });
 }
@@ -142,7 +147,7 @@ async function configuredFilterDrivers(cwd: string, budget: ReadOnlyGitBudget, k
 async function assertNoPopulatedSubmodule(cwd: string, budget: ReadOnlyGitBudget): Promise<void> {
   let stdout: string;
   try {
-    ({ stdout } = await readOnlyGitExec(['ls-files', '-z', '--stage'], cwd, budget));
+    ({ stdout } = await readOnlyGitExec(['ls-files', '-z', '--stage'], cwd, budget, { maxBuffer: GIT_LISTING_MAX_BUFFER }));
   } catch (error) {
     if (error instanceof GitExecError && error.cause?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
       throw new ReadOnlyGitUnavailableError('index is too large to check for submodules');

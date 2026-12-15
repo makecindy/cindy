@@ -177,6 +177,7 @@ test('provider credential presence rejects a replaced DB or changed owner before
   f.onCredentialRead(undefined);
   await assert.rejects(f.read('gemini'), { code: 'OWNER_CHANGED' });
   assert.deepEqual(f.reads, [physicalKey('gemini')]);
+  assert.equal(f.replies.at(-1)![1].error.code, 'OWNER_CHANGED');
   configureHostOwner({ userDataDir: f.profile, ownerId: 'synthetic-owner-b' });
   await assert.rejects(f.read('gemini'), { code: 'OWNER_CHANGED' });
   assert.equal(f.replies.at(-1)![0], 409);
@@ -248,6 +249,7 @@ test('client window and authorized management both read Host credentials with no
     admit: {
       'trusted-app-renderer': event => assert.equal(event, fromWindow),
       'trusted-main-shell-renderer': () => assert.fail('unexpected main shell IPC'),
+      'trusted-main-window-main-frame': () => assert.fail('unexpected main window IPC'),
     },
   });
   registerBuiltinApiKeyCall(ipcMain, channel, () => { localReads++; return false; }, f.proxy);

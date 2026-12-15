@@ -1,7 +1,7 @@
 import { messageCacheStorage } from './messageCacheStorage';
 import { nextHistoryCacheReceipt, historyCacheReceiptFollows, type HistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
-import { MESSAGE_PAGE_SIZE } from '@/session/messagePaging';
+import { compareMessageOrder, MESSAGE_PAGE_SIZE } from '@/session/messagePaging';
 import type { RemoteMessage } from '@/session/types';
 
 const STORAGE_KEY_PREFIX = 'xdt.mobileSessionMessageCache.v1';
@@ -257,13 +257,13 @@ function normalizeCachedMessages(input: readonly unknown[]): RemoteMessage[] {
     if (!message) continue;
     byKey.set(messageKey(message), message);
   }
-  const sorted = [...byKey.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const sorted = [...byKey.values()].sort(compareMessageOrder);
   const protectedRows = sorted.filter(isLocalSessionMessage);
   const protectedKeys = new Set(protectedRows.map(messageKey));
   const latestRows = sorted
     .filter((message) => !protectedKeys.has(messageKey(message)))
     .slice(-MAX_CACHED_SESSION_MESSAGES);
-  return [...protectedRows, ...latestRows].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return [...protectedRows, ...latestRows].sort(compareMessageOrder);
 }
 
 function messageKey(message: RemoteMessage): string {

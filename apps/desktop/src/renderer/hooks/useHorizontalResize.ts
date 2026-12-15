@@ -22,7 +22,7 @@ const RESIZING_PANE_CLASS = 'resizing-pane';
 export interface HorizontalResizeResult {
   width: number;
   isDragging: boolean;
-  handleDragStart: (e: React.PointerEvent) => void;
+  handleDragStart: (e: React.PointerEvent, renderedWidth?: number) => void;
   resetWidth: () => void;
   setWidth: (next: number) => void;
 }
@@ -123,7 +123,7 @@ export function useHorizontalResize(opts: HorizontalResizeOptions): HorizontalRe
   }, [handlePointerMove]);
 
   const handleDragStart = useCallback(
-    (e: React.PointerEvent) => {
+    (e: React.PointerEvent, renderedWidth?: number) => {
       if (e.button !== 0) return;
       e.preventDefault();
 
@@ -131,7 +131,7 @@ export function useHorizontalResize(opts: HorizontalResizeOptions): HorizontalRe
       startXRef.current = e.clientX;
       const rail = railRef.current;
       railActiveRef.current = rail?.active ?? false;
-      startWidthRef.current = railActiveRef.current && rail ? rail.railWidth : currentWidthRef.current;
+      startWidthRef.current = renderedWidth ?? (railActiveRef.current && rail ? rail.railWidth : currentWidthRef.current);
       if (railActiveRef.current && rail) {
         setWidth(rail.railWidth);
         currentWidthRef.current = rail.railWidth;

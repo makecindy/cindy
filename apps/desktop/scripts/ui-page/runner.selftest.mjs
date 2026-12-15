@@ -9,7 +9,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { _electron } from 'playwright-core';
-import { chunkOverviewRows, overviewHtml, runPlan, sweepScratch } from './run.mjs';
+import { browserPath, chunkOverviewRows, overviewHtml, runPlan, sweepScratch } from './run.mjs';
 import { adhocPage } from './registry.mjs';
 import { parseOptions, variantsFor } from './options.mjs';
 import { scanPage, buildPage, inputsChanged } from './build.mjs';
@@ -248,6 +248,7 @@ mountPage({
     'throws',
   ]);
   assert.equal(byCase.ok.status, 'passed');
+  assert.equal(byCase.ok.screenshots[0], `${byCase.ok.id}/initial.png`);
   assert.ok(existsSync(path.join(summary.evidence, byCase.ok.screenshots[0])));
   assert.match(byCase.throws.errors.join('\n'), /selftest render failure/);
   assert.match(byCase.network.errors.join('\n'), /example\.com/);
@@ -257,6 +258,58 @@ mountPage({
   assert.match(byCase['raw-key'].errors.join('\n'), /bots\.list\.startChat, bots\.send$/m);
   assert.ok(existsSync(path.join(summary.evidence, 'summary.json')));
   assert.match(await readFile(summary.pr, 'utf8'), /未通过：`entry\.throws\./);
+});
+
+test('ad-hoc case discovery keeps a later default paired with its rendered content and captures', async () => {
+  const file = await entry(
+    'mounted-default',
+    `mountPage({
+      cases: ['plain', 'default'],
+      render: (ctx) => <div data-case={ctx.case}>{ctx.case}</div>,
+    });`,
+  );
+  const options = parseOptions([
+    '--entry', file, '--case', 'all', '--theme', 'all', '--focus', '[data-case]', '--output', dir,
+  ]);
+  const definition = adhocPage(file);
+  definition.check = async (page, ui) => {
+    assert.equal(await page.locator('[data-case]').textContent(), ui.case);
+  };
+  const summary = await runPlan(
+    { pages: [{ definition, variants: variantsFor(definition, options) }] },
+    options,
+  );
+  assert.equal(summary.status, 'passed', JSON.stringify(summary.variants.map((v) => v.errors)));
+  assert.deepEqual(
+    summary.variants.map((v) => [v.case, v.theme]),
+    [['default', 'light'], ['default', 'dark'], ['plain', 'light'], ['plain', 'dark']],
+  );
+  for (const variant of summary.variants) {
+    assert.equal(variant.screenshots[0], `${variant.id}/initial.png`);
+    assert.equal(variant.focus[0]?.file, `${variant.id}/initial.focus.png`);
+  }
+});
+
+test('late ad-hoc case discovery preserves the theme after a failed start', async () => {
+  const file = await entry(
+    'late-discovery',
+    "mountPage({ cases: ['default'], render: (ctx) => <div data-theme-name>{ctx.theme}</div> });",
+  );
+  const options = parseOptions(['--entry', file, '--case', 'all', '--theme', 'all', '--output', dir]);
+  const definition = adhocPage(file);
+  definition.ready = async (page) => {
+    if ((await page.locator('[data-theme-name]').textContent()) === 'light')
+      throw new Error('light startup failed');
+  };
+  const variants = variantsFor(definition, options);
+  const [light, dark] = variants.map((variant) => variant.id);
+  const summary = await runPlan({ pages: [{ definition, variants }] }, options);
+  assert.deepEqual(
+    summary.variants.map((v) => [v.id, v.theme, v.status]),
+    [[light, 'light', 'failed'], [dark, 'dark', 'passed']],
+  );
+  assert.match(summary.variants[0].errors.join('\n'), /light startup failed/);
+  assert.equal(summary.variants[1].screenshots[0], `${dark}/initial.png`);
 });
 
 test('captures exact viewports and overviews in a hidden Electron window', async (t) => {
@@ -448,6 +501,47 @@ test('captures leave out scenario controls that the check still uses', async () 
   assert.ok(plain.equals(control));
 });
 
+test('platform lists produce distinct variants, evidence groups and a single-platform preview', async () => {
+  const file = await entry('matrix', 'mountPage({ render: () => <main>Ready</main> });');
+  const definition = adhocPage(file);
+  const variants = (...args) => variantsFor(definition, parseOptions(['--entry', file, ...args]));
+  const [single] = variants('--platform', 'linux');
+  assert.equal(single.platform, 'linux');
+  assert.equal(single.id, variants()[0].id);
+  assert.deepEqual(variants('--platform=linux,linux'), [single]);
+  assert.throws(() => variants('--preview', '--platform', 'linux,darwin'), /single.*platform/);
+  assert.throws(() => variants('--platform', 'linux,other'), /--platform/);
+  const all = variants('--theme', 'all', '--platform', 'all');
+  assert.deepEqual(all.map((v) => v.platform), ['darwin', 'win32', 'linux', 'darwin', 'win32', 'linux']);
+  assert.equal(new Set(all.map((v) => v.id)).size, 6);
+  const rows = await prShots({
+    variants: all.map((v) => ({ ...v, role: 'after', screenshots: [v.id + '/final.png'] })),
+  }, dir);
+  assert.equal(rows.length, 3);
+  assert.equal(new Set(rows.map((row) => row.subtitle)).size, 3);
+  for (const row of rows) assert.deepEqual(row.columns.map((column) => column.theme), ['light', 'dark']);
+});
+
+test('explicit platform selections reach the page even when the fixture sets a host default', async () => {
+  const file = await entry('platforms', `mountPage({
+    host: { platform: 'darwin' },
+    render: () => <main>{window.electronAPI.platform}</main>,
+  });`);
+  const options = parseOptions(['--entry', file, '--platform', 'win32,linux']);
+  const definition = adhocPage(file);
+  definition.check = async (page, ui) => {
+    assert.equal(await page.getByRole('main').innerText(), ui.platform);
+    assert.equal(await page.locator('html').getAttribute('data-platform'), ui.platform);
+  };
+  const summary = await runPlan(
+    { pages: [{ definition, variants: variantsFor(definition, options) }] },
+    options,
+  );
+  assert.equal(summary.status, 'passed', JSON.stringify(summary.variants.map((v) => v.errors)));
+  assert.deepEqual(summary.variants.map((v) => v.platform), ['win32', 'linux']);
+  assert.equal(new Set(summary.variants.flatMap((v) => v.screenshots)).size, 4);
+});
+
 test('PR screenshots keep only changed captures as before/after pairs', async () => {
   const evidence = await mkdtemp(path.join(dir, 'pr-shots-'));
   const variants = [];
@@ -527,6 +621,25 @@ test('a page that never mounts fails at the timeout and leaves no runtime behind
   );
   assert.ok(Date.now() - started < 15000);
   assert.equal(leftoverRunners(), '');
+});
+
+test('a case timeout can extend the default variant timeout', async () => {
+  const file = await entry('slow-case', 'mountPage({ render: () => <div>Ready</div> });');
+  const options = parseOptions(['--entry', file, '--case', 'slow', '--json', '--timeout', '1000']);
+  const definition = adhocPage(file);
+  definition.cases = {
+    default: { about: 'default' },
+    slow: { about: 'slow case', timeout: 8000 },
+  };
+  definition.check = async (page) => {
+    await page.waitForTimeout(1200);
+  };
+  const summary = await runPlan(
+    { pages: [{ definition, variants: variantsFor(definition, options) }] },
+    options,
+  );
+  assert.equal(summary.status, 'passed', JSON.stringify(summary.variants));
+  assert.equal(summary.variants[0].status, 'passed');
 });
 
 test(
@@ -744,4 +857,26 @@ test('overview.png renders at 2x Retina width without giant vertical whitespace'
   const height = png.readUInt32BE(20);
   assert.equal(width, 3200, '1600px overview viewport renders at 2x device scale');
   assert.ok(height > 800 && height < 2000, `expected compact natural height at 2x, got ${height}`);
+});
+
+test('browserPath prefers cached Playwright chrome-headless-shell on macOS only in headless mode', () => {
+  const home = path.join(path.sep, 'Users', 'tester');
+  const cacheDir = path.join(home, 'Library', 'Caches', 'ms-playwright');
+  const olderShell = path.join(cacheDir, 'chromium_headless_shell-1180', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell');
+  const newerShell = path.join(cacheDir, 'chromium_headless_shell-1223', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell');
+  const desktopChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const existing = new Set([olderShell, newerShell, desktopChrome]);
+  const baseOpts = {
+    platform: 'darwin',
+    env: {},
+    homedir: home,
+    arch: 'arm64',
+    exists: (p) => existing.has(p),
+    readdir: (d) => (d === cacheDir ? ['chromium_headless_shell-1180', 'chromium_headless_shell-1223'] : []),
+    playwrightExecutablePath: () => path.join(cacheDir, 'chromium-9999', 'missing'),
+  };
+
+  assert.equal(browserPath(undefined, { ...baseOpts, headless: true }), newerShell);
+  assert.equal(browserPath(undefined, { ...baseOpts, headless: false }), desktopChrome);
+  assert.equal(browserPath('/custom/chrome', { ...baseOpts, headless: true }), '/custom/chrome');
 });

@@ -19,6 +19,7 @@ export function createHostCodexThreadStorage(options: {
     codexAccountHome: providerId => { options.check(); return options.accounts.codexAccountHome(providerId); },
     getCodexHome: () => { options.check(); return path.join(options.profileDir, 'codex-home'); },
     readCodexThreadStorageForArchiveAsync: local.readCodexThreadStorageForArchiveAsync,
+    locateDamagedCodexIndex: local.locateDamagedCodexIndex,
     prepareCodexRolloutForResume: local.prepareCodexRolloutForResume,
     prepareExternalCodexSessionForResume: local.prepareExternalCodexSessionForResume,
   });
@@ -37,8 +38,8 @@ export function createHostCodexThreadStorage(options: {
     classifyCodexHistoryOversized: (threadId: string, located?: { rolloutPath?: string }) =>
       checkAfter(() => local.classifyCodexHistoryOversized(threadId, located)),
     deps: {
-      prepareCodexResumeSession: (threadId: string) => checkAfter(() => storage.prepareCodexResumeSession(threadId)),
-      resolveCodexThreadStorage: (threadId: string, lookup?: { readOnly?: boolean }) => checkAfter(() => storage.resolveCodexThreadStorage(threadId, lookup)),
+      prepareCodexResumeSession: (...args: Parameters<typeof storage.prepareCodexResumeSession>) => checkAfter(() => storage.prepareCodexResumeSession(...args)),
+      resolveCodexThreadStorage: (...args: Parameters<typeof storage.resolveCodexThreadStorage>) => checkAfter(() => storage.resolveCodexThreadStorage(...args)),
       recordCodexThreadLocation: (threadId: string, home: string, rolloutPath?: string) => checkAfter(() => storage.recordCodexThreadLocation(threadId, home, rolloutPath)),
     },
   };

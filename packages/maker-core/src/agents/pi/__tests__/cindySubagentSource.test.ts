@@ -526,4 +526,15 @@ describe('cindy-subagent extension source', () => {
     expect(writeBack).toBeGreaterThan(-1);
     expect(spawnCall).toBeGreaterThan(writeBack);
   });
+
+  it('prefers native Win32 process start-time probing over PowerShell and throttles fallback ticks', () => {
+    const src = CINDY_SUBAGENT_RUNNER_SOURCE;
+    expect(src).toContain('function loadWindowsStartTimeProbe()');
+    expect(src).toContain('GetProcessTimes');
+    expect(src).toContain('FALLBACK_START_TIME_PROBE_INTERVAL_MS');
+    const nativeCheck = src.indexOf('const nativeProbe = loadWindowsStartTimeProbe();');
+    const psFallback = src.indexOf("spawnSync('powershell.exe'");
+    expect(nativeCheck).toBeGreaterThan(-1);
+    expect(psFallback).toBeGreaterThan(nativeCheck);
+  });
 });

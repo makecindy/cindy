@@ -68,6 +68,7 @@ import { readBrowserBackendSettings } from '../../browser-backend-settings-store
 import { normalizeHostSettingsChange, type HostSettingsDomain } from '../../../shared/hostSettings.js';
 import { readGitSafetySettings, writeGitSafetyMode } from '../../maker-host/git-safety-settings-store.js';
 import { readMemorySettings } from '../../maker-host/memory-settings-store.js';
+import { readCodexCompactionState } from '../../maker-host/compaction-settings-store.js';
 import { readCollaborationSettings } from '../../maker-host/collaboration-settings-store.js';
 import { getDefaultShellPref } from '../../terminal/terminalPrefsStore.js';
 import { probeAvailableShells } from '../../terminal/shellResolver.js';
@@ -100,20 +101,20 @@ describe('expanded settings use the real native stores', () => {
     expect(readMemorySettings().maker).toBe(false);
     const file = path.join(context.root, 'owners', 'test-first', 'memory-settings.json');
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ maker: false });
-    await updateHostSettings(caller, await request('memory', { set: { pi: false } }));
+    await updateHostSettings(caller, await request('memory', { set: { codex: false } }));
     await updateHostSettings(caller, await request('memory', { clear: ['maker'] }));
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ pi: false });
-    expect(readMemorySettings()).toMatchObject({ maker: true, pi: false });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ codex: false });
+    expect(readMemorySettings()).toMatchObject({ maker: true, codex: false });
   });
   it('rejects stale forms and cross-owner reuse without altering native values', async () => {
     const stale = await request('collaboration', { set: { workerSoftLimit: 3 } });
     await updateHostSettings(caller, await request('collaboration', { set: { workerSoftLimit: 4 } }));
     expect(await updateHostSettings(caller, stale)).toMatchObject({ saved: false, code: 'CONFLICT' });
     expect(readCollaborationSettings().workerSoftLimit).toBe(4);
-    const cross = await request('memory', { set: { pi: false } });
+    const cross = await request('memory', { set: { codex: false } });
     context.owner = 'second'; context.generation++;
     await expect(updateHostSettings(caller, cross)).rejects.toThrow();
-    expect(readMemorySettings().pi).toBe(true);
+    expect(readMemorySettings().codex).toBe(true);
   });
   it('preserves consent records and never exposes them as editable fields', async () => {
     const file = path.join(context.root, 'analytics-settings.json');
@@ -133,12 +134,12 @@ describe('expanded settings use the real native stores', () => {
   });
   it('lets only one of two controllers saving a section from the same revision succeed', async () => {
     const first = await request('memory', { set: { maker: false } });
-    const second = await request('memory', { set: { pi: false } });
+    const second = await request('memory', { set: { codex: false } });
     expect(second.expectedRevision).toBe(first.expectedRevision);
     const receipts = await Promise.all([updateHostSettings(caller, first), updateHostSettings(caller, second)]);
     expect(receipts.filter(receipt => receipt.saved)).toHaveLength(1);
     expect(receipts.find(receipt => !receipt.saved)).toMatchObject({ status: 'rejected', code: 'CONFLICT' });
-    expect(readMemorySettings()).toMatchObject({ maker: false, pi: true });
+    expect(readMemorySettings()).toMatchObject({ maker: false, codex: true });
   });
   it('terminal writes are seen by existing native consumers and reset clears the override', async () => {
     const shell = probeAvailableShells()[0]!.id;
@@ -166,6 +167,32 @@ it('keeps the legacy cloud Git switch compatible with all native modes and stale
   expect(await updateHostSettings(caller, await request('gitSafety', { clear: ['autoSnapshotEnabled'] }))).toMatchObject({ saved: true });
   expect(readGitSafetySettings().mode).toBe('existing-git');
   expect(await getHostSettings(caller, 'gitSafety')).toMatchObject({ customizedKeys: [] });
+});
+
+it('lets a remote controller pick any of the three Git safety modes without collapsing them to on or off', async () => {
+  expect(await getHostSettings(caller, 'gitSafetyMode')).toMatchObject({ status: 'ready', value: { mode: 'existing-git' }, customizedKeys: [] });
+  for (const mode of ['off', 'all-projects', 'existing-git'] as const) {
+    expect(await updateHostSettings(caller, await request('gitSafetyMode', { set: { mode } }))).toMatchObject({ saved: true });
+    expect(readGitSafetySettings().mode).toBe(mode);
+  }
+  expect(await getHostSettings(caller, 'gitSafetyMode')).toMatchObject({ value: { mode: 'existing-git' }, customizedKeys: ['mode'] });
+  const stale = await request('gitSafetyMode', { set: { mode: 'off' } });
+  writeGitSafetyMode('all-projects');
+  expect(await updateHostSettings(caller, stale)).toMatchObject({ saved: false, code: 'CONFLICT' });
+  expect(readGitSafetySettings().mode).toBe('all-projects');
+  expect(await updateHostSettings(caller, await request('gitSafetyMode', { clear: ['mode'] }))).toMatchObject({ saved: true });
+  expect(readGitSafetySettings().mode).toBe('existing-git');
+  expect(await getHostSettings(caller, 'gitSafetyMode')).toMatchObject({ customizedKeys: [] });
+});
+
+it('turns Codex server compaction off and back to the default for the native Codex reader', async () => {
+  expect(await getHostSettings(caller, 'codexCompaction')).toMatchObject({ status: 'ready', value: { serverEnabled: true }, customizedKeys: [] });
+  expect(fs.readdirSync(context.root)).toEqual([]);
+  expect(await updateHostSettings(caller, await request('codexCompaction', { set: { serverEnabled: false } }))).toMatchObject({ saved: true });
+  expect(readCodexCompactionState()).toMatchObject({ value: { serverEnabled: false }, isCustomized: true });
+  expect(await updateHostSettings(caller, await request('codexCompaction', { clear: ['serverEnabled'] }))).toMatchObject({ saved: true });
+  expect(readCodexCompactionState()).toMatchObject({ value: { serverEnabled: null }, isCustomized: false });
+  expect(await getHostSettings(caller, 'codexCompaction')).toMatchObject({ value: { serverEnabled: true }, customizedKeys: [] });
 });
 
 it('reads, commits, and resets browserBackend including user-browser through host settings', async () => {

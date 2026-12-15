@@ -16,13 +16,164 @@ import {
   admitTaskAction,
   isolateTaskActionAuthorizer,
   createTaskActionAuthorizer,
+  tagLocalTaskActionDeliveryGuard,
   TaskActionAuthorizationError,
+  type LocalTaskActionDeliveryBaseline,
+  type PersistedLocalTaskActionAuth,
   type TaskActionConfirmation,
+  type TaskActionDeliveryGuard,
   taskActionFingerprint,
   type TaskActionScope,
 } from './taskActionAuthorization.js';
 
 const log = createLogger('task-action');
+
+type LocalDeliveryDb = NonNullable<ReturnType<typeof tryGetDbClient>>;
+
+async function verifyLocalTaskActionDelivery(params: {
+  db: LocalDeliveryDb;
+  baseline: LocalTaskActionDeliveryBaseline;
+  targetSessionId?: string;
+  getSenderClearBoundaryMs(sessionId: string): number | null;
+  assertHostOwnerCurrent?: () => void;
+  requireNonGroupRole?: boolean;
+  expired(reason: string): Error;
+  selfRewind?: {
+    permissionMode: string | null | undefined;
+    planModeEnabled: boolean | null | undefined;
+  };
+}): Promise<void> {
+  const {
+    db,
+    baseline,
+    targetSessionId,
+    getSenderClearBoundaryMs,
+    assertHostOwnerCurrent,
+    requireNonGroupRole = false,
+    expired,
+    selfRewind,
+  } = params;
+  const assertSameOwner = (revokedAs: string) => {
+    if (db !== tryGetDbClient()) {
+      throw revokedAs === 'TASK_ACTION_AUTHORIZATION_EXPIRED'
+        ? expired('The active account changed.')
+        : new Error(revokedAs);
+    }
+    if (isAppSessionBoundaryPending()) throw new Error('HOST_NOT_READY');
+    assertHostOwnerCurrent?.();
+  };
+  assertSameOwner('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  const [fresh] = await db.drizzle
+    .select({
+      status: sessions.status,
+      clearedAt: sessions.clearedAt,
+      botId: botSessionLinks.botId,
+      role: botSessionLinks.role,
+      botStatus: botProfiles.status,
+      archivedAt: botSessionLinks.archivedAt,
+      ...(selfRewind ? { permissionMode: sessions.permissionMode, planModeEnabled: sessions.planModeEnabled } : {}),
+    })
+    .from(sessions)
+    .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+    .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+    .where(eq(sessions.id, baseline.senderSessionId))
+    .limit(1);
+  if (!fresh || fresh.status === 'deleted') throw expired('The sending task was deleted.');
+  if (requireNonGroupRole && fresh.role === 'group') {
+    throw expired('The sending task is a group session.');
+  }
+  if ((fresh.clearedAt ?? null) !== baseline.senderClearedAt) {
+    throw expired('The sending task was cleared.');
+  }
+  if (fresh.botId !== undefined) {
+    const liveBotId = fresh.botId ?? null;
+    const expectedBotId = baseline.senderBotId ?? null;
+    if (liveBotId !== expectedBotId) {
+      throw expired('The sending teammate changed.');
+    }
+    if (liveBotId !== null && (fresh.botStatus !== 'active' || fresh.archivedAt !== null)) {
+      throw expired('The sending teammate is inactive.');
+    }
+  } else if (baseline.senderBotId && (fresh.botStatus !== 'active' || fresh.archivedAt !== null)) {
+    throw expired('The sending teammate is inactive.');
+  }
+  if (
+    selfRewind
+    && (fresh.permissionMode !== selfRewind.permissionMode || fresh.planModeEnabled !== selfRewind.planModeEnabled)
+  ) {
+    throw expired('The task permission or plan mode changed.');
+  }
+  const clearedInMemory = getSenderClearBoundaryMs(baseline.senderSessionId);
+  if (
+    clearedInMemory != null
+    && clearedInMemory > Math.max(baseline.senderClearBoundaryMs ?? 0, baseline.senderClearedAt ?? 0)
+  ) {
+    throw expired('The sending task was cleared.');
+  }
+  if (requireNonGroupRole && targetSessionId) {
+    const [targetLink] = await db.drizzle
+      .select({ role: botSessionLinks.role })
+      .from(botSessionLinks)
+      .where(eq(botSessionLinks.sessionId, targetSessionId))
+      .limit(1);
+    if (targetLink?.role === 'group') {
+      throw expired('The target task is a group session.');
+    }
+  }
+  if (baseline.orcaTeam) {
+    const [team] = await db.drizzle
+      .select({ id: orcaTeams.id })
+      .from(orcaTeams)
+      .innerJoin(orcaWorkers, eq(orcaWorkers.teamId, orcaTeams.id))
+      .where(
+        and(
+          eq(orcaTeams.leadSessionId, baseline.senderSessionId),
+          eq(orcaTeams.status, 'active'),
+          eq(orcaWorkers.sessionId, baseline.orcaTeam.workerSessionId),
+        ),
+      )
+      .limit(1);
+    if (team?.id !== baseline.orcaTeam.teamId) throw expired('The team changed.');
+  }
+  assertSameOwner('OWNER_SCOPE_CHANGED');
+}
+
+export function createRestoredLocalTaskActionDeliveryGuard(
+  targetSessionId: string,
+  auth: PersistedLocalTaskActionAuth,
+  deps: {
+    getSenderClearBoundaryMs(sessionId: string): number | null;
+    assertHostOwnerCurrent?: () => void;
+    expectedDb?: unknown;
+  },
+): TaskActionDeliveryGuard {
+  const db = tryGetDbClient();
+  if (deps.expectedDb && db && db !== deps.expectedDb) {
+    throw new Error('OWNER_SCOPE_CHANGED');
+  }
+  if (!db || isAppSessionBoundaryPending()) {
+    throw new Error('HOST_NOT_READY');
+  }
+  const { textDigest: _ignored, ...baseline } = auth;
+  const expired = (reason: string) => {
+    log.info('Restored task action authorization expired', {
+      senderSessionId: baseline.senderSessionId,
+      reason,
+    });
+    return new TaskActionAuthorizationError(reason);
+  };
+  const guard: TaskActionDeliveryGuard = () =>
+    verifyLocalTaskActionDelivery({
+      db,
+      baseline,
+      targetSessionId,
+      getSenderClearBoundaryMs: deps.getSenderClearBoundaryMs,
+      assertHostOwnerCurrent: deps.assertHostOwnerCurrent,
+      requireNonGroupRole: true,
+      expired,
+    });
+  return tagLocalTaskActionDeliveryGuard(guard, baseline);
+}
 
 type TaskActionSession = Pick<Session,
   'stablePermissionModeState' | 'stablePlanModeState' |
@@ -184,41 +335,33 @@ export function createDesktopTaskActionAuthorizer(deps: {
         let rewindRevoked = false;
         let rewindFinished = false;
         let unwatchRewind: (() => void) | undefined;
-        const assertSameOwner = (revokedAs: string) => {
-          if (db !== tryGetDbClient()) throw revokedAs === 'TASK_ACTION_AUTHORIZATION_EXPIRED'
-            ? expired('The active account changed.') : new Error(revokedAs);
-          if (isAppSessionBoundaryPending()) throw new Error('HOST_NOT_READY');
+        const deliveryBaseline: LocalTaskActionDeliveryBaseline = {
+          senderSessionId: sessionId,
+          senderClearedAt: caller.clearedAt ?? null,
+          senderClearBoundaryMs: input.clearBoundaryMs ?? null,
+          ...(caller.botId ? { senderBotId: caller.botId } : {}),
+          ...(orcaTeam && input.orcaSenderSessionId
+            ? { orcaTeam: { teamId: orcaTeam.id, workerSessionId: input.orcaSenderSessionId } }
+            : {}),
         };
-        const assertDeliveryCurrent = async () => {
-          assertSameOwner('TASK_ACTION_AUTHORIZATION_EXPIRED');
-          const [fresh] = await db.drizzle
-            .select({
-              status: sessions.status,
-              clearedAt: sessions.clearedAt,
-              botStatus: botProfiles.status,
-              archivedAt: botSessionLinks.archivedAt,
-              ...(selfRewind ? { permissionMode: sessions.permissionMode, planModeEnabled: sessions.planModeEnabled } : {}),
-            })
-            .from(sessions)
-            .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
-            .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
-            .where(eq(sessions.id, sessionId))
-            .limit(1);
-          if (!fresh || fresh.status === 'deleted') throw expired('The sending task was deleted.');
-          if (fresh.clearedAt !== caller.clearedAt) throw expired('The sending task was cleared.');
-          if (caller.botId && (fresh.botStatus !== 'active' || fresh.archivedAt !== null))
-            throw expired('The sending teammate is inactive.');
-          if (canRewind && (fresh.permissionMode !== caller.permissionMode || fresh.planModeEnabled !== caller.planModeEnabled))
-            throw expired('The task permission or plan mode changed.');
-          const clearedInMemory = deps.input(sessionId).clearBoundaryMs;
-          if (clearedInMemory != null && clearedInMemory > Math.max(input.clearBoundaryMs ?? 0, caller.clearedAt ?? 0))
-            throw expired('The sending task was cleared.');
-          if (orcaTeam) {
-            if ((await readOrcaTeam())?.id !== orcaTeam.id)
-              throw expired('The team changed.');
-          }
-          assertSameOwner('OWNER_SCOPE_CHANGED');
-        };
+        const assertDeliveryCurrent: TaskActionDeliveryGuard = () =>
+          verifyLocalTaskActionDelivery({
+            db,
+            baseline: deliveryBaseline,
+            getSenderClearBoundaryMs: (id) => deps.input(id).clearBoundaryMs ?? null,
+            expired,
+            ...(canRewind
+              ? {
+                  selfRewind: {
+                    permissionMode: caller.permissionMode,
+                    planModeEnabled: caller.planModeEnabled,
+                  },
+                }
+              : {}),
+          });
+        if (!canRewind && caller.role !== 'group') {
+          tagLocalTaskActionDeliveryGuard(assertDeliveryCurrent, deliveryBaseline);
+        }
         const assertCurrentSync = () => {
           if (rewindPhase !== 'closed') {
             if (rewindPhase === 'stopped') runtime?.assertCurrent();

@@ -22,6 +22,7 @@ export interface OverrideSettingsCommitOptions {
   maxGrowthBytes?: number;
   assertCurrent?: () => void;
   assertWritable?: () => void;
+  beforePublish?: () => Promise<void>;
 }
 
 export class OverrideSettingsError extends Error {
@@ -299,6 +300,7 @@ export function createOverrideSettingsFile<T>(options: {
         const prepared = prepareState(overrides, before.defaults);
         const receipt = { ...clone(toPublicState(prepared)), status: 'ready' as const,
           revision: createHmac('sha256', revisionKey).update(stableStringify({ file, scope, defaults: before.defaults, overrides })).digest('base64url') };
+        if (commitOptions.beforePublish) await commitOptions.beforePublish();
         checkWritable();
         commitOptions.assertCurrent?.();
         writeOverrides(overrides, prepared, maxBytes, commitOptions.compactIfOversized);
@@ -326,7 +328,7 @@ export function createOverrideSettingsFile<T>(options: {
     }
   }
 
-  function writePatch(patch: Partial<T>, writeOptions?: OverrideSettingsPatchOptions): void {
+  function writePatch(patch: Partial<T>, writeOptions?: OverrideSettingsPatchOptions, beforePublish?: () => void): void {
     const repairOnWrite = options.preserveUnreadableFile === 'until-write' && !preserveUnreadableFilesByDefault;
     if (repairOnWrite || writeOptions?.repairMalformedFile) invalidateIfChanged();
     const current = readWritableState(writeOptions?.repairMalformedFile);
@@ -364,7 +366,7 @@ export function createOverrideSettingsFile<T>(options: {
     ) {
       return;
     }
-    writeOverrides(nextOverrides);
+    writeOverrides(nextOverrides, undefined, undefined, false, beforePublish);
   }
 
   async function writePatchAtomic(
@@ -393,7 +395,7 @@ export function createOverrideSettingsFile<T>(options: {
         }
         checkWritable();
         refreshLockedState();
-        writePatch(patch, writeOptions);
+        writePatch(patch, writeOptions, writeOptions?.assertWritable ? checkWritable : undefined);
       },
     );
   }
@@ -429,7 +431,7 @@ export function createOverrideSettingsFile<T>(options: {
         const patch = updater(current);
         if (patch === null) return current.value;
         checkWritable();
-        writePatch(patch, writeOptions);
+        writePatch(patch, writeOptions, writeOptions?.assertWritable ? checkWritable : undefined);
         return readState().value;
       },
     );
@@ -451,8 +453,10 @@ export function createOverrideSettingsFile<T>(options: {
     prepared = prepareState(overrides),
     maxBytes = options.maxBytes,
     compactIfOversized = false,
+    beforePublish?: () => void,
   ): void {
     if (Object.keys(overrides).length === 0) {
+      beforePublish?.();
       reset();
       return;
     }
@@ -466,19 +470,26 @@ export function createOverrideSettingsFile<T>(options: {
       }
     }
     fs.mkdirSync(pathDirname(file), { recursive: true });
+    beforePublish?.();
     const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
       | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
     let replaced = false;
+    let identity: fs.BigIntStats | undefined;
     try {
       try {
+        identity = fs.fstatSync(fd, { bigint: true });
+        beforePublish?.();
         fs.writeFileSync(fd, serialized, 'utf-8');
         fs.fsyncSync(fd);
       } finally { fs.closeSync(fd); }
-      renameSyncWithRetry(tmp, file, true);
+      renameSyncWithRetry(tmp, file, true, beforePublish);
       replaced = true;
     } finally {
-      if (!replaced) {
-        try { fs.rmSync(tmp, { force: true }); } catch { }
+      if (!replaced && identity) {
+        try {
+          const entry = fs.lstatSync(tmp, { bigint: true, throwIfNoEntry: false });
+          if (entry && entry.dev === identity.dev && entry.ino === identity.ino && entry.ino !== 0n) fs.rmSync(tmp, { force: true });
+        } catch { }
       }
     }
     cachedFileIdentity = statFileIdentity();
@@ -616,7 +627,7 @@ export function createOverrideSettingsFile<T>(options: {
 
 export interface PortableOverrideSettings {
   readCustomized(): Record<string, unknown>;
-  applyPatch(select: (customizedHere: Record<string, unknown>) => Record<string, unknown>): Promise<boolean>;
+  applyPatch(select: (customizedHere: Record<string, unknown>) => Record<string, unknown>, assertWritable?: () => void): Promise<boolean>;
 }
 
 class NothingToWrite extends Error {}
@@ -654,7 +665,7 @@ export function portableOverrideSettings<T>(
     readCustomized() {
       return customizedOf(resolve().readState());
     },
-    async applyPatch(select) {
+    async applyPatch(select, assertWritable) {
       try {
         await resolve().updateAtomic((state) => {
           const known = new Set([
@@ -667,7 +678,7 @@ export function portableOverrideSettings<T>(
           );
           if (Object.keys(values).length === 0) throw new NothingToWrite();
           return values as Partial<T>;
-        }, { preserveDefaults: true });
+        }, { preserveDefaults: true, assertWritable });
         return true;
       } catch (error) {
         if (error instanceof NothingToWrite) return false;

@@ -1,7 +1,7 @@
 import { isOpenAiSubscriptionProvider } from '@cindy/model-providers/provider-identity';
 import { isCodexGatewayWireModel } from '@cindy/model-providers/classification';
 import type { Provider } from '@cindy/model-providers/types';
-import { isMobileSourceRouteProviderId } from './sourceRouteProviders';
+import { isMobileSourceRouteProviderId } from './pluginEngineIdentity';
 
 export type OpenAiAccountProvider = Pick<Provider, 'id' | 'auth' | 'subscriptionPool'>;
 export function isSessionOpenAiAccount(providerId: string | null | undefined, provider?: OpenAiAccountProvider): boolean {

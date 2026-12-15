@@ -5,11 +5,34 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  HOST_IPC_DOCUMENT_POLICY,
+  HOST_IPC_ENTRIES,
+  LEGACY_DOCUMENT_CONNECTION_CHANNELS,
+  LEGACY_DOCUMENT_LIFETIME_CHANNELS,
+} from '@cindy/maker-shared/host-ipc-registry';
+
+import {
   clearWritableDirectoryPickerGrantsForTesting,
   consumeWritableDirectoryPickerGrants,
   issueWritableDirectoryPickerGrant,
   issueWritableDirectoryRecentGrant,
+  requiresDocumentConnection,
+  requiresDocumentLifetime,
 } from '../writableDirectoryPickerGrant.js';
+
+describe('Desktop document policy exports', () => {
+  it('answer every channel from the shared contract policy', () => {
+    const channels = [...LEGACY_DOCUMENT_LIFETIME_CHANNELS, ...LEGACY_DOCUMENT_CONNECTION_CHANNELS,
+      ...HOST_IPC_ENTRIES.map(entry => entry.channel), 'internal:document-lifetime'];
+    for (const channel of channels) {
+      expect([channel, requiresDocumentConnection(channel), requiresDocumentLifetime(channel)]).toEqual([channel,
+        HOST_IPC_DOCUMENT_POLICY.requiresDocumentConnection(channel), HOST_IPC_DOCUMENT_POLICY.requiresDocumentLifetime(channel)]);
+    }
+    expect(LEGACY_DOCUMENT_CONNECTION_CHANNELS.every(requiresDocumentConnection)).toBe(true);
+    expect(LEGACY_DOCUMENT_LIFETIME_CHANNELS.filter(requiresDocumentConnection)).toEqual([]);
+    expect(LEGACY_DOCUMENT_LIFETIME_CHANNELS.every(requiresDocumentLifetime)).toBe(true);
+  });
+});
 
 describe('Main-owned writable directory picker grants', () => {
   let fixture: string;

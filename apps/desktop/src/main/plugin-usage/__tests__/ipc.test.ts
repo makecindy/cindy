@@ -125,19 +125,10 @@ it('does not read the next owner when an account changes while waiting for insta
   await expect(summary).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
   expect(identity).not.toHaveBeenCalled();
 });
-it('never treats a missing or malformed subject as clear-all; only explicit null clears all', async () => {
+it('registers no renderer entry that clears plugin usage', () => {
   const { handlers, service } = harness();
-  const clear = handlers.get('ghosts:usage-clear')!;
-  for (const id of [undefined, {}, 42, 'a'.repeat(36)])
-    await expect(clear({} as IpcMainInvokeEvent, id)).rejects.toMatchObject({
-      code: 'INVALID_PARAMS',
-    });
+  expect(handlers.has('ghosts:usage-clear')).toBe(false);
   expect(service.clear).not.toHaveBeenCalled();
-  await clear({} as IpcMainInvokeEvent, null);
-  expect(service.clear).toHaveBeenCalledWith(null);
-  const id = '12345678-1234-1234-1234-123456789012';
-  await clear({} as IpcMainInvokeEvent, id);
-  expect(service.clear).toHaveBeenLastCalledWith(id);
 });
 it('hides database failures and preserves deliberate visibility and argument errors', async () => {
   const { handlers, service, warn } = harness();

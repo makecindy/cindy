@@ -462,6 +462,26 @@ describe("cindy_ghosts · ghost_info(单插件精准查询)", () => {
 });
 
 describe("cindy_ghosts · ghost_manual(随包手册按需读取)", () => {
+  it("publishes a compact schema and forwards a cross-plugin query without a ghost id", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const readGhostManual = vi.fn(fakeDeps().readGhostManual);
+    const server = createCindyGhostsMcpServer(fakeDeps({ readGhostManual }));
+    const client = new Client({ name: "manual-budget", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const { tools } = await client.listTools();
+      const { name, description, inputSchema } = tools.find(tool => tool.name === "ghost_manual")!;
+      const baselineBytes = 2164;
+      expect(Buffer.byteLength(JSON.stringify({ name, description, inputSchema }), "utf8") - baselineBytes).toBeLessThanOrEqual(600);
+      await client.callTool({ name, arguments: { query: "one、(two)?", offset: 0, limit: 3 } });
+      expect(readGhostManual).toHaveBeenCalledWith({ ghostId: undefined, query: "one、(two)?", offset: 0, limit: 3 });
+    } finally {
+      await client.close();
+    }
+  });
   it("根索引与正文都使用固定信封", async () => {
     expect(
       parsePayload(await handleGhostManual(fakeDeps(), { ghost_id: "art" })),
@@ -1794,11 +1814,7 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
   });
 
   it("forge_pack 仅在传入时把 icon_source / intent 映射给 host", async () => {
-    const requests: Array<{
-      dir: string;
-      iconSource?: string;
-      intent?: "publish";
-    }> = [];
+    const requests: Array<Parameters<CindyGhostsMcpDeps["forgePack"]>[0]> = [];
     const deps = fakeDeps({
       forgePack: async (request) => {
         requests.push(request);
@@ -1818,6 +1834,7 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
       icon_source: `cindy-media://blobs/${"a".repeat(64)}.png`,
     });
     await handleForgePack(deps, { dir: "/src/default" });
+    await handleForgePack(deps, { dir: "/src/check", intent: "check" });
     await handleForgePack(deps, { dir: "/src/publish", intent: "publish" });
 
     expect(requests).toEqual([
@@ -1826,6 +1843,7 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
         iconSource: `cindy-media://blobs/${"a".repeat(64)}.png`,
       },
       { dir: "/src/default" },
+      { dir: "/src/check", intent: "check" },
       { dir: "/src/publish", intent: "publish" },
     ]);
   });
@@ -2046,6 +2064,10 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
 
 const GHOST_ROSTER_CACHE_PREFIX_BUDGET_CHARS = 8_000;
 
+function rosterRows(text: string): Array<{ id: string; recall?: string; brief?: string }> {
+  return text.split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+}
+
 describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
   it('preserves root and organization identities in both prompt and tool roster', async () => {
     const { buildGhostRosterPrompt, formatGhostRoster } = await import('../ghost/mcpServer');
@@ -2095,7 +2117,8 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     const many = formatGhostRoster(
       Array.from({ length: 20 }, (_, i) => ({ id: `g${i}`, name: `G${i}` })),
     );
-    expect(many.split("\n").filter((line) => line.startsWith("{"))).toHaveLength(16);
+    expect(rosterRows(many)).toHaveLength(20);
+    expect(rosterRows(many).filter(row => row.recall !== undefined)).toHaveLength(16);
 
     const worstCase = formatGhostRoster(
       Array.from({ length: 16 }, (_, i) => ({
@@ -2111,6 +2134,174 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     expect(
       worstCase.split("\n").filter((line) => line.startsWith("{")),
     ).toHaveLength(16);
+    const fullLines = worstCase.split("\n").filter(line => line.includes('"recall":'));
+    expect(fullLines).toHaveLength(15);
+    expect(fullLines.join("\n").length).toBeGreaterThan(4700);
+    expect(rosterRows(worstCase).filter(row => row.brief === "x".repeat(40))).toHaveLength(1);
+  });
+
+  it.each([14, 16, 17, 18, 19, 20])("fits up to sixteen long recalls with %i plugins", async count => {
+    const { formatGhostRoster } = await import("../ghost/mcpServer");
+    const items = Array.from({ length: count }, (_, i) => ({
+      id: `plugin-${String(i).padStart(2, "0")}`,
+      name: "n".repeat(34),
+      command: "/run",
+      recall: "x".repeat(GHOST_MANIFEST_SUMMARY_MAX_CHARS),
+    }));
+    const text = formatGhostRoster(items, { readBrief: () => "简明说明" });
+    const rows = rosterRows(text);
+    const full = rows.filter(row => row.recall !== undefined);
+    const short = rows.filter(row => row.brief !== undefined);
+    expect(full.map(row => row.id)).toEqual(items.slice(0, 16).map(item => item.id));
+    expect(short.map(row => row.id)).toEqual(items.slice(16).map(item => item.id));
+    expect(text).not.toContain("另有");
+    expect(text.length).toBeLessThanOrEqual(GHOST_ROSTER_CACHE_PREFIX_BUDGET_CHARS);
+  });
+
+  it("leaves space for the cold rows and omission notice when forty plugins have long text", async () => {
+    const { formatGhostRoster } = await import("../ghost/mcpServer");
+    const items = Array.from({ length: 40 }, (_, i) => ({
+      id: `${"i".repeat(30)}${String(i).padStart(2, "0")}`,
+      name: "n".repeat(64),
+      command: "c".repeat(32),
+      recall: "x".repeat(GHOST_MANIFEST_SUMMARY_MAX_CHARS),
+    }));
+    const text = formatGhostRoster(items, { readBrief: () => "简".repeat(40) });
+    const rows = rosterRows(text);
+    const full = rows.filter(row => row.recall !== undefined);
+    const short = rows.filter(row => row.brief !== undefined);
+    const hotLength = text.split("\n").filter(line => line.includes('"recall":')).join("\n").length;
+    expect(hotLength).toBeGreaterThan(4200);
+    expect(hotLength).toBeLessThanOrEqual(4800);
+    expect(short.length).toBeGreaterThan(full.length);
+    expect(short.some(row => row.id >= items[16].id)).toBe(true);
+    expect(rows).toHaveLength(26);
+    expect(text).toContain("另有 14 个插件未列出，用 ghost_list 查看");
+    expect(text.length).toBeLessThanOrEqual(GHOST_ROSTER_CACHE_PREFIX_BUDGET_CHARS);
+  });
+
+  it("keeps the roster within the total budget when the first demoted row has no space", async () => {
+    const { formatGhostRoster } = await import("../ghost/mcpServer");
+    const items = Array.from({ length: 16 }, (_, i) => ({
+      id: `${"i".repeat(30)}${String(i).padStart(2, "0")}`,
+      name: "n".repeat(64),
+      command: "c".repeat(32),
+      recall: (i === 0 ? "<".repeat(87) : "").padEnd(GHOST_MANIFEST_SUMMARY_MAX_CHARS, "x"),
+    }));
+    const text = formatGhostRoster(items);
+    const rows = rosterRows(text);
+    expect(rows.map(row => row.id)).toEqual(items.map(item => item.id));
+    expect(rows.filter(row => row.recall !== undefined)).toHaveLength(14);
+    expect(rows.filter(row => row.brief === "x".repeat(40))).toHaveLength(2);
+    expect(text.length).toBeLessThanOrEqual(GHOST_ROSTER_CACHE_PREFIX_BUDGET_CHARS);
+  });
+
+  it("prioritizes three recent installs, scored usage, old usage, then installation time", async () => {
+    const { formatGhostRoster } = await import("../ghost/mcpServer");
+    const now = 10 * 24 * 60 * 60 * 1000;
+    const used = Array.from({ length: 10 }, (_, i) => [`used-${i}`, {
+      score: i + 1, lastUsedAt: now - 20,
+    }] as const);
+    const ranking = new Map<string, { score: number; lastUsedAt?: number; installedAt?: number }>([
+      ...used,
+      ["recent-a", { score: 0, installedAt: now - 1 }],
+      ["recent-b", { score: 0, installedAt: now - 2 }],
+      ["recent-c", { score: 0, installedAt: now - 3 }],
+      ["recent-d", { score: 0, installedAt: now - 4 }],
+      ["recent-e", { score: 0, installedAt: now - 5 }],
+      ["tied-newer", { score: 1, lastUsedAt: now - 10 }],
+      ["used-long-ago", { score: 0, lastUsedAt: 1 }],
+      ["installed", { score: 0, installedAt: 1 }],
+    ]);
+    const items = [...ranking.keys(), "aaa-unused"].reverse().map(id => ({ id, name: id }));
+    const rows = rosterRows(formatGhostRoster(items, { ranking, now }));
+    expect(rows.filter(row => row.recall !== undefined).map(row => row.id)).toEqual([
+      "recent-a", "recent-b", "recent-c", "recent-d", "tied-newer",
+      ...used.map(([id]) => id), "used-long-ago",
+    ]);
+    expect(rows.filter(row => row.brief !== undefined).map(row => row.id)).toEqual([
+      "aaa-unused", "installed", "recent-e",
+    ]);
+  });
+
+  it("limits recent promotion to three plugins and applies the score tie-breaker before old installs", async () => {
+    const { formatGhostRoster } = await import("../ghost/mcpServer");
+    const now = Date.UTC(2026, 11, 11);
+    const filler = Array.from({ length: 12 }, (_, i) => [`used-${i}`, { score: 2, lastUsedAt: now - 10 }] as const);
+    const ranking = new Map<string, { score: number; lastUsedAt?: number; installedAt?: number }>([
+      ...filler,
+      ...["a", "b", "c", "d"].map((id, i) => [id, { score: 0, installedAt: now - i }] as const),
+      ["old-use", { score: 1, lastUsedAt: now - 20 }],
+      ["new-use", { score: 1, lastUsedAt: now - 10 }],
+    ]);
+    const rows = rosterRows(formatGhostRoster([...ranking.keys()].map(id => ({ id, name: id })), { ranking, now }));
+    expect(rows.filter(row => row.brief !== undefined).map(row => row.id)).toEqual(["d", "old-use"]);
+    const later = rosterRows(formatGhostRoster([...ranking.keys()].map(id => ({ id, name: id })), {
+      ranking, now: now + 7 * 24 * 60 * 60 * 1000,
+    }));
+    expect(later.filter(row => row.brief !== undefined).map(row => row.id)).toEqual(["c", "d"]);
+  });
+
+  it.each([{ coldCount: 47, upgrade: true }, { coldCount: 48, upgrade: false }])(
+    "keeps all $coldCount cold plugins while upgrading pending entries only when they fit",
+    async ({ coldCount, upgrade }) => {
+      const { formatGhostRoster } = await import("../ghost/mcpServer");
+      const hot = Array.from({ length: 16 }, (_, i) => ({
+        id: `a-${String(i).padStart(2, "0")}`, name: "Hot", recall: "调用工具。",
+      }));
+      const cold = Array.from({ length: coldCount }, (_, i) => ({
+        id: `z-${String(i).padStart(2, "0")}`,
+        name: "n".repeat(64),
+        recall: "字".repeat(i === 0 ? GHOST_MANIFEST_SUMMARY_MAX_CHARS : 40),
+      }));
+      const text = formatGhostRoster([...hot, ...cold], {
+        readBrief: item => item.id === "z-00" ? undefined : "简".repeat(36),
+      });
+      const rows = rosterRows(text);
+      expect(text).not.toContain("另有");
+      expect(text.length).toBeLessThanOrEqual(GHOST_ROSTER_CACHE_PREFIX_BUDGET_CHARS);
+      expect(rows.map(row => row.id)).toEqual([...hot, ...cold].map(item => item.id));
+      expect(rows.find(row => row.id === "z-00")).toMatchObject(
+        upgrade ? { recall: cold[0].recall } : { brief: "字".repeat(40) },
+      );
+    },
+  );
+
+  it("bounds the roster with an accurate omission count and keeps each group ordered", async () => {
+    const { formatGhostRoster } = await import("../ghost/mcpServer");
+    const items = Array.from({ length: 90 }, (_, i) => ({
+      id: `plugin-${String(i).padStart(2, "0")}`,
+      name: "n".repeat(28),
+      command: "/run",
+      recall: "<使用说明>。".concat("x".repeat(GHOST_MANIFEST_SUMMARY_MAX_CHARS)),
+    }));
+    const brief = (item: { id: string }) => item.id.endsWith("1") ? "简明说明" : undefined;
+    const text = formatGhostRoster(items, { readBrief: brief });
+    const rows = rosterRows(text);
+    const full = rows.filter(row => row.recall !== undefined);
+    const short = rows.filter(row => row.brief !== undefined);
+    expect(text.length).toBeLessThanOrEqual(GHOST_ROSTER_CACHE_PREFIX_BUDGET_CHARS);
+    expect(short.some(row => row.brief === "简明说明")).toBe(true);
+    expect(short.some(row => row.brief === "<使用说明>。")).toBe(true);
+    expect(text).toContain("\\u003c使用说明\\u003e");
+    expect(text).not.toContain("<使用说明>");
+    expect(rows.length).toBeLessThan(items.length);
+    expect(text).toContain(`另有 ${items.length - rows.length} 个插件未列出，用 ghost_list 查看`);
+    expect(rows).toEqual([...full, ...short]);
+    expect(full.map(row => row.id)).toEqual(full.map(row => row.id).sort());
+    expect(short.map(row => row.id)).toEqual(short.map(row => row.id).sort());
+    expect(formatGhostRoster([...items].reverse(), { readBrief: brief })).toBe(text);
+  });
+
+  it.each([
+    ["用户明确提到 TapTap Console、console.tapsvc.com 或 console-cli 时使用。", "用户明确提到 TapTap Console、console.tapsvc.com"],
+    [`使用 v1.2 查看服务状态${"字".repeat(40)}`, `使用 v1.2 查看服务状态${"字".repeat(26)}`],
+    [`${"可以查询。".padEnd(39, "字")}.com 后续`, "可以查询。"],
+    [`Find an issue!\nSearch related discussions ${"x".repeat(40)}`, "Find an issue!"],
+    [`先查询！？再修改${"字".repeat(40)}`, "先查询！？"],
+  ])("uses real sentence boundaries when truncating %s", async (recall, expected) => {
+    const { truncateGhostRosterBrief } = await import("../ghost/mcpServer");
+    expect(truncateGhostRosterBrief(recall)).toBe(expected);
   });
 
   it("只注入 ghost_list 描述;ghost_info / ghost_call 描述不带花名册", () => {
@@ -2749,5 +2940,9 @@ it('routes model_decisions and model_rerank through MCP and returns their struct
     expect(result).toMatchObject({ content: [{ type: 'text', text: expect.stringContaining('"q":true') }] });
     await client.callTool({ name: 'model_rerank', arguments: { action: 'list_models', model_id: 'ignored' } });
     expect(callEvaluate).toHaveBeenLastCalledWith({ action: 'list_models', api: 'rerank' }, expect.any(AbortSignal));
+    await client.callTool({ name: 'model_decisions', arguments: { action: 'list_models', include_remote: true } });
+    expect(callEvaluate).toHaveBeenLastCalledWith({ action: 'list_models', api: 'decisions', include_remote: true }, expect.any(AbortSignal));
+    await client.callTool({ name: 'model_decisions', arguments: { action: 'request', ...args, provider_id: 'openai', agent_device_id: 'dev-mac' } });
+    expect(callEvaluate).toHaveBeenLastCalledWith({ action: 'decisions', ...args, provider_id: 'openai', agent_device_id: 'dev-mac' }, expect.any(AbortSignal));
   } finally { await client.close(); await server.close(); }
 });

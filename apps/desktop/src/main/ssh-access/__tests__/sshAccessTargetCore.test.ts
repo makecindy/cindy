@@ -102,6 +102,38 @@ const enroll = (target: SshAccessTarget, deviceId: string, publicKey: string) =>
   target.handleRemote(deviceId, { action: 'enroll', requestId: `req-${deviceId}-0001`, publicKey });
 async function settle(target: SshAccessTarget) { for (let i = 0; i < 3; i += 1) await target.readLocal(); }
 
+it.each(['window', 'retry', 'owner', 'lease', 'retry-lease'])('settles a committed key revocation across %s', async boundary => {
+  const target = makeTarget();
+  await target.activate();
+  await target.setEnabled(true);
+  await target.addManualKey(KEY_A);
+  await target.addManualKey(KEY_B);
+  let committed = false, lease = true, failOnce = boundary.startsWith('retry');
+  const rename = fs.rename.bind(fs);
+  const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (to === userFile() && failOnce) { failOnce = false; throw Error('temporary publication failure'); }
+    await rename(from, to);
+    if (to === recordFile()) { committed = true; if (boundary === 'owner') h.owner = 'owner-b'; }
+  });
+  try {
+    const document = () => { if (committed) throw Error('window closed'); };
+    const scope = () => { if (!lease || (committed && boundary === 'lease')) throw Error('lease retired'); };
+    await expect(handleSshAccessRequest(target, { operation: 'remove-key', fingerprint: FP_A }, document, scope)).rejects.toThrow('window closed');
+    expect(JSON.parse((await fs.readFile(recordFile(), 'utf8'))).manualKeys.map((k: { fingerprint: string }) => k.fingerprint)).toEqual([FP_B]);
+    if (boundary.startsWith('retry')) {
+      lease = boundary !== 'retry-lease';
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settle(target);
+    }
+    const active = boundary === 'window' || boundary === 'retry';
+    const content = await readText(userFile());
+    expect(content?.includes(KEY_A)).toBe(!active);
+    expect(content).toContain(KEY_B);
+    expect(await readText(recordFile('owner-b'))).toBeNull();
+    expect(h.terminated).toEqual(active ? [[FP_A]] : []);
+  } finally { spy.mockRestore(); }
+});
+
 describe('SSH access target: effective setting', () => {
   it('stores only the person\'s choice, follows the default after "restore default", and empties the file while off', async () => {
     const target = makeTarget();
@@ -156,6 +188,43 @@ describe('SSH access target: effective setting', () => {
     expect(status).toMatchObject({ enabled: false, blocked: 'PLATFORM_UNSUPPORTED', authorized: false, endpoint: null });
     await expect(enroll(target, 'laptop', KEY_A)).rejects.toThrow('[SSH_ACCESS_DISABLED]');
     expect(await readText(userFile())).toBeNull();
+  });
+});
+
+describe('SSH access target: the device-link tunnel', () => {
+  it('offers the tunnel only with a reachable sshd, and lets only an enrolled, allowed device reach this machine\'s sshd port', async () => {
+    const target = makeTarget();
+    await target.activate();
+    expect(await target.handleRemote('laptop', { action: 'status' })).not.toHaveProperty('transports');
+    expect(await target.tunnelPort('laptop')).toBeNull();
+    await target.setEnabled(true);
+    expect(await target.handleRemote('laptop', { action: 'status' })).toMatchObject({ authorized: false, transports: ['tunnel'] });
+    expect(await target.tunnelPort('laptop')).toBeNull();
+    let notified = 0;
+    const stop = target.subscribe(() => { notified += 1; });
+    await enroll(target, 'laptop', KEY_A);
+    expect(notified).toBeGreaterThan(0);
+    expect(await target.tunnelPort('laptop')).toBe(22);
+    expect([target.tunnelAllowed('laptop'), target.tunnelAllowed('studio')]).toEqual([true, false]);
+
+    h.settings = { ...h.settings, revokedControllers: ['laptop'] };
+    expect(target.tunnelAllowed('laptop')).toBe(false);
+    expect(await target.tunnelPort('laptop')).toBeNull();
+    h.settings = { ...h.settings, revokedControllers: [] };
+    expect(target.tunnelAllowed('laptop')).toBe(true);
+
+    h.sshdReachable = false;
+    target.networkChanged();
+    await settle(target);
+    expect(await target.handleRemote('laptop', { action: 'status' })).not.toHaveProperty('transports');
+    expect(target.tunnelAllowed('laptop')).toBe(false);
+    stop();
+    notified = 0;
+    h.sshdReachable = true;
+    target.networkChanged();
+    await settle(target);
+    expect(notified).toBe(0);
+    expect(target.tunnelAllowed('laptop')).toBe(true);
   });
 });
 

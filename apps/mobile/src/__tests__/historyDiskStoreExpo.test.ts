@@ -39,8 +39,10 @@ vi.mock('expo-file-system', () => {
   }
   return { Directory, File, Paths: { cache: 'file:///cache', document: 'file:///documents' } };
 });
+const writeAsStringAsync = vi.hoisted(() => vi.fn());
 vi.mock('expo-file-system/legacy', () => ({
   writeAsStringAsync: async (uri: string, text: string) => {
+    writeAsStringAsync(uri, text);
     state.files.set(uri, text);
     if (state.failWrite) throw new Error('write failed');
   },
@@ -55,6 +57,7 @@ beforeEach(() => {
   state.failWrite = false;
   state.nativeExclude = vi.fn(async () => true);
   createDirectory.mockClear();
+  writeAsStringAsync.mockClear();
 });
 describe('Expo history disk IO', () => {
   it('enumerates missing and existing primary/legacy directories without creating anything', async () => {
@@ -208,5 +211,24 @@ describe('Expo history disk IO', () => {
     expect(await store.has('docKey', () => true)).toBe(true);
     expect(await store.has('legacyKey', () => true)).toBe(true);
     expect(await store.has('missingKey', () => true)).toBe(false);
+  });
+  it('skips redundant disk writes when writing identical content while target still exists', async () => {
+    const io = createHistoryDiskIO('session-messages-v1', { storage: 'cache' });
+    await io.write('entry.json', '{"items":[1,2]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(1);
+
+    await io.write('entry.json', '{"items":[1,2]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(1);
+
+    await io.write('entry.json', '{"items":[1,2,3]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(2);
+
+    state.files.delete('file:///cache/session-messages-v1/entry.json');
+    await io.write('entry.json', '{"items":[1,2,3]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(3);
+
+    await io.remove('entry.json');
+    await io.write('entry.json', '{"items":[1,2,3]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(4);
   });
 });

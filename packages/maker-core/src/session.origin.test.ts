@@ -259,6 +259,25 @@ function makeSession(
 
 const SCHED_ORIGIN: SendOrigin = { kind: 'scheduler', scheduleId: 's1', scheduleName: 'PR 跟进' };
 
+describe('Session route attachment during send preparation', () => {
+  it('excludes the preparing input but preserves a running provider', async () => {
+    const h = createControllableHandle();
+    const session = makeSession(h.handle);
+    const observed: boolean[] = [];
+    session.setTurnLifecycleObserver({
+      beforeProviderStart() {
+        observed.push(session.isTurnRunning(), session.isTurnRunning({ excludePreparingSend: true }));
+      },
+      onUndispatched() {},
+      onTerminal() {},
+    });
+    await session.send('new topic');
+    expect(observed).toEqual([true, false]);
+    expect(session.isTurnRunning({ excludePreparingSend: true })).toBe(true);
+    await session.close();
+  });
+});
+
 describe('Session interaction fallback', () => {
   it('injects a resolver at construction and denies listenerless permission requests', async () => {
     const { handle, resolveInteraction } = createControllableHandle();
@@ -1874,15 +1893,18 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     await h.emit({ type: 'done', data: {} });
     await h.emit({ type: 'error', data: { message: 'late' } });
     expect(terminals).toEqual(['done']);
+    expect(session.getProviderInitiatedTurnRevision()).toBe(0);
 
     h.setTurnRunning(true);
     await h.emit(start === 'text'
       ? { type: 'text', data: { text: 'woke up' } }
       : { type: 'status', source: 'claude-code', data: { isRunning: true, providerInitiatedTurn: true } },
       { keepRunning: true });
+    expect(session.getProviderInitiatedTurnRevision()).toBe(1);
     await h.emit({ type: 'error', data: { message: 'wake failed' } });
     await h.emit({ type: 'done', data: {} });
     expect(terminals.slice(1, 2)).toEqual(['error']);
+    expect(session.getProviderInitiatedTurnRevision()).toBe(1);
     expect(seen.filter((type) => type === 'error').length).toBeGreaterThan(0);
     await session.close();
   });
@@ -2409,6 +2431,48 @@ describe("Host per-turn settings refresh", () => {
         { turnGeneration: 2, isCurrentGeneration: true },
       ]);
       expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: "done", generation: 2 });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("suppresses trailing text and thinking events after cindy_request_worktree until activated", async () => {
+    const h = createControllableHandle({ agentKind: "claude-code" });
+    const imProjectQuery = { requested: false };
+    const session = new Session({
+      id: "sess-worktree-suppress",
+      agentKind: "claude-code",
+      handle: h.handle,
+      workDir: "/tmp/scratch",
+      permissionMode: "ask",
+      capabilities: {} as never,
+      logger: createLogger() as never,
+      imProjectQuery,
+    });
+    const seen: AgentEvent[] = [];
+    session.onEvent((ev) => seen.push(ev));
+
+    try {
+      await expect(session.send("edit repo")).resolves.toEqual({ accepted: true });
+      await h.emit({ type: "text", data: { text: "before request" }, source: "claude-code" });
+
+      imProjectQuery.requested = true;
+      await h.emit({ type: "thinking", data: { thinking: "should be dropped" }, source: "claude-code" });
+      await h.emit({ type: "text", data: { text: "placeholder promise" }, source: "claude-code" });
+      await h.emit({
+        type: "text",
+        data: { text: "background note" },
+        source: "claude-code",
+        turnScope: "background",
+      });
+      await h.emit({ type: "done", data: { turn: 1 }, source: "claude-code" });
+
+      expect(seen.filter((ev) => ev.type === "thinking")).toHaveLength(0);
+      expect(seen.filter((ev) => ev.type === "text").map((ev) => (ev.data as { text: string }).text)).toEqual([
+        "before request",
+        "background note",
+      ]);
+      expect(seen.filter((ev) => ev.type === "done")).toHaveLength(1);
     } finally {
       await session.close();
     }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Check } from 'lucide-react';
 import {
@@ -70,6 +70,7 @@ interface AskUserQuestionBubbleProps {
   followUpEntry?: AskUserFollowUpEntry | null;
   sourceContextTarget?: AskQuestionContextTarget | null;
   onJumpToMessage?: (clientId: string) => void;
+  autoOpenFollowUp?: boolean;
   onFollowUp?: (
     questions: AskUserQuestionItem[],
     answers: Record<string, string>,
@@ -83,11 +84,16 @@ export function AskUserQuestionBubble({
   followUpEntry,
   sourceContextTarget,
   onJumpToMessage,
+  autoOpenFollowUp = false,
   onFollowUp,
 }: AskUserQuestionBubbleProps) {
   const { t } = useTranslation();
   const { askUserStatus: status } = message;
-  const [followUpOpen, setFollowUpOpen] = useState(false);
+  const reopen = autoOpenFollowUp && !readOnly;
+  const [followUpOpen, setFollowUpOpen] = useState(reopen);
+  useEffect(() => {
+    if (reopen) setFollowUpOpen(true);
+  }, [reopen]);
   const [submitting, setSubmitting] = useState(false);
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
   const [multiSelections, setMultiSelections] = useState<Record<string, string[]>>({});

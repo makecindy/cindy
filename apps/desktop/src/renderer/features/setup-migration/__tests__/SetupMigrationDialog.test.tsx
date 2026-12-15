@@ -813,3 +813,12 @@ it('disables permissions CTA when unchecking all consent plugins leaves only emp
     window.localStorage.removeItem('theme');
   }
 });
+
+it('skips listDevices when Device Link getState reports stopped', async () => {
+  const { deviceLink } = installApi();
+  Object.assign(deviceLink, { getState: vi.fn(async () => ({ linkStatus: 'stopped' })) });
+  render(<SetupMigrationDialog />);
+  act(() => openSetupMigration());
+  await screen.findByText('Mac mini');
+  expect(deviceLink.listDevices).not.toHaveBeenCalled();
+});

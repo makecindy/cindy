@@ -56,6 +56,7 @@ import { ThinkingCard, formatDuration } from './ThinkingCard';
 import { ThinkingSheenText, ThinkingText } from './ThinkingText';
 import {
   projectLiveWorkPreview,
+  projectRunningToolActivities,
   projectWorkActivities,
   type ProjectedThinkingActivity,
   type ProjectedToolActivity,
@@ -77,6 +78,7 @@ export type WorkGroupChild =
       blockId: string;
       durationMs?: number;
       isStreaming: boolean;
+      hasRunningTools?: boolean;
       startedAtMs?: number;
       childItems: WorkGroupChild[];
       deferred?: import('@cindy/maker-shared/message-window').DeferredHistoryWork;
@@ -99,6 +101,33 @@ function thinkingActivityForMessage(message: ChatMessage): ProjectedThinkingActi
   return content ? { kind: 'thinking', key: message.clientId, rawContent, content } : null;
 }
 
+function collectDeferredRunningToolLines(
+  children: readonly WorkGroupChild[],
+  deferred?: import('@cindy/maker-shared/message-window').DeferredHistoryWork,
+  limit = MAX_LIVE_WORK_ACTIVITIES,
+): Extract<import('@cindy/maker-shared/message-window').HistoryWorkLine, { kind: 'tool' }>[] {
+  const seen = new Set<string>();
+  const running: Extract<import('@cindy/maker-shared/message-window').HistoryWorkLine, { kind: 'tool' }>[] = [];
+  const pushLines = (source?: import('@cindy/maker-shared/message-window').DeferredHistoryWork) => {
+    if (!source?.hasRunningTools || !source.lines?.length) return;
+    for (const line of source.lines) {
+      if (line.kind !== 'tool' || line.status !== 'running' || seen.has(line.key)) continue;
+      seen.add(line.key);
+      running.push(line);
+    }
+  };
+  pushLines(deferred);
+  const visit = (items: readonly WorkGroupChild[]) => {
+    for (const child of items) {
+      if (child.kind !== 'group') continue;
+      pushLines(child.deferred);
+      visit(child.childItems);
+    }
+  };
+  visit(children);
+  return running.length > limit ? running.slice(-limit) : running;
+}
+
 export function collectLiveWorkActivities(
   childItems: WorkGroupChild[],
   isStreaming: boolean,
@@ -113,6 +142,7 @@ export interface WorkGroupBlockProps {
   blockId: string;
   durationMs?: number;
   isStreaming?: boolean;
+  hasRunningTools?: boolean;
   startedAtMs?: number;
   childItems: WorkGroupChild[];
   fitHeader?: boolean;
@@ -403,6 +433,7 @@ function ExpandedWorkGroupChild({
         blockId={child.blockId}
         durationMs={child.durationMs}
         isStreaming={child.isStreaming}
+        hasRunningTools={child.hasRunningTools}
         startedAtMs={child.startedAtMs}
         childItems={child.childItems}
         deferred={child.deferred}
@@ -456,19 +487,23 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
   const inspect = () => { memory.setExpanded(true); manual.setExpanded(true); };
   const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;
   const title = typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
+  const heading = <>
+    <span className="inline-flex size-4 shrink-0 items-center justify-center" aria-hidden>
+      {isStreaming || (expandable && loadingDetails) ? <Spinner size={12} /> : <Layers size={12} />}
+    </span>
+    <span className="min-w-0 break-words">{title}</span>
+  </>;
   if (!expandable) return <div className="min-w-0" data-teammate-process="" data-expandable="false">
-    <div className="flex min-h-8 w-fit max-w-full items-center gap-2 py-1 text-left text-14 text-[var(--text-secondary)]">
-      <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>{isStreaming ? <Spinner size={14} /> : <Layers size={14} />}</span>
-      <span className="min-w-0 break-words">{title}</span>
+    <div className="flex min-h-7 w-fit max-w-full items-center gap-2 py-1 text-left text-12 text-[var(--text-tertiary)]">
+      {heading}
     </div>
   </div>;
   return <div className="min-w-0" data-teammate-process="">
     <button type="button" data-scroll-disclosure-header="" aria-expanded={expanded}
       onClick={() => { memory.setExpanded(!expanded); manual.setExpanded(true); }}
-      className="flex min-h-8 w-fit max-w-full items-center gap-2 rounded-none py-1 text-left text-14 text-[var(--text-secondary)] focus-ring">
-      <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>{isStreaming || loadingDetails ? <Spinner size={14} /> : <Layers size={14} />}</span>
-      <span className="min-w-0 break-words">{title}</span>
-      <ChevronRight size={14} className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', expanded && 'rotate-90')} />
+      className="-ml-2 flex min-h-7 w-fit max-w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-12 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)] focus-ring">
+      {heading}
+      <ChevronRight size={13} className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', expanded && 'rotate-90')} />
     </button>
     <Collapse open={expanded}>
       <div className="relative ml-2 mb-2 mt-1 min-w-0 pl-4 py-0.5">
@@ -813,6 +848,7 @@ function ActivityWorkGroupBlock({
   blockId,
   durationMs,
   isStreaming = false,
+  hasRunningTools = false,
   startedAtMs,
   childItems,
   fitHeader = false,
@@ -889,22 +925,46 @@ function ActivityWorkGroupBlock({
   const isLivePreviewVisible =
     !compact && isStreaming && (!effectiveExpanded || holdLines)
     && (workLines ? workLines.length > 0 : liveActivities.length > 0);
+  const showRunningInDetails = isStreaming || hasRunningTools;
   const activityProjection = useMemo(
     () =>
       effectiveExpanded || (!compact && !isStreaming)
-        ? projectWorkActivities(childItems, isStreaming)
+        ? projectWorkActivities(childItems, showRunningInDetails)
         : null,
-    [childItems, effectiveExpanded, isStreaming, compact],
+    [childItems, effectiveExpanded, isStreaming, showRunningInDetails, compact],
   );
 
-  const visibleSteps = isLivePreviewVisible ? workLines ?? liveActivities
-    : effectiveExpanded ? activityProjection?.activities : undefined;
-  const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], isStreaming), [visibleSteps, isStreaming]);
   const phases = useRhythmPhases(childItems, summary && !compact);
   const [brush, setBrush] = useState<RhythmBrush>();
   const tailCount = summary ? Math.max(0, Math.min(openTail, childItems.length)) : 0;
-  const foldedChildren = tailCount > 0 ? childItems.slice(0, childItems.length - tailCount) : childItems;
-  const tailChildren = tailCount > 0 ? childItems.slice(childItems.length - tailCount) : [];
+  const foldedChildren = useMemo(
+    () => (tailCount > 0 ? childItems.slice(0, childItems.length - tailCount) : childItems),
+    [childItems, tailCount],
+  );
+  const tailChildren = useMemo(
+    () => (tailCount > 0 ? childItems.slice(childItems.length - tailCount) : []),
+    [childItems, tailCount],
+  );
+
+  const runningToolsPreview = useMemo(
+    () =>
+      !compact && hasRunningTools && !effectiveExpanded && !isLivePreviewVisible
+        ? projectRunningToolActivities(foldedChildren)
+        : [],
+    [compact, hasRunningTools, effectiveExpanded, isLivePreviewVisible, foldedChildren],
+  );
+  const runningToolLines = useMemo(
+    () =>
+      !compact && hasRunningTools && !effectiveExpanded && !isLivePreviewVisible && runningToolsPreview.length === 0
+        ? collectDeferredRunningToolLines(foldedChildren, summary ? undefined : deferred)
+        : [],
+    [compact, hasRunningTools, effectiveExpanded, isLivePreviewVisible, runningToolsPreview.length, foldedChildren, summary, deferred],
+  );
+  const visibleSteps = isLivePreviewVisible ? workLines ?? liveActivities
+    : runningToolsPreview.length > 0 ? runningToolsPreview
+    : runningToolLines.length > 0 ? runningToolLines
+    : effectiveExpanded ? activityProjection?.activities : undefined;
+  const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], showRunningInDetails), [visibleSteps, showRunningInDetails]);
 
   const onToggle = useCallback(() => {
     if (deferred && !deferred.setVisible) {
@@ -1057,13 +1117,40 @@ function ActivityWorkGroupBlock({
     <div className="work-group flex w-full min-w-0 justify-start" data-work-summary={summary || undefined}>
       <div className="w-full min-w-0">
         {hasRhythm ? (
-          <div className={cn('relative flex min-w-0 items-center', fitHeader ? 'w-fit max-w-full' : 'w-full')}>
+          <div data-work-rhythm-header="" className={cn('relative flex min-w-0 items-center', fitHeader ? 'w-fit max-w-full' : 'w-full')}>
             {header}
             <WorkRhythmBar phases={phases} brush={brush} onOpenPhase={onOpenPhase} />
           </div>
         ) : header}
 
         {livePreview}
+
+        {(runningToolsPreview.length > 0 || runningToolLines.length > 0) && (
+          <div
+            data-running-tools-preview="true"
+            className={cn('flex min-w-0 flex-col', !liveHeadless && 'mt-1')}
+          >
+            {runningToolsPreview.length > 0
+              ? runningToolsPreview.map((activity) => (
+                  <ToolActivityRow
+                    key={activity.key}
+                    activity={activity}
+                    node={timeline.get(activity.key)}
+                    pluginUi={pluginUi}
+                    located={!!highlightClientId && activity.message.clientId === highlightClientId}
+                  />
+                ))
+              : runningToolLines.map((line) => (
+                  <ToolLineRow
+                    key={line.key}
+                    line={line}
+                    node={timeline.get(line.key)}
+                    onActivate={onActivatePreview}
+                    pluginUi={pluginUi}
+                  />
+                ))}
+          </div>
+        )}
 
         <Collapse key={collapseKey} open={effectiveExpanded}>
           <div

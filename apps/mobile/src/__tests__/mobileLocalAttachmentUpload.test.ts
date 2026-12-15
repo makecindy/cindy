@@ -398,26 +398,27 @@ describe('createMobileLocalAttachmentUploadController', () => {
     const gate = gatedUpload();
     const { deps, pendingSnapshots, uploaded, discarded } = makeDeps({ upload: gate.upload });
     const controller = createMobileLocalAttachmentUploadController(deps);
-    controller.enqueue([candidate('a.jpg'), candidate('b.jpg'), candidate('c.jpg')], { token: 't' });
+    controller.enqueue([candidate('a.jpg'), candidate('b.jpg'), candidate('c.jpg'), candidate('d.jpg')], { token: 't' });
     await flush();
-    expect(gate.inFlight()).toEqual(['a.jpg', 'b.jpg']);
+    expect(gate.inFlight()).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
 
     controller.removeAll();
     expect(pendingSnapshots.at(-1)).toHaveLength(0);
     expect(controller.hasPending()).toBe(false);
     gate.release('a.jpg');
     gate.release('b.jpg');
+    gate.release('c.jpg');
     await controller.waitForIdle();
     await flush();
     expect(uploaded).toHaveLength(0);
-    expect(discarded.map((item) => item.name)).toEqual(['a.jpg', 'b.jpg']);
+    expect(discarded.map((item) => item.name)).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
     expect(gate.inFlight()).toEqual([]);
 
-    controller.enqueue([candidate('d.jpg')], { token: 't' });
+    controller.enqueue([candidate('e.jpg')], { token: 't' });
     await flush();
-    gate.release('d.jpg');
+    gate.release('e.jpg');
     await controller.waitForIdle();
-    expect(uploaded.map((item) => item.attachment.name)).toEqual(['d.jpg']);
+    expect(uploaded.map((item) => item.attachment.name)).toEqual(['e.jpg']);
   });
 
   it('token 传 Promise:同步即入 pending,任务等 token 就位后用它上传(粘贴抢发窗口修复)', async () => {
@@ -485,18 +486,19 @@ describe('createMobileLocalAttachmentUploadController', () => {
     controller.dispose();
   });
 
-  it('并发上限 2:第三个要等前面完成后才开跑', async () => {
+  it('并发上限 3:第四个要等前面完成后才开跑', async () => {
     const gate = gatedUpload();
     const { deps } = makeDeps({ upload: gate.upload });
     const controller = createMobileLocalAttachmentUploadController(deps);
-    controller.enqueue([candidate('a.jpg'), candidate('b.jpg'), candidate('c.jpg')], { token: 't' });
+    controller.enqueue([candidate('a.jpg'), candidate('b.jpg'), candidate('c.jpg'), candidate('d.jpg')], { token: 't' });
     await flush();
-    expect(gate.inFlight()).toEqual(['a.jpg', 'b.jpg']);
+    expect(gate.inFlight()).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
     gate.release('a.jpg');
     await flush();
-    expect(gate.inFlight()).toEqual(['b.jpg', 'c.jpg']);
+    expect(gate.inFlight()).toEqual(['b.jpg', 'c.jpg', 'd.jpg']);
     gate.release('b.jpg');
     gate.release('c.jpg');
+    gate.release('d.jpg');
     await controller.waitForIdle();
   });
 
@@ -1060,6 +1062,7 @@ describe('onAbandoned(自生成输入文件的生命周期回收)', () => {
     const a = vi.fn();
     const b = vi.fn();
     const c = vi.fn();
+    const q = vi.fn();
     const e = vi.fn();
     const { deps } = makeDeps({ upload: () => new Promise(() => undefined) });
     const controller = createMobileLocalAttachmentUploadController(deps);
@@ -1067,13 +1070,15 @@ describe('onAbandoned(自生成输入文件的生命周期回收)', () => {
       { ...candidate('a.jpg'), onAbandoned: a },
       { ...candidate('b.jpg'), onAbandoned: b },
       { ...candidate('c.jpg'), onAbandoned: c },
+      { ...candidate('q.jpg'), onAbandoned: q },
     ], { token: 't' });
     await flush();
     controller.removeAll();
-    expect(c).toHaveBeenCalledTimes(1);
+    expect(q).toHaveBeenCalledTimes(1);
     await flush();
     expect(a).toHaveBeenCalledTimes(1);
     expect(b).toHaveBeenCalledTimes(1);
+    expect(c).toHaveBeenCalledTimes(1);
     controller.enqueue([{ ...candidate('e.jpg'), onAbandoned: e }], { token: 't' });
     await flush();
     controller.dispose();
@@ -1082,7 +1087,7 @@ describe('onAbandoned(自生成输入文件的生命周期回收)', () => {
     await flush();
     const d = vi.fn();
     controller.enqueue([{ ...candidate('d.jpg'), onAbandoned: d }], { token: 't' });
-    for (const fn of [a, b, c, e, d]) expect(fn).toHaveBeenCalledTimes(1);
+    for (const fn of [a, b, c, q, e, d]) expect(fn).toHaveBeenCalledTimes(1);
   });
 
   it('交接给持久发件箱:提交后才回调(文件已复制),回滚不回调', async () => {

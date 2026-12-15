@@ -26,6 +26,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { extractIpcError } from '@/utils/ipcError';
@@ -36,7 +37,12 @@ import {
   isImageBytesReachable,
   loadImageSourceBase64,
 } from '@/lib/annotationBurnIn';
-import { parseRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
+import {
+  isRemoteMediaUrl,
+  nextRemoteMediaManualRetryToken,
+  parseRemoteMediaUrl,
+  toRemoteMediaManualRetryUrl,
+} from '../../../shared/remoteMediaUrl';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import { openFileInSidebarFileBrowser } from '@/features/right-sidebar/lib/openInSidebarFileBrowser';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
@@ -141,6 +147,7 @@ function isMacPlatform(): boolean {
 interface ImageLightboxProps {
   trackPresence?: boolean;
   src: string;
+  resolveOpeningSource?: () => Promise<string>;
   filename?: string;
   onClose: () => void;
   galleryId?: string;
@@ -243,6 +250,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
 
 function ImageLightboxContent({
   src,
+  resolveOpeningSource,
   filename,
   onClose,
   enableGallery = false,
@@ -266,6 +274,7 @@ function ImageLightboxContent({
   const [isVisible, setIsVisible] = useState(false);
   const [loadFailed, setLoadFailed] = useState<string | null>(null);
   const [retryVersion, setRetryVersion] = useState(0);
+  const [manualRetry, setManualRetry] = useState<{ load: string; token: string } | null>(null);
   const [gallery] = useState<{ items: readonly GalleryImage[]; start: number }>(() => {
     const single: GalleryImage =
       annotationFallbackSrc && !annotationEdit && initialStrokes?.length
@@ -303,13 +312,27 @@ function ImageLightboxContent({
   const failedAnnotationSourcesRef = useRef(failedAnnotationSources);
   failedAnnotationSourcesRef.current = failedAnnotationSources;
   const itemImage = useGalleryImageSrc(currentItem);
-  const currentSrc =
+  const baseSrc =
     currentItem.annotationSourceUrl &&
     currentItem.annotationStrokes?.length &&
     !failedAnnotationSources.has(currentItem.annotationSourceUrl)
       ? currentItem.annotationSourceUrl
       : itemImage.src;
+  const baseLoad = itemImage.revision + ':' + baseSrc;
+  const [recoveredImage, setRecoveredImage] = useState<{
+    index: number; baseLoad: string; src: string;
+  } | null>(null);
+  const currentSrc =
+    recoveredImage?.index === index && recoveredImage.baseLoad === baseLoad
+      ? recoveredImage.src
+      : baseSrc;
   const currentLoad = `${itemImage.revision}:${currentSrc}`;
+  const previewImgSrc =
+    manualRetry?.load === currentLoad && isRemoteMediaUrl(currentSrc)
+      ? toRemoteMediaManualRetryUrl(currentSrc, manualRetry.token)
+      : currentSrc;
+  const previewRetryRef = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => { previewRetryRef.current = null; }, [index, baseLoad]);
   const isClosingRef = useRef(false);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const lastMenuCloseAt = useRef(0);
@@ -807,11 +830,9 @@ function ImageLightboxContent({
     finishAnnotateStroke(e);
   }
 
-  async function materializeAnnotatedImage(
-    outMimeOverride?: 'image/png' | 'image/jpeg',
-  ): Promise<{ blob: Blob; mimeType: string }> {
-    const source = await loadImageSourceBase64(currentSrc);
-    return burnInAnnotations(source, strokesRef.current, outMimeOverride);
+  async function materializeAnnotatedImage(sourceUrl: string): Promise<{ blob: Blob; mimeType: string }> {
+    const source = await loadImageSourceBase64(sourceUrl);
+    return burnInAnnotations(source, strokesRef.current);
   }
 
   useEffect(() => {
@@ -938,7 +959,55 @@ function ImageLightboxContent({
     setTimeout(() => onClose(), 200);
   }
 
-  const { copyImage } = useImageClipboard(currentSrc);
+  const actionCancelled = () => !mountedRef.current || isClosingRef.current;
+  const resolveSource = currentItem.resolveActionSource
+    ?? (index === gallery.start && baseSrc === src ? resolveOpeningSource : undefined);
+  const resolveActionSrc = resolveSource
+    ? async () => {
+        if (actionCancelled()) return undefined;
+        try {
+          const resolved = await resolveSource(currentSrc);
+          return actionCancelled() ? undefined : resolved;
+        } catch (error) {
+          if (!actionCancelled()) throw error;
+          return undefined;
+        }
+      }
+    : undefined;
+  async function retryPreviewImage() {
+    if (actionCancelled() || previewRetryRef.current !== null) return;
+    let targetSrc = currentSrc;
+    if (resolveActionSrc) {
+      const attempt = Symbol();
+      const owner = getDataOwnerGeneration();
+      previewRetryRef.current = attempt;
+      try {
+        const recoveredSrc = await resolveActionSrc();
+        if (
+          !recoveredSrc || previewRetryRef.current !== attempt || actionCancelled() ||
+          !isDataOwnerGenerationCurrent(owner)
+        ) return;
+        if (recoveredSrc !== currentSrc) {
+          setRecoveredImage({ index, baseLoad, src: recoveredSrc });
+          targetSrc = recoveredSrc;
+        }
+      } catch {
+        return;
+      } finally {
+        if (previewRetryRef.current === attempt) previewRetryRef.current = null;
+      }
+    }
+    const targetLoad = `${itemImage.revision}:${targetSrc}`;
+    setManualRetry(
+      isRemoteMediaUrl(targetSrc)
+        ? { load: targetLoad, token: nextRemoteMediaManualRetryToken() }
+        : null,
+    );
+    setLoadFailed(null);
+    setRetryVersion((value) => value + 1);
+  }
+
+  const { copyImage } = useImageClipboard(currentSrc, resolveActionSrc);
 
   const { canCopy, canReveal, canOpenWith, canSaveAs, canSendToChat, canOpenInBrowser } =
     mediaActionCapabilities(currentSrc, Boolean(chatSessionId));
@@ -964,11 +1033,15 @@ function ImageLightboxContent({
     isImageBytesReachable(currentSrc);
 
   async function handleRevealInFolder(): Promise<void> {
-    const res = await window.electronAPI.showItemInFolder(legacyMediaIpcParams(currentSrc));
-    if (!res.success) {
-      toast.error(res.error ?? t('chat.media.openFolderFailed'));
-    }
     setMenuPos(null);
+    try {
+      const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
+      if (actionSrc === undefined) return;
+      const res = await window.electronAPI.showItemInFolder(legacyMediaIpcParams(actionSrc));
+      if (!res.success) toast.error(res.error ?? t('chat.media.openFolderFailed'));
+    } catch (error) {
+      toast.error(extractIpcError(error)?.message ?? t('chat.media.openFolderFailed'));
+    }
   }
 
   async function handleRevealRemote(): Promise<void> {
@@ -996,19 +1069,23 @@ function ImageLightboxContent({
   }
 
   async function handleOpenWithApp(): Promise<void> {
+    setMenuPos(null);
     try {
-      await window.electronAPI.openMediaWithDefaultApp({ url: currentSrc });
+      const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
+      if (actionSrc === undefined) return;
+      await window.electronAPI.openMediaWithDefaultApp({ url: actionSrc });
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.openWithAppFailed'));
     }
-    setMenuPos(null);
   }
 
   async function handleSaveAs(): Promise<void> {
+    setMenuPos(null);
     try {
-      let saveUrl = currentSrc;
+      let saveUrl = resolveActionSrc ? await resolveActionSrc() : currentSrc;
+      if (saveUrl === undefined) return;
       if (strokesRef.current.length > 0) {
-        const { blob } = await materializeAnnotatedImage();
+        const { blob } = await materializeAnnotatedImage(saveUrl);
         saveUrl = await blobToDataUrl(blob);
       }
       const res = await saveImageAs(saveUrl);
@@ -1016,20 +1093,21 @@ function ImageLightboxContent({
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.saveFailed'));
     }
-    setMenuPos(null);
   }
 
   async function handleSendToChat(afterSave = handleClose): Promise<void> {
     if (!chatSessionId) return;
     setMenuPos(null);
     try {
+      const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
+      if (actionSrc === undefined) return;
       const strokes = strokesRef.current;
       let attached: AttachedFile;
       if (
         strokes.length > 0 &&
-        (currentSrc.startsWith('xdt-image://') || currentSrc.startsWith('cindy-media://'))
+        (actionSrc.startsWith('xdt-image://') || actionSrc.startsWith('cindy-media://'))
       ) {
-        const ext = extractExt(currentSrc) || '.png';
+        const ext = extractExt(actionSrc) || '.png';
         const name = `annotated-${Date.now()}${ext}`;
         attached = {
           id: crypto.randomUUID(),
@@ -1039,14 +1117,14 @@ function ImageLightboxContent({
           size: 0,
           category: 'image',
           mimeType: getMimeType(ext, 'image'),
-          url: currentSrc,
+          url: actionSrc,
           originalName: name,
           cacheUrlShared: true,
           annotationStrokes: strokes.map((stroke) => ({ points: [...stroke.points] })),
         };
       } else {
         const rasterizeToAttachment = async (): Promise<AttachedFile> => {
-          const source = await loadImageSourceBase64(currentSrc);
+          const source = await loadImageSourceBase64(actionSrc);
           const { blob, mimeType } = await burnInAnnotations(source, [], 'image/png');
           const name = `image-${Date.now()}.png`;
           const cached = await window.electronAPI.cacheImageFromBuffer({
@@ -1074,12 +1152,12 @@ function ImageLightboxContent({
               : {}),
           };
         };
-        if (!isDirectCacheable(currentSrc)) {
+        if (!isDirectCacheable(actionSrc)) {
           attached = await rasterizeToAttachment();
         } else {
           try {
             const meta = await window.electronAPI.cacheMediaForSession({
-              url: currentSrc,
+              url: actionSrc,
               sessionId: chatSessionId,
             });
             attached = {
@@ -1239,10 +1317,7 @@ function ImageLightboxContent({
             <button
               type="button"
               className="rounded-full border border-[var(--border-default)] px-4 py-2 text-sm"
-              onClick={() => {
-                setLoadFailed(null);
-                setRetryVersion((value) => value + 1);
-              }}
+              onClick={() => void retryPreviewImage()}
             >
               {t('attachmentPreview.retry')}
             </button>
@@ -1280,7 +1355,7 @@ function ImageLightboxContent({
         <img
             key={`${retryVersion}:${itemImage.revision}`}
             ref={imgRef}
-          src={currentSrc}
+          src={previewImgSrc}
           alt=""
           draggable={false}
           style={{

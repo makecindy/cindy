@@ -2,12 +2,18 @@ import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } fr
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 
 import {
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   hasExplicitPaymentRequiredText,
   isAccountUsageLimitReachedText,
+  isAcpAccountLicenseRequiredError,
+  isAcpAccountVerificationRequiredError,
+  isAcpSignInRequiredStartupError,
+  isAcpTransientExecutorStepErrorMessage,
   localizeUnavailableModelGroup,
   localizeSubscriptionAccountError,
   parseAgentErrorCode,
   redactSensitiveText,
+  REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import {
   isAutoReviewConfirmUndeliveredNotice,
@@ -23,7 +29,10 @@ import {
 
 import { isQuotaExhaustedErrorMessage } from '../../../shared/providerErrors.js';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits.js';
+import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { createImText } from './imTextCore.js';
+
+type SignInEngine = Pick<PluginEngineView, 'name' | 'accounts'>;
 
 export interface QuotaFailureNoticeOptions {
   providerLabel?: string | null;
@@ -81,6 +90,7 @@ const LOCALIZABLE_REMOTE_ERROR_CODES: ReadonlySet<string> = new Set([
   'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
   'DEVICE_LINK_MEDIA_ACCESS_DENIED',
   'PLUGIN_ENGINE_RESUME_UNAVAILABLE',
+  'PLUGIN_ENGINE_RESUME_TIMEOUT',
   'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED',
   'PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED',
   'MODEL_SELECTION_UNAVAILABLE',
@@ -291,10 +301,19 @@ export function createTurnRetryNotices(
     return imText('imBot.text.shared.openAiReconnect');
   }
 
-  function subscriptionAccountErrorNotice(data: unknown): string | null {
+  function subscriptionAccountErrorNotice(data: unknown, engine?: SignInEngine): string | null {
     if (data === null || data === undefined) return null;
-    const message = data instanceof Error ? data.message : terminalErrorRecord(data).message;
+    const { message, reason } = terminalErrorRecord(data);
     if (!message) return null;
+    if (engine && !engine.accounts?.methods.length && (
+      isAcpSignInRequiredStartupError(message)
+      || parseAgentErrorCode(message)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
+      || (reason === 'acp-auth-required'
+        && !isAcpAccountVerificationRequiredError(message, reason)
+        && !isAcpAccountLicenseRequiredError(message, reason))
+    )) {
+      return imText('chat.errorBanner.pluginLoginRequired', { pluginName: engine.name });
+    }
     return localizeSubscriptionAccountError(
       message,
       (key, vars) => imText(key, vars),
@@ -394,7 +413,7 @@ export function createTurnRetryNotices(
     ].join('\n');
   }
 
-  function terminalErrorText(data: unknown, options?: QuotaFailureNoticeOptions): string {
+  function terminalErrorNotice(data: unknown, options?: QuotaFailureNoticeOptions, engine?: SignInEngine): string | null {
     if (data && typeof data === 'object' && 'reason' in data && data.reason === 'output-limit') {
       const details = parseOutputLimitDetails((data as { outputLimit?: unknown }).outputLimit);
       const usage = details
@@ -413,22 +432,35 @@ export function createTurnRetryNotices(
     if (data && typeof data === 'object' && 'reason' in data && data.reason === 'silent-stop-exhausted') {
       return imText('imBot.text.shared.outputLimit.silentStopExhausted');
     }
-    const { message, errorStatus, codexErrorInfo } = terminalErrorRecord(data);
+    const { message, errorStatus, codexErrorInfo, reason } = terminalErrorRecord(data);
+    if (reason === REQUEST_BUDGET_EXCEEDED_REASON) return imText('chat.errorBanner.requestBudgetExceeded');
+    if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return imText('chat.errorBanner.claudeSessionLoginMismatch');
+    if (isAcpTransientExecutorStepErrorMessage(message, reason)) {
+      return imText('chat.errorBanner.acpExecutorStepInterrupted');
+    }
+    if (data && typeof data === 'object' && 'reason' in data
+      && data.reason === 'provider-rejected-before-dispatch' && message === 'acp-image-prompt-too-large') {
+      return imText('chat.errorBanner.acpImagePromptTooLarge');
+    }
     if (/(?:^|"message"\s*:\s*")Audio input is not (?:supported for this request|available)\.?(?:"|$)/i.test(message.trim())) {
       return imText('imBot.text.shared.audioInputUnavailable');
     }
     return (
       toolLoopFailureNotice(data) ??
       overloadFailureNotice(message, errorStatus, codexErrorInfo) ??
-      (options ? subscriptionAccountErrorNotice(data) : null) ??
+      (options ? subscriptionAccountErrorNotice(data, engine) : null) ??
       (options ? quotaFailureNotice(data, options) : null) ??
       remoteAgentFailureNotice(data, options) ??
       (data && typeof data === 'object' && 'reason' in data
         && (data.reason === 'UPSTREAM_OVERLOADED' || data.reason === 'acp-overloaded')
         ? imText('imBot.text.shared.retry.overloadFailed')
         : null) ??
-      message
+      null
     );
+  }
+
+  function terminalErrorText(data: unknown, options?: QuotaFailureNoticeOptions): string {
+    return terminalErrorNotice(data, options) ?? terminalErrorRecord(data).message;
   }
 
   return {
@@ -441,6 +473,7 @@ export function createTurnRetryNotices(
     subscriptionAccountErrorNotice,
     quotaFailureNotice,
     remoteAgentFailureNotice,
+    terminalErrorNotice,
     terminalErrorText,
   };
 }

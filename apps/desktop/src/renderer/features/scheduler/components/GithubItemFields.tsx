@@ -130,7 +130,7 @@ export function GithubItemFields({
         <GithubAppCard automation {...(itemKind === 'pr' ? { timedPrCheck: timedCheck } : {})} repositories={[reference.repository]} />
       )}
       {itemKind === 'pr' && (
-        <FormField label={t('scheduler.prTrigger.condition')}>
+        <FormField label={t('scheduler.prTrigger.condition')} hint={prChange === 'review' ? t('scheduler.prTrigger.githubReviewHint') : undefined}>
           {(control) => <Select {...control} label={t('scheduler.prTrigger.condition')} value={prChange}
             options={PR_CHANGES.map((value) => ({ value, label: t(`scheduler.prTrigger.${value}`) }))}
             onValueChange={(value) => onPrChange(value as PrChange)} />}

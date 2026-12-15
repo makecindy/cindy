@@ -246,7 +246,12 @@ describe('ChatInput voice input Enter-to-send contract', () => {
     expect(clearBlock).toContain('if (!optimisticallyClearRemoteComposer) {');
     expect(clearBlock).toContain('if (editorOwnsSource) {');
     expect(clearBlock).toContain('editor.commands.clearContent(true)');
-    expect(clearBlock).toContain('if (sourceStorageKey) clearComposerDraft(sourceStorageKey);');
+    expect(clearBlock).toContain("if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });");
+    const clearCalls = clearBlock.match(/clearComposerDraft\([^)]*\)/g) ?? [];
+    expect(clearCalls.length).toBeGreaterThanOrEqual(3);
+    for (const call of clearCalls) {
+      expect(call).toContain("reason: 'sent'");
+    }
     const deferredClearStart = clearBlock.indexOf('if (!optimisticallyClearRemoteComposer) {');
     const deferredClearEnd = clearBlock.indexOf(
       'if (!options?.preserveNewerContent || !sourceStorageKey)',

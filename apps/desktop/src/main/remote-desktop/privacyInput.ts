@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { resolveDesktopInputBinary } from './inputHost';
 import { isX11Desktop } from './linuxInput';
+import { holdSystemLockShortcut } from './systemLockShortcut';
 
 const exec = promisify(execFile);
 const LINUX_X11_PRIVACY_SCRIPT = 'linux-x11-privacy-input.py';
@@ -188,10 +189,19 @@ export async function watchAwayGuardInput(
   },
   pointer: () => void = () => {},
 ): Promise<AwayGuardInputMonitor> {
-  const child = runtime.spawn(await runtime.resolveBinary());
+  const binary = await runtime.resolveBinary();
+  const releaseLockShortcut = process.platform === 'darwin' ? holdSystemLockShortcut() : null;
+  let child: ChildProcessWithoutNullStreams;
+  try {
+    child = runtime.spawn(binary);
+  } catch (error) {
+    releaseLockShortcut?.();
+    throw error;
+  }
   let finished = false;
   const closed = new Promise<void>((resolve) => child.once('close', () => {
     finished = true;
+    releaseLockShortcut?.();
     resolve();
   }));
   let locked = false;
@@ -285,6 +295,7 @@ export async function watchAwayGuardInput(
   } catch (error) {
     child.kill();
     await closed;
+    releaseLockShortcut?.();
     throw error;
   }
   watching = true;

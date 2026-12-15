@@ -362,6 +362,25 @@ describe('what gets synced', () => {
     expect(files['.claude/skills/zz-small/SKILL.md']).toBe('small');
     expect(files['.claude/agents/helper.md']).toBe('helper');
   });
+
+  it('skips disabled project skills including nested namespace skills', async () => {
+    const project = path.join(root, 'proj-disabled-skills');
+    const kept = path.join(project, '.agents', 'skills', 'kept', 'SKILL.md');
+    const disabledTop = path.join(project, '.agents', 'skills', 'off', 'SKILL.md');
+    const disabledNested = path.join(project, '.agents', 'skills', 'team', 'off-nested', 'skill.md');
+    const keptNested = path.join(project, '.agents', 'skills', 'team', 'kept-nested', 'SKILL.md');
+    write(kept, 'kept');
+    write(disabledTop, 'off');
+    write(disabledNested, 'off nested');
+    write(keptNested, 'kept nested');
+    const files = decode(await collectProjectInstructionFiles(project, {
+      disabledSkillPaths: [disabledTop, disabledNested],
+    }));
+    expect(files).toEqual({
+      '.agents/skills/kept/SKILL.md': 'kept',
+      '.agents/skills/team/kept-nested/SKILL.md': 'kept nested',
+    });
+  });
 });
 
 describe('collectPersonalConfig', () => {
@@ -442,6 +461,58 @@ describe('collectPersonalConfig', () => {
       { path: '.agents/skills/review/SKILL.md', data: '' },
     ], { env: {}, home });
     expect(pi.personal.files).toEqual([]);
+  });
+
+  it('syncs repo ancestor .agents/skills up to the git root with precedence, namespace and disabled filtering', async () => {
+    const home = path.join(root, 'home-anc');
+    const repo = path.join(root, 'repo-anc');
+    const sub = path.join(repo, 'apps', 'web');
+    const outside = path.join(root, 'outside-anc');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    write(path.join(sub, '.agents', 'skills', 'shared', 'SKILL.md'), 'subdir copy');
+    write(path.join(sub, '.agents', 'skills', 'team', 'local', 'SKILL.md'), 'local nested');
+    write(path.join(repo, '.agents', 'skills', 'shared', 'SKILL.md'), 'repo copy');
+    write(path.join(repo, '.agents', 'skills', 'repo-only', 'SKILL.md'), 'repo skill');
+    write(path.join(repo, '.agents', 'skills', 'repo-off', 'SKILL.md'), 'repo disabled');
+    write(path.join(repo, '.agents', 'skills', 'team', 'repo-nested', 'SKILL.md'), 'repo nested');
+    write(path.join(repo, '.agents', 'skills', 'team', 'notes.md'), 'shared team notes');
+    write(path.join(outside, 'escaped', 'SKILL.md'), 'escaped');
+    linkDir(path.join(outside, 'escaped'), path.join(repo, '.agents', 'skills', 'escaped'));
+    write(path.join(home, '.agents', 'skills', 'repo-only', 'SKILL.md'), 'home copy');
+    write(path.join(home, '.agents', 'skills', 'home-only', 'SKILL.md'), 'home skill');
+    write(path.join(home, '.claude', 'skills', 'team', 'demo', 'SKILL.md'), 'claude nested');
+    write(path.join(home, '.claude', 'skills', 'team', 'notes.md'), 'claude shared notes');
+    write(path.join(home, '.claude', 'skills', 'team', 'deep', 'sub', 'ref.md'), 'deep ref');
+
+    const projectFiles = await collectProjectInstructionFiles(sub);
+    const result = await collectPersonalConfig('pi', projectFiles, {
+      env: {},
+      home,
+      workingDir: sub,
+      disabledSkillPaths: [path.join(repo, '.agents', 'skills', 'repo-off', 'SKILL.md')],
+    });
+    expect(decode(result.personal.files)).toEqual({
+      '.agents/skills/repo-only/SKILL.md': 'repo skill',
+      '.agents/skills/team/repo-nested/SKILL.md': 'repo nested',
+      '.agents/skills/team/notes.md': 'shared team notes',
+      '.agents/skills/home-only/SKILL.md': 'home skill',
+    });
+    expect(result.roots.sort((a, b) => a.relative.localeCompare(b.relative))).toEqual([
+      { relative: '.agents/skills/home-only', local: path.join(home, '.agents', 'skills', 'home-only') },
+      { relative: '.agents/skills/repo-only', local: path.join(repo, '.agents', 'skills', 'repo-only') },
+      { relative: '.agents/skills/team/notes.md', local: path.join(repo, '.agents', 'skills', 'team', 'notes.md') },
+      { relative: '.agents/skills/team/repo-nested', local: path.join(repo, '.agents', 'skills', 'team', 'repo-nested') },
+    ]);
+
+    const claudeResult = await collectPersonalConfig('claude-code', [], { env: {}, home });
+    expect(decode(claudeResult.personal.files)).toEqual({
+      '.claude/skills/team/demo/SKILL.md': 'claude nested',
+      '.claude/skills/team/notes.md': 'claude shared notes',
+      '.claude/skills/team/deep/sub/ref.md': 'deep ref',
+    });
+    expect(claudeResult.roots).toEqual([
+      { relative: '.claude/skills/team', local: path.join(home, '.claude', 'skills', 'team') },
+    ]);
   });
 
   it('brings managed Skills whole where the agent looks for them and leaves out disabled personal Skills', async () => {
@@ -897,6 +968,124 @@ describe('shadow on the other computer', () => {
       expect(fs.existsSync(mapped.localPathFromAgent(path.join(parent, '.git', 'HEAD'))!)).toBe(true);
       expect(fs.readFileSync(path.join(root, '.bashrc'), 'utf8')).toContain('TASK_SHELL_CONFIG');
     } finally {
+      ws.close();
+      await handle.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
+  it('re-arms manifest batching during hosted send turns and records link progress for synthetic replies', async () => {
+    const project = path.join(root, 'turn-batch-project');
+    fs.mkdirSync(path.join(project, '.agents', 'skills', 's1'), { recursive: true });
+    let hostInput!: HostedStartInput;
+    let stop!: () => void;
+    const stopped = new Promise<void>((resolve) => { stop = resolve; });
+    let sendEntered!: () => void;
+    const sendStarted = new Promise<void>((resolve) => { sendEntered = resolve; });
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>((resolve) => { releaseSend = resolve; });
+    let clock = 10_000;
+    const host = createRemoteAgentHost({
+      now: () => clock,
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        hostInput = input;
+        return {
+          ...idleHandle(input),
+          async send() {
+            sendEntered();
+            await sendGate;
+          },
+          async close() { stop(); },
+          events: () => ({
+            [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+              next: async () => {
+                await stopped;
+                return { done: true, value: undefined };
+              },
+            }),
+          }),
+        };
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host-turn-batch'),
+    });
+    const forwarded: Array<{ runId: string; connId: string; rpc: { id: string | number; method: string; params?: { path?: string } } }> = [];
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId: 'turn-batch-session',
+      workingDir: project,
+      model: 'claude-opus',
+      permissionMode: 'default',
+    }, {
+      invoke: async (args) => {
+        const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
+        if (request.op === 'push') return {};
+        const result = JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null)) as { runs?: Array<{ runId: string; data?: string }> } | null;
+        for (const run of request.op === 'poll' ? result?.runs ?? [] : []) {
+          for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+            const item = JSON.parse(line) as { t?: string; kind?: string; connId?: string; data?: string };
+            if (item.t === 'ws' && item.kind === 'message' && item.connId && item.data) {
+              forwarded.push({ runId: run.runId, connId: item.connId, rpc: JSON.parse(item.data) });
+            }
+          }
+        }
+        return result;
+      },
+      rgPath: RG,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: async () => [],
+      collectAncestorMarkers,
+      isGitRepo: async () => false,
+      newId: randomUUID,
+    });
+    const ws = new WebSocket(`${hostInput.tunnel.url.replace(/^http/, 'ws')}/ws/exec-server`, {
+      headers: { authorization: `Bearer ${hostInput.tunnel.token}` },
+    });
+    const replies = new Map<number, { error?: { code?: number } }>();
+    ws.on('message', (data) => {
+      const message = JSON.parse(String(data)) as { id: number; error?: { code?: number } };
+      replies.set(message.id, message);
+    });
+    await once(ws, 'open');
+    let pushSeq = 1;
+    const pushReply = async (runId: string, connId: string, id: string | number) => {
+      await host.handle('controller-1', {
+        op: 'push',
+        runId,
+        seq: pushSeq++,
+        frames: [{ connId, kind: 'message', data: JSON.stringify({ id, error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } }) }],
+      });
+    };
+    try {
+      const skillDir = path.join(hostInput.shadowDir, '.agents', 'skills', 's1');
+      const primaryUri = pathToFileURL(path.join(skillDir, '.codex-plugin', 'plugin.json')).href;
+      const siblingUri = pathToFileURL(path.join(skillDir, '.claude-plugin', 'plugin.json')).href;
+      const sendPromise = handle.send({ type: 'user', content: 'start turn' });
+      await sendStarted;
+      ws.send(JSON.stringify({ id: 1, method: 'fs/getMetadata', params: { path: primaryUri, sandbox: null } }));
+      await vi.waitFor(() => {
+        expect(forwarded.some((item) => typeof item.rpc.id === 'string' && item.rpc.id.startsWith('cindy-startup-') && item.rpc.params?.path === siblingUri)).toBe(true);
+      });
+      const siblingForward = forwarded.find((item) => typeof item.rpc.id === 'string' && item.rpc.params?.path === siblingUri)!;
+      const primaryForward = forwarded.find((item) => typeof item.rpc.id === 'string' && item.rpc.params?.path === primaryUri)!;
+      const activityBefore = hostInput.tunnel.linkActivity?.().lastActivityAt ?? 0;
+      clock += 5_000;
+      await pushReply(siblingForward.runId, siblingForward.connId, siblingForward.rpc.id);
+      expect(hostInput.tunnel.linkActivity?.().lastActivityAt).toBe(clock);
+      expect(hostInput.tunnel.linkActivity?.().lastActivityAt).toBeGreaterThan(activityBefore);
+      expect(replies.has(1)).toBe(false);
+      await pushReply(primaryForward.runId, primaryForward.connId, primaryForward.rpc.id);
+      await vi.waitFor(() => expect(replies.get(1)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE));
+      ws.send(JSON.stringify({ id: 2, method: 'fs/getMetadata', params: { path: siblingUri, sandbox: null } }));
+      await vi.waitFor(() => expect(replies.get(2)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE));
+      releaseSend();
+      await sendPromise;
+      ws.send(JSON.stringify({ id: 3, method: 'fs/getMetadata', params: { path: siblingUri, sandbox: null } }));
+      await vi.waitFor(() => expect(forwarded.some((item) => item.rpc.id === 3)).toBe(true));
+    } finally {
+      releaseSend();
       ws.close();
       await handle.close({ reason: 'navigation' });
       host.dispose();

@@ -1,9 +1,11 @@
 import type { VisibleSettingsTab } from '@/lib/tabLabels';
+import type { WaylandPortalUnavailableReason } from '../../../shared/waylandGlobalShortcuts';
 import type { ImBotIdentity } from './imBotVisibility';
 
 export interface SettingsSearchContext extends ImBotIdentity {
   platform: string;
   linuxX11?: boolean;
+  osRelease?: string;
   locale?: string;
   supportsBetaUpdateChannel?: boolean;
   hostClientMode?: boolean;
@@ -11,6 +13,12 @@ export interface SettingsSearchContext extends ImBotIdentity {
   voiceInput?: { serviceMode: 'cindy' | 'byok'; asrProvider: string };
   voiceRefinementEnabled?: boolean;
   voiceGlobalShortcutSupported?: boolean;
+  waylandGlobalShortcuts?: {
+    isWayland: boolean;
+    portalAvailable: boolean;
+    unavailableReason?: WaylandPortalUnavailableReason;
+    isHyprland?: boolean;
+  };
   speakerFilter?: { supported: boolean; enrolled: boolean };
   agentIsland?: {
     supported: boolean; enabled: boolean; soundEnabled?: boolean; liveActivitySupported?: boolean; liveActivity?: boolean;

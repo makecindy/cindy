@@ -28,6 +28,7 @@ import {
   type ContextSheetSnap,
 } from "./contextSheetModel";
 import { newSessionText } from "./newSessionMessages";
+import { ProjectListIncompleteNotice } from "./ProjectListIncompleteNotice";
 import type { NewTaskSelectionSheetProps } from "./NewTaskSelectionSheet";
 
 export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
@@ -191,6 +192,12 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
               }
               return <View key={workspace.workingDir}>{row}</View>;
             })}
+            {p.workspaceListIncomplete && p.onRetryWorkspaceList ? (
+              <ProjectListIncompleteNotice
+                refreshing={!!p.workspaceListRefreshing}
+                onRetry={p.onRetryWorkspaceList}
+              />
+            ) : null}
             <NewTaskSelectionRow
               title={p.browseLabel ?? t("session.new.chooseOtherFolder")}
               leading={icon(FolderPlus)}

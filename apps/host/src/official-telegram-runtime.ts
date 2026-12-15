@@ -29,14 +29,13 @@ import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { beginHeadlessGhostSetupTurn } from '../../desktop/src/main/mcp-integrations/ghostSetupInteractionSurface.js';
 import { getForSession, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
-import { resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
+import { hostHandoffSourceResolvers } from './agent/handoff-source-resolvers.js';
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import type { HostWorktreeLifecycle } from './agent/worktree-lifecycle.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { assertTaskNotBusyForArchive } from '../../desktop/src/main/localDb/archiveBusyGuard.js';
 import type { createInputQueue } from './agent/input-queue.mjs';
-import type { createHostTaskRestore } from './agent/task-restore.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 import type { createHostMessageStore } from './message-store.js';
 import { createHostOfficialTelegramConnection } from './official-telegram-connection.js';
@@ -49,9 +48,9 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
   createDraft: HookSessionRunnerPorts['createDraft'];
   createMessage: ReturnType<typeof createHostMessageStore>;
   worktree?(): HostWorktreeLifecycle;
+  ensureImWorktreeReady?: HookSessionRunnerPorts['ensureImWorktreeReady'];
   touchUserSendInDb: HookSessionRunnerPorts['touchUserSendInDb'];
   emitSessionCreated: HookSessionRunnerPorts['emitSessionCreated'];
-  restoreArchivedSession: ReturnType<typeof createHostTaskRestore>['restoreArchivedSessionForSend'];
   isBusyForArchive(id: string): boolean;
   publish(event: Record<string, unknown>): void;
   readHiddenProjects(): readonly string[];
@@ -134,7 +133,10 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
           },
           bindings: createHookBindingStore({ filePath: path.join(ports.ownerRoot, 'hook-bindings.json'), log }),
           terminalLedger: createHookRequestLedger({ filePath: path.join(ports.ownerRoot, 'hook-request-ledger.json'), log }),
+          onDemandWorktree: true,
           runner: createMakerHookSessionRunner({
+            ensureImWorktreeReady: ports.ensureImWorktreeReady,
+            updateQueuedWorkingDir: (id, directory) => ports.input.updateQueuedWorkingDir(id, directory),
             log, assertCurrent,
             attachmentRoot: () => attachmentRoot,
             async prepareNewSession(options) {
@@ -147,7 +149,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
               if (!row) await ports.createDraft({
                 id, agentKind: options.agentKind, workDir: options.workingDir,
                 title: options.title ?? 'New task', model: options.model,
-                workspaceKind: options.workspaceKind,
+                workspaceKind: options.workspaceKind, projectDir: options.projectDir,
                 effort: options.effort, fastMode: options.fastMode,
                 permissionMode: options.permissionMode, providerId: options.providerId,
               });
@@ -193,13 +195,20 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
                 throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
               }
             };
+            const prepOptions =
+              options?.signal || options?.onProgress
+                ? {
+                    ...(options.signal ? { signal: options.signal } : {}),
+                    ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+                  }
+                : undefined;
             const prepared = await prepareHandoffWorktree({
-              getForSession, listAll, resolveCommit: revParseCommit, resolveFreshSource: resolveFreshSourceBranch,
+              getForSession, listAll, resolveCommit: revParseCommit, ...hostHandoffSourceResolvers,
               detectCwd: worktree.detect, listBranches: worktree.listBranches, suggestName: worktree.suggestName,
-              createId: randomUUID,
+              createId: () => options?.sessionId ?? randomUUID(),
               createWorktree: (request, createOptions) =>
-                worktree.createWorktree(request, { ...createOptions, awaitFullCheckout: true, assertWriteAllowed }),
-            }, undefined, workingDir, options?.signal ? { signal: options.signal } : undefined);
+                worktree.createWorktree(request, { ...createOptions, awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed }),
+            }, undefined, workingDir, prepOptions);
             if (!prepared.ok) return { ok: false, message: prepared.message };
             return {
               ok: true, sessionId: prepared.sessionId, path: prepared.meta.path,
@@ -234,7 +243,6 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             assertCurrent();
             await ports.input.stop(id, { keepQueue: false, pauseQueue: true });
           },
-          restoreArchivedSession: (id, options) => ports.restoreArchivedSession(id, { ...options, assertAdmitted: assertCurrent }),
           async archiveSessionRow(id) {
             assertCurrent();
             assertTaskNotBusyForArchive(id, ports.isBusyForArchive);

@@ -2,7 +2,7 @@ import { auxiliaryNoticeOperation, type AuxiliaryNoticeOperation } from '../../s
 import { attachUpstreamMessage, extractUpstreamMessage, errorFrames, copyUpstreamDetail } from './auxiliaryUpstreamError.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { matchesDeterministicUsageExhaustionText } from '@cindy/maker-shared/error-redaction';
-import { parseAuxiliaryTokens, parseAuxiliaryResponse, type AuxiliaryUsageRecorder, type AuxiliaryAttribution } from '../../shared/auxiliaryUsage.js';
+import { parseAuxiliaryTokens, parseAuxiliaryResponse, type AuxiliaryTokens, type AuxiliaryUsageRecorder, type AuxiliaryAttribution } from '../../shared/auxiliaryUsage.js';
 import { isProviderModelRouteDisabled } from '../maker-host/model-route-availability.js';
 import { readUtilityTextStream, streamTextResult } from './streamText.js';
 import { isOpenAiSubscriptionProvider, providerCatalogId } from '@cindy/model-providers';
@@ -81,6 +81,11 @@ export type UtilityTextCandidate = {
   execute: (prompt: string, opts?: UtilityTextRequestOptions) => Promise<string>;
 };
 
+export type UtilityTextUsageObserver = (
+  tokens: AuxiliaryTokens,
+  route: AuxiliaryAttribution,
+) => void | Promise<void>;
+
 export type UtilityTextRequestOptions = {
   source?: string;
   automaticTitle?: boolean;
@@ -92,6 +97,7 @@ export type UtilityTextRequestOptions = {
   signal?: AbortSignal;
   systemPrompt?: string;
   onText?: (text: string) => void;
+  onUsage?: UtilityTextUsageObserver;
   responseInstructions?: string;
   validateResponse?: (text: string) => boolean;
   beforeDispatch?: (route: UtilityTextDispatchRoute) => Promise<boolean>;
@@ -178,7 +184,11 @@ const { readClaudeApiKey, getChatgptBridgeAuth, getChatgptBridgeAuthForDispatch,
 
 const log = createLogger('utility-model:one-shot');
 const diagnosticReads = new AsyncLocalStorage<boolean>();
-const usageContext = new AsyncLocalStorage<{ record: AuxiliaryUsageRecorder; route: AuxiliaryAttribution }>();
+const usageContext = new AsyncLocalStorage<{
+  record?: AuxiliaryUsageRecorder;
+  onUsage?: UtilityTextUsageObserver;
+  route: AuxiliaryAttribution;
+}>();
 async function recordUsage(tokens: ReturnType<typeof parseAuxiliaryTokens>, wire: string, model: string, reported?: string, failed = false) {
   const context = usageContext.getStore();
   if (!context || !tokens) return;
@@ -188,8 +198,15 @@ async function recordUsage(tokens: ReturnType<typeof parseAuxiliaryTokens>, wire
     const known = provider && Object.values(provider.models).some(models => models?.some(item => item.id === reported));
     if (!known) actualModel = model;
   }
-  try { await context.record(tokens, { ...context.route, model: actualModel, transport: wire }); }
-  catch { log.warn('auxiliary usage observer failed'); }
+  const route = { ...context.route, model: actualModel, transport: wire };
+  if (context.record) {
+    try { await context.record(tokens, route); }
+    catch { log.warn('auxiliary usage observer failed'); }
+  }
+  if (context.onUsage) {
+    try { await context.onUsage(tokens, route); }
+    catch { log.warn('auxiliary usage listener failed'); }
+  }
 }
 
 function checkProviderEnvelope(raw: string, status: number, secrets: string[], requestText: (string | undefined)[]) {
@@ -267,8 +284,12 @@ function metered<Args extends unknown[], Result>(fn: (...args: Args) => Promise<
     const opts = args[args.length - 1] as UtilityTextRequestOptions | undefined;
     const route = { providerId: opts?.providerId, model: opts?.model, source: opts?.source ?? source, sessionId: opts?.sessionId };
     const record = ports.createUsageRecorder?.(route);
-    if (!record) return fn(...args);
-    return usageContext.run({ record, route }, () => fn(...args)).finally(() => { try { record.close(); } catch { log.warn('auxiliary usage recorder cleanup failed'); } });
+    const onUsage = opts?.onUsage;
+    if (!record && !onUsage) return fn(...args);
+    return usageContext.run({ record, onUsage, route }, () => fn(...args)).finally(() => {
+      if (!record) return;
+      try { record.close(); } catch { log.warn('auxiliary usage recorder cleanup failed'); }
+    });
   };
 }
 
@@ -1581,24 +1602,37 @@ async function resolveCodexCandidate(
       model: profile.model,
       transport: profile.transport,
       profile,
-      execute: (prompt, opts) => maker.oneShot(agentKind, prompt, {
-        source: opts?.source,
-        sessionId: opts?.sessionId,
-        providerId: utilityProfileRouteProviderId(profile),
-        model: profile.model,
-        maxTokens: opts?.maxTokens,
-        timeoutMs: opts?.timeoutMs,
-        signal: opts?.signal,
-        systemPrompt: opts?.systemPrompt,
-        responseInstructions: opts?.responseInstructions,
-        beforeDispatch: opts?.beforeDispatch
-          ? () => opts.beforeDispatch!({
-            providerId: utilityProfileRouteProviderId(profile),
-            agentKind,
-            model: profile.model,
-          })
-          : undefined,
-      }),
+      execute: (prompt, opts) => {
+        const current = usageContext.getStore();
+        const route = current?.route ?? {
+          providerId: utilityProfileRouteProviderId(profile),
+          model: profile.model,
+          source: opts?.source,
+          sessionId: opts?.sessionId,
+        };
+        const observer = opts?.onUsage ?? current?.onUsage;
+        return maker.oneShot(agentKind, prompt, {
+          source: opts?.source,
+          sessionId: opts?.sessionId,
+          providerId: utilityProfileRouteProviderId(profile),
+          model: profile.model,
+          maxTokens: opts?.maxTokens,
+          timeoutMs: opts?.timeoutMs,
+          signal: opts?.signal,
+          systemPrompt: opts?.systemPrompt,
+          responseInstructions: opts?.responseInstructions,
+          onUsage: observer
+            ? usage => observer(usage, { ...route, model: usage.model ?? route.model ?? profile.model, transport: 'agent-one-shot' })
+            : undefined,
+          beforeDispatch: opts?.beforeDispatch
+            ? () => opts.beforeDispatch!({
+              providerId: utilityProfileRouteProviderId(profile),
+              agentKind,
+              model: profile.model,
+            })
+            : undefined,
+        });
+      },
     },
   };
 }

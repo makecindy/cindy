@@ -116,6 +116,26 @@ export function isAnalyticsAllowed(): boolean {
   return current.consent && current.enabled;
 }
 
+export async function readPrivacyConsentPermission(): Promise<'allowed' | 'denied' | 'unknown'> {
+  let raw: string | null;
+  try {
+    raw = await AsyncStorage.getItem(STORAGE_KEY);
+  } catch {
+    return 'unknown';
+  }
+  if (raw == null) return 'denied';
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'unknown';
+    const consent = (parsed as Record<string, unknown>).consent;
+    if (consent === true) return 'allowed';
+    if (consent === false) return 'denied';
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 export function subscribeAnalyticsConsent(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);

@@ -44,6 +44,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import {
+  type CloudSettingsCapabilities,
   type CloudSettingsDomain,
   type CloudSettingsState,
   type CloudSettingsTab,
@@ -63,6 +64,7 @@ import { CloudImSettings, cloudImSettingsSummary, useCloudImDisplays } from './C
 import { CloudBotAuthorization } from './CloudBotAuthorization';
 import { CloudMcpAuthorization } from './CloudMcpAuthorization';
 import { RemoteProvidersPage } from './RemoteProvidersPage';
+import { CloudAutoUpdatePolicy } from './CloudAutoUpdatePolicy';
 import { CLOUD_GROUP_TITLE_KEYS, NativeCloudSections } from './NativeCloudSections';
 import type { CloudBotNotificationPreferences } from './CloudBotNotificationSettings';
 import { cloudSearchEntryAllowed } from './search';
@@ -74,6 +76,7 @@ import {
   CLOUD_SETTINGS_VISIBILITY,
   cloudLinkOpensDeviceCard,
   cloudSearchEntryTab,
+  cloudSearchTabIds,
   cloudTabDomains,
   cloudTabFromLink,
   type CloudSettingsPageTab,
@@ -143,7 +146,9 @@ export function CloudSettingsPanel({
   const pluginPage = tab === 'ghosts' && !!plugins;
   const fills = tab === 'providers' || pluginPage;
   const [deviceId, setDeviceId] = useState('');
-  const [isHostRuntime, setIsHostRuntime] = useState(false);
+  const [runtimeKind, setRuntimeKind] = useState<CloudSettingsCapabilities['runtimeKind']>();
+  const isHostRuntime = runtimeKind === 'host';
+  const modelsReadOnly = target === 'device' && !trial && runtimeKind === 'desktop';
   const [cpuCount, setCpuCount] = useState<number | undefined>();
   const [states, setStates] = useState<Partial<Record<CloudSettingsDomain, CloudSettingsState>>>(
     {},
@@ -200,7 +205,7 @@ export function CloudSettingsPanel({
   const [loadedTab, setLoadedTab] = useState<string>();
   const imDisplays = useCloudImDisplays(
     deviceId,
-    online && !trial && tab === 'im-bot' && loadedTab === tab && !loading,
+    online && !trial && tab === 'im-bot' && loadedTab === tab,
     states,
   );
   const [result, setResult] = useState<string>();
@@ -250,7 +255,7 @@ export function CloudSettingsPanel({
         setDomains(cap.domains);
         setCpuCount(cap.cpuCount);
         setDeviceId(cap.deviceId);
-        setIsHostRuntime(cap.runtimeKind === 'host');
+        setRuntimeKind(cap.runtimeKind);
         setProviderAuthorization(cap.providerAuthorization === 1);
         setMcpAuthorization(cap.mcpAuthorization === 1);
         setBotAuthorization(cap.botAuthorization === 1);
@@ -300,8 +305,11 @@ export function CloudSettingsPanel({
     while (alive.current && (pending.current || sync.busy())) await wait(500);
     if (!alive.current || !onlineRef.current) throw new Error('CLOUD_SETTINGS_NOT_READY');
     fresh.current = false;
-    await client.reconnect();
-    if (alive.current) setEpoch((value) => value + 1);
+    const cap = await client.reconnect();
+    if (alive.current) {
+      setRuntimeKind(cap.runtimeKind);
+      setEpoch((value) => value + 1);
+    }
   };
   const recover = async (code: string) => {
     const state = recovery.current;
@@ -588,7 +596,7 @@ export function CloudSettingsPanel({
         aria-label={t('cloudSettings.title')}
         data-testid="cloud-settings"
       >
-        <div className="flex h-full min-h-0 w-full justify-start pb-5">
+        <div className="flex h-full min-h-0 w-full justify-start pb-5 max-sm:flex-col">
           <SettingsSidebar
             title={t('settings.title')}
             width={outlet?.sidebarWidth}
@@ -628,7 +636,7 @@ export function CloudSettingsPanel({
             <SettingsSidebarNav
               tabIds={tabs}
               extraTabsBefore={['storage', 'help', 'about']}
-              searchTabIds={visibility.tabs.includes('general') ? tabs : [...tabs, 'general']}
+              searchTabIds={cloudSearchTabIds(tabs, visibility)}
               activeTab={tab === 'instance' || tab === 'schedules' || tab === 'more' ? null : tab}
               leadingTab={
                 showInstance
@@ -822,7 +830,6 @@ export function CloudSettingsPanel({
                         refresh={epoch}
                         pageFailed={!!failure}
                         deviceId={deviceId}
-                        management={visibility.providerManagement}
                       />
                     ) : (
                       (() => {
@@ -833,10 +840,21 @@ export function CloudSettingsPanel({
                           >
                             <NativeCloudSections
                               tab={group}
+                              modelsReadOnly={modelsReadOnly}
+                              active={tab === group}
                               deviceId={deviceId}
                               name={name}
                               states={statesOf(group)}
                               memoryAgentRows={visibility.memoryAgentRows}
+                              autoUpdate={
+                                group === 'about' && tab === group && online && !isHostRuntime && !trial && deviceId ? (
+                                  <CloudAutoUpdatePolicy
+                                    deviceId={deviceId}
+                                    appVersion={version}
+                                    disabled={reconnecting || paused || writing || !!failure}
+                                  />
+                                ) : undefined
+                              }
                               unreadableNotice={
                                 blockRetry.exhausted && tab === group
                                   ? {
@@ -943,7 +961,6 @@ function DeviceLinkSettingsView({
   plugins?: CloudPluginPage;
 }) {
   const navigate = useNavigate();
-  const location = useLocation();
   const [params] = useSearchParams();
   const visibility = CLOUD_SETTINGS_VISIBILITY;
   const { dataOwnerId } = useAuth();
@@ -969,7 +986,7 @@ function DeviceLinkSettingsView({
   const name = device
     ? deviceDisplayName(device.deviceId, device.name, devices ?? [])
     : selected;
-  const returnTo: unknown = location.state?.returnTo;
+  const returnTo = useOpenedReturnTo(selected);
   const back = () =>
     navigate(
       typeof returnTo === 'string' &&
@@ -1016,6 +1033,15 @@ function DeviceLinkSettingsView({
   );
 }
 
+function useOpenedReturnTo(deviceId: string | null): unknown {
+  const location = useLocation();
+  const stateReturnTo: unknown = location.state?.returnTo;
+  const [opened, setOpened] = useState({ deviceId, returnTo: stateReturnTo });
+  if (opened.deviceId !== deviceId || (stateReturnTo !== undefined && stateReturnTo !== opened.returnTo))
+    setOpened({ deviceId, returnTo: stateReturnTo });
+  return stateReturnTo ?? (opened.deviceId === deviceId ? opened.returnTo : undefined);
+}
+
 function PluginPageGate({ active, children }: { active: boolean; children: ReactNode }) {
   const [opened, setOpened] = useState(active);
   useEffect(() => {
@@ -1027,7 +1053,6 @@ function PluginPageGate({ active, children }: { active: boolean; children: React
 function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPluginPage }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const location = useLocation();
   const [params] = useSearchParams();
   const visibility = CLOUD_SETTINGS_VISIBILITY;
   const { dataOwnerId } = useAuth();
@@ -1094,7 +1119,7 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
       !upgrading
     : !!device?.online;
   const connecting = !!own?.instance && availability?.scope !== scope;
-  const returnTo: unknown = location.state?.returnTo;
+  const returnTo = useOpenedReturnTo(selected);
   const back = () =>
     navigate(
       typeof returnTo === 'string' &&

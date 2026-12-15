@@ -1,3 +1,4 @@
+import { OFF_SLEEP_WORK_GATE } from '../../../desktop/src/main/sleepAware.js';
 import type { Session } from '@cindy/maker-core';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { createAutoResumeRuntime, type AutoResumeRuntimePorts } from '../../../desktop/src/main/maker-ipc/autoResumeRuntime.ts';
@@ -48,6 +49,7 @@ export interface HostAutoResumePorts {
   workerInputs?: { has(createOpts: object): boolean };
   maybeApplySessionRuntimeFallback?: InterruptedTurnAutoResumeHookPorts<Session>['maybeApplySessionRuntimeFallback'];
   pendingSessionRuntimeFallbackRebuilds?: InterruptedTurnAutoResumeHookPorts<Session>['pendingSessionRuntimeFallbackRebuilds'];
+  rearmScheduledModelPreparation: InterruptedTurnAutoResumeHookPorts<Session>['rearmScheduledModelPreparation'];
   readModelGroupInputMode?: (createOpts: object) => 'enabled' | 'disabled' | undefined;
   onTakeoverReleased?(sessionId: string, reason?: 'error-surfaced' | 'abandoned'): void;
   onSuppressedErrorSurfaced?(sessionId: string, detail?: unknown): void;
@@ -66,13 +68,8 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     guardLog: { debug: ports.log.debug, warn: ports.log.warn },
     bookkeeping: explicitPorts<AutoResumeRuntimePorts['bookkeeping']>({
       persistSuppressedError: (sessionId, detail) => {
-        const persisted = ports.history(sessionId).onTurnErrorEvent(sessionId, detail, null);
-        const persistId = typeof persisted === 'string' && persisted ? persisted : undefined;
-        if (persistId && typeof detail.message === 'string' && detail.message) {
-          ports.coordinator().bindErrorPersistId(sessionId, persistId, detail.message, { emit: true });
-        }
+        ports.history(sessionId).onTurnErrorEvent(sessionId, detail, null);
         ports.onTakeoverReleased?.(sessionId, 'error-surfaced');
-        return persistId;
       },
       surfaceSuppressedError: (sessionId, detail) => { ports.productTurn?.()?.settleDeferred(sessionId); ports.onSuppressedErrorSurfaced?.(sessionId, detail); },
       finalizeOrcaSuppressedTerminal: (sessionId, payload: OrcaSuppressedTerminal, restoredRecovery = false) => {
@@ -94,8 +91,8 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
       },
       finalizeBotGroupSuppressedTerminal: undefined,
       markOutcome: (sessionId, clientId, outcome) => { void ports.history(sessionId).markAutoResumeOutcome(sessionId, clientId, outcome); },
-      abandonTakeover: (sessionId, message, attemptToken, persistId) => {
-        ports.coordinator().abandonAutoResume(sessionId, message, attemptToken, persistId);
+      abandonTakeover: (sessionId, message, attemptToken, persistId, errorInstanceId) => {
+        ports.coordinator().abandonAutoResume(sessionId, message, attemptToken, persistId, errorInstanceId);
         ports.onTakeoverReleased?.(sessionId, 'abandoned');
       },
       onAutoResumeFailed: undefined,
@@ -130,6 +127,10 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     resumeNetworkWait: undefined,
     workerInputs: ports.workerInputs,
     scheduledQuotaInputs: undefined,
+    rearmScheduledModelPreparation: ports.rearmScheduledModelPreparation,
+    observeSleepDecision: undefined,
+    sleepGate: OFF_SLEEP_WORK_GATE,
+    isLocalSleepExecution: undefined,
     canSwitchAccountNow: undefined,
     saveTurnStartedAtForDeferred: sessionId => ports.history(sessionId).saveTurnStartedAtForDeferred(sessionId),
     beginSchedulerAutoResume: () => {},

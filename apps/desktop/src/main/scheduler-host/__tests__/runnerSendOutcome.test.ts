@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as ownerContext from '../../ownerContext.js';
+import { setSessionRouteLockImplementation } from '../../localDb/sessionRouteLock';
 import { captureManualPiBillingRecovery, flushScheduledBillingWrites } from '../billingHolds.js';
 import type { ScheduledModelSelection } from '../../maker-ipc/scheduledModelSelection';
 import { describe, expect, it, vi, beforeEach, onTestFinished } from 'vitest';
@@ -39,6 +40,7 @@ vi.mock('../../localDb/ipc/messages.js', () => ({
 
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionRowSnapshot: mocks.getSessionRowSnapshot,
+  getSessionRowSnapshotStrict: mocks.getSessionRowSnapshot,
   restoreArchivedSessionForSend: mocks.restoreArchivedSessionForSend,
   touchUserSendInDb: vi.fn().mockResolvedValue(undefined),
 }));
@@ -64,6 +66,7 @@ vi.mock('../runners/_shared', () => ({
 
 import { RemoteAgentRemoteError } from '../../remote-agent/controller/runClient';
 import { MakerScheduleRunner } from '../runner.desktop';
+import { ChannelReplyUnavailableError, onChannelTurn, publishChannelTurn } from '../../maker-ipc/channelTurnSignal';
 import { ScheduledModelSelectionBusyError } from '../../maker-ipc/scheduledModelSelection';
 import { isHeadlessGhostSetupTurn } from '../../mcp-integrations/ghostSetupInteractionSurface';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator.js';
@@ -262,6 +265,29 @@ describe('MakerScheduleRunner send outcome policy', () => {
     mocks.getSessionRowSnapshot.mockResolvedValue({
       status: 'active',
     });
+  });
+
+  it('reports unavailable reply provenance without dispatching the scheduled prompt', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const { runner, notifier } = createRunnerHarness(h.session, {
+      replyRequest: async () => { throw new ChannelReplyUnavailableError(); },
+    });
+    await expect(runner.fire(baseSchedule(), createFireContext())).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    expect(h.send).not.toHaveBeenCalled();
+    expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: expect.stringContaining('CHANNEL_REPLY_SOURCE_UNAVAILABLE') });
+  });
+
+  it.each([undefined, { sessionId: 'original-task', clientId: 'accepted-input' }])('marks legacy and input-bound Desktop dispatches as scheduled followups (%j)', async (request) => {
+    const listener = vi.fn();
+    const stop = onChannelTurn(listener);
+    onTestFinished(stop);
+    const h = createSessionHarness(async () => {
+      await publishChannelTurn(h.session, 'starting');
+      return { accepted: false, reason: 'cancelled-before-dispatch' };
+    });
+    const { runner } = createRunnerHarness(h.session, { replyRequest: async () => request });
+    await expect(runner.fire(baseSchedule(), createFireContext())).rejects.toThrow('cancelled-before-dispatch');
+    expect(listener).toHaveBeenCalledWith(h.session, 'starting', 'scheduled-followup', request);
   });
 
   it('marks accepted:false scheduler runs failed without waiting for terminal events; review-pr inherits this runner policy', async () => {
@@ -528,21 +554,48 @@ describe('MakerScheduleRunner send outcome policy', () => {
     expect(h.send).not.toHaveBeenCalled();
   });
 
-  it('keeps the schedule active when the target is archived again during preparation', async () => {
-    const h = createSessionHarness(async () => ({ accepted: true }));
-    mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'active' })
-      .mockResolvedValue({ status: 'archived' });
+  it.each([true, false])('restores a late archive under the send lock without rebinding (success=%s)', async (success) => {
+    const harness = createSessionHarness(async (_message, options) => {
+      await options?.onAccepted?.();
+      harness.emit({ type: 'done', sessionId: harness.session.id, data: {} } as AgentEvent);
+      return { accepted: true };
+    });
+    const target = { status: 'active', archivedAt: 1_234, providerId: null };
+    mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async () => {
+      if (success) target.status = 'active';
+    });
+    const onTargetRestoredFromArchive = vi.fn();
     const release = vi.fn();
-    const { runner } = createRunnerHarness(h.session, { acquirePendingAgentSwitch: async () => release });
+    const reacquire = vi.fn();
+    onTestFinished(() => setSessionRouteLockImplementation(null));
+    const { runner, maker } = createRunnerHarness(harness.session, { acquirePendingAgentSwitch: async () => {
+      target.status = 'archived';
+      setSessionRouteLockImplementation(async (_sessionId, task) => {
+        reacquire();
+        return task();
+      });
+      return release;
+    } });
+    vi.mocked(maker.getSessionMeta).mockResolvedValue({ workDir: '/work', model: 'gpt-6-astra' } as never);
     const pause = vi.fn();
     const update = vi.fn();
-    runner.attachScheduler({ pause, update } as never);
-    await expect(runner.fire(baseSchedule({ targetSessionId: h.session.id, persistentSession: true }), createFireContext()))
-      .resolves.toMatchObject({ skipped: true, sessionId: h.session.id });
+    runner.attachScheduler({ pause, update, isRunSilenced: () => false } as never);
+    const run = runner.fire(baseSchedule({ targetSessionId: harness.session.id, persistentSession: true }),
+      { ...createFireContext(), onTargetRestoredFromArchive });
+    if (success) {
+      await expect(run).resolves.toMatchObject({ sessionId: harness.session.id });
+      expect(onTargetRestoredFromArchive).toHaveBeenCalledExactlyOnceWith(harness.session.id, 1_234);
+    } else {
+      await expect(run).rejects.toThrow(/unavailable/i);
+      expect(onTargetRestoredFromArchive).not.toHaveBeenCalled();
+    }
+    expect(mocks.restoreArchivedSessionForSend).toHaveBeenCalledOnce();
+    expect(reacquire).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
     expect(pause).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
-    expect(h.send).not.toHaveBeenCalled();
+    expect(harness.send).toHaveBeenCalledTimes(success ? 1 : 0);
   });
 
   it.each(['archived', 'deleted'])('keeps unavailable %s bot targets in the routine failure lifecycle', async (status) => {

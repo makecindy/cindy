@@ -54,6 +54,7 @@ vi.mock('../recycleJournal', () => ({
 
 vi.mock('../runtimeLeases', () => ({
   readWorktreeRuntimePaths,
+  reapAbandonedWorktreeRuntimeLeases: async () => 0,
 }));
 
 vi.mock('../piSubagentReferences', () => ({
@@ -131,11 +132,13 @@ vi.mock('../gitExec', async (importOriginal) => {
 
 import {
   _setWorktreeAutoCleanupPolicyStoreForTest,
+  invalidateWorktreeSizeCache,
   listWorktreeCleanupCandidates,
   listWorktreeStorageOverview,
   runIdleWorktreeAutoCleanupIfEnabled,
 } from '../idleWorktreeCleanup';
 import * as worktreeStore from '../worktreeStore';
+import { worktreeProbeQueue } from '../worktreeProbeQueue';
 
 let root: string;
 let repoA: string;
@@ -212,6 +215,8 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  vi.spyOn(os, 'loadavg').mockReturnValue([0, 0, 0]);
+  invalidateWorktreeSizeCache();
   pendingScans = [];
   state.snapshot = { userId: 'owner-a', clientEpoch: 1 };
   state.refsByOwner = new Map([
@@ -247,6 +252,8 @@ afterEach(async () => {
   for (const waiter of state.gateWaiters.values()) waiter();
   state.gateWaiters.clear();
   await Promise.allSettled(pendingScans);
+  invalidateWorktreeSizeCache();
+  vi.restoreAllMocks();
   pendingScans = [];
   worktreeStore._setStoreForTests(null);
   _setWorktreeAutoCleanupPolicyStoreForTest(null);
@@ -319,7 +326,9 @@ describe('listWorktreeStorageOverview single-flight, DB snapshot sharing, and fa
     expect(candidates.items[0].category).toBe('protected');
   });
 
-  it('bounds conflictSnapshot .git symlink fallback concurrency and timeout budget in overview and auto-cleanup', async () => {
+  it('bounds conflictSnapshot .git symlink fallback concurrency and timeout budget in overview and auto-cleanup', async ({ onTestFinished }) => {
+    const load = vi.spyOn(os, 'loadavg').mockReturnValue([0, 0, 0]);
+    onTestFinished(() => { load.mockRestore(); });
     const oldDate = new Date(state.oldEpochSec * 1000);
     const r1 = createRepoWithWorktrees('symlink-repo-1', ['w1', 'w2', 'w3', 'w4'], {
       symlinkDotGit: true,
@@ -334,14 +343,19 @@ describe('listWorktreeStorageOverview single-flight, DB snapshot sharing, and fa
       { id: 's-r2', status: 'archived', workingDir: r2.repo, worktreePath: null, source: 'desktop', currentDatabase: true },
     ]);
 
+    const cold = await track(listWorktreeStorageOverview());
+    expect(cold.repos).toHaveLength(2);
+    expect(cold.repos.reduce((sum, r) => sum + r.safeCount, 0)).toBeLessThan(8);
+    expect(readLocalWorktreeReferences).toHaveBeenCalledTimes(1);
+    await worktreeProbeQueue.whenIdle();
     const overview = await track(listWorktreeStorageOverview());
-    expect(overview.repos).toHaveLength(2);
     expect(overview.repos.reduce((sum, r) => sum + r.safeCount, 0)).toBe(8);
     expect(state.gitDirFallbackCalls).toHaveLength(8);
     expect(state.gitDirFallbackCalls.every((c) => c.timeoutMs === 5_000 && c.repairSafeDirectory === false)).toBe(true);
     expect(state.peakGitConcurrency).toBeLessThanOrEqual(4);
-    expect(readLocalWorktreeReferences).toHaveBeenCalledTimes(1);
+    expect(readLocalWorktreeReferences).toHaveBeenCalledTimes(2);
 
+    invalidateWorktreeSizeCache();
     state.unpushedMode = true;
     state.peakGitConcurrency = 0;
     state.gitDirFallbackCalls = [];
@@ -361,5 +375,5 @@ describe('listWorktreeStorageOverview single-flight, DB snapshot sharing, and fa
     expect(state.gitDirFallbackCalls.every((c) => c.timeoutMs === 5_000 && c.repairSafeDirectory === false)).toBe(true);
     expect(state.peakGitConcurrency).toBeLessThanOrEqual(2);
     expect(readLocalWorktreeReferences).toHaveBeenCalledTimes(1);
-  });
+  }, 15_000);
 });

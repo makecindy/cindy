@@ -19,11 +19,14 @@ const sdkMock = vi.hoisted(() => ({
 }));
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  createSdkMcpServer: (config: unknown) => config,
+  tool: (name: string, _description: string, _schema: unknown, invoke: () => unknown) => ({ name, invoke }),
   forkSession: sdkMock.forkSession,
   query: sdkMock.query,
 }));
 
 import { ClaudeCodeAgent, setClaudeRateLimitInfoListener, toClaudeSdkContent } from '../index.js';
+import { readOnlyOmittedAttachmentsNotice } from '../../shared/review-read-scope.js';
 
 const tempDirs: string[] = [];
 const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
@@ -406,6 +409,147 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
+  it('confines the project query to reads and an explicit host checkout request', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const projectDir = await makeTempDir();
+    const file = path.join(projectDir, 'test.ts');
+    await fs.writeFile(file, 'export const name = "test";');
+    const imProjectQuery = { requested: false };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const cindyProvider = {
+      name: 'cindy',
+      isEnabled: () => true,
+      toClaudeSdkConfig: () => ({ type: 'sdk' as const, name: 'cindy', instance: {} }),
+    };
+    const handle = await new ClaudeCodeAgent(createDeps({ mcpProviders: [cindyProvider] })).startSession({
+      sessionId: 'session-im-project', workingDir, projectDir, extraDirs: [projectDir],
+      model: 'claude-opus-4-6', permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
+    });
+    try {
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      expect(options.strictMcpConfig).toBe(true);
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const use = (tool_name: string, tool_input: Record<string, unknown> = { file_path: file }) => check({
+        hook_event_name: 'PreToolUse', tool_name, tool_input,
+      });
+      await expect(use('Read')).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
+      for (const tool of ['Write', 'Edit', 'Bash', 'mcp__other__cindy_request_worktree']) {
+        await expect(use(tool)).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      }
+      await expect(use('mcp__cindy__ghost_info', { ghost_id: 'cindy-github' })).resolves.toEqual({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ghost_id: 'cindy-github', namespace: null },
+        },
+      });
+      await expect(use('mcp__cindy__ghost_info', { ghost_id: 'cindy-contacts' })).resolves.toEqual({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ghost_id: 'cindy-contacts', namespace: null },
+        },
+      });
+      await expect(use('mcp__cindy__ghost_info', { ghost_id: 'cindy-github', namespace: 'local' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+      await expect(use('mcp__cindy_project__cindy_request_worktree')).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'allow' },
+      });
+      expect(imProjectQuery.requested).toBe(false);
+      const tool = options.mcpServers.cindy_project.tools[0];
+      expect(tool.name).toBe('cindy_request_worktree');
+      await tool.invoke();
+      expect(imProjectQuery.requested).toBe(true);
+      await expect(use('Write')).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('omits ungranted group history MCP and applies IM lazy-worktree remote plugin and web policies', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const projectDir = await makeTempDir();
+    const imProjectQuery = { requested: false, allowGroupHistory: false, imLazyWorktree: true };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const makeProvider = (name: string) => ({
+      name,
+      isEnabled: () => true,
+      toClaudeSdkConfig: () => ({ type: 'sdk' as const, name, instance: {} }),
+    });
+    const handle = await new ClaudeCodeAgent(createDeps({
+      mcpProviders: [makeProvider('cindy'), makeProvider('cindy_memory'), makeProvider('cindy_group_history')],
+    })).startSession({
+      sessionId: 'session-im-lazy', workingDir, projectDir, extraDirs: [projectDir],
+      model: 'claude-opus-4-6', permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
+    });
+    try {
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      expect(Object.keys(options.mcpServers)).toContain('cindy');
+      expect(Object.keys(options.mcpServers)).not.toContain('cindy_group_history');
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const use = (tool_name: string, tool_input: Record<string, unknown> = {}) => check({
+        hook_event_name: 'PreToolUse', tool_name, tool_input,
+      });
+      await expect(use('mcp__cindy_group_history__search', { query: 'admin' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+      await expect(use('WebFetch', { url: 'https://github.com/makecindy/cindy/pull/17675' })).resolves.toEqual({
+        continue: true,
+      });
+      await expect(use('Agent', { subagent_type: 'web-fetch', prompt: 'read PR' })).resolves.toEqual({
+        continue: true,
+      });
+      await expect(use('Agent', { subagent_type: 'general-purpose', prompt: 'edit files' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+      await expect(use('mcp__cindy__ghost_manual', { ghost_id: 'cindy-github', query: 'pr' })).resolves.toEqual({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ghost_id: 'cindy-github', namespace: null, query: 'pr' },
+        },
+      });
+      await expect(use('mcp__cindy__ghost_call', {
+        ghost_id: 'xd-xds', namespace: 'xd', tool: 'query', args: { metric: 'dau' },
+      })).resolves.toEqual({ continue: true });
+      await expect(use('mcp__cindy__ghost_call', {
+        ghost_id: 'xd-xds', namespace: 'local', tool: 'query', args: {},
+      })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      await expect(use('Bash', { command: 'gh pr view 17675' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('uses a pinned snapshot for ordinary sessions without granting file access to a sibling directory', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const file = path.join(await makeTempDir(), 'test.ts');
+    await fs.writeFile(file, 'uncommitted');
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'session-ordinary-project', workingDir, model: 'claude-opus-4-6', readOnlyTools: true,
+      imProjectQuery: { requested: false, invoke: vi.fn(), snapshot },
+    });
+    try {
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      await expect(check({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: file } }))
+        .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      const tool = options.mcpServers.cindy_project.tools[0];
+      expect(tool.name).toBe('cindy_project_query');
+      await expect(tool.invoke({ operation: 'snapshot_read', arguments_json: '{"path":"test.ts"}' }))
+        .resolves.toMatchObject({ isError: false, content: [{ text: 'pinned' }] });
+      expect(snapshot.activate).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
   it('gives read-only group sessions the same credential deny rules as Review', async () => {
     process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
     const workingDir = await makeTempDir();
@@ -427,6 +571,48 @@ describe('ClaudeCodeAgent plan mode', () => {
       },
     });
     await handle.close();
+  });
+
+  it('answers a read-only group turn that carries Host media and drops attachments outside its scope', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const mediaRoot = await makeTempDir();
+    const hash = '12'.repeat(32);
+    const blob = path.join(mediaRoot, hash.slice(0, 2), `${hash}.png`);
+    const ownerFile = path.join(mediaRoot, 'owner-private.txt');
+    await fs.mkdir(path.dirname(blob));
+    await fs.writeFile(
+      blob,
+      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+    );
+    await fs.writeFile(ownerFile, 'private');
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'session-read-only-group-media',
+      model: 'claude-opus-4-6',
+      workingDir,
+      permissionMode: 'ask',
+      readOnlyTools: true,
+    });
+    try {
+      const queryPrompt = sdkMock.query.mock.calls.at(-1)?.[0]?.prompt as AsyncIterable<{ message?: { content?: unknown } }>;
+      const nextInput = queryPrompt[Symbol.asyncIterator]().next();
+      await handle.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'What does this screenshot show?' },
+          { type: 'image', path: blob, managedUrl: `cindy-media://blobs/${hash}.png`, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+          { type: 'file', path: ownerFile },
+        ],
+      });
+      const content = (await nextInput).value?.message?.content as Array<{ type: string; text?: string }>;
+      expect(content.filter((block) => block.type === 'image')).toHaveLength(1);
+      const text = content.filter((block) => block.type === 'text').map((block) => block.text).join('\n');
+      expect(text).toContain(readOnlyOmittedAttachmentsNotice(1));
+      expect(text).not.toContain(ownerFile);
+    } finally {
+      await handle.close();
+    }
   });
 
   it('locks Review sessions to fresh read-only SDK settings and ignores later widening', async () => {
@@ -530,7 +716,21 @@ describe('ClaudeCodeAgent plan mode', () => {
         updatedInput: { path: await fs.realpath(workingDir), pattern: 'value', glob: '**/*.ts' },
       },
     });
-    for (const glob of ['**/*.pem', '**/.env*', '../../outside/**', '{src/**,/etc/**}']) {
+    await expect(reviewHook({
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Grep',
+      tool_input: { path: workingDir, pattern: 'value', glob: '!**/{Library,Temp,obj,bin,node_modules}/**' },
+    })).resolves.toMatchObject({
+      hookSpecificOutput: {
+        permissionDecision: 'allow',
+        updatedInput: {
+          path: await fs.realpath(workingDir),
+          pattern: 'value',
+          glob: '!**/{Library,Temp,obj,bin,node_modules}/**',
+        },
+      },
+    });
+    for (const glob of ['**/*.pem', '**/.env*', '../../outside/**', '{src/**,/etc/**}', '!../../outside/**', '!**/node_modules/** **/.env']) {
       await expect(reviewHook({
         hook_event_name: 'PreToolUse',
         tool_name: 'Grep',

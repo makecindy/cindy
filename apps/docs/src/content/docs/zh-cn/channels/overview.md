@@ -7,12 +7,14 @@ sources:
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
+  - "apps/desktop/src/main/im/shared/turnRunner.ts"
   - "apps/desktop/src/main/im/wechat/taskStore.ts"
   - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
-verified: 2026-12-05
-verifiedRevision: c3658501cd87f2d716bfb002fc5ff67e91b3dc65
+verified: 2026-12-12
+verifiedRevision: 8c782f90e6bb6a6e94931fae46e0f995022fcec7
 ---
 
 在桌面打开 **设置 → IM 机器人**，选择自己的聊天平台。可选方式随账号、版本和服务配置而变化。
@@ -26,6 +28,20 @@ verifiedRevision: c3658501cd87f2d716bfb002fc5ff67e91b3dc65
 | Telegram / Discord | 创建机器人，把平台签发的 Bot Token 填入设置表单，按要求指定可以发起任务的用户。 |
 
 保存后在目标平台私聊机器人，发送「回复：已连接」。收到回复再测试群聊。在群里使用时，将机器人加入目标群并按设置中的唤起方式发送消息。
+
+## 给自建飞书 / Lark 机器人开通卡片
+
+在设置的连接卡或伙伴的渠道页展开「权限配置指南」，复制权限 JSON。打开「权限管理」，选择「批量导入/导出权限」→「导入」，粘贴 JSON 并申请所需权限。读群历史需单独申请。要使用卡片按钮，打开「配置卡片回调」，选择长连接并添加 `card.action.trigger`。按后台提示在「管理版本」发布新版本。
+
+## Telegram 群里提示引擎无法确认权限怎么办？
+
+群消息可能包含其他成员的发言和附件。需要逐条确认权限时，Cindy 会在发送前检查引擎能力。开启智能路由的自动切换后，Cindy 会尝试使用同组的其他可用引擎，保留原消息和权限要求。
+
+如果仍然提示不支持，请在 Cindy 桌面端打开对应任务，点击最新错误卡上的「换个模型」，选择其他引擎（例如 Codex），然后回到原群重发消息。仅切换同一引擎下的模型可能无法解决问题。
+
+## 飞书话题提示启动失败怎么办？
+
+在 Cindy 桌面端打开这个话题对应的任务，查看消息记录里的错误。如果任务已经打开，错误保存后就会显示在当前对话里。如果已有可公开的原因，例如订阅账号用量已达上限，话题提示和任务记录都会显示它。
 
 ## 微信提示消息排队已过期怎么办？
 

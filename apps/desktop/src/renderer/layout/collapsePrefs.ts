@@ -1,10 +1,11 @@
 import { setPaneCollapsed, walkPanes, type PanelKind } from '../../shared/layoutTree';
-import { RSB_COLLAPSED_KEY_PREFIX } from '@/lib/sessionLayoutPrefs';
+import { PARTNER_RSB_COLLAPSED_KEY, RSB_COLLAPSED_KEY_PREFIX } from '@/lib/sessionLayoutPrefs';
 import { registerBuiltinPanels } from '../panels/builtinPanels';
 import { getPanelKind, type CollapseMemory } from '../panels/registry';
 
 export interface CollapseCtx {
   sessionId?: string | null;
+  partnerScope?: boolean;
 }
 
 const LEGACY_SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
@@ -14,7 +15,10 @@ function scopeOf(kind: PanelKind): CollapseMemory {
   return getPanelKind(kind)?.collapseMemory ?? 'none';
 }
 
-function sessionKeyFor(kind: PanelKind, sessionId: string): string {
+function sessionStorageKeyFor(kind: PanelKind, ctx: CollapseCtx): string | null {
+  if (kind === 'right-tabs' && ctx.partnerScope) return PARTNER_RSB_COLLAPSED_KEY;
+  const sessionId = ctx.sessionId ?? null;
+  if (!sessionId) return null;
   if (kind === 'right-tabs') return `${RSB_COLLAPSED_KEY_PREFIX}${sessionId}`;
   return `panel-collapsed:${kind}:${sessionId}`;
 }
@@ -55,10 +59,10 @@ export function readPanelCollapsed(kind: PanelKind, ctx: CollapseCtx, fallback: 
   const scope = scopeOf(kind);
   if (scope === 'global') return readGlobalFromTree(kind, fallback);
   if (scope === 'per-session') {
-    const sessionId = ctx.sessionId ?? null;
-    if (!sessionId) return fallback;
+    const key = sessionStorageKeyFor(kind, ctx);
+    if (!key) return fallback;
     try {
-      const raw = localStorage.getItem(sessionKeyFor(kind, sessionId));
+      const raw = localStorage.getItem(key);
       return raw === null ? fallback : raw !== 'false';
     } catch {
       return fallback;
@@ -71,10 +75,10 @@ export function readPanelCollapsedRecord(kind: PanelKind, ctx: CollapseCtx): boo
   const scope = scopeOf(kind);
   if (scope === 'global') return readGlobalRecordFromTree(kind);
   if (scope === 'per-session') {
-    const sessionId = ctx.sessionId ?? null;
-    if (!sessionId) return null;
+    const key = sessionStorageKeyFor(kind, ctx);
+    if (!key) return null;
     try {
-      const raw = localStorage.getItem(sessionKeyFor(kind, sessionId));
+      const raw = localStorage.getItem(key);
       return raw === null ? null : raw !== 'false';
     } catch {
       return null;
@@ -93,10 +97,9 @@ export function writePanelCollapsed(kind: PanelKind, ctx: CollapseCtx, collapsed
     return;
   }
   if (scope === 'per-session') {
-    const sessionId = ctx.sessionId ?? null;
-    if (!sessionId) return;
+    const key = sessionStorageKeyFor(kind, ctx);
+    if (!key) return;
     try {
-      const key = sessionKeyFor(kind, sessionId);
       localStorage.setItem(key, String(collapsed));
       const revision = ++nextSessionWriteRevision;
       sessionWriteRevisions.set(key, revision);
@@ -112,9 +115,10 @@ export function clearPanelCollapsedRecord(
   expected: boolean,
   revision: number,
 ): void {
-  if (scopeOf(kind) !== 'per-session' || !ctx.sessionId) return;
+  if (scopeOf(kind) !== 'per-session') return;
+  const key = sessionStorageKeyFor(kind, ctx);
+  if (!key) return;
   try {
-    const key = sessionKeyFor(kind, ctx.sessionId);
     if (sessionWriteRevisions.get(key) !== revision) return;
     if (localStorage.getItem(key) === String(expected)) {
       localStorage.removeItem(key);

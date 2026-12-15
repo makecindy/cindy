@@ -15,6 +15,7 @@ import {
   clearRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { Tooltip } from '@/components/ui/tooltip';
+import { writeWorktreeSparseProfilePref } from '@/lib/worktreeSparseProfilePref';
 const render = (element: React.ReactElement) =>
   rtlRender(element, {
     wrapper: ({ children }) => <Tooltip.Provider>{children}</Tooltip.Provider>,
@@ -774,9 +775,10 @@ it.each([
   expect(onSourceChange).not.toHaveBeenCalled();
   expect(branchName()).toBe(expectedLabel);
   expect(screen.getByTestId('create-agent-worktree-indicator')).toBeTruthy();
-  expect(screen.getByTestId('create-agent-branch-capsule').getAttribute('data-worktree-mode')).toBe(
+  expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
     'oneoff',
   );
+  expect(screen.queryByTestId('create-agent-worktree-exit')).toBeNull();
   expect(mocks.info).toHaveBeenCalledWith(
     mocks.t('newChat.checkout.oneOffWorktreeEnabled', { branch: expectedLabel }),
     { duration: 3500 },
@@ -784,10 +786,14 @@ it.each([
   expect(mocks.toast).not.toHaveBeenCalled();
   expect(checkout.mock.calls.every(([req]) => req.action === 'status')).toBe(true);
 
+  await openPopover();
   await act(async () => {
-    fireEvent.click(screen.getByTestId('create-agent-worktree-exit'));
+    fireEvent.click(screen.getByTestId('worktree-cancel-oneoff-btn'));
   });
   expect(branchName()).toBe(overrides.current ?? 'main');
+  expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
+    'main',
+  );
   expect(screen.queryByTestId('create-agent-worktree-indicator')).toBeNull();
   expect(onEnabledChange).not.toHaveBeenCalled();
 });
@@ -814,7 +820,7 @@ it('falls back to one-off worktree when fresh checkout preflight discovers busy,
     await waitFor(() => expect(branchName()).toBe('origin/main'));
     expect(onEnabledChange).not.toHaveBeenCalled();
     expect(onSourceChange).not.toHaveBeenCalled();
-    expect(screen.getByTestId('create-agent-branch-capsule').getAttribute('data-worktree-mode')).toBe(
+    expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
       'oneoff',
     );
     expect(mocks.info).toHaveBeenCalledWith(
@@ -831,7 +837,7 @@ it('hides worktree controls when a project-mode draft has no selected project', 
   const onEnabledChange = vi.fn();
   render(<WorktreeChipsRow cwd="" folderPickerMode="project" enabled onEnabledChange={onEnabledChange}
     sourceBranch="main" onSourceBranchChange={vi.fn()} variant="advancedOnly" />);
-  expect(screen.queryByTestId('create-agent-branch-capsule')).toBeNull();
+  expect(screen.queryByTestId('create-agent-branch-chip')).toBeNull();
   expect(onEnabledChange).not.toHaveBeenCalled();
 });
 
@@ -1854,7 +1860,7 @@ it('opens conflict details and invokes Agent handoff when a diverged branch has 
 it('progressively reveals AI workspace cleanup by clutter tier, supports 7-day red-dot snooze, and opens inline guide', async () => {
   const onOrganizeWorkspace = vi.fn();
   const clutterApi = vi.fn();
-  Object.assign(window.electronAPI, { worktreeWorkspaceClutterSummary: clutterApi });
+  Object.assign(window.electronAPI, { worktreeWorkspaceClutterSummaryV3: clutterApi });
 
   clutterApi.mockResolvedValueOnce({
     localBranchCount: 4,
@@ -2015,18 +2021,26 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     });
     expect(onEnabledChange).not.toHaveBeenCalled();
     expect(branchName()).toBe('feature');
-    expect(screen.getByTestId('create-agent-branch-capsule').getAttribute('data-worktree-mode')).toBe(
+    expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
       'existing',
     );
+    expect(screen.queryByTestId('create-agent-worktree-exit')).toBeNull();
 
+    await openPopover();
+    const activeBanner = screen.getByTestId('worktree-existing-active-banner');
+    expect(activeBanner.textContent).toContain('feature');
     await act(async () => {
-      fireEvent.click(screen.getByTestId('create-agent-worktree-exit'));
+      fireEvent.click(screen.getByTestId('worktree-return-to-main-btn'));
     });
     expect(branchName()).toBe('main');
+    expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
+      'main',
+    );
+    expect(screen.queryByTestId('worktree-existing-active-banner')).toBeNull();
     expect(screen.queryByTestId('create-agent-worktree-indicator')).toBeNull();
   });
 
-  it.each(['exit', 'main branch'] as const)('uses the main directory for this draft after %s even when new copies are the default', async action => {
+  it.each(['return button', 'main branch'] as const)('uses the main directory for this draft after %s even when new copies are the default', async action => {
     const checkout = setupCheckout(true, {
       occupied: ['feature'],
       linkedWorktrees: [{
@@ -2038,12 +2052,15 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     await waitFor(() => expect(branchName()).toBe('feature'));
     await openPopover();
     fireEvent.click(await screen.findByTestId('dirty-source-enter-existing-btn'));
-    await waitFor(() => expect(screen.getByTestId('create-agent-branch-capsule').getAttribute('data-worktree-mode')).toBe('existing'));
-    if (action === 'main branch') await openPopover();
-    fireEvent.click(action === 'exit'
-      ? screen.getByTestId('create-agent-worktree-exit')
-      : await screen.findByRole('option', { name: /^main/ }));
+    await waitFor(() => expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe('existing'));
+    await openPopover();
+    await act(async () => {
+      fireEvent.click(action === 'return button'
+        ? screen.getByTestId('worktree-return-to-main-btn')
+        : await screen.findByRole('option', { name: /^main/ }));
+    });
     expect(branchName()).toBe('main');
+    expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe('main');
     expect(screen.queryByTestId('create-agent-worktree-indicator')).toBeNull();
     expect(onEnabledChange).not.toHaveBeenCalled();
     expect(checkout.mock.calls.every(([req]) => req.action === 'status')).toBe(true);
@@ -2078,7 +2095,7 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
       fireEvent.click(screen.getByTestId('existing-wt-busy-new-copy'));
     });
     expect(onEnabledChange).not.toHaveBeenCalled();
-    expect(screen.getByTestId('create-agent-branch-capsule').getAttribute('data-worktree-mode')).toBe(
+    expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
       'oneoff',
     );
 
@@ -2087,10 +2104,32 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId('dirty-source-enter-existing-btn'));
     });
-    expect(screen.getByTestId('create-agent-branch-capsule').getAttribute('data-worktree-mode')).toBe(
+    expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
       'existing',
     );
     expect(branchName()).toBe('feature');
+  });
+
+  it('explains a branch-only reminder when the direct cleanup scan returns no worktrees', async () => {
+    const cleanupIdle = vi.fn();
+    Object.assign(window.electronAPI, {
+      worktreeWorkspaceClutterSummaryV3: vi.fn().mockResolvedValue({
+        localBranchCount: 20, cindyBranchCount: 0, worktreeCount: 0, idleWorktreeCount: 0,
+        activeWorktreeCount: 0, failedCleanupCount: 0, protectedWorktreePaths: [], tier: 'urgent',
+      }),
+      worktreeCleanupCandidates: vi.fn().mockResolvedValue({
+        baseRepo: '/repo', items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false,
+      }),
+      worktreeCleanupIdle: cleanupIdle,
+    });
+    render(<BranchWorktreeChip {...props} onOrganizeWorkspace={vi.fn()} />);
+    await screen.findByTestId('workspace-clutter-red-dot');
+    await openPopover();
+    fireEvent.click(await screen.findByText('newChat.workspaceCleanup.branchOnlyTitle'));
+    fireEvent.click(screen.getByText('newChat.workspaceCleanup.tabDirect'));
+    await screen.findByText('newChat.workspaceCleanup.branchOnlyEmpty');
+    expect(screen.getByTestId('run-direct-cleanup-btn').hasAttribute('disabled')).toBe(true);
+    expect(cleanupIdle).not.toHaveBeenCalled();
   });
 
   it('defaults workspace cleanup pane to direct zero-AI batch cleanup when local cleanup IPCs exist', async () => {
@@ -2126,6 +2165,18 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
           idleDays: 16,
         },
         {
+          path: '/repo/.cindy-worktrees/unchecked',
+          name: 'unchecked-worktree',
+          managed: true, category: 'caution', unchecked: true, dirtyFiles: 0, unpushedCommits: 0,
+          merged: false, hasKeepSentinel: false, failedRecycle: false, idleDays: 0,
+        },
+        {
+          path: '/repo/.cindy-worktrees/unpushed',
+          name: 'unpushed-worktree',
+          managed: true, category: 'caution', dirtyFiles: 0, unpushedCommits: 1,
+          merged: false, hasKeepSentinel: false, failedRecycle: false, idleDays: 3,
+        },
+        {
           path: '/repo/.cindy-worktrees/live',
           name: 'cindy/live',
           branch: 'cindy/live',
@@ -2154,7 +2205,7 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
       customized: false,
     });
     Object.assign(window.electronAPI, {
-      worktreeWorkspaceClutterSummary: clutterApi,
+      worktreeWorkspaceClutterSummaryV3: clutterApi,
       worktreeCleanupCandidates: candidatesApi,
       worktreeCleanupIdle: cleanApi,
       worktreeGetAutoCleanupPolicy: getPolicyApi,
@@ -2166,17 +2217,225 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     fireEvent.click(await screen.findByTestId('workspace-cleanup-entry'));
     await waitFor(() => expect(candidatesApi).toHaveBeenCalledWith({ baseRepo: '/repo' }));
 
-    const cleanBtn = await screen.findByTestId('run-direct-cleanup-btn');
-    await act(async () => {
-      fireEvent.click(cleanBtn);
-    });
+    const uncheckedRow = (await screen.findByText('unchecked-worktree')).closest('label')!;
+    const unpushedRow = screen.getByText('unpushed-worktree').closest('label')!;
+    expect(uncheckedRow.querySelector('input[type=checkbox]')).toHaveProperty('disabled', true);
+    fireEvent.click(uncheckedRow.querySelector('input[type=checkbox]')!);
+    fireEvent.click(unpushedRow.querySelector('input[type=checkbox]')!);
+    fireEvent.click(await screen.findByTestId('run-direct-cleanup-btn'));
+    expect(cleanApi).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByTestId('confirm-direct-cleanup-btn'));
     await waitFor(() =>
       expect(cleanApi).toHaveBeenCalledWith({
         baseRepo: '/repo',
-        paths: ['/repo/.cindy-worktrees/old-merged'],
-        allowUnpushed: false,
+        paths: ['/repo/.cindy-worktrees/old-merged', '/repo/.cindy-worktrees/unpushed'],
+        allowUnpushed: true,
         deleteMergedBranches: true,
       }),
     );
+  });
+
+  it('shows sparse checkout scope picker only when worktree mode is on and repo declares profiles', async () => {
+    window.localStorage.clear();
+    setupCheckout();
+    Object.assign(window.electronAPI, {
+      worktreeListSparseProfiles: vi.fn().mockResolvedValue({
+        profiles: [
+          { id: 'docs-tools', summary: 'Docs & scripts', pathCount: 3 },
+          { id: 'ugc-code', summary: 'Code only', pathCount: 12 },
+        ],
+        defaultProfile: 'docs-tools',
+      }),
+    });
+    const onEffectiveSparseProfileChange = vi.fn();
+
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEffectiveSparseProfileChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith('docs-tools'));
+    expect(screen.getByTestId('create-agent-worktree-sparse-badge').textContent).toContain('docs-tools');
+
+    await openPopover();
+    expect(screen.getByTestId('worktree-sparse-profile-picker')).toBeTruthy();
+
+    cleanup();
+    Object.assign(window.electronAPI, {
+      worktreeListSparseProfiles: vi.fn().mockResolvedValue({ profiles: [] }),
+    });
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        variant="advancedOnly"
+      />,
+    );
+    await waitFor(() => expect(branchName()).toBe('main'));
+    expect(screen.queryByTestId('create-agent-worktree-sparse-badge')).toBeNull();
+    await openPopover();
+    expect(screen.queryByTestId('worktree-sparse-profile-picker')).toBeNull();
+  });
+
+  it('reports pending sparse discovery separately from a resolved full checkout', async () => {
+    window.localStorage.clear();
+    setupCheckout();
+    let resolveProfiles: (result: { profiles: [] }) => void = () => {};
+    const pendingProfiles = new Promise<{ profiles: [] }>((resolve) => { resolveProfiles = resolve; });
+    const listProfiles = vi.fn().mockReturnValue(pendingProfiles);
+    Object.assign(window.electronAPI, { worktreeListSparseProfiles: listProfiles });
+    const onEffectiveSparseProfileChange = vi.fn();
+
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEffectiveSparseProfileChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await waitFor(() => expect(listProfiles).toHaveBeenCalled());
+    expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(undefined);
+    resolveProfiles({ profiles: [] });
+    await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(null));
+  });
+
+  it('blocks submission state on transient sparse discovery failure and offers recovery actions', async () => {
+    window.localStorage.clear();
+    setupCheckout();
+    const listProfiles = vi.fn().mockRejectedValue(new Error('temporary failure'));
+    Object.assign(window.electronAPI, { worktreeListSparseProfiles: listProfiles });
+    const onEffectiveSparseProfileChange = vi.fn();
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEffectiveSparseProfileChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await openPopover();
+    await waitFor(() => expect(screen.getByTestId('worktree-sparse-profile-error')).toBeTruthy());
+    expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(undefined);
+    fireEvent.click(screen.getByTestId('worktree-sparse-retry-btn'));
+    await waitFor(() => expect(listProfiles).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByTestId('worktree-sparse-use-full-btn'));
+    await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(null));
+    expect(screen.queryByTestId('worktree-sparse-profile-error')).toBeNull();
+  });
+
+  it('keeps a saved sparse choice when discovery fails instead of falling back to full checkout', async () => {
+    window.localStorage.clear();
+    writeWorktreeSparseProfilePref(null, '/repo', 'ugc-code');
+    setupCheckout();
+    Object.assign(window.electronAPI, {
+      worktreeListSparseProfiles: vi.fn().mockRejectedValue(new Error('temporary failure')),
+    });
+    const onEffectiveSparseProfileChange = vi.fn();
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEffectiveSparseProfileChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith('ugc-code'));
+    expect(screen.queryByTestId('worktree-sparse-profile-error')).toBeNull();
+  });
+
+  it('keeps a saved full-workspace choice usable when discovery fails', async () => {
+    window.localStorage.clear();
+    writeWorktreeSparseProfilePref(null, '/repo', null);
+    setupCheckout();
+    Object.assign(window.electronAPI, {
+      worktreeListSparseProfiles: vi.fn().mockRejectedValue(new Error('temporary failure')),
+    });
+    const onEffectiveSparseProfileChange = vi.fn();
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEffectiveSparseProfileChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(null));
+    await openPopover();
+    expect(screen.queryByTestId('worktree-sparse-profile-error')).toBeNull();
+  });
+
+  it('retries failed directory detection when reopening the popover or clicking retry', async () => {
+    setupCheckout();
+    const detect = vi.fn()
+      .mockRejectedValueOnce(new Error('probe timeout'))
+      .mockRejectedValueOnce(new Error('probe timeout'))
+      .mockResolvedValueOnce({
+        gitInstalled: true,
+        isGitRepo: true,
+        isInsideWorktree: false,
+        repoRoot: '/repo',
+        currentBranch: 'main',
+        supportsCheckout: true,
+        supportsRecoveryKeyDiscard: true,
+      });
+    Object.assign(window.electronAPI, { worktreeDetectCwd: detect });
+    const onBaseRepoChange = vi.fn();
+    const onDetectViewChange = vi.fn();
+
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onBaseRepoChange={onBaseRepoChange}
+        onDetectViewChange={onDetectViewChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await waitFor(() =>
+      expect(onDetectViewChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cwd: '/repo', status: 'failed' }),
+      ),
+    );
+    expect(detect).toHaveBeenCalledTimes(1);
+
+    await openPopover();
+    await waitFor(() => expect(detect).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId('worktree-detect-error')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('worktree-detect-retry-btn'));
+    await waitFor(() => expect(onBaseRepoChange).toHaveBeenLastCalledWith('/repo'));
+    expect(detect).toHaveBeenCalledTimes(3);
+    expect(screen.queryByTestId('worktree-detect-error')).toBeNull();
   });
 });

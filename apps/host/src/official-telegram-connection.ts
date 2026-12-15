@@ -23,11 +23,17 @@ import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { createHostWebSocketAgent, hostOutbound } from './outbound.mjs';
 import { createHostOfficialFeishuControl } from './official-feishu-control.js';
 import { createHostOfficialDiscordControl } from './official-discord-control.js';
+import {
+  HOST_PREVIEW_OFFICIAL_SETTINGS_FILE, OFFICIAL_SETTINGS_FILE, prepareOfficialSettingsFile, verifyOfficialSettingsFile,
+  type ImWriterAdmission,
+} from './official-settings-file.js';
 
 interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
   'agents' | 'deviceInfo' | 'getAuthToken' | 'getTelegramUrl' |
   'listAgentModels' | 'refreshAuthToken'> {
   ownerRoot: string;
+  settingsFile?: string;
+  admission?: ImWriterAdmission;
   getFeishuUrl?(): string;
   getDiscordUrl?(): string;
   accountFingerprint: string;
@@ -39,6 +45,9 @@ interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
 const telegram = 'telegram' as const;
 const unavailable = () => '';
 const CONTROL_DEADLINE_MS = 30_000;
+const UNPREPARED_STATUS: ReturnType<typeof projectOfficialTelegramStatus> = {
+  enabled: false, status: 'disabled', bindingState: 'none', available: false,
+};
 
 export function createHostOfficialTelegramConnection(ports: OfficialTelegramConnectionPorts) {
   const logger = createLogger('host:official-telegram');
@@ -48,16 +57,32 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     info() {},
     warn() { logger.warn('Official Telegram operation failed'); },
   };
-  const assertCurrent = () => {
+  const admission = ports.admission;
+  const sharedSettings = Boolean(admission);
+  const unadmittedExplicitFile = Boolean(ports.settingsFile) && !admission;
+  let settingsReady = !sharedSettings && !unadmittedExplicitFile;
+  let runtimeReady = false;
+  let preparing: Promise<void> | null = null;
+  let startWanted = false;
+  let closed = false;
+  const assertConnectionCurrent = () => {
+    if (closed) throwIpcError('PRECONDITION_FAILED', 'Official IM connection is closed');
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
+    admission?.assertCurrent();
+  };
+  const assertAdmitted = () => {
+    assertConnectionCurrent();
     ports.assertWritable();
   };
-  const store = createSlackHookStore({
-    filePath: path.join(ports.ownerRoot, 'official-hook-settings.json'),
-    defaultUrl: unavailable,
-    getAccountFingerprint: () => ports.accountFingerprint,
-    log,
-  });
+  const assertCurrent = () => {
+    assertAdmitted();
+    if (!settingsReady) throwIpcError('PRECONDITION_FAILED', 'Official IM settings are not ready');
+  };
+  const settingsFile = ports.settingsFile ?? path.join(ports.ownerRoot,
+    sharedSettings ? OFFICIAL_SETTINGS_FILE : HOST_PREVIEW_OFFICIAL_SETTINGS_FILE);
+  let activated = false;
+  let store!: SlackHookStore;
+  let manager!: ReturnType<typeof createHookControlManager>;
   let listening = false;
   let identityRejection: HookIdentityRejection | null = null;
   let bindingCommandRunning = false;
@@ -67,90 +92,139 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   const notifyObservers = () => {
     for (const notify of observers) notify();
   };
+  const hasRuntimeAdmission = () => {
+    if (!listening) return false;
+    if (!sharedSettings) return ports.isCurrent();
+    try {
+      assertAdmitted();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const acceptsSharedFrame = () => {
+    if (!sharedSettings) return true;
+    if (!listening) return false;
+    if (hasRuntimeAdmission()) return true;
+    notifyObservers();
+    return false;
+  };
   let feishu: ReturnType<typeof createHostOfficialFeishuControl> | undefined;
   let discord: ReturnType<typeof createHostOfficialDiscordControl> | undefined;
-  const manager = createHookControlManager({
-    ...ports,
-    ...ports.assemble?.(store),
-    store,
-    log,
-    getXUrl: unavailable,
-    getFeishuUrl: ports.getFeishuUrl ?? unavailable,
-    explicitFeishuBinding: true,
-    getDiscordUrl: ports.getDiscordUrl ?? unavailable,
-    explicitDiscordBinding: true,
-    accountInitiallyActive: false,
-    isAvailable: () => listening && ports.isCurrent(),
-    createTransport: options => createHookTransport(options, { resolveOutboundAgent: createHostWebSocketAgent }),
-    onProviderIdentityRejected(provider, failure) {
-      if (provider === 'discord') {
-        discord?.rejectIdentity(failure);
-      } else if (provider === 'feishu') {
-        feishu?.rejectIdentity(failure);
-        feishuLogger.warn('Official Feishu device identity rejected', failure);
-      } else if (provider === telegram) {
-        identityRejection = failure;
-        logger.warn('Official Telegram device identity rejected', failure);
-      }
-    },
-    onHookReadyForPrefsMirror(provider) {
-      if (provider === telegram) queueMicrotask(() => { void mirrorPrefs(telegram); });
-    },
-    notifyProviderPrefs(view) {
-      if (view.provider !== telegram || !view.bound || !liveBindingKey()) return;
-      try {
-        const before = listWorkspacePrefs(telegram);
-        applyIncomingServerWorkspacePrefs(telegram, view.prefs);
-        prefsGeneration += 1;
-        markWorkspacePrefsMigrated(telegram);
-        settlePrefs({ before, server: view.prefs });
-      } catch { log.warn(); }
-    },
-    notifyStatus({ telegram: view, discord: discordView }) {
-      feishu?.notify();
-      discord?.notify(discordView);
-      if (view.status === 'connected') identityRejection = null;
-      const current = attempt;
-      if (current && view.binding?.state === 'pending' && view.binding.attemptId === null) {
-        current.started = true;
-      }
-      if (current?.started && view.binding?.attemptId) {
-        current.id ??= view.binding.attemptId;
-        if (current.id === view.binding.attemptId && view.binding.state === 'awaiting_confirmation' &&
-            !current.replacement) {
-          current.replacement = true;
-          queueMicrotask(() => {
-            try {
-              if (listening && ports.isCurrent() && manager.snapshot().telegram.binding?.attemptId === current.id) {
-                manager.providerBindCancel(telegram);
-              }
-            } catch { log.warn(); }
-          });
+  function initializeRuntime() {
+    store = createSlackHookStore({
+      filePath: settingsFile,
+      ...(sharedSettings && { assertWritable: assertAdmitted }),
+      defaultUrl: unavailable,
+      getAccountFingerprint: () => ports.accountFingerprint,
+      log,
+    });
+    manager = createHookControlManager({
+      ...ports,
+      ...ports.assemble?.(store),
+      getAccountFingerprint: () => ports.accountFingerprint,
+      store,
+      log,
+      getXUrl: unavailable,
+      getFeishuUrl: ports.getFeishuUrl ?? unavailable,
+      explicitFeishuBinding: true,
+      getDiscordUrl: ports.getDiscordUrl ?? unavailable,
+      explicitDiscordBinding: true,
+      accountInitiallyActive: false,
+      isAvailable: hasRuntimeAdmission,
+      hasRuntimeAdmission,
+      createTransport: options => createHookTransport({
+        ...options,
+        onMessage(message, send) {
+          if (acceptsSharedFrame()) options.onMessage(message, send);
+        },
+        onWelcome(payload) {
+          if (acceptsSharedFrame()) options.onWelcome?.(payload);
+        },
+        onIdentityRejected(failure) {
+          if (acceptsSharedFrame()) options.onIdentityRejected?.(failure);
+        },
+      }, { resolveOutboundAgent: createHostWebSocketAgent }),
+      onProviderIdentityRejected(provider, failure) {
+        if (provider === 'discord') {
+          discord?.rejectIdentity(failure);
+        } else if (provider === 'feishu') {
+          feishu?.rejectIdentity(failure);
+          feishuLogger.warn('Official Feishu device identity rejected', failure);
+        } else if (provider === telegram) {
+          identityRejection = failure;
+          logger.warn('Official Telegram device identity rejected', failure);
         }
-      }
-      if (!bindingCommandRunning && view.binding?.state !== 'pending' && view.binding?.state !== 'awaiting_confirmation') {
-        attempt = null;
-      }
-      if (!bindingCommandRunning && view.enabled &&
-          (view.binding?.state === 'expired' || view.binding?.state === 'failed' || view.binding?.state === 'denied')) {
-        manager.setProviderEnabled(telegram, false);
-      }
-      notifyObservers();
-    },
-  });
-  feishu = createHostOfficialFeishuControl({
-    manager, assertCurrent, isListening: () => listening, getUrl: ports.getFeishuUrl ?? unavailable,
-    report: failure => feishuLogger.warn('Official Feishu admission failed', failure),
-  });
-  discord = createHostOfficialDiscordControl({
-    manager, assertCurrent, isListening: () => listening, getUrl: ports.getDiscordUrl ?? unavailable,
-    report: failure => discordLogger.warn('Official Discord admission failed', failure),
-  });
+      },
+      onHookReadyForPrefsMirror(provider) {
+        if (provider === telegram) queueMicrotask(() => { void mirrorPrefs(telegram); });
+      },
+      notifyProviderPrefs(view) {
+        if (view.provider !== telegram || !view.bound || !liveBindingKey()) return;
+        try {
+          const before = listWorkspacePrefs(telegram);
+          applyIncomingServerWorkspacePrefs(telegram, view.prefs);
+          prefsGeneration += 1;
+          markWorkspacePrefsMigrated(telegram);
+          settlePrefs({ before, server: view.prefs });
+        } catch { log.warn(); }
+      },
+      notifyStatus({ telegram: view, discord: discordView }) {
+        feishu?.notify();
+        discord?.notify(discordView);
+        if (!hasRuntimeAdmission()) {
+          notifyObservers();
+          return;
+        }
+        if (view.status === 'connected') identityRejection = null;
+        const current = attempt;
+        if (current && view.binding?.state === 'pending' && view.binding.attemptId === null) {
+          current.started = true;
+        }
+        if (current?.started && view.binding?.attemptId) {
+          current.id ??= view.binding.attemptId;
+          if (current.id === view.binding.attemptId && view.binding.state === 'awaiting_confirmation' &&
+              !current.replacement) {
+            current.replacement = true;
+            queueMicrotask(() => {
+              try {
+                if (listening && ports.isCurrent() && manager.snapshot().telegram.binding?.attemptId === current.id) {
+                  admission?.assertCurrent();
+                  manager.providerBindCancel(telegram);
+                }
+              } catch { log.warn(); }
+            });
+          }
+        }
+        if (!bindingCommandRunning && view.binding?.state !== 'pending' && view.binding?.state !== 'awaiting_confirmation') {
+          attempt = null;
+        }
+        if (!bindingCommandRunning && view.enabled &&
+            (view.binding?.state === 'expired' || view.binding?.state === 'failed' || view.binding?.state === 'denied')) {
+          try {
+            admission?.assertCurrent();
+            manager.setProviderEnabled(telegram, false);
+          } catch { log.warn(); }
+        }
+        notifyObservers();
+      },
+    });
+    feishu = createHostOfficialFeishuControl({
+      manager, assertCurrent, isListening: () => listening, getUrl: ports.getFeishuUrl ?? unavailable,
+      report: failure => feishuLogger.warn('Official Feishu admission failed', failure),
+    });
+    discord = createHostOfficialDiscordControl({
+      manager, assertCurrent, isListening: () => listening, getUrl: ports.getDiscordUrl ?? unavailable,
+      report: failure => discordLogger.warn('Official Discord admission failed', failure),
+    });
+    runtimeReady = true;
+  }
+  if (settingsReady) initializeRuntime();
   const snapshot = () => manager.snapshot().telegram;
 
   function liveBindingKey(): string | null {
     if (!listening || !ports.isCurrent() || !manager.providerBindingIsCurrent(telegram)) return null;
-    try { ports.assertWritable(); } catch { return null; }
+    try { assertAdmitted(); } catch { return null; }
     const binding = snapshot().binding;
     return binding?.state === 'confirmed' && binding.bindingId ? binding.bindingId : null;
   }
@@ -270,6 +344,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       } finally {
         attempt = null;
         try {
+          admission?.assertCurrent();
           if (snapshot().binding?.state !== 'confirmed') manager.setProviderEnabled(telegram, false);
         } catch {
           log.warn();
@@ -281,7 +356,33 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     }
   }
 
+  function activate() {
+    if (listening || !ports.isCurrent()) return;
+    try {
+      assertAdmitted();
+    } catch { return; }
+    listening = true;
+    try {
+      const config = store.get();
+      if (!sharedSettings) {
+        feishu?.prepareStart(Boolean(config.feishuBindingsCache?.length || config.feishuBindingCache));
+        discord?.prepareStart(Boolean(config.discordBindingCache));
+      }
+      manager.activateAccount();
+      activated = true;
+    } catch {
+      listening = false;
+      log.warn();
+      void manager.deactivateAccount().catch(() => log.warn());
+    }
+  }
+
   return {
+    inboxScope() {
+      if (!activated || !runtimeReady || !settingsReady || path.dirname(settingsFile) !== ports.ownerRoot) return null;
+      try { assertConnectionCurrent(); } catch { return null; }
+      return { root: ports.ownerRoot, settingsFile: path.basename(settingsFile), fingerprint: ports.accountFingerprint };
+    },
     async control(action: string, bindingId?: unknown) {
       assertCurrent();
       switch (action) {
@@ -326,9 +427,19 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       }
     },
     hasFeishuConnection: () => feishu?.hasConnection() === true,
-    feishuControl: (action: string, value: unknown) => feishu!.control(action, value),
-    discordControl: (action: string, value: unknown) => discord!.control(action, value),
-    status: () => projectOfficialTelegramStatus(snapshot()),
+    feishuControl: (action: string, value: unknown) => {
+      assertCurrent();
+      return feishu!.control(action, value);
+    },
+    discordControl: (action: string, value: unknown) => {
+      assertCurrent();
+      return discord!.control(action, value);
+    },
+    status: () => (runtimeReady && !closed ? projectOfficialTelegramStatus(snapshot()) : UNPREPARED_STATUS),
+    officialSettings() {
+      assertCurrent();
+      return { store, manager, assertCurrent };
+    },
     ownerDisplayName: (externalKey: string): string | null =>
       listening && ports.isCurrent()
         ? resolveOfficialOwnerDisplayName(manager.snapshot(), externalKey)
@@ -359,37 +470,55 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       return isSameBinding() ? bytes : null;
     },
     start() {
-      if (listening || !ports.isCurrent()) return;
-      try { ports.assertWritable(); } catch { return; }
-      listening = true;
-      try {
-        const config = store.get();
-        feishu?.prepareStart(Boolean(config.feishuBindingsCache?.length || config.feishuBindingCache));
-        discord?.prepareStart(Boolean(config.discordBindingCache));
-        manager.activateAccount();
-      } catch {
-        listening = false;
-        log.warn();
-        void manager.deactivateAccount().catch(() => log.warn());
+      if (closed) return;
+      startWanted = true;
+      if (settingsReady) {
+        activate();
+        return;
       }
+      if (!admission || preparing) return;
+      const startupAdmission = { assertCurrent: () => {
+        assertAdmitted();
+        if (!startWanted) throwIpcError('PRECONDITION_FAILED', 'Official IM connection is paused');
+      } };
+      const prepared = ports.settingsFile
+        ? verifyOfficialSettingsFile(ports.settingsFile, startupAdmission).then(safe => (safe ? ports.settingsFile : null))
+        : prepareOfficialSettingsFile(ports.ownerRoot, startupAdmission, logger);
+      preparing = prepared.then(file => {
+        if (!startWanted) return;
+        if (file !== settingsFile) {
+          logger.warn('Official IM settings file was refused');
+          return;
+        }
+        startupAdmission.assertCurrent();
+        if (!runtimeReady) initializeRuntime();
+        settingsReady = true;
+        activate();
+      }).catch(() => log.warn()).finally(() => { preparing = null; });
     },
+    preparation: () => preparing ?? Promise.resolve(),
     async pause() {
+      if (closed) return;
+      startWanted = false;
       listening = false;
       try { feishu?.stop(); } catch { log.warn(); }
       try { discord?.stop(); } catch { log.warn(); }
       mirrorPrefs.invalidateOwnerBoundary();
       attempt = null;
       notifyObservers();
-      await manager.deactivateAccount();
+      if (runtimeReady) await manager.deactivateAccount();
     },
     close() {
+      if (closed) return;
+      closed = true;
+      startWanted = false;
       listening = false;
       try { feishu?.stop(); } catch { log.warn(); }
       try { discord?.stop(); } catch { log.warn(); }
       mirrorPrefs.invalidateOwnerBoundary();
       attempt = null;
       notifyObservers();
-      manager.dispose();
+      if (runtimeReady) manager.dispose();
     },
   };
 }

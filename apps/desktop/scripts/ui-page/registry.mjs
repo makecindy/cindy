@@ -18,6 +18,9 @@ function validate(definition, file) {
   for (const [name, item] of Object.entries(definition.cases))
     if (!/^[a-z0-9-]+$/.test(name) || !item.about)
       fail(`case ${name} needs a kebab name and about`);
+    else if (item.timeout !== undefined &&
+      (!Number.isInteger(item.timeout) || item.timeout < 1000 || item.timeout > 120000))
+      fail(`case ${name} timeout must be an integer from 1000 to 120000`);
 }
 
 export async function loadPages() {

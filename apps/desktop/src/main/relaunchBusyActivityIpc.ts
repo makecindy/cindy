@@ -48,9 +48,13 @@ export async function readRelaunchActivityStatus(): Promise<RelaunchActivityStat
 
 export async function readRelaunchBackgroundActivity(): Promise<RelaunchBusyActivity> {
   if (clientDelegate) return clientDelegate.readBackgroundActivity();
-  return currentSources
-    ? evaluateRelaunchBusyActivity({ ...currentSources(), anySessionInTurn: () => false })
-    : { busy: true, reasons: ['not-ready'] };
+  if (!currentSources) return { busy: true, reasons: ['not-ready'] };
+  const sources = currentSources();
+  return evaluateRelaunchBusyActivity({
+    ...sources,
+    anySessionInTurn: () => false,
+    anySchedulerRunRunning: sources.anyNonResumableSchedulerRunRunning ?? sources.anySchedulerRunRunning,
+  });
 }
 
 function isSilentBusyProbe(payload: unknown): boolean {
@@ -103,11 +107,27 @@ export function registerRelaunchBusyActivityIpc(
   ipcMain.removeHandler(RELAUNCH_BLOCKING_SUMMARY_CHANNEL);
   ipcMain.handle(RELAUNCH_BLOCKING_SUMMARY_CHANNEL, async (event) => {
     assertTrustedAppRendererEvent(event);
-    const result = await evaluateRelaunchBusyActivity(resolveSources());
-    if (result.busy) {
-      log.info('manual relaunch has live activity', { reasons: result.reasons });
+    const sources = resolveSources();
+    const result = await evaluateRelaunchBusyActivity(sources);
+    const reasons = [...result.reasons];
+    if (
+      sources.anyNonResumableSchedulerRunRunning
+      && reasons.includes('session-in-turn')
+      && !reasons.includes('scheduler-run-running')
+      && !reasons.includes('scheduler-run-probe-failed')
+    ) {
+      try {
+        if (await sources.anyNonResumableSchedulerRunRunning()) {
+          reasons.push('scheduler-run-running');
+        }
+      } catch {
+        reasons.push('scheduler-run-probe-failed');
+      }
     }
-    const summary = summarizeRelaunchActivity(result.reasons, await readTurnFacts(result.reasons));
+    if (result.busy) {
+      log.info('manual relaunch has live activity', { reasons });
+    }
+    const summary = summarizeRelaunchActivity(reasons, await readTurnFacts(reasons));
     return {
       busy: result.busy,
       categories: summary.categories,

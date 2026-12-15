@@ -68,6 +68,7 @@ export interface MessageToolResultPairing<
   TMessage extends MessageNormalizeSourceMessageLike = MessageNormalizeSourceMessageLike,
 > {
   resultByToolUseId: ReadonlyMap<string, string>;
+  rawResultsByToolUseId?: ReadonlyMap<string, unknown>;
   adjacencyResultByMessageKey: ReadonlyMap<string, string>;
   toolNameByUseId: ReadonlyMap<string, string>;
   resultContentFor(message: TMessage, tool: MessageNormalizeToolUse): string | undefined;
@@ -77,6 +78,7 @@ export interface MessageToolResultPairing<
 
 export interface MessageToolResultPairingOptions {
   contentToPreview?(content: unknown): string;
+  keepRawResults?: boolean;
 }
 
 export function sortMessagesByCreatedAt<
@@ -131,6 +133,7 @@ export function buildMessageToolResultPairing<
   options: MessageToolResultPairingOptions = {},
 ): MessageToolResultPairing<TMessage> {
   const resultByToolUseId = new Map<string, string>();
+  const rawResultsByToolUseId = options.keepRawResults ? new Map<string, unknown>() : undefined;
   const toolNameByUseId = new Map<string, string>();
   const contentToPreview = options.contentToPreview ?? messageContentToPreview;
 
@@ -148,6 +151,7 @@ export function buildMessageToolResultPairing<
     const toolUseId = readToolResultUseId(message);
     if (!toolUseId) continue;
     settledToolUseIds.add(toolUseId);
+    rawResultsByToolUseId?.set(toolUseId, message.content);
     const resultCreatedAt = readNonEmptyString(message.createdAt);
     if (resultCreatedAt) resultCreatedAtByToolUseId.set(toolUseId, resultCreatedAt);
     const content = contentToPreview(message.content);
@@ -173,6 +177,7 @@ export function buildMessageToolResultPairing<
 
   return {
     resultByToolUseId,
+    ...(rawResultsByToolUseId && { rawResultsByToolUseId }),
     adjacencyResultByMessageKey,
     toolNameByUseId,
     resultContentFor(message, tool) {

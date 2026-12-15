@@ -92,7 +92,19 @@ export type VoiceCallSnapshot = {
   unsent: string;
   questionDraft?: string;
   level: number;
-  error: 'connection' | 'busy' | 'quota' | 'microphone' | 'send' | 'speech' | 'speechTimeout' | 'guideOutdated' | null;
+  error:
+    | 'connection'
+    | 'busy'
+    | 'quota'
+    | 'microphone'
+    | 'send'
+    | 'speech'
+    | 'speechTimeout'
+    | 'guideOutdated'
+    | 'modelUnavailable'
+    | 'unsupportedHost'
+    | 'hostOffline'
+    | null;
   muted: boolean;
   microphonePending: boolean;
   microphoneError: boolean;
@@ -108,6 +120,8 @@ export type VoiceCallBot = {
   id: string;
   name: string;
   kind?: 'companion' | 'session';
+  deviceId?: string;
+  deviceName?: string;
   projectName?: string;
   templateId?: string;
   avatar?: string | null;
@@ -215,6 +229,23 @@ export type VoiceConversationStart = VoiceCallSelection & {
   botId?: string;
   sessionId: string;
 };
+export type RemoteVoiceConversationStart = {
+  remote: true;
+  deviceId: string;
+  callId: string;
+  botId?: string;
+  sessionId: string;
+  locale?: string;
+};
+export type VoiceConversationStartInput = VoiceConversationStart | RemoteVoiceConversationStart;
+export type VoiceConversationStartResult = {
+  callId: string;
+  inputGeneration?: number;
+  mode?: VoiceCallMode;
+  openingGreeting?: boolean;
+  playInteractionSound?: boolean;
+  submitRetainedText?: true;
+};
 export interface VoiceConversationApi {
   realtimeCustomVoices?(route: Pick<RealtimeVoiceSelection, 'providerId' | 'agent' | 'modelId'>, requestId: string): Promise<SpeechVoiceCatalog>;
   cancelRealtimeCustomVoices?(requestId: string): Promise<void>;
@@ -250,7 +281,7 @@ export interface VoiceConversationApi {
     selection: VoiceConversationSelection | null | undefined,
     sentencePlayback?: boolean | null,
   ): Promise<VoiceConversationPreference>;
-  start(input: VoiceConversationStart): Promise<{ callId: string }>;
+  start(input: VoiceConversationStartInput): Promise<VoiceConversationStartResult>;
   promoteTurn?(callId: string, inputId: string): Promise<boolean>;
   submitTurn?(callId: string, inputId: string, text: string, forceHandoff: boolean): Promise<boolean>;
   startPlayback(input: VoiceConversationStart & { messageId?: string }): Promise<{ callId: string; replyText?: string }>;

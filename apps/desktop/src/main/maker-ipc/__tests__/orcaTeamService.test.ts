@@ -1,9 +1,11 @@
 import { createOrcaTeamEnd } from '../orcaTeamEnd.js';
+import { workerArchiveFailure } from '../orcaRemoteWorkers.js';
+import { rememberOrcaSessionRole } from '../orcaMcpHydrationCache.js';
 import { admitTaskAction, captureTaskActionGuard } from '../taskActionAuthorization.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
-import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { AcceptedCallbackDispatchCancelled, runAcceptedCallback } from '../acceptedCallbackRunner';
 import { dispatchFactsForTurn, resetDispatchClaimState } from '../orcaDispatchClaims';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
@@ -15,6 +17,7 @@ import {
   createOrcaTeamService,
   evaluateOrcaDeliveryScope,
   findFocusTargetWorker,
+  ORCA_AUTO_BRIDGE_FAILURE_HEADER,
   type DispatchWorkerMessageResult,
   type OrcaTeamServiceDeps,
   type OrcaWorkerRecordSnapshot,
@@ -131,8 +134,32 @@ describe('model Orca cleanup authority', () => {
   const callbacks = source.slice(source.indexOf('    switchFocus: async ('), source.indexOf('    listAvailableModels: async ('));
   const disable = source.slice(source.indexOf('  async function clearLeadOrcaRoleState('), source.indexOf('  setSideChatArchiveCleanup('));
   function compile(bindings: Record<string, unknown>, text = `return ({${callbacks}});`) {
-    return new Function('createOrcaTeamEnd', ...Object.keys(bindings), ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(createOrcaTeamEnd, ...Object.values(bindings));
+    const transpiled = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const evaluate = new Function('createOrcaTeamEnd', 'rememberOrcaSessionRole', 'workerArchiveFailure', ...Object.keys(bindings), transpiled);
+    return evaluate(createOrcaTeamEnd, rememberOrcaSessionRole, workerArchiveFailure, ...Object.values(bindings));
   }
+
+  const ordinaryRemotePorts = {
+    endTeamWithOwnedWorkers: async (_team: string, end: (check?: () => void) => Promise<void>, check?: () => void) => end(check),
+    archiveEndedOwnedWorkers: async () => ({ attempted: false, pendingWorkerArchives: [] }),
+    retryOwnedArchive: async () => undefined,
+    releaseEnded: async () => undefined,
+  };
+
+  it.each(['DELIVERY_UNKNOWN', 'PERMISSION_DENIED'])('returns INTERNAL when an ordinary remote archive fails with %s', async errorCode => {
+    const archiveWorkerSession = vi.fn(async () => { throw new Error(`[${errorCode}] remote archive detail`); });
+    const { service } = createDeps({ isRemoteWorkerSession: async () => true, archiveWorkerSession });
+    const retryOwnedArchive = vi.fn(ordinaryRemotePorts.retryOwnedArchive);
+    const api = compile({
+      captureOrcaTaskAuthority: async () => ({ assertCurrent: async () => {} }),
+      orcaRemoteWorkers: { ...ordinaryRemotePorts, retryOwnedArchive },
+      orcaTeamService: service,
+    });
+    await expect(api.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'INTERNAL', message: `[${errorCode}] remote archive detail` });
+    expect(retryOwnedArchive).toHaveBeenCalledOnce();
+    expect(archiveWorkerSession).toHaveBeenCalledExactlyOnceWith('worker-session-1', expect.any(Function));
+  });
 
   it('leaves the team retryable when strict close fails after draining a Worker delivery', async () => {
     const events: string[] = [];
@@ -158,8 +185,9 @@ describe('model Orca cleanup authority', () => {
       cleanupPendingInteractionsForSession: vi.fn(), forgetKnownOrcaWorkerSession: vi.fn(),
       captureSessionRecycleScope: vi.fn(), archiveWorkersByTeam,
       reconcileInactiveTeamWorkersForLead: vi.fn(), recycleSessionWorktreeForStatusChange: vi.fn(),
-      markTeamEnded: async () => { events.push('team ended'); },
-      markWorkersStatusByTeam: vi.fn(), orcaRemoteWorkers: { releaseEnded: vi.fn() },
+      markStoredTeamEnded: async () => { events.push('team ended'); },
+      orcaWorkerPermissionConfirmBridge: { cleanupForTeam: vi.fn() },
+      markWorkersStatusByTeam: vi.fn(), orcaRemoteWorkers: ordinaryRemotePorts,
       setSessionOrcaRole: vi.fn(), knownNonOrcaSessionIds: new Set(),
       log: { warn: vi.fn(), info: vi.fn() },
     }, `${disable}\nreturn disableOrcaInternal;`);
@@ -259,7 +287,7 @@ describe('model Orca cleanup authority', () => {
       };
       const api = compile({
         captureOrcaTaskAuthority: async () => { await assertCurrent(); return { assertCurrent }; },
-        orcaTeamService: service, listWorkersByLead: deps.listWorkersByLead, findFocusTargetWorker,
+        orcaTeamService: service, orcaRemoteWorkers: ordinaryRemotePorts, listWorkersByLead: deps.listWorkersByLead, findFocusTargetWorker,
         setWorkerFocus: focus, resumeOrcaWorkerSessionIfMissing: resume,
         orcaWorkerResumeScheduler, log: { warn: vi.fn() },
         broadcastToAllWindows: vi.fn(), MAKER_PUSH: { ORCA_WORKER_CHANGED: 'changed' },
@@ -289,10 +317,11 @@ describe('model Orca cleanup authority', () => {
         reconcileInactiveTeamWorkersForLead: vi.fn(async () => { if (phase === 'before-close') allowed = false; return ['worker-session-1']; }),
         recycleSessionWorktreeForStatusChange: vi.fn(), captureSessionRecycleScope: vi.fn(),
         cleanupPendingInteractionsForSession: vi.fn(), forgetKnownOrcaWorkerSession: vi.fn(),
-        markTeamEnded: vi.fn(), markWorkersStatusByTeam: vi.fn(), archiveWorkersByTeam: archive,
+        markStoredTeamEnded: vi.fn(), markWorkersStatusByTeam: vi.fn(), archiveWorkersByTeam: archive,
+        orcaWorkerPermissionConfirmBridge: { cleanupForTeam: vi.fn() },
         orcaWorkerResumeScheduler: { cancel: vi.fn() },
         broadcastToAllWindows: vi.fn(), MAKER_PUSH: { ORCA_WORKER_CHANGED: 'changed' }, log: { info: vi.fn(), warn: vi.fn() },
-        orcaRemoteWorkers: { releaseEnded: vi.fn(async () => undefined) },
+        orcaRemoteWorkers: ordinaryRemotePorts,
       };
       const api = compile(bindings, `${disable}\nreturn { api: {${callbacks}}, disableOrcaInternal };`);
       const result = phase === 'user' ? await api.disableOrcaInternal('lead-1') : await api.api.endTeam({ leadSessionId: 'lead-1' });
@@ -354,12 +383,13 @@ describe('OrcaTeamService updateWorker', () => {
     });
     expect(result).toEqual({ ok: true, workerId: 'worker-1', role: 'Reviewer', label: 'backend-2' });
     expect(deps.updateWorkerIdentity).toHaveBeenCalledWith({
+      leadSessionId: 'lead-1',
       workerId: 'worker-1',
       role: 'Reviewer',
       label: 'backend-2',
       previousRole: 'Researcher',
       previousLabel: 'research',
-    });
+    }, undefined);
     expect(deps.broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
     expect(getWorker()).toMatchObject({ role: 'Reviewer', label: 'backend-2' });
   });
@@ -808,6 +838,7 @@ describe('OrcaTeamService', () => {
     const directSend = vi.fn();
     const normalEnqueue = vi.fn();
     const dispatcher = createOrcaInterAgentDispatcher({
+      planOrcaRosterNote: async () => null,
       createId: () => 'startup-continue',
       getSessionMeta: async () => ({}),
       getSessionRowSnapshot: async () => ({ title: 'Worker', status: 'active', userSendAt: null }),
@@ -830,6 +861,7 @@ describe('OrcaTeamService', () => {
     });
     const delivered = vi.fn();
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (id, message, createOpts, sendOpts) => {
         await sendOpts.persistUserMessage?.onPersisted?.(sendOpts.signal);
         const outcome = { kind: 'session-dispatch', source: 'test', dispatched: true } as const;
@@ -878,7 +910,7 @@ describe('OrcaTeamService', () => {
     if (state === 'available') {
       expect(result).toMatchObject({ queued: true });
       await vi.waitFor(() => expect(delivered).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ content: CONTINUE_AFTER_APP_EXIT_PROMPT }),
+        expect.objectContaining({ content: `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}` }),
         expect.objectContaining({ planMode: true, orcaRole: 'worker' }),
       ));
       expect(getWorker().status).toBe('running');
@@ -1029,6 +1061,7 @@ describe('OrcaTeamService', () => {
     ).resolves.toMatchObject({
       ok: true,
       wakeKind: 'resumed',
+      workerId: 'worker-1', workerSessionId: 'worker-session-1', workerLabel: 'research', workerRole: 'Researcher',
     } satisfies Partial<Extract<SendToWorkerResult, { ok: true }>>);
 
     expect(deps.getWorkerLinkBySessionId).not.toHaveBeenCalled();
@@ -1067,7 +1100,7 @@ describe('OrcaTeamService', () => {
     });
     const base = { callerLeadSessionId: 'lead-1', targetSessionId: 'worker-1', message: '改用方案 B' };
     await expect(service.sendToWorker({ ...base, delivery: 'steer' }))
-      .resolves.toMatchObject({ ok: true, wakeKind: 'steered' });
+      .resolves.toMatchObject({ ok: true, wakeKind: 'steered', workerId: 'worker-1', workerSessionId: 'worker-session-1' });
     expect(deps.dispatchWorkerMessage).toHaveBeenLastCalledWith(expect.objectContaining({ delivery: 'steer' }));
 
     vi.mocked(deps.dispatchWorkerMessage).mockImplementationOnce(async (params) => ({
@@ -1084,6 +1117,7 @@ describe('OrcaTeamService', () => {
       wakeKind: 'queued',
       queuedMessageId: 'client-2',
       steerFallbackReason: 'STEER_UNSUPPORTED',
+      workerId: 'worker-1', workerSessionId: 'worker-session-1',
     });
 
     await service.sendToWorker(base);
@@ -1130,6 +1164,7 @@ describe('OrcaTeamService', () => {
       }),
     ).resolves.toEqual({
       ok: true,
+      workerId: 'worker-1', workerSessionId: 'worker-session-1', workerLabel: 'research', workerRole: 'Researcher',
       agentKind: 'codex',
       queuedMessageId: 'replacement-1',
       stopOutcome: 'requested',
@@ -1396,6 +1431,7 @@ describe('OrcaTeamService', () => {
     ).resolves.toMatchObject({
       ok: true,
       wakeKind: 'resumed',
+      workerId: 'worker-1', workerSessionId: 'worker-session-1', workerLabel: 'research', workerRole: 'Researcher',
     } satisfies Partial<Extract<SendToWorkerResult, { ok: true }>>);
 
     expect(deps.dispatchWorkerMessage).toHaveBeenCalledWith(
@@ -1506,6 +1542,8 @@ describe('OrcaTeamService', () => {
   it.each([
     ['SESSION_RUNNING', 'BUSY'],
     ['SEND_FAILED', 'AGENT_NOT_READY'],
+    ['LAZY_CREATE_FAILED', 'AGENT_NOT_READY'],
+    ['REHYDRATE_FAILED', 'AGENT_NOT_READY'],
   ] as const)(
     'normalizes host dispatch failure %s to public %s for sendToWorker',
     async (hostCode, publicCode) => {
@@ -2066,6 +2104,8 @@ describe('OrcaTeamService', () => {
       finalText: '实现完成',
     });
     expect(service.hasPendingWorkerReports('lead-1')).toBe(true);
+    expect(service.hasPendingWorkerReport('worker-session-1')).toBe(false);
+    expect(service.hasPendingWorkerReport('worker-session-2')).toBe(true);
     expect(onLeadWorkerReportsSettled).not.toHaveBeenCalled();
 
     await service.handleWorkerTerminalTurn({
@@ -2074,6 +2114,7 @@ describe('OrcaTeamService', () => {
       finalText: '复核完成',
     });
     expect(service.hasPendingWorkerReports('lead-1')).toBe(false);
+    expect(service.hasPendingWorkerReport('worker-session-2')).toBe(false);
     expect(onLeadWorkerReportsSettled).toHaveBeenCalledTimes(1);
     expect(onLeadWorkerReportsSettled).toHaveBeenCalledWith('lead-1');
   });
@@ -3889,6 +3930,24 @@ describe('OrcaTeamService superseded worker failure notices', () => {
     expect(getWorker().status).toBe('done');
   });
 
+  it('preserves error status during archiveWorker only when preserveErrorStatus is set', async () => {
+    const { deps, service, setWorker, getWorker } = createDeps();
+    setWorker(createWorker({ status: 'error' }));
+
+    await expect(
+      service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', preserveErrorStatus: true }),
+    ).resolves.toEqual({ ok: true, workerId: 'worker-1' });
+    expect(getWorker().status).toBe('error');
+    expect(deps.updateWorkerStatus).not.toHaveBeenCalled();
+
+    setWorker(createWorker({ status: 'idle' }));
+    await expect(
+      service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', preserveErrorStatus: true }),
+    ).resolves.toEqual({ ok: true, workerId: 'worker-1' });
+    expect(getWorker().status).toBe('done');
+    expect(deps.updateWorkerStatus).toHaveBeenCalledWith('worker-1', 'done');
+  });
+
   it('hands the stale failure notice back in the receipt when the lead re-dispatches an errored worker', async () => {
     const queue = leadQueue([leadQueueItem('stale-failure', 'worker-session-1', failureText)]);
     const { service, setWorker } = createDeps({
@@ -4965,7 +5024,7 @@ describe('dispatch claim ledger wiring through the production entry', () => {
     });
     await expect(service.sendToWorker({
       callerLeadSessionId: 'lead-1', targetSessionId: 'worker-1', message: '继续',
-    })).resolves.toMatchObject({ ok: false });
+    })).resolves.toEqual({ ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'delivery unknown' });
     expect(dispatchFactsForTurn('lead-1', 0)).toEqual([]);
   });
 
@@ -5041,5 +5100,61 @@ describe('dispatch claim ledger wiring through the production entry', () => {
     expect(dispatchFactsForTurn('lead-1', 0)).toHaveLength(1);
     service.forgetSessionMemoryState('lead-1');
     expect(dispatchFactsForTurn('lead-1', 0)).toEqual([]);
+  });
+
+  it('marks an idle worker error and auto-bridges a blocked-head failure notice to Lead on rejected input', async () => {
+    const sendAutoBridgeToLead = vi.fn<OrcaTeamServiceDeps['sendAutoBridgeToLead']>(async () => ({ accepted: true }));
+    const broadcastOrcaWorkerChanged = vi.fn<OrcaTeamServiceDeps['broadcastOrcaWorkerChanged']>();
+    const { getWorker, service, setWorker } = createDeps({
+      sendAutoBridgeToLead,
+      broadcastOrcaWorkerChanged,
+    });
+    setWorker(createWorker({ status: 'idle' }));
+
+    await service.handleWorkerRejectedInput({
+      sessionId: 'worker-session-1',
+      clientId: 'qm-initial',
+      error: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request',
+    });
+
+    expect(getWorker().status).toBe('error');
+    expect(broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
+    expect(sendAutoBridgeToLead).toHaveBeenCalledExactlyOnceWith(
+      'lead-1',
+      expect.stringContaining(ORCA_AUTO_BRIDGE_FAILURE_HEADER),
+      'worker-1',
+      undefined,
+      'orca-blocked:qm-initial',
+    );
+    const body = sendAutoBridgeToLead.mock.calls[0]![1];
+    expect(body).toContain('subscription account is unavailable');
+    expect(body).toContain('qm-initial');
+    expect(body).toContain('still at the head of Worker');
+
+    sendAutoBridgeToLead.mockClear();
+    broadcastOrcaWorkerChanged.mockClear();
+    setWorker(createWorker({ status: 'idle' }));
+    await service.handleWorkerRejectedInput({
+      sessionId: 'worker-session-1',
+      clientId: 'qm-persisted',
+      error: 'LAZY_CREATE_FAILED: startup failed after persistence',
+      location: 'active-turn',
+    });
+    expect(getWorker().status).toBe('error');
+    expect(broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
+    const persistedBody = sendAutoBridgeToLead.mock.calls[0]![1];
+    expect(persistedBody).toContain('was saved in Worker worker-session-1\'s history');
+    expect(persistedBody).not.toContain('still at the head of Worker');
+
+    sendAutoBridgeToLead.mockClear();
+    broadcastOrcaWorkerChanged.mockClear();
+    setWorker(createWorker({ status: 'running' }));
+    await service.handleWorkerRejectedInput({
+      sessionId: 'worker-session-1',
+      clientId: 'qm-running',
+      error: 'LAZY_CREATE_FAILED: boom',
+    });
+    expect(getWorker().status).toBe('running');
+    expect(sendAutoBridgeToLead).not.toHaveBeenCalled();
   });
 });

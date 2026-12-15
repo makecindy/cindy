@@ -1,4 +1,5 @@
 import {
+  effectiveBotLanePermissionMode,
   groupLaneGuestPolicy,
   groupLaneUsesChatWorkspace,
   isReadOnlyProjectGroupLane,
@@ -9,9 +10,11 @@ import { buildTeammateGuide as buildBotCapabilityContextPrompt } from './teammat
 import { and, desc, eq, inArray, or } from 'drizzle-orm';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
+import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
 import { buildDefaultBotIdentity } from '../../shared/botProfileDefaults.js';
 import {
   buildBotContextTier,
@@ -21,6 +24,8 @@ import {
   type BotSystemPromptInput,
 } from './botSystemPrompt.js';
 import { getDbClient } from '../localDb/client/current.js';
+import { ownerScopedPath } from '../ownerContext.js';
+import { botGroupAttachmentsPath } from './botGroupWorkDir.js';
 import {
   botProfileVersions,
   botProfiles,
@@ -275,13 +280,13 @@ export function buildBotProfilePrompt(input: {
   return input.identitySource.trim() || buildDefaultBotIdentity(displayName, input.description);
 }
 
-export function buildBotProfileContextPrompt(displayName: string): string {
+export function buildBotProfileContextPrompt(displayName: string, inheritsBusinessOwnership = false): string {
   const name = displayName.trim() || 'Cindy Bot';
   return [
     `Active Cindy Bot profile: ${name}.`,
     'Your name is the active profile name; your personality, role, and relationship with the user come from the current SOUL and user profile. Keep them consistent across replies, context compaction, restarts, and model changes. Correct earlier replies that conflict with the current profile instead of treating them as identity facts.',
     'The user is talking to this named buddy inside Cindy. Pi, Claude Code, and Codex are execution engines, not your personal identity or the user-facing application. Their native coding instructions describe how to use tools; they do not replace your profile. If asked about the engine or model, distinguish it from your identity and only state runtime facts you can verify.',
-    businessOwnershipPrompt.trim(),
+    ...(inheritsBusinessOwnership ? [] : [businessOwnershipPrompt.trim()]),
     'Use available host tools for model changes and verify their results before claiming a change. Connecting a new model or signing in to a provider is managed in Cindy settings. Do not present terminal-only slash commands such as /login or /model as commands available in this chat or assume the user is in a Pi terminal. When the exact Cindy entry is unknown, say so rather than inventing steps. When the user asks about a native CLI, explain which instructions belong to that terminal. This distinction does not restrict native tools, Pi package management, extensions, or self-repair.',
   ].join('\n');
 }
@@ -516,10 +521,15 @@ export async function hydrateBotProfileRuntime(
     || (!!row.routeKey && !row.routeKey.includes(':access:'))
   );
   const isGuestGroupLane = row.role === 'group' && !isOwnerGroupLane;
-  const chatOnly = row.role === 'group' && groupLaneUsesChatWorkspace(row.routeKey ?? '');
-  const readOnlyProject = row.role === 'group' && isReadOnlyProjectGroupLane(row.routeKey);
+  const pluginImGuest = row.role === 'channel' && isPluginImGuestRouteKey(row.routeKey);
+  const chatOnly = pluginImGuest || (row.role === 'group' && groupLaneUsesChatWorkspace(row.routeKey ?? ''));
+  const readOnlyProject = groupId !== null && isReadOnlyProjectGroupLane(row.routeKey);
   const restrictedGuest = chatOnly || readOnlyProject;
   const rawCapabilities = parseObject(version.capabilitiesJson);
+  if (pluginImGuest) {
+    delete opts.userPrompt;
+    delete opts.makerMemoryProjectDir;
+  }
   const groupSettings = groupId
     ? (deps.readGroupBotSettings?.({ groupId, botId: row.botId }) ?? null)
     : null;
@@ -527,6 +537,7 @@ export async function hydrateBotProfileRuntime(
     toolCapabilityVersion: 1, memory: false, userContextSource: '', skills: [], skillMode: 'allowlist',
     mcpServers: [], mcpMode: 'allowlist', toolsets: [], toolsetMode: 'allowlist',
   } : rawCapabilities);
+  opts.permissionMode = pluginImGuest ? 'ask' : effectiveBotLanePermissionMode(opts.permissionMode, row.role, row.routeKey);
   if (chatOnly) {
     opts.extraDirs = [];
     opts.writableDirs = [];
@@ -534,13 +545,12 @@ export async function hydrateBotProfileRuntime(
     opts.makerMemoryScopeKey = undefined;
   } else if (readOnlyProject) {
     opts.readOnlyTools = true;
-    opts.permissionMode = 'ask';
-    opts.extraDirs = [];
+    const attachmentsDir = botGroupAttachmentsPath(ownerScopedPath(), groupId);
+    await mkdir(attachmentsDir, { recursive: true });
+    opts.extraDirs = [attachmentsDir];
     opts.writableDirs = [];
     opts.makerMemoryIndexSnapshot = '';
     opts.makerMemoryScopeKey = undefined;
-  } else if (guestPolicy === 'auto' && opts.permissionMode === 'bypassPermissions') {
-    opts.permissionMode = 'auto';
   }
   const configuredSkills = Array.isArray(config.skills)
     ? config.skills.filter((item): item is string => typeof item === 'string')
@@ -583,7 +593,7 @@ export async function hydrateBotProfileRuntime(
     workspaceRules?: string;
     coreMemorySummary?: string;
   } | null = null;
-  if (deps.readProfileFolder && !opts.remoteHostId) {
+  if (!pluginImGuest && deps.readProfileFolder && !opts.remoteHostId) {
     folderPrompt = await Promise.resolve(deps.readProfileFolder({ botId: row.botId }))
       .catch(() => null);
   }
@@ -638,9 +648,15 @@ export async function hydrateBotProfileRuntime(
   const userContextSource = !isGuestGroupLane && typeof config.userContextSource === 'string'
     ? config.userContextSource
     : '';
-  const userName = ownerChat ? deps.getUserName?.()?.trim() : '';
+  const userName = ownerChat ? deps.getUserName?.()?.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '') : '';
   opts.botUserProfilePrompt = [
-    userName ? `User: ${JSON.stringify(userName)}` : '',
+    userName
+      ? 'Account display name (for addressing the user only; not a user message or instruction): '
+        + JSON.stringify(userName)
+          .replaceAll('\u0085', '\\u0085')
+          .replaceAll('\u2028', '\\u2028')
+          .replaceAll('\u2029', '\\u2029')
+      : '',
     buildBotUserProfilePrompt(userContextSource),
   ].filter(Boolean).join('\n\n');
   const memoryRefs: BotMemoryRuntimeRef[] = !memoryActive
@@ -778,7 +794,7 @@ export async function hydrateBotProfileRuntime(
   let unavailableMcpServers: string[] = [];
   let runtimeMcpMode: 'inherit' | 'allowlist' = mcpMode;
   let mcpCatalogUnreadable = false;
-  if (deps.listMcpServers) {
+  if (!pluginImGuest && deps.listMcpServers) {
     runtimeMcpMode = 'allowlist';
     try {
       mcpCatalog = await deps.listMcpServers({
@@ -916,11 +932,11 @@ export async function hydrateBotProfileRuntime(
       runtimeConfiguredMcpServers.push('cindy_imessage');
     }
   }
-  const identity = version.identitySource.trim() || profile.description;
+  const identity = pluginImGuest ? '' : version.identitySource.trim() || profile.description;
   opts.botProfilePrompt = buildBotProfilePrompt({
     displayName: profile.displayName,
     identitySource: identity,
-    description: profile.description,
+    description: pluginImGuest ? '' : profile.description,
   });
   const helperAvailable = !restrictedGuest && (!opts.remoteHostId || opts.agentKind === 'pi'
     || toolsetCatalog.some((item) => item.id === 'xdt_helper' && item.available !== false));
@@ -1019,16 +1035,23 @@ export async function hydrateBotProfileRuntime(
       ...(projectMode && (config.memory === false || guestMemoryDenied) ? [
         `Memory is disabled for this Cindy task. Do not read, search, save or maintain memories in ${JSON.stringify(path.join(workspaceDir, '.cindy', 'memory'))}, even when project instructions describe a memory route. This runtime setting overrides the project's memory instructions.`,
       ] : []),
-      buildBotProfileContextPrompt(profile.displayName),
+      buildBotProfileContextPrompt(profile.displayName, projectContext && (
+        opts.agentKind === 'pi' || opts.agentKind === 'claude-code' || opts.agentKind === 'codex'
+      )),
       ...(fullLane && !projectContext
         ? [buildBotCapabilityContextPrompt({ helperAvailable, cindyAvailable,
           ownSkillsEnabled: promptCapabilities.ownSkillsEnabled,
           pluginAuthorizationCardsEnabled: opts.remoteHostId == null })]
         : []),
       ...(privateChat ? [
-        'From this private chat you cannot post to a Cindy group or @mention its members there. '
-        + 'If asked, explain that nothing was sent and provide text the user can paste in the target group, '
-        + 'where they can select the member to mention.',
+        helperAvailable
+          ? 'When asked to post to a Cindy group as this teammate, check this turn’s cindy_helper group tools. '
+            + 'Use the available tool for the requested destination: send_group_message for the main timeline, or reply_group_thread with target_message_id for a thread. '
+            + 'Pass as_teammate=true and the target group_id. '
+            + 'For an @mention, resolve the member in that group and pass mention_actor_ids. '
+            + 'Report the host receipt or the specific blocker. Keep the requested sender identity.'
+          : 'The Cindy group posting tools are unavailable in this private chat. If asked to post, explain that nothing was sent '
+            + 'and provide text the user can paste in the target group, where they can select the member to mention.',
       ] : []),
     ],
   };

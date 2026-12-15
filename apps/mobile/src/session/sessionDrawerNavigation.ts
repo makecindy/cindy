@@ -72,6 +72,116 @@ export function pushSessionDrillDown(
   }, { dangerouslySingular: () => undefined });
 }
 
+export interface CreatedSessionNavigationState {
+  key?: string;
+  type?: string;
+  index: number;
+  routes: readonly { key: string; name: string; params?: object }[];
+}
+
+export interface CreatedSessionNavigation {
+  getState?(): CreatedSessionNavigationState | undefined;
+  dispatch?(action: { type: 'RESET'; target?: string; payload: object }): void;
+}
+
+let createdSessionRouteSequence = 0;
+
+function isTaskListOriginRoute(name: string | undefined): boolean {
+  return name === 'index' || name === 'devices/index' || name === 'devices/[deviceId]';
+}
+
+function createdSessionOrigin(routes: CreatedSessionNavigationState['routes'], editorIndex: number) {
+  const editor = routes[editorIndex];
+  if (editor?.name !== 'sessions/new') return null;
+  const editorParams = editor.params as { sessionEntry?: string } | undefined;
+  if (editorParams?.sessionEntry === 'drillDown') {
+    return { keptEnd: editorIndex, sessionEntry: 'drillDown' as const };
+  }
+  let keptEnd = editorIndex;
+  while (keptEnd > 0 && routes[keptEnd - 1]!.name === 'sessions/[sessionId]') {
+    keptEnd -= 1;
+  }
+  return {
+    keptEnd,
+    sessionEntry: isTaskListOriginRoute(routes[keptEnd - 1]?.name) ? 'taskList' as const : undefined,
+  };
+}
+
+export function createdSessionRouteParams(
+  state: CreatedSessionNavigationState | undefined,
+  params: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const origin = state && createdSessionOrigin(state.routes, state.index);
+  return origin?.sessionEntry ? { ...params, sessionEntry: origin.sessionEntry } : params;
+}
+
+export function createdSessionNavigationState(
+  state: CreatedSessionNavigationState | undefined,
+  params: Record<string, string | undefined>,
+): ({
+  key?: string;
+  type?: string;
+  index: number;
+  routes: Array<{ key: string; name: string; params?: object }>;
+} & Record<string, unknown>) | null {
+  if (!state || state.type !== 'stack') return null;
+  const origin = createdSessionOrigin(state.routes, state.index);
+  if (!origin || origin.keptEnd === state.index) return null;
+  const { keptEnd, sessionEntry } = origin;
+  const routeKey = `sessions/[sessionId]-created-${Date.now().toString(36)}-${++createdSessionRouteSequence}`;
+  return {
+    ...state,
+    index: keptEnd,
+    routes: [
+      ...state.routes.slice(0, keptEnd),
+      { key: routeKey, name: 'sessions/[sessionId]', params: sessionEntry ? { ...params, sessionEntry } : params },
+    ],
+  };
+}
+
+export function releaseCreatedSessionEditorState(
+  state: CreatedSessionNavigationState | undefined,
+  originKey: string,
+): ({
+  key?: string;
+  type?: string;
+  index: number;
+  routes: Array<{ key: string; name: string; params?: object }>;
+} & Record<string, unknown>) | null {
+  if (!state) return null;
+  const index = state.routes.findIndex(route => route.key === originKey);
+  if (index < 0 || index >= state.index) return null;
+  const origin = createdSessionOrigin(state.routes, index);
+  if (!origin) return null;
+  const { keptEnd } = origin;
+  const removedCount = index - keptEnd + 1;
+  return {
+    ...state,
+    index: state.index - removedCount,
+    routes: [
+      ...state.routes.slice(0, keptEnd),
+      ...state.routes.slice(index + 1),
+    ],
+  };
+}
+
+export function replaceCreatedSessionRoute(
+  navigation: CreatedSessionNavigation | undefined,
+  router: Pick<ReturnType<typeof useRouter>, 'replace'>,
+  params: Record<string, string | undefined>,
+): void {
+  const state = navigation?.getState?.();
+  const resetState = createdSessionNavigationState(state, params);
+  if (resetState && navigation?.dispatch) {
+    navigation.dispatch({ type: 'RESET', payload: resetState });
+    return;
+  }
+  router.replace({
+    pathname: '/sessions/[sessionId]',
+    params: createdSessionRouteParams(state, params),
+  });
+}
+
 export function sessionSwipeReturnsToSource(
   state: { routes: readonly { key: string; name: string; params?: object }[] },
   routeKey: string,
@@ -81,5 +191,5 @@ export function sessionSwipeReturnsToSource(
   const params = state.routes[index].params as { sessionEntry?: string } | undefined;
   if (params?.sessionEntry === 'taskList') return false;
   const source = state.routes[index - 1].name;
-  return source !== 'index' && source !== 'devices/index' && source !== 'devices/[deviceId]';
+  return !isTaskListOriginRoute(source);
 }

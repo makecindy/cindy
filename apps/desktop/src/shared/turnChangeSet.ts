@@ -52,6 +52,7 @@ export interface TurnChangeSetDetail extends TurnChangeSetSummary {
 }
 
 export interface PersistedTurnChangeSetV1 {
+  dataOwnerId?: string;
   version: 1;
   reversibleFormat?: 'exact-text-v1';
   id: string;

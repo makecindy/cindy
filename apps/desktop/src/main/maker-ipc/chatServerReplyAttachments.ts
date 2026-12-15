@@ -1,3 +1,6 @@
+import { RichAnswerStream, richEvaluate, splitRichAnswer } from '@cindy/maker-shared/rich-answer';
+import { rewriteTaskImageReferences, taskImageReferences } from '../cindy-media/taskImageMarkdown.js';
+import { fileRefusedHere } from './chatServerErrors.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 
 export class ReplyFileUnavailable extends Error {
@@ -6,6 +9,110 @@ export class ReplyFileUnavailable extends Error {
 
 export function isNetworkOrDevicePath(value: string): boolean {
   return /^[\\/]{2}|^[\\/]\?\?[\\/]/.test(value);
+}
+
+export function missingReplyFile(error: unknown): null {
+  if (!fileRefusedHere(error)) throw error;
+  return null;
+}
+
+function isPublicMediaSource(value: unknown): boolean {
+  const url = typeof value === 'string' ? URL.parse(value) : null;
+  return !!url && (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password;
+}
+
+function isPrivateMediaLiteral(source: string): boolean {
+  return isNetworkOrDevicePath(source)
+    || /^(?:file:|sandbox:|xdt-(?:file|image|audio|video):|cindy-(?:remote-)?media:|[a-z]:[\\/])/i.test(source)
+    || (/^https?:\/\/[^/]/i.test(source) && !isPublicMediaSource(source));
+}
+
+function hasPrivateMediaLiteral(value: unknown): boolean {
+  if (typeof value === 'string') return isPrivateMediaLiteral(value.trim());
+  return value !== null && typeof value === 'object' && Object.values(value).some(hasPrivateMediaLiteral);
+}
+
+function canShareMediaSource(source: unknown): boolean {
+  if (source === null || typeof source !== 'object' || Array.isArray(source)) return isPublicMediaSource(source);
+  if (!('ref' in source && typeof source.ref === 'string') && !('args' in source && Array.isArray(source.args))) return false;
+  if (hasPrivateMediaLiteral(source)) return false;
+  const constant = richEvaluate(source, {});
+  return constant === undefined || isPublicMediaSource(constant);
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+}
+
+function stripMediaFromOperation(operation: Record<string, unknown>): boolean {
+  const props = asRecord(operation.props);
+  const patch = operation.op === 'patch';
+  let changed = false;
+  if (props && 'src' in props && (patch || ['image', 'video', 'audio', 'annotate'].includes(String(operation.kind)))
+    && !canShareMediaSource(props.src)) {
+    if (patch) props.src = '';
+    else delete props.src;
+    changed = true;
+  }
+  for (const children of [operation.children, props?.children]) {
+    if (!Array.isArray(children)) continue;
+    for (const child of children) {
+      const draft = asRecord(child);
+      if (draft && stripMediaFromOperation(draft)) changed = true;
+    }
+  }
+  return changed;
+}
+
+function stripMediaFromRichBody(body: string): string {
+  const edited = body.replace(/[^\n]+/g, line => {
+    if (!line.trim()) return line;
+    const ending = line.endsWith('\r') ? '\r' : '';
+    try {
+      const operation = asRecord(JSON.parse(line));
+      return operation && stripMediaFromOperation(operation) ? JSON.stringify(operation) + ending : line;
+    } catch {
+      return '{}' + ending;
+    }
+  });
+  if (edited === body || !new RichAnswerStream().update(body, true).issues
+    || new RichAnswerStream().update(edited, true).issues) return edited;
+  return edited.endsWith('\n') ? edited + '?\n' : edited + '\n?\n';
+}
+
+function stripReplyComponentMediaSources(text: string): string {
+  const parts = splitRichAnswer(text);
+  return parts.map((part, index) => {
+    const end = parts[index + 1]?.key ?? text.length;
+    if (part.bodyStart === undefined) return text.slice(part.key, end);
+    return text.slice(part.key, part.bodyStart) + stripMediaFromRichBody(part.source)
+      + text.slice(part.bodyStart + part.source.length, end);
+  }).join('');
+}
+
+export const replyImageLabel = (image: { alt: string }) => image.alt.replace(/[\\`*_{}[\]<>#!|]/g, '\\$&');
+
+export function stripReplyImageLinks(text: string, stripped = new Map<string, string>()): string {
+  for (const { url } of taskImageReferences(text)) {
+    const target = url.trim();
+    if (isPrivateMediaLiteral(target) || (target && !/^(?:[a-z][a-z0-9+.-]*:|[#?])/i.test(target))) {
+      stripped.set(url, url);
+    }
+  }
+  return stripReplyComponentMediaSources(rewriteTaskImageReferences(text, stripped, replyImageLabel));
+}
+
+export function trimGroupReplyText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const parts = splitRichAnswer(text);
+  const cut = parts.find((part, index) => part.bodyStart !== undefined
+    && part.key < limit && (parts[index + 1]?.key ?? text.length) > limit);
+  if (cut?.bodyStart === undefined) return text.slice(0, limit);
+  const bodyEnd = cut.bodyStart + cut.source.trimEnd().length;
+  if (cut.complete && bodyEnd <= limit) return text.slice(0, bodyEnd);
+  const lastWholeLine = text.lastIndexOf('\n', limit - 2);
+  return lastWholeLine >= cut.bodyStart ? text.slice(0, lastWholeLine + 1) + '?' : text.slice(0, cut.key);
 }
 
 export function mergeChatReplyAttachments(images: ChatUploadAttachment[], files: ChatUploadAttachment[]): ChatUploadAttachment[] {

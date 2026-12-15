@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { RemoteDesktopRequest } from '@cindy/device-link';
+import type { RemoteDesktopLease, RemoteDesktopRequest } from '@cindy/device-link';
 import type {
   RememberedViewerResolution,
   RemoteDesktopViewerApi,
@@ -52,6 +52,15 @@ async function fixture(
   const control = vi.fn(async (enabled: boolean) => ({ controlling: enabled }));
   if (firstControl) control.mockImplementationOnce(() => firstControl);
   const heartbeat = vi.fn(async () => ({ controlling: true }));
+  const switchDisplay = vi.fn(
+    async (displayId: string, _serial?: number): Promise<RemoteDesktopLease | null> => ({
+      lease: 'lease',
+      display: { id: displayId, name: displayId, width: 1736, height: 1133 },
+      controlling: true,
+      videoKept: true,
+    }),
+  );
+  const moveWindowHere = vi.fn(async () => ({ moved: true }));
   const clipboard = vi.fn(async () => {});
   const resolution = vi.fn(async (modeId: string) => ({
     lease: 'lease',
@@ -92,8 +101,8 @@ async function fixture(
             version: 1,
             enabled: true,
             canControl: true,
-            viewerDisplay: true,
-            viewerDisplayRestore: true,
+            viewerDisplay: !resolutionRestore,
+            viewerDisplayRestore: !resolutionRestore,
             resolutionRestore,
             clipboardText: true,
             automaticReconnect: true,
@@ -111,6 +120,10 @@ async function fixture(
           return control(request.enabled);
         case 'heartbeat':
           return heartbeat();
+        case 'switchDisplay':
+          return switchDisplay(request.displayId, request.serial);
+        case 'moveWindowHere':
+          return moveWindowHere();
         case 'displayModes':
           return [
             { id: '640', width: 640, height: 1242, current: false },
@@ -140,18 +153,147 @@ async function fixture(
     resolution: memory,
     ...options.api,
   } satisfies RemoteDesktopViewerApi;
-  controller = new DesktopViewerController(api, (options.root ?? {}) as HTMLElement, (state) => {
+  const root = options.root ?? { clientWidth: 960, clientHeight: 1920 };
+  controller = new DesktopViewerController(api, root as HTMLElement, (state) => {
     snapshot = state;
   });
   await vi.advanceTimersByTimeAsync(0);
-  return { control, heartbeat, clipboard, resolution, memory, api };
+  return { control, heartbeat, clipboard, resolution, memory, api, root, switchDisplay, moveWindowHere };
 }
 const present = () => runtime.post?.({ type: 'streaming', epoch: 'lease' });
 const mode4k = { id: '4k', width: 3840, height: 2160, current: false };
-const portrait = { id: '640', width: 640, height: 1242, current: false };
+function resize(root: { clientWidth: number; clientHeight: number }, width: number, height: number) {
+  Object.assign(root, { clientWidth: width, clientHeight: height });
+  runtime.post?.({ type: 'viewportChanged', width, height, epoch: 'lease' });
+}
 const inputEnabled = () =>
   runtime.receive.mock.calls.filter(([message]) => message.type === 'control').at(-1)?.[0]
     .enabled ?? false;
+
+const multiDisplayCaps = {
+  windowDisplay: true,
+  displays: [
+    { id: 'one', name: 'External', width: 3008, height: 1692 },
+    { id: 'two', name: 'Built-in', width: 1736, height: 1133 },
+  ],
+};
+
+it('follows the remote window once, then respects a manual screen choice and move', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  present();
+  const hint = { type: 'windowDisplay', epoch: 'lease', id: 'two', serial: 1 };
+  runtime.post?.(hint);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(current.switchDisplay).toHaveBeenCalledWith('two', 1);
+  expect(runtime.receive).toHaveBeenCalledWith({
+    type: 'displayGeometry',
+    width: 1736,
+    height: 1133,
+    restore: true,
+  });
+  expect(snapshot).toMatchObject({ displayId: 'two', controlling: true, controlPending: false });
+  expect(inputEnabled()).toBe(true);
+  controller.selectDisplay('one');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(current.switchDisplay).toHaveBeenLastCalledWith('one', undefined);
+  expect(snapshot).toMatchObject({ displayId: 'one', followWindow: false });
+  runtime.post?.(hint);
+  expect(snapshot.windowTarget).toBeFalsy();
+  runtime.post?.({ ...hint, serial: 2 });
+  expect(snapshot.windowTarget).toBe('two');
+  await expect(controller.moveWindowHere()).resolves.toBe(true);
+  expect(current.moveWindowHere).toHaveBeenCalledOnce();
+  expect(snapshot.windowTarget).toBeNull();
+  expect(current.switchDisplay).toHaveBeenCalledTimes(2);
+});
+
+it('waits for the new video attempt before accepting input on the switched display', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  const request = vi.spyOn(current.api, 'request');
+  const post = (type: string, attemptId?: string) => runtime.post?.({ type, epoch: 'lease', attemptId });
+  post('iceConfig', 'old');
+  post('streaming', 'old');
+  expect(inputEnabled()).toBe(true);
+  current.switchDisplay.mockResolvedValueOnce({
+    lease: 'lease', display: multiDisplayCaps.displays[1], controlling: true, videoKept: false,
+  });
+  runtime.post?.({ type: 'windowDisplay', epoch: 'lease', id: 'two', serial: 1 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ displayId: 'two', ready: false, controlling: false });
+  post('streaming', 'old');
+  post('streaming');
+  post('framePresented');
+  post('iceConfig', 'new');
+  post('streaming', 'old');
+  const click = {
+    type: 'input', epoch: 'lease', sequence: 1,
+    events: [{ kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 }],
+  };
+  runtime.post?.(click);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(current.heartbeat).toHaveBeenCalled();
+  expect(request.mock.calls.some(([, operation]) => operation.op === 'input')).toBe(false);
+  expect(inputEnabled()).toBe(false);
+  post('streaming', 'new');
+  expect(snapshot).toMatchObject({ displayId: 'two', ready: true, controlling: true });
+  expect(inputEnabled()).toBe(true);
+  runtime.post?.({ ...click, sequence: 2 });
+  expect(request.mock.calls.some(([, operation]) => operation.op === 'input')).toBe(true);
+});
+
+it('discards delayed screenshots and waits for a presentation from this display switch', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  const original = current.api.request;
+  const previous = deferred<{ jpeg: string }>();
+  const frame = vi.fn(async () => ({ jpeg: 'bmV3' })).mockReturnValueOnce(previous.promise);
+  vi.spyOn(current.api, 'request').mockImplementation(async (generation, request) =>
+    request.op === 'frame' ? frame() : original(generation, request));
+  runtime.post?.({ type: 'framePresented', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(350);
+  expect(frame).toHaveBeenCalledOnce();
+  current.switchDisplay.mockResolvedValueOnce({
+    lease: 'lease', display: multiDisplayCaps.displays[1], controlling: true, videoKept: false,
+  });
+  controller.selectDisplay('two');
+  await vi.advanceTimersByTimeAsync(0);
+  previous.resolve({ jpeg: 'b2xk' });
+  await vi.advanceTimersByTimeAsync(350);
+  expect(runtime.receive.mock.calls.filter(([message]) => message.type === 'frame')).toEqual([
+    [{ type: 'frame', jpeg: 'bmV3', displayRevision: 1 }],
+  ]);
+  runtime.post?.({ type: 'framePresented', epoch: 'lease', displayRevision: 0 });
+  expect(inputEnabled()).toBe(false);
+  runtime.post?.({ type: 'framePresented', epoch: 'lease', displayRevision: 1 });
+  expect(inputEnabled()).toBe(true);
+  expect(snapshot).toMatchObject({ ready: true, displayId: 'two', transport: 'screenshots' });
+});
+
+it('keeps the current display interactive when the host refuses to switch input', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  present();
+  current.switchDisplay.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] DESKTOP_DISPLAY_BUSY'));
+  controller.selectDisplay('two');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ displayId: 'one', windowTarget: 'two', ready: true, error: null });
+  expect(inputEnabled()).toBe(true);
+});
+
+it('ignores old leases and offers a temporary jump when automatic switching is unavailable', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  present();
+  const hint = { type: 'windowDisplay', epoch: 'lease', id: 'two', serial: 7 };
+  runtime.post?.({ ...hint, epoch: 'old' });
+  expect(current.switchDisplay).not.toHaveBeenCalled();
+  current.switchDisplay.mockResolvedValueOnce(null);
+  runtime.post?.(hint);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ displayId: 'one', windowTarget: 'two', controlling: true });
+  expect(inputEnabled()).toBe(true);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(snapshot.windowTarget).toBeNull();
+  runtime.post?.(hint);
+  expect(current.switchDisplay).toHaveBeenCalledOnce();
+});
 
 it('keeps high-resolution system modes on a restorable lease', async () => {
   const f = await fixture(undefined, true);
@@ -173,7 +315,7 @@ it('does not silently make a persistent resolution change on an older host', asy
 it('matches the viewer ratio without replacing the lease or resetting input sequence', async () => {
   const f = await fixture();
   present();
-  await controller.fitDisplay(500, 1000);
+  await controller.followWindow();
   expect(snapshot.displayId).toBe('one');
   expect(snapshot.controlling).toBe(true);
   expect(f.control).toHaveBeenLastCalledWith(true);
@@ -188,10 +330,11 @@ it('matches the viewer ratio without replacing the lease or resetting input sequ
 });
 
 it('changes portrait resolution using the same temporary screen lease', async () => {
-  await fixture();
+  const { root } = await fixture();
   present();
-  await controller.fitDisplay(500, 1000);
-  await controller.resolution(portrait);
+  await controller.followWindow();
+  resize(root, 640, 1242);
+  await vi.advanceTimersByTimeAsync(250);
   expect(snapshot.controlling).toBe(true);
   expect(snapshot.displayId).toBe('one');
   expect(runtime.receive).toHaveBeenCalledWith({
@@ -279,6 +422,7 @@ it('ignores clipboard messages from the picture; shortcuts reach the host as key
 
 const syncOn = async (clipboardSync: RemoteDesktopViewerApi['clipboardSync']) => {
   const current = await fixture(undefined, false, {
+    caps: { clipboardSync: true },
     api: {
       clipboardSync,
       preferences: async () => ({
@@ -307,12 +451,12 @@ it('a paste shortcut holds the keys until the local clipboard has been pushed', 
   runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
   runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
   await vi.advanceTimersByTimeAsync(0);
-  expect(clipboardSync).toHaveBeenCalledExactlyOnceWith(1);
+  expect(clipboardSync).toHaveBeenCalledExactlyOnceWith(1, 'paste');
   expect(gateReleases()).toBe(0);
-  sync.resolve({ ...idle, notice: 'clipboardSyncSkipped' });
+  sync.resolve({ ...idle, notice: 'clipboardSyncTooLarge' });
   await vi.advanceTimersByTimeAsync(0);
   expect(gateReleases()).toBe(1);
-  expect(snapshot.safety.notice).toBe('clipboardSyncSkipped');
+  expect(snapshot.safety.notice).toBe('clipboardSyncTooLarge');
 });
 
 it('an earlier paste reaching its deadline never opens the gate a later paste re-armed', async () => {
@@ -377,6 +521,7 @@ it('a display switch that drops and regains control without a reconnect drops th
   const first = deferred<RemoteViewerSafety>();
   const clipboardSync = vi.fn(() => first.promise);
   await fixture(undefined, true, {
+    caps: { clipboardSync: true },
     api: {
       clipboardSync,
       preferences: async () => ({
@@ -440,17 +585,17 @@ it('a paste waiting on the old session never opens the gate of the next one', as
   expect(gateReleases()).toBe(1);
 });
 
-it('a copy shortcut pulls the computer clipboard shortly after; paste never waits with sync off', async () => {
+it('a copy shortcut pulls the computer clipboard shortly after; paste never waits when host lacks clipboardSync', async () => {
   const clipboardSync = vi.fn(async () => idle);
   await syncOn(clipboardSync);
   runtime.post?.({ type: 'clipboardIntent', action: 'copy', epoch: 'lease' });
   await vi.advanceTimersByTimeAsync(199);
   expect(clipboardSync).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
-  expect(clipboardSync).toHaveBeenCalledExactlyOnceWith(1);
+  expect(clipboardSync).toHaveBeenCalledExactlyOnceWith(1, 'copy');
   controller.dispose();
   const off = vi.fn(async () => idle);
-  await fixture(undefined, false, { api: { clipboardSync: off } });
+  await fixture(undefined, false, { caps: { clipboardSync: false }, api: { clipboardSync: off } });
   present();
   runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
   runtime.post?.({ type: 'clipboardIntent', action: 'copy', epoch: 'lease' });
@@ -757,7 +902,7 @@ it('sizes the actual-size window without the fullscreen system inset on the tool
 });
 
 it('passes actual logical geometry to rendering and reacquires control after fitting', async () => {
-  const f = await fixture();
+  const f = await fixture(undefined, false, { root: { clientWidth: 1920, clientHeight: 1420 } });
   const original = f.api.request;
   vi.spyOn(f.api, 'request').mockImplementation(async (generation, request) =>
     request.op === 'viewerDisplay'
@@ -770,7 +915,8 @@ it('passes actual logical geometry to rendering and reacquires control after fit
       : original(generation, request),
   );
   present();
-  await controller.fitDisplay(1920, 1420);
+  const request = f.api.request;
+  await controller.followWindow();
   expect(runtime.receive).toHaveBeenCalledWith({
     type: 'videoSettings',
     width: 960,
@@ -780,8 +926,10 @@ it('passes actual logical geometry to rendering and reacquires control after fit
   });
   expect(snapshot.controlling).toBe(true);
   expect(f.control).toHaveBeenLastCalledWith(true);
-  const current = (await controller.resolutionModes()).filter((mode) => mode.current);
-  expect(current).toMatchObject([{ width: 1920, height: 1420 }]);
+  expect(snapshot.fittedDisplay).toEqual({ width: 960, height: 710 });
+  resize(f.root, 1920, 1420);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(vi.mocked(request).mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(1);
 });
 
 const sent = (type: string) =>
@@ -792,7 +940,7 @@ it('keeps the running video when the host confirms a live display switch', async
   const request = vi.spyOn(f.api, 'request');
   present();
   runtime.receive.mockClear();
-  await controller.fitDisplay(500, 1000);
+  await controller.followWindow();
   expect(request).toHaveBeenCalledWith(
     1,
     expect.objectContaining({ op: 'viewerDisplay', keepVideo: true }),
@@ -825,27 +973,76 @@ it('applies a listed mode without reading the mode list again', async () => {
   expect(request.mock.calls.some(([, r]) => r.op === 'displayModes')).toBe(false);
 });
 
-it('offers same-ratio choices after fitting and restores the original display', async () => {
+it('coalesces dragging and cancels a pending resize when restoring the original display', async () => {
   const f = await fixture();
   const request = vi.spyOn(f.api, 'request');
+  const changes = () => request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay');
   present();
-  expect((await controller.resolutionModes()).map((mode) => mode.id)).toEqual(['4k']);
-  await controller.fitDisplay(500, 1000);
-  expect(snapshot.fittedDisplay).toEqual({ width: 960, height: 1920 });
-  const fitted = await controller.resolutionModes();
-  expect(fitted.every((mode) => Math.abs(mode.width / mode.height - 0.5) < 0.003)).toBe(true);
-  expect(fitted.find((mode) => mode.current)).toMatchObject({ width: 960, height: 1920 });
-  await controller.resolution(fitted[0]);
-  expect(request).toHaveBeenLastCalledWith(
-    1,
-    expect.objectContaining({ op: 'control', enabled: true }),
-    undefined,
-  );
-  expect(snapshot.fittedDisplay).toEqual({ width: 960, height: 1920 });
-  await controller.fitDisplay(500, 1000);
-  expect(request.mock.calls.some(([, r]) => r.op === 'restoreViewerDisplay')).toBe(false);
+  resize(f.root, 1200, 900);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(changes()).toHaveLength(0);
+  await controller.followWindow();
+  const resizeWindow = vi.spyOn(f.api, 'resize');
+  controller.actualSize();
+  expect(resizeWindow).not.toHaveBeenCalled();
+  expect(sent('actualSize')).toHaveLength(1);
+  expect(changes()).toHaveLength(1);
+  resize(f.root, 1210, 920);
+  await vi.advanceTimersByTimeAsync(200);
+  resize(f.root, 1501, 971);
+  await vi.advanceTimersByTimeAsync(249);
+  expect(changes()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(changes()).toHaveLength(2);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1501, height: 971 });
+  expect(f.memory.mock.calls.filter((args) => args.length === 3)).toHaveLength(1);
+  expect(snapshot.displayId).toBe('one');
+  resize(f.root, 500, 1000);
   await controller.restoreDisplay();
+  resize(f.root, 1350, 810);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(changes()).toHaveLength(2);
   expect(request.mock.calls.some(([, r]) => r.op === 'restoreViewerDisplay')).toBe(true);
+  expect(snapshot.fittedDisplay).toBeNull();
+  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', null);
+});
+
+it('pins an exact size until follow is selected again, including a queued drag', async () => {
+  const f = await fixture();
+  const request = vi.spyOn(f.api, 'request');
+  const sizes = () => request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay');
+  present();
+  await controller.followWindow();
+  resize(f.root, 1102, 720);
+  const fixed = { width: 1920, height: 1080 };
+  await controller.fixedResolution(fixed);
+  resize(f.root, 1060, 738);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(sizes()).toHaveLength(2);
+  expect(snapshot.fittedDisplay).toEqual({ ...fixed, fixed: true });
+  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', { kind: 'fixed', ...fixed });
+  await controller.fixedResolution({ width: 900, height: 1600 });
+  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', { kind: 'fixed', width: 900, height: 1600 });
+  await controller.followWindow();
+  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', { kind: 'fit', width: 1060, height: 738 });
+  resize(f.root, 1111, 763);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1111, height: 763 });
+});
+
+it('reconnects at the exact saved size, rejects invalid input and restores the source', async () => {
+  const f = await fixture(undefined, false, {
+    remembered: { kind: 'fixed', width: 1537, height: 946 },
+  });
+  const request = vi.spyOn(f.api, 'request');
+  present();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(snapshot.fittedDisplay).toEqual({ fixed: true, width: 1537, height: 946 });
+  await expect(controller.fixedResolution({ width: 2561, height: 960 })).rejects.toThrow(
+    'DESKTOP_DISPLAY_MODE_MISSING',
+  );
+  expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(1);
+  await controller.restoreDisplay();
   expect(snapshot.fittedDisplay).toBeNull();
   expect(f.memory).toHaveBeenLastCalledWith(1, 'one', null);
 });
@@ -887,7 +1084,7 @@ it('reapplies a remembered system mode once control and the first frame are read
   expect(f.resolution).toHaveBeenCalledOnce();
 });
 
-it('reapplies a remembered fit at its own size and ratio', async () => {
+it('reapplies a remembered fit using this window instead of the previous dimensions', async () => {
   const f = await fixture(undefined, false, {
     remembered: { kind: 'fit', width: 1280, height: 960 },
     root: { clientWidth: 1000, clientHeight: 500 },
@@ -897,31 +1094,138 @@ it('reapplies a remembered fit at its own size and ratio', async () => {
   await vi.advanceTimersByTimeAsync(0);
   expect(request).toHaveBeenCalledWith(
     1,
-    expect.objectContaining({ op: 'viewerDisplay', width: 1280, height: 960 }),
+    expect.objectContaining({ op: 'viewerDisplay', width: 1000, height: 500 }),
     undefined,
   );
-  expect(snapshot.fittedDisplay).toEqual({ width: 1280, height: 960 });
+  expect(snapshot.fittedDisplay).toEqual({ width: 1000, height: 500 });
 });
 
-it('switches the fitted ratio and keeps it across same-ratio sizes', async () => {
+it('applies only the final size after an in-flight change and ignores hidden windows', async () => {
   const f = await fixture();
+  const pending = deferred<void>();
+  const original = f.api.request;
+  const request = vi.spyOn(f.api, 'request').mockImplementation(async (generation, r) => {
+    if (r.op === 'viewerDisplay') await pending.promise;
+    return original(generation, r);
+  });
+  const changes = () => request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay');
+  present();
+  const first = controller.followWindow();
+  resize(f.root, 980, 800);
+  await vi.advanceTimersByTimeAsync(400);
+  resize(f.root, 1200, 680);
+  expect(changes()).toHaveLength(1);
+  pending.resolve();
+  await first;
+  await vi.advanceTimersByTimeAsync(300);
+  expect(changes()).toHaveLength(2);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1200, height: 680 });
+  controller.setHidden(true);
+  resize(f.root, 1350, 810);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(changes()).toHaveLength(2);
+  controller.setHidden(false);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1350, height: 810 });
+});
+
+it('leaves the original display untouched for a stale system preset', async () => {
+  const f = await fixture(undefined, true, {
+    caps: { viewerDisplay: true, viewerDisplayRestore: true },
+    remembered: { kind: 'mode', modeId: '4k', width: 3840, height: 2160 },
+  });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.resolution).not.toHaveBeenCalled();
+  expect(snapshot.fittedDisplay).toBeNull();
+});
+
+it('never starts window matching without the ability to restore the display', async () => {
+  const f = await fixture(undefined, false, {
+    caps: { viewerDisplayRestore: false },
+    remembered: { kind: 'fit', width: 1200, height: 700 },
+  });
   const request = vi.spyOn(f.api, 'request');
   present();
-  await controller.fitDisplay(500, 1000);
-  const screenRatio = { width: 1512, height: 982 };
-  await controller.fitDisplay(1512, 982, true, undefined, { ratio: screenRatio });
-  expect(request).toHaveBeenCalledWith(
-    1,
-    expect.objectContaining({ op: 'viewerDisplay', width: 1512, height: 982 }),
-    undefined,
-  );
-  expect(snapshot.fittedDisplay).toEqual(screenRatio);
-  await controller.resolution({ id: 'fitted:1210x786', width: 1210, height: 786, current: false });
-  expect(snapshot.fittedDisplay).toEqual(screenRatio);
-  expect(f.memory).toHaveBeenLastCalledWith(1, 'one', { kind: 'fit', width: 1210, height: 786 });
+  await controller.followWindow();
+  resize(f.root, 1120, 960);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(request.mock.calls.some(([, r]) => r.op === 'viewerDisplay')).toBe(false);
 });
 
-it('does not retry a remembered choice that failed in this window', async () => {
+it.each(['resize', 'fixed resolution'])(
+  'does not replay a timed-out %s or carry its failure into a new connection',
+  async (operation) => {
+    const f = await fixture();
+    present();
+    await controller.followWindow();
+    const original = f.api.request;
+    const request = vi.spyOn(f.api, 'request').mockImplementation(async (generation, r) => {
+      if (r.op === 'viewerDisplay') throw new Error('[PRECONDITION_FAILED] INVOKE_TIMEOUT');
+      return original(generation, r);
+    });
+    if (operation === 'resize') {
+      resize(f.root, 1024, 768);
+    } else {
+      await expect(controller.fixedResolution({ width: 1024, height: 768 })).rejects.toThrow(
+        'INVOKE_TIMEOUT',
+      );
+    }
+    await vi.advanceTimersByTimeAsync(300);
+    present();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(request.mock.calls.filter(([, r]) => r.op === 'start')).toHaveLength(1);
+    expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(1);
+    expect(snapshot).toMatchObject({ ready: true, fittedDisplay: null, displayChangeFailed: false });
+  },
+);
+
+it('resumes a pending window resize only after a failed disconnect', async () => {
+  const pending = deferred<void>();
+  const f = await fixture(undefined, false, {
+    api: {
+      close: async () => {
+        await pending.promise;
+        throw new Error('DESKTOP_CLOSE_FAILED');
+      },
+    },
+  });
+  present();
+  await controller.followWindow();
+  const request = vi.spyOn(f.api, 'request');
+  resize(f.root, 1154, 711);
+  const closing = controller.close();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(request.mock.calls.some(([, r]) => r.op === 'viewerDisplay')).toBe(false);
+  pending.resolve();
+  await expect(closing).rejects.toThrow('DESKTOP_CLOSE_FAILED');
+  await vi.advanceTimersByTimeAsync(600);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1154, height: 711 });
+  expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(1);
+});
+
+it('keeps the saved resolution after a failed switch and retries on a new connection', async () => {
+  const f = await fixture();
+  present();
+  await controller.fixedResolution({ width: 1440, height: 900 });
+  const original = f.api.request;
+  const request = vi.spyOn(f.api, 'request').mockImplementation(async (generation, r) => {
+    if (r.op === 'viewerDisplay' && r.width === 1920) throw new Error('DESKTOP_DISPLAY_FAILED');
+    return original(generation, r);
+  });
+  await expect(controller.fixedResolution({ width: 1920, height: 1080 })).rejects.toThrow();
+  expect(snapshot.displayChangeFailed).toBe(true);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1440, height: 900, fixed: true });
+  controller.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(2);
+  expect(snapshot.displayChangeFailed).toBe(false);
+  expect(snapshot.fittedDisplay).toEqual({ width: 1440, height: 900, fixed: true });
+});
+
+it('tries a failed remembered mode once per connection even if control changes', async () => {
   const f = await fixture(undefined, true, {
     remembered: { kind: 'mode', modeId: '4k', width: 3840, height: 2160 },
   });
@@ -931,11 +1235,12 @@ it('does not retry a remembered choice that failed in this window', async () => 
   expect(f.resolution).toHaveBeenCalledOnce();
   f.heartbeat.mockResolvedValueOnce({ controlling: false });
   await vi.advanceTimersByTimeAsync(3000);
+  expect(f.resolution).toHaveBeenCalledOnce();
   controller.retry();
   await vi.advanceTimersByTimeAsync(0);
   present();
   await vi.advanceTimersByTimeAsync(0);
-  expect(f.resolution).toHaveBeenCalledOnce();
+  expect(f.resolution).toHaveBeenCalledTimes(2);
 });
 
 const channelFixture = async (caps: Record<string, unknown> = { channelRequests: true }) => {
@@ -1051,7 +1356,7 @@ it('needs no separate control request when the host grants it with the lease and
   present();
   expect(f.control).not.toHaveBeenCalled();
   expect(snapshot).toMatchObject({ controlling: true, ready: true });
-  await controller.fitDisplay(500, 1000);
+  await controller.followWindow();
   expect(request).toHaveBeenCalledWith(
     1,
     expect.objectContaining({ op: 'viewerDisplay', control: true }),
@@ -1223,4 +1528,60 @@ it('shows a device screen as that device: touches, its own buttons and its turns
   ]);
   await vi.advanceTimersByTimeAsync(2000);
   expect(requests.some((request) => request.op === 'frame')).toBe(false);
+});
+
+it('releases paste gate immediately without calling clipboardSync on legacy hosts lacking clipboardSync capability', async () => {
+  const clipboardSync = vi.fn(async () => idle);
+  await fixture(undefined, false, { api: { clipboardSync } });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  const before = gateReleases();
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  runtime.post?.({ type: 'clipboardIntent', action: 'copy', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(gateReleases()).toBe(before + 1);
+  expect(clipboardSync).not.toHaveBeenCalled();
+});
+
+it('starts the copy sync timer only after an active paste gate releases', async () => {
+  const paste = deferred<RemoteViewerSafety>();
+  const clipboardSync = vi.fn((_generation: number, intent?: string) =>
+    intent === 'paste' ? paste.promise : Promise.resolve(idle),
+  );
+  await syncOn(clipboardSync);
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  runtime.post?.({ type: 'clipboardIntent', action: 'copy', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(clipboardSync).toHaveBeenCalledTimes(1);
+  expect(clipboardSync).toHaveBeenCalledWith(1, 'paste');
+  paste.resolve(idle);
+  await vi.advanceTimersByTimeAsync(199);
+  expect(clipboardSync).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(clipboardSync).toHaveBeenCalledTimes(2);
+  expect(clipboardSync).toHaveBeenLastCalledWith(1, 'copy');
+});
+
+it('waits for the newest paste gate before starting copy sync when another paste supersedes an earlier gate', async () => {
+  const paste = deferred<RemoteViewerSafety>();
+  const clipboardSync = vi.fn((_generation: number, intent?: string) =>
+    intent === 'paste' ? paste.promise : Promise.resolve(idle),
+  );
+  await syncOn(clipboardSync);
+  const before = gateReleases();
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  runtime.post?.({ type: 'clipboardIntent', action: 'copy', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(500);
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(700);
+  expect(gateReleases()).toBe(before);
+  expect(clipboardSync).toHaveBeenCalledTimes(1);
+  expect(clipboardSync).toHaveBeenCalledWith(1, 'paste');
+  await vi.advanceTimersByTimeAsync(300);
+  expect(gateReleases()).toBe(before + 1);
+  await vi.advanceTimersByTimeAsync(199);
+  expect(clipboardSync).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(clipboardSync).toHaveBeenCalledTimes(2);
+  expect(clipboardSync).toHaveBeenLastCalledWith(1, 'copy');
 });

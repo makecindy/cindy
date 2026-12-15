@@ -1,5 +1,5 @@
 import { Bot, ChevronDown, ChevronRight } from 'lucide-react';
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useInRouterContext, useNavigate } from 'react-router-dom';
 
@@ -13,9 +13,10 @@ import {
   SettingsSection,
 } from '@/components/ui/settings-rows';
 import { BotAvatar } from '@/features/bots/BotAvatar';
+import { BotImConnectionDialog, botImIdentityLabel } from '@/features/bots/BotImConnectionDialog';
 import { useBotProfiles } from '@/features/bots/botStore';
-import { maskBotImContextId } from '@/features/bots/botImConnectionClient';
-import type { BotImChannel, BotImConnectionView } from '../../../shared/botImConnection';
+import { botImConnectionApi } from '@/features/bots/botImConnectionClient';
+import type { BotImChannel, BotImConnectionListPayload, BotImConnectionView } from '../../../shared/botImConnection';
 
 export interface ImBotNav {
   page: string | null;
@@ -24,6 +25,9 @@ export interface ImBotNav {
   back(): void;
   appName?: string;
   companionConnections: readonly BotImConnectionView[];
+  initialConnectionId?: string | null;
+  consumeConnectionId?: () => void;
+  applyCompanionConnections?: (next: BotImConnectionListPayload) => void;
 }
 
 const ImBotNavContext = createContext<ImBotNav>({
@@ -206,58 +210,80 @@ export function ImCompanionBotRows({ channel }: { channel: Exclude<BotImChannel,
   const connections = nav.companionConnections.filter((item) => item.channel === channel);
   if (connections.length === 0) return null;
   return inRouter
-    ? <ImCompanionBotRowsWithNav channel={channel} connections={connections} />
-    : <ImCompanionBotRowsBody channel={channel} connections={connections} />;
+    ? <ImCompanionBotRowsWithNav connections={connections} />
+    : <ImCompanionBotRowsBody connections={connections} />;
 }
 
 function ImCompanionBotRowsWithNav({
-  channel,
   connections,
 }: {
-  channel: Exclude<BotImChannel, 'imessage'>;
   connections: readonly BotImConnectionView[];
 }) {
   const navigate = useNavigate();
-  return <ImCompanionBotRowsBody channel={channel} connections={connections} onOpenBot={(id) => navigate(`/bots/${encodeURIComponent(id)}?settings=1`)} />;
+  return <ImCompanionBotRowsBody connections={connections} onOpenBot={(id) => navigate(`/bots/${encodeURIComponent(id)}?settings=1&settingsPage=channels`)} />;
 }
 
 function ImCompanionBotRowsBody({
-  channel,
   connections,
   onOpenBot,
 }: {
-  channel: Exclude<BotImChannel, 'imessage'>;
   connections: readonly BotImConnectionView[];
   onOpenBot?: (botId: string) => void;
 }) {
   const { t } = useTranslation();
+  const nav = useImBotNav();
   const bots = useBotProfiles();
+  const api = botImConnectionApi();
+  const [openId, setOpenId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!nav.initialConnectionId) return;
+    if (connections.some((item) => item.id === nav.initialConnectionId)) {
+      setOpenId(nav.initialConnectionId);
+      nav.consumeConnectionId?.();
+    }
+  }, [connections, nav]);
+
+  const rowTitle = (conn: BotImConnectionView) =>
+    botImIdentityLabel(conn) || t('settings.imBot.list.companionBot');
+  const activeConn = openId ? (connections.find((item) => item.id === openId) ?? null) : null;
+  const activeBot = activeConn ? bots.find((item) => item.id === activeConn.botId) : undefined;
+  const activeName = activeBot?.name ?? t('settings.imBot.replyTarget.missingCompanion');
+
   return (
     <>
       {connections.map((conn) => {
         const bot = bots.find((item) => item.id === conn.botId);
         const name = bot?.name ?? t('settings.imBot.replyTarget.missingCompanion');
-        const identity = conn.identity.username
-          ? (channel === 'telegram' ? `@${conn.identity.username}` : conn.identity.username)
-          : conn.botContextId
-            ? maskBotImContextId(conn.botContextId)
-            : null;
         const statusLabel = t(`bots.channels.status.${conn.status.kind}`);
         return (
           <SettingsRow
             key={conn.id}
             lead={bot ? <BotAvatar bot={bot} size="sm" className="h-8 w-8" /> : <SettingsRowIcon><Bot size={16} aria-hidden /></SettingsRowIcon>}
-            title={identity ?? t('settings.imBot.list.companionBot')}
+            title={rowTitle(conn)}
             hint={
               <ImBotStatusText tone={COMPANION_CONN_TONE[conn.status.kind]}>
                 {[statusLabel, t('settings.imBot.replyTarget.summary', { name })].join(' · ')}
               </ImBotStatusText>
             }
-            chevron={!!bot && !!onOpenBot}
-            onClick={bot && onOpenBot ? () => onOpenBot(bot.id) : undefined}
+            chevron
+            onClick={() => setOpenId(conn.id)}
           />
         );
       })}
+      {activeConn ? (
+        <BotImConnectionDialog
+          key={activeConn.id}
+          connection={activeConn}
+          api={api}
+          botName={activeName}
+          title={rowTitle(activeConn)}
+          open
+          onOpenChange={(next) => { if (!next) setOpenId(null); }}
+          onApplied={(next) => nav.applyCompanionConnections?.(next)}
+          onOpenBot={activeBot && onOpenBot ? () => onOpenBot(activeBot.id) : undefined}
+        />
+      ) : null}
     </>
   );
 }

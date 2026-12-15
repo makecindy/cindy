@@ -48,6 +48,7 @@ export function BotSettingsDrawer() {
     requestedPage === 'model' ||
     requestedPage === 'voice' ||
     requestedPage === 'channels' ||
+    requestedPage === 'automations' ||
     requestedPage === 'wallpaper'
       ? requestedPage
       : initialPage;
@@ -161,7 +162,7 @@ export function BotSettingsDrawer() {
                 key={`${remoteBot.deviceId}:${remoteBot.id}:${open}:${localInitialPage}`}
                 bot={remoteBot}
                 controlOff={homeControlOff(cloudCompanionAt(cloud, remoteBot.deviceId, remoteBot.id) ?? undefined, devices)}
-                initialPage={localInitialPage}
+                initialPage={localInitialPage === 'automations' ? 'home' : localInitialPage}
                 beforeCloseRef={beforeCloseRef}
                 onWallpaperPageChange={setWallpaperPreviewOpen}
                 onBack={performClose}

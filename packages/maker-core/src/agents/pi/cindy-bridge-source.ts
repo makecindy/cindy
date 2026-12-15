@@ -1,3 +1,5 @@
+import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
+import { isPiPlan } from './plan.js';
 import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
 import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
@@ -25,6 +27,7 @@ import { shellInputRedirectionParserSource } from "../shared/shell-input-redirec
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
+import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
 
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
 const CREDENTIAL_WORD_BOUNDARY = '\u0001';
@@ -43,6 +46,7 @@ const SENSITIVE_CREDENTIAL_SELECTOR_GLOBS = [...new Set(
 )];
 
 export const CINDY_BRIDGE_EXTENSION_FILENAME = "cindy-bridge.ts";
+export const CINDY_PI_PLAN_CALL_STATUS = 'cindy:plan-call';
 export const CINDY_PI_TEXT_ONLY_INPUT_PREFIX = '[CINDY_TEXT_ONLY_INPUT]:';
 export const CINDY_PI_MODEL_REQUEST_INPUT_PREFIX = '[CINDY_MODEL_REQUEST]:';
 export const CINDY_PI_TEXT_ONLY_READY_PREFIX = 'cindy:text-only-ready:';
@@ -60,7 +64,7 @@ export function projectPiRequestDiagnostics(value: unknown): Record<string, numb
   if (typeof row.preparationMs === 'number' && Number.isFinite(row.preparationMs)
       && row.preparationMs >= 0 && row.preparationMs <= 60_000) result.preparationMs = Math.round(row.preparationMs);
   result.wireEffort = typeof row.wireEffort === 'string' &&
-    ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(row.wireEffort)
+    ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(row.wireEffort)
     ? row.wireEffort : null;
   return result;
 }
@@ -229,6 +233,8 @@ const SECRET_ENV_NAMES = new Set<string>([
   'CINDY_PI_TASK_SYSTEM_PROMPT_FILE',
   'CINDY_PI_FAST_MODELS',
   'CINDY_PI_TURN_TOOL_POLICY',
+  'CINDY_PI_IM_PROJECT_QUERY',
+  'CINDY_PI_IM_QUERY_TOOLS',
   'CINDY_PI_TOOL_LIFECYCLE',
   PI_PACKAGE_MANAGEMENT_ENV,
   PI_BASH_PACKAGE_HOME_ENV,
@@ -2809,6 +2815,7 @@ const CINDY_MCP_CALL_TOOL = 'cindy_mcp_call_tool';
 const CINDY_LIST_AGENTS_TOOL = 'list_agents';
 const CINDY_LIST_MACHINES_TOOL = 'list_machines';
 const CINDY_INPUT_HANDOFF_TOOL = 'request_input_handoff';
+const CINDY_GHOST_CALL_TOOL = 'mcp__cindy__ghost_call';
 const CINDY_CREATE_TEAMMATE_TOOL = 'create_teammate';
 const CINDY_BOT_MEMORY_TOOL = 'bot_memory';
 const CINDY_DIRECT_BOT_TOOLS = new Set([
@@ -3613,6 +3620,20 @@ class CindyMcpGateway {
     this.reconnectors.set(serverName, connect);
   }
 
+  remove(serverName: string): void {
+    const previous = this.clients.get(serverName);
+    this.clients.delete(serverName);
+    if (previous) void previous.close();
+    for (const [key, tool] of this.tools) {
+      if (tool.serverName === serverName) this.tools.delete(key);
+    }
+    this.reconnectors.delete(serverName);
+    this.reconnecting.delete(serverName);
+    this.unavailableServers.delete(serverName);
+    this.innerListingCache.delete(serverName);
+    this.serverDisplayNames.delete(serverName);
+  }
+
   private needsRecovery(serverName: string): boolean {
     return this.reconnectors.has(serverName)
       && (this.unavailableServers.has(serverName) || this.clients.get(serverName)?.needsReconnect === true);
@@ -3715,9 +3736,15 @@ class CindyMcpGateway {
     };
   }
 
+  resolveDirectGhostCall(input: unknown): ResolvedMcpGatewayCall | null {
+    const tool = this.tools.get(mcpGatewayKey('cindy', 'ghost_call'));
+    return tool ? { qualifiedName: CINDY_GHOST_CALL_TOOL, args: recordInput(input), tool } : null;
+  }
+
   /** The real MCP identity of a tool the model called by its short name, for the permission and capture hooks. */
   resolveHookedCall(toolName: string, input: unknown): ResolvedMcpGatewayCall | null {
     if (toolName === CINDY_MCP_CALL_TOOL) return this.resolveCall(input);
+    if (toolName === CINDY_GHOST_CALL_TOOL) return this.resolveDirectGhostCall(input);
     if (CINDY_DIRECT_BOT_TOOLS.has(toolName) || toolName === CINDY_LIST_MACHINES_TOOL || toolName === CINDY_ASYNC_QUESTION_TOOL || toolName === CINDY_INPUT_HANDOFF_TOOL || toolName === CINDY_MANAGE_QUESTIONS_TOOL) return this.resolveDirectHelperTool(toolName, input);
     return toolName === CINDY_BOT_MEMORY_TOOL ? this.resolveBotMemory(input) : null;
   }
@@ -4405,6 +4432,21 @@ class CindyMcpGateway {
       });
     }
 
+    const ghostCall = this.resolveDirectGhostCall({});
+    if (ghostCall) {
+      pi.registerTool({
+        name: CINDY_GHOST_CALL_TOOL,
+        label: 'Plugin call',
+        description: ghostCall.tool.description,
+        parameters: ghostCall.tool.inputSchema,
+        execute: async (_toolCallId: string, params: unknown, signal?: AbortSignal) => {
+          const resolved = this.resolveDirectGhostCall(params);
+          if (!resolved) throw new Error('Cindy tool ' + CINDY_GHOST_CALL_TOOL + ' is unavailable in this task.');
+          return this.executeResolvedCall(resolved, signal);
+        },
+      });
+    }
+
     // The first step of any work across computers: behind the MCP gateway, models answered
     // with their own ssh commands instead of finding it.
     if (this.resolveDirectHelperTool(CINDY_LIST_MACHINES_TOOL, {})) {
@@ -4644,6 +4686,50 @@ function rgGlob(
         return;
       }
       settle(() => resolve(lines));
+    });
+  });
+}
+
+const isPiPlan = ${isPiPlan.toString()};
+
+function ownsPlanTool(pi: any): boolean {
+  try {
+    const tool = pi.getAllTools().find((entry: any) => entry.name === 'update_plan');
+    return typeof __filename === 'string' && typeof tool?.sourceInfo?.path === 'string' &&
+      realpathSync(tool.sourceInfo.path) === realpathSync(__filename);
+  } catch {
+    return false;
+  }
+}
+
+function registerCindyPlanTool(pi: any): void {
+  pi.on('tool_execution_start', (event: any, ctx: any) => {
+    if (event.toolName === 'update_plan' && !event.parentToolCallId && ownsPlanTool(pi)) {
+      ctx.ui.setStatus(${JSON.stringify(CINDY_PI_PLAN_CALL_STATUS)}, event.toolCallId);
+    }
+  });
+  pi.on('session_start', () => {
+    if (typeof pi.getAllTools !== 'function') return;
+    const tools = pi.getAllTools();
+    if (!Array.isArray(tools) || tools.some((tool: any) => tool.name === 'update_plan')) return;
+    pi.registerTool({
+      name: 'update_plan',
+      label: 'Update plan',
+      description: 'Show progress on a multi-step task. Send the full list each time, with at most one step in progress. Send an empty list to clear. Skip this tool when Pi is already tracking a native plan.',
+      parameters: {
+        type: 'object', additionalProperties: false, required: ['plan'],
+        properties: { plan: { type: 'array', maxItems: 100, items: {
+          type: 'object', additionalProperties: false, required: ['step', 'status'],
+          properties: {
+            step: { type: 'string', minLength: 1, maxLength: 1024 },
+            status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] },
+          },
+        } } },
+      },
+      execute: async (_id: string, params: any) => {
+        if (!isPiPlan(params?.plan)) throw new Error('Provide valid steps with at most one step in progress.');
+        return { content: [{ type: 'text', text: 'Plan updated.' }], details: { cindyPlan: params.plan } };
+      },
     });
   });
 }
@@ -5049,6 +5135,24 @@ function registerCindyHostedTools(
   });
 }
 
+function createSubagentControlEchoFinalizer() {
+  const runDir = process.env[SUBAGENT_RUN_DIR_ENV];
+  if (!runDir) return undefined;
+  let key: string | undefined;
+  const marker = ${createControlRequestMarker.toString()}({
+    key: () => {
+      if (!key) {
+        try {
+          key = ${isControlMarkerKey.toString()}(readFileSync(path.join(runDir, ${JSON.stringify(CONTROL_MARKER_KEY_FILENAME)}), 'utf8').trim());
+        } catch (_) {}
+      }
+      return key;
+    },
+    sign: (secret: string, requestId: string) => createHmac('sha256', secret).update(requestId).digest('hex').slice(0, 16),
+  });
+  return (message: any) => marker.finalizeEchoMessage(message);
+}
+
 export default async function cindyBridge(piApi: any) {
   const localHostToolsOnly = process.env.CINDY_LOCAL_HOST_TOOLS_ONLY === '1';
   // 受邀者：只放行 Cindy 扩展注册的工具(本扩展经下面的 pi 注册的，加上子代理扩展的工具)。
@@ -5082,8 +5186,6 @@ export default async function cindyBridge(piApi: any) {
   const runtimeModelRouting = installRuntimeModelControl(pi);
   installTextOnlyTurnPolicy(pi, runtimeModelRouting.prepare);
   const runtimeRequestModel = runtimeModelRouting.requestModel;
-  const cacheRecovery = installCindyCacheRecovery(pi);
-  const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // Pi action APIs are unavailable while loading extensions. Reuse the launch
   // file snapshot for bash configuration and the legacy inspection fallback.
   const initialNativeSettings = (() => {
@@ -5108,19 +5210,35 @@ export default async function cindyBridge(piApi: any) {
         const raw = await ctx.ui.input('cindy:provider-refresh', JSON.stringify({ nonce }));
         let inspect = false;
         let toolRequest;
-        try { const request = JSON.parse(raw); inspect = request?.nonce === nonce && request?.operation === 'inspect';
-          if (request?.nonce === nonce && request?.operation === 'tool-catalog') toolRequest = request.toolRequest; }
-        catch { /* The normal snapshot parser rejects invalid JSON. */ }
-        const snapshot = inspect || toolRequest ? undefined : parseCindyProviderRefreshSnapshot(raw, nonce);
+        let mcpSync: { token?: string; servers?: McpServerRef[] } | undefined;
+        let mcpSyncEnv: Record<string, string> | undefined;
+        try {
+          const request = JSON.parse(raw);
+          inspect = request?.nonce === nonce && request?.operation === 'inspect';
+          if (request?.nonce === nonce && request?.operation === 'tool-catalog') toolRequest = request.toolRequest;
+          if (request?.nonce === nonce && request?.operation === 'mcp-sync' && request?.mcpSync && typeof request.mcpSync === 'object') {
+            mcpSync = request.mcpSync;
+            if (request?.env && typeof request.env === 'object') mcpSyncEnv = request.env;
+          }
+        } catch { /* The normal snapshot parser rejects invalid JSON. */ }
+        const snapshot = inspect || toolRequest || mcpSync ? undefined : parseCindyProviderRefreshSnapshot(raw, nonce);
         if (toolRequest && typeof toolRequest.method === 'string' && Array.isArray(toolRequest.args)) {
           runtimeSettings = await callCindyNativeToolCatalog(pi, toolRequest.method, toolRequest.args);
+        } else if (mcpSync) {
+          if (!syncMcpGateway) {
+            code = 'UNSUPPORTED_CAPABILITY';
+          } else {
+            mutationStarted = true;
+            const syncOutcome = await syncMcpGateway(mcpSync, mcpSyncEnv);
+            runtimeSettings = { synced: true, failedServers: syncOutcome.failedServers };
+          }
         } else if (!inspect && !snapshot) {
           code = 'INVALID_PAYLOAD';
         } else if (snapshot) {
           mutationStarted = true;
           await nativeProviderAdapters.refresh(snapshot, ctx, SECRET_ENV_NAMES);
         }
-        if (!code && !toolRequest) {
+        if (!code && !toolRequest && !mcpSync) {
           // getSettings returns a copy. Never reach into Pi's private session or
           // pretend a settings.json rewrite changed the live SettingsManager.
           const settings = typeof pi.getSettings === 'function' ? pi.getSettings() : initialNativeSettings;
@@ -5138,7 +5256,47 @@ export default async function cindyBridge(piApi: any) {
       } catch { /* A missing receipt forces the host to retire this process. */ }
     },
   });
-  if (!currentPermissionState().reviewOnly) registerCindyQuestionTool(pi);
+  const imWorktreeToken = !guestToolGate && process.env.CINDY_PI_IM_PROJECT_QUERY === '1'
+    && currentPermissionState().reviewOnly && process.env.CINDY_PI_TURN_TOOL_POLICY;
+  const snapshotQuery = process.env.CINDY_PI_IM_QUERY_TOOLS === 'snapshot';
+  const imQueryEnabled = imWorktreeToken && (snapshotQuery || process.env.CINDY_PI_IM_QUERY_TOOLS === '1');
+  if (imWorktreeToken) {
+    pi.on('session_start', () => {
+      const active = pi.getActiveTools();
+      const allowed = ['cindy_request_worktree', ...(imQueryEnabled ? ['cindy_project_query'] : [])];
+      const missing = allowed.filter(name => !active.includes(name));
+      if (missing.length) pi.setActiveTools([...active, ...missing]);
+    });
+    if (imQueryEnabled) {
+      const query = snapshotQuery ? ${JSON.stringify(SNAPSHOT_QUERY_TOOL)} : ${JSON.stringify(PROJECT_QUERY_TOOL)};
+      pi.registerTool({
+        name: query.name, label: 'Project query', description: query.description, parameters: query.inputSchema,
+        execute: async (_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: any) => {
+          if (toolsDisabledForTurn() || !currentPermissionState().reviewOnly || signal?.aborted) throw new Error('Project query unavailable');
+          const reply = await ctx.ui.input('cindy:project-query:' + imWorktreeToken, JSON.stringify(params));
+          const result = JSON.parse(reply || '{}');
+          if (signal?.aborted || !result?.text) throw new Error('Project query unavailable');
+          return { content: [{ type: 'text', text: result.text }], details: {} };
+        },
+      });
+    }
+    pi.registerTool({
+      name: 'cindy_request_worktree',
+      label: 'Request worktree',
+      description: 'Call only when the user request requires editing project files, building, or running local tests in the bound repository (never to bypass external plugin or web tool restrictions). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      execute: async (_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: any) => {
+        if (toolsDisabledForTurn() || !currentPermissionState().reviewOnly || signal?.aborted || !params
+          || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).length) throw new Error('Worktree request unavailable');
+        ctx.ui.notify('cindy:request-worktree:' + imWorktreeToken, 'info');
+        return { content: [{ type: 'text', text: 'End this read-only turn immediately without writing a reply. The host will prepare a worktree and continue the request.' }], details: {} };
+      },
+    });
+  }
+  if (!currentPermissionState().reviewOnly) {
+    registerCindyQuestionTool(pi);
+    if (!localHostToolsOnly) registerCindyPlanTool(pi);
+  }
   pi.on('before_provider_request', async (event, ctx) => {
     const preparationStarted = performance.now();
     const runtimeRequest = runtimeRequestModel();
@@ -5147,9 +5305,16 @@ export default async function cindyBridge(piApi: any) {
     let next = (await nativeFastPayload(payload, model, ctx, runtimeRequest?.fast)) ?? payload;
     next = reserveLargeCompletionHeadroom(next, model, ctx) ?? next;
     if (modelRequestControlActive) {
+      const geminiConfig = model.api === 'google-generative-ai' ? next?.config : undefined;
+      const request = geminiConfig ? { ...next, config: { ...geminiConfig } } : next;
+      if (geminiConfig) delete request.config.abortSignal;
       const response = await runtimeModelControl(ctx, { phase: 'payload', provider: model.provider,
-        model: model.id, request: next });
-      next = response.request ?? next;
+        model: model.id, request });
+      if (response.request) {
+        next = geminiConfig ? { ...response.request,
+          config: { ...response.request.config, abortSignal: geminiConfig.abortSignal },
+        } : response.request;
+      }
     }
     next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
@@ -5171,7 +5336,17 @@ export default async function cindyBridge(piApi: any) {
     }
     return next;
   });
+  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
+  const cacheRecovery = installCindyCacheRecovery(pi);
+  const finalizeSubagentControlEcho = createSubagentControlEchoFinalizer();
+  if (finalizeSubagentControlEcho) {
+    pi.on('message_end', (event: any) => {
+      const echoMessage = finalizeSubagentControlEcho(event && event.message);
+      return echoMessage ? { message: echoMessage } : undefined;
+    });
+  }
+  const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // bash 隔离 home 经 resolveBashPackageHome 解析(首次加载读删 + 防篡改 stash,
   // 扩展重载(#3070)经双重验证取回,而不是拿到 undefined 让 bash 永久 fail-closed)。
   // 包管理 token 是 bearer 凭证,保持读一次即删、仅闭包持有 —— 不进 globalThis
@@ -5586,6 +5761,8 @@ export default async function cindyBridge(piApi: any) {
     }
     const permission = currentPermissionState();
     if (permission.reviewOnly) {
+      if (event.toolName === 'cindy_request_worktree' && imWorktreeToken) return;
+      if (event.toolName === 'cindy_project_query' && imQueryEnabled) return;
       if (
         READONLY_BUILTINS.has(event.toolName)
         && normalizeReviewReadInput(
@@ -5600,6 +5777,7 @@ export default async function cindyBridge(piApi: any) {
       };
     }
     if (event.toolName === 'ask_user_question') return;
+    if (event.toolName === 'update_plan' && ownsPlanTool(pi)) return;
     if (FILE_WRITE_BUILTINS.has(event.toolName)) {
       try {
         // Internal synchronization point: the host snapshots only the target file for
@@ -5857,27 +6035,93 @@ export default async function cindyBridge(piApi: any) {
   // startup window，不会串行叠加到 Pi RPC 的 30s ready 超时。
   // The gateway and its reconnectors use the configured server name as identity.
   // Claim it before the first await so the first descriptor owns both connections.
+  const mcpServerFingerprints = new Map<string, string>();
+  const mcpTrackedServerNames = new Set<string>();
+  const mcpRemoteSecretEnvNames = new Set<string>();
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith('CINDY_PI_REMOTE_MCP_SECRET_')) mcpRemoteSecretEnvNames.add(key);
+  }
+  const serverDescriptorFingerprint = (server: McpServerRef, bridgeToken: string): string => {
+    const resolvedHeaders: Record<string, string | null> = {};
+    if (server.remote) {
+      for (const [headerName, envName] of Object.entries(server.remote.headerEnvVars ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+        resolvedHeaders[headerName] = process.env[envName] ?? null;
+      }
+    }
+    return createHash('sha256')
+      .update(JSON.stringify([
+        server.name,
+        server.displayName ?? '',
+        server.url,
+        server.remote ? [server.remote.headerEnvVars, resolvedHeaders, server.remote.startupTimeoutMs, server.remote.requestTimeoutMs] : bridgeToken,
+      ]))
+      .digest('hex');
+  };
+  const connectAndAttachServer = async (server: McpServerRef, bridgeToken: string): Promise<boolean> => {
+    mcpTrackedServerNames.add(server.name);
+    mcpGateway.setServerDisplayName(server.name, server.displayName);
+    mcpGateway.registerReconnect(server.name, () => connectServer(server, bridgeToken));
+    try {
+      const connected = await connectServer(server, bridgeToken);
+      mcpGateway.add(server.name, connected.client, connected.tools, connected.displayName);
+      mcpServerFingerprints.set(server.name, serverDescriptorFingerprint(server, bridgeToken));
+      console.error('[cindy-bridge] connected ' + server.name + ' (' + connected.tools.length + ' tools)');
+      return true;
+    } catch (err) {
+      mcpServerFingerprints.delete(server.name);
+      mcpGateway.markUnavailable(server.name, safeMcpFailure(err));
+      console.error('[cindy-bridge] connect ' + server.name + ' failed: ' + safeMcpFailure(err));
+      return false;
+    }
+  };
   const claimedNames = new Set<string>();
   await Promise.all(servers.map(async (server) => {
     if (claimedNames.has(server.name)) return;
     claimedNames.add(server.name);
-    mcpGateway.setServerDisplayName(server.name, server.displayName);
-    mcpGateway.registerReconnect(server.name, () => connectServer(server, token));
-    try {
-      const connected = await connectServer(server, token);
-      mcpGateway.add(server.name, connected.client, connected.tools, connected.displayName);
-      console.error('[cindy-bridge] connected ' + server.name + ' (' + connected.tools.length + ' tools)');
-    } catch (err) {
-      mcpGateway.markUnavailable(server.name, safeMcpFailure(err));
-      console.error('[cindy-bridge] connect ' + server.name + ' failed: ' + safeMcpFailure(err));
-    }
+    await connectAndAttachServer(server, token);
   }));
-  // Keep the generic capability surface constant at two schemas. When the
-  // first-party Bot facade is present, add its one stable high-frequency schema;
-  // every low-frequency/external MCP still stays behind discovery.
   if (servers.length > 0) {
     try {
       mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true });
+      syncMcpGateway = async (nextCfg, nextEnv) => {
+        const incomingEnv = nextEnv ?? {};
+        const nextSecretNames = new Set<string>();
+        for (const [key, value] of Object.entries(incomingEnv)) {
+          if (!key.startsWith('CINDY_PI_REMOTE_MCP_SECRET_') || typeof value !== 'string') continue;
+          SECRET_ENV_NAMES.add(key);
+          process.env[key] = value;
+          mcpRemoteSecretEnvNames.add(key);
+          nextSecretNames.add(key);
+        }
+        for (const oldKey of [...mcpRemoteSecretEnvNames]) {
+          if (nextSecretNames.has(oldKey)) continue;
+          delete process.env[oldKey];
+          mcpRemoteSecretEnvNames.delete(oldKey);
+        }
+        const nextToken = typeof nextCfg.token === 'string' ? nextCfg.token : '';
+        const rawServers = Array.isArray(nextCfg.servers) ? nextCfg.servers : [];
+        const deduped: McpServerRef[] = [];
+        const nextNames = new Set<string>();
+        for (const server of rawServers) {
+          if (!server || typeof server.name !== 'string' || !server.name || nextNames.has(server.name)) continue;
+          nextNames.add(server.name);
+          deduped.push(server);
+        }
+        for (const existingName of [...mcpTrackedServerNames]) {
+          if (nextNames.has(existingName)) continue;
+          mcpGateway.remove(existingName);
+          mcpServerFingerprints.delete(existingName);
+          mcpTrackedServerNames.delete(existingName);
+        }
+        const failedServers: string[] = [];
+        await Promise.all(deduped.map(async (server) => {
+          const fp = serverDescriptorFingerprint(server, nextToken);
+          if (mcpServerFingerprints.get(server.name) === fp) return;
+          const ok = await connectAndAttachServer(server, nextToken);
+          if (!ok) failedServers.push(server.name);
+        }));
+        return { failedServers };
+      };
       console.error('[cindy-bridge] MCP gateway ready (' + mcpGateway.size + ' tools; companion facade=' + (cfg.botMemoryFacade === true) + ')');
     } catch (err) {
       console.error('[cindy-bridge] MCP gateway registration failed: ' + String(err));

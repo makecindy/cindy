@@ -54,6 +54,8 @@
     "reset": "Pulihkan default"
   },
   "appearance": {
+    "chatSnow": "Salju di obrolan",
+    "chatSnowSaveFailed": "Pengaturan salju gagal disimpan. Coba lagi.",
     "title": "Tampilan",
     "modeLabel": "Mode tampilan",
     "options": {
@@ -86,8 +88,8 @@
         "cindy-prism": "Cahaya Prisma"
       },
       "followApp": "Ikuti aplikasi",
-      "followAppHint": "Berlaku di seluruh aplikasi saat kamu melihat teman ini. Saat ini mengikuti wallpaper aplikasi: {{name}}.",
-      "companionHint": "Berlaku di seluruh aplikasi saat kamu melihat teman ini. Pilih Ikuti aplikasi untuk memulihkan wallpaper aplikasi."
+      "followAppHint": "Berlaku di seluruh aplikasi saat kamu melihat rekan ini. Saat ini mengikuti wallpaper aplikasi: {{name}}.",
+      "companionHint": "Berlaku di seluruh aplikasi saat kamu melihat rekan ini. Pilih Ikuti aplikasi untuk memulihkan wallpaper aplikasi."
     },
     "userBubble": {
       "title": "Warna balon pesanmu",
@@ -191,7 +193,7 @@
     "checking": "Memeriksa…",
     "checkingAccessibility": "Memeriksa pembaruan",
     "testFlightCheckingAccessibility": "Memeriksa pembaruan konten",
-    "testFlightUpdateManaged": "Pasang build pengujian baru dari TestFlight.",
+    "testFlightUpdateManaged": "Pasang build pengujian baru dari TestFlight. Aktifkan Pembaruan Otomatis di TestFlight agar pembaruan berjalan senyap di latar belakang.",
     "testFlightNoContentUpdate": "Tidak ada pembaruan konten saat ini.",
     "testFlightContentUpdateUnavailable": "Build ini tidak bisa memeriksa pembaruan konten.",
     "googlePlayUpdateManaged": "Perbarui ke versi baru dari Google Play.",
@@ -243,7 +245,10 @@
     "liveActivityHint": "Menampilkan tugas yang sedang berjalan di Layar Terkunci dan Dynamic Island. Diatur terpisah dari notifikasi; mematikan salah satunya tidak memengaruhi yang lain.",
     "liveActivitySystemOff": "Aktivitas Langsung untuk {{appName}} dimatikan di Pengaturan iOS. Nyalakan di sana untuk melihat tugas.",
     "liveActivityOpenSystem": "Buka Pengaturan",
-    "liveActivitySaveFailed": "Pengaturan berlaku untuk sementara, tetapi tidak dapat disimpan."
+    "liveActivitySaveFailed": "Pengaturan berlaku untuk sementara, tetapi tidak dapat disimpan.",
+    "liveUpdates": "Pembaruan Langsung",
+    "liveUpdatesHint": "Menampilkan tugas yang sedang berjalan di Layar Terkunci dan bilah status. Diatur terpisah dari notifikasi; mematikan salah satunya tidak memengaruhi yang lain.",
+    "liveUpdatesSystemOff": "Pembaruan Langsung untuk {{appName}} dimatikan di Pengaturan Android. Nyalakan di sana untuk melihat tugas."
   },
   "about": {
     "sectionTitle": "Tentang ponsel ini",
@@ -258,7 +263,7 @@
     "stopped": "Relay tidak terhubung",
     "lastSynced": "Terakhir disinkronkan {{time}}",
     "canSync": "Tugas jarak jauh bisa disinkronkan.",
-    "reconnectHint": "Sesi jarak jauh akan berlangganan ulang otomatis saat jaringan pulih.",
+    "reconnectHint": "Tugas jarak jauh akan berlangganan ulang otomatis saat jaringan pulih.",
     "resumeHint": "Koneksi pulih saat kamu kembali ke aplikasi atau masuk lagi."
   },
   "header": {
@@ -518,7 +523,7 @@
       "triggerScrollKeys": "L2 / R2 + D-pad atas/bawah",
       "triggerScroll": "Gulir konten yang terlihat",
       "sendText": "Kirim teks yang sudah diketik",
-      "taskHint": "Kombinasi tombol dan Start hanya berlaku di halaman sesi. Bila diatur sebagai tombol suara, tahan untuk bicara lebih diutamakan; setelah dilepas, teksnya tetap di kotak pesan."
+      "taskHint": "Kombinasi tombol dan Start hanya berlaku di halaman tugas. Bila diatur sebagai tombol suara, tahan untuk bicara lebih diutamakan; setelah dilepas, teksnya tetap di kotak pesan."
     }
   },
   "projectInfo": {
@@ -561,7 +566,32 @@
     "keepEditing": "Lanjut mengubah",
     "discard": "Buang perubahan",
     "colors": {
-      "default": "Default (ikut tema)"
+      "default": "Default (ikut tema)",
+      "soft": "Lembut",
+      "vivid": "Cerah",
+      "gradient": "Gradasi",
+      "peach": "Persik",
+      "apricot": "Aprikot",
+      "butter": "Mentega",
+      "lime": "Jeruk nipis",
+      "mint": "Mint",
+      "aqua": "Aqua",
+      "sky": "Langit",
+      "periwinkle": "Periwinkle",
+      "lilac": "Lilac",
+      "orchid": "Anggrek",
+      "sakura": "Sakura",
+      "rosy": "Mawar",
+      "gradient-sunset": "Matahari terbenam",
+      "gradient-glow": "Senja",
+      "gradient-grape": "Anggur",
+      "gradient-ocean": "Samudra",
+      "gradient-forest": "Hutan",
+      "gradient-lime": "Jeruk nipis",
+      "gradient-rainbow": "Pelangi",
+      "gradient-holo": "Holografik",
+      "gradient-polar": "Kutub",
+      "gradient-tropic": "Tropis"
     },
     "directories": "Direktori proyek",
     "directoriesHint": "Berlaku untuk semua tugas proyek ini mulai putaran berikutnya. Direktori yang ditambahkan terpisah per tugas tetap dipertahankan.",
@@ -607,7 +637,44 @@
     "unmuteNotifications": "Izinkan notifikasi",
     "muteNotificationsHint": "Tugas di proyek ini hening secara default: penyelesaian normal tidak mengirim notifikasi, tidak menampilkan titik belum dibaca, dan tidak masuk ke Tertunda. Kesalahan dan permintaan konfirmasi tetap memberi peringatan seperti biasa.",
     "muteFailed": "Tidak dapat memperbarui pengaturan notifikasi proyek. Coba lagi.",
-    "mutedBadge": "Dibisukan"
+    "mutedBadge": "Dibisukan",
+    "startingClone": "Memulai klon…",
+    "shallowClone": "Klon dangkal",
+    "shallowCloneHint": "Hanya unduh commit terbaru (--depth 1). Lebih cepat untuk repositori besar.",
+    "importCompletedToast": "Proyek {{name}} siap digunakan",
+    "importStatus": {
+      "failed": "Gagal"
+    },
+    "importActions": {
+      "cancel": "Batalkan klon",
+      "cancelFailed": "Tidak dapat membatalkan klon",
+      "retry": "Coba lagi",
+      "dismiss": "Tutup"
+    },
+    "importProgress": {
+      "connecting": "Menghubungkan…",
+      "cancelling": "Membatalkan…",
+      "phase": {
+        "enumerating": "Menghitung objek",
+        "counting": "Menghitung",
+        "compressing": "Mengompresi",
+        "receiving": "Menerima",
+        "resolving": "Menyelesaikan delta",
+        "checkout": "Mengeluarkan berkas",
+        "filtering": "Mengunduh berkas"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "Klon terhenti tanpa kemajuan selama 5 menit.",
+      "timeout": "Waktu klon habis.",
+      "authFailed": "Autentikasi Git gagal. Periksa kredensial atau kunci SSH.",
+      "notFound": "Repositori tidak ditemukan atau akses ditolak.",
+      "networkError": "Kesalahan jaringan saat mengklon repositori.",
+      "diskFull": "Ruang disk tidak cukup untuk mengklon repositori ini.",
+      "directoryNotEmpty": "Folder tujuan sudah ada dan tidak kosong.",
+      "tooManyImports": "Terlalu banyak klon berjalan bersamaan. Tunggu hingga selesai atau batalkan salah satu.",
+      "unknown": "Tidak dapat mengklon repositori. Periksa URL dan akses Git."
+    }
   },
   "navigation": {
     "unavailable": "Tidak dapat membuka pengaturan komputer tujuan. Pastikan komputer online dan mengizinkan kontrol jarak jauh; jika versinya lama, perbarui Cindy dulu."
@@ -665,5 +732,128 @@
   },
   "sharing": {
     "title": "Berbagi & Kartu Hadiah"
+  },
+  "community": {
+    "sectionTitle": "Komunitas",
+    "officialGroupLabel": "Komunitas Cindy",
+    "officialGroupHint": "Gabung grup obrolan resmi di Cindy untuk berbagi masukan dan tips bersama tim serta pengguna lain."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnostik & masukan",
+    "toggle": "Kirim diagnostik crash dan error",
+    "footer": "Nonaktif secara default di versi toko dan aktif secara default di build TestFlight, Beta, dan Canary. Anda dapat menonaktifkannya kapan saja. Hanya jenis error, kode error, dan jumlah yang telah dianonimkan yang dikirim—tidak pernah obrolan, lampiran, atau log debug terperinci di ponsel ini.",
+    "unconfigured": "Unggah diagnostik tidak tersedia di build ini.",
+    "status": {
+      "idle": "Tidak ada diagnostik yang menunggu",
+      "uploading": "Mengirim…",
+      "pending": "{{n}} menunggu",
+      "lastUpload": "Terakhir dikirim {{time}}",
+      "lastUploadCode": "Terakhir dikirim {{time}} · #{{code}}",
+      "waitingNetwork": "Akan dikirim ulang saat online"
+    },
+    "snapshot": "Kirim snapshot status",
+    "upload": "Unggah diagnostik",
+    "sending": "Mengirim…",
+    "enabledFeedback": "Aktif. Crash dan error akan mengirim diagnostik secara otomatis.",
+    "disabledFeedback": "Nonaktif. Diagnostik yang menunggu di ponsel ini telah dihapus.",
+    "saveFailed": "Pengaturan tidak dapat disimpan. Nilai lama mungkin kembali setelah dimulai ulang.",
+    "result": {
+      "uploaded": "Terkirim. Referensi #{{code}}",
+      "uploadedCopied": "Terkirim. Referensi #{{code}} disalin",
+      "uploadedNoCode": "Terkirim",
+      "queuedOffline": "Tidak ada koneksi. Akan dikirim saat Anda online.",
+      "queuedRetry": "Belum terkirim. Akan dicoba ulang otomatis.",
+      "offline": "Tidak ada koneksi. Coba lagi saat online.",
+      "unconfigured": "Unggah diagnostik tidak tersedia di build ini.",
+      "consentRequired": "Setujui Kebijakan Privasi sebelum mengunggah diagnostik.",
+      "consentUnknown": "Tidak dapat memastikan persetujuan privasi Anda. Coba lagi sebentar lagi.",
+      "authPending": "Masih memastikan status masuk Anda. Coba lagi sebentar lagi.",
+      "busy": "Sedang mengirim. Harap tunggu.",
+      "disabled": "Aktifkan diagnostik crash dan error terlebih dahulu.",
+      "failed": "Gagal mengirim. Coba lagi nanti."
+    }
+  },
+  "mcp": {
+    "title": "Server MCP",
+    "description": "Kelola server MCP HTTP atau SSE kustom pada komputer desktop Cindy yang sedang online.",
+    "refresh": "Muat ulang",
+    "retry": "Coba lagi",
+    "loading": "Memuat server MCP…",
+    "deviceOffline": "Komputer ini sedang offline.",
+    "emptyDevices": "Belum ada komputer tersedia.",
+    "emptyServers": "Belum ada server MCP kustom.",
+    "badges": {
+      "token": "Token Bearer",
+      "headers": "{{count}} header"
+    },
+    "actions": {
+      "addServer": "Tambah server MCP kustom",
+      "add": "Tambah",
+      "save": "Simpan",
+      "edit": "Edit server",
+      "setToken": "Atur token Bearer",
+      "replaceToken": "Ganti token Bearer",
+      "removeToken": "Hapus token Bearer",
+      "addHeader": "Tambah atau perbarui header",
+      "removeHeader": "Hapus header",
+      "removeNamedHeader": "Hapus header: {{header}}",
+      "delete": "Hapus server"
+    },
+    "editor": {
+      "addTitle": "Tambah server MCP",
+      "editTitle": "Edit server MCP",
+      "tokenTitle": "Token Bearer",
+      "headerTitle": "Header kustom"
+    },
+    "fields": {
+      "url": "URL server",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "Nama",
+      "namePlaceholder": "Server MCP saya",
+      "transport": "Transpor",
+      "token": "Token Bearer",
+      "tokenPlaceholder": "Tempel token Bearer",
+      "headerName": "Nama header",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "Nilai header",
+      "headerValuePlaceholder": "Masukkan nilai"
+    },
+    "confirm": {
+      "endpointChangeTitle": "Ubah URL server?",
+      "endpointChangeBody": "Mengubah URL akan menghubungkan ulang server MCP ini ke alamat baru.",
+      "removeTokenTitle": "Hapus token Bearer?",
+      "removeTokenBody": "Hapus token Bearer tersimpan dari \"{{name}}\"?",
+      "removeHeaderTitle": "Hapus header?",
+      "removeHeaderBody": "Hapus header \"{{header}}\" dari \"{{name}}\"?",
+      "deleteTitle": "Hapus server MCP?",
+      "deleteBody": "Hapus \"{{name}}\" dari komputer ini?"
+    },
+    "feedback": {
+      "added": "Server MCP ditambahkan.",
+      "saved": "Server MCP diperbarui.",
+      "tokenSaved": "Token Bearer diperbarui.",
+      "tokenRemoved": "Token Bearer dihapus.",
+      "headerSaved": "Header disimpan.",
+      "headerRemoved": "Header dihapus.",
+      "deleted": "Server MCP dihapus."
+    },
+    "errors": {
+      "loadDevicesFailed": "Tidak dapat memuat daftar komputer.",
+      "hostUnsupported": "Pengelolaan MCP kustom jarak jauh tidak didukung pada perangkat Host tanpa antarmuka.",
+      "updateRequired": "Perbarui Cindy di komputer ini untuk mengelola server MCP dari jarak jauh.",
+      "revoked": "Kontrol jarak jauh dinonaktifkan atau dicabut pada komputer ini.",
+      "unavailable": "Tidak dapat memuat server MCP dari komputer ini.",
+      "changed": "Pengaturan MCP di komputer ini berubah. Daftar dimuat ulang — periksa lalu coba lagi.",
+      "expired": "Tampilan ini kedaluwarsa. Daftar dimuat ulang — silakan coba lagi.",
+      "clearCredentialsFirst": "Hapus token Bearer dan header kustom terlebih dahulu sebelum mengubah URL server.",
+      "invalidInput": "Konfigurasi tidak valid. Periksa kolom lalu coba lagi.",
+      "invalidUrl": "Masukkan URL http:// atau https:// yang valid tanpa kredensial atau #.",
+      "nameRequired": "Masukkan nama server.",
+      "tokenRequired": "Masukkan token Bearer.",
+      "invalidHeaderName": "Masukkan nama header HTTP yang valid.",
+      "headerValueRequired": "Masukkan nilai header.",
+      "unknownOutcome": "Koneksi terputus sebelum konfirmasi. Daftar dimuat ulang untuk status terbaru.",
+      "actionFailed": "Gagal memperbarui server MCP. Silakan coba lagi."
+    }
   }
 }

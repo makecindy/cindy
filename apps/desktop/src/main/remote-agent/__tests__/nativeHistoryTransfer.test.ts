@@ -41,6 +41,25 @@ describe('native history transfer', () => {
     expect(await fs.readdir(path.join(root, 'target-staging'))).toEqual([]);
   });
 
+  it('allows the original owner to release a cancelled export while guarding every read', async () => {
+    const h = setup();
+    await fs.writeFile(h.sourceFile, h.bytes);
+    let owner = 1;
+    const stop = new AbortController();
+    const assertOwner = () => { if (owner !== 1) throw new Error('owner changed'); };
+    const assertCurrent = () => { assertOwner(); stop.signal.throwIfAborted(); };
+    const { id } = await h.source('scope', { action: 'export', kind: 'codex', nativeId }, root, assertCurrent,
+      undefined, assertOwner) as { id: string };
+    stop.abort(new Error('cancelled'));
+    await expect(h.source('scope', { action: 'read', id, offset: 0 }, root, assertOwner)).rejects.toThrow('cancelled');
+    owner++;
+    await expect(h.source('scope', { action: 'release', id }, root, () => {})).rejects.toThrow('owner changed');
+    owner = 1;
+    await h.source('scope', { action: 'release', id }, root, assertOwner);
+    expect(await fs.readdir(path.join(root, 'source-staging'))).toEqual([]);
+    expect(await fs.readFile(h.sourceFile)).toEqual(h.bytes);
+  });
+
   it('does not publish partial or corrupted history', async () => {
     const h = setup(Buffer.from('original'));
     const { id } = await h.target('scope', { action: 'import', manifest: h.manifest }, root, () => {}) as { id: string };

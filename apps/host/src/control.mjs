@@ -71,6 +71,12 @@ export async function readHostProcessStatus(profile) {
   }
 }
 
+export function pinMaintenanceControl(profile, expectedInstance) {
+  const endpoint = readHostEndpoint(profile);
+  if (!expectedInstance || endpoint?.instanceId !== expectedInstance) throw new Error('Maintenance Host changed');
+  return body => controlRequest(profile, endpoint, '/control/maintenance-restart', body);
+}
+
 export async function requestHostStop(profile) {
   const endpoint = readHostEndpoint(profile);
   if (!endpoint) return { stopping: false, running: false };

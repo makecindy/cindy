@@ -160,6 +160,28 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       .toMatchObject({ ok: false, errorCode: 'FORBIDDEN' });
   });
 
+  it.each(['standard', 'topic'])('uses the current %s group mode for a bot-authored root after reconnect', async currentMode => {
+    const botId = '20000000-0000-4000-8000-000000000001';
+    const member = { id: botId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member' };
+    let mode = currentMode === 'topic' ? 'standard' : 'topic';
+    fixture.handle.mockImplementation((route, method) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupTopicMode: 1 } } };
+      if (route.endsWith('/snapshot')) return { body: { room: { ...room(rooms[0]), chat_mode: mode }, members: [member], messages: [], cursor: '57' } };
+      if (route.endsWith('/members')) return { body: [member] };
+      if (route.endsWith(`/messages/${message.id}`)) return { body: { ...message, authorId: botId, author: member } };
+      if (route.endsWith('/messages') && method === 'POST') return { body: { id: message.id } };
+      return response(route);
+    });
+    await warm(); await timed(() => service.getGroup(rooms[0]));
+    mode = currentMode;
+    await connected();
+    const reply = await timed(() => service.chatServer!.reply({ groupId: rooms[0], rootId: message.id, text: 'Following along',
+      clientId: 'after-mode-change', mentions: { all: false, botIds: [] } }));
+    expect(reply.value).toMatchObject({ ok: true, messageId: message.id });
+    const posts = fixture.handle.mock.calls.filter(([route, method]) => route.endsWith('/messages') && method === 'POST');
+    expect(posts.map(([, , body]) => body.mentions)).toEqual([currentMode === 'topic' ? [] : [botId]]);
+  });
+
   it('publishes a posted share directly from its server row before slow room metadata', async () => {
     const disk = new Map<string, ChatHistoryState>();
     const store: ChatHistoryStore = { read: async key => structuredClone(disk.get(key)), write: async (key, state) => {
@@ -232,8 +254,25 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(initial.value).toMatchObject({ ok: true, root: { id: message.id }, replies: [{ id: latest.id }] });
     await timed(() => service.chatServer!.thread({ ...input, before: 3 }));
     const warm = await timed(() => service.chatServer!.thread(input));
-    expect(warm.routes.filter(route => /\/(snapshot|members|messages)(\?|\/|$)/.test(route))).toEqual([]);
-    expect(warm.routes).toHaveLength(1);
+    expect(warm.routes).toEqual([]);
+    await connected();
+    await timed(() => service.chatServer!.thread(input));
+    expect((await timed(() => service.chatServer!.thread(input))).routes.some(route => route.includes('/execution-failures?'))).toBe(false);
+    fixture.sockets.at(-1)!.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${rooms[0]}`,
+      cursor: '59',
+      changes: [{ type: 'execution.changed', entityId: 'exec-1', data: { status: 'failed' } }],
+    }));
+    await vi.advanceTimersByTimeAsync(10);
+    const cachedInstant = await timed(() => service.chatServer!.thread({ ...input, cacheOnly: true }));
+    expect(cachedInstant.value).toMatchObject({ ok: true, root: { id: message.id }, replies: [{ id: latest.id }] });
+    expect(cachedInstant.routes).toEqual([]);
+    const cachedMiss = await timed(() => service.chatServer!.thread({ groupId: rooms[0], rootId: '50000000-0000-4000-8000-000000000098', cacheOnly: true }));
+    expect(cachedMiss.value).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+    expect(cachedMiss.routes).toEqual([]);
+    const afterExecutionChange = await timed(() => service.chatServer!.thread(input));
+    expect(afterExecutionChange.routes.some(route => route.includes('/execution-failures?'))).toBe(true);
     service.dispose(); service = open();
     const restored = await timed(() => service.chatServer!.thread({ ...input, sourceMessageIds: [old.id] }));
     expect(restored.value).toMatchObject({ ok: true, historyRevision: expect.any(String),

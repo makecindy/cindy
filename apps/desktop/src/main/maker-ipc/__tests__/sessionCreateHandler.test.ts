@@ -20,12 +20,14 @@ function createDeps(overrides: Record<string, unknown> = {}) {
   return {
     bootstrapSession: vi.fn().mockResolvedValue({
       session: createSessionStub(),
+      didCreateSessionRow: true,
       didInjectOrcaInstructions: false,
       didInjectProjectContext: true,
     }),
     markOrcaRoleIfNeeded: vi.fn(),
     markKnownNonOrcaIfApplicable: vi.fn(),
     sendWorkerReadyMessage: vi.fn(),
+    notifyPluginSessionCreated: vi.fn(),
     broadcastSessionCreated: vi.fn(),
     logCreateSession: vi.fn(),
     warnStderr: vi.fn(),
@@ -34,6 +36,22 @@ function createDeps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('maker session CREATE_SESSION IPC handler', () => {
+  it.each([false, true])('notifies plugins once for a remote ACP dialogue retried with the same id (defer=%s)', async deferRuntimeStart => {
+    const harness = new IpcHarness();
+    const deps = createDeps({ prepareSession: vi.fn() });
+    const session = createSessionStub({ agentKind: 'acp' });
+    deps.bootstrapSession.mockResolvedValueOnce({ session, didCreateSessionRow: true })
+      .mockResolvedValueOnce({ session, didCreateSessionRow: false });
+    registerMakerSessionCreateHandler(harness, deps);
+    const args = { id: session.id, agentKind: 'acp', providerId: 'acp-plugin:test:harness',
+      workspaceKind: 'dialogue', workingDir: '/dialogue', model: 'm', deferRuntimeStart };
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, args);
+    expect(deps.notifyPluginSessionCreated).toHaveBeenCalledExactlyOnceWith({ sessionId: session.id });
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, args);
+    expect(deps.notifyPluginSessionCreated).toHaveBeenCalledOnce();
+    expect(deps.broadcastSessionCreated).toHaveBeenCalledTimes(2);
+  });
+
   it('durably opens a deferred dialogue without starting the Agent', async () => {
     const harness = new IpcHarness();
     const prepared = {
@@ -56,6 +74,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
     await vi.waitFor(() => expect(prepareSession).toHaveBeenCalledOnce());
     await expect(pending).resolves.toEqual(prepared);
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(deps.notifyPluginSessionCreated).not.toHaveBeenCalled();
     expect(deps.logCreateSession).toHaveBeenCalledWith(expect.objectContaining({
       agentKind: 'codex',
       model: 'gpt-5.4',
@@ -89,6 +108,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
     });
     expect(prepareSession).not.toHaveBeenCalled();
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    expect(deps.notifyPluginSessionCreated).toHaveBeenCalledTimes('resumeSessionId' in patch || 'orcaRole' in patch ? 0 : 1);
   });
 
   it('falls back for existing tasks and never acknowledges failed deferred persistence', async () => {
@@ -136,6 +156,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
     deps.bootstrapSession.mockRejectedValue(new Error('storage unavailable'));
     await expect(harness.invoke(MAKER_INVOKE.CREATE_SESSION, { ...args, planMode: true }))
       .rejects.toThrow('storage unavailable');
+    expect(deps.notifyPluginSessionCreated).not.toHaveBeenCalled();
     expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
   });
 
@@ -326,6 +347,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
       orcaRole: 'lead',
     });
     expect(deps.markOrcaRoleIfNeeded).toHaveBeenCalledWith('session-1', 'lead');
+    expect(deps.notifyPluginSessionCreated).not.toHaveBeenCalled();
   });
 
   it('does not mark worker role until addWorker creates the team link', async () => {
@@ -341,6 +363,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
       orcaRole: 'worker',
     });
     expect(deps.markOrcaRoleIfNeeded).not.toHaveBeenCalled();
+    expect(deps.notifyPluginSessionCreated).not.toHaveBeenCalled();
     expect(deps.sendWorkerReadyMessage).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'session-1' }),
     );
@@ -421,6 +444,7 @@ it('closes the returned instance once when terminal cancellation interrupts publ
   expect(String(failure)).toContain('REMOTE_AGENT_EXPIRED');
   expect(close).toHaveBeenCalledExactlyOnceWith((await deps.bootstrapSession.mock.results[0]!.value).session);
   finishRole(); await Promise.resolve(); await Promise.resolve();
+  expect(deps.notifyPluginSessionCreated).not.toHaveBeenCalled();
   expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
   expect(deps.sendWorkerReadyMessage).not.toHaveBeenCalled();
   expect(close).toHaveBeenCalledOnce();

@@ -4,7 +4,8 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import WebSocket from 'ws';
 import { SignJWT, createLocalJWKSet } from 'jose';
 import type { IncomingMessage } from 'node:http';
-import { sharingIdentityPayload } from '@cindy/agent-net-protocol';
+import { sharingAccountPayload, sharingIdentityPayload } from '@cindy/agent-net-protocol';
+import { AppError } from '@cindy/device-link-sharing/errors';
 import { createAgentNetSharingAuth } from '../sharingAuth.js';
 import { generateIdentity, createRequestProof, createJoinRequest, verifyJoinRequest, approveJoin, issueCertificate, publicBytes, verifyCertificate, createDelegation, verifyDelegation } from '../identity.js';
 import { encryptMedia, decryptMedia, AgentNetClient, AgentNetUplink, createTransportModeProof, verifyTransportModeProof } from '../client.js';
@@ -38,6 +39,54 @@ it('verifies scoped sharing identities without accepting access tokens, another 
     .rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
 });
 
+it('verifies account-only sharing identities that cannot stand in for a network session, another request or a replay', async () => {
+  const pair = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const keys = createLocalJWKSet({ keys: [{ ...pair.publicKey.export({ format: 'jwk' }), kid: 'unit-auth', alg: 'RS256' }] });
+  const identity = generateIdentity('second-computer'), root = generateIdentity('unit-root').signingKey;
+  const issuer = 'https://auth.example.test', networkId = 'private:unit-network';
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  const accountNonce = digest(sharingAccountPayload(identity.deviceId, identity.signingKey));
+  const networkNonce = digest(sharingIdentityPayload(networkId, root, identity.deviceId, identity.signingKey));
+  const card = (nonce: string, overrides: object = {}) => {
+    const issuedAt = Math.floor(Date.now() / 1000);
+    return new SignJWT({ typ: 'identity-card', sub: 'unit-account', device: identity.deviceId, region: 'global', purpose: 'network-session', nonce, ...overrides })
+      .setProtectedHeader({ alg: 'RS256', kid: 'unit-auth' }).setIssuer(issuer).setAudience('cindy-agent-net-sharing').setIssuedAt(issuedAt)
+      .setExpirationTime(issuedAt + 300).sign(pair.privateKey);
+  };
+  const auth = createAgentNetSharingAuth({ issuer }, keys);
+  const memberships = '/api/agent-net/sharing/provider-shares/memberships', received = '/api/agent-net/sharing/provider-shares/received';
+  const empty = Buffer.alloc(0);
+  const header = (scheme: string, signed: string, path = memberships) => scheme + ' ' + Buffer.from(JSON.stringify({
+    networkId, deviceId: identity.deviceId, signingKey: identity.signingKey, card: signed, proof: createRequestProof(identity, 'GET', path, empty),
+  })).toString('base64url');
+  const request = (authorization: string, url = memberships) => ({ method: 'GET', url, headers: { authorization } }) as IncomingMessage;
+  const seen = new Set<string>();
+  const context = { rootPublicKey: () => root, remember(_account: string, _device: string, nonce: string) {
+    if (seen.has(nonce)) throw new AppError('REQUEST_REPLAYED', 401, 'Replayed'); seen.add(nonce);
+  } };
+
+  expect(await auth.authenticateAccount!(request(header('AgentNetAccount', await card(accountNonce))), empty, context))
+    .toEqual({ accountId: 'unit-account', deviceId: identity.deviceId });
+  expect(await auth.authenticate(request(header('AgentNetIdentity', await card(networkNonce), received), received), empty, context))
+    .toEqual({ accountId: 'unit-account', deviceId: identity.deviceId, networkId });
+  await expect(auth.authenticateAccount!(request(header('AgentNetAccount', await card(networkNonce))), empty, context))
+    .rejects.toMatchObject({ code: 'ACCOUNT_AUTH_INVALID' });
+  await expect(auth.authenticate(request(header('AgentNetIdentity', await card(accountNonce), received), received), empty, context))
+    .rejects.toMatchObject({ code: 'ACCOUNT_AUTH_INVALID' });
+  await expect(auth.authenticateAccount!(request(header('AgentNetIdentity', await card(accountNonce))), empty, context))
+    .rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  await expect(auth.authenticate(request(header('AgentNetAccount', await card(networkNonce), received), received), empty, context))
+    .rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  await expect(auth.authenticateAccount!(request(header('AgentNetAccount', await card(accountNonce)), received), empty, context))
+    .rejects.toMatchObject({ code: 'ACCOUNT_AUTH_INVALID' });
+  for (const invalid of [await card(accountNonce, { device: 'other-device' }), await card(accountNonce, { purpose: 'share-request' }),
+    await card(accountNonce, { typ: 'access' })])
+    await expect(auth.authenticateAccount!(request(header('AgentNetAccount', invalid)), empty, context)).rejects.toMatchObject({ code: 'ACCOUNT_AUTH_INVALID' });
+  const captured = header('AgentNetAccount', await card(accountNonce));
+  await auth.authenticateAccount!(request(captured), empty, context);
+  await expect(auth.authenticateAccount!(request(captured), empty, context)).rejects.toMatchObject({ code: 'REQUEST_REPLAYED' });
+});
+
 it('qualifies an allowed peer identity and display card while rejecting unknown issuers and a false region', async () => {
   const pair = generateKeyPairSync('rsa', { modulusLength: 2048 }), jwks = { keys: [{ ...pair.publicKey.export({ format: 'jwk' }), kid: 'peer-unit', alg: 'RS256' }] };
   const issuer = 'https://global.example.test', peer = 'https://cn.example.test';
@@ -55,6 +104,11 @@ it('qualifies an allowed peer identity and display card while rejecting unknown 
     deviceId: device.deviceId, signingKey: device.signingKey, card, proof: createRequestProof(device, 'POST', path, bytes) })).toString('base64url') } }) as IncomingMessage;
   const claims = { purpose: 'network-session', nonce, device: device.deviceId }, context = { rootPublicKey: () => root, remember() {} };
   expect(await auth.authenticate(request(await card(claims, 'cindy-agent-net-sharing')), bytes, context)).toMatchObject({ accountId: 'x:cn:same-id' });
+  const accountPath = '/api/agent-net/sharing/provider-shares/memberships', accountCard = await card({ purpose: 'network-session', device: device.deviceId,
+    nonce: createHash('sha256').update(sharingAccountPayload(device.deviceId, device.signingKey)).digest('hex') }, 'cindy-agent-net-sharing');
+  const account = { method: 'GET', url: accountPath, headers: { authorization: 'AgentNetAccount ' + Buffer.from(JSON.stringify({ deviceId: device.deviceId,
+    signingKey: device.signingKey, card: accountCard, proof: createRequestProof(device, 'GET', accountPath, Buffer.alloc(0)) })).toString('base64url') } } as IncomingMessage;
+  expect(await auth.authenticateAccount!(account, Buffer.alloc(0), context)).toEqual({ accountId: 'x:cn:same-id', deviceId: device.deviceId });
   for (const invalid of [await card({ ...claims, region: 'global' }, 'cindy-agent-net-sharing'), await card(claims, 'cindy-agent-net-sharing', 'https://unknown.example.test')])
     await expect(auth.authenticate(request(invalid), bytes, context)).rejects.toMatchObject({ code: 'ACCOUNT_AUTH_INVALID' });
   const display = await card({ purpose: 'share-request', nonce: 'a'.repeat(64), name: 'Guest', avatar: null }, 'cindy-provider-share');

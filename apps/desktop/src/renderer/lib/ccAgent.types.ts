@@ -1,9 +1,10 @@
+import type { TurnModelChange } from '@cindy/maker-shared/model-route';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type { ImMessageSource } from '../../shared/imMessageSource';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import type { SessionSource } from '../../shared/sessionSource';
-import type { ModelGroupSessionBindingView } from '../../shared/modelGroups';
+import type { ModelGroupSessionListBindingView } from '../../shared/modelGroups';
 import type { TurnUsageDetails } from '../../shared/turnUsageDetails';
 import type { RegionalMoney } from '../../shared/regionalMoney';
 import type { AutoResumeInfo, RecoveryCheckpoint } from '../../shared/agentInputQueue';
@@ -54,6 +55,7 @@ export interface MessageSessionOrigin {
   orcaSenderLabel?: string;
   orcaAutoBridgeBatchCount?: number;
   orcaAutoBridge?: true;
+  orcaFollowUpEvent?: true;
   orca?: true;
 }
 
@@ -90,12 +92,14 @@ export interface TaskMoveDividerMeta {
 }
 
 export interface CcMeta {
+  imDelivery?: { state: 'unconfirmed'; channel: 'feishu' };
   inputNotice?: 'oversized-input-skipped';
   pluginModelRoute?: PluginModelRouteNote;
-  modelChange?: { fromModel: string; toModel: string; modelOnly: true };
+  modelChange?: TurnModelChange;
   taskMove?: TaskMoveDividerMeta;
   mcpApp?: boolean;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
+  memoryReads?: import('@cindy/maker-shared/memory-reads').MemoryReadReceipt[];
   assistantPhase?: string;
   pluginProgressInputId?: string;
   agentMessageId?: string;
@@ -125,6 +129,7 @@ export interface CcMeta {
   totalCostUsd?: number;
   fastModeState?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  observedThinking?: string | null;
 
   delivery?: 'turn' | 'steer';
   queuedBatchHeadClientId?: string;
@@ -195,6 +200,7 @@ export interface CcMeta {
   quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;
   botStarterOptions?: string[];
+  botOpening?: { botId: string; invitationId: string; text: string };
   botDirectMessage?: import('../../shared/botDirectMessage').BotDirectMessageMeta;
 
   botGroup?: {
@@ -238,6 +244,7 @@ export interface Session {
   model: string;
   effort: Effort;
   permissionMode: PermissionMode;
+  localAppToolPolicy?: import('../../shared/localAgent').LocalAppToolPolicy | null;
   providerId?: string | null;
   sdkSessionId: string | null;
   totalTokenUsage: number;
@@ -260,7 +267,8 @@ export interface Session {
   } | null;
   runtimeBaselineRecoveryPending?: boolean;
   runtimePluginsSelected?: boolean;
-  modelGroupBinding?: ModelGroupSessionBindingView | null;
+  modelGroupBinding?: ModelGroupSessionListBindingView['modelGroupBinding'];
+  modelGroupCurrentBinding?: ModelGroupSessionListBindingView['modelGroupCurrentBinding'];
   planModeEnabled?: boolean;
   clearedAt: string | null;
   pinnedAt: string | null;
@@ -271,6 +279,7 @@ export interface Session {
   snoozedAt?: string | null;
   archivedAt?: string | null;
   inboxHandledAt?: string | null;
+  imInboxBound?: boolean;
   userSendAt: string | null;
   lastActivityAt?: string | null;
   status: SessionStatus;
@@ -321,6 +330,7 @@ export type UsageHistorySession = Pick<
 >;
 
 export interface SessionRuntimeProfileProjection {
+  agentDeviceId?: string | null;
   agentKind: 'claude-code' | 'codex' | 'pi';
   model: string;
   providerId: string | null;

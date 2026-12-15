@@ -17,7 +17,10 @@ const h = vi.hoisted(() => ({
 }));
 
 const i18nValue = { t: (key: string) => key, i18n: { language: 'zh-CN' } };
-vi.mock('react-i18next', () => ({ useTranslation: () => i18nValue }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => i18nValue,
+}));
 vi.mock('react-router-dom', () => ({ useInRouterContext: () => false }));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: (...args: unknown[]) => h.toastError(...args), success: vi.fn() } }));
@@ -165,6 +168,66 @@ function openSourceRoute(id: string) {
   expect(row).toBeTruthy();
   fireEvent.click(row!);
 }
+
+describe('Model route source switches', () => {
+  const local = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5' } as const;
+
+  it.each(['weighted', 'rotate'] as const)('explains %s alignment on focus and saves a toggle once', async (strategy) => {
+    h.config = { routes: [{ id: 'r-1', name: 'Route', strategy, candidates: [local] }] };
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(await screen.findByTestId('model-group-route-detail'));
+    const source = detail.getByRole('switch', { name: 'modelGroups.settings.useSource' });
+    fireEvent.keyDown(document, { key: 'Tab' });
+    await act(async () => source.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('modelGroups.settings.sourceOffAlignmentHint');
+    expect(h.saveCalls).toBe(0);
+    await act(async () => { fireEvent.click(source); });
+    expect(h.saveCalls).toBe(1);
+    expect(h.config.routes[0].candidates).toEqual([{ ...local, off: true }]);
+    expect(source.getAttribute('aria-checked')).toBe('false');
+    expect(document.activeElement).toBe(source);
+
+    const autoSwitch = detail.getByRole('switch', { name: 'modelGroups.settings.autoSwitch.title' });
+    await act(async () => { autoSwitch.focus(); fireEvent.click(autoSwitch); });
+    await act(async () => source.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('modelGroups.settings.sourceOffAlignmentManualHint');
+  });
+
+  it.each([
+    ['order', undefined],
+    ['weighted', 'other-computer'],
+    ['rotate', 'share:team'],
+  ] as const)('omits local alignment guidance for %s on %s', async (strategy, agentDeviceId) => {
+    h.config = { routes: [{ id: 'r-1', name: 'Route', strategy, candidates: [{ ...local, agentDeviceId }] }] };
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(await screen.findByTestId('model-group-route-detail'));
+    const source = detail.getByRole('switch', { name: 'modelGroups.settings.useSource' });
+    fireEvent.keyDown(document, { key: 'Tab' });
+    await act(async () => source.focus());
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it.each([false, true])('checks the members of a merged model before showing local guidance (mixed: %s)', async (mixed) => {
+    const parent = { id: 'combined', name: 'Combined', model: local.model };
+    const peer = { ...local, providerId: 'other', ...(mixed ? { agentDeviceId: 'remote' } : {}) };
+    h.config = {
+      routes: [
+        { id: 'r-1', name: 'Route', strategy: 'rotate', candidates: [{ ...local, merged: { id: parent.id, model: local.model } }] },
+        { id: 'child', name: local.model, parent, strategy: 'order', candidates: [local, peer] },
+      ],
+      sourceRoutes: [{ id: parent.id, name: parent.name, strategy: 'order', sources: [local, peer] }],
+    };
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(await screen.findByTestId('model-group-route-detail'));
+    const source = detail.getByRole('switch', { name: 'modelGroups.settings.useSource' });
+    fireEvent.keyDown(document, { key: 'Tab' });
+    await act(async () => source.focus());
+    expect(screen.queryByRole('tooltip')?.textContent).toBe(mixed ? undefined : 'modelGroups.settings.sourceOffAlignmentHint');
+  });
+});
 
 describe('ModelGroupsSection route type selector', () => {
   it.each(['model', 'provider'] as const)('keeps the editor visible when a %s conversion publishes before save returns', async (from) => {
@@ -655,5 +718,58 @@ describe('ModelGroupsSection route type selector', () => {
 
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(h.config.routes[0]?.name).toBe('资深专家'));
+  });
+
+  it('lets users configure minimum quota reserve on new routes and preserves it across type conversion', async () => {
+    Element.prototype.scrollIntoView ??= () => undefined;
+    h.config = { routes: [] };
+    render(<ModelGroupsSection />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.settings.newRoute' }));
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const reserveSelect = within(detail).getByRole('combobox', { name: 'modelGroups.settings.reservePercent.title' });
+    fireEvent.click(reserveSelect);
+    const options = await screen.findAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual([
+      'modelGroups.settings.reservePercent.off',
+      'modelGroups.settings.reservePercent.optionRecommended',
+      'modelGroups.settings.reservePercent.option',
+      'modelGroups.settings.reservePercent.option',
+      'modelGroups.settings.reservePercent.option',
+      'modelGroups.settings.reservePercent.option',
+    ]);
+    fireEvent.click(options[1]!);
+
+    await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(10));
+
+    fireEvent.click(within(detail).getByRole('radio', { name: /modelGroups\.settings\.routeTypeProvider/ }));
+    const sourceDetail = await screen.findByTestId('model-groups-source-route');
+    await waitFor(() => {
+      expect(h.config.sourceRoutes?.[0]?.reservePercent).toBe(10);
+    });
+    expect(within(sourceDetail).getByRole('combobox', { name: 'modelGroups.settings.reservePercent.title' })).toBeTruthy();
+
+    fireEvent.click(within(sourceDetail).getByRole('button', { name: 'modelGroups.settings.back' }));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'modelGroups.title' })).toBeTruthy());
+    expect(document.querySelector('[data-source-route]')?.textContent).toContain('modelGroups.settings.reservePercent.summary');
+  });
+
+  it('saves autoReservePercent when setting minimum quota reserve on an auto provider route', async () => {
+    Element.prototype.scrollIntoView ??= () => undefined;
+    h.config = {
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true, sources: [{ providerId: 'anthropic' }] },
+      ],
+    };
+    render(<ModelGroupsSection />);
+
+    openSourceRoute('auto:anthropic');
+    const autoDetail = await screen.findByTestId('model-groups-source-route');
+    fireEvent.click(within(autoDetail).getByRole('combobox', { name: 'modelGroups.settings.reservePercent.title' }));
+    const autoOptions = await screen.findAllByRole('option');
+    fireEvent.click(autoOptions[3]!);
+
+    await waitFor(() => expect(h.config.autoReservePercent).toEqual({ 'auto:anthropic': 20 }));
   });
 });

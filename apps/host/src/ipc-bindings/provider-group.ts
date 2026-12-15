@@ -1,4 +1,5 @@
 import type { HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { isPluginGroupProviderId } from '../../../desktop/src/shared/pluginGroupIdentity.js';
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 import {
@@ -6,25 +7,24 @@ import {
   parseProviderGroupCommand,
   type ProviderGroupCommandDeps,
 } from '../../../desktop/src/main/provider-group/ipcCore.js';
-import type { ProviderGroupDirectory } from '../../../desktop/src/main/provider-group/directory.js';
-import type { ProviderGroupRouter } from '../../../desktop/src/main/provider-group/router.js';
-import type { createProviderGroupStore } from '../../../desktop/src/main/provider-group/storeCore.js';
-import { createProviderGroupStoreView } from '../../../desktop/src/main/provider-group/storeViewCore.js';
+import { hostProviderGroupView, type HostProviderGroupRuntime, type HostProviderGroupStore } from '../agent/provider-group-runtime.js';
 import {
   localGroupMemberKey,
   readProviderGroupSessionGroup,
   remoteGroupMemberKey,
   type ProviderGroupMemberLocator,
-  type ProviderGroupSessionRow,
+  type ProviderGroupSessionRouteRow,
 } from '../../../desktop/src/main/provider-group/sessionGroupCore.js';
-import type { ProviderGroupLocalCommand } from '../../../desktop/src/shared/providerGroup.js';
+import type { ProviderGroupConfig, ProviderGroupLocalCommand, ProviderGroupView } from '../../../desktop/src/shared/providerGroup.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { HostReplyScopeClaim } from '../assembly/context.js';
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import type { HostIpcBinding } from './index.js';
 
 export const PROVIDER_GROUP_COMMAND_CHANNEL = 'provider-group:command';
 
 export const PROVIDER_GROUP_HOST_READ_ACTIONS = [
-  'list', 'session-group', 'rebalance-suggestion', 'account-list', 'account-detail',
+  'list', 'session-group', 'rebalance-suggestion', 'account-list', 'account-detail', 'get', 'candidates', 'remote-view',
 ] as const;
 
 export const PROVIDER_GROUP_COMMAND_IPC: HostIpcEntry = {
@@ -38,32 +38,49 @@ export const PROVIDER_GROUP_COMMAND_IPC: HostIpcEntry = {
   result: { type: 'json' },
 };
 
+export const PROVIDER_GROUP_REPLY_SCOPE: HostReplyScopeClaim = {
+  family: 'provider-group',
+  replyChannels: [PROVIDER_GROUP_COMMAND_CHANNEL],
+  replyScope: ctx => {
+    const runtime = ctx.providerGroup();
+    return captureReplyIdentity(ctx.providerGroup, ...(runtime?.replySources ?? []));
+  },
+};
+
 export interface ProviderGroupHostReadDeps {
-  groups: Pick<ReturnType<typeof createProviderGroupStore>, 'listProviderGroups' | 'readProviderGroup'>;
+  groups: HostProviderGroupStore;
   readProviderGroupBinding(sessionId: string): { providerId: string; memberKey: string; groupDeviceId?: string | null } | null;
-  readSessionRow(sessionId: string): Promise<ProviderGroupSessionRow | null>;
+  readSessionRow(sessionId: string): Promise<ProviderGroupSessionRouteRow | null>;
   listProviderViews(): Promise<ProviderView[]>;
   localDeviceId(): string | null;
   ownerKey(): string;
+  runtime: Pick<HostProviderGroupRuntime, 'router' | 'directory' | 'remoteClient' | 'receivedShareState' | 'readsSharedComputers' | 'captureRemoteAccess'>;
 }
 
 function unsupported(): never {
   throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot change provider groups yet');
 }
 
-const refusingRouter = { view: unsupported } as unknown as ProviderGroupRouter;
-const refusingDirectory = { listCandidates: unsupported } as unknown as ProviderGroupDirectory;
+function refuseShareMembers(state: ReturnType<ProviderGroupHostReadDeps['runtime']['receivedShareState']>): never {
+  throwIpcError('UNSUPPORTED_CAPABILITY', state === 'absent' ? 'Host cannot read shared computers in provider groups yet'
+    : state === 'confirmed' ? 'Host knows the shared computer list but cannot reach shared computers yet'
+      : 'Host shared computer list is unavailable');
+}
+
+const hasShareMember = (config: ProviderGroupConfig | null | undefined) => config?.members.some(member => member.kind === 'share') === true;
 
 function isHostReadAction(action: unknown): action is (typeof PROVIDER_GROUP_HOST_READ_ACTIONS)[number] {
   return typeof action === 'string' && (PROVIDER_GROUP_HOST_READ_ACTIONS as readonly string[]).includes(action);
 }
 
 export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps): ProviderGroupCommandDeps {
-  const groups = createProviderGroupStoreView({
-    listProviderGroups: () => deps.groups.listProviderGroups(),
-    readProviderGroup: providerId => deps.groups.readProviderGroup(providerId),
-    writeProviderGroup: unsupported,
-  });
+  const { runtime } = deps;
+  const groups = hostProviderGroupView(deps.groups);
+  const refuseShares = (view: ProviderGroupView) => {
+    if (hasShareMember(view.config)) refuseShareMembers(runtime.receivedShareState());
+    return view;
+  };
+  const refuseUnreachableShares = (view: ProviderGroupView) => runtime.readsSharedComputers ? view : refuseShares(view);
   const locator: ProviderGroupMemberLocator = {
     async resolveImplicitProvider(agentKind: AgentKind, model: string, agentDeviceId?: string) {
       if (agentDeviceId) return null;
@@ -76,13 +93,23 @@ export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps)
     mergeLocalAccounts: unsupported,
     migrateLocalAccounts: unsupported,
     allowsRepairWrites: () => false,
-    router: refusingRouter,
-    directory: refusingDirectory,
+    router: {
+      ...runtime.router,
+      view: async (providerId, options) => {
+        if (!runtime.readsSharedComputers && hasShareMember(groups.readProviderGroup(providerId))) refuseShareMembers(runtime.receivedShareState());
+        return refuseUnreachableShares(await runtime.router.view(providerId, options));
+      },
+    },
+    directory: {
+      ...runtime.directory,
+      listCandidates: runtime.readsSharedComputers ? runtime.directory.listCandidates : () => refuseShareMembers(runtime.receivedShareState()),
+    },
     readGroup: groups.readProviderGroup,
     writeGroup: unsupported,
     pruneBindings: unsupported,
     ownerKey: deps.ownerKey,
-    remoteView: unsupported,
+    remoteView: async (deviceId, providerId, display) =>
+      refuseShares(await runtime.remoteClient().view(deviceId, providerId, { includeGuestSupport: true, display })),
     localDeviceId: deps.localDeviceId,
     listGroups: groups.listProviderGroups,
     sessionGroup: sessionId => readProviderGroupSessionGroup({
@@ -92,7 +119,10 @@ export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps)
         ? { memberKeyOf: (providerId, row) => remoteGroupMemberKey(locator, groupDeviceId, providerId, row) }
         : { memberKeyOf: (providerId, row) => localGroupMemberKey(locator, providerId, row) },
     }, sessionId),
-    rebalanceSuggestion: async () => null,
+    rebalanceSuggestion: async sessionId => {
+      if (isPluginGroupProviderId(deps.readProviderGroupBinding(sessionId)?.providerId)) return unsupported();
+      return null;
+    },
     rebalanceDecision: unsupported,
     rebalancePreference: unsupported,
     changed: unsupported,
@@ -102,10 +132,32 @@ export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps)
 export function providerGroupReadBindings(deps: ProviderGroupHostReadDeps): Record<string, HostIpcBinding> {
   const commandDeps = createProviderGroupHostReadDeps(deps);
   return {
-    [PROVIDER_GROUP_COMMAND_CHANNEL]: async ([raw]) => {
+    [PROVIDER_GROUP_COMMAND_CHANNEL]: async ([raw], ctx) => {
       const action = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { action?: unknown }).action : undefined;
       if (!isHostReadAction(action)) unsupported();
-      return executeProviderGroupCommand(commandDeps, parseProviderGroupCommand(raw) as ProviderGroupLocalCommand);
+      const command = parseProviderGroupCommand(raw) as ProviderGroupLocalCommand;
+      if (command.action !== 'remote-view') return executeProviderGroupCommand(commandDeps, command);
+      const current = deps.runtime.captureRemoteAccess(command.deviceId);
+      const assertAccess = () => {
+        if (!current()) throwIpcError('PRECONDITION_FAILED', 'ACCESS_REVOKED: remote provider group access changed during the read');
+      };
+      ctx?.checkBeforeReply?.(async () => assertAccess);
+      const result = await executeProviderGroupCommand({
+        ...commandDeps,
+        remoteView: async (...args) => {
+          let view: ProviderGroupView;
+          try {
+            view = await commandDeps.remoteView(...args);
+          } catch (error) {
+            assertAccess();
+            throw error;
+          }
+          assertAccess();
+          return view;
+        },
+      }, command);
+      assertAccess();
+      return result;
     },
   };
 }

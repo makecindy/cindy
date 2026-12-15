@@ -5,8 +5,9 @@ import { isGhostInstanceId } from '../../shared/pluginIdentity.js';
 import { PLUGIN_CARD_HTML_PRIMITIVE } from './cardRemoteResource.js';
 import { sanitizeGhostCardHtml } from './cardSanitizer.js';
 import { renderMailCard } from './mailCards.js';
+import { parseGhostCardPendingView, PLUGIN_CARD_PENDING_PRIMITIVE, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
 
-export const REMOTE_CARD_PRIMITIVES = ['plugin-card-actions', 'plugin-card-forms', PLUGIN_CARD_HTML_PRIMITIVE];
+export const REMOTE_CARD_PRIMITIVES = ['plugin-card-actions', 'plugin-card-forms', PLUGIN_CARD_HTML_PRIMITIVE, PLUGIN_CARD_PENDING_PRIMITIVE];
 
 export interface RemoteGhostCard {
   ghostId: string;
@@ -15,6 +16,7 @@ export interface RemoteGhostCard {
   revision: string;
   externalLinks: boolean;
   mailUpload?: boolean;
+  pending?: GhostCardPendingView | null;
 }
 
 type Invoke = (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
@@ -39,13 +41,15 @@ export async function fetchRemoteGhostCard(
   const data = block?.data as { pluginId?: unknown; revision?: unknown; card?: unknown; mail?: unknown; legacyMail?: unknown; mailUpload?: unknown } | undefined;
   if (!data) return { card: null, unsupported: true };
   const ghostId = data.pluginId;
+  const pending = parseGhostCardPendingView(data);
+  const pendingField = pending === undefined ? {} : { pending };
   const validOwner = typeof ghostId === 'string' && (isValidGhostId(ghostId) || isGhostInstanceId(ghostId)) &&
     typeof data.revision === 'string' && data.revision.length <= 128;
   if (data.mail) {
     const mail = parseMailCard(data.mail);
     if (!mail || !validOwner) return { card: null };
     return { card: { ghostId: ghostId as string, html: renderMailCard(mail), height: 100, revision: data.revision as string,
-      externalLinks: false, ...(data.mailUpload === true ? { mailUpload: true } : {}) } };
+      externalLinks: false, ...(data.mailUpload === true ? { mailUpload: true } : {}), ...pendingField } };
   }
   const card = data.card as { html?: unknown; height?: unknown; externalLinks?: unknown } | undefined;
   if (!card) return data.legacyMail ? { card: null } : { card: null, unsupported: true };
@@ -55,5 +59,5 @@ export async function fetchRemoteGhostCard(
   const height = typeof card.height === 'number' && Number.isFinite(card.height)
     ? Math.min(GHOST_CARD_HEIGHT_MAX, Math.max(GHOST_CARD_HEIGHT_MIN, Math.round(card.height)))
     : GHOST_CARD_HEIGHT_MIN;
-  return { card: { ghostId: ghostId as string, html: sanitized.html, height, revision: data.revision as string, externalLinks: card.externalLinks === true } };
+  return { card: { ghostId: ghostId as string, html: sanitized.html, height, revision: data.revision as string, externalLinks: card.externalLinks === true, ...pendingField } };
 }

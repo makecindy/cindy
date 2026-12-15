@@ -3,6 +3,16 @@ import { createProjectToolCallbacks, type ProjectToolPorts } from '../projectToo
 import type { HostProjectAliasesSnapshot } from '@cindy/maker-shared/project-alias-sync';
 import { admitPluginTaskAction } from '../../maker-ipc/taskActionAuthorization.js';
 
+it('rejects rich icon colors before sending a write to a version 10 host', async () => {
+  const f = fixture(10);
+  const result = await f.tools.projectManagement!.updateInfo!({
+    callerSessionId: 'task', device: 'remote-host', projectKey: 'local:/repo',
+    field: 'icon', value: 'symbol:Folder:gradient-holo',
+  });
+  expect(result).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+  expect(f.sendWrite).not.toHaveBeenCalled();
+});
+
 function fixture(version = 7) {
   let current = true;
   const snapshot: HostProjectAliasesSnapshot = {

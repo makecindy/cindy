@@ -219,6 +219,11 @@ export function workerRoleOwnerKey(ownerId: string | null): string {
   return JSON.stringify(scopedOwner(ownerId));
 }
 
+export function persistentWorkerRoleOwnerKey(ownerId: string | null): string | null {
+  const scope = scopedOwner(ownerId);
+  return scope[0] === 'v2' ? JSON.stringify(scope) : null;
+}
+
 export function workerPermissionOverride(
   prefs: WorkerCreationPrefs, ownerId: string | null,
 ): OrcaWorkerPermissionMode | null {
@@ -265,6 +270,7 @@ export function workerRoleMemory(
 export interface WorkerRoleSubmission {
   role: string;
   task?: string;
+  preserveTask?: boolean;
   permission?: OrcaWorkerPermissionMode;
   model?: { scope: string; selection: WorkerSavedModelRoute };
 }
@@ -290,8 +296,8 @@ export function rememberWorkerRoleSubmission(
   const modelSelectionByHost = submission.model
     ? { ...previous?.modelSelectionByHost, [submission.model.scope]: submission.model.selection }
     : previous?.modelSelectionByHost;
-  const task =
-    submission.task !== undefined
+  const task = submission.preserveTask ? previous?.task
+    : submission.task !== undefined
     && submission.task.trim() !== ''
     && submission.task.length <= MAX_REMEMBERED_WORKER_TASK_LENGTH
       ? submission.task
@@ -715,13 +721,15 @@ function readModelSelections(value: unknown): Record<string, WorkerSavedModelRou
   }));
 }
 
-export function writeWorkerCreationPrefs(prefs: WorkerCreationPrefs): void {
+export function writeWorkerCreationPrefs(prefs: WorkerCreationPrefs): boolean {
   try {
     const migrated = migrateStoredScopes(prefs);
-    if (!migrated) return;
+    if (!migrated) return false;
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated.prefs));
     window.dispatchEvent(new Event(CHANGE_EVENT));
+    return true;
   } catch {
+    return false;
   }
 }
 

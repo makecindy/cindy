@@ -42,9 +42,9 @@
     "kind": "Permiso",
     "deny": "Denegar",
     "denyAccessibility": "Denegar solicitud de permiso",
-    "alwaysAllow": "Permitir siempre en esta sesión",
-    "alwaysAllowAccessibility": "Permitir siempre solicitudes de permiso en esta sesión",
-    "alwaysAllowConfirm": "Confirmar permiso para esta sesión",
+    "alwaysAllow": "Permitir siempre en esta tarea",
+    "alwaysAllowAccessibility": "Permitir siempre solicitudes de permiso en esta tarea",
+    "alwaysAllowConfirm": "Confirmar permiso para esta tarea",
     "allowOnce": "Permitir una vez",
     "allowOnceAccessibility": "Permitir solicitud de permiso una vez",
     "allowOnceConfirm": "Confirmar permitir una vez",
@@ -63,7 +63,13 @@
       "auto": "Un modelo de IA aprueba las acciones, lo que puede requerir más espera; tú confirmas cuando es necesario.",
       "bypass": "Las acciones habituales se permiten directamente, incluidos archivos fuera del espacio de trabajo y comandos de red.",
       "plan": "Analiza y planifica sin modificar archivos."
-    }
+    },
+    "trustShareTitle": "Confiar en {{name}}",
+    "trustShareTitleWithProvider": "Confiar en {{name}} ({{provider}})",
+    "trustShareScope": "Se aplica a este recurso compartido en la computadora de la tarea para omitir futuras confirmaciones.",
+    "trustShareAction": "Confiar y permitir",
+    "trustShareConfirm": "Toca de nuevo para confiar y permitir",
+    "trustShareAccessibility": "Confiar en este recurso compartido de {{name}} y permitir"
   },
   "planMode": {
     "label": "Modo de plan",
@@ -182,7 +188,7 @@
       "label": "Incidencia"
     },
     "rename_sessions_confirm": {
-      "title": "Los nombres de las sesiones necesitan confirmación",
+      "title": "Los nombres de las tareas necesitan confirmación",
       "label": "Cambiar nombre"
     },
     "ghost_grant_confirm": {
@@ -204,6 +210,10 @@
     "input_handoff": {
       "title": "Entrada manual necesaria",
       "label": "Entrada manual"
+    },
+    "plugin_publish_confirm": {
+      "title": "Elegir la visibilidad",
+      "label": "Publicar"
     }
   },
   "rewind": {
@@ -320,7 +330,7 @@
       "INLINE_INVALID": "Esta configuración no es válida. Revísala y vuelve a intentarlo.",
       "INLINE_UNAVAILABLE": "Esta versión de Cindy no puede guardar esta configuración en el chat. Actualiza Cindy y vuelve a intentarlo.",
       "SAVE_FAILED": "No se pudo guardar esta configuración. Inténtalo de nuevo.",
-      "WINDOW_CLOSED": "La ventana que inició la configuración se cerró. Vuelve a la sesión e inténtalo de nuevo.",
+      "WINDOW_CLOSED": "La ventana que inició la configuración se cerró. Vuelve a la tarea e inténtalo de nuevo.",
       "TARGET_UNAVAILABLE": "Este complemento está deshabilitado, desinstalado o no disponible. Revisa el complemento y vuelve a intentarlo.",
       "ASSESSMENT_FAILED": "No se pudo actualizar el estado de la configuración. Inténtalo de nuevo.",
       "TIMEOUT": "Se agotó el tiempo de configuración. Inténtalo de nuevo."
@@ -549,7 +559,7 @@
     "anonymous": "Anónimo",
     "useAnonymous": "Usar atribución anónima",
     "envLine": "Entorno del cliente que se enviará (se adjunta automáticamente al enviar): cliente {{appVersion}} · {{platform}} {{arch}} ({{osVersion}}) · idioma de la interfaz {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · ID del modelo {{modelId}} (esta sesión)",
+    "runtimeLine": "Harness {{harness}} · ID del modelo {{modelId}} (esta tarea)",
     "regionLine": "Región de compilación: {{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",
@@ -563,5 +573,41 @@
     "attribution": "Por {{name}}",
     "environment": "Entorno incluido",
     "identitySettings": "Nombre y cuenta"
+  },
+  "pluginPublish": {
+    "confirmTitle": "Publicar {{name}}",
+    "cancel": "Cancelar",
+    "confirm": "Publicar",
+    "denied": {
+      "title": "No se puede publicar este complemento",
+      "forbidden": "La publicación por miembros está desactivada en tu organización o no tienes permiso para publicar. Contacta con un administrador.",
+      "archived": "Este complemento está archivado y no admite versiones nuevas.",
+      "commonManaged": "Tus administradores gestionan este complemento y no se puede publicar ni cambiar aquí.",
+      "repositoryManaged": "Este complemento se publica desde su repositorio de código. Publica las nuevas versiones allí."
+    },
+    "all": "Todos los miembros",
+    "specified": "Departamentos y miembros concretos",
+    "keepCurrent": "Mantener la visibilidad actual",
+    "blockedLocked": "No puedes cambiar la visibilidad de este complemento, o no se pudo leer ahora. Cancela y publica sin indicarla, o pide al autor del complemento que la cambie.",
+    "blockedLegacyRoles": "La visibilidad actual de este complemento incluye condiciones de rol antiguas y no se puede cambiar al publicar. Cancela y publica sin indicarla, y luego cámbiala en los detalles del complemento.",
+    "notFound": "No encontrado",
+    "ambiguous": "Varias personas tienen este nombre. Elige en el selector.",
+    "roleLabels": {
+      "owner": "Propietario",
+      "admin": "Administrador",
+      "finance": "Finanzas",
+      "department_manager": "Administrador de departamento",
+      "member": "Miembro"
+    },
+    "tooMany": "{{kind}}: máximo {{max}}, {{count}} seleccionados. Quita algunos primero.",
+    "search": "Busca departamentos, nombres de miembros o correos",
+    "remove": "Quitar {{name}}",
+    "addEmail": "Añadir por correo {{email}}",
+    "loadMore": "Cargar más",
+    "selected": "{{count}} seleccionados",
+    "retry": "Reintentar",
+    "members": "Miembros",
+    "departments": "Departamentos",
+    "loadFailed": "No se pudo cargar"
   }
 }

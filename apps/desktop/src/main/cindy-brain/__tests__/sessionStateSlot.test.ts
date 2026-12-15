@@ -37,10 +37,14 @@ describe('session state queries', () => {
     sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE sessions (
-        id TEXT PRIMARY KEY, status TEXT, source TEXT, orca_role TEXT, remote_host_id TEXT,
+        id TEXT PRIMARY KEY, status TEXT, source TEXT, orca_role TEXT, orca_remote_lead TEXT, remote_host_id TEXT,
         agent_device_id TEXT,
         title TEXT, working_dir TEXT, workspace_kind TEXT, side_chat_close_pending INTEGER,
         snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, updated_at INTEGER
+      );
+      CREATE TABLE orca_teams (id TEXT PRIMARY KEY, status TEXT);
+      CREATE TABLE orca_workers (
+        id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT, execution_device_id TEXT, remote_stop_confirmed_at INTEGER
       );
       INSERT INTO sessions (id, status, source, title, working_dir)
         VALUES ('local', 'active', 'desktop', 'Private title', '/private/workdir'),

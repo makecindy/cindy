@@ -29,6 +29,7 @@ export interface MobileAgentCapabilities {
   supportsOrcaWorkerAgentDevice?: boolean;
   supportsOrcaWorkerModelGroup?: boolean;
   supportsOrcaWorkerProject?: boolean;
+  supportsOrcaWorkerDialogue?: boolean;
   supportsSideChatChildId?: boolean;
   supportsOrcaAgentRelocation?: boolean;
   supportsOrcaRemoteWorkerAgentRelocation?: boolean;
@@ -86,6 +87,7 @@ export const MOBILE_EFFORT_LABELS: Record<string, string> = {
   xhigh: '超高',
   max: '最高',
   ultra: '极致',
+  persistent: '持久',
 };
 
 const ENGLISH_COMPACT_EFFORT_LABELS: Record<string, string> = {
@@ -101,6 +103,7 @@ const ENGLISH_COMPACT_EFFORT_LABELS: Record<string, string> = {
   minimal: 'Minimal',
   none: 'Off',
   off: 'Off',
+  persistent: 'Persistent',
   standard: 'Standard',
   ultra: 'Ultra',
   xhigh: 'Extra',
@@ -155,6 +158,7 @@ export function normalizeMobileAgentCapabilities(value: unknown): MobileAgentCap
     supportsOrcaWorkerAgentDevice: value.supportsOrcaWorkerAgentDevice === true,
     supportsOrcaWorkerModelGroup: value.supportsOrcaWorkerModelGroup === true,
     supportsOrcaWorkerProject: value.supportsOrcaWorkerProject === true,
+    supportsOrcaWorkerDialogue: value.supportsOrcaWorkerDialogue === true,
     supportsSideChatChildId: value.supportsSideChatChildId === true,
     supportsOrcaAgentRelocation: value.supportsOrcaAgentRelocation === true,
     supportsOrcaRemoteWorkerAgentRelocation: value.supportsOrcaRemoteWorkerAgentRelocation === true,

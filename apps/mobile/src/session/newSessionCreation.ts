@@ -111,8 +111,10 @@ export interface NewSessionCreationParams {
     confirmUnauthenticated?: NewSessionCreationParams['confirmUnauthenticated'];
     revalidateDraftAfterAuth?: NewSessionCreationParams['revalidateDraftAfterAuth'];
     authGateHint?: string;
+    beforeSessionCreate?: NewSessionCreationParams['beforeSessionCreate'];
     onSessionCreated?: NewSessionCreationParams['onSessionCreated'];
   } | null | 'cancelled'>;
+  beforeSessionCreate?: (sessionId: string) => void | Promise<void>;
   onSessionCreated?: (sessionId: string) => void | Promise<void>;
 }
 
@@ -311,7 +313,7 @@ export function startNewSessionCreation(params: NewSessionCreationParams): void 
     params.draft.firstMessage,
     new Date(),
     firstMessageClientId,
-    { attachments: [...params.attachments] },
+    { attachments: [...params.attachments], voiceDictation: params.draft.voiceDictation === true },
   ), firstMessageSessionRefs);
   noteLocalSend(firstMessageClientId);
   remoteSessionStore.setInputProjectionOptimistically(params.sessionId, buildOptimisticProjection(params.sessionId, queued));
@@ -365,7 +367,7 @@ export function retryNewSessionCreation(sessionId: string): void {
     task.draft.firstMessage,
     new Date(),
     task.firstMessageClientId,
-    { attachments: [...task.attachments] },
+    { attachments: [...task.attachments], voiceDictation: task.draft.voiceDictation === true },
   ), task.firstMessageSessionRefs);
   remoteSessionStore.setInputProjectionOptimistically(sessionId, buildOptimisticProjection(sessionId, queued));
   emit();
@@ -1265,7 +1267,7 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
         const session = synthesizeSession(prepared);
         const queued = attachFirstMessageSessionReferences(buildQueuedTextMessage(
           session, prepared.draft.firstMessage, new Date(task.startedAt), task.firstMessageClientId,
-          { attachments: [...prepared.attachments] },
+          { attachments: [...prepared.attachments], voiceDictation: prepared.draft.voiceDictation === true },
         ), task.firstMessageSessionRefs);
         remoteSessionStore.setInputProjectionOptimistically(sessionId, buildOptimisticProjection(sessionId, queued));
       }
@@ -1327,6 +1329,9 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
         if (routed.authGateHint !== undefined) {
           params.authGateHint = routed.authGateHint;
         }
+        if (routed.beforeSessionCreate) {
+          params.beforeSessionCreate = routed.beforeSessionCreate;
+        }
         if (routed.onSessionCreated) {
           params.onSessionCreated = routed.onSessionCreated;
         }
@@ -1365,6 +1370,14 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
       : await resolveNewSessionSkillDraft(finalDraft, params.deviceId, maker);
     timer.lap('skill');
     assertTaskOwnerCurrent(task);
+    if (params.beforeSessionCreate) {
+      try {
+        await params.beforeSessionCreate(sessionId);
+      } catch {
+      }
+      assertTaskOwnerCurrent(task);
+      if (tasks.get(sessionId) !== task) return;
+    }
     const epochBeforeCreate = params.transport.getConnectionEpoch?.(params.deviceId);
     const createOutcome = await createSessionIdempotent(task, creationDraft);
     const epochAfterCreate = params.transport.getConnectionEpoch?.(params.deviceId);
@@ -1469,7 +1482,7 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
       effectiveFinalDraft.firstMessage,
       new Date(),
       task.firstMessageClientId,
-      { attachments: [...params.attachments] },
+      { attachments: [...params.attachments], voiceDictation: effectiveFinalDraft.voiceDictation === true },
     ), task.firstMessageSessionRefs);
     if (params.transport.handoffFirstMessage) {
       try {

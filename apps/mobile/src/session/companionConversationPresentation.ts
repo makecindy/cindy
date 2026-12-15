@@ -1,11 +1,12 @@
-import { collapseLegacyIdleGapCards, groupTeammateProcess } from '@cindy/maker-shared/message-render';
+import { collectOrcaDispatchEvidence, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
+import { collapseLegacyIdleGapCards, groupTeammateProcess, isSteerUserRow } from '@cindy/maker-shared/message-render';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botTaskResultKey, readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { startedTaskFromTool, type MobileBotStartedTask } from './companionStartedTasks';
-import type { MobileMessageRenderItem, MobileWorkGroupItem, MobileWorkChildItem } from './messageRenderModel';
+import { isHiddenSyntheticTriggerItem, isHiddenTurnBoundary, type MobileMessageRenderItem, type MobileWorkGroupItem, type MobileWorkChildItem } from './messageRenderModel';
 
 function companionRowKind(item: MobileMessageRenderItem) {
   if (item.type === 'work_group') return 'process';
@@ -105,7 +106,10 @@ function withoutProcessFolds(items: readonly MobileMessageRenderItem[]): readonl
     item.type === 'work_group' && item.openTail !== undefined ? item.children : [item]);
 }
 
-export function companionConversationItems(items: readonly MobileMessageRenderItem[]): MobileMessageRenderItem[] {
+export function companionConversationItems(
+  items: readonly MobileMessageRenderItem[],
+  keepHiddenBoundaries = false,
+): MobileMessageRenderItem[] {
   items = withoutPrivateProse(withoutProcessFolds(items));
   const sealed = new Set<string>();
   let sealedRun = false;
@@ -141,6 +145,7 @@ export function companionConversationItems(items: readonly MobileMessageRenderIt
       && attached.has(botTaskResultKey(item.message.companion.meta))) return false;
     if (item.type === 'thinking') return false;
     if (item.type !== 'message') return true;
+    if (isHiddenSyntheticTriggerItem(item)) return keepHiddenBoundaries && isHiddenTurnBoundary(item);
     const message = item.message;
     if (message.kind === 'assistant' && message.failedSamplingAttempt) return false;
     if (message.isSyntheticTrigger && message.systemCardType === 'auto-resume') {
@@ -154,17 +159,34 @@ export function companionConversationItems(items: readonly MobileMessageRenderIt
 }
 
 function itemStart(item: MobileMessageRenderItem): number | null {
-  if (item.type === 'work_group') return item.startedAtMs ?? null;
+  if (item.type === 'work_group') {
+    if (typeof item.startedAtMs === 'number' && Number.isFinite(item.startedAtMs)) return item.startedAtMs;
+    for (const child of item.children) {
+      const childStart = itemStart(child);
+      if (childStart !== null) return childStart;
+    }
+    return null;
+  }
   const at = 'message' in item ? Date.parse(item.message.createdAt) : 'createdAt' in item && typeof item.createdAt === 'string' ? Date.parse(item.createdAt) : NaN;
   return Number.isFinite(at) ? at : null;
 }
 
 function itemEnd(item: MobileMessageRenderItem, start: number | null): number | null {
-  return item.type === 'work_group' && start !== null ? start + (item.durationMs ?? 0) : start;
+  if (item.type !== 'work_group') return start;
+  const recordedEnd = start !== null && typeof item.durationMs === 'number' && Number.isFinite(item.durationMs)
+    ? start + Math.max(0, item.durationMs)
+    : null;
+  let childLatest: number | null = null;
+  for (const child of item.children) {
+    const childEnd = itemEnd(child, itemStart(child));
+    if (childEnd !== null) childLatest = childLatest === null ? childEnd : Math.max(childLatest, childEnd);
+  }
+  if (recordedEnd !== null && childLatest !== null) return Math.max(recordedEnd, childLatest);
+  return recordedEnd ?? childLatest;
 }
 
 export function companionProcessItems(items: readonly MobileMessageRenderItem[], isStreaming: boolean): MobileMessageRenderItem[] {
-  const visible = companionConversationItems(items);
+  const visible = companionConversationItems(items, true);
   const addressed = new Set<MobileMessageRenderItem>();
   let sealed = false;
   for (let i = visible.length - 1; i >= 0; i--) {
@@ -175,7 +197,7 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
     if (sealed || item.message.sourceGroup || item.message.explicitDelivery || hasRichAnswer(item.message.body)) addressed.add(item);
   }
   const lastUser = visible.findLastIndex(item => item.type === 'message' && item.message.kind === 'user'
-    && !item.message.isSyntheticTrigger && !item.message.systemCardType);
+    && (isHiddenTurnBoundary(item) || (!item.message.isSyntheticTrigger && !item.message.systemCardType)));
   const lastCompleted = visible.findLastIndex(item => item.type === 'message' && item.message.turnCompleted === true);
   const liveItems = new Set(isStreaming ? visible.slice(Math.max(lastUser, lastCompleted) + 1) : []);
   const grouped = groupTeammateProcess(visible, {
@@ -186,6 +208,10 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
     isRecovery: item => item.type === 'message' && ['auto-resume', 'context-rebuild'].includes(item.message.systemCardType ?? ''),
     start: itemStart,
     end: item => itemEnd(item, itemStart(item)),
+    isReply: item => item.type === 'message' && item.message.kind === 'assistant' && !item.message.systemCardType,
+    isHiddenBoundary: isHiddenTurnBoundary,
+    isBoundaryStart: item => item.type === 'message' && item.message.kind === 'user'
+      && !isSteerUserRow(item.message.source) && !item.message.systemCardType,
     streaming: item => item.type === 'work_group' ? item.isStreaming === true : liveItems.has(item),
     create: (children, key, streaming, start, end): MobileMessageRenderItem => ({ type: 'work_group', teammateJournal: true, key,
       children: collapseLegacyIdleGapCards(children as MobileWorkChildItem[], child => child.type === 'message' ? {
@@ -202,11 +228,21 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
 function collectItemStartedTasks(
   item: MobileMessageRenderItem | MobileWorkChildItem,
   tasks: Map<string, MobileBotStartedTask>,
+  pendingBatches: Set<string>,
 ): void {
+  function addEvidence(evidence?: OrcaDispatchEvidence) {
+    for (const task of collectOrcaDispatchEvidence(evidence, pendingBatches)) {
+      const key = `orca:${task.orcaWorkerRef ? 'ref:' : ''}${task.sessionId}`;
+      tasks.set(key, { ...task, title: task.title ?? tasks.get(key)?.title ?? null });
+    }
+  }
+  if (item.type === 'message') addEvidence(item.message.orcaDispatchEvidence);
   if (item.type === 'tool_group') {
     for (const tool of item.tools) {
+      addEvidence(tool.orcaDispatchEvidence);
       if (!tool.secondaryBody || !/(?:send_to_session|call_tool)$/.test(tool.label)) continue;
-      const { toolName, input } = parseMessageToolUse(tool.source);
+      const { toolName, mcpToolName, input } = parseMessageToolUse(tool.source);
+      if (orcaDispatchToolFromCall(mcpToolName ?? toolName, input)) continue;
       const task = startedTaskFromTool(toolName, input, tool.secondaryBody);
       if (!task) continue;
       const previous = tasks.get(task.sessionId);
@@ -217,11 +253,11 @@ function collectItemStartedTasks(
     return;
   }
   if (item.type === 'work_group') {
-    for (const child of item.children) collectItemStartedTasks(child, tasks);
+    for (const child of item.children) collectItemStartedTasks(child, tasks, pendingBatches);
     return;
   }
   if (item.type === 'subagent_group') {
-    for (const child of item.childItems) collectItemStartedTasks(child, tasks);
+    for (const child of item.childItems) collectItemStartedTasks(child, tasks, pendingBatches);
   }
 }
 
@@ -237,13 +273,15 @@ function isVisibleCompanionReply(
 
 function isStartedTaskTurnBoundary(item: MobileMessageRenderItem): boolean {
   if (item.type === 'pending_send' || item.type === 'fork_origin') return true;
-  return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType;
+  return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType
+    && !isSteerUserRow(item.message.source);
 }
 
 export function attachCompanionStartedTasks(items: MobileMessageRenderItem[]): MobileMessageRenderItem[];
 export function attachCompanionStartedTasks(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[];
 export function attachCompanionStartedTasks(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[] {
   const tasks = new Map<string, MobileBotStartedTask>();
+  const pendingBatches = new Set<string>();
   let output: MobileMessageRenderItem[] | undefined;
   let firstKey: string | undefined;
   let replyIndex = -1;
@@ -257,10 +295,12 @@ export function attachCompanionStartedTasks(items: readonly MobileMessageRenderI
       if (reply?.type === 'message') {
         output[replyIndex] = { ...reply, message: { ...reply.message, botStartedTasks: started } };
       } else {
-        output.push({ type: 'bot_started_tasks', key: `started-tasks-${firstKey}`, tasks: started });
+        const standalone = started.filter(task => !task.orcaDispatch);
+        if (standalone.length) output.push({ type: 'bot_started_tasks', key: `started-tasks-${firstKey}`, tasks: standalone });
       }
       tasks.clear();
     }
+    pendingBatches.clear();
     firstKey = undefined;
     replyIndex = -1;
   }
@@ -277,7 +317,7 @@ export function attachCompanionStartedTasks(items: readonly MobileMessageRenderI
     firstKey ??= item.key;
     const position = output?.length ?? index;
     output?.push(item);
-    collectItemStartedTasks(item, tasks);
+    collectItemStartedTasks(item, tasks, pendingBatches);
     if (isVisibleCompanionReply(item)) {
       replyIndex = position;
       if (item.message.turnCompleted) finishTurn(index + 1);

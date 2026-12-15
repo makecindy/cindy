@@ -1,4 +1,7 @@
+import type { MobilePluginEngine } from './pluginEngines';
+import { useBoundByokLoginMessage } from './boundByokLogin';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
+import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import { AgentErrorDetails } from './AgentErrorDetails';
 import { resolveMobileErrorExplain } from './chatErrorExplain';
 import { NoticeExplainButton } from './NoticeExplainSheet';
@@ -12,18 +15,23 @@ import type { ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { spacing } from '@/theme/tokens';
 
 export interface SessionTailBannerProps {
+  boundByokLoginEngine?: MobilePluginEngine | null;
   state: NonNullable<SessionTailBannerState>;
   busy?: boolean;
   providerId?: string | null;
   providerName?: string | null;
   onRecoverHistory?: () => void;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
+  providerGroupSwitchOffer?: { label: string; onPress(): void } | null;
   modelGroupSwitchOffer?: { label: string; onPress(): void } | null;
+  onSwitchModelAndRetry?: () => void;
+  modelSwitchedSinceRefusal?: boolean;
   onContinue(): void;
   onDismiss(): void;
 }
 
 export function SessionTailBanner({
+  boundByokLoginEngine,
   state,
   busy,
   providerId,
@@ -33,8 +41,17 @@ export function SessionTailBanner({
   onRecoverHistory,
   onDiagnose,
   modelGroupSwitchOffer,
+  providerGroupSwitchOffer,
+  onSwitchModelAndRetry,
+  modelSwitchedSinceRefusal,
 }: SessionTailBannerProps) {
   const { t } = useTranslation();
+  const pluginLoginMessage = useBoundByokLoginMessage(
+    boundByokLoginEngine,
+    state.kind === 'error-tail' ? state.reason : undefined,
+    state.kind === 'error-tail' ? state.rawError : undefined,
+    state.kind === 'error-tail' ? state.providerId ?? providerId : providerId,
+  );
   const isInterrupted =
     state.kind === 'interrupted' || state.continueKind === 'interrupted';
   const namedError = state.kind === 'error-tail' && state.rawError && providerName
@@ -62,22 +79,42 @@ export function SessionTailBanner({
           t,
         )
       : null;
-  const showContinue = state.kind === 'interrupted' || state.retryable;
+  const isProviderSafetyRefusal =
+    state.kind === 'error-tail'
+    && state.continueKind === 'error'
+    && isProviderSafetyRefusalError(state.rawError ?? '', state.reason ?? undefined);
+  const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
+  const showContinue =
+    state.kind === 'interrupted'
+    || (isProviderSafetyRefusal ? Boolean(modelSwitchedSinceRefusal) : state.retryable);
+  const showSwitchModelAndRetry = safetyRefusalNeedsModelSwitch && Boolean(onSwitchModelAndRetry);
+  const effectiveProviderGroupSwitchOffer = isProviderSafetyRefusal ? null : providerGroupSwitchOffer;
+  const switchOffer = effectiveProviderGroupSwitchOffer ?? modelGroupSwitchOffer;
   const actions = (
     <>
-      {modelGroupSwitchOffer ? (
+      {switchOffer ? (
         <ErrorNoticeAction
           primary
           disabled={busy}
           busy={busy}
-          label={modelGroupSwitchOffer.label}
-          onPress={modelGroupSwitchOffer.onPress}
-          testID="session.tailBanner.modelGroupSwitch"
+          label={switchOffer.label}
+          onPress={switchOffer.onPress}
+          testID={effectiveProviderGroupSwitchOffer ? "session.tailBanner.providerGroupSwitch" : "session.tailBanner.modelGroupSwitch"}
+        />
+      ) : null}
+      {showSwitchModelAndRetry && onSwitchModelAndRetry ? (
+        <ErrorNoticeAction
+          primary={!switchOffer}
+          disabled={busy}
+          busy={busy}
+          label={t('session.tail.switchModelAndRetry')}
+          onPress={onSwitchModelAndRetry}
+          testID="session.tailBanner.switchModelAndRetry"
         />
       ) : null}
       {showContinue ? (
         <ErrorNoticeAction
-          primary={!modelGroupSwitchOffer}
+          primary={!switchOffer}
           disabled={busy}
           busy={busy}
           label={
@@ -98,7 +135,7 @@ export function SessionTailBanner({
     <ErrorNotice
       style={styles.box}
       testID="session.tailBanner"
-      message={text}
+      message={pluginLoginMessage ?? text}
       messageTestID="session.tailBanner.text"
       description={
         onRecoverHistory
@@ -111,7 +148,7 @@ export function SessionTailBanner({
       dismissDisabled={busy}
       dismissBusy={busy}
     >
-      {state.kind === 'error-tail' && state.rawError && !isInterrupted ? (
+      {!pluginLoginMessage && state.kind === 'error-tail' && state.rawError && !isInterrupted ? (
         <AgentErrorDetails
           message={state.rawError}
           actions={actions}

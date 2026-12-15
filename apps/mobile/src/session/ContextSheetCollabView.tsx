@@ -365,7 +365,7 @@ function WorkerStatusDot({
 function useWorkerModelSummary(deviceId: string | null | undefined, worker: OrcaTeamWorker): string {
   const { t } = useTranslation();
   const pluginEngine = usePluginEngineFor(
-    worker.pluginEngineProviderId ? deviceId : null,
+    worker.pluginEngineProviderId ? worker.executionDevice?.deviceId ?? deviceId : null,
     worker.pluginEngineProviderId ?? null,
     worker.agentDeviceId,
   );

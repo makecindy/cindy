@@ -73,6 +73,14 @@ import * as schema from '../../schema';
 import { desktopContextRecoveryAbortSignal } from '../../../maker-ipc/contextRecoveryAssembly.desktop';
 import { setTaskChangeListener } from '../../taskEvents';
 import { tx } from '../../worker/opHandlers/tx';
+import { persistRemoteReadMessages } from '../../../maker-ipc/remoteReadMessageRecovery';
+import { createRemoteRunReader, type RemoteRunReadCheckpoint } from '../../../remote-agent/controller/readRecovery';
+import { parseRemoteAgentRequest } from '@cindy/device-link';
+import type { AgentEvent } from '@cindy/maker-core';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { ExecutorWorkspace } from '../../../remote-agent/executor/workspace';
+import { RemoteEventProjection } from '../../../remote-agent/controller/eventProjection';
 
 function setupDb(): void {
   const sqlite = new Database(':memory:');
@@ -227,5 +235,219 @@ describe('context rebuild marker assembly', () => {
     expect(JSON.parse(args[1].markerContent)).toEqual({ handoff: 'handoff', consumed: false,
       reason: 'native-session-recovery', sourceUserClientId: 'u', sourceAgentKind: 'codex',
       sourceModel: null, sourceProviderId: null, sourceSdkSessionId: 'route-original' });
+  });
+});
+
+describe('durable remote read recovery', () => {
+  beforeEach(setupDb);
+  afterEach(() => h.sqlite?.close());
+
+  it('appends the first recovered Codex delta to the live row with the same native ID', async () => {
+    h.sqlite!.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+      VALUES ('live-row', 'live-message', 's1', 'assistant', 'Hello ', '{"agentMessageId":"msg-1"}', 10)`).run();
+    const checkpoint: RemoteRunReadCheckpoint = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 42,
+      nativeId: 'original-native', target: 'remote-host', deviceId: 'remote-host',
+    };
+    const events = [
+      { offset: 0, event: { type: 'text' as const, source: 'codex' as const, data: { text: 'world', agentMessageId: 'msg-1' } } },
+      { offset: 20, event: { type: 'text' as const, source: 'codex' as const,
+        data: { text: 'Hello world', agentMessageId: 'msg-1', isFinal: true, isFullText: true } } },
+    ];
+    const recover = () => persistRemoteReadMessages({
+      sessionId: 's1', startedAt: 1, clearedAt: null, agentKind: 'codex', checkpoint, events, isCurrent: () => true,
+    });
+    await recover();
+    await recover();
+    expect(h.sqlite!.prepare('SELECT client_id, content FROM messages').all()).toEqual([
+      { client_id: 'live-message', content: 'Hello world' },
+    ]);
+  });
+
+  it.each(['acp', 'pi'] as const)('preserves successive %s text blocks across checkpoint restore and replay', async kind => {
+    const checkpoint: RemoteRunReadCheckpoint = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 42,
+      nativeId: 'original-native', target: 'remote-host', deviceId: 'remote-host',
+    };
+    const write = (position: RemoteRunReadCheckpoint, offset: number, text: string) => persistRemoteReadMessages({
+      sessionId: 's1', startedAt: 1, clearedAt: null, agentKind: kind, checkpoint: position, isCurrent: () => true,
+      events: [
+        { offset, event: { type: 'text', source: kind === 'pi' ? 'pi' : undefined, data: { text } } },
+        { offset: offset + 10, event: { type: 'text', source: kind === 'pi' ? 'pi' : undefined,
+          data: { text, isFinal: true, isFullText: true } } },
+      ],
+    });
+    const saved = await write(checkpoint, 0, 'First block.');
+    const restored = JSON.parse(JSON.stringify(saved)) as RemoteRunReadCheckpoint;
+    await write(restored, 20, 'Second block.');
+    await write(restored, 20, 'Second block.');
+    expect(h.sqlite!.prepare('SELECT content FROM messages ORDER BY rowid').all()).toEqual([
+      { content: 'First block.' },
+      { content: 'Second block.' },
+    ]);
+  });
+
+  it.each(['same process', 'after restart'] as const)('persists links spanning poll pages and tool paths %s', async mode => {
+    const virtual = '/virtual/project';
+    const local = resolve('/local-project');
+    const remoteFile = virtual + '/report.md';
+    const localFile = join(local, 'report.md');
+    const checkpoint: RemoteRunReadCheckpoint = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 0,
+      nativeId: 'original-native', target: 'remote-host', deviceId: 'remote-host',
+    };
+    const workspace = new ExecutorWorkspace({ workingDir: local, aliases: [{ from: virtual, to: local }] });
+    workspace.setVirtualRoot(virtual);
+    const liveProjection = new RemoteEventProjection(workspace);
+    const poll = pollRecoveredPages(checkpoint.runId, [
+      [{ type: 'text', data: { text: '[Report](file://' + virtual + '/rep' } }],
+      [
+        { type: 'text', data: { text: 'ort.md)' } },
+        { type: 'tool_use', data: { toolName: 'mcp__cindy_exec__Read', toolUseId: 'read-report', input: { file_path: remoteFile } } },
+        { type: 'done', data: {} },
+      ],
+    ]);
+    const reader = createRemoteRunReader(checkpoint, mode === 'same process' ? liveProjection.fork() : undefined);
+    let committed = checkpoint;
+    const persist: NonNullable<Parameters<typeof reader>[1]> = async (position, events) => {
+      committed = await persistRemoteReadMessages({
+        sessionId: 's1', startedAt: 1, clearedAt: null, agentKind: 'claude-code', checkpoint: position,
+        events, isCurrent: () => true,
+      });
+      return committed;
+    };
+    await expect(reader(poll, persist)).resolves.toBe('pending');
+    const saved = JSON.parse(JSON.stringify(committed)) as RemoteRunReadCheckpoint;
+    if (mode === 'same process') {
+      expect(JSON.stringify(saved)).not.toContain('virtual/project');
+      expect(JSON.stringify(saved)).not.toContain('local-project');
+      await expect(reader(poll, persist)).resolves.toBe('completed');
+    } else {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await expect(createRemoteRunReader(saved)(poll, persist)).resolves.toBe('completed');
+      }
+    }
+    const rows = h.sqlite!.prepare('SELECT role, content FROM messages ORDER BY rowid').all() as Array<{ role: string; content: string }>;
+    expect(rows).toEqual([
+      { role: 'assistant', content: '[Report](' + (mode === 'same process' ? pathToFileURL(localFile).href : 'file://' + remoteFile) + ')' },
+      { role: 'tool_use', content: JSON.stringify({
+        toolUseId: 'read-report', toolName: 'Read', input: { file_path: mode === 'same process' ? localFile : remoteFile },
+      }) },
+    ]);
+  });
+
+  it('replays two projected outputs from one wire event once each when checkpoint persistence fails', async () => {
+    const virtual = '/virtual/project';
+    const local = resolve('/local-project');
+    const workspace = new ExecutorWorkspace({ workingDir: local, aliases: [{ from: virtual, to: local }] });
+    workspace.setVirtualRoot(virtual);
+    const checkpoint: RemoteRunReadCheckpoint = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 0,
+      nativeId: 'original-native', target: 'remote-host', deviceId: 'remote-host',
+    };
+    const liveProjection = new RemoteEventProjection(workspace);
+    const livePrefix = liveProjection.project({
+      type: 'text', source: 'codex', data: { text: virtual + '/first.md', agentMessageId: 'first' },
+    });
+    expect(livePrefix).toEqual([]);
+    const reader = createRemoteRunReader(checkpoint, liveProjection.fork());
+    const poll = pollRecoveredPages(checkpoint.runId, [[
+      { type: 'text', source: 'codex', data: { text: 'Second message', agentMessageId: 'second' } },
+      { type: 'done', data: {} },
+    ]]);
+    const persist = vi.fn<NonNullable<Parameters<typeof reader>[1]>>(async (position, events) => {
+      expect(events).toHaveLength(2);
+      expect(events.map(event => [event.offset, event.projectionIndex ?? 0])).toEqual([[0, 0], [0, 1]]);
+      const saved = await persistRemoteReadMessages({
+        sessionId: 's1', startedAt: 1, clearedAt: null, agentKind: 'codex', checkpoint: position,
+        events, isCurrent: () => true,
+      });
+      if (persist.mock.calls.length === 1) throw new Error('Checkpoint unavailable');
+      return saved;
+    });
+    await expect(reader(poll, persist)).rejects.toThrow('Checkpoint unavailable');
+    await expect(reader(poll, persist)).resolves.toBe('completed');
+    expect(h.sqlite!.prepare('SELECT content FROM messages ORDER BY rowid').all()).toEqual([
+      { content: join(local, 'first.md').replaceAll('\\', '/') },
+      { content: 'Second message' },
+    ]);
+    expect(liveProjection.flush()).toHaveLength(1);
+  });
+
+  function pollRecoveredPages(runId: string, pages: AgentEvent[][]) {
+    const byCursor = new Map<number, { cursor: number; data: string; done?: true }>();
+    let offset = 0;
+    for (const [index, events] of pages.entries()) {
+      const bytes = Buffer.from(events.map(event => JSON.stringify({ t: 'event', event }) + '\n').join(''));
+      byCursor.set(offset, { cursor: offset + bytes.length, data: bytes.toString('base64'),
+        ...(index === pages.length - 1 ? { done: true } : {}) });
+      offset += bytes.length;
+    }
+    return async ([raw]: unknown[]) => {
+      const request = parseRemoteAgentRequest(raw);
+      if (request.op !== 'poll') throw new Error('Expected a poll request');
+      const from = request.runs[0].cursor;
+      const page = byCursor.get(from);
+      if (!page) throw new Error('Unexpected read cursor');
+      return { runs: [{ runId, from, ...page }] };
+    };
+  }
+
+  it.each([false, true])('replays a failed page and restarted read without duplicates (full replacement: %s)', async fullReplacement => {
+    const checkpoint: RemoteRunReadCheckpoint = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 0,
+      nativeId: 'original-native', target: 'remote-host', deviceId: 'remote-host',
+    };
+    const first = [
+      { type: 'tool_use', data: { toolUseId: 'tool-1', toolName: 'mcp__cindy_exec__Bash', input: { command: 'echo ok' } } },
+      { type: 'tool_result_full', data: { toolUseId: 'tool-1', fullText: 'complete tool output' } },
+      { type: 'text', data: { text: 'recovered ' } },
+    ];
+    const second = [
+      { type: 'tool_result', data: { toolUseIds: ['tool-1'], summary: 'short' } },
+      { type: 'text', data: { text: 'final answer' } },
+      ...(fullReplacement ? [{ type: 'text', data: { text: 'Final.', isFinal: true, isFullText: true } }] : []),
+      { type: 'done' },
+    ];
+    const encode = (events: typeof first | typeof second) => Buffer.from(events.map(event => JSON.stringify({ t: 'event', event }) + '\n').join(''));
+    const pages = [encode(first), encode(second)];
+    const poll = vi.fn(async ([raw]: unknown[]) => {
+      const request = parseRemoteAgentRequest(raw);
+      if (request.op !== 'poll') throw new Error('Expected a poll request');
+      const from = request.runs[0].cursor;
+      const data = from === 0 ? pages[0] : pages[1];
+      return { runs: [{
+        runId: checkpoint.runId, from, cursor: from + data.length, data: data.toString('base64'), ...(from !== 0 ? { done: true } : {}),
+      }] };
+    });
+    const { tx: transact } = h.client!;
+    h.client!.tx = vi.fn(async (name, args) => {
+      if (name === 'message.insert' && (args as { role?: string }).role === 'tool_result') {
+        h.client!.tx = transact;
+        throw new Error('message write failed before insert');
+      }
+      return transact(name, args);
+    });
+    let saved = checkpoint;
+    const persistPage: NonNullable<Parameters<ReturnType<typeof createRemoteRunReader>>[1]> = async (next, events) => {
+      saved = await persistRemoteReadMessages({
+        sessionId: 's1', startedAt: 1, clearedAt: null, agentKind: 'claude-code', checkpoint: next, events,
+        isCurrent: () => true,
+      });
+      return saved;
+    };
+    await expect(createRemoteRunReader(saved)(poll, persistPage)).rejects.toThrow('message write failed');
+    expect(saved.cursor).toBe(0);
+    await expect(createRemoteRunReader(saved)(poll, persistPage)).resolves.toBe('pending');
+    const persistedBeforeRestart = JSON.parse(JSON.stringify(saved)) as RemoteRunReadCheckpoint;
+    await expect(createRemoteRunReader(persistedBeforeRestart)(poll, persistPage)).resolves.toBe('completed');
+    await expect(createRemoteRunReader(persistedBeforeRestart)(poll, persistPage)).resolves.toBe('completed');
+
+    const content = h.sqlite!.prepare('SELECT role, content FROM messages ORDER BY rowid').all() as Array<{ role: string; content: string }>;
+    expect(content.map(row => [row.role, row.role === 'tool_use' ? JSON.parse(row.content) : row.content])).toEqual([
+      ['tool_use', { toolUseId: 'tool-1', toolName: 'Bash', input: { command: 'echo ok' } }],
+      ['tool_result', 'complete tool output'],
+      ['assistant', fullReplacement ? 'Final.' : 'recovered final answer'],
+    ]);
   });
 });

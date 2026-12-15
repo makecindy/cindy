@@ -90,7 +90,16 @@ import {
   isDeepLinkProtocol,
   isDeepLinkUrl,
 } from '../../../shared/deepLinkSchemes';
-import { rewriteToRemoteMediaOrigin, REMOTE_MEDIA_SCHEME, type RemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
+import {
+  extractMediaPathQuery,
+  isRemoteMediaUrl,
+  parseRemoteMediaUrl,
+  rewriteToRemoteMediaOrigin,
+  toRemoteMediaManualRetryUrl,
+  toRemoteMediaPreviewUrl,
+  type RemoteMediaOrigin,
+} from '../../../shared/remoteMediaUrl';
+import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { toast } from '@/lib/toast';
@@ -129,6 +138,7 @@ import { ChatVideoView } from './ChatVideoView';
 import { isManagedMarkdownVideoUrl, markdownMediaFilename } from './markdownMedia';
 import { MarkdownDiffBlock } from './MarkdownDiffBlock';
 import { MarkdownMermaidBlock } from './MarkdownMermaidBlock';
+import { MarkdownSvgBlock, unclosedSvgFenceBodies } from './MarkdownSvgBlock';
 import { MarkdownCarouselBlock } from './MarkdownCarouselBlock';
 import { isCarouselFenceLanguage } from '@cindy/maker-shared/markdown-carousel';
 import { TextLightbox } from './lazyPreviewLightboxes';
@@ -173,6 +183,12 @@ function isMermaidCodeChild(child: ReactNode): boolean {
   if (!isValidElement(child)) return false;
   const className = (child.props as { className?: string })?.className ?? '';
   return /\b(language-)?mermaid\b/.test(className);
+}
+
+function isSvgCodeChild(child: ReactNode): boolean {
+  if (!isValidElement(child)) return false;
+  const className = (child.props as { className?: string })?.className ?? '';
+  return /(?:^|\s)language-svg(?:\s|$)/i.test(className);
 }
 
 function isCarouselCodeChild(child: ReactNode): boolean {
@@ -285,6 +301,7 @@ interface MarkdownRendererProps {
   remoteMediaOrigin?: RemoteMediaOrigin;
   enableDocumentGallery?: boolean;
   insideCarousel?: boolean;
+  svgPreview?: boolean;
   onPreviewOpenChange?: (open: boolean) => void;
 }
 
@@ -632,7 +649,11 @@ export function markdownImageAddress(
 }
 
 function imageFallbackName(src: string | undefined): string {
-  const name = src?.split(/[\\/]/).pop() ?? 'image';
+  if (!src) return 'image';
+  const target = parseRemoteMediaUrl(src)?.origUrl ?? src;
+  const queryPath = extractMediaPathQuery(target);
+  const raw = queryPath ?? target.split(/[?#]/)[0];
+  const name = raw.split(/[\\/]/).pop() || 'image';
   try {
     return decodeURIComponent(name);
   } catch {
@@ -660,8 +681,15 @@ function LightboxImage({
   [key: string]: unknown;
 }) {
   const { t } = useTranslation();
-  const { status: imageStatus, onError, canRetry, retry } = useImageLoadFailure(src, streaming);
-  const isRemoteSrc = typeof src === 'string' && src.startsWith(`${REMOTE_MEDIA_SCHEME}:`);
+  const isRemoteSrc = isRemoteMediaUrl(src);
+  const remoteRetry = useRemoteMediaErrorRetry(src ?? '', !streaming);
+  const localFailure = useImageLoadFailure(isRemoteSrc ? undefined : src, streaming);
+  const imageStatus = isRemoteSrc
+    ? (remoteRetry.errored ? (streaming ? 'loading' : 'unavailable') : null)
+    : localFailure.status;
+  const onError = isRemoteSrc ? remoteRetry.onLoadError : localFailure.onError;
+  const canRetry = isRemoteSrc ? (!streaming && remoteRetry.errored) : localFailure.canRetry;
+  const retry = isRemoteSrc ? remoteRetry.retry : localFailure.retry;
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
 
   const { canCopy, canReveal: canRevealInFolder, copyImage, revealImage } = useImageClipboard(src ?? '');
@@ -702,6 +730,12 @@ function LightboxImage({
     await copyImage();
   }
 
+  const previewSrc = isRemoteSrc && src ? toRemoteMediaPreviewUrl(src) : src;
+  const inlineSrc =
+    isRemoteSrc && previewSrc && remoteRetry.manualRetryToken
+      ? toRemoteMediaManualRetryUrl(previewSrc, remoteRetry.manualRetryToken)
+      : previewSrc;
+
   return (
     <>
       <button
@@ -722,7 +756,7 @@ function LightboxImage({
         }}
       >
         <ChatLoadingImage
-          src={src}
+          src={inlineSrc}
           alt={alt ?? ''}
           style={{
             maxWidth: documentPreview ? '100%' : 'min(100%, 50vw, 480px)',
@@ -1477,11 +1511,19 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   remoteMediaOrigin: remoteMediaOriginProp,
   enableDocumentGallery = false,
   insideCarousel = false,
+  svgPreview = true,
   gallerySection,
   onPreviewOpenChange,
 }: MarkdownRendererProps) {
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
   const throttledContent = content;
+  const unclosedSvgBodies = useMemo(
+    () => (svgPreview ? unclosedSvgFenceBodies(throttledContent) : []),
+    [svgPreview, throttledContent],
+  );
+  const unclosedSvgBodiesRef = useRef<string[]>([]);
+  unclosedSvgBodiesRef.current = unclosedSvgBodies;
+  const svgFenceOpen = unclosedSvgBodies.length > 0;
   const remarkPlugins = useMemo(() => {
     const plugins = allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS;
     return preserveGroupMessageLines ? [...plugins, remarkGroupMessageLines] : plugins;
@@ -1598,6 +1640,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                       : undefined
                   }
                   insideCarousel
+                  svgPreview={svgPreview}
                   onPreviewOpenChange={onPreviewOpenChange}
                 />
               )}
@@ -1608,6 +1651,12 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
           const codeChildren = (firstChild as { props: { children?: ReactNode } }).props.children;
           const raw = nodeToText(codeChildren);
           return <MarkdownMermaidBlock raw={raw} streaming={isStreaming} />;
+        }
+        if (svgPreview && isSvgCodeChild(firstChild)) {
+          const codeChildren = (firstChild as { props: { children?: ReactNode } }).props.children;
+          const raw = nodeToText(codeChildren);
+          const open = svgFenceOpen && unclosedSvgBodiesRef.current.some((body) => body.trimEnd() === raw.trimEnd());
+          return <MarkdownSvgBlock raw={raw} open={open} />;
         }
         const basePre = baseComponents.pre;
         return basePre
@@ -1823,6 +1872,8 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       setLightboxSrc,
       sessionFileCtx.localConfirmed,
       remoteDeviceImageText,
+      svgFenceOpen,
+      svgPreview,
     ],
   );
   const markdownRootRef = useRef<HTMLDivElement>(null);
@@ -1931,6 +1982,6 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(incoming: Markdow
   return <div className="rich-answer-body">{parts.map(part => part.kind === 'rich'
     ? <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
         stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(content, id) => <MarkdownRendererBase {...props} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
+        renderMarkdown={(content, id) => <MarkdownRendererBase {...props} svgPreview={false} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
     : <MarkdownRendererBase {...props} key={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;
 });

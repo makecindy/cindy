@@ -19,6 +19,8 @@ import { useTranslation } from 'react-i18next';
 import { AttachmentRejectionStrip, ThumbnailStrip } from '@/components/new-chat/ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from '@/components/new-chat/ComposerCard';
 import { SendButton } from '@/components/new-chat/SendButton';
+import { ComposerPetSlot } from '@/cindy-brain/ComposerPetSlot';
+import { WinterFieldCap } from '@/components/xmas/WinterDecor';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -44,6 +46,7 @@ import type { AttachedFile } from '@/lib/fileTypes';
 import { isAnnotationBurnInError, materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import {
   BOT_GROUP_COMPOSER_COLUMN,
   BOT_GROUP_COMPOSER_DOCK,
@@ -57,14 +60,23 @@ import {
 import {
   BOT_GROUP_ATTACHMENTS_MAX,
   BOT_GROUP_MESSAGE_MAX_CHARS,
+  BOT_GROUP_TOPIC_TITLE_MAX_CHARS,
+  normalizeBotGroupTopicTitle,
   type BotGroupAttachment,
   type BotGroupMemberView,
   type BotGroupMention,
   type BotGroupQuoteDisplay,
   type BotGroupQuoteView,
+  type BotGroupSlowmodeScope,
   type ChatServerResult,
   type ChatServerApi,
 } from '../../../shared/botGroupChat';
+import {
+  formatBotGroupSlowmodeDuration,
+  recordBotGroupSlowmodeLimit,
+  recordBotGroupSlowmodeSent,
+  useBotGroupSlowmodeCooldown,
+} from './botGroupSlowmode';
 import { BotGroupQuotePreview } from './BotGroupQuote';
 import {
   botGroupAttachmentSignature,
@@ -170,6 +182,11 @@ export function BotGroupComposer({
   running,
   canStop = true,
   disabled = false,
+  topicMode = false,
+  canPostTopic = true,
+  slowmodeSeconds = 0,
+  slowmodeScope,
+  slowmodeSelfLastSentAt = null,
   planState = null,
   divisionSteps = false,
   allowMentionAll = true,
@@ -185,6 +202,7 @@ export function BotGroupComposer({
   onSendSettled,
   onSent,
   onSending,
+  onDraftEditing,
   footerStart,
   aboveCard,
 }: {
@@ -198,6 +216,11 @@ export function BotGroupComposer({
   running: boolean;
   canStop?: boolean;
   disabled?: boolean;
+  topicMode?: boolean;
+  canPostTopic?: boolean;
+  slowmodeSeconds?: number;
+  slowmodeScope?: BotGroupSlowmodeScope;
+  slowmodeSelfLastSentAt?: number | null;
   planState?: BotGroupComposerPlanState | null;
   divisionSteps?: boolean;
   allowMentionAll?: boolean;
@@ -213,16 +236,19 @@ export function BotGroupComposer({
   onSendSettled?: (clientId: string, outcome: BotGroupSendOutcome) => void;
   onSent?: () => void;
   onSending?: () => void;
+  onDraftEditing?: () => void;
   footerStart?: (sending: boolean) => ReactNode;
   aboveCard?: ReactNode;
 }) {
   const { t } = useTranslation();
   const { preference: sendShortcutPreference } = useComposerSendShortcutPreference();
   const thread = mode === 'thread';
+  const [winterField, setWinterField] = useState<HTMLDivElement | null>(null);
   const threadAttempt = useBotGroupThreadReplyAttempt(thread ? draftKey : null);
   const groupMask = useGroupMaskControls(groupId);
+  const savedDraft = threadAttempt?.sending ? undefined : getDraft(draftKey);
   const [{ text, richText, initialPaste, foldRestoredValue }, setInput] = useState(() => {
-    const text = threadAttempt?.sending ? '' : botGroupDraftText(getDraft(draftKey)?.text);
+    const text = botGroupDraftText(savedDraft?.text);
     const folded = isLongPasteText(text);
     return { text, richText: folded, initialPaste: null as BotGroupInitialPaste | null, foldRestoredValue: folded };
   });
@@ -242,8 +268,12 @@ export function BotGroupComposer({
   const [division, setDivision] = useState(false);
   const divisionRef = useRef(division);
   divisionRef.current = division;
-  const savedDraft = thread ? undefined : getDraft(draftKey);
-  const savedEdit = savedDraft?.botGroupEdit;
+  const [topicTitle, setTopicTitle] = useState(thread ? '' : savedDraft?.botGroupTopicTitle ?? '');
+  const [topicComposerOpen, setTopicComposerOpen] = useState(false);
+  const topicTitleRef = useRef(topicTitle);
+  topicTitleRef.current = topicTitle;
+  const topicTitleInputRef = useRef<HTMLInputElement>(null);
+  const savedEdit = thread ? undefined : savedDraft?.botGroupEdit;
   const groupAttemptRef = useRef<{ clientId: string; signature: string; enqueueOperationId?: string;
     editSource?: { groupId: string; clientId: string; revision: number } } | null>(
       savedEdit?.source.groupId === groupId
@@ -258,7 +288,10 @@ export function BotGroupComposer({
   textRef.current = text;
   const voice = useBotGroupVoiceInput({
     draftKey, textareaRef, text, disabled: disabled || sending,
-    onStart: () => groupMask?.participate(),
+    onStart: () => {
+      onDraftEditing?.();
+      groupMask?.participate();
+    },
     maxLength: thread ? BOT_GROUP_MESSAGE_MAX_CHARS : undefined,
     onTooLong: () => toast.warning(t('bots.groupChat.composer.tooLong', { max: BOT_GROUP_MESSAGE_MAX_CHARS })),
     onChange: (value, edit) => {
@@ -274,6 +307,7 @@ export function BotGroupComposer({
     onTextChange: (value) => {
       if (thread && threadAttempt && threadAttempt.text !== value.trim()) setBotGroupThreadReplyAttempt(draftKey, null);
       setText(value);
+      onDraftEditing?.();
     },
     members,
     assistantEnabled,
@@ -283,28 +317,51 @@ export function BotGroupComposer({
     allowMentionAll,
     allowMentionAllBots,
   });
-  const mentionMemberRef = useRef((memberId: string): boolean => {
+  const openTopicComposer = useCallback((focusTarget: 'title' | 'body' = 'body') => {
+    setTopicComposerOpen(true);
+    requestAnimationFrame(() => {
+      if (focusTarget === 'title' && topicTitleInputRef.current) {
+        topicTitleInputRef.current.focus();
+      } else {
+        textareaRef.current?.focus();
+      }
+    });
+  }, []);
+  const mentionMember = (memberId: string): boolean => {
+    if (topicMode && !thread) setTopicComposerOpen(true);
     const mentioned = mention.mentionMember(memberId);
-    if (mentioned) groupMask?.participate();
-    return mentioned;
-  });
-  mentionMemberRef.current = (memberId: string): boolean => {
-    const mentioned = mention.mentionMember(memberId);
-    if (mentioned) groupMask?.participate();
+    if (mentioned) {
+      onDraftEditing?.();
+      groupMask?.participate();
+    }
     return mentioned;
   };
+  const mentionMemberRef = useRef(mentionMember);
+  mentionMemberRef.current = mentionMember;
   useImperativeHandle(ref, () => ({
     mentionReplyAuthor: mention.mentionReplyAuthor,
     mentionMember: (memberId: string) => mentionMemberRef.current(memberId),
-    focus: () => textareaRef.current?.focus(),
+    focus: () => {
+      if (topicMode && !thread) {
+        openTopicComposer('body');
+        return;
+      }
+      textareaRef.current?.focus();
+    },
   }));
   useEffect(() => {
     if (thread || conversationKind === 'direct') return;
     return registerBotGroupMemberMention(groupId, {
       mentionMember: (memberId) => mentionMemberRef.current(memberId),
-      focus: () => textareaRef.current?.focus(),
+      focus: () => {
+        if (topicMode) {
+          openTopicComposer('body');
+          return;
+        }
+        textareaRef.current?.focus();
+      },
     });
-  }, [groupId, thread, conversationKind]);
+  }, [groupId, thread, conversationKind, topicMode, openTopicComposer]);
   const attachmentsRef = useRef(attachmentState.attachments);
   attachmentsRef.current = attachmentState.attachments;
   const quoteRef = useRef(quote?.view ?? null);
@@ -313,9 +370,9 @@ export function BotGroupComposer({
   const focusInputOnMenuCloseRef = useRef(false);
   const sendingRef = useRef(false);
   const stoppingRef = useRef(false);
-  const inputSnapshot = { text, files: attachmentState.attachments, division, quote: quoteView };
+  const inputSnapshot = { text, topicTitle, files: attachmentState.attachments, division, quote: quoteView };
   const inputVersion = useRef({ ...inputSnapshot, revision: 0 });
-  if (inputVersion.current.text !== text || inputVersion.current.files !== attachmentState.attachments
+  if (inputVersion.current.topicTitle !== topicTitle || inputVersion.current.text !== text || inputVersion.current.files !== attachmentState.attachments
     || inputVersion.current.division !== division || inputVersion.current.quote !== quoteView) {
     inputVersion.current = { ...inputSnapshot, revision: inputVersion.current.revision + 1 };
   }
@@ -333,14 +390,27 @@ export function BotGroupComposer({
   const tooLong = trimmed.length > BOT_GROUP_MESSAGE_MAX_CHARS;
   const hasMembers = thread || activeMembers.length > 0;
   const attachmentCount = attachmentState.attachments.length;
+  const previousAttachmentCount = useRef(attachmentCount);
+  useEffect(() => {
+    if (topicMode && !thread && attachmentCount > previousAttachmentCount.current) setTopicComposerOpen(true);
+    previousAttachmentCount.current = attachmentCount;
+  }, [attachmentCount, thread, topicMode]);
+  const effectiveSlowmodeScope: BotGroupSlowmodeScope = slowmodeScope ?? (topicMode && !thread ? 'topic_post' : 'message');
+  const slowmodeCooldown = useBotGroupSlowmodeCooldown({
+    groupId,
+    scope: effectiveSlowmodeScope,
+    intervalSeconds: slowmodeSeconds,
+    selfLastSentAt: slowmodeSelfLastSentAt,
+  });
   const tooManyAttachments = attachmentCount > BOT_GROUP_ATTACHMENTS_MAX;
   const canSend =
-    !disabled && !voice.isBusy && (trimmed.length > 0 || attachmentCount > 0) && !tooLong && !tooManyAttachments && hasMembers;
+    !disabled && !voice.isBusy && !slowmodeCooldown.active && (trimmed.length > 0 || attachmentCount > 0) && !tooLong && !tooManyAttachments && hasMembers;
   const showStop = !voice.isBusy && !thread && canStop && running && trimmed.length === 0 && attachmentCount === 0;
 
   useEffect(() => {
-    if (quoteView) textareaRef.current?.focus();
-  }, [quoteView]);
+    if (quoteView && topicMode && !thread) openTopicComposer();
+    else if (quoteView) textareaRef.current?.focus();
+  }, [quoteView, topicMode, thread, openTopicComposer]);
 
   const discardTokenRef = useRef(captureDraftDiscardToken(draftKey));
   const trackedRef = useRef(mention.tracked);
@@ -348,11 +418,12 @@ export function BotGroupComposer({
   const persistDraft = useRef((value: string, tracked = trackedRef.current) => {
     if (!isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
     const existing = getDraft(draftKey);
-    if (!existing && !value) return;
+    if (!existing && !value && !topicTitleRef.current) return;
     saveDraft(
       draftKey,
       { ...existing, attachments: existing?.attachments ?? [], text: value ? botGroupDraftDoc(value) : null,
-        botGroupMentions: !thread && value && tracked.length ? tracked : undefined,
+        botGroupTopicTitle: thread ? undefined : topicTitleRef.current || undefined,
+        botGroupMentions: value && tracked.length ? tracked : undefined,
         botGroupEdit: groupAttemptRef.current?.editSource
           ? { source: groupAttemptRef.current.editSource, signature: groupAttemptRef.current.signature,
               clientId: groupAttemptRef.current.clientId, enqueueOperationId: groupAttemptRef.current.enqueueOperationId } : undefined },
@@ -370,7 +441,7 @@ export function BotGroupComposer({
   useEffect(() => {
     const timer = window.setTimeout(() => persistDraft(text), DRAFT_SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [persistDraft, text, mention.tracked]);
+  }, [persistDraft, text, mention.tracked, topicTitle]);
   useEffect(() => () => persistDraft(textRef.current), [persistDraft]);
 
   useLayoutEffect(() => {
@@ -384,6 +455,7 @@ export function BotGroupComposer({
     const attachmentSignature = botGroupAttachmentSignature(files);
     const previous = getBotGroupThreadReplyAttempt(draftKey);
     const retry = previous && previous.text === trimmed
+      && previous.quoteMessageId === quoteView?.messageId
       && previous.attachmentSignature === attachmentSignature
       && sameBotGroupMentions(mention.resolve(text, previous.roster), previous.mentions) ? previous : null;
     const [ambiguousName] = mention.ambiguous(text, retry?.roster);
@@ -391,7 +463,7 @@ export function BotGroupComposer({
     groupMask?.participate();
     const attempt: BotGroupThreadReplyAttempt =
       retry ?? {
-            text: trimmed, draft: text, clientId: crypto.randomUUID(), attachmentSignature, files,
+            text: trimmed, draft: text, clientId: crypto.randomUUID(), attachmentSignature, files, quoteMessageId: quoteView?.messageId,
             mentions: mention.resolve(text), roster: members, tracked: mention.tracked, sending: true,
           };
     setBotGroupThreadReplyAttempt(draftKey, { ...attempt, sending: true, errorKey: undefined });
@@ -412,6 +484,7 @@ export function BotGroupComposer({
       const saved = getDraft(draftKey);
       if (!botGroupDraftText(saved?.text)) saveDraft(draftKey, {
         ...saved, text: draft ? botGroupDraftDoc(draft) : null, attachments: saved?.attachments ?? [...files],
+        botGroupMentions: draft && tracked.length ? tracked : undefined,
       });
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { errorKey });
     };
@@ -421,12 +494,21 @@ export function BotGroupComposer({
       if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { prepared });
       onSendStart?.({ clientId: attempt.clientId, text: attempt.text, mentions,
-        attachments: prepared.map(botGroupAttachmentPreview), quote: null });
+        attachments: prepared.map(botGroupAttachmentPreview), quote: quoteView });
       const result = await sendReply({ text: attempt.text, clientId: attempt.clientId, mentions,
+        ...(quoteView ? { quote: { messageId: quoteView.messageId } } : {}),
         ...(prepared.length ? { attachments: toBotGroupAttachmentInputs(prepared) } : {}),
       });
       if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
-      if (!result.ok) { fail(chatErrorKey(result.errorCode)); return; }
+      if (!result.ok) {
+        if (result.errorCode === 'SLOWMODE_LIMITED') {
+          const retryAt = result.retryAt ?? (result.retryAfterMs ? Date.now() + result.retryAfterMs : Date.now() + 5_000);
+          recordBotGroupSlowmodeLimit(groupId, result.slowmodeScope ?? 'message', retryAt);
+        }
+        fail(chatErrorKey(result.errorCode));
+        return;
+      }
+      recordBotGroupSlowmodeSent(groupId, 'message');
       const sentFiles = new Map(files.map(file => [file.id, file]));
       const keepFile = (file: AttachedFile) => {
         const sent = sentFiles.get(file.id);
@@ -437,9 +519,11 @@ export function BotGroupComposer({
       if (remaining.length) attachmentState.restoreFiles(remaining);
       const saved = getDraft(draftKey);
       if (saved && isDraftDiscardTokenCurrent(discardTokenRef.current)) {
-        saveDraft(draftKey, { ...saved, text: botGroupDraftText(saved.text) === draft ? null : saved.text,
+        saveDraft(draftKey, { ...saved,
+          ...(botGroupDraftText(saved.text) === draft ? { text: null, botGroupMentions: undefined } : {}),
           attachments: saved.attachments.filter(keepFile) });
       }
+      if (quoteView) onQuoteAccepted?.(quoteView);
       setBotGroupThreadReplyAttempt(draftKey, null);
       onSendSettled?.(attempt.clientId, { ok: true, messageId: result.messageId });
       onSent?.();
@@ -463,13 +547,13 @@ export function BotGroupComposer({
     () => thread ? undefined :
       registerBotGroupComposer(groupId, {
         prepareRestore: () => {
-          if (ownsVoiceDraft() || textRef.current || attachmentsRef.current.length > 0 || divisionRef.current) return null;
+          if (ownsVoiceDraft() || textRef.current || topicTitleRef.current || attachmentsRef.current.length > 0 || divisionRef.current) return null;
           const revision = inputVersion.current.revision;
-          return () => !ownsVoiceDraft() && revision === inputVersion.current.revision && !textRef.current
+          return () => !ownsVoiceDraft() && revision === inputVersion.current.revision && !textRef.current && !topicTitleRef.current
             && attachmentsRef.current.length === 0 && !divisionRef.current;
         },
         restore: (entry) => {
-          if (ownsVoiceDraft() || textRef.current || attachmentsRef.current.length > 0 || divisionRef.current) return false;
+          if (ownsVoiceDraft() || textRef.current || topicTitleRef.current || attachmentsRef.current.length > 0 || divisionRef.current) return false;
           groupAttemptRef.current = { clientId: entry.input.clientId, signature: entry.signature,
             ...(entry.editHold ? { editSource: { groupId: entry.input.groupId, clientId: entry.input.clientId,
               revision: entry.editHold.revision } } : {}) };
@@ -479,6 +563,11 @@ export function BotGroupComposer({
           const restoredDivision = entry.input.division === true;
           divisionRef.current = restoredDivision;
           if (restoredDivision) setDivision(true);
+          if (entry.input.title) {
+            topicTitleRef.current = entry.input.title;
+            setTopicTitle(entry.input.title);
+          }
+          if (topicMode && !thread) setTopicComposerOpen(true);
           if (entry.quote && !quoteRef.current) {
             quoteRef.current = entry.quote;
             onQuoteChangeRef.current?.(entry.quote);
@@ -489,7 +578,7 @@ export function BotGroupComposer({
         },
         notifyFailed: (errorKey) => toast.error(tRef.current(errorKey)),
       }),
-    [groupId, thread, ownsVoiceDraft, restoreDraftText],
+    [groupId, thread, topicMode, ownsVoiceDraft, restoreDraftText],
   );
 
   const send = async () => {
@@ -509,13 +598,15 @@ export function BotGroupComposer({
     const mentions = mention.resolve(text);
     const tracked = mention.tracked;
     const sentQuote = quoteRef.current;
+    const sentTitle = topicMode && !thread ? normalizeBotGroupTopicTitle(topicTitleRef.current) : null;
     const fields = {
       groupId,
       ...(conversationKind ? { conversationKind } : {}),
       text: trimmed,
+      ...(sentTitle ? { title: sentTitle } : {}),
       mentions,
-      ...(division ? { division: true } : {}),
-      ...(sentQuote ? { quote: { messageId: sentQuote.messageId } } : {}),
+      ...(!topicMode && division ? { division: true } : {}),
+      ...(!topicMode && sentQuote ? { quote: { messageId: sentQuote.messageId } } : {}),
     };
     const signature = botGroupSendSignature({ ...fields, clientId: '' }, botGroupAttachmentSignature(files));
     const previous = groupAttemptRef.current;
@@ -535,6 +626,7 @@ export function BotGroupComposer({
       quote: sentQuote,
       files,
       attachmentScope,
+      slowmodeScope: effectiveSlowmodeScope,
       enqueueOperationId: attempt.enqueueOperationId,
       ...(attempt.editSource ? { editSource: attempt.editSource } : {}),
     });
@@ -565,10 +657,10 @@ export function BotGroupComposer({
     mention.reset();
     setDivision(false);
     divisionRef.current = false;
-    if (sentQuote) {
-      quoteRef.current = null;
-      onQuoteChange?.(null);
-    }
+    setTopicTitle('');
+    setTopicComposerOpen(false);
+    topicTitleRef.current = '';
+    if (sentQuote && !onQuoteAccepted) onQuoteChange?.(null);
     if (files.length > 0) {
       attachmentState.clearFiles();
       attachmentsRef.current = [];
@@ -576,12 +668,20 @@ export function BotGroupComposer({
     onSending?.();
   };
 
+  const addDraftAttachments = (files: File[], clipboardImages: File[] = []) => {
+    if (files.length === 0 && clipboardImages.length === 0) return false;
+    onDraftEditing?.();
+    for (const image of clipboardImages) void attachmentState.addClipboardImage(image);
+    if (files.length > 0) void attachmentState.addFiles(files);
+    return true;
+  };
+
   const handlePaste = (event: ClipboardEvent<HTMLElement>) => {
     if (disabled || sendingRef.current) return;
     const items = event.clipboardData?.items;
 
     const filesWithPath: File[] = [];
-    let handled = false;
+    const clipboardImages: File[] = [];
     for (const item of Array.from(items ?? [])) {
       if (item.kind !== 'file') continue;
       const file = item.getAsFile();
@@ -589,14 +689,11 @@ export function BotGroupComposer({
       if (item.webkitGetAsEntry?.()?.isDirectory) continue;
       if (filePathOf(file)) {
         filesWithPath.push(file);
-        handled = true;
       } else if (item.type.startsWith('image/')) {
-        void attachmentState.addClipboardImage(file);
-        handled = true;
+        clipboardImages.push(file);
       }
     }
-    if (filesWithPath.length > 0) void attachmentState.addFiles(filesWithPath);
-    if (handled) { event.preventDefault(); return; }
+    if (addDraftAttachments(filesWithPath, clipboardImages)) { event.preventDefault(); return; }
     if (sending || voice.isBusy) return;
     const pasted = event.clipboardData.getData('text/plain');
     const start = textareaRef.current?.selectionStart ?? text.length;
@@ -636,13 +733,22 @@ export function BotGroupComposer({
     }
   };
 
+  const slowmodeHint = slowmodeCooldown.active
+    ? t(effectiveSlowmodeScope === 'topic_post' ? 'bots.groupChat.composer.slowmodeTopicCooldown' : 'bots.groupChat.composer.slowmodeCooldown', {
+        duration: formatBotGroupSlowmodeDuration(slowmodeCooldown.remainingSeconds, t),
+      })
+    : slowmodeSeconds > 0
+      ? t(effectiveSlowmodeScope === 'topic_post' ? 'bots.groupChat.composer.slowmodeTopicActive' : 'bots.groupChat.composer.slowmodeActive', {
+          duration: formatBotGroupSlowmodeDuration(slowmodeSeconds, t),
+        })
+      : null;
   const hint = !hasMembers
     ? t('bots.groupChat.composer.noMembers')
     : tooLong
       ? t('bots.groupChat.composer.tooLong', { max: BOT_GROUP_MESSAGE_MAX_CHARS })
       : tooManyAttachments
         ? t('bots.groupChat.composer.tooManyAttachments', { max: BOT_GROUP_ATTACHMENTS_MAX })
-        : null;
+        : slowmodeHint;
   const actionLabel = showStop
     ? t('bots.groupChat.composer.stop')
     : thread ? t('bots.groupChat.server.sendReply') : t('bots.send');
@@ -652,6 +758,8 @@ export function BotGroupComposer({
     ? t('bots.groupChat.server.replyPlaceholder')
     : !hasMembers
     ? t('bots.groupChat.composer.noMembers')
+    : topicMode
+      ? t('bots.groupChat.composer.topicPlaceholder')
     : division
       ? t(divisionSteps ? 'bots.groupChat.composer.placeholderDivisionSteps' : 'bots.groupChat.composer.placeholderDivision')
       : planState?.kind === 'proposed'
@@ -685,6 +793,7 @@ export function BotGroupComposer({
     if (mention.onKeyDown(event)) return;
     if (event.key === 'Escape' && quote && onQuoteChange) {
       event.preventDefault();
+      onDraftEditing?.();
       onQuoteChange(null);
       return;
     }
@@ -710,9 +819,47 @@ export function BotGroupComposer({
     }
     if (event.key === 'Backspace' && division && !text) {
       event.preventDefault();
+      onDraftEditing?.();
       setDivision(false);
     }
   };
+
+  if (topicMode && !thread && !canPostTopic) {
+    return (
+      <div data-bot-group-composer className={BOT_GROUP_COMPOSER_DOCK}>
+        <div className={BOT_GROUP_COMPOSER_COLUMN}>
+          <p role="status" className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3 text-center text-13 text-[var(--text-secondary)]">
+            {t('bots.groupChat.composer.topicPostManagersOnly')}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const topicComposerExpanded = !topicMode || thread || topicComposerOpen;
+  if (!topicComposerExpanded) {
+    return (
+      <div data-bot-group-composer className={BOT_GROUP_COMPOSER_DOCK}>
+        <div className={cn(BOT_GROUP_COMPOSER_COLUMN, 'flex items-center justify-start gap-3')}>
+          <button
+            type="button"
+            data-testid="bot-group-new-topic-button"
+            disabled={disabled}
+            onClick={() => openTopicComposer('body')}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--accent-cta-bg)] px-4 text-13 font-medium text-[var(--surface-on-card)] transition-colors hover:bg-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50"
+          >
+            <Plus size={15} strokeWidth={2.2} aria-hidden />
+            <span>{t('bots.groupChat.composer.newTopic')}</span>
+          </button>
+          {slowmodeHint ? (
+            <span data-testid="bot-group-slowmode-hint" className="min-w-0 truncate text-12 tabular-nums text-[var(--text-tertiary)]" aria-live="polite">
+              {slowmodeHint}
+            </span>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div data-bot-group-composer className={cn(BOT_GROUP_COMPOSER_DOCK, thread && 'px-4')}
@@ -723,7 +870,7 @@ export function BotGroupComposer({
         if (event.target === botGroupInputElement(textareaRef.current)) mention.composingRef.current = false;
       }}>
       <div className={cn(BOT_GROUP_COMPOSER_COLUMN, thread && 'max-w-none')}>
-        {error ? <p role="alert" className="mb-2 text-13 text-[var(--error-fg)]">{error}</p> : null}
+        {error ? <ErrorNotice role="alert" className="mb-2" message={error} onDismiss={() => setError('')} /> : null}
         <FieldVoiceInputNotice
           {...voice.noticeProps}
           className="mb-2"
@@ -738,7 +885,11 @@ export function BotGroupComposer({
         ) : null}
         {aboveCard}
         {mention.list}
-        <ComposerCard className={cn(COMPOSER_CONTENT_CLASS, 'gap-2')}>
+        <div ref={setWinterField} className="relative w-full">
+          <ComposerPetSlot scope={thread ? null : groupId} field={winterField} activity={running ? 'running' : error ? 'failed' : 'idle'}>
+            {active => <WinterFieldCap field={winterField} mascot={!active && !thread} busy={running} />}
+          </ComposerPetSlot>
+          <ComposerCard className={cn(COMPOSER_CONTENT_CLASS, 'gap-2')}>
           {dragOver ? (
             <div
               data-testid="bot-group-drop-hint"
@@ -762,6 +913,7 @@ export function BotGroupComposer({
                     type="button"
                     aria-label={removeDivisionLabel}
                     onClick={() => {
+                      onDraftEditing?.();
                       setDivision(false);
                       textareaRef.current?.focus();
                     }}
@@ -777,16 +929,54 @@ export function BotGroupComposer({
             <BotGroupQuotePreview
               display={quote.display}
               onRemove={() => {
+                onDraftEditing?.();
                 onQuoteChange(null);
                 textareaRef.current?.focus();
               }}
             />
           ) : null}
+          {topicMode && !thread ? (
+            <div className="flex items-center gap-2 border-b border-[var(--border-default)] pb-2">
+              <input
+                ref={topicTitleInputRef}
+                type="text"
+                data-testid="bot-group-topic-title-input"
+                value={topicTitle}
+                maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
+                disabled={disabled || sending}
+                placeholder={t('bots.groupChat.composer.topicTitlePlaceholder')}
+                aria-label={t('bots.groupChat.composer.topicTitleLabel')}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    textareaRef.current?.focus();
+                  }
+                }}
+                onChange={event => {
+                  const next = event.currentTarget.value;
+                  topicTitleRef.current = next;
+                  setTopicTitle(next);
+                  onDraftEditing?.();
+                }}
+                className="min-w-0 flex-1 bg-transparent text-15 font-medium text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] outline-none"
+              />
+              <button
+                type="button"
+                data-testid="bot-group-topic-composer-close"
+                aria-label={t('bots.groupChat.composer.closeNewTopic')}
+                disabled={disabled || sending}
+                onClick={() => setTopicComposerOpen(false)}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] outline-none transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              >
+                <X size={13} aria-hidden />
+              </button>
+            </div>
+          ) : null}
           {attachmentCount > 0 ? (
             <ThumbnailStrip
               attachments={attachmentState.attachments}
-              onRemove={sending ? noop : attachmentState.removeFile}
-              onUpdate={sending ? noop : attachmentState.updateFile}
+              onRemove={sending ? noop : (id) => { onDraftEditing?.(); attachmentState.removeFile(id); }}
+              onUpdate={sending ? noop : (id, update) => { onDraftEditing?.(); attachmentState.updateFile(id, update); }}
             />
           ) : null}
           {richText ? <Suspense fallback={<Spinner size={16} data-bot-group-composer-loading={!disabled ? '' : undefined} />}><BotGroupTextEditor value={voice.displayText} initialPaste={initialPaste} inputRef={textareaRef}
@@ -824,7 +1014,7 @@ export function BotGroupComposer({
                 onChange={(event) => {
                   const files = Array.from(event.currentTarget.files ?? []);
                   event.currentTarget.value = '';
-                  if (files.length > 0) void attachmentState.addFiles(files);
+                  addDraftAttachments(files);
                 }}
               />
               <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
@@ -871,7 +1061,7 @@ export function BotGroupComposer({
               </DropdownMenu>
               {footerStart?.(sending)}
               {groupMask && !thread && conversationKind !== 'direct' && <GroupMaskIndicator groupId={groupId} onTakeOver={() => textareaRef.current?.focus()} />}
-              <span className="min-w-0 truncate text-12 text-[var(--text-tertiary)]" aria-live="polite">
+              <span data-testid={slowmodeHint && hint === slowmodeHint ? 'bot-group-slowmode-hint' : undefined} className="min-w-0 truncate text-12 tabular-nums text-[var(--text-tertiary)]" aria-live="polite">
                 {hint}
               </span>
             </div>
@@ -900,7 +1090,8 @@ export function BotGroupComposer({
               </Tip>
             </span>
           </div>
-        </ComposerCard>
+          </ComposerCard>
+        </div>
       </div>
     </div>
   );

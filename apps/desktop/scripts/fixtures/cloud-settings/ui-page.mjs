@@ -103,6 +103,10 @@ export default {
       about: 'The model provider list cannot be read: the local catalog notice under the title with a retry',
       data: { shown: true, providersUnreadable: true },
     },
+    'providers-older': {
+      about: 'An instance that cannot answer every read of the providers page: its sign-in list alone',
+      data: { shown: true, olderInstance: true },
+    },
     'providers-reading': {
       about:
         'A current instance: the new providers page shows its header while the list is read, and the title stays in place once it is',
@@ -156,6 +160,19 @@ export default {
       await ui.capture('providers-unreadable');
       return;
     }
+    if (ui.data.olderInstance) {
+      await page.getByRole('tab', { name: await ui.t('settings.tabs.providers'), exact: true }).click();
+      const list = page.getByRole('region', { name: await ui.t('settings.providers.title'), exact: true });
+      await list.getByRole('heading', { name: await ui.t('settings.providers.title'), exact: true }).waitFor();
+      await list
+        .getByText(await ui.t('cloudSettings.authScope', { name: 'Cloud example' }), { exact: true })
+        .first()
+        .waitFor();
+      for (const text of ['Cloud provider', 'Shared Claude', await ui.t('settings.providers.subtitle')])
+        assert.equal(await page.getByText(text, { exact: true }).count(), 0, text);
+      await ui.capture('providers-older');
+      return;
+    }
     if (ui.data.currentInstance) {
       await page.getByRole('tab', { name: await ui.t('settings.tabs.providers'), exact: true }).click();
       const title = page.getByRole('heading', { name: await ui.t('settings.providers.title'), exact: true });
@@ -191,14 +208,10 @@ export default {
       await page.locator('#settings-panel-general #settings-collaboration').waitFor();
       await ui.capture('sidebar');
       await page.getByRole('tab', { name: await ui.t('settings.tabs.providers'), exact: true }).click();
-      await page.getByText('Cloud model', { exact: true }).waitFor();
-      await page.getByText('Shared Claude', { exact: true }).waitFor();
-      await page.getByTestId('provider-share-paste-button').waitFor();
-      await page.getByText(await ui.t('cloudSettings.cliDetect.groupLabel'), { exact: true }).waitFor();
-      assert.equal(
-        await page.getByText(await ui.t('settings.providers.detect.groupLabel'), { exact: true }).count(),
-        0,
-      );
+      await page.getByText('Cloud provider', { exact: true }).first().waitFor();
+      await page.getByText('Cloud model', { exact: true }).first().waitFor();
+      await page.getByText('Shared Claude', { exact: true }).first().waitFor();
+      assert.equal(await page.getByTestId('provider-share-paste-button').count(), 0);
       await ui.capture('providers');
       await page.getByRole('tab', { name: await ui.t('settings.tabs.imBot'), exact: true }).click();
       await page.getByText(await ui.t('settings.feishuBot.title'), { exact: true }).waitFor();

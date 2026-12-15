@@ -89,9 +89,11 @@ export type ProviderAccountUsageError =
   | 'throttled'
   | 'unknown';
 
+export const PROVIDER_QUOTA_REF = Symbol();
+
 export type ProviderAccountUsageResult = (
   | { status: 'unsupported' }
-  | { status: 'unavailable'; error: ProviderAccountUsageError; retryAt?: number }
+  | { status: 'unavailable'; error: ProviderAccountUsageError; retryAt?: number; usageKind?: ProviderAccountUsageSnapshot['kind'] }
   | {
       status: 'ready';
       snapshot: ProviderAccountUsageSnapshot;
@@ -101,6 +103,7 @@ export type ProviderAccountUsageResult = (
       agent?: AgentKind;
     }
 ) & {
+  [PROVIDER_QUOTA_REF]?: string;
   bailianCodingBinding?: { state: 'confirmed' | 'disconnect-required' } | { state: 'pending'; confirmationId: string };
   dashboardUrl?: string;
 };

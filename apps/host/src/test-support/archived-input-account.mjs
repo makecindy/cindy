@@ -49,13 +49,19 @@ export async function createCredentialStore() {
 
 export class SafeStorageUnavailableError extends Error {}
 
-export async function hostAuthFetch(input) {
+export async function hostAuthFetch(input, _init, beforeDispatch) {
   const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
   const membership = { id: 'archived-input-owner', kind: 'personal', role: 'owner', displayName: 'Fixture',
     email: null, orgId: null, orgName: null };
   if (url.origin === 'https://fixture.invalid') {
-    if (url.pathname === '/api/auth/refresh') return Response.json({ accessToken: 'fixture-access', refreshToken: 'fixture-refresh', membership });
-    if (url.pathname === '/api/me') return Response.json({ membership, passportId: 'fixture-passport', identities: [membership] });
+    if (url.pathname === '/api/auth/refresh') {
+      beforeDispatch?.();
+      return Response.json({ accessToken: 'fixture-access', refreshToken: 'fixture-refresh', membership });
+    }
+    if (url.pathname === '/api/me') {
+      beforeDispatch?.();
+      return Response.json({ membership, passportId: 'fixture-passport', identities: [membership] });
+    }
   }
   throw new Error('Unexpected authentication request in the archived input fixture');
 }

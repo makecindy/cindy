@@ -27,6 +27,7 @@ const h = vi.hoisted(() => ({ root: '', botId: '', created: false, verified: fal
   routines: [] as Routine[], pause: vi.fn(), lifecycle: vi.fn(), sourceEnvironment: {} as Record<string, string>, native: false, invitation: vi.fn(),
   profile: { config: {} } as Record<string, unknown>, importMedia: vi.fn(), writeProfile: vi.fn(), importDocument: vi.fn(), readName: vi.fn(), secretValues: new Map<string, string>(),
   connectImBot: vi.fn(),
+  pausedWorkspaces: [] as string[],
 }));
 vi.mock('electron', () => ({ app: { getPath: () => h.root, getAppPath: () => process.cwd(), isPackaged: false } }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => h.root, ownerScopedUserDataPath: () => h.root, getActiveAppSession: () => ({ dataOwnerId: 'fixture-owner' }), isAppSessionBoundaryPending: () => h.boundary }));
@@ -38,8 +39,10 @@ vi.mock('../../localDb/ipc/bots.js', () => ({
   getBotMemoryService: () => ({ importDocument: h.importDocument }), reconcileBotProfileFolder: async () => {},
 }));
 vi.mock('../../localDb/ipc/botAvatarSelection.js', () => ({ validateBotAvatarBuffer: vi.fn(), decodeBotAvatarImage: vi.fn() }));
-vi.mock('../../maker-ipc/botProfileFolder.js', () => ({ BOT_PROFILE_TEXT_MAX_BYTES: 100000, readBotProfileFolder: async () => h.profile, writeBotProfileFolder: h.writeProfile,
-  ensureBotWorkspaceDir: async () => { const directory = path.join(h.root, 'bots', h.botId, 'workspace'); await fs.mkdir(directory, { recursive: true }); return directory; },
+vi.mock('../../maker-ipc/botProfileFolder.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../maker-ipc/botProfileFolder.js')>(),
+  BOT_PROFILE_TEXT_MAX_BYTES: 100000, readBotProfileFolder: async () => h.profile, writeBotProfileFolder: h.writeProfile,
+  ensureBotWorkspaceDir: vi.fn(),
 }));
 vi.mock('@cindy/mcps', () => ({ resolveLiziMcpSessionContext: () => ({ sessionId: 'chat' }) }));
 vi.mock('../sources.js', () => ({ createImportSourceReader: vi.fn(() => ({ readName: h.readName })), discoverImportSources: vi.fn(async () => [h.snapshot.source]), inspectImportSource: vi.fn(async () => h.snapshot) }));
@@ -73,7 +76,8 @@ vi.mock('../../maker-ipc/botRoutineAutomations.js', () => ({
   },
   findRoutineAutomations: async (_dir: string, id: string) => h.routines.filter(row => row.id === id)
     .map(row => ({ id: `schedule-${row.id}`, name: row.name, prompt: row.prompt, status: row.enabled ? 'active' : 'paused' })),
-  setRoutineAutomationsRunning: async (_dir: string, id: string, running: boolean) => {
+  setRoutineAutomationsRunning: async (directory: string, id: string, running: boolean) => {
+    if (!running) h.pausedWorkspaces.push(directory);
     h.lifecycle(id, running);
     if (running) expect(h.sourceEnabled).toBe(false);
     h.routines = h.routines.map(row => row.id === id ? { ...row, enabled: running } : row);
@@ -88,13 +92,22 @@ import { createCompanionConnectionsProvider } from '../connectionProvider.js';
 import { createImportSourceReader, discoverImportSources, inspectImportSource } from '../sources.js';
 import { verifyImportedAutomation } from '../verification.js';
 import { indexAutomationDependencies, normalizeAutomation } from '../sourceAutomations.js';
+import { ensureBotWorkspaceDir } from '../../maker-ipc/botProfileFolder.js';
+import { withWorkspaceMoveDeletion, workspaceMoveStatus } from '../../workspace-migration/service.js';
+import { BUDDY_WORKSPACE_SETTINGS_FILE } from '../../ownerDirectorySettingsCore.js';
 
 beforeEach(async () => {
   h.root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-import-host-test-'));
+  vi.mocked(ensureBotWorkspaceDir).mockReset().mockImplementation(async () => {
+    const directory = path.join(h.root, 'bots', h.botId, 'workspace');
+    await fs.mkdir(directory, { recursive: true });
+    return directory;
+  });
   h.native = false; h.invitation.mockReset().mockResolvedValue(undefined);
   h.created = false; h.verified = false; h.sourceEnabled = true; h.failReadyWrite = false; h.boundary = false; h.routines = []; h.pause.mockReset(); h.sourceEnvironment = {};
   h.connectImBot.mockReset().mockResolvedValue(undefined);
   h.lifecycle.mockReset();
+  h.pausedWorkspaces = [];
   vi.mocked(verifyImportedAutomation).mockClear();
   vi.mocked(getBotRemoteResourceSource).mockReset().mockImplementation(async () => { if (!h.created) throw new Error('[NOT_FOUND]'); return { canonicalSessionId: 'chat' } as never; });
   vi.mocked(createBotProfile).mockReset().mockImplementation(async input => { h.created = true; h.botId = (input as { id: string }).id; return {} as never; });
@@ -551,6 +564,42 @@ it.each(['handback', 'cleanup staging'])('retains paused automations and credent
   expect(h.routines).toEqual(routines);
   expect(await h.store.read(h.root, accepted.botId, () => {})).toBeDefined();
   await h.store.finishRemoval(h.root, accepted.botId, () => {});
+});
+
+it.each([false, true])('prepares imported deletion under the migration lock without provisioning a workspace (existing: %s)', async existing => {
+  h.verified = true;
+  const [source] = await listCompanionImportSources('fixture');
+  const preview = await previewCompanionImport(source!.id, 'fixture');
+  const accepted = await importFinished(await startCompanionImport({
+    requestId: 'deletion-workspace-12345', previewId: preview.id, name: 'Ada', entryIds: ['task'], takeover: true,
+  }, 'fixture'));
+  expect(accepted.status).toBe('complete');
+  const workspace = path.join(h.root, 'bots', accepted.botId, 'workspace');
+  if (existing) {
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.writeFile(path.join(workspace, 'sentinel.txt'), 'retained');
+  } else await fs.rm(workspace, { recursive: true, force: true });
+  const customRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-import-deletion-workspace-'));
+  try {
+    await fs.writeFile(path.join(h.root, BUDDY_WORKSPACE_SETTINGS_FILE), JSON.stringify({ directory: customRoot }));
+    const actual = await vi.importActual<typeof import('../../maker-ipc/botProfileFolder.js')>('../../maker-ipc/botProfileFolder.js');
+    vi.mocked(ensureBotWorkspaceDir).mockImplementation(actual.ensureBotWorkspaceDir);
+    h.lifecycle.mockClear();
+    h.pausedWorkspaces = [];
+    expect(await workspaceMoveStatus(h.root, accepted.botId)).toMatchObject({ phase: 'none' });
+    await withBotProfileLocks([accepted.botId], () => withWorkspaceMoveDeletion(h.root, accepted.botId, () => {},
+      () => prepareCompanionImportDeletion(accepted.botId)));
+    expect(h.lifecycle.mock.calls).toEqual([[h.routines[0]!.id, false]]);
+    expect(h.pausedWorkspaces).toEqual([workspace]);
+    expect(h.routines[0]!.enabled).toBe(false);
+    expect(h.sourceEnabled).toBe(true);
+    expect(await fs.readdir(customRoot)).toEqual([]);
+    expect(await workspaceMoveStatus(h.root, accepted.botId)).toMatchObject({ phase: 'none' });
+    if (existing) expect(await fs.readFile(path.join(workspace, 'sentinel.txt'), 'utf8')).toBe('retained');
+    else await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await fs.rm(customRoot, { recursive: true, force: true });
+  }
 });
 
 it('does not resume source tasks that were imported paused or without takeover', async () => {

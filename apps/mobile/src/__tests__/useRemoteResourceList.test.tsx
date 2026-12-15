@@ -485,3 +485,78 @@ it('re-reads only failed hosts on Home focus return while reusing validated heal
   expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'mac')).toHaveLength(2);
   expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'pc')).toHaveLength(3);
 });
+
+it('reuses focused topic subscriptions across brief drawer close and reopen, then releases after grace or background', async () => {
+  vi.useFakeTimers();
+  await render(true, 'bot-groups');
+  expect(h.link.subscribe).toHaveBeenCalledTimes(4);
+  expect(h.link.unsubscribe).not.toHaveBeenCalled();
+
+  await render(false, 'bot-groups');
+  await act(async () => vi.advanceTimersByTimeAsync(3_000));
+  expect(h.link.unsubscribe).not.toHaveBeenCalled();
+
+  await render(true, 'bot-groups');
+  expect(h.link.subscribe).toHaveBeenCalledTimes(4);
+  expect(h.link.unsubscribe).not.toHaveBeenCalled();
+
+  await render(false, 'bot-groups');
+  await act(async () => vi.advanceTimersByTimeAsync(10_000));
+  expect(h.link.unsubscribe).toHaveBeenCalledTimes(4);
+
+  await render(true, 'bot-groups');
+  expect(h.link.subscribe).toHaveBeenCalledTimes(8);
+  await render(false, 'bot-groups');
+  await act(async () => { h.app.currentState = 'background'; h.app.listeners.forEach(fn => fn('background')); });
+  expect(h.link.unsubscribe).toHaveBeenCalledTimes(8);
+});
+
+it('skips host refresh attempts while link is connecting or stopped after roster is settled and refreshes once online', async () => {
+  h.list.mockImplementation(async (_invoke, host) => ({ items: [item(`${host.deviceId}-settled`)] }));
+  await render();
+  expect(result.items.map(row => row.item.ref.id)).toEqual(['mac-settled', 'pc-settled']);
+  const readsBefore = h.list.mock.calls.length;
+  const openBefore = h.link.openLink.mock.calls.length;
+
+  h.link.status = 'connecting';
+  await render();
+  h.app.currentState = 'background';
+  await act(async () => h.app.listeners.forEach(listener => listener('background')));
+  h.app.currentState = 'active';
+  await act(async () => h.app.listeners.forEach(listener => listener('active')));
+  await render();
+
+  expect(h.list).toHaveBeenCalledTimes(readsBefore);
+  expect(h.link.openLink).toHaveBeenCalledTimes(openBefore);
+  expect(result.error).toBeNull();
+  expect(result.items.map(row => row.item.ref.id)).toEqual(['mac-settled', 'pc-settled']);
+
+  h.link.status = 'stopped';
+  await render();
+  expect(h.list).toHaveBeenCalledTimes(readsBefore);
+  expect(result.error).toBeNull();
+
+  h.link.status = 'online';
+  h.link.connectionEpoch++;
+  h.list.mockImplementation(async (_invoke, host) => ({ items: [item(`${host.deviceId}-resumed`)] }));
+  await render();
+  expect(h.list.mock.calls.length).toBeGreaterThan(readsBefore);
+  expect(result.items.map(row => row.item.ref.id)).toEqual(['mac-resumed', 'pc-resumed']);
+});
+
+it('reuses healthy online hosts across focus returns even when another host is offline without a subscription', async () => {
+  vi.useFakeTimers();
+  h.link.getPresenceAvailability.mockImplementation(id => id !== 'pc');
+  h.link.getSubscriptionIdentity.mockImplementation((id?: string) => (id === 'pc' ? null : 1));
+  h.list.mockImplementation(async (_invoke, host) => ({ items: [item(`${host.deviceId}-fresh`)] }));
+  await render();
+  expect(h.list.mock.calls.map(([, host]) => host.deviceId)).toEqual(['mac']);
+
+  for (let i = 0; i < 5; i += 1) {
+    h.focused = false;
+    await render();
+    h.focused = true;
+    await render();
+  }
+  expect(h.list).toHaveBeenCalledTimes(1);
+});

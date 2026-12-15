@@ -1,5 +1,8 @@
 export { parseGeminiInputRateLimit } from './geminiInputRateLimit.js';
 
+export const UPSTREAM_SERVER_ERROR_REASON = 'upstream-server-error';
+export const REQUEST_BUDGET_EXCEEDED_REASON = 'request_budget_exceeded';
+export const CLAUDE_SESSION_LOGIN_MISMATCH_REASON = 'claude-session-login-mismatch';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';
 
@@ -57,7 +60,7 @@ const UPSTREAM_STATUS_SUFFIX_BODY_RE =
   /^\((?:HTTP\s+\d{3}(?:,\s*retry\s+\d+\/\d+)?|connection\s+error(?:,\s*retry\s+\d+\/\d+)?)\)$/i;
 
 const ANCHORED_UPSTREAM_SAFETY_TEXT_RE =
-  /^(?:(?:(?:claude|opus|sonnet|haiku)\b[^'\r\n]{0,40}|our|the\s+model(?:'s)?)\s*(?:'s|’s)?\s+safeguards?\s+(?:flagged|blocked|stopped)\s+this\s+(?:message|request|response)(?:\b|$)|this request was blocked as it seems to violate anthropic(?:'s|’s)? terms of service(?:\b|$)|the model provider blocked this response under its safety policy\.?$|this request was flagged for (?:possible|potential) (?:cybersecurity|cbrn|biological|biosecurity|safety) risk(?:\b|$)|output blocked by content filtering policy(?:\b|$)|(?:invalid prompt:\s*)?(?:your prompt|your request|this request|the response|the output) (?:was )?(?:rejected as a result of our safety system|blocked by our safety system|flagged as potentially violating our usage polic(?:y|ies)|violates our usage polic(?:y|ies)|filtered due to the prompt triggering azure openai(?:'s|’s)? content management policy)(?:\b|$)|invalid prompt:\s*we(?:'ve|’ve| have) limited access to this content for safety reasons(?:\b|$)|openai(?:'s|’s)? safety system (?:has )?blocked the output stream\b[^\r\n]*\bsafety_violation\b|\[?(?:content_policy_violation|moderation_blocked|cyber_policy_violation|misalignment_policy_violation|responsibleaipolicyviolation|datainspectionfailed|sensitivecontentdetected|reasoning_extraction)\]?(?:\s*[:—.-]|$)|(?:the )?(?:response|candidate|prompt|request|output) was blocked (?:due to|by) (?:FinishReason\.)?(?:safety|prohibited[_ ]content|blocklist|spii|image[_ ]safety|image[_ ]prohibited[_ ]content|model[_ ]armor|jailbreak|safety filters?|safety settings?|content filtering|a guardrail)(?:\b|$)|(?:your )?(?:input|output|request|response) was blocked by a guardrail(?:\b|$)|FinishReason\.(?:SAFETY|PROHIBITED_CONTENT|BLOCKLIST|SPII|IMAGE_SAFETY|IMAGE_PROHIBITED_CONTENT|MODEL_ARMOR)(?:\b|$)|content exists risk(?:\b|$)|(?:input|output) data may contain inappropriate content(?:\b|$)|the request was rejected because it was considered high risk(?:\b|$)|the (?:request failed|response was blocked) because the (?:input|output) text may contain sensitive information(?:\b|$)|系统检测到输入或生成内容可能包含不安全或敏感内容)/i;
+  /^(?:(?:(?:claude|opus|sonnet|haiku)\b[^'\r\n]{0,40}|our|the\s+model(?:'s)?)\s*(?:'s|’s)?\s+safeguards?\s+(?:flagged|blocked|stopped)\s+this\s+(?:message|request|response)(?:\b|$)|this request was blocked as it seems to violate anthropic(?:'s|’s)? terms of service(?:\b|$)|the model provider blocked this response under its safety policy\.?$|this (?:request|content) was flagged for (?:possible|potential) (?:cybersecurity|cbrn|biological|biosecurity|safety) risk(?:\b|$)|output blocked by content filtering policy(?:\b|$)|(?:invalid prompt:\s*)?(?:your prompt|your request|this request|the response|the output) (?:was )?(?:rejected as a result of our safety system|blocked by our safety system|flagged as potentially violating our usage polic(?:y|ies)|violates our usage polic(?:y|ies)|filtered due to the prompt triggering azure openai(?:'s|’s)? content management policy)(?:\b|$)|invalid prompt:\s*we(?:'ve|’ve| have) limited access to this content for safety reasons(?:\b|$)|openai(?:'s|’s)? safety system (?:has )?blocked the output stream\b[^\r\n]*\bsafety_violation\b|\[?(?:content_policy_violation|moderation_blocked|cyber_policy_violation|misalignment_policy_violation|responsibleaipolicyviolation|datainspectionfailed|sensitivecontentdetected|reasoning_extraction)\]?(?:\s*[:—.-]|$)|(?:the )?(?:response|candidate|prompt|request|output) was blocked (?:due to|by) (?:FinishReason\.)?(?:safety|prohibited[_ ]content|blocklist|spii|image[_ ]safety|image[_ ]prohibited[_ ]content|model[_ ]armor|jailbreak|safety filters?|safety settings?|content filtering|a guardrail)(?:\b|$)|(?:your )?(?:input|output|request|response) was blocked by a guardrail(?:\b|$)|FinishReason\.(?:SAFETY|PROHIBITED_CONTENT|BLOCKLIST|SPII|IMAGE_SAFETY|IMAGE_PROHIBITED_CONTENT|MODEL_ARMOR)(?:\b|$)|content exists risk(?:\b|$)|(?:input|output) data may contain inappropriate content(?:\b|$)|the request was rejected because it was considered high risk(?:\b|$)|the (?:request failed|response was blocked) because the (?:input|output) text may contain sensitive information(?:\b|$)|系统检测到输入或生成内容可能包含不安全或敏感内容)/i;
 
 export const TLS_CERTIFICATE_ERROR_REASON = 'tls-certificate-error';
 
@@ -119,6 +122,14 @@ export function unwrapUpstreamErrorBody(sample: string): string {
     if (!match || match[0].length === 0) return current;
     current = current.slice(match[0].length).trimStart();
   }
+}
+
+const CLAUDE_SESSION_OWNER_REFUSED_TEXT_RE =
+  /^Nothing was sent: this session can(?:'|’)t continue on your current sign-in\b/i;
+
+export function isClaudeSessionOwnerRefusedError(message: string, reason?: unknown): boolean {
+  return reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON
+    || CLAUDE_SESSION_OWNER_REFUSED_TEXT_RE.test(unwrapUpstreamErrorBody(message));
 }
 
 function hasFilteredAzureContentResult(value: unknown): boolean {
@@ -286,6 +297,22 @@ export function isAcpAccountLicenseRequiredError(message: string, reason?: unkno
   return reason === 'acp-auth-required' && message.trim() === ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE;
 }
 
+export const ACP_BYOK_MODEL_RELAY_REVOKED_REASON = 'acp-byok-model-relay-revoked';
+export const ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE =
+  'Authorization to use enterprise BYOK models is no longer valid. Check that you still have access before starting a new task.';
+
+export const ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON = 'acp-byok-plugin-binding-removed';
+export const ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE =
+  'Your administrator disabled this plugin engine for the model. Choose another model to continue.';
+
+export function byokModelRelayErrorReason(bindingRemoved?: boolean) {
+  return bindingRemoved ? ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON : ACP_BYOK_MODEL_RELAY_REVOKED_REASON;
+}
+
+export function byokModelRelayErrorMessage(bindingRemoved?: boolean): string {
+  return bindingRemoved ? ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE : ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE;
+}
+
 export const ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE =
   'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.';
 
@@ -299,7 +326,24 @@ export function isAcpPluginUpdateInterruption(message: string, reason?: unknown)
     && message === ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
 }
 
+const ACP_TRANSIENT_EXECUTOR_STEP_ERROR_RE =
+  /\bagent executor error:\s*expected tool step at index \d+,\s*got CORTEX_STEP_TYPE_UNSPECIFIED\b/;
+
+export function isAcpTransientExecutorStepErrorMessage(message: string, reason?: unknown): boolean {
+  if (typeof reason === 'string' && reason.length > 0 && reason !== 'acp-request-failed') {
+    return false;
+  }
+  return ACP_TRANSIENT_EXECUTOR_STEP_ERROR_RE.test(message);
+}
+
 export const ACP_SIGN_IN_REQUIRED_MESSAGE = 'The agent needs you to sign in before it can start a session';
+
+export const ACP_MODEL_NOT_OFFERED_MESSAGE = '[ACP_MODEL_NOT_OFFERED] The agent does not offer the selected model for this session.';
+
+export function isAcpModelNotOfferedStartupError(message: string): boolean {
+  const detail = /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): (.+)$/.exec(message)?.[1];
+  return detail === ACP_MODEL_NOT_OFFERED_MESSAGE || /^The agent does not offer model "[^"\r\n]+"$/.test(detail ?? '');
+}
 
 export function isAcpSignInRequiredStartupError(message: string): boolean {
   return message.trimEnd().endsWith(ACP_SIGN_IN_REQUIRED_MESSAGE);
@@ -449,7 +493,7 @@ export function extractNonSecretErrorSignals(input: string): NonSecretErrorSigna
   const usageLimit =
     !isProviderSafetyRefusalError(input) &&
     /(?:^|[\s,{;])(?:rate\s+limit(?:ed|s|ing)?|usage\s+limit(?:ed|s|ing)?|too\s+many\s+requests|quota(?:["']?\s*[:=]\s*["']?|\s+)(?:exhausted|exceeded|reached)|(?:["']?(?:code|type|error|message)["']?\s*[:=]\s*["']?)?(?:rate_limit_exceeded|insufficient_quota|exceeded[-_ ]?budget|budget[-_ ]?exceeded))\b/i.test(
-      input,
+      input.replace(/\brequest inline media budget exceeded\b/gi, ' '),
     );
 
   const errorStatus = statusMatch
@@ -584,7 +628,9 @@ export function canOfferCodexHistoryRecovery(input: {
 }
 
 const AGENT_CHAT_ERROR_CODES: ReadonlySet<string> = new Set([
+  'PLUGIN_ENGINE_POOL_UNAVAILABLE',
   'PLUGIN_ENGINE_RESUME_UNAVAILABLE',
+  'PLUGIN_ENGINE_RESUME_TIMEOUT',
   'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED',
   'SUBSCRIPTION_ACCOUNT_LIMITED',
   'SUBSCRIPTION_POOL_MODEL_LIMITED',
@@ -595,6 +641,7 @@ const AGENT_CHAT_ERROR_CODES: ReadonlySet<string> = new Set([
   'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
   'SSH_HARNESS_SWITCH_UNSUPPORTED',
   'MODEL_SELECTION_UNAVAILABLE',
+  'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',
   'CONTEXT_COMPACTION_MODEL_UNAVAILABLE',
   'MODEL_CATALOG_UNCONFIRMED',
   'SNAPSHOT_DISPATCH_INTENT_TIMEOUT',
@@ -669,7 +716,7 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 }
 
 const UNAVAILABLE_MODEL_GROUP_PREFIX = 'Route unavailable: ';
-const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'tight', 'noVision']);
+const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'belowReserve', 'tight', 'noVision']);
 
 export function formatUnavailableModelGroup(name: string, reasons: string[]): string {
   return UNAVAILABLE_MODEL_GROUP_PREFIX + JSON.stringify({ name, reasons });
@@ -718,6 +765,14 @@ export function isAmbiguousLegacySubscriptionError(message: string): boolean {
   return /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?The task subscription account requires login or quota reset$/.test(message);
 }
 
+export type PluginPoolRejection = 'login' | 'verification' | 'quota' | 'cooling';
+
+export function pluginPoolUnavailableMessage(reason: PluginPoolRejection, resetAtMs?: number): string {
+  return `[PLUGIN_ENGINE_POOL_UNAVAILABLE] ${reason}`
+    + (resetAtMs !== undefined ? `\nresetAtMs=${resetAtMs}` : '')
+    + '\nCause: Error: No subscription account is available';
+}
+
 export function localizeSubscriptionAccountError(
   message: string,
   translate: (key: string, options?: { resetAt: string }) => string,
@@ -725,6 +780,17 @@ export function localizeSubscriptionAccountError(
 ): string | null {
   const parsed = parseAgentErrorCode(message);
   switch (parsed?.code) {
+    case 'PLUGIN_ENGINE_POOL_UNAVAILABLE': {
+      const reason = parsed.fallback.split('\n', 1)[0];
+      if (reason === 'login') return translate('chat.subscriptionAccountError.loginRequired');
+      if (reason === 'verification') return translate('chat.subscriptionAccountError.poolVerification');
+      if (reason === 'quota' || reason === 'cooling') {
+        const guidance = translate(reason === 'quota' ? 'chat.subscriptionAccountError.poolModelLimited' : 'chat.subscriptionAccountError.poolCooling');
+        const resetAt = subscriptionRetryTime(parsed.fallback, locale);
+        return resetAt ? guidance + ' ' + translate('chat.subscriptionAccountError.poolRetryUntil', { resetAt }) : guidance;
+      }
+      return translate('chat.subscriptionAccountError.poolUnavailable');
+    }
     case 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED': return translate('chat.subscriptionAccountError.loginRequired');
     case 'SUBSCRIPTION_ACCOUNT_SIGNING_IN': return translate('chat.subscriptionAccountError.signingIn');
     case 'CODEX_ACCOUNT_SERVICE_UNREACHABLE': return translate('chat.subscriptionAccountError.unreachable');
@@ -734,7 +800,19 @@ export function localizeSubscriptionAccountError(
       const resetAt = new Intl.DateTimeFormat(locale?.replace(/-x-lzh$/, ''), { timeStyle: 'medium' }).format(at);
       return translate('chat.subscriptionAccountError.rechecking', { resetAt });
     }
-    case 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE': return translate('chat.subscriptionAccountError.unavailable');
+    case 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE': {
+      const detail = parsed.fallback.trim();
+      if (/^the assigned provider group member is paused and no replacement is available$/i.test(detail)) {
+        return translate('chat.subscriptionAccountError.providerGroupMemberPaused');
+      }
+      if (/^the assigned provider group member was removed from the group and no replacement is available$/i.test(detail)) {
+        return translate('chat.subscriptionAccountError.providerGroupMemberRemoved');
+      }
+      if (/^the assigned provider group member is paused or no longer available$/i.test(detail)) {
+        return translate('chat.subscriptionAccountError.providerGroupMemberUnavailable');
+      }
+      return translate('chat.subscriptionAccountError.unavailable');
+    }
     case 'SUBSCRIPTION_ACCOUNT_LIMITED': {
       const resetAt = subscriptionRetryTime(parsed.fallback, locale);
       return resetAt ? translate('chat.subscriptionAccountError.limitedUntil', { resetAt })
@@ -755,4 +833,40 @@ export function localizeSubscriptionAccountError(
     return translate('chat.subscriptionAccountError.legacy');
   if (isAcpSignInRequiredStartupError(message)) return translate('chat.subscriptionAccountError.loginRequired');
   return null;
+}
+
+const CODEX_TRAILER_PREFIXES = [
+  ', url: ',
+  ', cf-ray: ',
+  ', request id: ',
+  ', auth error: ',
+  ', auth error code: ',
+];
+
+export function stripCodexHttpDiagnosticTrailer(body: string): string {
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === '"') {
+      let j = i + 1;
+      let closed = false;
+      while (j < body.length) {
+        const c = body[j];
+        if (c === '\\') {
+          if (j + 1 >= body.length || body[j + 1] === '\n' || body[j + 1] === '\r') break;
+          j += 2;
+          continue;
+        }
+        if (c === '"') {
+          i = j;
+          closed = true;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) return body;
+    } else if (ch === ',' && CODEX_TRAILER_PREFIXES.some((prefix) => body.startsWith(prefix, i))) {
+      return body.slice(0, i);
+    }
+  }
+  return body;
 }

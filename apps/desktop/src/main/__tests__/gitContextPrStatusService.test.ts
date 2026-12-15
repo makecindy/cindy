@@ -35,10 +35,12 @@ import {
   fetchPrSummary,
   summarizeChecks,
 } from '../git-context/prSummary';
-import { PrFollowWatch, prStatusSignature } from '../git-context/prFollowWatch';
+import { PrFollowWatch, prStatusSignature, type PrFollowWatchDeps } from '../git-context/prFollowWatch';
 import { GithubReadTransport } from '../git-context/githubReadTransport';
 import { PR_FOLLOW_END_GRACE_MS } from '../scheduler-host/prFollowEnd';
 import { admitTaskAction, assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization';
+import { isDeviceLinkInvoke, runDeviceLinkInvokeContext } from '../device-link/invoke-context';
+import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
 import { followedGithubPrs } from '../scheduler-host/webhook/github';
 import { cachedGithubPrHeads, refreshGithubPrEvents } from '../git-context/githubPrEvents';
 import type { GithubClient } from '@cindy/github-client';
@@ -569,6 +571,58 @@ describe('GitLab MR status', () => {
     });
   });
 
+  it('broadcasts an unchanged GitLab recovery once after a real 401, without invalidating another MR', async () => {
+    const other = { ...q, prNumber: 8 };
+    const pushed = vi.fn();
+    const gate = createPrStatusBroadcastGate(pushed);
+    let rejected = false;
+    const service = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr: vi.fn(),
+      readGitlabToken: async () => ({ ok: true, token: 'fixture', authHeader: 'PRIVATE-TOKEN' }),
+      fetchGitlab: async (_, query, __, header) => {
+        expect(header).toBe('PRIVATE-TOKEN');
+        if (query.prNumber === q.prNumber && rejected) throw { status: 401 };
+        return remote({ state: 'closed', merged: true });
+      },
+      onObserved: gate.observe,
+    });
+    const refresh = () => service.getStatuses([q, other], { refresh: true });
+    await refresh();
+    expect(pushed).toHaveBeenCalledTimes(2);
+    rejected = true;
+    expect((await refresh())[0]).toMatchObject({ ok: false, authExpired: true });
+    expect(pushed).toHaveBeenCalledTimes(2);
+    rejected = false;
+    await service.getStatuses([q, other]);
+    expect(pushed).toHaveBeenCalledTimes(3);
+    await refresh();
+    expect(pushed).toHaveBeenCalledTimes(3);
+    expect(pushed).toHaveBeenLastCalledWith(expect.objectContaining({ ...q, ok: true, status: 'merged' }));
+  });
+
+  it.each(['PRIVATE-TOKEN', 'Authorization'] as const)('uses only %s for REST and optional GraphQL, tolerating summary 404', async header => {
+    const requests: Headers[] = [];
+    const status = await fetchGitlabMrStatus('fixture', q, async (url, init) => {
+      requests.push(new Headers(init?.headers));
+      return String(url).endsWith('/api/graphql')
+        ? new Response(null, { status: 404 })
+        : Response.json({ iid: 7, title: 'Fix', state: 'merged', source_branch: 'feature' });
+    }, header);
+    expect(status.merged).toBe(true);
+    expect(requests).toHaveLength(2);
+    for (const headers of requests) {
+      expect(headers.get('PRIVATE-TOKEN')).toBe(header === 'PRIVATE-TOKEN' ? 'fixture' : null);
+      expect(headers.get('Authorization')).toBe(header === 'Authorization' ? 'Bearer fixture' : null);
+    }
+  });
+
+  it('does not forward the plugin header to a redirect on another origin', async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 302, headers: { location: 'https://other.example.com/' } }));
+    await expect(fetchGitlabMrStatus('fixture', q, fetch, 'PRIVATE-TOKEN')).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps REST status and a scoped URL when optional summaries fail', async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/api/graphql')
       ? Response.json({ errors: [{ message: 'Unknown field' }] })
@@ -960,6 +1014,31 @@ describe('PR follow watch', () => {
     });
     expect(runNow).toHaveBeenCalledOnce();
     await expect(runNow.mock.results[0]!.value).resolves.toEqual({ runId: 'scheduled-turn' });
+  });
+
+  it('dispatches PR follow runNow outside caller replyOrigin and device-link context', async () => {
+    const { watch, runNow } = setup();
+    const records = new Map<string, string>();
+    const replyOrigins = new ScheduleReplyOrigins(() => ({
+      assertCurrent() {},
+      async read(id: string) { return records.get(id) ?? null; },
+      async write(id: string, value: string) { records.set(id, value); },
+    }));
+    let sawDeviceLink: boolean | undefined;
+    runNow.mockImplementation(async () => {
+      sawDeviceLink = isDeviceLinkInvoke();
+      await (await replyOrigins.prepare('pr-follow', undefined, false))();
+      return { runId: 'scheduled-turn' };
+    });
+    await runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel: 'maker:schedule:update', controllerPlatform: 'ios' }, async () => {
+      await withScheduleReplyOrigin({ targetSessionId: 'caller', request: { sessionId: 'caller', clientId: 'c1' } }, async () => {
+        await watch.notify('https://github.com/makecindy/cindy/pull/85');
+        await expect(replyOrigins.prepare('pr-follow', undefined, false)).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      });
+    });
+    expect(runNow).toHaveBeenCalledOnce();
+    await expect(runNow.mock.results[0]!.value).resolves.toEqual({ runId: 'scheduled-turn' });
+    expect(sawDeviceLink).toBe(false);
   });
 
   it('waits for a free scheduler slot instead of exceeding the cap, and runs on the next refresh', async () => {
@@ -1529,8 +1608,8 @@ describe('PR follow watch', () => {
         inflight: (id) => scheduler.getInflightCount(id),
         hasCapacity: () => scheduler.hasFreeSlot(),
         autoRunAllowed: () => true,
-        runNow: (id, trigger) => {
-          const p = scheduler.runNow(id, { deferToCaller: true, trigger });
+        runNow: (id, trigger, expectedSchedule, mrObservation) => {
+          const p = scheduler.dispatchEvent(id, { kind: 'watch', trigger, expectedSchedule, mrObservation });
           pendingWatchRun = p;
           return p;
         },
@@ -2321,6 +2400,39 @@ describe('PR follow watch', () => {
     expect(singleSpy).not.toHaveBeenCalled();
   });
 
+  it('passes eligible busy PR work to the scheduler and retries the deferred model round when the Worker becomes idle', async () => {
+    const url = 'https://github.com/makecindy/cindy/pull/551';
+    const worker = schedule('worker-follow', url, { targetSessionId: 'worker' });
+    const ordinary = schedule('ordinary-follow', url, { targetSessionId: 'ordinary' });
+    const custom = schedule('custom-follow', url, { targetSessionId: 'custom' });
+    const busy = new Set(['worker', 'ordinary', 'custom']);
+    const canPrecheckBusyPrWatch = vi.fn<NonNullable<PrFollowWatchDeps['canPrecheckBusyPrWatch']>>(async task => task.id === 'worker-follow');
+    const runNow = vi.fn(async (_id: string) => ({ runId: 'precheck', deferred: true }));
+    const watch = new PrFollowWatch({
+      listActive: async () => [worker, ordinary, custom],
+      inflight: () => 0,
+      hasCapacity: () => true,
+      autoRunAllowed: () => true,
+      isSessionBusy: id => busy.has(id),
+      canPrecheckBusyPrWatch,
+      runNow,
+    });
+
+    try {
+      await watch.notify(url);
+      expect(canPrecheckBusyPrWatch.mock.calls.map(([task]) => task.id)).toEqual(['worker-follow', 'ordinary-follow', 'custom-follow']);
+      expect(runNow).toHaveBeenCalledExactlyOnceWith('worker-follow', { kind: 'watch', source: 'pr-status', detail: url }, worker, undefined);
+
+      runNow.mockResolvedValue({ runId: 'model', deferred: false });
+      busy.delete('worker');
+      watch.notifySessionIdle('worker');
+      await vi.waitFor(() => expect(runNow).toHaveBeenCalledTimes(2));
+      expect(runNow.mock.calls.map(call => call[0])).toEqual(['worker-follow', 'worker-follow']);
+    } finally {
+      watch.reset();
+    }
+  });
+
   it('backs off repeated busy deferrals, wakes immediately on session idle, and stops looping on handled or grace-expired merged PRs', async () => {
     vi.useFakeTimers();
     try {
@@ -2546,5 +2658,68 @@ describe('PR follow watch', () => {
     expect(invalidateGithubTokenCache).toHaveBeenCalledTimes(2);
     const [recovered] = await svc.getStatuses([Q]);
     expect(recovered).toMatchObject({ ok: true, title: 'Unlocked after SSO' });
+  });
+
+  it('passes schedule into hasCapacity for decoupled precheck slots and debounces sibling conflict refreshes on merge', async () => {
+    vi.useFakeTimers();
+    try {
+      const urlA = 'https://github.com/makecindy/cindy/pull/85';
+      const urlB = 'https://github.com/makecindy/cindy/pull/86';
+      const hookSchedule = schedule('with-hook', urlA, {
+        manual: false,
+        preRunHook: { command: 'node gate.mjs' },
+        prTrigger: { url: urlA, change: 'any' },
+      });
+      const agentOnlySchedule = schedule('no-hook', urlA, {
+        manual: true,
+        preRunHook: undefined,
+        prTrigger: { url: urlA, change: 'any' },
+      });
+      const runNow = vi.fn(async (_id: string) => null);
+      const refreshSiblingOpenPrs = vi.fn(async () => {});
+      let now = 1_700_000_000_000;
+      const watch = new PrFollowWatch({
+        listActive: async () => [hookSchedule, agentOnlySchedule],
+        runNow,
+        inflight: () => 0,
+        autoRunAllowed: () => true,
+        hasCapacity: (s) => Boolean(s?.preRunHook?.command?.trim()),
+        refreshSiblingOpenPrs,
+        siblingConflictDebounceMs: 45_000,
+        now: () => now,
+      });
+
+      const qB = { provider: 'github' as const, owner: 'makecindy', repo: 'cindy', prNumber: 86 };
+      watch.observe(Q, { ok: true, status: 'open', headSha: 'h1', mergeState: 'CLEAN', conflicts: false } as never);
+      watch.observe(qB, { ok: true, status: 'open', headSha: 'h2', mergeState: 'CLEAN', conflicts: false } as never);
+      await vi.advanceTimersByTimeAsync(0);
+
+      now += 60_000;
+      watch.observe(Q, { ok: true, status: 'merged', headSha: 'h1', mergeState: 'CLEAN', conflicts: false, metadata: { merged_at: new Date(now).toISOString() } } as never);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(runNow).toHaveBeenCalledTimes(1);
+      expect(runNow.mock.calls[0]?.[0]).toBe('with-hook');
+      expect(refreshSiblingOpenPrs).not.toHaveBeenCalled();
+
+      now += 10_000;
+      watch.observe(qB, { ok: true, status: 'merged', headSha: 'h2', mergeState: 'CLEAN', conflicts: false, metadata: { merged_at: new Date(now).toISOString() } } as never);
+      await vi.advanceTimersByTimeAsync(44_000);
+      expect(refreshSiblingOpenPrs).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(refreshSiblingOpenPrs).toHaveBeenCalledTimes(1);
+      expect(refreshSiblingOpenPrs).toHaveBeenCalledWith({
+        owner: 'makecindy',
+        repo: 'cindy',
+        mergedNumber: 86,
+      });
+      watch.reset();
+      refreshSiblingOpenPrs.mockClear();
+      watch.observe(qB, { ok: true, status: 'merged', headSha: 'h2', mergeState: 'CLEAN', conflicts: false, metadata: { merged_at: new Date(now).toISOString() } } as never);
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(refreshSiblingOpenPrs).toHaveBeenCalledExactlyOnceWith({ owner: 'makecindy', repo: 'cindy', mergedNumber: 86 });
+      watch.reset();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

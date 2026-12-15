@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
+import { MOBILE_ANCHOR_VERIFY_TOLERANCE, mobileMessageListEndOffset } from '@/session/messageScroll';
 
 const source = ts.createSourceFile('MessageRenderer.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
@@ -32,6 +33,7 @@ function fixture(focused: string | null = null, saved?: object) {
     Animated: { timing: () => ({ start: vi.fn(), stop: vi.fn() }) },
     Easing: { step1: 'step1' }, MOBILE_INITIAL_REVEAL_MAX_MS: 300,
     focusedItemKeyRef: ref(focused), reopeningAnchorRef: ref(null),
+    anchoredTurnTopKeyRef: ref(null),
     readingPosition: { read: () => saved, isHydrating: () => false }, entryBookmarkRef: ref(undefined),
     listData: [{ key: 'older' }, { key: 'latest' }], nearBottomRef: ref(true),
     markProgrammaticScroll: vi.fn(), dragStartOffsetYRef: ref(null),
@@ -61,6 +63,19 @@ describe('message entry lifecycle', () => {
     h.bindings.historyPositioning = true;
     h.layout(); h.layout();
     expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, viewPosition: 0, viewOffset: 24, animated: false });
+  });
+
+  it('relinquishes top-anchor ownership when restoring an eligible saved bookmark', () => {
+    const h = fixture(null, { atEnd: false, anchor: { key: 'older', viewportOffset: 24 } });
+    h.bindings.anchoredTurnTopKeyRef.current = 'latest';
+    h.layout();
+    expect(h.bindings.anchoredTurnTopKeyRef.current).toBeNull();
+    expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 0,
+      viewPosition: 0,
+      viewOffset: 24,
+      animated: false,
+    });
   });
 
   it('defers an explicit message seek while the task is hidden and applies it once on return', async () => {
@@ -160,7 +175,17 @@ it('reconciles late attachment, composer and keyboard measurements through the p
     });
     const bindings = {
       scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
+      focusedItemKeyRef: ref<string | null>(null),
+      disclosureResizePendingRef: ref(new Map<string, boolean>()),
+      disclosureFollowSuspendedRef: ref(false),
+      disclosureViewportRef: ref(null), listRef: ref(null),
+      processViewport: { inspecting: ref(false) },
+      clearProgrammaticScroll: vi.fn(), setIsAwayFromBottom: vi.fn(),
+      scrollToOffsetProgrammatically: (offset: number) => correct(offset),
+      isUserControllingScroll: () => false,
+      MOBILE_ANCHOR_VERIFY_TOLERANCE, mobileMessageListEndOffset,
       isDraggingRef: ref(false),
+      pendingViewportExpandPreviousHeightRef: ref(0),
       historyPrependTransactionRef: ref(null),
       acknowledgeCompanionReadRef: ref(vi.fn()),
       messageListVisibility: { viewportChanged() {} },
@@ -168,7 +193,9 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       refreshReadingPositionAfterResize: vi.fn(),
       getTailFollower: () => follower, runStickToLatestVerify: () => follower.reconcile(),
     };
+    Object.assign(bindings, { normalizeMessageScrollMetrics: callback('const listContentLength = listRef.current?.getState()?.contentLength', bindings) });
     const resize = callback('contentHeight: height', bindings);
+    Object.assign(bindings, { reconcileDisclosureViewportShrink: callback('const endOffset = mobileMessageListEndOffset(metrics)', bindings) });
     const layout = callback('const viewportHeight = event.nativeEvent.layout.height', bindings);
     resize(390, 1800);
     expect(correct).toHaveBeenLastCalledWith(956);

@@ -489,6 +489,96 @@ describe('MacAgentIslandNativeHost', () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('deduplicates identical compact updates whose only change is updatedAt', async () => {
+    const child = createFakeChild();
+    h.spawn.mockReturnValue(child);
+    const writes: string[] = [];
+    child.stdin.on('data', (chunk) => writes.push(String(chunk)));
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    host.publish({ ...createDisplayState(), updatedAt: 1_000 }, createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+    (child.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(100);
+    host.publish({ ...createDisplayState(), updatedAt: 2_500 }, createFrame());
+    await vi.advanceTimersByTimeAsync(100);
+    expect(writes).toHaveLength(1);
+
+    host.publish({ ...createDisplayState(), totalCount: 1, updatedAt: 3_000 }, createFrame());
+    expect(writes).toHaveLength(2);
+    host.stop();
+  });
+
+  it('coalesces rapid same-mode updates and flushes urgent mode transitions immediately', async () => {
+    const child = createFakeChild();
+    h.spawn.mockReturnValue(child);
+    const writes: Array<{ state: AgentIslandDisplayState }> = [];
+    child.stdin.on('data', (chunk) => {
+      for (const line of String(chunk).trim().split('\n')) {
+        if (!line) continue;
+        const parsed = JSON.parse(line) as { type: string; state?: AgentIslandDisplayState };
+        if (parsed.type === 'update' && parsed.state) {
+          writes.push({ state: parsed.state });
+        }
+      }
+    });
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    host.publish({ ...createDisplayState(), totalCount: 1 }, createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+    (child.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toHaveLength(1);
+
+    host.publish({ ...createDisplayState(), totalCount: 2 }, createFrame());
+    host.publish({ ...createDisplayState(), totalCount: 3 }, createFrame());
+    host.publish({ ...createDisplayState(), totalCount: 4 }, createFrame());
+    expect(writes).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(60);
+    expect(writes).toHaveLength(2);
+    expect(writes[1].state.totalCount).toBe(4);
+
+    host.publish({ ...createDisplayState(), totalCount: 4, mode: 'expanded', notchStatus: 'expanded' }, createFrame());
+    expect(writes).toHaveLength(3);
+    expect(writes[2].state.mode).toBe('expanded');
+    host.stop();
+  });
+
+  it('resets update deduplication after helper restart so the fresh helper receives full state', async () => {
+    const children: FakeNativeProcess[] = [];
+    const writesByChild: string[][] = [];
+    h.spawn.mockImplementation(() => {
+      const child = createFakeChild();
+      const writes: string[] = [];
+      child.stdin.on('data', (chunk) => writes.push(String(chunk)));
+      children.push(child);
+      writesByChild.push(writes);
+      return child;
+    });
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    host.publish(createDisplayState(), createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+    (children[0].stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writesByChild[0]).toHaveLength(1);
+
+    children[0].emit('exit', 1, null);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(0);
+    (children[1].stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writesByChild[1]).toHaveLength(1);
+    host.stop();
+  });
 });
 
 function createFakeChild(): FakeNativeProcess {

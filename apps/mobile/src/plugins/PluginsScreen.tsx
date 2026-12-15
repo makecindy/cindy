@@ -28,6 +28,7 @@ import {
 import { setPluginMarketVisualScenario } from "@/debug/pluginMarketVisualFixture";
 import { seedPluginChecksForVisualMock } from "@/debug/pluginChecksVisualFixture";
 import type { SearchBarCommands } from "react-native-screens";
+import { resolveIosSearchBarPlacement } from "@/platform/chrome/nativeSearchBarOptions";
 import { goBackGuarded } from "@/utils/backGuard";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
@@ -281,7 +282,7 @@ function PluginDirectory() {
         ? {
             ref: searchBar,
             placeholder: t("plugins.search"),
-            placement: "stacked" as const,
+            ...resolveIosSearchBarPlacement(),
             hideWhenScrolling: false,
             hideNavigationBar: false,
             obscureBackground: false,
@@ -1114,6 +1115,7 @@ function PluginDirectory() {
       params: {
         deviceId: selected.row.host.deviceId,
         deviceName: selected.row.host.deviceName,
+        deviceExplicit: "1",
         draft: t("plugins.taskDraft", {
           name: text(selected.row.item.display.title),
         }),

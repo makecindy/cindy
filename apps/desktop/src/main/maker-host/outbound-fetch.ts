@@ -622,7 +622,7 @@ const outboundFetch = (async (
         : ((input as { url?: string }).url ?? '');
   const signal = signalOf(input, init);
   const dispatcher = await resolveOutboundDispatcher(target, { signal });
-  if (beforeDispatch) init = { ...init, redirect: 'error' };
+  if (beforeDispatch && init?.redirect !== 'manual') init = { ...init, redirect: 'error' };
   if (!dispatcher) {
     beforeDispatch?.();
     return globalThis.fetch(input, init);

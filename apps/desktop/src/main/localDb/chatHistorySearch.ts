@@ -10,6 +10,7 @@ import type {
 } from '@cindy/mcps';
 
 import { historyCompanionJson, parseHistoryCompanion } from './historyCompanion';
+import type { DbClient } from './client/DbClient.js';
 import { getDbClient } from './client/current';
 import { HistoryPageBudget } from './historyPageBudget';
 import { messages as messagesTable, sessions as sessionsTable } from './schema';
@@ -84,6 +85,7 @@ type SearchChatHistoryPage = Pick<SearchChatHistoryEngineArgs, 'limit' | 'offset
 
 export async function prepareChatHistorySearch(
   args: SearchChatHistoryQueryArgs,
+  readClient?: () => DbClient,
 ): Promise<(page: SearchChatHistoryPage) => Promise<SearchChatHistoryResult>> {
   if (args.sessionIds !== null && args.sessionIds.length === 0) {
     return async () => ({
@@ -98,7 +100,7 @@ export async function prepareChatHistorySearch(
     });
   }
   const workdirCandidates =
-    args.workdir != null ? await resolveStoredWorkingDirCandidates(args.workdir) : null;
+    args.workdir != null ? await resolveStoredWorkingDirCandidates(args.workdir, readClient) : null;
   if (!args.remoteVisibleOnly && workdirCandidates !== null && workdirCandidates.length === 0) {
     return async () => ({
       hits: [],
@@ -111,8 +113,8 @@ export async function prepareChatHistorySearch(
       poolCapped: false,
     });
   }
-  const ftsRows = await runFtsArm(args, workdirCandidates);
-  const vec = await runVectorArm(args, workdirCandidates);
+  const ftsRows = await runFtsArm(args, workdirCandidates, readClient);
+  const vec = await runVectorArm(args, workdirCandidates, readClient);
 
   const metaById = new Map<string, HitMeta>();
   for (const r of vec.rows) {
@@ -164,7 +166,7 @@ export async function prepareChatHistorySearch(
 
     const anchorContexts =
       args.contextRadius <= 0 && !pageBudget
-        ? await fetchAnchorContexts(pageEntries.map((entry) => entry.messageId))
+        ? await fetchAnchorContexts(pageEntries.map((entry) => entry.messageId), readClient)
         : null;
 
     const pageAnchors = pageEntries.flatMap((entry, pageIndex) => {
@@ -182,7 +184,7 @@ export async function prepareChatHistorySearch(
     });
     const batchedContexts =
       args.contextRadius > 0 && !pageBudget
-        ? await fetchContextWindowsBatched(pageAnchors, args.roles, args.contextRadius)
+        ? await fetchContextWindowsBatched(pageAnchors, args.roles, args.contextRadius, readClient)
         : null;
 
     const hits: SearchChatHistoryHit[] = [];
@@ -203,6 +205,7 @@ export async function prepareChatHistorySearch(
             ),
             args.roles,
             args.contextRadius,
+            readClient,
           )
         : null;
 
@@ -238,7 +241,7 @@ export async function prepareChatHistorySearch(
       budgetBatchSize = BUDGET_CONTEXT_BATCH_SIZE;
     }
 
-    const sessions = await fetchSessionsMeta(hits.map((h) => h.sessionId));
+    const sessions = await fetchSessionsMeta(hits.map((h) => h.sessionId), readClient);
 
     return {
       hits,
@@ -255,14 +258,16 @@ export async function prepareChatHistorySearch(
 
 async function fetchAnchorContexts(
   anchorIds: readonly string[],
+  readClient: (() => DbClient) | undefined,
 ): Promise<Map<string, SearchChatHistoryContextMessage[]>> {
   const uniqueIds = [...new Set(anchorIds)];
   if (uniqueIds.length === 0) return new Map();
 
-  const rows = await getDbClient()
+  const request = (readClient ?? getDbClient)()
     .drizzle.select()
     .from(messagesTable)
     .where(inArray(messagesTable.id, uniqueIds));
+  const rows = await (readClient ? request.all() : request);
 
   return new Map(rows.map((row) => [row.id, [rowToContext(row, true)]]));
 }
@@ -270,6 +275,7 @@ async function fetchAnchorContexts(
 async function runFtsArm(
   args: SearchChatHistoryQueryArgs,
   workdirCandidates: string[] | null,
+  readClient: (() => DbClient) | undefined,
 ): Promise<ArmRow[]> {
   const queryTokens = extractMessagesFtsTokens(args.query);
   const match = buildMessagesFtsMatch(args.query, 'OR');
@@ -285,12 +291,13 @@ async function runFtsArm(
       JOIN messages m ON m.id = messages_fts.message_id
       JOIN sessions s ON s.id = m.session_id
      WHERE messages_fts MATCH ?
+       AND messages_fts.rank MATCH 'bm25()'
        AND ${clause}
-     ORDER BY bm25(messages_fts)
+     ORDER BY messages_fts.rank
      LIMIT ?`;
   const limit = clampInternalPoolLimit(args.ftsPoolLimit, ARM_POOL);
   try {
-    const rows = await getDbClient().query<{
+    const rows = await (readClient ?? getDbClient)().query<{
       messageId: string;
       sessionId: string;
       role: string;
@@ -314,6 +321,7 @@ async function runFtsArm(
 async function runVectorArm(
   args: SearchChatHistoryQueryArgs,
   workdirCandidates: string[] | null,
+  readClient: (() => DbClient) | undefined,
 ): Promise<{ rows: ArmRow[]; skipReason: string | null }> {
   if (args.skipVector === true) {
     return { rows: [], skipReason: '本次请求已禁用语义检索, 仅用 FTS。' };
@@ -321,7 +329,7 @@ async function runVectorArm(
   if (!isChatEmbeddingEnabled()) {
     return { rows: [], skipReason: '聊天记录语义索引未启用, 本次仅用 FTS 全文检索。' };
   }
-  if (!isDbClientVecAvailable()) {
+  if (!isDbClientVecAvailable(readClient)) {
     return { rows: [], skipReason: 'sqlite-vec 扩展未加载, 本次仅用 FTS 全文检索。' };
   }
   const { clause, params } = buildFilterClause(args, workdirCandidates);
@@ -335,7 +343,7 @@ async function runVectorArm(
       )`
       : '';
   try {
-    const probe = await getDbClient().queryOne<{ rowid: number }>(
+    const probe = await (readClient ?? getDbClient)().queryOne<{ rowid: number }>(
       `SELECT rowid FROM "${CHAT_VEC_TABLE}" ${eligibleRowids ? `WHERE ${eligibleRowids}` : ''} LIMIT 1`,
       eligibleRowids ? params : [],
     );
@@ -394,7 +402,7 @@ async function runVectorArm(
      ORDER BY knn.distance
      LIMIT ?`;
   try {
-    const rows = await getDbClient().query<{
+    const rows = await (readClient ?? getDbClient)().query<{
       messageId: string;
       sessionId: string;
       role: string;
@@ -526,6 +534,7 @@ async function fetchContextWindowsBatched(
   anchors: readonly ContextAnchor[],
   roles: HistoryRole[] | null,
   radius: number,
+  readClient: (() => DbClient) | undefined,
 ): Promise<Map<number, SearchChatHistoryContextMessage[]>> {
   const contexts = new Map<number, SearchChatHistoryContextMessage[]>();
   if (anchors.length === 0) return contexts;
@@ -564,7 +573,7 @@ async function fetchContextWindowsBatched(
       }
     }
 
-    const rows = await getDbClient().query<ContextBatchRow>(
+    const rows = await (readClient ?? getDbClient)().query<ContextBatchRow>(
       `SELECT * FROM (${parts.join(' UNION ALL ')})
        ORDER BY _anchorOrder ASC, _side ASC, createdAt ASC, id ASC`,
       params,
@@ -607,11 +616,12 @@ function rowToContext(row: MessageRow, isHit: boolean): SearchChatHistoryContext
 
 async function fetchSessionsMeta(
   sessionIds: string[],
+  readClient: (() => DbClient) | undefined,
 ): Promise<Record<string, SearchChatHistorySessionMeta>> {
   const uniq = [...new Set(sessionIds)];
   if (uniq.length === 0) return {};
-  const db = getDbClient().drizzle;
-  const rows = await db
+  const db = (readClient ?? getDbClient)().drizzle;
+  const request = db
     .select({
       id: sessionsTable.id,
       workingDir: sessionsTable.workingDir,
@@ -622,6 +632,7 @@ async function fetchSessionsMeta(
     })
     .from(sessionsTable)
     .where(inArray(sessionsTable.id, uniq));
+  const rows = await (readClient ? request.all() : request);
   const out: Record<string, SearchChatHistorySessionMeta> = {};
   for (const r of rows) {
     out[r.id] = {
@@ -639,9 +650,9 @@ function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function isDbClientVecAvailable(): boolean {
+function isDbClientVecAvailable(readClient: (() => DbClient) | undefined): boolean {
   try {
-    return getDbClient().vecAvailable;
+    return (readClient ?? getDbClient)().vecAvailable;
   } catch {
     return false;
   }

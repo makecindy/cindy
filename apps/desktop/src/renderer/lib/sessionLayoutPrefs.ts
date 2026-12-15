@@ -1,6 +1,7 @@
 export const RSB_FRACTION_KEY_PREFIX = 'right-sidebar-fraction:';
 export const RSB_TREE_WIDTH_KEY_PREFIX = 'rightSidebar.fileBrowser.treeWidth:';
 export const RSB_COLLAPSED_KEY_PREFIX = 'right-sidebar-collapsed:';
+export const PARTNER_RSB_COLLAPSED_KEY = 'partner-right-sidebar-collapsed';
 
 export const LAST_USED_SUFFIX = 'last';
 

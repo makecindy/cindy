@@ -117,6 +117,26 @@ describe('plugin card PR associations', () => {
     expect(h.changed).toHaveBeenCalledTimes(2);
   });
 
+  it('places a new card association before manually reordered links without moving existing cards', async () => {
+    const add = (prNumber: number) => managePrRefs('s', { action: 'add', url: `https://github.com/example/repo/pull/${prNumber}` }, async () => {});
+    await add(1);
+    await add(2);
+    const refs = await listPrRefs('s');
+    await managePrRefs('s', { action: 'reorder', ids: [refs.find(ref => ref.prNumber === 1)!.id, refs.find(ref => ref.prNumber === 2)!.id] }, async () => {});
+    putCard(CALL, cardHtml('example/repo#3'));
+    await putToolResult('result', CALL, 30);
+    expect(await listPrRefs('s')).toMatchObject([
+      { prNumber: 3, priority: 3, associationOrigin: 'card', manuallyAdded: false },
+      { prNumber: 1, priority: 2 },
+      { prNumber: 2, priority: 1 },
+    ]);
+    await add(4);
+    await recordPrRefsForCards('s');
+    expect(await prNumbers()).toEqual([4, 3, 1, 2]);
+    await recomputePrRefsForSession('s');
+    expect(await prNumbers()).toEqual([4, 3, 1, 2]);
+  });
+
   it('follows spawned cards, ignores media anchors, and drops the PR when the card is rewound or cleared', async () => {
     putCard(`${CALL}::sp1`, cardHtml('example/repo#6'));
     await putToolResult('poll', CALL, 10, 'xdt_anchor_card_id');

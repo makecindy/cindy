@@ -38,7 +38,7 @@ afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers
 it('offers only real online hosts advertising create, including a host with an empty roster', async () => {
   await render();
   expect(result.targets.map(host => host.deviceId)).toEqual(['old', 'new']);
-  expect(result.createTargets).toEqual([{ deviceId: 'new', deviceName: 'another computer (1)' }]);
+  expect(result.createTargets).toEqual([{ deviceId: 'new', deviceName: 'Unnamed computer (1)' }]);
   expect(h.link.invoke).toHaveBeenCalledTimes(2);
   expect(result.authoritative).toBe(true);
   h.list.isOnline.mockReturnValue(false); await render(); expect(result.createTargets).toEqual([]);
@@ -136,7 +136,7 @@ it('exposes only computers whose manifest advertises group chats, keeping them t
   ] });
   h.link.invoke.mockImplementation(async (deviceId) => manifest(deviceId === 'new'));
   await render();
-  expect(result.groupTargets).toEqual([{ deviceId: 'new', deviceName: 'another computer (1)' }]);
+  expect(result.groupTargets).toEqual([{ deviceId: 'new', deviceName: 'Unnamed computer (1)' }]);
   h.link.invoke.mockImplementation(async (deviceId) => { if (deviceId === 'new') throw new Error('timeout'); return manifest(false); });
   h.link.connectionEpoch++; await render();
   expect(result.groupTargets.map((host) => host.deviceId)).toEqual(['new']);
@@ -373,4 +373,22 @@ it.each(['unsupported', 'unusable'] as const)('reuses a completed %s manifest wi
   h.link.invoke.mockClear();
   await act(async () => result.refresh());
   expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['old', 'new']);
+});
+
+it('re-queries only the device whose presence epoch changed when per-device presence epochs are available', async () => {
+  const epochs: Record<string, number> = { old: 1, new: 1 };
+  const linkWithEpochs = h.link as typeof h.link & { getDevicePresenceEpoch?: (deviceId: string) => number };
+  linkWithEpochs.getDevicePresenceEpoch = (deviceId: string) => epochs[deviceId] ?? 0;
+  try {
+    await render();
+    expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['old', 'new']);
+    h.link.invoke.mockClear();
+
+    epochs.new = 2;
+    h.link.availabilityVersion += 1;
+    await render();
+    expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['new']);
+  } finally {
+    delete linkWithEpochs.getDevicePresenceEpoch;
+  }
 });

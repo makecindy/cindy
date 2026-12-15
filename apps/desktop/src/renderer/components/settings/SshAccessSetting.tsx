@@ -544,7 +544,8 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
           if (!target) return;
           const name = deviceName(target);
           void run(() => api.removeDevice(target.deviceId), (result) => {
-            showDeviceRemoved(name, result.sessions, t);
+            if (result.pending) toast.error(t('settings.remoteControl.toast.databasePending'));
+            else showDeviceRemoved(name, result.sessions, t);
             return result.state;
           }, t('settings.remoteControl.sshAccess.removeDeviceFailed', { name }))
             .finally(() => { if (mounted.current) setRemoveTarget(null); });

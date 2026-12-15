@@ -1,6 +1,7 @@
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { runMigrationReplay } from '../../localDb/migrationRunner';
 import { buildDbWorkerBundle } from '../../localDb/__tests__/dbWorkerTestUtils';
 import Database from 'better-sqlite3';
@@ -46,7 +47,10 @@ beforeEach(() => {
   db.exec(migration);
   db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY,title TEXT,status TEXT)');
   client = {
-    tx: async (_name: string, args: unknown) => runPluginUsageTransaction(db, args),
+    tx: async (_name: string, args: unknown, _transfer?: unknown[], preSend?: () => void) => {
+      preSend?.();
+      return runPluginUsageTransaction(db, args);
+    },
     query: async (sql: string, params: unknown[] = []) => db.prepare(sql).all(...params),
     queryOne: async (sql: string, params: unknown[] = []) => db.prepare(sql).get(...params),
   } as DbClient;
@@ -67,6 +71,53 @@ afterEach(async () => {
 });
 const capture = () => service.capture(identity)!;
 
+it('hydrates scores from current-generation tool history and updates only recorded calls', async () => {
+  const minute = 60 * 1000;
+  const day = 24 * 60 * minute;
+  clock = now + 31 * minute;
+  await service.bind(identity);
+  const handle = capture();
+  const ancient = await service.ensure({ ...identity, ghostId: 'ancient' });
+  const obsolete = await service.ensure({ ...identity, ghostId: 'obsolete' });
+  service.accept(handle, 'first', 'run', 'one', now - 7 * minute);
+  service.accept(handle, 'second', 'run', 'two', now + 8 * minute);
+  service.accept(handle, 'next-window', 'run', 'two', now + 23 * minute);
+  service.accept(handle, 'not-a-tool', 'run', 'two', now + 30 * minute, 'execution');
+  service.accept(ancient!, 'ancient', 'run', 'three', now - 100 * day);
+  service.accept(obsolete!, 'obsolete', 'run', 'three', now - minute);
+  await service.history();
+  db.prepare('UPDATE plugin_usage_subjects SET history_generation=1 WHERE id=?').run(obsolete!.subjectId);
+
+  const query = vi.spyOn(client, 'query');
+  service.initializeRosterRanking();
+  expect(service.readRosterRanking(clock)).toBeUndefined();
+  await setImmediate();
+  await service.bind(identity);
+  const decay = (at: number) => 2 ** (-(clock - at) / (14 * day));
+  const initialScore = decay(now - 7 * minute) + 0.5 * decay(now + 8 * minute) + decay(now + 23 * minute);
+  const ranking = service.readRosterRanking(clock)!;
+  expect(ranking.get(identity.ghostId)?.score).toBeCloseTo(initialScore, 12);
+  expect(ranking.get(identity.ghostId)?.lastUsedAt).toBe(now + 23 * minute);
+  expect(ranking.get('ancient')).toEqual({ score: 0, lastUsedAt: now - 100 * day });
+  expect(ranking.has('obsolete')).toBe(false);
+  expect(query).toHaveBeenCalledTimes(1);
+
+  service.accept(handle, 'incremental', 'run', 'three', clock);
+  service.accept(handle, 'incremental', 'run', 'three', clock);
+  service.accept(handle, 'main', 'view', null, clock, 'main-view');
+  await service.bind(identity);
+  expect(service.readRosterRanking(clock)?.get(identity.ghostId)?.score).toBeCloseTo(initialScore + 0.5, 12);
+  expect(query).toHaveBeenCalledTimes(1);
+  await service.clear(handle.subjectId);
+  expect(service.readRosterRanking(clock)?.has(identity.ghostId)).toBe(false);
+  expect(service.readRosterRanking(clock)?.has('ancient')).toBe(true);
+  service.accept(handle, 'stale', 'run', null, clock);
+  await service.bind(identity);
+  expect(service.readRosterRanking(clock)?.has(identity.ghostId)).toBe(false);
+  await service.clear(null);
+  expect(service.readRosterRanking(clock)?.size).toBe(0);
+});
+
 it('records invocation kinds without counting a tool and its child delivery twice', async () => {
   await service.bind(identity);
   const handle = capture();
@@ -80,13 +131,41 @@ it('records invocation kinds without counting a tool and its child delivery twic
   ]);
 });
 
-it('binds once for concurrent first readers and reuses the handle', async () => {
-  const bind = vi.spyOn(service, 'bind');
-  const [first, second] = await Promise.all([service.ensure(identity), service.ensure(identity)]);
-  expect(bind).toHaveBeenCalledTimes(1);
-  expect(first?.subjectId).toBe(second?.subjectId);
-  await service.ensure(identity);
-  expect(bind).toHaveBeenCalledTimes(1);
+it.each([false, true])('binds once for concurrent first readers (checked: %s)', async (checked) => {
+  const tx = vi.spyOn(client, 'tx');
+  const check = checked ? () => {} : undefined;
+  const [first, second] = await Promise.all([service.ensure(identity, check), service.ensure(identity, check)]);
+  expect(tx).toHaveBeenCalledTimes(1);
+  expect(first).not.toBeNull();
+  expect(first).toEqual(second);
+  await service.ensure(identity, check);
+  expect(tx).toHaveBeenCalledTimes(1);
+});
+
+it.each(['bind', 'accept'] as const)('skips %s when its lease expires in the database queue', async (action) => {
+  if (action === 'accept') await service.bind(identity);
+  const queued = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let current = true;
+  const check = () => { if (!current) throw new Error('lease expired'); };
+  const send = vi.fn(client.tx);
+  vi.spyOn(client, 'tx').mockImplementationOnce(async (...args) => {
+    queued.resolve();
+    await release.promise;
+    args[3]?.();
+    return send(...args);
+  });
+  const operation = action === 'bind' ? service.ensure(identity, check) : Promise.resolve(
+    service.accept(capture(), 'stale', 'tool', null, now, 'tool', null, 'unspecified', false, check),
+  );
+  await queued.promise;
+  current = false;
+  release.resolve();
+  await operation;
+  await service.history();
+  expect(send).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT count(*) AS count FROM plugin_usage_events').get()).toEqual({ count: 0 });
+  expect(db.prepare('SELECT count(*) AS count FROM plugin_usage_subjects').get()).toEqual({ count: action === 'bind' ? 0 : 1 });
 });
 
 it('keeps one SQLite subject when a detail request overlaps the committed local upgrade', async () => {

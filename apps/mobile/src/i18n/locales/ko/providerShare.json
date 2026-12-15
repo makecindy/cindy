@@ -67,8 +67,8 @@
       "pairingLabel": "페어링 코드",
       "pairingAria": "페어링 코드 {{digits}}",
       "pairingHint": "승인하기 전에 링크를 보낸 곳에서 “보이는 페어링 코드가 뭐예요?”라고 물어볼 수 있습니다. 일치하면 승인하세요.",
-      "callout": "승인하면 {{name}}님이 자신의 세션에서 {{provider}} 모델을 사용할 수 있습니다. Agent는 이 제공자가 있는 컴퓨터에서 실행되고 사용량은 내 {{provider}}에 계산됩니다. ‘{{provider}} · 원격 및 공유’에서 언제든지 일시 중지하거나 삭제할 수 있습니다.",
-      "calloutGroup": "승인하면 {{name}}님이 자신의 세션에서 {{provider}} 모델을 사용할 수 있습니다. Agent는 제공자 그룹이 선택한 컴퓨터에서 실행되고 사용량은 내 {{provider}}에 계산됩니다. ‘{{provider}} · 원격 및 공유’에서 언제든지 일시 중지하거나 삭제할 수 있습니다.",
+      "callout": "승인하면 {{name}}님이 자신의 작업에서 {{provider}} 모델을 사용할 수 있습니다. Agent는 이 제공자가 있는 컴퓨터에서 실행되고 사용량은 내 {{provider}}에 계산됩니다. ‘{{provider}} · 원격 및 공유’에서 언제든지 일시 중지하거나 삭제할 수 있습니다.",
+      "calloutGroup": "승인하면 {{name}}님이 자신의 작업에서 {{provider}} 모델을 사용할 수 있습니다. Agent는 제공자 그룹이 선택한 컴퓨터에서 실행되고 사용량은 내 {{provider}}에 계산됩니다. ‘{{provider}} · 원격 및 공유’에서 언제든지 일시 중지하거나 삭제할 수 있습니다.",
       "calloutClaudeEmail": "{{name}}님이 사용하는 동안 Agent가 Claude 로그인에 쓰는 내 이메일 주소를 볼 수 있습니다.",
       "calloutUnknown": "요청한 사람을 모른다면 거절하세요. 거절하면 이 링크는 더 이상 사용할 수 없습니다.",
       "approve": "공유 승인",
@@ -118,8 +118,8 @@
     "members": {
       "title": "공유 중인 사람",
       "statusActive": "정상",
-      "statusRunning_one": "정상 · 세션 {{count}}개 실행 중",
-      "statusRunning_other": "정상 · 세션 {{count}}개 실행 중",
+      "statusRunning_one": "정상 · 작업 {{count}}개 실행 중",
+      "statusRunning_other": "정상 · 작업 {{count}}개 실행 중",
       "statusPaused": "일시 중지됨",
       "empty": "아직 아무와도 공유하지 않았습니다. 공유 링크를 만들어 보내세요. 상대방이 요청하고 내가 승인하면 여기에 표시됩니다.",
       "footer": "공유를 일시 중지하거나 삭제하고 제공자 그룹을 변경하려면 컴퓨터의 설정 → 모델 제공자에서 진행하세요."

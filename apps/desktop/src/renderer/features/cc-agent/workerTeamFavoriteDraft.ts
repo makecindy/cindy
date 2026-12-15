@@ -1,0 +1,245 @@
+import { deviceLinkBrowseAdapter } from '@/components/new-chat/remoteBrowseAdapters';
+import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
+import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
+import type { OrcaTeamFavoriteMember } from '@/state/orcaTeamFavorites';
+import { qualifyLocalWorkerBranch, type WorkerProjectContext } from '../../../shared/orca-worker-project';
+import { workingDirEquals } from '../../../shared/workingDir';
+import type { PluginEngineEffort } from '../../../shared/pluginEngines';
+import type { SelectableCompanion } from './WorkerFormFields';
+import { createWorkerDraft, isAbsoluteRemoteDir, type WorkerDraftValues, type WorkerFavoriteProjectIssue, type WorkerMemberDraft } from './workerFormDraft';
+import type { WorkerTeamDevice } from './workerTeamDraft';
+import type { WorkerTeamDraftMemory } from './workerTeamDraftMemory';
+
+export interface WorkerTeamFavoritesContext {
+  leadSessionId?: string;
+  leadIsOnCurrentComputer: boolean;
+  leadHostDeviceId?: string;
+  capabilities: Pick<AgentCapabilities, 'supportsOrcaWorkerProject' | 'supportsOrcaWorkerDialogue'> | null;
+}
+
+export function canUseWorkerTeamFavorites(context: WorkerTeamFavoritesContext | undefined): boolean {
+  return context?.leadIsOnCurrentComputer === true && context.capabilities?.supportsOrcaWorkerProject === true;
+}
+
+type ProjectField = WorkerFavoriteProjectIssue['field'];
+export type FavoriteMemberField = 'executionDevice' | 'companion' | 'model' | ProjectField;
+
+export const workerTeamDraftSignature = (members: readonly WorkerMemberDraft[], withTasks = true) => JSON.stringify(members.map(({ values }) => [
+  withTasks ? values.initialTask : '', snapshotWorkerTeamMember(values),
+]));
+
+export function parkWorkerTeamDraft(
+  memory: WorkerTeamDraftMemory,
+  members: readonly WorkerMemberDraft[],
+  baselineSignature = memory.selection?.signature,
+): WorkerTeamDraftMemory {
+  if (!members.length || workerTeamDraftSignature(members) === baselineSignature) return memory;
+  const selection = memory.selection;
+  return selection?.favoriteId != null
+    ? { ...memory, favoriteDrafts: new Map(memory.favoriteDrafts).set(selection.favoriteId, {
+      members, revision: selection.revision, signature: selection.signature, justSavedSignature: selection.justSavedSignature,
+    }) }
+    : { ...memory, unsavedDraft: members };
+}
+
+export function snapshotWorkerTeamMember(values: WorkerDraftValues): OrcaTeamFavoriteMember {
+  const { pluginEngine, executionDeviceId, project } = values;
+  const companionPrefix = `${executionDeviceId ?? 'local'}:`;
+  const botId = values.selectedBotKey?.startsWith(companionPrefix)
+    ? values.selectedBotKey.slice(companionPrefix.length)
+    : values.selectedBotKey ?? undefined;
+  const companionDefaults = !!botId && !values.modelSelectionChosen && !values.modelGroup && !pluginEngine;
+  const effort = pluginEngine ? pluginEngine.effort : values.effort;
+  const localDirectory = project.target && 'directory' in project.target ? project.target.directory : undefined;
+  const workingDir = executionDeviceId
+    ? values.remoteDirMode === 'path' ? values.remoteDir.trim() || undefined : undefined
+    : localDirectory;
+  return {
+    role: values.selectedRole ?? values.customRole.trim(),
+    ...(botId ? { botId } : {}),
+    agent: pluginEngine ? 'acp' : values.agent,
+    model: companionDefaults ? '' : pluginEngine?.modelId ?? values.model,
+    ...(values.modelGroup ? { modelGroup: values.modelGroup } : {}),
+    ...(!companionDefaults && effort ? { effort } : {}),
+    ...(!companionDefaults && !pluginEngine && values.fast ? { fast: values.fast } : {}),
+    providerId: companionDefaults ? null : pluginEngine?.providerId ?? values.providerSource,
+    ...(values.permissionChosen
+      ? { workerPermissionMode: values.selectedWorkerPermissionMode }
+      : { followsWorkerPermissionDefault: true as const }),
+    ...(executionDeviceId ? { executionDeviceId } : {}),
+    ...(!companionDefaults && (pluginEngine?.deviceId ?? values.agentDeviceId)
+      ? { agentDeviceId: pluginEngine?.deviceId ?? values.agentDeviceId } : {}),
+    ...(workingDir ? { workingDir } : {}),
+    ...(!executionDeviceId && project.target && 'dialogue' in project.target ? { workerDialogue: true as const } : {}),
+    ...(!executionDeviceId && project.worktreeChecked ? { worktree: { sourceBranch: project.sourceBranch } } : {}),
+  };
+}
+
+export function restoreWorkerTeamFavoriteMember(snapshot: OrcaTeamFavoriteMember): WorkerDraftValues {
+  const defaults = createWorkerDraft(false);
+  const executionDeviceId = snapshot.executionDeviceId ?? null;
+  const directory = snapshot.workingDir ?? snapshot.projectPath;
+  const pluginEngine = snapshot.agent === 'acp' ? {
+    providerId: snapshot.providerId ?? '',
+    modelId: snapshot.model,
+    ...(snapshot.effort ? { effort: snapshot.effort as PluginEngineEffort } : {}),
+    ...(snapshot.agentDeviceId ? { deviceId: snapshot.agentDeviceId } : {}),
+  } : null;
+  return {
+    ...defaults,
+    selectedRole: snapshot.role,
+    selectedBotKey: snapshot.botId ? `${executionDeviceId ?? 'local'}:${snapshot.botId}` : null,
+    executionDeviceId,
+    agent: snapshot.agent === 'acp' ? defaults.agent : snapshot.agent,
+    model: snapshot.model,
+    effort: (snapshot.effort ?? '') as WorkerDraftValues['effort'],
+    fast: snapshot.fast ?? false,
+    providerSource: snapshot.providerId,
+    agentDeviceId: snapshot.agentDeviceId ?? null,
+    modelGroup: snapshot.modelGroup ?? null,
+    modelGroupOrigin: snapshot.modelGroup ? 'restored' : null,
+    pluginEngine,
+    pluginEngineOrigin: pluginEngine ? 'restored' : null,
+    modelSelectionChosen: !snapshot.botId || !!snapshot.model || !!snapshot.modelGroup || !!pluginEngine,
+    restoredModelSelection: !snapshot.botId || !!snapshot.model || !!snapshot.modelGroup || !!pluginEngine,
+    remoteDirMode: executionDeviceId && directory ? 'path' : 'dialogue',
+    remoteDir: executionDeviceId ? directory ?? '' : '',
+    project: {
+      target: snapshot.workerDialogue ? { dialogue: true } : !executionDeviceId && directory ? { directory } : undefined,
+      worktreeChecked: !!snapshot.worktree,
+      sourceBranch: snapshot.worktree?.sourceBranch ?? '',
+    },
+    selectedWorkerPermissionMode: snapshot.workerPermissionMode ?? defaults.selectedWorkerPermissionMode,
+    permissionChosen: snapshot.followsWorkerPermissionDefault !== true && snapshot.workerPermissionMode !== undefined,
+  };
+}
+
+export function unavailableFavoriteMemberFields(
+  values: WorkerDraftValues,
+  devices: readonly WorkerTeamDevice[],
+  companions: readonly SelectableCompanion[],
+): FavoriteMemberField[] {
+  const device = devices.find(({ deviceId }) => values.executionDeviceId === deviceId);
+  const companion = companions.find(({ key }) => values.selectedBotKey === key);
+  const fields: FavoriteMemberField[] = [];
+  if (values.executionDeviceId && (!device?.online || !device.supported)) fields.push('executionDevice');
+  if (values.selectedBotKey && (!companion?.supported || companion.deviceId !== values.executionDeviceId
+    || (companion.kind !== 'local' && !device?.supportsCompanionWorker))) fields.push('companion');
+  return fields;
+}
+
+export function favoriteFieldValue(values: WorkerDraftValues, field: ProjectField): string {
+  switch (field) {
+    case 'project':
+      return JSON.stringify([values.executionDeviceId, values.remoteDirMode, values.remoteDir.trim(), values.project.target]);
+    case 'directoryUnchecked':
+      return JSON.stringify([values.executionDeviceId, values.remoteDirMode, values.remoteDir.trim()]);
+    case 'worktree':
+      return JSON.stringify([values.executionDeviceId, values.project.target, values.project.worktreeChecked, values.project.sourceBranch]);
+  }
+}
+
+export function createFavoriteProjectCheck(context: WorkerTeamFavoritesContext) {
+  const { leadSessionId } = context;
+  const projects = new Map<string | undefined, Promise<WorkerProjectContext | null>>();
+  const remoteDirectories = new Map<string, Promise<boolean>>();
+  const branches = new Map<string, Promise<readonly string[]>>();
+  const branchPreferences = new Map<string, Promise<string | undefined>>();
+  const readProject = (directory?: string): Promise<WorkerProjectContext | null> => {
+    if (!leadSessionId) return Promise.resolve(null);
+    const existing = projects.get(directory);
+    if (existing) return existing;
+    const workflows = context.leadHostDeviceId
+      ? orcaWorkflowsForDevice(context.leadHostDeviceId) : window.electronAPI.localDb.orcaWorkflows;
+    const request = (directory === undefined
+      ? workflows.projectContext(leadSessionId)
+      : Promise.all([readProject(), workflows.projectContext(leadSessionId, directory)]).then(([base, selected]) =>
+        base && { ...base, selected },
+      )).catch(() => null);
+    projects.set(directory, request);
+    return request;
+  };
+  const readRemoteDirectory = (device: string, directory: string) => {
+    const key = JSON.stringify([device, directory]);
+    const existing = remoteDirectories.get(key);
+    if (existing) return existing;
+    const request = deviceLinkBrowseAdapter(device, true).statPath(directory)
+      .then((stat) => stat.kind === 'dir', () => false);
+    remoteDirectories.set(key, request);
+    return request;
+  };
+  const readBranches = (baseRepo: string) => {
+    const existing = branches.get(baseRepo);
+    if (existing) return existing;
+    const request = window.electronAPI.worktreeListBranches({ baseRepo })
+      .then((result) => {
+        const { branches: listed, remoteDefaultBranch } = result as { branches?: string[]; remoteDefaultBranch?: string };
+        return remoteDefaultBranch ? [...(listed ?? []), remoteDefaultBranch] : listed ?? [];
+      }, () => []);
+    branches.set(baseRepo, request);
+    return request;
+  };
+
+  const readPreferredBranch = (baseRepo: string) => {
+    const existing = branchPreferences.get(baseRepo);
+    if (existing) return existing;
+    const request = window.electronAPI.getNewMakerWorktreeBranchPreference(baseRepo)
+      .then((result) => (result as { sourceBranch?: string } | null)?.sourceBranch, () => undefined);
+    branchPreferences.set(baseRepo, request);
+    return request;
+  };
+  const sameDirectory = (left: string | null | undefined, right: string | null | undefined) =>
+    workingDirEquals(left, right, { windows: window.electronAPI.platform === 'win32' });
+
+  return async (snapshot: OrcaTeamFavoriteMember, deviceAvailable: boolean, saving = false): Promise<{
+    snapshot: OrcaTeamFavoriteMember;
+    fields: ProjectField[];
+  }> => {
+    const fields: ProjectField[] = [];
+    const { executionDeviceId, workerDialogue, workingDir, projectPath, worktree } = snapshot;
+    if (executionDeviceId) {
+      if (worktree) fields.push('worktree');
+      if (workerDialogue || projectPath || (workingDir && !isAbsoluteRemoteDir(workingDir))) fields.push('project');
+      else if (workingDir && !deviceAvailable) fields.push('directoryUnchecked');
+      else if (workingDir && !(await readRemoteDirectory(executionDeviceId, workingDir))) fields.push('project');
+      return { snapshot, fields };
+    }
+    if (workerDialogue) {
+      if (context.capabilities?.supportsOrcaWorkerDialogue !== true || workingDir || projectPath) fields.push('project');
+      if (worktree) fields.push('worktree');
+      return { snapshot, fields };
+    }
+    const directory = workingDir ?? projectPath;
+    if (!directory && !worktree) return { snapshot, fields };
+    const project = await readProject(directory);
+    const selected = project?.selected;
+    const projectRoot = selected?.baseRepo ?? selected?.directory;
+    if (!selected?.exists || (projectPath && !sameDirectory(projectRoot, projectPath))) fields.push('project');
+    const resolvedSnapshot = saving && workingDir && selected?.exists && projectRoot
+      ? { ...snapshot, projectPath: projectRoot, workingDir: selected.directory } : snapshot;
+    if (worktree) {
+      let sourceBranch = saving ? qualifyLocalWorkerBranch(worktree.sourceBranch) : worktree.sourceBranch;
+      if (saving && project && selected?.baseRepo && !sourceBranch) {
+        if (selected.directory !== project.inherited.directory && !sameDirectory(selected.baseRepo, project.inherited.baseRepo)) {
+          const remembered = await readPreferredBranch(selected.baseRepo);
+          if (remembered && (await readBranches(selected.baseRepo)).includes(remembered)) {
+            sourceBranch = qualifyLocalWorkerBranch(remembered);
+          }
+        }
+        if (!sourceBranch && selected.branch) {
+          sourceBranch = selected.headState === 'branch' ? qualifyLocalWorkerBranch(selected.branch) : selected.branch;
+        }
+      }
+      if (!selected?.exists || !selected.baseRepo || selected.headState === 'unborn'
+        || (project?.dialogue && selected.directory === project.inherited.directory) || !sourceBranch) {
+        fields.push('worktree');
+      } else if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sourceBranch)) {
+        const available = (selected.branch && qualifyLocalWorkerBranch(selected.branch) === sourceBranch)
+          || (await readBranches(selected.baseRepo)).some((name) => name === sourceBranch || qualifyLocalWorkerBranch(name) === sourceBranch);
+        if (!available) fields.push('worktree');
+      }
+      return { snapshot: { ...resolvedSnapshot, worktree: { sourceBranch } }, fields };
+    }
+    return { snapshot: resolvedSnapshot, fields };
+  };
+}

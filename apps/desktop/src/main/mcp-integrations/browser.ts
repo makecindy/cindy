@@ -6,6 +6,8 @@ import {
   createBrowserControlRuntime,
   browserUploadDirectory,
   setBrowserControlRuntimeConfig,
+  setBrowserLaunchDisplayEnvProvider,
+  type BrowserLaunchDisplayEnv,
   type BrowserProxyRoute,
   type BrowserControlRuntime,
 } from '@cindy/browser-control-runtime';
@@ -52,11 +54,14 @@ import {
   activeManagedProfileName,
 } from './browser-real-profile/index.js';
 import { createBrowserBackendIpcHandlers } from './browser-backend/settings-ipc.js';
-import { readCdpBrowserCommandLine, terminateManagedChromePortOwner } from './browser-backend/proxy-auth.js';
 import {
-  inspectUserBrowserProcesses,
+  readCdpBrowserCommandLine,
+  terminateManagedChromePortOwner,
+  windowsChromeProcessControl,
+} from './browser-backend/proxy-auth.js';
+import {
+  createUserBrowserLauncher,
   openExtensionStoreInUserBrowser,
-  startUserBrowser,
 } from './browser-backend/open-extension-store.js';
 import { ExternalLinkHandoff } from './browser-backend/external-link-handoff.js';
 import { resolveBrowserScreenshot } from './browserScreenshotResolver.js';
@@ -77,13 +82,17 @@ import type { createBrowserBackendSettingsStore } from '../browser-backend-setti
 import type { createUserRecipeLoader, UserRecipesResult } from '../browser-recipes/loader.js';
 import type { createUserRecipeWriter, WriteUserRecipeResult } from '../browser-recipes/writer.js';
 
+export type { BrowserLaunchDisplayEnv };
+
 export interface BrowserRuntimePorts {
   tempDir(): string;
+  deviceName(): string;
   managedLaunch?: Pick<ManagedBrowserConfigOptions, 'cdpPort' | 'executablePath' | 'headless' | 'useMockKeychain'>;
   settings: ReturnType<typeof createBrowserBackendSettingsStore>;
   recipes: ReturnType<typeof createUserRecipeLoader> & ReturnType<typeof createUserRecipeWriter>;
   secretIo: { readStrict(key: string): string | null; write(key: string, value: string): boolean };
   createEmbeddedBackend(resolveUploadRoots: (sessionId: string) => Promise<string[]>): BrowserBackend;
+  getLaunchDisplayEnv?: () => BrowserLaunchDisplayEnv | null;
 }
 export async function openManagedBrowserForLogin(
   externalBackend: {
@@ -131,6 +140,9 @@ export async function openManagedBrowserForLogin(
 }
 
 export function createBrowserRuntime(ports: BrowserRuntimePorts) {
+if (ports.getLaunchDisplayEnv) {
+  setBrowserLaunchDisplayEnvProvider(ports.getLaunchDisplayEnv);
+}
 const app = { getPath: (_: 'temp') => ports.tempDir() };
 const genericOAuthSecretIo = ports.secretIo;
 const { readBrowserBackendSettings, readBrowserBackendSettingsState, writeBrowserBackendKind, writeBrowserUseRealProfile, resetBrowserBackendSettings } = ports.settings;
@@ -234,6 +246,22 @@ function currentRealProfileLaunchOpts(): {
   };
 }
 
+function getManagedBrowserIdentity(): {
+  cdpPort: number;
+  cdpHttpUrl: string;
+  managedUserDataDir?: string;
+  useRealProfile: boolean;
+} {
+  const guard = currentGuardIdentity();
+  const parsedPort = Number(new URL(guard.cdpHttpUrl).port);
+  return {
+    cdpPort: Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : lastManagedIdentity.cdpPort,
+    cdpHttpUrl: guard.cdpHttpUrl,
+    ...(guard.managedUserDataDir ? { managedUserDataDir: guard.managedUserDataDir } : {}),
+    useRealProfile: lastManagedIdentity.useRealProfile,
+  };
+}
+
 function wrapManagedRuntime(inner: BrowserControlRuntime) {
   return wrapRuntimeWithRealProfile(inner, {
     isolatedCdpPort: managedPort,
@@ -260,6 +288,7 @@ function createManagedRuntime(route: BrowserProxyRoute): BrowserControlRuntime {
     createBrowserControlRuntime({
       config: buildManagedConfig(merged),
       logSink: browserRuntimeLogSink,
+      windowsChromeProcessControl,
     }),
   ) as BrowserControlRuntime;
 }
@@ -281,6 +310,7 @@ const directBrowserRuntime = createBrowserControlRuntime({
     ...(rememberedCopiedLoginsCdpPort ? { cdpPort: rememberedCopiedLoginsCdpPort } : {}),
   }),
   logSink: browserRuntimeLogSink,
+  windowsChromeProcessControl,
 });
 
 const externalChromeBackend = new ExternalChromeBackend(
@@ -314,6 +344,7 @@ const externalChromeBackend = new ExternalChromeBackend(
 const browserProfileLifecycleQueue = createBrowserProfileLifecycleQueue();
 const externalBackend: BrowserBackend = {
   kind: 'external',
+  activate: () => externalChromeBackend.activate(),
   call: wrapRuntimeWithProfileLifecycleQueue(externalChromeBackend, browserProfileLifecycleQueue).call,
   dispose: () => browserProfileLifecycleQueue.run(() => externalChromeBackend.dispose()),
 };
@@ -348,12 +379,9 @@ function clearUserBrowserMarksForSession(sessionId: string): void {
 function createUserBrowserBackend(): UserBrowserBackend {
   return (currentUserBrowserBackend = new UserBrowserBackend({
     getPageControl: () => userBrowserPageControlProvider(),
-    startBrowser: () => startUserBrowser({ resolveBrowser: () => resolveSourceBrowserFromOs() }),
-    inspectBrowserState: async () => {
-      const state = await inspectUserBrowserProcesses({ resolveBrowser: () => resolveSourceBrowserFromOs() });
-      return { running: state.normalRunning, hasWindow: state.hasWindow };
-    },
+    getLauncher: control => createUserBrowserLauncher(control.bridge),
     getUnavailableReason: () => userBrowserUnavailableReason?.() ?? 'plugin-missing',
+    getDeviceName: () => ports.deviceName(),
     resolveUploadRoots: async (sessionId) => [
       artifactSessionRoot(nodePath.join(app.getPath('temp'), 'cindy-browser-artifacts'), sessionId),
       ...(await resolveSessionUploadRoots(sessionId)),
@@ -592,5 +620,5 @@ function disposeBrowserRuntime(): Promise<void> {
   externalChromeBackend.beginQuiescence();
   return backendController.dispose().finally(() => externalBackend.dispose());
 }
-return { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind };
+return { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, getManagedBrowserIdentity, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind };
 }

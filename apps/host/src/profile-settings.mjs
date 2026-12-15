@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
+import { withCrossProcessLock } from '../../desktop/src/main/device-link/crossProcessLock.ts';
 import { coerceLayout } from '../../desktop/src/shared/layoutTree.ts';
 import { normalizeAppearanceSettings } from '../../desktop/src/shared/appearanceSettings.ts';
-import { normalizeAppShortcutOverrides } from '../../desktop/src/shared/appShortcuts.ts';
+import { appShortcutOverridesOf, normalizeAppShortcutOverrides } from '../../desktop/src/shared/appShortcuts.ts';
 import { normalizeVoiceInputDataSnapshot } from '../../desktop/src/shared/voiceInputData.ts';
 
 const FILE_NAMES = {
@@ -125,7 +126,7 @@ export function readProfileSettings(input) {
     layout,
     analytics: normalizeAnalytics(analyticsFile.value),
     appShortcuts: {
-      overrides: normalizeAppShortcutOverrides(shortcutsFile.value, platform),
+      overrides: normalizeAppShortcutOverrides(appShortcutOverridesOf(shortcutsFile.value), platform),
       platform,
     },
     sidebar: normalizeSidebar(sidebarFile.value),
@@ -141,13 +142,23 @@ function writeJsonAtomic(file, value) {
   fs.renameSync(temporary, file);
 }
 
-export function writeAppearanceSettingsPatch(input, patch) {
-  const paths = profileSettingPaths(input.dataDir, input.ownerId);
-  const current = readJsonFile(paths.appearance);
-  const merged = { ...(current.value && typeof current.value === 'object' ? current.value : {}), ...patch };
-  const normalized = normalizeAppearanceSettings(merged);
-  writeJsonAtomic(paths.appearance, normalized);
-  return normalized;
+export async function writeAppearanceSettingsPatch(input, patch, assertWritable = () => {}) {
+  const file = profileSettingPaths(input.dataDir, input.ownerId).appearance;
+  assertWritable();
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  return withCrossProcessLock(
+    `${file}.lock`,
+    { label: 'appearance-settings', waitMs: 12_000, beforeAttempt: assertWritable },
+    async (lock) => {
+      if (!lock.held) throw new Error('appearance settings are busy in another process');
+      assertWritable();
+      const current = readJsonFile(file);
+      const merged = { ...(current.value && typeof current.value === 'object' ? current.value : {}), ...patch };
+      const normalized = normalizeAppearanceSettings(merged);
+      writeJsonAtomic(file, normalized);
+      return normalized;
+    },
+  );
 }
 
 export function writeLayout(input, layout) {
@@ -156,21 +167,4 @@ export function writeLayout(input, layout) {
   if (coerced.fallback) throw new Error(`invalid layout: ${coerced.reason ?? 'unknown reason'}`);
   writeJsonAtomic(paths.layout, coerced.layout);
   return coerced.layout;
-}
-
-export function writeSidebarSettings(input, value) {
-  const paths = profileSettingPaths(input.dataDir, input.ownerId);
-  if (!paths.sidebar) throw new Error('sidebar settings require an active account');
-  const normalized = normalizeSidebar(value);
-  writeJsonAtomic(paths.sidebar, normalized);
-  return normalized;
-}
-
-export function writeAppShortcutOverrides(input, overrides, platform = process.platform) {
-  const paths = profileSettingPaths(input.dataDir, input.ownerId);
-  writeJsonAtomic(paths.shortcuts, overrides ?? {});
-  return {
-    overrides: normalizeAppShortcutOverrides(overrides, platform),
-    platform,
-  };
 }

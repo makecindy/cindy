@@ -390,6 +390,32 @@ describe('AskUserQuestionPrompt action labels', () => {
     );
   });
 
+  it('opens the answer form for a question left unanswered by an app exit', async () => {
+    const onFollowUp = vi.fn(async () => true);
+    const message = {
+      clientId: 'msg-exit',
+      id: 'msg-exit',
+      role: 'ask_user' as const,
+      content: '',
+      askUserRequestId: 'ask-exit',
+      askUserStatus: 'expired' as const,
+      askUserQuestions: [{ id: 'file', question: 'a.txt or b.txt?', options: [{ label: 'a.txt' }, { label: 'b.txt' }] }],
+    };
+    const view = render(createElement(AskUserQuestionBubble, { sessionId: 's', message, onFollowUp }));
+    expect(view.queryByTestId('ask-user-followup-editor-0')).toBeNull();
+
+    view.rerender(createElement(AskUserQuestionBubble, { sessionId: 's', message, onFollowUp, autoOpenFollowUp: true }));
+    expect(view.getByTestId('ask-user-followup-editor-0')).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'b.txt' }));
+    fireEvent.click(view.getByTestId('ask-user-followup-submit'));
+    await waitFor(() => expect(onFollowUp).toHaveBeenCalledWith(message.askUserQuestions, { file: 'b.txt' }));
+
+    view.rerender(createElement(AskUserQuestionBubble, {
+      sessionId: 's', message: { ...message, clientId: 'msg-ro' }, readOnly: true, autoOpenFollowUp: true, key: 'ro',
+    }));
+    expect(view.queryByTestId('ask-user-followup-editor-0')).toBeNull();
+  });
+
   it('supports unstarted async close, close-all overview, follow-up indicators, and history badges', () => {
     const onAnswer = vi.fn();
     const q1: PendingAskUser = {

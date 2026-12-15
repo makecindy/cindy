@@ -52,6 +52,7 @@ export type SshAccessLocalRequest =
   | { operation: 'end-sessions' };
 
 export interface SshAccessRemoveDeviceResult {
+  pending?: true;
   state: SshAccessLocalState;
   revoked: boolean;
   sessions: SshAccessSessionCleanup | null;

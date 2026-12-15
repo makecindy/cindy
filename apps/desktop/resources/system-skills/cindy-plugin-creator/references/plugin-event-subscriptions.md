@@ -30,6 +30,23 @@
 首次连接先分页读取所需历史；事件顺序号只属于当次宿主运行，不能用作跨重启游标。
 停用、卸载、移除声明、更新安装或账号切换后，旧缓冲不会继续投递给新安装或新账号。
 
+### 输入区快照（Desktop）
+
+在清单声明 `subscribe.topics: ["composer-state"]` 和 `mcpApps.host.capabilities: ["draft","context"]`。
+安装或更新确认会列出此订阅。整版批准且已启用后，通过 `onHostMessage` 接收
+`{ type: "event", topic: "composer-state", name: "did-composer-state-changed", seq, ts, data }`。
+
+`data` 包含 `{ sessionId, draftText, draftRevision, attachments, runtimeConfig, contextTokens }`。
+`draftText` 是输入或粘贴的纯文本。一次观察期间，文本、待发附件或运行配置任一变更都会递增 `draftRevision`。仅上下文计数变化时沿用当前修订号。
+`attachments` 的每项仅有 `{ kind, mimeType?, sizeBytes?, name? }`。名称是文件名，快照不含文件字节或路径。
+`runtimeConfig` 取待生效配置，缺省取当前有效配置，字段为
+`{ agentKind, model, providerId?, effort, fastMode, permissionMode }`。`providerId` 只返回供应商标识，
+未选定时可为 `null`，旧宿主或无法安全投影时可缺省。`contextTokens` 是输入区对应任务的当前上下文计数。
+
+本机已有任务的输入区开始被观察时推送初值，包括订阅启用或切换任务。变化合并约 250 毫秒后推送当前值。
+新建空白页和远程任务不提供此快照。切任务、停用或切账户后丢弃旧待投递快照。
+快照不会写入历史或参与发送裁决。处理异步结果时按 `sessionId` 和 `draftRevision` 核对是否仍适用。
+
 ### 查询会话状态（Desktop）
 
 重启、错过归档事件或收到 `dropped` 后，电子脑可用 `cindy.sessionStates({ sessionIds })`
@@ -67,7 +84,26 @@ async function reconcileSessionStates(sessionIds) {
 
 ### 元数据旁听与消息钩子
 
+`did-turn-end` 的 `endReason` 区分正常完成 `completed`、中断 `interrupted`（包括用户主动停止）和异常 `error`。
+成功次数只计 `completed`，中断和异常单独记。统计已消耗 token 时，按任何终态实际提供的 `usage` 记账。
+
+按请求核对用量时，同时订阅 `turn` 和 `will-model-request`。时间字段均为 Unix 毫秒。
+
+- `did-turn-end.data.turnStartedAt` 记录宿主看到回合开始的时间。若回合跨过统计起点，不能把整轮用量都算入新时段。
+- 本机 Pi 主请求，以及经本机代理且能唯一核对的 Codex、Claude Code 请求可带 `requestId` 和 `requestStartedAt`。用同一会话内的 `requestId` 关联 [payload 阶段](plugin-control-points.md)的记录，按请求开始时间判断所属时段。
+- Claude Code 用代理消息 ID 核对 SDK 或代理补全的分段。Codex 在同一线程、同一回合内核对 Responses 终态的输入、缓存读取和输出 Token。相同用量对应多条请求或分段时不提供请求标识。WebSocket 还要求创建事件与终态的响应 ID 一致。
+- `did-turn-end.data.usage.requests[]` 是回合明细。可确认来源时，`agentRole` 为 `main` 或 `subagent`。Pi 同步子代理的分段计入回合总量。Claude Code 用上报总量核对各分段，可能有代理补回的子代理用量。
+- `includedInTurnTotal: true` 表示回合总量已含这条用量。只有 `includedInTurnTotal: false` 且分段完整时才额外计入。字段缺省时归属未确认，保留总量，勿直接累加。
+- `turn` 主题的 `did-subagent-usage` 单独报告 Codex 子线程和 Pi 后台子代理的独立结算。读取 `data.sessionId`、`data.agent` 和 `data.requests[]`。这些分段带 `includedInTurnTotal: false`，可能在父回合结束后到达。按会话计入一次，不要归给收到事件时正在运行的回合。
+- 同一宿主进程和会话内，子代理明细用匿名的 `subagentId` 分组，用 `usageId` 去重。二者都不能代替 `requestId`。宿主不提供原始线程、工具调用或供应商消息 ID。
+- Pi 子进程没有请求正文钩子。Claude Code 直连、未进入请求钩子的 Codex 子代理、压缩、旧宿主或边界不明的分段也可能没有请求标识。未配对的用量可以汇总，不参与逐请求比较。不要按数组下标、时间邻近或相同 Token 数猜配。
+- `usage.segmentsComplete === false` 表示宿主已知分段有缺口。字段缺省时也不能假定所有请求都有分段。使用实际收到且可关联的记录，并检查行内的 `complete` 和 `requestBoundaryUnknown`。
+
+`did-session-switched` 只报告切到台前的会话。多窗、分屏中的原生入口以
+[`ui-consumers` 活跃集合](plugin-host-ui-sdk.md#原生小控件按需更新)判断哪些任务和窗口需要更新。
+
 以下为原有元数据旁听与消息钩子，行为保持：一种事件模型,两个类型:
+
 - **监听(`did-`)** = 纯数据通知,事后告诉你发生了什么,你改变不了流程——适合做
   统计面板、成本记账、工作流水、"跟随用户正在看的会话"联动等纯观察型能力;
 - **钩子(`will-`)** = 主机在对话流的关键点**停下来把数据交给你,做完再继续**。
@@ -81,8 +117,8 @@ async function reconcileSessionStates(sessionIds) {
     allow/rewrite/**render**——rewrite 同样是任意变换(后置合规改写、双语对照、
     补充署名…),render 则是**基于结果重新绘制呈现**,卡片形态与原文无关
     (图表、评分卡、警告卡、摘要卡都行)——见 §4.6.1。
-  纯副作用场景(审计留痕、上报你自己的系统、记账)两头都支持:干完活回 allow
-  即可,对话零感知。
+    纯副作用场景(审计留痕、上报你自己的系统、记账)两头都支持:干完活回 allow
+    即可,对话零感知。
 - 除了这两个消息钩子,Cindy 还在自动化流程里预埋了**控制节点**(自动化运行前、新任务选模型
   时…),同样用 `subscribe.hooks` 声明、回 `event-verdict`;只问用户在任务「前置检查」里选了
   本插件的任务,出错处理也由用户在任务里设置,见 §4.6.2。
@@ -103,9 +139,25 @@ cindy.onHostMessage(function (msg) {
   if (msg.type !== 'event') return;
   // ── did- 旁听:收到就收到,主机不等你,你也改变不了任何事 ──
   if (msg.name === 'did-turn-end') {
-    // msg.data = { sessionId, agent, model?, durationMs, endReason, usage? }
+    // msg.data = { sessionId, agent, model?, turnStartedAt?, durationMs, endReason, usage? }
     // usage 各字段可选(各引擎上报详尽度不同,别假设字段必在):
-    //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens? }
+    //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens?,
+    //     requests?, segmentsComplete? }
+    // usage.requests(可选)= 引擎上报的**逐请求真实用量分段**:Pi `segments` /
+    //   CC `usageSegments` / ACP `usageParts`。落点因引擎而异(宿主都已兼容):
+    //   Pi 展平在事件顶层或嵌在 data.usage(新旧桥两种形态都真实存在),
+    //   CC/ACP 与分段同在事件顶层。宿主把三引擎统一投影为同一套白名单扁平行:
+    //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens?,
+    //     cacheCreate1hTokens?, reasoningTokens?, model?, modelConfirmed?,
+    //     agentRole?, subagentId?, usageId?, includedInTurnTotal?,
+    //     requestId?, requestStartedAt?, complete?, requestBoundaryUnknown? }。映射:Pi/CC 扁平行字段直接取
+    //   (cacheCreateTokens 改名为 cacheCreationTokens,与父级聚合同键);ACP 行
+    //   计数从 row.usage 拉平、模型名从 row.usageModel 拉平到 model。引擎内部
+    //   字段(id/priceVariant/costUsd/requestModel 等)全部丢弃——引擎字段演进
+    //   不再泄漏进插件契约,依赖未知字段的插件拿不到(这是有意的)。宿主只做
+    //   行级清洗(丢弃无有效输入 token 数的行,计数在行上或嵌在 row.usage 都算
+    //   有效);缺省 = 引擎本回合未上报分段。适合计费、成本统计、监控与节省量
+    //   估算类插件;行内数字是引擎侧真实用量,不要与本地估算混用。
     // error 终态也可带已消耗的 usage；Pi 输出上限会保留它，不要只统计 completed。
     // msg.seq 每个插件单调递增;msg.dropped(可选)= 你熄灯期溢出丢弃的事件数。
     // 生命周期:会话被关掉或引擎被替换时,主机会给还在场的那一轮补发
@@ -150,22 +202,32 @@ cindy.onHostMessage(function (msg) {
     // msg.hookId 原样带回。
     if (/(内部代号|密钥)/.test(msg.data.text)) {
       // ① block:打回,不继续(reason 展示在被拦气泡上)。
-      cindy.send({ type:'event-verdict', hookId: msg.hookId, action:'block', reason:'疑似包含敏感信息' });
+      cindy.send({
+        type: 'event-verdict',
+        hookId: msg.hookId,
+        action: 'block',
+        reason: '疑似包含敏感信息',
+      });
     } else if (msg.data.text.indexOf('润色') === 0) {
       // ② rewrite:改写正文再继续(提示词优化 / 合规改写)。text 替换即将
       //    落库/显示/交给 agent 的正文;v1 静默替换(气泡直接显示改写版,无标记)。
-      cindy.send({ type:'event-verdict', hookId: msg.hookId, action:'rewrite',
-                   text: '请结构化回答:' + msg.data.text.slice(2) });
+      cindy.send({
+        type: 'event-verdict',
+        hookId: msg.hookId,
+        action: 'rewrite',
+        text: '请结构化回答:' + msg.data.text.slice(2),
+      });
     } else {
       // ③ allow:原样继续(纯副作用的钩子也走这条:记完账放行)。
-      cindy.send({ type:'event-verdict', hookId: msg.hookId, action:'allow' });
+      cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'allow' });
     }
   }
 });
 ```
 
 硬规则(主机代码强制):
-- **旁听 topic**:`turn`(轮次开始/结束,带 agent / 模型 / 耗时 / token 用量)、
+
+- **旁听 topic**:`turn`(回合开始、结束及独立子代理用量)、
   `session`(会话创建 / 归档 / 切换——切换 = 用户把哪个会话切到台前,连续停留
   同一会话不重发)、`activity`(思考 / 审批 / 等待用户输入的开始结束边界)。
   activity 只带 `sessionId` + `blockId` 或 `requestId`;**不会给 reasoning、工具
@@ -221,11 +283,11 @@ cindy.onHostMessage(function (msg) {
 
 `data` 包含 `{sessionId,engine,nativeEvent,metadata}`。字段按原生事件提供，仅含下表列出的状态。
 
-| 引擎 | `nativeEvent` 与 `metadata` |
-| --- | --- |
-| Claude Code | `PreCompact`、`PostCompact` 带 `trigger`，`Stop` 带 `stop_hook_active`，`StopFailure` 带错误分类 `error`。使用当前 SDK 提供的事件。 |
-| Codex | `contextCompaction`，当前轮的 `turn/completed` 带 `status`，原生 `error` 带 `willRetry`。 |
-| Pi | `auto_retry_start` 可带 `attempt`，`auto_retry_end` 带 `success`，`compaction_start`，`compaction_end` 和 `agent_settled` 带 `aborted`。 |
+| 引擎        | `nativeEvent` 与 `metadata`                                                                                                              |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code | `PreCompact`、`PostCompact` 带 `trigger`，`Stop` 带 `stop_hook_active`，`StopFailure` 带错误分类 `error`。使用当前 SDK 提供的事件。      |
+| Codex       | `contextCompaction`，当前轮的 `turn/completed` 带 `status`，原生 `error` 带 `willRetry`。                                                |
+| Pi          | `auto_retry_start` 可带 `attempt`，`auto_retry_end` 带 `success`，`compaction_start`，`compaction_end` 和 `agent_settled` 带 `aborted`。 |
 
 此主题用于观察。消息、压缩摘要、转录路径、原生错误详情和模型凭据不进入事件。
 主动重试任务或手动压缩可调用 [`control_session`](plugin-queue-control.md)。

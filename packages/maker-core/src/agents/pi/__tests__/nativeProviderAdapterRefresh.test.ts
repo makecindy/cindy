@@ -383,7 +383,7 @@ describe('Cindy native provider refresh bridge', () => {
       `async function setup(pi: any, nativeProviderAdapters: any, parseCindyProviderRefreshSnapshot: any) {\nconst SECRET_ENV_NAMES = new Set<string>();\n${source.slice(start, end)}\n}\n(globalThis as any).setup = setup;`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
     ).outputText;
-    const sandbox: Record<string, unknown> = { piCodingAgent: { VERSION: '1.0.0' },
+    const sandbox: Record<string, unknown> = { guestToolGate: null, piCodingAgent: { VERSION: '1.0.0' },
       process: { env: { PI_CODING_AGENT_DIR: '/fixture' } }, path: { join: () => '/fixture/settings.json' },
       readFileSync: () => JSON.stringify({ compaction: { reserveTokens: 1234 } }),
     };

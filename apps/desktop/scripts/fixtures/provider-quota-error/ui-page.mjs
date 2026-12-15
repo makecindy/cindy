@@ -7,6 +7,7 @@ export default {
   real: 'ErrorBanner, ErrorTailErrorBanner, localized provider quota summary and raw error disclosure',
   notCovered: 'Live API calls, provider billing, account balance changes and retry execution',
   cases: {
+    'plugin-cooling': { about: '#17500: first plugin send shows cooldown and viewer-local retry time', viewport: { width: 320, height: 360 } },
     'shared-resume': { about: '#10187: rejected shared history offers context handoff, not unchanged retry' },
     'shared-resume-tail': { about: '#10187: persisted errors use the same recovery action' },
     'shared-resume-narrow': { about: '#10187: recovery guidance and action at 320 px', viewport: { width: 320, height: 480 } },
@@ -20,6 +21,14 @@ export default {
     narrow: { about: 'Quota summary wraps on a narrow display', viewport: { width: 320, height: 480 } },
   },
   async check(page, ui) {
+    if (ui.case === 'plugin-cooling') {
+      const guidance = await page.evaluate(() => {
+        const resetAt = new Intl.DateTimeFormat(document.documentElement.lang || 'en', { dateStyle: 'medium', timeStyle: 'short' }).format(1900000000000);
+        return window.__uiPage.t('chat.subscriptionAccountError.poolCooling') + ' ' + window.__uiPage.t('chat.subscriptionAccountError.poolRetryUntil', { resetAt });
+      });
+      assert.ok(await page.getByText(guidance, { exact: true }).isVisible());
+      return;
+    }
     if (ui.case.startsWith('shared-resume')) {
       assert.ok(await page.getByText(await ui.t('chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE'), { exact: true }).isVisible());
       assert.equal(await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).count(), 0);

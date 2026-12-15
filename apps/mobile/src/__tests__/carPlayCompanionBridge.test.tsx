@@ -51,9 +51,9 @@ const h = vi.hoisted(() => ({
   storeAvatar: vi.fn(),
   resolveAssetSource: vi.fn((asset: unknown) => {
     const raw = typeof asset === 'string' ? asset : String(asset ?? '');
-    if (raw.includes('cindy.png')) return { uri: 'file:///App.app/assets/bot-presets/cindy.png' };
-    if (raw.includes('dash.png')) return { uri: 'file:///App.app/assets/bot-presets/dash.png' };
-    if (raw.includes('lizi.png')) return { uri: 'file:///App.app/assets/bot-presets/lizi.png' };
+    if (raw.includes('cindy.webp')) return { uri: 'file:///App.app/assets/bot-presets/cindy.webp' };
+    if (raw.includes('dash.webp')) return { uri: 'file:///App.app/assets/bot-presets/dash.webp' };
+    if (raw.includes('lizi.webp')) return { uri: 'file:///App.app/assets/bot-presets/lizi.webp' };
     return null;
   }),
   devices: [
@@ -427,6 +427,20 @@ async function mountBoth() {
 }
 
 describe('CarPlay root companion bridge on shared mobile voice call', () => {
+  it('attaches when the first CarPlay scene connects after the phone app has mounted', async () => {
+    native.enabled = false;
+    await mountBoth();
+    expect(native.attach).not.toHaveBeenCalled();
+
+    await act(async () => {
+      native.enabled = true;
+      h.events.get('enabledChanged')?.(undefined);
+    });
+
+    expect(native.attach).toHaveBeenCalledTimes(1);
+    expect(native.getConnection).toHaveBeenCalledTimes(1);
+  });
+
   it('auto-connects directly to the previously saved buddy on CarPlay launch', async () => {
     h.saved = 'another';
     await mountBoth();
@@ -909,6 +923,29 @@ it('re-checks CarPlay launch gate when the phone app becomes active after unlock
   expect(view.result.current).toBe(true);
 });
 
+it('checks credentials when CarPlay connects after startup and waits for unlock', async () => {
+  native.enabled = false;
+  h.readable = false;
+  const view = renderHook(() => useCarPlayLaunchGate());
+  expect(view.result.current).toBeNull();
+  expect(native.prepareConnectionCredentials).not.toHaveBeenCalled();
+
+  await act(async () => {
+    native.enabled = true;
+    h.events.get('enabledChanged')?.(undefined);
+  });
+  expect(view.result.current).toBe(false);
+  expect(native.prepareConnectionCredentials).toHaveBeenCalledTimes(1);
+  expect(native.bootStatus).toHaveBeenLastCalledWith('unlock');
+
+  await act(async () => {
+    h.readable = true;
+    h.events.get('protectedData')?.(undefined);
+  });
+  expect(view.result.current).toBe(true);
+  expect(native.bootStatus).toHaveBeenLastCalledWith('connecting');
+});
+
 it('allows migrated locked cold startup, but holds startup when Keychain rejects reads', async () => {
   h.prepared = true;
   h.readable = false;
@@ -989,8 +1026,8 @@ describe('CarPlay companion avatars', () => {
 
     const rows = native.configure.mock.calls.at(-1)?.[1] as Array<Record<string, unknown>>;
     expect(rows).toEqual([
-      { id: 'cindy', name: 'Cindy', avatarText: 'C', avatarUri: 'file:///App.app/assets/bot-presets/cindy.png', hostName: 'Dash’s Mac Studio', hostOnline: '1' },
-      { id: 'dash', name: 'Dash', avatarText: 'D', avatarUri: 'file:///App.app/assets/bot-presets/dash.png', hostName: 'Dash’s Mac Studio', hostOnline: '1' },
+      { id: 'cindy', name: 'Cindy', avatarText: 'C', avatarUri: 'file:///App.app/assets/bot-presets/cindy.webp', hostName: 'Dash’s Mac Studio', hostOnline: '1' },
+      { id: 'dash', name: 'Dash', avatarText: 'D', avatarUri: 'file:///App.app/assets/bot-presets/dash.webp', hostName: 'Dash’s Mac Studio', hostOnline: '1' },
       { id: 'cat', name: 'Mimi', avatarText: 'M', avatarEmoji: '🐱', hostName: 'Dash’s Mac Studio', hostOnline: '1' },
       { id: 'plain', name: 'Nova', avatarText: 'N', hostName: 'Dash’s Mac Studio', hostOnline: '1' },
     ]);

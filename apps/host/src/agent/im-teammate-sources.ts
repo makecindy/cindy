@@ -1,0 +1,189 @@
+import { isDeepStrictEqual } from 'node:util';
+import {
+  listBotImConnections, personalFeishuReply, readBotImConnection, secretKeyPrefixFor, setBotImConnectionDiscordChannelAccess,
+  addBotImConnectionRecord,
+  removeBotImConnectionRecord,
+  updateBotImConnectionRecord,
+} from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
+import type { BotImConnectionAddPorts } from '../../../desktop/src/main/im/shared/botImConnectionAddCore.js';
+
+import { BLUEBUBBLES_SECRET_KEYS, requestFeishuAppRegistration, pollFeishuAppRegistration,
+  requestWecomAppRegistration, pollWecomAppRegistration } from '@cindy/im';
+import { createBotImConnectionAdd } from '../../../desktop/src/main/im/shared/botImConnectionAddCore.js';
+import {
+  connectionViewOf, discordChannelsViewOf, removeConnection, type ConnectionRemovalDeps,
+} from '../../../desktop/src/main/im/shared/botImConnectionCore.js';
+import { directDeliveryDirectory, clearDirectDeliveries } from '../../../desktop/src/main/im/imessage/directDelivery.js';
+import { listTelegramKnownGroups } from '../../../desktop/src/main/im/telegram/groupWindow.js';
+import { withBotProfileLocks } from '../../../desktop/src/main/maker-ipc/botProfileLock.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { WecomRegistrationPorts } from '../../../desktop/src/main/im/shared/botImWecomRegistrationCore.js';
+import type { HostTeammateConnections } from '../assembly/im-personal.js';
+import type { BotImChannel } from '../../../desktop/src/shared/botImConnection.js';
+import { captureImOwnerDatabase } from './im-personal-sources.js';
+
+export function createTeammateAddLedger(assertWritable: () => void, assertOriginalWriter: () => void):
+Pick<BotImConnectionAddPorts, 'addRecord' | 'updateRecord' | 'removeRecord'> {
+  return {
+    addRecord: input => addBotImConnectionRecord(input, { assertWritable }),
+    updateRecord: (id, patch) => updateBotImConnectionRecord(id, patch, assertWritable),
+    removeRecord: id => removeBotImConnectionRecord(id, assertOriginalWriter),
+  };
+}
+
+const keys: Record<BotImChannel, readonly string[]> = {
+  imessage: BLUEBUBBLES_SECRET_KEYS,
+  telegram: ['telegram-bot-token', 'telegram-owner-user-id', 'telegram-bot-runtime-active', 'telegram-updates-offset', 'telegram-bot-offline'],
+  feishu: ['feishu_bot_app_id', 'feishu_bot_app_secret', 'feishu_bot_service', 'feishu_bot_owner_open_id', 'feishu_bot_lifecycle_announcement', 'feishu_bot_topic_roots'],
+  discord: ['discord-bot-token', 'discord-owner-user-id', 'discord-bot-runtime-active', 'discord-bot-lifecycle-announcement'],
+  wecom: ['wecom-bot-id', 'wecom-bot-secret', 'wecom-owner-user-id'],
+  dingtalk: ['dingtalk-bot-app-key', 'dingtalk-bot-app-secret', 'dingtalk-bot-owner-user-id'],
+};
+
+export interface TeammateRuntime {
+  live: BotImConnectionAddPorts['live'];
+  instantiate(record: Parameters<BotImConnectionAddPorts['instantiate']>[0], assertWrite: () => void): ReturnType<BotImConnectionAddPorts['instantiate']>;
+  release(id: string, transport: NonNullable<ReturnType<BotImConnectionAddPorts['live']>>): Promise<void>;
+  readSecret(key: string): string | null;
+  removeSecret(key: string): void;
+  broadcast(): void;
+  postForm: Parameters<typeof requestFeishuAppRegistration>[0];
+  getJson: Parameters<typeof requestWecomAppRegistration>[0];
+  feishuStatus: HostTeammateConnections['feishuRegistration']['onStatus'];
+  wecomStatus: WecomRegistrationPorts['onStatus'];
+}
+
+let connectionQueue: Promise<unknown> = Promise.resolve();
+
+export function serializeTeammateChange<T>(run: () => Promise<T>) {
+  const next = connectionQueue.then(run);
+  connectionQueue = next.catch(() => undefined);
+  return next;
+}
+
+export function createTeammateSources(runtime: TeammateRuntime, assertWrite: () => void, assertWriter: () => void, assertDelivery = assertWriter) {
+  const account = captureImOwnerDatabase();
+  const check = () => { assertDelivery(); account.assertOwner(); };
+  const write = () => { check(); assertWrite(); };
+  const valid = (guard: () => void) => { try { guard(); return true; } catch { return false; } };
+  const log = createLogger('host:teammate-im');
+  const ledger = createTeammateAddLedger(write, assertWriter);
+  const listPayload = () => {
+    check();
+    const reply = personalFeishuReply();
+    return {
+      connections: listBotImConnections().map(record => connectionViewOf(record, runtime.live(record.id))),
+      ...(reply ? { personalFeishuReply: reply } : {}),
+    };
+  };
+  const broadcast = () => { if (valid(check)) runtime.broadcast(); };
+  const purgeSecrets: ConnectionRemovalDeps['purgeSecrets'] = record => {
+    for (const key of keys[record.channel]) { check(); runtime.removeSecret(secretKeyPrefixFor(record.id) + key); }
+  };
+  const connections: BotImConnectionAddPorts = {
+    ...ledger, listPayload, broadcast, purgeSecrets, assertWritable: write, readBotStatus: account.readBotStatus,
+    identityInUse(channel, value, ignoreSettings) {
+      write();
+      const key = channel === 'imessage' ? 'bluebubbles-origin' : keys[channel][0];
+      if (!ignoreSettings && channel !== 'imessage' && runtime.readSecret(key)?.trim() === value) return true;
+      return listBotImConnections().some(row => row.channel === channel && runtime.readSecret(secretKeyPrefixFor(row.id) + key) === value);
+    },
+    readRecord: id => { check(); return readBotImConnection(id); },
+    live: id => { check(); return runtime.live(id); },
+    instantiate: record => { write(); return runtime.instantiate(record, write); },
+    instantiateMissing: false,
+    async release(id) {
+      check();
+      const transport = runtime.live(id);
+      if (transport) await runtime.release(id, transport);
+    },
+    readSecret: key => { check(); return runtime.readSecret(key); },
+    secretKeyPrefix: secretKeyPrefixFor,
+    listKnownGroups: row => row.channel === 'telegram' && row.botContextId ? listTelegramKnownGroups(row.botContextId) : Promise.resolve([]),
+    withBotLock: (id, run) => withBotProfileLocks([id], run),
+  };
+  const removal: ConnectionRemovalDeps = {
+    log, listPayload, read: connections.readRecord, assertCurrent: write, assertWritable: write, assertCommittedOwner: check,
+    directDeliveryDirectory, clearDirectDeliveries, purgeSecrets, broadcastChanged: broadcast,
+    live(id) {
+      const transport = connections.live(id);
+      return transport && { transport, release: async () => {
+        check();
+        if (runtime.live(id) === transport) await runtime.release(id, transport);
+      } };
+    },
+    archiveLanes: async routeKeyPrefix => {
+      write();
+      const result = await account.client.tx<{ archivedSessionIds: string[] }>('bots.archiveChannelLanes', {
+        routeKey: null, routeKeyPrefix, now: Date.now(),
+      }, undefined, write);
+      check();
+      return result.archivedSessionIds;
+    },
+    removeRecord: async id => {
+      const result = await removeBotImConnectionRecord(id, write);
+      check();
+      if (!result) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+      return result;
+    },
+  };
+  const core = createBotImConnectionAdd(connections);
+  const registration = {
+    log, readBotStatus: account.readBotStatus,
+    isOwnerBoundaryPending: () => !valid(write),
+    isCommittedOwner: () => valid(check),
+    addConnection: (input: Parameters<typeof core.add>[0], options: Parameters<typeof core.add>[1]) =>
+      serializeTeammateChange(() => core.add(input, { ...options, assertCurrent: write, assertCommittedOwner: check, canRollback: () => valid(assertWriter) })),
+    removeConnection: (id: string) => serializeTeammateChange(() => removeConnection({
+      ...removal, assertCurrent: assertWriter, assertWritable: assertWriter, removeRecord: ledger.removeRecord,
+    }, id)),
+  };
+  const personal: HostTeammateConnections = {
+    listPayload, removal,
+    async setDiscordAccess(id, access) {
+      write();
+      const original = readBotImConnection(id);
+      if (original?.channel !== 'discord') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+      const lookup = runtime.live;
+      const notify = runtime.broadcast;
+      if (typeof lookup !== 'function' || typeof notify !== 'function')
+        throwIpcError('PRECONDITION_FAILED', 'Discord runtime unavailable');
+      const live = lookup.call(runtime, id);
+      if (live?.kind !== 'discord')
+        throwIpcError('PRECONDITION_FAILED', 'Discord connection unavailable');
+      const snapshot = structuredClone(discordChannelsViewOf(id, original, live));
+      const beforeCommit = () => {
+        write();
+        if (runtime.live !== lookup || runtime.broadcast !== notify || lookup.call(runtime, id) !== live
+          || !isDeepStrictEqual(readBotImConnection(id), original))
+          throwIpcError('PRECONDITION_FAILED', 'Discord connection changed');
+      };
+      beforeCommit();
+      const row = await setBotImConnectionDiscordChannelAccess(id, access, beforeCommit);
+      check();
+      if (!row) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+      const receipt = { ...snapshot, access: row.discordChannelAccess ?? { channels: [] } };
+      try {
+        await notify.call(runtime);
+      } catch {
+        log.warn('Discord channel access committed but the connection change could not be broadcast');
+      }
+      check();
+      return receipt;
+    },
+    feishuRegistration: {
+      ...registration, activeOwnerKey: () => account.ownerKey,
+      request: service => { write(); return requestFeishuAppRegistration(runtime.postForm, service); },
+      poll: (brand, code, interval) => { write(); return pollFeishuAppRegistration(runtime.postForm, brand, code, interval); },
+      onStatus: status => { if (valid(status.status === 'success' ? check : write)) runtime.feishuStatus(status); },
+    },
+  };
+  const wecom: WecomRegistrationPorts = {
+    ...registration, assertWritable: write, ownerKey: () => account.ownerKey,
+    request: () => { write(); return requestWecomAppRegistration(runtime.getJson); },
+    poll: code => { write(); return pollWecomAppRegistration(runtime.getJson, code); },
+    onStatus: (owner, status) => { if (valid(status.status === 'success' ? check : write) && owner.split('\u0000')[0] === account.ownerKey) runtime.wecomStatus(owner, status); },
+  };
+  return { connections, personal, wecom };
+}

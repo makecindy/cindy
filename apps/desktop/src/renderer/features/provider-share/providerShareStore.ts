@@ -34,6 +34,7 @@ import {
   type ProviderSharePendingRequest,
   type ProviderSharePendingReshare,
 } from './providerShareFormat';
+import { notifyProviderShareReceivedRepeat } from './providerShareReceivedRepeat';
 
 const log = createLogger('providerShareStore');
 
@@ -236,7 +237,9 @@ function expireRegionRetention(): void {
   }
   const previous = receivedSnapshot.received;
   const next = previous.filter(share => !expired.has(retentionRegionOf(share)));
-  if (next.length !== previous.length) setReceived(next, { clearEmpty: true });
+  if (next.length !== previous.length) {
+    setReceived(next, { clearEmpty: true, retryCatalogShareIds: receivedSnapshot.retryCatalogShareIds });
+  }
   armRegionRetentionTimer();
 }
 
@@ -319,6 +322,18 @@ function invalidateShareCatalogs(
   }
 }
 
+function sameReceivedShares(a: readonly ProviderShareReceived[], b: readonly ProviderShareReceived[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  return a.every((share, index) => share === b[index] || JSON.stringify(share) === JSON.stringify(b[index]));
+}
+
+function sameShareIdSet(a: ReadonlySet<string> | undefined, b: ReadonlySet<string> | undefined): boolean {
+  if ((a?.size ?? 0) !== (b?.size ?? 0)) return false;
+  for (const id of a ?? []) if (!b?.has(id)) return false;
+  return true;
+}
+
 function setReceived(
   next: readonly ProviderShareReceived[],
   options?: ReceivedCatalogUpdate & {
@@ -328,9 +343,12 @@ function setReceived(
     retryCatalogShareIds?: ReadonlySet<string>;
   },
 ): void {
-  const previous = receivedSnapshot.received;
+  const previousSnapshot = receivedSnapshot;
+  const previous = previousSnapshot.received;
+  const previousOwnerId = receivedOwnerId;
+  const previousOwnerGeneration = receivedOwnerGeneration;
   const expiredShareIds = new Set<string>();
-  const filtered = next.filter(share => {
+  const live = next.filter(share => {
     if (retentionLive(retentionRegionOf(share))) return true;
     expiredShareIds.add(share.shareId);
     return false;
@@ -338,21 +356,35 @@ function setReceived(
   for (const share of previous) {
     if (!retentionLive(retentionRegionOf(share))) expiredShareIds.add(share.shareId);
   }
+  const filtered = sameReceivedShares(previous, live) ? previous : live;
+  const loaded = options?.loaded ?? true;
+  const retryCatalogShareIds = options?.retryCatalogShareIds?.size ? options.retryCatalogShareIds : undefined;
   receivedOwnerId = options?.ownerId !== undefined ? options.ownerId : getDataOwnerGeneration().dataOwnerId;
   receivedOwnerGeneration = options?.ownerGeneration ?? getDataOwnerGeneration().generation;
-  receivedSnapshot = {
-    received: filtered,
-    loaded: options?.loaded ?? true,
-    ...(options?.retryCatalogShareIds?.size ? { retryCatalogShareIds: options.retryCatalogShareIds } : {}),
-  };
-  expiredReadSource = null;
-  expiredReadSnapshot = null;
-  expiredReadKey = '';
+  const unchanged = filtered === previous
+    && loaded === previousSnapshot.loaded
+    && sameShareIdSet(retryCatalogShareIds, previousSnapshot.retryCatalogShareIds)
+    && receivedOwnerId === previousOwnerId
+    && receivedOwnerGeneration === previousOwnerGeneration;
+  if (!unchanged) {
+    receivedSnapshot = {
+      received: filtered,
+      loaded,
+      ...(retryCatalogShareIds ? { retryCatalogShareIds } : {}),
+    };
+    expiredReadSource = null;
+    expiredReadSnapshot = null;
+    expiredReadKey = '';
+  }
   invalidateShareCatalogs(previous, filtered, expiredShareIds.size > 0
     ? { ...options, retireShareIds: expiredShareIds } : options);
   const activeShareIds = new Set(filtered.map(share => share.shareId));
   for (const id of shareRetentionRegions.keys()) {
     if (!activeShareIds.has(id)) shareRetentionRegions.delete(id);
+  }
+  if (unchanged) {
+    notifyProviderShareReceivedRepeat();
+    return;
   }
   for (const listener of receivedSubscribers) listener();
 }
@@ -702,6 +734,10 @@ function getReceivedSnapshot(): ReceivedSnapshot {
     expiredReadSnapshot = { ...receivedSnapshot, received: live };
   }
   return expiredReadSnapshot!;
+}
+
+export function getReceivedProviderShare(shareId: string): ProviderShareReceived | null {
+  return getReceivedSnapshot().received.find((share) => share.shareId === shareId) ?? null;
 }
 
 export function useProviderShareReceived(): ReceivedSnapshot {

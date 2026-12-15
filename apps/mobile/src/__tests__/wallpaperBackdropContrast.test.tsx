@@ -10,8 +10,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { palettes, type ThemeMode } from '@/theme/tokens';
-import { type WallpaperChoice, useWallpaper, WallpaperContext, wallpaperRaisedFill } from '@/theme/wallpaper';
-import { contrastRatio, compositeColor, compositeFill } from './wallpaperContrast';
+import { type WallpaperChoice, useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFill, withReadingWallpaper } from '@/theme/wallpaper';
+import { contrastRatio, compositeColor, compositeFill, hexToRgb } from './wallpaperContrast';
 
 const theme = vi.hoisted(() => ({ mode: 'dark' as ThemeMode, os: 'android', localTopInset: 0, windowY: 0, pressed: false }));
 vi.mock('@/theme/ThemeProvider', () => ({ useTheme: () => ({ mode: theme.mode, colors: palettes[theme.mode] }) }));
@@ -115,6 +115,25 @@ it.each(['light', 'dark'] as const)('renders the requested artwork contribution 
         view.unmount();
       }
     }
+  }
+});
+
+it.each(['light', 'dark'] as const)('uses session reading contrast across the home canvas and its rows in %s mode', mode => {
+  theme.mode = mode;
+  const surface = palettes[mode].surface;
+  const artwork = mode === 'light' ? '#000000' : '#ffffff';
+  for (const visibility of [0, 4, 22, 100]) {
+    const choice: WallpaperChoice = { selected: 'custom', custom: photo, dynamic: false, appearance: { visibility, blur: 0 } };
+    const page = withReadingWallpaper(choice, mode);
+    const view = render(<WallpaperBackdrop choice={page} />);
+    const veil = view.container.querySelector<HTMLElement>('[data-opacity]');
+    const canvas = veil ? compositeColor(surface, artwork, Number(veil.dataset.opacity)) : surface;
+    const original = compositeColor(artwork, surface, visibility / 100);
+    const reference = compositeFill(wallpaperReadingFill(surface, mode, choice.appearance), original);
+    const expectedChannels = hexToRgb(reference);
+    hexToRgb(canvas).forEach((channel, index) => expect(Math.abs(channel - expectedChannels[index]!)).toBeLessThanOrEqual(1));
+    expect(compositeFill(wallpaperReadingFill(surface, mode, page.appearance), canvas)).toBe(canvas.toLowerCase());
+    view.unmount();
   }
 });
 

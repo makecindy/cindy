@@ -78,19 +78,58 @@ export interface HistoryDiskIO {
 }
 type Entry = { file: string; bytes: number; accessed: number };
 
-function contentDigest(text: string, bytes: number): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b1;
-  let h3 = 0x85ebca77;
-  let h4 = 0xc2b2ae3d;
-  for (let i = 0; i < text.length; i += 1) {
+function hashCharRange(
+  text: string,
+  start: number,
+  end: number,
+  step: number,
+  state: [number, number, number, number],
+): void {
+  let [h1, h2, h3, h4] = state;
+  for (let i = start; i < end; i += step) {
     const code = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
-    h3 = Math.imul((h3 << 5) - h3 + code, 0x27d4eb2f) >>> 0;
-    h4 = Math.imul(h4 ^ ((code << 7) | (code >>> 9)), 0x165667b1) >>> 0;
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b);
+    h3 = Math.imul(((h3 << 5) - h3 + code) | 0, 0x27d4eb2f);
+    h4 = Math.imul(h4 ^ ((code << 7) | (code >>> 9)), 0x165667b1);
   }
-  return `${bytes}:${text.length}:${h1.toString(16)}:${h2.toString(16)}:${h3.toString(16)}:${h4.toString(16)}`;
+  state[0] = h1;
+  state[1] = h2;
+  state[2] = h3;
+  state[3] = h4;
+}
+
+function contentDigest(text: string, bytes: number): string {
+  const len = text.length;
+  const state: [number, number, number, number] = [
+    0x811c9dc5 | 0,
+    0x9e3779b1 | 0,
+    0x85ebca77 | 0,
+    0xc2b2ae3d | 0,
+  ];
+  hashCharRange(text, 0, len, 1, state);
+  return `${bytes}:${len}:${(state[0] >>> 0).toString(16)}:${(state[1] >>> 0).toString(16)}:${(state[2] >>> 0).toString(16)}:${(state[3] >>> 0).toString(16)}`;
+}
+
+function measureUtf8Bytes(text: string): number {
+  let extra = 0;
+  const len = text.length;
+  for (let i = 0; i < len; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x80) {
+      if (code < 0x800) {
+        extra += 1;
+      } else if ((code & 0xfc00) !== 0xdc00 || i === 0 || (text.charCodeAt(i - 1) & 0xfc00) !== 0xd800) {
+        extra += 2;
+      }
+    }
+  }
+  return len + extra;
+}
+
+export function measureAndDigestUtf8(text: string): { bytes: number; digest: string } {
+  const bytes = measureUtf8Bytes(text);
+  return { bytes, digest: contentDigest(text, bytes) };
 }
 
 export class HistoryDiskStore {
@@ -132,10 +171,18 @@ export class HistoryDiskStore {
     });
     return result;
   }
-  private async init(): Promise<void> {
+  private async init(mode: 'load' | 'clear-matching' | 'clear-all' = 'load'): Promise<void> {
     if (this.entries) return;
+    let text: string | null = null;
+    if (mode !== 'clear-all') {
+      try { text = await this.io.read('index.json'); }
+      catch (error) {
+        if (mode !== 'clear-matching') throw error;
+        text = await this.io.read('index.json');
+      }
+    }
     let parsed: unknown;
-    try { parsed = JSON.parse(await this.io.read('index.json') ?? '{}'); } catch { parsed = {}; }
+    try { parsed = JSON.parse(text ?? '{}'); } catch { parsed = {}; }
     const files = new Set(await this.io.files());
     this.entries = Object.create(null) as Record<string, Entry>;
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -214,8 +261,7 @@ export class HistoryDiskStore {
   writeWithFile(key: string, text: string, current: () => boolean): Promise<string | null> {
     if (text.length > HISTORY_DISK_ITEM_BYTES) return Promise.resolve(null);
     const guard = this.enterKey(key);
-    const bytes = new TextEncoder().encode(text).byteLength;
-    const digest = contentDigest(text, bytes);
+    const { bytes, digest } = measureAndDigestUtf8(text);
     return this.run(async () => {
       await this.init();
       if (!guard.isCurrent() || !current() || bytes > Math.min(this.budget, HISTORY_DISK_ITEM_BYTES)) return null;
@@ -263,7 +309,7 @@ export class HistoryDiskStore {
     this.pendingClearPredicates.push(predicate);
     return this.run(async () => {
       try {
-        await this.init();
+        await this.init(matches ? 'clear-matching' : 'clear-all');
         for (const [key, entry] of Object.entries(this.entries!)) {
           if (!predicate(key)) continue;
           await this.io.remove(entry.file);

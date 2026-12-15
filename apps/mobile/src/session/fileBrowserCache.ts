@@ -7,17 +7,32 @@ import { decodeGzipBase64Text } from "@/session/fileBrowserActions";
 import type { FileBrowserRemoteOpEntry } from "@/session/fileBrowserGrid";
 
 const LISTING_PREFIX = "xdt.fileBrowserListing.v2";
-const LISTING_INDEX_KEY = `${LISTING_PREFIX}.index`;
 const LISTING_MAX_PERSISTED = 150;
 
 const SNIPPET_PREFIX = "xdt.fileBrowserSnippet.v2";
-const SNIPPET_INDEX_KEY = `${SNIPPET_PREFIX}.index`;
 const SNIPPET_MAX_PERSISTED = 240;
 export const DOC_SNIPPET_MAX_FILE_BYTES = 96 * 1024;
 const DOC_SNIPPET_MAX_CHARS = 2000;
 const DOC_SNIPPET_CONCURRENCY = 3;
 
+const persistListing = createCacheWriter(LISTING_PREFIX, LISTING_MAX_PERSISTED);
+const persistSnippet = createCacheWriter(SNIPPET_PREFIX, SNIPPET_MAX_PERSISTED);
+
 const PREVIEW_TEXT_MAX_ENTRIES = 15;
+const LISTING_MEMORY_MAX_ENTRIES = 150;
+const SNIPPET_MEMORY_MAX_ENTRIES = 240;
+const EXPORT_URL_MAX_ENTRIES = 128;
+const ALL_FILES_MAX_ENTRIES = 32;
+
+function setBoundedLru<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 const listingMemory = new Map<string, FileBrowserRemoteOpEntry[]>();
 
@@ -53,7 +68,7 @@ export async function readCachedListing(
   try {
     const parsed = JSON.parse(raw) as { entries?: FileBrowserRemoteOpEntry[] };
     if (!Array.isArray(parsed.entries)) return null;
-    listingMemory.set(listingKey(workdir, relPath), parsed.entries);
+    setBoundedLru(listingMemory, listingKey(workdir, relPath), parsed.entries, LISTING_MEMORY_MAX_ENTRIES);
     return parsed.entries;
   } catch {
     return null;
@@ -67,19 +82,12 @@ export function storeCachedListing(
   entries: FileBrowserRemoteOpEntry[],
 ): void {
   workdir = JSON.stringify([scope, workdir]);
-  listingMemory.set(listingKey(workdir, relPath), entries);
+  setBoundedLru(listingMemory, listingKey(workdir, relPath), entries, LISTING_MEMORY_MAX_ENTRIES);
   allFilesMemory.delete(workdir);
   const scan = allFilesInflight.get(workdir);
   if (scan) scan.invalidated = true;
   const key = listingStorageKey(workdir, relPath);
-  void AsyncStorage.setItem(
-    key,
-    JSON.stringify({ v: 1, at: Date.now(), entries }),
-  )
-    .then(() =>
-      touchPersistIndex(LISTING_INDEX_KEY, key, LISTING_MAX_PERSISTED),
-    )
-    .catch(() => undefined);
+  persistListing(key, JSON.stringify({ v: 1, at: Date.now(), entries }));
 }
 
 const snippetMemory = new Map<string, string | null>();
@@ -141,13 +149,13 @@ export function loadDocSnippet(
 
   const task = (async (): Promise<string | null> => {
     if (sizeBytes > DOC_SNIPPET_MAX_FILE_BYTES) {
-      snippetMemory.set(key, null);
+      setBoundedLru(snippetMemory, key, null, SNIPPET_MEMORY_MAX_ENTRIES);
       return null;
     }
     const storageKey = snippetStorageKey(cacheWorkdir, relPath, mtimeMs);
     const persisted = await AsyncStorage.getItem(storageKey).catch(() => null);
     if (persisted !== null) {
-      snippetMemory.set(key, persisted);
+      setBoundedLru(snippetMemory, key, persisted, SNIPPET_MEMORY_MAX_ENTRIES);
       return persisted;
     }
     const snippet = await withSnippetSlot(async () => {
@@ -161,18 +169,8 @@ export function loadDocSnippet(
           : res.data.content;
       return content.slice(0, DOC_SNIPPET_MAX_CHARS);
     });
-    snippetMemory.set(key, snippet);
-    if (snippet !== null) {
-      void AsyncStorage.setItem(storageKey, snippet)
-        .then(() =>
-          touchPersistIndex(
-            SNIPPET_INDEX_KEY,
-            storageKey,
-            SNIPPET_MAX_PERSISTED,
-          ),
-        )
-        .catch(() => undefined);
-    }
+    setBoundedLru(snippetMemory, key, snippet, SNIPPET_MEMORY_MAX_ENTRIES);
+    if (snippet !== null) persistSnippet(storageKey, snippet);
     return snippet;
   })()
     .catch(() => null)
@@ -271,16 +269,55 @@ export function storeCachedPreviewText(
   }
 }
 
-const exportUrlMemory = new Map<string, { url: string; expiresAtMs: number }>();
+export interface CachedExportUrlEntry {
+  url: string;
+  mimeType?: string;
+  expiresAt?: string;
+}
+
+export interface CachedExportUpload {
+  ossKey: string;
+  mimeType: string;
+  size: number;
+}
+
+const exportUrlMemory = new Map<string, { url: string; mimeType?: string; expiresAt?: string; expiresAtMs: number }>();
 const EXPORT_URL_EXPIRY_MARGIN_MS = 60_000;
+const exportUploadMemory = new Map<string, CachedExportUpload & { cachedAtMs: number }>();
+const EXPORT_UPLOAD_TTL_MS = 10 * 60 * 1000;
+const EXPORT_UPLOAD_MAX_ENTRIES = 64;
 
 function exportUrlKey(
   deviceId: string,
   workdir: string,
   relPath: string,
   mtimeMs: number,
+  videoCompat = "",
 ): string {
-  return `${deviceId} ${workdir} ${relPath} ${mtimeMs}`;
+  return videoCompat
+    ? `${deviceId} ${workdir} ${relPath} ${mtimeMs} ${videoCompat}`
+    : `${deviceId} ${workdir} ${relPath} ${mtimeMs}`;
+}
+
+export function getCachedExportEntry(
+  deviceId: string,
+  workdir: string,
+  relPath: string,
+  mtimeMs: number,
+  videoCompat = "",
+): CachedExportUrlEntry | null {
+  const key = exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat);
+  const cached = exportUrlMemory.get(key);
+  if (!cached) return null;
+  if (Date.now() > cached.expiresAtMs - EXPORT_URL_EXPIRY_MARGIN_MS) {
+    exportUrlMemory.delete(key);
+    return null;
+  }
+  return {
+    url: cached.url,
+    ...(cached.mimeType ? { mimeType: cached.mimeType } : {}),
+    ...(cached.expiresAt ? { expiresAt: cached.expiresAt } : {}),
+  };
 }
 
 export function getCachedExportUrl(
@@ -288,15 +325,9 @@ export function getCachedExportUrl(
   workdir: string,
   relPath: string,
   mtimeMs: number,
+  videoCompat = "",
 ): string | null {
-  const key = exportUrlKey(deviceId, workdir, relPath, mtimeMs);
-  const cached = exportUrlMemory.get(key);
-  if (!cached) return null;
-  if (Date.now() > cached.expiresAtMs - EXPORT_URL_EXPIRY_MARGIN_MS) {
-    exportUrlMemory.delete(key);
-    return null;
-  }
-  return cached.url;
+  return getCachedExportEntry(deviceId, workdir, relPath, mtimeMs, videoCompat)?.url ?? null;
 }
 
 export function storeCachedExportUrl(
@@ -306,13 +337,72 @@ export function storeCachedExportUrl(
   mtimeMs: number,
   url: string,
   expiresAt: string | undefined,
+  videoCompat = "",
+  mimeType?: string,
 ): void {
   const expiresAtMs = expiresAt ? Date.parse(expiresAt) : NaN;
   if (!Number.isFinite(expiresAtMs)) return;
-  exportUrlMemory.set(exportUrlKey(deviceId, workdir, relPath, mtimeMs), {
+  setBoundedLru(exportUrlMemory, exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat), {
     url,
+    ...(mimeType ? { mimeType } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
     expiresAtMs,
-  });
+  }, EXPORT_URL_MAX_ENTRIES);
+}
+
+export function getCachedExportUpload(
+  deviceId: string,
+  workdir: string,
+  relPath: string,
+  mtimeMs: number,
+  videoCompat = "",
+): CachedExportUpload | null {
+  const key = exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat);
+  const cached = exportUploadMemory.get(key);
+  if (!cached) return null;
+  if (Date.now() - cached.cachedAtMs >= EXPORT_UPLOAD_TTL_MS) {
+    exportUploadMemory.delete(key);
+    return null;
+  }
+  return { ossKey: cached.ossKey, mimeType: cached.mimeType, size: cached.size };
+}
+
+export function storeCachedExportUpload(
+  deviceId: string,
+  workdir: string,
+  relPath: string,
+  mtimeMs: number,
+  upload: CachedExportUpload,
+  videoCompat = "",
+): void {
+  const key = exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat);
+  exportUploadMemory.delete(key);
+  exportUploadMemory.set(key, { ...upload, cachedAtMs: Date.now() });
+  while (exportUploadMemory.size > EXPORT_UPLOAD_MAX_ENTRIES) {
+    const oldest = exportUploadMemory.keys().next().value;
+    if (oldest === undefined) break;
+    exportUploadMemory.delete(oldest);
+  }
+}
+
+export function clearCachedExportUrl(
+  deviceId: string,
+  workdir: string,
+  relPath: string,
+  mtimeMs: number,
+  videoCompat = "",
+): void {
+  exportUrlMemory.delete(exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat));
+}
+
+export function clearCachedExportUpload(
+  deviceId: string,
+  workdir: string,
+  relPath: string,
+  mtimeMs: number,
+  videoCompat = "",
+): void {
+  exportUploadMemory.delete(exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat));
 }
 
 type FileNameIndex = Pick<FileBrowserListAllFilesResult, "files" | "truncated">;
@@ -349,7 +439,7 @@ export function loadAllFilesIndex(
       if (error) throw new Error(error);
       const result = { files: files ?? [], truncated: truncated === true };
       if (!scan.invalidated) {
-        allFilesMemory.set(key, { cap, result, expiresAt: Date.now() + ALL_FILES_TTL_MS });
+        setBoundedLru(allFilesMemory, key, { cap, result, expiresAt: Date.now() + ALL_FILES_TTL_MS }, ALL_FILES_MAX_ENTRIES);
       }
       return result;
     }).finally(() => {
@@ -360,38 +450,73 @@ export function loadAllFilesIndex(
   return scan.result;
 }
 
-async function touchPersistIndex(
-  indexKey: string,
-  storageKey: string,
-  cap: number,
-): Promise<void> {
-  try {
+function createCacheWriter(prefix: string, cap: number) {
+  const indexKey = `${prefix}.index`;
+  let pending = new Map<string, string>();
+  let draining = false;
+
+  async function persist(batch: Map<string, string>) {
+    const written = await Promise.all(
+      Array.from(batch, async ([key, value]) => {
+        try {
+          await AsyncStorage.setItem(key, value);
+          return key;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    const keys = written.filter((key): key is string => key !== null);
+    if (!keys.length) return;
+
     const raw = await AsyncStorage.getItem(indexKey);
-    let index: string[] = [];
+    const index = new Set<string>();
     if (raw) {
       try {
-        const parsed = JSON.parse(raw) as unknown;
-        if (Array.isArray(parsed))
-          index = parsed.filter(
-            (item): item is string => typeof item === "string",
-          );
+        const parsed: unknown = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const key of parsed) {
+            if (typeof key === "string" && key.startsWith(`${prefix}.`) && key !== indexKey) {
+              index.add(key);
+            }
+          }
+        }
       } catch {
-        index = [];
       }
     }
-    index = index.filter((item) => item !== storageKey);
-    index.push(storageKey);
-    const evicted =
-      index.length > cap ? index.splice(0, index.length - cap) : [];
-    await AsyncStorage.setItem(indexKey, JSON.stringify(index));
-    if (evicted.length > 0) await AsyncStorage.multiRemove(evicted);
-  } catch {
+    for (const key of keys) {
+      index.delete(key);
+      index.add(key);
+    }
+    const ordered = [...index];
+    const evicted = ordered.splice(0, Math.max(0, ordered.length - cap));
+    await AsyncStorage.setItem(indexKey, JSON.stringify(ordered));
+    if (evicted.length) await AsyncStorage.multiRemove(evicted);
   }
+
+  async function drain() {
+    await Promise.resolve();
+    while (pending.size) {
+      const batch = pending;
+      pending = new Map();
+      await persist(batch).catch(() => undefined);
+    }
+    draining = false;
+  }
+
+  return (key: string, value: string) => {
+    pending.delete(key);
+    pending.set(key, value);
+    if (draining) return;
+    draining = true;
+    void drain();
+  };
 }
 
 export const __testing = {
   listingMemory,
   snippetMemory,
   previewTextMemory,
-  touchPersistIndex,
+  exportUrlMemory,
+  exportUploadMemory,
 };

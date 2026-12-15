@@ -26,15 +26,22 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you a
 
 **Who replies, project and model:**
 
-- **Who replies** picks **Cindy** or one of your buddies. When a buddy replies, its own model, permissions and memory apply, and the **Project** and **Model** rows are hidden; open **{buddy}’s settings** to change them. Switch once the bot has no queued messages or running task.
-- **Project** puts new tasks into one of your sidebar projects. They then use that project's model and permissions from **Projects and models** (on the IM bots list). Choose **Chat (no project)** to use the bot's own model instead. Groups can still have their own project under **Group settings**.
+- **Who replies** picks **Cindy** or one of your buddies. When a buddy replies, its own model, permissions and memory apply, and the **Project** and **Model** rows are hidden; open **{buddy}’s settings** to change them. Switch once the bot has no queued messages or running session.
+- **Project** puts new sessions into one of your sidebar projects. They then use that project's model and permissions from **Projects and models** (on the IM bots list). Choose **Chat (no project)** to use the bot's own model instead. Groups can still have their own project under **Group settings**.
 - **Model** (shown when no project is chosen) picks the Agent and model for new Feishu conversations (or **Automatic**, which uses an available recommended model). Existing chats switch on their next message unless their model was changed manually.
-- **Permission mode for new group tasks** sets the permission mode for every session created in a group chat (@-ing the bot, `/new`, `/ctr`). It defaults to **Auto-review**. Group messages can come from other members, so choose **Full access** only for groups you trust. Use `/permission` in the group to change an existing one.
+- **Permission mode for new group sessions** sets the permission mode for every session created in a group chat (@-ing the bot, `/new`, `/ctr`). It defaults to **Auto-review**. Group messages can come from other members, so choose **Full access** only for groups you trust. Use `/permission` in the group to change an existing one.
+
+**Replies to Feishu messages:**
+
+- For your own bot, open **Notifications** under **More settings**, even if a buddy replies. For a buddy’s dedicated bot, select its connection name in the Feishu / Lark list.
+- **Emoji reactions** and **Progress card** are independent and both start on. Turn off emoji reactions to stop automatic reactions to incoming messages.
+- Turn off the progress card to receive the result in a new message when the task finishes. You can still follow the task in Cindy. Questions and approval requests still arrive.
 
 **Notifications (shown after the bot is bound):**
 
 - **Online/offline announcement → Message notification** — the bot posts a message when this computer connects or disconnects.
 - **Session notifications → Send a Feishu / Lark DM when a session finishes or needs a reply** — DMs you only while the Cindy window is unfocused. You can turn it on only after the owner is bound.
+- When a buddy finishes a task on your computer, the notification may include a short preview of the reply. The preview can end mid-sentence without a follow-up card. Open the original chat in Cindy to read the full reply.
 - **System Notifications** (desktop pop-ups) is a separate toggle in **Settings > General > Notifications** — see the language and notifications topic.
 
 **Chat commands:**
@@ -42,11 +49,11 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you a
 - `/new` starts a fresh context, `/model` switches the model, `/permission` changes the permission mode, `/ctr` takes over a desktop session (`/exctr` ends the takeover), and `/help` lists the commands.
 - Send `!stop` to stop the current run and clear queued messages. The session is kept, so you can continue it.
 
-**Reading replies:**
+**Reading reply cards in Feishu or Lark chats:**
 
 - While Cindy works, the reply card shows its latest steps above the answer so far. When the reply is done, the answer stays clean and the steps fold into one line above it (**过程记录 · N 项 · time**). Click that line to review everything Cindy did in this reply; quick answers with no steps don't have it.
-- A long reply is never cut off. When it doesn't fit in one Feishu card, it arrives as several cards in order, each marked with its position (for example `2/3`). Code blocks and tables stay intact across cards.
-- While a long reply is still being written, the card shows the beginning and a note that the rest will follow; the complete reply arrives when it finishes.
+- While Cindy writes a long reply, the card shows the beginning and a note that more will follow.
+- If the finished reply does not fit on one card, the bot can split it across numbered cards while preserving code and table formatting. For example, `2/3` means you are reading the second of three cards.
 
 **Group chats:**
 
@@ -57,7 +64,7 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you a
 
 **Per-group settings:**
 
-- On the Feishu / Lark page, **Group chats** lists the groups the bot is in. Open one to set its own project, model and permissions, or tick **Members can ask too** so other members who @mention the bot get answers (at Auto review at most; paused after 10 questions in a row while you're away, until you @mention the bot or click **Resume**). Without it, other members get a short polite reply and no task.
+- On the Feishu / Lark page, **Group chats** lists the groups the bot is in. Open one to set its own project, model and permissions, or tick **Members can ask too** so other members who @mention the bot get answers (at Auto review at most; paused after 10 questions in a row while you're away, until you @mention the bot or click **Resume**). Without it, other members get a short polite reply and no session.
 
 **Permissions for group features:**
 

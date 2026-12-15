@@ -711,10 +711,17 @@ describe("remote desktop viewport", () => {
       { kind: "scroll", dx: 0, dy: -24 },
     ]);
   });
-  it("scrolls by dragging the wheel and cancels without an extra step", () => {
+  it("scrolls with the wheel moved clear of the toolbar and cancels without an extra step", () => {
     const v = viewer();
     v.send({ type: "control", enabled: true });
-    v.send({ type: "mouseButtons", enabled: true });
+    v.send({
+      type: "mouseButtons",
+      enabled: true,
+      rightInset: 0,
+      wheelRightInset: 68,
+    });
+    expect(v.elements["mouse-wheel"].style.marginRight).toBe("68px");
+    expect(v.elements["mouse-buttons"].style.right).toBe("0px");
     v.mouse("wheel", "pointerdown", 100);
     v.frame(300);
     v.mouse("wheel", "pointermove", 80);
@@ -726,6 +733,8 @@ describe("remote desktop viewport", () => {
     expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
       { kind: "scroll", dx: 0, dy: -24 },
     ]);
+    v.send({ type: "mouseButtons", enabled: true, wheelRightInset: 0 });
+    expect(v.elements["mouse-wheel"].style.marginRight).toBe("0px");
   });
   it("taps the combined wheel as middle click without scrolling", () => {
     const v = viewer();
@@ -1992,6 +2001,21 @@ describe("remote desktop three-segment backdrop", () => {
     v.pointer("pointerup", 2, 250, 200);
     v.send({ type: "fit" });
     expect(v.elements.bg.style.display).toBe("none");
+  });
+
+  it("confirms only the switched display screenshot that survives until paint", () => {
+    const view = landscapeViewer();
+    const image = view.elements.image as unknown as { onload: () => void };
+    const presented = () => view.messages.filter((message) => message.type === "framePresented");
+    view.send({ type: "frame", jpeg: "b2xk", displayRevision: 1 });
+    image.onload();
+    view.frame();
+    view.send({ type: "frame", jpeg: "bmV3", displayRevision: 2 });
+    image.onload();
+    view.frame();
+    expect(presented()).toEqual([]);
+    view.frame();
+    expect(presented()).toEqual([{ type: "framePresented", epoch: "bg", displayRevision: 2 }]);
   });
 
   it("draws JPEG fallback frames into the backdrop canvas", () => {

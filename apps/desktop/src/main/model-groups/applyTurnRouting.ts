@@ -2,11 +2,13 @@ import type { SessionModelChoiceCommit, StoredSessionModelChoice } from '../loca
 import { randomUUID } from 'node:crypto';
 import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import type { EngineKind } from '@cindy/maker-core';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { dbToMakerEngineKind, makerToDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
   isExpandedModelGroupId,
   modelGroupCandidateKey,
+  modelGroupCandidateAccountId,
   type ModelGroupResolveRequest,
   type ModelGroupResolveResult,
   type ModelGroupAgentKind,
@@ -15,13 +17,14 @@ import {
 } from '../../shared/modelGroups.js';
 import { createLogger } from '../logger.js';
 import type { SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
-import { bindModelGroupSession, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
+import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type {
   ModelGroupTurnContext,
   ModelGroupTurnCurrentRoute,
   ModelGroupTurnDecision,
   ModelGroupTurnDecisionSwitch,
+  ModelGroupTurnSwitchNoteDetail,
 } from './turnRouting.js';
 
 const log = createLogger('model-groups:turn-routing');
@@ -60,9 +63,11 @@ export interface RunModelGroupBeforeSendSessionRow {
   fastMode?: boolean | 'ultrafast' | null;
   agentDeviceId?: string | null;
   remoteHostId?: string | null;
+  readOnlyLocal?: boolean;
   sdkSessionId?: string | null;
   lastTurnEndedAt?: number | null;
   contextTokens?: number | null;
+  contextWindow?: number | null;
   scheduledModelBaseline?: string | null;
   permissionMode?: string | null;
 }
@@ -70,7 +75,7 @@ export interface RunModelGroupBeforeSendSessionRow {
 export interface RunModelGroupBeforeSendPorts {
   readSession(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
   readBotProfileModelGroup?(sessionId: string): Promise<ModelGroupSelection | null>;
-  readTaskAccount?(sessionId: string, providerId: string): string | undefined;
+  readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   evaluateTurnRouting(
     sessionId: string,
     current: ModelGroupTurnCurrentRoute,
@@ -91,7 +96,7 @@ export interface RunModelGroupBeforeSendPorts {
   ): Promise<boolean>;
   commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
   settleAppliedChoice?(sessionId: string): Promise<void>;
-  resolveDeferredSelection?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
+  resolveDeferredSelection?(request: ModelGroupResolveRequest, limits?: { readOnlyLocal?: boolean }): Promise<ModelGroupResolveResult>;
   commitDeferredSelection?(decisionId: string): void;
   applySameEngineRoute(params: {
     modelChoiceCommit?: SessionModelChoiceCommit;
@@ -102,6 +107,7 @@ export interface RunModelGroupBeforeSendPorts {
     fastMode: boolean | 'ultrafast';
     effortExplicit?: boolean;
     fastExplicit?: boolean;
+    applyingUnattendedSelection: true;
     routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution>;
   }): Promise<{
     deferred?: boolean;
@@ -126,17 +132,88 @@ export interface RunModelGroupBeforeSendPorts {
     accountChanges?: boolean;
     commitLocalRoute?(): void;
   }): Promise<{ switched: boolean }>;
+  usesLocalSubscriptionAccounts?(providerId: string): boolean;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
+  releaseLocalProviderGroup?(sessionId: string, providerId: string): Promise<void> | void;
+  releaseForeignProviderGroup?(sessionId: string, target: { agentDeviceId: string | null; providerId: string }): Promise<void> | void;
   writeSwitchNote?(sessionId: string, note: ModelGroupRouteNote, clientId: string): Promise<void>;
-  describeCause?(cause: ModelGroupTurnDecisionSwitch['cause']): string;
+  describeCause?(cause: ModelGroupTurnDecisionSwitch['cause'], detail?: ModelGroupTurnSwitchNoteDetail): string;
+  commitRoutePick(decisionId: string): void;
   runAsOwner?<T>(work: () => Promise<T>): Promise<T>;
 }
 
 const DEFAULT_CAUSE_LABELS: Record<ModelGroupTurnDecisionSwitch['cause'], string> = {
   'preflight-unavailable': 'Current source unavailable before send',
+  'source-disabled': 'Source turned off in the route',
   'image-input': 'Switched to a vision-capable source for images',
   'cache-expired': 'Re-evaluated after prompt cache expired',
+  alignment: 'Adjusted to match the route ratio',
 };
+
+export function describeModelGroupTurnSwitchCause(
+  translate: (key: string) => string,
+  cause: ModelGroupTurnDecisionSwitch['cause'],
+  detail?: ModelGroupTurnSwitchNoteDetail,
+): string {
+  if (cause === 'alignment' && detail?.destination) {
+    const { source, destination } = detail;
+    return translate('modelGroups.turnSwitch.alignment')
+      .replace(/\{\{(from|to)\}\}/g, (_, which) => which === 'from' ? source : destination);
+  }
+  if (cause === 'alignment') return DEFAULT_CAUSE_LABELS.alignment;
+  if (cause === 'preflight-unavailable') return translate('modelGroups.turnSwitch.preflightUnavailable');
+  if (cause === 'image-input') return translate('modelGroups.turnSwitch.imageInput');
+  if (cause === 'cache-expired') return translate('modelGroups.turnSwitch.cacheExpired');
+  const key = detail?.usesCredits
+    ? 'modelGroups.turnSwitch.sourceDisabledCredits'
+    : 'modelGroups.turnSwitch.sourceDisabled';
+  return translate(key).replaceAll('{{source}}', detail?.source ?? '');
+}
+
+type ModelGroupSwitchNote = Pick<ModelGroupTurnDecisionSwitch, 'cause' | 'groupName' | 'fromLabel' | 'toLabel' | 'fromSource' | 'toSource' | 'usesCredits'> & {
+  target: Pick<ModelGroupTurnDecisionSwitch['target'], 'effort'>;
+};
+
+function describeSwitchReason(
+  ports: Pick<RunModelGroupBeforeSendPorts, 'describeCause'>,
+  decision: ModelGroupSwitchNote,
+): string {
+  if (decision.cause === 'alignment' && ports.describeCause) {
+    return ports.describeCause(decision.cause, {
+      source: decision.fromSource ?? decision.fromLabel,
+      destination: decision.toSource ?? decision.toLabel,
+    });
+  }
+  if (decision.cause === 'source-disabled' && ports.describeCause) {
+    return ports.describeCause(decision.cause, {
+      source: decision.fromSource ?? decision.groupName,
+      ...(decision.usesCredits ? { usesCredits: true } : {}),
+    });
+  }
+  return `${decision.fromLabel} → ${ports.describeCause?.(decision.cause) ?? DEFAULT_CAUSE_LABELS[decision.cause]}`;
+}
+
+export async function writeModelGroupSwitchNote(
+  ports: Pick<RunModelGroupBeforeSendPorts, 'writeSwitchNote' | 'describeCause'>,
+  sessionId: string,
+  decision: ModelGroupSwitchNote,
+): Promise<void> {
+  if (!ports.writeSwitchNote) return;
+  const note: ModelGroupRouteNote = {
+    pluginName: decision.groupName,
+    outcome: 'routed',
+    modelName: decision.toLabel,
+    ...(decision.target.effort ? { effort: decision.target.effort } : {}),
+    reason: describeSwitchReason(ports, decision),
+    source: 'model-group',
+  };
+  await ports.writeSwitchNote(sessionId, note, `model-group-turn:${sessionId}:${randomUUID()}`).catch((error) => {
+    log.warn('model group mid-task switch note failed', {
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+}
 
 function asModelGroupAgentKind(value: string | null | undefined): ModelGroupAgentKind | null {
   if (value === 'cc' || value === 'claude-code') return 'cc';
@@ -160,6 +237,7 @@ export async function runModelGroupBeforeSend(
   if (options.signal?.aborted) return { switched: false };
 
   let applyingDeferredChoice = false;
+  let hardBlocked = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
     const binding = ports.resolveDeferredSelection || (options.forceCurrentUnavailable && row?.scheduledModelBaseline)
@@ -210,9 +288,11 @@ export async function runModelGroupBeforeSend(
       effort: row.effort ?? null,
       fastMode: row.fastMode ?? false,
       remoteHostId: row.remoteHostId ?? null,
+      ...(row.readOnlyLocal ? { readOnlyLocal: true } : {}),
       sdkSessionId: row.sdkSessionId ?? null,
       lastTurnEndedAt: row.lastTurnEndedAt ?? null,
       contextTokens: row.contextTokens ?? null,
+      contextWindow: row.contextWindow ?? null,
     };
     const evaluationCurrent: ModelGroupTurnCurrentRoute = recoveringScheduledBaseline && !options.forceCurrentUnavailable
       ? {
@@ -256,7 +336,7 @@ export async function runModelGroupBeforeSend(
           ...(options.hasImages ? { hasImages: true } : {}),
           ...(options.scheduled ? { scheduled: true } : {}),
         },
-      });
+      }, row.readOnlyLocal ? { readOnlyLocal: true } : undefined);
       options.signal?.throwIfAborted();
       if (resolved.outcome === 'missing' && !isExpandedModelGroupId(deferred.selection.id)) {
         if (!await ports.clearDeferredChoice?.(sessionId, stored.raw)) {
@@ -277,7 +357,9 @@ export async function runModelGroupBeforeSend(
       const target = { ...resolved.route, agentDeviceId: resolved.route.agentDeviceId ?? null };
       const targetFastMode = deferred.options.fastMode === false ? false : target.fastMode;
       decisionId = resolved.decisionId;
-      const currentAccountId = current.providerId ? ports.readTaskAccount?.(sessionId, current.providerId) : undefined;
+      const currentAccountId = current.providerId
+        ? ports.readTaskAccount?.(sessionId, current.providerId, current.sdkSessionId)
+        : undefined;
       const pickedKey = modelGroupCandidateKey(resolved.route);
       const savedPermission = parseScheduledModelBaseline(row.scheduledModelBaseline)?.permissionMode;
       if (targetMatchesPickedKey(pickedKey, { ...current, accountId: currentAccountId }) &&
@@ -290,6 +372,14 @@ export async function runModelGroupBeforeSend(
           binding: { selection: deferred.selection, pickedKey, options: deferredBindingOptions },
         });
         await ports.settleAppliedChoice?.(sessionId);
+        if (!target.agentDeviceId) {
+          await ports.releaseLocalProviderGroup?.(sessionId, target.providerId);
+        } else {
+          await ports.releaseForeignProviderGroup?.(sessionId, {
+            agentDeviceId: target.agentDeviceId,
+            providerId: target.providerId,
+          });
+        }
         if (decisionId) ports.commitDeferredSelection?.(decisionId);
         return { switched: false };
       }
@@ -329,7 +419,7 @@ export async function runModelGroupBeforeSend(
         : (selectedFastMode ?? fallbackFastMode);
 
       const rowAccountId = recoveringScheduledBaseline && row.providerId
-        ? ports.readTaskAccount?.(sessionId, row.providerId)
+        ? ports.readTaskAccount?.(sessionId, row.providerId, row.sdkSessionId)
         : undefined;
       const effectiveCrossEngine = recoveringScheduledBaseline
         ? (switchDecision.target.agentKind !== agentKind
@@ -343,7 +433,17 @@ export async function runModelGroupBeforeSend(
           && (switchDecision.target.accountId ?? null) !== (rowAccountId ?? null)
           && Boolean(switchDecision.target.accountId || rowAccountId))
         : switchDecision.crossAccount === true;
-      const useCrossPath = effectiveCrossEngine || effectiveCrossLocation || effectiveCrossAccount || switchDecision.requiresHandoffForWindow === true;
+      const target = switchDecision.target;
+      const localSubscriptionTarget = target.agentKind !== 'acp' && !target.agentDeviceId && !row.remoteHostId
+        && (ports.usesLocalSubscriptionAccounts?.(target.providerId)
+          || (!current.agentDeviceId && ports.usesLocalSubscriptionAccounts?.(current.providerId)));
+      const previousBinding = localSubscriptionTarget && !effectiveCrossLocation && !effectiveCrossAccount && !target.accountId
+        ? await readModelGroupBindingForDispatch(sessionId) : null;
+      const leavesExplicitAccount = previousBinding && targetMatchesPickedKey(previousBinding.pickedKey, current)
+        && modelGroupCandidateAccountId(previousBinding.pickedKey) !== undefined;
+      const localSourceChanges = localSubscriptionTarget &&
+        (effectiveCrossLocation || effectiveCrossAccount || row.providerId !== target.providerId || !!leavesExplicitAccount);
+      const useCrossPath = effectiveCrossEngine || effectiveCrossLocation || effectiveCrossAccount || localSourceChanges;
       const modelChoiceCommit = deferred && stored ? {
         expected: stored.raw, scheduledBaseline: row.scheduledModelBaseline,
         binding: { selection: switchDecision.selection, pickedKey: modelGroupCandidateKey(switchDecision.target), options: deferredBindingOptions },
@@ -365,11 +465,13 @@ export async function runModelGroupBeforeSend(
             agentDeviceId: switchDecision.target.agentDeviceId || undefined,
             accountId: switchDecision.target.accountId,
           }),
+          Date.now(),
+          switchDecision.alignment ? { completeAlignment: switchDecision.alignment } : undefined,
         );
       };
       const localRoute = switchDecision.target.agentDeviceId ? {} : {
         ...(switchDecision.target.accountId ? { accountId: switchDecision.target.accountId } : {}),
-        ...(effectiveCrossAccount ? { accountChanges: true } : {}),
+        ...(effectiveCrossAccount || localSourceChanges ? { accountChanges: true } : {}),
         ...(!modelChoiceCommit ? { commitLocalRoute: commitRoute } : {}),
       };
       const fallbackEffort = recoveringScheduledBaseline
@@ -381,44 +483,50 @@ export async function runModelGroupBeforeSend(
         ? nextFastMode
         : selectedFastMode;
       if (!useCrossPath) {
+        if (switchDecision.target.agentDeviceId && switchDecision.requiresHandoffForWindow) {
+          return { switched: false, stopRetry: true };
+        }
         if (!switchDecision.target.agentDeviceId && ports.pinLocalSource) {
           await ports.pinLocalSource(sessionId, {
             providerId: switchDecision.target.providerId,
             ...(switchDecision.target.accountId ? { accountId: switchDecision.target.accountId } : {}),
           });
         }
-        const sameRes = await ports.applySameEngineRoute({
-          ...choiceOptions,
-          sessionId,
-          model: switchDecision.target.model,
-          providerId: switchDecision.target.providerId,
-          effort: nextEffort,
-          fastMode: nextFastMode,
-          effortExplicit: Boolean(switchDecision.target.effort),
-          fastExplicit: selectedFastMode !== undefined,
-          routeChangeAttribution,
-        });
-        if (sameRes.contextWindowConfirmationRequired) {
-          const crossRes = await ports.performCrossSwitch({
+        let sameRes: Awaited<ReturnType<RunModelGroupBeforeSendPorts['applySameEngineRoute']>>;
+        try {
+          sameRes = await ports.applySameEngineRoute({
             ...choiceOptions,
             sessionId,
-            targetAgentKind: targetMakerAgent,
-            agentDeviceId: switchDecision.target.agentDeviceId,
             model: switchDecision.target.model,
             providerId: switchDecision.target.providerId,
-            effort: crossEffort,
-            fastMode: crossFastMode,
-            skipBootstrap: !options.bootstrapAfterSwitch,
+            effort: nextEffort,
+            fastMode: nextFastMode,
+            effortExplicit: Boolean(switchDecision.target.effort),
+            fastExplicit: selectedFastMode !== undefined,
+            applyingUnattendedSelection: true,
             routeChangeAttribution,
-            ...localRoute,
           });
-          switched = crossRes.switched;
-        } else if (sameRes.deferred || sameRes.superseded) {
+        } catch (error) {
+          if (!applyingDeferredChoice && isIpcError(error) &&
+            (error.code.startsWith('MODEL_WINDOW_') || error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN')) {
+            return { switched: false, stopRetry: true };
+          }
+          throw error;
+        }
+        if (sameRes.contextWindowConfirmationRequired || sameRes.deferred || sameRes.superseded) {
           stopRetry = true;
         } else {
           switched = true;
           committedModel = sameRes.effectiveModelId ?? committedModel;
           if (sameRes.effectiveProviderId) committedProviderId = sameRes.effectiveProviderId;
+          if (!switchDecision.target.agentDeviceId) {
+            await ports.releaseLocalProviderGroup?.(sessionId, committedProviderId);
+          } else {
+            await ports.releaseForeignProviderGroup?.(sessionId, {
+              agentDeviceId: switchDecision.target.agentDeviceId,
+              providerId: committedProviderId,
+            });
+          }
         }
       } else {
         const crossRes = await ports.performCrossSwitch({
@@ -464,23 +572,9 @@ export async function runModelGroupBeforeSend(
         return { switched: true, decision: switchDecision };
       }
 
-      if (ports.writeSwitchNote) {
-        const reason = ports.describeCause?.(switchDecision.cause) ?? DEFAULT_CAUSE_LABELS[switchDecision.cause];
-        const note: ModelGroupRouteNote = {
-          pluginName: switchDecision.groupName,
-          outcome: 'routed',
-          modelName: switchDecision.toLabel,
-          ...(switchDecision.target.effort ? { effort: switchDecision.target.effort } : {}),
-          reason: `${switchDecision.fromLabel} → ${reason}`,
-          source: 'model-group',
-        };
-        await ports.writeSwitchNote(sessionId, note, `model-group-turn:${sessionId}:${randomUUID()}`).catch((error) => {
-          log.warn('model group mid-task switch note failed', {
-            sessionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-      }
+      if (switchDecision.decisionId) ports.commitRoutePick(switchDecision.decisionId);
+
+      await writeModelGroupSwitchNote(ports, sessionId, switchDecision);
 
       log.info('model group mid-task switch applied before send', {
         sessionId,
@@ -500,31 +594,87 @@ export async function runModelGroupBeforeSend(
       return applySwitchDecision(decision);
     }
 
+    const throwReserveBlocked = (groupName: string, reasons?: readonly string[]): never => {
+      hardBlocked = true;
+      throwIpcError(
+        'MODEL_SELECTION_UNAVAILABLE',
+        formatUnavailableModelGroup(groupName, reasons && reasons.length > 0 ? [...reasons] : ['belowReserve']),
+      );
+    };
+
+    let mustBlockOnSwitchFailure = false;
+    let blockGroupName = '';
     const excludedCandidateKeys = new Set<string>();
     const MAX_PRE_SEND_SWITCH_ATTEMPTS = 4;
     for (let attempt = 0; attempt < MAX_PRE_SEND_SWITCH_ATTEMPTS; attempt++) {
       if (options.signal?.aborted) return { switched: false };
-      const currentDecision = attempt === 0
-        ? decision
-        : await ports.evaluateTurnRouting(sessionId, evaluationCurrent, {
-            hasImages: options.hasImages === true,
-            autoResume: options.autoResume === true,
-            scheduled: options.scheduled === true,
-            overrideSelection,
-            excludedCandidateKeys,
-            ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
-          });
+      let currentDecision: ModelGroupTurnDecision;
+      try {
+        currentDecision = attempt === 0
+          ? decision
+          : await ports.evaluateTurnRouting(sessionId, evaluationCurrent, {
+              hasImages: options.hasImages === true,
+              autoResume: options.autoResume === true,
+              scheduled: options.scheduled === true,
+              overrideSelection,
+              excludedCandidateKeys,
+              ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
+            });
+      } catch (error) {
+        if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+        throw error;
+      }
+      if (currentDecision.action === 'block') {
+        throwReserveBlocked(currentDecision.groupName, currentDecision.reasons);
+      }
       if (currentDecision.action !== 'switch' || options.signal?.aborted) {
+        if (mustBlockOnSwitchFailure && !options.signal?.aborted) {
+          throwReserveBlocked(blockGroupName);
+        }
         return { switched: false };
       }
-      const canRetryNextCandidate =
-        currentDecision.cause === 'preflight-unavailable' || currentDecision.cause === 'image-input';
+      if (currentDecision.currentBelowReserve) {
+        mustBlockOnSwitchFailure = true;
+        blockGroupName = currentDecision.groupName;
+      }
+      if (currentDecision.alignment) {
+        const alignment = currentDecision.alignment;
+        const release = claimModelGroupAlignment(sessionId, alignment);
+        if (release) {
+          try {
+            const applied = await applySwitchDecision(currentDecision);
+            if (applied.switched) return applied;
+          } catch (error) {
+            log.warn('model group alignment could not be applied', {
+              sessionId, error: error instanceof Error ? error.name : 'unknown',
+            });
+          } finally {
+            release();
+          }
+          clearModelGroupAlignments(alignment.routeId, alignment.id, sessionId);
+        }
+        continue;
+      }
+      const canRetryNextCandidate = currentDecision.cause === 'preflight-unavailable'
+        || currentDecision.cause === 'source-disabled'
+        || currentDecision.cause === 'image-input';
       try {
         const applied = await applySwitchDecision(currentDecision);
-        if (applied.stopRetry) return { switched: false };
-        if (applied.switched || !canRetryNextCandidate) return applied;
+        if (applied.stopRetry) {
+          if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+          return { switched: false };
+        }
+        if (applied.switched) return applied;
+        if (!canRetryNextCandidate) {
+          if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+          return applied;
+        }
       } catch (error) {
-        if (!canRetryNextCandidate) throw error;
+        if (hardBlocked) throw error;
+        if (!canRetryNextCandidate) {
+          if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+          throw error;
+        }
         log.warn('model group pre-send switch candidate failed; trying next candidate', {
           sessionId,
           cause: currentDecision.cause,
@@ -534,16 +684,20 @@ export async function runModelGroupBeforeSend(
         });
       }
       const failedKey = modelGroupCandidateKey(currentDecision.target);
-      if (excludedCandidateKeys.has(failedKey)) return { switched: false };
+      if (excludedCandidateKeys.has(failedKey)) {
+        if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+        return { switched: false };
+      }
       excludedCandidateKeys.add(failedKey);
     }
+    if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
     return { switched: false };
   };
 
   try {
     return ports.runAsOwner ? await ports.runAsOwner(execute) : await execute();
   } catch (error) {
-    if (applyingDeferredChoice) throw error;
+    if (applyingDeferredChoice || hardBlocked) throw error;
     log.warn('model group pre-send evaluation skipped after error', {
       sessionId,
       error: error instanceof Error ? error.message : String(error),

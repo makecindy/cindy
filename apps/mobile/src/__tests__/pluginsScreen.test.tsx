@@ -62,7 +62,8 @@ it("uses UIKit search to filter and clear without replaying JS text into native 
   await act(async () => root.render(createElement(PluginsScreen)));
   const search = fixture.props.get("stack").headerSearchBarOptions;
   expect(search).toMatchObject({
-    placement: "stacked",
+    placement: "integrated",
+    allowToolbarIntegration: true,
     hideWhenScrolling: false,
   });
   const setText = vi.fn();
@@ -3545,4 +3546,18 @@ it("recovers the market list with its Retry after the first read failed (mock ma
     expect(shownMarket().status).toBe("ready");
     expect(shownMarket().items.map((entry: any) => entry.name)).toContain("Demo Agenda");
   } finally { setPluginMarketVisualScenario("normal", true); }
+});
+
+it("marks the selected computer explicit when launching a new task from plugin details", async () => {
+  fixture.push.mockClear();
+  await openDetail();
+  await act(async () => fixture.props.get("detail").onNewTask());
+  expect(fixture.push).toHaveBeenCalledWith({
+    pathname: "/sessions/new",
+    params: expect.objectContaining({
+      deviceId: "mac",
+      deviceName: "Mac",
+      deviceExplicit: "1",
+    }),
+  });
 });

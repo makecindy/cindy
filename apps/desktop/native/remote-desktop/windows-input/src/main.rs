@@ -13,13 +13,29 @@ mod privacy;
 mod verify;
 
 static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn write_line_to(out: &mut impl Write, line: &str) -> bool {
+    writeln!(out, "{line}").is_ok() && out.flush().is_ok()
+}
+
+fn write_line(line: &str) -> bool {
+    write_line_to(&mut io::stdout().lock(), line)
+}
+
+fn input_batch(line: &[u8], desktop_changed: bool, input_held: bool) -> Option<Vec<Value>> {
+    let events: Vec<Value> = serde_json::from_slice(line).ok()?;
+    if events.len() > 64 || (desktop_changed && (input_held || !events.is_empty())) {
+        return None;
+    }
+    Some(events)
+}
+
 fn send(input: INPUT) -> bool {
     let ok = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) == 1 };
     if !ok {
         let status = unsafe { GetLastError() };
         if !FAILED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            println!("error send_input {status}");
-            io::stdout().flush().ok();
+            let _ = write_line(&format!("error send_input {status}"));
         }
     }
     ok
@@ -167,19 +183,18 @@ fn counter_session() {
         if parts.len() != 2 || parts[0].len() > 16 || parts[0].parse::<u64>().is_err()
             || !["0", "1"].contains(&parts[1]) { break; }
         let value = clipboard_counter().map(|v| v.to_string()).unwrap_or_else(|_| "unavailable".into());
-        println!("{} {}", parts[0], value);
-        if io::stdout().flush().is_err() { break; }
+        if !write_line(&format!("{} {}", parts[0], value)) { break; }
     }
 }
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("--lock-screen") => {
             if !desktop::lock() { std::process::exit(2); }
-            println!("locked");
+            let _ = write_line("locked");
             return;
         }
         Some("--lock-state") => {
-            println!("{}", match desktop::locked() {
+            let _ = write_line(match desktop::locked() {
                 Some(true) => "locked", Some(false) => "unlocked", None => "unavailable",
             });
             return;
@@ -188,7 +203,7 @@ fn main() {
         Some("--verify-owner") => {
             let window = std::env::args().nth(2).and_then(|value| value.parse::<isize>().ok());
             let reason: String = std::env::args().nth(3).unwrap_or_default().chars().take(200).collect();
-            println!("{}", match window.map(|window| verify::verify(window, &reason)) {
+            let _ = write_line(match window.map(|window| verify::verify(window, &reason)) {
                 Some(Some(true)) => "verified",
                 Some(Some(false)) => "denied",
                 _ => "unavailable",
@@ -208,14 +223,20 @@ fn main() {
     }
     if matches!(std::env::args().nth(1).as_deref(), Some("--clipboard-selection" | "--clipboard-content-selection")) {
         match selection::read(std::env::args().nth(1).as_deref() == Some("--clipboard-content-selection")) {
-            Ok(text) => println!("{}", serde_json::json!({"text":text})),
-            Err(_) => std::process::exit(2),
+            Ok(text) => {
+                let _ = write_line(&serde_json::json!({"text":text}).to_string());
+            }
+            Err(selection::SelectionError::Protected) => std::process::exit(3),
+            Err(selection::SelectionError::TooLong) => std::process::exit(4),
+            Err(selection::SelectionError::Unavailable) => std::process::exit(2),
         }
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--clipboard-version") {
         match clipboard_counter() {
-            Ok(value) => println!("{value}"),
+            Ok(value) => {
+                let _ = write_line(&value.to_string());
+            }
             Err(_) => std::process::exit(2),
         }
         return;
@@ -244,36 +265,29 @@ fn main() {
     let mut buttons = HashSet::new();
     let mut desktop = desktop::InputDesktop::new();
     if let Err(status) = desktop.bind() {
-        println!("error input_desktop {status}");
+        let _ = write_line(&format!("error input_desktop {status}"));
         return;
     }
-    println!("ready");
-    io::stdout().flush().ok();
+    if !write_line("ready") {
+        return;
+    }
     'input: loop {
         let line = match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(line) => line,
             Err(mpsc::RecvTimeoutError::Timeout) => break,
             Err(_) => break,
         };
-        match desktop.bind() {
-            Ok(true) => {
-                release(&mut keys, &mut buttons);
-                break;
-            }
-            Ok(false) => (),
+        let desktop_changed = match desktop.bind() {
+            Ok(changed) => changed,
             Err(status) => {
-                println!("error input_desktop {status}");
-                io::stdout().flush().ok();
+                let _ = write_line(&format!("error input_desktop {status}"));
                 break;
             }
-        }
-        let events: Vec<Value> = match serde_json::from_slice(&line) {
-            Ok(v) => v,
-            Err(_) => break,
         };
-        if events.len() > 64 {
+        let input_held = !keys.is_empty() || !buttons.is_empty();
+        let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
-        }
+        };
         for e in events {
             if desktop.bind() != Ok(false) {
                 break 'input;
@@ -352,8 +366,44 @@ fn main() {
         if FAILED.load(std::sync::atomic::Ordering::SeqCst) {
             break;
         }
-        println!("ok");
-        io::stdout().flush().ok();
+        if !write_line("ok") {
+            break;
+        }
     }
     release(&mut keys, &mut buttons);
+}
+
+#[cfg(test)]
+mod input_batch_tests {
+    use super::{input_batch, write_line_to};
+    use std::io::{self, Write};
+
+    struct BrokenPipeWriter;
+    impl Write for BrokenPipeWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+    }
+
+    #[test]
+    fn only_an_idle_heartbeat_can_cross_an_input_desktop_change() {
+        assert_eq!(input_batch(b"[]\n", true, false), Some(vec![]));
+        assert_eq!(input_batch(b"[]\n", true, true), None);
+        assert_eq!(input_batch(b"[{\"kind\":\"release\"}]\n", true, false), None);
+        let key = br#"[{"kind":"key","code":"KeyA","down":true}]"#;
+        assert_eq!(input_batch(key, true, false), None);
+        assert_eq!(input_batch(key, false, false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn write_line_returns_false_instead_of_panicking_on_broken_pipe() {
+        let mut writer = BrokenPipeWriter;
+        assert!(!write_line_to(&mut writer, "ok"));
+        let mut out = Vec::new();
+        assert!(write_line_to(&mut out, "ok"));
+        assert_eq!(out, b"ok\n");
+    }
 }

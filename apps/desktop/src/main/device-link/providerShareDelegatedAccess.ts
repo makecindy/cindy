@@ -132,7 +132,9 @@ function executorProof(peer: string, linkedShareAgentNet?: boolean) {
   const guest = parseProviderSharePeer(peer), executorDeviceId = getDeviceId();
   if (guest?.role !== 'guest' || !executorDeviceId) return null;
   const input = { shareId: guest.shareId, memberId: guest.memberId, guestDeviceId: guest.deviceId, executorDeviceId };
-  return linkedShareAgentNet ? linkedProviderShareExecutorProof(input) : agentNetProviderExecutorProof(input);
+  if (linkedShareAgentNet) return linkedProviderShareExecutorProof(input);
+  try { return agentNetProviderExecutorProof(input); }
+  catch { return null; }
 }
 
 function standbyAnchor(peer: string, sessionId: string): Lease | null {

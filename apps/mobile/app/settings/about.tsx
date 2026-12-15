@@ -3,7 +3,12 @@ import { useUpdates } from 'expo-updates';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Platform, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import {
+  officialCommunityGroupDeepLink,
+  officialCommunityGroupShareUrl,
+} from '@cindy/maker-shared/official-community-group';
 import { useAuth } from '@/auth/AuthContext';
+import { receiveChatInviteLink } from '@/chat/chatInviteIntent';
 import {
   clearAnalyticsEnabledOverride,
   getAnalyticsConsentState,
@@ -28,6 +33,7 @@ import {
   resolveMobileDownloadPageUrl,
   shouldShowIosBetaWebsiteHint,
 } from '@/settings/betaPreviewHint';
+import { AutoDiagnosticsGroup } from '@/settings/AutoDiagnosticsGroup';
 import { SettingsSubpage } from '@/settings/SettingsSubpage';
 import {
   ActionInfoRow,
@@ -51,10 +57,15 @@ import {
   reconcileTestFlightManualOutcome,
   type TestFlightCheckOutcome,
 } from '@/update/testFlightUpdate';
+import { useTestFlightUpdateState } from '@/update/testFlightUpdateStore';
+import { TestFlightUpdateBadge } from '@/update/TestFlightUpdateIndicators';
 import { hasPrivacyConsent } from '@/update/updateConsentGate';
 import { useBetaChannel } from '@/update/useBetaChannel';
 import { useBundleUpdatePrompt } from '@/update/useBundleUpdatePrompt';
-import { useTestFlightUpdatePrompt } from '@/update/useTestFlightUpdatePrompt';
+import {
+  promptTestFlightUpdate,
+  useTestFlightUpdatePrompt,
+} from '@/update/useTestFlightUpdatePrompt';
 import { useUpdateChannelGate } from '@/update/useUpdateChannelGate';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 
@@ -90,6 +101,8 @@ export default function AboutSettingsScreen() {
     enabled: tfUpdateCheckEnabled,
     checkNow: checkTestFlightUpdate,
   } = useTestFlightUpdatePrompt({ auto: false });
+  const tfUpdateState = useTestFlightUpdateState();
+  const tfAvailableTarget = tfUpdateState.available;
   const playManagedUpdates = Platform.OS === 'android' && isGooglePlayInstallation();
   const bundleCheckEnabled = shouldCheckBundleUpdate({
     isSelfHosted: IS_OTA_SELFHOST,
@@ -279,6 +292,14 @@ export default function AboutSettingsScreen() {
   const openIosBetaWebsite = useCallback(() => {
     void Linking.openURL(resolveMobileDownloadPageUrl()).catch(() => undefined);
   }, []);
+  const openOfficialGroup = useCallback(() => {
+    if (auth.isAuthenticated) {
+      receiveChatInviteLink(officialCommunityGroupDeepLink(AUTH_REGION));
+      return;
+    }
+    void Linking.openURL(officialCommunityGroupShareUrl(AUTH_REGION)).catch(() => undefined);
+  }, [auth.isAuthenticated]);
+
   const openDeveloperSettings = useCallback(() => {
     push('/settings/developer');
   }, [push]);
@@ -317,6 +338,17 @@ export default function AboutSettingsScreen() {
             value={DESKTOP_PACKAGE_VERSION}
           />
         ) : null}
+        {tfAvailableTarget ? (
+          <ActionInfoRow
+            accessibilityLabel={`${t('update.testFlight.drawerTitle')}, ${tfAvailableTarget.formalVersion ?? tfAvailableTarget.buildNumber}`}
+            key="testflight-update"
+            label={t('update.testFlight.drawerTitle')}
+            onPress={() => promptTestFlightUpdate(tfAvailableTarget)}
+            testID="settings.testFlightUpdateRow"
+            trailing={<TestFlightUpdateBadge />}
+            value={tfAvailableTarget.formalVersion ?? tfAvailableTarget.buildNumber}
+          />
+        ) : null}
         {showManualUpdateCheck ? (
           <ActionInfoRow
             accessibilityLabel={updateBusy
@@ -345,6 +377,22 @@ export default function AboutSettingsScreen() {
           />
         ) : null}
       </SettingsGroup>
+
+      {!REVIEW_MODE ? (
+        <SettingsGroup
+          footer={t('settings.community.officialGroupHint')}
+          testID="settings.communityGroup"
+          title={t('settings.community.sectionTitle')}
+        >
+          <ActionInfoRow
+            accessibilityLabel={t('settings.community.officialGroupLabel')}
+            key="official-group"
+            label={t('settings.community.officialGroupLabel')}
+            onPress={openOfficialGroup}
+            testID="settings.officialGroupRow"
+          />
+        </SettingsGroup>
+      ) : null}
 
       <SettingsGroup title={t('settings.legal.sectionTitle')}>
         <ActionInfoRow
@@ -402,6 +450,8 @@ export default function AboutSettingsScreen() {
           />
         </SettingsGroup>
       ) : null}
+
+      <AutoDiagnosticsGroup />
 
       <SettingsGroup testID="settings.debugGroup">
         <ActionInfoRow

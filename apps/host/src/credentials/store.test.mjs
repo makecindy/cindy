@@ -164,3 +164,142 @@ test('native credentials resolve Electron only for encryption or decryption and 
   assert.equal(fs.readFileSync(path.join(dir, 'existing.enc'), 'utf8'), 'synthetic-ciphertext');
   assert.equal(fs.existsSync(path.join(electron, 'entry-ran')), false);
 });
+
+test('caches repeated reads and decryptions per store instance and invalidates on write, remove, and external change', async (t) => {
+  const userDataDir = tempProfile(t);
+  fs.writeFileSync(path.join(userDataDir, 'keychain-identity'), 'Cindy\n');
+  let decryptCalls = 0;
+  let encryptCalls = 0;
+  let failDecrypt = false;
+  const run = (_binary, _args, options) => {
+    const { operation, value } = JSON.parse(options.input);
+    if (operation === 'encrypt') {
+      encryptCalls += 1;
+      return { status: 0, stdout: JSON.stringify({ value: `sealed:${encryptCalls}:${value}` }) };
+    }
+    decryptCalls += 1;
+    if (failDecrypt) return { status: 1, stdout: '' };
+    const separator = value.indexOf(':', 7);
+    return { status: 0, stdout: JSON.stringify({ value: value.slice(separator + 1) }) };
+  };
+  const storeA = await createCredentialStore({ userDataDir, platform: 'win32', electronBinary: 'test-electron', run });
+  const storeB = await createCredentialStore({ userDataDir, platform: 'win32', electronBinary: 'test-electron', run });
+
+  storeA.write('provider_a', 'secret-v1');
+  const fileA = path.join(userDataDir, 'safe-storage', 'provider_a.enc');
+  const ciphertextV1 = fs.readFileSync(fileA, 'utf8');
+
+  assert.equal(storeA.read('provider_a'), 'secret-v1');
+  assert.equal(decryptCalls, 1);
+  assert.equal(storeA.read('provider_a'), 'secret-v1');
+  assert.equal(storeA.decrypt(ciphertextV1), 'secret-v1');
+  assert.equal(decryptCalls, 1);
+
+  assert.equal(storeB.read('provider_a'), 'secret-v1');
+  assert.equal(decryptCalls, 2);
+  assert.equal(storeB.read('provider_a'), 'secret-v1');
+  assert.equal(decryptCalls, 2);
+
+  assert.throws(() => storeA.write('provider_a', 'aborted', () => { throw new Error('commit_refused'); }), /commit_refused/);
+  assert.equal(storeA.read('provider_a'), 'secret-v1');
+  assert.equal(decryptCalls, 2);
+
+  storeA.write('provider_a', 'secret-v2');
+  const ciphertextV2 = fs.readFileSync(fileA, 'utf8');
+  assert.equal(storeA.decrypt(ciphertextV2), 'secret-v2');
+  assert.equal(decryptCalls, 3);
+  assert.equal(storeA.read('provider_a'), 'secret-v2');
+  assert.equal(decryptCalls, 3);
+  assert.equal(storeA.decrypt(ciphertextV1), 'secret-v1');
+  assert.equal(decryptCalls, 4);
+
+  fs.writeFileSync(fileA, 'sealed:99:external-secret', 'utf8');
+  assert.equal(storeA.read('provider_a'), 'external-secret');
+  assert.equal(decryptCalls, 5);
+  assert.equal(storeA.read('provider_a'), 'external-secret');
+  assert.equal(decryptCalls, 5);
+
+  fs.unlinkSync(fileA);
+  assert.equal(storeA.read('provider_a'), null);
+
+  storeA.write('provider_a', 'secret-v3');
+  const ciphertextV3 = fs.readFileSync(fileA, 'utf8');
+  failDecrypt = true;
+  assert.throws(() => storeA.read('provider_a'), /CREDENTIAL_STORE_UNAVAILABLE/);
+  assert.equal(decryptCalls, 6);
+  failDecrypt = false;
+  assert.equal(storeA.read('provider_a'), 'secret-v3');
+  assert.equal(decryptCalls, 7);
+
+  assert.throws(() => storeA.remove('provider_a', () => { throw new Error('remove_refused'); }), /remove_refused/);
+  assert.equal(storeA.read('provider_a'), 'secret-v3');
+  assert.equal(decryptCalls, 7);
+
+  storeA.remove('provider_a');
+  assert.equal(storeA.read('provider_a'), null);
+  assert.equal(storeA.decrypt(ciphertextV3), 'secret-v3');
+  assert.equal(decryptCalls, 8);
+});
+
+test('evicts direct decrypt cache entries on write and remove for pre-existing records never read by the store', async (t) => {
+  const userDataDir = tempProfile(t);
+  fs.writeFileSync(path.join(userDataDir, 'keychain-identity'), 'Cindy\n');
+  const storageDir = path.join(userDataDir, 'safe-storage');
+  fs.mkdirSync(storageDir, { recursive: true });
+  const writeTarget = path.join(storageDir, 'preexisting_write.enc');
+  const removeTarget = path.join(storageDir, 'preexisting_remove.enc');
+  const untouchedTarget = path.join(storageDir, 'preexisting_other.enc');
+  fs.writeFileSync(writeTarget, 'sealed:1:old-write-secret', 'utf8');
+  fs.writeFileSync(removeTarget, 'sealed:2:old-remove-secret', 'utf8');
+  fs.writeFileSync(untouchedTarget, 'sealed:3:other-secret', 'utf8');
+
+  let decryptCalls = 0;
+  let encryptCalls = 10;
+  const store = await createCredentialStore({
+    userDataDir,
+    platform: 'win32',
+    electronBinary: 'test-electron',
+    run: (_binary, _args, options) => {
+      const { operation, value } = JSON.parse(options.input);
+      if (operation === 'encrypt') {
+        encryptCalls += 1;
+        return { status: 0, stdout: JSON.stringify({ value: `sealed:${encryptCalls}:${value}` }) };
+      }
+      decryptCalls += 1;
+      const separator = value.indexOf(':', 7);
+      return { status: 0, stdout: JSON.stringify({ value: value.slice(separator + 1) }) };
+    },
+  });
+
+  const writeCiphertext = fs.readFileSync(writeTarget, 'utf8');
+  const removeCiphertext = fs.readFileSync(removeTarget, 'utf8');
+  const untouchedCiphertext = fs.readFileSync(untouchedTarget, 'utf8');
+
+  assert.equal(store.decrypt(writeCiphertext), 'old-write-secret');
+  assert.equal(store.decrypt(removeCiphertext), 'old-remove-secret');
+  assert.equal(store.decrypt(untouchedCiphertext), 'other-secret');
+  assert.equal(decryptCalls, 3);
+  assert.equal(store.decrypt(writeCiphertext), 'old-write-secret');
+  assert.equal(store.decrypt(removeCiphertext), 'old-remove-secret');
+  assert.equal(decryptCalls, 3);
+
+  assert.throws(() => store.write('preexisting_write', 'aborted', () => { throw new Error('commit_refused'); }), /commit_refused/);
+  assert.equal(store.decrypt(writeCiphertext), 'old-write-secret');
+  assert.equal(decryptCalls, 3);
+
+  store.write('preexisting_write', 'new-write-secret');
+  assert.equal(store.decrypt(untouchedCiphertext), 'other-secret');
+  assert.equal(decryptCalls, 3);
+  assert.equal(store.decrypt(writeCiphertext), 'old-write-secret');
+  assert.equal(decryptCalls, 4);
+
+  assert.throws(() => store.remove('preexisting_remove', () => { throw new Error('remove_refused'); }), /remove_refused/);
+  assert.equal(store.decrypt(removeCiphertext), 'old-remove-secret');
+  assert.equal(decryptCalls, 4);
+
+  store.remove('preexisting_remove');
+  assert.equal(store.decrypt(untouchedCiphertext), 'other-secret');
+  assert.equal(decryptCalls, 4);
+  assert.equal(store.decrypt(removeCiphertext), 'old-remove-secret');
+  assert.equal(decryptCalls, 5);
+});
