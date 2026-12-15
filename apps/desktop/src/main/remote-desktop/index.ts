@@ -917,12 +917,15 @@ async function offer(
   const current = () =>
     activeGeneration === offerGeneration && remoteDesktop.hasLease(lease.lease);
   try {
+    const useGpu = gpuCaptureEnabled() && !handoff && !!settings &&
+      app.isHardwareAccelerationEnabled?.() !== false;
     const ready = captureWindow.start();
     host = captureWindow.contents;
     const currentHost = host;
     let iceDiagnostic: DesktopIceConfigDiagnostic | undefined;
+    const parallelReady = useGpu ? ready.then(() => null, (error: unknown) => ({ error })) : null;
     const [, iceConfig, windowsSupport] = await Promise.all([
-      ready,
+      parallelReady ? undefined : ready,
       loadOfferIce(ice, (result) => {
         iceDiagnostic = result;
       }),
@@ -932,8 +935,6 @@ async function offer(
     if (!current() || host !== currentHost || !currentHost || currentHost.isDestroyed())
       throw new Error('DESKTOP_LEASE_EXPIRED');
     let source: DesktopCapturerSource | null = null;
-    const useGpu = gpuCaptureEnabled() && !handoff && !!settings &&
-      app.isHardwareAccelerationEnabled?.() !== false;
     let gpuOnly = false;
     const hyprland = nativeWayland();
     if (hyprland && lease.display.id !== WAYLAND_DISPLAY_ID) await linuxMonitor(lease.display.id);
@@ -1013,6 +1014,10 @@ async function offer(
         }
       }
     }
+    const startupFailure = await parallelReady;
+    if (startupFailure) throw startupFailure.error;
+    if (!current() || host !== currentHost || currentHost.isDestroyed())
+      throw new Error('DESKTOP_LEASE_EXPIRED');
     if (!source && !nativeAvailable && !gpuOnly) {
       if (process.platform === 'win32') {
         const info = await diagnoseWindowsCaptureFailure('offer', windowsSupport, offerCurrent);

@@ -1512,3 +1512,37 @@ it('caps Windows auto video between drags and probes back up only after the queu
   await vi.advanceTimersByTimeAsync(500);
   expect(peer.getStats).not.toHaveBeenCalled();
 });
+
+it.each([false, true])('answers GPU offers before loopback audio settles (stopped: %s)', async (stopped) => {
+  const h = setup();
+  Object.assign(h.api, { gpuCapture: vi.fn() });
+  const gpu = { stream: media(false), stop: vi.fn() };
+  vi.mocked(gpuCaptureStream).mockResolvedValueOnce(gpu as any);
+  const source = media();
+  let resolve!: (value: typeof source) => void;
+  h.capture.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+  h.command({
+    id: 'offer', op: 'offer', lease: 'lease', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n',
+    attemptId: 'attempt', gpuCapture: true, sourceId: 'screen:1',
+    settings: { audio: true, fps: 60, quality: 'auto' },
+  });
+  await flush();
+  expect(h.reply).toHaveBeenCalledWith('offer', 'answer');
+  expect(h.capture).not.toHaveBeenCalled();
+  const transceiver = h.peers[0]!.audio;
+  expect(transceiver.direction).toBe('sendonly');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.capture).toHaveBeenCalledOnce();
+  if (stopped) h.stop();
+  resolve(source);
+  await flush();
+  expect(source.video.stop).toHaveBeenCalledOnce();
+  if (stopped) {
+    expect(source.sound.stop).toHaveBeenCalledOnce();
+    expect(transceiver.sender.replaceTrack).not.toHaveBeenCalled();
+  } else {
+    expect(transceiver.sender.replaceTrack).toHaveBeenCalledWith(source.sound);
+    expect(gpu.stream.getAudioTracks()).toEqual([source.sound]);
+    expect(source.sound.stop).not.toHaveBeenCalled();
+  }
+});

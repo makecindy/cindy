@@ -639,8 +639,14 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           }
           return boundedCapture(currentSourceId);
         };
+        let startLoopbackAfterAnswer = false;
         const gpuWithAudio = async () => {
           const wantsAudio = command.settings?.audio === true && !command.nativeAudio;
+          if (wantsAudio && command.attemptId && /^m=audio [1-9]\d* /m.test(command.sdp ?? '')) {
+            const video = await gpuStream();
+            startLoopbackAfterAnswer = true;
+            return video;
+          }
           const audioSource = wantsAudio ? await boundedCapture(currentSourceId, true) : null;
           try {
             const video = await gpuStream();
@@ -1494,7 +1500,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             };
           });
         if (current === generation) await api.reply(command.id, rtc.localDescription?.sdp ?? null);
-        const retryAudio = async (retry: number): Promise<void> => {
+        const retryAudio = async (retry: number, initial = false): Promise<void> => {
           await captureSettled;
           if (!audioSender || current !== generation || retry >= DESKTOP_AUDIO_RETRY_MS.length)
             return;
@@ -1517,12 +1523,12 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                 replacement?.getTracks().forEach((track) => {
                   if (track !== retained) track.stop();
                 });
-                if (!retained) void retryAudio(retry + 1);
+                if (!retained) void retryAudio(initial ? retry : retry + 1);
               }
             })();
-          }, DESKTOP_AUDIO_RETRY_MS[retry]);
+          }, initial ? 0 : DESKTOP_AUDIO_RETRY_MS[retry]);
         };
-        if (audioTransceiver && !command.nativeAudio) void retryAudio(0);
+        if (audioTransceiver && !command.nativeAudio) void retryAudio(0, startLoopbackAfterAnswer);
       } catch (error) {
         if (current === generation) {
           stop();

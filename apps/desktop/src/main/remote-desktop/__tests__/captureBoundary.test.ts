@@ -3870,3 +3870,21 @@ it('pauses NATIVE_FRAME while macOS privacy screen prepares and logs structured 
     });
   }
 });
+
+it('starts Windows source selection while the GPU capture page loads, then waits for registration', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32', env: {} });
+  h.windowsSupport.mockResolvedValue('missing');
+  h.lockState.mockResolvedValue('unlocked');
+  const pending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } }, 'sdp',
+    { fps: 30, quality: 'auto', audio: true }, false, 'attempt',
+  );
+  await vi.waitFor(() => expect(h.getSources).toHaveBeenCalledOnce());
+  expect(h.owner.send).not.toHaveBeenCalled();
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  const cmd = h.owner.send.mock.lastCall[1];
+  expect(cmd).toMatchObject({ gpuCapture: true, sourceId: 'screen:1' });
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), cmd.id, 'answer');
+  await expect(pending).resolves.toBe('answer');
+});
