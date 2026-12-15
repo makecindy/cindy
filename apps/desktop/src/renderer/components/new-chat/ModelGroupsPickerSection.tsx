@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { Settings2, Sparkles, Star } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -136,6 +136,7 @@ export function ModelGroupsPickerSection({
   picker,
   query,
   onPicked,
+  detachGeneration,
   variant = 'rail',
   deviceId,
   hideSectionTitle = false,
@@ -146,6 +147,7 @@ export function ModelGroupsPickerSection({
   picker: ModelGroupsPickerProps;
   query: string;
   onPicked(): void;
+  detachGeneration?: RefObject<number>;
   variant?: ModelGroupsPickerVariant;
   deviceId?: string;
   hideSectionTitle?: boolean;
@@ -187,13 +189,18 @@ export function ModelGroupsPickerSection({
     picker.onManage?.();
     onPicked();
   };
-  const applyChoice = async (run: () => void | boolean | Promise<void | boolean>) => {
+  const applyChoice = async (
+    run: () => void | boolean | Promise<void | boolean>,
+    pickerGeneration?: RefObject<number>,
+  ) => {
     if (selectionInFlight.current) return;
     selectionInFlight.current = true;
+    const generation = pickerGeneration?.current;
     try {
       const result = run();
       const applied = result && typeof result === 'object' ? await result : result;
-      if (applied !== false && mountedRef.current) onPicked();
+      const current = pickerGeneration ? pickerGeneration.current === generation : mountedRef.current;
+      if (applied !== false && current) onPicked();
     } catch {
       return;
     } finally {
@@ -201,7 +208,7 @@ export function ModelGroupsPickerSection({
     }
   };
   const detach = () => {
-    if (!picker.detachDisabled && picker.onDetach) void applyChoice(picker.onDetach);
+    if (!picker.detachDisabled && picker.onDetach) void applyChoice(picker.onDetach, detachGeneration);
   };
   const showManagedBanner = !device && (variant === 'rail' || variant === 'all') && !!picker.managedMeta && !!picker.onDetach;
   const activeEffortCanOpen = !!activeEffort && activeEffort.efforts.length >= 2;

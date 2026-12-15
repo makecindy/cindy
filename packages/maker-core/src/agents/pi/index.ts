@@ -2385,8 +2385,10 @@ export class PiAgent extends BaseAgent {
     const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !remote && !hosted && !opts[LOCAL_AGENT_CLIENT]
       ? opts.imProjectQuery : undefined;
     const imQueryTools = imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '';
+    const filesystemReadTools = ['read', 'grep', 'find', 'ls'];
+    const snapshotHiddenTools = imQuery?.snapshot ? new Set(filesystemReadTools) : undefined;
     const readOnlyToolNames = [
-      'read', 'grep', 'find', 'ls',
+      ...(snapshotHiddenTools ? [] : filesystemReadTools),
       ...(imQuery ? ['cindy_request_worktree'] : []),
       ...(imQueryTools ? [PROJECT_QUERY_TOOL.name] : []),
     ];
@@ -7208,7 +7210,10 @@ export class PiAgent extends BaseAgent {
       },
       async callNativeToolCatalog(method: string, args: unknown[]) {
         if (remote || hostedGuest || reviewMode) throw new Error('UNSUPPORTED_CAPABILITY');
-        const receipt = await queryNativeRuntime('tool-catalog', {}, [], { method, args });
+        const catalogArgs = snapshotHiddenTools && method === 'setActiveTools' && Array.isArray(args[0])
+          ? [args[0].filter(name => typeof name !== 'string' || !snapshotHiddenTools.has(name))]
+          : args;
+        const receipt = await queryNativeRuntime('tool-catalog', {}, [], { method, args: catalogArgs });
         if (!receipt.ok) throw new Error(receipt.code ?? 'NATIVE_TOOL_CATALOG_FAILED');
         return receipt.toolCatalog;
       },

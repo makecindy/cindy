@@ -156,6 +156,10 @@ export class RemoteDaemonBridgeClient {
     this.options = options;
   }
 
+  get supportsOutboundPreSendCheck(): boolean {
+    return this.daemonSupportsOutboundPreSendCheck;
+  }
+
   get isConnected(): boolean {
     return this.connected && this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }

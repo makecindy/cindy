@@ -2492,9 +2492,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         const writesBefore = controlMutations.length;
         const pluginWrite = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'acp-control',
           patch: { effort: 'high' } });
-        assert.equal(pluginWrite.ok, false, JSON.stringify(pluginWrite));
-        assert.equal(pluginWrite.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(pluginWrite));
-        assert.equal(controlMutations.length, writesBefore, 'no runtime write for a plugin-engine task');
+        assert.equal(pluginWrite.ok, true, JSON.stringify(pluginWrite));
+        assert.equal(controlMutations.length, writesBefore + 1, 'runtime write reaches the plugin-engine task');
       });
 
       await t.test('a held profile serves v1 reads without restoring or writing the queue', async () => {

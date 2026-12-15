@@ -208,6 +208,7 @@ function applyPragmas(nextDb) {
   nextDb.pragma('mmap_size = 268435456');
   nextDb.pragma('cache_size = -65536');
   nextDb.pragma('busy_timeout = 5000');
+  nextDb.pragma('analysis_limit = 1000');
 }
 
 function registerCjkSeg(nextDb) {

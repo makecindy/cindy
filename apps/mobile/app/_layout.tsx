@@ -16,6 +16,7 @@ import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
 import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
 import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
+import { CloudComputerEntryPrefetchBridge } from '@/device-link/CloudComputerEntryPrefetchBridge';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
 import { startMobileStructuredDiagnostics } from '@/debug/mobileStructuredDiagnostics';
@@ -477,6 +478,7 @@ function DeferredStartupBridges() {
       <CarPlayCompanionBridge />
       <WatchVoiceBridge />
       <RemoteHistoryPrefetchBridge />
+      <CloudComputerEntryPrefetchBridge />
       <UsageWidgetBridge />
       <AgentActivityBridge />
       <ShortcutsRuntimeBridge />

@@ -1,3 +1,4 @@
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { BrowserWindow } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { isSshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
@@ -207,7 +208,7 @@ export async function runSshWindowRequest(
   };
   parent.once('closed', abort);
   parent.once('hide', abort);
-  parent.webContents.on('did-start-navigation', navigation);
+  const offNavigation = onWebContentsEvent(parent.webContents, 'did-start-navigation', navigation);
   const contents = parent.webContents;
   const scope = AbortSignal.any([signal, lost.signal]);
   const target = `[${request.host}]:${request.port}`;
@@ -239,6 +240,6 @@ export async function runSshWindowRequest(
   } finally {
     parent.removeListener('closed', abort);
     parent.removeListener('hide', abort);
-    if (!contents.isDestroyed()) contents.removeListener('did-start-navigation', navigation);
+    offNavigation();
   }
 }

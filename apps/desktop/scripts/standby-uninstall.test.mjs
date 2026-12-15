@@ -40,7 +40,8 @@ describe('Windows desktop standby uninstall', () => {
     expect(cleanup).toContain('Delete ' + grant);
     expect(cleanup).toContain("Get-ScheduledTask -TaskPath '\\' -TaskName '${TASK}'");
     expect(cleanup).toContain("'${PROFILE}\\remote-desktop-service\\state\\node.exe'");
-    const guard = '@($$task.Actions).Count -eq 1 -and $$task.Actions[0].Execute -eq $$expected) {';
+    expect(cleanup).toContain("[IO.Path]::Combine([IO.Path]::GetDirectoryName($$expected), 'cindy-remote-launcher.exe')");
+    const guard = '@($$task.Actions).Count -eq 1 -and $$task.Actions[0].Execute -in @($$expected, $$launcher)) {';
     const guarded = cleanup.split(guard)[1]?.split('}')[0];
     expect(guarded).toContain('Stop-ScheduledTask -InputObject $$task');
     expect(guarded).toContain('Unregister-ScheduledTask -InputObject $$task -Confirm:$$false');

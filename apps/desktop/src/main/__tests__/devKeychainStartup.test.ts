@@ -1,0 +1,53 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const mainDir = path.resolve(__dirname, '..');
+const localRequire = createRequire(__filename);
+
+describe('isolated profile identity at Desktop startup', () => {
+  let root: string;
+  let entry: string;
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-keychain-start-')));
+    const main = path.join(root, 'build', 'main');
+    mkdirSync(path.dirname(main), { recursive: true });
+    symlinkSync(mainDir, main, 'junction');
+    symlinkSync(path.resolve(mainDir, '../shared'), path.join(root, 'build', 'shared'), 'junction');
+    entry = path.join(main, 'index.ts');
+  });
+
+  afterAll(() => { if (root) rmSync(root, { recursive: true, force: true }); });
+
+  for (const mode of ['client', 'embedded']) {
+    it.each([false, true])(`${mode}: pre-existing unmarked logs=%s`, (existing) => {
+      const defaultDir = path.join(root, mode + '-' + existing, 'Cindy');
+      const sandbox = defaultDir + '-dev2';
+      if (existing) mkdirSync(path.join(sandbox, 'logs'), { recursive: true });
+      const receipt = path.join(root, mode + '-' + existing + '.json');
+      const child = spawnSync(process.execPath, [
+        '--preserve-symlinks', '--require', localRequire.resolve('tsx/cjs'),
+        path.join(__dirname, 'devKeychainStartup.fixture.cjs'), entry, defaultDir, receipt,
+      ], {
+        stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env,
+          NODE_PATH: localRequire.resolve.paths('@cindy/maker-shared')!.join(path.delimiter),
+          CINDY_HOST_API: mode === 'client' ? 'http://127.0.0.1' : '' },
+      });
+      if (child.error) throw child.error;
+      expect(child.signal).toBeNull();
+      expect(child.status).toBe(0);
+      const result = JSON.parse(readFileSync(receipt, 'utf8'));
+      expect(result.userData).toBe(sandbox);
+      expect(result.logDir).toBe(mode === 'client' ? path.join(sandbox, 'logs') : path.join(root, 'logs'));
+      expect(existsSync(path.join(sandbox, 'logs'))).toBe(true);
+      expect(result.appName).toBe(existing ? 'Cindy' : 'CindyDev');
+      const marker = path.join(sandbox, 'keychain-identity');
+      if (existing) expect(existsSync(marker)).toBe(false);
+      else expect(readFileSync(marker, 'utf8')).toBe('CindyDev\n');
+    });
+  }
+});

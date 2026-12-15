@@ -2601,3 +2601,73 @@ it('clears tracked sentRequests on relay-error and evicts expired entries monoto
     vi.useRealTimers();
   }
 });
+
+it.each([
+  { refusalCode: 'PROOF_INVALID', callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
+  { refusalCode: 'CERTIFICATE_INVALID', callbackMode: 'false', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
+  { refusalCode: 'DEVICE_UNKNOWN', callbackMode: 'true', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
+  { refusalCode: 'DEVICE_REVOKED', callbackMode: 'absent', expectedClose: 4410, expectedCallbackReason: null },
+  { refusalCode: 'DEVICE_REVOKED', callbackMode: 'false', expectedClose: 4410, expectedCallbackReason: 'AGENT_NET_CLOSED_4410' },
+  { refusalCode: 'DEVICE_REVOKED', callbackMode: 'true', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_CLOSED_4410' },
+] as const)(
+  'reserves close code 4410 for confirmed revocation on verified upgrade refusal ($refusalCode, callback=$callbackMode)',
+  async ({ refusalCode, callbackMode, expectedClose, expectedCallbackReason }) => {
+    vi.useFakeTimers();
+    const local = generateIdentity('a-host');
+    const { bootstrap } = createPrivateNetwork('Refusal close code', local);
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [],
+      delegations: [],
+      send() {},
+      presence() {},
+      onDatagram() {},
+      close() {},
+    });
+    let connects = 0;
+    const onIdentityRefused = callbackMode === 'absent'
+      ? undefined
+      : vi.fn((_reason: string) => callbackMode === 'true');
+    const socket = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test',
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate,
+        identity: local,
+        connect: async () => {
+          connects += 1;
+          if (connects === 1) return uplink;
+          throw new Error('AGENT_NET_UPGRADE_403');
+        },
+        directory: async () => {
+          throw Object.assign(new Error(refusalCode), { code: refusalCode });
+        },
+      },
+      userId: bootstrap.ownerCertificate.subject,
+      verifyUpgradeRefusal: true,
+      ...(onIdentityRefused ? { onIdentityRefused } : {}),
+      bindings: {
+        verifyCertificate,
+        createTransport: async () => ({
+          id: 'local',
+          dial: {},
+          connect: async () => { throw new Error('unused'); },
+          close: async () => undefined,
+        }),
+      },
+    });
+    const closed: number[] = [];
+    socket.on('close', (code: number) => closed.push(code));
+    try {
+      uplink.emit('close', 1006, '');
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(closed).toEqual([expectedClose]);
+      if (onIdentityRefused) {
+        expect(onIdentityRefused).toHaveBeenCalledExactlyOnceWith(expectedCallbackReason);
+      }
+    } finally {
+      socket.close();
+      vi.useRealTimers();
+    }
+  },
+);
