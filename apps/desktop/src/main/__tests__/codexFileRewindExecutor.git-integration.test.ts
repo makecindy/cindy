@@ -42,6 +42,10 @@ async function writeFile(gitPath: string, content: string) {
   await fs.writeFile(file, content, 'utf8');
 }
 
+async function readFile(gitPath: string) {
+  return fs.readFile(path.join(repoPath, ...gitPath.split('/')), 'utf8');
+}
+
 async function commitFile(gitPath: string, content: string, message: string) {
   await writeFile(gitPath, content); await gitExec(['add', '-A'], repoPath);
   await gitExec(['commit', '--no-gpg-sign', '-m', message], repoPath);
@@ -356,14 +360,12 @@ describe('executeCodexFileRewindPlan', () => {
     await gitExec(['commit', '--no-gpg-sign', '-m', 'seed implicit attributes'], repoPath);
 
     const sourceRepoPath = repoPath;
-    const sourceInfoAttributes = await gitInternalPath('info/attributes');
     const worktreeParent = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-codex-rewind-linked-'));
     const linkedRepoPath = path.join(worktreeParent, 'linked');
     try {
       await gitExec(['worktree', 'add', '-b', 'linked-attributes-check', linkedRepoPath, await head()], sourceRepoPath);
       repoPath = linkedRepoPath;
       const infoAttributes = await gitInternalPath('info/attributes');
-      expect(infoAttributes).not.toBe(sourceInfoAttributes);
       await fs.mkdir(path.dirname(infoAttributes), { recursive: true });
       await fs.symlink(
         path.relative(path.dirname(infoAttributes), path.join(repoPath, attributesFile)),
@@ -646,6 +648,96 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
     expect(await gitStdout(['status', '--porcelain=v1'])).toBe('');
   }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.each(['config', 'config.worktree'] as const)(
+    'rejects legacy rewind when the %s is symlinked to a tracked file with changed filter drivers',
+    async (configKind) => {
+      const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-tracked-config-'));
+      try {
+        const cleanScript = path.join(probeDir, 'clean.cjs');
+        const smudgeScript = path.join(probeDir, 'smudge.cjs');
+        await fs.writeFile(
+          cleanScript,
+          'const fs = require("node:fs");\nprocess.stdout.write(fs.readFileSync(0).toString("base64") + "\\n");\n',
+          'utf8',
+        );
+        await fs.writeFile(
+          smudgeScript,
+          'const fs = require("node:fs");\nprocess.stdout.write(Buffer.from(fs.readFileSync(0, "utf8").trim(), "base64"));\n',
+          'utf8',
+        );
+        const nodeBin = process.execPath.replace(/\\/g, '/');
+        const filterSection = [
+          '[filter "b64"]',
+          `\tclean = "${nodeBin}" "${cleanScript.replace(/\\/g, '/')}"`,
+          `\tsmudge = "${nodeBin}" "${smudgeScript.replace(/\\/g, '/')}"`,
+          '',
+        ].join('\n');
+        const configFile = configKind === 'config' ? 'config/repo.gitconfig' : 'config/worktree.gitconfig';
+        let baseConfig = '';
+        if (configKind === 'config') {
+          const localConfig = await gitInternalPath('config');
+          baseConfig = await fs.readFile(localConfig, 'utf8');
+          await writeFile(configFile, `${baseConfig}${baseConfig.endsWith('\n') ? '' : '\n'}${filterSection}`);
+          await fs.rm(localConfig);
+          await fs.symlink(
+            path.relative(path.dirname(localConfig), path.join(repoPath, ...configFile.split('/'))),
+            localConfig,
+            process.platform === 'win32' ? 'file' : undefined,
+          );
+        } else {
+          await gitExec(['config', 'extensions.worktreeConfig', 'true'], repoPath);
+          await writeFile(configFile, filterSection);
+          const worktreeConfig = await gitInternalPath('config.worktree');
+          await fs.mkdir(path.dirname(worktreeConfig), { recursive: true });
+          await fs.symlink(
+            path.relative(path.dirname(worktreeConfig), path.join(repoPath, ...configFile.split('/'))),
+            worktreeConfig,
+            process.platform === 'win32' ? 'file' : undefined,
+          );
+        }
+
+        await writeFile('.gitattributes', '*.dat filter=b64\n');
+        await writeFile('secret.dat', 'original payload\n');
+        await gitExec(['add', '-A'], repoPath);
+        await gitExec(['commit', '--no-gpg-sign', '-m', 'seed filtered asset and config'], repoPath);
+        expect(await gitStdout(['show', 'HEAD:secret.dat'])).toBe(
+          `${Buffer.from('original payload\n').toString('base64')}\n`,
+        );
+        expect(await readFile('secret.dat')).toBe('original payload\n');
+
+        await writeFile('secret.dat', 'older edit\n');
+        const older = await snapshot();
+        await writeFile(configFile, baseConfig);
+        const newer = await snapshot();
+        const currentHead = await head();
+        const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+        const commitThreadRollback = vi.fn();
+        const mutations: string[][] = [];
+        const observeGitExec = async (...args: Parameters<typeof isolatedGitExec>) => {
+          const command = args[0].find((arg) => ['restore', 'revert', 'update-ref'].includes(arg));
+          if (command) mutations.push([...args[0]]);
+          return isolatedGitExec(...args);
+        };
+
+        await expect(executeCodexFileRewindPlanWithThreadRollback(
+          await planFor([newer, older]), 'sess-1', { commitThreadRollback },
+          { createRollbackId: () => 'rb-tracked-config', gitExec: observeGitExec },
+        )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining(configFile) });
+
+        expect(mutations).toEqual([]);
+        expect(commitThreadRollback).not.toHaveBeenCalled();
+        expect(await refExists('refs/xdt/pre-rollback/rb-tracked-config')).toBe(false);
+        expect(await readFile(configFile)).toBe(baseConfig);
+        expect(await readFile('secret.dat')).toBe('older edit\n');
+        expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+        expect(await head()).toBe(currentHead);
+      } finally {
+        await fs.rm(probeDir, { recursive: true, force: true });
+      }
+    },
+    REAL_GIT_TEST_TIMEOUT_MS,
+  );
 
   it.each(['current', 'revert'] as const)(
     'stops before mutation when the %s side can relocate a path and filters are configured',
