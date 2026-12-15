@@ -6,6 +6,10 @@ import {
 } from '@cindy/device-link';
 import { AI_VIRTUAL_DISPLAY_LOCAL } from '../../shared/aiVirtualDisplay';
 import {
+  activeOwnerScopeKey,
+  isAppSessionBoundaryPending,
+} from '../appSessionState.js';
+import {
   deviceAccessGeneration,
   isControllerAccessAllowed,
   noteControllerAccessDenied,
@@ -249,15 +253,20 @@ export interface AiVirtualDisplayRemoteHandlerDeps {
   deviceAccessGeneration: (deviceId: string) => number;
   isControllerAccessAllowed: (deviceId: string) => boolean;
   noteControllerAccessDenied?: (deviceId: string) => void;
+  activeOwnerScopeKey?: () => string;
+  isAppSessionBoundaryPending?: () => boolean;
 }
 
 export function createAiVirtualDisplayRemoteHandler(
   deps: AiVirtualDisplayRemoteHandlerDeps,
 ): (peer: string, raw: unknown) => Promise<AiVirtualDisplayResponse> {
+  const readOwnerScopeKey = deps.activeOwnerScopeKey ?? activeOwnerScopeKey;
+  const readBoundaryPending = deps.isAppSessionBoundaryPending ?? isAppSessionBoundaryPending;
   return async function handleRemoteAiVirtualDisplayRequest(
     peer: string,
     raw: unknown,
   ): Promise<AiVirtualDisplayResponse> {
+    const capturedOwnerScope = readOwnerScopeKey();
     const capturedControlGeneration = deps.remoteControlAccessGeneration();
     const capturedDeviceGeneration = deps.deviceAccessGeneration(peer);
     const assertAuthorized = () => {
@@ -268,6 +277,8 @@ export function createAiVirtualDisplayRemoteHandler(
         deps.noteControllerAccessDenied?.(peer);
       }
       if (
+        readBoundaryPending() ||
+        readOwnerScopeKey() !== capturedOwnerScope ||
         !settings.remoteControlEnabled ||
         !controllerAllowed ||
         currentControlGeneration !== capturedControlGeneration ||
@@ -290,6 +301,8 @@ const defaultRemoteAiVirtualDisplayHandler = createAiVirtualDisplayRemoteHandler
   deviceAccessGeneration,
   isControllerAccessAllowed,
   noteControllerAccessDenied,
+  activeOwnerScopeKey,
+  isAppSessionBoundaryPending,
 });
 
 export async function requestAiVirtualDisplay(

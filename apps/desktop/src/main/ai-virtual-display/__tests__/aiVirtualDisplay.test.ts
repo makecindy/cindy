@@ -43,6 +43,11 @@ import {
   type LinuxHelperProcess,
   type MacOsHelperProcess,
 } from '../index';
+import {
+  beginAppSessionBoundary,
+  commitActiveAppSession,
+  getActiveAppSession,
+} from '../../appSessionState.js';
 import { createInboundDispatch } from '../../device-link/dispatch';
 import { createExternalSettingsPoller } from '../../device-link/externalSettingsSync';
 import { createRemoteControlAccess } from '../../device-link/remoteControlAccessCore';
@@ -2171,6 +2176,115 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       },
     };
   }
+
+  it('rejects queued route-window and destroy requests across receiver session boundary and owner scope changes without advancing access generations', async () => {
+    const originalSession = getActiveAppSession();
+    try {
+      commitActiveAppSession('cloud', 'receiver-owner-a', true);
+      const h = createHarness();
+
+      const boundaryHold = h.holdNextCreate();
+      const firstCreatePromise = h.service.create({ width: 1280, height: 800 });
+      await boundaryHold.entered;
+
+      const queuedDuringBoundaryRoute = h.handleRemote('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 5101,
+      });
+      const queuedDuringBoundaryDestroy = h.handleRemote('peer-a', { op: 'destroy' });
+
+      const releasePendingBoundary = beginAppSessionBoundary();
+      try {
+        const arrivedDuringBoundary = await h.handleRemote('peer-a', { op: 'status' });
+        expect(arrivedDuringBoundary).toMatchObject({
+          ok: false,
+          errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+        });
+
+        boundaryHold.release();
+        const [firstCreated, boundaryRoute, boundaryDestroy] = await Promise.all([
+          firstCreatePromise,
+          queuedDuringBoundaryRoute,
+          queuedDuringBoundaryDestroy,
+        ]);
+        expect(firstCreated.created).toBe(true);
+        expect(boundaryRoute).toMatchObject({
+          ok: false,
+          errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+        });
+        expect(boundaryDestroy).toMatchObject({
+          ok: false,
+          errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+        });
+        expect(h.routeWindowSpy).not.toHaveBeenCalled();
+        expect(h.destroySpy).not.toHaveBeenCalled();
+      } finally {
+        releasePendingBoundary();
+      }
+
+      const probeHold = h.holdNextProbe();
+      const inFlightBrowserRoute = h.service.routeWindow({ target: 'browser' });
+      await probeHold.entered;
+
+      const queuedAcrossOwnerRoute = h.handleRemote('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 5102,
+      });
+      const queuedAcrossOwnerDestroy = h.handleRemote('peer-a', { op: 'destroy' });
+
+      const releaseSwitchBoundary = beginAppSessionBoundary();
+      try {
+        commitActiveAppSession('cloud', 'receiver-owner-b', true);
+      } finally {
+        releaseSwitchBoundary();
+      }
+
+      probeHold.release();
+      const [browserRouted, switchedRoute, switchedDestroy] = await Promise.all([
+        inFlightBrowserRoute,
+        queuedAcrossOwnerRoute,
+        queuedAcrossOwnerDestroy,
+      ]);
+      expect(browserRouted.moved).toBe(true);
+      expect(switchedRoute).toMatchObject({
+        ok: false,
+        errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+      });
+      expect(switchedDestroy).toMatchObject({
+        ok: false,
+        errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+      });
+      expect(h.routeWindowSpy).not.toHaveBeenCalled();
+      expect(h.destroySpy).not.toHaveBeenCalled();
+
+      const freshUnderOwnerB = await h.handleRemote('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 5103,
+      });
+      expect(freshUnderOwnerB).toMatchObject({
+        ok: true,
+        op: 'route-window',
+        result: { moved: true, displayId: 'vd-1' },
+      });
+      expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith(
+        {
+          pid: 5103,
+          windowId: undefined,
+          title: undefined,
+        },
+        expect.any(Function),
+      );
+    } finally {
+      commitActiveAppSession(
+        originalSession.mode,
+        originalSession.mode === 'cloud' ? originalSession.dataOwnerId : undefined,
+        true,
+      );
+    }
+  });
 
   it('rejects queued route-window and destroy requests after remote control is disabled and re-enabled, while allowing fresh requests', async () => {
     const h = createHarness();
