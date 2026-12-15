@@ -3775,6 +3775,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     appliedRouteDraftRef.current = key;
     setComposerDraftHydrated(false);
     let cancelled = false;
+    let finished = false;
     const immediateScope = readImmediateComposerDraftScope(sessionId, routeDraft);
     const immediateQuotes = immediateScope.quotes;
     const immediateDocument = immediateScope.document;
@@ -3793,6 +3794,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       readComposerDraft(sessionId),
     ])).then(([, storedDocument, storedDraft]) => {
       if (cancelled || appliedRouteDraftRef.current !== key) return;
+      finished = true;
       const hydratedQuotes = [...getQuotes(sessionId)];
       const fallbackText = storedDraft ?? routeDraft ?? '';
       const ordered = resolveOrderedQuoteDraft(sessionId, fallbackText, hydratedQuotes);
@@ -3829,6 +3831,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setComposerDraftHydrated(true);
     }).catch((error) => {
       if (cancelled || appliedRouteDraftRef.current !== key) return;
+      finished = true;
       const message = error instanceof Error ? error.message : String(error);
       const pendingHandoff = message.includes('COMPOSER_DRAFT_INVALID')
         || message.includes('COMPOSER_DRAFT_RECOVERY_READ_FAILED')
@@ -3842,6 +3845,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     });
     return () => {
       cancelled = true;
+      // The teammate route can finish resolving while this scope is still reading its draft.
+      if (!finished && appliedRouteDraftRef.current === key) appliedRouteDraftRef.current = null;
       void flushComposerDraftWrites(sessionId);
     };
   }, [activeComposerDraftScopeKey, applyComposerDocument, deviceId, preservesTeammateDraftEdits, routeDraft, sessionId, t]);
@@ -6423,10 +6428,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const retryOutboxItem = useCallback((clientId: string) => {
     const localSave = taskLocalOutboxSaves.find(({ record }) => record.item.clientId === clientId);
     if (localSave) {
+      const owner = getMobileAuthOwner();
       if (canUseComposer && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId
-        && localSave.record.accountId === getMobileAuthOwner().accountKey) {
+        && localSave.record.accountId === owner.accountKey) {
+        if (localSave.record.draftHandoff?.detached
+          && (!composerDraftHydrated || queueEditingRef.current || messageEditingRef.current)) return;
         setError(null);
-        void mobileDurableOutbox.retryLocalSave(localSave);
+        void mobileDurableOutbox.retryLocalSave(localSave, (record, guard) =>
+          persistDetachedComposerSend(record, () => {
+            guard();
+            if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId
+              || deviceIdRef.current !== deviceId) throw new Error('OUTBOX_OWNER_CHANGED');
+          }, composerDocumentRef.current));
       }
       return;
     }
@@ -6436,7 +6449,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!maintenanceRefused && task?.enteredWithAttachments && task.deviceId === deviceId && task.firstMessageClientId === clientId) {
       retryNewSessionCreation(sessionId);
     } else retryStoredOutboxItem(clientId);
-  }, [sessionId, deviceId, retryStoredOutboxItem, taskLocalOutboxSaves, canUseComposer]);
+  }, [sessionId, deviceId, retryStoredOutboxItem, taskLocalOutboxSaves, canUseComposer, composerDraftHydrated]);
   const removeOutboxItem = useCallback((clientId: string) => {
     const localSave = taskLocalOutboxSaves.find(({ record }) => record.item.clientId === clientId);
     if (!localSave) return removeStoredOutboxItem(clientId);
@@ -7525,33 +7538,36 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               const guardDraft = () => {
                 if (!isMobileAuthOwnerCurrent(ownerAtSend)) throw new Error('OUTBOX_OWNER_CHANGED');
               };
+              let releaseDraftCheckpoint: () => void;
               try {
-                await persistComposerDraftBeforeDetach(sessionId, documentBeforeSend, guardDraft);
+                releaseDraftCheckpoint = await persistComposerDraftBeforeDetach(sessionId, documentBeforeSend, guardDraft);
               } catch (error) {
                 mobileDurableOutbox.dismissLocalSave(record);
                 throw error;
               }
-              if (!sendScopeStillAlive()) {
-                mobileDurableOutbox.dismissLocalSave(record);
-                return;
-              }
-              detachedTeammateDraft = await detachTeammateDraft().catch(() => false);
-              if (!detachedTeammateDraft) {
-                mobileDurableOutbox.dismissLocalSave(record);
-                if (sendScopeStillAlive()) {
-                  keepScreenForFeedback = true;
-                  setError(t('session.screen.inputSyncFailed'));
-                }
-                return;
-              }
-              record.draftHandoff = {
-                before: documentBeforeSend, after: documentAfterOptimisticClear, detached: true,
-              };
               try {
+                if (!sendScopeStillAlive()) {
+                  mobileDurableOutbox.dismissLocalSave(record);
+                  return;
+                }
+                detachedTeammateDraft = await detachTeammateDraft().catch(() => false);
+                if (!detachedTeammateDraft) {
+                  mobileDurableOutbox.dismissLocalSave(record);
+                  if (sendScopeStillAlive()) {
+                    keepScreenForFeedback = true;
+                    setError(t('session.screen.inputSyncFailed'));
+                  }
+                  return;
+                }
+                record.draftHandoff = {
+                  before: documentBeforeSend, after: documentAfterOptimisticClear, detached: true,
+                };
                 await persistDetachedComposerSend(record, guardDraft);
               } catch (error) {
                 mobileDurableOutbox.noteLocalSaveFailure(record, formatRemoteError(error));
                 throw error;
+              } finally {
+                releaseDraftCheckpoint();
               }
               if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) {
                 if (isMobileAuthOwnerCurrent(ownerAtSend)) {

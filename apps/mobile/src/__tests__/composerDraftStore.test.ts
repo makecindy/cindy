@@ -119,6 +119,8 @@ describe('composerDraftStore', () => {
     } as DurableOutboxRecord;
 
     await drafts.persistComposerDraftBeforeDetach('s1', before, () => {});
+    drafts.saveComposerDocumentDraft('s1', emptyComposerDocument());
+    await drafts.flushComposerDraftWrites('s1');
     drafts.saveComposerDocumentDraft('s1', next);
     vi.mocked(storage.setItem).mockRejectedValueOnce(new Error('recovery storage unavailable'));
     await expect(drafts.persistDetachedComposerSend(record, () => {})).rejects.toThrow('recovery storage unavailable');
@@ -127,6 +129,74 @@ describe('composerDraftStore', () => {
     await drafts.persistDetachedComposerSend(record, () => {});
     expect(await drafts.readDetachedComposerSend('s1', 'account-a', 'device-a')).toEqual(record);
   });
+
+  it('does not retry a detached send until its latest draft can be saved, then reopens with only the next draft', async () => {
+    const drafts = await import('@/session/composerDraftStore');
+    const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');
+    const { createDurableOutbox } = await import('@/session/durableOutbox');
+    const { buildOutboxItem } = await import('@/session/sessionOutbox');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const before = textComposerDocument('message A');
+    const next = textComposerDocument('message B');
+    const latest = textComposerDocument('message A is a deliberate prefix of the edited B');
+    const after = emptyComposerDocument();
+    const record: DurableOutboxRecord = {
+      version: 1, accountId: 'account-a', deviceId: 'device-a', createdAt: 1, state: 'queued',
+      item: buildOutboxItem({
+        clientId: 'send-a', sessionId: 's1', text: 'message A', permissionModeAtSend: 'ask',
+        readyAttachments: [], readyPreviews: [], claimedUploads: [],
+      }),
+      uploads: [],
+      draftHandoff: { before, after, detached: true },
+    };
+    const write = vi.mocked(storage.setItem).getMockImplementation()!;
+    const documentKey = drafts.__testing.documentStorageKeyForSession('s1');
+    let denyJournal = true;
+    vi.mocked(storage.setItem).mockImplementation(async (key, value) => {
+      if (key === documentKey && JSON.parse(value).pendingSend?.recovery && denyJournal) {
+        throw new Error('recovery record unavailable');
+      }
+      await write(key, value);
+    });
+    try {
+      drafts.saveComposerDocumentDraft('s1', textComposerDocument('message Amessage B'));
+      await drafts.persistComposerDraftBeforeDetach('s1', before, () => {});
+      drafts.saveComposerDocumentDraft('s1', next);
+      await expect(drafts.persistDetachedComposerSend(record, () => {})).rejects.toThrow('recovery record unavailable');
+
+      const outbox = createDurableOutbox(storage);
+      await outbox.activate(record.accountId);
+      outbox.showLocalSave(record);
+      outbox.noteLocalSaveFailure(record, 'recovery record unavailable');
+      const persist = (pending: DurableOutboxRecord, guard: () => void) =>
+        drafts.persistDetachedComposerSend(pending, guard);
+      await outbox.retryLocalSave(outbox.getLocalSaves()[0]!, persist);
+      expect(outbox.getSnapshot()).toEqual([]);
+      expect(outbox.getLocalSaves()).toMatchObject([{ record, error: 'recovery record unavailable' }]);
+      expect(drafts.readComposerDocumentDraftSync('s1')).toEqual(next);
+
+      drafts.saveComposerDocumentDraft('s1', latest);
+      denyJournal = false;
+      await outbox.retryLocalSave(outbox.getLocalSaves()[0]!, persist);
+      expect(outbox.getLocalSaves()).toEqual([]);
+      expect(outbox.getSnapshot().map(({ item }) => [item.clientId, item.text])).toEqual([['send-a', 'message A']]);
+
+      vi.resetModules();
+      const reopenedDrafts = await import('@/session/composerDraftStore');
+      const reopenedOutbox = createDurableOutbox(storage, async (saved, guard) => {
+        await reopenedDrafts.reconcileCommittedComposerDraft('s1', saved.draftHandoff!, guard, saved.item.clientId);
+      });
+      await reopenedOutbox.activate(record.accountId);
+      await reopenedOutbox.reconcileDrafts('s1');
+      expect(reopenedOutbox.getSnapshot().map(({ item }) => item.clientId)).toEqual(['send-a']);
+      expect(await reopenedDrafts.readDetachedComposerSend('s1', record.accountId, record.deviceId)).toBeUndefined();
+      expect(await reopenedDrafts.readComposerDocumentDraft('s1')).toEqual(latest);
+    } finally {
+      vi.mocked(storage.setItem).mockImplementation(write);
+      vi.clearAllTimers();
+    }
+  }, 20_000);
 
   beforeEach(async () => {
     vi.useRealTimers();

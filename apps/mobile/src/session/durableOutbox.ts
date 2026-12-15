@@ -573,12 +573,23 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       localSaves = localSaves.filter((entry) => entry.record !== record);
       emit();
     },
-    async retryLocalSave(entry: LocalOutboxSave): Promise<void> {
+    async retryLocalSave(
+      entry: LocalOutboxSave,
+      saveDetachedDraft?: (record: DurableOutboxRecord, guard: () => void) => Promise<void>,
+    ): Promise<void> {
       if (entry.error === null || !localSaves.includes(entry)) return;
       const { record } = entry;
       localSaves = localSaves.map((current) => current === entry ? { record, error: null } : current);
       emit();
       try {
+        if (record.draftHandoff?.detached) {
+          if (!saveDetachedDraft) throw new Error('COMPOSER_DRAFT_RECOVERY_NOT_READY');
+          const epoch = generation;
+          const guard = () => assertOwner(record.accountId, epoch);
+          guard();
+          await saveDetachedDraft(record, guard);
+          guard();
+        }
         await store.add(record);
       } catch (error) {
         store.noteLocalSaveFailure(record, error instanceof Error ? error.message : String(error));

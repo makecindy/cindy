@@ -13,6 +13,7 @@ const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingDocumentPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingStorageOperations = new Map<string, Promise<void>>();
 const documentDrafts = new Map<string, ComposerDocument>();
+const draftDetachCheckpoints = new Map<string, symbol>();
 type ComposerDraftSend = {
   clientId: string;
   before?: ComposerDocument;
@@ -20,23 +21,38 @@ type ComposerDraftSend = {
 };
 const draftSends = new Map<string, ComposerDraftSend>();
 
-export function persistComposerDraftBeforeDetach(sessionId: string, before: ComposerDocument, guard: () => void): Promise<void> {
+export async function persistComposerDraftBeforeDetach(
+  sessionId: string, before: ComposerDocument, guard: () => void,
+): Promise<() => void> {
   const id = normalizeSessionId(sessionId);
-  return enqueueStorageOperation(id, async () => {
+  const checkpoint = Symbol();
+  await enqueueStorageOperation(id, async () => {
     guard();
     const document = documentDrafts.get(id) ?? before;
     await AsyncStorage.setItem(documentStorageKeyForSession(id), serializeDraftDocument(id, document));
     guard();
+    // The editor's clear event can arrive before the detached send has a recovery record.
+    cancelPendingDocumentPersist(id);
+    draftDetachCheckpoints.set(id, checkpoint);
   }, true);
+  return () => {
+    if (draftDetachCheckpoints.get(id) !== checkpoint) return;
+    draftDetachCheckpoints.delete(id);
+    const latest = documentDrafts.get(id);
+    if (latest) saveComposerDocumentDraft(id, latest);
+  };
 }
 
-export function persistDetachedComposerSend(record: DurableOutboxRecord, guard: () => void): Promise<void> {
+export function persistDetachedComposerSend(
+  record: DurableOutboxRecord, guard: () => void, fallbackDraft = emptyComposerDocument(),
+): Promise<void> {
   const id = normalizeSessionId(record.item.sessionId);
   guard();
   draftSends.set(id, { clientId: record.item.clientId, recovery: record });
+  draftDetachCheckpoints.delete(id);
   return enqueueStorageOperation(id, async () => {
     guard();
-    const document = documentDrafts.get(id) ?? emptyComposerDocument();
+    const document = documentDrafts.get(id) ?? fallbackDraft;
     await AsyncStorage.setItem(documentStorageKeyForSession(id), serializeDraftDocument(id, document));
     guard();
   }, true);
@@ -136,7 +152,8 @@ export function saveComposerDocumentDraft(sessionId: string, document: ComposerD
   const normalizedSessionId = normalizeSessionId(sessionId);
   if (!normalizedSessionId) return;
   const key = documentStorageKeyForSession(normalizedSessionId);
-  if (document.nodes.length === 0 && !draftSends.has(normalizedSessionId)) {
+  const detaching = draftDetachCheckpoints.has(normalizedSessionId);
+  if (document.nodes.length === 0 && !draftSends.has(normalizedSessionId) && !detaching) {
     cancelPendingDocumentPersist(normalizedSessionId);
     documentDrafts.delete(normalizedSessionId);
     clearedDocumentDrafts.add(normalizedSessionId);
@@ -148,7 +165,7 @@ export function saveComposerDocumentDraft(sessionId: string, document: ComposerD
   documentDrafts.set(normalizedSessionId, document);
   trimMapCache(documentDrafts, pendingDocumentPersistTimers);
   clearedDocumentDrafts.delete(normalizedSessionId);
-  scheduleDocumentPersist(normalizedSessionId, key, document);
+  if (!detaching) scheduleDocumentPersist(normalizedSessionId, key, document);
 }
 
 export function readComposerDocumentDraftSync(sessionId: string): ComposerDocument | null {
@@ -226,6 +243,7 @@ export function clearComposerDraft(sessionId: string): void {
   clearedDrafts.add(normalizedSessionId);
   documentDrafts.delete(normalizedSessionId);
   clearedDocumentDrafts.add(normalizedSessionId);
+  draftDetachCheckpoints.delete(normalizedSessionId);
   draftSends.delete(normalizedSessionId);
   enqueueStorageOperation(normalizedSessionId, () => AsyncStorage.multiRemove([
     storageKeyForSession(normalizedSessionId),
@@ -238,6 +256,7 @@ export async function clearComposerDrafts(): Promise<void> {
   cancelAllPendingDocumentPersists();
   drafts.clear();
   documentDrafts.clear();
+  draftDetachCheckpoints.clear();
   draftSends.clear();
   clearedDrafts.clear();
   clearedDocumentDrafts.clear();
