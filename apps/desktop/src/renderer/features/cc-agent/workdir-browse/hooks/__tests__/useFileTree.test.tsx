@@ -61,7 +61,7 @@ vi.mock('../../lib/expandedStore', () => ({
   saveExpandedSet: mocks.saveExpandedSet,
 }));
 
-import { useFileTree, type DirEntry } from '../useFileTree';
+import { fileTreeEventPaths, useFileTree, type DirEntry } from '../useFileTree';
 import { useFileContent } from '../useFileContent';
 
 function deferred<T>(): Deferred<T> {
@@ -381,6 +381,34 @@ describe('useFileTree refresh scheduling', () => {
     await waitFor(() => expect(view.result.current.loadingPaths.size).toBe(0));
     expect(mocks.listDir).toHaveBeenCalledTimes(3);
 
+    view.unmount();
+  });
+
+  it('joins repeated file events to aliases without revisiting ordinary entries in an unchanged listing', async () => {
+    const workdir = '/repeated-alias-projection';
+    const readOrdinaryType = vi.fn(() => 'file' as const);
+    const plain: DirEntry = {
+      name: 'ordinary.md', relPath: 'ordinary.md', size: 1, mtimeMs: 1, symlinkTarget: 'first',
+      get type() { return readOrdinaryType(); },
+    };
+    const alias: DirEntry = {
+      name: 'alias', relPath: 'alias', type: 'directory', size: 0, mtimeMs: 1, symlinkTarget: 'first',
+    };
+    mocks.listDir.mockResolvedValue([plain, alias]);
+    const view = renderHook(() => useFileTree({ workdir }));
+    await waitFor(() => expect(view.result.current.initialLoading).toBe(false));
+
+    const resolve = (event: string) => [...fileTreeEventPaths(workdir, event, null, null)];
+    expect(resolve('first/note.md')).toEqual(['first/note.md', 'alias/note.md']);
+    readOrdinaryType.mockClear();
+    expect(resolve('first/second.md')).toEqual(['first/second.md', 'alias/second.md']);
+    expect(resolve('unrelated/note.md')).toEqual(['unrelated/note.md']);
+    expect(readOrdinaryType).not.toHaveBeenCalled();
+
+    mocks.listDir.mockResolvedValue([plain, { ...alias, symlinkTarget: 'second' }]);
+    await act(() => view.result.current.refresh());
+    expect(resolve('first/note.md')).toEqual(['first/note.md']);
+    expect(resolve('second/note.md')).toEqual(['second/note.md', 'alias/note.md']);
     view.unmount();
   });
 

@@ -27,11 +27,11 @@ interface WorkerTeamMemberFieldsProps extends WorkerTeamEditorProps {
 }
 
 export function WorkerTeamMemberFields({
-  member, onChange, voiceRef, settlingVoice, permission, model, moreSettings, feedback, companionLaunchContext, singleDevice, suggestedTask,
+  member, onChange, voiceRef, settlingVoice, permission, model, moreSettings, feedback, companionLaunchContext, suggestedTask,
 }: WorkerTeamMemberFieldsProps) {
   const { t } = useTranslation();
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
-  const onTaskChange = (initialTask: string) => onChange((current) => ({ ...current, initialTask }));
+  const onTaskChange = (initialTask: string) => onChange((current) => ({ ...current, initialTask, initialTaskEdited: true }));
   const taskVoice = useFieldVoiceInput({
     draftKey: member.id,
     inputRef: taskInputRef,
@@ -75,6 +75,7 @@ export function WorkerTeamMemberFields({
                 return {
                   ...current,
                   initialTask: task ? [current.initialTask, suggestedTask].join('\n') : suggestedTask,
+                  initialTaskEdited: true,
                 };
               });
               taskInputRef.current?.focus();
@@ -89,12 +90,7 @@ export function WorkerTeamMemberFields({
       {permission && <WorkerPermissionField {...permission} panel />}
       {feedback}
       {moreSettings?.project && <WorkerProjectField {...moreSettings.project} panel />}
-      {singleDevice ? (
-        <dl data-testid="worker-execution-device">
-          <dt className="mb-1 text-12 text-[var(--text-secondary)]">{t('orca.createWorker.executionDeviceLabel')}</dt>
-          <dd className="text-13">{t('orca.createWorker.thisComputer')}</dd>
-        </dl>
-      ) : moreSettings?.execution && <ExecutionDeviceField {...moreSettings.execution} panel />}
+      {moreSettings?.execution && <ExecutionDeviceField {...moreSettings.execution} panel />}
     </div>
   );
 }

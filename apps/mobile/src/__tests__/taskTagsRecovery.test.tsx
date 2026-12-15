@@ -95,7 +95,8 @@ vi.mock("lucide-react-native", () => ({
   MoreHorizontal: () => null,
   ArrowLeft: () => null,
 }));
-vi.mock("react-i18next", () => ({
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...await importOriginal<typeof import("react-i18next")>(),
   useTranslation: () => ({ t: (s: string, args?: { name?: string }) =>
     s === 'taskTags.reorderLabel' ? s + ':' + args?.name : s }),
 }));

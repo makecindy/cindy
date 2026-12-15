@@ -35,6 +35,7 @@ import { BotAvatar } from './BotAvatar';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
 import { botGroupMemberDisplayName } from './BotGroupTimelineModel';
 import { chatErrorKey } from './chatError';
+import { buildBotGroupSlowmodeOptions } from './botGroupSlowmode';
 import { refreshBotGroups } from './botGroupStore';
 import { unpinBotGroup } from './teammatesSectionPrefs';
 import { toast } from '@/lib/toast';
@@ -141,6 +142,8 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     speakingMode: BotGroupSummary['speakingMode'];
     chatMode: NonNullable<BotGroupSummary['chatMode']>;
     topicPostPermission: NonNullable<BotGroupSummary['topicPostPermission']>;
+    slowmodeSeconds: number;
+    topicPostSlowmodeSeconds: number;
     revision: number;
   } | null>(null);
   const rulesPending = !!rules && group.revision! <= rules.revision;
@@ -149,6 +152,8 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
   const speakingMode = rulesPending ? rules.speakingMode : group.speakingMode;
   const chatMode = rulesPending ? rules.chatMode : (group.chatMode ?? 'standard');
   const topicPostPermission = rulesPending ? rules.topicPostPermission : (group.topicPostPermission ?? 'all');
+  const slowmodeSeconds = rulesPending ? rules.slowmodeSeconds : (group.slowmodeSeconds ?? 0);
+  const topicPostSlowmodeSeconds = rulesPending ? rules.topicPostSlowmodeSeconds : (group.topicPostSlowmodeSeconds ?? 0);
   const [switches, setSwitches] = useState<(Partial<Record<GroupSwitch, boolean>> & { revision: number }) | null>(null);
   const switchesPending = !!switches && group.revision! <= switches.revision;
   useEffect(() => { if (switches && group.revision! > switches.revision) setSwitches(current => current === switches ? null : current); }, [switches, group.revision]);
@@ -219,6 +224,8 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     speakingMode?: BotGroupSummary['speakingMode'];
     chatMode?: NonNullable<BotGroupSummary['chatMode']>;
     topicPostPermission?: NonNullable<BotGroupSummary['topicPostPermission']>;
+    slowmodeSeconds?: number;
+    topicPostSlowmodeSeconds?: number;
   }) {
     if (busyRef.current || group.revision === undefined) return;
     const next = {
@@ -226,6 +233,8 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
       speakingMode: change.speakingMode ?? speakingMode,
       chatMode: change.chatMode ?? chatMode,
       topicPostPermission: change.topicPostPermission ?? topicPostPermission,
+      slowmodeSeconds: change.slowmodeSeconds ?? slowmodeSeconds,
+      topicPostSlowmodeSeconds: change.topicPostSlowmodeSeconds ?? topicPostSlowmodeSeconds,
       revision: group.revision,
     };
     setRules(next);
@@ -234,6 +243,8 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
       responseMode: next.replyMode, speakingMode: next.speakingMode,
       ...(change.chatMode !== undefined ? { chatMode: next.chatMode } : {}),
       ...(change.topicPostPermission !== undefined ? { topicPostPermission: next.topicPostPermission } : {}),
+      ...(change.slowmodeSeconds !== undefined ? { slowmodeSeconds: next.slowmodeSeconds } : {}),
+      ...(change.topicPostSlowmodeSeconds !== undefined ? { topicPostSlowmodeSeconds: next.topicPostSlowmodeSeconds } : {}),
       expectedRevision: group.revision,
     });
     if (!ok && mounted.current) setRules(current => current === next ? null : current);
@@ -396,10 +407,25 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
                 { value: 'managers', label: t(key('topicPostPermissionManagers')) },
               ]}
               onValueChange={value => void saveRules({ topicPostPermission: value as typeof topicPostPermission })} />} />}
+          {chatMode === 'topic' && group.supportsSlowmode && <SettingsRow wrap title={t(key('topicPostSlowmode'))}
+            hint={t(key('topicPostSlowmodeHint'))}
+            trailing={<Select data-testid="bot-group-topic-post-slowmode" label={t(key('topicPostSlowmode'))} value={String(topicPostSlowmodeSeconds)} disabled={busy || group.archived} size="compact"
+              options={buildBotGroupSlowmodeOptions(topicPostSlowmodeSeconds, t)}
+              onValueChange={value => void saveRules({ topicPostSlowmodeSeconds: Number(value) })} />} />}
+          {chatMode === 'topic' && group.supportsSlowmode && <SettingsRow wrap title={t(key('topicReplySlowmode'))}
+            hint={t(key('topicReplySlowmodeHint'))}
+            trailing={<Select data-testid="bot-group-reply-slowmode" label={t(key('topicReplySlowmode'))} value={String(slowmodeSeconds)} disabled={busy || group.archived} size="compact"
+              options={buildBotGroupSlowmodeOptions(slowmodeSeconds, t)}
+              onValueChange={value => void saveRules({ slowmodeSeconds: Number(value) })} />} />}
         </SettingsCard>
       </SettingsSection>}
-      {(group.supportsMemberInvites || group.supportsMemberMentionAll) && <SettingsSection title={t(key('memberPermissions'))}>
+      {(group.supportsMemberInvites || group.supportsMemberMentionAll || (group.supportsSlowmode && chatMode !== 'topic')) && <SettingsSection title={t(key('memberPermissions'))}>
         <SettingsCard>
+          {group.supportsSlowmode && chatMode !== 'topic' && <SettingsRow wrap title={t(key('messageSlowmode'))}
+            hint={t(key('messageSlowmodeHint'))}
+            trailing={<Select data-testid="bot-group-message-slowmode" label={t(key('messageSlowmode'))} value={String(slowmodeSeconds)} disabled={busy || group.archived} size="compact"
+              options={buildBotGroupSlowmodeOptions(slowmodeSeconds, t)}
+              onValueChange={value => void saveRules({ slowmodeSeconds: Number(value) })} />} />}
           {group.supportsMemberInvites && <SettingsRow wrap title={t(shared('allowMemberInvites'))} hint={t(shared('allowMemberInvitesHint'))}
             trailing={<Switch aria-label={t(shared('allowMemberInvites'))} checked={switchOn('allowMemberInvites')}
               disabled={busy || group.revision === undefined || group.archived} onCheckedChange={on => void saveSwitch('allowMemberInvites', on)} />} />}

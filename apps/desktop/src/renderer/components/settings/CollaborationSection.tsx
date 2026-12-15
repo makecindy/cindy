@@ -2,16 +2,14 @@ import { collaborationSettings } from './CollaborationSection.settings-search';
 
 import { useState, useEffect, useId } from 'react';
 import { useTranslation } from 'react-i18next';
-import { DEFAULT_ORCA_COLLABORATION_SETTINGS } from '@cindy/maker-shared/orca-team';
+import { DEFAULT_ORCA_COLLABORATION_SETTINGS, type OrcaCollaborationSettings, type OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
+import { RemoteWorkerModelField } from './RemoteWorkerModelField';
 import { toast } from '@/lib/toast';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { SettingsTextInput } from './SettingsTextInput';
 
-interface CollaborationSettings {
-  workerSoftLimit: number;
-  workerHardLimit: number;
-  workerIdleReleaseMinutes: number;
+interface CollaborationSettings extends OrcaCollaborationSettings {
   isCustomized?: boolean;
 }
 
@@ -22,15 +20,17 @@ export function CollaborationSection() {
   const [settings, setSettings] = useState<CollaborationSettings | null>(null);
 
   useEffect(() => {
+    let current = true;
     void window.electronAPI.localDb.orcaWorkflows
       .getCollaborationSettings?.()
       .then((s) => {
         const c = s as CollaborationSettings;
-        if (c && typeof c.workerSoftLimit === 'number') setSettings(c);
+        if (current && c && typeof c.workerSoftLimit === 'number') setSettings(c);
       })
       .catch(() => {
-        setSettings({ ...DEFAULT_ORCA_COLLABORATION_SETTINGS });
+        if (current) setSettings({ ...DEFAULT_ORCA_COLLABORATION_SETTINGS });
       });
+    return () => { current = false; };
   }, []);
 
   const persist = (key: CollaborationSettingKey, value: number) => {
@@ -53,6 +53,21 @@ export function CollaborationSection() {
     <CollaborationSectionView
       settings={settings}
       persist={persist}
+      modelField={
+        <RemoteWorkerModelField
+          value={settings.remoteWorkerModel}
+          onChange={async (choice: OrcaRemoteWorkerDefault | null) => {
+            try {
+              const next = await window.electronAPI.localDb.orcaWorkflows.setCollaborationSetting('remoteWorkerModel', choice);
+              setSettings(next as CollaborationSettings);
+              return true;
+            } catch {
+              toast.error(t('localAgent.saveFailed'));
+              return false;
+            }
+          }}
+        />
+      }
       reset={() => {
         void window.electronAPI.localDb.orcaWorkflows
           .resetCollaborationSettings?.()
@@ -71,11 +86,13 @@ export function CollaborationSectionView({
   persist,
   reset,
   headingStatus,
+  modelField,
 }: {
   settings: CollaborationSettings;
   persist: (key: CollaborationSettingKey, value: number) => void;
   reset: () => void;
   headingStatus?: React.ReactNode;
+  modelField?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const idPrefix = useId();
@@ -94,6 +111,12 @@ export function CollaborationSectionView({
       }
     >
       <SettingsCard>
+        {modelField && <SettingsRow
+          title={<span id={collaborationSettings.remoteWorkerModel.targetId}>{t(collaborationSettings.remoteWorkerModel.titleKey)}</span>}
+          hint={t(collaborationSettings.remoteWorkerModel.descriptionKey)}
+          wrap
+          trailing={modelField}
+        />}
         <SettingsRow
           title={
             <label id={collaborationSettings.workerSoftLimit.targetId} htmlFor={`${idPrefix}-soft`}>
