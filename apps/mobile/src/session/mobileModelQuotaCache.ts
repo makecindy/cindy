@@ -1154,6 +1154,12 @@ export function invalidateModelQuotaCacheForDevice(deviceId: string): void {
     scope.routeQuota.delete(k);
     removed = true;
   }
+  for (const [k, row] of scope.pluginUsage) {
+    if (row.deviceId !== deviceId) continue;
+    if (!scope.hydrated) scope.touched.add(`u:${k}`);
+    scope.pluginUsage.delete(k);
+    removed = true;
+  }
   if (removed) {
     notify();
     scheduleWrite(scope, true);

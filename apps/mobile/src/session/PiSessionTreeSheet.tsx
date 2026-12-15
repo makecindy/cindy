@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { Check, GitBranch, MessageSquare } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -63,6 +63,10 @@ function isPiTreeScopeCurrent(scope: PiTreeCacheScope | null): scope is PiTreeCa
     && coldStartRelayKey(getActiveSelfHostedRelay()) === scope.relayKey
     && getSelfHostedRelayRouteGeneration() === scope.relayGeneration
   );
+}
+
+function isPiTreeCaptureStillValid(scope: PiTreeCacheScope | null): boolean {
+  return scope === null ? capturePiTreeScope() === null : isPiTreeScopeCurrent(scope);
 }
 
 function piTreeCacheKey(scope: PiTreeCacheScope, deviceId: string | undefined, sessionId: string): string {
@@ -141,6 +145,8 @@ export function PiSessionTreeSheet({
   const [loading, setLoading] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const viewKeyRef = useRef('');
+  viewKeyRef.current = JSON.stringify([deviceId ?? '', sessionId]);
   const heights = useMemo(
     () => computeContextSheetSnapHeights({ safeAreaTopInset: insets.top, screenHeight: height }),
     [height, insets.top],
@@ -148,6 +154,8 @@ export function PiSessionTreeSheet({
 
   const load = useCallback(async () => {
     const cacheScope = capturePiTreeScope();
+    const viewKey = viewKeyRef.current;
+    const isCurrent = () => viewKeyRef.current === viewKey && isPiTreeCaptureStillValid(cacheScope);
     const cached = getCachedPiSessionTree(deviceId, sessionId);
     if (cached) {
       setTree(cached);
@@ -158,6 +166,7 @@ export function PiSessionTreeSheet({
     setError(null);
     try {
       const next = parseMobilePiSessionTree(await maker.getSessionTree(sessionId));
+      if (!isCurrent()) return;
       if (next) {
         putCachedPiSessionTree(cacheScope, deviceId, sessionId, next);
         setTree(next);
@@ -166,10 +175,11 @@ export function PiSessionTreeSheet({
         setError(t('session.menu.branchLoadFailed'));
       }
     } catch {
+      if (!isCurrent()) return;
       if (!cached) setTree(null);
       setError(t('session.menu.branchLoadFailed'));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [deviceId, maker, sessionId, t]);
 
@@ -183,6 +193,8 @@ export function PiSessionTreeSheet({
   const navigate = useCallback(async (node: MobilePiSessionTreeNode) => {
     if (disabledReason || switchingId || node.id === tree?.leafId) return;
     const cacheScope = capturePiTreeScope();
+    const viewKey = viewKeyRef.current;
+    const isCurrent = () => viewKeyRef.current === viewKey && isPiTreeCaptureStillValid(cacheScope);
     setSwitchingId(node.id);
     setError(null);
     try {
@@ -191,13 +203,14 @@ export function PiSessionTreeSheet({
       const next = parseMobilePiSessionTree(result.tree);
       if (next) {
         putCachedPiSessionTree(cacheScope, deviceId, sessionId, next);
-        setTree(next);
+        if (isCurrent()) setTree(next);
       }
+      if (!isCurrent()) return;
       await onNavigated(result.draftText);
     } catch {
-      setError(t('session.menu.branchSwitchFailed'));
+      if (isCurrent()) setError(t('session.menu.branchSwitchFailed'));
     } finally {
-      setSwitchingId(null);
+      if (isCurrent()) setSwitchingId(null);
     }
   }, [deviceId, disabledReason, maker, onNavigated, sessionId, switchingId, t, tree?.leafId]);
 

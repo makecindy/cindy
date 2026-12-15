@@ -94,3 +94,20 @@ describe.each(['light', 'dark'])('Pi tree in %s mode', mode => {
     expect(maker.navigateSessionTree).not.toHaveBeenCalled();
   });
 });
+
+describe('Pi tree in-flight request fencing', () => {
+  it('does not let a late tree from the previous session replace the current session view', async () => {
+    let resolveFirst: (value: unknown) => void = () => {};
+    maker.getSessionTree
+      .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce({ roots: [node('new-root')], leafId: 'new-root', activePathIds: ['new-root'] });
+    await act(async () => root.render(<PiSessionTreeSheet visible sessionId="old" maker={maker}
+      onClose={vi.fn()} onNavigated={onNavigated} />));
+    await act(async () => root.render(<PiSessionTreeSheet visible sessionId="new" maker={maker}
+      onClose={vi.fn()} onNavigated={onNavigated} />));
+    expect(row('new-root')).toBeTruthy();
+    await act(async () => resolveFirst({ roots: [node('old-root')], leafId: 'old-root', activePathIds: ['old-root'] }));
+    expect(row('old-root')).toBeNull();
+    expect(row('new-root')).toBeTruthy();
+  });
+});

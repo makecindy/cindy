@@ -144,6 +144,7 @@ import {
   getCachedRouteQuotaSamples,
   getCachedSubscriptionPool,
   installModelQuotaStorage,
+  invalidateModelQuotaCacheForDevice,
   MODEL_QUOTA_SWR_TTL_MS,
   putCachedModelQuota,
   putCachedPluginEngineUsage,
@@ -374,6 +375,34 @@ describe('mobileModelQuotaCache persistence, TTL, scrubbing & account/relay isol
 
     await clearModelQuotaAccount(accountKey);
     expect(entries.size).toBe(0);
+  });
+});
+
+describe('mobileModelQuotaCache device invalidation', () => {
+  it('drops plugin usage of the invalidated device from memory and from the persisted payload', async () => {
+    const { entries, port } = createMemoryPort();
+    installModelQuotaStorage(port);
+    setMobileAuthOwner('acct-1', 'global');
+    const accountKey = getMobileAuthOwner().accountKey;
+    await activateModelQuotaScope(accountKey, 'official');
+    const owner = getMobileAuthOwner();
+    const relayGen = getSelfHostedRelayRouteGeneration();
+    const now = Date.now();
+    const usage = { updatedAt: now, windows: [{ label: 'Weekly', remainingPercent: 82, windowMinutes: 10080, resetsAt: now + 7200_000 }] };
+    putCachedPluginEngineUsage(owner, relayGen, 'mac-1', 'antigravity:ag', usage, now);
+    putCachedPluginEngineUsage(owner, relayGen, 'mac-2', 'antigravity:ag', usage, now);
+    await flushModelQuotaCache();
+
+    invalidateModelQuotaCacheForDevice('mac-1');
+    await flushModelQuotaCache();
+
+    expect(getCachedPluginEngineUsage('mac-1', 'antigravity:ag')).toBeNull();
+    expect(getCachedPluginEngineUsage('mac-2', 'antigravity:ag')).not.toBeNull();
+    await activateModelQuotaScope('', '');
+    await activateModelQuotaScope(accountKey, 'official');
+    expect(getCachedPluginEngineUsage('mac-1', 'antigravity:ag')).toBeNull();
+    expect(getCachedPluginEngineUsage('mac-2', 'antigravity:ag')).not.toBeNull();
+    expect(entries.size).toBe(1);
   });
 });
 
