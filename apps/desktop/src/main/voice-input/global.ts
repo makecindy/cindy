@@ -1064,11 +1064,14 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
         hasPendingTargetCapture: Boolean(overlayPasteTargetPromise),
       });
       try {
+        const fromOverlay = Boolean(event.senderFrame) && isGlobalVoiceInputOverlaySender(event.sender) &&
+          event.senderFrame === event.sender.mainFrame;
         const pasteOutcome = await pasteTextToFocusedTarget(
           text,
           rawTranscriptText,
-          Boolean(event.senderFrame) && isGlobalVoiceInputOverlaySender(event.sender) &&
-            event.senderFrame === event.sender.mainFrame,
+          (window) => fromOverlay &&
+            (window === deps.getMainWindow() || deps.isSecondaryAppWindow(window)) &&
+            isTrustedCindyRendererWindow(window),
         );
         if (pasteOutcome === 'copiedToClipboard') {
           return {
@@ -2706,7 +2709,7 @@ async function copyTextToWaylandClipboard(
 async function pasteTextToFocusedTarget(
   text: string,
   rawTranscriptText: string | undefined,
-  fromOverlay: boolean,
+  canInsertInRenderer: (window: BrowserWindow) => boolean,
 ): Promise<'pasted' | 'copiedToClipboard' | 'copiedToClipboardHidden' | 'clipboardUnconfirmed'> {
   const toastAnchor = captureOverlayToastAnchor();
   const pasteTarget = await resolveOverlayPasteTarget();
@@ -2721,7 +2724,7 @@ async function pasteTextToFocusedTarget(
     return 'pasted';
   }
   if (process.platform === 'win32') {
-    await pasteTextToWindowsTarget(text, pasteTarget, fromOverlay);
+    await pasteTextToWindowsTarget(text, pasteTarget, canInsertInRenderer);
     return 'pasted';
   }
   if (process.platform === 'linux') {
@@ -3192,7 +3195,7 @@ function insertIntoWindowsRenderer(
 async function pasteTextToWindowsTarget(
   text: string,
   pasteTarget: MacPasteTarget | null,
-  fromOverlay: boolean,
+  canInsertInRenderer: (window: BrowserWindow) => boolean,
 ): Promise<void> {
   if (!pasteTarget?.hwnd) {
     throw new PasteCommandError(
@@ -3205,9 +3208,9 @@ async function pasteTextToWindowsTarget(
   if (origin) {
     assertWindowsOverlayOriginPage(origin);
     const sessionId = taskIdForWindowsOverlayOrigin(origin.url);
-    const canInsertInRenderer = fromOverlay && isTrustedCindyRendererWindow(origin.window);
-    if (sessionId !== undefined || canInsertInRenderer) {
-      const result = canInsertInRenderer && await insertIntoWindowsRenderer(origin, sessionId, text);
+    const rendererInsertionAllowed = canInsertInRenderer(origin.window);
+    if (sessionId !== undefined || rendererInsertionAllowed) {
+      const result = rendererInsertionAllowed && await insertIntoWindowsRenderer(origin, sessionId, text);
       if (result === true) return;
       if (!result) {
         throw new PasteCommandError(

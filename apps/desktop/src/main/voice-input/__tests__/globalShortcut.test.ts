@@ -839,13 +839,16 @@ describe('voice input global shortcut registration', () => {
       { name: 'rejects a different window captured after startup', wrongWindow: true, expected: false },
       { name: 'rejects paste when the target could not be captured', missingTarget: true, expected: false },
       { name: 'preserves paste into a captured external app', external: true, expected: true },
+      { name: 'uses guarded native paste for a detached sidebar without the insertion receiver', sidebar: true, nativeFallback: true, noDraftReply: true, expected: true },
       { name: 'keeps the overlay unfocusable after a keyboard confirmation hides it during capture', earlyConfirm: true, expected: true },
-    ])('$name', async ({ switchWhen, wrongWindow, missingTarget, external, earlyConfirm, draftReply, noDraftReply, staticRoute, nativeFallback, expected }) => {
+    ])('$name', async ({ switchWhen, wrongWindow, missingTarget, external, sidebar, earlyConfirm, draftReply, noDraftReply, staticRoute, nativeFallback, expected }) => {
       const { BrowserWindow, clipboard } = await import('electron');
       const { windowsTextInsertionClient } = await import('../windowsTextInsertion.js');
       const { registerGlobalVoiceInputIpc } = await import('../global.js');
       const currentFrame = mocks.focusedWindow.webContents.mainFrame;
-      const startUrl = staticRoute ? originalUrl.replace('task-a', staticRoute) : originalUrl;
+      const startUrl = sidebar
+        ? 'http://localhost:5173/index.html?sidebarWindow=1#/sidebar-window'
+        : staticRoute ? originalUrl.replace('task-a', staticRoute) : originalUrl;
       const previousUrl = currentFrame.url;
       const getFocusedWindow = vi.mocked(BrowserWindow.getFocusedWindow);
       const previousFocusedWindow = getFocusedWindow.getMockImplementation();
@@ -872,6 +875,7 @@ describe('voice input global shortcut registration', () => {
       mocks.clipboardState.text = 'previous clipboard';
       try {
         currentFrame.url = startUrl;
+        if (sidebar) mocks.isSecondaryAppWindow.mockReturnValue(false);
         getFocusedWindow.mockReturnValue(external ? null : mocks.focusedWindow as unknown as BrowserWindow);
         registerGlobalVoiceInputIpc(mocks.ipcDeps);
         const shortcut: VoiceInputShortcut = {
@@ -928,7 +932,7 @@ describe('voice input global shortcut registration', () => {
           expect(pasteVerified).not.toHaveBeenCalled();
           expect(writeText).not.toHaveBeenCalled();
         }
-        if (!external && (expected || noDraftReply || draftReply === false)) {
+        if (!external && !sidebar && (expected || noDraftReply || draftReply === false)) {
           expect(mocks.focusedWindow.focus).toHaveBeenCalledOnce();
           expect(postMessage).toHaveBeenCalledExactlyOnceWith(
             GLOBAL_VOICE_RENDERER_INSERT_CHANNEL,

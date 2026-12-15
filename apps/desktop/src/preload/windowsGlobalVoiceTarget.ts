@@ -23,13 +23,16 @@ export function registerWindowsGlobalVoiceTarget(insertTaskDraft: (draft: Global
 
   ipcRenderer.on('voice-input:global-shortcut-trigger', (_event, payload: { id?: string } | undefined) => {
     if (typeof payload?.id === 'string') {
-      origin = { shortcutId: payload.id, url: location.href, field: focusedTextField() };
+      origin = document.activeElement?.localName === 'webview'
+        ? undefined
+        : { shortcutId: payload.id, url: location.href, field: focusedTextField() };
     }
   });
 
   function insert(request: GlobalVoiceRendererInsert): GlobalVoiceRendererInsertResult {
     if (!origin || request.shortcutId !== origin.shortcutId || request.url !== origin.url ||
-      request.url !== location.href || Date.now() >= request.expiresAt) return false;
+      request.url !== location.href || Date.now() >= request.expiresAt ||
+      document.activeElement?.localName === 'webview') return false;
 
     const field = origin.field;
     const focused = focusedTextField();

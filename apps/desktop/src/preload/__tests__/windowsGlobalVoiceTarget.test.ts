@@ -93,6 +93,25 @@ describe('Windows global voice target', () => {
     expect(insertTaskDraft).not.toHaveBeenCalled();
   });
 
+  it('refuses to paste when an embedded browser is focused at capture or confirmation', () => {
+    const guest = document.createElement('webview');
+    guest.tabIndex = 0;
+    document.body.append(guest);
+    guest.focus();
+    expect(document.activeElement).toBe(guest);
+    capture();
+
+    expect(confirm('task-a')).toBe(false);
+    guest.blur();
+    expect(confirm('task-a')).toBe(false);
+
+    capture();
+    guest.focus();
+    expect(confirm('task-a')).toBe(false);
+    expect(insertText).not.toHaveBeenCalled();
+    expect(insertTaskDraft).not.toHaveBeenCalled();
+  });
+
   it('keeps a task draft target when starting on the task page without another field focused', () => {
     capture();
 
