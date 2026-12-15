@@ -553,7 +553,11 @@ it('reveals static pages quickly and enforces the total reveal deadline', async 
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-it('releases a lost resource before reopening and stops after a second loss', async () => {
+it.each([
+  { scenario: 'reopens silently after the first loss', outcome: 'reopened' },
+  { scenario: 'notifies once when a second loss stops recovery', outcome: 'second-loss' },
+  { scenario: 'notifies once when release cannot be confirmed', outcome: 'release-failed' },
+])('$scenario', async ({ outcome }) => {
   state.realController = true;
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -569,13 +573,17 @@ it('releases a lost resource before reopening and stops after a second loss', as
   let opened = 0;
   const invoke = vi.fn(async (_session: string, input: { op: string; viewId?: string }) => {
     if (input.op === 'open') return { viewId: `resource-${++opened}`, transport: 'sandbox', prefersBorder: true };
-    if (input.op === 'teardown' && input.viewId === 'resource-1') await releasing;
+    if (input.op === 'teardown' && input.viewId === 'resource-1') {
+      await releasing;
+      if (outcome === 'release-failed') throw new Error('Connection lost');
+    }
     return {};
   });
   vi.stubGlobal('electronAPI', { maker: { mcpApps: invoke } });
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
+  const onUnavailable = vi.fn();
   const show = (isIntersecting: boolean) => [...state.intersections.values()][0]([{ isIntersecting }]);
   const loss = (source: MessageEventSource | null, origin: string) => window.dispatchEvent(new MessageEvent('message', {
     source, origin, data: {
@@ -583,7 +591,7 @@ it('releases a lost resource before reopening and stops after a second loss', as
     },
   }));
   try {
-    await act(async () => root.render(<McpAppCard sessionId="task" clientId="card" title="Page" />));
+    await act(async () => root.render(<McpAppCard sessionId="task" clientId="card" title="Page" onUnavailable={onUnavailable} />));
     await act(async () => show(true));
     const firstFrame = container.querySelector('iframe')!;
     const oldSource = firstFrame.contentWindow;
@@ -593,22 +601,33 @@ it('releases a lost resource before reopening and stops after a second loss', as
     expect(invoke.mock.calls.map(([, input]) => input.op)).toEqual(['open', 'teardown']);
     expect(invoke).toHaveBeenLastCalledWith('task', { op: 'teardown', viewId: 'resource-1', alreadyNotified: true });
     expect(opened).toBe(1);
+    expect(onUnavailable).not.toHaveBeenCalled();
     await act(async () => finishRelease());
+    if (outcome === 'release-failed') {
+      expect(opened).toBe(1);
+      expect(container.querySelector('iframe')).toBeNull();
+      expect(onUnavailable).toHaveBeenCalledOnce();
+      return;
+    }
     const nextFrame = container.querySelector('iframe')!;
     expect(nextFrame).not.toBe(firstFrame);
     expect(opened).toBe(2);
+    expect(onUnavailable).not.toHaveBeenCalled();
+    if (outcome === 'reopened') return;
     await act(async () => loss(oldSource, 'cindy-mcp-app://resource-1'));
     expect(container.querySelector('iframe')).toBe(nextFrame);
     await act(async () => loss(nextFrame.contentWindow, 'cindy-mcp-app://resource-2'));
     expect(invoke).toHaveBeenLastCalledWith('task', { op: 'teardown', viewId: 'resource-2', alreadyNotified: true });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('mcpApps.loadFailed');
     expect(container.querySelector('iframe')).toBeNull();
+    expect(onUnavailable).toHaveBeenCalledOnce();
     await act(async () => show(false));
     await act(async () => show(true));
     expect(opened).toBe(2);
     const retry = [...container.querySelectorAll('button')].find(button => button.textContent === 'mcpApps.retry')!;
     await act(async () => retry.click());
     expect(opened).toBe(3);
+    expect(onUnavailable).toHaveBeenCalledOnce();
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 

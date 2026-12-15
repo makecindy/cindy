@@ -472,7 +472,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
             setAttempt(value => value + 1);
             return;
           }
-          if (!released || !available) {
+          const stopped = !released || !available;
+          if (stopped) {
             navigationRecovery.current = { key: navigationRecoveryKey, at: now, stopped: true };
             logAppFailure(error, phase, sessionId, clientId);
             setLoading(false);
@@ -480,6 +481,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           }
           dispose();
           setRetained(false);
+          if (stopped) unavailableRef.current?.();
         });
         return;
       }
