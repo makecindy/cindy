@@ -1032,6 +1032,7 @@ import { normalizeRemoteOpDirEntries, parentRelPath } from '@/session/fileBrowse
 import * as Clipboard from 'expo-clipboard';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
 import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
+import { isInlineRewindImage } from '@/session/rewindAttachmentSource';
 import {
   buildRewindDraftAttachments,
   buildRewindPreviewState,
@@ -8255,6 +8256,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       .finally(() => setStopPending(false));
   };
 
+  const composerAttachmentPreviews = useMemo(() => {
+    let previews: Record<string, string> | undefined;
+    for (const file of attachments) {
+      if (attachmentPreviews[file.id] || !isInlineRewindImage(file)) continue;
+      previews ??= { ...attachmentPreviews };
+      previews[file.id] = `data:${file.mimeType};base64,${file.base64}`;
+    }
+    return previews ?? attachmentPreviews;
+  }, [attachments, attachmentPreviews]);
   const pendingImagePreview = useComposerPendingImagePreview({ attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId });
   const splitComposer = nativeComposerFrameAvailable && !companionChat && !sessionResourceCards.blocked
     && sessionOperationLayout.composerSlot === 'editable';
@@ -8564,7 +8574,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       onRetryPending={retryPendingUpload}
       pastePlaceholderCount={pastePlaceholderCount}
       pendingUploads={pendingUploads}
-      previews={attachmentPreviews}
+      previews={composerAttachmentPreviews}
       removeDisabled={composerLayout.attachment.remove.disabled}
       removeDisabledReason={composerLayout.attachment.remove.disabledReason ?? undefined}
       testIDPrefix="session"
@@ -8578,7 +8588,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       onPress={() => composerInputRef.current?.focus()}
       pastePlaceholderCount={pastePlaceholderCount}
       pendingUploads={pendingUploads}
-      previews={attachmentPreviews}
+      previews={composerAttachmentPreviews}
       testID="session.attachmentCollapsedBadge"
     />
   ) : null;
@@ -9972,11 +9982,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerGalleryImages = useMemo<MobileMessageGalleryImage[]>(() => {
     const images: MobileMessageGalleryImage[] = [];
     for (const attachment of attachments) {
-      const preview = attachment.category === 'image' ? attachmentPreviews[attachment.id] : undefined;
+      const preview = attachment.category === 'image' ? composerAttachmentPreviews[attachment.id] : undefined;
       if (!preview) continue;
       const src = composerAnnotations.trayImageSourceUri(attachment.id, preview);
       const payload = buildMediaPayload({
         kind: 'image',
+        ...(isInlineRewindImage(attachment) ? { mimeType: attachment.mimeType } : {}),
         previewable: true,
         title: attachment.name,
         url: src,
@@ -9986,7 +9997,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
     }
     return images;
-  }, [attachments, attachmentPreviews, composerAnnotations.trayImageSourceUri]);
+  }, [attachments, composerAttachmentPreviews, composerAnnotations.trayImageSourceUri]);
   useEffect(() => {
     if (contextSheetOpen) mediaTapAcceptedRef.current = false;
   }, [contextSheetOpen]);

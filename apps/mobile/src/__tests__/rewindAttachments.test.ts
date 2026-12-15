@@ -15,9 +15,14 @@ import {
   resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument,
 } from '@/session/composerDocument';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
+import { buildMediaPayload } from '@/session/messagePayload';
+import { ComposerAttachmentPreview } from '@/session/ComposerAttachmentPreview';
+import { canAnnotateImageMime } from '@/session/imageAnnotationModel';
+import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import { buildQueuedMessageForEngine } from '@/session/inputProjection';
 import { buildOutboxItem, outboxItemAttachments } from '@/session/sessionOutbox';
 import * as rewind from '@/session/rewindPreview';
+import { isInlineRewindImage } from '@/session/rewindAttachmentSource';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 
 const disk = vi.hoisted(() => new Map<string, string>());
@@ -29,6 +34,8 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ subscribeRemoteComposerDraftChanged: () => () => {} }));
+vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
+vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: () => null }));
 
 function callbacks(path: string, names: string[]) {
   const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -52,7 +59,10 @@ function callbacks(path: string, names: string[]) {
 }
 
 const bubble = callbacks('src/session/MessageRenderer.tsx', ['selectControlAction', 'selectMenuAction']);
-const page = callbacks('app/sessions/[sessionId].tsx', ['previewRewindAtMessage', 'confirmRewind', 'cancelRewind', 'applyComposerDocument']);
+const page = callbacks('app/sessions/[sessionId].tsx', [
+  'previewRewindAtMessage', 'confirmRewind', 'cancelRewind', 'applyComposerDocument',
+  'composerAttachmentPreviews', 'composerGalleryImages',
+]);
 const createdAt = '2026-01-01T00:00:00Z';
 const session: RemoteSession = {
   id: 's1', userId: 'user', title: '', workingDir: '/repo', workspaceKind: 'project', model: 'model',
@@ -64,6 +74,21 @@ const picked: RemoteSerializedAttachment = {
   id: 'mine', name: 'mine.txt', category: 'text', ext: '.txt', path: '/repo/mine.txt', mimeType: 'text/plain', size: 0,
 };
 const file = { name: 'notes.md', path: '/repo/notes.md' };
+const inline = {
+  originalName: 'pixel.png', mimeType: 'image/png',
+  base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+};
+
+function gallery(attachments: RemoteSerializedAttachment[], attachmentPreviews: Record<string, string> = {}) {
+  const composerAttachmentPreviews = page('composerAttachmentPreviews', {
+    attachments, attachmentPreviews, isInlineRewindImage,
+  })();
+  const images: MobileMessageGalleryImage[] = page('composerGalleryImages', {
+    attachments, composerAttachmentPreviews, buildMediaPayload, isInlineRewindImage,
+    composerAnnotations: { trayImageSourceUri: (_id: string, preview: string) => preview },
+  })();
+  return images;
+}
 
 function fixture() {
   const b = {
@@ -179,6 +204,36 @@ describe('reopening a rewound draft', () => {
     expect((await open()).b.attachmentsRef.current).toEqual([]);
   });
 
+  it.each(['confirmed', 'reopened'])('opens inline images from the %s draft without fetching placeholder paths', async stage => {
+    const h = await open();
+    const png = 'data:image/png;base64,' + inline.base64;
+    const gif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+    await h.preview({ text: '', images: [inline, image, { url: gif, originalName: 'second.gif' }], files: [file] });
+    await h.confirm();
+    if (stage === 'reopened') leave();
+    const current = stage === 'reopened' ? await open() : h;
+    const attachments = current.b.attachmentsRef.current;
+    const [first, remote, second] = attachments;
+    const previews = { [remote.id]: 'file:///thumbnail.png' };
+    const images = gallery(attachments, previews);
+    const annotation = { submitLabel: 'Save', onSubmit() {} };
+    const preview = ComposerAttachmentPreview({
+      attachments, images, selectedId: first.id, annotation, resolveRemoteMedia: vi.fn(), onClose() {},
+    })!;
+    expect(preview.props.children.props).toMatchObject({ initialImageKey: first.id, initialUrl: png, annotation });
+    expect(images.map(item => item.url)).toEqual([png, previews[remote.id], gif]);
+    expect(canAnnotateImageMime(images[0].payload.media.mimeType)).toBe(true);
+    expect(canAnnotateImageMime(images[2].payload.media.mimeType)).toBe(false);
+    expect(gallery(attachments.slice(1), previews).map(item => item.key)).toEqual([remote.id, second.id]);
+    expect(gallery([{ ...first, id: 'picked' }])).toEqual([]);
+    expect(previews).toEqual({ [remote.id]: 'file:///thumbnail.png' });
+    const sent = await current.resend();
+    expect(JSON.parse(sent.persistedContent).images).toEqual([
+      inline, image, { originalName: 'second.gif', mimeType: 'image/gif', base64: gif.split(',')[1] },
+    ]);
+    expect([...disk.values()].join('')).not.toContain('data:image/');
+  });
+
   it.each(['picked', 'uploading', 'typing'])('does not mix cached attachments into new input (%s)', async busy => {
     const h = await open();
     await h.preview({ text: 'before', images: [image] });
@@ -289,10 +344,6 @@ describe('rewind to a user message', () => {
   });
 
   it('keeps inline images portable across resend and a second rewind', async () => {
-    const inline = {
-      originalName: 'pixel.png', mimeType: 'image/png',
-      base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-    };
     const h = fixture();
     await h.preview({
       text: '', images: [image, { originalName: inline.originalName, url: 'data:image/png;base64,' + inline.base64 }],
@@ -393,6 +444,7 @@ describe('rewind to a user message', () => {
       images: [
         { url: 'xdt-image://s2/other.png' }, { url: 'https://example.invalid/image.png' },
         { url: 'file:///camera/shot.png' }, { url: 'xdt-image://s1/../other.png' },
+        { url: 'data:image/svg+xml;base64,QUJD' }, { url: 'data:image/webp;base64,not-valid' },
         { base64: 'QUJD', mimeType: 'image/png' }, image,
       ],
       files: [{ name: 'empty' }, { path: 'https://example.invalid/file' }, { path: '../file' }, file],

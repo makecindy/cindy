@@ -19,6 +19,16 @@ export function isRewindImageRef(uri: string, sessionId: string): boolean {
   return !!name && !name.includes('..') && !/[/\\%?#\s\0]/.test(name);
 }
 
+export function isRewindImageMimeType(mimeType: string): boolean {
+  return /^image\/(png|jpeg|gif|webp)$/.test(mimeType);
+}
+
+export function isInlineRewindImage(file: RemoteSerializedAttachment): boolean {
+  return isRewindAttachmentId(file.id) && file.category === 'image' && file.url === undefined
+    && file.path.startsWith('clipboard://') && isRewindImageMimeType(file.mimeType)
+    && typeof file.base64 === 'string' && file.base64.length > 0;
+}
+
 export function readCachedRewindAttachments(raw: unknown, sessionId: string): RemoteSerializedAttachment[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -29,9 +39,7 @@ export function readCachedRewindAttachments(raw: unknown, sessionId: string): Re
       || typeof file.mimeType !== 'string' || file.size !== 0) return false;
     seen.add(file.id);
     if (file.base64 !== undefined) {
-      return file.category === 'image' && file.url === undefined && file.path.startsWith('clipboard://')
-        && /^image\/(png|jpeg|gif|webp)$/.test(file.mimeType) && typeof file.base64 === 'string'
-        && file.base64.length > 0 && isCanonicalBase64(file.base64);
+      return isInlineRewindImage(file) && isCanonicalBase64(file.base64);
     }
     if (file.url !== undefined) {
       return file.category === 'image' && file.url === file.path && isRewindImageRef(file.url, sessionId);
