@@ -4795,6 +4795,8 @@ interface ElectronAPI {
    *  backgroundThrottling 关闭时 document.visibilityState 会一直停在 visible。 */
   onWindowHiddenChange: (callback: (hidden: boolean, windowHidden?: boolean) => void) => () => void;
 
+  onWinterSnowSoftwareCompositing?: (callback: (active: boolean) => void) => () => void;
+
   /** 系统级前进/后退导航事件（macOS swipe、Win/Linux app-command 侧键与触摸滚动边界）。 */
   onWindowNavigationGesture?: (
     callback: (event: import('../shared/navigationGestures').WindowNavigationGestureEvent) => void,

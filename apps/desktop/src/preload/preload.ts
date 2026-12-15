@@ -755,6 +755,7 @@ const fanOutAnalyticsSettingsChange = createIpcFanOut(ANALYTICS_SETTINGS_CHANGE_
 const fanOutFullscreenChange = createIpcFanOut('fullscreen-change');
 const fanOutWindowMaximizedChange = createIpcFanOut('window-maximized-change');
 const fanOutWindowHiddenChange = createIpcFanOut('window-hidden-change');
+const fanOutWinterSnowSoftwareCompositing = createIpcFanOut('window:winter-snow-software-compositing-changed');
 const fanOutWindowNavigationGesture = createIpcFanOut(WINDOW_NAVIGATION_GESTURE_CHANNEL);
 const fanOutApplicationMenuCommand = createIpcFanOut('app-menu:command');
 const fanOutLegacyMigrationState = createIpcFanOut('legacy-migration:state');
@@ -5373,6 +5374,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
   toggleFullscreen: (): Promise<boolean> => ipcRenderer.invoke('toggle-fullscreen'),
 
   onWindowHiddenChange: fanOutWindowHiddenChange,
+
+  onWinterSnowSoftwareCompositing: (callback: (active: boolean) => void): (() => void) => {
+    let awaitingSnapshot = true;
+    const unsubscribe = fanOutWinterSnowSoftwareCompositing((active) => {
+      if (typeof active !== 'boolean') return;
+      awaitingSnapshot = false;
+      callback(active);
+    });
+    void ipcRenderer.invoke('window:get-winter-snow-software-compositing').then((active: unknown) => {
+      if (awaitingSnapshot && typeof active === 'boolean') callback(active);
+    }, () => undefined);
+    return () => {
+      awaitingSnapshot = false;
+      unsubscribe();
+    };
+  },
 
   onWindowNavigationGesture: (
     callback: (event: WindowNavigationGestureEvent) => void,

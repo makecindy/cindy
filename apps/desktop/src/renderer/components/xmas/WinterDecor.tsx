@@ -57,6 +57,9 @@ export function WinterSnow() {
     const view = watchWinterWindowShown(syncRunning);
     const offscreen = canvas.transferControlToOffscreen();
     post({ type: 'init', canvas: offscreen, width: origin.width, height: origin.height, running: running() }, [offscreen]);
+    const unwatchCompositing = window.electronAPI?.onWinterSnowSoftwareCompositing?.((active) => {
+      post({ type: 'software-compositing', active });
+    });
 
     const refreshOrigin = () => { origin = surface.getBoundingClientRect(); };
     const resize = new ResizeObserver(() => {
@@ -96,6 +99,7 @@ export function WinterSnow() {
     reducedQuery.addEventListener('change', syncRunning);
 
     return () => {
+      unwatchCompositing?.();
       worker.terminate();
       canvas.remove();
       pendingPointer = null;

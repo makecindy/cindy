@@ -173,6 +173,7 @@ import {
   supportsGlobalVoiceShortcut,
 } from '../shared/voiceInputData.js';
 import { isHardwareAccelerationDisabled } from './gpuRenderingPolicy.js';
+import { registerWinterSnowCompositingIpc } from './winterSnowCompositing.js';
 import { isAllowedBillingMailtoRequest } from '../shared/billing.js';
 import { parseDesktopQrHandoffId } from '../shared/authIpc';
 import path from 'node:path';
@@ -7036,6 +7037,7 @@ const registerIpcHandlers = () => {
 
   registerSidebarWindowExpansionIpc();
   registerWindowMaximizedStateIpc();
+  registerWinterSnowCompositingIpc();
   registerMainConfirmationIpc();
   ipcMain.on('window-minimize', (event) => {
     const window = BrowserWindow.fromWebContents(event.sender) ?? mainWindowRef;

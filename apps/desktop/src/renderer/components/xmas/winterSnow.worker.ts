@@ -2,6 +2,7 @@ export type WinterSnowMessage =
   | { type: 'init'; canvas: OffscreenCanvas; width: number; height: number; running: boolean }
   | { type: 'size'; width: number; height: number }
   | { type: 'running'; running: boolean }
+  | { type: 'software-compositing'; active: boolean }
   | { type: 'pointer'; x: number; y: number }
   | { type: 'pointer-off' };
 
@@ -25,6 +26,7 @@ interface Flake {
 }
 
 const FRAME_MS = 1000 / 60 - 1;
+const SOFTWARE_COMPOSITING_DRAW_MS = 1000 / 30 - 1;
 const MAX_GAP_MS = 100;
 const WAKE_RADIUS = 118;
 
@@ -150,6 +152,8 @@ const flakes: Flake[] = [];
 let seedCursor = 1;
 let raf = 0;
 let lastTime = 0;
+let lastDrawTime = 0;
+let softwareCompositing = false;
 let elapsed = 0;
 const pointer = { active: false, moved: false, nextX: 0, nextY: 0, x: 0, y: 0, vx: 0, vy: 0 };
 
@@ -250,7 +254,10 @@ function step(now: number) {
   pointer.vx *= Math.exp(-dt * 10);
   pointer.vy *= Math.exp(-dt * 10);
 
-  draw();
+  if (!softwareCompositing || !lastDrawTime || now - lastDrawTime >= SOFTWARE_COMPOSITING_DRAW_MS) {
+    lastDrawTime = now;
+    draw();
+  }
 }
 
 function setRunning(running: boolean) {
@@ -265,6 +272,7 @@ function setRunning(running: boolean) {
   }
   if (!raf) {
     lastTime = 0;
+    lastDrawTime = 0;
     raf = requestAnimationFrame(step);
   }
 }
@@ -280,6 +288,8 @@ self.addEventListener('message', (event: MessageEvent<WinterSnowMessage>) => {
     resize(message.width, message.height);
   } else if (message.type === 'running') {
     setRunning(message.running);
+  } else if (message.type === 'software-compositing') {
+    softwareCompositing = message.active;
   } else if (message.type === 'pointer') {
     pointer.nextX = message.x;
     pointer.nextY = message.y;
