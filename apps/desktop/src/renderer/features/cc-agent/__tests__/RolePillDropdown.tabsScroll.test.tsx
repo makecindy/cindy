@@ -8,6 +8,7 @@ import { __testing as ownerState, setDataOwnerGeneration } from '@/contexts/data
 import * as sessionOrigin from '@/features/device-link/stickySessionOrigin';
 
 import type { WorkerInfo } from '../hooks/useWorkers';
+import { prependOrcaWorkerOrder, workerOrderKey } from '../lib/workerOrderStore';
 import { WorkerListToolbar, workerTabsScrollStep } from '../RolePillDropdown';
 import { __resetWorkerAttentionStoreForTest, hasWorkerAttention, markWorkerAttention } from '../lib/workerAttentionStore';
 
@@ -127,7 +128,7 @@ describe('WorkerTabsList overflow scrolling', () => {
     expect(hasWorkerAttention(done.workerId)).toBe(true);
   });
 
-  it('remembers manual order per Lead while appending new Workers and preserving focus', () => {
+  it('remembers manual order per Lead while prepending new Workers and preserving focus', () => {
     const workers = manyWorkers(3);
     const onSwitchFocus = vi.fn();
     const props = { leadSessionId: 'lead-a', worker: workers[0], workers,
@@ -142,12 +143,12 @@ describe('WorkerTabsList overflow scrolling', () => {
     view.unmount();
     const newcomers = manyWorkers(5).slice(3);
     const reopened = render(<WorkerListToolbar {...props} workers={[newcomers[0], ...workers]} />);
-    expect(order()).toEqual(['worker-1', 'worker-0', 'worker-2', 'worker-3']);
+    expect(order()).toEqual(['worker-3', 'worker-1', 'worker-0', 'worker-2']);
     reopened.rerender(<WorkerListToolbar {...props} workers={[newcomers[1], newcomers[0], ...workers]} />);
-    expect(order()).toEqual(['worker-1', 'worker-0', 'worker-2', 'worker-3', 'worker-4']);
+    expect(order()).toEqual(['worker-4', 'worker-3', 'worker-1', 'worker-0', 'worker-2']);
     reopened.rerender(<WorkerListToolbar {...props} workers={[]} />);
     reopened.rerender(<WorkerListToolbar {...props} workers={[newcomers[1], newcomers[0], ...workers]} />);
-    expect(order()).toEqual(['worker-1', 'worker-0', 'worker-2', 'worker-3', 'worker-4']);
+    expect(order()).toEqual(['worker-4', 'worker-3', 'worker-1', 'worker-0', 'worker-2']);
     reopened.rerender(<WorkerListToolbar {...props} workers={[workers[0], workers[2]]} />);
     expect(order()).toEqual(['worker-0', 'worker-2']);
     reopened.rerender(<WorkerListToolbar {...props} leadSessionId="lead-b" />);
@@ -157,11 +158,11 @@ describe('WorkerTabsList overflow scrolling', () => {
   });
 
   it.each([
-    { scenario: 'different dates', firstDate: '2026-12-15T00:00:00Z', secondDate: '2026-12-15T00:00:01Z', tail: ['worker-z', 'worker-c'] },
-    { scenario: 'equal dates', firstDate: '2026-12-15T00:00:00Z', secondDate: '2026-12-15T00:00:00Z', tail: ['worker-c', 'worker-z'] },
-    { scenario: 'one missing date', firstDate: undefined, secondDate: '2026-12-15T00:00:00Z', tail: ['worker-c', 'worker-z'] },
-    { scenario: 'two missing dates', firstDate: undefined, secondDate: undefined, tail: ['worker-c', 'worker-z'] },
-  ])('keeps the unsaved tail stable during refresh and remount with $scenario', ({ firstDate, secondDate, tail }) => {
+    { scenario: 'different dates', firstDate: '2026-12-15T00:00:00Z', secondDate: '2026-12-15T00:00:01Z', newcomers: ['worker-c', 'worker-z'] },
+    { scenario: 'equal dates', firstDate: '2026-12-15T00:00:00Z', secondDate: '2026-12-15T00:00:00Z', newcomers: ['worker-c', 'worker-z'] },
+    { scenario: 'one missing date', firstDate: undefined, secondDate: '2026-12-15T00:00:00Z', newcomers: ['worker-c', 'worker-z'] },
+    { scenario: 'two missing dates', firstDate: undefined, secondDate: undefined, newcomers: ['worker-c', 'worker-z'] },
+  ])('keeps the unsaved Workers stable during refresh and remount with $scenario', ({ firstDate, secondDate, newcomers }) => {
     const workers = manyWorkers(2);
     const props = {
       leadSessionId: 'lead-remount',
@@ -186,9 +187,9 @@ describe('WorkerTabsList overflow scrolling', () => {
     const first = worker({ workerId: 'worker-z', sessionId: 'session-z', createdAt: firstDate, focused: false });
     const second = worker({ workerId: 'worker-c', sessionId: 'session-c', createdAt: secondDate, focused: false });
     view.rerender(<WorkerListToolbar {...props} workers={[first, ...workers]} />);
-    expect(order()).toEqual([...prefix, 'worker-z']);
+    expect(order()).toEqual(['worker-z', ...prefix]);
     view.rerender(<WorkerListToolbar {...props} workers={[second, first, ...workers]} />);
-    const expected = [...prefix, ...tail];
+    const expected = [...newcomers, ...prefix];
     expect(order()).toEqual(expected);
 
     const shuffled = [first, workers[1], second, workers[0]];
@@ -235,18 +236,75 @@ describe('WorkerTabsList overflow scrolling', () => {
     expect(ids(tabStrip)).toEqual(ids(list));
 
     view.rerender(<WorkerListToolbar {...props} workers={[workers[3], ...props.workers]} />);
-    expect(ids(list)).toEqual(['worker-1', 'worker-2', 'worker-0', 'worker-3']);
+    expect(ids(list)).toEqual(['worker-3', 'worker-1', 'worker-2', 'worker-0']);
     view.rerender(<WorkerListToolbar {...props} workers={[workers[3], workers[2], workers[0]]} />);
-    expect(ids(list)).toEqual(['worker-2', 'worker-0', 'worker-3']);
+    expect(ids(list)).toEqual(['worker-3', 'worker-2', 'worker-0']);
 
     fireEvent.keyDown(list.querySelectorAll('[data-worker-order-handle]')[2], { key: 'ArrowUp', altKey: true });
-    expect(ids(tabStrip)).toEqual(['worker-2', 'worker-3', 'worker-0']);
+    expect(ids(tabStrip)).toEqual(['worker-3', 'worker-0', 'worker-2']);
     fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.layoutDropdown' }));
     fireEvent.click(screen.getByRole('button', { name: /#w0$/ }));
     expect(ids(view.container.querySelector<HTMLElement>('[data-sortable-scope^="orca-worker-menu-"]')!))
-      .toEqual(['worker-2', 'worker-3', 'worker-0']);
+      .toEqual(['worker-3', 'worker-0', 'worker-2']);
     expect(props.onSwitchFocus).not.toHaveBeenCalled();
     expect(props.onArchiveWorker).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { setup: 'host order', saved: null, roster: [3, 2, 1, 0], batch: ['worker-1'], expected: ['worker-1', 'worker-3', 'worker-2', 'worker-0'] },
+    { setup: 'manual order', saved: ['worker-1', 'worker-0', 'worker-2'], roster: [0, 2, 1], batch: ['worker-0'], expected: ['worker-0', 'worker-1', 'worker-2'] },
+    { setup: 'manual order and new members', saved: ['worker-1', 'worker-0'], roster: [2, 0, 3, 1], batch: ['worker-0'], expected: ['worker-0', 'worker-3', 'worker-2', 'worker-1'] },
+    { setup: 'a pending member', saved: null, roster: [3, 2, 1, 0], batch: ['worker-4', 'worker-1', 'worker-4'], expected: ['worker-4', 'worker-1', 'worker-3', 'worker-2', 'worker-0'] },
+  ])('prepends a template batch over $setup', ({ saved, roster, batch, expected }) => {
+    const workers = manyWorkers(5);
+    const scope = { dataOwnerId: 'owner-a', leadDeviceId: 'host-a', leadSessionId: 'lead-a' };
+    const otherScopes = [
+      { ...scope, dataOwnerId: 'owner-b' },
+      { ...scope, leadDeviceId: 'host-b' },
+      { ...scope, leadSessionId: 'lead-b' },
+    ];
+    for (const other of otherScopes) localStorage.setItem(workerOrderKey(other), '["unrelated"]');
+    const key = workerOrderKey(scope);
+    if (saved) localStorage.setItem(key, JSON.stringify(saved));
+
+    expect(prependOrcaWorkerOrder(scope, batch, roster.map((index) => workers[index]))).toBe(true);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(expected);
+    for (const other of otherScopes) expect(localStorage.getItem(workerOrderKey(other))).toBe('["unrelated"]');
+  });
+
+  it('updates the mounted dropdown and tabs as a template batch appears in the roster', () => {
+    setDataOwnerGeneration('owner-a');
+    const workers = manyWorkers(5);
+    const scope = { dataOwnerId: 'owner-a', leadSessionId: 'lead-template' };
+    const roster = [workers[3], workers[2], workers[1], workers[0]];
+    const props = {
+      leadSessionId: scope.leadSessionId, worker: workers[0], workers: roster,
+      selectedWorkerId: workers[0].workerId, activeWorkerCount: 4, softLimit: 5, hardLimit: 8,
+      onSwitchFocus: vi.fn(), onOpenCreate: vi.fn(), onArchiveWorker: vi.fn(),
+    };
+    const view = render(<WorkerListToolbar {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.layoutMenuLabel' }));
+    const ids = (selector: string) => Array.from(view.container.querySelectorAll<HTMLElement>(`${selector} [data-sortable-id]`))
+      .map((row) => row.dataset.sortableId);
+    const tabIds = () => ids('[data-testid="worker-tabs-scroller"]');
+    const menuIds = () => ids('[data-sortable-scope^="orca-worker-menu-"]');
+    expect(tabIds()).toEqual(['worker-3', 'worker-2', 'worker-1', 'worker-0']);
+    expect(menuIds()).toEqual(tabIds());
+
+    act(() => { prependOrcaWorkerOrder(scope, ['worker-4', 'worker-1'], roster); });
+    expect(tabIds()).toEqual(['worker-1', 'worker-3', 'worker-2', 'worker-0']);
+    expect(menuIds()).toEqual(tabIds());
+    const refreshedRoster = [workers[4], ...roster];
+    view.rerender(<WorkerListToolbar {...props} workers={refreshedRoster} />);
+    expect(tabIds()).toEqual(['worker-4', 'worker-1', 'worker-3', 'worker-2', 'worker-0']);
+    expect(menuIds()).toEqual(tabIds());
+
+    fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.layoutDropdown' }));
+    fireEvent.click(screen.getByRole('button', { name: /#w0$/ }));
+    expect(menuIds()).toEqual(['worker-4', 'worker-1', 'worker-3', 'worker-2', 'worker-0']);
+    act(() => { prependOrcaWorkerOrder(scope, ['worker-2'], refreshedRoster); });
+    expect(menuIds()).toEqual(['worker-2', 'worker-4', 'worker-1', 'worker-3', 'worker-0']);
+    expect(props.onSwitchFocus).not.toHaveBeenCalled();
   });
 
   it('follows the host roster before any manual sort, including after remount', () => {
