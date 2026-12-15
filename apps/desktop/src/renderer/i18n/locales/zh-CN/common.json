@@ -15400,7 +15400,7 @@
       },
       "remove": "移除",
       "removeAria": "移除 {{platform}}",
-      "empty": "把你已有的机器人添加到平台，或在下方连接个人微信，{{name}} 就会在那里回复。",
+      "empty": "前往「设置 → IM 机器人」接入平台，并交给 {{name}} 回复。",
       "feishuReply": {
         "reactions": "表情回应",
         "reactionsHint": "收到消息时，自动用表情回应。",
@@ -15615,7 +15615,13 @@
       "handedOver": "{{apps}} 在设置里交给了 {{name}} 回复。",
       "handedOverSeparator": "、",
       "manageInSettings": "去设置里管理",
-      "handedOverHint": "下方添加的是 {{name}} 单独使用的机器人，与设置里的机器人互不冲突。"
+      "handedOverHint": "下方添加的是 {{name}} 单独使用的机器人，与设置里的机器人互不冲突。",
+      "emptyTitle": "还没有接入消息平台",
+      "manageMoreInSettings": "前往「设置 → IM 机器人」管理或添加",
+      "remoteEmpty": "在 {{device}} 的「设置 → IM 机器人」中接入平台，并交给 {{name}} 回复。",
+      "remoteShared": {
+        "title": "{{device}} 上的其他平台"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -18803,6 +18809,7 @@
       "acpImagePromptTooLarge": "消息未发送。请减少本次发送的图片数量，或缩小图片后重试。",
       "piRetryHistoryTooLarge": "本次消息未发送。Pi 读取重试所需的历史记录时，有一帧数据超过本地 16 MiB 限制。你可以在新任务中继续。",
       "piRetryHistoryUnavailable": "本次消息未发送。Pi 读取发送所需的历史记录失败。你可以重试，或在新任务中继续。",
+      "claudeSessionLoginMismatch": "当前登录无法继续这个 Claude Code 任务。请切回创建任务时的账号或 API 密钥，或新建任务。",
       "requestBudgetExceeded": "本次请求超出可用预算。",
       "upstreamServerError": "模型供应商服务返回异常（server_error），本次回复未完成。",
       "upstreamStatusError": "模型供应商服务返回异常（HTTP {{status}}），本次回复未完成。",
@@ -24161,8 +24168,8 @@
       "silentStopExhausted": "检测到空响应，自动续跑已暂停。",
       "executionResultUnavailable": "未能取回执行结果，已停止自动续接。可以让助手检查已有的执行结果。",
       "unexecutedToolMarkup": "模型把工具调用写成了文本，无法确认执行结果，本轮未完成。",
-      "outputLimit": "模型已达到输出长度上限，本轮回复可能不完整。可以发送新消息继续；若反复触发，请降低推理强度或先压缩对话记录。",
-      "outputLimitReasoning": "思考已消耗本次输出的大部分预算，回复可能不完整。建议降低推理强度，或先压缩对话记录，再继续。",
+      "outputLimit": "模型已达到输出长度上限，回复可能不完整。可以发送“继续”，或让模型分段回答。",
+      "outputLimitReasoning": "模型把大部分输出额度用于思考，回复可能不完整。可以把任务拆成几步，让模型先完成第一步。",
       "outputLimitUsage": "本次模型请求已输出 {{outputTokens}} tokens，其中 {{reasoningTokens}} tokens 用于思考。",
       "outputLimitOutputUsage": "本次模型请求已输出 {{outputTokens}} tokens。",
       "permissionTightenInterruptFailed": "收紧权限时未能停止正在运行的任务，它可能会继续免确认执行直到结束；如有需要请手动停止。",
@@ -24450,6 +24457,7 @@
       "submitDeviceOffline": "{{name}} 已离线",
       "submitDeviceNeedsUpdate": "{{name}} 需要更新",
       "lead": "Lead · {{name}}",
+      "chooseRole": "请选择角色",
       "changeRole": "更改 {{name}} 的角色",
       "start_one": "开启协同 · {{count}} 人",
       "start_other": "开启协同 · {{count}} 人",
@@ -24502,6 +24510,7 @@
         "cancel": "取消"
       },
       "addRole": "添加角色",
+      "useCustomRole": "使用此角色",
       "moreSettings": "更多设置",
       "executionDeviceLabel": "运行电脑",
       "thisComputer": "本机",
@@ -24576,6 +24585,7 @@
       "deviceUnreachable": "暂时无法获取状态",
       "unknownDevice": "另一台电脑",
       "archiveRemoteWorkerConfirmDesc": "它会从这个协同里移除，并停止 {{device}} 上正在进行的这一轮。{{device}} 上的任务、记录和文件都会保留，标注「协同已结束」，可以在那台电脑上继续查看。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "它会从这个协同里移除，并停止 {{device}} 上正在进行的这一轮。worktree 中未提交的改动会先保存为快照，再回收目录。之后可以在 {{device}} 上将它作为普通任务恢复。",
       "editWorkerAria": "编辑 Worker {{name}}"
     },
     "split": {
@@ -26637,6 +26647,14 @@
     "fullscreen": "全屏"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "第 {{line}} 行",
+      "invalid": "{{field}} 无效",
+      "missing": "缺少 {{field}}",
+      "limit": "超出 {{field}} 限制",
+      "duplicate": "{{field}} 重复",
+      "more": "另有 {{count}} 行未能解析"
+    },
     "invalidImageReference": "图片引用无效，无法显示。",
     "requestImageAgain": "请助手重新显示",
     "requestImageAgainMessage": "请重新显示这张已有图片（{{name}}，引用：{{source}}）。请核对原工具结果或原文件并使用真实地址，不要重新生成；无法确认是哪张图片时先问我。",

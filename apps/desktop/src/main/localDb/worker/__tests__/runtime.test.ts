@@ -11,6 +11,7 @@ import type {
 import type { DbWorkerRuntimeEvents } from '../runtime.js';
 import { readSqliteMemoryLimits } from '../memoryLimits.js';
 import {
+  WORKER_SQLITE_ANALYSIS_LIMIT,
   WORKER_WAL_AUTOCHECKPOINT_PAGES,
   applyPragmas,
   createWorkerDatabase,
@@ -275,6 +276,7 @@ describe('db worker runtime', () => {
       applyPragmas(db);
       expect(db.pragma('wal_autocheckpoint', { simple: true })).toBe(WORKER_WAL_AUTOCHECKPOINT_PAGES);
       expect(db.pragma('journal_size_limit', { simple: true })).toBe(67108864);
+      expect(db.pragma('analysis_limit', { simple: true })).toBe(WORKER_SQLITE_ANALYSIS_LIMIT);
     } finally {
       db.close();
     }

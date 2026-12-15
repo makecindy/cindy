@@ -55,9 +55,16 @@ function originatingExecutor(runtime: HostPluginContribRuntime, session: ActiveA
   };
 }
 
+interface ContributionGuard {
+  current(): void;
+  status(): unknown;
+  cancel(): void;
+}
+
 interface Route {
   method: Method;
   registration: DocumentRegistration;
+  ownedContribution: boolean;
   retire(): void;
   delivery(): void;
   admit(): void;
@@ -107,20 +114,21 @@ export function createPluginTransferRoutes(ports: TransferPorts) {
     admit();
     register(() => valid(delivery));
 
-    function bind(method: Method, id: string, desktop?: DesktopTransfer) {
+    function bind(method: Method, id: string, desktop?: DesktopTransfer, guard?: ContributionGuard) {
       scope.assertCurrent();
       admit();
       if (!id || routes.has(id) || (desktop && (desktop.method !== method || desktop.id !== id))) unavailable();
       const executor = desktop ?? originatingExecutor(runtime, session, method, id);
       const check = () => {
         delivery();
+        guard?.current();
         if (routes.get(id) !== route || (desktop && !desktop.isAvailable())) unavailable();
       };
       const route: Route = {
-        method, registration, delivery: check, retire,
+        method, registration, delivery: check, retire, ownedContribution: !!guard,
         admit() { check(); admit(); },
-        status: (signal, before) => executor.status(signal, before),
-        cancel: before => executor.cancel(before),
+        status: (signal, before) => guard ? guard.status() : executor.status(signal, before),
+        cancel: before => { guard?.cancel(); return executor.cancel(before); },
       };
       if (desktop && !desktop.isAvailable()) unavailable();
       scope.assertCurrent();
@@ -143,7 +151,8 @@ export function createPluginTransferRoutes(ports: TransferPorts) {
       };
     }
     return {
-      scope,
+      scope, runtime, admit, delivery,
+      contribution: (id: string, guard: ContributionGuard) => bind('plugin.contributionStatus', id, undefined, guard),
       host: (method: Method, id: string) => bind(method, id),
       desktop: (method: Method, id: string, executor: DesktopTransfer) => bind(method, id, executor),
     };
@@ -160,6 +169,15 @@ export function createPluginTransferRoutes(ports: TransferPorts) {
     return { route, admit, delivery, isAvailable };
   }
 
+  async function cancel(method: Method, id: string, ctx: HostIpcHandlerContext, owned = false) {
+    const { route, admit, delivery } = select(method, id, ctx);
+    if (owned && !route.ownedContribution) unavailable();
+    admit();
+    const result = await route.cancel(admit);
+    delivery();
+    return result;
+  }
+
   return {
     capture,
     async readTransfer(method: Method, id: string, ctx: HostIpcHandlerContext) {
@@ -169,13 +187,8 @@ export function createPluginTransferRoutes(ports: TransferPorts) {
       delivery();
       return { result: checkedTransferStatus(method, id, result), isAvailable };
     },
-    async cancel(method: Method, id: string, ctx: HostIpcHandlerContext) {
-      const { route, admit, delivery } = select(method, id, ctx);
-      admit();
-      const result = await route.cancel(admit);
-      delivery();
-      return result;
-    },
+    cancel,
+    cancelOwnedContribution: (id: string, ctx: HostIpcHandlerContext) => cancel('plugin.contributionStatus', id, ctx, true),
     dispose() {
       disposed = true;
       for (const route of routes.values()) route?.retire();

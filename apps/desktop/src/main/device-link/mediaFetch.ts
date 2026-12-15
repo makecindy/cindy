@@ -7,6 +7,7 @@ import * as imageCacheStore from '../imageCacheStore.desktop.js';
 import * as videoCacheStore from '../videoCacheStore.js';
 import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop.js';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from '../filePathPolicy.js';
+import { resolveRealpathWithPercentFallback } from '../percentEncodedPathCore.js';
 import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
 import { getSessionFsSnapshot } from '../localDb/ipc/sessions.js';
 import { mimeOf, removeRemote, uploadLocalFile } from './mediaTransfer.desktop.js';
@@ -248,23 +249,29 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
   let uploadExtHint: string | undefined;
 
   if (isPathMedia && !sshOrigin) {
-    if (!isPathAllowedAgainst(absPath, getSensitiveMediaBlocklist())) {
-      log.warn(`media:fetch blocked sensitive path ${url.slice(0, 60)}`);
-      throw new Error('该路径位于敏感目录,已阻止远程取件');
-    }
-    let real: string;
-    try {
-      real = await realpath(absPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');
+    const blocklist = getSensitiveMediaBlocklist();
+    const resolvedTarget = await resolveRealpathWithPercentFallback(absPath, {
+      isAllowed: (candidate) => isPathAllowedAgainst(candidate, blocklist),
+      realpathFn: realpath,
+    });
+    if (!resolvedTarget.ok) {
+      if (resolvedTarget.reason === 'denied') {
+        log.warn(`media:fetch blocked sensitive path ${url.slice(0, 60)}`);
+        throw new Error('该路径位于敏感目录,已阻止远程取件');
+      }
+      if ((resolvedTarget.error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        throw new Error('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');
+      }
       throw new Error('媒体文件不存在或不可读');
     }
+    absPath = resolvedTarget.absPath;
+    const real = resolvedTarget.realPath;
     if (sharedRoot && (typeof sharedRoot === 'string'
       ? !isInsideRealDir(real, sharedRoot)
       : path.relative(sharedRoot.file, real) !== '')) {
       throw new Error('[PERMISSION_DENIED] Media left the shared task file scope');
     }
-    if (!isPathAllowedAgainst(real, getSensitiveMediaBlocklist())) {
+    if (!isPathAllowedAgainst(real, blocklist)) {
       log.warn(`media:fetch blocked sensitive realpath ${url.slice(0, 60)}`);
       throw new Error('该路径位于敏感目录,已阻止远程取件');
     }
