@@ -52,6 +52,7 @@ export interface LiveScreenHostDeps {
     method: string,
     params: unknown,
     timeoutMs: number,
+    options: { recordActivity: boolean },
   ): Promise<GhostPipeNodeResult>;
   locale(): 'zh-CN' | 'en';
   now?: () => number;
@@ -355,6 +356,7 @@ export class LiveScreenHost {
     params: Record<string, unknown>,
     timeoutMs: number,
     identity?: string,
+    recordActivity = false,
   ): Promise<Record<string, unknown>> {
     const ghost = this.provider(plugin);
     const logical = pluginStoragePart(installedGhostLogicalIdentity(ghost));
@@ -365,6 +367,7 @@ export class LiveScreenHost {
       method,
       { ...params, _locale: this.deps.locale() },
       timeoutMs,
+      { recordActivity },
     );
     if (pluginStoragePart(installedGhostLogicalIdentity(this.provider(plugin))) !== logical)
       throw new LiveScreenError('DESKTOP_SCREEN_UNAVAILABLE');
@@ -393,12 +396,20 @@ export class LiveScreenHost {
     return results.flat().slice(0, MAX_SCREENS);
   }
 
-  async open(plugin: string, id: string, identity?: string): Promise<LiveScreenOpened> {
-    const result = await this.call(plugin, 'liveScreen.open', { id }, OPEN_TIMEOUT_MS, identity);
+  async open(
+    plugin: string,
+    id: string,
+    identity?: string,
+    options?: { reconnect: boolean },
+  ): Promise<LiveScreenOpened> {
+    const interactive = !options?.reconnect;
+    const result = await this.call(
+      plugin, 'liveScreen.open', { id }, OPEN_TIMEOUT_MS, identity, interactive,
+    );
     const screen = parseLiveScreenDescriptor(result.screen);
     if (!isLiveScreenFrameUrl(result.url) || !screen)
       throw new LiveScreenError('DESKTOP_SCREEN_FAILED');
-    this.listBackoffs.delete(plugin);
+    if (interactive) this.resetListBackoff(plugin);
     const active = this.openScreens.get(plugin) ?? new Set<string>();
     active.add(id);
     this.openScreens.set(plugin, active);
@@ -411,7 +422,10 @@ export class LiveScreenHost {
     events: LiveScreenEvent[],
     identity?: string,
   ): Promise<void> {
-    await this.call(plugin, 'liveScreen.input', { id, events }, INPUT_TIMEOUT_MS, identity);
+    const interactive = events.some((event) => event.kind !== 'release');
+    await this.call(
+      plugin, 'liveScreen.input', { id, events }, INPUT_TIMEOUT_MS, identity, interactive,
+    );
   }
 
   async control(

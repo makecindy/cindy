@@ -7,6 +7,7 @@ import {
   LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD,
   LiveScreenHost,
   parseLiveScreenDescriptor,
+  type LiveScreenHostDeps,
 } from '../liveScreenHost';
 
 const ghost = (id: string, manifest: Record<string, unknown>, enabled = true) =>
@@ -77,7 +78,9 @@ describe('live screen host', () => {
       },
     ]);
     expect(request).toHaveBeenCalledOnce();
-    expect(request).toHaveBeenCalledWith('sim', 'liveScreen.list', { _locale: 'zh-CN' }, 5000);
+    expect(request).toHaveBeenCalledWith(
+      'sim', 'liveScreen.list', { _locale: 'zh-CN' }, 5000, { recordActivity: false },
+    );
   });
 
   it('leaves out a plugin whose list fails instead of failing every screen', async () => {
@@ -373,6 +376,54 @@ describe('live screen list single-flight and failure backoff', () => {
     expect(request).toHaveBeenCalledTimes(responses.length);
     expect(await h.list()).toEqual([]);
     expect(request).toHaveBeenCalledTimes(responses.length + 1);
+  });
+
+  it('keeps list backoff through background stream RPCs and recovers on actual input', async () => {
+    let nowMs = 10_000;
+    const request = vi.fn<LiveScreenHostDeps['request']>(
+      async (instance, method, _params, _timeoutMs, { recordActivity }) => {
+        if (recordActivity) h.resetListBackoff(instance);
+        if (method === 'liveScreen.list') {
+          return { ok: false, errorCode: 'TIMEOUT', message: 'slow' };
+        }
+        return {
+          ok: true,
+          result: {
+            ok: true,
+            url: 'http://127.0.0.1:41234/live-screen/tok',
+            screen: { platform: 'ios', width: 400, height: 800 },
+          },
+        };
+      },
+    );
+    const h = new LiveScreenHost({
+      plugins: () => [ghost('sim', { liveScreen: true, node })],
+      request,
+      locale: () => 'en',
+      now: () => nowMs,
+    });
+    const listCalls = () => request.mock.calls.filter(([, method]) => method === 'liveScreen.list');
+    await h.open('sim', 'UDID-1');
+
+    for (let attempt = 1; attempt <= LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD; attempt += 1) {
+      const pending = h.list();
+      await h.control('sim', 'UDID-1', {});
+      await pending;
+      nowMs += 20_000;
+      await h.control('sim', 'UDID-1', { keyframe: true });
+      await h.open('sim', 'UDID-1', undefined, { reconnect: true });
+      await h.input('sim', 'UDID-1', [{ kind: 'release' }]);
+      await h.close('sim', 'UDID-1');
+      expect(await h.list()).toEqual([]);
+      expect(listCalls()).toHaveLength(attempt);
+      nowMs += LIVE_SCREEN_LIST_FAILURE_BACKOFF_BASE_MS * 2 ** (attempt - 1) - 20_000;
+    }
+
+    expect(await h.list()).toEqual([]);
+    expect(listCalls()).toHaveLength(LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD);
+    await h.input('sim', 'UDID-1', [{ kind: 'press', button: 'home' }]);
+    expect(await h.list()).toEqual([]);
+    expect(listCalls()).toHaveLength(LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD + 1);
   });
 
   it('recovers from timeout suspension on interactive activity, reload, version change, disable/re-enable, or open', async () => {
