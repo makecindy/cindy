@@ -10,6 +10,7 @@ export default {
   },
   cases: {
     default: { about: 'Pointer drag, keyboard reorder, click focus, and restoring order after remount' },
+    dropdown: { about: 'Drag Worker rows using the handle and see tabs update', viewport: { width: 800, height: 480 } },
     narrow: { about: 'Horizontal overflow and drag at compact sidebar width', viewport: { width: 360, height: 260 } },
   },
   async check(page, ui) {
@@ -17,6 +18,30 @@ export default {
     const ids = () => strip.locator('[data-sortable-id]').evaluateAll((els) => els.map((el) => el.dataset.sortableId));
     const tab = (id) => strip.locator(`[data-sortable-id="${id}"] [data-worker-tab]`);
     await tab('frontend').waitFor();
+    if (ui.case === 'dropdown') {
+      await page.locator('button[aria-expanded]:has(svg.lucide-ellipsis-vertical)').click();
+      const rows = page.locator('[data-sortable-scope="orca-worker-menu"]');
+      const handle = rows.locator('[data-sortable-id="frontend"] [data-worker-order-handle]');
+      const target = rows.locator('[data-sortable-id="reviewer"]');
+      await handle.waitFor();
+      await ui.capture('dropdown-before');
+      const start = await handle.boundingBox();
+      const end = await target.boundingBox();
+      const x = start.x + start.width / 2;
+      const y = start.y + start.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + 8, { steps: 4 });
+      await page.waitForFunction(() => document.body.classList.contains('xdt-sorting'));
+      await page.mouse.move(x, end.y + end.height - 2, { steps: 20 });
+      await page.waitForFunction(() => document.querySelector('[data-sortable-scope="orca-worker-menu"] [data-sortable-id]')?.getAttribute('data-sortable-id') === 'reviewer');
+      await page.mouse.up();
+      assert.deepEqual((await ids()).slice(0, 2), ['reviewer', 'frontend']);
+      assert.equal(await page.getByTestId('focused-worker').textContent(), 'frontend');
+      await ui.capture('dropdown-reordered');
+      return;
+    }
+
     await ui.capture('before');
     const a = await tab('frontend').boundingBox();
     const b = await tab('reviewer').boundingBox();
@@ -53,9 +78,6 @@ export default {
         const el = document.querySelector('[data-testid="worker-tabs-scroller"]');
         return el.scrollLeft + el.clientWidth >= el.scrollWidth - 2;
       });
-      // Keep the pointer at the viewport edge. Once the dragged item is last,
-      // research has moved to its left; targeting research's old rectangle
-      // would move the item backwards again.
       const endX = viewport.x + viewport.width - 2;
       await page.mouse.move(endX - 8, start.y + start.height / 2, { steps: 4 });
       await page.mouse.move(endX, start.y + start.height / 2, { steps: 8 });

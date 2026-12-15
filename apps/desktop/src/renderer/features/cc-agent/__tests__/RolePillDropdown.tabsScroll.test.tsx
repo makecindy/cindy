@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import Sortable, { type SortableEvent } from 'sortablejs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { __testing as ownerState, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -125,8 +126,6 @@ describe('WorkerTabsList overflow scrolling', () => {
     expect(hasWorkerAttention(done.workerId)).toBe(true);
   });
 
-  // Unit: toolbar order is a client preference, independent of focus and incoming projections.
-  // Existing cases only cover scrolling. Two Workers + Alt/Arrow is the minimal missing reorder.
   it('remembers manual order per Lead while appending new Workers and preserving focus', () => {
     const workers = manyWorkers(3);
     const onSwitchFocus = vi.fn();
@@ -136,12 +135,10 @@ describe('WorkerTabsList overflow scrolling', () => {
     const order = () => Array.from(screen.getByTestId('worker-tabs-scroller')
       .querySelectorAll('[data-sortable-id]')).map((el) => el.getAttribute('data-sortable-id'));
     const view = render(<WorkerListToolbar {...props} />);
-    fireEvent.keyDown(screen.getAllByRole('button', { name: 'developer' })[0], { key: 'ArrowRight', altKey: true });
+    fireEvent.keyDown(screen.getByTestId('worker-tabs-scroller').querySelector('[data-worker-tab]')!, { key: 'ArrowRight', altKey: true });
     expect(order()).toEqual(['worker-1', 'worker-0', 'worker-2']);
     expect(onSwitchFocus).not.toHaveBeenCalled();
     view.unmount();
-    // Production snapshots are newest-first; a second arrival must not displace
-    // the first newcomer, even after a temporary empty/loading projection.
     const newcomers = manyWorkers(5).slice(3);
     const reopened = render(<WorkerListToolbar {...props} workers={[newcomers[0], ...workers]} />);
     expect(order()).toEqual(['worker-1', 'worker-0', 'worker-2', 'worker-3']);
@@ -156,6 +153,55 @@ describe('WorkerTabsList overflow scrolling', () => {
     expect(order()).toEqual(['worker-0', 'worker-1', 'worker-2']);
     reopened.rerender(<WorkerListToolbar {...props} />);
     expect(order()).toEqual(['worker-1', 'worker-0', 'worker-2']);
+  });
+
+  it('shares a dropdown drop with the tabs without selecting or archiving a Worker', () => {
+    const workers = manyWorkers(4);
+    const props = {
+      leadSessionId: 'lead-dropdown',
+      worker: workers[0],
+      workers: workers.slice(0, 3),
+      selectedWorkerId: workers[0].workerId,
+      activeWorkerCount: 3,
+      softLimit: 5,
+      hardLimit: 8,
+      onSwitchFocus: vi.fn(),
+      onOpenCreate: vi.fn(),
+      onArchiveWorker: vi.fn(),
+    };
+    const createSortable = vi.spyOn(Sortable, 'create');
+    const view = render(<WorkerListToolbar {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.layoutMenuLabel' }));
+    const list = view.container.querySelector<HTMLElement>('[data-sortable-scope="orca-worker-menu"]')!;
+    const tabStrip = screen.getByTestId('worker-tabs-scroller');
+    const ids = (container: HTMLElement) =>
+      [...container.querySelectorAll<HTMLElement>('[data-sortable-id]')].map((row) => row.dataset.sortableId);
+    const options = createSortable.mock.calls.find(([container]) => container === list)?.[1];
+    const handle = list.querySelector<HTMLButtonElement>(options!.handle!)!;
+    expect(handle.getAttribute('aria-keyshortcuts')).toBe('Alt+ArrowUp Alt+ArrowDown');
+    expect(handle.closest('button[aria-current]')).toBeNull();
+    act(() => options!.onEnd!.call(Sortable.get(list)!, {
+      from: list,
+      item: handle.closest('[data-sortable-id]'),
+      oldIndex: 0,
+      newIndex: 2,
+    } as SortableEvent));
+    expect(ids(list)).toEqual(['worker-1', 'worker-2', 'worker-0']);
+    expect(ids(tabStrip)).toEqual(ids(list));
+
+    view.rerender(<WorkerListToolbar {...props} workers={[workers[3], ...props.workers]} />);
+    expect(ids(list)).toEqual(['worker-1', 'worker-2', 'worker-0', 'worker-3']);
+    view.rerender(<WorkerListToolbar {...props} workers={[workers[3], workers[2], workers[0]]} />);
+    expect(ids(list)).toEqual(['worker-2', 'worker-0', 'worker-3']);
+
+    fireEvent.keyDown(list.querySelectorAll('[data-worker-order-handle]')[2], { key: 'ArrowUp', altKey: true });
+    expect(ids(tabStrip)).toEqual(['worker-2', 'worker-3', 'worker-0']);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.layoutDropdown' }));
+    fireEvent.click(screen.getByRole('button', { name: /#w0$/ }));
+    expect(ids(view.container.querySelector<HTMLElement>('[data-sortable-scope="orca-worker-menu"]')!))
+      .toEqual(['worker-2', 'worker-3', 'worker-0']);
+    expect(props.onSwitchFocus).not.toHaveBeenCalled();
+    expect(props.onArchiveWorker).not.toHaveBeenCalled();
   });
 
   it('appends arrivals before manual sorting without writing projection updates to storage', () => {
@@ -184,7 +230,7 @@ describe('WorkerTabsList overflow scrolling', () => {
     const order = () => Array.from(screen.getByTestId('worker-tabs-scroller')
       .querySelectorAll('[data-sortable-id]')).map((el) => el.getAttribute('data-sortable-id'));
     const view = render(<WorkerListToolbar {...props} />);
-    fireEvent.keyDown(screen.getAllByRole('button', { name: 'developer' })[0], { key: 'ArrowRight', altKey: true });
+    fireEvent.keyDown(screen.getByTestId('worker-tabs-scroller').querySelector('[data-worker-tab]')!, { key: 'ArrowRight', altKey: true });
     const savedKey = Object.keys(localStorage).find((key) => key.startsWith('orca-worker-tab-order-v1:'))!;
     setDataOwnerGeneration('owner-b');
     view.rerender(<WorkerListToolbar {...props} />);
@@ -201,7 +247,7 @@ describe('WorkerTabsList overflow scrolling', () => {
     const reopened = render(<WorkerListToolbar {...props} />);
     expect(order()).toEqual(['worker-0', 'worker-1']);
     const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
-    fireEvent.keyDown(screen.getAllByRole('button', { name: 'developer' })[0], { key: 'ArrowRight', altKey: true });
+    fireEvent.keyDown(screen.getByTestId('worker-tabs-scroller').querySelector('[data-worker-tab]')!, { key: 'ArrowRight', altKey: true });
     expect(order()).toEqual(['worker-1', 'worker-0']);
     write.mockRestore();
     reopened.unmount();

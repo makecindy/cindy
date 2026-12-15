@@ -20,11 +20,12 @@ import {
   type WheelEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Folder, Monitor, Plus, X, EllipsisVertical, Pencil, WifiOff } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Folder, Menu, Monitor, Plus, X, EllipsisVertical, Pencil, WifiOff } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { SortableList } from '@/components/sidebar/SortableList';
 import { useWorkerTabOrder } from './lib/useWorkerTabOrder';
 import { Tip } from '@/components/ui/tooltip';
@@ -480,6 +481,14 @@ function countRunningWorkers(workers: readonly WorkerInfo[]) {
   ).length;
 }
 
+function moveWorker(workers: readonly WorkerInfo[], index: number, offset: number) {
+  const target = index + offset;
+  if (target < 0 || target >= workers.length) return null;
+  const ids = workers.map((worker) => worker.workerId);
+  ids.splice(target, 0, ...ids.splice(index, 1));
+  return ids;
+}
+
 function WorkerMenuRows({
   compact,
   workers,
@@ -490,6 +499,8 @@ function WorkerMenuRows({
   onSelect,
   onArchive,
   onEdit,
+  onReorder,
+  onSortStart,
 }: {
   compact: boolean;
   workers: WorkerInfo[];
@@ -500,29 +511,68 @@ function WorkerMenuRows({
   onSelect: (workerId: string) => void;
   onArchive: (worker: WorkerInfo) => void;
   onEdit?: (workerId: string) => void;
+  onReorder?: (ids: string[]) => void;
+  onSortStart: () => void;
 }) {
-  return (
-    <div className="flex shrink-0 flex-col gap-0.5 px-1.5 pb-1.5">
-      {workers.map((worker) => {
-        const current = worker.workerId === selectedWorkerId || worker.focused;
-        const kind = resolveWorkerListAttention(
+  const { t } = useTranslation();
+  const reducedMotion = useReducedMotion();
+  const canReorder = !!onReorder && workers.length > 1;
+  const className = 'flex shrink-0 flex-col gap-0.5 px-1.5 pb-1.5';
+  const renderRow = (worker: WorkerInfo) => {
+    const current = worker.workerId === selectedWorkerId || worker.focused;
+    return (
+      <WorkerMenuRow
+        key={worker.workerId}
+        worker={worker}
+        workers={workers}
+        compact={compact}
+        current={current}
+        kind={resolveWorkerListAttention(
           worker, taskAttention.get(worker.sessionId), current, attention.has(worker.workerId), leadSessionId,
-        );
-        return (
-          <WorkerMenuRow
-            key={worker.workerId}
-            worker={worker}
-            workers={workers}
-            compact={compact}
-            current={current}
-            kind={kind}
-            onSelect={onSelect}
-            onArchive={onArchive}
-            onEdit={onEdit}
-          />
-        );
-      })}
-    </div>
+        )}
+        onSelect={onSelect}
+        onArchive={onArchive}
+        onEdit={onEdit}
+      />
+    );
+  };
+
+  if (!canReorder) return <div className={className}>{workers.map(renderRow)}</div>;
+
+  return (
+    <SortableList
+      items={workers}
+      getId={(worker) => worker.workerId}
+      onReorder={onReorder}
+      onDragActiveChange={(active) => { if (active) onSortStart(); }}
+      reducedMotion={reducedMotion}
+      sortScope="orca-worker-menu"
+      handle="[data-worker-order-handle]"
+      filter="button:not([data-worker-order-handle]), input, textarea, select, a"
+      className={className}
+      rowClassName="flex items-center gap-1"
+      renderItem={(worker, index) => (
+        <>
+          {renderRow(worker)}
+          <ChromeIconButton
+            data-worker-order-handle=""
+            aria-label={t('orca.rolePill.reorderWorker', { name: getWorkerArchiveDisplayName(worker, workers, t) })}
+            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+            aria-description={t('orca.rolePill.reorderListHint')}
+            tooltip={t('orca.rolePill.reorderListHint')}
+            className="shrink-0 cursor-grab text-[var(--text-secondary)] active:cursor-grabbing"
+            onKeyDown={(event) => {
+              if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+              event.preventDefault();
+              const next = moveWorker(workers, index, event.key === 'ArrowUp' ? -1 : 1);
+              if (next) onReorder(next);
+            }}
+          >
+            <Menu size={14} aria-hidden="true" />
+          </ChromeIconButton>
+        </>
+      )}
+    />
   );
 }
 
@@ -597,7 +647,7 @@ function WorkerMenuRow({
   }, [displayName, label, role, project?.name, deviceName, model, effort, unavailableLabel]);
 
   return (
-    <div className="group/worker relative">
+    <div className="group/worker relative min-w-0 flex-1">
       <Tip
         text={<div className="max-w-[calc(100vw-32px)] space-y-0.5 [overflow-wrap:anywhere]">
           <div>{displayName}</div>
@@ -791,6 +841,7 @@ function WorkerLayoutMenu({
   onSwitchFocus,
   onArchiveWorker,
   onEditWorker,
+  onReorder,
   clearAttentionWhenVisible = true,
 }: {
   leadSessionId?: string;
@@ -801,6 +852,7 @@ function WorkerLayoutMenu({
   onSwitchFocus: (workerId: string) => void;
   onArchiveWorker: (workerId: string) => void;
   onEditWorker?: (workerId: string) => void;
+  onReorder: (ids: string[]) => void;
   clearAttentionWhenVisible?: boolean;
 }) {
   const { t } = useTranslation();
@@ -932,6 +984,8 @@ function WorkerLayoutMenu({
                 leadSessionId={leadSessionId}
                 attention={attention}
                 taskAttention={taskAttention}
+                onReorder={onReorder}
+                onSortStart={() => { clearHoverTimers(); setOpenMode('pinned'); }}
                 onSelect={(id) => { onSwitchFocus(id); closeMenu(); }}
                 onArchive={(target) => { closeMenu(); void requestArchiveWorker(target); }}
                 onEdit={onEditWorker && ((id) => { closeMenu(); onEditWorker(id); })}
@@ -1463,39 +1517,37 @@ function WorkerTabsList({
           className="flex min-w-max items-center gap-1"
           rowClassName="right-sidebar-tab-sortable-row shrink-0"
           renderItem={(worker, index) => {
-          const selected = worker.workerId === focusedWorkerId;
-          const attentionKind = resolveWorkerListAttention(
-            worker,
-            taskAttention.get(worker.sessionId),
-            selected,
-            attention.has(worker.workerId),
-            leadSessionId,
-          );
-          return (
-            <WorkerTab
-              key={worker.workerId}
-              worker={worker}
-              workers={workers}
-              selected={selected}
-              selectedRef={focusedTabRef}
-              duplicateRole={(roleCounts.get(worker.role) ?? 0) > 1}
-              attentionKind={attentionKind}
-              open={!dragging && previewWorkerId === worker.workerId}
-              onOpenChange={(open) => setPreviewWorkerId((current) =>
-                open && !dragging ? worker.workerId : current === worker.workerId ? null : current,
-              )}
-              onMove={(offset, tab) => {
-                const target = index + offset;
-                if (target < 0 || target >= workers.length) return;
-                const ids = workers.map((item) => item.workerId);
-                ids.splice(target, 0, ...ids.splice(index, 1));
-                keyboardMovedTabRef.current = tab;
-                onReorder(ids);
-              }}
-              onSelect={() => onSwitchFocus(worker.workerId)}
-              onArchive={() => void requestArchiveWorker(worker)}
-            />
-          );
+            const selected = worker.workerId === focusedWorkerId;
+            const attentionKind = resolveWorkerListAttention(
+              worker,
+              taskAttention.get(worker.sessionId),
+              selected,
+              attention.has(worker.workerId),
+              leadSessionId,
+            );
+            return (
+              <WorkerTab
+                key={worker.workerId}
+                worker={worker}
+                workers={workers}
+                selected={selected}
+                selectedRef={focusedTabRef}
+                duplicateRole={(roleCounts.get(worker.role) ?? 0) > 1}
+                attentionKind={attentionKind}
+                open={!dragging && previewWorkerId === worker.workerId}
+                onOpenChange={(open) => setPreviewWorkerId((current) =>
+                  open && !dragging ? worker.workerId : current === worker.workerId ? null : current,
+                )}
+                onMove={(offset, tab) => {
+                  const ids = moveWorker(workers, index, offset);
+                  if (!ids) return;
+                  keyboardMovedTabRef.current = tab;
+                  onReorder(ids);
+                }}
+                onSelect={() => onSwitchFocus(worker.workerId)}
+                onArchive={() => void requestArchiveWorker(worker)}
+              />
+            );
           }}
         />
       </div>
@@ -1616,6 +1668,8 @@ function WorkerListToolbarContent({
           onOpenSettings={onOpenSettings}
         />
         <WorkerLayoutMenu
+          key={scope}
+          onReorder={reorder}
           leadSessionId={leadSessionId}
           layout={layout}
           onLayoutChange={handleLayoutChange}
@@ -1664,6 +1718,8 @@ function WorkerListToolbarContent({
           />
           <div className="min-w-0 flex-1">
             <RolePillDropdown
+              key={scope}
+              onReorder={reorder}
               leadSessionId={leadSessionId}
               worker={worker}
               workers={workers}
@@ -1678,6 +1734,8 @@ function WorkerListToolbarContent({
         </>
       )}
       <WorkerLayoutMenu
+        key={scope}
+        onReorder={reorder}
         leadSessionId={leadSessionId}
         layout={layout}
         onLayoutChange={handleLayoutChange}
@@ -1701,9 +1759,10 @@ export function RolePillDropdown({
   onSwitchFocus,
   onArchiveWorker,
   onEditWorker,
+  onReorder,
   clearAttentionWhenVisible = true,
   className,
-}: RolePillDropdownProps) {
+}: RolePillDropdownProps & { onReorder?: (ids: string[]) => void }) {
   const { t } = useTranslation();
   const [openMode, setOpenMode] = useState<DropdownOpenMode>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -1859,6 +1918,8 @@ export function RolePillDropdown({
             leadSessionId={leadSessionId}
             attention={attention}
             taskAttention={taskAttention}
+            onReorder={onReorder}
+            onSortStart={() => { clearHoverTimers(); setOpenMode('pinned'); }}
             onSelect={(id) => { onSwitchFocus(id); closeDropdown(); }}
             onArchive={(target) => { closeDropdown(); void requestArchiveWorker(target); }}
             onEdit={onEditWorker && ((id) => { closeDropdown(); onEditWorker(id); })}

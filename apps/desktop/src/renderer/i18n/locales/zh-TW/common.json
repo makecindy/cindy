@@ -24547,6 +24547,8 @@
         "error": "發生錯誤"
       },
       "worker": "Worker",
+      "reorderWorker": "調整 {{name}} 的順序",
+      "reorderListHint": "拖曳排序，或按 Alt + ↑ / ↓。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 個 Worker · {{activeCount}} 執行中",
       "statusAria": "狀態 {{status}}",

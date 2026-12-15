@@ -24547,6 +24547,8 @@
         "error": "エラー"
       },
       "worker": "Worker",
+      "reorderWorker": "{{name}} の順序を変更",
+      "reorderListHint": "ドラッグするか、Alt + ↑ / ↓ で並べ替えます。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "Worker 合計 {{totalCount}} · 稼働中 {{activeCount}}",
       "statusAria": "ステータス {{status}}",

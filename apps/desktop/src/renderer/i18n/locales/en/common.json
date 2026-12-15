@@ -24687,6 +24687,8 @@
         "error": "Error"
       },
       "worker": "Worker",
+      "reorderWorker": "Reorder {{name}}",
+      "reorderListHint": "Drag to reorder, or use Alt + ↑ / ↓.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} worker · {{activeCount}} running",
       "workerCountSummary_other": "{{totalCount}} workers · {{activeCount}} running",

@@ -27,9 +27,6 @@ export function useWorkerTabOrder(workers: WorkerInfo[], leadSessionId?: string)
   const ids = newcomers.length
     ? [...rememberedIds, ...newcomers.map((worker) => worker.workerId)]
     : rememberedIds;
-  // Snapshots arrive newest-first. Remember first-seen IDs in the existing view
-  // state so later arrivals cannot displace earlier newcomers. Keep absent IDs
-  // through transient empty projections; only explicit sorting writes storage.
   if (order?.scope !== scope || newcomers.length) setOrder({ scope, ids });
   const byId = new Map(workers.map((worker) => [worker.workerId, worker]));
   const ordered = ids.flatMap((id) => {
@@ -41,7 +38,6 @@ export function useWorkerTabOrder(workers: WorkerInfo[], leadSessionId?: string)
   ordered.push(...byId.values());
 
   const reorder = (nextIds: string[]) => {
-
     if (!isDataOwnerIdCurrent(owner)) return;
     const currentIds = new Set(workers.map((worker) => worker.workerId));
     const next = [...new Set(nextIds)].filter((id) => currentIds.has(id));
@@ -53,7 +49,7 @@ export function useWorkerTabOrder(workers: WorkerInfo[], leadSessionId?: string)
     try {
       localStorage.setItem(scope, JSON.stringify(next));
     } catch {
-
+      return;
     }
   };
   return { workers: ordered, reorder, scope };

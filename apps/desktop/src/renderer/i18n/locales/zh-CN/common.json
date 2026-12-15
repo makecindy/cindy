@@ -24550,6 +24550,8 @@
         "error": "出错"
       },
       "worker": "Worker",
+      "reorderWorker": "调整 {{name}} 的顺序",
+      "reorderListHint": "拖动排序，或按 Alt + ↑ / ↓。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 个 Worker · {{activeCount}} 运行中",
       "statusAria": "状态 {{status}}",
