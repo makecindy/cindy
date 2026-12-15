@@ -11,6 +11,7 @@ export const winterCatSize = { width: viewWidth * unit, height: viewHeight * uni
 export const winterCatPerchHeight = (84 - top) * unit;
 
 export function hitsWinterCatFace(x: number, y: number) {
+  'worklet';
   const artX = x / unit + left;
   const artY = y / unit + top;
   return artX >= 10 && artX <= 64 && artY >= 4 && artY <= 68;
@@ -128,15 +129,13 @@ export function ChatWinterCatArt({
           <Animated.View style={[layer, { transformOrigin: origin(56, 83), transform: body }]}>
             <Layer outline={outline}><Path d={flank} /></Layer>
           </Animated.View>
-          {!outline && (
-            <Animated.View style={[layer, {
-              opacity: backSnow,
-              transformOrigin: origin(64, 60),
-              transform: [{ scaleX: backSnowSize.interpolate({ inputRange: [0, 1], outputRange: [0.25, 1] }) }, { scaleY: backSnowSize }],
-            }]}>
-              <Layer><Path fill={snow} d={snowBack} /></Layer>
-            </Animated.View>
-          )}
+          <Animated.View style={[layer, {
+            opacity: backSnow,
+            transformOrigin: origin(64, 60),
+            transform: [{ scaleX: backSnowSize.interpolate({ inputRange: [0, 1], outputRange: [0.25, 1] }) }, { scaleY: backSnowSize }],
+          }]}>
+            <Layer outline={outline}><Path fill={outline ? undefined : snow} d={snowBack} /></Layer>
+          </Animated.View>
           <Layer outline={outline}>
             <Path d={resting ? tuckedLeft : forelegLeft} />
             <Path d={resting ? tuckedRight : forelegRight} />
@@ -179,15 +178,13 @@ export function ChatWinterCatArt({
                 </>
               )}
             </Layer>
-            {!outline && (
-              <Animated.View style={[layer, {
-                opacity: headSnow,
-                transformOrigin: origin(37, 23),
-                transform: [{ scaleX: headSnowSize.interpolate({ inputRange: [0, 1], outputRange: [0.25, 1] }) }, { scaleY: headSnowSize }],
-              }]}>
-                <Layer><Path fill={snow} d={snowHead} /></Layer>
-              </Animated.View>
-            )}
+            <Animated.View style={[layer, {
+              opacity: headSnow,
+              transformOrigin: origin(37, 23),
+              transform: [{ scaleX: headSnowSize.interpolate({ inputRange: [0, 1], outputRange: [0.25, 1] }) }, { scaleY: headSnowSize }],
+            }]}>
+              <Layer outline={outline}><Path fill={outline ? undefined : snow} d={snowHead} /></Layer>
+            </Animated.View>
           </Animated.View>
           {!resting && (
             <>

@@ -1,7 +1,10 @@
 import { useIsFocused } from 'expo-router';
-import { useEffect, useImperativeHandle, useRef, useState, type ComponentRef, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentRef, type Ref, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Animated, Easing, Platform, StyleSheet, View, type NativeTouchEvent } from 'react-native';
+import { Animated, Easing, Platform, StyleSheet, View } from 'react-native';
+import { getRelativeCoords, useAnimatedRef, type AnimatedRef } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
+import { Gesture } from '@/platform/gestureHandler';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useTheme } from '@/theme';
 import { useChatSnowActive } from '@/theme/chatSnowPreference';
@@ -15,10 +18,9 @@ import {
 } from './ChatWinterCatArt';
 
 type Point = { x: number; y: number };
-export type WinterCatTouchPhase = 'start' | 'move' | 'end' | 'cancel';
 export type ChatWinterCatHandle = {
   lookAtCaret: (point: Point, typing: boolean) => void;
-  observeTouch: (phase: WinterCatTouchPhase, event: NativeTouchEvent) => void;
+  pet: (face?: Point) => void;
 };
 
 const center: WinterCatGaze = { x: 0, y: 0, turn: 0 };
@@ -31,11 +33,34 @@ export function useChatWinterCatVisible() {
   return Platform.OS === 'ios' && !Platform.isPad && snow && focused;
 }
 
-export function ChatWinterCat({ ref }: { ref: Ref<ChatWinterCatHandle> }) {
+type WinterCatAnchor = AnimatedRef<ComponentRef<typeof View>>;
+
+export function useChatWinterCatTap(visible: boolean, ref: RefObject<ChatWinterCatHandle | null>) {
+  const anchor = useAnimatedRef<ComponentRef<typeof View>>();
+  const enabled = useLoopingAnimation(visible);
+  const pet = useCallback((face: Point) => ref.current?.pet(face), [ref]);
+  const gesture = useMemo(() => Gesture.Tap()
+    .enabled(enabled)
+    .maxDuration(420)
+    .maxDistance(6)
+    .cancelsTouchesInView(true)
+    .onTouchesDown(({ allTouches }, manager) => {
+      const [touch] = allTouches;
+      const face = touch && getRelativeCoords(anchor, touch.absoluteX, touch.absoluteY);
+      if (allTouches.length !== 1 || !face || !hitsWinterCatFace(face.x, face.y)) manager.fail();
+    })
+    .onEnd(({ absoluteX, absoluteY }, success) => {
+      if (!success) return;
+      const face = getRelativeCoords(anchor, absoluteX, absoluteY);
+      if (face) scheduleOnRN(pet, face);
+    }), [anchor, enabled, pet]);
+  return { anchor, gesture };
+}
+
+export function ChatWinterCat({ ref, anchor }: { ref: Ref<ChatWinterCatHandle>; anchor: WinterCatAnchor }) {
   const { t } = useTranslation();
   const { mode } = useTheme();
   const animating = useLoopingAnimation();
-  const anchor = useRef<ComponentRef<typeof View>>(null);
   const [eyes, setEyes] = useState<WinterCatExpression>('open');
   const [gaze, setGaze] = useState(center);
   const [motion] = useState(() => ({
@@ -53,10 +78,10 @@ export function ChatWinterCat({ ref }: { ref: Ref<ChatWinterCatHandle> }) {
     pawTap: new Animated.Value(0),
     powder: new Animated.Value(0),
   }));
-  const interaction = useRef<(ChatWinterCatHandle & { pet: (face?: Point) => void }) | null>(null);
+  const interaction = useRef<ChatWinterCatHandle | null>(null);
   useImperativeHandle(ref, () => ({
     lookAtCaret: (point, typing) => interaction.current?.lookAtCaret(point, typing),
-    observeTouch: (phase, event) => interaction.current?.observeTouch(phase, event),
+    pet: (face) => interaction.current?.pet(face),
   }), []);
 
   useEffect(() => {
@@ -68,13 +93,11 @@ export function ChatWinterCat({ ref }: { ref: Ref<ChatWinterCatHandle> }) {
 
     let resting: WinterCatExpression = 'open';
     let hasSnow = false;
-    let active = true;
     let earlierTyping = -Infinity;
     let lastPosition = 0;
     let gazeTimer: ReturnType<typeof setTimeout> | undefined;
     let smileTimer: ReturnType<typeof setTimeout> | undefined;
     let sleepingMotion: Animated.CompositeAnimation | undefined;
-    let touch: { id: number; at: number; x: number; y: number } | null = null;
     const napTimers: Array<ReturnType<typeof setTimeout>> = [];
 
     function clearNap() {
@@ -196,33 +219,11 @@ export function ChatWinterCat({ ref }: { ref: Ref<ChatWinterCatHandle> }) {
           gazeTimer = setTimeout(() => setGaze(center), 950);
         });
       },
-      observeTouch(phase, event) {
-        if (phase === 'start') {
-          touch = event.touches.length === 1
-            ? { id: event.identifier, x: event.pageX, y: event.pageY, at: Date.now() }
-            : null;
-          return;
-        }
-        if (!touch) return;
-        if (phase === 'cancel' || touch.id !== event.identifier || Math.hypot(event.pageX - touch.x, event.pageY - touch.y) > 6) {
-          touch = null;
-          return;
-        }
-        if (phase !== 'end') return;
-        const { x, y, at } = touch;
-        touch = null;
-        if (Date.now() - at > 420 || event.touches.length) return;
-        anchor.current?.measureInWindow((left, top, width, height) => {
-          const face = { x: x - left, y: y - top };
-          if (active && width > 0 && height > 0 && hitsWinterCatFace(face.x, face.y)) pet(face);
-        });
-      },
       pet,
     };
 
     sleepAfterIdle();
     return () => {
-      active = false;
       interaction.current = null;
       lastPosition += 1;
       clearNap();
@@ -234,7 +235,7 @@ export function ChatWinterCat({ ref }: { ref: Ref<ChatWinterCatHandle> }) {
         value.setValue(0);
       }
     };
-  }, [animating, motion]);
+  }, [anchor, animating, motion]);
 
   return (
     <View pointerEvents="none" style={styles.perch}>

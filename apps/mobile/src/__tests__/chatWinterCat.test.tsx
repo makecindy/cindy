@@ -2,10 +2,13 @@
 import { act, createElement, createRef, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import type { NativeTouchEvent } from 'react-native';
+import type { ComponentProps } from 'react';
 import { ChatWinterCat, type ChatWinterCatHandle } from '@/session/ChatWinterCat';
 
 const mock = vi.hoisted(() => ({ animating: true }));
+vi.mock('react-native-reanimated', () => ({}));
+vi.mock('react-native-worklets', () => ({}));
+vi.mock('@/platform/gestureHandler', () => ({}));
 vi.mock('expo-router', () => ({ useIsFocused: () => true }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/theme', () => ({ useTheme: () => ({ mode: 'light' }) }));
@@ -59,7 +62,8 @@ it('lets head snow settle before back snow and wakes toward either side of the a
   const container = document.createElement('div');
   const root = createRoot(container);
   const ref = createRef<ChatWinterCatHandle>();
-  const render = () => act(() => root.render(createElement(ChatWinterCat, { ref })));
+  const anchor = createRef() as ComponentProps<typeof ChatWinterCat>['anchor'];
+  const render = () => act(() => root.render(createElement(ChatWinterCat, { ref, anchor })));
   const status = () => container.querySelector('output')!.textContent!.split(' ');
 
   try {
@@ -80,28 +84,7 @@ it('lets head snow settle before back snow and wakes toward either side of the a
     act(() => ref.current!.lookAtCaret({ x: 290, y: 358 }, true));
     expect(Number(status()[1])).toBeGreaterThan(0);
 
-    function touch(x: number, y: number, down: boolean): NativeTouchEvent {
-      const point: NativeTouchEvent = {
-        identifier: 1, locationX: x, locationY: y, pageX: x, pageY: y, target: undefined,
-        timestamp: Date.now(), touches: [], changedTouches: [],
-      };
-      return down ? { ...point, touches: [point] } : point;
-    }
-    act(() => {
-      ref.current!.observeTouch('start', touch(190, 312, true));
-      ref.current!.observeTouch('move', touch(190, 326, true));
-      ref.current!.observeTouch('end', touch(190, 312, false));
-    });
-    expect(status()[0]).toBe('open');
-    act(() => {
-      ref.current!.observeTouch('start', touch(190, 338, true));
-      ref.current!.observeTouch('end', touch(190, 338, false));
-    });
-    expect(status()[0]).toBe('open');
-    act(() => {
-      ref.current!.observeTouch('start', touch(190, 312, true));
-      ref.current!.observeTouch('end', touch(190, 312, false));
-    });
+    act(() => ref.current!.pet({ x: 20, y: 22 }));
     expect(status()[0]).toBe('smile');
 
     mock.animating = false;
