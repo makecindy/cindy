@@ -8625,6 +8625,21 @@ describe('PluginMarketService install consent', () => {
     expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
   });
 
+  it('prunes server attention holds and notifies when a held plugin disappears from a healthy server catalog', async () => {
+    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+
+    await h.service.snapshot();
+    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+    onConsentHoldsChanged.mockClear();
+    h.api.read.mockResolvedValue({ plugins: [], removals: [], currentOrganization: null });
+    await h.service.snapshot({ discoveryOnly: true });
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+  });
+
   it('keeps silent background updates when permissions do not grow', async () => {
     const { h } = upgradeFixture({});
 

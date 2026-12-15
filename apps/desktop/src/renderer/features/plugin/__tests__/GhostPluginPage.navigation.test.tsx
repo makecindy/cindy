@@ -23,6 +23,7 @@ import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataO
 import { marketItemSummary } from '../lib/marketDetailCache';
 import { __resetPluginInstallProgressForTest } from '../lib/pluginInstallProgress';
 import { pluginCatalogMemory, pluginCatalogOwnerKey, readLocalPluginSnapshot, resetPluginCatalogMemoryForTest } from '../lib/pluginCatalogMemory';
+import { isPluginInstalledTabVisible, setPluginInstalledTabVisible } from '../lib/pluginInstalledTab';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { leadingSlashInvocation, loadAllCommands, rewriteAgentSkillInvocationForDispatch } from '@/lib/slashCommands';
@@ -342,6 +343,72 @@ it('switches a remembered remote catalog to the exact local plugin settings', as
   } finally {
     setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
   }
+});
+
+it('consumes installed-tab navigation state so selecting another computer is not forced back to local', async () => {
+  catalog.useRealScope = true;
+  auth.isAuthenticated = true;
+  const previousOwner = getDataOwnerGeneration();
+  setDataOwnerGeneration(auth.dataOwnerId);
+  function EntryControl() {
+    const { device, selectDevice } = useCatalogDevice();
+    const navigate = useNavigate();
+    const { state } = useLocation();
+    return <>
+      <button onClick={() => selectDevice({ deviceId: 'remote-computer', name: 'Remote Computer' })}>Select remote computer</button>
+      <button onClick={() => navigate('/plugins', { state: { pluginCatalogTab: 'installed' } })}>Open installed from banner</button>
+      <output aria-label="active catalog scope">{device?.name ?? 'Local computer'}</output>
+      <output aria-label="nav tab state">{String((state as { pluginCatalogTab?: string } | null)?.pluginCatalogTab ?? '')}</output>
+    </>;
+  }
+  function WithPage() {
+    const { pathname } = useLocation();
+    return pathname === '/plugins' ? <GhostPluginPage /> : null;
+  }
+  const previousDeviceLink = window.electronAPI.deviceLink;
+  window.electronAPI.deviceLink = {
+    ...(previousDeviceLink ?? {}),
+    onRemotePush: () => () => undefined,
+  } as typeof window.electronAPI.deviceLink;
+  try {
+    render(<MemoryRouter initialEntries={['/new']}><EntryControl /><WithPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Select remote computer' }));
+    expect(screen.getByLabelText('active catalog scope').textContent).toBe('Remote Computer');
+    fireEvent.click(screen.getByRole('button', { name: 'Open installed from banner' }));
+    await waitFor(() => {
+      expect(screen.getByLabelText('active catalog scope').textContent).toBe('Local computer');
+      expect(screen.getByLabelText('nav tab state').textContent).toBe('');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Select remote computer' }));
+    await waitFor(() => {
+      expect(screen.getByLabelText('active catalog scope').textContent).toBe('Remote Computer');
+    });
+  } finally {
+    window.electronAPI.deviceLink = previousDeviceLink;
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
+it('clears installed-tab visibility when embedded plugin page becomes inactive', async () => {
+  setPluginInstalledTabVisible(false);
+  const view = render(
+    <MemoryRouter initialEntries={['/plugins']}>
+      <GhostPluginPage embedded active />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(isPluginInstalledTabVisible()).toBe(true));
+  view.rerender(
+    <MemoryRouter initialEntries={['/plugins']}>
+      <GhostPluginPage embedded active={false} />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(isPluginInstalledTabVisible()).toBe(false));
+  view.rerender(
+    <MemoryRouter initialEntries={['/plugins']}>
+      <GhostPluginPage embedded active />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(isPluginInstalledTabVisible()).toBe(true));
 });
 
 describe('installed recent usage', () => {

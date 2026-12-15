@@ -646,17 +646,23 @@ function LocalPluginCatalogSource({
     contributionView.current = { key: contributionViewKey, token: {} };
   const pluginCatalogVisible = marketDetail === null && selectedId === null && !searchParams.has('myPlugins') && !searchParams.has('share');
   useEffect(() => {
-    const requested = (location.state as { pluginCatalogTab?: string } | null)?.pluginCatalogTab;
-    if (requested !== 'installed') return;
+    const state = location.state as Record<string, unknown> | null;
+    if (state?.pluginCatalogTab !== 'installed') return;
     setCatalogTab('installed');
     setSelection(null);
     setMarketDetail(null);
     setMarketDetailError(null);
-  }, [location.state, setCatalogTab]);
+    const nextState = { ...state };
+    delete nextState.pluginCatalogTab;
+    void navigate(
+      { pathname: location.pathname, search: location.search, hash: location.hash },
+      { replace: true, state: Object.keys(nextState).length > 0 ? nextState : null },
+    );
+  }, [location.hash, location.pathname, location.search, location.state, navigate, setCatalogTab]);
   useLayoutEffect(() => {
-    setPluginInstalledTabVisible(catalogTab === 'installed' && pluginCatalogVisible);
+    setPluginInstalledTabVisible(active && catalogTab === 'installed' && pluginCatalogVisible);
     return () => setPluginInstalledTabVisible(false);
-  }, [catalogTab, pluginCatalogVisible]);
+  }, [active, catalogTab, pluginCatalogVisible]);
   const {
     listRef: pluginCatalogListRef,
     onListScroll: onPluginCatalogScroll,

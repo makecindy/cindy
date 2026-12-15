@@ -1709,17 +1709,27 @@ export class PluginMarketService {
     owner: ActiveAppSession | null,
     input: {
       unavailableCustomSourceNames?: readonly string[];
+      customDiscovery?: CustomMarketDiscovery;
       serverUnavailable?: boolean;
+      discoveredServerPlugins?: readonly VisiblePluginSummary[];
     },
   ): void {
     if (!owner) return;
-    if (input.unavailableCustomSourceNames === undefined && input.serverUnavailable === undefined) return;
+    const unavailableCustom = input.customDiscovery
+      ? input.customDiscovery.unavailableSourceNames
+      : input.unavailableCustomSourceNames;
+    if (
+      unavailableCustom === undefined
+      && input.serverUnavailable === undefined
+      && input.customDiscovery === undefined
+      && input.discoveredServerPlugins === undefined
+    ) return;
     const ownerKey = this.attentionOwnerKey(owner);
     const ownerChanged = this.attentionAvailabilityOwnerKey !== ownerKey;
     const prevCustom = ownerChanged ? new Set<string>() : this.unavailableCustomSourceNames;
     const prevServer = ownerChanged ? false : this.serverCatalogUnavailable;
-    const nextCustom = input.unavailableCustomSourceNames !== undefined
-      ? new Set(input.unavailableCustomSourceNames)
+    const nextCustom = unavailableCustom !== undefined
+      ? new Set(unavailableCustom)
       : new Set(prevCustom);
     const nextServer = input.serverUnavailable !== undefined
       ? input.serverUnavailable
@@ -1730,7 +1740,55 @@ export class PluginMarketService {
     this.attentionAvailabilityOwnerKey = ownerKey;
     this.unavailableCustomSourceNames = nextCustom;
     this.serverCatalogUnavailable = nextServer;
-    if (sameCustom && sameServer) return;
+    let pruned = false;
+    if (input.customDiscovery !== undefined) {
+      const discoveredCustom = new Map<string, { releaseKey: string; contentKey: string }>();
+      for (const entry of input.customDiscovery.entries) {
+        const pluginId = customMarketPluginId(entry.config.name, entry.plugin.ghostId);
+        discoveredCustom.set(pluginId, {
+          releaseKey: customMarketReleaseId(entry.config.name, entry.plugin.ghostId, entry.plugin.version),
+          contentKey: ghostManifestDigest(entry.plugin.manifest),
+        });
+      }
+      const unavailableSet = new Set(input.customDiscovery.unavailableSourceNames);
+      const customPrefix = [owner.mode, owner.dataOwnerId, 'custom'].join('\u0000') + '\u0000';
+      for (const [key, held] of this.automaticUpgradeConsentHolds) {
+        if (!key.startsWith(customPrefix) || held.ownerGeneration !== owner.generation) continue;
+        const pluginId = key.slice(customPrefix.length);
+        const marketName = parseCustomMarketPluginId(pluginId)?.marketName;
+        if (marketName !== undefined && unavailableSet.has(marketName)) continue;
+        const current = discoveredCustom.get(pluginId);
+        if (
+          current === undefined
+          || current.releaseKey !== held.releaseKey
+          || current.contentKey !== held.contentKey
+        ) {
+          this.automaticUpgradeConsentHolds.delete(key);
+          pruned = true;
+        }
+      }
+    }
+    if (input.discoveredServerPlugins !== undefined) {
+      const discoveredServer = new Map<string, string>();
+      for (const plugin of input.discoveredServerPlugins) {
+        discoveredServer.set(plugin.id, plugin.currentRelease.id);
+      }
+      const serverPrefix = [owner.mode, owner.dataOwnerId, 'server'].join('\u0000') + '\u0000';
+      for (const [key, held] of this.automaticUpgradeConsentHolds) {
+        if (!key.startsWith(serverPrefix) || held.ownerGeneration !== owner.generation) continue;
+        const pluginId = key.slice(serverPrefix.length);
+        const currentReleaseId = discoveredServer.get(pluginId);
+        if (
+          currentReleaseId === undefined
+          || currentReleaseId !== held.releaseKey
+          || currentReleaseId !== held.contentKey
+        ) {
+          this.automaticUpgradeConsentHolds.delete(key);
+          pruned = true;
+        }
+      }
+    }
+    if (sameCustom && sameServer && !pruned) return;
     this.consentHoldsChangedListener?.();
   }
 
@@ -2038,7 +2096,7 @@ export class PluginMarketService {
     const customCounts = new Map<string, number>();
     for (const item of custom) if (item.sourceMarketName) customCounts.set(item.sourceMarketName, (customCounts.get(item.sourceMarketName) ?? 0) + 1);
     this.noteAttentionAvailability(owner, {
-      ...(discovered ? { unavailableCustomSourceNames: discovery.unavailableSourceNames } : {}),
+      ...(discovered || (owner && customSourceNames.length === 0) ? { customDiscovery: discovery } : {}),
       ...(serverPage !== null ? { serverUnavailable: unavailableReason != null } : {}),
     });
     return { items: this.withUpdateConsentHolds(items, owner ?? getActiveAppSession()),
@@ -2144,7 +2202,7 @@ export class PluginMarketService {
     check();
     items.push(...this.projectCustomItems(custom.entries, local).filter(item => ghostIds.includes(item.ghostId)));
     this.noteAttentionAvailability(owner, {
-      ...(owner ? { unavailableCustomSourceNames: custom.unavailableSourceNames } : {}),
+      ...(owner ? { customDiscovery: custom } : {}),
       ...(this.ports.endpoint() ? { serverUnavailable: unavailableReason != null } : {}),
     });
     return { items, unavailableReason, organizationAccessError, customSourceNames, unavailableCustomSourceNames: custom.unavailableSourceNames };
@@ -2318,7 +2376,7 @@ export class PluginMarketService {
         unavailableCustomSourceNames: customDiscovery.unavailableSourceNames,
       };
       this.noteAttentionAvailability(owner, {
-        unavailableCustomSourceNames: customDiscovery.unavailableSourceNames,
+        customDiscovery,
         ...(!options.customSourcesOnly ? { serverUnavailable: unavailableReason != null } : {}),
       });
       if (!options.discoveryOnly && options.deferReconciliation) {
@@ -2530,8 +2588,9 @@ export class PluginMarketService {
       organizationAccessError,
     };
     this.noteAttentionAvailability(owner, {
-      unavailableCustomSourceNames: customDiscovery.unavailableSourceNames,
+      customDiscovery,
       serverUnavailable: false,
+      ...(!organizationAccessError ? { discoveredServerPlugins: plugins } : {}),
     });
     if (!options.discoveryOnly && options.deferReconciliation) {
       onDeferredStarted?.();
