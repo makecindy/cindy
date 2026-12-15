@@ -320,6 +320,76 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('keeps Worker project access across a reverse Agent-Net open but invalidates it on inbound replacement', async () => {
+  vi.useRealTimers();
+  const db = {} as Parameters<typeof setCurrentDbClient>[0];
+  setCurrentDbClient(db, 'project-owner');
+  const host = makeDispatchTestClient(new DispatchTestRelay(), 'host');
+  const sessions = new Map<string, SessionPeer>();
+  const createLinks = (self: string) => new AgentNetSessionLinks({
+    session: () => sessions.get(self) ?? null,
+    connectionEpoch: () => 1,
+    selfDeviceId: () => self,
+    log: diagnosticLog,
+  });
+  const incoming = createLinks('host');
+  const controller = createLinks('desktop');
+  const receivers = new Map<string, (lane: SessionLane, data: Uint8Array) => void>();
+  for (const [self, peer, links] of [['host', 'desktop', incoming], ['desktop', 'host', controller]] as const) {
+    sessions.set(self, new SessionPeer({
+      wire: {
+        write: (lane, data) => {
+          const copy = data.slice();
+          queueMicrotask(() => receivers.get(peer)?.(lane, copy));
+        },
+        get bufferedAmount() { return 0; },
+        onData: cb => { receivers.set(self, cb); },
+      },
+      laneFor: agentNetSessionLane,
+      ...links.handlers(peer),
+    }));
+  }
+  const routed = routeSessionPeers(host, incoming);
+  const unwire = wireInboundDispatch(routed);
+  controller.onFrame(env => {
+    if (env.kind === 'link-open' && env.id) controller.sendLinkAccept('host', env.id, { appVersion: '1', allowlistHash: 'test' });
+  });
+  const open = { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: '1', capabilities: [] };
+  const project = { directory: '/project', exists: true };
+  invokeRegistry.register('maker:worker:project-context', async () => {
+    getDeviceLinkInvokeContext()?.assertOrcaMemberAccess?.();
+    return project;
+  });
+  try {
+    host.start();
+    await vi.waitFor(() => expect(host.getStatus()).toBe('online'));
+    await controller.openLink('host', open);
+    const current = __testing.captureInboundController('desktop');
+    expect(current()).toBe(true);
+    await routed.openLink('desktop', open);
+    expect(current()).toBe(true);
+    vi.spyOn(host, 'sendLinkAccept').mockImplementationOnce(() => { throw backpressure(); });
+    expect(() => routed.sendLinkAccept('desktop', 'fallback', { appVersion: '1', allowlistHash: 'test' }))
+      .toThrow('websocket send buffer is full');
+    expect(current()).toBe(true);
+    await expect(controller.invoke('host', { channel: 'maker:worker:project-context', args: ['lead'] }, 2000))
+      .resolves.toMatchObject({ ok: true, result: project });
+    await controller.openLink('host', open);
+    expect(current()).toBe(false);
+    const replacement = __testing.captureInboundController('desktop');
+    expect(replacement()).toBe(true);
+    incoming.closeLink('desktop', 'user', 'inbound');
+    expect(replacement()).toBe(false);
+  } finally {
+    unwire();
+    incoming.stop();
+    controller.stop();
+    host.stop();
+    invokeRegistry.reset();
+    clearCurrentDbClient(db);
+  }
+});
+
 it('commits embedded member writes only on the admitted controller and worker transaction', async () => {
   vi.useRealTimers();
   const { runEmbeddedMemberLoopback } = await import('./embeddedMemberLoopback.js');
