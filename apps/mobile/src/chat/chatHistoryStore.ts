@@ -19,6 +19,7 @@ interface PendingWrite {
   isCurrent: () => boolean;
   timer: ReturnType<typeof setTimeout>;
   rollback: () => void;
+  onFlushFailure?: () => void;
 }
 
 const writes = new Map<string, Promise<unknown>>();
@@ -55,6 +56,15 @@ function rollbackPendingWrite(key: string, pending: PendingWrite): void {
   pending.rollback();
 }
 
+function notifyPendingWriteFailure(pending: PendingWrite): void {
+  if (!pending.isCurrent()) return;
+  try {
+    pending.onFlushFailure?.();
+  } catch {
+    return;
+  }
+}
+
 async function flushPendingWriteLocked(files: HistoryDiskIO, key: string): Promise<void> {
   const pending = pendingWrites.get(key);
   if (!pending) return;
@@ -68,6 +78,7 @@ async function flushPendingWriteLocked(files: HistoryDiskIO, key: string): Promi
     await persist(() => files.write(key, pending.payload));
   } catch (error) {
     rollbackPendingWrite(key, pending);
+    notifyPendingWriteFailure(pending);
     throw error;
   }
   if (!pending.isCurrent()) {
@@ -90,6 +101,7 @@ function flushPendingWrite(key: string): Promise<void> {
       files = await disk();
     } catch (error) {
       rollbackPendingWrite(key, latest);
+      notifyPendingWriteFailure(latest);
       throw error;
     }
     await flushPendingWriteLocked(files, key);
@@ -99,7 +111,14 @@ function flushPendingWrite(key: string): Promise<void> {
   return tracked;
 }
 
-export function createMobileChatHistoryStore(owner: string, realm: string, endpoint: string, human: string, current: () => boolean): ChatHistoryStore {
+export function createMobileChatHistoryStore(
+  owner: string,
+  realm: string,
+  endpoint: string,
+  human: string,
+  current: () => boolean,
+  onDeferredWriteError?: (room: string) => void,
+): ChatHistoryStore {
   const generation = epoch;
   const versions = new Map<string, number | null>();
   const generations = new Map<string, string | null>();
@@ -177,6 +196,7 @@ export function createMobileChatHistoryStore(owner: string, realm: string, endpo
         existing.generation = state.generation;
         existing.payload = payload;
         existing.isCurrent = isCurrent;
+        existing.onFlushFailure = onDeferredWriteError ? () => onDeferredWriteError(room) : undefined;
       } else {
         const timer = setTimeout(() => {
           void flushPendingWrite(key).catch(() => undefined);
@@ -194,6 +214,7 @@ export function createMobileChatHistoryStore(owner: string, realm: string, endpo
             if (hadGeneration) generations.set(room, prevGeneration);
             else generations.delete(room);
           },
+          onFlushFailure: onDeferredWriteError ? () => onDeferredWriteError(room) : undefined,
         };
         pendingWrites.set(key, entry);
       }

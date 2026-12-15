@@ -20,7 +20,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
 } }));
 import { createMobileChatHistoryStore, clearMobileChatHistoryStore, flushMobileChatHistoryStore } from '@/chat/chatHistoryStore';
 import { listBackgroundCacheFlushers } from '@/session/backgroundCacheFlushRegistry';
-import type { ChatHistoryState } from '@cindy/maker-shared/chat-history';
+import { createChatHistory, type ChatHistory, type ChatHistoryState } from '@cindy/maker-shared/chat-history';
 const state: ChatHistoryState = { generation: 'a', cursor: '12', metadataDirty: false,
   snapshot: { room: { id: 'room' }, cursor: '12', messages: [] }, pages: { 'limit=100': ['m'] }, messages: { m: { id: 'm', seq: '1', revision: 2, deleted: true } } };
 const store = (owner = 'owner', realm = 'global', endpoint = 'https://chat.example', human = 'human', current = () => true) =>
@@ -244,4 +244,104 @@ it('still detects genuine concurrent external writes after a failed debounced fl
 
   await expect(a.write('room', { ...structuredClone(state), cursor: '15' })).rejects.toThrow('CHAT_CACHE_CONFLICT');
   expect(await store().read('room')).toMatchObject({ cursor: '14' });
+});
+
+it('invalidates shared chat history on deferred flush failure so LRU eviction does not resurrect stale metadata', async () => {
+  vi.useFakeTimers();
+  let serverMuted = false;
+  let serverReadSeq = '1';
+  let snapshotFetches = 0;
+  const api = vi.fn(async (route: string) => {
+    if (route === '/conversations/r1/snapshot') {
+      snapshotFetches += 1;
+      return {
+        room: { id: 'r1', kind: 'group' },
+        cursor: '1',
+        messages: [{ id: 'm1', seq: '1' }],
+        reads: [{ thread_key: 'main', read_seq: serverReadSeq, following: true, muted: serverMuted }],
+      };
+    }
+    if (route === '/conversations/r2/snapshot') {
+      return {
+        room: { id: 'r2', kind: 'group' },
+        cursor: '2',
+        messages: [{ id: 'm2a', seq: '1' }, { id: 'm2b', seq: '2' }],
+        reads: [{ thread_key: 'main', read_seq: '2', following: true, muted: false }],
+      };
+    }
+    if (route.startsWith('/changes?scope=conversation:r1')) {
+      return { cursor: '1', changes: [], hasMore: false };
+    }
+    if (route.startsWith('/changes?scope=conversation:r2')) {
+      return { cursor: '2', changes: [], hasMore: false };
+    }
+    throw new Error(`unexpected route: ${route}`);
+  });
+  let gen = 0;
+  let history: ChatHistory | undefined;
+  const onDeferredWriteError = vi.fn((room: string) => {
+    history?.invalidate(room, true);
+  });
+  history = createChatHistory({
+    api: api as never,
+    current: () => true,
+    newGeneration: () => `gen-${++gen}`,
+    coalesceWrites: true,
+    maxIdleMessages: 1,
+    store: createMobileChatHistoryStore('owner', 'global', 'https://chat.example', 'human', () => true, onDeferredWriteError),
+  });
+
+  const initial = await history.snapshot('r1');
+  expect(initial.reads?.[0]).toMatchObject({ read_seq: '1', muted: false });
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(io.write).toHaveBeenCalledTimes(1);
+
+  serverMuted = true;
+  serverReadSeq = '2';
+  io.write.mockRejectedValueOnce(new Error('disk busy'));
+  expect(await history.readState('r1', { threadRootId: null, readSeq: '2', following: true, muted: true })).toBe(true);
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(onDeferredWriteError).toHaveBeenCalledTimes(1);
+  expect(onDeferredWriteError).toHaveBeenCalledWith('r1');
+  expect(history.metadataStale('r1')).toBe(true);
+
+  await history.snapshot('r2');
+  await vi.advanceTimersByTimeAsync(1_500);
+
+  const beforeRestoreFetches = snapshotFetches;
+  const restored = await history.snapshot('r1');
+  expect(snapshotFetches).toBe(beforeRestoreFetches + 1);
+  expect(restored.reads?.[0]).toMatchObject({ read_seq: '2', muted: true });
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(await store().read('r1')).toMatchObject({
+    snapshot: { reads: [{ thread_key: 'main', read_seq: '2', following: true, muted: true }] },
+  });
+
+  serverMuted = false;
+  serverReadSeq = '3';
+  io.write.mockRejectedValueOnce(new Error('disk busy'));
+  expect(await history.readState('r1', { threadRootId: null, readSeq: '3', following: true, muted: false })).toBe(true);
+  await history.snapshot('r2');
+  const fetchesBeforeReadFlushFailure = snapshotFetches;
+  const restoredAfterReadFlushFailure = await history.snapshot('r1');
+  expect(onDeferredWriteError).toHaveBeenCalledTimes(2);
+  expect(snapshotFetches).toBe(fetchesBeforeReadFlushFailure + 1);
+  expect(restoredAfterReadFlushFailure.reads?.[0]).toMatchObject({ read_seq: '3', muted: false });
+});
+
+it('does not invoke onDeferredWriteError when pending writes are dropped on delete or stale owner', async () => {
+  vi.useFakeTimers();
+  let active = true;
+  const onDeferredWriteError = vi.fn();
+  const s = createMobileChatHistoryStore('owner', 'global', 'https://chat.example', 'human', () => active, onDeferredWriteError);
+  await s.read('room');
+  await s.write('room', structuredClone(state));
+  await s.write('room', null);
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(onDeferredWriteError).not.toHaveBeenCalled();
+
+  await s.write('room', structuredClone(state));
+  active = false;
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(onDeferredWriteError).not.toHaveBeenCalled();
 });
