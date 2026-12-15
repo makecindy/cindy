@@ -27633,6 +27633,10 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "Aufgaben an die neuen Einstellungen anpassen",
+      "activityWindow": "Verwendet in den letzten",
+      "activityDays_other": "{{count}} Tage",
+      "activityDays_one": "{{count}} Tag",
       "entry_one": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
       "entry_other": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
       "title_one": "Aufgaben an neue Einstellungen anpassen ({{count}})",
@@ -27843,7 +27847,7 @@
       "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
       "quotaResetOn": "Kontingent erschöpft, Zurücksetzung: {{time}}",
       "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
-      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1–1000.",
+      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1\u2060–\u20601000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",

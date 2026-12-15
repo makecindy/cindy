@@ -27474,6 +27474,9 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "依新設調事",
+      "activityWindow": "近時所用之事",
+      "activityDays_other": "{{count}} 日",
       "entry_other": "{{count}} 事可依新設調度 · 閱",
       "title_other": "依新設調度 {{count}} 事",
       "applyDescription": "施行後，各事自下條消息起易源。快取已逾期、對話短者先移，進行中的不動。",

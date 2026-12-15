@@ -27474,6 +27474,9 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "依新设调事",
+      "activityWindow": "近时所用之事",
+      "activityDays_other": "{{count}} 日",
       "entry_other": "{{count}} 事可依新设调度 · 阅",
       "title_other": "依新设调度 {{count}} 事",
       "applyDescription": "施行后，各事自下条消息起易源。缓存已逾期、对话短者先移，进行中的不动。",
