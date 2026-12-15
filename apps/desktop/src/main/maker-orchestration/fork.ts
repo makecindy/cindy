@@ -285,6 +285,7 @@ interface ParsedAgentSwitchBoundary {
   fromSdkSessionId: string | null;
   handoff?: string;
   handoffCompacted: boolean;
+  nativeHistoryRestored: boolean;
 }
 
 function parseJsonContent(content: string): unknown {
@@ -433,6 +434,7 @@ function parseAgentSwitchBoundary(content: string): ParsedAgentSwitchBoundary | 
       handoff: typeof parsed.handoff === 'string' && parsed.handoff ? parsed.handoff : undefined,
       handoffCompacted: typeof parsed.handoff === 'string' && typeof parsed.handoffChars === 'number'
         && parsed.handoff.length < parsed.handoffChars,
+      nativeHistoryRestored: parsed.nativeHistory === 'restored',
     };
   } catch {
     return null;
@@ -750,7 +752,7 @@ function findFirstUserAfterSwitchBoundary(
   rows: ForkTimelineMessage[],
   targetRole: string,
   targetAgentKind: ForkEngineKind,
-): { clientId: string; handoffCompacted: boolean } | null {
+): { clientId: string; handoffCompacted: boolean; nativeHistoryRestored: boolean } | null {
   if (targetRole !== 'user' || targetAgentKind === 'acp') return null;
   let boundaryIndex = -1;
   for (let i = rows.length - 1; i >= 0; i -= 1) {
@@ -764,7 +766,11 @@ function findFirstUserAfterSwitchBoundary(
   }
   const boundary = parseAgentSwitchBoundary(rows[boundaryIndex].content);
   return boundary?.toAgentKind === targetAgentKind && boundary.handoff
-    ? { clientId: rows[boundaryIndex].clientId, handoffCompacted: boundary.handoffCompacted }
+    ? {
+        clientId: rows[boundaryIndex].clientId,
+        handoffCompacted: boundary.handoffCompacted,
+        nativeHistoryRestored: boundary.nativeHistoryRestored,
+      }
     : null;
 }
 
@@ -781,7 +787,8 @@ function resolveClaudeAssistantAnchor(
       continue;
     }
     if (row.role === 'agent_switch') {
-      timelineSdkSessionId = parseAgentSwitchBoundary(row.content)?.fromSdkSessionId ?? null;
+      const boundary = parseAgentSwitchBoundary(row.content);
+      if (!boundary?.nativeHistoryRestored) timelineSdkSessionId = boundary?.fromSdkSessionId ?? null;
       continue;
     }
     if (row.role !== 'assistant' || timelineSdkSessionId !== sourceSdkSessionId) continue;
@@ -1230,8 +1237,8 @@ async function forkSessionAtMessage(
       forkSource.sdkSessionId,
       claudeAnchorIndex,
     );
-    if (!assistantUuid && !firstUserSwitchBoundary) {
-      if (!sourceMessages.some((row) => row.role === 'assistant')) {
+    if (!assistantUuid && (!firstUserSwitchBoundary || firstUserSwitchBoundary.nativeHistoryRestored)) {
+      if (!firstUserSwitchBoundary && !sourceMessages.some((row) => row.role === 'assistant')) {
         throw forkError('NO_PRIOR_ASSISTANT', '请在 AI 回复之后的提问上 fork');
       }
       claudeHistoryHandoff = true;
@@ -1477,7 +1484,9 @@ async function forkSessionAtMessage(
       ...(legacyTranscriptParentUuids.length > 0 ? { legacyTranscriptParentUuids } : {}),
       ...(toolParentUuids.length > 0 ? { toolParentUuids } : {}),
       detachAgentSwitchSessions: true,
-      resetHandoffBoundaryClientId: rebuildCompactedHandoff ? null : firstUserSwitchBoundary?.clientId ?? null,
+      resetHandoffBoundaryClientId: rebuildCompactedHandoff || claudeHistoryHandoff
+        ? null
+        : firstUserSwitchBoundary?.clientId ?? null,
       newMessageIds,
       recoveryMarker,
     },
