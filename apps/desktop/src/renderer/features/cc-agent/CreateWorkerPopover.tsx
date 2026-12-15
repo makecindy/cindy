@@ -279,7 +279,24 @@ interface RemoteWorkerRoles {
   memory: 'host' | 'controller' | 'none';
 }
 
+function workerModelSnapshot({
+  agent, model, effort, fast, providerSource, agentDeviceId, modelGroup, modelGroupOrigin,
+  pluginEngine, pluginEngineOrigin, modelSelectionChosen, restoredModelSelection,
+}: WorkerDraftValues) {
+  return {
+    agent, model, effort, fast, providerSource, agentDeviceId, modelGroup, modelGroupOrigin,
+    pluginEngine, pluginEngineOrigin, modelSelectionChosen, restoredModelSelection,
+  };
+}
+
+type WorkerModelSnapshots = Map<string | null, {
+  role: string | null;
+  customRole: string;
+  devices: Map<string | null, ReturnType<typeof workerModelSnapshot>>;
+}>;
+
 interface TeamEditorContext {
+  modelSnapshots: WorkerModelSnapshots;
   remoteWorkerModel?: OrcaRemoteWorkerDefault;
   props: Omit<CreateWorkerPopoverProps, 'open' | 'onClose' | 'onCreate' | 'teamEnable' | 'teamProgress'>;
   devices: ExecutionDeviceOption[];
@@ -410,6 +427,24 @@ function CreateWorkerPopoverForm({
   }, [teamAvailable, appendTeamId, isNewTaskTeam, newTaskDraftKey, owner, leadSessionId, leadDeviceId]);
   const [teamMemory, updateTeamMemory] = useWorkerTeamDraftMemory(teamDraftScope);
   const teamDraft = teamMemory.draft ?? EMPTY_TEAM;
+  const ownModelSnapshots = useRef<WorkerModelSnapshots>(new Map());
+  const modelSnapshots = teamMember?.context.modelSnapshots ?? ownModelSnapshots.current;
+  const modelSnapshotFormId = teamMember?.member.id ?? null;
+  useLayoutEffect(() => {
+    ownModelSnapshots.current.clear();
+  }, [open, owner, leadSessionId, leadDeviceId, teamDraftScope]);
+  useLayoutEffect(() => {
+    if (modelSnapshotFormId !== null) return;
+    for (const [id, snapshot] of modelSnapshots) {
+      const values = id === null
+        ? { selectedRole: singleDraft.selectedRole, customRole: singleDraft.customRole }
+        : teamDraft.members.find((member) => member.id === id)?.values;
+      if (!values || values.selectedRole !== snapshot.role || values.customRole !== snapshot.customRole) {
+        modelSnapshots.delete(id);
+      }
+    }
+  }, [modelSnapshots, singleDraft.selectedRole, singleDraft.customRole, teamDraft.members, modelSnapshotFormId]);
+
   const setTeamDraft = useCallback((action: SetStateAction<WorkerTeamDraft>) => {
     updateTeamMemory((memory) => {
       const previous = memory.draft ?? EMPTY_TEAM;
@@ -1216,31 +1251,26 @@ function CreateWorkerPopoverForm({
 
   const hostPrefs =
     !leadDeviceId || (remoteRoles?.deviceId === leadDeviceId && remoteRoles.memory === 'host');
-  const beforeRemoteModel = useRef<Partial<WorkerDraftValues> | null>(null);
   const selectExecutionDevice = useCallback(
     (next: string | null, useCompanionDefaults = false) => {
       if (next === executionDeviceId) return;
-      if (remoteWorkerModel) {
-        interactedRef.current = true;
-        if (!executionDeviceId) {
-          beforeRemoteModel.current = {
-            agent, model, effort, fast, providerSource, agentDeviceId: draft.agentDeviceId,
-            modelGroup, modelGroupOrigin, pluginEngine, pluginEngineOrigin,
-            modelSelectionChosen: draft.modelSelectionChosen, restoredModelSelection: draft.restoredModelSelection,
-          };
-        }
+      interactedRef.current = true;
+      let snapshots = modelSnapshots.get(modelSnapshotFormId);
+      if (!snapshots || snapshots.role !== selectedRole || snapshots.customRole !== draft.customRole) {
+        snapshots = { role: selectedRole, customRole: draft.customRole, devices: new Map() };
+        modelSnapshots.set(modelSnapshotFormId, snapshots);
       }
+      if (!selectedBotKey) snapshots.devices.set(executionDeviceId, workerModelSnapshot(draft));
+      const previousModel = useCompanionDefaults ? undefined : snapshots.devices.get(next);
+      if (previousModel) modelSettingsEditedRef.current = true;
       setExecutionProjectSnapshot(undefined);
       const expectedPrefix = next ? `${next}:` : 'local:';
-      const restored = roleDraftForRef.current(selectedRole, next);
-      const modelPatch = useCompanionDefaults ? null
-        : !next && beforeRemoteModel.current ? beforeRemoteModel.current
-        : restored.values.restoredModelSelection ? {
-            ...restored.modelValues,
-            modelSelectionChosen: restored.values.modelSelectionChosen,
-            restoredModelSelection: true,
-          } : null;
-      if (!next) beforeRemoteModel.current = null;
+      const restored = !useCompanionDefaults && !previousModel ? roleDraftForRef.current(selectedRole, next) : null;
+      const modelPatch = previousModel ?? (restored?.values.restoredModelSelection ? {
+        ...restored.modelValues,
+        modelSelectionChosen: restored.values.modelSelectionChosen,
+        restoredModelSelection: true,
+      } : null);
       setModelSelectionStatus(modelPatch?.modelSelectionChosen ?? false, modelPatch?.restoredModelSelection ?? false);
       patchDraft({
         ...(modelPatch ?? {
@@ -1254,9 +1284,8 @@ function CreateWorkerPopoverForm({
         remoteDir: '',
       });
     },
-    [agent, draft.agentDeviceId, draft.modelSelectionChosen, draft.restoredModelSelection, effort, executionDeviceId, fast,
-      hostPrefs, leadDeviceId, model, modelGroup, modelGroupOrigin, patchDraft, pluginEngine, pluginEngineOrigin, prefs,
-      providerSource, remoteWorkerModel, selectedBotKey, selectedRole, setModelSelectionStatus],
+    [agent, draft, executionDeviceId, hostPrefs, leadDeviceId, modelSnapshotFormId, modelSnapshots, patchDraft,
+      prefs, selectedBotKey, selectedRole, setModelSelectionStatus],
   );
 
   useEffect(() => {
@@ -2394,6 +2423,7 @@ function CreateWorkerPopoverForm({
     },
   };
   const teamEditorContext: TeamEditorContext | null = showTeam ? {
+    modelSnapshots,
     props: {
       leadSessionId, deviceId: leadDeviceId, executionDevicesEnabled, projectSelectionEnabled, leadAgentDeviceId, actualLeadAgentDeviceId,
       remoteAgentDevices, catalogHostDeviceId, pluginEnginesEnabled, leadPermissionMode, leadModel,

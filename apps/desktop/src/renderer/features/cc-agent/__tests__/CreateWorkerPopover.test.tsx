@@ -393,6 +393,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
         data-testid="edit-active-effort"
         onClick={() => props.onEffortChange('low')}
       />
+      <button type="button" data-testid="pick-medium-effort" onClick={() => props.onEffortChange('medium')} />
       <button type="button" data-testid="edit-active-fast" onClick={() => props.onFastModeChange?.(true)} />
       <button
         type="button"
@@ -917,6 +918,88 @@ describe('CreateWorkerPopover', () => {
     const memories = readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory;
     expect(memories.tester?.modelSelectionByHost?.[scope]).toBeUndefined();
     expect(memories.reviewer?.modelSelectionByHost?.[scope]).toMatchObject({ model: rememberedModel.id });
+  });
+
+  it.each([
+    { mode: 'single', remoteDefault: false },
+    { mode: 'team', remoteDefault: false },
+    { mode: 'single', remoteDefault: true },
+    { mode: 'team', remoteDefault: true },
+  ])('restores the current $mode model settings when revisiting a computer (remote default: $remoteDefault)', async ({ mode, remoteDefault }) => {
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    onTestFinished(() => {
+      if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    });
+    const owner = 'execution-model-snapshots';
+    setUpNewTaskFavorites(owner);
+    const local = model('codex/local-role', ['medium', 'high'], 'high');
+    const remote = model('codex/remote-role', ['medium', 'high'], 'high');
+    const fallback = model('codex/remote-default', ['low', 'medium'], 'low');
+    mocks.modelsByAgent.codex = [local, remote, fallback];
+    mocks.capabilitiesByAgent.codex = { availableModels: mocks.modelsByAgent.codex };
+    Object.assign(window.electronAPI.localDb.orcaWorkflows, {
+      listExecutionDevices: async () => ({ devices: [{ deviceId: 'mac-mini', name: 'Mac mini', supported: true }] }),
+      getCollaborationSettings: async () => ({
+        workerHardLimit: 5, workerSoftLimit: 3,
+        ...(remoteDefault ? { remoteWorkerModel: { agent: 'codex', model: fallback.id, effort: 'low' } } : {}),
+      }),
+    });
+    const localScope = workerModelSelectionScope(owner, 'local');
+    const remoteScope = workerModelSelectionScope(owner, 'mac-mini');
+    const selection = (id: string) => ({ agent: 'codex' as const, agentDeviceId: null, model: id,
+      effort: 'high' as const, fast: false, providerId: null });
+    const initial = rememberWorkerRoleSubmission(readWorkerCreationPrefs(), owner, {
+      role: 'reviewer', model: { scope: localScope, selection: selection(local.id) },
+    });
+    let prefs = rememberWorkerRoleSubmission(initial, owner, {
+      role: 'tester', model: { scope: remoteScope, selection: selection(remote.id) },
+    });
+    if (!remoteDefault) prefs = rememberWorkerRoleSubmission(prefs, owner, {
+      role: 'reviewer', model: { scope: remoteScope, selection: selection(remote.id) },
+    });
+    writeWorkerCreationPrefs(prefs);
+    const team = mode === 'team';
+    render(<CreateWorkerPopover open leadSessionId={team ? undefined : 'lead'} executionDevicesEnabled
+      projectSelectionEnabled={false} onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={team ? { leadName: 'Lead', newTask: {}, onSubmit: vi.fn() } : undefined} />);
+    const roleName = (role: string) => `orca.createWorker.templates.${role}.name`;
+    if (team) fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    fireEvent.click(await screen.findByRole('radio', { name: roleName('reviewer') }));
+    if (!team) await openMoreSettings();
+    const selectComputer = async (name: string | RegExp) => {
+      const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+      fireEvent.keyDown(picker, { key: 'ArrowDown' });
+      fireEvent.click(await screen.findByRole('option', { name }));
+    };
+    const expectModel = async (id: string, effort: string) => {
+      await waitFor(() => {
+        const selector = screen.getByTestId('model-selector');
+        expect(selector.firstChild?.textContent).toBe(id);
+        expect(selector.dataset.effort).toBe(effort);
+      });
+    };
+    await expectModel(local.id, 'high');
+    fireEvent.click(screen.getByTestId('pick-medium-effort'));
+    await expectModel(local.id, 'medium');
+    await selectComputer(/Mac mini/);
+    const firstRemoteModel = remoteDefault ? fallback.id : remote.id;
+    await expectModel(firstRemoteModel, remoteDefault ? 'low' : 'high');
+    fireEvent.click(screen.getByTestId('pick-medium-effort'));
+    await expectModel(firstRemoteModel, 'medium');
+    await selectComputer('orca.createWorker.thisComputer');
+    await expectModel(local.id, 'medium');
+    await selectComputer(/Mac mini/);
+    await expectModel(firstRemoteModel, 'medium');
+    if (team) fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.changeRole' }));
+    fireEvent.click(await screen.findByRole('radio', { name: roleName('tester') }));
+    await expectModel(remote.id, 'high');
+    if (team) fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.changeRole' }));
+    fireEvent.click(await screen.findByRole('radio', { name: roleName('reviewer') }));
+    await expectModel(firstRemoteModel, remoteDefault ? 'low' : 'high');
+    await selectComputer('orca.createWorker.thisComputer');
+    await expectModel(local.id, 'high');
   });
 
   it.each([
