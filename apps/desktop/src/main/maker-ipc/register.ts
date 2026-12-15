@@ -1889,10 +1889,11 @@ import {
   setClaudeProxySessionIdResolver,
 } from '../maker-host/anthropic-compat-proxy-host.js';
 import {
+  bindCodexSubagentActivity,
   clearClaudeSessionBackgroundActivity,
   getClaudeSessionBackgroundActivity,
-  listActiveClaudeBackgroundActivitySessions,
   listClaudeBackgroundCommandWorkSessions,
+  listSessionBackgroundDisplayActivity,
   noteClaudeSessionTurnState,
   setClaudeBackgroundActivityBroadcaster,
   setClaudeBackgroundCommandWorkBroadcaster,
@@ -8587,6 +8588,7 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
       }
     },
   });
+  registration.disposers.push(bindCodexSubagentActivity(session));
   registration.disposers.push(session.onEvent(emitWiredSessionEvent));
   registration.disposers.push(session.onRuntimeRecovery(emitWiredSessionEvent));
   let lastSteerSupported = session.capabilities?.sameTurnSteer?.supported;
@@ -9337,7 +9339,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
 
   ipcMain.handle(MAKER_INVOKE.LIST_SESSION_BACKGROUND_ACTIVITY, () => {
-    return { sessionIds: listActiveClaudeBackgroundActivitySessions() };
+    return { sessionIds: listSessionBackgroundDisplayActivity() };
   });
 
   ipcMain.handle(MAKER_INVOKE.LIST_SESSION_BACKGROUND_WORK, () => {

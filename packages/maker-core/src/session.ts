@@ -1459,6 +1459,11 @@ export class Session {
     return this.handle.canResumeAfterClose?.() ?? this.agentKind !== 'acp';
   }
 
+  hasRunningSubagents(): boolean {
+    if (this.status === 'closed' || this.status === 'error') return false;
+    return this.handle.hasRunningSubagents?.() ?? false;
+  }
+
   async hasLiveBackgroundWork(): Promise<boolean> {
     if (this.status === 'closed' || this.status === 'error') return false;
     const probe = this.handle.hasLiveBackgroundWork;

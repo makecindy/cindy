@@ -14835,6 +14835,10 @@ assertRouteCurrent();
         return manualCompact !== null;
       },
 
+      hasRunningSubagents() {
+        return !closed && subagentLiveCards.hasRunning;
+      },
+
       async hasLiveBackgroundWork() {
         if (closed) return false;
         if (subagentLiveCards.hasRunning) return true;
