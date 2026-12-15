@@ -554,10 +554,12 @@ it('reveals static pages quickly and enforces the total reveal deadline', async 
 });
 
 it.each([
-  { scenario: 'reopens silently after the first loss', outcome: 'reopened' },
-  { scenario: 'notifies once when a second loss stops recovery', outcome: 'second-loss' },
-  { scenario: 'notifies once when release cannot be confirmed', outcome: 'release-failed' },
-])('$scenario', async ({ outcome }) => {
+  { scenario: 'reopens silently after the first loss', outcome: 'reopened', fullscreen: false },
+  { scenario: 'notifies once when a second loss stops recovery', outcome: 'second-loss', fullscreen: false },
+  { scenario: 'notifies once when release cannot be confirmed', outcome: 'release-failed', fullscreen: false },
+  { scenario: 'keeps fullscreen and its exit control after the first reopen', outcome: 'reopened', fullscreen: true },
+  { scenario: 'leaves fullscreen and restores focus when recovery stops', outcome: 'second-loss', fullscreen: true },
+])('$scenario', async ({ outcome, fullscreen }) => {
   state.realController = true;
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -591,10 +593,24 @@ it.each([
     },
   }));
   try {
-    await act(async () => root.render(<McpAppCard sessionId="task" clientId="card" title="Page" onUnavailable={onUnavailable} />));
+    await act(async () => root.render(<><button>Opener</button>
+      <McpAppCard sessionId="task" clientId="card" title="Page" onUnavailable={onUnavailable} /></>));
     await act(async () => show(true));
     const firstFrame = container.querySelector('iframe')!;
     const oldSource = firstFrame.contentWindow;
+    const dialog = container.querySelector('dialog')!;
+    const opener = container.querySelector('button')!;
+    const close = vi.fn(() => dialog.removeAttribute('open'));
+    if (fullscreen) {
+      opener.focus();
+      Object.defineProperties(dialog, { close: { value: close }, showModal: { value: () => dialog.setAttribute('open', '') } });
+      await act(async () => window.dispatchEvent(new MessageEvent('message', {
+        source: oldSource, origin: 'cindy-mcp-app://resource-1', data: {
+          jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { displayMode: 'fullscreen' },
+        },
+      })));
+      expect(dialog.getAttribute('aria-modal')).toBe('true');
+    }
     await act(async () => loss(oldSource, 'null'));
     expect(invoke.mock.calls.map(([, input]) => input.op)).toEqual(['open']);
     await act(async () => loss(oldSource, 'cindy-mcp-app://resource-1'));
@@ -613,7 +629,28 @@ it.each([
     expect(nextFrame).not.toBe(firstFrame);
     expect(opened).toBe(2);
     expect(onUnavailable).not.toHaveBeenCalled();
-    if (outcome === 'reopened') return;
+    if (outcome === 'reopened') {
+      if (fullscreen) {
+        expect(dialog.getAttribute('aria-modal')).toBe('true');
+        expect(invoke).toHaveBeenCalledWith('task', { op: 'display-mode', viewId: 'resource-2', mode: 'fullscreen' });
+        const exit = dialog.querySelector<HTMLButtonElement>('[data-exit-fullscreen]');
+        expect(exit?.disabled).toBe(false);
+        await act(async () => exit!.click());
+        expect(dialog.getAttribute('role')).toBe('region');
+        expect(document.activeElement).toBe(opener);
+      }
+      return;
+    }
+    if (fullscreen) {
+      await act(async () => window.dispatchEvent(new MessageEvent('message', {
+        source: nextFrame.contentWindow, origin: 'cindy-mcp-app://resource-2', data: {
+          jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { displayMode: 'fullscreen' },
+        },
+      })));
+      expect(dialog.getAttribute('aria-modal')).toBe('true');
+      expect(dialog.querySelector<HTMLButtonElement>('[data-exit-fullscreen]')?.disabled).toBe(false);
+      close.mockClear();
+    }
     await act(async () => loss(oldSource, 'cindy-mcp-app://resource-1'));
     expect(container.querySelector('iframe')).toBe(nextFrame);
     await act(async () => loss(nextFrame.contentWindow, 'cindy-mcp-app://resource-2'));
@@ -621,6 +658,12 @@ it.each([
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('mcpApps.loadFailed');
     expect(container.querySelector('iframe')).toBeNull();
     expect(onUnavailable).toHaveBeenCalledOnce();
+    if (fullscreen) {
+      expect(dialog.getAttribute('role')).toBe('region');
+      expect(dialog.hasAttribute('aria-modal')).toBe(false);
+      expect(close).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(opener);
+    }
     await act(async () => show(false));
     await act(async () => show(true));
     expect(opened).toBe(2);

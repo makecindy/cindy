@@ -254,7 +254,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const root = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<McpAppController | undefined>(undefined);
   const [attempt, setAttempt] = useState(0);
-  const navigationRecovery = useRef<{ key: string; at: number; stopped?: true } | undefined>(undefined);
+  const navigationRecovery = useRef<{ key: string; at: number; stopped?: true; reopenFullscreen?: boolean } | undefined>(undefined);
   const navigationRecoveryKey = JSON.stringify([sessionId, clientId, deviceId, declaredSource?.instanceId, declaredSource?.viewId, composerActionId]);
   const [error, setError] = useState<ReturnType<typeof mcpAppFailureKey> | 'mcpApps.pluginRevoked' | 'mcpApps.invalidCspDomain' | 'mcpApps.pluginCspRejected' | 'mcpApps.filesOnExecutionComputer'>();
   const [loading, setLoading] = useState(true);
@@ -268,6 +268,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     : undefined;
   const [height, setHeight] = useState<number>();
   const [mode, setMode] = useState('inline');
+  const modeRef = useRef(mode); modeRef.current = mode;
   const fixed = sizing === 'fill' || mode === 'fullscreen';
   const fixedRef = useRef(fixed); fixedRef.current = fixed;
   const [border, setBorder] = useState(true);
@@ -355,6 +356,9 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     if (!element || !enabled ||
         (navigationRecovery.current?.key === navigationRecoveryKey && navigationRecovery.current.stopped)) return;
     if (!visibleRef.current) { setRetained(false); return; }
+    const recovery = navigationRecovery.current;
+    const restoreFullscreen = recovery?.key === navigationRecoveryKey && recovery.reopenFullscreen && mode === 'fullscreen';
+    if (recovery?.reopenFullscreen) recovery.reopenFullscreen = false;
     setRevealed(false);
     revealedRef.current = false;
     lastInteractionAt.current = 0;
@@ -466,25 +470,25 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         void controller.close().then(() => true, confirmsMcpAppViewGone).then(released => {
           if (disposed || !isDataOwnerIdCurrent(draftOwner)) return;
           if (released && available && visibleRef.current) {
-            navigationRecovery.current = { key: navigationRecoveryKey, at: now };
+            navigationRecovery.current = { key: navigationRecoveryKey, at: now, reopenFullscreen: modeRef.current === 'fullscreen' };
             dispose();
             setRetained(false);
             setAttempt(value => value + 1);
             return;
           }
-          const stopped = !released || !available;
-          if (stopped) {
+          if (!released || !available) {
             navigationRecovery.current = { key: navigationRecoveryKey, at: now, stopped: true };
-            logAppFailure(error, phase, sessionId, clientId);
-            setLoading(false);
-            setError('mcpApps.loadFailed');
+            failView(error);
+          } else {
+            dispose();
           }
-          dispose();
           setRetained(false);
-          if (stopped) unavailableRef.current?.();
         });
         return;
       }
+      failView(error);
+    };
+    const failView = (error: unknown) => {
       if (!disposed) {
         logAppFailure(error, phase, sessionId, clientId);
         setLoading(false);
@@ -553,7 +557,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     setLoading(false);
     loadingTimer = setTimeout(() => { if (!disposed && !revealedFrame) setLoading(true); }, MCP_APP_LOADING_INDICATOR_DELAY_MS);
     setError(undefined);
-    setMode('inline');
+    if (!restoreFullscreen) setMode('inline');
     const receive = (event: MessageEvent) => {
       if (!frame || event.source !== frame.contentWindow) return;
       if (petSurface && (event.data?.type === 'cindy:pet-position' || event.data?.type === 'cindy:pet-visibility')) {
@@ -705,6 +709,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       })
       .then(async (document) => {
         if (!document || disposed) return;
+        if (restoreFullscreen && modeRef.current === 'fullscreen') {
+          await controller.displayMode('fullscreen');
+          if (disposed) return;
+        }
         opened = true;
         waitingObserver?.disconnect();
         void flush();
