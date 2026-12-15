@@ -138,6 +138,28 @@ describe('rewind to a user message', () => {
     expect(JSON.parse(sent.persistedContent)).toMatchObject({ text: 'after', images: [image, second], files: [file, pdf] });
   });
 
+  it('keeps inline images portable across resend and a second rewind', async () => {
+    const inline = {
+      originalName: 'pixel.png', mimeType: 'image/png',
+      base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    };
+    const h = fixture();
+    await h.preview({
+      text: '', images: [image, { originalName: inline.originalName, url: 'data:image/png;base64,' + inline.base64 }],
+    });
+    await h.confirm();
+    const sent = await h.resend();
+    const persisted = JSON.parse(sent.persistedContent);
+    expect(persisted.images).toEqual([image, inline]);
+    expect(sent.chatMessage.images).toEqual(persisted.images);
+    const next = fixture();
+    await next.preview(persisted);
+    await next.confirm();
+    const resent = await next.resend();
+    expect(resent.files).toMatchObject([{ url: image.url }, inline]);
+    expect(JSON.parse(resent.persistedContent).images).toEqual([image, inline]);
+  });
+
   it('keeps a quote in place without synthesizing an attachment', async () => {
     const h = fixture();
     const draft = serializeComposerDocument({ version: 1, nodes: [
