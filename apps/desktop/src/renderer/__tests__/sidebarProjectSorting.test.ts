@@ -81,6 +81,17 @@ describe('sidebar project sorting', () => {
     expect(sortProjectsForSidebar(projects, 'created', [])[0].displayName).toBe('1');
   });
 
+  it('applies the saved manual session order to the rail projection', () => {
+    const a = session({ id: 'a', updatedAt: '2026-01-03T00:00:00Z' });
+    const b = session({ id: 'b', updatedAt: '2026-01-02T00:00:00Z' });
+    const c = session({ id: 'c', updatedAt: '2026-01-01T00:00:00Z' });
+    const node = project({ workingDir: '/repo', displayName: 'repo', sessions: [a, b, c] });
+    const sorted = sortProjectsForSidebar([node], 'manual', [], 'activity', '', undefined, {
+      'local:/repo': [':c', ':a', ':b'],
+    });
+    expect(sorted[0]?.sessions.map((entry) => entry.id)).toEqual(['c', 'a', 'b']);
+  });
+
   it('preserves the zero-time tie break for empty projects, invalid and pre-epoch dates', () => {
     const empty = project({ workingDir: '/empty', displayName: 'empty' });
     const invalid = project({

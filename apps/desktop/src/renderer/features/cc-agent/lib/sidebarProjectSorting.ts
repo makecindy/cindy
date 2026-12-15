@@ -5,6 +5,7 @@ import type { FilterProjectOrder, FilterSortBy } from '../hooks/helpers/sidebarF
 import {
   compareSessionGroupsByPriority,
   sessionRecencyMs,
+  sortProjectSessionsForMainList,
   sortSessionsForMainList,
   type MainListPriorityContext,
 } from './mainListModel';
@@ -49,9 +50,28 @@ export function sortProjectsForSidebar(
   projectOrder: FilterProjectOrder = 'activity',
   localPlatform: ProjectKeyComparisonScope = '',
   priorityContext?: MainListPriorityContext,
+  manualSessionOrders?: Readonly<Record<string, readonly string[]>>,
 ): ProjectNode[] {
+  const manualOrderFor = (projectKey: string): readonly string[] | undefined => {
+    if (!manualSessionOrders) return undefined;
+    const identity = projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey;
+    for (const [key, order] of Object.entries(manualSessionOrders)) {
+      if ((projectKeyComparisonKey(key, localPlatform) ?? key) === identity) return order;
+    }
+    return undefined;
+  };
   const withSortedSessions = projects.map((project) =>
-    withProjectSessions(project, sortSessionsForSidebar(project.sessions, sortBy, priorityContext)),
+    withProjectSessions(
+      project,
+      sortBy === 'manual'
+        ? sortProjectSessionsForMainList(
+            project.sessions,
+            'manual',
+            manualOrderFor(project.projectKey),
+            priorityContext,
+          )
+        : sortSessionsForSidebar(project.sessions, sortBy, priorityContext),
+    ),
   );
 
   if (withSortedSessions.length < 2) return withSortedSessions;

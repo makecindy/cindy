@@ -2207,6 +2207,7 @@ function ExpandedView({
       hostProjectSort.projectOrder,
       projectKeyScope,
       projectPriorityContext,
+      filter.manualSessionOrders,
     );
   }, [
     visibleProjects,
@@ -2215,6 +2216,7 @@ function ExpandedView({
     vendorPredicate,
     hostProjectSort,
     projectPriorityContext,
+    filter.manualSessionOrders,
   ]);
 
   const inboxSessions = useMemo(() => {
@@ -2311,8 +2313,16 @@ function ExpandedView({
       hostProjectSort.projectOrder,
       projectKeyScope,
       projectPriorityContext,
+      filter.manualSessionOrders,
     );
-  }, [visibleProjects, vendorPredicate, hostProjectSort, projectKeyScope, projectPriorityContext]);
+  }, [
+    visibleProjects,
+    vendorPredicate,
+    hostProjectSort,
+    projectKeyScope,
+    projectPriorityContext,
+    filter.manualSessionOrders,
+  ]);
 
   const handlePinnedReorder = useStableCallback((visibleNewOrder: string[]) => {
       const pinnedSessionIds = pinnedSessionIdsInDisplayOrder([

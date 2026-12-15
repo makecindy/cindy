@@ -21,10 +21,8 @@ export function mergedSessionOrderFromEntryIds(
   orderedEntryIds: readonly string[],
 ): string[] {
   const entryById = new Map(entries.map((entry) => [sidebarSessionEntrySortId(entry), entry]));
-  const mergedIds = mergeVisibleReorder(
-    entries.map(sidebarSessionEntrySortId),
-    orderedEntryIds,
-  );
+  const knownIds = orderedEntryIds.filter((id) => entryById.has(id));
+  const mergedIds = mergeVisibleReorder(entries.map(sidebarSessionEntrySortId), knownIds);
   return mergedIds.flatMap((id) => {
     const entry = entryById.get(id);
     return entry ? sidebarSessionEntrySessionKeys(entry) : [];

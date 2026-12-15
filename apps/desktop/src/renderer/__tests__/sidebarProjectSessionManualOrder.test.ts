@@ -264,6 +264,16 @@ describe('mergedSessionOrderFromEntryIds', () => {
     ).toEqual([':g1', ':g2', ':a', ':b', ':c', ':d', ':h']);
   });
 
+  it('ignores stale row ids that disappeared during the drag', () => {
+    const entries: SidebarSessionEntry[] = ['a', 'b', 'c', 'd', 'h', 'i'].map((id) => ({
+      kind: 'session' as const,
+      session: session({ id, updatedAt: '2026-01-01T00:00:00.000Z' }),
+    }));
+    expect(
+      mergedSessionOrderFromEntryIds(entries, [':d', ':a', ':gone', ':b', ':c']),
+    ).toEqual([':d', ':a', ':b', ':c', ':h', ':i']);
+  });
+
   it('expands automation members in their own order and ignores unknown entry ids', () => {
     const entries: SidebarSessionEntry[] = [
       { kind: 'session', session: session({ id: 'a', updatedAt: '2026-01-01T00:00:00.000Z' }) },
