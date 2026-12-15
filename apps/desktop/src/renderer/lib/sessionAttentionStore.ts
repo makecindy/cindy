@@ -93,6 +93,19 @@ export function registerActiveViewedSession(
   };
 }
 
+export function isDeviceSessionViewed(deviceId: string): boolean {
+  const rowPrefix = sessionAttentionRowKey('', deviceId);
+  for (const rowKey of activeViewedTokens.keys()) {
+    if (rowKey.startsWith(rowPrefix)) return true;
+  }
+  for (const entries of viewedSources.values()) {
+    for (const entry of entries) {
+      if (entry.visible && entry.deviceId === deviceId && isDataOwnerGenerationCurrent(entry.owner)) return true;
+    }
+  }
+  return false;
+}
+
 export function isManualUnreadHeld(sessionId: string, deviceId?: string | null): boolean {
   return manualUnreadHeldRows.has(sessionAttentionRowKey(sessionId, deviceId));
 }

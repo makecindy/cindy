@@ -96,7 +96,9 @@ import {
   subscribeOfflineInboxIntents,
 } from './offlineInboxIntentsStore';
 import { replayOfflineInboxIntentsForDevice } from './offlineInboxReplay';
-import { flushPendingRemoteReceiptsForDevice } from '@/lib/sessionAttentionStore';
+import { MACHINE_ALL, useSelectedMachineId } from './selectedMachineStore';
+import { getEffectiveSelectedMachineId } from './useMachineSwitcher';
+import { flushPendingRemoteReceiptsForDevice, isDeviceSessionViewed } from '@/lib/sessionAttentionStore';
 import { flushPendingRemoteScheduleRunReads } from '../scheduler/lib/scheduleRunReadSync';
 
 const log = createLogger('device-link-remote-projects');
@@ -242,7 +244,7 @@ export function startRemoteSessionsReconciler(
     needsEveryTick?: (deviceId: string) => boolean;
     now?: () => number;
   },
-): { stop: () => void; wake: () => void } {
+): { stop: () => void; wake: (only?: (deviceId: string) => boolean) => void } {
   const tickMs = Math.min(cadence?.tickMs ?? intervalMs, intervalMs);
   const now = cadence?.now ?? Date.now;
   const lastAttemptAt = new Map<string, number>();
@@ -257,12 +259,13 @@ export function startRemoteSessionsReconciler(
   };
   const inFlight = new Set<string>();
   let stopped = false;
-  const runPass = (opts?: { ignoreBackoff?: boolean }) => {
+  const runPass = (opts?: { ignoreBackoff?: boolean; only?: (deviceId: string) => boolean }) => {
     if (stopped || !isActive()) return;
     const seen = new Set<string>();
     for (const [deviceId, name] of getEligibleDevices()) {
       seen.add(deviceId);
       if (inFlight.has(deviceId)) continue;
+      if (opts?.only && !opts.only(deviceId)) continue;
       if (!opts?.ignoreBackoff && (!isDue(deviceId) || !backoff.shouldAttempt(deviceId))) continue;
       lastAttemptAt.set(deviceId, now());
       inFlight.add(deviceId);
@@ -295,8 +298,8 @@ export function startRemoteSessionsReconciler(
       clearInterval(timer);
       inFlight.clear();
     },
-    wake() {
-      runPass({ ignoreBackoff: true });
+    wake(only) {
+      runPass({ ignoreBackoff: true, only });
     },
   };
 }
@@ -332,6 +335,14 @@ export function useDeviceLinkRemoteProjects(
     windowRole === 'main' ? createRemoteReconcilePresence() : null,
   );
   const wakeRemoteReconcileRef = useRef<() => void>(() => undefined);
+  const refreshNewlyScopedRef = useRef<() => void>(() => undefined);
+  const machineSelection = useSelectedMachineId();
+  const appliedMachineSelectionRef = useRef(machineSelection);
+  useEffect(() => {
+    if (appliedMachineSelectionRef.current === machineSelection) return;
+    appliedMachineSelectionRef.current = machineSelection;
+    refreshNewlyScopedRef.current();
+  }, [machineSelection]);
   const periodicReconcileWasActiveRef = useRef(periodicReconcileActive);
   useEffect(() => {
     const wasActive = periodicReconcileWasActiveRef.current;
@@ -953,8 +964,18 @@ export function useDeviceLinkRemoteProjects(
         }, RESEED_DEBOUNCE_MS),
       );
     });
+    let periodicScope: ReadonlySet<string> | null = null;
+    const selectPeriodicDevices = (): Array<[string, string]> => {
+      const selection = getEffectiveSelectedMachineId();
+      const devices = [...eligible].filter(([id]) =>
+        peerReadable(id) && !unresponsiveDevicesStore.has(id) && isDeviceConnected(id)
+        && (sessionsSubscribeRetry.has(id) || selection === MACHINE_ALL || selection.includes(id)
+          || isDeviceSessionViewed(id)));
+      periodicScope = new Set(devices.map(([id]) => id));
+      return devices;
+    };
     const periodicReconcile = startRemoteSessionsReconciler(
-      () => [...eligible].filter(([id]) => peerReadable(id) && !unresponsiveDevicesStore.has(id) && isDeviceConnected(id)),
+      selectPeriodicDevices,
       async (deviceId, name) => {
         log.debug(`sessions refresh trigger=periodic window=${windowRole} peer=${deviceId.slice(0, 8)} visible=${periodicReconcileActiveRef.current}`);
         if (sessionsSubscribeRetry.has(deviceId)) {
@@ -989,6 +1010,10 @@ export function useDeviceLinkRemoteProjects(
       { tickMs: RECONCILE_TICK_MS, needsEveryTick: (deviceId) => sessionsSubscribeRetry.has(deviceId) },
     );
     wakeRemoteReconcileRef.current = periodicReconcile.wake;
+    refreshNewlyScopedRef.current = () => {
+      const previous = periodicScope;
+      if (previous) periodicReconcile.wake((deviceId) => !previous.has(deviceId));
+    };
 
     const recoveryBackoff = createReconcileBackoff({ baseMs: RECONCILE_TICK_MS });
     const recoveryInFlight = new Set<string>();
@@ -1424,6 +1449,7 @@ export function useDeviceLinkRemoteProjects(
       setRemoteReseedImpl(null);
       setRemoteSessionBootstrapRetryImpl(null);
       wakeRemoteReconcileRef.current = () => undefined;
+      refreshNewlyScopedRef.current = () => undefined;
       periodicReconcile.stop();
       for (const t of reseedTimers.values()) clearTimeout(t);
       reseedTimers.clear();

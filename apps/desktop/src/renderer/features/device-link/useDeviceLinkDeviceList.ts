@@ -591,6 +591,18 @@ export function useDeviceLinkDeviceList(): DeviceLinkDeviceView[] | null {
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
+export function readDeviceLinkDeviceList(): DeviceLinkDeviceView[] | null {
+  return getSnapshot();
+}
+
+export function readRegisteredDeviceIds(): ReadonlySet<string> | null {
+  return registeredDeviceIds;
+}
+
+export function readDeviceLinkDeviceListSettled(): boolean {
+  return getInitialRequestSettledSnapshot();
+}
+
 export interface DeviceLinkDeviceIconInputs {
   deviceId: string;
   platform: string | null;

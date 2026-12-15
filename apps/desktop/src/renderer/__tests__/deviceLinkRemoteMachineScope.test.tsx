@@ -1,0 +1,276 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({
+    isAuthenticated: true,
+    deviceId: 'self',
+    dataOwnerId: 'test-owner',
+  }),
+}));
+vi.mock('@/hooks/useAgentCapabilities', () => ({
+  getDeviceCapabilitiesGeneration: () => 0,
+  getInterestedDeviceCapabilityTargets: () => [],
+  prefetchDeviceCapabilities: vi.fn(),
+  evictDeviceCapabilities: vi.fn(),
+}));
+vi.mock('@/hooks/useDeviceProviders', () => ({
+  getInterestedDeviceProviderTargets: () => [],
+  prefetchDeviceProviders: vi.fn(),
+  evictDeviceProviders: vi.fn(() => 1),
+  isDeviceProvidersGenerationCurrent: vi.fn(() => true),
+}));
+vi.mock('@/hooks/useGitSafetySettings', () => ({
+  prefetchDeviceGitSafetySettings: vi.fn(),
+  evictDeviceGitSafetySettings: vi.fn(),
+}));
+vi.mock('@/features/device-link/mirrorCacheClient', () => ({
+  cancelSessionListPersist: vi.fn(),
+  clearCachedDevice: vi.fn(),
+  clearMirrorCacheAccountState: vi.fn(),
+  readCachedSessionList: vi.fn(async () => [
+    {
+      deviceId: 'cached-off',
+      deviceName: 'cached-off',
+      sessions: [{
+        id: 'task-on-cached-off',
+        title: 'Cached task',
+        workingDir: null,
+        model: 'gpt-x',
+        status: 'active',
+        agentKind: 'codex',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }],
+    },
+  ]),
+  scheduleSessionListPersist: vi.fn(),
+  sessionListOwnerTokensReady: () => true,
+}));
+vi.mock('@/lib/logger', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+}));
+
+import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { useEffectiveSelectedMachineId } from '@/features/device-link/useMachineSwitcher';
+import {
+  MACHINE_ALL,
+  MACHINE_LOCAL,
+  setSelectedMachineIdTransient,
+  type MachineSelection,
+} from '@/features/device-link/selectedMachineStore';
+
+const device = (deviceId: string, online: boolean): DeviceLinkDeviceView => ({
+  deviceId,
+  name: deviceId,
+  platform: 'darwin',
+  appVersion: null,
+  lastSeenAt: null,
+  online,
+  remoteControlEnabled: online,
+  busy: false,
+  controlEnabled: true,
+  isSelf: false,
+});
+const directory = [device('slow', true), device('healthy', true), device('cached-off', false)];
+
+type Listener = (event: any) => void;
+const listeners = new Map<string, Set<Listener>>();
+const emit = (name: string, event: unknown) => {
+  for (const listener of listeners.get(name) ?? []) listener(event);
+};
+const subscribe = vi.fn();
+const invoke = vi.fn();
+const getState = vi.fn();
+const listDevices = vi.fn();
+
+async function settle() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+const lists = (peer: string) =>
+  invoke.mock.calls.filter(([p, channel]) => p === peer && channel === 'local-db:sessions:list').length;
+const minutes = async (count: number) => {
+  for (let i = 0; i < count; i++) {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+  }
+};
+const select = (selection: MachineSelection) => {
+  setSelectedMachineIdTransient(selection);
+  onTestFinished(() => setSelectedMachineIdTransient(MACHINE_ALL));
+};
+const renderWithSidebarSelection = () =>
+  renderHook(() => {
+    useDeviceLinkRemoteProjects();
+    return useEffectiveSelectedMachineId();
+  });
+
+beforeAll(() => {
+  const events = Object.fromEntries(
+    [
+      'onResponsivenessChanged',
+      'onPresenceChanged',
+      'onRemotePush',
+      'onStatusChanged',
+      'onAccessRevoked',
+      'onControlTargetChanged',
+      'onPeerLinkReset',
+      'onPeerLinkReopened',
+      'onDeviceDirectoryInvalidated',
+    ].map((name) => [
+      name,
+      (listener: Listener) => {
+        const set = listeners.get(name) ?? new Set<Listener>();
+        set.add(listener);
+        listeners.set(name, set);
+        return () => {
+          set.delete(listener);
+        };
+      },
+    ]),
+  );
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      deviceLink: {
+        ...events,
+        subscribe,
+        invoke,
+        getState,
+        listDevices,
+        unsubscribe: vi.fn(async () => {}),
+      },
+    },
+  });
+});
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  subscribe.mockReset().mockResolvedValue({});
+  invoke
+    .mockReset()
+    .mockImplementation(async (_peer, channel) =>
+      channel === 'maker:schedule:list-sidebar-index-runs' ? { runs: [] } : [],
+    );
+  getState.mockReset().mockResolvedValue({ linkStatus: 'online', disabledControlDeviceIds: [] });
+  listDevices.mockReset().mockResolvedValue({ devices: directory });
+});
+
+afterEach(() => {
+  cleanup();
+  remoteProjectsStore.clear();
+  vi.useRealTimers();
+});
+
+describe('periodic session refresh follows the sidebar effective machine selection', () => {
+  it('an offline cached machine as the only selection does not re-list the online peers', async () => {
+    select(['cached-off']);
+    const { result } = renderWithSidebarSelection();
+    await settle();
+    expect(result.current).toEqual(['cached-off']);
+    expect(remoteProjectsStore.getDeviceIds().sort()).toEqual(['healthy', 'slow']);
+    expect(lists('slow')).toBe(1);
+    expect(lists('healthy')).toBe(1);
+
+    invoke.mockClear();
+    await minutes(4);
+    expect(result.current).toEqual(['cached-off']);
+    expect(lists('slow')).toBe(0);
+    expect(lists('healthy')).toBe(0);
+    expect(lists('cached-off')).toBe(0);
+  });
+
+  it('a removed machine shown as all keeps every peer fresh and later changes wake only newly shown peers', async () => {
+    select(['removed-machine']);
+    const { result } = renderWithSidebarSelection();
+    await settle();
+    expect(result.current).toBe(MACHINE_ALL);
+
+    invoke.mockClear();
+    await minutes(3);
+    expect(lists('slow')).toBeGreaterThanOrEqual(2);
+    expect(lists('healthy')).toBeGreaterThanOrEqual(2);
+
+    invoke.mockClear();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+    act(() => setSelectedMachineIdTransient(['removed-machine', 'slow']));
+    await settle();
+    expect(result.current).toEqual(['slow']);
+    expect(lists('slow')).toBe(0);
+    expect(lists('healthy')).toBe(0);
+
+    await minutes(3);
+    expect(lists('slow')).toBeGreaterThanOrEqual(2);
+    expect(lists('healthy')).toBe(0);
+
+    invoke.mockClear();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+    act(() => setSelectedMachineIdTransient(['removed-machine', 'healthy', 'slow']));
+    await settle();
+    expect(result.current).toEqual(['healthy', 'slow']);
+    expect(lists('healthy')).toBe(1);
+    expect(lists('slow')).toBe(0);
+  });
+
+  it('a selection the sidebar cannot show falls back to refreshing every peer like the sidebar', async () => {
+    listDevices.mockResolvedValue({
+      devices: [...directory, { ...device('tablet', true), platform: 'harmonyos' }],
+    });
+    select(['tablet']);
+    const { result } = renderWithSidebarSelection();
+    await settle();
+    expect(result.current).toBe(MACHINE_ALL);
+    expect(remoteProjectsStore.getDeviceIds().sort()).toEqual(['healthy', 'slow', 'tablet']);
+
+    invoke.mockClear();
+    await minutes(3);
+    expect(lists('slow')).toBeGreaterThanOrEqual(2);
+    expect(lists('healthy')).toBeGreaterThanOrEqual(2);
+  });
+
+  it('widening from a single offline machine wakes the online peers right away', async () => {
+    select(['cached-off']);
+    const { result } = renderWithSidebarSelection();
+    await settle();
+    await minutes(2);
+    invoke.mockClear();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+    act(() => setSelectedMachineIdTransient(MACHINE_ALL));
+    await settle();
+    expect(result.current).toBe(MACHINE_ALL);
+    expect(lists('slow')).toBe(1);
+    expect(lists('healthy')).toBe(1);
+  });
+
+  it('re-renders and selection changes neither restart the sync nor re-read the directory', async () => {
+    select([MACHINE_LOCAL]);
+    const { rerender } = renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    const before = {
+      getState: getState.mock.calls.length,
+      listDevices: listDevices.mock.calls.length,
+      subscribe: subscribe.mock.calls.length,
+      onStatusChanged: listeners.get('onStatusChanged')?.size ?? 0,
+    };
+
+    for (const next of [[MACHINE_LOCAL, 'slow'], [MACHINE_LOCAL], MACHINE_ALL, [MACHINE_LOCAL]] as MachineSelection[]) {
+      act(() => setSelectedMachineIdTransient(next));
+      rerender();
+      await settle();
+    }
+
+    expect({
+      getState: getState.mock.calls.length,
+      listDevices: listDevices.mock.calls.length,
+      subscribe: subscribe.mock.calls.length,
+      onStatusChanged: listeners.get('onStatusChanged')?.size ?? 0,
+    }).toEqual(before);
+  });
+});

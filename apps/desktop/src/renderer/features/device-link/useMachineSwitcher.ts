@@ -9,6 +9,9 @@ import {
 } from './remoteProjectsStore';
 import { revokedDevicesStore } from './revokedDevicesStore';
 import {
+  readDeviceLinkDeviceList,
+  readDeviceLinkDeviceListSettled,
+  readRegisteredDeviceIds,
   useDeviceLinkDeviceList,
   useDeviceLinkDeviceListSettled,
   useRegisteredDeviceIds,
@@ -17,6 +20,7 @@ import { buildSwitcherDevices, selectableDeviceIds, type SwitcherDevice } from '
 import {
   MACHINE_ALL,
   MACHINE_LOCAL,
+  getSelectedMachineId,
   normalizeSelectedMachineId,
   setSelectedMachineId,
   toggleMachineSelection,
@@ -188,6 +192,20 @@ export function useEffectiveSelectedMachineId(): MachineSelection {
   const devices = useSwitcherDevices();
   const selectable = useSelectableIdsForNormalize(devices);
   return useMemo(() => normalizeSelectedMachineId(raw, selectable), [raw, selectable]);
+}
+
+export function getEffectiveSelectedMachineId(): MachineSelection {
+  const deviceList = readDeviceLinkDeviceList();
+  const devices = buildSwitcherDevices({
+    fullList: deviceList,
+    registeredDeviceIds: readRegisteredDeviceIds(),
+    syncedDevices: remoteProjectsStore.getDeviceList(),
+    revoked: revokedDevicesStore.getSnapshot(),
+  });
+  return normalizeSelectedMachineId(
+    getSelectedMachineId(),
+    resolveSelectableIdsForNormalize(deviceList, readDeviceLinkDeviceListSettled(), devices),
+  );
 }
 
 export function useSelectedMachinePlaceholder(): ReturnType<typeof getSelectedMachinePlaceholder> {
