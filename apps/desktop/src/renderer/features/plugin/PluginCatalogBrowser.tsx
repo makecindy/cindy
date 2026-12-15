@@ -289,6 +289,11 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
           : queryPage(cursor));
         if (index === 0) current.firstPageFlight = undefined;
         if (!currentRead() || requestedRevision !== latestRevision.current) return;
+        if (cursor && searchWithServer && response.unavailableReason) {
+          current.restartAt = index;
+          current.error = index;
+          return;
+        }
         const initial = current.metadata === null;
         const changedSort = firstPageSort && index === 0 && !initial && !response.unavailableReason && onlineRef.current
           && response.sort !== current.metadata?.sort;

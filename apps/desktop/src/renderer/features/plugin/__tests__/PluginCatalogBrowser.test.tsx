@@ -343,6 +343,27 @@ it.each([true, false])('restarts a rejected sorted continuation once across a se
     .toEqual([[undefined, null], [undefined, 'old'], [undefined, null], [undefined, 'new']]);
 });
 
+it('restarts from the search head when the service returns an unavailable continuation', async () => {
+  const load = vi.fn(async (input: PluginMarketQuery): Promise<PluginMarketPage> => {
+    if (input.counts) return page(0, 12);
+    if (input.cursor === 'old') return { ...page(0, 0), counts: null, unavailableReason: 'unavailable' };
+    return { ...page(input.cursor ? 10 : 0, 12), counts: null, nextCursor: input.cursor ? null : 'old' };
+  });
+  render(fixture(load).view('Tool'));
+  await screen.findByText('Tool 0');
+  await waitFor(() => expect(intersections.size).toBe(1));
+  await act(async () => intersections.forEach(callback => callback()));
+  const retry = await screen.findByRole('button', { name: 'commonUi.retry' });
+  expect(screen.getByText('Tool 0')).toBeTruthy();
+  load.mockImplementation(async input => ({ ...page(input.cursor ? 10 : 0, 12), counts: null,
+    nextCursor: input.cursor ? null : 'fresh' }));
+  await act(async () => { fireEvent.click(retry); });
+  await act(async () => intersections.forEach(callback => callback()));
+  await screen.findByText('Tool 10');
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.sort, input.cursor]))
+    .toEqual([[undefined, null], [undefined, 'old'], [undefined, null], [undefined, 'fresh']]);
+});
+
 it('rebuilds a sorted revision from its own first page and ignores the previous revision continuation', async () => {
   let finish!: (result: PluginMarketPage) => void;
   const pending = new Promise<PluginMarketPage>(resolve => { finish = resolve; });

@@ -1635,7 +1635,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     const response = { schemaVersion: 2 as const, plugins: [plugin], counts: null, ...sortFields, currentOrganization: null };
     const prefix = mode === 'search' ? 's4.' : '';
     h.api.catalog.mockResolvedValueOnce({ ...response, nextCursor: 'before-outage' })
-      .mockRejectedValueOnce(new Error('fetch failed'))
+      .mockRejectedValueOnce(mode === 'search' ? new ServerApiError('HTTP_400', 400, 'Invalid cursor') : new Error('fetch failed'))
       .mockResolvedValueOnce({ ...response, nextCursor: `${prefix}after-outage:1` })
       .mockResolvedValueOnce({ ...response, nextCursor: `${prefix}after-outage:2` })
       .mockResolvedValueOnce({ ...response, nextCursor: null });
@@ -1645,7 +1645,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
 
     const before = await h.service.query(head);
     expect(before.unavailableReason).toBeNull();
-    const unavailable = await h.service.query(head);
+    const unavailable = await h.service.query(mode === 'search' ? { ...continuation, cursor: before.nextCursor } : head);
     expect(unavailable).toMatchObject({ items: [], counts: null, nextCursor: null, unavailableReason: 'unavailable' });
     expect(unavailable).not.toHaveProperty('sort');
     expect(unavailable).not.toHaveProperty('sorts');
@@ -1661,7 +1661,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
       for (const [request] of h.api.catalog.mock.calls) expect(request).not.toHaveProperty('sort');
     }
     expect(h.api.catalog.mock.calls.map(([request]) => [request?.sort, request?.cursor]))
-      .toEqual([[head.sort, null], [head.sort, null], [head.sort, null],
+      .toEqual([[head.sort, null], [head.sort, mode === 'search' ? 'before-outage' : null], [head.sort, null],
         [continuation.sort, `${prefix}after-outage:1`], [continuation.sort, `${prefix}after-outage:2`]]);
   });
 
