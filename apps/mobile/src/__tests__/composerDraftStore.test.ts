@@ -223,6 +223,97 @@ describe('composerDraftStore', () => {
     }
   }, 20_000);
 
+  it('retains the newer failed send after startup reconciles an older send and autosaves the next draft', async () => {
+    let drafts = await import('@/session/composerDraftStore');
+    const { textComposerDocument, emptyComposerDocument } = await import('@/session/composerDocument');
+    const { createDurableOutbox } = await import('@/session/durableOutbox');
+    const { buildOutboxItem } = await import('@/session/sessionOutbox');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const owner = 'account-a';
+    const device = 'device-a';
+    const session = 's1';
+    const record = (text: string, clientId: string, createdAt: number): DurableOutboxRecord => ({
+      version: 1, accountId: owner, deviceId: device, createdAt, state: 'queued', uploads: [],
+      item: buildOutboxItem({
+        clientId, sessionId: session, text, permissionModeAtSend: 'ask',
+        readyAttachments: [], readyPreviews: [], claimedUploads: [],
+      }),
+      draftHandoff: { before: textComposerDocument(text), after: emptyComposerDocument(), detached: true },
+    });
+    const sent = record('message A', 'send-a', 1);
+    const failed = record('message B', 'send-b', 2);
+    const next = textComposerDocument('message C');
+    const edited = textComposerDocument('message C edited after restart');
+    const write = vi.mocked(storage.setItem).getMockImplementation()!;
+    const documentKey = drafts.__testing.documentStorageKeyForSession(session);
+    let denyRecovery = true;
+    vi.mocked(storage.setItem).mockImplementation(async (key, value) => {
+      if (denyRecovery && key === documentKey && JSON.parse(value).pendingSend?.recovery?.item?.clientId === 'send-b') {
+        throw new Error('recovery record unavailable');
+      }
+      await write(key, value);
+    });
+    const save = (pending: DurableOutboxRecord, guard: () => void) => drafts.persistDetachedComposerSend(pending, guard);
+    const start = async () => {
+      const outbox = createDurableOutbox(storage, (entry, guard) =>
+        drafts.reconcileCommittedComposerDraft(session, entry.draftHandoff!, guard, entry.item.clientId));
+      await outbox.activate(owner);
+      await outbox.reconcileDrafts(session);
+      const recovery = await drafts.readDetachedComposerSend(session, owner, device);
+      if (recovery) outbox.restoreLocalSave(recovery, 'recovery record unavailable');
+      return outbox;
+    };
+    try {
+      let outbox = await start();
+      await drafts.persistComposerDraftBeforeDetach(session, sent.draftHandoff!.before, () => {});
+      drafts.saveComposerDocumentDraft(session, failed.draftHandoff!.before);
+      await save(sent, () => {});
+      await outbox.add(sent);
+      expect(outbox.getSnapshot()[0]?.draftHandoff).toBeDefined();
+      await drafts.persistComposerDraftBeforeDetach(session, failed.draftHandoff!.before, () => {});
+      drafts.saveComposerDocumentDraft(session, next);
+      await expect(save(failed, () => {})).rejects.toThrow('recovery record unavailable');
+
+      vi.resetModules();
+      drafts = await import('@/session/composerDraftStore');
+      expect(await drafts.readDetachedComposerSend(session, 'other-account', device)).toBeUndefined();
+      expect(await drafts.readDetachedComposerSend(session, owner, 'other-device')).toBeUndefined();
+      await expect(drafts.readDetachedComposerSend(session, owner, device, () => {
+        throw new Error('OUTBOX_OWNER_CHANGED');
+      })).rejects.toThrow('OUTBOX_OWNER_CHANGED');
+      outbox = await start();
+      expect(outbox.getSnapshot().map(({ item }) => item.clientId)).toEqual(['send-a']);
+      expect(outbox.getLocalSaves().map(({ record }) => record.item.clientId)).toEqual(['send-b']);
+      expect(await drafts.readComposerDocumentDraft(session)).toEqual(next);
+      drafts.saveComposerDocumentDraft(session, edited);
+      drafts.saveComposerDraft(session, 'message C edited after restart');
+      await drafts.flushComposerDraftWrites(session);
+
+      vi.resetModules();
+      drafts = await import('@/session/composerDraftStore');
+      outbox = await start();
+      expect(outbox.getSnapshot().map(({ item }) => item.clientId)).toEqual(['send-a']);
+      expect(outbox.getLocalSaves().map(({ record }) => record.item.clientId)).toEqual(['send-b']);
+      expect(await drafts.readComposerDocumentDraft(session)).toEqual(edited);
+      await drafts.reconcileCommittedComposerDraft(session, sent.draftHandoff!, () => {}, 'send-a');
+      await drafts.discardDetachedComposerSend(session, 'send-a', () => {});
+      await expect(save(sent, () => {})).rejects.toThrow('COMPOSER_DRAFT_RECOVERY_NOT_READY');
+      expect(await drafts.readDetachedComposerSend(session, owner, device)).toEqual(failed);
+      expect(await drafts.readComposerDocumentDraft(session)).toEqual(edited);
+      await outbox.retryLocalSave(outbox.getLocalSaves()[0]!, save);
+      expect(outbox.getLocalSaves()[0]?.error).toBe('recovery record unavailable');
+      denyRecovery = false;
+      await outbox.retryLocalSave(outbox.getLocalSaves()[0]!, save);
+      expect(outbox.getSnapshot().map(({ item }) => [item.clientId, item.text])).toEqual([
+        ['send-a', 'message A'], ['send-b', 'message B'],
+      ]);
+      expect(outbox.getLocalSaves()).toEqual([]);
+      expect(await drafts.readComposerDocumentDraft(session)).toEqual(edited);
+    } finally {
+      vi.mocked(storage.setItem).mockImplementation(write);
+    }
+  }, 20_000);
+
   beforeEach(async () => {
     vi.useRealTimers();
     vi.clearAllMocks();

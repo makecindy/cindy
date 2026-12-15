@@ -53,10 +53,14 @@ export function persistDetachedComposerSend(
 ): Promise<void> {
   const id = normalizeSessionId(record.item.sessionId);
   guard();
-  draftSends.set(id, { clientId: record.item.clientId, recovery: record });
-  draftDetachCheckpoints.delete(id);
   return enqueueStorageOperation(id, async () => {
     guard();
+    const current = draftSends.get(id);
+    if (detachedDraftBackups.has(id) && current?.recovery && current.clientId !== record.item.clientId) {
+      throw new Error('COMPOSER_DRAFT_RECOVERY_NOT_READY');
+    }
+    draftSends.set(id, { clientId: record.item.clientId, recovery: record });
+    draftDetachCheckpoints.delete(id);
     const document = documentDrafts.get(id) ?? fallbackDraft;
     const serialized = serializeDraftDocument(id, document);
     if (detachedDraftBackups.has(id)) {
@@ -83,18 +87,24 @@ export async function readDetachedComposerSend(
   sessionId: string, accountId: string, deviceId: string, guard: () => void = () => {},
 ): Promise<DurableOutboxRecord | undefined> {
   const id = normalizeSessionId(sessionId);
-  await drainPendingStorageOperations(id);
-  const stored = await readStoredDraftDocument(id).catch((cause) => {
-    throw new Error('COMPOSER_DRAFT_RECOVERY_READ_FAILED', { cause });
-  });
-  guard();
-  if (!stored?.pendingSend) return;
-  const pending = stored.pendingSend;
-  const recovery = pending?.recovery;
-  if (recovery && (recovery.accountId !== accountId || recovery.deviceId !== deviceId
-    || recovery.item.sessionId !== id)) return;
-  if (stored.backup) detachedDraftBackups.add(id);
-  if ((stored.backup || recovery) && !draftSends.has(id)) draftSends.set(id, pending);
+  let recovery: DurableOutboxRecord | undefined;
+  await enqueueStorageOperation(id, async () => {
+    guard();
+    const stored = await readStoredDraftDocument(id).catch((cause) => {
+      throw new Error('COMPOSER_DRAFT_RECOVERY_READ_FAILED', { cause });
+    });
+    guard();
+    if (!stored?.pendingSend) return;
+    const pending = stored.pendingSend;
+    const saved = pending.recovery;
+    if (saved && (saved.accountId !== accountId || saved.deviceId !== deviceId || saved.item.sessionId !== id)) return;
+
+    const current = draftSends.get(id);
+    if (current?.recovery && current.clientId !== pending.clientId) return;
+    if (stored.backup) detachedDraftBackups.add(id);
+    if (stored.backup || saved) draftSends.set(id, pending);
+    recovery = saved;
+  }, true);
   return recovery;
 }
 
@@ -363,26 +373,32 @@ export async function reconcileCommittedComposerDraft(
     guard();
     const documentKey = documentStorageKeyForSession(id);
     const textKey = storageKeyForSession(id);
-    const persisted = new Map(await AsyncStorage.multiGet([documentKey, textKey]));
+    const backupKey = detachedDraftBackupKey(id);
+    const persisted = new Map(await AsyncStorage.multiGet([documentKey, textKey, backupKey]));
     guard();
+    const backupRaw = persisted.get(backupKey);
+    const backup = backupRaw ? parseDraftDocument(backupRaw) : null;
+    if (backupRaw && !backup?.pendingSend) throw new Error('COMPOSER_DRAFT_INVALID');
+    if (backup?.pendingSend && backup.pendingSend.clientId !== clientId) return;
+
     const raw = persisted.get(documentKey);
     const text = persisted.get(textKey);
-    const parsed = raw ? parseDraftDocument(raw) : null;
+    const parsed = backup ?? (raw ? parseDraftDocument(raw) : null);
     if (raw && !parsed) throw new Error('COMPOSER_DRAFT_INVALID');
     const stored = parsed?.document;
     const memory = documentDrafts.get(id);
-    const pendingSend = draftSends.get(id) ?? parsed?.pendingSend;
+    const pendingSend = backup?.pendingSend ?? draftSends.get(id) ?? parsed?.pendingSend;
     if (pendingSend?.before && pendingSend.clientId !== clientId) return;
     if (clientId && pendingSend) {
       if (pendingSend.clientId !== clientId) return;
       const next = memory ?? stored ?? handoff.after;
       const done = { clientId };
-      draftSends.set(id, done);
       await AsyncStorage.multiSet([
-        [documentKey, JSON.stringify({ ...next, pendingSend: done })],
+        [backup ? backupKey : documentKey, JSON.stringify({ ...next, pendingSend: done })],
         [textKey, composerDocumentProjectedText(next)],
       ]);
       guard();
+      draftSends.set(id, done);
       return;
     }
     const next = memory && !composerDocumentsEqual(memory, handoff.before)
