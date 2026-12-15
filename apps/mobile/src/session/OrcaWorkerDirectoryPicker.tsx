@@ -1,7 +1,7 @@
 import { Platform, View, ScrollView, ActivityIndicator } from "react-native";
 import { SheetModal } from "./SheetModal";
 import { NewTaskSelectionRow } from "./NewTaskSelectionRow";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TextInput } from "@/components/AppText";
 import { useTheme, typeScale, lineHeight, spacing, radius } from "@/theme";
 import { useTranslation } from "react-i18next";
@@ -25,11 +25,23 @@ export function OrcaWorkerDirectoryPicker({
 }) {
   const sessions = useRemoteSessions();
   const [path, setPath] = useState("");
+  const editedPath = useRef(false);
   const { colors } = useTheme();
   const { t } = useTranslation();
   useEffect(() => {
-    setPath(picker.path);
-  }, [picker.path, picker.page]);
+    editedPath.current = false;
+  }, [deviceId, directoryOnly, picker.page]);
+  useEffect(() => {
+    if (!editedPath.current) setPath(picker.path);
+  }, [deviceId, directoryOnly, picker.path, picker.page]);
+  const changeDirectoryInput = (value: string) => {
+    if (directoryOnly && Platform.OS === "android") editedPath.current = true;
+    setPath(value);
+  };
+  const enterDirectory = (target: string) => {
+    editedPath.current = false;
+    void picker.load(target);
+  };
   const workspaces = buildRecentWorkspaceOptions(
     sessions.filter((session) => session.deviceLinkDeviceId === deviceId),
     deviceId ?? "",
@@ -123,7 +135,7 @@ export function OrcaWorkerDirectoryPicker({
         directoryOnly ? (
           <TextInput
             value={path}
-            onChangeText={setPath}
+            onChangeText={changeDirectoryInput}
             accessibilityLabel={t("settings.projectInfo.directoryPath")}
             placeholder={t("settings.projectInfo.directoryPath")}
             placeholderTextColor={colors.textPlaceholder}
@@ -131,7 +143,7 @@ export function OrcaWorkerDirectoryPicker({
             autoCorrect={false}
             returnKeyType="go"
             onSubmitEditing={() => {
-              if (path.trim()) void picker.load(path.trim());
+              if (path.trim()) enterDirectory(path.trim());
             }}
             style={{
               width: "100%",
@@ -148,11 +160,11 @@ export function OrcaWorkerDirectoryPicker({
       }
       directoryInputValue={directoryOnly ? path : undefined}
       directoryInputPlaceholder={directoryOnly ? t("settings.projectInfo.directoryPath") : undefined}
-      onDirectoryInputChange={directoryOnly ? setPath : undefined}
+      onDirectoryInputChange={directoryOnly ? changeDirectoryInput : undefined}
       onDirectoryInputSubmit={
         directoryOnly
           ? () => {
-              if (path.trim()) void picker.load(path.trim());
+              if (path.trim()) enterDirectory(path.trim());
             }
           : undefined
       }
@@ -177,10 +189,10 @@ export function OrcaWorkerDirectoryPicker({
       onDialogue={() => picker.choose(null)}
       onProject={picker.choose}
       onBrowse={picker.browse}
-      onEnter={(path) => void picker.load(path)}
+      onEnter={enterDirectory}
       onChoose={(candidate) => {
         if (directoryOnly && path.trim() !== picker.path) {
-          if (path.trim()) void picker.load(path.trim());
+          if (path.trim()) enterDirectory(path.trim());
           return;
         }
         picker.choose(candidate);
