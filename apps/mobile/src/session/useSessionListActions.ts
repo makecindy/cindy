@@ -114,7 +114,6 @@ export function useSessionListActions(options?: {
   const [actionSheetContext, setActionSheetContext] = useState<SessionOptionsContext | undefined>(undefined);
   const [renameEditor, setRenameEditor] = useState<{ target: RemoteSession } | null>(null);
   const renameSessionTarget = renameEditor?.target ?? null;
-  // A save belongs to the opening that launched it, not just its task ID.
   const activeRenameEditor = useRef<typeof renameEditor>(null);
   const pendingRenameEditor = useRef<typeof renameEditor>(null);
   const [savingRenameEditor, setSavingRenameEditor] = useState<typeof renameEditor>(null);
