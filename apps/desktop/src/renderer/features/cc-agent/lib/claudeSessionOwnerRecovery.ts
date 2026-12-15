@@ -1,8 +1,6 @@
 import type { JSONContent } from '@tiptap/core';
 import { isClaudeSessionOwnerRefusedError } from '@cindy/maker-shared/error-redaction';
-import { parseChatQuoteSegments } from '@/lib/chatQuotes';
-import { quoteSegmentsToComposerDocument } from '@/lib/composerQuoteDocument';
-import { plainTextToTiptapDoc } from '@/lib/composerDraftStore';
+import { structuredQueueDocument } from '@/lib/queueComposerEdit';
 import { buildRewindDraftAttachments } from '@/lib/rewindDraftAttachments';
 import type { AttachedFile } from '@/lib/fileTypes';
 import type { Message } from '@/lib/ccAgent.types';
@@ -116,9 +114,9 @@ function unsentMessageDocument(message: ChatMessage): JSONContent | null {
     ? message.content
     : resolveUserDisplayText(message);
   if (!text.trim()) return null;
-  return message.quotesEncoded
-    ? quoteSegmentsToComposerDocument(parseChatQuoteSegments(text))
-    : plainTextToTiptapDoc(text);
+  return structuredQueueDocument({
+    chatMessage: text === message.content ? message : { quotesEncoded: message.quotesEncoded },
+  }, text);
 }
 
 export function buildClaudeUnsentDraft(unsent: readonly ChatMessage[]): {

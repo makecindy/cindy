@@ -215,6 +215,28 @@ describe('buildClaudeUnsentDraft', () => {
     expect(draft.attachments).toMatchObject([{ name: 'notes.txt', path: '/work/notes.txt' }]);
   });
 
+  it('restores quoted messages and pasted text from every unsent message', () => {
+    const href = (id: string) => `cindy://session/source-task?message=${id}`;
+    const quoting = (clientId: string, before: string, text: string) => chat(clientId, 'user', `${before}${href(clientId)} please`, {
+      agentReferences: [{
+        kind: 'message', start: before.length, end: before.length + href(clientId).length, href: href(clientId),
+        sessionId: 'source-task', messageClientId: clientId, text,
+      }],
+    });
+    const { document } = buildClaudeUnsentDraft([
+      quoting('one', 'check ', 'first quoted reply'),
+      quoting('two', 'and also ', 'second quoted reply'),
+      chat('three', 'user', 'log: a\nb', { pastedTextRanges: [{ start: 5, end: 8, display: '[Pasted text]' }] }),
+    ]);
+    const nodes = document!.content!.flatMap((block) => block.content ?? []);
+    expect(nodes.filter((node) => node.type === 'mentionChip').map((node) => node.attrs)).toEqual([
+      expect.objectContaining({ kind: 'session', path: href('one'), agentText: 'first quoted reply' }),
+      expect.objectContaining({ kind: 'session', path: href('two'), agentText: 'second quoted reply' }),
+    ]);
+    expect(nodes.filter((node) => node.type === 'text').map((node) => node.text)).toEqual(['check ', ' please', 'and also ', ' please', 'log: ']);
+    expect(nodes.at(-1)).toEqual({ type: 'pastedTextChip', attrs: { text: 'a\nb', display: '[Pasted text]' } });
+  });
+
   it('leaves the input box empty when nothing is waiting to be sent', () => {
     expect(buildClaudeUnsentDraft([])).toEqual({ document: null, attachments: [] });
   });
