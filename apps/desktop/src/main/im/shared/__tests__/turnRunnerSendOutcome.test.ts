@@ -8317,6 +8317,8 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           getSession: vi.fn(() => activeSession),
           createSession: vi.fn(async () => activeSession),
           recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          isIsolatedBotSession: vi.fn(() => false),
+          readLatestStartupUserPrompt: vi.fn(async () => ({ status: 'ok', userPrompt: '', revision: 'rev-0' })),
           on: vi.fn((listener: (event: MakerEvent) => void) => {
             makerEventListeners.push(listener);
             return () => {
