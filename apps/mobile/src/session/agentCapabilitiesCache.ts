@@ -13,28 +13,44 @@ const deviceGen = new Map<string, number>();
 const listeners = new Map<string, Set<CapabilityListener>>();
 const inflight = new Map<string, { generation: number; promise: Promise<unknown> }>();
 
-export function fetchAgentCapabilities(
+export function isAgentCapabilitiesSupersededError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return message === 'Capabilities read superseded' || message === 'Catalog refresh superseded';
+}
+
+function fetchAgentCapabilitiesInternal(
   deviceId: string,
   agentKind: string,
   fetcher: () => Promise<unknown>,
+  retriedSuperseded: boolean,
 ): Promise<unknown> {
   const key = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
   const generation = getAgentCapabilitiesGeneration(deviceId);
   deviceGen.set(deviceId, generation);
   const pending = inflight.get(key);
   if (pending) {
-    if (pending.generation === generation) return pending.promise;
+    if (pending.generation === generation) {
+      if (retriedSuperseded) return pending.promise;
+      return pending.promise.catch((error: unknown) => {
+        if (isAgentCapabilitiesSupersededError(error) && isAgentCapabilitiesGenerationCurrent(deviceId, generation)) {
+          return fetchAgentCapabilitiesInternal(deviceId, agentKind, fetcher, true);
+        }
+        throw error;
+      });
+    }
     return pending.promise.catch(() => undefined).then(() => {
       if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)) throw new Error('Capabilities read superseded');
-      return fetchAgentCapabilities(deviceId, agentKind, fetcher);
+      return fetchAgentCapabilitiesInternal(deviceId, agentKind, fetcher, retriedSuperseded);
     });
   }
   expiry.retain(key);
   const requestedAt = { wall: Date.now(), mono: performance.now() };
   const promise = Promise.resolve().then(fetcher).then((raw) => {
+    if (inflight.get(key)?.promise === promise) inflight.delete(key);
     if (raw && typeof raw === 'object') requestTimes.set(raw, requestedAt);
     return raw;
   }, (error: unknown) => {
+    if (inflight.get(key)?.promise === promise) inflight.delete(key);
     if (isAgentCapabilitiesGenerationCurrent(deviceId, generation) && isProviderAccessDeniedError(error)) {
       accessRevisions.set(key, (accessRevisions.get(key) ?? 0) + 1);
       putColdStartValue('capabilities', key, null);
@@ -47,6 +63,14 @@ export function fetchAgentCapabilities(
     if (inflight.get(key)?.promise === promise) inflight.delete(key);
   }).catch(() => undefined);
   return promise;
+}
+
+export function fetchAgentCapabilities(
+  deviceId: string,
+  agentKind: string,
+  fetcher: () => Promise<unknown>,
+): Promise<unknown> {
+  return fetchAgentCapabilitiesInternal(deviceId, agentKind, fetcher, false);
 }
 
 export function buildAgentCapabilitiesCacheKey(deviceId: string, agentKind: string): string {

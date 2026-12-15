@@ -96,11 +96,15 @@ export async function runCli(argv: string[]): Promise<number> {
         }, 25).unref();
       },
     });
+    const uninstallManagedService = async (brandSlug: string) => {
+      await uninstallPlatformService({ daemonRoot: rootDir, brandSlug, fromManagedDaemon: true });
+      if (process.platform === 'win32') await daemon.close().finally(() => process.exit(0));
+    };
     const edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore,
       onDeviceRemoved: () => {
         if (!grant || readGrant(rootDir)?.id !== grant.id) return;
         markDeviceRemoved(rootDir, grant);
-        void uninstallPlatformService({ daemonRoot: rootDir, brandSlug: grant.serviceName }).catch(() => {});
+        void uninstallManagedService(grant.serviceName).catch(() => {});
       },
     });
     daemon.attachEdgeManager(edgeManager);
@@ -145,7 +149,7 @@ export async function runCli(argv: string[]): Promise<number> {
           void edgeManager.revoke('disabled').finally(async () => {
             if (readGrant(rootDir)?.id !== grant.id) return;
             forgetGrant(rootDir, grant);
-            await uninstallPlatformService({ daemonRoot: rootDir, brandSlug: grant.serviceName });
+            await uninstallManagedService(grant.serviceName);
           });
           return;
         }
