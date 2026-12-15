@@ -194,11 +194,8 @@ export function WorkerTeamView({
   const initialDeviceLoading = loadingDevices && previousDevices === undefined;
   const displayedDevices = loadingDevices ? previousDevices ?? devices : devices;
   useEffect(() => {
-    if (!open || (loadedDevices.current && loadedDevices.current.scope !== deviceScope)) {
-      loadedDevices.current = null;
-      return;
-    }
-    if (devicesReady && !showingProgress) loadedDevices.current = { scope: deviceScope, devices };
+    if (!open || loadedDevices.current?.scope !== deviceScope) loadedDevices.current = null;
+    if (open && devicesReady && !showingProgress) loadedDevices.current = { scope: deviceScope, devices };
   }, [open, deviceScope, devicesReady, showingProgress, devices]);
   const creatingTeam = progress?.running ?? Boolean(activeCreationDeviceIds?.size);
   const creatingDevices = progress?.activeCreationDeviceIds ?? activeCreationDeviceIds;

@@ -622,10 +622,21 @@ describe('team planner device layout', () => {
     expect(onArchiveExistingMember).toHaveBeenCalledWith('member');
 
     view.rerender(planner('second', true, 'Other reviewer'));
+    const nextDeviceCard = dialog.getByRole('region', { name: remote.name });
+    const nextDevice = within(nextDeviceCard);
+    const nextSelect = nextDevice.getByRole('button', { name: selectionName });
+    const nextArchive = nextDevice.getByRole('button', { name: archiveName });
+
     view.rerender(planner('second', false, 'Other reviewer'));
+    expect(dialog.getByRole('region', { name: remote.name })).toBe(nextDeviceCard);
+    expect(nextDevice.getByText('Other reviewer')).toBeTruthy();
+    expect(nextDevice.getByRole('button', { name: selectionName })).toBe(nextSelect);
+    expect(nextDevice.getByRole('button', { name: archiveName })).toBe(nextArchive);
+
+    view.rerender(planner('third', false, 'Unloaded reviewer'));
     expect(dialog.getAllByText('bots.cloud.loadingDevices').length).toBeGreaterThan(0);
     expect(dialog.queryByRole('region', { name: remote.name })).toBeNull();
-    expect(dialog.queryByText('Other reviewer')).toBeNull();
+    expect(dialog.queryByText('Unloaded reviewer')).toBeNull();
     expect(dialog.queryByRole('button', { name: archiveName })).toBeNull();
   });
 
