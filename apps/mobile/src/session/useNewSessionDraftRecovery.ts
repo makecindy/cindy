@@ -24,11 +24,18 @@ export function useNewSessionDurableEdit({ sessionId, deviceId, owner, getToken,
   callbacks.current = { getToken, hasInput, leaveForeignRecovery, onRestore, onEdited, onError };
   const editingRecord = useRef<DurableOutboxRecord | null>(null);
   const pendingEdit = useRef<Promise<unknown>>(Promise.resolve());
+  const unsaved = useRef<NewSessionDraftEdit>({});
+  const removedIds = useRef<readonly string[]>([]);
   const edit = useCallback((change: NewSessionDraftEdit) => {
     const record = editingRecord.current;
     if (!record || record.item.sessionId !== sessionId || record.deviceId !== deviceId || !isMobileAuthOwnerCurrent(owner)) return;
-    const pending: Promise<void> = persistNewSessionDraftEdit(record, change).then(saved => {
+    if (change.firstMessage !== undefined) unsaved.current.firstMessage = change.firstMessage;
+    if (change.selectedSkill !== undefined) unsaved.current.selectedSkill = change.selectedSkill;
+    if (change.removeAttachmentId !== undefined) removedIds.current = [...removedIds.current, change.removeAttachmentId];
+    const pending: Promise<void> = persistNewSessionDraftEdit(record, { ...unsaved.current }, removedIds.current).then(saved => {
       if (pendingEdit.current !== pending || !isMobileAuthOwnerCurrent(owner) || editingRecord.current?.item.sessionId !== sessionId) return;
+      unsaved.current = {};
+      removedIds.current = [];
       editingRecord.current = saved;
       callbacks.current.onEdited?.(saved);
     });
@@ -73,6 +80,8 @@ export function useNewSessionDurableEdit({ sessionId, deviceId, owner, getToken,
     return () => {
       active = false;
       editingRecord.current = null;
+      unsaved.current = {};
+      removedIds.current = [];
       const pending = pendingEdit.current;
       pendingEdit.current = Promise.resolve();
       unsubscribe();
