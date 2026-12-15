@@ -9,17 +9,19 @@ const h = vi.hoisted(() => ({
   prevent: vi.fn(),
   alert: vi.fn(),
   dispatch: vi.fn(),
+  focused: true,
 }));
 
 vi.mock('react-native', () => ({ Alert: { alert: h.alert } }));
 vi.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: h.dispatch }) }));
-vi.mock('expo-router/react-navigation', () => ({ usePreventRemove: h.prevent }));
+vi.mock('expo-router/react-navigation', () => ({ usePreventRemove: h.prevent, useIsFocused: () => h.focused }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 let root: Root;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.clearAllMocks();
+  h.focused = true;
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => act(() => root.unmount()));
@@ -72,6 +74,68 @@ it('replays the first departure once and drops a stale departure after a scope c
   act(() => { expect(finish(false)).toBe(false); });
   expect(drawer).not.toHaveBeenCalled();
   expect(h.prevent.mock.calls.at(-1)![0]).toBe(false);
+});
+
+function activeSend() {
+  let nav!: ReturnType<typeof useSessionSendNavigation>;
+  function Session() {
+    nav = useSessionSendNavigation('A');
+    return null;
+  }
+  act(() => root.render(<Session />));
+  let finish!: ReturnType<typeof nav.beginSendHandoff>;
+  act(() => { finish = nav.beginSendHandoff(); });
+  const focus = (focused: boolean) => {
+    h.focused = focused;
+    act(() => root.render(<Session />));
+  };
+  return { nav, finish, cover: () => focus(false), returnToTask: () => focus(true) };
+}
+
+it.each(['covered', 'returned'] as const)('does not replay a queued Back after another route took focus: %s', (state) => {
+  const { nav, finish, cover, returnToTask } = activeSend();
+  const back = vi.fn();
+  expect(nav.deferSendNavigation(back)).toBe(true);
+  cover();
+  if (state === 'returned') returnToTask();
+  expect(h.prevent.mock.calls.at(-1)![0]).toBe(true);
+  act(() => {
+    expect(finish()).toBe(true);
+    expect(finish()).toBe(false);
+  });
+  expect(back).not.toHaveBeenCalled();
+  expect(h.prevent.mock.calls.at(-1)![0]).toBe(false);
+});
+
+it('accepts a new Back after returning without reviving a superseded switch', () => {
+  const { nav, finish, cover, returnToTask } = activeSend();
+  const switchTask = vi.fn();
+  const back = vi.fn();
+  expect(nav.deferSendNavigation(switchTask)).toBe(true);
+  cover();
+  returnToTask();
+  h.prevent.mock.calls.at(-1)![1]({ data: { action: { type: 'GO_BACK' } }, repeat: back });
+  act(() => { expect(finish()).toBe(true); });
+  expect(back).toHaveBeenCalledOnce();
+  expect(switchTask).not.toHaveBeenCalled();
+});
+
+it('does not treat a blur without a queued action as a deferred departure', () => {
+  const { cover, finish } = activeSend();
+  cover();
+  act(() => { expect(finish()).toBe(false); });
+});
+
+it('still honors a reset while another screen covers the task', () => {
+  const { nav, finish, cover } = activeSend();
+  const back = vi.fn();
+  const reset = vi.fn();
+  expect(nav.deferSendNavigation(back)).toBe(true);
+  cover();
+  act(() => h.prevent.mock.calls.at(-1)![1]({ data: { action: { type: 'RESET' } }, repeat: reset }));
+  expect(reset).toHaveBeenCalledOnce();
+  expect(finish()).toBe(false);
+  expect(back).not.toHaveBeenCalled();
 });
 
 describe('useConfirmLeaveWhileUploading', () => {
