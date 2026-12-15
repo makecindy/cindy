@@ -797,6 +797,32 @@ describe('installQuitHandler', () => {
     vi.clearAllMocks();
   });
 
+  it('keeps one quit listener and runs each cleanup once across repeated quit requests', async () => {
+    const snapshot = snapshotProcessListeners(['SIGINT', 'SIGTERM', 'SIGBREAK', 'exit', 'uncaughtException', 'unhandledRejection']);
+    try {
+      const { installQuitHandler, onQuit } = await freshLifecycle();
+      const { app } = await import('electron');
+      const disposers = Array.from({ length: 12 }, () => vi.fn(() => {}));
+      for (const [index, dispose] of disposers.entries()) {
+        onQuit('service-' + index, dispose, index % 2 ? 'async' : 'sync');
+        installQuitHandler();
+      }
+      const listeners = vi.mocked(app.on).mock.calls as unknown as Array<[string, (event: { preventDefault(): void }) => void]>;
+      const before = listeners.filter(([name]) => name === 'before-quit');
+      expect(before).toHaveLength(1);
+      expect(listeners.some(([name]) => name === 'will-quit')).toBe(false);
+      const event = { preventDefault: vi.fn() };
+      before[0][1](event);
+      before[0][1](event);
+      expect(event.preventDefault).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledOnce());
+      expect(app.exit).toHaveBeenCalledWith(0);
+      for (const dispose of disposers) expect(dispose).toHaveBeenCalledOnce();
+    } finally {
+      snapshot.restore();
+    }
+  });
+
   it('disables terminal mirroring before logging broken stdio errors once', async () => {
     const snapshot = snapshotProcessListeners([
       'SIGINT',

@@ -28,7 +28,6 @@ export function startBinaryBackgroundUpdates(): void {
     if (manifest) queue(manifest);
   }, 10_000);
   timer.unref?.();
-  app.once('will-quit', stopBinaryBackgroundUpdates);
 }
 
 async function run(signal: AbortSignal): Promise<void> {
@@ -61,5 +60,4 @@ export function stopBinaryBackgroundUpdates(): void {
   controller?.abort();
   controller = undefined;
   pending = undefined;
-  app.removeListener('will-quit', stopBinaryBackgroundUpdates);
 }
