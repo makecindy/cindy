@@ -2822,39 +2822,42 @@ export function ChatInput({
     [ghostsForCommand],
   );
   const pluginSuggestions = useMemo<ComposerPluginSuggestion[]>(() => {
-    return pluginsForMenu.map((ghost) => {
-      const hasCommand = !!ghost.manifest.command;
-      const hasComposerEntry = hasCommand;
-      const instanceId = installedGhostStoragePart(ghost);
-      const selectable = pluginAvailableIds.has(instanceId) && hasComposerEntry;
-      const entryKey = ghost.manifest.command ?? '';
-      return {
-        item: {
-          type: 'plugin-command' as const,
-          name: ghost.manifest.name,
-          relPath:
-            ghost.manifest.command ??
-            `cindy://plugin/${instanceId}`,
-          pluginId: instanceId,
-          ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}),
-          sourceLabel: entryKey,
-          _nameLower: `${ghost.manifest.name} ${entryKey}`.toLowerCase(),
-          _relPathLower: `${entryKey} ${instanceId}`.toLowerCase(),
-        },
-        ...(selectable
-          ? {}
-          : {
-              disabled: true,
-              disabledReason: t(
-                !pluginAvailableIds.has(instanceId)
-                  ? 'extraDirs.pluginDisabled'
-                  : ghost.hasSkill
-                    ? 'extraDirs.pluginAgentInvoked'
-                    : 'extraDirs.pluginNoCommand',
-              ),
-            }),
-      };
-    });
+    return pluginsForMenu
+      .filter(
+        (ghost) =>
+          !!ghost.manifest.command ||
+          ghost.hasSkill ||
+          !pluginAvailableIds.has(installedGhostStoragePart(ghost)),
+      )
+      .map((ghost) => {
+        const hasCommand = !!ghost.manifest.command;
+        const hasComposerEntry = hasCommand;
+        const instanceId = installedGhostStoragePart(ghost);
+        const selectable = pluginAvailableIds.has(instanceId) && hasComposerEntry;
+        const entryKey = ghost.manifest.command ?? '';
+        return {
+          item: {
+            type: 'plugin-command' as const,
+            name: ghost.manifest.name,
+            relPath: ghost.manifest.command ?? `cindy://plugin/${instanceId}`,
+            pluginId: instanceId,
+            ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}),
+            sourceLabel: entryKey,
+            _nameLower: `${ghost.manifest.name} ${entryKey}`.toLowerCase(),
+            _relPathLower: `${entryKey} ${instanceId}`.toLowerCase(),
+          },
+          ...(selectable
+            ? {}
+            : {
+                disabled: true,
+                disabledReason: t(
+                  !pluginAvailableIds.has(instanceId)
+                    ? 'extraDirs.pluginDisabled'
+                    : 'extraDirs.pluginAgentInvoked',
+                ),
+              }),
+        };
+      });
   }, [deviceLinkDeviceId, pluginsForMenu, pluginAvailableIds, remoteHostId, t]);
   const ghostSourceLabels = useMemo<GhostSourceLabels>(
     () => ({ team: t('settings.ghosts.commandPaletteSource.team') }),
