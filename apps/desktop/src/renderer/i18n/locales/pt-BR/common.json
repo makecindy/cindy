@@ -15614,7 +15614,7 @@
       },
       "remove": "Remover",
       "removeAria": "Remover {{platform}}",
-      "empty": "Adicione um bot que você já tem ou conecte seu WeChat pessoal abaixo, e {{name}} responderá por lá.",
+      "empty": "Conecte plataformas em Configurações → Bots de mensagens e entregue a {{name}}.",
       "feishuReply": {
         "reactions": "Reações com emoji",
         "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
@@ -15822,7 +15822,13 @@
       "handedOver": "{{apps}}: nas Configurações, {{name}} responde aqui.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Gerenciar nas Configurações",
-      "handedOverHint": "Os bots adicionados abaixo pertencem somente a {{name}} e ficam separados dos bots em Configurações."
+      "handedOverHint": "Os bots adicionados abaixo pertencem somente a {{name}} e ficam separados dos bots em Configurações.",
+      "emptyTitle": "Nenhuma plataforma conectada",
+      "manageMoreInSettings": "Gerenciar ou adicionar em Configurações → Bots de mensagens",
+      "remoteEmpty": "Conecte plataformas em Configurações → Bots de mensagens em {{device}} e entregue a {{name}}.",
+      "remoteShared": {
+        "title": "Outras plataformas em {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {

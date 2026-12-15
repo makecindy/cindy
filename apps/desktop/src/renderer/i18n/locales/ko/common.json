@@ -15409,7 +15409,7 @@
       },
       "remove": "제거",
       "removeAria": "{{platform}} 제거",
-      "empty": "기존 봇을 추가하거나 아래에서 개인 WeChat을 연결하면 {{name}}이(가) 그곳에서 답장합니다.",
+      "empty": "「설정 → IM 봇」에서 플랫폼을 연결하고 {{name}}에게 답장을 맡기세요.",
       "feishuReply": {
         "reactions": "이모지 반응",
         "reactionsHint": "메시지를 받으면 자동으로 이모지로 반응합니다.",
@@ -15615,7 +15615,13 @@
       "handedOver": "{{apps}}: 설정에서 {{name}}에게 답장을 맡겼습니다.",
       "handedOverSeparator": ", ",
       "manageInSettings": "설정에서 관리",
-      "handedOverHint": "아래에 추가하는 봇은 {{name}} 전용이며 설정의 봇과 별도로 동작합니다."
+      "handedOverHint": "아래에 추가하는 봇은 {{name}} 전용이며 설정의 봇과 별도로 동작합니다.",
+      "emptyTitle": "연결된 메시지 플랫폼 없음",
+      "manageMoreInSettings": "「설정 → IM 봇」에서 관리 또는 추가",
+      "remoteEmpty": "{{device}}의「설정 → IM 봇」에서 플랫폼을 연결하고 {{name}}에게 답장을 맡기세요.",
+      "remoteShared": {
+        "title": "{{device}}의 다른 플랫폼"
+      }
     },
     "voiceMode": {
       "realtime": {

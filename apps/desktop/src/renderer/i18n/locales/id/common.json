@@ -15453,7 +15453,7 @@
       },
       "remove": "Hapus",
       "removeAria": "Hapus {{platform}}",
-      "empty": "Tambahkan bot yang sudah kamu punya ke platform, atau sambungkan WeChat pribadi di bawah, dan {{name}} akan membalas di sana.",
+      "empty": "Sambungkan platform di Pengaturan → Bot IM lalu serahkan ke {{name}}.",
       "feishuReply": {
         "reactions": "Reaksi emoji",
         "reactionsHint": "Otomatis tanggapi pesan masuk dengan emoji.",
@@ -15669,7 +15669,13 @@
       "handedOver": "{{apps}}: diserahkan ke {{name}} di Pengaturan.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Kelola di Pengaturan",
-      "handedOverHint": "Bot yang ditambahkan di bawah hanya milik {{name}} dan terpisah dari bot di Pengaturan."
+      "handedOverHint": "Bot yang ditambahkan di bawah hanya milik {{name}} dan terpisah dari bot di Pengaturan.",
+      "emptyTitle": "Belum ada platform pesan",
+      "manageMoreInSettings": "Kelola atau tambah platform di Pengaturan → Bot IM",
+      "remoteEmpty": "Sambungkan platform di Pengaturan → Bot IM di {{device}} lalu serahkan ke {{name}}.",
+      "remoteShared": {
+        "title": "Platform lain di {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
