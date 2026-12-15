@@ -2,6 +2,8 @@ import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-preferences-')));
@@ -139,13 +141,22 @@ describe('Skill activation preferences', () => {
       expect(prefs.readDisabledSkillPathsForListing()).toContain(prefs.skillActivationKey(aliases[0]!));
       expect(aliases.map((alias) => fs.readlinkSync(alias))).toEqual(originalTargets);
       const { buildSkillList } = await import('../skillListProjection');
-      const projected = buildSkillList({
+      const projectionInput = {
         projects: [], listed: { ...listed, items: [...listed.items] }, registryEntries: [],
         managedSkillRoots: [profile], builtInSkills: prepared.descriptors,
         disabledPaths: prefs.readDisabledSkillPathsForListing(), userDataDir: profile, appDataDir: root,
-      });
+        builtInSkillStorageRoot: builtIns.resolveBuiltInSkillsRoot(profile, root),
+      };
+      const projected = buildSkillList(projectionInput);
       const formalIdentity = fs.realpathSync.native(formal.absolutePath);
       expect(projected.skills.find((skill) => fs.realpathSync.native(skill.absolutePath) === formalIdentity)?.cindyEnabled).toBe(false);
+      const projectionModule = pathToFileURL(path.resolve(process.cwd(), 'src/main/skillhub/skillListProjection.ts')).href;
+      const fresh = JSON.parse(execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
+        `import { buildSkillList } from ${JSON.stringify(projectionModule)}; let input = ''; for await (const chunk of process.stdin) input += chunk; process.stdout.write(JSON.stringify(buildSkillList(JSON.parse(input))));`], {
+        cwd: process.cwd(), input: JSON.stringify(projectionInput), encoding: 'utf8',
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: homeDir, USERPROFILE: homeDir, TEMP: root, TMP: root, TSX_DISABLE_CACHE: '1' },
+      }));
+      expect(fresh.skills.find((skill: { absolutePath: string }) => fs.realpathSync.native(skill.absolutePath) === formalIdentity)?.cindyEnabled).toBe(false);
       const projectCopy = path.join(project, '.claude', 'skills', 'learn');
       fs.mkdirSync(projectCopy, { recursive: true });
       fs.writeFileSync(path.join(projectCopy, 'SKILL.md'), '---\nname: learn\ndescription: Synthetic project copy\n---\n');

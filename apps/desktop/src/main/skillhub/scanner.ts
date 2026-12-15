@@ -12,6 +12,7 @@ import type { ListCustomizationsResult, Maker, PiRuntimeCapabilityStatus } from 
 import type { BuiltInSkillDescriptor } from '../maker-host/built-in-skills';
 import { registryService, type StoredInstall } from './registry';
 import { getAppDataDir, getUserDataDir } from '../userDataPath';
+import { resolveBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
 import { buildSkillList, type SkillListProjectionInput } from './skillListProjection';
 import { isIgnoredSkillPackagePath } from './packageIgnore';
 
@@ -107,7 +108,8 @@ export async function scanAllSkills(
   try { registryEntries = await registryService.listAllInstalls({ readOnly: true }); }
   catch (err) { log.warn('registry list failed, fallback to empty:', err); }
   return projectSkillList({ projects, listed, registryEntries, managedSkillRoots, builtInSkills,
-    disabledPaths: readDisabledSkillPathsForListing(), userDataDir: getUserDataDir(), appDataDir: getAppDataDir() });
+    disabledPaths: readDisabledSkillPathsForListing(), userDataDir: getUserDataDir(), appDataDir: getAppDataDir(),
+    builtInSkillStorageRoot: resolveBuiltInSkillsRoot(getUserDataDir(), getAppDataDir()) });
 }
 
 interface SkillReadGrant {

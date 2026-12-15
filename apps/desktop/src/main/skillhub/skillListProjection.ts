@@ -20,12 +20,13 @@ export interface SkillListProjectionInput {
   disabledPaths: readonly string[];
   userDataDir: string;
   appDataDir: string;
+  builtInSkillStorageRoot?: string;
 }
 
-function activationKey(source: string, userDataDir: string, appDataDir: string): string {
+function activationKey(source: string, userDataDir: string, appDataDir: string, storageRoot?: string): string {
   let resolved = realPathOrNormalized(source);
   if (path.basename(resolved).toLowerCase() === 'skill.md') resolved = path.dirname(resolved);
-  resolved = canonicalBuiltInSkillActivationPath(resolved, userDataDir, appDataDir);
+  resolved = canonicalBuiltInSkillActivationPath(resolved, userDataDir, appDataDir, storageRoot);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
@@ -258,7 +259,7 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
       ...(c.kind === 'skill' ? (() => {
         const discoveryPaths = [...new Set(all.map((item) => item.absolutePath))];
         const target = inspectLocalSkillTarget(realPath, discoveryPaths, managedSkillRoots);
-        return { cindyEnabled: !disabledPaths.includes(activationKey(realPath, userDataDir, appDataDir)), discoveryPaths,
+        return { cindyEnabled: !disabledPaths.includes(activationKey(realPath, userDataDir, appDataDir, input.builtInSkillStorageRoot)), discoveryPaths,
           ...(builtIn ? { builtIn: true } : {}),
           managedByPlugin: isPluginManagedSkillPath(realPath, managedSkillRoots),
           canUninstall: !builtIn && target !== null, uninstallLinkOnly: target?.linkOnly ?? false };

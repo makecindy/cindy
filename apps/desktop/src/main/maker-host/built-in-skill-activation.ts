@@ -37,13 +37,14 @@ export function canonicalBuiltInSkillActivationPath(
   source: string,
   userDataDir: string,
   appDataDir?: string,
+  storageRoot?: string,
 ): string {
   const name = path.basename(source);
   if (!(CINDY_BUILT_IN_SKILL_NAMES as readonly string[]).includes(name)) return source;
   const bundleRoot = path.dirname(source);
   const managedRoots = [
     builtInSkillsRoot(userDataDir),
-    resolveBuiltInSkillsRoot(userDataDir, appDataDir),
+    storageRoot ?? resolveBuiltInSkillsRoot(userDataDir, appDataDir),
   ];
   if (
     path.basename(bundleRoot) === ACTIVE_BUNDLE_LINK

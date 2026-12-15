@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   organization: false,
   official: false,
   disabled: [] as string[],
+  builtInRoot: '',
 }));
 vi.mock('../../skillhub/activationPreferences.js', () => ({
   readDisabledSkillPathsForListing: () => state.disabled,
@@ -29,7 +30,7 @@ vi.mock('../../authBoundaryQuarantine.js', () => ({
 }));
 vi.mock('../built-in-skills.js', () => ({
   builtInSkillDescriptorsAsync: async () => [
-    { name: 'learn', absolutePath: path.join(state.root, 'shared-system-skills', 'skills', 'learn') },
+    { name: 'learn', absolutePath: path.join(state.builtInRoot || path.join(state.root, 'shared-system-skills', 'skills'), 'learn') },
   ],
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
@@ -97,6 +98,7 @@ beforeEach(async () => {
   state.organization = false;
   state.official = false;
   state.disabled = [];
+  state.builtInRoot = '';
   await writeSkill(path.join(state.root, 'shared-system-skills'), 'learn', 'learn');
   await writeSkill(
     path.join(state.root, 'a', 'ghost-install-state', 'skill-snapshots', 'rev'),
@@ -111,6 +113,34 @@ afterEach(async () => {
 });
 
 describe('Cindy managed skill catalog', () => {
+  it('replaces and retires legacy Codex links through a relocated shared root without cataloguing it', async () => {
+    state.enabled = false;
+    const profile = path.join(state.root, 'custom-profile');
+    const appData = path.join(state.root, 'app-data');
+    const legacy = path.join(state.root, 'external', 'shared-system-skills');
+    await writeSkill(legacy, 'learn', 'learn');
+    await fs.mkdir(path.join(appData, 'Cindy'), { recursive: true });
+    await fs.symlink(legacy, path.join(appData, 'Cindy', 'shared-system-skills'), process.platform === 'win32' ? 'junction' : 'dir');
+    state.builtInRoot = path.join(profile, 'system-skills', '.versions', 'private', 'skills');
+    await writeSkill(path.dirname(state.builtInRoot), 'learn', 'learn');
+    configureAppDataDir(appData);
+    configureUserDataDir(profile, { isolated: true });
+    const home = path.join(profile, 'codex-home');
+    const link = path.join(home, 'skills', codexManagedSkillLinkName('cindy:learn'));
+    const obsolete = path.join(home, 'skills', 'cindy-obsolete');
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    const oldTarget = await fs.realpath(path.join(legacy, 'skills', 'learn'));
+    for (const entry of [link, obsolete]) await fs.symlink(oldTarget, entry, process.platform === 'win32' ? 'junction' : 'dir');
+    await prepareCindyCodexSkills(home);
+    expect(await fs.realpath(link)).toBe(await fs.realpath(path.join(state.builtInRoot, 'learn')));
+    await expect(fs.lstat(obsolete)).rejects.toMatchObject({ code: 'ENOENT' });
+    await prepareCindyCodexSkills(home);
+    expect(await cindyManagedSkillRoots()).toEqual([profile, path.join(profile, 'system-skills')]);
+    expect((await listCindyManagedSkills()).find((skill) => skill.claudeCommandName === 'cindy:learn')?.path)
+      .toBe(await fs.realpath(path.join(state.builtInRoot, 'learn', 'SKILL.md')));
+    expect(await fs.readFile(path.join(oldTarget, 'SKILL.md'), 'utf8')).toContain('Body');
+  });
+
   it('uses the private root for isolated managed projections without trusting the formal root', async () => {
     configureUserDataDir(state.root, { isolated: true });
     await expect(cindyManagedSkillRoots()).resolves.toEqual([state.root, path.join(state.root, 'system-skills')]);
