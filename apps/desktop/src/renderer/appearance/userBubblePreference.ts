@@ -8,9 +8,17 @@ import {
 } from '@cindy/maker-shared';
 
 import '@/themes/colors';
-import { colorRegistry } from '@/themes/color-registry';
-import { resolveThemeValue, themeService } from '@/themes/theme-service';
+import {
+  exportThemeCssVariables,
+  resolveThemeCssVariable,
+  themeService,
+} from '@/themes/theme-service';
 import type { Theme } from '@/themes/types';
+import {
+  parseCssColorComposited,
+  toHex,
+  type Rgb,
+} from '../../shared/theme-import/color';
 
 const storageKey = 'appearance.userBubbleColor';
 const listeners = new Set<() => void>();
@@ -18,55 +26,125 @@ let preference: UserBubblePreference | undefined;
 
 const BUBBLE_TEXT_ROLE_IDS = ['text-primary', 'text-secondary', 'text-secondary-mid'] as const;
 const MIN_ROLE_CONTRAST = 4.5;
+const CSS_COLOR_LITERAL_RE = /^(?:#|(?:rgba?|hsla?)\()/i;
 
-function rgbToHex(channels: readonly number[]): string {
-  return `#${channels.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
-}
-
-function parseColorForMode(raw: string | null, mode: 'light' | 'dark'): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (/^#[\da-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
-  const match = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(trimmed);
-  if (!match) return null;
-  const base = mode === 'dark' ? 27 : 255;
-  const alpha = match[4] === undefined ? 1 : Math.max(0, Math.min(1, Number(match[4])));
-  return rgbToHex([Number(match[1]), Number(match[2]), Number(match[3])].map(v => v * alpha + base * (1 - alpha)));
-}
-
-function resolveColorExpression(
-  raw: string | null,
-  mode: 'light' | 'dark',
-  theme: Theme | null,
+function resolveCssVars(
+  raw: string,
+  lookup: (name: string) => string | null,
   visited = new Set<string>(),
 ): string | null {
+  let result = '';
+  let index = 0;
+  while (index < raw.length) {
+    const start = raw.indexOf('var(', index);
+    if (start === -1) {
+      result += raw.slice(index);
+      break;
+    }
+    result += raw.slice(index, start);
+    let depth = 1;
+    let cursor = start + 4;
+    while (cursor < raw.length && depth > 0) {
+      if (raw[cursor] === '(') depth += 1;
+      else if (raw[cursor] === ')') depth -= 1;
+      cursor += 1;
+    }
+    if (depth !== 0) return null;
+    const inner = raw.slice(start + 4, cursor - 1);
+    let comma = -1;
+    let innerDepth = 0;
+    for (let i = 0; i < inner.length; i += 1) {
+      if (inner[i] === '(') innerDepth += 1;
+      else if (inner[i] === ')') innerDepth -= 1;
+      else if (inner[i] === ',' && innerDepth === 0) {
+        comma = i;
+        break;
+      }
+    }
+    const varNameRaw = (comma === -1 ? inner : inner.slice(0, comma)).trim();
+    const fallbackRaw = comma === -1 ? null : inner.slice(comma + 1).trim();
+    if (!/^--[a-z0-9-]+$/i.test(varNameRaw)) return null;
+    const name = varNameRaw.slice(2);
+    let replacement: string | null = null;
+    if (!visited.has(name)) {
+      const nextRaw = lookup(name);
+      if (nextRaw !== null) {
+        const nextVisited = new Set(visited);
+        nextVisited.add(name);
+        replacement = resolveCssVars(nextRaw.trim(), lookup, nextVisited);
+      }
+    }
+    if (replacement === null && fallbackRaw) {
+      replacement = resolveCssVars(fallbackRaw, lookup, visited);
+    }
+    if (replacement === null) return null;
+    result += replacement;
+    index = cursor;
+  }
+  return result.trim();
+}
+
+function resolveBrowserColor(cssValue: string, baseRgb: Rgb): Rgb | null {
+  if (typeof document === 'undefined' || !document.documentElement || typeof getComputedStyle !== 'function') {
+    return null;
+  }
+  const probe = document.createElement('span');
+  probe.style.display = 'none';
+  probe.style.color = cssValue;
+  if (!probe.style.color) return null;
+  document.documentElement.appendChild(probe);
+  try {
+    const computed = getComputedStyle(probe).color.trim();
+    return CSS_COLOR_LITERAL_RE.test(computed) ? parseCssColorComposited(computed, baseRgb) : null;
+  } finally {
+    probe.remove();
+  }
+}
+
+function parseColorForMode(raw: string | null, baseRgb: Rgb, allowBrowserProbe: boolean): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  const varMatch = /^var\(\s*--([a-z0-9-]+)(?:\s*,\s*(.+))?\s*\)$/i.exec(trimmed);
-  if (!varMatch) return trimmed;
-  const [, name, fallback] = varMatch;
-  if (visited.has(name)) {
-    return fallback ? resolveColorExpression(fallback, mode, theme, visited) : null;
-  }
-  visited.add(name);
-  const nextRaw = theme && theme.type === mode
-    ? resolveThemeValue(theme, name)
-    : colorRegistry.resolveDefault(name, mode);
-  const resolved = resolveColorExpression(nextRaw, mode, theme, visited);
-  if (resolved) return resolved;
-  return fallback ? resolveColorExpression(fallback, mode, theme, visited) : null;
+  if (!trimmed) return null;
+  const parsed = CSS_COLOR_LITERAL_RE.test(trimmed)
+    ? parseCssColorComposited(trimmed, baseRgb)
+    : null;
+  const rgb = parsed ?? (allowBrowserProbe ? resolveBrowserColor(trimmed, baseRgb) : null);
+  return rgb ? toHex(rgb) : null;
 }
 
 function desktopBubbleTextRoles(mode: 'light' | 'dark', theme: Theme | null = themeService.getCurrentTheme()): string[] {
   const baseChannel = mode === 'dark' ? 27 : 255;
-  const baseHex = rgbToHex([baseChannel, baseChannel, baseChannel]);
+  const baseRgb: Rgb = { r: baseChannel, g: baseChannel, b: baseChannel };
+  const baseHex = toHex(baseRgb);
+  const activeThemeVars = theme && theme.type === mode ? exportThemeCssVariables(theme) : null;
+  const canUseDocumentStyle =
+    theme !== null
+    && theme === themeService.getCurrentTheme()
+    && theme.type === mode
+    && typeof document !== 'undefined'
+    && document.documentElement !== null
+    && typeof getComputedStyle === 'function';
+  const rootComputedStyle = canUseDocumentStyle ? getComputedStyle(document.documentElement) : null;
+  const lookup = (name: string): string | null => {
+    if (activeThemeVars) {
+      if (Object.prototype.hasOwnProperty.call(activeThemeVars, name)) {
+        return activeThemeVars[name];
+      }
+    } else {
+      const resolved = resolveThemeCssVariable(name, mode, null);
+      if (resolved !== null) return resolved;
+    }
+    if (rootComputedStyle) {
+      const fromDom = rootComputedStyle.getPropertyValue(`--${name}`).trim();
+      if (fromDom) return fromDom;
+    }
+    return null;
+  };
   const roles = new Set<string>();
   for (const id of BUBBLE_TEXT_ROLE_IDS) {
-    const initial = theme && theme.type === mode
-      ? resolveThemeValue(theme, id)
-      : colorRegistry.resolveDefault(id, mode);
-    const raw = resolveColorExpression(initial, mode, theme, new Set([id]));
-    const hex = parseColorForMode(raw, mode);
+    const initial = lookup(id);
+    const raw = initial ? resolveCssVars(initial.trim(), lookup, new Set([id])) : null;
+    const hex = parseColorForMode(raw, baseRgb, canUseDocumentStyle);
     if (hex && contrastRatio(baseHex, hex) >= MIN_ROLE_CONTRAST) roles.add(hex);
   }
   return [...roles];

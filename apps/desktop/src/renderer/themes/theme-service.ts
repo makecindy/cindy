@@ -40,12 +40,42 @@ export function exportThemeColors(theme: Theme): Record<string, ColorValue> {
   return out;
 }
 
-function serializeThemeCss(theme: Theme): string {
-  const declarations = Object.entries(exportThemeColors(theme))
-    .map(([id, value]) => `--${id}:${value}`);
-  MODEL_SPECTRUM_COLORS[theme.type].forEach((color, index) => {
-    declarations.push(`--model-spectrum-${index + 1}:${color}`);
+function modelSpectrumVariables(mode: 'light' | 'dark'): Record<string, ColorValue> {
+  const out: Record<string, ColorValue> = {};
+  MODEL_SPECTRUM_COLORS[mode].forEach((color, index) => {
+    out[`model-spectrum-${index + 1}`] = color;
   });
+  return out;
+}
+
+export function exportThemeCssVariables(theme: Theme): Record<string, ColorValue> {
+  return {
+    ...exportThemeColors(theme),
+    ...modelSpectrumVariables(theme.type),
+  };
+}
+
+export function resolveThemeCssVariable(
+  name: string,
+  mode: 'light' | 'dark',
+  theme: Theme | null,
+): ColorValue | null {
+  const spectrumMatch = /^model-spectrum-(\d+)$/.exec(name);
+  if (spectrumMatch) {
+    const color = MODEL_SPECTRUM_COLORS[mode][Number(spectrumMatch[1]) - 1];
+    if (color !== undefined) {
+      return color;
+    }
+  }
+  if (theme && theme.type === mode) {
+    return resolveThemeValue(theme, name);
+  }
+  return colorRegistry.resolveDefault(name, mode);
+}
+
+function serializeThemeCss(theme: Theme): string {
+  const declarations = Object.entries(exportThemeCssVariables(theme))
+    .map(([id, value]) => `--${id}:${value}`);
   return `:root{${declarations.join(';')};}`;
 }
 

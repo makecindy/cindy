@@ -7,6 +7,7 @@ import {
   USER_BUBBLE_PRESETS,
   type UserBubblePreference,
 } from '@cindy/maker-shared';
+import { MODEL_SPECTRUM_COLORS } from '@cindy/model-providers/branding';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/themes/colors';
@@ -118,6 +119,96 @@ describe('desktop user bubble preference', () => {
       expect(contrastRatio(aliasedBackground, githubDark.colors['text-secondary']!)).toBeGreaterThanOrEqual(4.5);
 
       expect(() => themeService.applyTheme(cyclicTheme)).not.toThrow();
+    } finally {
+      unmount();
+    }
+  });
+
+  it('resolves model-spectrum CSS variables and non-6-digit CSS color formats for contrast checks', () => {
+    const spectrumColor = MODEL_SPECTRUM_COLORS.dark[0];
+    const spectrumTheme = {
+      ...githubDark,
+      id: 'custom-github-dark-spectrum',
+      colors: {
+        ...githubDark.colors,
+        'text-secondary': 'var(--model-spectrum-1)',
+        'text-secondary-mid': 'var(--model-spectrum-1)',
+      },
+    };
+    const fullHexTheme = {
+      ...githubDark,
+      id: 'custom-github-dark-hex6',
+      colors: {
+        ...githubDark.colors,
+        'text-secondary': '#999999',
+        'text-secondary-mid': '#999999',
+      },
+    };
+    const shortHexTheme = {
+      ...githubDark,
+      id: 'custom-github-dark-hex3',
+      colors: {
+        ...githubDark.colors,
+        'text-secondary': '#999',
+        'text-secondary-mid': '#999',
+      },
+    };
+    const hslTheme = {
+      ...githubDark,
+      id: 'custom-github-dark-hsl',
+      colors: {
+        ...githubDark.colors,
+        'text-secondary': 'hsl(0 0% 60%)',
+        'text-secondary-mid': 'rgb(153 153 153 / 1)',
+      },
+    };
+    const alphaHexTheme = {
+      ...githubDark,
+      id: 'custom-github-dark-hex8',
+      colors: {
+        ...githubDark.colors,
+        'text-secondary': '#999999ff',
+        'text-secondary-mid': '#999f',
+      },
+    };
+    const domVarTheme = {
+      ...githubDark,
+      id: 'custom-github-dark-dom-var',
+      colors: {
+        ...githubDark.colors,
+        'text-secondary': 'var(--custom-ext-bubble-role)',
+        'text-secondary-mid': 'var(--custom-ext-bubble-role)',
+      },
+    };
+
+    const unmount = mountDesktopUserBubbleAppearance();
+    try {
+      setDesktopUserBubblePreference('#ffffff');
+
+      themeService.applyTheme(spectrumTheme);
+      const spectrumBg = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
+      expect(contrastRatio(spectrumBg, spectrumColor)).toBeGreaterThanOrEqual(4.5);
+
+      themeService.applyTheme(fullHexTheme);
+      const fullHexBg = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
+      expect(contrastRatio(fullHexBg, '#999999')).toBeGreaterThanOrEqual(4.5);
+
+      for (const equivalentTheme of [shortHexTheme, hslTheme, alphaHexTheme]) {
+        themeService.applyTheme(equivalentTheme);
+        const bg = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
+        expect(bg).toBe(fullHexBg);
+        expect(contrastRatio(bg, '#999999')).toBeGreaterThanOrEqual(4.5);
+      }
+
+      document.documentElement.style.setProperty('--custom-ext-bubble-role', '#999');
+      try {
+        themeService.applyTheme(domVarTheme);
+        const domVarBg = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
+        expect(domVarBg).toBe(fullHexBg);
+        expect(contrastRatio(domVarBg, '#999999')).toBeGreaterThanOrEqual(4.5);
+      } finally {
+        document.documentElement.style.removeProperty('--custom-ext-bubble-role');
+      }
     } finally {
       unmount();
     }
