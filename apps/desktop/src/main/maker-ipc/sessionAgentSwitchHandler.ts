@@ -1166,7 +1166,7 @@ export async function performSessionAgentSwitch(
   const admitBoundByok = () => !builtinTarget && invokeContext?.channel === MAKER_INVOKE.SWITCH_SESSION_AGENT
     ? invokeContext.admitMobileBoundByokSelection?.({
         providerId: normalizedProviderId, model, effort: params.effort,
-        agentDeviceId: pluginTargetDeviceId ?? row.agentDeviceId, remoteHostId: row.remoteHostId,
+        agentDeviceId: row.agentDeviceId || pluginTargetDeviceId, remoteHostId: row.remoteHostId,
       })
     : undefined;
   if (stayingOnRemotePluginEngine) admitBoundByok();

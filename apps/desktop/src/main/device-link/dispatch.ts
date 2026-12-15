@@ -7142,12 +7142,17 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const listingCapabilities = payload.channel === 'maker:provider:list'
       ? invokeControllerCapabilities(payload)
       : [];
-    const mobileBoundByokLinkCurrent = captureInboundController(src);
-    const mobileBoundByokController = () => mobileBoundByokLinkCurrent() && isSameAccountController(src)
-      && !getDeviceLinkInvokeContext()?.sharedTask
-      && isMobilePlatform(getControllerPlatform(src));
-    const supportsMobileBoundByok = () => mobileBoundByokController()
-      && subscriptions.controllerSupports(src, MOBILE_BOUND_BYOK_PICKER_CAPABILITY);
+    const mobileBoundByokWrite = payload.channel === 'maker:create-session'
+      || payload.channel === 'maker:session:create-and-enqueue'
+      || payload.channel === 'maker:set-model'
+      || payload.channel === MAKER_INVOKE.SWITCH_SESSION_AGENT;
+    const mobileBoundByokList = listingCapabilities.includes(MOBILE_BOUND_BYOK_PICKER_CAPABILITY);
+    const mobileBoundByokLinkCurrent = ports.mobileBoundByok && (mobileBoundByokWrite || mobileBoundByokList)
+      ? captureInboundController(src) : undefined;
+    const mobileBoundByokController = () => isSameAccountController(src) && !getDeviceLinkInvokeContext()?.sharedTask
+      && isMobilePlatform(getControllerPlatform(src)) && mobileBoundByokLinkCurrent?.() === true;
+    const supportsMobileBoundByok = () => subscriptions.controllerSupports(src, MOBILE_BOUND_BYOK_PICKER_CAPABILITY)
+      && mobileBoundByokController();
     const supportsUnsentInputs = controllerSupportsUnsentInputs(src);
     remoteCommandToken = remoteExecutionTracker.beginCommand(src, payload.channel, args);
     const result = await timing.measure('handler', () => runDeviceLinkInvokeContext(
@@ -7175,8 +7180,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         } } : {}),
         controllerPlatform: getControllerPlatform(src),
         controllerName: resolveControllerName(src, undefined),
-        ...(ports.mobileBoundByok ? { admitMobileBoundByokSelection: ports.mobileBoundByok.admit } : {}),
-        ...(ports.mobileBoundByok && supportsMobileBoundByok() ? { assertMobileBoundByokSelection: () => {
+        ...(ports.mobileBoundByok && mobileBoundByokWrite ? { admitMobileBoundByokSelection: ports.mobileBoundByok.admit } : {}),
+        ...(mobileBoundByokWrite && mobileBoundByokLinkCurrent && supportsMobileBoundByok() ? { assertMobileBoundByokSelection: () => {
           if (!supportsMobileBoundByok() || !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)
               || !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
             throw new Error('[ACCESS_REVOKED] Remote control is no longer allowed');
@@ -7240,7 +7245,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const decorated = ownList && providerGroupRemoteHandler
       ? await providerGroupRemoteHandler.decorateProviderList(projected)
       : projected;
-    if (ports.mobileBoundByok && ownList && listingCapabilities.includes(MOBILE_BOUND_BYOK_PICKER_CAPABILITY)
+    if (ports.mobileBoundByok && ownList && mobileBoundByokList
         && mobileBoundByokController() && decorated && typeof decorated === 'object'
         && 'providers' in decorated && Array.isArray(decorated.providers)
         && readDeviceLinkSettings().remoteControlEnabled && !isControllerRevoked(src)

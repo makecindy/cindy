@@ -1,4 +1,5 @@
 export * from "./protocol.js";
+export * from "./mobileBoundByokCatalog.js";
 export * from "./deviceNameMerge.js";
 export * from "./allowlist.js";
 export * from "./client.js";
