@@ -125,6 +125,7 @@ describe('partnerWorkspaceTasks', () => {
     expect(summary.awaitingCount).toBe(1);
     expect(summary.errorCount).toBe(0);
     expect(summary.unreadDoneCount).toBe(0);
+    expect(summary.latestUnreadDoneAtMs).toBe(0);
   });
 
   it('does not file muted, silent, background or handled pinned tasks as archived', () => {
@@ -172,6 +173,7 @@ describe('partnerWorkspaceTasks', () => {
     expect(summary.inbox.map((item) => item.session.id)).toEqual(['s-proj-unread']);
     expect(summary.archived.map((item) => item.session.id)).toEqual(['s-old-2']);
     expect(summary.unreadDoneCount).toBe(1);
+    expect(summary.latestUnreadDoneAtMs).toBe(NOW - 4000);
     expect(partnerSessionIdentityKey({ id: 's1', deviceLinkDeviceId: 'mac-a' })).toBe('mac-a:s1');
     expect(partnerSessionIdentityKey({ id: 's1' })).toBe(':s1');
   });

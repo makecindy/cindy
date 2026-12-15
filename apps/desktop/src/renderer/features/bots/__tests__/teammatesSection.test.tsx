@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   profiles: [] as unknown[],
   running: new Map<string, { isRunning: boolean }>(),
   remoteBots: [] as import('../remoteBotRoster').RemoteBot[],
+  cindyIds: new Set<string>(),
   devices: [] as Array<{ deviceId: string; name: string; isSelf: boolean }>,
   health: new Map<string, string>(),
   unread: {} as Record<string, number>,
@@ -64,7 +65,7 @@ vi.mock('@/lib/toast', async importOriginal => {
   return { ...actual, toast: { ...actual.toast, error: mocks.toastError } };
 });
 
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots, useRemoteCindyIds: () => new Set<string>() }));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots, useRemoteCindyIds: () => mocks.cindyIds }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.devices,
 }));
@@ -125,6 +126,7 @@ import { botListSubtitleText } from '../botListDisplay';
 import { BotModelSelectionRequiredError } from '../botStore';
 import { BotConnectionStatus } from '../BotConnectionStatus';
 import { markBotRead, resetBotReadStateForTests } from '../botReadState';
+import { resetPartnerTaskDoneAckForTests } from '../partnerTaskDoneAckStore';
 import { readCollapsedTeammateAvatars, readHiddenRemoteBotKeys, writeCollapsedTeammateAvatars, writeHiddenRemoteBotKeys, readTeammatesViewMode, readTeammatesSectionCollapsed, writeTeammatesSectionCollapsed, writeTeammatesViewMode } from '../teammatesSectionPrefs';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -166,9 +168,11 @@ async function renderSidebar(props?: Parameters<typeof TeammatesSection>[0]) {
 
 beforeEach(() => {
   mocks.realStore = false;
+  mocks.cindyIds = new Set<string>();
   messageListeners = [];
   window.localStorage.clear();
   resetBotReadStateForTests();
+  resetPartnerTaskDoneAckForTests();
   mocks.dataOwnerId = 'fixture-owner';
   setDataOwnerGeneration('fixture-owner', 1);
   mocks.navigate.mockReset();
@@ -2009,5 +2013,225 @@ it('does not expand a collapsed teammates section or steal scroll when opening a
     expect(scrollSpy).not.toHaveBeenCalled();
   } finally {
     mocks.pathname = null;
+  }
+});
+
+it('clears the partner row green dot on click while preserving nested task unread dots and re-lighting on newer completions', async () => {
+  const initialDoneAt = 1_000;
+  const makeSummary = (overrides: Partial<workspaceData.BotWorkspaceTasksSummary> = {}): workspaceData.BotWorkspaceTasksSummary => {
+    const item = {
+      session: {
+        id: 'nested-done-1',
+        title: 'Finish weekly summary',
+        status: 'active' as const,
+        workingDir: '/tmp/app',
+        createdAt: new Date(initialDoneAt).toISOString(),
+        updatedAt: new Date(initialDoneAt).toISOString(),
+      } as unknown as import('@/lib/ccAgent.types').Session,
+      bucket: 'inbox' as const,
+      status: 'pending' as const,
+      inboxSection: 'inbox' as const,
+      attention: 'done' as const,
+      unreadDone: true,
+      isRunning: false,
+      automatic: false,
+      activityAt: overrides.latestUnreadDoneAtMs ?? initialDoneAt,
+      workingPhase: null,
+      compactDetail: null,
+      startedAtMs: null,
+    };
+    return {
+      allTasks: [item],
+      sidebarTasks: [item],
+      inbox: [item],
+      working: [],
+      snoozed: [],
+      archived: [],
+      inboxCount: 1,
+      workingCount: 0,
+      snoozedCount: 0,
+      archivedCount: 0,
+      awaitingCount: 0,
+      errorCount: 0,
+      unreadDoneCount: 1,
+      latestUnreadDoneAtMs: initialDoneAt,
+      ...overrides,
+    };
+  };
+
+  let currentSummary = makeSummary();
+  const nestedSpy = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockImplementation(
+    () => new Map([['local:xiaoman', currentSummary]]),
+  );
+
+  try {
+    mocks.profiles = [
+      bot({ id: 'cindy', name: 'Cindy', lastMessageAt: 30 }),
+      bot({ id: 'xiaoman', name: 'Xiaoman', lastMessageAt: 20 }),
+    ];
+    mocks.unread = {};
+    mocks.params = { botId: 'cindy' };
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeTeammatesSectionCollapsed('fixture-owner', false);
+
+    const view = await renderSidebar();
+    const partnerButton = screen.getByRole('button', { name: /Xiaoman/ });
+    expect(partnerButton.querySelector('[data-teammate-status="done"]')).not.toBeNull();
+
+    fireEvent.click(partnerButton);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Xiaoman/ }).querySelector('[data-teammate-status="done"]')).toBeNull();
+    });
+
+    fireEvent.click(screen.getByTestId('bot-nested-toggle'));
+    const nestedRow = screen.getByTestId('bot-nested-task-row');
+    const nestedStatus = nestedRow.querySelector('[data-task-status="pending"]');
+    expect(nestedStatus?.querySelector('span[class*="--card-status-done"]')).not.toBeNull();
+
+    currentSummary = makeSummary({ latestUnreadDoneAtMs: initialDoneAt + 500 });
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Xiaoman/ }).querySelector('[data-teammate-status="done"]')).not.toBeNull();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Xiaoman/ }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Xiaoman/ }).querySelector('[data-teammate-status="done"]')).toBeNull();
+    });
+
+    currentSummary = makeSummary({ awaitingCount: 1 });
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Xiaoman/ }).querySelector('[data-teammate-status="awaiting"]')).not.toBeNull();
+    });
+  } finally {
+    nestedSpy.mockRestore();
+  }
+});
+
+it('keeps multi-device Cindy and single-device Cindy task-done ack consistent across device switches and ahead timestamps', async () => {
+  const aheadDoneAt = Date.now() + 120_000;
+  const makeSummary = (latestUnreadDoneAtMs: number): workspaceData.BotWorkspaceTasksSummary => {
+    const item = {
+      session: {
+        id: 'cindy-nested-done',
+        title: 'Cindy background report',
+        status: 'active' as const,
+        workingDir: '/tmp/app',
+        createdAt: new Date(latestUnreadDoneAtMs).toISOString(),
+        updatedAt: new Date(latestUnreadDoneAtMs).toISOString(),
+      } as unknown as import('@/lib/ccAgent.types').Session,
+      bucket: 'inbox' as const,
+      status: 'pending' as const,
+      inboxSection: 'inbox' as const,
+      attention: 'done' as const,
+      unreadDone: true,
+      isRunning: false,
+      automatic: false,
+      activityAt: latestUnreadDoneAtMs,
+      workingPhase: null,
+      compactDetail: null,
+      startedAtMs: null,
+    };
+    return {
+      allTasks: [item],
+      sidebarTasks: [item],
+      inbox: [item],
+      working: [],
+      snoozed: [],
+      archived: [],
+      inboxCount: 1,
+      workingCount: 0,
+      snoozedCount: 0,
+      archivedCount: 0,
+      awaitingCount: 0,
+      errorCount: 0,
+      unreadDoneCount: 1,
+      latestUnreadDoneAtMs,
+    };
+  };
+
+  let nestedMap = new Map<string, workspaceData.BotWorkspaceTasksSummary>([
+    ['local:cindy-default', makeSummary(aheadDoneAt)],
+  ]);
+  const nestedSpy = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockImplementation(() => nestedMap);
+
+  try {
+    mocks.profiles = [
+      { ...bot({ id: 'cindy-default', name: 'Cindy', lastMessageAt: 30 }), templateId: 'cindy' },
+      bot({ id: 'xiaoman', name: 'Xiaoman', lastMessageAt: 20 }),
+    ];
+    mocks.remoteBots = [];
+    mocks.unread = {};
+    mocks.params = { botId: 'xiaoman' };
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeTeammatesSectionCollapsed('fixture-owner', false);
+
+    const view = await renderSidebar();
+    const singleCindyButton = screen.getByRole('button', { name: /Cindy/ });
+    expect(singleCindyButton.querySelector('[data-teammate-status="done"]')).not.toBeNull();
+    fireEvent.click(singleCindyButton);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Cindy/ }).querySelector('[data-teammate-status="done"]')).toBeNull();
+    });
+
+    act(() => {
+      resetPartnerTaskDoneAckForTests();
+    });
+    nestedMap = new Map([['cindy-devices', makeSummary(aheadDoneAt + 1_000)]]);
+    mocks.remoteBots = [
+      {
+        id: 'cindy-default',
+        templateId: 'cindy',
+        deviceId: 'mac-office',
+        deviceName: 'Office Mac',
+        name: 'Cindy',
+        avatar: '🧭',
+        avatarColor: 'violet',
+        description: '',
+        preview: '',
+        activityAt: 25,
+        sessionId: 'remote-cindy-chat',
+        online: true,
+      },
+    ];
+    mocks.params = { botId: 'cindy-default', deviceId: 'mac-office' };
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Cindy/ }).querySelector('[data-teammate-status="done"]')).toBeNull();
+    });
+
+    mocks.params = { botId: 'xiaoman' };
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Cindy/ }).querySelector('[data-teammate-status="done"]')).toBeNull();
+    });
+
+    mocks.cindyIds = new Set(['cloud-cindy-copy']);
+    nestedMap = new Map([
+      ['cindy-devices', makeSummary(aheadDoneAt + 1_000)],
+      ['remote:mac-office:cloud-cindy-copy', makeSummary(aheadDoneAt + 1_000)],
+    ]);
+    mocks.remoteBots = [
+      {
+        id: 'cloud-cindy-copy',
+        deviceId: 'mac-office',
+        deviceName: 'Office Mac',
+        name: 'Cloud Cindy',
+        avatar: '🧭',
+        avatarColor: 'violet',
+        description: '',
+        preview: '',
+        activityAt: 24,
+        sessionId: 'cloud-cindy-chat',
+        online: false,
+      },
+    ];
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Cloud Cindy/ }).querySelector('[data-teammate-status="done"]')).toBeNull();
+    });
+  } finally {
+    nestedSpy.mockRestore();
   }
 });

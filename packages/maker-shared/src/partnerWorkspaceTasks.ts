@@ -70,6 +70,7 @@ export interface PartnerTasksSummary<T extends PartnerTaskSessionLike> {
   awaitingCount: number;
   errorCount: number;
   unreadDoneCount: number;
+  latestUnreadDoneAtMs: number;
 }
 
 export function partnerSessionIdentityKey(
@@ -242,10 +243,16 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
   let awaitingCount = 0;
   let errorCount = 0;
   let unreadDoneCount = 0;
+  let latestUnreadDoneAtMs = 0;
   for (const item of inbox) {
     if (item.status === 'awaiting') awaitingCount += 1;
     else if (item.status === 'error') errorCount += 1;
-    else if (item.unreadDone) unreadDoneCount += 1;
+    else if (item.unreadDone) {
+      unreadDoneCount += 1;
+      if (item.activityAtMs > latestUnreadDoneAtMs) {
+        latestUnreadDoneAtMs = item.activityAtMs;
+      }
+    }
   }
 
   return {
@@ -262,5 +269,6 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
     awaitingCount,
     errorCount,
     unreadDoneCount,
+    latestUnreadDoneAtMs,
   };
 }

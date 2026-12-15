@@ -68,6 +68,25 @@ export function aggregateTeammateStatus(states: readonly TeammateStatus[]): Team
   return TEAMMATE_STATUS_ORDER.find(state => states.includes(state)) ?? 'idle';
 }
 
+export interface MergeTeammateTaskStatusOptions {
+  taskDoneAckAtMs?: number;
+}
+
+export function hasUnacknowledgedPartnerTaskDone(
+  summary: { unreadDoneCount: number; latestUnreadDoneAtMs?: number } | null | undefined,
+  taskDoneAckAtMs?: number,
+): boolean {
+  if (!summary || summary.unreadDoneCount <= 0) return false;
+  if (taskDoneAckAtMs === undefined || !Number.isFinite(taskDoneAckAtMs) || taskDoneAckAtMs <= 0) {
+    return true;
+  }
+  const latestAtMs = summary.latestUnreadDoneAtMs;
+  if (latestAtMs === undefined || !Number.isFinite(latestAtMs) || latestAtMs <= 0) {
+    return false;
+  }
+  return latestAtMs > taskDoneAckAtMs;
+}
+
 export function mergeTeammateTaskStatus(
   base: TeammateStatus,
   summary?: {
@@ -76,15 +95,19 @@ export function mergeTeammateTaskStatus(
     awaitingCount: number;
     workingCount: number;
     unreadDoneCount: number;
+    latestUnreadDoneAtMs?: number;
   },
   kind: 'bot' | 'group' = 'bot',
+  options?: MergeTeammateTaskStatusOptions,
 ): TeammateStatus {
   if (!summary?.sidebarTasks.length) return base;
   const statuses: TeammateStatus[] = [base];
   if (kind === 'bot' && summary.errorCount > 0) statuses.push('error');
   if (summary.awaitingCount > 0) statuses.push('awaiting');
   if (kind === 'bot' && summary.workingCount > 0) statuses.push('running');
-  if (kind === 'bot' && summary.unreadDoneCount > 0) statuses.push('done');
+  if (kind === 'bot' && hasUnacknowledgedPartnerTaskDone(summary, options?.taskDoneAckAtMs)) {
+    statuses.push('done');
+  }
   return aggregateTeammateStatus(statuses);
 }
 

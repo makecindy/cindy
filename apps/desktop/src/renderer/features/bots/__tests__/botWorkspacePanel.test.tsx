@@ -354,6 +354,7 @@ describe('classifyBotWorkspaceTasks', () => {
       ['t-arch', 'done'],
     ]);
     expect(summary.unreadDoneCount).toBe(1);
+    expect(summary.latestUnreadDoneAtMs).toBeGreaterThan(0);
   });
 
   it('keeps a read collaboration in the left sidebar of its partner until it is archived', () => {

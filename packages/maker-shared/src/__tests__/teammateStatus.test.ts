@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   aggregateTeammateStatus,
+  hasUnacknowledgedPartnerTaskDone,
   mergeTeammateTaskStatus,
   isRelevantBotGroupFailure,
   isRelevantBotGroupInteraction,
@@ -18,6 +19,42 @@ describe('teammate avatar status', () => {
     expect(mergeTeammateTaskStatus('idle', { ...tasks, awaitingCount: 1 }, 'group')).toBe('awaiting');
     expect(mergeTeammateTaskStatus('idle', tasks)).toBe('running');
     expect(mergeTeammateTaskStatus('idle', { ...tasks, workingCount: 0 })).toBe('done');
+  });
+
+  it('clears partner done status once acknowledged while keeping newer completions, waits, errors and direct unread visible', () => {
+    const baseSummary = {
+      sidebarTasks: [{}],
+      workingCount: 0,
+      unreadDoneCount: 2,
+      latestUnreadDoneAtMs: 1_000,
+      awaitingCount: 0,
+      errorCount: 0,
+    };
+    expect(mergeTeammateTaskStatus('idle', baseSummary, 'bot')).toBe('done');
+    expect(mergeTeammateTaskStatus('idle', baseSummary, 'bot', { taskDoneAckAtMs: 1_000 })).toBe('idle');
+    expect(mergeTeammateTaskStatus('idle', baseSummary, 'bot', { taskDoneAckAtMs: 1_500 })).toBe('idle');
+    expect(
+      mergeTeammateTaskStatus(
+        'idle',
+        { ...baseSummary, latestUnreadDoneAtMs: 2_000 },
+        'bot',
+        { taskDoneAckAtMs: 1_500 },
+      ),
+    ).toBe('done');
+    expect(
+      mergeTeammateTaskStatus('unread', baseSummary, 'bot', { taskDoneAckAtMs: 1_500 }),
+    ).toBe('unread');
+    expect(
+      mergeTeammateTaskStatus('idle', { ...baseSummary, awaitingCount: 1 }, 'bot', { taskDoneAckAtMs: 1_500 }),
+    ).toBe('awaiting');
+    expect(
+      mergeTeammateTaskStatus('idle', { ...baseSummary, errorCount: 1 }, 'bot', { taskDoneAckAtMs: 1_500 }),
+    ).toBe('error');
+    expect(
+      mergeTeammateTaskStatus('idle', { ...baseSummary, workingCount: 1 }, 'bot', { taskDoneAckAtMs: 1_500 }),
+    ).toBe('running');
+    expect(hasUnacknowledgedPartnerTaskDone(baseSummary, 1_500)).toBe(false);
+    expect(hasUnacknowledgedPartnerTaskDone({ ...baseSummary, latestUnreadDoneAtMs: 2_000 }, 1_500)).toBe(true);
   });
 
   it('keeps a pending decision visible over concurrent work, errors and unread, even after reading', () => {

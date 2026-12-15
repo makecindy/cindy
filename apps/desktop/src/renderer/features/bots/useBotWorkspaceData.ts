@@ -108,6 +108,7 @@ export interface BotWorkspaceTasksSummary {
   awaitingCount: number;
   errorCount: number;
   unreadDoneCount: number;
+  latestUnreadDoneAtMs: number;
 }
 
 export interface BotWorkspaceInboxContext {
@@ -324,6 +325,7 @@ export function classifyBotWorkspaceTasks(
     awaitingCount: shared.awaitingCount,
     errorCount: shared.errorCount,
     unreadDoneCount: shared.unreadDoneCount,
+    latestUnreadDoneAtMs: shared.latestUnreadDoneAtMs,
   };
 }
 
