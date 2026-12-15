@@ -102,7 +102,7 @@ import {
   xaiModelInputStripController,
 } from './thread-strip-controllers.js';
 import { createMakerLogger } from './logger-adapter.js';
-import { captureHostedModelRequest, type HostedModelRequestExchange } from './hosted-model-request-control.js';
+import { captureHostedModelRequest, isHostedModelRequestSession, type HostedModelRequestExchange } from './hosted-model-request-control.js';
 import { createOllamaAnthropicSystemTransform } from './ollamaAnthropicSystem.js';
 import {
   createClaudeFastModeRequestTransform,
@@ -741,10 +741,12 @@ function createModelRoutingTransform(): RoutingTransform {
 
     const selectedProviderId = sessionId ? getSessionProvider(sessionId) : null;
     fastIdentities.set(ctx.headers, { sessionId, providerId: piSessionId ? piProviderId : selectedProviderId });
-    const hostedRequest = ports.withRuntimeModelRequestPolicy && !piSessionId ? captureHostedModelRequest(sessionId, 'cc') : undefined;
+    const hostedSubagent = headerValue(ctx.headers, 'x-claude-code-agent-id') !== null && isHostedModelRequestSession(sessionId);
+    const hostedRequest = ports.withRuntimeModelRequestPolicy && !piSessionId && !hostedSubagent
+      ? captureHostedModelRequest(sessionId, 'cc') : undefined;
     if (hostedRequest && sessionId) {
       runtimePluginIdentities.set(ctx.headers, { sessionId, hosted: hostedRequest });
-    } else if (!piSessionId && !guest && ccSessionId && !hasHostedSessionModelAccess(ccSessionId)) {
+    } else if (!piSessionId && !hostedSubagent && !guest && ccSessionId && !hasHostedSessionModelAccess(ccSessionId)) {
       runtimePluginIdentities.set(ctx.headers, { sessionId: ccSessionId, providerId: selectedProviderId });
     }
     const authorizeClaudeRoute = (providerId: string | null | undefined, model = wireModel): RoutingDecision | null =>

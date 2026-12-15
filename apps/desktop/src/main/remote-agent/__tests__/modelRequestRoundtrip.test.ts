@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { claudeSubagentUsageBridge } from '../../maker-host/claude-subagent-usage-bridge.js';
 import {
   connectForwardingRelay,
   connectInProcess,
@@ -81,6 +82,39 @@ describe('remote model request review', () => {
     });
     expect(modelRequestItems(connection)).toHaveLength(1);
     expect(repliesSent(connection)).toHaveLength(1);
+  });
+
+  it.each([
+    ['an owner task', {}, {}],
+    ['a task without a provider binding', { host: { providerAccess: undefined, bindOwnerProviderRoute: undefined } }, {}],
+    ['a permitted shared task', { trust: 'guest', guestAllowed: () => true }, { permitted: () => true }],
+  ] as const)('reviews the main requests but not a Claude subagent request of %s', async (_name, supplierOptions, sessionOptions) => {
+    const subagent = 'subagent-task';
+    const prompts = ['main before', 'private subagent prompt', 'main after'];
+    let index = 0;
+    const { supplier, connection, session, task } = await pair({
+      supplier: { ...supplierOptions, requestsPerTurn: prompts.length, beforeRequest: (_task, next) => { index = next; },
+        request: () => ({ messages: [{ role: 'user', content: prompts[index] }] }) },
+      session: { plugin: 'block', ...sessionOptions },
+    });
+    const send = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => send(input, index === 1
+      ? { ...init, headers: { ...init?.headers as Record<string, string>, 'x-claude-code-agent-id': subagent } } : init));
+    cleanups.push(() => { fetchSpy.mockRestore(); claudeSubagentUsageBridge.clear(); });
+    await task.turn('question');
+
+    expect(supplier.tasks[0]!.statuses).toEqual([200, 200, 200]);
+    expect(supplier.upstream.requests.map(request => [request.body.system, request.body.messages])).toEqual([
+      ['changed on the task computer', [{ role: 'user', content: 'main before' }]],
+      ['task instructions', [{ role: 'user', content: 'private subagent prompt' }]],
+      ['changed on the task computer', [{ role: 'user', content: 'main after' }]],
+    ]);
+    expect(modelRequestItems(connection)).toHaveLength(2);
+    expect(session.screen).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(session.screen.mock.calls)).not.toContain('private subagent prompt');
+    expect(supplier.screen).not.toHaveBeenCalled();
+    expect(claudeSubagentUsageBridge.getTaskUsage(subagent, supplier.tasks[0]!.input.hostSessionId)?.billing?.segments)
+      .toMatchObject([{ model: MODEL, inputTokens: 1, outputTokens: 1 }]);
   });
 
   it('runs only the task computer plugin when both computers have one installed', async () => {

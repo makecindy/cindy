@@ -71,6 +71,19 @@ it('binds Claude payload scope to the current host session mapping', async () =>
   expect(eligible[0]!()).toBe(false);
 });
 
+it('keeps local Claude subagent requests under the local runtime policy', async () => {
+  const policy = vi.fn<NonNullable<AnthropicCompatProxyHostPorts['withRuntimeModelRequestPolicy']>>(decision => decision);
+  const proxy = createAnthropicCompatProxyHost({ ...ports(), withRuntimeModelRequestPolicy: policy });
+  proxy.setClaudeProxySessionIdResolver(() => 'main');
+  await proxy.createModelRoutingTransform()({ model: 'claude-sonnet', messages: [{ role: 'user', content: 'body' }] }, {
+    reqId: 1, method: 'POST', url: '/v1/messages',
+    headers: { 'x-claude-code-session-id': 'sdk', 'x-claude-code-agent-id': 'subagent' },
+  });
+  expect(policy).toHaveBeenCalledOnce();
+  expect(policy.mock.calls[0]![1]).toMatchObject({ agentKind: 'cc', sessionId: 'main' });
+  expect(policy.mock.calls[0]![1].hosted).toBeUndefined();
+});
+
 describe('proxy startup and launch endpoint', () => {
   const handle = () => ({ url: 'http://127.0.0.1:12345', dispose: vi.fn(async () => {}) });
   type Handle = Awaited<ReturnType<typeof createAnthropicCompatProxy>>;

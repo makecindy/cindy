@@ -180,6 +180,10 @@ export function bindHostedModelRequests(sessionId: string, channel: HostedModelR
   };
 }
 
+export function isHostedModelRequestSession(sessionId: string | null | undefined): boolean {
+  return !!sessionId && bindings.has(sessionId);
+}
+
 export function captureHostedModelRequest(
   sessionId: string | null | undefined,
   agentKind: RemoteModelRequestAgentKind,
