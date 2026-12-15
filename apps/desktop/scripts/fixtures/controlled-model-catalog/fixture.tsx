@@ -54,7 +54,11 @@ const capabilities = (source: string) => ({ availableModels: (catalogs[source] ?
   supportsOrcaWorkerAgentDevice: true, permissionModes: [{ id: 'auto', displayName: 'Auto' }] });
 const calls: unknown[] = [];
 let lastSelection: unknown = null;
-Object.assign(window, { catalogAcceptance: { calls, selected: () => lastSelection, favorites: () => favorites } });
+let pluginSharePaused = false;
+Object.assign(window, { catalogAcceptance: {
+  calls, selected: () => lastSelection, favorites: () => favorites,
+  pausePluginShare: () => { pluginSharePaused = true; },
+} });
 
 function RevokedWorker() {
   const { handleCreateWorker } = useOrcaWorkerSelection({ leadSessionId: 'lead-b', deviceId: 'device-b', viewVisible: true });
@@ -72,11 +76,11 @@ function RemoteAutomation() {
     notify: { desktop: false, feishu: false }, status: 'paused', kind: 'cron', source: 'user',
     jobType: 'prompt', createdAt: 1, updatedAt: 1,
   });
-  return open ? <ScheduleFormDialog open initial={saved} targetDeviceId="device-b" targetDeviceName="Computer B"
+  return open ? <><ToastContainer /><ScheduleFormDialog open initial={saved} targetDeviceId="device-b" targetDeviceName="Computer B"
     onOpenChange={setOpen} onSubmit={async (input, _, host) => {
       const patch = await updateScheduleOnDevice(host, saved.id, input);
       setSaved({ ...saved, ...patch, agentDeviceId: patch.agentDeviceId ?? undefined });
-    }} /> : <button data-testid="reopen" onClick={() => setOpen(true)}>重新编辑</button>;
+    }} /></> : <button data-testid="reopen" onClick={() => setOpen(true)}>重新编辑</button>;
 }
 
 function Fixture({ scenario }: { scenario: string }) {
@@ -148,7 +152,7 @@ void mountPage({ route: '/', host: ctx => {
         if (channel === 'maker:model-catalog:read') {
           const request = args[0] as { op: string; agentDeviceId: string; channel: string; args?: Array<{ includeSharedGroupStatus?: boolean }> };
           if (request.op === 'locations') {
-            if (ctx.case === 'automation-plugin-share') return { locations: pluginShareLocations };
+            if (ctx.case === 'automation-plugin-share') return { locations: pluginSharePaused ? locations : pluginShareLocations };
             return { locations: ctx.case === 'revoked'
               ? locations.filter(source => source.agentDeviceId !== 'device-a') : locations };
           }
@@ -156,6 +160,7 @@ void mountPage({ route: '/', host: ctx => {
           includeSharedGroupStatus = request.args?.[0]?.includeSharedGroupStatus === true;
         }
         if (channel === 'maker:list-plugin-engines') {
+          if (source === 'share:b-plugin' && pluginSharePaused) throw new Error('[REMOTE_AGENT_SHARE_PAUSED] paused');
           return source === 'share:b-plugin' && ctx.case === 'automation-plugin-share' ? [sharedPluginEngine] : [];
         }
         if (channel === 'maker:provider:list' && source === 'share:b-only' && ctx.case === 'shared-group-status') {

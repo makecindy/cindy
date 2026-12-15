@@ -12,6 +12,7 @@ import { LIVE_SHARE_CATALOG_REQUEST, isLiveShareCatalogRead } from '../../../sha
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority.js';
 import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
+import { PLUGIN_ENGINES_INVOKE } from '../../../shared/pluginEngines';
 
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://example.invalid' }));
@@ -32,7 +33,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
   const dependencies = {
     DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
     parseProviderSharePeer, providerShareHostPeer,
-    isLiveShareCatalogRead,
+    isLiveShareCatalogRead, PLUGIN_ENGINES_INVOKE,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
     findReceivedShareForExecution: () => null,
     activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
@@ -220,6 +221,12 @@ it.each([
     const message = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
     if (mode === 'throw') await expect(catalog).rejects.toMatchObject({ code, message });
     else await expect(catalog).resolves.toEqual({ ok: false, error: { code: 'IPC_ERROR', message } });
+    const controlled = { emptyPluginListOnShareRefusal: true };
+    await expect(remoteBackgroundInvoke(sharePeer, PLUGIN_ENGINES_INVOKE.LIST, [], controlled))
+      .resolves.toEqual({ ok: true, result: [] });
+    const ordinary = remoteBackgroundInvoke(sharePeer, PLUGIN_ENGINES_INVOKE.LIST, []);
+    if (mode === 'throw') await expect(ordinary).rejects.toMatchObject({ code, message });
+    else await expect(ordinary).resolves.toEqual({ ok: false, error: { code: 'IPC_ERROR', message } });
   } finally {
     poller.unregister(run.runId);
     vi.useRealTimers();
