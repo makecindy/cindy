@@ -248,7 +248,7 @@ export function createLocalPrRefsScheduler(ports: LocalPrRefsSchedulerPorts): Lo
       clearOverloadTimer();
       return;
     }
-    for (const [nextId, task] of [...pending.entries()]) {
+    for (const [nextId, task] of pending) {
       if (ports.isScoped(nextId)) {
         pending.delete(nextId);
         continue;
