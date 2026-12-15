@@ -1,3 +1,4 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import * as pinnedDirectory from '../../utils/pinnedDirectory.js';
@@ -152,7 +153,12 @@ describe('remoteOutboxStoreCore', () => {
       expect(await fs.readFile(file)).toEqual(bytes);
       for (const reader of [store, makeStore()]) expect(reader.getAllProtectedMediaUrlsSync().sort()).toEqual([BLOB_A, BLOB_B]);
     }
-    const read = vi.spyOn(fs, 'readFile').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+    const read = fsSync.constants.O_NOFOLLOW
+      ? vi.spyOn(fs, 'readFile').mockRejectedValueOnce(denied)
+      : vi.spyOn(fsSync, 'readFile').mockImplementationOnce(((...args: unknown[]) => {
+          (args[args.length - 1] as (error: Error) => void)(denied);
+        }) as unknown as typeof fsSync.readFile);
     try { await expect(store.upsert(message('new', BLOB_A))).rejects.toThrow('denied'); }
     finally { read.mockRestore(); }
     expect(await fs.readFile(file)).toEqual(bytes);
