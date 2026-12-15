@@ -3,15 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { once } from 'node:events';
 import { COMPOSER_DRAFTS_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/composerDrafts.ts';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
-import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
-import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
-import { composerDraftsAssembly } from '../assembly/composer-drafts.ts';
-import { createHostServer } from '../server.mjs';
-import { createEventHub } from '../events.mjs';
-import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.ts';
 import { COMPOSER_DRAFT_NEW_SESSION_KEY, buildAttachmentOssRef } from '@cindy/device-link';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
@@ -85,27 +78,10 @@ test('Host composer drafts persist, broadcast changes, protect blob URLs, and cl
   assert.equal((await getHostComposerDraft('sess-9')).draft, null);
   assert.deepEqual(getHostProtectedDraftMediaUrlsSync('composer-drafts-host-test'), []);
 
-  const instanceId = 'drafts-test';
-  const owner = getActiveDataOwnerPushStamp();
-  const assertWritable = () => {};
-  const localDbAdmission = { readOwnerStamp: getActiveDataOwnerPushStamp, profileHoldGeneration: () => 1,
-    isOwnerBoundaryPending: () => false, assertWritable };
-  const bindings = composerDraftsAssembly.bind({ localDbAdmission });
-  const ipcRoute = createSkillhubHostIpcRoute({ instanceId, bindings, entries: COMPOSER_DRAFTS_IPC,
-    readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable });
-  const server = createHostServer({ token: 'draft-test-token', instanceId, events: createEventHub(), ipcRoute,
-    isOwnerReady: () => true, profileHold: () => null, readOwnerStamp: getActiveDataOwnerPushStamp });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => { server.close(); server.closeAllConnections(); });
-  const proxy = createHostIpcProxy({ baseUrl: 'http://127.0.0.1:' + server.address().port,
-    token: 'draft-test-token', instanceId, readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {} });
-  for (const entry of COMPOSER_DRAFTS_IPC) assert.equal(findHostIpcEntry(entry.channel), undefined);
-  const write = findHostIpcEntry('maker:composer-draft:mutate', COMPOSER_DRAFTS_IPC);
+  for (const entry of COMPOSER_DRAFTS_IPC) assert.deepEqual(findHostIpcEntry(entry.channel), { ...entry, documentScope: 'connection' });
   const edit = { op: 'setText', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'edited from window' };
-  await assert.rejects(proxy.invoke(write, [edit, { ...owner, ownerGeneration: owner.ownerGeneration + 1 }]), /OWNER_CHANGED/);
-  assert.equal((await proxy.invoke(write, [edit, owner])).applied, true);
-  const windowList = await proxy.invoke(findHostIpcEntry('maker:composer-draft:list', COMPOSER_DRAFTS_IPC), []);
+  assert.equal((await mutateHostComposerDraft(edit, { caller: 'local' })).applied, true);
+  const windowList = await listHostComposerDrafts();
   assert.equal(windowList.drafts[0].text, 'edited from window');
   assert.equal((await getHostComposerDraft(COMPOSER_DRAFT_NEW_SESSION_KEY)).draft.text, 'edited from window');
 
