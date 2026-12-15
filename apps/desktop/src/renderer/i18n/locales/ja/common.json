@@ -24339,6 +24339,7 @@
         },
         "blank": "空のチーム",
         "modified": "未保存",
+        "adjustedForThisRun": "今回のみ",
         "restore": "保存済みチームの内容に戻す",
         "removeConfirmTitle": "保存済みチームを削除しますか？",
         "removeConfirmBody": "「{{name}}」が保存済みチームから削除されます。作成済みのチームやメンバーには影響しません。",

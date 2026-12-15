@@ -24760,6 +24760,7 @@
         },
         "blank": "Equipe vazia",
         "modified": "Não salvo",
+        "adjustedForThisRun": "Só desta vez",
         "restore": "Restaurar equipe salva",
         "removeConfirmTitle": "Remover a equipe salva?",
         "removeConfirmBody": "A equipe “{{name}}” será removida das equipes salvas. As equipes e os membros já criados não serão afetados.",
