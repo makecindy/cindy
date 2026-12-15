@@ -31,6 +31,13 @@ function moved(from: string | null, to: string | null, patch: Record<string, unk
   });
 }
 
+function rebuilt(agentKind?: Message['agentKind']): Message {
+  return {
+    ...row('assistant', ''), ...(agentKind === undefined ? {} : { agentKind }),
+    agentMeta: { contextRebuild: { reason: 'context-overflow', handoff: 'summary' } } as Message['agentMeta'],
+  };
+}
+
 function serve(oldestFirst: Message[]): void {
   const newestFirst = [...oldestFirst].reverse();
   mocks.list.mockImplementation(async (_sessionId: string, opts: { limit: number; before?: string }) => {
@@ -63,6 +70,26 @@ describe('findClaudeHistoryOrigin', () => {
   ])('starts over at %s', async (_name, restart) => {
     serve([row('user'), row('assistant'), moved('mini', 'studio'), restart(), row('user'), row('assistant'), moved('studio', 'office')]);
     await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toMatchObject({ agentDeviceId: 'studio' });
+  });
+
+  it.each([['cc' as const], [null], [undefined]])('starts over where Claude was rebuilt into a new session: %s', async (agentKind) => {
+    serve([row('assistant'), moved('mini', 'studio'), row('user'), rebuilt(agentKind), row('assistant'), moved('studio', 'office'), row('user')]);
+    await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toMatchObject({ agentDeviceId: 'studio' });
+  });
+
+  it('offers no computer when Claude was rebuilt on the computer in use', async () => {
+    serve([row('assistant'), moved('mini', 'office'), row('user'), rebuilt('cc'), row('assistant')]);
+    await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toBeNull();
+  });
+
+  it('keeps looking when another engine was rebuilt', async () => {
+    serve([
+      row('assistant'), moved('mini', 'office'), row('assistant'),
+      row('agent_switch', { fromAgentKind: 'cc', toAgentKind: 'codex', fromAgentDeviceId: 'office' }),
+      rebuilt('codex'),
+      row('agent_switch', { fromAgentKind: 'codex', toAgentKind: 'cc', fromAgentDeviceId: 'office', resumed: true }),
+    ]);
+    await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toMatchObject({ agentDeviceId: 'mini' });
   });
 
   it('reads past model-only changes and a Claude session resumed after another engine', async () => {

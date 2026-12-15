@@ -22,7 +22,7 @@ export interface ClaudeHistoryOrigin {
   providerId?: string;
 }
 
-type HistoryRow = Pick<Message, 'role' | 'content' | 'createdAt'>;
+type HistoryRow = Pick<Message, 'role' | 'content' | 'createdAt' | 'agentKind' | 'agentMeta'>;
 
 interface OriginTrace {
   origin: ClaudeHistoryOrigin | null;
@@ -37,6 +37,7 @@ export function traceClaudeHistoryOrigin(
   let origin = from;
   for (const row of newestFirst) {
     if (Date.parse(row.createdAt) < startedAtMs) return { origin, settled: true };
+    if (row.agentMeta?.contextRebuild && (row.agentKind ?? 'cc') === 'cc') return { origin, settled: true };
     if (row.role !== 'agent_switch') continue;
     const boundary = (row.content && typeof row.content === 'object' ? row.content : {}) as Record<string, unknown>;
     if (boundary.modelOnly === true || boundary.toAgentKind !== 'cc') continue;

@@ -7,6 +7,7 @@ import { eq, and, lt, gt, asc, desc, isNull, or, sql, count, type SQL } from 'dr
 import { createId } from '@paralleldrive/cuid2';
 import { CodexResumePreparationBlockedError, NotSupportedError, isCodexHistoryRecoveryRequired, type Maker } from '@cindy/maker-core';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
+import { isClaudeSessionOwnerRefusedError } from '@cindy/maker-shared/error-redaction';
 
 import { assertCindyMakeSessionAvailable } from '../cindy-make/featureGate.js';
 import { parseProviderShareAgentDeviceId } from '../device-link/providerShareGuestCore.js';
@@ -296,6 +297,18 @@ function parseJsonContent(content: string): unknown {
   }
 }
 
+function isClaudeSessionOwnerRefusal(row: { role: string; content: unknown }): boolean {
+  if (row.role !== 'error') return false;
+  const error = (row.content && typeof row.content === 'object' ? row.content : {}) as { message?: unknown; reason?: unknown };
+  const text = typeof row.content === 'string' ? row.content : typeof error.message === 'string' ? error.message : '';
+  return isClaudeSessionOwnerRefusedError(text, error.reason);
+}
+
+function withoutInputsClaudeNeverReceived<T extends { role: string; content: unknown }>(rows: T[]): T[] {
+  const delivered = rows.findLastIndex((row) => row.role !== 'user' && !isClaudeSessionOwnerRefusal(row)) + 1;
+  return rows.slice(delivered).some(isClaudeSessionOwnerRefusal) ? rows.slice(0, delivered) : rows;
+}
+
 function buildForkRecoveryMarker(opts: {
   source: { model: string; providerId: string | null; sdkSessionId: string | null };
   agentKind: ForkEngineKind;
@@ -312,14 +325,16 @@ function buildForkRecoveryMarker(opts: {
   const nativeCodexRecovery = !opts.chatHistoryOnly && opts.agentKind === 'codex' && opts.reason === 'native-session-recovery';
   const handoffRows = opts.rows.filter((row) => nativeCodexRecovery
     || (row.role !== 'context_rebuild' && row.role !== 'agent_switch'));
-  const replayRows = handoffRows.map((row) => ({
+  const parsedRows = handoffRows.map((row) => ({
     clientId: row.clientId,
     role: row.role,
     content: parseJsonContent(row.content),
     createdAt: row.createdAt,
     toolUseId: row.toolUseId,
     agentMeta: row.agentMeta,
-  })).filter((row) => row.role !== 'error' || isHandoffSafetyRefusal(row));
+  }));
+  const deliveredRows = opts.agentKind === 'cc' ? withoutInputsClaudeNeverReceived(parsedRows) : parsedRows;
+  const replayRows = deliveredRows.filter((row) => row.role !== 'error' || isHandoffSafetyRefusal(row));
   const replay = buildHandoff(replayRows, {
     fromLabel: label,
     toLabel: label,
