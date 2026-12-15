@@ -4025,9 +4025,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           nextDocument = appendComposerNode(nextDocument, { type: 'quote', quote });
         }
       }
-      if (!composerDocumentsEqual(composerDocumentRef.current, immediateDocumentSnapshot)) {
-        nextDocument = composerDocumentRef.current;
-        draftEditedAt = composerDraftEditedAt(nextDocument);
+      const visibleDocument = composerDocumentRef.current;
+      const visibleEditedAt = composerDraftEditedAt(visibleDocument);
+      if (visibleDocument !== immediateDocumentSnapshot
+        && (visibleEditedAt !== undefined || !composerDocumentsEqual(visibleDocument, immediateDocumentSnapshot))) {
+        nextDocument = visibleDocument;
+        draftEditedAt = visibleEditedAt;
         for (const quote of hydratedQuotes) {
           nextDocument = appendComposerNode(nextDocument, { type: 'quote', quote });
         }

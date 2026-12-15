@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 
@@ -30,6 +33,78 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 }));
 
 describe('composerDraftStore', () => {
+  it('keeps a newer clear on disk when cold hydration has already read an older draft', async () => {
+    const {
+      __testing, composerDraftEditedAt, flushComposerDraftWrites, readComposerDocumentDraft, readComposerDraft,
+      saveComposerDocumentDraft, saveComposerDraft,
+    } = await import('@/session/composerDraftStore');
+    const { composerDocumentProjectedText, composerDocumentsEqual, textComposerDocument } = await import('@/session/composerDocument');
+    const sessionId = 'recovery-clear-while-reading-sync';
+    const documentKey = __testing.documentStorageKeyForSession(sessionId);
+    const textKey = __testing.storageKeyForSession(sessionId);
+    store.set(documentKey, JSON.stringify({
+      ...textComposerDocument('older B'), draftEditedAt: 100, pendingSend: { clientId: 'committed-A' },
+    }));
+    store.set(textKey, 'older B');
+    const initial = textComposerDocument('');
+    const composerDocumentRef = { current: initial };
+    const applyComposerDocument = (document: typeof initial, options?: { persist?: boolean; preserveEditedAt?: boolean }) => {
+      composerDocumentRef.current = document;
+      if (options?.persist !== false) {
+        saveComposerDocumentDraft(sessionId, document, options);
+        saveComposerDraft(sessionId, composerDocumentProjectedText(document));
+      }
+    };
+
+    const syncReadStarted = Promise.withResolvers<void>();
+    const syncRead = Promise.withResolvers<void>();
+    const hydrationFinished = Promise.withResolvers<void>();
+    const preserveRecoveredLocalDraft = vi.fn();
+    const page = readFileSync('app/sessions/[sessionId].tsx', 'utf8');
+    const effectStart = page.lastIndexOf('  useEffect(() => {', page.indexOf('const key = activeComposerDraftScopeKey;'));
+    const effectEnd = page.indexOf('}, [activeComposerDraftScopeKey,', effectStart);
+    const effect = ts.transpileModule(`(${page.slice(effectStart, effectEnd)} });`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const cleanup = runInNewContext(effect, {
+      useEffect: (hydrate: () => () => void) => hydrate(),
+      activeComposerDraftScopeKey: sessionId,
+      appliedRouteDraftRef: { current: null },
+      getMobileAuthOwner: () => ({}),
+      isMobileAuthOwnerCurrent: () => true,
+      setComposerDraftHydrated: (hydrated: boolean) => { if (hydrated) hydrationFinished.resolve(); },
+      sessionId, deviceId: 'mac', routeDraft: undefined, applyComposerDocument, composerDocumentRef,
+      readImmediateComposerDraftScope: () => ({ document: initial, quotes: [] }),
+      getQuotes: () => [], clearQuotes: () => {}, hydrateQuotes: async () => {},
+      resolveOrderedQuoteDraft: () => undefined,
+      reconcileMobileOutboxDrafts: async () => undefined,
+      t: (key: string) => key,
+      readComposerDraft, readComposerDocumentDraft, composerDraftEditedAt, composerDocumentsEqual,
+      composerDocumentProjectedText, preserveRecoveredLocalDraft, flushComposerDraftWrites,
+      readSyncedComposerDraft: () => { syncReadStarted.resolve(); return syncRead.promise; },
+      setError: (message: string) => hydrationFinished.reject(new Error(message)),
+    }) as () => void;
+
+    await syncReadStarted.promise;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(200);
+    try {
+      applyComposerDocument(textComposerDocument('new edit'));
+      now.mockReturnValue(300);
+      applyComposerDocument(textComposerDocument(''));
+      await flushComposerDraftWrites(sessionId);
+      syncRead.resolve();
+      await hydrationFinished.promise;
+      await flushComposerDraftWrites(sessionId);
+      expect(store.get(documentKey)).toBeUndefined();
+      expect(store.get(textKey)).toBeUndefined();
+      expect(composerDocumentRef.current).toEqual(initial);
+      expect(preserveRecoveredLocalDraft).toHaveBeenCalledExactlyOnceWith('mac', sessionId, '', undefined, 300);
+    } finally {
+      cleanup();
+      now.mockRestore();
+    }
+  });
+
   it.each(['both', 'text-only', 'new-draft'] as const)('reconciles a committed send after a crash with %s remaining', async (state) => {
     const { __testing, reconcileCommittedComposerDraft, readComposerDraft, readComposerDocumentDraft } = await import('@/session/composerDraftStore');
     const { textComposerDocument, emptyComposerDocument } = await import('@/session/composerDocument');
