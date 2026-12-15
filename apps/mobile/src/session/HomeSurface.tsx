@@ -381,6 +381,7 @@ import {
   runHomeDeviceSyncBatch,
 } from '@/session/homeDeviceSync';
 import { createHomeListFreshness, planHomeListFocusReturn } from '@/session/homeListFreshness';
+import { finishColdStartNavigation } from '@/session/mobileSessionResume';
 import { serializeNewSessionDeviceOptions } from '@/session/newSession';
 import {
   buildRemoteSessionCardPreview,
@@ -2446,6 +2447,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, []);
 
   const openDeviceMenu = useCallback(() => {
+    finishColdStartNavigation();
     pendingMenuActionRef.current = null;
     setChromeMenuOpen(false);
     setDeviceMenuOpen(true);
@@ -2453,6 +2455,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
 
   const openChromeMenu = useCallback(() => {
     if (chromeMenuOpen) return;
+    finishColdStartNavigation();
     playHaptic('commit');
     pendingMenuActionRef.current = null;
     setDeviceMenuOpen(false);
@@ -4490,6 +4493,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const handleDisplayAction = useCallback((id: string) => {
     const patch = homeDisplayActionPatch(id, displayMenuState);
     if (!patch) return;
+    finishColdStartNavigation();
     applyDisplayView(patch);
   }, [applyDisplayView, displayMenuState]);
   const stableDisplayActions = useStableValue(homeDisplayPullDownActions, pullDownActionsEqual);
@@ -4675,6 +4679,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         keyboardDismissMode="on-drag"
         scrollEventThrottle={16}
         onScrollBeginDrag={() => {
+          finishColdStartNavigation();
           scrollRestored.current = true;
           swipeRegistry.closeOpenRow();
           if (!searchQuery.trim()) setSearchOpen(false);
