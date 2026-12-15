@@ -27537,7 +27537,7 @@
       "applyDescription": "套用後，各任務從下一則訊息起更換來源。優先移動快取已過期或對話較短的任務，執行中的排最後，當前這一輪照常完成。停用來源上的任務不受天數限制。",
       "plannedTarget": "套用後 → {{target}}",
       "pendingEntry_other": "{{count}} 個任務待換 · 查看",
-      "otherComputers_other": "不含在其他電腦上建立的 {{count}} 個任務",
+      "otherComputers_other": "不含在其他電腦上建立的 {{count}} 個任務。",
       "pendingTitle": "待換任務",
       "pendingDescription_other": "還有 {{count}} 個任務待換 · 每個任務下一則訊息時才換",
       "error": "無法更新對齊。請核對最新方案後再試。",

@@ -27537,7 +27537,7 @@
       "applyDescription": "施行後，各事自下條消息起易源。快取已逾期、對話短者先移，進行者列末，此輪照常。停用之源所繫諸事不拘日數。",
       "plannedTarget": "施行後 → {{target}}",
       "pendingEntry_other": "{{count}} 事待換 · 閱",
-      "otherComputers_other": "不計他機所創之 {{count}} 事",
+      "otherComputers_other": "不計他機所創之 {{count}} 事。",
       "pendingTitle": "待換諸事",
       "pendingDescription_other": "尚有 {{count}} 事待換 · 次訊乃換",
       "error": "未能調齊，請核新案而再試。",

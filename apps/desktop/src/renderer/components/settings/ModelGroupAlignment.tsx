@@ -204,7 +204,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
           {expanded && details.unchanged.map(task => renderTask(task, 'unchanged'))}
         </section>}
         {(details.older > 0 || otherComputers) && <p className="text-12 leading-[1.45] text-[var(--text-secondary)]">
-          {[details.older > 0 ? t(`${key}.older`, { count: details.older }) : null, otherComputers].filter(Boolean).join(' · ')}
+          {[details.older > 0 ? t(`${key}.older`, { count: details.older }) : null, otherComputers].filter(Boolean).join(' ')}
         </p>}
       </div>}
     </ProviderTaskListPanel>}

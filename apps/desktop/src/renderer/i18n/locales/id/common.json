@@ -27654,7 +27654,7 @@
       "applyDescription": "Setelah diterapkan, setiap tugas berganti sumber pada pesan berikutnya. Tugas dengan cache kedaluwarsa dan percakapan lebih pendek didahulukan. Tugas yang sedang berjalan dipindahkan terakhir setelah giliran ini. Tugas pada sumber yang dinonaktifkan tetap dihitung untuk semua rentang.",
       "plannedTarget": "Setelah diterapkan → {{target}}",
       "pendingEntry_other": "Menunggu perpindahan: {{count}} · Lihat",
-      "otherComputers_other": "Tidak termasuk {{count}} tugas yang dibuat di komputer lain",
+      "otherComputers_other": "Tidak termasuk {{count}} tugas yang dibuat di komputer lain.",
       "pendingTitle": "Perpindahan sumber tertunda",
       "pendingDescription_other": "Menunggu perpindahan: {{count}} · Beralih saat pesan berikutnya",
       "error": "Penyelarasan tidak dapat diperbarui. Tinjau rencana terbaru lalu coba lagi.",
