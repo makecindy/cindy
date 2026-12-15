@@ -806,7 +806,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       initialPartnerAckRef.current = null;
       return;
     }
-    const visit = JSON.stringify([dataOwnerId, selectedPartnerAckKey, selectedPartnerNestedKey]);
+    const visit = JSON.stringify([dataOwnerId, selectedPartnerAckKey, botId, deviceId]);
     if (initialPartnerAckRef.current?.visit !== visit) {
       initialPartnerAckRef.current = { visit, consumed: false };
     }
@@ -815,7 +815,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     if (!summary || summary.initialSnapshotReady === false) return;
     initialPartnerAckRef.current.consumed = true;
     acknowledgePartnerTaskDone(dataOwnerId, selectedPartnerAckKey, summary.unreadDoneKeys);
-  }, [selectedPartnerAckKey, selectedPartnerNestedKey, dataOwnerId, nestedTasksByPartner]);
+  }, [selectedPartnerAckKey, selectedPartnerNestedKey, dataOwnerId, botId, deviceId, nestedTasksByPartner]);
   const selectedChatKey = selectedChat?.kind === 'group' ? `group:${selectedChat.group.id}`
     : selectedChat?.kind === 'cindy' ? 'cindy-devices'
       : selectedChat ? ('deviceId' in selectedChat.bot ? remoteBotKey(selectedChat.bot) : `local:${selectedChat.bot.id}`) : null;

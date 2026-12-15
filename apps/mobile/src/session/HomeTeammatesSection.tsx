@@ -351,16 +351,17 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     if (swipeRegistry?.closeOpenRow()) return;
     const ackKey = teammateKeyForRow(row);
     const summary = activeTasksByTeammate?.get(ackKey);
-    if (summary && summary.unreadDoneCount > 0) {
-      acknowledgeMobilePartnerTaskDone(
-        user?.id ?? '',
-        ackKey,
-        summary.unreadDoneKeys,
-      );
-    }
+    const onOpened = summary && summary.unreadDoneCount > 0
+      ? () => { acknowledgeMobilePartnerTaskDone(user?.id ?? '', ackKey, summary.unreadDoneKeys); }
+      : undefined;
     const actor = cloud.supported && (row.item.revision === CLOUD_ROW_REVISION || !roster.isOnline(row.host))
       ? cloudActorForRow(cloud.actors, row) : null;
-    if (actor) { Keyboard.dismiss(); push(cloudCompanionRoute(row, actor.id, i18n.language)); }
+    if (actor) {
+      Keyboard.dismiss();
+      const route = cloudCompanionRoute(row, actor.id, i18n.language);
+      if (onOpened) push(route, onOpened);
+      else push(route);
+    } else if (onOpened) void navigation.openTeammate(row, { onOpened });
     else void navigation.openTeammate(row);
   };
   const openGroup = (row: HostedRemoteCollectionItem) => {

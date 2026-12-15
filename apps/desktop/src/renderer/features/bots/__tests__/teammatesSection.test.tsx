@@ -2195,6 +2195,46 @@ it('clears the partner row green dot on click while preserving nested task unrea
   }
 });
 
+it('keeps a new Cindy result visible when the same selected conversation is regrouped across device rows', async () => {
+  const makeSummary = (completion: string): workspaceData.BotWorkspaceTasksSummary => ({
+    allTasks: [], sidebarTasks: [{ session: { id: 'cindy-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[],
+    inbox: [], working: [], snoozed: [], archived: [], inboxCount: 1, workingCount: 0,
+    snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
+    unreadDoneCount: 1, unreadDoneKeys: [completion], initialSnapshotReady: true,
+  });
+  let summary = makeSummary('initial');
+  const spy = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockImplementation(() => new Map([
+    ['local:cindy-default', summary], ['cindy-devices', summary],
+  ]));
+  try {
+    mocks.profiles = [{ ...bot({ id: 'cindy-default', name: 'Cindy', lastMessageAt: 30 }), templateId: 'cindy' }];
+    mocks.remoteBots = [];
+    mocks.unread = {};
+    mocks.params = { botId: 'cindy-default' };
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeTeammatesSectionCollapsed('fixture-owner', false);
+    const view = await renderSidebar();
+    const isDone = () => {
+      const button = screen.getByRole('button', { name: /Cindy/ });
+      return (button.closest('[data-testid="cindy-device-row"]') ?? button).querySelector('[data-teammate-status="done"]');
+    };
+    await waitFor(() => expect(isDone()).toBeNull());
+    summary = makeSummary('later');
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(isDone()).not.toBeNull());
+    mocks.remoteBots = [{ id: 'remote-cindy', templateId: 'cindy', deviceId: 'other-device', deviceName: 'Other computer',
+      name: 'Cindy', avatar: '🧭', avatarColor: 'violet', description: '', preview: '', activityAt: 25,
+      sessionId: 'remote-chat', online: true }];
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(isDone()).not.toBeNull());
+    mocks.remoteBots = [];
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(isDone()).not.toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: /Cindy/ }));
+    await waitFor(() => expect(isDone()).toBeNull());
+  } finally { spy.mockRestore(); }
+});
+
 it('keeps multi-device Cindy and single-device Cindy task-done ack consistent across device switches and ahead timestamps', async () => {
   const aheadDoneAt = Date.now() + 120_000;
   const makeSummary = (latestUnreadDoneAtMs: number): workspaceData.BotWorkspaceTasksSummary => {
