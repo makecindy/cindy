@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import { BrowserWindow } from 'electron';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const boundary = vi.hoisted(() => ({ owner: 'owner', entry: null as unknown,
   send: vi.fn(), setAppearance: vi.fn(async (patch: unknown) => patch),
@@ -276,6 +278,43 @@ it('takes draft context from the original composer stream and releases it with t
     expect(boundary.send).toHaveBeenLastCalledWith('plugin-ui:action', expect.objectContaining({ kind: 'draft-unwatch', requestId: action.requestId }));
     expect(() => finishPluginUiAction('renderer:1', action.requestId, first)).toThrow('MCP_APP_ACTION_UNAVAILABLE');
   } finally { stop?.(); abort.abort(); await watching.catch(() => {}); }
+});
+
+it.each(['before', 'after'])('releases the draft watch when the window is destroyed %s the first snapshot', async phase => {
+  let destroyed = false;
+  const contents = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => destroyed, send: boundary.send });
+  vi.spyOn(BrowserWindow, 'fromWebContents').mockReturnValue({
+    isDestroyed: () => destroyed,
+    get webContents() {
+      if (destroyed) throw new Error('Object has been destroyed');
+      return contents;
+    },
+  } as unknown as BrowserWindow);
+  const binding = bindPluginUiResource('renderer:1', 'task-a', 'plugin', 'task', () => 'rev');
+  const changed = vi.fn(), opening = new AbortController();
+  let release = () => opening.abort();
+  contents.once('destroyed', () => {
+    release();
+    expect(contents.listenerCount('destroyed')).toBe(0);
+  });
+  vi.useFakeTimers();
+  try {
+    const watching = binding.observeContext!(changed, opening.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    const { requestId } = boundary.send.mock.calls[0][1];
+    if (phase === 'after') {
+      finishPluginUiAction('renderer:1', requestId, { revision: 'first' });
+      release = await watching;
+    }
+    destroyed = true;
+    contents.emit('destroyed');
+    release();
+    expect(() => finishPluginUiAction('renderer:1', requestId, { revision: 'late' })).toThrow('MCP_APP_ACTION_UNAVAILABLE');
+    if (phase === 'before') await expect(watching).rejects.toThrow('MCP_APP_ACTION_CANCELLED');
+    expect(changed).toHaveBeenCalledTimes(phase === 'after' ? 1 : 0);
+    expect(boundary.send).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { opening.abort(); vi.useRealTimers(); }
 });
 
 it.each([
