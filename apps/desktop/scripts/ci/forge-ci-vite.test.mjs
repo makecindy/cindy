@@ -1,8 +1,9 @@
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { VitePlugin } from '@electron-forge/plugin-vite';
-import { rollup, watch } from 'rollup';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   VITE_CONCURRENCY_ENV,
@@ -206,131 +207,67 @@ describe('forge-ci-vite', () => {
     expect(configs[0].build?.rollupOptions?.external).not.toContain('better-sqlite3');
   });
 
-  it.each([
-    ['default development', false, {}, false],
-    ['explicit opt-out', false, { CINDY_DEV_BUILD_ONCE: '0' }, false],
-    ['one-shot development', false, { CINDY_DEV_BUILD_ONCE: '1' }, true],
-    ['packaging', true, { CINDY_DEV_BUILD_ONCE: '1' }, false],
-  ])('preserves renderer and scopes build watching to the requested mode: %s', async (
-    _label, isProd, env, buildOnce,
-  ) => {
+  it('builds a watched Node main entry through Forge with working file URLs and lazy imports', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(tempRoot, 'dev-main-')));
+    const entry = path.join(root, 'entry.ts');
+    fs.writeFileSync(entry, [
+      'export const url: string = import.meta.url;',
+      'export const load = async () => (await import("./lazy.js")).value;',
+    ].join('\n'));
+    fs.writeFileSync(path.join(root, 'lazy.ts'), 'export const value = 42;');
+    const engines = [];
     const plugin = serializeCiVitePackaging(
-      new VitePlugin({
-        concurrent: false,
-        build: [
-          { entry: 'src/main/index.ts', config: 'vite.main.config.ts', target: 'main' },
-          { entry: 'src/preload/a.ts', config: 'vite.preload.config.ts', target: 'preload' },
-        ],
-        renderer: [{ name: 'main_window', config: 'vite.renderer.config.ts' }],
-      }),
+      new VitePlugin({ build: [{ target: 'main', entry, config: 'main.ts' }], renderer: [] }),
       false,
       {
-        env,
         loadConfig: async () => ({
-          config: { build: { watch: { buildDelay: 250 } }, server: { hmr: true } },
+          config: {
+            root,
+            logLevel: 'silent',
+            plugins: [{
+              name: 'record-engine',
+              buildStart() { engines.push(this.meta.rolldownVersion); },
+            }],
+          },
         }),
       },
+    );
+    plugin.setDirectories(root);
+    try {
+      const [task] = await plugin.build({ newListr: (tasks) => tasks });
+      await task.task({}, {});
+      expect(engines).toEqual([expect.any(String)]);
+      expect(plugin.watchers).toHaveLength(1);
+      const output = path.join(root, '.vite', 'build', 'entry.js');
+      const main = createRequire(import.meta.url)(output);
+      expect(main.url).toBe(pathToFileURL(output).href);
+      await expect(main.load()).resolves.toBe(42);
+    } finally {
+      await Promise.all(plugin.watchers.map((watcher) => watcher.close()));
+    }
+  });
+
+  it.each([false, true])('keeps the Forge builder for preloads, renderers and packaging (isProd=%s)', async (isProd) => {
+    const plugin = serializeCiVitePackaging(
+      new VitePlugin({
+        build: [
+          { target: 'main', entry: 'entry.ts', config: 'main.ts' },
+          { target: 'preload', entry: 'preload.ts', config: 'preload.ts' },
+        ],
+        renderer: [{ name: 'window', config: 'renderer.ts' }],
+      }),
+      false,
+      { loadConfig: async () => ({ config: {} }) },
     );
     plugin.setDirectories(tempRoot);
     plugin.isProd = isProd;
     const [main, preload] = await plugin.configGenerator.getBuildConfigs();
     const [renderer] = await plugin.configGenerator.getRendererConfig();
-    for (const config of [main, preload]) {
-      const expectedWatch = isProd ? { buildDelay: 250 } : { buildDelay: 250, lazyWatchAst: true };
-      expect(config.build.watch).toEqual(buildOnce ? null : expectedWatch);
-      expect(config.esbuild?.sourcemap).toBe(isProd ? undefined : false);
-    }
+    expect(typeof main.forgeViteBuild).toBe(isProd ? 'undefined' : 'function');
+    expect(preload.forgeViteBuild).toBeUndefined();
+    expect(renderer.forgeViteBuild).toBeUndefined();
     expect(preload.build.rollupOptions.output.inlineDynamicImports).toBe(true);
-    expect(main.build.lib.entry).toBe('src/main/index.ts');
-    expect(renderer.build.watch).toEqual({ buildDelay: 250 });
-    expect(renderer.server.hmr).toBe(true);
-  });
-
-  it('defers unused ASTs while keeping supplied trees and the cache hook available', async () => {
-    const forge = serializeCiVitePackaging(
-      new VitePlugin({
-        build: [{ entry: 'entry', config: 'main.ts', target: 'main' }],
-        renderer: [],
-      }),
-      false,
-      { env: {}, loadConfig: async () => ({ config: {} }) },
-    );
-    forge.setDirectories(tempRoot);
-    const [config] = await forge.configGenerator.getBuildConfigs();
-    const source = {
-      name: 'virtual-sources',
-      resolveId: (id) => id,
-      load(id) {
-        if (id === 'entry') return "export { value } from 'dependency'";
-        const code = 'export const value = 42';
-        return { code, ast: this.parse(code) };
-      },
-    };
-    const watcher = watch({
-      input: 'entry',
-      plugins: [source],
-      watch: { ...config.build.watch, skipWrite: true },
-      output: { format: 'es' },
-    });
-    const ready = createDeferred();
-    watcher.on('event', (event) => {
-      if (event.code === 'BUNDLE_END') ready.resolve(event.result);
-      if (event.code === 'ERROR') ready.reject(event.error);
-    });
-    let first;
-    let next;
-    try {
-      first = await ready.promise;
-      const cache = first.cache;
-      expect(cache.modules.find((m) => m.id === 'entry').ast).toBeUndefined();
-      expect(cache.modules.find((m) => m.id === 'dependency').ast.type).toBe('Program');
-      const trees = new Map();
-      next = await rollup({
-        input: 'entry',
-        cache,
-        plugins: [source, {
-          name: 'inspect-cache',
-          shouldTransformCachedModule({ id, ast }) {
-            trees.set(id, ast.type);
-          },
-        }],
-      });
-      expect(trees.get('entry')).toBe('Program');
-      expect(trees.get('dependency')).toBe('Program');
-      const { output } = await next.generate({ format: 'es' });
-      expect(output[0].exports).toEqual(['value']);
-    } finally {
-      await next?.close();
-      await first?.close();
-      await watcher.close();
-    }
-  });
-
-  it('keeps requested maps and loads cached CommonJS proxies with their resolution metadata', async () => {
-    const forge = serializeCiVitePackaging(
-      new VitePlugin({
-        build: [{ entry: 'entry', config: 'main.ts', target: 'main' }],
-        renderer: [],
-      }),
-      false,
-      { env: {}, loadConfig: async () => ({ config: { build: { sourcemap: true } } }) },
-    );
-    forge.setDirectories(tempRoot);
-    const [config] = await forge.configGenerator.getBuildConfigs();
-    expect(config.build.sourcemap).toBe(true);
-    expect(config.esbuild?.sourcemap).not.toBe(false);
-    const plugin = config.plugins.find((p) => p.name === 'cindy-watch-commonjs-proxies');
-    const proxy = {
-      id: '\0lib.js?commonjs-es-import',
-      meta: { commonjs: { resolved: { id: 'lib.js' } } },
-      external: false,
-    };
-    const load = vi.fn();
-    await plugin.shouldTransformCachedModule.call({ load }, {
-      resolvedSources: { lib: proxy, other: { id: 'other.ts', external: false, meta: {} } },
-    });
-    expect(load).toHaveBeenCalledTimes(1);
-    expect(load).toHaveBeenCalledWith(proxy);
+    expect(main.build.watch).toEqual(isProd ? null : {});
   });
 
   it('enforces bounded concurrency across pooled prePackage tasks and honors CINDY_VITE_CONCURRENCY', async () => {

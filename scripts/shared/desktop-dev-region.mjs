@@ -101,11 +101,10 @@ function isElectronForgeCommand(command) {
 }
 
 export function normalizeElectronForgeStartArgs(command, argv) {
-  const args = stripDesktopDevRegionArgs(argv);
-  if (!isElectronForgeCommand(command) || args[0] !== "start") {
-    return args;
+  const stripped = stripDesktopDevRegionArgs(argv);
+  if (!isElectronForgeCommand(command) || stripped[0] !== "start") {
+    return stripped;
   }
-  const stripped = args.filter((arg) => arg !== "--build-once");
   const separatorIndex = stripped.indexOf("--");
   if (separatorIndex === -1) return stripped;
 
@@ -151,7 +150,6 @@ export function resolveDesktopDevStartupConfig({
 export function applyDesktopDevStartupConfig(options) {
   const config = resolveDesktopDevStartupConfig(options);
   const env = options.env ?? process.env;
-  if (options.argv.includes("--build-once")) env.CINDY_DEV_BUILD_ONCE = "1";
   env.CINDY_AUTH_REGION = config.region;
   env.VITE_CINDY_AUTH_REGION = config.region;
   if (config.endpointsCdn) env.XDT_ENDPOINTS_CDN = "1";

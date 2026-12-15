@@ -556,12 +556,6 @@ test("--mock defaults to the ui-mock sandbox and refuses shared userData", () =>
 	}
 });
 
-test("restart forwards build-once only when selected", () => {
-	const argv = ["--region=global", "--isolated=smoke"];
-	assert.deepEqual(buildDesktopDevStartupArgs({ argv }), []);
-	assert.deepEqual(buildDesktopDevStartupArgs({ argv: [...argv, "--build-once"] }), ["--build-once"]);
-});
-
 test("--use-mock-keychain requires an isolated sandbox and forwards cleanly to startupArgs", () => {
 	for (const shared of [SHARED_USERDATA_ARG, "--preserve-running"]) {
 		assert.match(

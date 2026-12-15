@@ -10,6 +10,7 @@
 
 | 依赖 | 用途 |
 | --- | --- |
+| `@electron-forge/plugin-vite@7.11.2` | 允许单个构建入口通过 `forgeViteBuild` 选择构建函数。桌面开发版主进程使用 Vite 8 和 Rolldown 降低 Node 堆占用。其余入口和发行打包沿用 Forge 默认实现。升级时验证首轮构建完成信号、文件监听、动态导入和 CommonJS 文件 URL。 |
 | `@terrazzo/parser@2.7.1` | 构建期解析 Token 组时，按 ID 的字符串前缀查找父组，保留原有字典序与继承语义，避免每个节点重复扫描、排序整张组表导致生成回归超时。Token 值、校验与生成物不变，产品运行时不依赖此包；升级时核查上游是否已有等价优化。 |
 | `expo-image@58.0.18` | 修复 Android 图片绘制时的闪退（`RuntimeException`，栈在 `ExpoImageView.draw` → `BaseCanvas.throwIfCannotDraw`，Play 上集中在 Android 17）。画布遇到已回收、未预乘透明度或过大的位图会抛异常，绘制阶段的异常会带崩整个 App；上游只在绘制前检查「已回收」。补丁在绘制前把未预乘标记改正（Glide 位图池对取出的位图做同样的归一化），画布仍然拒绝时丢弃这张图而不是闪退，其它异常原样抛出。**Android 上 Expo 默认使用该模块的预编译包，源码补丁不会进包**，因此 `apps/mobile/package.json` 的 `expo.autolinking.android.buildFromSource` 把它列为从源码编译；删除补丁时一并移除该项。改变 runtime fingerprint，须随冷更发布；升级 expo-image 时核查上游是否已有等价保护。 |
 | `expo-modules-core@58.0.30` | 修复 iOS 偶发闪退（`NSFastEnumerationMutation`，栈在 `-[UIViewController _recursiveUpdateContentOverlayInsetsFromParentIfNecessary]`，无 App 帧）。SwiftUI 宿主视图（`@expo/ui` 的 `Host`）挂上 / 卸下窗口时会同步 `addChild` / `removeFromParent`；而 UIKit 在状态栏或安全区变化时正遍历父控制器的子控制器，若此时有 `unstable_Immediate` 状态提交让 Fabric 当场挂载，子控制器列表就在遍历中被改动。远程桌面叠层渲染在导航栈外，它的 SwiftUI 宿主直接挂在根控制器下，画中画期间一直在。补丁让视图仍同步挂上 / 卸下，控制器的父子关系改到下一轮主线程再同步，并沿用上游对「父控制器视图不包含宿主」时跳过 containment 的判断。同一机制见 [`react-native-screens#4811`](https://github.com/software-mansion/react-native-screens/issues/4811)、[`#4168`](https://github.com/software-mansion/react-native-screens/issues/4168)。改变 iOS 原生指纹，需随冷更发版；升级 expo-modules-core 时核查上游是否已有等价修复。 |
@@ -25,7 +26,6 @@
 | `react-native-screens@4.30.1` | 1) iOS 顶栏菜单支持「保持展开」的复选：原实现每次顶栏更新都先清空再重建全部 bar button，展开中的菜单必然被关掉。补丁改为只在按钮列表真正变化时才赋值，顶栏里的普通按钮与菜单按钮在配置（菜单除外）不变时都复用原对象；菜单结构不变时原地写入勾选／副标题／禁用（整份替换会让打开的子菜单退回根层），并通过系统 `updateVisibleMenu` 把这些值同步到正在显示的菜单副本；复选项点击后由 JS 选中态更新勾选，避免改写 UIKit 传给回调的只读菜单项；子菜单支持 `subtitle`。2) 修复 `RNSScreenStackHeaderConfig.mm` 的三处 iOS 闪退：校验 `vc.parentViewController` 为 `UINavigationController` 实例而非裸强转；在 iOS 27.0 早期 beta 上用 `NSClassFromString(@"UIBarMinimization")` 与 `respondsToSelector:@selector(setNavigationBarMinimization:)` 防御未实现选择器崩溃；遍历 `config.reactSubviews` 前先拷贝快照避免快枚举中途修改异常。改变 iOS 原生指纹，需随冷更发版。 |
 | `react-native-uitextview@2.2.0` | 修复 iOS 长文本渲染闪烁、布局性能、文本选择与选择手柄滚动等问题，并支持自定义选择菜单操作。 |
 | `react-native-webview@14.0.1` | 将 Cindy 的文本引用操作并入 iOS 系统选择菜单，同时保留复制、翻译等系统操作。 |
-| `rollup@4.62.2` | 桌面开发构建的 ESM 监听器启用 `watch.lazyWatchAst`，缓存模块时保留插件提供或已读取的语法树。其余模块在重编译或插件请求语法树时解析，降低 Forge 常驻堆占用。升级时验证修改源码后能连续重编译，并复核已有的 source map 缓存和 CommonJS 属性描述符修复。 |
 
 SDK 58 升级已移除 `expo-image-manipulator` 的 HDR 方向补丁：58.0.16 已使用上游的渲染器路径。`react-native-screens` 的子菜单副标题已由上游实现，补丁保留菜单对象复用与实时勾选；Router 仍需透传 `subtitle`。WebView 补丁另将默认泛型从 `undefined` 改为 `unknown`，避免严格类型下 props 变成 `never`。
 
