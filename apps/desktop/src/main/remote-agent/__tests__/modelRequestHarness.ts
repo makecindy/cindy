@@ -335,7 +335,7 @@ export interface RemoteConnection {
   close(): Promise<void>;
 }
 
-function observed(forward: WireForward, intercept?: WireIntercept) {
+export function observeInvoke(forward: WireForward, intercept?: WireIntercept) {
   const requests: WireRequest[] = [];
   const responses: unknown[] = [];
   const invoke: RemoteAgentInvoke = async (args, options) => {
@@ -355,7 +355,7 @@ function observed(forward: WireForward, intercept?: WireIntercept) {
 
 export function connectInProcess(host: RemoteHost, intercept?: WireIntercept, controller = 'task-computer'): RemoteConnection {
   return {
-    ...observed(async request => clone(await host.handle(controller, request)), intercept),
+    ...observeInvoke(async request => clone(await host.handle(controller, request)), intercept),
     async close() {},
   };
 }
@@ -400,7 +400,7 @@ async function connectClients(host: RemoteHost, link: {
   const remote = remoteAgentInvoker('supplier-computer', async (deviceId, channel, args) =>
     task.invoke(deviceId, { channel, args } as InvokePayload, 15_000));
   return {
-    ...observed(request => remote([request]), intercept),
+    ...observeInvoke(request => remote([request]), intercept),
     async close() {
       task.stop();
       supplier.stop();
