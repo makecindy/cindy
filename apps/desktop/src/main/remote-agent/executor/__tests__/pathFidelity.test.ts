@@ -131,8 +131,7 @@ describe('remote provider file paths', () => {
         });
         expect(escaped.isError, escapePath).toBe(true);
       }
-      expect(workspace.mapAlias(`${backslashShadow}\\..\\..\\Users\\yaobo\\readme.txt`))
-        .toBe(`${backslashShadow}\\..\\..\\Users\\yaobo\\readme.txt`);
+      expect(() => workspace.resolve(`${backslashShadow}\\..\\..\\Users\\yaobo\\readme.txt`)).toThrow();
 
       const mappedSibling = await executor.callTool('Write', {
         file_path: `${SHADOW}/../mapped-sibling/ok.txt`,

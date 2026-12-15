@@ -4735,11 +4735,48 @@ describe('findCatastrophicDeleteTarget', () => {
       ['rm -rf ~/Downloads', '/home/alice/Downloads', 'home-critical-subdir'],
       ['rm -rf /home/alice/Documents', '/home/alice/Documents', 'home-critical-subdir'],
       ['find /home/alice -maxdepth 0 -print0 | xargs -0 rm -rf', '/home/alice', 'home-dir'],
+      ['sudo -n rm -rf /home/alice/Documents', '/home/alice/Documents', 'home-critical-subdir'],
+      ["sudo -u root -n bash -c 'rm -rf /home/alice'", '/home/alice', 'home-dir'],
+      ['doas -n rm -rf /home/alice/Desktop', '/home/alice/Desktop', 'home-critical-subdir'],
+      ['pkexec --user root rm -rf /etc', '/etc', 'system-path'],
+      ['output=$(rm -rf /home/alice/Documents 2>&1)', '/home/alice/Documents', 'home-critical-subdir'],
+      ['cd /home/alice && output=$(rm -rf Documents 2>&1)', '/home/alice/Documents', 'home-critical-subdir'],
+      ['output=`rm -rf /home/alice/Desktop`', '/home/alice/Desktop', 'home-critical-subdir'],
     ] as const) {
       expect(findCatastrophicDeleteTarget(command, linuxRoots, linuxOpts), command).toMatchObject({
         resolvedPath,
         reason,
       });
+    }
+    expect(findCatastrophicDeleteTarget('sudo -n rm -rf /home/alice/project/dist', linuxRoots, linuxOpts)).toBeNull();
+    expect(findCatastrophicDeleteTarget('output=$(rm -rf /home/alice/project/dist 2>&1)', linuxRoots, linuxOpts)).toBeNull();
+
+    const symlinkTempRoot = mkdtempSync(join(tmpdir(), 'cindy-catastrophic-link-'));
+    try {
+      const fakeHome = join(symlinkTempRoot, 'alice');
+      const cacheDir = join(fakeHome, 'cache');
+      const docsDir = join(fakeHome, 'Documents');
+      const projectDir = join(symlinkTempRoot, 'project');
+      mkdirSync(cacheDir, { recursive: true });
+      mkdirSync(docsDir, { recursive: true });
+      mkdirSync(projectDir, { recursive: true });
+      symlinkSync(cacheDir, join(projectDir, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+      expect(
+        findCatastrophicDeleteTarget('rm -rf link/../Documents', [projectDir], {
+          platform: process.platform,
+          cwd: projectDir,
+          homeDir: fakeHome,
+        }),
+      ).toMatchObject({ reason: 'home-critical-subdir' });
+      expect(
+        findCatastrophicDeleteTarget('rm -rf nonexistent/../Documents', [projectDir], {
+          platform: process.platform,
+          cwd: projectDir,
+          homeDir: fakeHome,
+        }),
+      ).toBeNull();
+    } finally {
+      rmSync(symlinkTempRoot, { recursive: true, force: true });
     }
 
     expect(

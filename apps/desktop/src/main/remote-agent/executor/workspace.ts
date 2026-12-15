@@ -643,7 +643,7 @@ export class ExecutorWorkspace {
   }
 
   mapAlias(input: string): string {
-    return this.localPathFromAgent(normalizeAgentInputPath(input)) ?? input;
+    return this.localPathFromAgent(input) ?? input;
   }
 
   localPathFromAgent(input: string, aliases: readonly ExecutorPathAlias[] = this.aliases): string | null {

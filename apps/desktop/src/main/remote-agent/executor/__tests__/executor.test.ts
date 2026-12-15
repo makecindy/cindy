@@ -347,6 +347,15 @@ describe('permission ceiling', () => {
     }, project);
     expect(defaultGate.authorize(psArgvActions[0]).ok).toBe(false);
 
+    const spacedTarget = process.platform === 'win32'
+      ? path.win32.join(fakeHome, 'iCloud Drive')
+      : path.posix.join(fakeHome, 'Library', 'Application Support');
+    const spacedArgvActions = execServerActions('process/start', {
+      argv: ['rm', '-rf', spacedTarget],
+      cwd: project,
+    }, project);
+    expect(defaultGate.authorize(spacedArgvActions[0]).ok).toBe(false);
+
     if (process.platform === 'win32') {
       vi.stubEnv('CLAUDE_CODE_GIT_BASH_PATH', '');
       vi.stubEnv('PATH', '');

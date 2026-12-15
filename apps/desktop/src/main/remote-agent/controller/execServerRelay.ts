@@ -81,6 +81,16 @@ interface Connection {
   batchReassembly: Map<string, BatchMetadataReassembly>;
 }
 
+function quoteArgvPart(part: string): string {
+  if (part.length === 0) return "''";
+  if (!/[\s'"$`;&|()<>]/.test(part)) return part;
+  return `'${part.replace(/'/g, `'\\''`)}'`;
+}
+
+function joinExecServerArgv(parts: readonly string[]): string {
+  return parts.map(quoteArgvPart).join(' ');
+}
+
 function execServerInvocation(argv: unknown): { command: string; shell?: CatastrophicDeleteShell } | null {
   if (!Array.isArray(argv) || argv.length === 0 || !argv.every((part) => typeof part === 'string')) return null;
   const parts = argv as string[];
@@ -92,7 +102,10 @@ function execServerInvocation(argv: unknown): { command: string; shell?: Catastr
       const part = parts[i];
       if (!part.startsWith('/')) break;
       if (/^\/[ck]$/i.test(part)) {
-        if (i + 1 < parts.length) return { command: parts.slice(i + 1).join(' '), shell: 'cmd' };
+        if (i + 1 < parts.length) {
+          const rest = parts.slice(i + 1);
+          return { command: rest.length === 1 ? rest[0] : joinExecServerArgv(rest), shell: 'cmd' };
+        }
         break;
       }
     }
@@ -101,7 +114,10 @@ function execServerInvocation(argv: unknown): { command: string; shell?: Catastr
     for (let i = 1; i < parts.length; i += 1) {
       const part = parts[i];
       if (/^-(?:c|command)$/i.test(part)) {
-        if (i + 1 < parts.length) return { command: parts.slice(i + 1).join(' '), shell: 'powershell' };
+        if (i + 1 < parts.length) {
+          const rest = parts.slice(i + 1);
+          return { command: rest.length === 1 ? rest[0] : joinExecServerArgv(rest), shell: 'powershell' };
+        }
         break;
       }
       if (/^-(?:f|file|encodedcommand|enc|e)$/i.test(part)) break;
@@ -112,7 +128,7 @@ function execServerInvocation(argv: unknown): { command: string; shell?: Catastr
       if (!part.startsWith('-')) break;
     }
   }
-  return { command: parts.join(' ') };
+  return { command: joinExecServerArgv(parts) };
 }
 
 export function execServerCommand(argv: unknown): string | null {
