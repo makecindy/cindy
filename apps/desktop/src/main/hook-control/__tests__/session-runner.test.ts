@@ -3830,7 +3830,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     }
   });
 
-  it.each(['recover', 'overload', 'cancel'])('飞书零输出首轮重连中断只补试一次，保留原请求和单次回执 %s', async (result) => {
+  it.each(['recover', 'overload', 'terminal-only', 'cancel'])('飞书零输出首轮重连中断只补试一次，保留原请求和单次回执 %s', async (result) => {
     setMainLocale('zh-CN');
     vi.useFakeTimers();
     try {
@@ -3873,6 +3873,13 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
         if (result === 'recover') {
           h.eventCbs.get('sess-new')!({ type: 'text', data: { text: '已恢复', isFinal: true } });
           h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+        } else if (result === 'terminal-only') {
+          h.eventCbs.get('sess-new')!({ type: 'error', data: {
+            message: 'Selected model is at capacity.', reason: 'upstream-overload',
+            codexErrorInfo: 'serverOverloaded', isTerminal: true, willRetry: false,
+          } });
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(fakeMaker.createSession).toHaveBeenCalledTimes(2);
         } else {
           stall();
         }
@@ -3880,7 +3887,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
       const outcome = await pending;
       expect(outcome.status).toBe(result === 'recover' ? 'ok' : 'error');
       if (result === 'recover') expect(outcome.finalText).toBe('已恢复');
-      if (result === 'overload') expect(outcome.errorMessage).toContain('模型服务繁忙');
+      if (result === 'overload' || result === 'terminal-only') expect(outcome.errorMessage).toContain('模型服务繁忙');
       expect(fakeMaker.createSession).toHaveBeenCalledTimes(result === 'cancel' ? 1 : 2);
       expect(h.createMessage).toHaveBeenCalledTimes(1);
       expect(onTurnTerminal).toHaveBeenCalledTimes(1);

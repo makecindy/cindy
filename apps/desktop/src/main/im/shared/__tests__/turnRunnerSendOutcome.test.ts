@@ -6994,7 +6994,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
     const BOT_ID = 'bot-1';
     const USER_ID = 'ou_user';
 
-    it('recovers a stalled Feishu reconnect on the same reply card with one visible question', async () => {
+    it.each(['recover', 'terminal-only'])('limits a stalled Feishu reconnect to one retry on the same card: %s', async result => {
       vi.useFakeTimers();
       try {
         const harness = setupSession(async () => ({ accepted: true }));
@@ -7017,9 +7017,18 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         expect(onTurnComplete).not.toHaveBeenCalled();
         expect(harness.send).toHaveBeenCalledTimes(2);
         expect(harness.send.mock.calls[1]?.[0]).toEqual(harness.send.mock.calls[0]?.[0]);
-        harness.emit({ type: 'text', data: { text: '完成', isFinal: true } });
-        harness.emit({ type: 'done', data: {} });
-        await vi.advanceTimersByTimeAsync(0);
+        if (result === 'terminal-only') {
+          harness.emit({ type: 'error', data: {
+            message: 'Selected model is at capacity.', reason: 'upstream-overload',
+            codexErrorInfo: 'serverOverloaded', isTerminal: true, willRetry: false,
+          } });
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(harness.send).toHaveBeenCalledTimes(2);
+        } else {
+          harness.emit({ type: 'text', data: { text: '完成', isFinal: true } });
+          harness.emit({ type: 'done', data: {} });
+          await vi.advanceTimersByTimeAsync(0);
+        }
         expect(onTurnComplete).toHaveBeenCalledTimes(1);
         expect(mocks.feishuIm.startStreamingText).toHaveBeenCalledTimes(1);
         expect(mocks.persistUserMessage.mock.calls.filter(([input]) => !input.existingClientId)).toHaveLength(1);

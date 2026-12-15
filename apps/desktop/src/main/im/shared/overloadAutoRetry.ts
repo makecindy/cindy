@@ -80,6 +80,7 @@ export type ChannelOverloadRecoveryDecision =
       attempt: number;
       maxAttempts: number;
       delayMs: number;
+      supplementalRetry?: true;
     }
   | {
       action: 'switch-model-group';
@@ -140,7 +141,8 @@ export function decideChannelOverloadRecovery(input: {
     return { action: 'switch-model-group', delayMs: 0, maxTotalAttempts };
   }
   let maxSameSource = input.maxSameSourceAttempts ?? CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS;
-  if (!input.hasOutput && input.hadInTurnOverloadRetry && !input.canSwitchAccount) {
+  const supplementalRetry = !input.hasOutput && input.hadInTurnOverloadRetry && !input.canSwitchAccount;
+  if (supplementalRetry) {
     if (input.channel !== 'feishu' || input.botFallback || !isInterruptedCapacityReconnect(input.errorData)) {
       return { action: 'stop' };
     }
@@ -152,6 +154,7 @@ export function decideChannelOverloadRecovery(input: {
     action: 'retry-same-source',
     attempt,
     maxAttempts: maxSameSource,
+    ...(supplementalRetry ? { supplementalRetry: true as const } : {}),
     delayMs: channelOverloadRetryDelayMs(attempt, input.canSwitchAccount, input.random),
   };
 }
@@ -490,6 +493,7 @@ export type ChannelFallbackRecoveryDecision =
       forceContinuation: boolean;
       requireAccountSwitch?: boolean;
       firstBeatCatalog?: true;
+      supplementalRetry?: true;
     }
   | {
       action: 'switch-model-group';
