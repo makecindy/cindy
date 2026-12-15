@@ -57,7 +57,6 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
   const current = useRef({ scope, revision, running, blocked, hasTerminalError, available, enabled });
   current.current = { scope, revision, running, blocked, hasTerminalError, available, enabled };
   const dismiss = useCallback(() => {
-    // A committed swipe can finish after the visible task or reply has changed.
     const consumed = consumedRevisions.get(scope);
     if (revision && (consumed === undefined || revision > consumed)) {
       consumedRevisions.set(scope, revision);
