@@ -949,3 +949,169 @@ test('OpenCode host import accepts escaped local file URLs with spaces and # whi
   assert.deepEqual(ocBytes, [LOCAL_PNG, INLINE_PNG]);
   assert.equal(f.countCommittedSessions(), 1);
 });
+
+test('mid-ingest source grant revocation during blob write or ref compensation aborts without persisting refs, messages, or sessions while unrevoked and inline imports stay intact', { timeout }, async t => {
+  await t.test('revoke during blobStore.writeBlob rejects without writing blobs, refs, messages, or sessions', async st => {
+    const f = await createAttachmentFixture(st, [deepseekAdapter]);
+    const dsKey = writeDeepSeekFixture(f.home, f.authorizedDir, [
+      { text: 'Revoke during blob write', images: [{ path: f.allowedImage, mimeType: 'image/png' }] },
+    ]);
+
+    let revokedDuringBlobWrite = false;
+    const origOpen = fs.promises.open;
+    st.mock.method(fs.promises, 'open', async (...args: Parameters<typeof fs.promises.open>) => {
+      const p = String(args[0]);
+      if (!revokedDuringBlobWrite && p.includes('cindy-media') && path.basename(p).startsWith('.tmp-')) {
+        revokedDuringBlobWrite = true;
+        await forgetProjectRootIdentity(f.authorizedDir, () => f.lease.assertCurrent());
+      }
+      return origOpen.apply(fs.promises, args);
+    });
+
+    const job = await f.runtime.start(f.callCtx(), [dsKey]);
+    const terminal = await f.waitTerminal(job.requestId);
+    await f.runtime.drain();
+
+    assert.equal(revokedDuringBlobWrite, true);
+    assert.equal(terminal.items[0]?.status, 'failed');
+    assert.equal(f.countCommittedSessions(), 0);
+    assert.equal(f.countAllSessions(), 0);
+    assert.equal(f.readUserMessages().length, 0);
+    assert.equal(f.readMediaHashes().length, 0);
+    assert.equal(Number(f.raw.prepare('SELECT count(*) FROM media_blobs').pluck().get()), 0);
+  });
+
+  await t.test('revoke after addRef triggers compensation rollback and leaves zero refs, messages, sessions, or pending journals', async st => {
+    const f = await createAttachmentFixture(st, [deepseekAdapter]);
+    const dsKey = writeDeepSeekFixture(f.home, f.authorizedDir, [
+      { text: 'Revoke after addRef', images: [{ path: f.allowedImage, mimeType: 'image/png' }] },
+    ]);
+
+    let sawInsertedRef = false;
+    let revokedAfterAddRef = false;
+    const baseDrizzle = f.client.drizzle;
+    f.client.drizzleWithPreSend = (preSend: () => void) => new Proxy(baseDrizzle, {
+      get(target, prop, receiver) {
+        if (prop === 'insert') {
+          return (table: Parameters<typeof baseDrizzle.insert>[0]) => {
+            const builder = target.insert(table);
+            return new Proxy(builder, {
+              get(bTarget, bProp, bReceiver) {
+                if (bProp === 'values') {
+                  return (...valuesArgs: Parameters<typeof builder.values>) => {
+                    const query = bTarget.values(...valuesArgs);
+                    const wrapRun = (q: typeof query) => new Proxy(q, {
+                      get(qTarget, qProp, qReceiver) {
+                        if (qProp === 'onConflictDoUpdate') {
+                          return (...conflictArgs: Parameters<typeof qTarget.onConflictDoUpdate>) =>
+                            wrapRun(qTarget.onConflictDoUpdate(...conflictArgs) as unknown as typeof query);
+                        }
+                        if (qProp === 'run') {
+                          return async (...runArgs: unknown[]) => {
+                            preSend();
+                            const result = (qTarget.run as (...a: unknown[]) => unknown)(...runArgs);
+                            if (table === schema.mediaRefs && !revokedAfterAddRef) {
+                              sawInsertedRef = f.readMediaHashes().length === 1;
+                              revokedAfterAddRef = true;
+                              await forgetProjectRootIdentity(f.authorizedDir, () => f.lease.assertCurrent());
+                            }
+                            return result;
+                          };
+                        }
+                        const member = Reflect.get(qTarget, qProp, qReceiver);
+                        return typeof member === 'function' ? member.bind(qTarget) : member;
+                      },
+                    });
+                    return wrapRun(query);
+                  };
+                }
+                const member = Reflect.get(bTarget, bProp, bReceiver);
+                return typeof member === 'function' ? member.bind(bTarget) : member;
+              },
+            });
+          };
+        }
+        const member = Reflect.get(target, prop, receiver);
+        return typeof member === 'function' ? member.bind(target) : member;
+      },
+    });
+
+    const job = await f.runtime.start(f.callCtx(), [dsKey]);
+    const terminal = await f.waitTerminal(job.requestId);
+    await f.runtime.drain();
+
+    assert.equal(sawInsertedRef, true);
+    assert.equal(revokedAfterAddRef, true);
+    assert.equal(terminal.items[0]?.status, 'failed');
+    assert.equal(f.countCommittedSessions(), 0);
+    assert.equal(f.countAllSessions(), 0);
+    assert.equal(f.readUserMessages().length, 0);
+    assert.equal(f.readMediaHashes().length, 0);
+    const scope = hostMediaJournal.captureMediaRefCompensationScope();
+    const leftover = fs.existsSync(scope.journalDir)
+      ? fs.readdirSync(scope.journalDir).filter(name => name.endsWith('.json'))
+      : [];
+    assert.deepEqual(leftover, []);
+  });
+
+  await t.test('unrevoked local image succeeds with guarded ingest', async st => {
+    const f = await createAttachmentFixture(st, [deepseekAdapter]);
+    const dsKey = writeDeepSeekFixture(f.home, f.authorizedDir, [
+      { text: 'Unrevoked local image', images: [{ path: f.allowedImage, mimeType: 'image/png' }] },
+    ]);
+
+    const job = await f.runtime.start(f.callCtx(), [dsKey]);
+    const terminal = await f.waitTerminal(job.requestId);
+    await f.runtime.drain();
+
+    assert.equal(terminal.status, 'done');
+    assert.deepEqual(terminal.items.map(i => [i.key, i.status]), [[dsKey, 'ready']]);
+    assert.equal(f.countCommittedSessions(), 1);
+    assert.equal(f.readMediaHashes().length, 1);
+    const parsed = f.readUserMessages().map(raw => JSON.parse(raw));
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].images.length, 1);
+    assert.deepEqual(fs.readFileSync(hostBlobStore.resolveSafe(parsed[0].images[0].url).absPath), LOCAL_PNG);
+  });
+
+  await t.test('inline image ingest remains unaffected by unrelated project grant revocation', async st => {
+    const f = await createAttachmentFixture(st, [deepseekAdapter]);
+    const dsKey = writeDeepSeekFixture(f.home, f.authorizedDir, [
+      {
+        text: 'Inline survives project revoke',
+        images: [{ data: INLINE_PNG_B64, mimeType: 'image/png' }],
+      },
+    ]);
+
+    let revokedDuringInlineBlobWrite = false;
+    const origOpen = fs.promises.open;
+    st.mock.method(fs.promises, 'open', async (...args: Parameters<typeof fs.promises.open>) => {
+      const p = String(args[0]);
+      if (!revokedDuringInlineBlobWrite && p.includes('cindy-media') && path.basename(p).startsWith('.tmp-')) {
+        revokedDuringInlineBlobWrite = true;
+        await forgetProjectRootIdentity(f.authorizedDir, () => f.lease.assertCurrent());
+      }
+      return origOpen.apply(fs.promises, args);
+    });
+
+    const job = await f.runtime.start(f.callCtx(), [dsKey]);
+    const terminal = await f.waitTerminal(job.requestId);
+    await f.runtime.drain();
+
+    assert.equal(revokedDuringInlineBlobWrite, true);
+    assert.equal(terminal.status, 'done');
+    assert.deepEqual(terminal.items.map(i => [i.key, i.status]), [[dsKey, 'ready']]);
+    assert.equal(f.countCommittedSessions(), 1);
+    assert.equal(f.readMediaHashes().length, 1);
+    const parsed = f.readUserMessages().map(raw => JSON.parse(raw));
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].images.length, 1);
+    assert.deepEqual(fs.readFileSync(hostBlobStore.resolveSafe(parsed[0].images[0].url).absPath), INLINE_PNG);
+  });
+
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    const trace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] } | undefined;
+    assert.ok(trace && trace.first.some(ms => ms > 0));
+    t.diagnostic('positive fs delay ms=' + Math.max(...trace.first));
+  }
+});

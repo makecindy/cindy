@@ -99,13 +99,35 @@ async function ingestImage(
     const request = currentImportRequest();
     request?.preSend();
     assertImportExecutionCurrent();
+    const bound = attachment;
+    const boundAssertAuthorized = bound?.assertAuthorized;
+    const checkAttachment = bound && boundAssertAuthorized ? () => boundAssertAuthorized.call(bound) : undefined;
+    checkAttachment?.();
+    const assertStillValid = request
+      ? (checkAttachment
+        ? () => {
+          request.preSend();
+          checkAttachment();
+        }
+        : request.preSend)
+      : undefined;
     const db = request?.dbClient;
+    const baseScope = request ? media.capture(request.owner) : undefined;
+    const refCompensationScope = baseScope && assertStillValid && checkAttachment
+      ? {
+        ...baseScope,
+        assertStillValid() {
+          baseScope.assertStillValid();
+          assertStillValid();
+        },
+      }
+      : baseScope;
     const written = await media.ingest({
       buffer,
       mimeType,
       refs: [{ refKind: 'import', refId: sessionId, originKind: 'user' }],
-      ...(request && { assertStillValid: request.preSend, refCompensationScope: media.capture(request.owner) }),
-    }, request && (db?.drizzleWithPreSend?.(request.preSend) ?? db?.drizzle), db?.drizzle);
+      ...(request && { assertStillValid, refCompensationScope }),
+    }, request && (assertStillValid && db?.drizzleWithPreSend ? db.drizzleWithPreSend(assertStillValid) : db?.drizzle), db?.drizzle);
     return { url: written.url, mimeType, originalName: `${name}${IMAGE_EXT[mimeType]}` };
   } catch (err) {
     beforeWrite?.();
