@@ -870,6 +870,7 @@ export function buildClaudeTurnUsageDetails(
   turnDurationMs?: number,
   billing?: UsageBillingSource,
   trace?: unknown,
+  hasUnpricedUsage?: boolean,
 ): TurnUsageDetails | null {
   const hasModelUsageDeltas = Boolean(deltas && deltas.length > 0);
   const uniqueModels = hasModelUsageDeltas ? [...new Set(deltas!.map((delta) => delta.model))] : undefined;
@@ -894,6 +895,7 @@ export function buildClaudeTurnUsageDetails(
     models: uniqueModels,
     perModelTokens: perModel?.map(item => ({ model: item.model, ...item.deltas, ...claudeModelBilling(item, billing) })),
     perModelCost: perModelCost && perModelCost.length > 0 ? perModelCost : undefined,
+    ...(hasUnpricedUsage ? { hasUnpricedUsage: true } : {}),
     durationMs,
     turnDurationMs,
     trace,

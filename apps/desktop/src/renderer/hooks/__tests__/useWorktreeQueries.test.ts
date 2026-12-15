@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   branchesStateForTarget,
@@ -27,9 +27,10 @@ const REPO_A = {
 
 describe('detectCwdStateForTarget', () => {
   const snapshot: DetectCwdSnapshot = {
-    target: { cwd: '/repo-a', deviceLinkDeviceId: 'device-a', refreshEpoch: 0 },
+    target: { cwd: '/repo-a', deviceLinkDeviceId: 'device-a', refreshEpoch: 0, retryTick: 0 },
     data: REPO_A,
     loading: false,
+    failed: false,
   };
 
   it('keeps the resolved probe only for the exact device and directory', () => {
@@ -38,8 +39,9 @@ describe('detectCwdStateForTarget', () => {
         cwd: '/repo-a',
         deviceLinkDeviceId: 'device-a',
         refreshEpoch: 0,
+        retryTick: 0,
       }),
-    ).toEqual({ data: REPO_A, loading: false });
+    ).toEqual({ data: REPO_A, loading: false, failed: false });
   });
 
   it('synchronously fences stale data when the project changes', () => {
@@ -48,7 +50,7 @@ describe('detectCwdStateForTarget', () => {
         cwd: '/repo-b',
         deviceLinkDeviceId: 'device-a',
       }),
-    ).toEqual({ data: null, loading: true });
+    ).toEqual({ data: null, loading: true, failed: false });
   });
 
   it('synchronously fences stale data when the device changes', () => {
@@ -58,7 +60,7 @@ describe('detectCwdStateForTarget', () => {
         deviceLinkDeviceId: 'device-b',
         refreshEpoch: 0,
       }),
-    ).toEqual({ data: null, loading: true });
+    ).toEqual({ data: null, loading: true, failed: false });
   });
 
   it('synchronously fences stale data when the reconnect epoch changes', () => {
@@ -68,11 +70,30 @@ describe('detectCwdStateForTarget', () => {
         deviceLinkDeviceId: 'device-a',
         refreshEpoch: 1,
       }),
-    ).toEqual({ data: null, loading: true });
+    ).toEqual({ data: null, loading: true, failed: false });
+  });
+
+  it('synchronously fences stale data when the retry tick changes', () => {
+    expect(
+      detectCwdStateForTarget(snapshot, {
+        cwd: '/repo-a',
+        deviceLinkDeviceId: 'device-a',
+        refreshEpoch: 0,
+        retryTick: 1,
+      }),
+    ).toEqual({ data: null, loading: true, failed: false });
   });
 });
 
 describe('useDetectCwd', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    });
+  });
+
   it('retries the remote probe when the reconnect epoch changes', async () => {
     const invoke = vi.fn()
       .mockRejectedValueOnce(new Error('relay offline'))
@@ -91,17 +112,132 @@ describe('useDetectCwd', () => {
     );
 
     await waitFor(() => {
-      expect(result.current).toEqual({ data: null, loading: false });
+      expect(result.current).toMatchObject({ data: null, loading: false, failed: true });
     });
     expect(invoke).toHaveBeenCalledTimes(1);
 
     rerender({ reconnectEpoch: 1 });
-    expect(result.current).toEqual({ data: null, loading: true });
+    expect(result.current).toMatchObject({ data: null, loading: true, failed: false });
 
     await waitFor(() => {
-      expect(result.current).toEqual({ data: REPO_A, loading: false });
+      expect(result.current).toMatchObject({ data: REPO_A, loading: false, failed: false });
     });
     expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('auto-retries transient failures with bounded backoff and stops after two retries', async () => {
+    vi.useFakeTimers();
+    const worktreeDetectCwd = vi.fn().mockRejectedValue(new Error('temporary probe timeout'));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { worktreeDetectCwd },
+    });
+
+    const { result } = renderHook(() => useDetectCwd('/repo-a'));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(worktreeDetectCwd).toHaveBeenCalledTimes(1);
+    expect(result.current).toMatchObject({ data: null, loading: false, failed: true });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(worktreeDetectCwd).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ data: null, loading: false, failed: true });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000);
+    });
+    expect(worktreeDetectCwd).toHaveBeenCalledTimes(3);
+    expect(result.current).toMatchObject({ data: null, loading: false, failed: true });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(worktreeDetectCwd).toHaveBeenCalledTimes(3);
+  });
+
+  it('defers scheduled retry while the window is hidden and resumes when visible again', async () => {
+    vi.useFakeTimers();
+    let emitWindowHidden!: (hidden: boolean) => void;
+    const worktreeDetectCwd = vi.fn()
+      .mockRejectedValueOnce(new Error('temporary probe timeout'))
+      .mockResolvedValueOnce(REPO_A);
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        worktreeDetectCwd,
+        onWindowHiddenChange: (cb: (hidden: boolean) => void) => {
+          emitWindowHidden = cb;
+          return () => {};
+        },
+      },
+    });
+
+    const { result } = renderHook(() => useDetectCwd('/repo-a'));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(worktreeDetectCwd).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      emitWindowHidden(true);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(worktreeDetectCwd).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      emitWindowHidden(false);
+      await Promise.resolve();
+    });
+    expect(worktreeDetectCwd).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ data: REPO_A, loading: false, failed: false });
+  });
+
+  it('deduplicates in-flight probes via resolve and recovers immediately after a failure', async () => {
+    let finishFirst!: (value: typeof REPO_A) => void;
+    const firstPromise = new Promise<typeof REPO_A>((resolve) => {
+      finishFirst = resolve;
+    });
+    const worktreeDetectCwd = vi.fn()
+      .mockReturnValueOnce(firstPromise)
+      .mockRejectedValueOnce(new Error('transient timeout'))
+      .mockResolvedValueOnce(REPO_A);
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { worktreeDetectCwd },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ cwd }: { cwd: string }) => useDetectCwd(cwd),
+      { initialProps: { cwd: '/repo-a' } },
+    );
+
+    const awaited = result.current.resolve();
+    expect(worktreeDetectCwd).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      finishFirst(REPO_A);
+      await expect(awaited).resolves.toEqual(REPO_A);
+    });
+    expect(result.current).toMatchObject({ data: REPO_A, loading: false, failed: false });
+
+    rerender({ cwd: '/repo-b' });
+    await waitFor(() => {
+      expect(result.current).toMatchObject({ data: null, loading: false, failed: true });
+    });
+    expect(worktreeDetectCwd).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await expect(result.current.resolve()).resolves.toEqual(REPO_A);
+    });
+    expect(worktreeDetectCwd).toHaveBeenCalledTimes(3);
+    expect(result.current).toMatchObject({ data: REPO_A, loading: false, failed: false });
   });
 });
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -455,7 +456,8 @@ export interface UseAvailableAgentsResult {
   loading: boolean;
 }
 
-export function useAvailableAgents(deviceId?: string | null, enabled = true): UseAvailableAgentsResult {
+export function useAvailableAgents(deviceId?: string | null, requested = true): UseAvailableAgentsResult {
+  const enabled = requested && !(deviceId && isSharedTaskPeer(modelCatalogTransportDeviceId(deviceId)));
   const key = cacheKeyOf(deviceId);
   const cached = enabled ? agentsCache.get(key) : undefined;
   const [ownerKey, setOwnerKey] = useState<string | null>(() => (enabled ? key : null));
