@@ -158,9 +158,12 @@ describe('reopening a rewound draft', () => {
     disk.clear();
     invoke.mockClear();
   });
-  function leave() {
+  function unmount() {
     act(() => root?.unmount());
     root = undefined;
+  }
+  function leave() {
+    unmount();
     resetSyncedComposerDraftStoreForTest();
     resetUseSyncedComposerDraftForTest();
   }
@@ -190,6 +193,12 @@ describe('reopening a rewound draft', () => {
     const render = (props: Parameters<typeof Composer>[0]) => act(async () => root?.render(createElement(Composer, props)));
     await render({ connected });
     return { ...h, render };
+  }
+
+  async function reopenAndResend() {
+    leave();
+    const reopened = await open();
+    return reopened.resend();
   }
 
   it('restores a file-only draft even when the host reports the same prior clear', async () => {
@@ -239,12 +248,20 @@ describe('reopening a rewound draft', () => {
 
   it.each(['picked', 'uploading', 'typing'])('does not mix cached attachments into new input (%s)', async busy => {
     const h = await open();
-    await h.preview({ text: 'before', images: [image] });
+    await h.preview({ text: 'before', images: [image, inline], files: [file] });
     await h.confirm();
     leave();
     const next = await open('host', 's1', false, busy);
     expect(next.b.attachmentsRef.current).toEqual(busy === 'picked' ? [picked] : []);
     expect(next.b.draftRef.current).toBe(busy === 'typing' ? 'mine' : '');
+    const replacement = busy === 'typing' ? 'before' : 'replacement';
+    next.applyComposerDocument(textComposerDocument(replacement));
+    await vi.advanceTimersByTimeAsync(500);
+    const sent = await reopenAndResend();
+    expect(sent.text).toBe(replacement);
+    expect(sent.files?.filter(item => item.id !== picked.id) ?? []).toEqual([]);
+    expect(sent.chatMessage.images ?? []).toEqual([]);
+    expect(JSON.parse(sent.persistedContent).images ?? []).toEqual([]);
   });
 
   it('honors a later clear from the host', async () => {
@@ -264,10 +281,25 @@ describe('reopening a rewound draft', () => {
     expect(await hasSyncedComposerDraft('s1', 'host')).toBe(false);
   });
 
+  it('does not replay skipped offline text over a different draft on reconnect', async () => {
+    const h = await open();
+    await h.preview({ text: 'before', files: [file] });
+    await h.confirm();
+    leave();
+    const next = await open('host', 's1', true, 'typing');
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('host', 'maker:composer-draft:get', ['s1']);
+    expect(next.b.draftRef.current).toBe('mine');
+    expect((await reopenAndResend()).files).toMatchObject([file]);
+  });
+
   async function rewindThenUpload() {
     const h = await open('host', 's1', true);
     await h.preview({ text: '', images: [image, inline], files: [file] });
     await h.confirm();
+    return uploadImage(h);
+  }
+
+  async function uploadImage(h: Awaited<ReturnType<typeof open>>) {
     const upload = buildMobileUploadedAttachment({
       ossKey: 'uploads/new.png', name: 'new.png', size: 123, sha256: 'a'.repeat(64),
     })!;
@@ -286,6 +318,46 @@ describe('reopening a rewound draft', () => {
     ]);
     return { h, draft, attachment };
   }
+
+  it('preserves a skipped draft across host echoes without copying hidden uploads into new text', async () => {
+    const { draft } = await rewindThenUpload();
+    leave();
+    invoke.mockResolvedValueOnce({ sessionKey: 's1', revision: draft.revision, draft });
+    const picking = await open('host', 's1', true, 'uploading');
+    const push = vi.mocked(subscribeRemoteComposerDraftChanged).mock.lastCall![0];
+    act(() => push('host', { sessionKey: 's1', revision: 5, updatedAt: 2, op: 'addAttachment', draft }));
+    expect(picking.b.attachmentsRef.current).toEqual([]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect((await reopenAndResend()).files).toHaveLength(4);
+    leave();
+    let finish!: (reply: unknown) => void;
+    invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const next = await open('host', 's1', true, 'typing');
+    next.applyComposerDocument(textComposerDocument('new'));
+    next.applyComposerDocument(textComposerDocument('new draft'));
+    await act(async () => finish({ sessionKey: 's1', revision: draft.revision, draft }));
+    expect(next.b.attachmentsRef.current).toEqual([]);
+    await next.render({ connected: false });
+    await vi.advanceTimersByTimeAsync(500);
+    const sent = await reopenAndResend();
+    expect(sent.text).toBe('new draft');
+    expect(sent.files ?? []).toEqual([]);
+  });
+
+  it.each(['file-only', 'warm text'])('saves only the upload replacing a skipped draft (%s)', async scenario => {
+    const warm = scenario === 'warm text';
+    const h = await open('host', 's1', !warm);
+    await h.preview({ text: warm ? 'old draft' : '', files: [file] });
+    await h.confirm();
+    if (warm) unmount();
+    else leave();
+    const next = await open('host', 's1', true, 'uploading');
+    next.b.hasAttachmentInput.mockReturnValue(false);
+    const { attachment } = await uploadImage(next);
+    const sent = await reopenAndResend();
+    expect(sent.files).toMatchObject([{ id: attachment.id, url: attachment.mediaUrl }]);
+    expect(sent.text).not.toContain('old draft');
+  });
 
   async function resumeOffline(h: Awaited<ReturnType<typeof open>>) {
     const stash = h.b.attachmentsRef.current;
@@ -323,6 +395,15 @@ describe('reopening a rewound draft', () => {
     },
   );
 
+  it('keeps only the remaining attachments after resuming a partial stash', async () => {
+    const { h } = await rewindThenUpload();
+    h.b.attachmentsRef.current = h.b.attachmentsRef.current.slice(1, 3);
+    await resumeOffline(h);
+    h.applyComposerDocument(textComposerDocument('edited again'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect((await reopenAndResend()).files).toMatchObject([inline, file]);
+  });
+
   it('removes only the upload after resuming offline, even without a matching push', async () => {
     const { h, attachment } = await rewindThenUpload();
     await resumeOffline(h);
@@ -351,10 +432,8 @@ describe('reopening a rewound draft', () => {
     const h = await open('host', 's1', true);
     await h.preview({ text: 'describe', images: [image], files: [file] });
     await h.confirm();
-    invoke.mockResolvedValueOnce({
-      applied: true, revision: 5,
-      draft: { sessionKey: 's1', revision: 5, text: 'describe', attachments: [], updatedAt: 2 },
-    });
+    const draft = { sessionKey: 's1', revision: 5, text: 'describe', attachments: [], updatedAt: 2 };
+    invoke.mockResolvedValueOnce({ applied: true, revision: 5, draft });
     await act(async () => { await vi.advanceTimersByTimeAsync(700); });
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(invoke).toHaveBeenLastCalledWith('host', 'maker:composer-draft:mutate', [
@@ -362,6 +441,11 @@ describe('reopening a rewound draft', () => {
     ]);
     expect(JSON.stringify(invoke.mock.calls)).not.toContain(image.url);
     expect(JSON.stringify(invoke.mock.calls)).not.toContain(file.path);
+    leave();
+    invoke.mockResolvedValueOnce({ sessionKey: 's1', revision: 5, draft });
+    const picking = await open('host', 's1', true, 'uploading');
+    expect(picking.b.attachmentsRef.current).toEqual([]);
+    await vi.advanceTimersByTimeAsync(500);
     leave();
     const next = await open();
     expect((await next.resend()).files).toMatchObject([{ url: image.url }, file]);
