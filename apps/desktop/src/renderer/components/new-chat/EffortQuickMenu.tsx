@@ -43,6 +43,8 @@ export interface EffortQuickMenuSpeed {
 const speedKeyOf = (value: SpeedValue): SpeedKey =>
   value === 'ultrafast' ? 'ultrafast' : value ? 'fast' : 'standard';
 
+export const EFFORT_QUICK_MENU_WIDTH_CLASS = 'w-[244px]';
+
 export function EffortQuickMenu({
   efforts,
   effort,
@@ -122,7 +124,7 @@ export function EffortQuickMenu({
   }));
 
   return (
-    <div data-effort-quick-menu className={cn('flex max-w-full flex-col', className ?? 'w-[244px]')}>
+    <div data-effort-quick-menu className={cn('flex max-w-full flex-col', className ?? EFFORT_QUICK_MENU_WIDTH_CLASS)}>
       {showSlider && (
         <div>
           <TrackbarRow

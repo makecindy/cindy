@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from 'react';
 
@@ -13,8 +14,10 @@ import { cn } from '@/lib/utils';
 import {
   EffortQuickMenu,
   EFFORT_QUICK_MENU_SURFACE_CLASS,
+  EFFORT_QUICK_MENU_WIDTH_CLASS,
   type EffortQuickMenuSpeed,
 } from './EffortQuickMenu';
+import { ModelHarnessPicker } from './ModelHarnessPicker';
 import { SpeedIcon } from './SpeedIcon';
 import {
   createEffortScrubPosChannel,
@@ -48,6 +51,7 @@ export interface ComposerEffortShortcut {
   compactLabelOf?: (effort: Effort) => string;
   onEffortChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
   speed: EffortQuickMenuSpeed | null;
+  harness?: ComponentProps<typeof ModelHarnessPicker>;
   hint?: string | null;
   resetAction?: { label: string; onClick: () => void } | null;
   action?: { label: string; onClick: () => void } | null;
@@ -116,6 +120,7 @@ export function ComposerEffortTrigger({
     displayEffort,
     handlePointerDown,
     consumeSuppressedClick,
+    resetPendingEffort,
   } = useEffortScrubGesture({
     efforts: rawShortcut.efforts,
     effort: rawShortcut.effort,
@@ -199,6 +204,7 @@ export function ComposerEffortTrigger({
         }}
       >
         <EffortQuickMenu
+          key={rawShortcut.harness?.value ?? rawShortcut.kind}
           efforts={orderedEfforts}
           effort={shownEffort}
           recommended={rawShortcut.recommended}
@@ -220,6 +226,19 @@ export function ComposerEffortTrigger({
           disabled={disabled}
           externalDragChannel={dragChannel}
         />
+        {rawShortcut.harness && (
+          <div className={cn(EFFORT_QUICK_MENU_WIDTH_CLASS, 'max-w-full',
+            (orderedEfforts.length > 1 || rawShortcut.speed) && 'mt-2.5 border-t border-[var(--model-dropdown-border)]')}>
+            <ModelHarnessPicker
+              {...rawShortcut.harness}
+              disabled={disabled}
+              onChange={(engine) => {
+                resetPendingEffort();
+                rawShortcut.harness?.onChange(engine);
+              }}
+            />
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );
