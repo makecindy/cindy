@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "host-daemons:run",
+  "row": "| `host-daemons:run` | invoke | W（本机常驻清单只在桌面：读写本机 systemd/crontab/LaunchAgents/计划任务，停止与删除由 main 重新校验归属，远程会话没有这条 IPC） | 两次快照都未注册（按需注册或未走到） | 0 | `host-daemons/ipc.ts` |",
+  "retiredDebt": false
+}

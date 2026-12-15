@@ -15,7 +15,7 @@ import type { DbClient } from '../client/DbClient';
 import * as currentDb from '../client/current.js';
 import { reconcileUpdatedMessagePrRefs } from '../messagePrRefs';
 import { tx } from '../worker/opHandlers/tx';
-import { ghostCards, mcpAppViewStates, messages, migrationMeta, orcaTeams, orcaWorkers, sessionPrRefs, sessions, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests } from '../schema';
+import { ghostCards, mcpAppViewStates, messages, migrationMeta, orcaTeams, orcaWorkers, sessionPrRefs, sessionImports, sessions, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests } from '../schema';
 import { createShareDraftAuthority } from '../../session-share/shareDraftAuthorityCore';
 import { DB_TRANSPORT_OUTCOME_UNKNOWN } from '../client/DbTransport';
 import { commitShareImport, createShareImportExecutors, inspectShareFile } from '../../session-share/sessionShareImport';
@@ -60,7 +60,7 @@ vi.mock('../dialogueWorkspace.js', () => ({ ensureDialogueWorkspaceDir: vi.fn() 
 const root = mkdtempSync(path.join(os.tmpdir(), 'share-pr-refs-'));
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite);
-for (const table of [sessions, messages, sessionPrRefs, migrationMeta, orcaTeams, orcaWorkers, ghostCards, mcpAppViewStates, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests] as SQLiteTable[]) {
+for (const table of [sessions, messages, sessionImports, sessionPrRefs, migrationMeta, orcaTeams, orcaWorkers, ghostCards, mcpAppViewStates, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests] as SQLiteTable[]) {
   const config = getTableConfig(table);
   sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(c => `"${c.name}" ${c.getSQLType()}${c.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
 }
