@@ -621,6 +621,7 @@ describe('team planner device layout', () => {
     fireEvent.click(archiveMember);
     expect(onArchiveExistingMember).toHaveBeenCalledWith('member');
 
+    view.rerender(planner('second', true, 'Other reviewer'));
     view.rerender(planner('second', false, 'Other reviewer'));
     expect(dialog.getAllByText('bots.cloud.loadingDevices').length).toBeGreaterThan(0);
     expect(dialog.queryByRole('region', { name: remote.name })).toBeNull();
