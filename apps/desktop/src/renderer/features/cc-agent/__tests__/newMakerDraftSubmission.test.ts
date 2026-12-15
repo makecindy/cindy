@@ -115,7 +115,7 @@ function visit(node: ts.Node) {
     callbacks.toastCreateSessionFailed = node.initializer;
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name)
-    && ['controlledPluginMirrorPending', 'controlledModelGroupMirrorPending'].includes(node.name.text)) {
+    && ['controlledPluginMirrorPending', 'controlledModelGroupMirrorPending', 'routeTaskEffortKey'].includes(node.name.text)) {
     callbacks[node.name.text] = node.initializer;
   }
   if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
@@ -333,7 +333,10 @@ async function submit(options: {
   pluginRoute?: () => Promise<GhostStartTaskRouteResult>;
   modelGroupRoute?: ModelGroupResolveResult;
   detectCwdImpl?: () => Promise<{ gitInstalled: boolean; isGitRepo: boolean; isInsideWorktree: boolean; repoRoot?: string; currentBranch?: string }>;
-  resolveDraftModelGroupImpl?: () => Promise<ModelGroupResolveResult | null>;
+  resolveDraftModelGroupImpl?: (
+    selection?: unknown,
+    options?: { context?: { effort?: string; taskEffort?: true } },
+  ) => Promise<ModelGroupResolveResult | null>;
   routeTaskEffort?: { key: string; effort: string };
   sourceRoutes?: ModelGroupsConfig;
   sourcePinned?: boolean;
@@ -646,7 +649,7 @@ async function submit(options: {
     resolveDraftPluginSourceRoute,
     routeTaskEffortRef: { current: options.routeTaskEffort ?? null },
     setRouteTaskEffort: vi.fn(),
-    isBelowReserveUnavailable, isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl() : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
+    isBelowReserveUnavailable, isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async (selection, resolveOptions) => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl(selection, resolveOptions) : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
     bindModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
     bindDeviceModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitDeviceModelGroupDecision: vi.fn(),
     prebindDeviceModelGroupSession: vi.fn(async () => {}),
@@ -2541,6 +2544,217 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'r1' }, route);
     expect(bindModelGroupSession.mock.invocationCallOrder[0]).toBeLessThan(result.sendMessage.mock.invocationCallOrder[0]);
     expect(commitModelGroupDecision.mock.invocationCallOrder[0]).toBeGreaterThan(result.sendMessage.mock.invocationCallOrder[0]);
+  });
+
+  it.each(['send', 'goal'] as const)('marks explicit draft effort changes via taskEffort.onChange so auto-route defaults do not override them (%s)', async (entry) => {
+    const routeTaskEffortRef = { current: null as { key: string; effort: string } | null };
+    const setRouteTaskEffort = vi.fn();
+    const routeTaskEffortKey = runInNewContext(executable('routeTaskEffortKey'), {
+      effectiveDisplayModelGroup: { type: 'route', id: 'src:1' },
+      sshCodexDraftHostId: null,
+    });
+    expect(routeTaskEffortKey).toBe('\nsrc:1');
+
+    const props = runInNewContext(executable('modelGroupsProps'), {
+      modelGroupsAllowed: true,
+      modelGroupsConfig: { routes: [] },
+      effectiveDisplayModelGroup: { type: 'route', id: 'src:1' },
+      navigate: vi.fn(),
+      isDeviceLinkDraft: false,
+      effectiveDeviceLinkDeviceId: undefined,
+      effectiveRemoteHostId: null,
+      pluginEngineChoices: [],
+      localProviders: [],
+      modelGroupDevices: [],
+      setAlternateModel: vi.fn(),
+      forgetRemoteAlternateDraftModel: vi.fn(),
+      routeTaskEffortKey,
+      routeTaskEffortValue: null,
+      routeTaskEffortRef,
+      setRouteTaskEffort,
+      attachAlternateModelGroup: vi.fn(() => false),
+      sourcePinnedForRouting: false,
+      unresolvedDraftPluginEngine: false,
+      rememberLocalWorkdirModelChoice: vi.fn(),
+      clearPendingLocalWorkdirModelRestore: vi.fn(),
+    })();
+    props.taskEffort.onChange('low');
+    expect(setRouteTaskEffort).toHaveBeenCalledWith({ key: '\nsrc:1', effort: 'low' });
+    expect(routeTaskEffortRef.current).toEqual({ key: '\nsrc:1', effort: 'low' });
+
+    const sourceRoutes: ModelGroupsConfig = {
+      routes: [{
+        id: 'src:1',
+        name: modelId,
+        strategy: 'expiring',
+        effort: 'high',
+        parent: { id: 'merged', name: 'Merged' },
+        candidates: [{ agentKind: 'pi', providerId, model: modelId }],
+      }],
+    };
+    const result = await submit({
+      entry,
+      providers: [provider(providerId, ['low', 'medium', 'high'])],
+      sourceRoutes,
+      routeTaskEffort: routeTaskEffortRef.current ?? undefined,
+      resolveDraftModelGroupImpl: async (_selection, resolveOptions) => ({
+        outcome: 'routed',
+        groupName: 'Merged',
+        modelName: modelId,
+        sourceName: 'Local',
+        route: {
+          agentKind: 'pi',
+          model: modelId,
+          providerId,
+          effort: resolveOptions?.context?.taskEffort ? resolveOptions.context.effort : 'high',
+        },
+        why: 'expiring',
+        quota: null,
+        trace: [],
+        decisionId: 'implicit-auto-effort',
+      }),
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.environment.resolveDraftModelGroup).toHaveBeenCalledWith(
+      { type: 'route', id: 'src:1' },
+      expect.objectContaining({
+        context: expect.objectContaining({ effort: 'low', taskEffort: true }),
+      }),
+    );
+    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(
+      expect.any(String),
+      { type: 'route', id: 'src:1' },
+      expect.objectContaining({ agentKind: 'pi', model: modelId, providerId, effort: 'low' }),
+      { taskEffort: true, taskEffortLevel: 'low' },
+    );
+    expect(result.ipcCreate.mock.calls[0]?.[0]).toMatchObject({ effort: 'low' });
+  });
+
+  it.each(['send', 'goal'] as const)('keeps routeTaskEffort unset on non-explicit handleEffortDidChange callbacks so auto-route defaults still apply (%s)', async (entry) => {
+    const setRouteTaskEffort = vi.fn();
+    const routeTaskEffortRef = { current: null as { key: string; effort: string } | null };
+    const patchActiveTuplePrefs = vi.fn();
+    runInNewContext(executable('handleEffortDidChange'), {
+      sshCodexDraftHostId: null,
+      patchSshDraftSelection: vi.fn(),
+      routeTaskEffortKey: '\nsrc:1',
+      routeTaskEffortRef,
+      setRouteTaskEffort,
+      usesDeviceCatalog: false,
+      activeRestoredWorkdir: null,
+      setRestoredWorkdirModel: vi.fn(),
+      localAlternate: null,
+      markDefaultTupleCustomized: vi.fn(),
+      activePluginEngine: null,
+      activePluginModel: null,
+      activeModelGroup: null,
+      draft: { vendor: 'pi' },
+      calibratedDraftModel: modelId,
+      chatInitialProviderId: providerId,
+      effectiveFastMode: false,
+      selectedFavoriteUid: null,
+      rememberLocalWorkdirModelChoice: vi.fn(),
+      buildBuiltinWorkdirModelChoice: vi.fn(),
+      patchActiveTuplePrefs,
+      dlRuntimeTouchedRef: { current: false },
+      setDlSel: vi.fn(),
+      pushActiveDraftPref: vi.fn(),
+    })('low');
+    expect(patchActiveTuplePrefs).toHaveBeenCalledWith({ effort: 'low' });
+    expect(setRouteTaskEffort).not.toHaveBeenCalled();
+    expect(routeTaskEffortRef.current).toBeNull();
+
+    const sourceRoutes: ModelGroupsConfig = {
+      routes: [{
+        id: 'src:1',
+        name: modelId,
+        strategy: 'expiring',
+        effort: 'high',
+        parent: { id: 'merged', name: 'Merged' },
+        candidates: [{ agentKind: 'pi', providerId, model: modelId }],
+      }],
+    };
+    const result = await submit({
+      entry,
+      providers: [provider(providerId, ['low', 'medium', 'high'])],
+      sourceRoutes,
+      resolveDraftModelGroupImpl: async (_selection, resolveOptions) => ({
+        outcome: 'routed',
+        groupName: 'Merged',
+        modelName: modelId,
+        sourceName: 'Local',
+        route: {
+          agentKind: 'pi',
+          model: modelId,
+          providerId,
+          effort: resolveOptions?.context?.taskEffort ? resolveOptions.context.effort : 'high',
+        },
+        why: 'expiring',
+        quota: null,
+        trace: [],
+        decisionId: 'implicit-auto-effort-default',
+      }),
+    });
+    expect(result.errors).toEqual([]);
+    const resolveCall = result.environment.resolveDraftModelGroup.mock.calls[0]?.[1];
+    expect(resolveCall?.context?.taskEffort).toBeUndefined();
+    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(
+      expect.any(String),
+      { type: 'route', id: 'src:1' },
+      expect.objectContaining({ agentKind: 'pi', model: modelId, providerId, effort: 'high' }),
+    );
+    expect(result.ipcCreate.mock.calls[0]?.[0]).toMatchObject({ effort: 'high' });
+  });
+
+  it('omits taskEffort for non-route and ssh drafts, and syncs routeTaskEffortRef for remote source routes and clears', () => {
+    expect(runInNewContext(executable('routeTaskEffortKey'), {
+      effectiveDisplayModelGroup: null,
+      sshCodexDraftHostId: null,
+    })).toBeNull();
+
+    expect(runInNewContext(executable('routeTaskEffortKey'), {
+      effectiveDisplayModelGroup: { type: 'route', id: 'src:1' },
+      sshCodexDraftHostId: 'ssh-1',
+    })).toBeNull();
+
+    const remoteKey = runInNewContext(executable('routeTaskEffortKey'), {
+      effectiveDisplayModelGroup: { type: 'route', id: 'src:1', deviceId: 'host' },
+      sshCodexDraftHostId: null,
+    });
+    expect(remoteKey).toBe('host\nsrc:1');
+
+    const routeTaskEffortRef = { current: null as { key: string; effort: string } | null };
+    const setRouteTaskEffort = vi.fn();
+    const remoteProps = runInNewContext(executable('modelGroupsProps'), {
+      modelGroupsAllowed: true,
+      modelGroupsConfig: { routes: [] },
+      effectiveDisplayModelGroup: { type: 'route', id: 'src:1', deviceId: 'host' },
+      navigate: vi.fn(),
+      isDeviceLinkDraft: true,
+      effectiveDeviceLinkDeviceId: 'host',
+      effectiveRemoteHostId: null,
+      pluginEngineChoices: [],
+      localProviders: [],
+      modelGroupDevices: [],
+      setAlternateModel: vi.fn(),
+      forgetRemoteAlternateDraftModel: vi.fn(),
+      routeTaskEffortKey: remoteKey,
+      routeTaskEffortValue: null,
+      routeTaskEffortRef,
+      setRouteTaskEffort,
+      attachAlternateModelGroup: vi.fn(() => false),
+      sourcePinnedForRouting: false,
+      unresolvedDraftPluginEngine: false,
+      rememberLocalWorkdirModelChoice: vi.fn(),
+      clearPendingLocalWorkdirModelRestore: vi.fn(),
+    })();
+    remoteProps.taskEffort.onChange('low');
+    expect(setRouteTaskEffort).toHaveBeenCalledWith({ key: 'host\nsrc:1', effort: 'low' });
+    expect(routeTaskEffortRef.current).toEqual({ key: 'host\nsrc:1', effort: 'low' });
+
+    remoteProps.taskEffort.onChange(null);
+    expect(setRouteTaskEffort).toHaveBeenLastCalledWith(null);
+    expect(routeTaskEffortRef.current).toBeNull();
   });
 
   it.each(['send', 'goal'] as const)('passes a route draft\'s own effort to routing and the binding (%s)', async (entry) => {

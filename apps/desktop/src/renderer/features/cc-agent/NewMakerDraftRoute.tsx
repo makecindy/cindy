@@ -3029,7 +3029,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ? modelGroupsConfig.routes.find((route) => route.id === effectiveDisplayModelGroup.id)?.parent?.name ?? null
     : null;
   const [routeTaskEffort, setRouteTaskEffort] = useState<{ key: string; effort: string } | null>(null);
-  const routeTaskEffortKey = effectiveDisplayModelGroup
+  const routeTaskEffortKey = effectiveDisplayModelGroup && !sshCodexDraftHostId
     ? `${effectiveDisplayModelGroup.deviceId ?? ''}\n${effectiveDisplayModelGroup.id}`
     : null;
   const activeRouteTaskEffort = routeTaskEffort?.key === routeTaskEffortKey ? routeTaskEffort : null;
@@ -3161,7 +3161,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ...(routeTaskEffortKey ? {
             taskEffort: {
               value: routeTaskEffortValue,
-              onChange: (effort: string | null) => setRouteTaskEffort(effort ? { key: routeTaskEffortKey, effort } : null),
+              onChange: (effort: string | null) => {
+                const next = effort ? { key: routeTaskEffortKey, effort } : null;
+                routeTaskEffortRef.current = next;
+                setRouteTaskEffort(next);
+              },
             },
           } : {}),
         }

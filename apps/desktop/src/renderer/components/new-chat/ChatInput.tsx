@@ -7513,6 +7513,7 @@ export function ChatInput({
         }
 
         onEffortDidChange?.(newEffort);
+        modelGroups?.taskEffort?.onChange?.(newEffort);
         if (activeModel && persistGlobalModelEffort) rememberProviderChoice(activeModel, newEffort);
         return true;
       } catch (err) {
@@ -7534,6 +7535,7 @@ export function ChatInput({
       performAgentSwitch,
       settingsLocked,
       modelGroups?.managedMeta,
+      modelGroups?.taskEffort,
     ],
   );
 

@@ -555,4 +555,35 @@ describe('ChatInput model source switching wiring', () => {
       'const currentAgent = runtimeAgentKind ?? vendorKeyToAgentKind(vendorKey);',
     );
   });
+
+  it('marks route taskEffort only on explicit draft handleEffortChange, not on model or provider switches', () => {
+    const effortStart = chatInputSource.indexOf('const handleEffortChange = useCallback(');
+    const effortEnd = chatInputSource.indexOf('\n  );\n', effortStart);
+    expect(effortStart).toBeGreaterThan(-1);
+    expect(effortEnd).toBeGreaterThan(effortStart);
+    const effortBlock = chatInputSource.slice(effortStart, effortEnd);
+    const draftBranch = effortBlock.slice(effortBlock.lastIndexOf('onEffortDidChange?.(newEffort);'));
+    expect(draftBranch).toContain('modelGroups?.taskEffort?.onChange?.(newEffort);');
+    expect(effortBlock).toContain('modelGroups?.taskEffort,');
+
+    const modelStart = chatInputSource.indexOf('const performModelChange = useCallback(');
+    const handleModelStart = chatInputSource.indexOf('const handleModelChange = useCallback(', modelStart);
+    expect(modelStart).toBeGreaterThan(-1);
+    expect(handleModelStart).toBeGreaterThan(modelStart);
+    const modelBlock = chatInputSource.slice(modelStart, handleModelStart);
+    expect(modelBlock).toContain('onEffortDidChange?.(newEffort);');
+    expect(modelBlock).not.toContain('taskEffort?.onChange');
+    expect(modelBlock).not.toContain('handleEffortChange(');
+
+    const providerStart = chatInputSource.indexOf('const performProviderChange = useCallback(');
+    const handleProviderStart = chatInputSource.indexOf('const handleProviderChange = useCallback(', providerStart);
+    const handleProviderEnd = chatInputSource.indexOf('\n  );\n', handleProviderStart);
+    expect(providerStart).toBeGreaterThan(-1);
+    expect(handleProviderStart).toBeGreaterThan(providerStart);
+    expect(handleProviderEnd).toBeGreaterThan(handleProviderStart);
+    const providerBlock = chatInputSource.slice(providerStart, handleProviderEnd);
+    expect(providerBlock).toContain('onEffortDidChange?.(eff, sessionId);');
+    expect(providerBlock).not.toContain('taskEffort?.onChange');
+    expect(providerBlock).not.toContain('handleEffortChange(');
+  });
 });
