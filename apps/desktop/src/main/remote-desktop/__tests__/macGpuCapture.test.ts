@@ -52,12 +52,12 @@ it('coalesces tiny background updates and delivers their final surface even afte
   expect(source.release).toHaveBeenCalledTimes(5);
   await vi.advanceTimersByTimeAsync(17);
   surface.change = 0;
-  expect(await owner.frame(false)).toMatchObject({ change: 0.003, textureId: expect.any(String) });
-  expect(source.next).toHaveBeenLastCalledWith(session, true, 17);
+  expect(await owner.frame(false)).toMatchObject({ change: 0.001, textureId: expect.any(String) });
+  expect(source.next).toHaveBeenLastCalledWith(session, true, 17, true);
   released[2]();
   source.next.mockResolvedValueOnce(null);
   expect(await owner.frame(false)).toMatchObject({ unchanged: true });
-  expect(source.next).toHaveBeenLastCalledWith(session, false, 17);
+  expect(source.next).toHaveBeenLastCalledWith(session, false, 17, true);
   owner.stop();
 });
 
@@ -78,8 +78,32 @@ it.each(['input', 'keyframe', 'motion', 'manual'])('keeps immediate updates for 
   if (reason === 'motion') surface.change = 0.5;
   await vi.advanceTimersByTimeAsync(17);
   expect(await owner.frame(reason === 'keyframe')).toHaveProperty('textureId');
-  expect(source.next).toHaveBeenLastCalledWith(session, reason === 'input' || reason === 'keyframe', 17);
+  if (reason === 'motion') expect(source.next).toHaveBeenLastCalledWith(session, false, 17, true);
+  else expect(source.next).toHaveBeenLastCalledWith(session, reason === 'input' || reason === 'keyframe', 17);
   released[2]();
+  owner.stop();
+});
+
+it('flushes an update that missed every sample and stops sampling while input is active', async () => {
+  vi.useFakeTimers();
+  const { owner, surface, released, source, session } = setup(true);
+  await owner.frame(true);
+  released[0]();
+  await vi.advanceTimersByTimeAsync(1100);
+  surface.change = 0;
+  await owner.frame(false);
+  released[1]();
+  await vi.advanceTimersByTimeAsync(17);
+  expect(await owner.frame(false)).toMatchObject({ unchanged: true });
+  await vi.advanceTimersByTimeAsync(51);
+  expect(await owner.frame(false)).toHaveProperty('textureId');
+  expect(source.next).toHaveBeenLastCalledWith(session, true, 17, true);
+  released[2]();
+  owner.noteActivity();
+  await vi.advanceTimersByTimeAsync(17);
+  expect(await owner.frame(false)).toHaveProperty('textureId');
+  expect(source.next).toHaveBeenLastCalledWith(session, false, 17);
+  released[3]();
   owner.stop();
 });
 

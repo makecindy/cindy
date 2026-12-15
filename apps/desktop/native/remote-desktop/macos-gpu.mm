@@ -7,8 +7,10 @@
 #import <CoreVideo/CoreVideo.h>
 #include <memory>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <mutex>
 
 struct CindyGpuPicture {
@@ -25,8 +27,57 @@ struct CindyGpuPicture {
 };
 using PictureRef = std::shared_ptr<CindyGpuPicture>;
 
+class ScreenMotionGrid {
+  static constexpr size_t columns = 64, rows = 36;
+  using Clock = std::chrono::steady_clock;
+  std::array<uint8_t, columns * rows * 3> previous{};
+  std::mutex lock;
+  Clock::time_point measured{};
+  size_t width = 0, height = 0;
+  double fraction = 1;
+
+ public:
+  double sample(CVPixelBufferRef buffer) {
+    std::lock_guard guard(lock);
+    const size_t w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer);
+    const size_t stride = CVPixelBufferGetBytesPerRow(buffer);
+    const bool sameSize = width == w && height == h;
+    const auto now = Clock::now();
+    if (sameSize && now - measured < std::chrono::milliseconds(50)) return fraction;
+    if (w < columns || h < rows || stride < w * 4 ||
+        CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
+      return 1;
+    const auto *base = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddress(buffer));
+    if (!base) {
+      CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+      return 1;
+    }
+    size_t changed = 0;
+    for (size_t y = 0; y < rows; ++y) {
+      const auto *line = base + ((2 * y + 1) * h / (2 * rows)) * stride;
+      for (size_t x = 0; x < columns; ++x) {
+        const auto *pixel = line + ((2 * x + 1) * w / (2 * columns)) * 4;
+        auto *last = previous.data() + (y * columns + x) * 3;
+        bool different = false;
+        for (int c = 0; c < 3; ++c) {
+          if (std::abs(int(pixel[c]) - int(last[c])) >= 12) different = true;
+          last[c] = pixel[c];
+        }
+        if (different) ++changed;
+      }
+    }
+    CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+    width = w;
+    height = h;
+    measured = now;
+    fraction = sameSize ? double(changed) / (columns * rows) : 1;
+    return fraction;
+  }
+};
+
 struct Frames {
   std::mutex lock;
+  ScreenMotionGrid motion;
   std::condition_variable ready;
   bool closed = false;
   bool fresh = false;
@@ -270,6 +321,7 @@ struct Read {
   napi_async_work work = nullptr;
   napi_deferred deferred = nullptr;
   bool keyframe = false;
+  bool measure = false;
   uint32_t timeout = 0;
   PictureRef picture;
   double change = 0;
@@ -290,6 +342,9 @@ static void waitForPicture(napi_env, void *data) {
     frames.fresh = false;
     frames.change = 0;
   }
+  guard.unlock();
+  if (read.measure && read.picture && read.change > 0)
+    read.change = frames.motion.sample(read.picture->buffer);
 }
 
 static void finishRead(napi_env env, napi_status status, void *data) {
@@ -334,11 +389,12 @@ static void finishRead(napi_env env, napi_status status, void *data) {
 }
 
 static napi_value next(napi_env env, napi_callback_info info) {
-  napi_value args[3], name, promise;
-  size_t count = 3;
+  napi_value args[4], name, promise;
+  size_t count = 4;
   if (@available(macOS 12.3, *)) {
     auto read = std::make_unique<Read>();
-    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 3 ||
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || (count != 3 && count != 4) ||
+        (count == 4 && napi_get_value_bool(env, args[3], &read->measure) != napi_ok) ||
         napi_get_value_bool(env, args[1], &read->keyframe) != napi_ok ||
         napi_get_value_uint32(env, args[2], &read->timeout) != napi_ok ||
         read->timeout > 3000) return unavailable(env);

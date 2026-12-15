@@ -23,7 +23,7 @@ interface MacSurface {
 }
 interface MacScreen {
   open(display: number, fps: number, edge: number, overlay: boolean, excluded: number[]): object;
-  next(session: object, keyframe: boolean, timeout: number): Promise<MacSurface | null>;
+  next(session: object, keyframe: boolean, timeout: number, measure?: boolean): Promise<MacSurface | null>;
   release(owner: object): void;
   close(session: object): void;
 }
@@ -104,8 +104,9 @@ export class MacGpuCapture {
   private closed = false;
   private first = true;
   private activeUntil = 0;
+  private inputUntil = 0;
   private lastSentAt = -Infinity;
-  private deferredChange = 0;
+  private deferredChange?: number;
   private inFlight = 0;
   private wakeReader?: () => void;
 
@@ -126,6 +127,7 @@ export class MacGpuCapture {
 
   noteActivity(): void {
     this.activeUntil = performance.now() + DESKTOP_MOTION.stillAfterMs;
+    this.inputUntil = this.activeUntil;
   }
 
   stop(): void {
@@ -160,8 +162,13 @@ export class MacGpuCapture {
     }
     const cursor = this.cursor?.read() ?? null;
     const now = performance.now();
-    const flush = this.deferredChange > 0 && (now < this.activeUntil || now - this.lastSentAt >= IDLE_FRAME_MS);
-    const frame = await this.source.next(this.session, keyframe || flush, this.first ? 1500 : Math.ceil(1000 / fps));
+    const flush = this.deferredChange !== undefined &&
+      (now < this.activeUntil || now - this.lastSentAt >= IDLE_FRAME_MS);
+    const timeout = this.first ? 1500 : Math.ceil(1000 / fps);
+    const measure = this.options.adaptive && !this.first && !keyframe && now >= this.inputUntil;
+    const frame = measure
+      ? await this.source.next(this.session, flush, timeout, true)
+      : await this.source.next(this.session, keyframe || flush, timeout);
     if (!frame) {
       if (this.first || keyframe || flush) throw new Error('DESKTOP_GPU_MISSING_FRAME');
       return this.closed || !current() ? null : { unchanged: true, cursor };
@@ -180,16 +187,17 @@ export class MacGpuCapture {
       return null;
     }
     const { width, height } = frame;
-    const change = Math.min(1, frame.change + this.deferredChange);
+    const change = Math.max(frame.change, this.deferredChange ?? 0);
     const arrivedAt = performance.now();
-    if (this.first || frame.change > DESKTOP_MOTION.changedShare) this.noteActivity();
+    if (this.first || frame.change > DESKTOP_MOTION.changedShare)
+      this.activeUntil = arrivedAt + DESKTOP_MOTION.stillAfterMs;
     if (this.options.adaptive && !keyframe && !flush && arrivedAt >= this.activeUntil &&
-        arrivedAt - this.lastSentAt < IDLE_FRAME_MS && change > 0 && change <= DESKTOP_MOTION.changedShare) {
+        arrivedAt - this.lastSentAt < IDLE_FRAME_MS && change <= DESKTOP_MOTION.changedShare) {
       this.deferredChange = change;
       release();
       return { unchanged: true, cursor };
     }
-    this.deferredChange = 0;
+    this.deferredChange = undefined;
     this.lastSentAt = arrivedAt;
     const textureId = randomUUID();
     let imported: Electron.SharedTextureImported;
