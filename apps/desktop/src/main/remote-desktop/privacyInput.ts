@@ -105,29 +105,30 @@ export async function watchPrivacyInput(
   const child = effectiveRuntime.spawn(await effectiveRuntime.resolveBinary());
   const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
   let stopped = false;
+  let watching = false;
   let buffer = '';
   let pending: { expected: string; done(error?: Error): void } | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
-  const stop = () => {
+  const stop = (error = new Error('DESKTOP_PRIVACY_UNAVAILABLE')) => {
     if (stopped) return closed;
     stopped = true;
     clearInterval(heartbeat);
-    pending?.done(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+    pending?.done(error);
     child.stdin.end();
     const timer = setTimeout(() => child.kill(), 1000);
     timer.unref();
     child.once('exit', () => clearTimeout(timer));
     return closed;
   };
-  const fail = () => {
+  const fail = (error = new Error('DESKTOP_PRIVACY_UNAVAILABLE')) => {
     if (stopped) return;
-    stop();
-    failed();
+    stop(error);
+    if (watching) failed();
   };
   const wait = (expected: string, command?: string): Promise<void> =>
     new Promise((resolve, reject) => {
       if (stopped || pending) return reject(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
-      const timer = setTimeout(fail, 5000);
+      const timer = setTimeout(() => fail(), 5000);
       pending = {
         expected,
         done(error) {
@@ -140,9 +141,9 @@ export async function watchPrivacyInput(
     });
   const ready = wait('ready');
   child.stderr.resume();
-  child.on('error', fail);
-  child.on('exit', fail);
-  child.stdin.on('error', fail);
+  child.on('error', () => fail());
+  child.on('exit', () => fail());
+  child.stdin.on('error', () => fail());
   child.stdout.on('data', (data: Buffer) => {
     if (stopped) return;
     buffer += data.toString();
@@ -154,6 +155,7 @@ export async function watchPrivacyInput(
       if (line === pending?.expected) pending.done();
       else if (line === 'local-input') localInput();
       else if (line === 'pointer') pointer();
+      else if (line === 'permission') return fail(new Error('DESKTOP_ACCESSIBILITY_REQUIRED'));
       else return fail();
     }
   });
@@ -163,10 +165,11 @@ export async function watchPrivacyInput(
   }, 1000);
   try {
     await ready;
+    watching = true;
     return {
       confirm: () => wait('confirmed', 'confirm'),
       resume: () => wait('ready', 'resume'),
-      stop,
+      stop: () => stop(),
     };
   } catch (error) {
     stop();

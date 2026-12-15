@@ -15,7 +15,13 @@ import { NativeDesktopCapture, photographMacWindow } from '../nativeCapture';
 const owners: NativeDesktopCapture[] = [];
 const children: EventEmitter[] = [];
 beforeEach(() => {
-  vi.stubGlobal('process', { ...process, platform: 'darwin', resourcesPath: '/res' });
+  vi.stubGlobal(
+    'process',
+    Object.create(process, {
+      platform: { value: 'darwin', configurable: true },
+      resourcesPath: { value: '/res', configurable: true },
+    }),
+  );
   h.spawn.mockReset();
 });
 afterEach(() => {
@@ -149,7 +155,7 @@ it('finishes a one-shot window photo before gracefully releasing its stream', as
 });
 
 it('captures only the 代输入 window, never the display, and returns to the display after', async () => {
-  const { owner } = setup();
+  const { child: firstChild, owner } = setup();
   owner.setExcludedWindows([7, 8]);
   owner.setWindow(4242);
   await expect(owner.frame('1', false)).resolves.toBeNull();
@@ -160,6 +166,9 @@ it('captures only the 代输入 window, never the display, and returns to the di
   owner.setWindow(null);
   h.spawn.mockReturnValue(makeChild());
   void owner.frame('1', true, { fps: 30, quality: 'auto', audio: false });
+  await Promise.resolve();
+  expect(h.spawn).toHaveBeenCalledOnce();
+  firstChild.emit('exit', 0, null);
   await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
   expect(h.spawn.mock.calls[1][1].at(-1)).toBe('7,8');
 });
@@ -301,6 +310,9 @@ it('deduplicates excluded window IDs and preserves HD 60fps settings in non-over
   const saver30Child = makeChild();
   h.spawn.mockReturnValue(saver30Child);
   const switched = owner.frame('1', false, { fps: 30, quality: 'saver', audio: false });
+  await Promise.resolve();
+  expect(h.spawn).toHaveBeenCalledOnce();
+  child.emit('exit', 0, null);
   await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
   expect(h.spawn.mock.calls[1][1]).toEqual([
     '1',
@@ -313,4 +325,214 @@ it('deduplicates excluded window IDs and preserves HD 60fps settings in non-over
   ]);
   saver30Child.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', change: 1, cursor: null }) + '\n');
   await expect(switched).resolves.toBe('anBlZw==');
+});
+
+it('force-kills a hung macOS ScreenCaptureKit helper after drain timeout before spawning its replacement', async () => {
+  vi.useFakeTimers();
+  const { child: firstChild, owner } = setup(true);
+  owner.setExcludedWindows([7]);
+  const first = owner.frame('1', true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.spawn).toHaveBeenCalledOnce();
+  firstChild.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(first).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+
+  const secondChild = makeChild();
+  h.spawn.mockReturnValue(secondChild);
+  owner.setExcludedWindows([8]);
+  const second = owner.frame('1', true);
+  await vi.advanceTimersByTimeAsync(2499);
+  expect(firstChild.kill).not.toHaveBeenCalled();
+  expect(h.spawn).toHaveBeenCalledOnce();
+
+  firstChild.kill.mockImplementation(() => {
+    queueMicrotask(() => firstChild.emit('exit', null, 'SIGKILL'));
+    return true;
+  });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(firstChild.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+  expect(h.spawn).toHaveBeenCalledTimes(2);
+  secondChild.stdout.write(JSON.stringify({ jpeg: 'bmV3', cursor: null }) + '\n');
+  await expect(second).resolves.toEqual({ jpeg: 'bmV3', cursor: null });
+});
+
+it('does not spawn a replacement helper while a force-killed helper has not confirmed exit', async () => {
+  vi.useFakeTimers();
+  const { child: firstChild, owner } = setup(true);
+  owner.setExcludedWindows([7]);
+  const first = owner.frame('1', true);
+  await vi.advanceTimersByTimeAsync(0);
+  firstChild.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(first).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+
+  const secondChild = makeChild();
+  h.spawn.mockReturnValue(secondChild);
+  owner.setExcludedWindows([8]);
+  const second = owner.frame('1', true).then(
+    () => 'resolved',
+    (error: Error) => error.message,
+  );
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(firstChild.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(h.spawn).toHaveBeenCalledOnce();
+  await expect(second).resolves.toBe('DESKTOP_CAPTURE_DRAIN_TIMEOUT');
+});
+
+it('reuses the active macOS ScreenCaptureKit helper for window photos without colliding with display frames', async () => {
+  vi.useFakeTimers();
+  const { child, owner } = setup(true);
+  const autoSettings = { fps: 30, quality: 'auto', audio: false } as const;
+  owner.setExcludedWindows([7]);
+  let written = '';
+  child.stdin.on('data', (chunk: Buffer) => {
+    written += chunk.toString('ascii');
+  });
+
+  const warm = owner.frame('1', true, autoSettings);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.spawn).toHaveBeenCalledOnce();
+  child.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(warm).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+
+  const photo = photographMacWindow('1', 4242);
+  const nextFrame = owner.frame('1', true, autoSettings);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.spawn).toHaveBeenCalledOnce();
+  const match = written.match(/w (\d+) 4242\n/);
+  expect(match).not.toBeNull();
+  const reqId = Number(match![1]);
+
+  const bigPhotoBase64 = 'A'.repeat(2_200_000);
+  child.stdout.write(
+    `${JSON.stringify({ photo: reqId, jpeg: bigPhotoBase64 })}\n${JSON.stringify({ jpeg: 'bmV3', cursor: null })}\n`,
+  );
+  const expectedPhoto = Buffer.from(bigPhotoBase64, 'base64');
+  expect((await photo)?.equals(expectedPhoto)).toBe(true);
+  await expect(nextFrame).resolves.toEqual({ jpeg: 'bmV3', cursor: null });
+  expect(child.stdin.writableEnded).toBe(false);
+
+  const timedOut = photographMacWindow('1', 4343);
+  await vi.advanceTimersByTimeAsync(5000);
+  await expect(timedOut).resolves.toBeNull();
+  const lateMatch = written.match(/w (\d+) 4343\n/);
+  expect(lateMatch).not.toBeNull();
+  const lateId = Number(lateMatch![1]);
+  child.stdout.write(`{"photo":${lateId},"jpeg":"${'B'.repeat(1_200_000)}`);
+  child.stdout.write(`${'B'.repeat(1_200_000)}"}\n`);
+  expect(child.stdin.writableEnded).toBe(false);
+
+  const afterLate = owner.frame('1', true, autoSettings);
+  child.stdout.write(JSON.stringify({ jpeg: 'b2s=', cursor: null }) + '\n');
+  await expect(afterLate).resolves.toEqual({ jpeg: 'b2s=', cursor: null });
+});
+
+it('falls back to a drained standalone photo helper when the active ScreenCaptureKit helper stops mid-photo', async () => {
+  const { child: activeChild, owner } = setup(true);
+  owner.setExcludedWindows([7]);
+  const warm = owner.frame('1', true);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+  activeChild.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(warm).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+
+  const fallbackChild = makeChild();
+  h.spawn.mockReturnValue(fallbackChild);
+  const photo = photographMacWindow('1', 5151);
+  await Promise.resolve();
+  expect(h.spawn).toHaveBeenCalledOnce();
+
+  owner.stop();
+  await Promise.resolve();
+  expect(h.spawn).toHaveBeenCalledOnce();
+
+  activeChild.emit('exit', 0, null);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
+  expect(h.spawn.mock.calls[1][1].at(-1)).toBe('window:5151');
+  fallbackChild.stdout.write(JSON.stringify({ jpeg: 'YWJj' }) + '\n');
+  await expect(photo).resolves.toEqual(Buffer.from('abc'));
+  fallbackChild.emit('exit', 0, null);
+});
+
+it('serializes standalone window photos with each other and with preparePrivacy', async () => {
+  const firstChild = makeChild();
+  const secondChild = makeChild();
+  const privacyChild = makeChild();
+  h.spawn
+    .mockReturnValueOnce(firstChild)
+    .mockReturnValueOnce(secondChild)
+    .mockReturnValueOnce(privacyChild);
+  const owner = new NativeDesktopCapture({ encodeOnRequest: true });
+  owners.push(owner);
+  owner.setExcludedWindows([77]);
+
+  const photo1 = photographMacWindow('1', 101);
+  const photo2 = photographMacWindow('1', 102);
+  const privacy = owner.preparePrivacy('1', { fps: 30, quality: 'auto', audio: false }, true);
+
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+  expect(h.spawn.mock.calls[0][1].at(-1)).toBe('window:101');
+
+  firstChild.stdout.write(JSON.stringify({ jpeg: 'YWJj' }) + '\n');
+  await expect(photo1).resolves.toEqual(Buffer.from('abc'));
+  await Promise.resolve();
+  expect(h.spawn).toHaveBeenCalledOnce();
+
+  firstChild.emit('exit', 0, null);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
+  expect(h.spawn.mock.calls[1][1].at(-1)).toBe('window:102');
+  secondChild.stdout.write(JSON.stringify({ jpeg: 'ZGVm' }) + '\n');
+  await expect(photo2).resolves.toEqual(Buffer.from('def'));
+  expect(h.spawn).toHaveBeenCalledTimes(2);
+
+  secondChild.emit('exit', 0, null);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(3));
+  expect(h.spawn.mock.calls[2][1].at(-1)).toBe('77');
+  privacyChild.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(privacy).resolves.toBeUndefined();
+  expect(owner.privacyReady).toBe(true);
+});
+
+it('retries preparePrivacy once on transient macOS exit code 5 but not on permission error or external stop', async () => {
+  vi.useFakeTimers();
+  const firstChild = makeChild();
+  const secondChild = makeChild();
+  h.spawn.mockReturnValueOnce(firstChild).mockReturnValueOnce(secondChild);
+  const owner = new NativeDesktopCapture({ encodeOnRequest: true });
+  owners.push(owner);
+  owner.setExcludedWindows([9]);
+
+  const retried = owner.preparePrivacy('1', { fps: 30, quality: 'auto', audio: false }, true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.spawn).toHaveBeenCalledOnce();
+  firstChild.emit('exit', 5, null);
+  await vi.advanceTimersByTimeAsync(249);
+  expect(h.spawn).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.spawn).toHaveBeenCalledTimes(2);
+  secondChild.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(retried).resolves.toBeUndefined();
+  expect(owner.privacyReady).toBe(true);
+  owner.stop();
+  secondChild.emit('exit', 0, null);
+
+  h.spawn.mockReset();
+  const deniedChild = makeChild();
+  h.spawn.mockReturnValueOnce(deniedChild);
+  const denied = owner.preparePrivacy('1', { fps: 30, quality: 'auto', audio: false }, true);
+  const deniedAssert = expect(denied).rejects.toThrow('DESKTOP_SCREEN_PERMISSION_REQUIRED');
+  await vi.advanceTimersByTimeAsync(0);
+  deniedChild.emit('exit', 3, null);
+  await deniedAssert;
+  expect(h.spawn).toHaveBeenCalledOnce();
+
+  h.spawn.mockReset();
+  const stoppedChild = makeChild();
+  h.spawn.mockReturnValueOnce(stoppedChild);
+  const cancelled = owner.preparePrivacy('1', { fps: 30, quality: 'auto', audio: false }, true);
+  const cancelledAssert = expect(cancelled).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  await vi.advanceTimersByTimeAsync(0);
+  owner.stop();
+  stoppedChild.emit('exit', 5, null);
+  await cancelledAssert;
+  expect(h.spawn).toHaveBeenCalledOnce();
 });

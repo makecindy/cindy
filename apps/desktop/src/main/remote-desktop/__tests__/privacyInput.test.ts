@@ -276,3 +276,14 @@ it('releases the macOS system lock shortcut while the away guard helper is alive
   await expect(badStart).rejects.toThrow('DESKTOP_ACCESSIBILITY_REQUIRED');
   expect(isSystemLockShortcutHeld()).toBe(false);
 });
+
+it('rejects privacy input startup with DESKTOP_ACCESSIBILITY_REQUIRED on permission without invoking failed', async () => {
+  const f = fixture();
+  const starting = watchPrivacyInput(f.local, f.failed, f.runtime);
+  await Promise.resolve();
+  f.line('permission\n');
+  f.child.emit('exit');
+  await expect(starting).rejects.toThrow('DESKTOP_ACCESSIBILITY_REQUIRED');
+  expect(f.failed).not.toHaveBeenCalled();
+  expect(f.child.stdin.end).toHaveBeenCalledOnce();
+});
