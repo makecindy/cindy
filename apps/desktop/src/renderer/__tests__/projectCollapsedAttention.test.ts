@@ -231,7 +231,7 @@ describe('collapsed project attention wiring', () => {
     expect(projectNodeSource).toContain(gridChrome);
     expect(sessionItemSource).toContain(gridChrome);
     const nameSpan = projectNodeSource.indexOf(
-      '<span className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>',
+      '<span data-sidebar-project-title className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>',
     );
     const trailingSlot = projectNodeSource.indexOf(slotChrome);
     const indicator = projectNodeSource.indexOf(

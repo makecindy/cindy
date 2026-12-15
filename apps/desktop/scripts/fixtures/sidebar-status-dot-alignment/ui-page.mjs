@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 
 const avatarData =
   'data:image/png;base64,' +
-  readFileSync(new URL('../../../../mobile/assets/bot-presets/cindy.png', import.meta.url)).toString('base64');
+  readFileSync(new URL('../../../src/renderer/assets/cindy-avatar-account.png', import.meta.url)).toString('base64');
 
 export default {
   name: 'sidebar-status-dot-alignment',

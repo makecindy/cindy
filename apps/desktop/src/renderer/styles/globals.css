@@ -3197,7 +3197,7 @@ mark.doc-search-mark [class] {
 [data-sidebar-stronger-hierarchy] [data-sidebar-device-title] {
   color: var(--text-primary);
   font-size: 0.9375rem;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0;
 }
 
@@ -3229,7 +3229,7 @@ mark.doc-search-mark [class] {
 [data-sidebar-stronger-hierarchy] [data-sidebar-project-title] {
   color: var(--text-primary);
   font-size: 0.875rem;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 [data-sidebar-stronger-hierarchy] [data-sidebar-project-icon='folder']:not(.session-status-breathing) {
