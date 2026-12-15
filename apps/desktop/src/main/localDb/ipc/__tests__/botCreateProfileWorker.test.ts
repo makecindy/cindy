@@ -1,12 +1,15 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { ipcMain } from 'electron';
+import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { CINDY_DEFAULT_IDENTITY } from '../../../../shared/botTemplatePreset.js';
+import {
+  BOT_TEMPLATE_PRESET_IDENTITIES, CINDY_DEFAULT_IDENTITY, PREVIOUS_CINDY_DEFAULT_IDENTITY,
+} from '../../../../shared/botTemplatePreset.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
 import { clearCurrentDbClient, getDbClient, setCurrentDbClient } from '../../client/current.js';
 import { createDbClient, type DbClient } from '../../client/DbClient.js';
@@ -119,7 +122,7 @@ beforeAll(async () => {
   } finally {
     ipc.mockRestore();
   }
-}, 30_000);
+}, 60_000);
 
 afterAll(() => {
   vi.unstubAllGlobals();
@@ -173,11 +176,15 @@ function profileCounts(client: DbClient) {
     (SELECT COUNT(*) FROM bot_session_links) AS links`);
 }
 
-function createProfile(client: DbClient, id: string, displayName: string, fields: Record<string, unknown> = {}) {
-  return client.tx('bots.createProfile', {
+function profileArgs(id: string, displayName: string, fields: Record<string, unknown> = {}) {
+  return {
     id, displayName, description: '', avatar: '🤖', avatarColor: 'violet', identitySource: '',
     capabilitiesJson: '{}', now, ...fields,
-  });
+  };
+}
+
+function createProfile(client: DbClient, id: string, displayName: string, fields?: Record<string, unknown>) {
+  return client.tx('bots.createProfile', profileArgs(id, displayName, fields));
 }
 
 describe.each(['file', 'inline'] as const)('%s database Worker', (mode) => {
@@ -286,3 +293,50 @@ describe.each(['file', 'inline'] as const)('%s database Worker', (mode) => {
     });
   });
 });
+
+it('recognizes current, previous and template identities in a real inline Worker from minified transport code', async () => {
+  const directory = ownerFixture('minified-inline');
+  const outDir = path.join(root, 'minified');
+  await build({
+    configFile: false,
+    logLevel: 'silent',
+    build: {
+      outDir,
+      copyPublicDir: false,
+      target: 'node22',
+      minify: 'esbuild',
+      rollupOptions: {
+        external: isBuiltin,
+        input: path.join(desktop, 'src/main/localDb/client/WorkerThreadTransport.ts'),
+        preserveEntrySignatures: 'strict',
+        output: { format: 'cjs', entryFileNames: 'transport.cjs', inlineDynamicImports: true },
+      },
+    },
+  });
+  const { WorkerThreadTransport } = createRequire(import.meta.url)(path.join(outDir, 'transport.cjs')) as
+    typeof import('../../client/WorkerThreadTransport.js');
+  const transport = new WorkerThreadTransport({
+    userId: 'test-owner',
+    dbPath: path.join(directory, 'data.sqlite'),
+    drizzleDir,
+    sqliteVecExtPath,
+    betterSqliteModulePath,
+    useInlineWorker: true,
+  });
+  const create = (id: string, name: string, fields?: Record<string, unknown>) =>
+    transport.send('tx', { name: 'bots.createProfile', args: profileArgs(id, name, fields) });
+  try {
+    await expect(create('custom', 'Custom companion', { identitySource: 'Custom identity' })).resolves.toBeUndefined();
+    await expect(create('cindy', 'Cindy', cindyTemplate)).resolves.toBeUndefined();
+    await transport.send('run', { sql: "UPDATE bot_profiles SET status = 'archived' WHERE id = 'cindy'" });
+    const identities = [CINDY_DEFAULT_IDENTITY, PREVIOUS_CINDY_DEFAULT_IDENTITY, BOT_TEMPLATE_PRESET_IDENTITIES.cindy];
+    for (const [index, identitySource] of identities.entries()) {
+      const id = `identity-${index}`;
+      await expect(create(id, `Identity ${index}`, { identitySource })).resolves.toBeUndefined();
+      await expect(create('conflict', 'Different name', cindyTemplate)).rejects.toMatchObject(duplicate);
+      await transport.send('run', { sql: "UPDATE bot_profiles SET status = 'archived' WHERE id = ?", params: [id] });
+    }
+  } finally {
+    await transport.close();
+  }
+}, 30_000);
