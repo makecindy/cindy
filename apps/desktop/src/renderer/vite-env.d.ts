@@ -281,7 +281,14 @@ type VoiceInputState = import('@cindy/voice-input-core').VoiceInputState;
 type VoiceAudioTrace = import('@cindy/voice-input-core').AudioTrace;
 type VoiceSpeechSegment = import('@cindy/voice-input-core').SpeechSegment;
 type VoiceInputGlobalErrorCode =
-  'empty' | 'unavailable' | 'unconfirmed' | 'permission' | 'appNotAllowed' | 'failed' | 'superseded';
+  | 'empty'
+  | 'unavailable'
+  | 'unconfirmed'
+  | 'permission'
+  | 'appNotAllowed'
+  | 'copiedToClipboard'
+  | 'failed'
+  | 'superseded';
 type VoiceInputGlobalResult =
   { ok: true } | { ok: false; error: string; errorCode?: VoiceInputGlobalErrorCode };
 type VoiceEditableRange = import('@cindy/voice-input-core').EditableRange;
@@ -1462,7 +1469,11 @@ interface ElectronAPI {
       linuxX11?: boolean;
       /** 运行态: 注册失败 (多为被其它应用占用) 的全局快捷键 id。 */
       globalFailures?: unknown;
+      waylandGlobalShortcuts?: import('../shared/waylandGlobalShortcuts').WaylandGlobalShortcutsStatus;
     };
+    configureWaylandGlobalShortcuts?: () => Promise<
+      import('../shared/waylandGlobalShortcuts').WaylandGlobalShortcutsConfigureResult
+    >;
     setOverride: (
       id: import('../shared/appShortcuts').AppShortcutId,
       combo: import('../shared/appShortcuts').AppShortcutCombo | null,
@@ -1476,6 +1487,7 @@ interface ElectronAPI {
       callback: (payload: {
         overrides: import('../shared/appShortcuts').AppShortcutOverrides;
         globalFailures?: unknown;
+        waylandGlobalShortcuts?: import('../shared/waylandGlobalShortcuts').WaylandGlobalShortcutsStatus;
       }) => void,
     ) => () => void;
   };
@@ -1507,6 +1519,10 @@ interface ElectronAPI {
     bindSession: (request: import('../shared/modelGroups').ModelGroupBindSessionRequest) => Promise<import('../shared/modelGroups').ModelGroupBindSessionResult>;
     unbindSession: (request: { sessionId: string }) => Promise<{ ok: boolean; unbound: boolean }>;
     getSessionBinding: (request: { sessionId: string }) => Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null>;
+    alignmentPlan: (request: { routeId: string }) => Promise<import('../shared/modelGroups').ModelGroupAlignmentPlanView>;
+    alignmentApply: (request: { routeId: string; planId: string }) => Promise<{ planId: string; pending: number }>;
+    alignmentUndo: (request: { routeId: string; planId: string }) => Promise<{ undone: number }>;
+    alignmentPending: (request: { routeId: string }) => Promise<import('../shared/modelGroups').ModelGroupAlignmentPendingView[]>;
     switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean; excludeCurrentModel?: boolean }) => Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null>;
     applySwitchOffer: (request: {
       sessionId: string;
@@ -4994,6 +5010,10 @@ interface ElectronAPI {
     ) => () => void;
     onRemoteControlConsentDismissed?: (cb: (requestId: string) => void) => () => void;
     answerRemoteControlConsent?: (requestId: string, confirmed: boolean) => Promise<boolean>;
+    requestRemoteControlConsent?: (
+      deviceId: string,
+      purpose: string,
+    ) => Promise<import('../shared/deviceLinkIpc').RemoteControlConsentResult>;
     /** 本机远程终端显式开关变更后推送 */
     onRemoteTerminalEnabledChanged?: (cb: (payload: { remoteTerminalEnabled: boolean }) => void) => () => void;
     /** 「保持电脑唤醒」在其它共享 userData 实例被翻转后推送 */
@@ -5258,12 +5278,19 @@ interface ElectronAPI {
   worktreeBranchSyncStatus: (req: import('../shared/worktreeBranchSync').BranchSyncRequest) => Promise<import('../shared/worktreeBranchSync').BranchSyncStatus>;
   worktreeSyncBranch: (req: import('../shared/worktreeBranchSync').BranchSyncRequest) => Promise<import('../shared/worktreeBranchSync').BranchSyncReply>;
   worktreeWorkspaceClutterSummary?: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary>;
+  worktreeWorkspaceClutterSummaryV2?: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary>;
+  worktreeWorkspaceClutterSummaryV3?: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary>;
   worktreeCleanupCandidates?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse>;
+  worktreeCleanupCandidatesV2?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest & { refreshSizes?: boolean; sizesStale?: boolean; cacheOnly?: boolean }) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse>;
+  worktreeCleanupCandidatesV3?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest & { refreshSizes?: boolean; sizesStale?: boolean; cacheOnly?: boolean; viewId?: string } & import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse>;
   worktreeOpenMultiboxUi?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiResult>;
+  worktreeCurrentSize?: (request: { sessionId: string; viewId: string; cancel?: boolean }) => Promise<{ bytes: number; measuredAt: number } | null>;
   worktreeCleanupIdle?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult>;
   worktreeGetAutoCleanupPolicy?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
   worktreeSetAutoCleanupPolicy?: (patch: import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
   worktreeStorageOverview?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
+  worktreeStorageOverviewV2?: (refreshSizes: boolean, cacheOnly?: boolean) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
+  worktreeStorageOverviewV3?: (refreshSizes: boolean, cacheOnly?: boolean, viewId?: string, baseRepo?: string, page?: import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
   worktreeListBranches: (req: {
     baseRepo: string;
   }) => Promise<import('@/lib/worktree.types').ListBranchesResp>;
@@ -6242,7 +6269,7 @@ interface ElectronAPI {
       getCollaborationSettings: () => Promise<unknown>;
       /** 可放 Worker 的同账号其他电脑(`{ devices: OrcaExecutionDeviceView[] }`)。 */
       listExecutionDevices: () => Promise<unknown>;
-      setCollaborationSetting: (key: string, value: number) => Promise<unknown>;
+      setCollaborationSetting: (key: string, value: number | import('@cindy/maker-shared/orca-team').OrcaRemoteWorkerDefault | null) => Promise<unknown>;
       resetCollaborationSettings: () => Promise<unknown>;
     };
     messages: {
@@ -6610,6 +6637,9 @@ interface ElectronAPI {
     switchCompanionHome: (botId: string, targetDeviceId: string, options?: import('../shared/companionCloud').CompanionSwitchOptions) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
     getCompanionTranscript: (botId: string, before?: string) => Promise<import('../shared/companionCloud').CompanionTranscriptPage>;
     getCompanionHomeChoices: (botId: string) => Promise<import('../shared/companionCloud').CompanionHomeChoices>;
+    getCompanionProfileSnapshot?: (
+      botId: string,
+    ) => Promise<import('../shared/companionCloud').CompanionProfileConfigResult>;
     setCompanionCloudSync: (
       botId: string,
       enabled: boolean,
@@ -7006,6 +7036,11 @@ interface ElectronAPI {
     getModelImageInputOverride: (
       target: import('../shared/modelImageInputOverride').ModelImageInputTarget,
     ) => Promise<import('../shared/modelImageInputOverride').ModelImageInputView>;
+    setModelReasoningOverride: (
+      target: import('../shared/modelContextLimit').ModelContextLimitTarget,
+      value: import('../shared/modelReasoningOverride').ReasoningOverride | null,
+      owner: import('../shared/modelImageInputOverride').ModelImageInputOwner,
+    ) => Promise<{ ok: true }>;
     setModelImageInputOverride: (
       target: import('../shared/modelImageInputOverride').ModelImageInputTarget,
       value: boolean | null,

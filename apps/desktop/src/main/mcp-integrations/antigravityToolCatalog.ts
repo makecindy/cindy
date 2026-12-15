@@ -381,6 +381,13 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
     }
     return super.send(message, options);
   }
+
+  override close(): Promise<void> {
+    this.definitions.clear();
+    this.hidden.clear();
+    this.helpers = false;
+    return super.close();
+  }
 }
 
 export function createCatalogTransport(

@@ -45,6 +45,20 @@ describe('ErrorMessageCard', () => {
     expect(screen.queryByText(update
       ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
   });
+
+  it('localizes Antigravity executor missing-tool-step failures and offers retry in history', () => {
+    const onRetry = vi.fn();
+    render(
+      <ErrorMessageCard
+        reason="acp-request-failed"
+        message="ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED"
+        onRetry={onRetry}
+      />,
+    );
+    expect(screen.getByText('chat.errorBanner.acpExecutorStepInterrupted')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
   it.each([
     ['settings.tabs.providers', '/settings?tab=providers'],
     ['settings.sections.auxiliaryModels', '/settings?tab=model-groups&section=personalization.auxiliaryModels'],

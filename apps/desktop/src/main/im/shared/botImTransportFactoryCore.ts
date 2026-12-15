@@ -30,7 +30,7 @@ export const WECOM_CONFIG: ImOrchestratorConfig = {
 };
 
 type Bind<T> = (im: T, config: ImOrchestratorConfig, options: {
-  instanceKey: string; companionBotId: string;
+  instanceKey: string; companionBotId: string; inboundSource: 'teammate';
 }) => ImOrchestrator;
 
 export function createBotImTransport(record: BotImConnectionRecord, bots: ReturnType<typeof createBotImTransports>, adapters: {
@@ -41,7 +41,7 @@ export function createBotImTransport(record: BotImConnectionRecord, bots: Return
 }): BotImTransportInstance {
   const { id, channel, botId } = record;
   const prefix = secretKeyPrefixFor(id);
-  const options = { instanceKey: `${channel}#${id}`, companionBotId: botId };
+  const options = { instanceKey: `${channel}#${id}`, companionBotId: botId, inboundSource: 'teammate' as const };
   const read = () => { adapters.check?.(); return readBotImConnection(id); };
   switch (channel) {
     case 'imessage': {

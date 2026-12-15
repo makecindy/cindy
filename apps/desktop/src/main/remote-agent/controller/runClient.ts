@@ -696,8 +696,9 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
   const causeCode = typeof code === 'string' && code !== 'IPC_ERROR' ? code : envelopeCode;
   const displayCode = remoteAgentLinkGuidanceCode(causeCode);
   const diagnostic = displayCode && causeCode && envelopeCode !== causeCode ? `[${causeCode}] ${message}` : message;
-  const keepRemoteError = ((code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED')
-    && envelopeCode?.startsWith('REMOTE_AGENT_SHARE_') === true)
+  const keepRemoteError = (displayCode !== undefined && envelopeCode === displayCode)
+    || ((code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED')
+      && envelopeCode?.startsWith('REMOTE_AGENT_SHARE_') === true)
     || (!displayCode && /^\[REMOTE_[A-Z_]+\]/.test(message));
   const context = target ? `\nrequestedTarget=${shortDeviceRef(target)}; channel=${REMOTE_AGENT_CHANNEL}` : '';
   const wrapped = new Error(
@@ -706,10 +707,15 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
   );
   const failure = remoteSendFailureOf(error);
   if (failure) noteRemoteSendFailure(wrapped, failure);
-  return typeof code === 'string' ? Object.assign(wrapped, { code }) : wrapped;
+  const preservedCode = typeof code === 'string'
+    ? code
+    : causeCode && !displayCode && !causeCode.startsWith('REMOTE_AGENT_')
+      ? causeCode
+      : undefined;
+  return preservedCode ? Object.assign(wrapped, { code: preservedCode }) : wrapped;
 }
 
-function remoteAgentLinkGuidanceCode(code: string | undefined): string | undefined {
+export function remoteAgentLinkGuidanceCode(code: string | undefined): string | undefined {
   switch (code) {
     case 'TIMEOUT': case 'INVOKE_TIMEOUT': case 'DEVICE_LINK_TIMEOUT': return 'REMOTE_AGENT_TIMEOUT';
     case 'BACKPRESSURE': case 'DEVICE_LINK_BUSY': return 'REMOTE_AGENT_LINK_BUSY';

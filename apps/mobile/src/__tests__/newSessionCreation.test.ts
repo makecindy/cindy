@@ -2059,6 +2059,9 @@ describe('newSessionCreation pipeline', () => {
         order.push('routedRevalidate');
         return null;
       });
+      const routedBeforeCreate = vi.fn(async (id: string) => {
+        order.push(`routedBeforeCreate:${id}`);
+      });
       const routedOnCreated = vi.fn(async (id: string) => {
         order.push(`routedOnCreated:${id}`);
       });
@@ -2073,6 +2076,7 @@ describe('newSessionCreation pipeline', () => {
           confirmUnauthenticated: routedConfirm,
           revalidateDraftAfterAuth: routedRevalidate,
           authGateHint: 'codex-auth-hint',
+          beforeSessionCreate: routedBeforeCreate,
           onSessionCreated: routedOnCreated,
         };
       });
@@ -2096,6 +2100,7 @@ describe('newSessionCreation pipeline', () => {
         'resolveRoute:claude-code',
         'routedConfirm',
         'routedRevalidate',
+        'routedBeforeCreate:deferred-route-1',
         'create:codex:openai-official:gpt-5.4',
       ]);
 
@@ -2106,10 +2111,11 @@ describe('newSessionCreation pipeline', () => {
       expect(resolveModelRoute).toHaveBeenCalledTimes(1);
       expect(routedOnCreated).toHaveBeenCalledWith('deferred-route-1');
       expect(maker.input.enqueue).toHaveBeenCalledTimes(1);
-      expect(order.slice(5)).toEqual([
+      expect(order.slice(6)).toEqual([
         'openLink',
         'routedConfirm',
         'routedRevalidate',
+        'routedBeforeCreate:deferred-route-1',
         'create:codex:openai-official:gpt-5.4',
         'routedOnCreated:deferred-route-1',
       ]);

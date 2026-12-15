@@ -2,6 +2,7 @@ export type DesktopModuleSetterStatus = 'bound' | 'pending' | 'not-applicable' |
 export interface DesktopModuleSetterEntry { status: DesktopModuleSetterStatus; where?: string; reason?: string }
 
 export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetterEntry>> = {
+  'apps/desktop/src/main/agent-binaries/codexCatalogVersion.ts#configureCodexCatalogBinary': { status: 'not-applicable', reason: 'The Host uses the bundled Codex package version and has no desktop binary selection.' },
   'apps/desktop/src/main/agent-island/current.ts#setAgentIslandService': { status: 'not-applicable', reason: 'Agent Island is a desktop window service. The Host reads activity from its own session tracker.' },
   'apps/desktop/src/main/agent-island/state.ts#setAgentIslandSessionBackgroundWork': { status: 'not-applicable', reason: 'Plugin-engine background work state on an AgentIslandState instance; plugin engines do not run on the headless Host.' },
   'apps/desktop/src/main/appSessionState.ts#setAppSessionCommitBoundaryHook': { status: 'bound', where: 'apps/host/src/agent/runtime-selection.ts' },
@@ -123,6 +124,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/maker-host/newMakerDefaultsCache.ts#setWorkerCreationPrefsCache': { status: 'not-applicable', reason: 'Desktop renderer mirror. The Host owns the per-account Worker permission preference and resolves Worker runtime defaults locally (agent/orca.ts).' },
   'apps/desktop/src/main/maker-host/override-settings-file.ts#setPreserveUnreadableSettingsFilesByDefault': { status: 'bound', where: 'apps/host/src/boot-settings.ts' },
   'apps/desktop/src/main/maker-host/pi-proxy-session-auth.ts#registerPiProxySession': { status: 'bound', where: 'apps/host/src/agent/claude-proxy-runtime.ts' },
+  'apps/desktop/src/main/maker-host/provider-model-auto-refresh.ts#configureProviderModelAutoRefresh': { status: 'not-applicable', reason: 'Host creates a refresh coordinator for each owner in modelProvidersRefresh.ts. The global background checker belongs to Desktop.' },
   'apps/desktop/src/main/maker-host/provider-route.ts#setCustomProviderHeaderReader': { status: 'bound', where: 'apps/host/src/agent/provider-config.ts' },
   'apps/desktop/src/main/maker-host/provider-route.ts#setCustomProviderKeyReader': { status: 'bound', where: 'apps/host/src/agent/provider-config.ts' },
   'apps/desktop/src/main/maker-host/provider-route.ts#setOAuthTokenReader': { status: 'bound', where: 'apps/host/src/agent/provider-config.ts' },
@@ -179,6 +181,9 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/model-groups/startBridge.ts#registerModelGroupStartBridge': { status: 'bound', where: 'apps/host/src/agent/model-groups.ts' },
   'apps/desktop/src/main/model-groups/store.ts#setModelGroupSourceCatalog': { status: 'internal', reason: 'Called by model-groups/runtimeCore.ts publishCatalog whenever the Host refreshes local provider views' },
   'apps/desktop/src/main/ownerContext.ts#configureOwnerContext': { status: 'bound', where: 'apps/host/src/agent/claude-auth.mjs' },
+  'apps/desktop/src/main/plugin-market/servicePorts.ts#installDesktopMarketFactory': { status: 'not-applicable', reason: 'Host supplies scoped market ports in marketServiceOwner.ts and does not install the Desktop factory.' },
+  'apps/desktop/src/main/process-monitor/agent-scan.ts#registerPiUserDataMarkers': { status: 'bound', where: 'apps/host/src/main.ts' },
+  'apps/desktop/src/main/process-monitor/agent-scan.ts#registerUserDataMarkers': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/process-monitor/codex-process-registry.ts#registerAgentProcess': { status: 'bound', where: 'apps/host/src/agent/runtime.ts' },
   'apps/desktop/src/main/process-monitor/codex-process-registry.ts#registerCodexProcessRole': { status: 'bound', where: 'apps/host/src/agent/runtime.ts' },
   'apps/desktop/src/main/projectAutomaticIcon.ts#configureProjectIconRuntime': { status: 'bound', where: 'apps/host/src/project-icon.ts#bindHostProjectIconRuntime', reason: 'Only fetch, the Host outbound transport (outbound.mjs); readRemote stays unset, remote workdirs are refused on the Host (send-preflight.ts)' },

@@ -396,9 +396,15 @@ import {
 } from '@/session/interactionModel';
 import {
   prunePendingInteractionCollapse,
+  setPendingInteractionsCollapsed,
   togglePendingInteractionCollapse,
   useCollapsedPendingRequestIds,
 } from '@/session/pendingInteractionCollapseStore';
+import {
+  AskUserSheetContainer,
+  CollapsedAskBarDragWrap,
+} from '@/session/AskUserSheetContainer';
+import type { AskSheetSnap } from '@/session/askSheetDragModel';
 import {
   buildSessionRuntimeOptions,
   normalizeMobileAgentCapabilities,
@@ -690,6 +696,7 @@ import {
   releaseQueueEditLockAfter,
   type QueueEditLockOwner,
 } from '@/session/queueEditLifecycle';
+import { createRemoteQueueEditLock } from '@/session/remoteQueueEditLock';
 import {
   findErrorTailClientId,
   findRetryableDismissedErrorTailClientId,
@@ -728,6 +735,7 @@ import {
   VoiceMicWaveCaret,
   resolveMobileComposerVoiceButtonPlacement,
 } from '@/session/MobileComposerInputRow';
+import { ChatSnowcap, ChatSnowfall } from '@/session/ChatSnow';
 import { ComposerFrame, nativeComposerFrameAvailable } from '@/session/ComposerFrame';
 import { VoiceRecordingPillContent, useMobileVoiceRecordingTimer } from '@/session/VoiceRecordingPill';
 import { VoicePillWidthFrame } from '@/session/voicePillWidthMotion';
@@ -2649,9 +2657,37 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     collapsed: activePendingCollapsed,
     planViewerState: pendingPlanViewerState,
   });
+  const [askSheetSnap, setAskSheetSnap] = useState<AskSheetSnap>('half');
+  const pendingAskRequestIds = useMemo(
+    () => pending
+      .filter((item) => interactionKind(item) === 'ask_user_question')
+      .map((item) => readRequestId(item))
+      .filter((id): id is string => Boolean(id)),
+    [pending],
+  );
   const toggleCollapsedPendingRequest = useCallback((requestId: string) => {
+    Keyboard.dismiss();
+    const currentlyCollapsed = isPendingInteractionCollapsed(collapsedPendingRequestIds, requestId);
+    if (activePendingKind === 'ask_user_question' && activePendingRequestId === requestId) {
+      if (currentlyCollapsed) {
+        setAskSheetSnap('full');
+      }
+      setPendingInteractionsCollapsed(sessionId, pendingAskRequestIds.length > 0 ? pendingAskRequestIds : [requestId], !currentlyCollapsed);
+      return;
+    }
     togglePendingInteractionCollapse(sessionId, requestId);
-  }, [sessionId]);
+  }, [activePendingKind, activePendingRequestId, collapsedPendingRequestIds, pendingAskRequestIds, sessionId]);
+  const collapseActiveAskSheet = useCallback(() => {
+    if (!activePendingRequestId) return;
+    Keyboard.dismiss();
+    setPendingInteractionsCollapsed(sessionId, pendingAskRequestIds.length > 0 ? pendingAskRequestIds : [activePendingRequestId], true);
+  }, [activePendingRequestId, pendingAskRequestIds, sessionId]);
+  const expandCollapsedAskBar = useCallback((snap: AskSheetSnap) => {
+    if (!activePendingRequestId) return;
+    Keyboard.dismiss();
+    setAskSheetSnap(snap);
+    setPendingInteractionsCollapsed(sessionId, pendingAskRequestIds.length > 0 ? pendingAskRequestIds : [activePendingRequestId], false);
+  }, [activePendingRequestId, pendingAskRequestIds, sessionId]);
   const pendingInteractionCollapse = useMemo(
     () => ({ requestIds: collapsedPendingRequestIds, onToggle: toggleCollapsedPendingRequest }),
     [collapsedPendingRequestIds, toggleCollapsedPendingRequest],
@@ -2697,6 +2733,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setPendingInteractionActiveRequestId(null);
     }
   }, [pending, pendingInteractionActiveRequestId]);
+  useEffect(() => {
+    setAskSheetSnap('half');
+  }, [sessionId, activePendingRequestId]);
   useEffect(() => {
     prunePendingInteractionCollapse(sessionId, pending, {
       authoritative: pendingInteractionsAuthoritative,
@@ -7528,7 +7567,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const currentLockOwner = queueEditLockOwnerRef.current;
         const lockOwner = currentLockOwner?.clientId === editingQueueItem.clientId
           ? currentLockOwner
-          : acquireQueueEditLock(null, editingQueueItem.clientId, setQueueEditLock);
+          : acquireQueueEditLock(null, editingQueueItem.clientId, makeQueueEditLockCallback());
         queueEditLockOwnerRef.current = null;
         queueEditSaveOwnerRef.current = lockOwner;
         let lockReady = false;
@@ -7601,7 +7640,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             queueEditSaveOwnerRef.current = null;
             queueEditLockOwnerRef.current = lockReady
               ? lockOwner
-              : acquireQueueEditLock(null, editingQueueItem.clientId, setQueueEditLock);
+              : acquireQueueEditLock(null, editingQueueItem.clientId, lockOwner.callback);
           }
           throw err;
         } finally {
@@ -8475,18 +8514,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }));
   }, [maker, queueAvailabilityReason, queueBusy, runQueueAction, sessionId]);
 
-  const setQueueEditLock = useCallback((clientId: string, locked: boolean) => {
-    const projectionEpochAtRequestStart =
-      remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
-    return maker.input.setEditLock(sessionId, clientId, locked)
-      .then((projection) => applyProjectionIfCurrent(projection, projectionEpochAtRequestStart))
-      .catch((err) => {
-        if (queueEditingRef.current?.clientId === clientId) {
+  const makeQueueEditLockCallback = useCallback(() => {
+    const callback = createRemoteQueueEditLock({
+      owner: outboxOwner, deviceId, sessionId, input: maker.input, editLockId: createOutboxClientId(),
+      onError: (clientId, err) => {
+        const current = queueEditLockOwnerRef.current ?? queueEditSaveOwnerRef.current;
+        if (current?.callback === callback && queueEditingRef.current?.clientId === clientId) {
           setError(formatRemoteError(err));
         }
-        throw err;
-      });
-  }, [applyProjectionIfCurrent, maker, sessionId]);
+      },
+    });
+    return callback;
+  }, [deviceId, maker, outboxOwner, sessionId]);
 
   const removeQueueItem = useCallback((clientId: string) => {
     const before = remoteSessionStore.getInputProjection(sessionId);
@@ -8841,11 +8880,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     queueEditLockOwnerRef.current = acquireQueueEditLock(
       queueEditLockOwnerRef.current,
       item.clientId,
-      setQueueEditLock,
+      makeQueueEditLockCallback(),
     );
     composerInputRef.current?.applyDocumentAndSetSelectionToEnd(textState.document);
   }, [applyComposerDocument, discardQueueEditTransientAttachments, pendingUploads.length,
-    queueAvailabilityReason, queueBusy, setQueueEditLock, t, voiceDictationMarks, voiceDictationScope]);
+    queueAvailabilityReason, queueBusy, makeQueueEditLockCallback, t, voiceDictationMarks, voiceDictationScope]);
 
   const reconnectWaitingComputer = useWaitingComputerRecovery(
     deviceId, waitingSend?.clientId, readDeviceList, recoverWaitingPeer,
@@ -10286,8 +10325,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         agentKind: currentSession.agentKind,
         providerId: currentSession.providerId,
         agentDeviceId: currentPluginEngineIsRemote ? currentSession.agentDeviceId : null,
+        accountId: currentSession.modelGroupBinding?.currentAccountId,
       };
-      if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute(currentRoute, result.route)) {
+      const sameAccount = !result.route.accountId || currentRoute.accountId === result.route.accountId;
+      if (result.supportsDeferredSessionSelection && !(sameAccount && isSameAcpModelRoute(currentRoute, result.route))) {
         const stage = await stageHostSessionModelGroup(maker, sessionId, id, {
           effort: overrides?.effort,
           ...(overrides?.taskEffort ? { taskEffort: true as const } : {}),
@@ -12531,6 +12572,50 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const pinPermissionActions = activePendingKind === 'permission' && !activePendingCollapsed;
   const expandedPendingSurface = pendingInteractionFullHeight && activePendingKind !== 'issue_confirm';
+  const useDraggableAskSheet = activePendingKind === 'ask_user_question'
+    && !activePendingCollapsed
+    && !pendingInteractionFullHeight
+    && !pinPermissionActions;
+  const askSheetBounds = useMemo(() => {
+    const half = Math.min(
+      keyboardState.visible ? nativeShellLayout.pendingSurfaceMaxHeight : nativeShellLayout.pendingAskHalfMaxHeight,
+      composerRegion.height,
+    );
+    const full = Math.min(
+      keyboardState.visible ? nativeShellLayout.pendingSurfaceMaxHeight : nativeShellLayout.pendingSurfaceExpandedHeight,
+      composerRegion.height,
+    );
+    return { half, full: Math.max(half, full) };
+  }, [
+    composerRegion.height,
+    keyboardState.visible,
+    nativeShellLayout.pendingAskHalfMaxHeight,
+    nativeShellLayout.pendingSurfaceExpandedHeight,
+    nativeShellLayout.pendingSurfaceMaxHeight,
+  ]);
+  const handleMessageListUserScrollBegin = useCallback(() => {
+    if (
+      companionInlineInteraction
+      || activePendingKind !== 'ask_user_question'
+      || !activePendingRequestId
+      || activePendingCollapsed
+    ) {
+      return;
+    }
+    Keyboard.dismiss();
+    setPendingInteractionsCollapsed(
+      sessionId,
+      pendingAskRequestIds.length > 0 ? pendingAskRequestIds : [activePendingRequestId],
+      true,
+    );
+  }, [
+    activePendingCollapsed,
+    activePendingKind,
+    activePendingRequestId,
+    companionInlineInteraction,
+    pendingAskRequestIds,
+    sessionId,
+  ]);
   const pendingInteractionDock = sessionOperationLayout.composerSlot === 'pending-interaction';
   const dockKeyboardFollow = Platform.OS === 'ios' && composerDock.enabled && nativeComposerFrameAvailable
     && adaptiveWindow.regions.length === 0
@@ -13600,6 +13685,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           />
           {composerAnnotations.host}
         <View style={styles.sessionMainLayer} testID="session.mainLayer">
+          <ChatSnowfall />
           {isSharedTaskAccessRevoked ? (
             <ScrollView contentContainerStyle={{ paddingTop: messageListTopOverlayHeight + spacing.lg, paddingHorizontal: spacing.lg }}>
               <SharedTaskEndedState onReturnToTasks={() => router.replace('/devices')} />
@@ -13725,6 +13811,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     askUserContextMessages={askUserContextMessages}
                     onJumpToMessage={jumpToMessage}
                     onShareImage={shareLightboxImage}
+                    onUserScrollBegin={handleMessageListUserScrollBegin}
                     imageAnnotation={composerAnnotations.chatAnnotation}
                     queueFooter={
                             <>
@@ -13992,16 +14079,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           <PluginUiEnablePrompt deviceId={deviceId} deviceName={deviceName} sessionId={sessionId}
             online={!remoteRealtimeControlsUnavailable} active={creationScreenFocused && !shareSelectionActive} />
           {!shareSelectionActive && !companionInlineInteraction && sessionOperationLayout.pendingInteractionPlacement === 'above-composer' ? (
-            <View
+            <CollapsedAskBarDragWrap
+              bounds={askSheetBounds}
+              enabled={activePendingKind === 'ask_user_question' && activePendingCollapsed}
+              onExpand={expandCollapsedAskBar}
               style={[
                 styles.pendingInteractionSurface,
                 { maxHeight: nativeShellLayout.paletteMaxHeight },
               ]}
-              testID="interaction.aboveComposerSurface"
             >
               <ScrollView
                 keyboardShouldPersistTaps="handled"
                 nestedScrollEnabled
+                scrollEnabled={!(activePendingKind === 'ask_user_question' && activePendingCollapsed)}
                 testID="interaction.aboveComposerScroll"
               >
                 <InteractionPanel
@@ -14019,11 +14109,37 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   onError={setError}
                 />
               </ScrollView>
-            </View>
+            </CollapsedAskBarDragWrap>
           ) : null}
 
           {shareSelectionActive ? null : sessionOperationLayout.composerSlot === 'pending-interaction' ? (
-            companionInlineInteraction ? null : (
+            companionInlineInteraction ? null : useDraggableAskSheet ? (
+              <AskUserSheetContainer
+                bounds={askSheetBounds}
+                onCollapse={collapseActiveAskSheet}
+                onSnapChange={setAskSheetSnap}
+                pendingQuestionScroll={pendingQuestionScroll}
+                snap={askSheetSnap}
+              >
+                <InteractionPanel
+                  fileContext={chatFilePathContextValue}
+                  companion={companionChat}
+                  companionIdentity={companionInteractionIdentity}
+                  safeAreaBottomInset={insets.bottom}
+                  collapse={pendingInteractionCollapse}
+                  deviceId={deviceId}
+                  sessionId={sessionId}
+                  interactions={pending}
+                  activeRequestId={pendingInteractionActiveRequestId}
+                  onActiveRequestIdChange={setPendingInteractionActiveRequestId}
+                  getSourceContextTarget={getPendingAskSourceTarget}
+                  onJumpToMessage={jumpToMessage}
+                  planViewerState={pendingPlanViewerState}
+                  onPlanViewerStateChange={setPendingPlanViewerState}
+                  onError={setError}
+                />
+              </AskUserSheetContainer>
+            ) : (
             <View
               style={[
                 styles.pendingInteractionSurface,
@@ -15850,6 +15966,7 @@ function SessionComposerInput({
                       testID="session.detachedAttachment"
                     >
                       {controls.detachedAttachment}
+                      <ChatSnowcap button />
                     </ComposerFrame>
                   ) : null}
                   <ComposerFrame
@@ -15958,6 +16075,7 @@ function SessionComposerInput({
                       />
                     </View>
                   </ComposerFrame>
+                  <ChatSnowcap inset={split && !composerCardActive && controls.detachedAttachment ? composerDock.pillHeight + spacing.sm : 0} />
                 </View>
               </Reanimated.View>
     </>

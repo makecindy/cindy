@@ -66,8 +66,58 @@ Chat Server `/me.capabilities` 新增两个可选能力位（均为 append-only�
 
 ## 远控与多端兼容
 
-- Desktop 经 `botGroupRemoteResourceCore` 向 Mobile 透传 `chatMode`、`topicPostPermission`、`supportsTopicMode`、`supportsMessageDelete`、消息 `title` 与 `canDelete`，不新增 Device Link relay 字段，自建中转无需改动。
+- Desktop 经 `botGroupRemoteResourceCore` 向 Mobile 透传 `chatMode`、`topicPostPermission`、`chatModeChangedSeq`、`slowmodeSeconds`、`topicPostSlowmodeSeconds`、`supportsTopicMode`、`supportsMessageDelete`、`supportsSlowmode`、`supportsTopicLock`、消息 `title`、`entryMode`、`locked`/`lockedAt`/`lockedBy`、`canDelete` 与 `canLock`，不新增 Device Link relay 字段，自建中转无需改动。
 - Mobile 直连路径（`apps/mobile/src/chat/chatServerClient.ts`）与 Desktop（`apps/desktop/src/main/maker-ipc/chatServer.ts`）共用上述 wire 语义与错误码。
+
+## 二期追加契约（2026-12-09：限频、话题锁定与存量分界）
+
+> 产品与交互闭环见[群聊话题模式二期产品与技术方案](../../product-rules/bot-group-topic-mode-v2.md)。以下全部为 append-only 扩展，旧服务端或旧客户端均零破坏。
+
+### 能力协商（追加）
+
+Chat Server `/me.capabilities` 新增两个可选能力位：
+
+- `groupSlowmode: 1`：服务端支持群发言频率限制（`slowmode_seconds`）与话题模式发新话题频率限制（`topic_post_slowmode_seconds`），以及 `429 SLOWMODE_LIMITED` 冷却返回。
+- `groupTopicLock: 1`：服务端支持群主/管理员锁定与解锁话题首帖，并在锁后拦截新回复与新唤醒（`409 TOPIC_LOCKED`）。
+
+旧服务端不返回对应能力位时，客户端隐藏限频设置与锁定/解锁入口；存量老群分界线随消息与房间可选字段自动生效，无需单独能力位。
+
+### 慢速模式 / 限频（Slowmode）
+
+- `Room` 快照（仅 `kind === 'group'`）新增可选字段：
+  - `slowmode_seconds?: number | null`：群内「发言 / 话题内回复」冷却间隔（秒），缺省或 `0` 表示关闭；普通群与话题模式共用。
+  - `topic_post_slowmode_seconds?: number | null`：话题模式下「发布新话题（顶层首帖）」冷却间隔（秒），缺省或 `0` 表示关闭；切回普通群时服务端保留原值，再次切入话题模式时恢复。
+  - 有效范围：`0` 到 `86400` 之间的整数；客户端预设档位 `[0, 10, 30, 60, 300, 900, 3600]`，并对服务端返回的任意合法正整数做友好格式化展示。
+- `PATCH /conversations/:id`（`owner` / `admin` + `expectedRevision`）新增可选字段：
+  - `slowmodeSeconds?: number`
+  - `topicPostSlowmodeSeconds?: number`
+- **豁免规则**：群主（`owner`）、管理员（`admin`）与伙伴/群 Cindy（`bot` / `integration`）天然豁免，不触发限频冷却。
+- **双桶冷却语义**：
+  - `scope = 'topic_post'`：话题模式下发布顶层首帖（`chat_mode === 'topic' && threadRootId === null`），受 `topic_post_slowmode_seconds` 约束；
+  - `scope = 'message'`：普通群主线发言或话题内回复（`chat_mode !== 'topic' || threadRootId !== null`），受 `slowmode_seconds` 约束。
+- **限频拒绝与全局 429 隔离**：
+  - 触发限频时服务端返回 HTTP `429`，错误码固定为 `SLOWMODE_LIMITED`，并在 `details` 返回 `{ retryAfterMs?: number, retryAt?: string | number, scope?: 'topic_post' | 'message' }`（同时可附带标准 `Retry-After` 头）。
+  - 客户端**不得**将 `SLOWMODE_LIMITED` 当作账号级全局 429 冷却或后台静默重试错误：必须立即撤回该条乐观发送、完整保留用户输入草稿、不阻塞其他群聊队列，并按 `retryAt` / `retryAfterMs` 更新本群对应 `scope` 的倒计时提示。
+
+### 锁定 / 结案话题（Lock Thread）
+
+- `Message`（仅顶层消息 `threadRootId === null`）新增可选字段：`locked?: boolean`、`lockedAt?: string | null`、`lockedBy?: string | null`。
+- `/threads` 摘要项新增可选字段：`locked?: boolean`。
+- 新增端点：`PATCH /conversations/:id/messages/:messageId/lock`，请求体 `{ locked: boolean, operationId?: string }`（支持现有 `X-Chat-Actor` 管理身份校验与幂等）。
+  - 权限：仅 `owner` / `admin` 可对群内未删除的非系统顶层消息执行锁定或解锁；普通成员越权返回 `403 TOPIC_LOCK_FORBIDDEN`。
+  - 回退闭环：群切回普通模式后，若存在历史已锁定话题（`locked === true`），群主/管理员仍可对其执行解锁。
+  - 副作用：服务端更新 `locked`/`lockedAt`/`lockedBy` 并推送 `message.updated`；锁后对任意成员向该 `threadRootId` 发表新回复一律返回 `409 TOPIC_LOCKED`；切换锁定状态不强杀已入队或正在运行的 Bot 执行。
+
+### 存量老群切换分界线（Legacy History Boundary）
+
+- `Message` 新增可选字段：`entry_mode?: 'standard' | 'topic'`（记录该顶层消息发出时群所处的模式；存量历史消息缺省为 `'standard'`）。
+- `Room` 新增可选字段：`chat_mode_changed_seq?: string | null`（最近一次模式切换的系统事件或分界序号，用于未填充 `entry_mode` 时的次级分界判断）。
+- 切换模式时服务端写入的 `origin: 'system'` 系统事件可携带结构化卡片 `{ type: 'card', namespace: 'cindy.chat-mode-changed', schemaRevision: 1, data: { chatMode: 'standard' | 'topic', actorName?: string } }`，客户端渲染为居中分界线（「从这里开始使用话题模式」/「从这里恢复普通聊天」）。
+- **降级推导顺序**（Desktop 与 Mobile 共用纯函数 `resolveBotGroupTimelineEntryModes`）：
+  1. 顶层消息若明确携带 `entryMode`，直接使用；
+  2. 否则若时间线中出现 `cindy.chat-mode-changed` 系统事件，按事件顺序分段推导前后消息的模式；
+  3. 否则若房间携带 `chatModeChangedSeq` 且消息有可比较的 `serverSequence`，分界前旧消息在话题模式下保留 `'standard'`，分界后使用 `room.chat_mode`；
+  4. 以上均缺省时回退到 `room.chat_mode ?? 'standard'`（完全兼容一期旧服与新建话题群）。
 
 ## 发布顺序与降级矩阵
 

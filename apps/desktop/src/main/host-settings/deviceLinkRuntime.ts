@@ -8,9 +8,10 @@ import {
 import { HOST_SETTINGS_DOMAINS, type SettingsOwnerStamp } from '../../shared/hostSettings.js';
 import { settingsWebCommandSchema, type SettingsWebCommand, type SettingsWebResult } from '../../shared/settingsWeb.js';
 import type { DeviceRemoteSettingsRemoteHandler } from '../device-link/dispatch.js';
+import { readModelSettings } from './additionalModels.js';
 import type { HostSettingsCaller } from './index.js';
 import { executeDeviceManagement } from './managementRuntime.js';
-import { assertSettingsOwner, currentSettingsOwner } from './personalization.js';
+import { assertSettingsOwner, currentSettingsOwner, isManagedCloudInstance } from './personalization.js';
 import { executeHostSettingsCoreCommand } from './webRuntime.js';
 import { readDeviceAccessEpoch } from '../device-link/deviceAccessFence.js';
 import { getUserDataDir } from '../userDataPath.js';
@@ -120,7 +121,11 @@ export function createDesktopDeviceRemoteSettingsHandler(): DeviceRemoteSettings
     currentOwner: currentSettingsOwner,
     assertOwner: assertSettingsOwner,
     deviceAccessEpoch: () => readDeviceAccessEpoch(getUserDataDir()),
-    executeCore: executeHostSettingsCoreCommand,
+    executeCore: isManagedCloudInstance()
+      ? executeHostSettingsCoreCommand
+      : (caller, command, assertCurrent) => executeHostSettingsCoreCommand(
+        { ...caller, readDesktopModel: readModelSettings }, command, assertCurrent,
+      ),
     executeManage: (controllerDeviceId, command, assertCurrent) =>
       executeDeviceManagement(controllerDeviceId, command, assertCurrent),
   });

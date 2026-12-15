@@ -2,7 +2,7 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import type { DirectInputRecoveryReceipt } from './agent-input-coordinator.js';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
-import { createQueuedAcceptedCallbacks } from './queuedAcceptedCallbacks.js';
+import { createQueuedAcceptedCallbacks, type QueuedAcceptedCallbackContext } from './queuedAcceptedCallbacks.js';
 import {
   formatAgentMessage,
   formatOrcaCommunicationMessage,
@@ -145,6 +145,7 @@ export type OrcaInterAgentSendToSessionInternalResult =
         | 'WORKTREE_UNAVAILABLE'
         | 'DELIVERY_UNKNOWN'
         | 'PERMISSION_DENIED'
+        | 'REQUEST_CANCELLED'
         | 'INTERNAL';
       message: string;
     };
@@ -262,7 +263,7 @@ export interface OrcaInterAgentDispatcher {
   ) => Promise<DispatchOrcaInterAgentMessageResult>;
   registerQueuedOrcaInterAgentAcceptedCallback: (
     clientId: string,
-    accepted: () => void | Promise<void>,
+    accepted: (context?: QueuedAcceptedCallbackContext) => void | Promise<void>,
     rollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>,
     commit?: () => void | Promise<void>,
   ) => void;

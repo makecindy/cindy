@@ -1300,11 +1300,11 @@
     "windowsError": "Die Autorisierung wurde nicht abgeschlossen. Versuche es auf diesem Computer erneut.",
     "windowsErrorDetail": "Fehlercode {{code}}",
     "permissionsTitle": "Remotedesktop-Berechtigungen",
-    "permissionsIntro": "Erlaube auf dem gesteuerten Mac die Bildschirmaufnahme, um den Schreibtisch zu sehen. Für Tastatur und Maus muss Cindy auch Apps steuern dürfen. Cindy prüft die Freigaben automatisch.",
+    "permissionsIntro": "Erlaube auf dem gesteuerten Mac die Bildschirmaufnahme, um den Schreibtisch zu sehen. Für Tastatur und Maus muss {{app}} auch Apps steuern dürfen. Cindy prüft die Freigaben automatisch.",
     "permissionsReady": "Die Systemberechtigungen sind erteilt. Du kannst die Verbindung wiederherstellen.",
     "screenRecording": "Bildschirmaufnahme",
     "accessibility": "Tastatur- und Maussteuerung",
-    "screenRecordingHelp": "Erlaube der laufenden Cindy-App unter „Bildschirmaufnahme“ oder „Aufnahme von Bildschirm & Systemaudio“, den Bildschirm aufzunehmen. Öffne Cindy erneut, wenn macOS dich dazu auffordert.",
+    "screenRecordingHelp": "Erlaube der laufenden {{app}}-App unter „Bildschirmaufnahme“ oder „Aufnahme von Bildschirm & Systemaudio“, den Bildschirm aufzunehmen. Öffne {{app}} erneut, wenn macOS dich dazu auffordert.",
     "accessibilityHelp": "Wähle in „Datenschutz & Sicherheit“ die App aus dem Systemdialog. Unter „System & App Protection Override“ kannst du festlegen, welche Apps sie steuern darf. Aktiviere bei älteren Versionen die Bedienungshilfen.",
     "permissionChecking": "Wird geprüft…",
     "permissionGranted": "Erteilt",
@@ -1324,6 +1324,7 @@
     "permissionHint": "Erlaube auf dem Computer in den Systemeinstellungen die Bildschirmaufnahme und die Bedienungshilfen und stelle dann die Verbindung erneut her. Die Steuerungsberechtigung findest du ab macOS 27.3 unter „System & App Protection Override“, auf älteren Versionen unter „Bedienungshilfen“.",
     "inputUnsupported": "Die aktuelle Desktopumgebung dieses Computers unterstützt die Fernsteuerung von Tastatur und Maus in Cindy nicht.",
     "controlUnavailable": "Die Fernsteuerung von Tastatur und Maus ist vorübergehend nicht verfügbar. Verbinde dich erneut, um es noch einmal zu versuchen.",
+    "backgroundService": "Der Remotedesktop läuft auch nach dem Beenden von Cindy im Hintergrund. Schalte diese Option aus, um den Dienst zu stoppen.",
     "beingControlled": "Dein Desktop wird gesteuert",
     "beingViewed": "Dein Desktop wird angesehen",
     "controlledByDevice": "{{name}} steuert deinen Desktop",
@@ -1558,6 +1559,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "Dieser Anbieter wird in SSH-Remote-Sitzungen nicht unterstützt – wähle eine andere Quelle",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "Remote-Aufgaben können kein Claude-Abonnement nutzen – wähle ein Gateway- oder API-Schlüssel-Modell",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "Das Zielgerät antwortet gerade nicht. Das Netzwerk ist möglicherweise langsam oder das Gerät ausgelastet. Cindy prüft die Verbindung automatisch; versuch es erneut, sobald sie wieder steht.",
+    "DB_SCAN_TIMEOUT": "Zeitüberschreitung beim Datenbankscan. Versuche es später erneut.",
     "INTERNAL": "Vorgang fehlgeschlagen. Versuch es später erneut.",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "Die SSH-Konfiguration auf dem Datenträger wurde geändert. Lade sie neu und versuch es erneut.",
     "SSH_CONFIG_RELOAD_REQUIRED": "Die SSH-Konfiguration wurde gespeichert, aber Cindy konnte sie nicht aktualisieren. Lade die SSH-Konfiguration neu.",
@@ -3158,8 +3160,8 @@
       },
       "linuxUpdates": {
         "title": "Linux: Installation und Updates",
-        "description": "Ubuntu verwendet System-.deb-Pakete. Arch Linux und Omarchy verwenden das verwaltete Benutzerinstallationsprogramm mit derselben verifizierten .deb-Nutzlast, ohne einen Debian-Paketmanager.",
-        "item1": "Ubuntu: sudo apt install ./cindy-<version>-<arch>.deb verwenden. Arch/Omarchy: der Anleitung zur Benutzerinstallation in docs/linux.md folgen.",
+        "description": "Ubuntu verwendet System-.deb-Pakete. Arch Linux, Omarchy und Fedora verwenden das verwaltete Benutzerinstallationsprogramm mit derselben verifizierten .deb-Nutzlast, ohne einen Debian-Paketmanager.",
+        "item1": "Ubuntu: sudo apt install ./cindy-<version>-<arch>.deb verwenden. Arch/Omarchy/Fedora: der Anleitung zur Benutzerinstallation in docs/linux.md folgen.",
         "item2": "Nach Auswahl von „Aktualisieren“ erfordern systemweite .deb-Installationen eine Autorisierung; verwaltete Benutzerinstallationen wechseln die Version ohne Systempasswort. Andere paketverwaltete Installationen verwenden ihren Paketmanager.",
         "item3": "Linux x64 und arm64 unterstützen den Beta-Kanal. Verwaltete Benutzerinstallationen können Updates im Leerlauf automatisch installieren; systemweite .deb-Installationen mit passwortloser Autorisierung können Updates ebenfalls im Leerlauf installieren, während andere systemweite .deb-Installationen Updates nur bei einem von dir gewählten Neustart anwenden."
       },
@@ -3702,7 +3704,14 @@
           "recordingFailed": "Die Aufzeichnung der Tastenkombination konnte nicht gestartet werden: {{error}}",
           "listenerUnavailable": "Die Tastenkürzelerfassung konnte nicht gestartet werden – starte Cindy neu und versuche es erneut",
           "pendingInputMonitoring": "Tastenkürzel gespeichert – es wird wirksam, sobald du die Berechtigung zur Tastenkürzelerfassung erteilst"
-        }
+        },
+        "waylandPortalUnavailable": "Dieser Wayland-Desktop stellt das GlobalShortcuts-Portal nicht bereit; globale Sprachtastenkürzel sind daher nicht verfügbar. Wähle beim Anmelden einen X11-Desktop (Xorg) oder nutze die Spracheingabe-Schaltfläche in der App.",
+        "waylandPortalAvailable": "Über das System-GlobalShortcuts-Portal zum Sprechen gedrückt halten. Unter Wayland wird erkannter Text in die Zwischenablage kopiert — zum Einfügen Strg+V drücken.",
+        "waylandPortalHyprlandAvailable": "Über das System-GlobalShortcuts-Portal zum Sprechen gedrückt halten. Unter Hyprland wird erkannter Text automatisch in die aktive App eingefügt oder in die Zwischenablage kopiert, falls automatisches Einfügen nicht verfügbar ist.",
+        "waylandPortalAppIdRequired": "Das System konnte Cindy nicht als App erkennen; globale Sprachtastenkürzel lassen sich daher nicht über GlobalShortcuts registrieren. Starte die installierte Version von Cindy über das Anwendungsmenü oder nutze die Spracheingabe-Schaltfläche in der App.",
+        "waylandPortalHelperDependencyMissing": "Globale Sprachtastenkürzel unter Wayland erfordern PyGObject, das auf diesem System nicht installiert ist. Installiere es und starte Cindy neu (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject) oder nutze die Spracheingabe-Schaltfläche in der App.",
+        "waylandPortalBound": "Gebunden",
+        "waylandPortalHyprlandHint": "Bei Hyprland registriert. Binde in deiner Hyprland-Konfiguration eine Taste an {{shortcutId}}, z. B. {{legacyBind}} oder in Hyprland 0.56 Lua: {{luaBind}}."
       },
       "permissions": {
         "granted": "Erteilt",
@@ -4930,6 +4939,12 @@
           "noPricing": "Keine Preisdaten für diese Route",
           "perMtok": "/ Million Tokens",
           "discount": "Rabatt",
+          "reasoningToggle": "Automatisch · Denken ein/aus",
+          "reasoningManual": "Manuell · {{levels}}",
+          "reasoningOmit": "Keine Angabe",
+          "reasoningUnknownHint": "Keine Stufen gemeldet. Nur bei Unterstützung durch den Dienst manuell wählen.",
+          "reasoningManualHint": "Gilt nur für dieses Modell. Der Dienst muss diese Stufen unterstützen.",
+          "reasoningOmitHint": "Der Dienst verwendet seinen Standardwert. Es wird keine Denkintensität gesendet.",
           "defaultEffort": "Standard-Denkintensität",
           "defaultEffortHint": "Die anfängliche Denkintensität für neue Aufgaben. Du kannst sie innerhalb einer Aufgabe weiterhin anpassen.",
           "contextLimit": "Kontextlimit",
@@ -6618,6 +6633,9 @@
     "collaboration": {
       "loading": "Zusammenarbeitseinstellungen werden geladen…",
       "title": "Zusammenarbeit",
+      "remoteWorkerModel": "Standardmodell für Remote-Worker",
+      "remoteWorkerModelHint": "Worker, die von diesem Computer an andere gesendet werden, verwenden standardmäßig dieses Modell und diese Denkintensität. Das gilt auch für KI-Aufträge. Der ausführende Computer wählt den Anbieter.",
+      "remoteWorkerModelUnavailable": "Der ausgewählte Computer unterstützt das Standardmodell oder die Denkintensität nicht. Wähle eine andere Option.",
       "workerSoftLimit": "Weiches Worker-Limit",
       "workerSoftLimitHint": "Warnt, wenn die Anzahl der Worker diesen Schwellenwert erreicht.",
       "workerHardLimit": "Hartes Worker-Limit",
@@ -6788,9 +6806,9 @@
         "title": "Browserautomatisierung",
         "description": "Ein eigener Browser für Agents – getrennt von deinem alltäglichen Chrome",
         "toggleAria": "Browserautomatisierung umschalten",
-        "toggleHint": "Die Browser-Einstellung dieses Projekts gilt ab dem Start oder Neustart seiner Agent-Sitzungen.",
+        "toggleHint": "Die Browser-Einstellung dieses Projekts gilt für neue Agent-Sitzungen und wird automatisch mit unterstützten laufenden Sitzungen synchronisiert (beschäftigte Sitzungen übernehmen sie im Leerlauf oder in der nächsten Runde).",
         "userDefaultScopeHint": "Hier änderst du den Standard auf diesem Computer. Um die Einstellung eines Remote-Projekts zu ändern, öffne die Einstellungen auf dem Computer, auf dem das Projekt ausgeführt wird.",
-        "userDefaultToggleHint": "Wenn du den Browser-Standard änderst, wird der lokale Codex automatisch aktualisiert, sobald er nichts mehr ausführt. Deine Aufgaben und der Chatverlauf bleiben erhalten. Codex lädt alle Einstellungen für integrierte Werkzeuge neu. Projekteinstellungen haben Vorrang. Pi und andere Agents übernehmen den Browser-Standard beim nächsten Start oder Neustart.",
+        "userDefaultToggleHint": "Wenn du den Browser-Standard änderst, wird der lokale Codex automatisch aktualisiert, sobald er nichts mehr ausführt. Deine Aufgaben und der Chatverlauf bleiben erhalten. Codex lädt alle Einstellungen für integrierte Werkzeuge neu. Projekteinstellungen haben Vorrang. Pi und andere unterstützte Agents synchronisieren den Browser-Standard im Leerlauf oder in der nächsten Runde ebenfalls automatisch.",
         "noProjectHint": "Öffne die Einstellungen in einer Projektaufgabe, um die Browserautomatisierung für dieses Projekt umzuschalten.",
         "detected": "{{browser}} erkannt",
         "snapDetected": "Snap-Version von {{browser}} erkannt. Die Snap-Sandbox verhindert, dass der eigenständige Browser auf Cindys Profilverzeichnis zugreift; wechsle zum Seitenleisten-Browser oder installiere ein natives Paket (z. B. Google Chrome .deb).",
@@ -7081,7 +7099,7 @@
       "description": "Lege Standardwerte für Werkzeuge fest oder passe sie für ein Projekt an. Projekteinstellungen haben Vorrang.",
       "empty": "Keine Tools verfügbar.",
       "toggleAria": "Tool {{name}} umschalten",
-      "toggleHint": "Neue oder neu gestartete Agent-Sitzungen übernehmen diese Werkzeugeinstellungen.",
+      "toggleHint": "Neue Agent-Sitzungen und unterstützte laufende Sitzungen synchronisieren diese Werkzeugeinstellungen automatisch.",
       "loadFailed": "Tool-Liste konnte nicht geladen werden",
       "scopePicker": {
         "ariaLabel": "Geltungsbereich der Einstellungen für integrierte Tools wechseln",
@@ -7097,8 +7115,8 @@
         "productTooltip": "Von den Cindy-Produktstandards übernommen"
       },
       "toast": {
-        "enabled": "{{name}} aktiviert — gilt ab der nächsten Sitzung",
-        "disabled": "{{name}} deaktiviert — gilt ab der nächsten Sitzung",
+        "enabled": "{{name}} aktiviert — gilt automatisch für neue und unterstützte laufende Agent-Sitzungen",
+        "disabled": "{{name}} deaktiviert — gilt automatisch für neue und unterstützte laufende Agent-Sitzungen",
         "toggleFailed": "Tool konnte nicht umgeschaltet werden",
         "cannotModifyEssential": "{{name}} ist ein unverzichtbares Tool und kann nicht deaktiviert werden."
       },
@@ -9840,7 +9858,10 @@
       "resetAllConfirm": {
         "heading": "Alle Tastenkürzel zurücksetzen?",
         "message": "Dadurch werden {{count}} angepasste Tastenkürzel auf die Standardbelegung zurückgesetzt."
-      }
+      },
+      "waylandPortalConfigure": "Systemtastenkürzel konfigurieren",
+      "waylandUnsupportedBadge": "Nicht unterstützt",
+      "waylandScreenshotUnavailable": "Bereichs-Bildschirmfotos sind unter Wayland noch nicht verfügbar. Wähle beim Anmelden einen X11-Desktop (Xorg), um sie zu nutzen."
     },
     "ghosts": {
       "title": "Plugins",
@@ -10508,6 +10529,7 @@
         "uiHost": "Oberflächen und Host-Aktionen in Cindy bereitstellen",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "Ein Haustier über dem Eingabefeld anzeigen. Es erhält relative Mausbewegungen im Chat, Tippaktivität, Cursorposition und Aufgabenstatus, ohne Nachrichtentext.",
           "viewScope": "Plugin-Seite anzeigen ({{scope}})",
           "view": "{{scope}} Seite mit „{{name}}“ anzeigen",
           "resource": "{{kind}}-Ressource „{{name}}“ verwenden",
@@ -11101,9 +11123,6 @@
         "cancel": "Abbrechen",
         "action": "Rezension schreiben",
         "distribution": "Bewertungsverteilung",
-        "open": "Plugin bewerten",
-        "collapse": "Rezension schließen",
-        "choosePlugin": "Plugin auswählen",
         "loading": "Rezension wird geladen…",
         "loadFailed": "Die Rezension konnte nicht geladen oder gespeichert werden.",
         "notInstalled": "Installiere dieses Plugin, um es zu bewerten.",
@@ -11456,7 +11475,7 @@
       "dialog": {
         "createTitle": "MCP-Server hinzufügen",
         "editTitle": "MCP-Server bearbeiten",
-        "desc": "Nur Remote-MCP über http / sse. Neue Agent-Sitzungen können ihn nach dem Speichern aufrufen; laufende Agent-Sitzungen bleiben unverändert.",
+        "desc": "Nur Remote-MCP über http / sse. Nach dem Speichern nutzen neue Agent-Sitzungen ihn, und unterstützte laufende Sitzungen synchronisieren ihn automatisch im Leerlauf oder in der nächsten Runde.",
         "embeddedGuide": "Dein Assistent hat dieses Formular geöffnet, um MCP für die aktuelle Aufgabe einzurichten. Prüfe die vorausgefüllten Angaben anhand der Anleitung des Anbieters, ergänze fehlende Angaben und speichere die Konfiguration.",
         "teammateDesc": "Nur Remote-MCP über http / sse. Nach dem Speichern fügt dein Freund ihn seinen Werkzeugen hinzu und kann ihn ab der nächsten Nachricht in diesem Chat nutzen; eine neue Aufgabe ist nicht nötig."
       },
@@ -11490,7 +11509,7 @@
       },
       "deleteConfirm": {
         "title": "„{{name}}“ löschen?",
-        "message": "Neue Agent-Sitzungen laden diesen MCP nicht mehr.",
+        "message": "Nach dem Löschen laden neue Agent-Sitzungen diesen MCP nicht mehr, und unterstützte laufende Sitzungen synchronisieren die Entfernung im Leerlauf oder in der nächsten Runde.",
         "confirm": "Löschen"
       },
       "duplicates": {
@@ -14254,7 +14273,11 @@
         "removeTopicTitle": "Thementitel entfernen",
         "topicPostManagersOnly": "Nur Gruppenbesitzer und Admins können neue Themen starten. Öffne ein vorhandenes Thema, um mitzudiskutieren.",
         "newTopic": "Neues Thema",
-        "closeNewTopic": "Eingabefeld schließen"
+        "closeNewTopic": "Eingabefeld schließen",
+        "slowmodeActive": "Langsamer Modus: 1 Nachricht alle {{duration}}",
+        "slowmodeTopicActive": "Langsamer Modus: 1 neues Thema alle {{duration}}",
+        "slowmodeCooldown": "Langsamer Modus · noch {{duration}} bis zum Senden",
+        "slowmodeTopicCooldown": "Langsamer Modus · noch {{duration}} bis zum neuen Thema"
       },
       "outbox": {
         "sending": "Wird gesendet…",
@@ -14296,7 +14319,14 @@
         "deleteMessage": "Löschen",
         "deleteMessageTitle": "Diese Nachricht löschen?",
         "deleteMessageHint": "Die Nachricht wird für alle Mitglieder in der Gruppe entfernt.",
-        "deleteMessageFailed": "Nachricht konnte nicht gelöscht werden."
+        "deleteMessageFailed": "Nachricht konnte nicht gelöscht werden.",
+        "lockTopic": "Thema sperren",
+        "unlockTopic": "Thema entsperren",
+        "lockTopicFailed": "Sperrstatus des Themas konnte nicht aktualisiert werden.",
+        "chatModeSwitchedToTopic": "Ab hier gilt der Themenmodus",
+        "chatModeSwitchedToStandard": "Ab hier gilt wieder der Standardchat",
+        "chatModeSwitchedToTopicBy": "{{name}} hat den Themenmodus aktiviert · neue Nachrichten erscheinen als Themen",
+        "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt"
       },
       "notice": {
         "memberJoined": "{{name}} ist der Gruppe beigetreten",
@@ -14430,7 +14460,10 @@
         "topicPostForbidden": "Nur Gruppenbesitzer und Admins können neue Themen erstellen.",
         "threadShareForbidden": "Im Themenmodus können Antworten nicht in den Hauptverlauf geteilt werden.",
         "topicRootDeleted": "Dieses Thema wurde gelöscht. Neue Antworten sind nicht mehr möglich.",
-        "messageDeleteForbidden": "Du kannst diese Nachricht nicht löschen."
+        "messageDeleteForbidden": "Du kannst diese Nachricht nicht löschen.",
+        "slowmodeLimited": "Der langsame Modus ist aktiv. Warte die Abkühlzeit ab.",
+        "topicLocked": "Dieses Thema ist gesperrt und akzeptiert keine neuen Antworten.",
+        "topicLockForbidden": "Nur Gruppeninhaber oder Admins können Themen sperren oder entsperren."
       },
       "organizer": "Organisator",
       "plan": {
@@ -14924,7 +14957,17 @@
           "transferLeaveLabel": "Neue Gruppenleitung",
           "transferLeaveConfirm": "Übertragen und verlassen",
           "transferLeaveRowHint": "Inhaberschaft in einem Schritt übertragen und verlassen",
-          "hideQuiet": "Nur aus meiner Liste ausblenden"
+          "hideQuiet": "Nur aus meiner Liste ausblenden",
+          "slowmodeOff": "Aus",
+          "slowmodeSeconds": "{{count}} Sek.",
+          "slowmodeMinutes": "{{count}} Min.",
+          "slowmodeHours": "{{count}} Std.",
+          "messageSlowmode": "Langsamer Modus",
+          "messageSlowmodeHint": "Mindestwartezeit zwischen Nachrichten für Mitglieder. Gruppeninhaber, Admins und Freunde sind ausgenommen.",
+          "topicPostSlowmode": "Intervall für neue Themen",
+          "topicPostSlowmodeHint": "Mindestwartezeit zwischen neuen Themen für Mitglieder. Gruppeninhaber, Admins und Freunde sind ausgenommen.",
+          "topicReplySlowmode": "Intervall für Themenantworten",
+          "topicReplySlowmodeHint": "Mindestwartezeit zwischen Antworten in Themen für Mitglieder. Gruppeninhaber, Admins und Freunde sind ausgenommen."
         },
         "edit": {
           "bannerTitle": "Nachricht bearbeiten",
@@ -14986,7 +15029,9 @@
       "topicCard": {
         "replyTopic": "Auf Thema antworten",
         "expand": "Erweitern",
-        "collapse": "Einklappen"
+        "collapse": "Einklappen",
+        "lockedBadge": "Gesperrt",
+        "viewTopic": "Thema ansehen"
       }
     },
     "joined": {
@@ -15135,7 +15180,8 @@
       "useAvatar": "Dieses Porträt verwenden",
       "liveAvatars": "Live-Avatare",
       "liveBlackCat": "Minimalistische schwarze Katze",
-      "liveBlackCatHint": "Reagiert live auf Gesprächszustände"
+      "liveBlackCatHint": "Reagiert live auf Gesprächszustände",
+      "remoteCreateUnsupported": "{{device}} benötigt eine neuere Cindy-Version, um Freunde aus der Ferne zu erstellen."
     },
     "import": {
       "title": "Freund importieren",
@@ -15362,7 +15408,16 @@
         "offline": "Die Cloud ist nicht erreichbar. Versuche es später erneut",
         "stillClearing": "Die Inhalte in der Cloud werden noch gelöscht. Schalte die Synchronisierung danach wieder ein",
         "failed": "Die Cloud-Synchronisierung für {{name}} konnte nicht geändert werden. Versuche es später erneut"
-      }
+      },
+      "requestRemoteControl": "Fernsteuerung anfragen",
+      "requestRemoteControlPurpose": "Von einem anderen Computer mit Freund {{name}} verbinden",
+      "requestRemoteControlPending": "Anfrage an „{{device}}“ gesendet. Warte auf Freigabe auf diesem Computer…",
+      "requestRemoteControlEnabled": "Fernsteuerung wurde auf „{{device}}“ aktiviert. Verbindung wird wiederhergestellt…",
+      "requestRemoteControlDeclined": "Die Anfrage zur Fernsteuerung wurde auf „{{device}}“ abgelehnt.",
+      "requestRemoteControlExpired": "Die Bestätigung auf „{{device}}“ ist abgelaufen.",
+      "requestRemoteControlBusy": "„{{device}}“ bearbeitet eine andere Anfrage oder hat kürzlich eine erhalten. Kurz später erneut versuchen.",
+      "requestRemoteControlNoResponse": "„{{device}}“ hat nicht geantwortet. Möglicherweise nicht erreichbar oder veraltete Cindy-Version.",
+      "requestRemoteControlUnavailable": "„{{device}}“ konnte nicht erreicht werden. Prüfe, ob der Computer online ist."
     },
     "market": {
       "heading": "Freunde entdecken",
@@ -15873,6 +15928,42 @@
       "metaSource": "Quelle",
       "metaWorkspace": "Arbeitsbereich",
       "metaGoal": "Ziel"
+    },
+    "configSync": {
+      "title": "Konfiguration von „{{name}}“ kopieren",
+      "description": "Kopiert Persönlichkeit, Profil, eigene Skills und Funktionsvorlieben auf einen anderen Computer, ohne den Hauptcomputer zu wechseln.",
+      "syncToComputer": "Konfiguration auf anderen Computer kopieren…",
+      "copyToThisComputer": "Konfiguration auf diesen Computer kopieren…",
+      "copyHereShort": "Konfiguration hierher kopieren",
+      "settingsLocalRow": "Konfiguration auf anderen Computer kopieren",
+      "settingsRemoteRow": "Konfiguration auf diesen Computer kopieren",
+      "targetComputer": "Zielcomputer",
+      "noTargetComputer": "Kein anderer Online-Computer mit aktivierter Fernsteuerung verfügbar.",
+      "modeLabel": "Ziel",
+      "modeCreate": "Neuer eigenständiger Freund",
+      "modeUpdate": "Vorhandenen Freund aktualisieren",
+      "newBuddyName": "Name des neuen Freundes",
+      "targetBuddy": "Vorhandener Freund",
+      "confirmOverwrite": "Beschreibung, Persönlichkeit, Avatar, eigene Skills und Funktionsvorlieben von „{{name}}“ überschreiben. Chatverlauf, Speicher, Arbeitsordner, Modell, Berechtigungen und Kanalbindungen bleiben erhalten.",
+      "scopeIncluded": "Wird kopiert: Persönlichkeit, Beschreibung, Nutzerkontext, Avatar, eigene Skills und Funktionsvorlieben.",
+      "scopeExcluded": "Wird nicht kopiert: Chatverlauf, Speicher, Arbeitsordner, IM-Bindungen, Zugangsdaten und Geheimnisse. Modell und Berechtigungen folgen den Standardwerten des Zielcomputers.",
+      "submitCreate": "Als neuen Freund kopieren",
+      "submitUpdate": "Konfiguration überschreiben",
+      "created": "Konfiguration als neuen Freund „{{name}}“ auf {{device}} kopiert.",
+      "updated": "Konfiguration von „{{name}}“ auf {{device}} aktualisiert.",
+      "openBuddy": "Freund öffnen",
+      "missingCapabilitiesNotice": "{{count}} referenzierte Funktionen sind auf dem Zielcomputer nicht installiert ({{items}}).",
+      "partialSkillsNotice": "{{count}} eigene Skills konnten nicht kopiert werden.",
+      "errors": {
+        "snapshotMissing": "Für „{{name}}“ liegt kein synchronisierter Cloud-Schnappschuss vor. Bringe den Hauptcomputer online oder aktiviere Fernsteuerung.",
+        "remoteUnsupported": "{{device}} benötigt eine neuere Cindy-Version zum Kopieren von Konfigurationen.",
+        "remoteOffline": "{{device}} ist offline. Bringe den Computer online und versuche es erneut.",
+        "remoteControlOff": "{{device}} erlaubt keine Fernsteuerung.",
+        "remoteModelUnavailable": "Wähle auf {{device}} zuerst ein verfügbares Standardmodell und versuche es erneut.",
+        "cindyBlocked": "Die Standard-Cindy-Identität kann nicht auf andere Computer kopiert werden.",
+        "failed": "Konfiguration von „{{name}}“ konnte nicht auf {{device}} kopiert werden.",
+        "partialRemoteCreate": "„{{createdName}}“ wurde auf „{{device}}“ erstellt, aber die Einstellungen konnten nicht angewendet werden. Bestätige unten, um die Aktualisierung erneut zu versuchen."
+      }
     }
   },
   "common": {
@@ -18376,7 +18467,9 @@
       "inputFailed": "Eingabe fehlgeschlagen",
       "transcriptKept": "Erkannter Text beibehalten",
       "permissionRequired": "Berechtigung erforderlich",
-      "error": "Spracheingabe fehlgeschlagen"
+      "error": "Spracheingabe fehlgeschlagen",
+      "copiedToClipboard": "In die Zwischenablage kopiert",
+      "clipboardUnconfirmed": "Manuell kopieren"
     },
     "hint": "Tastenkürzel erneut drücken, um Text einzugeben",
     "placeholder": "Sprich jetzt…",
@@ -18387,7 +18480,9 @@
       "unconfirmed": "Es konnte nicht bestätigt werden, ob die automatische Eingabe erfolgreich war. Kopiere bei Bedarf das Transkript.",
       "permission": "Für die Spracheingabe in der aktuellen App ist die Bedienungshilfen-Berechtigung erforderlich. Erteile sie und versuche es erneut.",
       "appNotAllowed": "{{app}} darf diese App nicht steuern, daher wurde der Text nicht eingegeben. Füge die App in „System & App Protection Override“ für {{app}} hinzu oder kopiere den Text und füge ihn selbst ein.",
-      "failed": "Automatische Eingabe fehlgeschlagen. Kopiere das Transkript und gib es manuell ein."
+      "failed": "Automatische Eingabe fehlgeschlagen. Kopiere das Transkript und gib es manuell ein.",
+      "copiedToClipboard": "Drücke Strg+V, um in der aktuellen App einzufügen.",
+      "clipboardUnconfirmed": "Es konnte nicht bestätigt werden, ob die System-Zwischenablage aktualisiert wurde. Klicke auf Kopieren, um den Text manuell zu kopieren."
     },
     "permissionPrompts": {
       "microphone": {
@@ -18467,6 +18562,7 @@
       "retryFailed": "Übertragung weiterhin nicht möglich. Prüfe, ob der Quellcomputer online ist."
     },
     "failedSamplingAttempt": "Diese Antwort wurde nicht abgeschlossen. Ihr Inhalt dient nur als Referenz.",
+    "loadFollowingMessages": "Nachfolgende Nachrichten laden",
     "jumpToBottom": "Nach unten springen",
     "prevMessageJump": "Zum vorherigen Prompt springen: {{preview}}",
     "sessionLoading": "Aufgabe wird geladen",
@@ -18727,6 +18823,7 @@
       "sharedTurnBusy": "Deine Nachricht wurde nicht gesendet. Der Computer, auf dem der Agent läuft, bearbeitet noch die vorherige Nachricht. Versuche es gleich noch einmal.",
       "sharedTurnStopped": "Deine Nachricht wurde nicht gesendet. Der Computer, auf dem der Agent läuft, hat sie vor dem Senden gestoppt.",
       "acpPluginUpdateInterrupted": "Das Engine-Plugin wurde für ein Update angehalten und diese Antwort unterbrochen. Nach dem Neustart kannst du in dieser Aufgabe fortfahren.",
+      "acpExecutorStepInterrupted": "Die Plugin-Engine ist auf einen internen Ausführungsstatusfehler gestoßen und hat diese Antwort unterbrochen. Versuche es erneut oder fahre in dieser Aufgabe fort, um einen neuen Engine-Prozess zu starten.",
       "byokModelRelayRevoked": "Die Berechtigung zur Nutzung der BYOK-Modelle des Unternehmens ist nicht mehr gültig. Prüfe, ob du weiterhin Zugriff hast, und versuche es dann erneut.",
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
       "acpModelNotOffered": "Beim Start bot die Plugin-Engine das ausgewählte Modell nicht an.",
@@ -18754,6 +18851,8 @@
       "gatewayQuotaExhausted": "Dein Cindy AI-Guthaben ist aufgebraucht. Lade Guthaben auf, um fortzufahren.",
       "viewBalance": "Guthaben anzeigen",
       "pluginEngineSignIn": "Anmelden",
+      "pluginLoginRequired": "Für {{pluginName}} ist eine Anmeldung erforderlich. Melde dich in den Plugin-Einstellungen an und versuche es erneut.",
+      "openPluginSettings": "Plugin-Einstellungen öffnen",
       "viewBalanceTitle": "Öffne „Nutzung und Abrechnung“, um dein Guthaben zu prüfen und aufzuladen",
       "credentialSwitchBusy": "Eine andere Codex-Aufgabe läuft noch. Daher kann der Anbieter für diese Aufgabe noch nicht angewendet werden (der gemeinsam genutzte Codex-Prozess muss neu gestartet werden). Versuch es erneut, sobald diese Aufgaben abgeschlossen sind.",
       "accountBoundaryPending": "Cindy stellt den Kontostatus noch um. Daher kann diese Aufgabe noch nicht starten. Warte kurz und klicke dann auf „Erneut versuchen“. Falls das weiterhin passiert, starte Cindy neu.",
@@ -21696,6 +21795,14 @@
       "infoGit": "Entfernt nur saubere gemergte oder gepushte ungenutzte Worktrees. Aktive Aufgaben und lokale Änderungen bleiben geschützt.",
       "infoMacOsNote": "Unter macOS APFS sind Größen aufgrund geteilter Blöcke Obergrenzen.",
       "loadingTip": "Worktree-Speicher wird geprüft…",
+      "notChecked": "Nicht geprüft",
+      "nextBatch": "Nächste Gruppe",
+      "cleanBatch": "Diese Gruppe bereinigen",
+      "retryScanLater": "Diese Prüfung wurde nicht fortgesetzt. Später erneut versuchen.",
+      "measurementProgress": "In dieser Gruppe erfasst {{measured}}/{{total}}",
+      "notCounted": "Nicht erfasst",
+      "notMeasured": "Nicht geschätzt",
+      "lastMeasured": "Zuletzt geschätzt {{time}}",
       "diskLowSummary": "Freier Speicher: {{free}} ({{percent}} %)",
       "shortDirty": "{{count}} ungespeicherte Änderungen",
       "shortUnpushed": "{{count}} lokale Commits nicht hochgeladen",
@@ -22050,6 +22157,7 @@
       "boundPluginEngineSelectionLocationRecovery": "Die Automatisierung kann am gewählten Standort der Plug-in-Engine nicht ausgeführt werden. Wähle in den Modelleinstellungen der Automatisierung eine Engine auf einem unterstützten Computer.",
       "boundPluginEngineTaskLocationRecovery": "Die Automatisierung kann am Standort der Plug-in-Engine der verknüpften Aufgabe nicht ausgeführt werden. Verschiebe die Engine der Aufgabe auf einen unterstützten Computer oder verknüpfe eine kompatible Aufgabe.",
       "boundPluginEngineModelRecovery": "Die Modelleinstellungen der Automatisierung passen nicht zur Plug-in-Engine der verknüpften Aufgabe. Stelle die Automatisierung so ein, dass sie das Modell der Aufgabe verwendet.",
+      "sleepCatchUp": "Nach dem Ruhezustand nachgeholt (ursprünglich für {{time}} geplant)",
       "queueWaitTimeoutRecovery": "Die Wartezeit ist abgelaufen, bevor die Eingabe gesendet wurde. Sobald die Zielaufgabe frei ist, wähle {{action}}, um sie auszuführen.",
       "prHookStatusOnlyRecovery": "In diesem Durchlauf wurde nur der PR-Status geprüft; das Prüfskript wurde nicht ausgeführt. Es läuft bei der gewählten Änderung. Wähle Aktivität als Auslöser, um es in jedem Durchlauf auszuführen.",
       "automationHost": {
@@ -27525,6 +27633,61 @@
     "packageReadyHint": "Cindy-Plugin- oder Theme-Paket, bereit zur Installation."
   },
   "modelGroups": {
+    "alignment": {
+      "entry_one": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
+      "entry_other": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
+      "title_one": "Aufgaben an neue Einstellungen anpassen ({{count}})",
+      "title_other": "Aufgaben an neue Einstellungen anpassen ({{count}})",
+      "applyDescription": "Nach dem Anwenden wechselt jede Aufgabe mit ihrer nächsten Nachricht die Quelle. Abgelaufene Caches und kürzere Gespräche haben Vorrang. Laufende Aufgaben bleiben unverändert.",
+      "plannedTarget": "Nach dem Anwenden → {{target}}",
+      "pendingEntry_one": "Wechsel ausstehend: {{count}} · Anzeigen",
+      "pendingEntry_other": "Wechsel ausstehend: {{count}} · Anzeigen",
+      "otherComputers_other": "Ohne {{count}} Aufgaben auf anderen Computern",
+      "otherComputers_one": "Ohne {{count}} Aufgabe auf einem anderen Computer",
+      "pendingTitle": "Ausstehende Quellenwechsel",
+      "pendingDescription_one": "{{count}} Wechsel ausstehend · Beim nächsten Senden",
+      "pendingDescription_other": "{{count}} Wechsel ausstehend · Beim nächsten Senden",
+      "error": "Angleichung nicht aktualisiert. Prüfe den aktuellen Vorschlag und versuche es erneut.",
+      "apply": "Angleichung anwenden",
+      "cancel": "Abbrechen",
+      "undo": "Angleichung rückgängig",
+      "close": "Schließen",
+      "moveList": "Zu verschiebende Aufgaben",
+      "pendingList": "Aufgaben mit ausstehendem Wechsel",
+      "waiting": "Wartet auf die nächste Nachricht",
+      "taskCount_one": "{{count}} Aufgabe",
+      "taskCount_other": "{{count}} Aufgaben",
+      "unchanged": "Unverändert: {{count}} ({{reasons}})",
+      "older_one": "Ältere Aufgaben bleiben unverändert: {{count}}.",
+      "older_other": "Ältere Aufgaben bleiben unverändert: {{count}}.",
+      "sourceUnknown": "Quelle nicht verfügbar",
+      "reason": {
+        "cache-expired": "Cache abgelaufen",
+        "shorter": "Kürzeres Gespräch",
+        "account-only": "Nur Kontowechsel",
+        "recently-aligned": "Kürzlich verschoben"
+      },
+      "stay": {
+        "context": "Zielfenster zu klein",
+        "unavailable": "Ziel nicht verfügbar",
+        "engine": "Andere Engine",
+        "running": "Läuft",
+        "at-target": "Schon bei der Zielquelle",
+        "pending": "Wechsel bereits geplant",
+        "unassigned": "Nicht zugewiesen",
+        "not-needed": "Kein Wechsel nötig"
+      },
+      "unchangedCount": {
+        "context": "{{count}}: Zielfenster zu klein",
+        "unavailable": "{{count}}: Ziel nicht verfügbar",
+        "engine": "{{count}}: Andere Engine",
+        "running": "{{count}}: Läuft",
+        "at-target": "{{count}}: Schon bei der Zielquelle",
+        "pending": "{{count}}: Wechsel bereits geplant",
+        "unassigned": "{{count}}: Nicht zugewiesen",
+        "not-needed": "{{count}}: Kein Wechsel nötig"
+      }
+    },
     "hideAccounts": "Kontodaten ausblenden",
     "hiddenAccountsHint": "Kontodaten sind ausgeblendet. Schalte die Option aus, um Routen zu bearbeiten.",
     "privateRoute": "Route {{index}}",
@@ -27585,6 +27748,7 @@
       "quotaOf": "Kontingent: {{name}}",
       "managedBy": "Verwaltet von „{{name}}“",
       "detach": "Lösen",
+      "bindingUnconfirmed": "Das intelligente Routing konnte nicht bestätigt werden. Prüfe das Modell in dieser Aufgabe.",
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
       "autoTab": "Smarte Modelle",
       "routeDefault": "Routenstandard",
@@ -27843,6 +28007,7 @@
       "deviceLoading": "Einstellungen dieses Computers werden gelesen …"
     },
     "turnSwitch": {
+      "alignment": "Verteilung der Route angepasst, von {{from}} zu {{to}} gewechselt",
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
       "sourceDisabled": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt",
       "sourceDisabledCredits": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",

@@ -967,7 +967,11 @@ export class Session {
       onTurnReserved?.(reservedTurnGeneration);
       const cancelledBeforePreparation = finishCancelledBeforeDispatch();
       if (cancelledBeforePreparation !== null) return cancelledBeforePreparation;
-      if (afterTurnReserved) await afterTurnReserved();
+      if (afterTurnReserved) {
+        await afterTurnReserved();
+        const cancelled = finishCancelledBeforeDispatch();
+        if (cancelled !== null) return cancelled;
+      }
       if (
         this.pendingMcpSyncGeneration !== null
         && this.pendingMcpSyncGeneration > this.appliedMcpSyncGeneration
@@ -987,12 +991,13 @@ export class Session {
           });
           syncResult = { status: 'unsupported' };
         }
+        const cancelledAfterMcpSync = finishCancelledBeforeDispatch();
+        if (cancelledAfterMcpSync !== null && syncResult.status !== 'synced') return cancelledAfterMcpSync;
         this.appliedMcpSyncGeneration = Math.max(this.appliedMcpSyncGeneration, targetGeneration);
         if (this.pendingMcpSyncGeneration !== null && this.pendingMcpSyncGeneration <= this.appliedMcpSyncGeneration) {
           this.pendingMcpSyncGeneration = null;
         }
         this.lastMcpSyncResult = syncResult;
-        const cancelledAfterMcpSync = finishCancelledBeforeDispatch();
         if (cancelledAfterMcpSync !== null) return cancelledAfterMcpSync;
         if (syncResult.status === 'requires-recycle' && this.canResumeAfterClose()) {
           this.onMcpRequiresRecycle?.(this);
