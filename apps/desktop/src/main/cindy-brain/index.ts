@@ -3108,7 +3108,7 @@ export function getPendingGhostCallLookup(): PendingGhostCallLookup | null {
     pendingCallInfoFor: (id, cid) => dispatcherSingleton!.pendingCallInfoFor(id, cid),
     pendingCallSessionIdFor: (id, cid) => dispatcherSingleton!.pendingCallSessionIdFor(id, cid),
     pendingCallSessionIdsFor: (id) => dispatcherSingleton!.pendingCallSessionIdsFor(id),
-    hasPendingSharedGuestCallFor: (id) => dispatcherSingleton!.hasPendingSharedGuestCallFor(id),
+    hasPendingSharedGuestCallFor: (id, isGuestSession) => dispatcherSingleton!.hasPendingSharedGuestCallFor(id, isGuestSession),
   };
 }
 

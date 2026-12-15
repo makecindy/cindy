@@ -28,6 +28,7 @@ import { createEventHub } from './events.mjs';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { createLiziMcpProviders } from '@cindy/mcps';
 import { handlePluginHostToolRequest } from '../../desktop/src/main/cindy-brain/hostToolSlot.ts';
+import { GhostPipeDispatcher } from '../../desktop/src/main/cindy-brain/pipeDispatcher.ts';
 import { createHostToolRuntime, setHostToolProviders } from '../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
 import { HELP_KNOWLEDGE } from '../../desktop/src/main/maker-ipc/helpKnowledge.generated.ts';
 
@@ -718,6 +719,46 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
     assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'shared page guest' }, { callId: 'shared-page-guest-call' })).errorCode, 'PERMISSION_DENIED');
     pendingCalls.clear();
     assert.equal(writes.length, 2);
+
+    const liveCallIds = [];
+    const dispatcher = new GhostPipeDispatcher({
+      getGhost: id => (id === 'tavern' ? { ...ghost, manifest: { ...ghost.manifest, tools: [{ name: 'page_action', description: 'page', inputSchema: { type: 'object' } }] } } : null),
+      runtimeStateOf: () => 'running',
+      spawn: async () => ({ ok: true }),
+      sendToGhost: (_id, p) => { liveCallIds.push(p.callId); return true; },
+    });
+    const dispatcherService = createHostToolService({
+      profileDir: '/fixture',
+      ownerId: 'owner',
+      current: () => ownerCurrent,
+      owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+      getGhost: id => (id === 'tavern' ? ghost : null),
+      getSession: () => undefined,
+      confirmations,
+      groupChat: groupService,
+      getPluginPendingCallLookup: () => dispatcher,
+      t: key => key,
+    });
+    try {
+      const unboundAbort = new AbortController();
+      const unboundCall = dispatcher.callGhostTool({
+        ghostId: 'tavern', tool: 'page_action', args: {}, sessionId: 'shared-page-session', sharedGuest: true, signal: unboundAbort.signal,
+      });
+      await Promise.resolve();
+      const callUnbound = text => dispatcherService.request('tavern', {
+        type: 'host-tool-request', server: 'cindy_helper', tool: 'send_group_message', args: { group_id: ROOM_ID, text },
+      }, () => true);
+      assert.equal(body(await callUnbound('before abort')).errorCode, 'PERMISSION_DENIED');
+      unboundAbort.abort();
+      assert.equal(body(await callUnbound('after abort')).errorCode, 'PERMISSION_DENIED');
+      assert.equal(writes.length, 2);
+      dispatcher.handleToolResult('tavern', { callId: liveCallIds[0], ok: true, result: 'done' });
+      await unboundCall;
+      assert.equal(body(await callUnbound('after settle')).ok, true);
+      assert.equal(writes.length, 3);
+    } finally {
+      dispatcherService.close();
+    }
 
     ghost.enabled = false;
     assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');

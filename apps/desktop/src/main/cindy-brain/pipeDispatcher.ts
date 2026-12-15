@@ -146,18 +146,17 @@ export class GhostPipeDispatcher {
     return this.livePendingCall(ghostId, callId)?.sessionId ?? null;
   }
 
-  hasPendingSharedGuestCallFor(ghostId: string): boolean {
+  hasPendingSharedGuestCallFor(ghostId: string, isGuestSession?: (sessionId: string) => boolean): boolean {
     for (const entry of this.pending.values()) {
       if (
         entry.ghostId !== ghostId ||
-        entry.sharedGuest !== true ||
         entry.lifetime.signal.aborted ||
-        entry.sourceSignal?.aborted ||
         !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
       ) {
         continue;
       }
-      return true;
+      if (entry.sharedGuest === true) return true;
+      if (entry.sessionId && isGuestSession?.(entry.sessionId)) return true;
     }
     return false;
   }

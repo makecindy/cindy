@@ -108,7 +108,7 @@ export interface PendingGhostCallLookup {
   pendingCallInfoFor(ghostId: string, callId: string): PendingGhostCallInfo | null;
   pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
   pendingCallSessionIdsFor(ghostId: string): readonly string[];
-  hasPendingSharedGuestCallFor(ghostId: string): boolean;
+  hasPendingSharedGuestCallFor(ghostId: string, isGuestSession?: (sessionId: string) => boolean): boolean;
 }
 
 export function resolvePendingGhostCallSessionIds(
@@ -142,7 +142,7 @@ export function isPluginHostToolSharedGuestCaller(
     return info.sessionId ? isGuestSession(info.sessionId) : false;
   }
   if (!lookup) return false;
-  if (lookup.hasPendingSharedGuestCallFor(pluginId)) return true;
+  if (lookup.hasPendingSharedGuestCallFor(pluginId, isGuestSession)) return true;
   return lookup.pendingCallSessionIdsFor(pluginId).some(sessionId => isGuestSession(sessionId));
 }
 

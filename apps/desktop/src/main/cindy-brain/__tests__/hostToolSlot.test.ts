@@ -504,6 +504,109 @@ it('admits groups through installation approval, enforces explicit targets, bloc
   expect(payload(await invoke('list_groups', {}))).toMatchObject({ ok: true, total: 1 });
 });
 
+it('retains shared-guest group write restrictions when an unbound page call is aborted before settling', async () => {
+  const f = fixture();
+  f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
+  f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
+  f.ghost.manifest.tools = [{ name: 'page_action', description: 'page action', inputSchema: { type: 'object' } }];
+  const ROOM_ID = '20000000-0000-4000-8000-000000000001';
+  const SELF_ID = '10000000-0000-4000-8000-000000000001';
+  const posted: Array<{ roomId: string; text: unknown }> = [];
+  const sentCallIds: string[] = [];
+  const dispatcher = new GhostPipeDispatcher({
+    getGhost: (id) => (id === 'dashboard' ? f.ghost : null),
+    runtimeStateOf: () => 'running',
+    spawn: async () => ({ ok: true }),
+    sendToGhost: (_id, p) => { sentCallIds.push(p.callId); return true; },
+  });
+  const guestSessions = new Set<string>();
+  const room = {
+    id: ROOM_ID,
+    name: 'Tavern',
+    topic: 'Sync',
+    description: 'Group room',
+    kind: 'group',
+    state: 'joined',
+    archived: false,
+    response_mode: 'mentioned',
+    speaking_mode: 'auto',
+    updated_at: '2026-12-11T00:00:00Z',
+  };
+  const member = { id: SELF_ID, kind: 'human', name: 'Owner', displayName: 'Owner', role: 'owner', state: 'joined' };
+  const service = createChatServerAgentTools({
+    ensureReady: async () => undefined,
+    selfId: () => SELF_ID,
+    supportsMessageSearch: () => true,
+    caps: () => ({ independentReplies: true, supportsMemberMentionAll: true, supportsMentionAudiences: true, supportsPersonalMentionHistory: true }),
+    api: async (route) => (route.startsWith('/conversations?') ? [room] : []) as never,
+    postMessage: async (roomId, body, _actorId, guard) => {
+      await guard?.prepare?.();
+      guard?.check?.();
+      posted.push({ roomId, text: body.content });
+      return { id: '30000000-0000-4000-8000-000000000099', seq: '12' } as never;
+    },
+    postReaction: async () => ({ ok: true } as never),
+    changed: () => undefined,
+    recentSnapshot: async () => ({ room, members: [member], cursor: '10', messages: [] } as never),
+    quoteSnapshot: async () => ({} as never),
+    projection: { memberName: m => m.displayName || m.name, shownMessages: msgs => msgs, isAssistant: m => m.kind === 'assistant' },
+    ensureAssistantSessionsReady: async () => undefined,
+  });
+  const groupChat = createGroupChatToolCallbacks({
+    getService: () => service,
+    withAccountDataAccess: async (_sessionId, op) => {
+      const plugin = getPluginHostToolCaller();
+      const assertCurrent = async () => { plugin?.assertCurrent(); };
+      await assertCurrent();
+      const outcome = await op(assertCurrent);
+      await assertCurrent();
+      return outcome;
+    },
+    isSharedGuestCaller: () => {
+      const plugin = getPluginHostToolCaller();
+      if (!plugin) return false;
+      return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, dispatcher, sid => guestSessions.has(sid));
+    },
+  });
+  const ports: PluginHostToolPorts = { ...f.ports, createRuntime: (_server, caller) => {
+    const server = createXdtHelperMcpServer({ groupChat, authorizeCall: authorizePluginHostToolCall },
+      { agentKind: 'claude-code', workingDir: '', hostCaller: caller });
+    return { ...server.hostTools, close: () => server.close() };
+  } };
+  const invokeUnbound = (text: string) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'cindy_helper', tool: 'send_group_message', args: { group_id: ROOM_ID, text },
+  }, () => true, ports);
+
+  const pageAbort = new AbortController();
+  const pageCall = dispatcher.callGhostTool({
+    ghostId: 'dashboard', tool: 'page_action', args: {}, sessionId: 'shared-page-session', sharedGuest: true, signal: pageAbort.signal,
+  });
+  await Promise.resolve();
+  expect(code(await invokeUnbound('before abort'))).toBe('PERMISSION_DENIED');
+  pageAbort.abort();
+  expect(code(await invokeUnbound('after abort while unbound pending'))).toBe('PERMISSION_DENIED');
+  expect(posted).toHaveLength(0);
+  dispatcher.handleToolResult('dashboard', { callId: sentCallIds[0]!, ok: true, result: 'done' });
+  await pageCall;
+  expect(payload(await invokeUnbound('after settle'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  expect(posted).toHaveLength(1);
+
+  guestSessions.add('guest-agent-session');
+  const sessionAbort = new AbortController();
+  const sessionCall = dispatcher.callGhostTool({
+    ghostId: 'dashboard', tool: 'page_action', args: {}, sessionId: 'guest-agent-session', signal: sessionAbort.signal,
+  });
+  await Promise.resolve();
+  expect(code(await invokeUnbound('guest session before abort'))).toBe('PERMISSION_DENIED');
+  sessionAbort.abort();
+  expect(code(await invokeUnbound('guest session after abort while unbound pending'))).toBe('PERMISSION_DENIED');
+  expect(posted).toHaveLength(1);
+  dispatcher.handleToolResult('dashboard', { callId: sentCallIds[1]!, ok: true, result: 'done' });
+  await sessionCall;
+  expect(payload(await invokeUnbound('guest session after settle'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  expect(posted).toHaveLength(2);
+});
+
 it('requires usage permission and suppresses a quota result after plugin revocation', async () => {
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['settings'];
