@@ -251,12 +251,33 @@ describe('detail content defaults', () => {
       dir: '/fixture', enabled: true, approval: { state: 'approved', revision: 'storage-fixture' },
       manifest: { id: local.id, schemaVersion: 3, name: local.name, version: '1.0.0', kind: 'chip', entry: 'main.js', library: true },
     };
-    const view = (remote: boolean) => (
-      <ConfirmDialogProvider><GhostPluginDetailView {...props} ghost={ghost} remote={remote} /></ConfirmDialogProvider>
+    const view = (remote: boolean, enabled = true) => (
+      <ConfirmDialogProvider><GhostPluginDetailView {...props} ghost={ghost} remote={remote} enabledOverride={enabled} /></ConfirmDialogProvider>
     );
     const { rerender } = render(view(false));
     return { storage: recordRow('settings.ghosts.library.title'), rerender, view };
   }
+
+  it.each([true, false])('keeps refresh available when disabled and gates only Host writes (client mode %s)', async hostClientMode => {
+    Object.assign(window.electronAPI, { hostClientMode });
+    const usage = { state: 'ready', usedBytes: 1024, fileCount: 1, diskFreeBytes: null };
+    const read = vi.fn()
+      .mockResolvedValueOnce({ ...usage, location: 'custom', customCandidate: '/fixture/data' })
+      .mockResolvedValueOnce({ ...usage, location: 'default', legacyLibrary: { usedBytes: 1024, fileCount: 1, provenance: 'uninstalled' } });
+    const { storage, rerender, view } = await renderStorage(read);
+    rerender(view(false, false));
+    fireEvent.click(storage.querySelector('summary')!);
+    await within(storage).findByText('/fixture/data');
+    const action = (key: string) => within(storage).getByRole<HTMLButtonElement>('button', { name: 'settings.ghosts.library.' + key });
+    const writes = ['changeLocation', 'deleteData'];
+    for (const key of [...writes, 'revertDefault']) expect(action(key).disabled).toBe(hostClientMode);
+    fireEvent.click(action('refresh'));
+    await within(storage).findByText('settings.ghosts.library.locationDefault');
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(action('legacyReattach').disabled).toBe(hostClientMode);
+    rerender(view(false));
+    for (const key of [...writes, 'legacyReattach']) expect(action(key).disabled).toBe(false);
+  });
 
   it('shows only a recovery notice and refresh until a new overview is available', async () => {
     const libraryOverview = vi.fn()
@@ -275,12 +296,16 @@ describe('detail content defaults', () => {
 
   it.each([['disk-missing', 'stateDiskMissing'], ['binding-moved', 'stateBindingMoved']])(
     'keeps the location warning and unbind action for %s', async (reason, warning) => {
-      const { storage } = await renderStorage(async () => ({
+      Object.assign(window.electronAPI, { hostClientMode: true });
+      const { storage, view, rerender } = await renderStorage(async () => ({
         state: 'unavailable', reason, location: 'custom', usedBytes: 0, fileCount: 0, diskFreeBytes: null,
       }));
       fireEvent.click(storage.querySelector('summary')!);
       expect(await within(storage).findByText('settings.ghosts.library.' + warning)).toBeTruthy();
-      expect(within(storage).getByRole('button', { name: 'settings.ghosts.library.unbind' })).toBeTruthy();
+      const unbind = within(storage).getByRole<HTMLButtonElement>('button', { name: 'settings.ghosts.library.unbind' });
+      expect(unbind.disabled).toBe(false);
+      rerender(view(false, false));
+      expect(unbind.disabled).toBe(true);
     },
   );
 
