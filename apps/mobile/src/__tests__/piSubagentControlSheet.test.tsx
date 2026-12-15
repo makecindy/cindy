@@ -237,17 +237,54 @@ it('keeps the sheet dismissible while a control request is in flight', async () 
   await act(async () => finishStop?.({ ok: true, controlled: 1 }));
 });
 
-it('does not clear a direction while the Host has not accepted it', async () => {
-  await mount();
-  const draft = host.querySelector<HTMLTextAreaElement>('[data-testid="piSubagent.draft"]')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(draft, 'Follow this up');
+function draftField() {
+  return host.querySelector<HTMLTextAreaElement>('[data-testid="piSubagent.draft"]')!;
+}
+
+function editDraft(value: string) {
+  const draft = draftField();
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(draft, value);
     draft.dispatchEvent(new Event('input', { bubbles: true }));
   });
+}
+
+it.each([
+  { buttonId: 'followUp', action: 'follow_up', edits: ['下一条'] },
+  { buttonId: 'steer', action: 'steer', edits: ['  新的方向  '] },
+  { buttonId: 'resume', action: 'resume', edits: ['先看第二项'] },
+  { buttonId: 'followUp', action: 'follow_up', edits: ['', 'First'] },
+  { buttonId: 'followUp', action: 'follow_up', edits: [] },
+])('clears only the accepted $action draft after edits $edits', async ({ buttonId, action, edits }) => {
+  const detail = action === 'resume'
+    ? { ...run, status: 'completed', children: run.children?.map(child => ({ ...child, status: 'completed' })) }
+    : run;
+  let accept!: () => void;
+  const receipt = new Promise(resolve => { accept = () => resolve({ ok: true, controlled: 1 }); });
+  state.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === 'local-db:subagent-runs:detail') return { supported: true, run: detail };
+    if (channel === 'maker:pi-subagent:control') return receipt;
+    return { supported: true, entries: [] };
+  });
+  await mount();
+  editDraft('First');
+  act(() => button(`piSubagent.${buttonId}`).click());
+  expect(button(`piSubagent.${buttonId}`).disabled).toBe(true);
+  for (const edit of edits) editDraft(edit);
+  await act(async () => accept());
+  expect(state.invoke.mock.calls.filter(call => call[1] === 'maker:pi-subagent:control').map(call => call[2]))
+    .toEqual([[expect.objectContaining({ action, message: 'First', childId: 'child-1' })]]);
+  expect(draftField().value).toBe(edits.at(-1) ?? '');
+  expect(button(`piSubagent.${buttonId}`).disabled).toBe(!edits.length);
+});
+
+it('does not clear a direction while the Host has not accepted it', async () => {
+  await mount();
+  editDraft('Follow this up');
   state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
     ? { supported: true, run } : { ok: false, controlled: 0 });
   await act(async () => button('piSubagent.followUp').click());
-  expect(host.querySelector<HTMLTextAreaElement>('[data-testid="piSubagent.draft"]')?.value).toBe('Follow this up');
+  expect(draftField().value).toBe('Follow this up');
   expect(host.textContent).toContain('message.piSubagentControl.controlFailed');
 });
 

@@ -47,7 +47,7 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
   const [busy, setBusy] = useState(false);
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   const [selectedChildId, setSelectedChildId] = useState<string | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [drafts, setDrafts] = useState<Partial<Record<string, { text: string }>>>({});
   const [entries, setEntries] = useState<SubagentTranscriptEntry[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const position = useRef<{ run: string; cursor?: string; revision?: string; finished?: number | string } | null>(null);
@@ -177,7 +177,8 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
   const child = run ? currentChild(run, selectedChildId) : undefined;
   const actions = run?.provider === 'pi' ? piSubagentAvailableActions(run, child, parentIsPi) : null;
   const draftKey = child?.id ?? 'all';
-  const draft = drafts[draftKey] ?? '';
+  const draftEntry = drafts[draftKey];
+  const draft = draftEntry?.text ?? '';
   const send = async (action: PiSubagentControlAction) => {
     if (!run || !foreground || AppState.currentState !== 'active' || busyRef.current || !actions) return;
     if ((action === 'steer' && !actions.steer)
@@ -201,7 +202,9 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
         return;
       }
       readEpoch.current++;
-      if (action !== 'stop') setDrafts(current => ({ ...current, [draftKey]: '' }));
+      if (action !== 'stop') {
+        setDrafts(current => current[draftKey] === draftEntry ? { ...current, [draftKey]: undefined } : current);
+      }
       await read(true);
     } catch (cause) {
       if (isCurrent()) {
@@ -252,7 +255,7 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
         {actions?.followUp || actions?.resume ? <>
           <TextInput accessibilityLabel={t('message.piSubagentControl.message')}
             multiline maxLength={32_000} value={draft}
-            onChangeText={value => setDrafts(current => ({ ...current, [draftKey]: value }))}
+            onChangeText={text => setDrafts(current => ({ ...current, [draftKey]: { text } }))}
             placeholder={t(actions.resume ? 'message.piSubagentControl.resumeHint' : 'message.piSubagentControl.followUpHint')}
             style={styles.input} testID="piSubagent.draft" />
           <View style={styles.buttons}>
