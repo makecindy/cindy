@@ -56,13 +56,16 @@ describe('伙伴行的间距基线', () => {
   it.each([
     ['remote', 'remoteMutedClass', 'remoteKey'],
     ['local', 'mutedClass', 'localRowKey'],
-  ])('%s 行时间靠右不折行，折叠按钮只在第二行预留空间', (kind, mutedClass, rowKey) => {
+  ])('%s 行时间靠右不折行，行尾状态操作和展开按钮固定在第二行', (kind, mutedClass, rowKey) => {
     const timestamp = `<span data-teammate-timestamp className={cn('${ROW_TIMESTAMP_CLASS}', ${mutedClass})}>`;
     expect(code).toContain(timestamp);
     const secondLine = code.slice(code.indexOf(timestamp), code.indexOf('</button>', code.indexOf(timestamp)));
     expect(secondLine).toContain(`'flex min-h-4 items-center justify-end gap-1', ${kind}HasNested && 'pr-5'`);
     expect(secondLine).toContain('<TeammateRowStatus');
-    expect(code).toContain(`<span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(${rowKey})}</span>`);
+    const trailingControls = `<span className="absolute right-2 bottom-2 z-10 flex items-center gap-1">`;
+    expect(code.replace(/\s+/g, ' ')).toContain(
+      `${trailingControls} {${kind}TaskAction?.content}{renderNestedToggle(${rowKey})} </span>`,
+    );
   });
 
   it('管理菜单不再占据消息行宽度', () => {

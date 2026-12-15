@@ -1,22 +1,24 @@
 import { useMemo } from 'react';
 import { aggregateTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { useBotFollowScopes, type BotFollowScope } from './botFollowScopes';
-import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary, SidebarPartnerDescriptor } from './useBotWorkspaceData';
+import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary, SidebarPartnerDescriptor, SidebarPartnerMember } from './useBotWorkspaceData';
 
 type RowTaskAlert = { item: BotWorkspaceTaskItem; status: 'awaiting' | 'error' | 'result' };
 
-function isPartnerOwnedTask(item: BotWorkspaceTaskItem, { bot, followingSessionIds, releasedSessionIds }: SidebarPartnerDescriptor, scope?: BotFollowScope) {
-  const task = item.session;
-  const ref = task.deviceLinkDeviceId ? `${task.deviceLinkDeviceId}::${task.id}` : task.id;
-  if (scope?.delegatedSessionIds?.includes(ref) && !scope.sessionIds?.includes(ref)) return false;
-  const sameRemoteDevice = Boolean(task.deviceLinkDeviceId) && task.deviceLinkDeviceId === bot.deviceId;
-  if (sameRemoteDevice && releasedSessionIds?.includes(task.id)) return false;
+function isPartnerOwnedTask(
+  task: BotWorkspaceTaskItem['session'],
+  member: SidebarPartnerMember,
+  scope?: BotFollowScope,
+) {
+  const taskDeviceId = task.deviceLinkDeviceId;
+  const ref = taskDeviceId ? `${taskDeviceId}::${task.id}` : task.id;
+  const follows = scope?.sessionIds?.includes(ref) === true;
+  if (scope?.delegatedSessionIds?.includes(ref) && !follows) return false;
+  if (taskDeviceId !== member.deviceId) return follows;
+  if (member.releasedSessionIds?.includes(task.id)) return false;
   const creator = task.createdBySession;
-  if (creator?.botId === bot.id && !creator.groupId) {
-    const deviceId = creator.deviceId ?? task.deviceLinkDeviceId;
-    if (deviceId === bot.deviceId) return true;
-  }
-  return scope?.sessionIds?.includes(ref) === true || (sameRemoteDevice && followingSessionIds?.includes(task.id) === true);
+  return follows || member.followingSessionIds?.includes(task.id) === true
+    || (creator?.botId === member.id && !creator.groupId && (creator.deviceId ?? taskDeviceId) === member.deviceId);
 }
 
 export function partnerRowStatus(base: TeammateStatus, taskAlert: RowTaskAlert | undefined) {
@@ -36,9 +38,8 @@ export function usePartnerRowTaskAlerts(
     const alerts = new Map<string, RowTaskAlert>();
     if (!enabled) return alerts;
 
-    for (const partner of partners) {
-      const { rowKey, bot } = partner;
-      const scope = bot.deviceId ? undefined : scopes.find(entry => entry.botId === bot.id);
+    const scopeByBotId = new Map(scopes.map(scope => [scope.botId, scope]));
+    for (const { rowKey, bot, members = [bot] } of partners) {
       for (const item of summaries.get(rowKey)?.sidebarTasks ?? []) {
         if (item.status === 'awaiting') {
           alerts.set(rowKey, { item, status: 'awaiting' });
@@ -48,7 +49,7 @@ export function usePartnerRowTaskAlerts(
         if (current?.status === 'error' || item.isRunning || (item.status !== 'error' && !item.unreadDone)) continue;
         const task = item.session;
         if (task.deviceLinkDeviceId && task.deviceLinkConnectionStatus !== 'connected') continue;
-        if (isPartnerOwnedTask(item, partner, scope)) continue;
+        if (members.some(member => isPartnerOwnedTask(task, member, member.deviceId ? undefined : scopeByBotId.get(member.id)))) continue;
         if (item.status === 'error') {
           alerts.set(rowKey, { item, status: 'error' });
         } else if (!current) {

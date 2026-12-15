@@ -575,11 +575,17 @@ function useGroupedSessionIds(grouped: ReadonlyMap<string, readonly Session[]>):
   }, [grouped]);
 }
 
+export interface SidebarPartnerMember {
+  id: string;
+  deviceId?: string;
+  followingSessionIds?: readonly string[];
+  releasedSessionIds?: readonly string[];
+}
+
 export interface SidebarPartnerDescriptor {
   rowKey: string;
   bot: BotWorkspaceIdentity;
-  followingSessionIds?: readonly string[];
-  releasedSessionIds?: readonly string[];
+  members?: readonly SidebarPartnerMember[];
 }
 
 export function useBotNestedTasksMap(

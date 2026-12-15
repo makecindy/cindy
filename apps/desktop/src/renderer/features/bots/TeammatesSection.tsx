@@ -721,8 +721,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         const bot = currentCindy.bot;
         list.push({
           rowKey: 'cindy-devices',
-          followingSessionIds: 'deviceId' in bot ? bot.followingSessionIds : undefined,
-          releasedSessionIds: 'deviceId' in bot ? bot.releasedSessionIds : undefined,
+          members: cindyOptions.map(option => option.bot),
           bot: {
             id: bot.id,
             templateId: bot.templateId,
@@ -736,8 +735,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       const rowKey = 'deviceId' in bot ? remoteBotKey(bot) : `local:${bot.id}`;
       list.push({
         rowKey,
-        followingSessionIds: 'deviceId' in bot ? bot.followingSessionIds : undefined,
-        releasedSessionIds: 'deviceId' in bot ? bot.releasedSessionIds : undefined,
+        members: [bot],
         bot: {
           id: bot.id,
           templateId: bot.templateId,
@@ -747,7 +745,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       });
     }
     return list;
-  }, [currentCindy, visibleChats]);
+  }, [cindyOptions, currentCindy, visibleChats]);
   const { nestedTasksByGroup, nestedTasksByPartner } = useCompanionNestedTasks(nestedPartners, groups, inboxNow);
   const collapsedAvatars = viewMode === 'list' && collapsed && showCollapsedAvatars;
   const showIconStrip = viewMode === 'icons' || collapsedAvatars;

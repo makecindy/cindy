@@ -139,7 +139,7 @@ export function TeammateTaskStatusAction({ status, title, neutral = false, onOpe
   const label = [t(`bots.avatarStatus.${status}`), title].filter(Boolean).join(' · ');
   return (
     <button type="button" aria-label={label} title={label} onClick={onOpen}
-      className="pointer-events-auto inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      className="pointer-events-auto inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-lg hover:bg-sidebar-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
       {neutral
         ? <ArrowUpRight size={14} aria-hidden className="text-[var(--sidebar-list-muted)]" />
         : <TeammateRowStatus status={status} inline />}

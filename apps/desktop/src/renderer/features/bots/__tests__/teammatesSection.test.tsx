@@ -117,6 +117,7 @@ vi.mock('../BotDeleteDialog', () => ({
 }));
 
 import type { Session } from '@/lib/ccAgent.types';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
 import * as sidebarVisibility from '../companionSidebarVisibility';
 import * as workspaceData from '../useBotWorkspaceData';
@@ -188,6 +189,7 @@ beforeEach(() => {
   mocks.unread = {};
   mocks.groupMessages = new Map();
   mocks.params = {};
+  mocks.pathname = null;
   mocks.profiles = [];
   mocks.running = new Map();
   mocks.remoteBots = [];
@@ -412,6 +414,86 @@ describe('one Cindy entry across devices', () => {
     expect(localEntry.hasAttribute('aria-current')).toBe(false);
     fireEvent.click(localEntry);
     expect(mocks.navigate).toHaveBeenLastCalledWith('/bots/cindy-default');
+  });
+
+  it('uses the task device\'s Cindy responsibility in every view of a fully collapsed merged row', async () => {
+    const task = {
+      id: 'merged-cindy-remote-error', title: 'Remote Cindy task error', status: 'active',
+      createdAt: new Date().toISOString(), deviceLinkDeviceId: 'desk', deviceLinkConnectionStatus: 'connected',
+      createdBySession: { kind: 'session', botId: 'desk-cindy', sessionId: 'desk-chat', deviceId: 'desk' },
+    } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([task], new Set(), new Map(), new Map(), () => ({
+      sessionId: task.id, phase: 'error', compactDetail: '', attention: true,
+    }));
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([['cindy-devices', summary]]));
+    const pinOrigin = vi.spyOn(remoteProjectsStore, 'pinSessionOrigin');
+    const remoteCindy = (deviceId: string, id: string, relations: string[]) => {
+      const [projection] = parseRemoteBots({ collectionId: 'teammates', items: [{
+        ref: { collectionId: 'teammates', kind: 'bot', id },
+        display: { title: 'Cindy', lastReplyAt: 100, lastReadAt: 100, teammateActivity: { phase: 'completed' } },
+        links: [
+          { rel: 'conversation', target: { kind: 'session', sessionId: `${deviceId}-chat` } },
+          ...relations.map(rel => ({ rel, target: { kind: 'session', sessionId: task.id } })),
+        ],
+      }] }, deviceId, deviceId === 'desk' ? 'Studio' : 'MacBook');
+      return { ...projection!, templateId: 'cindy', readAt: 100 };
+    };
+    const project = (...relations: string[]) => {
+      mocks.remoteBots = [
+        remoteCindy('desk', 'desk-cindy', relations),
+        remoteCindy('desk', 'another-cindy', ['released']),
+        remoteCindy('laptop', 'desk-cindy', ['following']),
+      ];
+    };
+    mocks.profiles = [{ ...bot({ id: 'cindy-default', name: 'Cindy' }), lastMessageRole: 'assistant' }];
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeCollapsedTeammateAvatars('fixture-owner', false);
+    writeTeammatesSectionCollapsed('fixture-owner', true);
+    project('following');
+    try {
+      const view = await renderSidebar();
+      const action = { name: 'bots.avatarStatus.error · Remote Cindy task error' };
+      const selectChat = (deviceId?: string) => {
+        mocks.params = { botId: deviceId ? 'desk-cindy' : 'cindy-default', deviceId };
+        mocks.pathname = null;
+        view.rerender(<TeammatesSection />);
+        expect(screen.getByTestId('cindy-device-row')
+          .querySelector('[aria-current="page"]')?.getAttribute('aria-label'))
+          .toBe(deviceId ? 'Cindy · Studio' : 'Cindy · bots.devicePicker.local');
+      };
+      const leaveChat = () => {
+        mocks.params = {};
+        mocks.pathname = '/cc-agent';
+        view.rerender(<TeammatesSection />);
+      };
+
+      for (const deviceId of [undefined, 'desk']) {
+        selectChat(deviceId);
+        expect(screen.queryByRole('button', action)).toBeNull();
+        leaveChat();
+        expect(screen.queryByTestId('cindy-device-row')).toBeNull();
+      }
+
+      project('following', 'released');
+      for (const deviceId of [undefined, 'desk']) {
+        selectChat(deviceId);
+        mocks.navigate.mockClear();
+        pinOrigin.mockClear();
+        fireEvent.click(screen.getByRole('button', action));
+        await waitFor(() => expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/merged-cindy-remote-error'));
+        expect(pinOrigin).toHaveBeenCalledExactlyOnceWith('desk', task.id);
+        leaveChat();
+        expect(screen.getByRole('button', action)).toBeDefined();
+        expect(screen.getByTestId('bot-nested-toggle').getAttribute('aria-expanded')).toBe('false');
+      }
+
+      project('following');
+      view.rerender(<TeammatesSection />);
+      expect(screen.queryByTestId('cindy-device-row')).toBeNull();
+    } finally {
+      tasks.mockRestore();
+      pinOrigin.mockRestore();
+    }
   });
 
   it.each([
