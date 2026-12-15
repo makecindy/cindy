@@ -291,6 +291,16 @@ export function registerMcpAppProtocol(): void {
     });
     contents.on('will-frame-navigate', (event) => {
       try {
+        const parentUrl = event.frame?.parent?.url;
+        if (parentUrl?.startsWith('cindy-mcp-app:')) {
+          const sandbox = new URL(parentUrl);
+          const entry = documents.get(sandbox.hostname);
+          if (entry?.caller === caller && entry.owner === getCurrentDbClientSnapshot() &&
+              isSandboxFrameUrl(parentUrl, sandbox.hostname)) {
+            if (!isMcpAppFrameNavigationAllowed(parentUrl, event.url)) event.preventDefault();
+            return;
+          }
+        }
         const source = event.frame?.url || event.initiator?.url || '';
         let nestedDomains: readonly string[] | undefined;
         for (let ancestor = event.frame?.parent; ancestor; ancestor = ancestor.parent) {

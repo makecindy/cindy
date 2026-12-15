@@ -416,6 +416,22 @@ describe('MCP App local protocol isolation', () => {
     contents.emit('before-input-event', event, { type: 'keyDown', key: 'Escape' });
     expect(sandbox.executeJavaScript).toHaveBeenCalledOnce();
   });
+  it('restricts the direct sandbox child to the registered resource entry', () => {
+    registerMcpAppProtocol();
+    supplyMcpAppDocument(document, 'renderer:1');
+    const contents = Object.assign(new EventEmitter(), { id: 1 });
+    app.emit('web-contents-created', {}, contents);
+    const parent = { url: 'cindy-mcp-app://untrusted-id/sandbox?scheme=dark', parent: null };
+    const entry = 'cindy-mcp-app://untrusted-id-view/resource';
+    const decide = (source: string, url: string) => {
+      const preventDefault = vi.fn();
+      contents.emit('will-frame-navigate', { frame: { url: source, parent }, url, preventDefault });
+      return preventDefault;
+    };
+    expect(decide('about:blank', entry)).not.toHaveBeenCalled();
+    expect(decide(entry, entry + '#section')).not.toHaveBeenCalled();
+    expect(decide('about:blank', 'cindy-mcp-app://other-view/resource')).toHaveBeenCalledOnce();
+  });
   it('keeps a disposed render frame from escaping WebContents callbacks and quitting the app', () => {
     registerMcpAppProtocol();
     const disposed = () => {
