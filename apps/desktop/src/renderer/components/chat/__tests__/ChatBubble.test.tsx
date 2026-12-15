@@ -189,5 +189,50 @@ describe('ChatBubble and UserMessage own-bubble scoping', () => {
     );
     expect(guestView.container.querySelector('.chat-own-bubble')).not.toBeNull();
     guestView.unmount();
+
+    const queuedCrossTaskEntry = {
+      clientId: 'q-cross',
+      text: 'Forwarded from another task',
+      createOpts: { workingDir: '' },
+      chatMessage: {
+        clientId: 'q-cross',
+        role: 'user' as const,
+        content: 'Forwarded from another task',
+        createdAt: '2026-12-15T00:00:00Z',
+      },
+      origin: {
+        kind: 'session' as const,
+        senderSessionId: 'sender-session-1',
+        displayText: 'Forwarded from another task',
+      },
+    } as QueuedMessage;
+
+    const crossTaskView = render(
+      <MemoryRouter>
+        <ConfirmDialogProvider>
+          <Tooltip.Provider>
+            <ChatSessionFileProvider value={{ sessionId: 'session-1', workingDir: '', origin: LOCAL_FILE_ORIGIN }}>
+              <PendingQueueBubble
+                pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+                entry={queuedCrossTaskEntry}
+                sessionId="session-1"
+                viewerAccountId="acct-host"
+                index={0}
+                count={1}
+                editingClientId={null}
+                steeringClientIds={[]}
+                editLocks={[]}
+                interactionLocks={[]}
+                onEdit={vi.fn()}
+                onRemove={vi.fn()}
+                onMove={vi.fn()}
+              />
+            </ChatSessionFileProvider>
+          </Tooltip.Provider>
+        </ConfirmDialogProvider>
+      </MemoryRouter>,
+    );
+    expect(crossTaskView.container.querySelector('.chat-own-bubble')).toBeNull();
+    crossTaskView.unmount();
   });
 });

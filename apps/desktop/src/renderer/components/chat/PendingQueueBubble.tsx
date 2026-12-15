@@ -347,8 +347,9 @@ export function PendingQueueBubble({
         sharedAuthorAccountId={entry.chatMessage.sharedAuthorAccountId ?? entry.sharedTaskAuthor?.accountId}
         viewerAccountId={viewerAccountId}
         automationOrigin={letterOrigin ?? entry.chatMessage.automationOrigin}
+        ownBubble={entry.origin || presentation.isSyntheticTrigger || presentation.isScheduler || presentation.isSession || presentation.isOrca || presentation.isPlugin ? false : undefined}
         isSyntheticTrigger={presentation.isSyntheticTrigger || entry.chatMessage.isSyntheticTrigger}
-        isLocalPending={Boolean(localSend || entry.remoteDelivery) && !presentation.isSyntheticTrigger && !presentation.isScheduler && !presentation.isSession && !presentation.isOrca && !presentation.isPlugin}
+        isLocalPending={Boolean(localSend || entry.remoteDelivery) && !entry.origin && !presentation.isSyntheticTrigger && !presentation.isScheduler && !presentation.isSession && !presentation.isOrca && !presentation.isPlugin}
         sessionId={sessionId}
         workingDir={entry.createOpts.workingDir ?? ''}
         sourceDevice={entry.sourceDevice ?? entry.chatMessage.sourceDevice}

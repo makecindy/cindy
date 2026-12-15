@@ -82,16 +82,42 @@ describe('desktop user bubble preference', () => {
     }
   });
 
-  it('recalculates bubble contrast when switching to a theme with dimmer secondary text', () => {
+  it('recalculates bubble contrast when switching to a theme with dimmer secondary text or var() aliases', () => {
+    const aliasedGithubDark = {
+      ...githubDark,
+      id: 'custom-github-dark-alias',
+      colors: {
+        ...githubDark.colors,
+        'text-secondary': 'var(--text-secondary-cross)',
+        'text-secondary-mid': 'var(--text-secondary-cross)',
+        'text-secondary-cross': githubDark.colors['text-secondary']!,
+      },
+    };
+    const cyclicTheme = {
+      ...githubDark,
+      id: 'custom-cyclic-alias',
+      colors: {
+        ...githubDark.colors,
+        'text-secondary': 'var(--text-secondary-mid)',
+        'text-secondary-mid': 'var(--text-secondary)',
+      },
+    };
     const unmount = mountDesktopUserBubbleAppearance();
     try {
       setDesktopUserBubblePreference('#ffffff');
       const before = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
       themeService.applyTheme(githubDark);
-      const after = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
-      expect(after).not.toBe(before);
-      expect(contrastRatio(after, githubDark.colors['text-secondary']!)).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(after, githubDark.colors['text-primary']!)).toBeGreaterThanOrEqual(4.5);
+      const literalBackground = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
+      expect(literalBackground).not.toBe(before);
+      expect(contrastRatio(literalBackground, githubDark.colors['text-secondary']!)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(literalBackground, githubDark.colors['text-primary']!)).toBeGreaterThanOrEqual(4.5);
+
+      themeService.applyTheme(aliasedGithubDark);
+      const aliasedBackground = document.documentElement.style.getPropertyValue('--own-bubble-dark-background');
+      expect(aliasedBackground).toBe(literalBackground);
+      expect(contrastRatio(aliasedBackground, githubDark.colors['text-secondary']!)).toBeGreaterThanOrEqual(4.5);
+
+      expect(() => themeService.applyTheme(cyclicTheme)).not.toThrow();
     } finally {
       unmount();
     }

@@ -34,14 +34,38 @@ function parseColorForMode(raw: string | null, mode: 'light' | 'dark'): string |
   return rgbToHex([Number(match[1]), Number(match[2]), Number(match[3])].map(v => v * alpha + base * (1 - alpha)));
 }
 
+function resolveColorExpression(
+  raw: string | null,
+  mode: 'light' | 'dark',
+  theme: Theme | null,
+  visited = new Set<string>(),
+): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const varMatch = /^var\(\s*--([a-z0-9-]+)(?:\s*,\s*(.+))?\s*\)$/i.exec(trimmed);
+  if (!varMatch) return trimmed;
+  const [, name, fallback] = varMatch;
+  if (visited.has(name)) {
+    return fallback ? resolveColorExpression(fallback, mode, theme, visited) : null;
+  }
+  visited.add(name);
+  const nextRaw = theme && theme.type === mode
+    ? resolveThemeValue(theme, name)
+    : colorRegistry.resolveDefault(name, mode);
+  const resolved = resolveColorExpression(nextRaw, mode, theme, visited);
+  if (resolved) return resolved;
+  return fallback ? resolveColorExpression(fallback, mode, theme, visited) : null;
+}
+
 function desktopBubbleTextRoles(mode: 'light' | 'dark', theme: Theme | null = themeService.getCurrentTheme()): string[] {
   const baseChannel = mode === 'dark' ? 27 : 255;
   const baseHex = rgbToHex([baseChannel, baseChannel, baseChannel]);
   const roles = new Set<string>();
   for (const id of BUBBLE_TEXT_ROLE_IDS) {
-    const raw = theme && theme.type === mode
+    const initial = theme && theme.type === mode
       ? resolveThemeValue(theme, id)
       : colorRegistry.resolveDefault(id, mode);
+    const raw = resolveColorExpression(initial, mode, theme, new Set([id]));
     const hex = parseColorForMode(raw, mode);
     if (hex && contrastRatio(baseHex, hex) >= MIN_ROLE_CONTRAST) roles.add(hex);
   }

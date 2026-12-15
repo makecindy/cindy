@@ -343,7 +343,7 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
           {messages.map((message) => message.role === 'user' ? (
             <article key={message.id} className="flex flex-col items-end gap-2">
               {message.text ? (
-                <div className={`chat-own-bubble max-w-[72%] whitespace-pre-wrap break-words rounded-xl border border-[var(--msg-user-border)] bg-[var(--msg-user-bg)] px-3.5 py-2.5 text-[var(--msg-user-text)] ${CHAT_BODY_CLASS}`}>
+                <div className={`max-w-[72%] whitespace-pre-wrap break-words rounded-xl border border-[var(--msg-user-border)] bg-[var(--msg-user-bg)] px-3.5 py-2.5 text-[var(--msg-user-text)] ${CHAT_BODY_CLASS}`}>
                   {message.text}
                 </div>
               ) : null}
