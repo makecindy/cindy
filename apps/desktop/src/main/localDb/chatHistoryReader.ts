@@ -1,7 +1,9 @@
 import { and, asc, desc, eq, gt, gte, lt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
 import type { HistoryCompanion } from '@cindy/mcps';
+import { COMPANION_HISTORY_CLIENT_PREFIX } from '../companion-cloud/mirror.js';
 import { historyCompanionJson, parseHistoryCompanion, teammateHistoryFilter } from './historyCompanion';
+import type { DbClient } from './client/DbClient.js';
 import { getDbClient } from './client/current';
 import { historyPageWithinBudget } from './historyPageBudget';
 import { sessions, messages } from './schema';
@@ -305,7 +307,7 @@ export interface GetMessagesParams {
   limit: number;
   cursor: HistoryCursor | null;
   order: HistoryOrder;
-  tieBreaker?: 'rowid' | 'id';
+  tieBreaker?: 'rowid' | 'id' | 'cloud-id';
 }
 
 export interface HistoryMessage {
@@ -324,14 +326,22 @@ export interface HistoryMessage {
 }
 
 const MAX_WORKDIR_SESSION_RESOLUTION = 5000;
+export const HISTORY_CLOUD_ID_PREFIX = 'cloud:';
+
+export function historyCloudSortId(message: Pick<HistoryMessage, 'id' | 'clientId'>): string {
+  return message.clientId?.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
+    ? HISTORY_CLOUD_ID_PREFIX + message.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length)
+    : message.id;
+}
 
 export async function getMessagesForHistory(
   params: GetMessagesParams,
+  client?: DbClient,
 ): Promise<HistoryPage<HistoryMessage>> {
   if (params.sessionIds !== null && params.sessionIds.length === 0) {
     return { items: [], nextCursor: null, hasMore: false };
   }
-  const db = getDbClient().drizzle;
+  const db = (client ?? getDbClient()).drizzle;
   const orderFn = params.order === 'asc' ? asc : desc;
 
   let sessionIdsToFilter = params.sessionIds;
@@ -388,19 +398,21 @@ export async function getMessagesForHistory(
     conds.push(inArray(messages.role, params.roles));
   }
 
-  const useRowidOrder = params.tieBreaker === 'id'
-    ? false
-    : !params.cursor || params.cursor.rowid !== undefined;
+  const useCloudOrder = params.tieBreaker === 'cloud-id';
+  const useRowidOrder = params.tieBreaker !== 'id' && !useCloudOrder
+    && (!params.cursor || params.cursor.rowid !== undefined);
+  const idOrder = useCloudOrder
+    ? sql<string>`CASE WHEN substr(${messages.clientId}, 1, ${COMPANION_HISTORY_CLIENT_PREFIX.length}) = ${COMPANION_HISTORY_CLIENT_PREFIX}
+      THEN ${HISTORY_CLOUD_ID_PREFIX} || substr(${messages.clientId}, ${COMPANION_HISTORY_CLIENT_PREFIX.length + 1})
+      ELSE ${messages.id} END`
+    : messages.id;
 
   if (params.cursor) {
     const { createdAt: c, id, rowid } = params.cursor;
-    const tieBreaker = !useRowidOrder || rowid === undefined
-      ? params.order === 'desc'
-        ? lt(messages.id, id)
-        : sql`${messages.id} > ${id}`
-      : params.order === 'desc'
-        ? lt(messageRowid, rowid)
-        : gt(messageRowid, rowid);
+    const compare = params.order === 'desc' ? lt : gt;
+    const tieBreaker = useRowidOrder && rowid !== undefined
+      ? compare(messageRowid, rowid)
+      : compare(sql<string>`${idOrder}`, id);
     if (params.order === 'desc') {
       conds.push(
         or(
@@ -431,7 +443,7 @@ export async function getMessagesForHistory(
     .from(messages)
     .innerJoin(sessions, eq(messages.sessionId, sessions.id))
     .where(and(...conds))
-    .orderBy(orderFn(messages.createdAt), orderFn(useRowidOrder ? messageRowid : messages.id))
+    .orderBy(orderFn(messages.createdAt), orderFn(useRowidOrder ? messageRowid : idOrder))
     .limit(fetchLimit);
 
   const sliced = rows.slice(0, params.limit);
@@ -457,7 +469,7 @@ export async function getMessagesForHistory(
   const nextCursor: HistoryCursor | null = hasMore && last
     ? {
       createdAt: last.createdAt,
-      id: last.id,
+      id: useCloudOrder ? historyCloudSortId(last) : last.id,
       ...(useRowidOrder && typeof sliced[items.length - 1]?.rowid === 'number'
         ? { rowid: sliced[items.length - 1].rowid }
         : {}),

@@ -16,6 +16,7 @@ import { directRoomSourceId } from '../companion-cloud/directRoom.js';
 import { COMPANION_HISTORY_CLIENT_PREFIX } from '../companion-cloud/mirror.js';
 import type { CompanionCloudRuntime } from '../companion-cloud/runtime.js';
 import { resolveBotHistoryScope } from '../localDb/botHistoryScope.js';
+import { HISTORY_CLOUD_ID_PREFIX, historyCloudSortId, type GetMessagesParams } from '../localDb/chatHistoryReader.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { isDbClientNotReadyError } from '../localDb/client/current.js';
 import { historyPageWithinBudget } from '../localDb/historyPageBudget.js';
@@ -107,7 +108,7 @@ export function mergeHistoryMessagesWithCloud(input: {
     if (filter.toMs !== null && msg.createdAt >= filter.toMs) continue;
     const text = formatCloudMessageText(msg);
     if (!text) continue;
-    const id = `cloud:${msg.id}`;
+    const id = HISTORY_CLOUD_ID_PREFIX + msg.id;
     if (filter.cursor && compareHistoryMessageOrder({ createdAt: msg.createdAt, id }, filter.cursor, filter.order) <= 0) {
       continue;
     }
@@ -129,20 +130,23 @@ export function mergeHistoryMessagesWithCloud(input: {
 
   const localTail = localPage.items.at(-1);
   const eligibleCloud = localPage.hasMore && localTail
-    ? cloudAfterCursor.filter((item) => compareHistoryMessageOrder(item, localTail, filter.order) < 0)
+    ? cloudAfterCursor.filter((item) => compareHistoryMessageOrder(item, {
+      createdAt: localTail.createdAt,
+      id: historyCloudSortId(localTail),
+    }, filter.order) < 0)
     : cloudAfterCursor;
 
-  const combined = [...localPage.items, ...eligibleCloud].sort((a, b) =>
-    compareHistoryMessageOrder(a, b, filter.order),
-  );
-  const sliced = combined.slice(0, filter.limit);
+  const combined = [...localPage.items, ...eligibleCloud]
+    .map((message) => ({ message, createdAt: message.createdAt, id: historyCloudSortId(message) }))
+    .sort((a, b) => compareHistoryMessageOrder(a, b, filter.order));
+  const sliced = combined.slice(0, filter.limit).map(({ message }) => message);
   const items = historyPageWithinBudget(sliced);
   const hasMore = localPage.hasMore
     || combined.length > items.length
     || cloudAfterCursor.length > eligibleCloud.length;
   const last = items.at(-1);
   const nextCursor: HistoryCursor | null = hasMore && last
-    ? { createdAt: last.createdAt, id: last.id }
+    ? { createdAt: last.createdAt, id: historyCloudSortId(last) }
     : null;
   return {
     page: { items, nextCursor, hasMore },
@@ -334,7 +338,7 @@ export interface CompanionCloudHistoryDeps {
   getRuntime(): Pick<CompanionCloudRuntime, 'searchOtherRooms' | 'searchOwnRoom' | 'readOwnRoomHistory'> | null;
   isCallerBlocked(callerSessionId: string): boolean;
   authorizeGroupOwner?: (callerSessionId: string, botId: string) => Promise<{ assertCurrent: () => void } | null>;
-  readLocalMessages(args: GetMessagesArgs & { tieBreaker?: 'rowid' | 'id' }): Promise<HistoryPage<HistoryMessage>>;
+  readLocalMessages(args: GetMessagesParams, db: DbClient): Promise<HistoryPage<HistoryMessage>>;
 }
 
 type GetMessagesResult = ControlResult<{
@@ -342,6 +346,8 @@ type GetMessagesResult = ControlResult<{
   cloudIncomplete?: boolean;
   cloudFailed?: CompanionCloudHistoryFailure[];
 }, HistoryReadErrorCode>;
+
+const accountChanged = { ok: false, errorCode: 'HOST_NOT_READY', message: 'Account changed' } as const;
 
 export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistoryDeps): {
   searchCompanionRooms: NonNullable<XdtHelperHistoryDeps['searchCompanionRooms']>;
@@ -465,63 +471,97 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
 
     wrapGetMessages(baseGetMessages) {
       return async (args) => {
-        const hasRemoteId = (args.sessionIds ?? []).some((id) => id.includes('::'));
+        const { callerSessionId } = args;
+        if (!callerSessionId || args.sessionIds?.some((id) => id.includes('::'))) return baseGetMessages(args);
+
+        const db = deps.getDb();
+        if (!db || !deps.isScopeCurrent(db)) return accountChanged;
+        const readBase = async () => {
+          if (!deps.isScopeCurrent(db)) return accountChanged;
+          const result = await baseGetMessages(args);
+          return deps.isScopeCurrent(db) ? result : accountChanged;
+        };
+
         const hasRoleMatch = args.roles === null || args.roles.some((role) => role === 'user' || role === 'assistant');
         const deniedScope = args.scopeUnrestricted === false && (!args.sessionIds || args.sessionIds.length === 0);
         if (
-          !args.callerSessionId
-          || hasRemoteId
-          || args.workdir !== null
+          args.workdir !== null
           || args.agentKind !== null
           || !hasRoleMatch
           || deniedScope
-          || deps.isCallerBlocked(args.callerSessionId)
+          || deps.isCallerBlocked(callerSessionId)
         ) {
-          return baseGetMessages(args);
-        }
-
-        const db = deps.getDb();
-        const runtime = deps.getRuntime();
-        if (!db || !runtime || !deps.isScopeCurrent(db)) {
-          return baseGetMessages(args);
+          return readBase();
         }
 
         let caller: Awaited<ReturnType<typeof resolveCompanionCallerContext>>;
         try {
-          caller = await resolveCompanionCallerContext(db, args.callerSessionId, args.callerMemoryScopeKey);
+          caller = await resolveCompanionCallerContext(db, callerSessionId, args.callerMemoryScopeKey);
         } catch {
-          return baseGetMessages(args);
+          return readBase();
         }
-        if (!deps.isScopeCurrent(db) || caller.kind !== 'bot' || !caller.context.canonicalSession) {
-          return baseGetMessages(args);
-        }
+        if (!deps.isScopeCurrent(db)) return accountChanged;
+        if (caller.kind !== 'bot' || !caller.context.canonicalSession) return readBase();
 
-        const groupAuth = await authorizeGroupIfNeeded(args.callerSessionId, caller.context);
-        if (!groupAuth.ok || !deps.isScopeCurrent(db)) {
-          return baseGetMessages(args);
-        }
+        const groupAuth = await authorizeGroupIfNeeded(callerSessionId, caller.context);
+        if (!deps.isScopeCurrent(db)) return accountChanged;
+        if (!groupAuth.ok) return readBase();
 
         const selection = selectDedupSessionIds(
           caller.context.directSessionIds,
           args.requestedSessionIds,
           args.sessionIds,
         );
-        if (!selection.targetsOwnDirect) {
-          return baseGetMessages(args);
-        }
+        if (!selection.targetsOwnDirect) return readBase();
 
-        const localCursor: HistoryCursor | null = args.cursor
-          ? { createdAt: args.cursor.createdAt, id: args.cursor.id }
-          : null;
-        let localPage: HistoryPage<HistoryMessage>;
-        const cloudPromise = runtime.readOwnRoomHistory(caller.context.botId).catch(() => null);
         try {
-          localPage = await deps.readLocalMessages({
+          const cloudResult = await deps.getRuntime()?.readOwnRoomHistory(caller.context.botId).catch(() => null);
+          if (!deps.isScopeCurrent(db)) return accountChanged;
+
+          const roleSet = args.roles?.length ? new Set<string>(args.roles) : null;
+          const windowMessages = (cloudResult?.messages ?? []).filter((msg) =>
+            (!roleSet || roleSet.has(msg.role))
+            && (args.fromMs === null || msg.createdAt >= args.fromMs)
+            && (args.toMs === null || msg.createdAt < args.toMs),
+          );
+          const localRows = await readLocalDedupRows(db, selection.dedupSessionIds, windowMessages);
+          if (!deps.isScopeCurrent(db)) return accountChanged;
+
+          const localPage = await deps.readLocalMessages({
             ...args,
-            cursor: localCursor,
-            tieBreaker: 'id',
+            tieBreaker: 'cloud-id',
+          }, db);
+          if (!deps.isScopeCurrent(db)) return accountChanged;
+          try {
+            groupAuth.assertCurrent();
+          } catch {
+            return { ok: true, page: localPage };
+          }
+          if (!cloudResult) return { ok: true, page: localPage };
+          if (cloudResult.failed) return { ok: true, page: localPage, cloudFailed: [cloudResult.failed] };
+
+          const dedupSessions = new Set(selection.dedupSessionIds);
+          for (const item of localPage.items) {
+            if (item.clientId === undefined || !dedupSessions.has(item.sessionId)) continue;
+            localRows.push({
+              role: item.role,
+              createdAt: item.createdAt,
+              clientId: item.clientId,
+              removed: item.rewindAt !== null || item.role === 'message_tombstone',
+            });
+          }
+          const matcher = buildLocalCloudMessageMatcher(localRows);
+          const merged = mergeHistoryMessagesWithCloud({
+            localPage,
+            cloudMessages: windowMessages.filter((msg) => !matcher.has(msg)),
+            cloudSession: caller.context.canonicalSession,
+            filter: args,
+            cloudIncomplete: cloudResult.incomplete,
+            cloudFailed: [],
           });
+          return { ok: true, ...merged };
         } catch (err) {
+          if (!deps.isScopeCurrent(db)) return accountChanged;
           const message = err instanceof Error ? err.message : String(err);
           const errorCode = isDbClientNotReadyError(err) || /localDb not ready/i.test(message)
             ? 'HOST_NOT_READY'
@@ -529,61 +569,6 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           return { ok: false, errorCode, message };
         }
 
-        const cloudResult = await cloudPromise;
-        try {
-          groupAuth.assertCurrent();
-        } catch {
-          return { ok: true, page: localPage };
-        }
-        if (!deps.isScopeCurrent(db)) {
-          return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Account changed' };
-        }
-        if (!cloudResult) {
-          return { ok: true, page: localPage };
-        }
-        if (cloudResult.failed) {
-          return { ok: true, page: localPage, cloudFailed: [cloudResult.failed] };
-        }
-
-        const roleSet = args.roles && args.roles.length > 0 ? new Set<string>(args.roles) : null;
-        const windowMessages = cloudResult.messages.filter((msg) => {
-          if (roleSet && !roleSet.has(msg.role)) return false;
-          if (args.fromMs !== null && msg.createdAt < args.fromMs) return false;
-          if (args.toMs !== null && msg.createdAt >= args.toMs) return false;
-          return true;
-        });
-
-        let dedupedCloud = windowMessages;
-        if (windowMessages.length > 0 && selection.dedupSessionIds.length > 0) {
-          const localRows = await readLocalDedupRows(db, selection.dedupSessionIds, windowMessages);
-          if (!deps.isScopeCurrent(db)) {
-            return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Account changed' };
-          }
-          const matcher = buildLocalCloudMessageMatcher(localRows);
-          dedupedCloud = windowMessages.filter((msg) => !matcher.has(msg));
-        }
-
-        const merged = mergeHistoryMessagesWithCloud({
-          localPage,
-          cloudMessages: dedupedCloud,
-          cloudSession: caller.context.canonicalSession,
-          filter: {
-            fromMs: args.fromMs,
-            toMs: args.toMs,
-            roles: args.roles,
-            cursor: localCursor,
-            limit: args.limit,
-            order: args.order,
-          },
-          cloudIncomplete: cloudResult.incomplete,
-          cloudFailed: [],
-        });
-        return {
-          ok: true,
-          page: merged.page,
-          ...(merged.cloudIncomplete ? { cloudIncomplete: true } : {}),
-          ...(merged.cloudFailed ? { cloudFailed: merged.cloudFailed } : {}),
-        };
       };
     },
   };

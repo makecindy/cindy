@@ -238,6 +238,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
     searchOwnRoom?: ReturnType<typeof vi.fn>;
     searchOtherRooms?: ReturnType<typeof vi.fn>;
     readOwnRoomHistory?: ReturnType<typeof vi.fn>;
+    readLocalMessages?: typeof getMessagesForHistory;
     runtimeNull?: boolean;
   } = {}) => {
     const searchOwnRoom = overrides.searchOwnRoom ?? vi.fn(async () => ({ hits: [], failed: [], incomplete: false }));
@@ -253,7 +254,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       getRuntime: () => (overrides.runtimeNull ? null : { searchOwnRoom, searchOtherRooms, readOwnRoomHistory }),
       isCallerBlocked: (id) => overrides.callerBlocked?.(id) ?? false,
       authorizeGroupOwner: overrides.authorizeGroupOwner,
-      readLocalMessages: getMessagesForHistory,
+      readLocalMessages: overrides.readLocalMessages ?? getMessagesForHistory,
     });
     return {
       callbacks,
@@ -471,6 +472,87 @@ describe('createCompanionCloudHistoryCallbacks', () => {
         ['cloud:c2', 'bot-a-main', 'assistant', 'old a'],
       ]);
       expect(res.page.hasMore).toBe(false);
+    });
+
+    it.each(['during the cloud read', 'before the local page'] as const)(
+      'returns an imported message once when it arrives %s',
+      async (when) => {
+        const cloud = { id: 'c1', seq: '1', role: 'assistant' as const, text: 'restored', createdAt: 1_000 };
+        const importMessage = () => insertLocalMessage({
+          ...cloud,
+          id: 'local-cuid',
+          clientId: 'cloud-history:c1',
+          sessionId: 'bot-a-main',
+        });
+        const { getMessages } = makeHarness({
+          readOwnRoomHistory: vi.fn(async () => {
+            await Promise.resolve();
+            if (when === 'during the cloud read') importMessage();
+            return { messages: [cloud], incomplete: false, failed: null };
+          }),
+          readLocalMessages: (args, db) => {
+            if (when === 'before the local page') importMessage();
+            return getMessagesForHistory(args, db);
+          },
+        });
+        const result = await getMessages(baseArgs());
+        expect(result).toMatchObject({
+          ok: true,
+          page: { items: [{ id: 'local-cuid', content: 'restored' }], hasMore: false },
+        });
+      },
+    );
+
+    it.each(['asc', 'desc'] as const)('keeps %s cursor order when equal-timestamp messages are imported', async (order) => {
+      const cloud = ['a', 'b', 'c'].map((id) => ({
+        id, seq: id, role: 'assistant' as const, text: id, createdAt: 1_000,
+      }));
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({ messages: cloud, incomplete: false, failed: null })),
+      });
+      const first = await getMessages(baseArgs({ order, limit: 1 }));
+      const ids = order === 'asc' ? ['a', 'b', 'c'] : ['c', 'b', 'a'];
+      const cursor = { createdAt: 1_000, id: `cloud:${ids[0]}` };
+      expect(first).toMatchObject({ ok: true, page: { items: [{ content: ids[0] }], nextCursor: cursor } });
+
+      for (const message of cloud) {
+        insertLocalMessage({
+          ...message,
+          id: `${order === 'asc' ? 'a' : 'z'}-local-${message.id}`,
+          clientId: `cloud-history:${message.id}`,
+          sessionId: 'bot-a-main',
+        });
+      }
+      const second = await getMessages(baseArgs({ order, limit: 1, cursor }));
+      const nextCursor = { createdAt: 1_000, id: 'cloud:b' };
+      expect(second).toMatchObject({ ok: true, page: { items: [{ content: ids[1] }], nextCursor } });
+      const third = await getMessages(baseArgs({ order, limit: 1, cursor: nextCursor }));
+      expect(third).toMatchObject({ ok: true, page: { items: [{ content: ids[2] }], hasMore: false } });
+    });
+
+    it('rejects an unrestricted scope that expires during caller lookup before invoking the base reader', async () => {
+      let current = true;
+      const { getMessages, baseGetMessages, readOwnRoomHistory } = makeHarness({ scopeCurrent: () => current });
+      const result = getMessages(baseArgs({ sessionIds: null, requestedSessionIds: null, scopeUnrestricted: true, fromMs: 50 }));
+      current = false;
+      await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY' });
+      expect(baseGetMessages).not.toHaveBeenCalled();
+      expect(readOwnRoomHistory).not.toHaveBeenCalled();
+    });
+
+    it('rejects a group scope that expires while authorizing the caller', async () => {
+      let current = true;
+      const { getMessages, baseGetMessages, readOwnRoomHistory } = makeHarness({
+        scopeCurrent: () => current,
+        authorizeGroupOwner: async () => {
+          current = false;
+          return null;
+        },
+      });
+      await expect(getMessages(baseArgs({ callerSessionId: 'bot-a-group', scopeUnrestricted: true })))
+        .resolves.toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY' });
+      expect(baseGetMessages).not.toHaveBeenCalled();
+      expect(readOwnRoomHistory).not.toHaveBeenCalled();
     });
 
     it('merges sandwiched local+cloud gaps and same-millisecond ties across multi-page desc and asc pagination without skips or duplicates', async () => {
