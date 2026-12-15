@@ -127,6 +127,155 @@ describe('mobile offlineInboxIntents', () => {
     expect(remoteSessionStore.getHomeSessions().find(({ id }) => id === other.id)?.status).toBe('archived');
   });
 
+  it.each(['undo', 'replace'] as const)('restores the saved row after a failed %s before cold hydration delivers it', async (kind) => {
+    const raw = makeSession();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Studio', [raw]);
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', raw.id, raw);
+    const previous = getMobileOfflineInboxIntent('dev-1', raw.id)!;
+    const saved = [...storage.values()];
+    __testing.reset();
+
+    let releaseRead!: () => void;
+    asyncStorageMock.getItem.mockImplementationOnce((key) => {
+      const snapshot = storage.get(key) ?? null;
+      return new Promise((resolve) => { releaseRead = () => resolve(snapshot); });
+    });
+    const hydrating = hydrateMobileOfflineInboxIntents('user-a');
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+
+    const failure = new Error('fixture persistence error');
+    const action = () => {
+      if (kind === 'undo') {
+        asyncStorageMock.removeItem.mockRejectedValueOnce(failure);
+        return removeMobileOfflineInboxIntent('user-a', 'dev-1', raw.id);
+      }
+      asyncStorageMock.setItem.mockRejectedValueOnce(failure);
+      return upsertMobileOfflineInboxIntent('user-a', {
+        ...previous, kind: 'snooze', snoozedUntil: '9999-12-31T23:59:59.999Z',
+      });
+    };
+    await expect(action()).rejects.toBe(failure);
+    expect(getMobileOfflineInboxIntent('dev-1', raw.id)).toBeUndefined();
+    expect([...storage.values()]).toEqual(saved);
+    releaseRead();
+    await hydrating;
+
+    expect(getMobileOfflineInboxIntent('dev-1', raw.id)).toEqual(previous);
+    expect(getMobileOfflineInboxIntentsForDevice('dev-1')).toEqual([previous]);
+    expect(remoteSessionStore.getHomeSessions().find(({ id }) => id === raw.id)?.status).toBe('archived');
+  });
+
+  it('does not restore a saved row after a later same-key undo succeeds', async () => {
+    const raw = makeSession();
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', raw.id, raw);
+    const previous = getMobileOfflineInboxIntent('dev-1', raw.id)!;
+    __testing.reset();
+    let releaseRead!: () => void;
+    asyncStorageMock.getItem.mockImplementationOnce((key) => {
+      const snapshot = storage.get(key) ?? null;
+      return new Promise((resolve) => { releaseRead = () => resolve(snapshot); });
+    });
+    const hydrating = hydrateMobileOfflineInboxIntents('user-a');
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+    asyncStorageMock.setItem.mockRejectedValueOnce(new Error('fixture changes not saved'));
+    const replace = upsertMobileOfflineInboxIntent('user-a', {
+      ...previous, kind: 'snooze', snoozedUntil: '9999-12-31T23:59:59.999Z',
+    });
+    const failed = expect(replace).rejects.toThrow('fixture changes not saved');
+    await Promise.resolve();
+    await removeMobileOfflineInboxIntent('user-a', 'dev-1', raw.id);
+    await failed;
+    releaseRead();
+    await hydrating;
+    expect(getMobileOfflineInboxIntent('dev-1', raw.id)).toBeUndefined();
+    expect([...storage.values()]).toEqual([]);
+  });
+
+  it.each(['undo', 'replace'] as const)('keeps an in-flight %s visible and restores A when persistence then fails', async (kind) => {
+    const raw = makeSession();
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', raw.id, raw);
+    const previous = getMobileOfflineInboxIntent('dev-1', raw.id)!;
+    __testing.reset();
+    let releaseRead!: () => void;
+    let rejectWrite!: (error: Error) => void;
+    asyncStorageMock.getItem.mockImplementationOnce((key) => {
+      const snapshot = storage.get(key) ?? null;
+      return new Promise((resolve) => { releaseRead = () => resolve(snapshot); });
+    });
+    const hydrating = hydrateMobileOfflineInboxIntents('user-a');
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+    const pending = () => new Promise<void>((_resolve, reject) => { rejectWrite = reject; });
+    if (kind === 'undo') asyncStorageMock.removeItem.mockImplementationOnce(pending);
+    else asyncStorageMock.setItem.mockImplementationOnce(pending);
+    const action = kind === 'undo'
+      ? removeMobileOfflineInboxIntent('user-a', 'dev-1', raw.id)
+      : upsertMobileOfflineInboxIntent('user-a', {
+        ...previous, kind: 'snooze', snoozedUntil: '9999-12-31T23:59:59.999Z',
+      });
+    const failed = expect(action).rejects.toThrow('fixture disk error');
+    await vi.waitFor(() => expect(rejectWrite).toBeTypeOf('function'));
+    releaseRead();
+    await hydrating;
+    expect(getMobileOfflineInboxIntent('dev-1', raw.id)?.kind).toBe(kind === 'undo' ? undefined : 'snooze');
+    rejectWrite(new Error('fixture disk error'));
+    await failed;
+    expect(getMobileOfflineInboxIntent('dev-1', raw.id)).toEqual(previous);
+  });
+
+  it('skips a failed optimistic predecessor when both same-key offline writes reject', async () => {
+    const raw = makeSession();
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', raw.id, raw);
+    const previous = getMobileOfflineInboxIntent('dev-1', raw.id)!;
+    __testing.reset();
+    let releaseRead!: () => void;
+    let rejectWrite!: (error: Error) => void;
+    asyncStorageMock.getItem.mockImplementationOnce((key) => {
+      const snapshot = storage.get(key) ?? null;
+      return new Promise((resolve) => { releaseRead = () => resolve(snapshot); });
+    });
+    const hydrating = hydrateMobileOfflineInboxIntents('user-a');
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+    asyncStorageMock.setItem.mockImplementationOnce(
+      () => new Promise<void>((_resolve, reject) => { rejectWrite = reject; }),
+    );
+    const replace = upsertMobileOfflineInboxIntent('user-a', {
+      ...previous, kind: 'snooze', snoozedUntil: '9999-12-31T23:59:59.999Z',
+    });
+    const firstFailed = expect(replace).rejects.toThrow('replace failed');
+    await vi.waitFor(() => expect(rejectWrite).toBeTypeOf('function'));
+    asyncStorageMock.removeItem.mockRejectedValueOnce(new Error('undo failed'));
+    const undo = removeMobileOfflineInboxIntent('user-a', 'dev-1', raw.id);
+    const secondFailed = expect(undo).rejects.toThrow('undo failed');
+    rejectWrite(new Error('replace failed'));
+    await Promise.all([firstFailed, secondFailed]);
+    releaseRead();
+    await hydrating;
+    expect(getMobileOfflineInboxIntent('dev-1', raw.id)).toEqual(previous);
+  });
+
+  it('keeps a successful undo after the next write fails while the same stale hydrate is pending', async () => {
+    const raw = makeSession();
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', raw.id, raw);
+    const previous = getMobileOfflineInboxIntent('dev-1', raw.id)!;
+    __testing.reset();
+    let releaseRead!: () => void;
+    asyncStorageMock.getItem.mockImplementationOnce((key) => {
+      const snapshot = storage.get(key) ?? null;
+      return new Promise((resolve) => { releaseRead = () => resolve(snapshot); });
+    });
+    const hydrating = hydrateMobileOfflineInboxIntents('user-a');
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+    await removeMobileOfflineInboxIntent('user-a', 'dev-1', raw.id);
+    asyncStorageMock.setItem.mockRejectedValueOnce(new Error('replace failed'));
+    await expect(upsertMobileOfflineInboxIntent('user-a', {
+      ...previous, kind: 'snooze', snoozedUntil: '9999-12-31T23:59:59.999Z',
+    })).rejects.toThrow('replace failed');
+    releaseRead();
+    await hydrating;
+    expect(getMobileOfflineInboxIntent('dev-1', raw.id)).toBeUndefined();
+    expect([...storage.values()]).toEqual([]);
+  });
+
   it('waits for an already queued undo before reloading the persisted inbox', async () => {
     const raw = makeSession();
     await queueMobileOfflineInboxComplete('user-a', 'dev-1', raw.id, raw);
