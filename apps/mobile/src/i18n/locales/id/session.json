@@ -184,6 +184,8 @@
   },
   "common": {
     "modelHiddenReselect": "{{model}} sudah dimatikan. Pilih model yang aktif sebelum mengirim.",
+    "boundByokReselect": "Model atau tingkat penalaran yang dipilih tidak lagi tersedia. Pilih kembali model.",
+    "boundByokPluginSignIn": "Masuk melalui pengaturan {{plugin}} di komputer yang menjalankan tugas ini, lalu coba lagi.",
     "modelUnavailableReselect": "{{model}} tidak lagi tersedia di komputer ini. Pilih model lain sebelum mengirim.",
     "cancel": "Batal",
     "stopRun": "Hentikan",

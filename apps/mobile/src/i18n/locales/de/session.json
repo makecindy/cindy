@@ -184,6 +184,8 @@
   },
   "common": {
     "modelHiddenReselect": "{{model}} ist deaktiviert. Wähle vor dem Senden ein aktiviertes Modell.",
+    "boundByokReselect": "Das ausgewählte Modell oder seine Denkstufe ist nicht mehr verfügbar. Wähle ein Modell erneut aus.",
+    "boundByokPluginSignIn": "Melde dich in den Einstellungen von {{plugin}} auf dem Computer an, auf dem die Aufgabe ausgeführt wird, und versuche es erneut.",
     "modelUnavailableReselect": "{{model}} ist auf diesem Computer nicht mehr verfügbar. Wähle vor dem Senden ein anderes Modell.",
     "cancel": "Abbrechen",
     "stopRun": "Stopp",

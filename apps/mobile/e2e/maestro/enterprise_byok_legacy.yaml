@@ -1,0 +1,21 @@
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: home.newChatButton
+    timeout: 45000
+- tapOn:
+    id: home.newChatButton
+- tapOn:
+    id: newSession.firstMessageInput
+- tapOn:
+    id: newSession.modelIndicator
+- extendedWaitUntil:
+    visible: '.*Claude Sonnet 4.6.*'
+    timeout: 20000
+- assertNotVisible: '.*Fixture Plugin Only.*'
+- assertNotVisible: '.*Fixture Droid.*'
+- takeScreenshot:
+    path: byok-legacy-picker

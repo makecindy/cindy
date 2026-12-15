@@ -436,6 +436,7 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     safetySwitchInFlightCountRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
     currentPluginEngineIsRemote: false,
+    isBoundByokRoute: () => false,
     pluginEngineTask: false,
     isSamePluginEngineChoice,
     runControlAction: vi.fn(),
