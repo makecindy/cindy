@@ -1,8 +1,9 @@
-import { builtInSkillsRoot, resolveBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
+import { builtInSkillsRoot, resolveBuiltInSkillsRoot, sharedBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
+import { CINDY_BUILT_IN_SKILL_NAMES } from '../../shared/cindyBuiltInSkills';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { getAppDataDir, getUserDataDir } from '../userDataPath';
+import { getAppDataDir, getUserDataDir, isIsolatedUserDataDir } from '../userDataPath';
 import { createLogger } from '../logger';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file';
 import {
@@ -30,6 +31,30 @@ export function skillActivationKey(source: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+function currentActivationPreferences(value: SkillActivationPreferences): SkillActivationPreferences {
+  const profile = getUserDataDir();
+  if (!isIsolatedUserDataDir(profile)) return value;
+  const normalize = (source: string) => process.platform === 'win32' ? path.resolve(source).toLowerCase() : path.resolve(source);
+  const legacyKeys = new Map(CINDY_BUILT_IN_SKILL_NAMES.map((name) => [
+    normalize(path.join(sharedBuiltInSkillsRoot(getAppDataDir()), name)),
+    skillActivationKey(path.join(builtInSkillsRoot(profile), name)),
+  ]));
+  const currentKey = (source: string) => legacyKeys.get(normalize(source)) ?? source;
+  const remap = <T>(record: Record<string, T> | undefined): Record<string, T> => {
+    const result: Record<string, T> = {};
+    for (const [key, item] of Object.entries(record ?? {})) {
+      const mapped = currentKey(key);
+      if (mapped === key || !(mapped in result)) result[mapped] = item;
+    }
+    return result;
+  };
+  return {
+    disabledPaths: [...new Set(value.disabledPaths.map(currentKey))].sort(),
+    discoveryPaths: remap(value.discoveryPaths),
+    revisions: remap(value.revisions),
+  };
+}
+
 const store = createOverrideSettingsFile<SkillActivationPreferences>({
   filePath: () => path.join(getUserDataDir(), 'skillhub', 'activation-preferences.json'),
   defaults: { disabledPaths: [] },
@@ -54,7 +79,7 @@ const store = createOverrideSettingsFile<SkillActivationPreferences>({
 
 export function readDisabledSkillPaths(descriptors?: readonly BuiltInSkillDescriptor[]): readonly string[] {
   store.invalidateIfChanged();
-  const value = store.read();
+  const value = currentActivationPreferences(store.read());
   if (value.disabledPaths.length === 0) return [];
   const disabledSet = new Set(value.disabledPaths);
   const paths = value.disabledPaths.flatMap((source) => [source,
@@ -82,7 +107,7 @@ export function readDisabledSkillPaths(descriptors?: readonly BuiltInSkillDescri
 
 export function readDisabledSkillPathsForListing(): readonly string[] {
   store.invalidateIfChanged();
-  return [...store.read().disabledPaths];
+  return [...currentActivationPreferences(store.read()).disabledPaths];
 }
 
 export function isCindySkillEnabled(source: string): boolean {
@@ -124,14 +149,15 @@ function skillMutationWriteOptions(canMutate: () => boolean) {
 
 export function snapshotSkillActivation(source: string): SkillActivationSnapshot | null {
   store.invalidateIfChanged();
-  const value = store.read();
+  const value = currentActivationPreferences(store.read());
   const key = skillActivationKey(source);
   return value.disabledPaths.includes(key)
     ? { key, revision: value.revisions?.[key], aliases: value.discoveryPaths?.[key] ?? [] } : null;
 }
 
 export async function clearSkillActivationSnapshot(snapshot: SkillActivationSnapshot, canMutate: () => boolean): Promise<void> {
-  await store.updateAtomic(({ value }) => {
+  await store.updateAtomic(({ value: stored }) => {
+    const value = currentActivationPreferences(stored);
     const { key } = snapshot;
     if (value.revisions?.[key] !== snapshot.revision
       || JSON.stringify(value.discoveryPaths?.[key] ?? []) !== JSON.stringify(snapshot.aliases)) return value;
@@ -145,7 +171,8 @@ export async function clearSkillActivationSnapshot(snapshot: SkillActivationSnap
 
 export async function setCindySkillEnabled(source: string, enabled: boolean, canMutate: () => boolean = () => true, discoveryPaths: readonly string[] = []): Promise<void> {
   const key = skillActivationKey(source);
-  await store.updateAtomic(({ value }) => {
+  await store.updateAtomic(({ value: stored }) => {
+    const value = currentActivationPreferences(stored);
     const aliases = { ...value.discoveryPaths };
     const revisions = { ...value.revisions };
     delete revisions[key];
@@ -166,7 +193,8 @@ export async function renameSkillWithActivation(
   renameFiles: () => void,
   canMutate: () => boolean,
 ): Promise<void> {
-  await store.updateAtomic(({ value }) => {
+  await store.updateAtomic(({ value: stored }) => {
+    const value = currentActivationPreferences(stored);
     const oldKey = skillActivationKey(source);
     renameFiles();
     const newKey = skillActivationKey(destination);

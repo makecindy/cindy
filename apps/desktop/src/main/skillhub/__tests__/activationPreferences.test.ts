@@ -27,6 +27,51 @@ beforeAll(async () => {
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('Skill activation preferences', () => {
+  it('preserves old isolated built-in disabled intent through private bundle upgrade and explicit reenable', async () => {
+    const profile = path.join(root, 'old-isolated-profile');
+    configureUserDataDir(profile);
+    const builtIns = await import('../../maker-host/built-in-skills');
+    const prefs = await import('../activationPreferences');
+    const options = {
+      userDataDir: profile, appDataDir: root, homeDir: path.join(root, 'fixture-home'), bundledRoot: path.join(root, 'bundled'),
+      withSharedMutation: async <T>(_names: readonly string[], operation: () => Promise<T>) => operation(),
+      replaceDirectoryEntryAtomically: async (replacement: string, destination: string) => {
+        const previous = fs.readlinkSync(destination);
+        fs.unlinkSync(destination);
+        try { fs.renameSync(replacement, destination); }
+        catch (error) {
+          fs.symlinkSync(previous, destination, process.platform === 'win32' ? 'junction' : 'dir');
+          throw error;
+        }
+      },
+    };
+    try {
+      const old = await builtIns.prepareBuiltInSkills(options);
+      for (const descriptor of old.descriptors) await prefs.setCindySkillEnabled(descriptor.absolutePath, false);
+      configureUserDataDir(profile, { isolated: true });
+      const prepared = await builtIns.prepareBuiltInSkills(options);
+      expect(prepared.projectionSafe).toBe(true);
+      for (const descriptor of prepared.descriptors) {
+        expect(prefs.isCindySkillEnabled(descriptor.absolutePath)).toBe(false);
+        expect(prefs.readDisabledSkillPaths(prepared.descriptors)).toContain(descriptor.nativeClaudePath);
+      }
+      expect(prefs.isCindyLearnSkillEnabled()).toBe(false);
+      expect(prefs.isCindyLearnSkillEnabledForListing(prepared.descriptors)).toBe(false);
+      expect(prefs.isCindyLearnSkillEnabledForCommandListing()).toBe(false);
+      const snapshot = prefs.snapshotSkillActivation(prepared.descriptors[0]!.absolutePath)!;
+      expect(snapshot.revision).toBeDefined();
+      await prefs.clearSkillActivationSnapshot(snapshot, () => true);
+      expect(prefs.isCindySkillEnabled(prepared.descriptors[0]!.absolutePath)).toBe(true);
+      for (const descriptor of prepared.descriptors) await prefs.setCindySkillEnabled(descriptor.absolutePath, true);
+      expect(prefs.readDisabledSkillPaths(prepared.descriptors)).toEqual([]);
+      expect(prefs.isCindyLearnSkillEnabled()).toBe(true);
+      expect(prefs.isCindyLearnSkillEnabledForListing(prepared.descriptors)).toBe(true);
+      expect(prefs.isCindyLearnSkillEnabledForCommandListing()).toBe(true);
+    } finally {
+      configureUserDataDir(root);
+    }
+  });
+
   it('keeps isolated Learn activation attached to its private bundle', async () => {
     const profile = path.join(root, 'isolated-profile');
     configureUserDataDir(profile, { isolated: true });
