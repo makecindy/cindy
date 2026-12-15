@@ -75,7 +75,7 @@ export function BotGroupThreadPreview({ message, members, onOpen, active = false
         'group/thread flex select-none items-center text-left',
         inBubble
           ? cn(
-            'bot-group-thread-in-bubble min-h-7 w-fit max-w-full gap-2 self-start rounded-lg text-13 leading-5 transition-colors duration-[var(--motion-fast)]',
+            'bot-group-thread-in-bubble min-h-7 w-fit max-w-full gap-2 self-start rounded-lg text-13 leading-[1.54] transition-colors duration-[var(--motion-fast)]',
             active
               ? 'bg-[color-mix(in_srgb,var(--focus-ring)_12%,transparent)] hover:bg-[color-mix(in_srgb,var(--focus-ring)_16%,transparent)]'
               : 'hover:bg-[var(--surface-hover-soft)]',
