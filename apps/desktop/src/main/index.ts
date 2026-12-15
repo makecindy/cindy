@@ -1,3 +1,4 @@
+import { windowsTempStartup } from './windowsTempStartup.js';
 import './personalBuildMonitor.js';
 import { configureWindowsDirectoryPin } from './utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
@@ -241,6 +242,15 @@ async function startDesktop(): Promise<void> {
     logDir: desktopRuntimeKind(process.env) === 'client' ? path.join(profileDir, 'logs') : undefined,
     version: app.getVersion(),
   });
+  if (windowsTempStartup) {
+    const tempLog = createLogger('windows-temp-startup');
+    const { reason } = windowsTempStartup;
+    if (reason === 'user-directory-unavailable' || reason === 'electron-temp-unavailable' || reason === 'identity-unavailable') {
+      tempLog.warn('Windows temporary directory check', windowsTempStartup);
+    } else {
+      tempLog.info('Windows temporary directory check', windowsTempStartup);
+    }
+  }
   configureGhostSnapshotProcess((parentDir) => utilityProcess.fork(
     path.join(__dirname, 'ghostSnapshotWorkerProcess.js'), [], {
       cwd: parentDir,
