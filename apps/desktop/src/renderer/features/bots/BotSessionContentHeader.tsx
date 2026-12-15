@@ -247,7 +247,7 @@ export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentit
     [bot, actionsInContent, rightSidebarHost, toggleIndex],
   ));
   return <>
-    {bot.canonicalChat === true && <PartnerTaskDoneVisit bot={bot} />}
+    <PartnerTaskDoneVisit bot={bot} />
     {actionsInContent && <BotChatContentActions>
       <BotSessionActions bot={bot} toggleIndex={toggleIndex} rightSidebarHost={rightSidebarHost} />
     </BotChatContentActions>}

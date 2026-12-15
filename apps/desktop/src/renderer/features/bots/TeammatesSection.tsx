@@ -1,4 +1,5 @@
 import { companionDragProps } from './companionDragProps';
+import { partnerTaskDoneVisitRoute } from './PartnerTaskDoneVisit';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { BotRosterLoadError } from './BotRosterLoadError';
@@ -768,17 +769,20 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     bot: { id: string; deviceId?: string; templateId?: string } | undefined,
     nestedKey?: string,
   ) => {
-    if (!bot) return;
+    if (!bot) return false;
     const summary = nestedTasksByPartner.get(nestedKey ?? nestedKeyForBot(bot));
-    if (!summary || summary.unreadDoneCount <= 0) return;
+    if (!summary) return false;
     const ackKey = ackKeyForBot(bot);
-    if (!ackKey) return;
+    if (!ackKey) return false;
     acknowledgePartnerTaskDone(
       dataOwnerId,
       ackKey,
       summary.unreadDoneKeys,
     );
+    return summary.initialSnapshotReady === true;
   };
+  const acknowledgedPartnerRoute = (route: string, bot: { id: string; deviceId?: string; templateId?: string }, nestedKey?: string) =>
+    acknowledgeBotTaskDone(bot, nestedKey) ? partnerTaskDoneVisitRoute(route, dataOwnerId) : route;
   const openPartnerInNewWindow = (
     route: string,
     bot?: { id: string; deviceId?: string; templateId?: string },
@@ -786,8 +790,10 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   ) => {
     const owner = getDataOwnerGeneration();
     const ackKey = ackKeyForBot(bot);
-    const completions = bot ? nestedTasksByPartner.get(nestedKey ?? nestedKeyForBot(bot))?.unreadDoneKeys : undefined;
-    void openTargetInNewWindow(route)?.then(() => {
+    const summary = bot ? nestedTasksByPartner.get(nestedKey ?? nestedKeyForBot(bot)) : undefined;
+    const completions = summary?.unreadDoneKeys;
+    const target = summary?.initialSnapshotReady === true ? partnerTaskDoneVisitRoute(route, dataOwnerId) : route;
+    void openTargetInNewWindow(target)?.then(() => {
       if (ackKey && completions && isDataOwnerGenerationCurrent(owner)) {
         acknowledgePartnerTaskDone(dataOwnerId, ackKey, completions);
       }
@@ -1212,11 +1218,11 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const ToggleIcon = collapsed ? ChevronRight : ChevronDown;
   const toggleLabel = collapsed ? t('bots.list.sectionExpand') : t('bots.list.sectionCollapse');
   const openLocalBot = (bot: BotProfile) => {
-    acknowledgeBotTaskDone(bot);
     resetPartnerGlanceToOverview(canonicalBotSessionId(bot) ?? null);
     const { to, state } = botOpenRoute(bot);
-    if (state) navigate(to, { state });
-    else navigate(to);
+    const target = acknowledgedPartnerRoute(to, bot);
+    if (state) navigate(target, { state });
+    else navigate(target);
   };
   const preloadLocalBotIntent = (bot: BotProfile, selected: boolean) => {
     if (selected) return;
@@ -1371,7 +1377,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                       return;
                     }
                     resetPartnerGlanceToOverview(bot.sessionId ?? null);
-                    navigate(route);
+                    navigate(acknowledgedPartnerRoute(route, bot));
                   }}
                   onAuxClick={(event) => {
                     if (event.button !== 1) return;
@@ -1731,17 +1737,19 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           openLocalBot(entry.bot);
                           return;
                         }
+                        let target = route;
                         if (entry.kind !== 'group') {
                           const targetBot = entry.kind === 'cindy' ? currentCindy?.bot : entry.bot;
                           if (targetBot && 'deviceId' in targetBot) {
-                            acknowledgeBotTaskDone(
+                            target = acknowledgedPartnerRoute(
+                              route,
                               targetBot,
                               entry.kind === 'cindy' ? 'cindy-devices' : remoteBotKey(targetBot),
                             );
                             resetPartnerGlanceToOverview(targetBot.sessionId ?? null);
                           }
                         }
-                        navigate(route);
+                        navigate(target);
                       }}
                       onAuxClick={(event) => {
                         if (event.button !== 1) return;
@@ -1939,16 +1947,14 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                         if (local) {
                           openLocalBot(local);
                         } else {
-                          acknowledgeBotTaskDone(bot, 'cindy-devices');
                           resetPartnerGlanceToOverview(cindyIdentity.sessionId);
-                          navigate(currentCindy.route);
+                          navigate(acknowledgedPartnerRoute(currentCindy.route, bot, 'cindy-devices'));
                         }
                       }}
                       onSelect={(option) => {
                         if ('deviceId' in option.bot) {
-                          acknowledgeBotTaskDone(option.bot, 'cindy-devices');
                           resetPartnerGlanceToOverview(option.bot.sessionId ?? null);
-                          navigate(option.route);
+                          navigate(acknowledgedPartnerRoute(option.route, option.bot, 'cindy-devices'));
                         } else {
                           openLocalBot(option.bot);
                         }
@@ -2027,9 +2033,8 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                             openPartnerInNewWindow(route, bot, remoteKey);
                             return;
                           }
-                          acknowledgeBotTaskDone(bot, remoteKey);
                           resetPartnerGlanceToOverview(remoteIdentity.sessionId);
-                          navigate(route);
+                          navigate(acknowledgedPartnerRoute(route, bot, remoteKey));
                         }}
                         onAuxClick={(event) => {
                           if (event.button !== 1) return;

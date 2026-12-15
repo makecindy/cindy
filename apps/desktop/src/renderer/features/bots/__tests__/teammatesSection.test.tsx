@@ -51,6 +51,7 @@ const mocks = vi.hoisted(() => ({
   groupMessages: new Map<string, unknown[]>(),
   params: {} as { botId?: string; deviceId?: string },
   pathname: null as string | null,
+  search: '',
   refreshBotProfiles: vi.fn(),
   setBotHidden: vi.fn(async () => undefined),
   setBotPinned: vi.fn(async () => undefined),
@@ -92,7 +93,7 @@ vi.mock('react-router-dom', async importOriginal => ({
   useNavigate: () => mocks.navigate,
   useLocation: () => ({ pathname: mocks.pathname ?? (mocks.params.deviceId
     ? `/bots/remote/${mocks.params.deviceId}/${mocks.params.botId}`
-    : mocks.params.botId ? `/bots/${mocks.params.botId}` : '/bots'), search: '', hash: '' }),
+    : mocks.params.botId ? `/bots/${mocks.params.botId}` : '/bots'), search: mocks.search, hash: '' }),
 }));
 vi.mock('../botStore', async importOriginal => {
   const actual = await importOriginal<typeof import('../botStore')>();
@@ -169,6 +170,7 @@ async function renderSidebar(props?: Parameters<typeof TeammatesSection>[0]) {
 
 beforeEach(() => {
   mocks.realStore = false;
+  mocks.search = '';
   mocks.cindyIds = new Set<string>();
   messageListeners = [];
   window.localStorage.clear();
@@ -1598,9 +1600,10 @@ it('opens local, remote and icon-strip teammates in a new window on primary-mod 
 });
 
 it.each([
+  ['local', 'list', 'primary'], ['remote', 'list', 'primary'],
   ['local', 'list', 'modifier'], ['local', 'list', 'middle'], ['local', 'list', 'menu'],
   ['remote', 'list', 'modifier'], ['remote', 'icons', 'middle'], ['remote', 'list', 'menu'],
-] as const)('acknowledges %s %s results only after the %s new-window activation succeeds', async (location, mode, activation) => {
+] as const)('acknowledges %s %s results across the %s source and target activation', async (location, mode, activation) => {
   const opening = Promise.withResolvers<void>();
   const previousApi = window.electronAPI;
   window.electronAPI = { ...previousApi, platform: 'darwin', maker: { ...previousApi.maker,
@@ -1628,14 +1631,35 @@ it.each([
       fireEvent.contextMenu(row);
       fireEvent.click(await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' }));
     } else if (activation === 'middle') fireEvent(row, new MouseEvent('auxclick', { bubbles: true, button: 1 }));
-    else fireEvent.click(row, { metaKey: true });
-    expect(window.electronAPI.maker.openSessionInNewWindow).toHaveBeenCalledOnce();
-    expect(mocks.navigate).not.toHaveBeenCalled();
-    expect(done()).not.toBeNull();
+    else fireEvent.click(row, activation === 'primary' ? {} : { metaKey: true });
+    if (activation === 'primary') {
+      expect(window.electronAPI.maker.openSessionInNewWindow).not.toHaveBeenCalled();
+      expect(mocks.navigate).toHaveBeenCalledOnce();
+      expect(done()).toBeNull();
+    } else {
+      expect(window.electronAPI.maker.openSessionInNewWindow).toHaveBeenCalledOnce();
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(done()).not.toBeNull();
+    }
     tasks.mockReturnValue(new Map([[key, { ...summary, unreadDoneKeys: ['before-open', 'while-opening'], unreadDoneCount: 2 }]]));
     view.rerender(<TeammatesSection />);
     await act(async () => { opening.resolve(); await opening.promise; });
     expect(done()).not.toBeNull();
+    const targetRoute = activation === 'primary' ? String(mocks.navigate.mock.calls[0]![0])
+      : vi.mocked(window.electronAPI.maker.openSessionInNewWindow).mock.calls[0]![0];
+    const targetUrl = new URL(targetRoute, 'https://fixture.invalid');
+    expect(targetUrl.searchParams.get('partnerTaskDoneVisit')).toBe(JSON.stringify('fixture-owner'));
+    mocks.search = targetUrl.search;
+    mocks.params = { botId: id, ...(location === 'remote' ? { deviceId: 'peer' } : {}) };
+    tasks.mockReturnValue(new Map([
+      [key, { ...summary, unreadDoneKeys: ['before-open', 'while-opening'], unreadDoneCount: 2 }],
+      ['visit', { ...summary, unreadDoneKeys: ['before-open', 'while-opening'], unreadDoneCount: 2 }],
+    ]));
+    view.rerender(<><PartnerTaskDoneVisit bot={{ id, name: 'Window Partner', sessionId: location === 'remote' ? 'peer-chat' : `${id}-chat`,
+      deviceId: location === 'remote' ? 'peer' : undefined, canonicalChat: true }} /><TeammatesSection /></>);
+    expect(done()).not.toBeNull();
+    expect(mocks.navigate).toHaveBeenLastCalledWith(targetUrl.pathname, { replace: true });
+    mocks.search = '';
     tasks.mockReturnValue(new Map([[key, summary]]));
     view.rerender(<TeammatesSection />);
     await waitFor(() => expect(done()).toBeNull());
@@ -2161,7 +2185,7 @@ it('acknowledges the initial selected partner snapshot after hydration, but keep
     mocks.params = { botId: 'xiaoman' };
     writeTeammatesViewMode('fixture-owner', 'list');
     writeTeammatesSectionCollapsed('fixture-owner', false);
-    function Scene() { return <><PartnerTaskDoneVisit bot={{ id: 'xiaoman', name: 'Visit', sessionId: 'xiaoman-chat' }} /><TeammatesSection /></>; }
+    function Scene() { return <><PartnerTaskDoneVisit bot={{ id: 'xiaoman', name: 'Visit', sessionId: 'xiaoman-chat', canonicalChat: true }} /><TeammatesSection /></>; }
     const view = render(<Scene />);
     nestedMap = new Map([['local:xiaoman', summary], ['visit', summary]]);
     view.rerender(<Scene />);
@@ -2189,7 +2213,7 @@ it('consumes a loaded empty initial snapshot so later completions are not automa
     mocks.params = { botId: 'xiaoman' };
     writeTeammatesViewMode('fixture-owner', 'list');
     writeTeammatesSectionCollapsed('fixture-owner', false);
-    function Scene() { return <><PartnerTaskDoneVisit bot={{ id: 'xiaoman', name: 'Visit', sessionId: 'xiaoman-chat' }} /><TeammatesSection /></>; }
+    function Scene() { return <><PartnerTaskDoneVisit bot={{ id: 'xiaoman', name: 'Visit', sessionId: 'xiaoman-chat', canonicalChat: true }} /><TeammatesSection /></>; }
     const view = render(<Scene />);
     summary = { ...empty, unreadDoneCount: 1, unreadDoneKeys: ['later-completion'],
       sidebarTasks: [{ session: { id: 'later-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[] };
@@ -2310,7 +2334,7 @@ it('keeps a new Cindy result visible when the same selected conversation is regr
     mocks.params = { botId: 'cindy-default' };
     writeTeammatesViewMode('fixture-owner', 'list');
     writeTeammatesSectionCollapsed('fixture-owner', false);
-    function Scene() { return <><PartnerTaskDoneVisit bot={{ id: 'cindy-default', name: 'Visit', sessionId: 'cindy-default-chat' }} /><TeammatesSection /></>; }
+    function Scene() { return <><PartnerTaskDoneVisit bot={{ id: 'cindy-default', name: 'Visit', sessionId: 'cindy-default-chat', canonicalChat: true }} /><TeammatesSection /></>; }
     const view = render(<Scene />);
     const isDone = () => {
       const button = screen.getByRole('button', { name: /Cindy/ });
