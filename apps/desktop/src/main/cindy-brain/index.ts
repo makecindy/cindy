@@ -1051,7 +1051,8 @@ import {
   reconcilePluginHostTools,
 } from '../mcp-integrations/hostToolCaller.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PendingGhostCallLookup, type PluginHostToolGhost, type PluginHostToolPorts } from './hostToolSlot.js';
+import { composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PendingGhostCallLookup, type PluginHostToolGhost, type PluginHostToolPorts } from './hostToolSlot.js';
+import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { withPluginSchedulerApproval } from './pluginSchedulerApproval.js';
 import { getSharedGhCliTokenSource, invalidateSharedGhCliTokenSource } from '../git-context/ghCliTokenSource.js';
 import { openGithubSignIn, readLocalGithubToken } from '../git-context/githubSetupIpc.js';
@@ -3103,13 +3104,7 @@ export const pluginLiveScreenViews = new PluginLiveScreenViews({
 let dispatcherSingleton: GhostPipeDispatcher | null = null;
 
 export function getPendingGhostCallLookup(): PendingGhostCallLookup | null {
-  if (!dispatcherSingleton) return null;
-  return {
-    pendingCallInfoFor: (id, cid) => dispatcherSingleton!.pendingCallInfoFor(id, cid),
-    pendingCallSessionIdFor: (id, cid) => dispatcherSingleton!.pendingCallSessionIdFor(id, cid),
-    pendingCallSessionIdsFor: (id) => dispatcherSingleton!.pendingCallSessionIdsFor(id),
-    hasPendingSharedGuestCallFor: (id, isGuestSession) => dispatcherSingleton!.hasPendingSharedGuestCallFor(id, isGuestSession),
-  };
+  return composePendingGhostCallLookup(dispatcherSingleton, nodeRuntimeBrokerSingleton);
 }
 
 export function getPendingGhostCallSessionIds(pluginId: string, callId?: string): string[] {
@@ -3421,6 +3416,8 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
         getGhostPipeDispatcher().getPendingCallSignal(ghostId, callId),
       getCallSessionId: (ghostId, callId) =>
         getGhostPipeDispatcher().getPendingCallSessionId(ghostId, callId),
+      isSharedGuestCall: (ghostId, callId) =>
+        isPluginHostToolSharedGuestCaller(ghostId, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
       openSecretInput: (input) => {
         const bridge = getGhostSetupInteractionBridge();
         if (!bridge) throw new Error('NODE_SECRET_INPUT_UNAVAILABLE');

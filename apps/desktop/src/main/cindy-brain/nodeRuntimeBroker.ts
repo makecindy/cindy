@@ -146,6 +146,7 @@ export interface GhostNodeRuntimeBrokerDeps {
   openSecretInput?: (input: import('./nodeSecretSetup.js').NodeSecretSetupInput) => Promise<boolean>;
   getCallSignal?: (ghostId: string, callId: string) => AbortSignal | null;
   getCallSessionId?: (ghostId: string, callId: string) => string | null;
+  isSharedGuestCall?: (ghostId: string, callId?: string) => boolean;
   openDeviceAuthorization?: (input: DeviceAuthorizationInput) => DeviceAuthorizationHandle;
   openAuthorization?: (input: PluginAuthorizationInput) => PluginAuthorizationHandle;
   ownerScope?: GhostOwnerScope;
@@ -481,6 +482,7 @@ function clearHostSecrets(secrets: Record<string, string> | undefined): void {
 export class GhostNodeRuntimeBroker {
   private readonly secretInputCalls = new Set<string>();
   private readonly workers = new Map<string, WorkerEntry>();
+  private readonly pendingSharedGuestRpcs = new Map<string, Set<{ ownerScopeSnapshot: unknown }>>();
   private readonly appRunId: string;
 
   constructor(private readonly deps: GhostNodeRuntimeBrokerDeps) {
@@ -579,6 +581,15 @@ export class GhostNodeRuntimeBroker {
       if (entry.pending.size > 0 || entry.hostToolRequests > 0 || entry.networkRequests > 0) {
         return true;
       }
+    }
+    return false;
+  }
+
+  hasPendingSharedGuestRpcFor(ghostId: string): boolean {
+    const active = this.pendingSharedGuestRpcs.get(ghostId);
+    if (!active || active.size === 0) return false;
+    for (const token of active) {
+      if (this.ownerScopeUsable(ghostId, token.ownerScopeSnapshot)) return true;
     }
     return false;
   }
@@ -744,8 +755,19 @@ export class GhostNodeRuntimeBroker {
       return errorResult('PERMISSION_DENIED', 'Plugin owner boundary is not stable');
     }
 
+    const requestCallId = typeof request.callId === 'string' && request.callId.length > 0 ? request.callId : undefined;
+    const sharedGuestToken = this.deps.isSharedGuestCall?.(instanceId, requestCallId) === true
+      ? { ownerScopeSnapshot }
+      : null;
+    if (sharedGuestToken) {
+      const active = this.pendingSharedGuestRpcs.get(instanceId) ?? new Set();
+      active.add(sharedGuestToken);
+      this.pendingSharedGuestRpcs.set(instanceId, active);
+    }
+
     let hostSecrets: Record<string, string> | undefined;
     let secretInputCompleted = false;
+    try {
     const manualBindings = secretBindings.filter(binding => !binding.oauthSecret);
     if (request.promptSecrets === true && manualBindings.length === 0) {
       return errorResult('INVALID_REQUEST', 'This Node method has no manual credential binding');
@@ -924,6 +946,13 @@ export class GhostNodeRuntimeBroker {
       if (recordActivity) this.deps.onActivity?.(ghostId);
       clearHostSecrets(hostSecrets);
       this.scheduleIdleStop(entry);
+    }
+    } finally {
+      if (sharedGuestToken) {
+        const active = this.pendingSharedGuestRpcs.get(instanceId);
+        active?.delete(sharedGuestToken);
+        if (active?.size === 0) this.pendingSharedGuestRpcs.delete(instanceId);
+      }
     }
   }
 

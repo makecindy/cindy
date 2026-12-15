@@ -1,5 +1,7 @@
 import { profileReleaseFixture } from './test-support/profile-release-fixture.mjs';
 import { bindHostProfileServices } from './agent/profile-services.ts';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +20,7 @@ import { releaseFailure } from './agent/profile-hold.ts';
 import { createHostToolService } from './agent/host-tools.ts';
 import { createHostGroupEntry } from './agent/group-entry.ts';
 import { RequestNotSentError } from '../../desktop/src/main/serverApiClient.ts';
-import { markSharedGuestSteer } from '../../desktop/src/main/maker-host/sharedGuestTurnRegistry.ts';
+import { isSharedGuestTurnActive, markSharedGuestSteer } from '../../desktop/src/main/maker-host/sharedGuestTurnRegistry.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
@@ -27,8 +29,9 @@ import { createWebAuth } from './web-auth.mjs';
 import { createEventHub } from './events.mjs';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { createLiziMcpProviders } from '@cindy/mcps';
-import { handlePluginHostToolRequest } from '../../desktop/src/main/cindy-brain/hostToolSlot.ts';
+import { composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller } from '../../desktop/src/main/cindy-brain/hostToolSlot.ts';
 import { GhostPipeDispatcher } from '../../desktop/src/main/cindy-brain/pipeDispatcher.ts';
+import { GhostNodeRuntimeBroker } from '../../desktop/src/main/cindy-brain/nodeRuntimeBroker.ts';
 import { createHostToolRuntime, setHostToolProviders } from '../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
 import { HELP_KNOWLEDGE } from '../../desktop/src/main/maker-ipc/helpKnowledge.generated.ts';
 
@@ -777,6 +780,105 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
       await agentUnboundCall;
       assert.equal(body(await callUnbound('agent guest after settle')).ok, true);
       assert.equal(writes.length, 4);
+
+      const nodeGhost = {
+        ...ghost,
+        manifest: {
+          ...ghost.manifest,
+          tools: [{ name: 'page_action', description: 'page', inputSchema: { type: 'object' } }],
+          node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' },
+        },
+      };
+      const rpcInbox = [];
+      const controlListeners = new Set();
+      const controlReplies = [];
+      const worker = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        pid: 4321,
+        killed: false,
+        onControl(listener) { controlListeners.add(listener); },
+        sendControl(message) { controlReplies.push(message); return true; },
+        kill() { worker.killed = true; queueMicrotask(() => worker.emit('exit', 0, null)); return true; },
+      });
+      let workerBuf = '';
+      worker.stdin.on('data', chunk => {
+        workerBuf += String(chunk);
+        for (;;) {
+          const nl = workerBuf.indexOf('\n');
+          if (nl < 0) break;
+          const line = workerBuf.slice(0, nl);
+          workerBuf = workerBuf.slice(nl + 1);
+          if (line.trim()) rpcInbox.push(JSON.parse(line));
+        }
+      });
+      let nodeBroker;
+      const composedLookup = composePendingGhostCallLookup(dispatcher, {
+        hasPendingSharedGuestRpcFor: id => nodeBroker.hasPendingSharedGuestRpcFor(id),
+      });
+      const composedService = createHostToolService({
+        profileDir: '/fixture',
+        ownerId: 'owner',
+        current: () => ownerCurrent,
+        owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+        getGhost: id => (id === 'tavern' ? nodeGhost : null),
+        getSession: () => undefined,
+        confirmations,
+        groupChat: groupService,
+        getPluginPendingCallLookup: () => composedLookup,
+        t: key => key,
+      });
+      nodeBroker = new GhostNodeRuntimeBroker({
+        getGhost: id => (id === 'tavern' ? nodeGhost : null),
+        getCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId),
+        getCallSessionId: (id, callId) => dispatcher.getPendingCallSessionId(id, callId),
+        isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, composedLookup, isSharedGuestTurnActive),
+        hostToolRequest: (id, req, current) => composedService.request(id, req, current),
+        spawnProcess: () => {
+          queueMicrotask(() => worker.emit('spawn'));
+          return worker;
+        },
+        spawnChildProcess: () => worker,
+      });
+      const callFromWorker = async (reqId, text) => {
+        const before = controlReplies.length;
+        for (const listener of controlListeners) {
+          listener({
+            type: 'host-tool-request',
+            reqId,
+            server: 'cindy_helper',
+            tool: 'send_group_message',
+            args: { group_id: ROOM_ID, text },
+          });
+        }
+        while (controlReplies.length === before) await new Promise(resolve => setTimeout(resolve, 1));
+        return controlReplies[controlReplies.length - 1].result;
+      };
+      try {
+        const releaseNodeGuest = markSharedGuestSteer({ id: 'host-node-rpc-guest', instanceId: 'inst-host-node-guest' });
+        const parentCall = dispatcher.callGhostTool({
+          ghostId: 'tavern', tool: 'page_action', args: {}, sessionId: 'host-node-rpc-guest',
+        });
+        await Promise.resolve();
+        const rpcPromise = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'bg_job', params: {} });
+        dispatcher.handleToolResult('tavern', { callId: liveCallIds[2], ok: true, result: { jobId: 'job-host-1' } });
+        await parentCall;
+        releaseNodeGuest();
+        while (rpcInbox.length < 1) await new Promise(resolve => setTimeout(resolve, 1));
+        assert.equal(dispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        assert.equal(body(await callFromWorker('host-req-1', 'after parent returned')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 4);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[0].id, result: { done: true } })}\n`);
+        await rpcPromise;
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(body(await callFromWorker('host-req-2', 'after rpc settled')).ok, true);
+        assert.equal(writes.length, 5);
+      } finally {
+        nodeBroker.destroyAll();
+        composedService.close();
+      }
     } finally {
       dispatcherService.close();
     }

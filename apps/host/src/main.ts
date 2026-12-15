@@ -1823,7 +1823,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     turnNotification: {
       setCurrentTurnNotification: ({ sessionId, mode }) => inputQueue.setCurrentTurnNotification(sessionId, mode),
     },
-    getPluginPendingCallLookup: () => plugins?.dispatcher ?? null,
+    getPluginPendingCallLookup: () => plugins?.pendingCallLookup ?? null,
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
     },
