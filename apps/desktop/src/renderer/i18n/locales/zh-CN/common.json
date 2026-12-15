@@ -24217,6 +24217,8 @@
       "plannerTitle": "新建任务 · 团队编排",
       "lead": "Lead",
       "writeToLead": "写给 Lead 的话",
+      "cancelTeam": "取消团队，回到写消息",
+      "reviewChanges": "请确认团队更改后再发送。",
       "createTogether": "发送第一条消息后，会创建任务和团队。",
       "recheckTeam": "任务所在电脑已更换，请检查团队成员的设置。",
       "recheckMember": "请在任务所在电脑上检查这位成员的设置。",
@@ -24341,6 +24343,7 @@
           "worktree": "请选择可用的 worktree 分支。"
         },
         "blank": "空白团队",
+        "restoreDraft": "恢复上次草稿",
         "modified": "修改未保存",
         "restore": "还原为已保存的团队",
         "removeConfirmTitle": "移除常用团队？",

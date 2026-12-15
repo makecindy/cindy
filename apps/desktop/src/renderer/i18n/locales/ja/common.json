@@ -24217,6 +24217,8 @@
       "plannerTitle": "新規タスク · チーム編成",
       "lead": "Lead",
       "writeToLead": "Lead にメッセージを書く",
+      "cancelTeam": "チームを取り消してメッセージ作成に戻る",
+      "reviewChanges": "送信する前にチームの変更を確定してください。",
       "createTogether": "最初のメッセージを送信すると、タスクとチームが同時に作成されます",
       "recheckTeam": "別のコンピューターで送信する前に、チームの設定を確認してください。",
       "recheckMember": "新しいコンピューターでこのメンバーの設定を確認してください。",
@@ -24338,6 +24340,7 @@
           "worktree": "利用できるワークツリーのブランチを選択してください。"
         },
         "blank": "空のチーム",
+        "restoreDraft": "前回の下書きを復元",
         "modified": "未保存",
         "restore": "保存済みチームの内容に戻す",
         "removeConfirmTitle": "保存済みチームを削除しますか？",

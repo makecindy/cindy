@@ -332,7 +332,7 @@ function NewTaskTeamFixture() {
       leadModel={leadModel}
       teamEnable={{
         leadName: t('ccAgent.common.newSession'),
-        newTask: { draftKey },
+        newTask: { draftKey, onCancel: () => setTeam(undefined) },
         editDraft: team?.draft,
         onSubmit: (members, draft, canvas) => {
           const next = readNewTaskTeamDraft({ version: 1, members, draft, canvas });
@@ -486,6 +486,7 @@ void mountPage({
     const workerNames = ctx.case === 'worker-role-names';
     const teamEntry = ctx.page === 'orca-team-enable' || workerNames;
     const draftProjects = ctx.page === 'orca-new-task-worker-project';
+    const newTask = ctx.case === 'new-task' || ctx.case === 'new-task-cancel';
     const appendEntry = workerNames || (teamEntry && ctx.case.startsWith('append-'));
     if (appendEntry && (!ctx.case.startsWith('append-composer') || ctx.case === 'append-composer-open')) {
       const url = new URL(window.location.href);
@@ -514,7 +515,7 @@ void mountPage({
     let rejectDeveloper = ctx.case === 'append-permission-retry';
     const permissionDefault = ctx.case === 'permission-default' || ctx.case === 'permission-default-unavailable';
     const remoteWindowUnavailable = ctx.case === 'permission-remote-window-unavailable';
-    if (permissionDefault || remoteWindowUnavailable || ctx.case === 'reopen-draft' || ctx.case === 'new-task' || appendEntry) {
+    if (permissionDefault || remoteWindowUnavailable || ctx.case === 'reopen-draft' || newTask || appendEntry) {
       setDataOwnerGeneration('fixture-owner');
     }
     const owner = getDataOwnerGeneration();
@@ -557,7 +558,7 @@ void mountPage({
       } : {}),
       maker: {
         ...(draftProjects ? { plugins: { getState: async () => ({ effectiveEnabled: true }) } } : {}),
-        getCapabilities: async () => ctx.case === 'new-task' || appendEntry
+        getCapabilities: async () => newTask || appendEntry
           ? { ...capabilities, supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: true }
           : capabilities,
         listAvailableAgents: async () => ['codex'],
@@ -578,7 +579,7 @@ void mountPage({
             }
           : forbid('maker.enableOrca'),
       },
-      ...(workerNames || ctx.case === 'new-task' || ctx.case.startsWith('append-composer') ? { voiceInput: {
+      ...(workerNames || newTask || ctx.case.startsWith('append-composer') ? { voiceInput: {
         getDataSnapshot: () => ({ settings: { ...getDefaultVoiceInputSettings('darwin'), playInteractionSound: false } }),
         onDataChanged: subscription('voice'),
         onEvent: subscription('voiceSession'),
@@ -587,7 +588,7 @@ void mountPage({
       } } : {}),
       ghosts: { listSync: () => ({ ghosts: [] }) },
       deviceLink: {
-        ...(ctx.case === 'new-task' ? {
+        ...(newTask ? {
           getState: async () => ({ linkStatus: 'online' }),
           listDevices: () => newTaskDeviceDirectory.promise,
         } : {}),
@@ -725,7 +726,7 @@ void mountPage({
       });
     }
     const draftScenario = ctx.page === 'orca-new-task-worker-project' ? 'new-task-worker-project' : ctx.case;
-    return ctx.page === 'orca-team-enable' && ctx.case === 'new-task'
+    return ctx.page === 'orca-team-enable' && (ctx.case === 'new-task' || ctx.case === 'new-task-cancel')
       ? <NewTaskTeamFixture />
       : <Fixture scenario={ctx.page === 'orca-team-enable' ? 'team-enable' : draftScenario} />;
   },

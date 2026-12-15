@@ -24217,6 +24217,8 @@
       "plannerTitle": "新立差事 · 团队编排",
       "lead": "Lead",
       "writeToLead": "致 Lead",
+      "cancelTeam": "撤队，归撰消息",
+      "reviewChanges": "请先确认队员之变，方可发送。",
       "createTogether": "首言既发，差事与团队同建",
       "recheckTeam": "差事之机已更，先核团队成员之设。",
       "recheckMember": "请核此成员在差事之机上的设置。",
@@ -24338,6 +24340,7 @@
           "worktree": "请选择可用之 worktree 分支。"
         },
         "blank": "空白团队",
+        "restoreDraft": "复前稿",
         "modified": "有改未存",
         "restore": "复所存团队之旧",
         "removeConfirmTitle": "移常用团队乎？",

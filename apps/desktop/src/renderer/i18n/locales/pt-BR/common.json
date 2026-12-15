@@ -24630,6 +24630,8 @@
       "plannerTitle": "Nova tarefa · Configuração da equipe",
       "lead": "Lead",
       "writeToLead": "Escrever para o Lead",
+      "cancelTeam": "Cancelar a equipe e voltar à mensagem",
+      "reviewChanges": "Confirme as alterações na equipe antes de enviar.",
       "createTogether": "Enviar a primeira mensagem cria a tarefa e a equipe",
       "members": "Membros da equipe: {{names}}",
       "sendAndEnable": "Enviar e iniciar colaboração",
@@ -24759,6 +24761,7 @@
           "worktree": "Escolha uma branch de worktree disponível."
         },
         "blank": "Equipe vazia",
+        "restoreDraft": "Restaurar o rascunho anterior",
         "modified": "Não salvo",
         "restore": "Restaurar equipe salva",
         "removeConfirmTitle": "Remover a equipe salva?",
