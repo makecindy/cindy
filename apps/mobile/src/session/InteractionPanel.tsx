@@ -21,7 +21,7 @@ import { isPluginMarketSourceIdentity } from '@/plugins/pluginManagementTypes';
 import { declaredTaskCardConsent, pluginConsentAllowance } from '@/plugins/pluginConsentAllowance';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { playHaptic } from '@/platform/haptics';
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
@@ -1367,6 +1367,10 @@ function AskUserQuestionForm({
     if (optionsLengthRef.current > 0 && !showCustomInputRef.current) setShowCustomInput(true);
     voice.toggle();
   };
+  const pendingOptionLabels = useRef<Set<string> | null>(null);
+  useLayoutEffect(() => {
+    pendingOptionLabels.current = null;
+  }, [currentIndex, selectedLabels]);
   const showCustomInputRef = useRef(showCustomInput);
   showCustomInputRef.current = showCustomInput;
   const optionsLengthRef = useRef(0);
@@ -1703,12 +1707,15 @@ function AskUserQuestionForm({
       if (voice.busy && !await voice.stop()) return;
       if (!mountedRef.current) return;
       const text = answerTextRef.current;
+      const labels = pendingOptionLabels.current ?? selectedLabels;
       if (isMulti) {
-        if (selectedLabels.size === 0 && !text.trim()) return;
+        if (labels.size === 0 && !text.trim()) return;
         Keyboard.dismiss();
-        advance(encodeMultiSelectAnswer(options, selectedLabels, text));
+        advance(encodeMultiSelectAnswer(options, labels, text));
       } else {
-        const answer = customModeActive ? text.trim() : existingAnswer;
+        const answer = pendingOptionLabels.current
+          ? labels.values().next().value
+          : customModeActive ? text.trim() : existingAnswer;
         if (answer?.trim()) {
           Keyboard.dismiss();
           advance(answer);
@@ -1720,6 +1727,11 @@ function AskUserQuestionForm({
     }
   };
 
+  const chooseLabels = (labels: Set<string>) => {
+    pendingOptionLabels.current = labels;
+    setSelectedLabels(labels);
+  };
+
   const toggleLabel = (label: string) => {
     Keyboard.dismiss();
     playHaptic('selection');
@@ -1727,7 +1739,7 @@ function AskUserQuestionForm({
     if (!isMulti) {
       setShowCustomInput(false);
       setCustomInput('');
-      setSelectedLabels(new Set([label]));
+      chooseLabels(new Set([label]));
       setAnswers((prev) => ({ ...prev, [currentAnswerKey]: label }));
       if (label !== existingAnswer) {
         setConfirmedKeys((prev) => {
@@ -1745,12 +1757,10 @@ function AskUserQuestionForm({
       });
       return;
     }
-    setSelectedLabels((prev) => {
-      const next = new Set(prev);
-      if (next.has(label)) next.delete(label);
-      else next.add(label);
-      return next;
-    });
+    const next = new Set(pendingOptionLabels.current ?? selectedLabels);
+    if (next.has(label)) next.delete(label);
+    else next.add(label);
+    chooseLabels(next);
   };
 
   const submitControl = <ResolveButton
@@ -1949,7 +1959,7 @@ function AskUserQuestionForm({
                 onPress={() => {
                   if (!isMulti) {
                     clearCurrentAnswer();
-                    setSelectedLabels(new Set());
+                    chooseLabels(new Set());
                   }
                   setShowCustomInput(true);
                 }}
