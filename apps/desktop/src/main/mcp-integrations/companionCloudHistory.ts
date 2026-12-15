@@ -4,7 +4,6 @@ import type {
   ControlResult,
   GetMessagesArgs,
   HistoryCursor,
-  HistoryMessage,
   HistoryOrder,
   HistoryPage,
   HistoryReadErrorCode,
@@ -15,7 +14,7 @@ import { directRoomSourceId } from '../companion-cloud/directRoom.js';
 import { COMPANION_HISTORY_CLIENT_PREFIX } from '../companion-cloud/mirror.js';
 import type { CompanionCloudRuntime } from '../companion-cloud/runtime.js';
 import { resolveBotHistoryScope } from '../localDb/botHistoryScope.js';
-import { HISTORY_CLOUD_ID_PREFIX, historyCloudSortId, type GetMessagesParams } from '../localDb/chatHistoryReader.js';
+import { cloudHistoryPosition, HISTORY_CLOUD_ID_PREFIX, historyCloudSortId, type GetMessagesParams, type HistoryMessage } from '../localDb/chatHistoryReader.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { isDbClientNotReadyError } from '../localDb/client/current.js';
 import { historyPageWithinBudget } from '../localDb/historyPageBudget.js';
@@ -41,7 +40,10 @@ export function buildLocalCloudMessageMatcher(rows: readonly LocalCloudDedupRow[
       continue;
     }
     const directId = directRoomSourceId(row.clientId);
-    if (directId) knownIds.add(directId);
+    if (directId) {
+      knownIds.add(directId);
+      if (!row.removed) continue;
+    }
     if (row.removed) {
       presentKeys.add(`user:${row.createdAt}`);
       presentKeys.add(`assistant:${row.createdAt}`);
@@ -112,12 +114,13 @@ export function mergeHistoryMessagesWithCloud(input: {
     if (!matchesWindow(msg)) continue;
     const text = formatCloudMessageText(msg);
     if (!text) continue;
-    const id = HISTORY_CLOUD_ID_PREFIX + msg.id;
-    if (filter.cursor && compareHistoryMessageOrder({ createdAt: msg.createdAt, id }, filter.cursor, filter.order) <= 0) {
+    const position = cloudHistoryPosition(msg);
+    if (filter.cursor && compareHistoryMessageOrder(position, filter.cursor, filter.order) <= 0) {
       continue;
     }
     cloudAfterCursor.push({
-      id,
+      id: HISTORY_CLOUD_ID_PREFIX + msg.id,
+      historySortId: position.id,
       sessionId: cloudSession.id,
       sessionWorkingDir: cloudSession.workingDir,
       sessionAgentKind: cloudSession.agentKind,
@@ -130,18 +133,14 @@ export function mergeHistoryMessagesWithCloud(input: {
       rewindAt: null,
     });
   }
-  cloudAfterCursor.sort((a, b) => compareHistoryMessageOrder(a, b, filter.order));
-
   const localTail = localPage.items.at(-1);
+  const positionOf = (message: HistoryMessage) => ({ createdAt: message.createdAt, id: historyCloudSortId(message) });
   const eligibleCloud = localPage.hasMore && localTail
-    ? cloudAfterCursor.filter((item) => compareHistoryMessageOrder(item, {
-      createdAt: localTail.createdAt,
-      id: historyCloudSortId(localTail),
-    }, filter.order) < 0)
+    ? cloudAfterCursor.filter((item) => compareHistoryMessageOrder(positionOf(item), positionOf(localTail), filter.order) < 0)
     : cloudAfterCursor;
 
   const combined = [...localPage.items, ...eligibleCloud]
-    .map((message) => ({ message, createdAt: message.createdAt, id: historyCloudSortId(message) }))
+    .map((message) => ({ message, ...positionOf(message) }))
     .sort((a, b) => compareHistoryMessageOrder(a, b, filter.order));
   const sliced = combined.slice(0, filter.limit).map(({ message }) => message);
   const items = historyPageWithinBudget(sliced);
@@ -150,7 +149,7 @@ export function mergeHistoryMessagesWithCloud(input: {
     || cloudAfterCursor.length > eligibleCloud.length;
   const last = items.at(-1);
   const nextCursor: HistoryCursor | null = hasMore && last
-    ? { createdAt: last.createdAt, id: historyCloudSortId(last) }
+    ? positionOf(last)
     : null;
   return {
     page: { items, nextCursor, hasMore },
@@ -533,6 +532,10 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           const localPage = await deps.readLocalMessages({
             ...args,
             tieBreaker: 'cloud-id',
+            roomOrder: {
+              sessionIds: ownRoom.dedupSessionIds,
+              positions: new Map(windowMessages.map((msg) => [msg.id, cloudHistoryPosition(msg)])),
+            },
           }, db);
           if (!deps.isScopeCurrent(db)) return accountChanged;
           try {

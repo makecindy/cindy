@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gt, gte, lt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
 import type { HistoryCompanion } from '@cindy/mcps';
-import { COMPANION_HISTORY_CLIENT_PREFIX } from '../companion-cloud/mirror.js';
+import { COMPANION_DIRECT_CLIENT_PREFIX, COMPANION_HISTORY_CLIENT_PREFIX } from '../companion-cloud/mirror.js';
 import { historyCompanionJson, parseHistoryCompanion, teammateHistoryFilter } from './historyCompanion';
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient } from './client/current';
@@ -308,6 +308,10 @@ export interface GetMessagesParams {
   cursor: HistoryCursor | null;
   order: HistoryOrder;
   tieBreaker?: 'rowid' | 'id' | 'cloud-id';
+  roomOrder?: {
+    sessionIds: string[];
+    positions: ReadonlyMap<string, HistoryCursor>;
+  };
 }
 
 export interface HistoryMessage {
@@ -323,15 +327,44 @@ export interface HistoryMessage {
   agentMeta: unknown;
   createdAt: number;
   rewindAt: number | null;
+  historySortId?: string;
 }
 
 const MAX_WORKDIR_SESSION_RESOLUTION = 5000;
 export const HISTORY_CLOUD_ID_PREFIX = 'cloud:';
 
-export function historyCloudSortId(message: Pick<HistoryMessage, 'id' | 'clientId'>): string {
+export function cloudHistoryPosition(message: { id: string; seq: string; createdAt: number }): HistoryCursor {
+  const sequence = /^\d{1,20}$/.test(message.seq) ? message.seq.padStart(20, '0') + ':' : '';
+  return { createdAt: message.createdAt, id: HISTORY_CLOUD_ID_PREFIX + sequence + message.id };
+}
+
+export function historyCloudSortId(message: Pick<HistoryMessage, 'id' | 'clientId' | 'historySortId'>): string {
+  if (message.historySortId !== undefined) return message.historySortId;
   return message.clientId?.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
     ? HISTORY_CLOUD_ID_PREFIX + message.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length)
     : message.id;
+}
+
+function roomHistoryOrder(room: NonNullable<GetMessagesParams['roomOrder']>) {
+  const startsWith = (prefix: string) => sql`substr(${messages.clientId}, 1, ${prefix.length}) = ${prefix}`;
+  const directBody = sql`substr(${messages.clientId}, ${COMPANION_DIRECT_CLIENT_PREFIX.length + 1})`;
+  const directSeparator = sql`instr(${directBody}, ':')`;
+  const directSource = sql`substr(${directBody}, ${directSeparator} + 1)`;
+  const sourceId = sql`CASE
+    WHEN ${startsWith(COMPANION_HISTORY_CLIENT_PREFIX)}
+      THEN substr(${messages.clientId}, ${COMPANION_HISTORY_CLIENT_PREFIX.length + 1})
+    WHEN ${startsWith(COMPANION_DIRECT_CLIENT_PREFIX)} AND ${directSeparator} > 0 AND instr(${directSource}, ':') = 0
+      THEN ${directSource}
+    END`;
+  const positions = JSON.stringify(Object.fromEntries(
+    [...room.positions].map(([id, position]) => [id, [position.createdAt, position.id]]),
+  ));
+  const key = sql`CASE WHEN ${inArray(messages.sessionId, room.sessionIds)} AND ${sourceId} IS NOT NULL
+    THEN '$.' || json_quote(${sourceId}) END`;
+  return {
+    createdAt: sql<number>`json_extract(${positions}, ${key} || '[0]')`,
+    id: sql<string>`json_extract(${positions}, ${key} || '[1]')`,
+  };
 }
 
 export async function getMessagesForHistory(
@@ -399,13 +432,18 @@ export async function getMessagesForHistory(
   }
 
   const useCloudOrder = params.tieBreaker === 'cloud-id';
+  const roomOrder = useCloudOrder && params.roomOrder?.sessionIds.length && params.roomOrder.positions.size
+    ? roomHistoryOrder(params.roomOrder)
+    : null;
   const useRowidOrder = params.tieBreaker !== 'id' && !useCloudOrder
     && (!params.cursor || params.cursor.rowid !== undefined);
-  const idOrder = useCloudOrder
+  const fallbackIdOrder = useCloudOrder
     ? sql<string>`CASE WHEN substr(${messages.clientId}, 1, ${COMPANION_HISTORY_CLIENT_PREFIX.length}) = ${COMPANION_HISTORY_CLIENT_PREFIX}
       THEN ${HISTORY_CLOUD_ID_PREFIX} || substr(${messages.clientId}, ${COMPANION_HISTORY_CLIENT_PREFIX.length + 1})
       ELSE ${messages.id} END`
     : messages.id;
+  const idOrder = roomOrder ? sql<string>`coalesce(${roomOrder.id}, ${fallbackIdOrder})` : fallbackIdOrder;
+  const createdAtOrder = roomOrder ? sql<number>`coalesce(${roomOrder.createdAt}, ${messages.createdAt})` : messages.createdAt;
 
   if (params.cursor) {
     const { createdAt: c, id, rowid } = params.cursor;
@@ -416,15 +454,15 @@ export async function getMessagesForHistory(
     if (params.order === 'desc') {
       conds.push(
         or(
-          lt(messages.createdAt, c),
-          and(eq(messages.createdAt, c), tieBreaker),
+          lt(sql<number>`${createdAtOrder}`, c),
+          and(eq(sql<number>`${createdAtOrder}`, c), tieBreaker),
         ),
       );
     } else {
       conds.push(
         or(
-          sql`${messages.createdAt} > ${c}`,
-          and(eq(messages.createdAt, c), tieBreaker),
+          sql`${createdAtOrder} > ${c}`,
+          and(eq(sql<number>`${createdAtOrder}`, c), tieBreaker),
         ),
       );
     }
@@ -436,6 +474,7 @@ export async function getMessagesForHistory(
     .select({
       m: messages,
       rowid: messageRowid,
+      ...(roomOrder ? { sortCreatedAt: createdAtOrder, roomSortId: roomOrder.id } : {}),
       sWorkingDir: sessions.workingDir,
       sAgentKind: sessions.agentKind,
       sTitle: sessions.title,
@@ -443,7 +482,7 @@ export async function getMessagesForHistory(
     .from(messages)
     .innerJoin(sessions, eq(messages.sessionId, sessions.id))
     .where(and(...conds))
-    .orderBy(orderFn(messages.createdAt), orderFn(useRowidOrder ? messageRowid : idOrder))
+    .orderBy(orderFn(createdAtOrder), orderFn(useRowidOrder ? messageRowid : idOrder))
     .limit(fetchLimit);
 
   const sliced = rows.slice(0, params.limit);
@@ -460,8 +499,9 @@ export async function getMessagesForHistory(
       content: camel.content,
       toolUseId: camel.toolUseId,
       agentMeta: camel.agentMeta,
-      createdAt: r.m.createdAt,
+      createdAt: r.sortCreatedAt ?? r.m.createdAt,
       rewindAt: r.m.rewindAt,
+      ...(typeof r.roomSortId === 'string' ? { historySortId: r.roomSortId } : {}),
     };
   }));
   const hasMore = rows.length > items.length;

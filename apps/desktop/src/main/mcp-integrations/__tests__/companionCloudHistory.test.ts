@@ -540,17 +540,17 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       },
     );
 
-    it.each(['asc', 'desc'] as const)('keeps %s cursor order when equal-timestamp messages are imported', async (order) => {
-      const cloud = ['a', 'b', 'c'].map((id) => ({
-        id, seq: id, role: 'assistant' as const, text: id, createdAt: 1_000,
+    it.each(['asc', 'desc'] as const)('keeps %s room sequence when equal-timestamp chunks are imported between pages', async (order) => {
+      const cloud = ['z', 'a', 'm'].map((id, index) => ({
+        id, seq: String(9 + index), role: 'assistant' as const, text: id, createdAt: 1_000,
       }));
       const { getMessages } = makeHarness({
         readOwnRoomHistory: vi.fn(async () => ({ messages: cloud, incomplete: false, failed: null })),
       });
       const first = await getMessages(baseArgs({ order, limit: 1 }));
-      const ids = order === 'asc' ? ['a', 'b', 'c'] : ['c', 'b', 'a'];
-      const cursor = { createdAt: 1_000, id: `cloud:${ids[0]}` };
-      expect(first).toMatchObject({ ok: true, page: { items: [{ content: ids[0] }], nextCursor: cursor } });
+      const ids = order === 'asc' ? ['z', 'a', 'm'] : ['m', 'a', 'z'];
+      expect(first).toMatchObject({ ok: true, page: { items: [{ content: ids[0] }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
 
       for (const message of cloud) {
         insertLocalMessage({
@@ -560,11 +560,35 @@ describe('createCompanionCloudHistoryCallbacks', () => {
           sessionId: 'bot-a-main',
         });
       }
-      const second = await getMessages(baseArgs({ order, limit: 1, cursor }));
-      const nextCursor = { createdAt: 1_000, id: 'cloud:b' };
-      expect(second).toMatchObject({ ok: true, page: { items: [{ content: ids[1] }], nextCursor } });
-      const third = await getMessages(baseArgs({ order, limit: 1, cursor: nextCursor }));
+      const second = await getMessages(baseArgs({ order, limit: 1, cursor: first.page.nextCursor }));
+      expect(second).toMatchObject({ ok: true, page: { items: [{ content: ids[1] }], hasMore: true } });
+      if (!second.ok) throw new Error('Expected the second page');
+      const third = await getMessages(baseArgs({ order, limit: 1, cursor: second.page.nextCursor }));
       expect(third).toMatchObject({ ok: true, page: { items: [{ content: ids[2] }], hasMore: false } });
+    });
+
+    it.each(['asc', 'desc'] as const)('keeps a direct receipt on the same side of the %s cursor after delivery', async (order) => {
+      insertLocalMessage({ id: 'anchor', sessionId: 'bot-a-main', role: 'assistant', text: 'anchor', createdAt: 2_000 });
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [{ id: 'sent', seq: '1', role: 'user', text: 'sent', createdAt: 1_000 }],
+          incomplete: false, failed: null,
+        })),
+      });
+      const first = await getMessages(baseArgs({ order, limit: 1 }));
+      expect(first).toMatchObject({
+        ok: true, page: { items: [{ id: order === 'asc' ? 'cloud:sent' : 'anchor' }], hasMore: true },
+      });
+      if (!first.ok) throw new Error('Expected the first page');
+      insertLocalMessage({
+        id: 'receipt', clientId: 'chat-direct:exec:sent', sessionId: 'bot-a-main',
+        role: 'user', text: 'sent', createdAt: 3_000,
+      });
+      const second = await getMessages(baseArgs({ order, limit: 1, cursor: first.page.nextCursor }));
+      expect(second).toMatchObject({
+        ok: true,
+        page: { items: [order === 'asc' ? { id: 'anchor' } : { id: 'receipt', createdAt: 1_000 }], hasMore: false },
+      });
     });
 
     it('rejects an unrestricted scope that expires during caller lookup before invoking the base reader', async () => {
