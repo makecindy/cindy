@@ -578,6 +578,7 @@ function useGroupedSessionIds(grouped: ReadonlyMap<string, readonly Session[]>):
 export interface SidebarPartnerDescriptor {
   rowKey: string;
   bot: BotWorkspaceIdentity;
+  followingSessionIds?: readonly string[];
 }
 
 export function useBotNestedTasksMap(

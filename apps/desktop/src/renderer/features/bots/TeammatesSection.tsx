@@ -720,6 +720,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         const bot = currentCindy.bot;
         list.push({
           rowKey: 'cindy-devices',
+          followingSessionIds: 'deviceId' in bot ? bot.followingSessionIds : undefined,
           bot: {
             id: bot.id,
             templateId: bot.templateId,
@@ -733,6 +734,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       const rowKey = 'deviceId' in bot ? remoteBotKey(bot) : `local:${bot.id}`;
       list.push({
         rowKey,
+        followingSessionIds: 'deviceId' in bot ? bot.followingSessionIds : undefined,
         bot: {
           id: bot.id,
           templateId: bot.templateId,

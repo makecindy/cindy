@@ -1,21 +1,21 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { aggregateTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { useBotFollowScopes, type BotFollowScope } from './botFollowScopes';
 import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary, SidebarPartnerDescriptor } from './useBotWorkspaceData';
 
-export const PARTNER_RETURN_GRACE_MS = 120_000;
 type RowTaskAlert = { item: BotWorkspaceTaskItem; status: 'awaiting' | 'error' | 'result' };
 
-function isPartnerOwnedTask(item: BotWorkspaceTaskItem, partner: SidebarPartnerDescriptor['bot'], scope?: BotFollowScope) {
+function isPartnerOwnedTask(item: BotWorkspaceTaskItem, { bot, followingSessionIds }: SidebarPartnerDescriptor, scope?: BotFollowScope) {
   const task = item.session;
   const ref = task.deviceLinkDeviceId ? `${task.deviceLinkDeviceId}::${task.id}` : task.id;
   if (scope?.delegatedSessionIds?.includes(ref) && !scope.sessionIds?.includes(ref)) return false;
   const creator = task.createdBySession;
-  if (creator?.botId === partner.id && !creator.groupId) {
+  if (creator?.botId === bot.id && !creator.groupId) {
     const deviceId = creator.deviceId ?? task.deviceLinkDeviceId;
-    if (deviceId === partner.deviceId) return true;
+    if (deviceId === bot.deviceId) return true;
   }
-  return scope?.sessionIds?.includes(ref) === true;
+  const sameRemoteDevice = Boolean(task.deviceLinkDeviceId) && task.deviceLinkDeviceId === bot.deviceId;
+  return scope?.sessionIds?.includes(ref) === true || (sameRemoteDevice && followingSessionIds?.includes(task.id) === true);
 }
 
 export function partnerRowStatus(base: TeammateStatus, taskAlert: RowTaskAlert | undefined) {
@@ -31,14 +31,12 @@ export function usePartnerRowTaskAlerts(
   enabled: boolean,
 ) {
   const scopes = useBotFollowScopes();
-  const [now, setNow] = useState(Date.now);
-  const { alerts, wakeAt } = useMemo(() => {
+  return useMemo(() => {
     const alerts = new Map<string, RowTaskAlert>();
-    let wakeAt = Infinity;
-    if (!enabled) return { alerts, wakeAt };
-    const nowMs = Math.max(now, Date.now());
+    if (!enabled) return alerts;
 
-    for (const { rowKey, bot } of partners) {
+    for (const partner of partners) {
+      const { rowKey, bot } = partner;
       const scope = bot.deviceId ? undefined : scopes.find(entry => entry.botId === bot.id);
       for (const item of summaries.get(rowKey)?.sidebarTasks ?? []) {
         if (item.status === 'awaiting') {
@@ -49,30 +47,14 @@ export function usePartnerRowTaskAlerts(
         if (current?.status === 'error' || item.isRunning || (item.status !== 'error' && !item.unreadDone)) continue;
         const task = item.session;
         if (task.deviceLinkDeviceId && task.deviceLinkConnectionStatus !== 'connected') continue;
-        const owned = isPartnerOwnedTask(item, bot, scope);
-        if (item.status === 'error' && !owned) {
+        if (isPartnerOwnedTask(item, partner, scope)) continue;
+        if (item.status === 'error') {
           alerts.set(rowKey, { item, status: 'error' });
-          continue;
+        } else if (!current) {
+          alerts.set(rowKey, { item, status: 'result' });
         }
-        if (current) continue;
-        if (owned) {
-          const deadline = (task.lastTurnEndedAt || item.activityAt) + PARTNER_RETURN_GRACE_MS;
-          if (deadline > nowMs) {
-            wakeAt = Math.min(wakeAt, deadline);
-            continue;
-          }
-        }
-        alerts.set(rowKey, { item, status: 'result' });
       }
     }
-    return { alerts, wakeAt };
-  }, [enabled, now, partners, scopes, summaries]);
-
-  useEffect(() => {
-    if (!Number.isFinite(wakeAt)) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(2 ** 31 - 1, Math.max(0, wakeAt - Date.now())));
-    return () => clearTimeout(timer);
-  }, [wakeAt]);
-
-  return alerts;
+    return alerts;
+  }, [enabled, partners, scopes, summaries]);
 }
