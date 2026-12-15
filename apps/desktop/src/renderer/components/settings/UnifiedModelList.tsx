@@ -1574,7 +1574,10 @@ export function UnifiedModelList({
       )}
 
       <div className={'border-t'} style={{ borderColor: 'var(--settings-theme-card-border)' }}>
-        <div className={cn('flex flex-col gap-4 px-3 pt-1.5', compactList ? 'pb-2' : 'pb-4')}>
+        <div
+          data-sortable-native-dnd={canReorderGrouped ? 'true' : undefined}
+          className={cn('flex flex-col gap-4 px-3 pt-1.5', compactList ? 'pb-2' : 'pb-4')}
+        >
           {groups.length === 0 &&
           groupedSections.length === 0 &&
           hiddenRows.length === 0 &&
@@ -1609,6 +1612,7 @@ export function UnifiedModelList({
                   <div
                     key={group.groupKey}
                     data-model-group-key={group.groupKey}
+                    data-sortable-native-dnd={canReorderGrouped && group.allModelIds.length > 1 ? 'true' : undefined}
                     draggable={canReorderGrouped && groupedSections.length > 1}
                     onDragStart={
                       canReorderGrouped && groupedSections.length > 1

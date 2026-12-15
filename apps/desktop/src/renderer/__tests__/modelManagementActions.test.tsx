@@ -15,6 +15,11 @@ import {
   setModelVisibility,
   setModelVisibilityOwner,
 } from '../state/modelVisibilityPrefs';
+import {
+  __resetForTest as resetPresentationPrefs,
+  getProviderModelPresentationPrefs,
+  resetProviderModelOrder,
+} from '../state/providerModelPresentationPrefs';
 
 const writeFailure = vi.hoisted(() => vi.fn());
 const resolveModelPricePresentation = vi.hoisted(() => vi.fn());
@@ -139,6 +144,59 @@ it('search and arrangement never write preferences; bulk selection preserves adv
   await command('hideAll');
   expect(enabled('codex')).toBe(false);
   expect(enabled('pi', 1)).toBe(false);
+});
+
+it.each([
+  {
+    item: 'group',
+    attribute: 'data-model-group-key',
+    suppliers: ['google', 'openai'],
+    ids: ['supplier:google', 'supplier:openai'],
+  },
+  {
+    item: 'model in a single group',
+    attribute: 'data-model-row-id',
+    suppliers: ['google', 'google'],
+    ids: [models[0].id, models[1].id],
+  },
+])('reorders and saves a Magpie $item dragged by its handle', ({ attribute, suppliers, ids }) => {
+  const providerId = 'magpie-drag-test';
+  const { container, unmount } = render(<UnifiedModelList provider={{
+    ...provider,
+    id: providerId,
+    source: 'user',
+    agents: ['claude-code'],
+    models: {
+      'claude-code': suppliers.map((supplier, index) => ({
+        ...models[index],
+        discoveredSource: { kind: 'magpie', providerId: supplier },
+      })),
+    },
+  }} />);
+  try {
+    const items = () => Array.from(container.querySelectorAll<HTMLElement>(`[${attribute}]`));
+    const order = () => items().map((element) => element.getAttribute(attribute));
+    expect(order()).toEqual(ids);
+    const [first, second] = items();
+    const handle = first.querySelector('.lucide-grip-vertical')!;
+    expect(handle.matches('[data-sortable-native-dnd="true"] > [draggable="true"] *')).toBe(true);
+    const dataTransfer = { setData: vi.fn() };
+    fireEvent.dragStart(handle, { dataTransfer });
+    expect(fireEvent.dragOver(second, { dataTransfer })).toBe(false);
+    fireEvent.drop(second, { dataTransfer });
+    fireEvent.dragEnd(handle, { dataTransfer });
+    const moved = [ids[1], ids[0]];
+    expect(order()).toEqual(moved);
+    act(resetPresentationPrefs);
+    expect(getProviderModelPresentationPrefs(providerId)).toEqual(
+      attribute === 'data-model-group-key'
+        ? { groupOrder: moved }
+        : { modelOrderByGroup: { 'supplier:google': moved } },
+    );
+  } finally {
+    unmount();
+    resetProviderModelOrder(providerId);
+  }
 });
 
 it('waits for the shared lock and reports asynchronous write failures', async () => {
