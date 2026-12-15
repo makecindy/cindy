@@ -3351,6 +3351,7 @@ async function resumeStartupScheduledContinuation(
         ...(stored ? { planMode: stored.planModeEnabled === true } : {}),
       },
     });
+    request.onQueuedPermissions?.(continuation.createOpts);
     const onAccepted = bridge.trackPrompt(continuation.clientId, request);
     dispatcher.registerQueuedOrcaInterAgentAcceptedCallback(
       continuation.clientId,
@@ -19840,6 +19841,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     clientId: string;
     meta: SessionControlInputMeta;
     dbRow: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshot>>>;
+    onQueuedPermissions?: SchedulerQueuedPromptRequest['onQueuedPermissions'];
     onAccepted?: SchedulerQueuedPromptRequest['onAccepted'];
     onAcceptedRollback?: SchedulerQueuedPromptRequest['onAcceptedRollback'];
     onAcceptedCommit?: () => void | Promise<void>;
@@ -19863,6 +19865,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await assertTaskActionCurrent();
     const enqueue = () => {
       params.assertDispatchCurrent?.();
+      params.onQueuedPermissions?.(enqueuedPermissions);
       if (params.onAccepted) {
         orcaInterAgentDispatcher.registerQueuedOrcaInterAgentAcceptedCallback(
           params.clientId,
@@ -26709,6 +26712,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 ...(stored ? { planMode: stored.planModeEnabled === true } : {}),
               },
             });
+            req.onQueuedPermissions?.(continuation.createOpts);
             const onAccepted = schedulerQueueBridgeHolder!.trackPrompt(clientId, req);
             orcaInterAgentDispatcher.registerQueuedOrcaInterAgentAcceptedCallback(
               clientId,
