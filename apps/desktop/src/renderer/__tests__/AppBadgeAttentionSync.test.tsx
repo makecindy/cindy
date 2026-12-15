@@ -42,7 +42,7 @@ vi.mock('@/features/bots/botGroupStore', () => ({ useBotGroupList: () => ({ grou
 vi.mock('@/features/bots/botReadState', () => ({
   isBotGroupUnread: (group: { id: string }) => botState.unreadGroups.has(group.id),
   subscribeBotReadState: () => () => {},
-  getBotLastReadAtMap: () => ({}),
+  getBotLastReadAtMap: () => ({}), getBotLastReadRevision: () => '{}',
   markBotRead: botState.markRead,
 }));
 vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBotSync: () => {}, useRemoteBots: () => botState.remote, markRemoteBotRead: botState.markRemoteRead }));

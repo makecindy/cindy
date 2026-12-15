@@ -26,7 +26,7 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   },
 }));
 vi.mock('../botReadState', () => ({ getBotLastReadAt: () => null, markBotRead: vi.fn(),
-  getBotLastReadAtMap: () => ({}), seedMissingBotReadState: vi.fn() }));
+  getBotLastReadAtMap: () => ({}), getBotLastReadRevision: () => '{}', seedMissingBotReadState: vi.fn() }));
 
 import { useBotIslandVisibleSession } from '../useBotIslandVisibleSession';
 import { BotSessionView } from '../BotSessionView';

@@ -39,6 +39,7 @@ export function createBotReadStateProjection(deps: Dependencies) {
   let ready = false;
   let status: BotReadSyncStatus = { phase: 'idle', corruptSources: [] };
   let records = new Map<string, BotReadPosition>();
+  let localRevision: string | undefined;
   const pending = new Map<string, BotReadPosition>();
   const seeds = new Map<string, BotReadPosition>();
   const listeners = new Set<() => void>();
@@ -77,14 +78,22 @@ export function createBotReadStateProjection(deps: Dependencies) {
     off?.(); off = undefined;
     work = undefined; requested = false; ready = false; version = undefined; accessDenied = false;
     records = new Map();
+    localRevision = undefined;
     if (!sameAccount) { pending.clear(); seeds.clear(); }
     retiredInstances.clear();
     status = { phase: 'idle', corruptSources: [] };
     emit();
     if (users) { attachFocus(); connect(); }
   }
+  function putPosition(target: Map<string, BotReadPosition>, key: string, position: BotReadPosition) {
+    target.set(key, position);
+    if (position.identity.kind !== 'remote-bot') localRevision = undefined;
+  }
   function apply(rows: readonly BotReadPosition[]) {
-    for (const row of rows) records.set(botReadIdentityKey(row.identity), mergePosition(records.get(botReadIdentityKey(row.identity)), row));
+    for (const row of rows) {
+      const key = botReadIdentityKey(row.identity);
+      putPosition(records, key, mergePosition(records.get(key), row));
+    }
   }
   function accept(result: BotReadStateChanged): boolean {
     if (!sameOwner(result.owner, owner) || retiredInstances.has(result.instanceId)) return false;
@@ -175,6 +184,7 @@ export function createBotReadStateProjection(deps: Dependencies) {
     } while (cursor);
     if (first && accept(first)) {
       records = new Map(rows.map(row => [botReadIdentityKey(row.identity), row]));
+      localRevision = undefined;
       emit();
     }
   }
@@ -205,7 +215,7 @@ export function createBotReadStateProjection(deps: Dependencies) {
             await snapshot(api, token);
             if (!current(token)) return;
             ready = true;
-            for (const [key, seed] of seeds) pending.set(key, mergePosition(pending.get(key), seed));
+            for (const [key, seed] of seeds) putPosition(pending, key, mergePosition(pending.get(key), seed));
             seeds.clear();
             status = { ...status, phase: 'ready' }; emit();
           }
@@ -214,7 +224,10 @@ export function createBotReadStateProjection(deps: Dependencies) {
           if (!current(token)) return;
           for (const row of writes) {
             const key = botReadIdentityKey(row.identity);
-            if (pending.get(key) === row) pending.delete(key);
+            if (pending.get(key) === row) {
+              pending.delete(key);
+              if (row.identity.kind !== 'remote-bot') localRevision = undefined;
+            }
           }
           await snapshot(api, token);
           if (current(token)) { status = { ...status, phase: 'ready' }; emit(); }
@@ -273,28 +286,33 @@ export function createBotReadStateProjection(deps: Dependencies) {
     const existing = mergePosition(records.get(key), pending.get(key) ?? { identity });
     if (!initial && (existing.ackAt !== undefined || existing.legacyFloor !== undefined)
       && at <= Math.max(existing.ackAt ?? 0, existing.legacyFloor ?? 0)) return false;
-    pending.set(key, mergePosition(pending.get(key), { identity, ...(initial ? { initialAt: at } : { ackAt: at }) }));
+    putPosition(pending, key, mergePosition(pending.get(key), { identity, ...(initial ? { initialAt: at } : { ackAt: at }) }));
     const changed = before !== read(identity);
     if (changed) emit();
     request();
     return changed;
+  }
+  function localMap(): Record<string, number> {
+    ensureOwner();
+    const map: Record<string, number> = {};
+    for (const row of [...records.values(), ...pending.values()]) {
+      const id = row.identity;
+      if (id.kind === 'remote-bot') continue;
+      const key = id.kind === 'bot' ? id.id : `${id.kind}:${id.id}`;
+      const at = read(id);
+      if (at !== undefined) Object.defineProperty(map, key, { value: at, enumerable: true, configurable: true });
+    }
+    return map;
   }
   return {
     ensureOwner,
     read,
     ack: (identity: BotReadIdentity, at: number) => write(identity, at, false),
     seed: (identity: BotReadIdentity, at: number) => write(identity, at, true),
-    localMap(): Record<string, number> {
+    localMap,
+    localRevision(): string {
       ensureOwner();
-      const map: Record<string, number> = {};
-      for (const row of [...records.values(), ...pending.values()]) {
-        const id = row.identity;
-        if (id.kind === 'remote-bot') continue;
-        const key = id.kind === 'bot' ? id.id : `${id.kind}:${id.id}`;
-        const at = read(id);
-        if (at !== undefined) Object.defineProperty(map, key, { value: at, enumerable: true, configurable: true });
-      }
-      return map;
+      return localRevision ??= JSON.stringify(localMap());
     },
     status: () => status,
     subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; },
@@ -316,6 +334,7 @@ export function createBotReadStateProjection(deps: Dependencies) {
       off?.(); off = undefined; detachFocus(); accessDenied = false;
       epoch += 1; users = 0; work = undefined; ready = false; requested = false; version = undefined;
       records.clear(); pending.clear(); seeds.clear(); retiredInstances.clear(); listeners.clear();
+      localRevision = undefined;
       owner = deps.currentOwner(); status = { phase: 'idle', corruptSources: [] };
     },
   };

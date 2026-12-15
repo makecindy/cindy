@@ -112,7 +112,7 @@ import { preloadBotGroupDetail } from './botGroupDetailCache';
 import { BOT_GROUP_SETTINGS_PARAM, botGroupActivityAt } from './botGroupPresentation';
 import { preloadBotChatRoute } from './botRoutePreload';
 import { chatErrorKey } from './chatError';
-import { subscribeBotReadState, getBotLastReadAtMap, isBotGroupUnread } from './botReadState';
+import { subscribeBotReadState, getBotLastReadRevision, isBotGroupUnread } from './botReadState';
 import { withoutBotHiddenLanes } from './botGroupLane';
 import { BotRelativeTimestamp } from './BotRelativeTimestamp';
 import { botListSubtitleText } from './botListDisplay';
@@ -153,7 +153,6 @@ import {
   type BotProfile,
 } from './botStore';
 
-const readRevision = () => JSON.stringify(getBotLastReadAtMap());
 
 const HEADER_HOVER_ACTION_CLASS = cn(
   'pointer-events-none opacity-0 transition-opacity duration-150',
@@ -415,7 +414,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const profilesLoaded = hasLoadedBotProfiles();
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const { groups } = useBotGroupList();
-  useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
+  useSyncExternalStore(subscribeBotReadState, getBotLastReadRevision, getBotLastReadRevision);
   const unreadByBotId = useBotUnreadCounts();
   const rosterBots = bots.filter((bot) => bot.status !== 'archived');
   const archivedBots = bots.filter((bot) => bot.status === 'archived');

@@ -82,6 +82,7 @@ export function setBotReadStateOwner(ownerId: string | null): void {
   bindHost();
 }
 export const getBotLastReadAtMap = () => botReadStateProjection.localMap();
+export const getBotLastReadRevision = () => botReadStateProjection.localRevision();
 export const getBotLastReadAt = (botId: string): number | null => botReadStateProjection.read(localBotReadIdentity(botId)) ?? null;
 
 export function markBotRead(botId: string, at: number = Date.now()): boolean {

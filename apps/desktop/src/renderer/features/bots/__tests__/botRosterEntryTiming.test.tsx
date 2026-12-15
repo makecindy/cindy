@@ -20,7 +20,7 @@ vi.mock('../companionCloudStore', async () => {
   };
 });
 vi.mock('../botReadState', () => ({ getBotLastReadAt: () => null, markBotRead: vi.fn(),
-  getBotLastReadAtMap: () => ({}), seedMissingBotReadState: vi.fn() }));
+  getBotLastReadAtMap: () => ({}), getBotLastReadRevision: () => '{}', seedMissingBotReadState: vi.fn() }));
 vi.mock('../BotDmThreadHost', () => ({ BotDmThreadHost: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: ({ readOnly }: { readOnly?: boolean }) => <div data-testid="chat" data-readonly={String(!!readOnly)} />,
