@@ -200,7 +200,6 @@ function SessionProjectMoveSheet({ session, preferredDeviceId, owner, onClosed }
     }} onDevice={() => undefined} onDialogue={() => void choose(null)} onProject={path => void choose(path)}
     onBrowse={() => void browse(session.workspaceKind === 'project' ? session.workingDir || '~' : '~', true)} onEnter={path => void browse(path)}
     onChoose={path => {
-      // Native button presses may still belong to the previous directory render.
       if (loadedFolder.current === path) void choose(path);
     }} onShowHidden={setShowHidden}
   />;

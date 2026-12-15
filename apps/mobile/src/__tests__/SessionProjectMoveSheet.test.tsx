@@ -185,7 +185,6 @@ it.each(['pending', 'loaded', 'failed', 'back'] as const)('ignores the previous 
   if (state === 'pending') {
     let finish!: (value: unknown) => void;
     h.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    // The old native handler can arrive in the same turn, before loading renders.
     act(() => { h.picker!.onEnter('/to'); choosePrevious('/from'); });
     await act(async () => finish(destination));
   } else if (state === 'back') {
