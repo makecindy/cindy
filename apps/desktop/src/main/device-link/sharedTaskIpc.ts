@@ -8,11 +8,15 @@ import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { requireSharedTaskHost } from './sharedTaskRuntime.js';
 import { forgetSharedTaskList, sharedTaskApi } from './sharedTaskApi.js';
 import { executeSharedTaskAccountCommand, executeSharedTaskHostCommand, executeSharedTaskSettingsCommand, isSharedTaskSettingsCommand } from './sharedTaskCommands.js';
-import { readDeviceLinkSettings, writeDeviceLinkSetting } from './settings-store.desktop.js';
+import { inspectDeviceLinkSettings, readDeviceLinkSettings, writeDeviceLinkSetting } from './settings-store.desktop.js';
 
 type CommandRunner = <T>(work: () => Promise<T>) => Promise<T>;
 let run: CommandRunner = work => work();
-export function bindSharedTaskCommands(runner: CommandRunner) { run = runner; }
+let isStandby = () => false;
+export function bindSharedTaskCommands(runner: CommandRunner, standby = () => false) {
+  run = runner;
+  isStandby = standby;
+}
 
 export function registerSharedTaskIpc(available: () => boolean, relayOnline: () => boolean, waitForRelay: () => Promise<void>): void {
   if (isHostClientMode()) return;
@@ -41,6 +45,14 @@ export function registerSharedTaskIpc(available: () => boolean, relayOnline: () 
   ipcMain.handle(SHARED_TASK_ACCOUNT_CHANNEL, async (event, raw: unknown) => {
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'SharedTask account operations are local only');
     assertTrustedAppRendererEvent(event);
+    if (isStandby()) {
+      if (isSharedTaskSettingsCommand(raw) && (raw as { guestDelegation?: unknown }).guestDelegation === undefined) {
+        const saved = inspectDeviceLinkSettings();
+        if (saved.status !== 'ready') throwIpcError('PRECONDITION_FAILED', 'SharedTask settings unavailable');
+        return { guestDelegation: saved.value.sharedTaskGuestDelegation === true };
+      }
+      throwIpcError('DEVICE_LINK_STANDBY', 'Another instance owns the device link');
+    }
     return run(async () => {
       if (isSharedTaskSettingsCommand(raw)) return executeSharedTaskSettingsCommand(raw, settings);
       await waitForRelay();

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SHARED_TASK_ACCOUNT_CHANNEL, SHARED_TASK_HOST_CHANNEL } from '@cindy/device-link';
-import { registerSharedTaskIpc } from '../sharedTaskIpc.js';
+import { bindSharedTaskCommands, registerSharedTaskIpc } from '../sharedTaskIpc.js';
 
 const h = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, raw: unknown) => Promise<unknown>>(),
@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   forget: vi.fn(),
   host: { activeSharedTaskIds: vi.fn(() => []), open: vi.fn(), close: vi.fn() },
   settings: {} as { sharedTaskGuestDelegation?: boolean },
+  inspect: vi.fn(),
   writeSetting: vi.fn(),
   waitForRelay: vi.fn(async () => undefined),
 }));
@@ -21,6 +22,7 @@ vi.mock('../invoke-context.js', () => ({ getDeviceLinkInvokeContext: () => h.con
 vi.mock('../sharedTaskRuntime.js', () => ({ requireSharedTaskHost: () => h.host }));
 vi.mock('../sharedTaskApi.js', () => ({ sharedTaskApi: { list: h.list, close: h.close }, forgetSharedTaskList: h.forget }));
 vi.mock('../settings-store.desktop.js', () => ({
+  inspectDeviceLinkSettings: h.inspect,
   readDeviceLinkSettings: () => h.settings,
   writeDeviceLinkSetting: (key: 'sharedTaskGuestDelegation', value: boolean) => { h.writeSetting(key, value); h.settings = { ...h.settings, [key]: value }; },
 }));
@@ -35,6 +37,7 @@ const commands = [
 
 beforeEach(() => {
   vi.clearAllMocks();
+  bindSharedTaskCommands(work => work(), () => false);
   h.handlers.clear(); h.context = null; h.settings = {};
   h.list.mockResolvedValue([]);
 });
@@ -110,6 +113,42 @@ describe('shared-task IPC availability', () => {
 });
 
 describe('shared-task guest delegation setting IPC', () => {
+  it('limits standby to inspecting the local saved setting without starting a writer or refreshing tasks', async () => {
+    let standby = true;
+    const run = vi.fn();
+    bindSharedTaskCommands(async work => {
+      run();
+      if (standby) throw new Error('SharedTask writer unavailable');
+      return work();
+    }, () => standby);
+    registerSharedTaskIpc(() => true, () => true, h.waitForRelay);
+    h.inspect.mockReturnValueOnce({ status: 'ready', value: { sharedTaskGuestDelegation: true } })
+      .mockReturnValueOnce({ status: 'ready', value: {} })
+      .mockReturnValueOnce({ status: 'unreadable' });
+    const read = () => invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'settings' });
+    await expect(read()).resolves.toEqual({ guestDelegation: true });
+    await expect(read()).resolves.toEqual({ guestDelegation: false });
+    await expect(read()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    for (const command of [{ action: 'settings', guestDelegation: false }, { action: 'list', fresh: true }, { action: 'owned' }]) {
+      await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, command)).rejects.toMatchObject({ code: 'DEVICE_LINK_STANDBY' });
+    }
+    h.context = {};
+    await expect(read()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    h.context = null;
+    h.trusted.mockImplementationOnce(() => { throw new Error('not trusted'); });
+    await expect(read()).rejects.toThrow('not trusted');
+    expect(h.inspect).toHaveBeenCalledTimes(3);
+    expect(run).not.toHaveBeenCalled();
+    expect(h.waitForRelay).not.toHaveBeenCalled();
+    expect(h.list).not.toHaveBeenCalled();
+    expect(h.forget).not.toHaveBeenCalled();
+    expect(h.writeSetting).not.toHaveBeenCalled();
+    standby = false;
+    await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'settings', guestDelegation: true })).resolves.toEqual({ guestDelegation: true });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(h.writeSetting).toHaveBeenCalledExactlyOnceWith('sharedTaskGuestDelegation', true);
+  });
+
   it('reads and saves the owner setting on this computer even while the relay is offline', async () => {
     registerSharedTaskIpc(() => false, () => false, h.waitForRelay);
     await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'settings' })).resolves.toEqual({ guestDelegation: false });
