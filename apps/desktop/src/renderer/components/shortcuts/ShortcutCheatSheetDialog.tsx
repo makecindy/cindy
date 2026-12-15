@@ -74,7 +74,6 @@ function ShortcutCheatSheetContent({ onClose }: { onClose: () => void }) {
     >();
     for (const group of APP_SHORTCUT_GROUPS) byGroup.set(group, []);
 
-    // A range implies every intervening shortcut has its usual binding.
     const showSwitchRange = terms.length === 0 && SWITCH_SESSION_SHORTCUT_IDS.every((id) => {
       const [defaultCombo] = getAppShortcutDefinition(id).getDefaultCombos(platform);
       const effective = getAppShortcutCombos(id);
