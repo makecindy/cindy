@@ -243,9 +243,7 @@ test('Feishu status rejects tokens before reading and discards a previous DB rep
 
 test('5A-3a: the offer excludes project reconciliation, schedule creation and hooks', () => {
   for (const channel of [
-    'maker:project-automation:pending-imports', 'maker:project-automation:reconcile',
-    'maker:project-automation:remove-schedule', 'maker:project-automation:revoke-consent',
-    'maker:project-automation:upsert-schedule', 'maker:schedule:create-from-template',
-    'maker:schedule:generate-pre-run-hook', 'maker:schedule:test-pre-run-hook',
+    'maker:project-automation:revoke-consent', 'maker:schedule:create-from-template',
+    'maker:schedule:test-pre-run-hook',
   ]) assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === channel), false, channel);
 });

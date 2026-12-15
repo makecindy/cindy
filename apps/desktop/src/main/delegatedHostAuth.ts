@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { AuthState } from './authManager.js';
 import type { HostClient } from './host-delegation.js';
 import { isAppSessionBoundaryPending } from './appSessionState.js';
@@ -16,6 +17,11 @@ export const delegatedHostAuth = {
     return () => { listeners.delete(listener); };
   },
 };
+
+export function isRepeatedSignedOutAttachment(auth: AuthState, previousInstance?: string, instance?: string) {
+  return !!instance && previousInstance === instance && auth.mode === 'signed-out' && auth.dataOwnerId === null &&
+    !auth.ownerBoundaryPending && !isAppSessionBoundaryPending() && isDeepStrictEqual(auth, delegatedHostAuth.state);
+}
 
 export function shouldResetMigrationAttachment(input: {
   status: 'connected' | 'disconnected';

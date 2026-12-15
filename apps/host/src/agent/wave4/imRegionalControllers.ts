@@ -12,6 +12,7 @@ type Term = NonNullable<Awaited<ReturnType<Control['take']>>['lease']>;
 type Platform = 'dingtalk' | 'wecom';
 
 export interface RegionalControllerPorts extends Omit<DomesticImSources, 'slots' | 'captureBot' | 'broadcast' | 'regional'> {
+  bindPair?(check: () => void): Pick<DomesticImSources, 'attach' | 'media' | 'files' | 'personalChannelChanged'>;
   identity: RegionalIdentity;
   lease: Term;
   isPackaged: boolean;
@@ -62,8 +63,9 @@ export function createImRegionalControllers(ports: RegionalControllerPorts) {
       kind === 'personal' || kind === 'wecomBot' ? controllers?.wecom ?? null : null,
     sendToDocument: ports.sendToDocument,
   });
+  const personal = ports.bindPair?.(write) ?? ports;
   const source = createDomesticImSources({
-    ...ports, assertProfileCurrent: retained, assertWritable: write,
+    ...ports, media: personal.media, files: personal.files, personalChannelChanged: personal.personalChannelChanged, assertProfileCurrent: retained, assertWritable: write,
     slots: { dingtalk: slot('dingtalk'), wecom: slot('wecom') },
     captureBot({ platform, bot, owner }, holder) {
       write();
@@ -78,7 +80,7 @@ export function createImRegionalControllers(ports: RegionalControllerPorts) {
     attach(pair) {
       write();
       controllers = pair;
-      return ports.attach(pair);
+      return personal.attach(pair);
     },
     broadcast: retired,
     regional: {

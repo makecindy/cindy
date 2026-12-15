@@ -9,7 +9,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { connectedDeviceInvokes, deviceRouteFiles, invokeOwnership, localInvokeUses, preloadOwnershipMethods } from '../host-channel-ownership.mjs';
+import { checkInvokeOwnership, connectedDeviceInvokes, deviceRouteFiles, invokeOwnership, localInvokeUses, preloadOwnershipMethods } from '../host-channel-ownership.mjs';
 
 import {
   HOST_GHOST_MIRRORS_FILE, HOST_IPC_ENTRIES_PREFIX, OWNERSHIP_RULES, hostGhostMirrorChannels, SYNC_LOCAL_DOMAINS,
@@ -120,6 +120,21 @@ test('completed auth initialization is two-phase and adds no pending Host work',
   assert.equal(summary.hostWork.total, 1);
 });
 
+test('native local mode transitions are two-phase while neighbouring account channels stay pending', () => {
+  const file = main('bootstrap-electron.ts');
+  const registrations = ['auth:enter-local', 'auth:exit-local', 'auth:enter-local-preview', 'auth:account-deletion:confirm']
+    .map(channel => ({ channel, kind: 'invoke', file, line: 1 }));
+  const summary = summarize({ registrations, unresolved: [], contract: new Set() });
+  const category = channel => summary.rows.find(row => row.channel === channel);
+  for (const channel of ['auth:enter-local', 'auth:exit-local']) {
+    assert.equal(`${category(channel).category}:${category(channel).sub}`, 'C:two-phase-connected');
+    assert.equal(isHostWork(category(channel)), false);
+  }
+  assert.equal(category('auth:enter-local-preview').category, 'A');
+  assert.equal(category('auth:account-deletion:confirm').category, 'A');
+  assert.equal(summary.hostWork.total, 2);
+});
+
 test('distinguishes same-name invoke, one-way event, and synchronous mirror registrations', () => {
   const workdir = { channel: 'ghosts:workdir-prefs', file: main('cindy-brain/index.ts') };
   const focused = { channel: 'ghosts:session-focused', file: main('cindy-brain/sessionFocusIpc.ts') };
@@ -136,6 +151,7 @@ test('distinguishes same-name invoke, one-way event, and synchronous mirror regi
 test('B rules are final; A rules turn into two-phase C when the handler uses a window API', () => {
   assert.equal(owner({ channel: 'clipboard:copy-text', file: main('bootstrap-electron.ts'), gui: ['clipboard'] }), 'B');
   assert.equal(owner({ channel: 'worktree:open-multibox-ui', file: main('worktree/index.ts') }), 'B');
+  assert.equal(owner({ channel: 'ai-virtual-display:status', file: main('ai-virtual-display/index.ts') }), 'B');
   assert.equal(owner({ channel: 'anything', file: main('voice-input/index.ts') }), 'B');
   assert.equal(owner({ channel: 'ghost-page:pick-model', file: main('cindy-brain/x.ts'), perWebContents: true }), 'B');
   const plain = classify({ channel: 'maker:schedule:list', file: main('maker-ipc/register.ts'), gui: [] }, contract);
@@ -1299,12 +1315,13 @@ test('forwarded receiver defaults keep explicit and implicit registrations separ
 
 test('compatibility and device ownership apply only to the registered invoke key', () => {
   for (const rule of invokeOwnership) {
-    const row = { channel: rule.key, file: main('example.ts'), kind: 'invoke' };
-    const expected = rule.owner === 'C' ? 'C:device-link' : 'legacy';
+    const row = { channel: rule.key, file: main(rule.onlyModule ?? 'example.ts'), kind: 'invoke' };
+    const expected = rule.sub ? `${rule.owner}:${rule.sub}` : rule.owner;
     assert.equal(owner(row), expected, rule.key);
     assert.notEqual(owner({ ...row, kind: 'event' }), expected, rule.key);
     assert.notEqual(owner({ ...row, kind: 'event', sync: true }), expected, rule.key);
     assert.notEqual(owner({ ...row, channel: rule.key + ':next' }), expected);
+    if (rule.onlyModule) assert.notEqual(owner({ ...row, file: main('unrelated.ts') }), expected, rule.key);
     assert.equal(owner(row, new Set(['invoke:' + rule.key])), 'contract');
   }
 });
@@ -1683,14 +1700,60 @@ test('Desktop device invokes require the exact channel, registrar module and kin
   assert.equal(summarize({ registrations, contract, unresolved: [] }).rows[0].category, 'A');
 });
 
-test('metered host traffic and deferred invoke and event debts retain their original owner', () => {
+test('metered host traffic retains its original owner while drag redemption and revoke-consent use module-scoped ownership', () => {
   for (const [channel, file, kind = 'invoke'] of [
     ['agent-net-rtc:host:traffic', 'device-link/directLink.ts'],
     ['direct-link:host:traffic', 'device-link/directLink.ts'],
     ['file-peer:host:traffic', 'device-link/filePeer.ts'],
-    ['maker:redeem-composer-attachment-drag', 'mcp-apps/ipc.ts'],
-    ['maker:project-automation:revoke-consent', 'maker-ipc/project-automation.ts'],
   ]) assert.equal(owner({ channel, file: main(file), kind }), 'A', channel);
+
+  const drag = { channel: 'maker:redeem-composer-attachment-drag', file: main('mcp-apps/ipc.ts'), kind: 'invoke', line: 1 };
+  const dragRow = { ...drag, ...classify(drag, contract) };
+  assert.equal(owner(drag), 'C:two-phase');
+  assert.equal(isHostWork(dragRow), true);
+  assert.equal(isDebt(dragRow), true);
+  assert.equal(isWindowClass(dragRow), false);
+  assert.equal(summarize({ registrations: [drag, { ...drag, file: main('other.ts') }], contract, unresolved: [] }).rows[0].category, 'A');
+
+  const revoke = { channel: 'maker:project-automation:revoke-consent', file: main('maker-ipc/project-automation.ts'), kind: 'invoke', line: 1 };
+  const revokeRow = { ...revoke, ...classify(revoke, contract) };
+  assert.equal(owner(revoke), 'legacy');
+  assert.equal(isHostWork(revokeRow), false);
+  assert.equal(isDebt(revokeRow), false);
+  assert.equal(isWindowClass(revokeRow), false);
+  assert.equal(summarize({ registrations: [revoke, { ...revoke, file: main('other.ts') }], contract, unresolved: [] }).rows[0].category, 'A');
+
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, 'renderer-revoke.ts');
+  const program = virtualProgram(ts, { [file]: [
+    'window.electronAPI.maker.projectAutomation.revokeConsent("/repo");',
+    'declare const ipc: { invoke(key: string): void };',
+    'ipc.invoke("maker:project-automation:revoke-consent");',
+  ].join('\n') });
+  const checker = program.getTypeChecker();
+  const preload = ts.createSourceFile('preload.ts',
+    'const projectAutomation = { revokeConsent: (dir: string) => ipcRenderer.invoke("maker:project-automation:revoke-consent", { workingDir: dir }) };',
+    ts.ScriptTarget.ESNext, true);
+  const { constValues } = createConstResolver(checker);
+  const methods = preloadOwnershipMethods(ts, [preload], constValues);
+  assert.deepEqual(
+    localInvokeUses(ts, program.getSourceFile(file), checker, constValues, methods).map(issue => issue.split(': 本机')[0]),
+    ['maker:project-automation:revoke-consent', 'maker:project-automation:revoke-consent'],
+  );
+
+  const syntheticRows = [
+    ...invokeOwnership.map(rule => ({ kind: 'invoke', channel: rule.key, category: rule.localContract ? 'contract' : rule.owner, sub: rule.localContract ? undefined : rule.sub })),
+    { kind: 'invoke', channel: 'maker:orca-saved-teams:get', category: 'contract' },
+    { kind: 'invoke', channel: 'maker:orca-saved-teams:apply', category: 'contract' },
+  ];
+  const allowlistIssues = allowlist => checkInvokeOwnership(ts, syntheticRows, () => preload, [], checker, constValues, allowlist)
+    .filter(issue => issue.includes('白名单'));
+  assert.deepEqual(allowlistIssues(new Set(['maker:project-automation:revoke-consent', 'maker:bot-delegation:cancel'])), []);
+  assert.deepEqual(allowlistIssues(new Set(['maker:redeem-composer-attachment-drag'])),
+    ['invoke:maker:redeem-composer-attachment-drag: 两段式发起窗通道禁止加入设备白名单']);
+  assert.deepEqual(allowlistIssues(new Set(['app:cindy-make-merge'])),
+    ['invoke:app:cindy-make-merge: 设备白名单允许旧桥，须复核远端处理器']);
 });
 
 test('the real ghost development entry requires the unpackaged Electron app in every registration', () => {

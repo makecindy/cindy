@@ -1,3 +1,4 @@
+import { type Surrender, withSharedRetirement } from './sharedTaskRetirementProofCore.js';
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -29,7 +30,7 @@ function syncDir(directory: string) {
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
-export function publishLinuxRecord(directory: string, value: object) {
+export function publishLinuxRecord(directory: string, value: object, beforePublish?: () => void) {
   const parent = dirname(directory);
   const key = ownedDirectory(parent);
   const stage = mkdtempSync(join(parent, '.handover-prepare-'));
@@ -40,6 +41,7 @@ export function publishLinuxRecord(directory: string, value: object) {
     syncDir(stage);
     if (ownedDirectory(parent) !== key || lstatSync(directory, { bigint: true, throwIfNoEntry: false })) return refuse();
     if (ownedDirectory(stage) !== stageKey) return refuse();
+    beforePublish?.();
     renameSync(stage, directory);
     published = true;
     syncDir(parent);
@@ -76,7 +78,8 @@ function boundReceipt(paths: LinuxPaths, directory = paths.receipt) {
         typeof receipt.id !== 'string' || !uuid.test(receipt.id) ||
         receipt.source === receipt.target || receipt.source !== ownedDirectory(paths.source) || receipt.target !== ownedDirectory(paths.target) ||
         receipt.registry !== ownedDirectory(join(paths.source, '.dev-instances'))) return refuse();
-    return { source: receipt.source, target: receipt.target, boot: receipt.boot, id: receipt.id, registry: receipt.registry, owner: receipt.owner, generation: receipt.generation };
+    return { source: receipt.source, target: receipt.target, boot: receipt.boot, id: receipt.id, registry: receipt.registry,
+      ...(receipt.shared === undefined ? {} : { shared: receipt.shared }), owner: receipt.owner, generation: Number(receipt.generation) };
   } catch { return refuse(); }
 }
 
@@ -179,7 +182,7 @@ function presentKey(path: string) {
 function recordedKey(value: unknown) {
   if (typeof value !== 'string') return refuse();
   const [dev, ino] = value.split('/');
-  if (!/^\d+$/.test(dev ?? '') || !/^\d+$/.test(ino ?? '')) return refuse();
+  if (!/^-?\d+$/.test(dev ?? '') || !/^-?\d+$/.test(ino ?? '')) return refuse();
   return dev + '/' + ino;
 }
 
@@ -251,7 +254,7 @@ export function linuxDesktopTarget(paths: LinuxPaths, source: string, resetId?: 
   }
 }
 
-export function publishLinuxRetirement(paths: LinuxPaths, profile: string, boot: string, owner: string, generation: number) {
+export function publishLinuxRetirement(paths: LinuxPaths, profile: string, boot: string, owner: string, generation: number, proof?: Surrender | void) {
   if (profile !== paths.source || !owner || !Number.isSafeInteger(generation) || !boot.startsWith('linux:') || !uuid.test(boot.slice(6))) return refuse();
   ownedDirectory(dirname(paths.source));
   mkdirSync(dirname(paths.target), { recursive: true, mode: 0o700 });
@@ -263,7 +266,8 @@ export function publishLinuxRetirement(paths: LinuxPaths, profile: string, boot:
   withUnadoptedProfile(paths.target, pending => {
     assertEmptyTarget(paths, true);
     if (pending && !hasWithdrawnReceipt(paths)) return refuse();
-    publishLinuxRecord(paths.receipt, { version: 1, id: randomUUID(), boot, owner, generation,
-      source: ownedDirectory(profile), target: ownedDirectory(paths.target), registry: ownedDirectory(join(profile, '.dev-instances')) });
+    const receipt = withSharedRetirement(profile, paths.target, { id: randomUUID(), boot, owner, generation }, proof);
+    publishLinuxRecord(paths.receipt, { version: 1, ...receipt,
+      source: ownedDirectory(profile), target: ownedDirectory(paths.target), registry: ownedDirectory(join(profile, '.dev-instances')) }, proof ? () => proof.assertSurrendered() : undefined);
   });
 }

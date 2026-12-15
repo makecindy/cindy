@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "auth:contact-change:cancel",
+  "row": "| `auth:contact-change:cancel` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

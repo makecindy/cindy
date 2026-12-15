@@ -18,16 +18,24 @@ on:
         description: Qualification UUID shared with the interactive observation
         type: string
         required: true
+      target:
+        description: Target Windows architecture
+        type: choice
+        default: win32-x64
+        options:
+          - win32-x64
+          - win32-arm64
 permissions:
   contents: read
   actions: read
 jobs:
   qualify:
     if: github.ref == 'refs/heads/main'
-    runs-on: windows-2022
+    runs-on: ${{ inputs.target == 'win32-arm64' && 'windows-11-arm' || 'windows-2022' }}
     timeout-minutes: 40
     env:
       QUALIFICATION_ID: ${{ inputs.run_id }}
+      QUALIFICATION_TARGET: ${{ inputs.target || 'win32-x64' }}
       INDEX_DIGEST: ${{ inputs.index_sha256 }}
       CINDY_QUALIFICATION_OBSERVATION_SHA256: ${{ inputs.observation_sha256 }}
     steps:
@@ -60,7 +68,11 @@ jobs:
       - name: Qualify the release
         run: |
           $driver = './scripts/windows-qualification/qualify.ps1'
-          $env:CINDY_QUALIFICATION_SIGNTOOL = (Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+          $sdkArches = if ($env:QUALIFICATION_TARGET -eq 'win32-arm64') { @('arm64', 'x64') } else { @('x64') }
+          $env:CINDY_QUALIFICATION_SIGNTOOL = ($sdkArches | ForEach-Object {
+            Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/$_/signtool.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending
+          } | Select-Object -First 1).FullName
           $first = Get-Volume -FilePath $env:LOCALAPPDATA
           $env:CINDY_QUALIFICATION_SECOND_VOLUME = $null
           foreach ($volume in Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystemType -eq 'NTFS' -and $_.UniqueId -and $_.UniqueId -ne $first.UniqueId }) {
@@ -91,7 +103,7 @@ jobs:
       - if: always() && steps.prepare.outputs.reports != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: windows-package-qualification
+          name: windows-package-qualification-${{ inputs.target || 'win32-x64' }}
           if-no-files-found: error
           path: |
             ${{ steps.prepare.outputs.reports }}/candidate.json

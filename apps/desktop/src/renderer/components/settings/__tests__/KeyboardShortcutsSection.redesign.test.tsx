@@ -55,6 +55,11 @@ vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutOverrides: () => storeState.overrides,
   getAppShortcutPlatform: () => storeState.platform,
   getAppShortcutLinuxX11: () => false,
+  getWaylandGlobalShortcutsStatus: () => ({
+    isWayland: false,
+    portalAvailable: false,
+    triggers: {},
+  }),
   subscribeAppShortcuts: (cb: () => void) => {
     storeState.listeners.add(cb);
     return () => storeState.listeners.delete(cb);

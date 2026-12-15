@@ -619,26 +619,35 @@ async function hasInheritedSparseCheckout(
 
 const BACKGROUND_CHECKOUT_EXCLUDES = ['.claude', '.sivi'] as const;
 
+function checkoutPaths(worktreePath: string, paths: readonly string[], options: GitExecOpts) {
+  return gitExec(['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths], worktreePath, {
+    ...options,
+    enableLongPaths: true,
+  });
+}
+
 async function checkoutRemainingPaths(
   worktreePath: string,
   options: GitExecOpts,
-  stage?: { checkedOut: readonly string[] | null },
+  stage?: { checkedOut: readonly string[] | null; selectiveCheckoutError?: unknown },
 ): Promise<void> {
   const excludes = stage ? BACKGROUND_CHECKOUT_EXCLUDES : [];
   const paths = ['.', ...excludes.map(name => `:(exclude)${name}`)];
   try {
-    await gitExec(['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths], worktreePath, options);
+    await checkoutPaths(worktreePath, paths, options);
   } catch (error) {
     if (!(error instanceof GitExecError) || error.exitCode !== 1 || error.aborted || error.timedOut
-      || error.cleanupUnconfirmed || stage?.checkedOut === null) throw error;
+      || error.cleanupUnconfirmed) throw error;
     const unmatched = paths.map(name => `error: pathspec '${name}' did not match any file(s) known to git`);
     const errors = error.stderr.trimEnd().split(/\r?\n/);
     if (!errors.includes(unmatched[0]!) || errors.some(line => !unmatched.includes(line))) throw error;
+    if (stage?.checkedOut === null) throw stage.selectiveCheckoutError ?? error;
     throwIfCreateAborted(options.signal);
     const { stdout } = await gitExec(['ls-tree', '-z', '--name-only', 'HEAD'], worktreePath, options);
     throwIfCreateAborted(options.signal);
     const checkedOut = excludes.filter(name => stage?.checkedOut?.includes(name));
     if (stdout !== checkedOut.map(name => name + '\0').join('')) throw error;
+    if (stdout.length === 0) await gitExec(['update-index', '--force-write-index'], worktreePath, options);
   }
 }
 
@@ -654,6 +663,7 @@ async function stageCheckout(
 
   let existingPaths: string[] = [];
   let checkedOut: string[] | null = null;
+  let selectiveCheckoutError: unknown;
   try {
     const { stdout } = await gitExec(
       ['ls-tree', '--name-only', 'HEAD', '--', ...STAGE_CHECKOUT_PATHS],
@@ -677,11 +687,12 @@ async function stageCheckout(
   throwIfCreateAborted(signal);
   if (existingPaths.length > 0) {
     try {
-      await withCheckoutQueue(() => gitExec(
-        ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...existingPaths],
-        worktreePath,
-        { disableAutoMaintenance: true, extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }, onSpawn: onCheckoutChildSpawn, ...(signal ? { signal } : {}) },
-      ), signal, onQueueWaitStart);
+      await withCheckoutQueue(() => checkoutPaths(worktreePath, existingPaths, {
+        disableAutoMaintenance: true,
+        extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
+        onSpawn: onCheckoutChildSpawn,
+        ...(signal ? { signal } : {}),
+      }), signal, onQueueWaitStart);
       checkedOut = existingPaths;
       log.info(
         `[stageCheckout] selective checkout done in ${Date.now() - t0}ms (${existingPaths.length} paths)`,
@@ -690,6 +701,7 @@ async function stageCheckout(
       if (err instanceof GitExecError && err.cleanupUnconfirmed) throw err;
       throwIfCreateAborted(signal);
       if (requireSelectiveCheckout()) throw err;
+      selectiveCheckoutError = err;
       log.warn(
         `[stageCheckout] selective checkout failed for ${worktreePath}:`,
         err instanceof Error ? err.message : String(err),
@@ -707,7 +719,7 @@ async function stageCheckout(
       onSpawn: onCheckoutChildSpawn,
       ...(signal ? { signal } : {}),
     },
-    { checkedOut },
+    { checkedOut, selectiveCheckoutError },
   ), signal, onQueueWaitStart)
     .then(() => {
       log.info(
@@ -851,7 +863,7 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
               await restoreQuarantine();
               return false;
             }
-            await gitExec(['worktree', 'remove', '--force', quarantinePath], baseRepo);
+            await gitExec(['worktree', 'remove', '--force', quarantinePath], baseRepo, { enableLongPaths: true });
             return true;
           } catch (quarantineErr) {
             log.warn(
@@ -1859,7 +1871,10 @@ async function createWorktreeInner(
               } else if (sparse) {
                 const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, gitOptions);
                 const head = stdout.trim();
-                await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, gitOptions);
+                await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, {
+                  ...gitOptions,
+                  enableLongPaths: true,
+                });
                 snap.checkoutIncomplete = false;
                 await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, gitOptions);
               } else {

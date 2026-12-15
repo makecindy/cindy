@@ -30,6 +30,8 @@ export default {
     'resume-live-narrow': { about: '#10187: live refusal at 320 px', viewport: { width: 320, height: 540 } },
     'resume-history-narrow': { about: '#10187: persisted refusal at 320 px', viewport: { width: 320, height: 540 } },
     'plugin-sign-in': { about: '2026-11-30: a local plugin engine task whose account must sign in offers a sign-in button' },
+    'plugin-managed-sign-in': { about: 'A plugin-managed engine opens its own settings' },
+    'plugin-managed-sign-in-narrow': { about: 'Plugin sign-in guidance at 320 px', viewport: { width: 320, height: 320 } },
     'plugin-sign-in-narrow': { about: '2026-11-30: plugin engine sign-in action at 320 px', viewport: { width: 320, height: 540 } },
   },
   async check(page, ui) {
@@ -107,6 +109,16 @@ export default {
       for (const key of ['settings.tabs.providers', 'settings.sections.auxiliaryModels']) {
         assert.equal(await page.getByRole('button', { name: await ui.t(key), exact: true }).count(), expected);
       }
+      return;
+    }
+    if (ui.case.startsWith('plugin-managed-sign-in')) {
+      const message = await ui.t('chat.errorBanner.pluginLoginRequired', { pluginName: 'Example Worker' });
+      await page.getByText(message, { exact: true }).waitFor({ state: 'visible' });
+      const action = page.getByRole('button', { name: await ui.t('chat.errorBanner.openPluginSettings'), exact: true });
+      assert.ok(await action.isVisible());
+      await action.click();
+      await page.locator('[data-route="/plugins?ghost=example-worker&section=settings&device=local"]')
+        .waitFor({ state: 'visible' });
       return;
     }
     if (ui.case.startsWith('plugin-sign-in')) {
