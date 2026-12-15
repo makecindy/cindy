@@ -18,6 +18,7 @@ import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ip
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
+import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-integrations/companionCloudHistory.js';
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
 import { isSessionProjectMutedSync } from '../../../desktop/src/main/projectNotificationMuteStore.js';
 import { createGroupChatToolCallbacks, type GroupChatToolCallbackDeps } from '../../../desktop/src/main/mcp-integrations/groupChatToolCallbacks.js';
@@ -70,6 +71,7 @@ interface Options {
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
+  companionHistory?: Pick<CompanionCloudHistoryDeps, 'getRuntime' | 'isCallerBlocked' | 'authorizeGroupOwner'>;
   orca?: OrcaMcpDeps;
   taskModels?: NonNullable<XdtHelperMcpDeps['listAvailableModels']>;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
@@ -295,6 +297,13 @@ export function createHostToolService(options: Options) {
       history: createHistoryToolCallbacks({
         authorizeCall,
         invokeRemote: options.invokeRemote ?? (async () => { throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable'); }),
+        ...(options.companionHistory ? {
+          companionCloud: {
+            ...options.companionHistory,
+            getDb: () => current() ? tryGetDbClient() : null,
+            isScopeCurrent: db => current() && db === tryGetDbClient(),
+          },
+        } : {}),
         taskInbox: {
           createActivityReader: (persisted, rows) => {
             const terminalErrors = new Map(rows.map((row) => [row.id, row.terminalErrorAt]));

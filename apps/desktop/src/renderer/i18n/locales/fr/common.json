@@ -2578,6 +2578,22 @@
       "deviceUnavailable": "Indisponible"
     },
     "appearance": {
+      "userBubble": {
+        "title": "Couleur de mes bulles",
+        "presets": "Couleur",
+        "default": "Par défaut",
+        "peach": "Premier jet",
+        "yellow": "Point du jour",
+        "sage": "Étincelle",
+        "blue": "Rêverie",
+        "lavender": "Chat de nuit",
+        "red": "Collier rouge",
+        "custom": "Couleur personnalisée",
+        "preview": "Aperçu du message",
+        "sampleUser": "Aide-moi à organiser mes idées du jour.",
+        "sampleAssistant": "Bien sûr, examinons vos idées ensemble.",
+        "hint": "S’adapte aux modes clair et sombre pour que le texte reste lisible. Enregistré uniquement sur cet appareil."
+      },
       "chatLayout": {
         "label": "Disposition du chat",
         "standard": "Standard",
@@ -24828,6 +24844,7 @@
       "appendMembers_other": "Ajouter {{count}} membres",
       "localComputerDescription": "Local · Cet ordinateur",
       "leadAssignsWork": "Lead attribue toutes les tâches",
+      "unassignedByLead": "Lead attribue du travail aux membres sans tâche",
       "anotherComputerHint": "Choisir où ajouter un membre",
       "onlyThisComputer": "Un seul ordinateur est disponible. Tous les membres s’y exécutent.",
       "emptyTeam": "Aucun membre pour le moment",
@@ -24954,15 +24971,18 @@
       "templateLabel": "Ce que fait le Worker",
       "templates": {
         "developer": {
-          "name": "Développer"
+          "name": "Développer",
+          "example": "Par exemple, mettre en place la connexion"
         },
         "reviewer": {
           "name": "Revue",
-          "task": "Jetez un œil au travail du Lead et faites quelques suggestions."
+          "task": "Jetez un œil au travail du Lead et faites quelques suggestions.",
+          "example": "Par exemple, vérifier que rien n’a été oublié dans ces modifications"
         },
         "tester": {
           "name": "Tester",
-          "task": "Testez le travail effectué jusqu'ici par le Lead et signalez les échecs avec les étapes pour les reproduire."
+          "task": "Testez le travail effectué jusqu'ici par le Lead et signalez les échecs avec les étapes pour les reproduire.",
+          "example": "Par exemple, ajouter des tests pour la nouvelle fonctionnalité"
         }
       },
       "removePreset": "Retirer {{role}}",
@@ -25026,6 +25046,8 @@
         "error": "Erreur"
       },
       "worker": "Worker",
+      "reorderWorker": "Changer la position de {{name}}",
+      "reorderListHint": "Faites glisser pour réorganiser.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} en cours d'exécution",
       "workerCountSummary_other": "{{totalCount}} Workers · {{activeCount}} en cours d'exécution",
@@ -25039,6 +25061,7 @@
       "layoutMenuLabel": "Disposition de la liste des Workers",
       "layoutTabs": "Onglets",
       "layoutDropdown": "Menu déroulant",
+      "reorderHint": "Faites glisser pour réorganiser. L’ordre est mémorisé sur cet ordinateur.",
       "scrollWorkersLeft": "Faire défiler vers les Workers précédents",
       "scrollWorkersRight": "Faire défiler vers d'autres Workers",
       "scrollWorkersLeftEdge": "Vous êtes déjà au premier Worker",

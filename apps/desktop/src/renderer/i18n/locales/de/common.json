@@ -2530,6 +2530,22 @@
       "deviceUnavailable": "Nicht verfügbar"
     },
     "appearance": {
+      "userBubble": {
+        "title": "Farbe meiner Nachrichtenblasen",
+        "presets": "Farbe",
+        "default": "Standard",
+        "peach": "Erster Entwurf",
+        "yellow": "Tagesanbruch",
+        "sage": "Funke",
+        "blue": "Traumwelt",
+        "lavender": "Nachtkatze",
+        "red": "Rotes Halsband",
+        "custom": "Eigene Farbe",
+        "preview": "Nachrichtenvorschau",
+        "sampleUser": "Hilf mir, meine heutigen Ideen zu ordnen.",
+        "sampleAssistant": "Klar, lass uns deine Ideen gemeinsam durchgehen.",
+        "hint": "Passt sich an den hellen und dunklen Modus an, damit der Text lesbar bleibt. Wird nur auf diesem Gerät gespeichert."
+      },
       "chatLayout": {
         "label": "Chat-Layout",
         "standard": "Standard",
@@ -24549,6 +24565,7 @@
       "appendMembers_other": "{{count}} Mitglieder hinzufügen",
       "localComputerDescription": "Lokal · Dieser Computer",
       "leadAssignsWork": "Lead weist alle Aufgaben zu",
+      "unassignedByLead": "Lead verteilt Arbeit an Mitglieder ohne Aufgabe",
       "anotherComputerHint": "Computer für neues Mitglied wählen",
       "onlyThisComputer": "Nur ein Computer ist verfügbar. Alle Mitglieder arbeiten auf diesem Computer.",
       "emptyTeam": "Noch keine Mitglieder",
@@ -24672,15 +24689,18 @@
       "templateLabel": "Was der Worker übernimmt",
       "templates": {
         "developer": {
-          "name": "Entwickeln"
+          "name": "Entwickeln",
+          "example": "Z. B. die Anmeldung implementieren"
         },
         "reviewer": {
           "name": "Prüfen",
-          "task": "Sieh dir die Arbeit des Leads an und mach ein paar Vorschläge."
+          "task": "Sieh dir die Arbeit des Leads an und mach ein paar Vorschläge.",
+          "example": "Z. B. prüfen, ob bei den Änderungen etwas fehlt"
         },
         "tester": {
           "name": "Testen",
-          "task": "Teste die bisherige Arbeit des Leads und melde Fehler mit Schritten zur Reproduktion."
+          "task": "Teste die bisherige Arbeit des Leads und melde Fehler mit Schritten zur Reproduktion.",
+          "example": "Z. B. Tests für die neue Funktion ergänzen"
         }
       },
       "removePreset": "{{role}} entfernen",
@@ -24744,6 +24764,8 @@
         "error": "Fehler"
       },
       "worker": "Worker",
+      "reorderWorker": "Reihenfolge von {{name}} ändern",
+      "reorderListHint": "Zum Sortieren ziehen.",
       "workersHeader": "Worker",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} aktiv",
       "workerCountSummary_other": "{{totalCount}} Worker · {{activeCount}} aktiv",
@@ -24757,6 +24779,7 @@
       "layoutMenuLabel": "Layout der Worker-Liste",
       "layoutTabs": "Tabs",
       "layoutDropdown": "Dropdown",
+      "reorderHint": "Zum Sortieren ziehen. Die Reihenfolge wird auf diesem Computer gespeichert.",
       "scrollWorkersLeft": "Zu früheren Workern scrollen",
       "scrollWorkersRight": "Zu weiteren Workern scrollen",
       "scrollWorkersLeftEdge": "Bereits beim ersten Worker",

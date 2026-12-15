@@ -2492,6 +2492,22 @@
       "deviceUnavailable": "暫不可用"
     },
     "appearance": {
+      "userBubble": {
+        "title": "我的訊息氣泡顏色",
+        "presets": "顏色",
+        "default": "預設",
+        "peach": "初稿",
+        "yellow": "晨光",
+        "sage": "靈感",
+        "blue": "夢境",
+        "lavender": "夜貓",
+        "red": "項圈",
+        "custom": "自訂顏色",
+        "preview": "訊息預覽",
+        "sampleUser": "幫我整理一下今天的靈感。",
+        "sampleAssistant": "好的，我們一起把想法梳理清楚。",
+        "hint": "深淺模式下自動調整明暗，確保文字清晰。僅儲存在此裝置。"
+      },
       "chatLayout": {
         "label": "對話版面",
         "standard": "標準",
@@ -24407,6 +24423,7 @@
       "appendMembers_other": "新增 {{count}} 人",
       "localComputerDescription": "本機 · 這台電腦",
       "leadAssignsWork": "都由 Lead 分派工作",
+      "unassignedByLead": "未填任務的成員由 Lead 分派工作",
       "anotherComputerHint": "選擇電腦新增成員",
       "onlyThisComputer": "只有一台電腦可用，成員都在同一台電腦上執行",
       "emptyTeam": "尚無成員",
@@ -24530,15 +24547,18 @@
       "templateLabel": "讓 Worker 做什麼",
       "templates": {
         "developer": {
-          "name": "開發"
+          "name": "開發",
+          "example": "例如：實作登入功能"
         },
         "reviewer": {
           "name": "審查",
-          "task": "看一下 Lead 的工作，給出一些建議。"
+          "task": "看一下 Lead 的工作，給出一些建議。",
+          "example": "例如：檢查這次改動有無遺漏"
         },
         "tester": {
           "name": "測試",
-          "task": "測試 Lead 目前的成果，回報未通過的地方與重現步驟。"
+          "task": "測試 Lead 目前的成果，回報未通過的地方與重現步驟。",
+          "example": "例如：為新功能補上測試"
         }
       },
       "removePreset": "移除 {{role}}",
@@ -24602,6 +24622,8 @@
         "error": "發生錯誤"
       },
       "worker": "Worker",
+      "reorderWorker": "調整 {{name}} 的順序",
+      "reorderListHint": "拖曳排序。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 個 Worker · {{activeCount}} 執行中",
       "statusAria": "狀態 {{status}}",
@@ -24614,6 +24636,7 @@
       "layoutMenuLabel": "Worker 列表顯示方式",
       "layoutTabs": "平鋪",
       "layoutDropdown": "下拉",
+      "reorderHint": "拖曳排序。順序會記在這台電腦上。",
       "scrollWorkersLeft": "向左查看更多 Worker",
       "scrollWorkersRight": "向右查看更多 Worker",
       "scrollWorkersLeftEdge": "已是最左側的 Worker",

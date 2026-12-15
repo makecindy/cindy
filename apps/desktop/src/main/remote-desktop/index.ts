@@ -19,6 +19,7 @@ import {
 import { macPermissionAppPath } from '../../shared/macControlPermission.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readdirSync } from 'node:fs';
@@ -2337,7 +2338,7 @@ export function registerRemoteDesktopIpc(
         return {
           screenRecording: access.capture ? 'granted' : 'missing',
           accessibility: access.control ? 'granted' : 'missing',
-          appBundlePath: path.join(app.getPath('userData'), 'remote-desktop-service', 'current', 'CindyRemoteDaemon.app'),
+          appBundlePath: path.join(resolveAttachedServiceProfile(app.getPath('userData')), 'remote-desktop-service', 'current', 'CindyRemoteDaemon.app'),
           permissionAppName: 'Cindy Remote Daemon',
           separateWindowRetries: access.capture && access.control ? [] : permissions.separateWindowRetries,
         };

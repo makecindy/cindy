@@ -2492,6 +2492,22 @@
       "deviceUnavailable": "利用不可"
     },
     "appearance": {
+      "userBubble": {
+        "title": "自分のメッセージの吹き出しの色",
+        "presets": "カラー",
+        "default": "デフォルト",
+        "peach": "したがき",
+        "yellow": "あさひ",
+        "sage": "ひらめき",
+        "blue": "ゆめ",
+        "lavender": "よるねこ",
+        "red": "くびわ",
+        "custom": "カスタムカラー",
+        "preview": "メッセージのプレビュー",
+        "sampleUser": "今日のアイデアを整理して。",
+        "sampleAssistant": "一緒にアイデアを整理しましょう。",
+        "hint": "ライト／ダークモードに合わせて明るさを自動調整します。この端末にのみ保存されます。"
+      },
       "chatLayout": {
         "label": "チャットのレイアウト",
         "standard": "標準",
@@ -24407,6 +24423,7 @@
       "appendMembers_other": "{{count}} 人を追加",
       "localComputerDescription": "ローカル · このコンピューター",
       "leadAssignsWork": "すべての作業を Lead が割り当てます",
+      "unassignedByLead": "タスクが未入力のメンバーには Lead が作業を割り当てます",
       "anotherComputerHint": "コンピューターを選びメンバーを追加",
       "onlyThisComputer": "使えるコンピューターは1台です。すべてのメンバーが同じコンピューターで動作します。",
       "emptyTeam": "メンバーはまだいません",
@@ -24530,15 +24547,18 @@
       "templateLabel": "Worker に任せること",
       "templates": {
         "developer": {
-          "name": "開発"
+          "name": "開発",
+          "example": "例：ログイン機能を実装する"
         },
         "reviewer": {
           "name": "レビュー",
-          "task": "Lead の作業を確認して、いくつか提案してください。"
+          "task": "Lead の作業を確認して、いくつか提案してください。",
+          "example": "例：今回の変更に漏れがないか確認する"
         },
         "tester": {
           "name": "テスト",
-          "task": "Lead のここまでの成果をテストし、失敗した項目と再現手順を報告してください。"
+          "task": "Lead のここまでの成果をテストし、失敗した項目と再現手順を報告してください。",
+          "example": "例：新機能のテストを追加する"
         }
       },
       "removePreset": "{{role}} を削除",
@@ -24602,6 +24622,8 @@
         "error": "エラー"
       },
       "worker": "Worker",
+      "reorderWorker": "{{name}} の順序を変更",
+      "reorderListHint": "ドラッグして並べ替えます。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "Worker 合計 {{totalCount}} · 稼働中 {{activeCount}}",
       "statusAria": "ステータス {{status}}",
@@ -24614,6 +24636,7 @@
       "layoutMenuLabel": "Worker リストの表示方式",
       "layoutTabs": "タブ",
       "layoutDropdown": "ドロップダウン",
+      "reorderHint": "ドラッグして並べ替えます。このコンピューターに順序を保存します。",
       "scrollWorkersLeft": "前の Worker を表示",
       "scrollWorkersRight": "次の Worker を表示",
       "scrollWorkersLeftEdge": "すでに先頭の Worker を表示しています",
