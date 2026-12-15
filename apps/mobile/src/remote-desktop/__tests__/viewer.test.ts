@@ -579,6 +579,19 @@ describe("remote desktop viewport", () => {
         .toMatchObject({ width: 350, height: 500 });
     }
   });
+  it("echoes a viewport request ID without changing legacy measurements", () => {
+    const v = viewer();
+    v.send({ type: "init", epoch: "one", width: 1920, height: 1080 });
+    v.send({ type: "measureViewport" });
+    v.send({ type: "measureViewport", requestId: 7 });
+    v.send({ type: "measureViewport", requestId: 8 });
+    expect(v.messages.filter((m) => m.type === "viewportSize")).toEqual([
+      { type: "viewportSize", epoch: "one", width: 400, height: 600 },
+      { type: "viewportSize", epoch: "one", width: 400, height: 600, requestId: 7 },
+      { type: "viewportSize", epoch: "one", width: 400, height: 600, requestId: 8 },
+    ]);
+  });
+
   it.each([0, 59, 123])(
     "fits between the top safe area (%s) and toolbar with correct touch coordinates",
     (topInset) => {

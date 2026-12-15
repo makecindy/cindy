@@ -541,6 +541,13 @@ const viewerMessage = (value: object) => act(async () => {
   fixture.message!({ nativeEvent: { data: JSON.stringify({ epoch: "lease", ...value }) } });
 });
 const sent = () => fixture.post.mock.calls.map(([data]) => JSON.parse(data));
+const measurements = () => sent().filter((m) => m.type === "measureViewport");
+const viewportMeasurement = (
+  width: number,
+  height: number,
+  requestId = measurements().at(-1)?.requestId,
+  epoch = "lease",
+) => viewerMessage({ type: "viewportSize", width, height, requestId, epoch });
 const visibleInputHint = () =>
   host.querySelector('[data-testid="remoteDesktop.inputHintSlot"]')
     ?.lastElementChild?.textContent;
@@ -3145,18 +3152,9 @@ describe("remote desktop controls", () => {
     await viewerMessage({ type: "iceConfig", attemptId: "1" });
     await act(async () => vi.advanceTimersByTimeAsync(0));
     fixture.apiFetch.mockClear();
-    await act(async () =>
-      fixture.message!({
-        nativeEvent: {
-          data: JSON.stringify({
-            type: "viewportSize",
-            epoch: "lease",
-            width: 390,
-            height: 760,
-          }),
-        },
-      }),
-    );
+    act(() => button("operations").click());
+    act(() => button("fitViewerDisplay").click());
+    await viewportMeasurement(390, 760);
     expect(fixture.apiFetch).toHaveBeenCalledTimes(1);
     await act(async () => finishDisplay());
     await act(async () =>
@@ -3350,19 +3348,6 @@ describe("remote desktop controls", () => {
         };
       return original(...args);
     });
-    const viewportSize = (width = 390, height = 760) =>
-      act(async () =>
-        fixture.message!({
-          nativeEvent: {
-            data: JSON.stringify({
-              type: "viewportSize",
-              epoch: "lease",
-              width,
-              height,
-            }),
-          },
-        }),
-      );
     const measured = () =>
       sent().filter((message) => message.type === "measureViewport");
     const reconnect = async () => {
@@ -3377,7 +3362,10 @@ describe("remote desktop controls", () => {
     await connect();
     await act(async () => vi.advanceTimersByTimeAsync(0));
     expect(measured()).toEqual([]);
-    await viewportSize();
+    act(() => button("operations").click());
+    act(() => button("fitViewerDisplay").click());
+    await viewportMeasurement(390, 760);
+    act(() => button("operations").click());
     const fitted = () =>
       requests().filter((request) => request.op === "viewerDisplay");
     expect(fitted()).toHaveLength(1);
@@ -3418,7 +3406,7 @@ describe("remote desktop controls", () => {
     await reconnect();
     expect(fitted()).toEqual([]);
     expect(measured()).toHaveLength(1);
-    await viewportSize(760, 390);
+    await viewportMeasurement(760, 390);
     expect(fitted()).toEqual([
       { op: "viewerDisplay", lease: "lease", width: 1280, height: 658 },
     ]);
@@ -3464,18 +3452,9 @@ describe("remote desktop controls", () => {
       requests().filter((request) => request.op === "viewerDisplay");
     await connect();
     await act(async () => vi.advanceTimersByTimeAsync(0));
-    await act(async () =>
-      fixture.message!({
-        nativeEvent: {
-          data: JSON.stringify({
-            type: "viewportSize",
-            epoch: "lease",
-            width: 390,
-            height: 760,
-          }),
-        },
-      }),
-    );
+    act(() => button("operations").click());
+    act(() => button("fitViewerDisplay").click());
+    await viewportMeasurement(390, 760);
     const [first] = fitted();
     expect(first).toBeDefined();
     await act(async () => root.unmount());
@@ -3531,6 +3510,291 @@ describe("remote desktop controls", () => {
     },
   );
 
+  describe("Android window changes during remote desktop fit", () => {
+    const key = "cindy.mobile.remote-desktop.resolution.v1.computer.display";
+    const remembered = JSON.stringify({
+      kind: "fit",
+      width: 1280,
+      height: 1920,
+      viewport: { width: 800, height: 1200 },
+      window: { width: 800, height: 1280 },
+    });
+    const fits = () => requests().filter((r) => r.op === "viewerDisplay");
+    const measures = () => sent().filter((m) => m.type === "measureViewport");
+    const resize = (width: number, height: number) => {
+      fixture.size = { width, height };
+      act(() => root.render(<RemoteDesktopScreen />));
+    };
+    const setup = (pause?: string) => {
+      fixture.platform = "android";
+      let resume!: () => void;
+      const wait = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        const r = args[2][0];
+        if (r.op === pause) await wait;
+        if (r.op === "capabilities")
+          return {
+            ...(await original(...args)),
+            viewerDisplay: true,
+            resolutionRestore: true,
+            displayModes: true,
+            videoSettings: true,
+          };
+        if (r.op === "displayModes")
+          return [
+            { ...display, current: true },
+            { id: "4k", width: 3840, height: 2160, current: false },
+          ];
+        if (r.op === "resolution" || r.op === "viewerDisplay")
+          return {
+            lease: "lease",
+            controlling: false,
+            display:
+              r.op === "resolution"
+                ? { ...display, width: 3840, height: 2160 }
+                : { ...display, width: r.width, height: r.height },
+          };
+        return original(...args);
+      });
+      return { wait, resume };
+    };
+
+    it.each(["storage", "control"])(
+      "remeasures a remembered fit after Android rotates while waiting for %s",
+      async (pending) => {
+        const { wait, resume } = setup(pending);
+        resize(800, 1280);
+        storage.items.set(key, remembered);
+        const get = storage.getItem;
+        const read = vi.spyOn(storage, "getItem").mockImplementation(async (id) => {
+          if (id === key && pending === "storage") await wait;
+          return get(id);
+        });
+        try {
+          await viewerMessage({ type: "ready" });
+          expect(read).toHaveBeenCalledWith(key);
+          expect(requests().some((r) => r.op === "control")).toBe(
+            pending === "control",
+          );
+          expect(sent().some((m) => m.type === "init")).toBe(false);
+          resize(1280, 800);
+          await act(async () => resume());
+          await viewerMessage({ type: "framePresented" });
+          expect(fits()).toEqual([]);
+          expect(sent().find((m) => m.type === "init")).toMatchObject({
+            width: display.width,
+            height: display.height,
+            fillHeight: true,
+          });
+          expect(button("keyboard").disabled).toBe(false);
+          expect(measures()).toHaveLength(1);
+          await viewportMeasurement(1200, 800);
+          expect(fits()).toMatchObject([{ width: 1920, height: 1280 }]);
+        } finally {
+          read.mockRestore();
+        }
+      },
+    );
+
+    it("does not reuse a pending fit as the new Android split window on reconnect", async () => {
+      const { resume } = setup("viewerDisplay");
+      fixture.displaySize = { width: 1280, height: 800 };
+      resize(960, 800);
+      await connect();
+      act(() => button("operations").click());
+      act(() => button("fitViewerDisplay").click());
+      await viewportMeasurement(960, 800);
+      expect(fits()).toHaveLength(1);
+      resize(640, 800);
+      await viewerMessage({ type: "viewportChanged", width: 640, height: 800 });
+      await act(async () => resume());
+      await act(async () => root.unmount());
+      fixture.invoke.mockClear();
+      fixture.post.mockClear();
+      root = createRoot(host);
+      act(() => root.render(<RemoteDesktopScreen />));
+      await connect();
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(fits()).toEqual([]);
+      expect(measures()).toHaveLength(1);
+      await viewportMeasurement(640, 800);
+      expect(fits()).toMatchObject([{ width: 1536, height: 1920 }]);
+    });
+
+    it.each(["restore", "manual"])(
+      "keeps the fixed system mode after a late %s measurement and another resize",
+      async (source) => {
+        setup();
+        resize(1280, 800);
+        if (source === "restore") storage.items.set(key, remembered);
+        await connect();
+        await act(async () => vi.advanceTimersByTimeAsync(0));
+        act(() => button("operations").click());
+        if (source === "manual") act(() => button("fitViewerDisplay").click());
+        expect(measures()).toHaveLength(1);
+        await act(async () => button("displaySettings").click());
+        act(() => button("resolution").click());
+        await act(async () =>
+          Array.from(host.querySelectorAll<HTMLButtonElement>("button"))
+            .find((item) => item.textContent === "3840 × 2160")!
+            .click(),
+        );
+        expect(requests().filter((r) => r.op === "resolution")).toMatchObject([
+          { modeId: "4k" },
+        ]);
+        await viewportMeasurement(1200, 800);
+        resize(800, 1280);
+        await viewerMessage({ type: "viewportChanged", width: 800, height: 1200 });
+        await act(async () => vi.advanceTimersByTimeAsync(400));
+        expect(fits()).toEqual([]);
+        expect(JSON.parse(storage.items.get(key)!)).toMatchObject({
+          kind: "mode",
+          modeId: "4k",
+        });
+        act(() => button("back").click());
+        act(() => button("fitViewerDisplay").click());
+        expect(measures()).toHaveLength(2);
+        await viewportMeasurement(800, 1200);
+        expect(fits()).toMatchObject([{ width: 1280, height: 1920 }]);
+      },
+    );
+
+    it.each([
+      ["manual", "old-first"],
+      ["remembered", "old-first"],
+      ["remembered", "new-first"],
+    ])("applies the latest viewport when %s is superseded (%s)", async (source, order) => {
+      setup();
+      resize(1024, 800);
+      if (source === "remembered") storage.items.set(key, remembered);
+      await connect();
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      act(() => button("operations").click());
+      if (source === "manual") act(() => button("fitViewerDisplay").click());
+      expect(measurements()).toHaveLength(1);
+      const [oldRequest] = measurements();
+      resize(640, 800);
+      act(() => button("fitViewerDisplay").click());
+      expect(measurements()).toHaveLength(2);
+      const latest = measurements().at(-1)!;
+      if (order === "old-first") {
+        await viewportMeasurement(1024, 800, oldRequest.requestId);
+        expect(fits()).toEqual([]);
+      }
+      await viewportMeasurement(640, 800, latest.requestId);
+      await viewportMeasurement(1024, 800, oldRequest.requestId);
+      await viewportMeasurement(1024, 800, latest.requestId);
+      expect(fits()).toMatchObject([{ width: 1536, height: 1920 }]);
+      expect(oldRequest.requestId).not.toBe(latest.requestId);
+    });
+
+    it("does not supersede a manual fit while reading the remembered fit", async () => {
+      setup();
+      resize(1024, 800);
+      storage.items.set(key, remembered);
+      let release!: () => void;
+      let reads = 0;
+      const paused = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const get = storage.getItem;
+      const read = vi.spyOn(storage, "getItem").mockImplementation(async (id) => {
+        if (id === key && ++reads === 2) await paused;
+        return get(id);
+      });
+      try {
+        await connect();
+        await act(async () => vi.advanceTimersByTimeAsync(0));
+        expect(reads).toBe(2);
+        act(() => button("operations").click());
+        act(() => button("fitViewerDisplay").click());
+        expect(measurements()).toHaveLength(1);
+        await act(async () => release());
+        expect(measurements()).toHaveLength(1);
+        await viewportMeasurement(1024, 800);
+        expect(fits()).toMatchObject([{ width: 1920, height: 1500 }]);
+      } finally {
+        read.mockRestore();
+      }
+    });
+
+    it("remeasures after a resize before a single fit reply arrives", async () => {
+      setup();
+      resize(1024, 800);
+      await connect();
+      act(() => button("operations").click());
+      act(() => button("fitViewerDisplay").click());
+      const [oldRequest] = measurements();
+      resize(640, 800);
+      await viewportMeasurement(1024, 800, oldRequest.requestId);
+      expect(fits()).toEqual([]);
+      expect(measurements()).toHaveLength(2);
+      await viewportMeasurement(640, 800);
+      expect(fits()).toMatchObject([{ width: 1536, height: 1920 }]);
+    });
+
+    it("ignores unsolicited viewport sizes before and during a fit request", async () => {
+      setup();
+      resize(1024, 800);
+      await connect();
+      const unsolicited = () =>
+        viewerMessage({ type: "viewportSize", width: 1024, height: 800 });
+      await unsolicited();
+      expect(fits()).toEqual([]);
+      act(() => button("operations").click());
+      act(() => button("fitViewerDisplay").click());
+      await unsolicited();
+      expect(fits()).toEqual([]);
+      expect(measurements()).toHaveLength(1);
+      await viewportMeasurement(1024, 800);
+      expect(fits()).toMatchObject([{ width: 1920, height: 1500 }]);
+    });
+
+    it("does not consume the next lease's fit with a reply left by the old lease", async () => {
+      setup();
+      resize(1024, 800);
+      await connect();
+      act(() => button("operations").click());
+      act(() => button("fitViewerDisplay").click());
+      const [oldRequest] = measurements();
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        const r = args[2][0];
+        const result = await original(...args);
+        return r.op === "start" || r.op === "viewerDisplay"
+          ? { ...result, lease: "lease-next" }
+          : result;
+      });
+      fixture.status = "offline";
+      await act(async () => root.render(<RemoteDesktopScreen />));
+      fixture.status = "online";
+      await act(async () => root.render(<RemoteDesktopScreen />));
+      await viewerMessage({ type: "framePresented", epoch: "lease-next" });
+      expect(sent()).toContainEqual(expect.objectContaining({
+        type: "init",
+        epoch: "lease-next",
+      }));
+      if (!button("fitViewerDisplay")) act(() => button("operations").click());
+      act(() => button("fitViewerDisplay").click());
+      const latest = measurements().at(-1)!;
+      await viewportMeasurement(1024, 800, oldRequest.requestId, "lease");
+      await viewerMessage({
+        type: "viewportSize",
+        width: 800,
+        height: 1024,
+        requestId: oldRequest.requestId,
+        epoch: "lease-next",
+      });
+      expect(fits()).toEqual([]);
+      await viewportMeasurement(1024, 800, latest.requestId, "lease-next");
+      expect(fits()).toMatchObject([{ lease: "lease-next", width: 1920, height: 1500 }]);
+      expect(oldRequest.requestId).not.toBe(latest.requestId);
+    });
+  });
+
   it("does not retry a remembered fit that failed after the first frame", async () => {
     await AsyncStorage.setItem(
       "cindy.mobile.remote-desktop.resolution.v1.computer.display",
@@ -3566,18 +3830,7 @@ describe("remote desktop controls", () => {
     await connect();
     await act(async () => vi.advanceTimersByTimeAsync(0));
     expect(measured()).toHaveLength(1);
-    await act(async () =>
-      fixture.message!({
-        nativeEvent: {
-          data: JSON.stringify({
-            type: "viewportSize",
-            epoch: "lease",
-            width: 390,
-            height: 760,
-          }),
-        },
-      }),
-    );
+    await viewportMeasurement(390, 760);
     expect(
       requests().filter((request) => request.op === "viewerDisplay"),
     ).toHaveLength(1);
@@ -3727,19 +3980,9 @@ describe("remote desktop controls", () => {
       });
       await connect();
       act(() => button("operations").click());
+      act(() => button("fitViewerDisplay").click());
       act(() => button("displaySettings").click());
-      await act(async () =>
-        fixture.message!({
-          nativeEvent: {
-            data: JSON.stringify({
-              type: "viewportSize",
-              epoch: "lease",
-              width,
-              height,
-            }),
-          },
-        }),
-      );
+      await viewportMeasurement(width, height);
       act(() => button("resolution").click());
       const mode = Array.from(
         host.querySelectorAll<HTMLButtonElement>("button"),
@@ -3866,8 +4109,8 @@ describe("remote desktop controls", () => {
       await viewport(390, 760);
       expect(fits()).toHaveLength(0);
       act(() => button("fitViewerDisplay").click());
-      expect(sent()).toContainEqual({ type: "measureViewport" });
-      await viewport(390, 760, "viewportSize");
+      expect(measurements()).toHaveLength(1);
+      await viewportMeasurement(390, 760);
       expect(fits()).toHaveLength(1);
       expect(button("fitViewerDisplay").getAttribute("aria-selected")).toBe(
         "true",
@@ -3959,7 +4202,7 @@ describe("remote desktop controls", () => {
     await connect();
     act(() => button("operations").click());
     act(() => button("fitViewerDisplay").click());
-    await viewport(390, 760, "viewportSize");
+    await viewportMeasurement(390, 760);
     expect(fits()).toHaveLength(1);
     act(() => button("displaySettings").click());
     await act(async () => vi.advanceTimersByTimeAsync(0));
@@ -7330,7 +7573,7 @@ describe("remote desktop controls", () => {
           },
         }),
       );
-    await viewport(390, 760, "viewportSize");
+    await viewportMeasurement(390, 760);
     act(() => button("operations").click());
     fixture.size = { width: 700, height: 900 };
     const geometry: WindowGeometry = {
