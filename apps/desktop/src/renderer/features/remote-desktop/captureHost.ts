@@ -1113,7 +1113,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           clearTimeout(firstFrameTimer);
           if (rtc.connectionState === 'connected') {
             reportConnectionState('connected');
-            if (native)
+            if (native || gpu)
               firstFrameTimer = setTimeout(() => {
                 initialFeedbackDue = true;
                 void refreshForReceiver();
@@ -1136,20 +1136,20 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         let lastKeyframeRequests = 0;
         let readingFeedback = false;
         let initialFeedbackDue = false;
-        let checkedLegacyViewer = false;
-        const checkLegacyPicture = (
+        let checkedOpeningPicture = false;
+        const checkOpeningPicture = (
           sender: RTCRtpSender,
-          channel: RTCDataChannel,
-          owner: NonNullable<typeof native>,
+          channel: RTCDataChannel | null,
+          owner: NonNullable<typeof native> | GpuCaptureStream,
           encoded: number,
         ) => {
           const track = sender.track;
           let remaining = 6;
           let startupChecks = 4;
           const active = () =>
-            current === generation && native === owner && !viewerHidden &&
-            rtc.connectionState === 'connected' && inputChannel === channel &&
-            channel.readyState === 'open' && channel.protocol === '' &&
+            current === generation && (native === owner || gpu === owner) && !viewerHidden &&
+            rtc.connectionState === 'connected' &&
+            (!channel || (inputChannel === channel && channel.readyState === 'open' && channel.protocol === '')) &&
             sender.track === track && track?.readyState !== 'ended';
           const check = (frames: number) => {
             if (!active()) return;
@@ -1175,7 +1175,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           check(encoded);
         };
         const refreshForReceiver = async () => {
-          const owner = native;
+          const owner = native ?? gpu;
           if (!owner || viewerHidden || readingFeedback || rtc.connectionState !== 'connected')
             return;
           const sender = rtc.getSenders().find((item) => item.track?.kind === 'video');
@@ -1184,19 +1184,21 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           readingFeedback = true;
           try {
             const stats = await sender.getStats();
-            if (current !== generation || native !== owner || viewerHidden || sender.track !== track) return;
+            if (current !== generation || (native !== owner && gpu !== owner) || viewerHidden ||
+                rtc.connectionState !== 'connected' || sender.track !== track) return;
             for (const stat of stats.values()) {
               if (stat.type !== 'outbound-rtp' || stat.kind !== 'video') continue;
               const requests = (stat.pliCount ?? 0) + (stat.firCount ?? 0);
-              if (!stat.framesEncoded || requests > lastKeyframeRequests) owner.refresh();
+              const requested = requests > lastKeyframeRequests;
               lastKeyframeRequests = requests;
-              if (
-                initialFeedbackDue && !checkedLegacyViewer &&
-                inputChannel?.readyState === 'open' && inputChannel.protocol === ''
-              ) {
-                checkedLegacyViewer = true;
-                checkLegacyPicture(sender, inputChannel, owner, stat.framesEncoded);
+              const legacy = owner === native && inputChannel?.readyState === 'open' && inputChannel.protocol === '';
+              const missingGpuKeyframe = owner === gpu && requested && stat.framesEncoded === 1;
+              if (initialFeedbackDue && !checkedOpeningPicture && (legacy || missingGpuKeyframe)) {
+                checkedOpeningPicture = true;
+                checkOpeningPicture(sender, legacy ? inputChannel : null, owner, stat.framesEncoded);
+                if (stat.framesEncoded === 1) continue;
               }
+              if (!stat.framesEncoded || requested) owner.refresh();
             }
           } catch {
           } finally {
@@ -1309,7 +1311,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           const inputOpened = () => {
             if (current !== generation || inputChannel !== channel || channel.readyState !== 'open') return;
             enablePortraitCrop();
-            if (initialFeedbackDue && !checkedLegacyViewer && channel.protocol === '')
+            if (initialFeedbackDue && !checkedOpeningPicture && native && channel.protocol === '')
               void refreshForReceiver();
           };
           channel.onopen = inputOpened;

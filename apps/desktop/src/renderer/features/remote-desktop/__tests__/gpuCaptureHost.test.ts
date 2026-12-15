@@ -36,7 +36,7 @@ function setup(options: { gpu: 'ok' | 'fail'; audio?: boolean }) {
   const gpuMedia = media('gpu');
   const gpuStop = vi.fn();
   if (options.gpu === 'ok')
-    vi.mocked(gpuCaptureStream).mockResolvedValue({ stream: gpuMedia as any, stop: gpuStop });
+    vi.mocked(gpuCaptureStream).mockResolvedValue({ stream: gpuMedia as any, stop: gpuStop, refresh: vi.fn() });
   else vi.mocked(gpuCaptureStream).mockRejectedValue(new Error('DESKTOP_VIDEO_TIMEOUT'));
   const display = media('display', options.audio === true);
   const capture = vi.fn(async () => display);

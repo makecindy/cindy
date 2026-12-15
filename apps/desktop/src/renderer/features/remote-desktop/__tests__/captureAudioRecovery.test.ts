@@ -1507,6 +1507,29 @@ it('releases the Windows drag ceiling on input overload and ignores late moves',
   expect(ceiling()).toBe(20_000_000);
 });
 
+it.each([0, 1])('refreshes a static GPU frame only on a receiver keyframe request (%i)', async (pliCount) => {
+  const h = setup();
+  Object.assign(h.api, { gpuCapture: vi.fn() });
+  const gpu = { stream: media(false), stop: vi.fn(), refresh: vi.fn() };
+  vi.mocked(gpuCaptureStream).mockResolvedValueOnce(gpu as any);
+  h.command({
+    id: 'offer', op: 'offer', lease: 'lease', sdp: 'offer', attemptId: 'attempt',
+    gpuCapture: true, settings: { audio: false, fps: 30, quality: 'auto' },
+  });
+  await flush();
+  const [peer] = h.peers as any[];
+  const stat = { type: 'outbound-rtp', kind: 'video', framesEncoded: 1, pliCount };
+  peer.video.getStats = async () => new Map([['video', stat]]);
+  peer.connectionState = 'connected';
+  peer.onconnectionstatechange();
+  await vi.advanceTimersByTimeAsync(290);
+  expect(gpu.refresh).toHaveBeenCalledTimes(pliCount ? 2 : 0);
+  stat.framesEncoded = 2;
+  await vi.advanceTimersByTimeAsync(500);
+  expect(gpu.refresh).toHaveBeenCalledTimes(pliCount ? 2 : 0);
+  expect(h.refresh).not.toHaveBeenCalled();
+});
+
 it.each(['startup', 'runtime'])('revalidates the display on GPU %s failure', async (phase) => {
   const h = setup();
   const fallback = vi.fn(async () => 'screen:1');

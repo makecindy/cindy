@@ -20,6 +20,34 @@ function stubCanvasCapture() {
 }
 const canvas = () => document.getElementById(DESKTOP_GPU_CAPTURE_CANVAS);
 
+it('repaints the existing GPU picture only while the original canvas is active', async () => {
+  const requestFrame = vi.fn();
+  const drawImage = vi.fn();
+  const video = { ...track, requestFrame, readyState: 'live' };
+  let live = true;
+  Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', {
+    configurable: true,
+    value: () => ({ getTracks: () => [video], getVideoTracks: () => [video] }),
+  });
+  const result = await gpuCaptureStream(async () => {
+    Object.defineProperty(canvas(), 'getContext', { value: () => ({ drawImage }) });
+    canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+    return true;
+  }, () => live);
+  result.refresh();
+  expect(drawImage).toHaveBeenCalledWith(canvas(), 0, 0, 1, 1, 0, 0, 1, 1);
+  expect(requestFrame).toHaveBeenCalledOnce();
+  live = false;
+  result.refresh();
+  live = true;
+  video.readyState = 'ended';
+  result.refresh();
+  video.readyState = 'live';
+  result.stop();
+  result.refresh();
+  expect(requestFrame).toHaveBeenCalledOnce();
+});
+
 it('resolves once the preload draws the first frame', async () => {
   stubCanvasCapture();
   const start = vi.fn(async () => {

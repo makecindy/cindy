@@ -8,6 +8,7 @@ export const GPU_CAPTURE_FIRST_FRAME_MS = 1500;
 export interface GpuCaptureStream {
   stream: MediaStream;
   stop(): void;
+  refresh(): void;
 }
 
 export async function gpuCaptureStream(
@@ -48,5 +49,14 @@ export async function gpuCaptureStream(
   } finally {
     clearTimeout(timer);
   }
-  return { stream, stop };
+  const refresh = () => {
+    if (!alive() || !canvas.isConnected) return;
+    const track = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined;
+    if (!track || track.readyState === 'ended') return;
+    const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    if (!context) return;
+    context.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
+    track.requestFrame?.();
+  };
+  return { stream, stop, refresh };
 }
