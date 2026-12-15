@@ -1,6 +1,6 @@
 import { captureDomainAdmission, type DomainAdmissionLease } from './domain-admission.js';
 import {
-  capturePluginInteraction, currentPendingSnapshot, dispatchPluginPipe, pingPluginLogic, runPluginInteraction,
+  capturePluginInteraction, currentPendingSnapshot, dispatchPluginPipe, pingPluginLogic, runImmediatePluginInteraction, runPluginInteraction,
   type PluginInteractionAuthority,
 } from '../../../desktop/src/main/cindy-brain/pluginInteractionCommandsCore.js';
 import { resolvePluginWindowReply, type WindowReplyTarget } from '../../../desktop/src/main/cindy-brain/pluginWindowRepliesCore.js';
@@ -41,6 +41,7 @@ interface OriginalPluginSources {
   commands: Partial<Record<Delegated, (caller: object, args: readonly unknown[]) => CapturedCall>>;
   library?(caller: object, command: typeof libraries[number], args: readonly unknown[]): {
     assertCurrent(): void;
+    assertDeliveryCurrent?(): void;
     lock(run: () => Promise<unknown>): Promise<unknown>;
     grant: LibraryGrantWriter;
     run(check: Guard, refreshGrant: (root: string | null) => Promise<LibraryGrantResult>): Promise<unknown>;
@@ -93,6 +94,17 @@ export function assemblePluginInteractions(sources: OriginalPluginSources) {
         return library.run(valid, root => refreshPluginLibraryGrant(root, library.grant, valid));
       }));
     }
+    if (isLibraryCommand(command)) {
+      return runImmediatePluginInteraction(check, async () => {
+        const library = sources.library?.(caller, command, args) ?? unavailable();
+        const valid = () => { check(); library.assertCurrent(); };
+        const delivery = library.assertDeliveryCurrent?.bind(library);
+        const result = await withCapturedLibraryLock(valid, run => library.lock(run),
+          guard => library.run(guard, root => refreshPluginLibraryGrant(root, library.grant, guard)), () => delivery);
+        (delivery ?? check)();
+        return result;
+      });
+    }
     return runPluginInteraction(check, async () => {
       if (command === 'ghosts:model-picker:resolve' || command === 'ghosts:form:resolve' || command === 'forge-oidc-install:resolve-confirm')
         return resolvePluginWindowReply(command, args[0], sources.window?.(caller) ?? unavailable());
@@ -124,12 +136,6 @@ export function assemblePluginInteractions(sources: OriginalPluginSources) {
         return runPluginInteraction(valid, () => dispatchPluginPipe(logic.id, args[0], () => {
           try { valid(); return true; } catch { return false; }
         }, logic.execution, id => logic.activity(id), id => logic.autonomous(id), () => logic.fallback(args[0], valid)));
-      }
-      if (isLibraryCommand(command)) {
-        const library = sources.library?.(caller, command, args) ?? unavailable();
-        const valid = () => { check(); library.assertCurrent(); };
-        return withCapturedLibraryLock(valid, run => library.lock(run),
-          guard => library.run(guard, root => refreshPluginLibraryGrant(root, library.grant, guard)));
       }
       const call = sources.commands[command]?.(caller, args) ?? unavailable();
       const valid = () => { check(); call.assertCurrent(); };

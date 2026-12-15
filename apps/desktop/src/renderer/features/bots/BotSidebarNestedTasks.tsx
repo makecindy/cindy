@@ -1,4 +1,4 @@
-import { useCallback, useState, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, Users } from 'lucide-react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -21,7 +21,11 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { useRightSidebarHost } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
-import { clearSessionAttention, clearSystemSessionAttention } from '@/lib/sessionAttentionStore';
+import {
+  clearSessionAttention,
+  clearSystemSessionAttention,
+  releaseManualUnreadHold,
+} from '@/lib/sessionAttentionStore';
 import {
   isSidebarNewWindowActivation,
   openTargetInNewWindow,
@@ -29,7 +33,7 @@ import {
 } from '@/lib/sidebarNewWindowActivation';
 import { cn } from '@/lib/utils';
 import { BotAvatar } from './BotAvatar';
-import { formatBotListTimestamp } from './botListDisplay';
+import { BotRelativeTimestamp } from './BotRelativeTimestamp';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import { BotTaskStatusIcon } from './BotTaskStatusIcon';
 import { TeammateSessionMenu } from './TeammateSessionMenu';
@@ -99,7 +103,7 @@ function NestedTaskRow({
 }: {
   item: BotWorkspaceTaskItem;
   isActive: boolean;
-  now: number;
+  now?: number;
   rowTestId: string;
   buttonPaddingClass: string;
   leading?: ReactNode;
@@ -112,7 +116,6 @@ function NestedTaskRow({
   const task = item.session;
   const isDone = item.bucket === 'archived';
   const title = task.title?.trim() || t('bots.collab.backgroundTask');
-  const age = formatBotListTimestamp(item.activityAt, now, t);
 
   return (
     <div
@@ -177,11 +180,11 @@ function NestedTaskRow({
           {title}
         </span>
         <span className="flex shrink-0 items-center gap-1">
-          {age ? (
-            <span className="text-11 tabular-nums text-[var(--sidebar-list-muted)] group-hover/nested:hidden group-focus-within/nested:hidden">
-              {age}
-            </span>
-          ) : null}
+          <BotRelativeTimestamp
+            timestampAt={item.activityAt}
+            now={now}
+            className="text-11 tabular-nums text-[var(--sidebar-list-muted)] group-hover/nested:hidden group-focus-within/nested:hidden"
+          />
         </span>
       </button>
 
@@ -244,8 +247,10 @@ function NestedTaskContextMenu({
   };
 
   const handleMarkRead = () => {
-    if (!clearSessionAttention(session.id, { intent: 'passive' }) && session.deviceLinkDeviceId) {
-      clearSystemSessionAttention(session.id);
+    const deviceId = session.deviceLinkDeviceId ?? undefined;
+    releaseManualUnreadHold(session.id, deviceId);
+    if (!clearSessionAttention(session.id, { intent: 'passive', deviceId }) && deviceId) {
+      clearSystemSessionAttention(session.id, 'passive', deviceId);
     }
   };
 
@@ -329,7 +334,7 @@ export interface BotSidebarNestedTasksProps {
   summary: BotWorkspaceTasksSummary;
   expanded: boolean;
   activeTaskId: string | null;
-  now: number;
+  now?: number;
   onTaskAction?: BotNestedTaskAction;
   onCompleteTask?: CompletePartnerTask;
 }
@@ -401,27 +406,9 @@ export function BotSidebarNestedTasks({
     });
   };
 
-  const openOverview = () => {
-    if (!bot || !partnerSessionId || !partnerRoute || rightSidebarHost?.isDetached?.()) {
-      setShowAllInline((value) => !value);
-      return;
-    }
-    ensureOnPartnerRoute();
-    void openBotGlanceTab({
-      sessionId: partnerSessionId,
-      bot,
-      cloudHome,
-      selectedTaskId: null,
-      userInitiated: true,
-    });
-  };
-
-  const canOpenGlanceOverview = Boolean(bot && partnerSessionId && partnerRoute && !rightSidebarHost?.isDetached?.());
-  const isInlineExpandable = !canOpenGlanceOverview;
-  const visibleLimit = isInlineExpandable && showAllInline ? MAX_NESTED_INLINE_EXPANDED : MAX_NESTED_VISIBLE;
-  const visibleTasks = activeTasks.slice(0, visibleLimit);
+  const expandedCount = bot ? activeTasks.length : Math.min(activeTasks.length, MAX_NESTED_INLINE_EXPANDED);
+  const visibleTasks = activeTasks.slice(0, showAllInline ? expandedCount : MAX_NESTED_VISIBLE);
   const hasMoreTasks = activeTasks.length > MAX_NESTED_VISIBLE;
-  const inlineHiddenCount = Math.max(0, Math.min(activeTasks.length, MAX_NESTED_INLINE_EXPANDED) - MAX_NESTED_VISIBLE);
 
   return (
     <div className="pl-2.5" data-testid="bot-nested-container">
@@ -441,20 +428,20 @@ export function BotSidebarNestedTasks({
               onCompleteTask={onCompleteTask}
             />
           ))}
-          {hasMoreTasks && (Boolean(partnerRoute) || isInlineExpandable) ? (
+          {hasMoreTasks ? (
             <button
               type="button"
               data-testid="bot-nested-view-all"
-              aria-expanded={isInlineExpandable ? showAllInline : undefined}
-              onClick={openOverview}
+              aria-expanded={showAllInline}
+              onClick={() => setShowAllInline((value) => !value)}
               className="flex h-7 items-center gap-1 rounded-lg px-3.5 text-left text-11 leading-[1.333] text-[var(--sidebar-list-muted)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <span className="tabular-nums">
-                {isInlineExpandable
-                  ? showAllInline
-                    ? t('bots.list.showLess')
-                    : t('bots.workspace.showMoreCount', { count: inlineHiddenCount })
-                  : t('bots.workspace.viewAllTasks', { count: activeTasks.length })}
+                {showAllInline
+                  ? t('bots.list.showLess')
+                  : bot
+                    ? t('bots.workspace.viewAllTasks', { count: activeTasks.length })
+                    : t('bots.workspace.showMoreCount', { count: expandedCount - MAX_NESTED_VISIBLE })}
               </span>
             </button>
           ) : null}
@@ -481,7 +468,44 @@ export interface IconStripPartnerTaskEntry {
   item: BotWorkspaceTaskItem;
 }
 
-export function BotIconStripActiveTasks({
+function sameShallowRecord(left: object | null | undefined, right: object | null | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const keys = Object.keys(leftRecord);
+  if (keys.length !== Object.keys(rightRecord).length) return false;
+  return keys.every((key) => Object.prototype.hasOwnProperty.call(rightRecord, key) && Object.is(leftRecord[key], rightRecord[key]));
+}
+
+function sameIconStripEntry(left: IconStripPartnerTaskEntry, right: IconStripPartnerTaskEntry): boolean {
+  return left.partnerKey === right.partnerKey
+    && left.groupName === right.groupName
+    && left.partnerRoute === right.partnerRoute
+    && left.partnerRouteState === right.partnerRouteState
+    && left.partnerSelected === right.partnerSelected
+    && left.cloudHome === right.cloudHome
+    && sameShallowRecord(left.bot, right.bot)
+    && sameShallowRecord(left.item, right.item);
+}
+
+export function sameIconStripEntries(
+  left: readonly IconStripPartnerTaskEntry[],
+  right: readonly IconStripPartnerTaskEntry[],
+): boolean {
+  return left === right
+    || (left.length === right.length && left.every((entry, index) => sameIconStripEntry(entry, right[index]!)));
+}
+
+export function useStableIconStripEntries(
+  entries: readonly IconStripPartnerTaskEntry[],
+): readonly IconStripPartnerTaskEntry[] {
+  const stable = useRef(entries);
+  if (!sameIconStripEntries(stable.current, entries)) stable.current = entries;
+  return stable.current;
+}
+
+export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
   entries,
   expanded,
   activeTaskId,
@@ -493,7 +517,7 @@ export function BotIconStripActiveTasks({
   entries: readonly IconStripPartnerTaskEntry[];
   expanded: boolean;
   activeTaskId: string | null;
-  now: number;
+  now?: number;
   onToggleExpand: () => void;
   onTaskAction?: BotNestedTaskAction;
   onCompleteTask?: CompletePartnerTask;
@@ -652,4 +676,4 @@ export function BotIconStripActiveTasks({
       />
     </div>
   );
-}
+});

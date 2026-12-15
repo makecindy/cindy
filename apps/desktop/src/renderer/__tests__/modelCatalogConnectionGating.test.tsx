@@ -1,0 +1,1008 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { createInstance } from 'i18next';
+import { createElement, type ReactElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { ProviderView } from '@cindy/model-providers';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { SharedProviderGroupStatus } from '@/features/provider-share/SharedProviderGroupStatus';
+import {
+  evictAllRemoteCapabilities,
+  evictDeviceCapabilities,
+  prefetchDeviceCapabilities,
+  subscribeDeviceCapabilities,
+  useAgentCapabilities,
+} from '@/hooks/useAgentCapabilities';
+import {
+  __resetAvailableAgentsCacheForTest,
+  useAvailableAgents,
+} from '@/hooks/useAvailableAgents';
+import {
+  resetControlledModelLocationsForTests,
+  useControlledModelLocations,
+} from '@/hooks/useControlledModelLocations';
+import * as providers from '@/hooks/useDeviceProviders';
+import {
+  resetPluginEnginesStoreForTests,
+  useDevicesPluginEngines,
+  useRemotePluginEngines,
+} from '@/hooks/usePluginEngines';
+import zhCN from '@/i18n/locales/zh-CN/common.json';
+import { CONTROLLED_MODEL_CATALOG_CHANNEL, modelCatalogKey } from '../../shared/controlledModelCatalog';
+import { PLUGIN_ENGINES_INVOKE, type PluginEngineView } from '../../shared/pluginEngines';
+
+vi.mock('@cindy/model-providers', () => ({ defaultEffortForCapabilities: () => null }));
+
+type ActEnvironment = typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+(globalThis as ActEnvironment).IS_REACT_ACT_ENVIRONMENT = true;
+
+interface MountedRoot {
+  root: ReturnType<typeof createRoot>;
+  container: HTMLDivElement;
+}
+
+const mountedRoots = new Set<MountedRoot>();
+
+async function renderElement(element: ReactElement): Promise<MountedRoot> {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const entry = { root, container };
+  mountedRoots.add(entry);
+  await act(async () => { root.render(element); });
+  return entry;
+}
+
+async function unmountElement(entry: MountedRoot): Promise<void> {
+  if (!mountedRoots.delete(entry)) return;
+  await act(async () => { entry.root.unmount(); });
+  entry.container.remove();
+}
+
+async function renderHookFixture<T>(hook: () => T): Promise<{
+  result: { readonly current: T };
+  unmount: () => Promise<void>;
+}> {
+  let current!: T;
+  function HookProbe() {
+    current = hook();
+    return null;
+  }
+  const entry = await renderElement(createElement(HookProbe));
+  return {
+    result: { get current() { return current; } },
+    unmount: () => unmountElement(entry),
+  };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+type StatusPayload = {
+  status: 'stopped' | 'connecting' | 'online';
+  directDataDeviceIds?: string[];
+  dataPathChangedDeviceId?: string;
+};
+type PresencePayload = {
+  deviceId: string;
+  online: boolean;
+  remoteControlEnabled: boolean;
+};
+type ControlTargetPayload = {
+  deviceId: string;
+  enabled: boolean;
+  disabledControlDeviceIds: string[];
+};
+type PeerResetPayload = {
+  deviceId: string;
+  offline?: boolean;
+};
+type LinkStatePayload = {
+  linkStatus: 'stopped' | 'connecting' | 'online';
+  directDataDeviceIds?: string[];
+  disabledControlDeviceIds?: string[];
+};
+
+function createDeviceLinkHarness(options?: {
+  initialState?: LinkStatePayload;
+  omitGetState?: boolean;
+  invoke?: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
+}) {
+  let state: LinkStatePayload = options?.initialState ?? {
+    linkStatus: 'online',
+    directDataDeviceIds: [],
+    disabledControlDeviceIds: [],
+  };
+  const statusListeners = new Set<(payload: StatusPayload) => void>();
+  const presenceListeners = new Set<(payload: PresencePayload) => void>();
+  const controlListeners = new Set<(payload: ControlTargetPayload) => void>();
+  const peerResetListeners = new Set<(payload: PeerResetPayload) => void>();
+  const peerReopenedListeners = new Set<(payload: { deviceId: string }) => void>();
+  const remotePushListeners = new Set<(payload: { deviceId: string; channel: string; payload?: unknown }) => void>();
+
+  const invoke = vi.fn(
+    options?.invoke
+      ?? (async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+          const request = args[0] as { op?: string; channel?: string } | undefined;
+          if (request?.op === 'locations') {
+            return { status: 'complete', locations: [{ agentDeviceId: 'share:a', name: 'Share A' }] };
+          }
+          if (request?.op === 'read') {
+            if (request.channel === 'maker:list-available-agents') return ['claude-code', 'codex'];
+            if (request.channel === PLUGIN_ENGINES_INVOKE.LIST) return [samplePluginEngine];
+            if (request.channel === 'maker:provider:list') return { providers: [sampleProvider('shared-a')] };
+            return sampleCapabilities;
+          }
+        }
+        if (channel === 'maker:list-available-agents') return ['claude-code'];
+        if (channel === PLUGIN_ENGINES_INVOKE.LIST) return [samplePluginEngine];
+        if (channel === 'maker:provider:list') return { providers: [sampleProvider('direct-a')] };
+        return sampleCapabilities;
+      }),
+  );
+
+  const getState = vi.fn<() => Promise<LinkStatePayload>>(async () => ({
+    ...state,
+    directDataDeviceIds: [...(state.directDataDeviceIds ?? [])],
+    disabledControlDeviceIds: [...(state.disabledControlDeviceIds ?? [])],
+  }));
+
+  const deviceLink = {
+    invoke,
+    ...(options?.omitGetState ? {} : { getState }),
+    onStatusChanged: (cb: (payload: StatusPayload) => void) => {
+      statusListeners.add(cb);
+      return () => { statusListeners.delete(cb); };
+    },
+    onPresenceChanged: (cb: (payload: PresencePayload) => void) => {
+      presenceListeners.add(cb);
+      return () => { presenceListeners.delete(cb); };
+    },
+    onControlTargetChanged: (cb: (payload: ControlTargetPayload) => void) => {
+      controlListeners.add(cb);
+      return () => { controlListeners.delete(cb); };
+    },
+    onPeerLinkReset: (cb: (payload: PeerResetPayload) => void) => {
+      peerResetListeners.add(cb);
+      return () => { peerResetListeners.delete(cb); };
+    },
+    onPeerLinkReopened: (cb: (payload: { deviceId: string }) => void) => {
+      peerReopenedListeners.add(cb);
+      return () => { peerReopenedListeners.delete(cb); };
+    },
+    onRemotePush: (cb: (payload: { deviceId: string; channel: string; payload?: unknown }) => void) => {
+      remotePushListeners.add(cb);
+      return () => { remotePushListeners.delete(cb); };
+    },
+  };
+
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: { deviceLink },
+  });
+
+  return {
+    deviceLink,
+    invoke,
+    getState,
+    setState: (next: LinkStatePayload) => { state = next; },
+    emitStatus: (payload: StatusPayload) => {
+      state = {
+        ...state,
+        linkStatus: payload.status,
+        directDataDeviceIds: payload.directDataDeviceIds ?? [],
+      };
+      for (const listener of [...statusListeners]) listener(payload);
+    },
+    emitPresence: (payload: PresencePayload) => {
+      for (const listener of [...presenceListeners]) listener(payload);
+    },
+    emitControlTarget: (payload: ControlTargetPayload) => {
+      state = {
+        ...state,
+        disabledControlDeviceIds: payload.disabledControlDeviceIds,
+      };
+      for (const listener of [...controlListeners]) listener(payload);
+    },
+    emitPeerReset: (payload: PeerResetPayload) => {
+      for (const listener of [...peerResetListeners]) listener(payload);
+    },
+    emitPeerReopened: (deviceId: string) => {
+      for (const listener of [...peerReopenedListeners]) listener({ deviceId });
+    },
+    catalogReads: () =>
+      invoke.mock.calls.filter(([, channel]) => channel === CONTROLLED_MODEL_CATALOG_CHANNEL),
+  };
+}
+
+const sampleProvider = (id: string): ProviderView => ({
+  id,
+  name: id,
+  source: 'builtin',
+  agents: ['claude-code'],
+  auth: { method: 'none' },
+  routing: { 'claude-code': { upstream: 'https://example.invalid', authStrategy: 'none' } },
+  models: { 'claude-code': [] },
+  connected: true,
+});
+
+const sampleCapabilities = {
+  availableModels: [{ id: 'model-1', displayName: 'Model 1', contextWindow: 128000, efforts: [], defaultEffort: null }],
+  hasFastMode: false,
+  effortLevels: [],
+  permissionModes: [],
+};
+
+const samplePluginEngine: PluginEngineView = {
+  key: 'test-plugin:engine',
+  providerId: 'acp-plugin:test-plugin:engine',
+  ghostId: 'test-plugin',
+  harnessId: 'engine',
+  name: 'Test Engine',
+  availability: { state: 'available' },
+  models: [],
+  permissionModes: [],
+  defaultPermissionMode: 'default',
+  remoteUse: { supported: true, enabled: true },
+};
+
+const i18n = createInstance();
+
+beforeEach(async () => {
+  providers.evictAllDeviceProviders();
+  evictAllRemoteCapabilities();
+  resetControlledModelLocationsForTests();
+  resetPluginEnginesStoreForTests();
+  __resetAvailableAgentsCacheForTest();
+  remoteProjectsStore.clear();
+  setDataOwnerGeneration('owner-1', 1);
+  if (!i18n.isInitialized) {
+    await i18n.init({
+      lng: 'zh-CN',
+      fallbackLng: false,
+      defaultNS: 'common',
+      resources: { 'zh-CN': { common: zhCN } },
+      interpolation: { escapeValue: false },
+    });
+  }
+});
+
+afterEach(async () => {
+  cleanup();
+  for (const entry of [...mountedRoots]) await unmountElement(entry);
+  providers.evictAllDeviceProviders();
+  evictAllRemoteCapabilities();
+  resetControlledModelLocationsForTests();
+  resetPluginEnginesStoreForTests();
+  __resetAvailableAgentsCacheForTest();
+  remoteProjectsStore.clear();
+  vi.useRealTimers();
+});
+
+describe('mounted catalog recovery without a locations watcher', () => {
+  const pendingAuthorization = '[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_authorization] [SHARED_TASK_STAGE_owner] Shared task recovery failed';
+
+  it('retains only display metadata on an authorization gap and recovers the visible share in place', async () => {
+    vi.useFakeTimers();
+    const h = createDeviceLinkHarness();
+    const key = 'share:a';
+    const hook = await renderHookFixture(() => ({
+      providers: providers.useDeviceProviders(key),
+      caps: useAgentCapabilities('claude-code', key),
+    }));
+    expect(hook.result.current.providers.providers[0]?.id).toBe('direct-a');
+    h.invoke.mockRejectedValueOnce(new Error(pendingAuthorization)).mockRejectedValueOnce(new Error(pendingAuthorization));
+    await act(async () => {
+      providers.evictDeviceProviders(key, { retainDisplaySnapshot: true });
+      evictDeviceCapabilities(key, { retainDisplaySnapshot: true });
+      await Promise.all([providers.prefetchDeviceProviders(key), prefetchDeviceCapabilities(key, ['claude-code'])]);
+    });
+    expect(providers.getCachedDeviceProviders(key)).toBeNull();
+    expect(hook.result.current.providers.error).toBe(pendingAuthorization);
+    expect(hook.result.current.providers.providers[0]?.id).toBe('direct-a');
+    expect(hook.result.current.caps.capabilities?.availableModels[0]?.id).toBe('model-1');
+    h.invoke.mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.providers.error).toBeNull();
+    expect(hook.result.current.caps.error).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('only retries failed routed reads for the reopened host and coalesces simultaneous network events', async () => {
+    const key = modelCatalogKey('share:a', 'host')!;
+    const h = createDeviceLinkHarness();
+    h.invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timed out'))
+      .mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timed out'));
+    const hook = await renderHookFixture(() => ({
+      providers: providers.useDeviceProviders(key),
+      caps: useAgentCapabilities('claude-code', key),
+    }));
+    expect(hook.result.current.providers.error).toContain('TIMEOUT');
+    expect(hook.result.current.caps.error).toContain('TIMEOUT');
+    h.invoke.mockClear();
+    await act(async () => { h.emitPeerReopened('other'); });
+    expect(h.invoke).not.toHaveBeenCalled();
+    await act(async () => {
+      h.emitPeerReopened('host');
+      h.emitStatus({ status: 'online' });
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(h.catalogReads()).toHaveLength(2);
+    expect(hook.result.current.providers.providers[0]?.id).toBe('shared-a');
+    expect(hook.result.current.caps.error).toBeNull();
+  });
+
+  it('bounds silent authorization retries and lets a fresh online signal recover after the budget', async () => {
+    vi.useFakeTimers();
+    const h = createDeviceLinkHarness();
+    h.invoke.mockRejectedValue(new Error(pendingAuthorization));
+    const first = await renderHookFixture(() => providers.useDeviceProviders('share:a'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    expect(h.invoke).toHaveBeenCalledTimes(6);
+    h.invoke.mockResolvedValue({ providers: [sampleProvider('back')] });
+    await act(async () => { h.emitStatus({ status: 'online' }); });
+    expect(first.result.current.providers[0]?.id).toBe('back');
+    expect(h.invoke).toHaveBeenCalledTimes(7);
+  });
+
+  it.each(['unmount', 'owner', 'retire', 'revoked'] as const)('cancels delayed authorization recovery on %s', async (reason) => {
+    vi.useFakeTimers();
+    const h = createDeviceLinkHarness();
+    h.invoke.mockRejectedValue(new Error(pendingAuthorization));
+    const key = 'share:a';
+    const hook = await renderHookFixture(() => providers.useDeviceProviders(key));
+    expect(hook.result.current.error).toBe(pendingAuthorization);
+    if (reason === 'unmount') await hook.unmount();
+    if (reason === 'owner') setDataOwnerGeneration('owner-2', 2);
+    if (reason === 'retire') act(() => { providers.evictDeviceProviders(key); });
+    if (reason === 'revoked') {
+      h.invoke.mockRejectedValue(new Error('[DEVICE_LINK_ACCESS_REVOKED] revoked after DEVICE_LINK_TIMEOUT'));
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+      expect(hook.result.current.error).toContain('REVOKED');
+    }
+    h.invoke.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600_000);
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(h.invoke).not.toHaveBeenCalled();
+  });
+
+  it('recovers a direct share on network return and stops on a confirmed refusal', async () => {
+    const h = createDeviceLinkHarness();
+    h.invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_NOT_CONNECTED] sharing unavailable'));
+    const hook = await renderHookFixture(() => providers.useDeviceProviders('share:a'));
+    h.invoke.mockRejectedValueOnce(new Error('[REMOTE_AGENT_SHARE_REMOVED] removed'));
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(hook.result.current.error).toContain('SHARE_REMOVED');
+    await act(async () => {
+      h.emitStatus({ status: 'online' });
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('controlled model locations connection gating and recovery', () => {
+  it.each(['stopped', 'connecting'] as const)(
+    'gates initial locations read while device-link is %s and recovers with one call on online',
+    async (initialStatus) => {
+      const h = createDeviceLinkHarness({
+        initialState: { linkStatus: initialStatus, directDataDeviceIds: [], disabledControlDeviceIds: [] },
+      });
+      const hook = await renderHookFixture(() => useControlledModelLocations('host', 'self'));
+      await flushMicrotasks();
+
+      expect(h.catalogReads()).toHaveLength(0);
+      expect(hook.result.current).toEqual([]);
+
+      await act(async () => {
+        h.emitStatus({ status: 'online', directDataDeviceIds: [] });
+      });
+      await flushMicrotasks();
+
+      expect(h.catalogReads()).toHaveLength(1);
+      expect(hook.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    },
+  );
+
+  it('allows locations read during connecting when target retains a direct data path and gates disabled targets', async () => {
+    const h = createDeviceLinkHarness({
+      initialState: {
+        linkStatus: 'connecting',
+        directDataDeviceIds: ['host-direct'],
+        disabledControlDeviceIds: ['host-disabled'],
+      },
+    });
+    const directHook = await renderHookFixture(() => useControlledModelLocations('host-direct', 'self'));
+    const disabledHook = await renderHookFixture(() => useControlledModelLocations('host-disabled', 'self'));
+    await flushMicrotasks();
+
+    expect(directHook.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    expect(disabledHook.result.current).toEqual([]);
+    expect(h.catalogReads().map(([deviceId]) => deviceId)).toEqual(['host-direct']);
+
+    await act(async () => {
+      h.emitControlTarget({ deviceId: 'host-disabled', enabled: true, disabledControlDeviceIds: [] });
+      h.emitStatus({ status: 'online', directDataDeviceIds: ['host-direct'] });
+    });
+    await flushMicrotasks();
+
+    expect(disabledHook.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    expect(h.catalogReads().filter(([deviceId]) => deviceId === 'host-disabled')).toHaveLength(1);
+  });
+
+  it('does not retry DEVICE_LINK_NOT_CONNECTED 3x when getState is absent and still recovers on online', async () => {
+    vi.useFakeTimers();
+    let online = false;
+    const h = createDeviceLinkHarness({
+      omitGetState: true,
+      invoke: async (_deviceId, channel, args) => {
+        if (channel !== CONTROLLED_MODEL_CATALOG_CHANNEL || (args[0] as { op?: string })?.op !== 'locations') {
+          throw new Error('unexpected');
+        }
+        if (!online) {
+          throw new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_NOT_CONNECTED] not connected to relay");
+        }
+        return { status: 'complete', locations: [{ agentDeviceId: 'share:a', name: 'Share A' }] };
+      },
+    });
+
+    const hook = await renderHookFixture(() => useControlledModelLocations('host', 'self'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    await flushMicrotasks();
+
+    expect(h.catalogReads()).toHaveLength(1);
+    expect(hook.result.current).toEqual([]);
+
+    online = true;
+    await act(async () => {
+      h.emitStatus({ status: 'online', directDataDeviceIds: [] });
+    });
+    await flushMicrotasks();
+
+    expect(h.catalogReads()).toHaveLength(2);
+    expect(hook.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+  });
+
+  it('prevents stale deferred getState responses from overwriting newer status pushes in both directions', async () => {
+    const connectingFirst = deferred<LinkStatePayload>();
+    const h1 = createDeviceLinkHarness();
+    h1.getState.mockReturnValueOnce(connectingFirst.promise);
+
+    const hook1 = await renderHookFixture(() => useControlledModelLocations('host-1', 'self'));
+    await flushMicrotasks();
+    expect(h1.catalogReads()).toHaveLength(0);
+
+    await act(async () => {
+      h1.emitStatus({ status: 'online', directDataDeviceIds: [] });
+    });
+    await flushMicrotasks();
+    expect(h1.catalogReads()).toHaveLength(1);
+    expect(hook1.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+
+    await act(async () => {
+      connectingFirst.resolve({ linkStatus: 'connecting', directDataDeviceIds: [], disabledControlDeviceIds: [] });
+    });
+    await flushMicrotasks();
+    expect(hook1.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    await hook1.unmount();
+
+    const onlineFirst = deferred<LinkStatePayload>();
+    const h2 = createDeviceLinkHarness();
+    h2.getState.mockReturnValueOnce(onlineFirst.promise);
+
+    const hook2 = await renderHookFixture(() => useControlledModelLocations('host-2', 'self'));
+    await flushMicrotasks();
+    await act(async () => {
+      h2.emitStatus({ status: 'stopped', directDataDeviceIds: [] });
+    });
+    await act(async () => {
+      onlineFirst.resolve({ linkStatus: 'online', directDataDeviceIds: [], disabledControlDeviceIds: [] });
+    });
+    await flushMicrotasks();
+
+    expect(h2.catalogReads()).toHaveLength(0);
+    expect(hook2.result.current).toEqual([]);
+  });
+
+  it('preserves retained locations on connecting remount and does not fire routed agent reads on disconnect or offline peer reset', async () => {
+    const h = createDeviceLinkHarness({
+      initialState: { linkStatus: 'online', directDataDeviceIds: [], disabledControlDeviceIds: [] },
+    });
+    const routedKey = modelCatalogKey('share:a', 'host')!;
+
+    const first = await renderHookFixture(() => ({
+      locations: useControlledModelLocations('host', 'self'),
+      agents: useAvailableAgents(routedKey),
+    }));
+    await flushMicrotasks();
+    expect(first.result.current.locations?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    expect(first.result.current.agents.loaded).toBe(true);
+    const readsAfterInitial = h.catalogReads().length;
+
+    await act(async () => {
+      h.emitStatus({ status: 'connecting', directDataDeviceIds: [] });
+    });
+    await flushMicrotasks();
+    expect(h.catalogReads().length).toBe(readsAfterInitial);
+
+    await act(async () => {
+      h.emitStatus({ status: 'online', directDataDeviceIds: [] });
+    });
+    await flushMicrotasks();
+    expect(first.result.current.locations?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    expect(first.result.current.agents.loaded).toBe(true);
+    const readsBeforeOfflineReset = h.catalogReads().length;
+
+    await act(async () => {
+      h.emitPeerReset({ deviceId: 'host', offline: true });
+    });
+    await flushMicrotasks();
+    expect(h.catalogReads().length).toBe(readsBeforeOfflineReset);
+
+    await act(async () => {
+      h.emitPeerReopened('host');
+    });
+    await flushMicrotasks();
+    expect(first.result.current.locations?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+
+    await first.unmount();
+
+    h.setState({ linkStatus: 'connecting', directDataDeviceIds: [], disabledControlDeviceIds: [] });
+    const readsBeforeConnectingRemount = h.catalogReads().length;
+    const remounted = await renderHookFixture(() => useControlledModelLocations('host', 'self'));
+    await flushMicrotasks();
+    expect(remounted.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    expect(h.catalogReads().length).toBe(readsBeforeConnectingRemount);
+  });
+
+  it('gates locations when remoteProjectsStore marks host disconnected and recovers once reconnected', async () => {
+    const h = createDeviceLinkHarness({
+      initialState: { linkStatus: 'online', directDataDeviceIds: [], disabledControlDeviceIds: [] },
+    });
+    remoteProjectsStore.setDeviceSessions('host', 'Host', []);
+    remoteProjectsStore.markDeviceDisconnected('host');
+
+    const hook = await renderHookFixture(() => useControlledModelLocations('host', 'self'));
+    await flushMicrotasks();
+    expect(h.catalogReads()).toHaveLength(0);
+
+    await act(async () => {
+      remoteProjectsStore.setDeviceSessions('host', 'Host', []);
+    });
+    await flushMicrotasks();
+    expect(h.catalogReads()).toHaveLength(1);
+    expect(hook.result.current?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+  });
+});
+
+describe('sibling model-catalog callers connection gating and recovery', () => {
+  it('gates useAvailableAgents while connecting and isolates transport state across owner generation switches', async () => {
+    const h = createDeviceLinkHarness({
+      initialState: { linkStatus: 'connecting', directDataDeviceIds: [], disabledControlDeviceIds: [] },
+    });
+    const routedKey = modelCatalogKey('share:a', 'host')!;
+    const agentReads = () =>
+      h.catalogReads().filter(([, , args]) => (args[0] as { channel?: string })?.channel === 'maker:list-available-agents');
+
+    const hook = await renderHookFixture(() => useAvailableAgents(routedKey));
+    await flushMicrotasks();
+    expect(h.catalogReads()).toHaveLength(0);
+    expect(hook.result.current.loaded).toBe(false);
+
+    await act(async () => {
+      h.emitStatus({ status: 'online', directDataDeviceIds: [] });
+    });
+    await flushMicrotasks();
+    expect(agentReads()).toHaveLength(1);
+    expect(hook.result.current.loaded).toBe(true);
+    expect(hook.result.current.availableVendors.has('cc')).toBe(true);
+    const readsBeforeOwner2 = h.catalogReads().length;
+
+    h.setState({ linkStatus: 'stopped', directDataDeviceIds: [], disabledControlDeviceIds: [] });
+    await act(async () => {
+      setDataOwnerGeneration('owner-2', 2);
+    });
+    await flushMicrotasks();
+    expect(h.catalogReads()).toHaveLength(readsBeforeOwner2);
+    expect(hook.result.current.loaded).toBe(false);
+
+    h.setState({ linkStatus: 'online', directDataDeviceIds: [], disabledControlDeviceIds: [] });
+    await act(async () => {
+      setDataOwnerGeneration('owner-3', 3);
+    });
+    await flushMicrotasks();
+    expect(agentReads()).toHaveLength(2);
+    expect(hook.result.current.loaded).toBe(true);
+  });
+
+  it('gates routed plugin engines while connecting and recovers non-prefetch consumers even when reconnect beats an in-flight probe', async () => {
+    vi.useFakeTimers();
+    const firstProbe = deferred<LinkStatePayload>();
+    const h = createDeviceLinkHarness({
+      initialState: { linkStatus: 'connecting', directDataDeviceIds: [], disabledControlDeviceIds: [] },
+    });
+    h.getState
+      .mockReturnValueOnce(firstProbe.promise)
+      .mockReturnValueOnce(firstProbe.promise);
+    const routedKey = modelCatalogKey('share:a', 'host')!;
+
+    const hook = await renderHookFixture(() => ({
+      locations: useControlledModelLocations('host', 'self'),
+      remote: useRemotePluginEngines(routedKey, 'once', true),
+      devices: useDevicesPluginEngines([routedKey], false),
+    }));
+    await act(async () => {
+      hook.result.current.devices.read(routedKey);
+    });
+    await flushMicrotasks();
+    expect(h.catalogReads()).toHaveLength(0);
+
+    await act(async () => {
+      h.emitStatus({ status: 'online', directDataDeviceIds: [] });
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      firstProbe.resolve({ linkStatus: 'connecting', directDataDeviceIds: [], disabledControlDeviceIds: [] });
+    });
+    await flushMicrotasks();
+
+    expect(hook.result.current.locations?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    expect(hook.result.current.remote.engines?.[0]?.providerId).toBe(samplePluginEngine.providerId);
+    expect(hook.result.current.devices.catalogues.get(routedKey)?.[0]?.providerId).toBe(samplePluginEngine.providerId);
+  });
+
+  it('gates routed providers and capabilities during connecting without blocking direct shares, and never lets reconnect join a stale connecting probe', async () => {
+    const staleProbe = deferred<LinkStatePayload>();
+    const h = createDeviceLinkHarness({
+      initialState: { linkStatus: 'connecting', directDataDeviceIds: [], disabledControlDeviceIds: [] },
+    });
+    h.getState.mockReturnValueOnce(staleProbe.promise);
+    const routedKey = modelCatalogKey('share:a', 'host')!;
+
+    const hook = await renderHookFixture(() => ({
+      locations: useControlledModelLocations('host', 'self'),
+      routedProviders: providers.useDeviceProviders(routedKey),
+      routedCaps: useAgentCapabilities('claude-code', routedKey),
+      directShareProviders: providers.useDeviceProviders('share:direct'),
+    }));
+    await flushMicrotasks();
+
+    expect(h.catalogReads()).toHaveLength(0);
+    expect(hook.result.current.directShareProviders.providers.map((p) => p.id)).toEqual(['direct-a']);
+
+    await act(async () => {
+      h.emitStatus({ status: 'online', directDataDeviceIds: [] });
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      staleProbe.resolve({ linkStatus: 'connecting', directDataDeviceIds: [], disabledControlDeviceIds: [] });
+    });
+    await flushMicrotasks();
+
+    expect(hook.result.current.locations?.map((loc) => loc.agentDeviceId)).toEqual(['share:a']);
+    expect(hook.result.current.routedProviders.providers.map((p) => p.id)).toEqual(['shared-a']);
+    expect(hook.result.current.routedCaps.capabilities?.availableModels[0]?.id).toBe('model-1');
+  });
+
+  it('gates SharedProviderGroupStatus for routed shares while connecting, pauses polling, and recovers compact mode when reconnect arrives mid-probe', async () => {
+    vi.useFakeTimers();
+    const pendingProbe = deferred<LinkStatePayload>();
+    const h = createDeviceLinkHarness({
+      initialState: { linkStatus: 'connecting', directDataDeviceIds: [], disabledControlDeviceIds: [] },
+      invoke: async (_deviceId, channel, args) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'read') {
+          return { providers: [{ id: 'anthropic', groupSize: 2, groupStatus: ['available', 'available'] }] };
+        }
+        return { providers: [] };
+      },
+    });
+    const routedKey = modelCatalogKey('share:one', 'host')!;
+
+    let nonCompact!: ReturnType<typeof render>;
+    await act(async () => {
+      nonCompact = render(
+        createElement(
+          I18nextProvider,
+          { i18n },
+          createElement(SharedProviderGroupStatus, {
+            deviceId: routedKey,
+            providerId: 'anthropic',
+            initialSize: 2,
+            compact: false,
+          }),
+        ),
+      );
+    });
+    await flushMicrotasks();
+    expect(h.catalogReads()).toHaveLength(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(h.catalogReads()).toHaveLength(0);
+    nonCompact.unmount();
+
+    h.getState.mockReturnValueOnce(pendingProbe.promise);
+    await act(async () => {
+      render(
+        createElement(
+          I18nextProvider,
+          { i18n },
+          createElement(SharedProviderGroupStatus, {
+            deviceId: routedKey,
+            providerId: 'anthropic',
+            initialSize: 2,
+            compact: true,
+          }),
+        ),
+      );
+    });
+    await flushMicrotasks();
+    expect(h.catalogReads()).toHaveLength(0);
+
+    await act(async () => {
+      h.emitStatus({ status: 'online', directDataDeviceIds: [] });
+    });
+    await act(async () => {
+      pendingProbe.resolve({ linkStatus: 'connecting', directDataDeviceIds: [], disabledControlDeviceIds: [] });
+    });
+    await flushMicrotasks();
+
+    expect(h.catalogReads()).toHaveLength(1);
+    expect(screen.getByRole('status').textContent).toBe('2 台中有 2 台可接任务');
+  });
+
+  it('recovers a standalone non-prefetch useDevicesPluginEngines consumer after disconnect eviction both post-load and mid-read', async () => {
+    let pendingList = deferred<PluginEngineView[]>();
+    let holdList = false;
+    let listReads = 0;
+    const h = createDeviceLinkHarness({
+      initialState: { linkStatus: 'online', directDataDeviceIds: [], disabledControlDeviceIds: [] },
+      invoke: async (_deviceId, channel, args) => {
+        if (channel !== CONTROLLED_MODEL_CATALOG_CHANNEL) throw new Error('unexpected');
+        const request = args[0] as { op?: string; channel?: string } | undefined;
+        if (request?.op === 'locations') {
+          return { status: 'complete', locations: [{ agentDeviceId: 'share:a', name: 'Share A' }] };
+        }
+        if (request?.op === 'read' && request.channel === PLUGIN_ENGINES_INVOKE.LIST) {
+          listReads += 1;
+          if (holdList) return pendingList.promise;
+          return [{ ...samplePluginEngine, name: `Engine v${listReads}` }];
+        }
+        return [];
+      },
+    });
+    const routedKey = modelCatalogKey('share:a', 'host')!;
+
+    const hook = await renderHookFixture(() => ({
+      locations: useControlledModelLocations('host', 'self'),
+      devices: useDevicesPluginEngines([routedKey], false),
+    }));
+    await act(async () => {
+      hook.result.current.devices.read(routedKey);
+    });
+    await flushMicrotasks();
+    expect(hook.result.current.devices.catalogues.get(routedKey)?.[0]?.name).toBe('Engine v1');
+
+    await act(async () => {
+      h.emitStatus({ status: 'connecting', directDataDeviceIds: [] });
+    });
+    await flushMicrotasks();
+    expect(hook.result.current.devices.catalogues.get(routedKey)).toBeNull();
+
+    await act(async () => {
+      h.emitStatus({ status: 'online', directDataDeviceIds: [] });
+    });
+    await flushMicrotasks();
+    expect(hook.result.current.devices.catalogues.get(routedKey)?.[0]?.name).toBe('Engine v2');
+
+    holdList = true;
+    pendingList = deferred<PluginEngineView[]>();
+    await act(async () => {
+      h.emitStatus({ status: 'connecting', directDataDeviceIds: [] });
+      h.emitStatus({ status: 'online', directDataDeviceIds: [] });
+    });
+    await flushMicrotasks();
+    expect(hook.result.current.devices.catalogues.get(routedKey)).toBeNull();
+
+    await act(async () => {
+      h.emitStatus({ status: 'connecting', directDataDeviceIds: [] });
+    });
+    await flushMicrotasks();
+
+    holdList = false;
+    await act(async () => {
+      h.emitStatus({ status: 'online', directDataDeviceIds: [] });
+    });
+    await flushMicrotasks();
+    expect(hook.result.current.devices.catalogues.get(routedKey)?.[0]?.name).toBe('Engine v4');
+
+    await act(async () => {
+      pendingList.resolve([{ ...samplePluginEngine, name: 'Stale v3' }]);
+    });
+    await flushMicrotasks();
+    expect(hook.result.current.devices.catalogues.get(routedKey)?.[0]?.name).toBe('Engine v4');
+  });
+
+  it('keeps direct share SharedProviderGroupStatus interval polling active after DEVICE_LINK_NOT_CONNECTED', async () => {
+    vi.useFakeTimers();
+    let attempt = 0;
+    const h = createDeviceLinkHarness({
+      initialState: { linkStatus: 'stopped', directDataDeviceIds: [], disabledControlDeviceIds: [] },
+      invoke: async (_deviceId, channel) => {
+        if (channel !== 'maker:provider:list') throw new Error('unexpected');
+        attempt += 1;
+        if (attempt === 1) {
+          throw new Error('[DEVICE_LINK_NOT_CONNECTED] share relay reconnecting');
+        }
+        return { providers: [{ id: 'anthropic', groupSize: 2, groupStatus: ['available', 'available'] }] };
+      },
+    });
+
+    await act(async () => {
+      render(
+        createElement(
+          I18nextProvider,
+          { i18n },
+          createElement(SharedProviderGroupStatus, {
+            deviceId: 'share:one',
+            providerId: 'anthropic',
+            initialSize: 2,
+            compact: false,
+          }),
+        ),
+      );
+    });
+    await flushMicrotasks();
+    expect(attempt).toBe(1);
+    expect(screen.getByText('电脑状态读取失败，请刷新重试')).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    await flushMicrotasks();
+    expect(attempt).toBe(2);
+    expect(screen.getByRole('status').textContent).toBe('2 台中有 2 台可接任务');
+    expect(h.catalogReads()).toHaveLength(0);
+  });
+
+  it('deduplicates routed useAvailableAgents refreshes across host and routed keys within each recovery event', async () => {
+    const routedKey = modelCatalogKey('share:a', 'host-1');
+    const offlineHostRoute = modelCatalogKey('host-1', 'host-offline');
+    let routedReads = 0;
+    let offlineRouteReads = 0;
+
+    const h = createDeviceLinkHarness({
+      initialState: { linkStatus: 'online', directDataDeviceIds: [], disabledControlDeviceIds: [] },
+      invoke: async (deviceId, channel, args) => {
+        if (channel === 'maker:list-available-agents' && deviceId === 'host-1') {
+          return ['claude-code'];
+        }
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+          const req = args[0] as { op?: string; channel?: string; agentDeviceId?: string };
+          if (req.op === 'read' && req.channel === 'maker:list-available-agents') {
+            if (deviceId === 'host-1' && req.agentDeviceId === 'share:a') {
+              routedReads += 1;
+              return routedReads === 1 ? ['claude-code'] : ['claude-code', 'codex'];
+            }
+            if (deviceId === 'host-offline' && req.agentDeviceId === 'host-1') {
+              offlineRouteReads += 1;
+              return ['codex'];
+            }
+          }
+        }
+        return sampleCapabilities;
+      },
+    });
+
+    const hostHook = await renderHookFixture(() => useAvailableAgents('host-1'));
+    await flushMicrotasks();
+    expect(hostHook.result.current.availableVendors.has('cc')).toBe(true);
+    await hostHook.unmount();
+
+    await act(async () => {
+      h.emitStatus({ status: 'connecting', directDataDeviceIds: [] });
+    });
+
+    const routedHook = await renderHookFixture(() => useAvailableAgents(routedKey));
+    const offlineRouteHook = await renderHookFixture(() => useAvailableAgents(offlineHostRoute));
+    await flushMicrotasks();
+    expect(routedReads).toBe(0);
+    expect(offlineRouteReads).toBe(0);
+
+    await act(async () => {
+      h.emitStatus({ status: 'connecting', directDataDeviceIds: ['host-1'] });
+    });
+    await flushMicrotasks();
+    expect(routedReads).toBe(1);
+    expect(offlineRouteReads).toBe(0);
+    expect(routedHook.result.current.availableVendors.has('cc')).toBe(true);
+
+    await act(async () => {
+      h.emitControlTarget({ deviceId: 'host-1', enabled: true, disabledControlDeviceIds: [] });
+    });
+    await flushMicrotasks();
+    expect(routedReads).toBe(2);
+    expect(routedHook.result.current.availableVendors.has('codex')).toBe(true);
+
+    await act(async () => {
+      h.emitStatus({ status: 'online', directDataDeviceIds: ['host-1'] });
+    });
+    await flushMicrotasks();
+    expect(routedReads).toBe(3);
+    expect(offlineRouteReads).toBe(1);
+    expect(offlineRouteHook.result.current.availableVendors.has('codex')).toBe(true);
+  });
+
+  it('rejects stale owner probe completions before reading refreshed cache in providers and capabilities', async () => {
+    const owner1Probe = deferred<LinkStatePayload>();
+    const h = createDeviceLinkHarness({
+      initialState: { linkStatus: 'online', directDataDeviceIds: [], disabledControlDeviceIds: [] },
+      invoke: async (_deviceId, channel) => {
+        if (channel === 'maker:provider:list') {
+          return { providers: [sampleProvider('owner-2-provider')] };
+        }
+        return sampleCapabilities;
+      },
+    });
+    h.getState.mockImplementationOnce(() => owner1Probe.promise);
+
+    const capEvents: string[] = [];
+    const unsubscribeCaps = subscribeDeviceCapabilities('host-1', 'claude-code', (event) => {
+      capEvents.push(event.status);
+    });
+
+    const staleProviderPromise = providers.prefetchDeviceProviders('host-1');
+    const staleCapPromise = prefetchDeviceCapabilities('host-1', ['claude-code']);
+    await flushMicrotasks();
+    expect(h.getState).toHaveBeenCalledOnce();
+    expect(h.invoke).not.toHaveBeenCalled();
+
+    setDataOwnerGeneration('owner-2', 2);
+    const freshProviderPromise = providers.prefetchDeviceProviders('host-1');
+    const freshCapPromise = prefetchDeviceCapabilities('host-1', ['claude-code']);
+    expect(h.getState).toHaveBeenCalledTimes(2);
+    const [freshProviders] = await Promise.all([freshProviderPromise, freshCapPromise]);
+    expect(freshProviders?.providers[0]?.id).toBe('owner-2-provider');
+    expect(capEvents).toEqual(['ready']);
+    const invocationsAfterOwner2 = h.invoke.mock.calls.length;
+
+    owner1Probe.resolve({
+      linkStatus: 'online',
+      directDataDeviceIds: [],
+      disabledControlDeviceIds: [],
+    });
+    await expect(staleProviderPromise).resolves.toBeNull();
+    await expect(staleCapPromise).resolves.toBeUndefined();
+    await flushMicrotasks();
+    expect(h.invoke.mock.calls.length).toBe(invocationsAfterOwner2);
+    expect(capEvents).toEqual(['ready']);
+    unsubscribeCaps();
+  });
+});

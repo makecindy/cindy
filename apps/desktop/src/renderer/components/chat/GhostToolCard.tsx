@@ -31,6 +31,7 @@ import { GhostCardPromptPanel } from './GhostCardHostPrompts';
 import { GhostCardModelSelect } from './GhostCardModelSelect';
 import { toast } from '@/lib/toast';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
+import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -286,33 +287,101 @@ function GhostCardCanvas({
   }
   formState.current.values = mergeGhostCardFormValues(formState.current.values, formState.current.base, incoming);
   formState.current.base = incoming;
-  useEffect(() => {
-    if (!mail?.pendingSend || busy?.actionId === `mail:now:${mail.key}`) return;
+  const syncPendingSendCountdownRef = useRef<(() => void) | null>(null);
+  const activeMailCountdownRef = useRef({ mail, busyActionId: busy?.actionId });
+  activeMailCountdownRef.current = { mail, busyActionId: busy?.actionId };
+  useLayoutEffect(() => {
+    if (!mail?.pendingSend || busy?.actionId === `mail:now:${mail.key}`) {
+      syncPendingSendCountdownRef.current = null;
+      return;
+    }
+    const pendingSend = mail.pendingSend;
+    let disposed = false;
+    let shown = isWindowShown();
+    let timer: number | null = null;
     let animatedFill: HTMLElement | null = null;
     let animation: Animation | undefined;
-    const update = () => {
-      const doc = iframeRef.current?.contentDocument;
-      const status = doc?.querySelector('body > div:last-child > div:last-child > span');
-      if (status) status.textContent = mailCardStatus(mail);
-      const track = doc?.querySelector('[data-mail-progress]');
-      const fill = track?.firstElementChild as HTMLElement | null;
-      if (!track || !fill) return;
-      const progress = 1 - mailSendRemainingFraction(mail);
-      track.closest('button')?.setAttribute('aria-label', `${mail.pendingSend!.sendNowLabel}, ${mailCardStatus(mail)}`);
-      fill.style.transform = `scaleX(${progress})`;
-      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        animation?.cancel();
-        animatedFill = null;
-      } else if (animatedFill !== fill) {
-        animation?.cancel();
-        animatedFill = fill;
-        animation = fill.animate([{ transform: `scaleX(${progress})` }, { transform: 'scaleX(1)' }],
-          { duration: Math.max(0, mail.pendingSend!.deadline - Date.now()), fill: 'forwards' });
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
       }
     };
-    update();
-    const timer = window.setInterval(update, 250);
-    return () => { window.clearInterval(timer); animation?.cancel(); };
+
+    const stopAnimation = () => {
+      animation?.cancel();
+      animation = undefined;
+      animatedFill = null;
+    };
+
+    const sync = () => {
+      clearTimer();
+      if (
+        disposed ||
+        !shown ||
+        activeMailCountdownRef.current.mail !== mail ||
+        activeMailCountdownRef.current.busyActionId === `mail:now:${mail.key}`
+      ) {
+        return;
+      }
+      const now = Date.now();
+      const remainingMs = Math.max(0, pendingSend.deadline - now);
+      const statusText = mailCardStatus(mail, now);
+      const doc = iframeRef.current?.contentDocument;
+      const status = doc?.querySelector('body > div:last-child > div:last-child > span') ?? null;
+      if (status && status.textContent !== statusText) {
+        status.textContent = statusText;
+      }
+      const track = doc?.querySelector('[data-mail-progress]');
+      const fill = track?.firstElementChild as HTMLElement | null;
+      if (track && fill) {
+        const progress = 1 - mailSendRemainingFraction(mail, now);
+        const button = track.closest('button');
+        const ariaLabel = `${pendingSend.sendNowLabel}, ${statusText}`;
+        if (button && button.getAttribute('aria-label') !== ariaLabel) {
+          button.setAttribute('aria-label', ariaLabel);
+        }
+        const targetTransform = `scaleX(${progress})`;
+        if (remainingMs <= 0 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          stopAnimation();
+          if (fill.style.transform !== targetTransform) {
+            fill.style.transform = targetTransform;
+          }
+        } else if (animatedFill !== fill) {
+          stopAnimation();
+          fill.style.transform = targetTransform;
+          animatedFill = fill;
+          animation = fill.animate([{ transform: targetTransform }, { transform: 'scaleX(1)' }],
+            { duration: remainingMs, fill: 'forwards' });
+        }
+      }
+      if (remainingMs > 0) {
+        const remainder = remainingMs % 1000;
+        const delayMs = remainder === 0 ? 1000 : remainder;
+        timer = window.setTimeout(sync, delayMs);
+      }
+    };
+
+    syncPendingSendCountdownRef.current = sync;
+    const unsubscribeVisibility = subscribeWindowShown((nextShown) => {
+      shown = nextShown;
+      if (!nextShown) {
+        clearTimer();
+        stopAnimation();
+      } else {
+        sync();
+      }
+    });
+    sync();
+
+    return () => {
+      disposed = true;
+      syncPendingSendCountdownRef.current = null;
+      clearTimer();
+      stopAnimation();
+      unsubscribeVisibility();
+    };
   }, [mail, busy?.actionId]);
   useEffect(() => {
     if (!mail) {
@@ -414,10 +483,21 @@ function GhostCardCanvas({
     [renderedCardHtml],
   );
 
+  const cardSrcDoc = buildCardSrcDoc(renderedCardHtml, themeVars);
+  const canPersistHeight = persistHeight && !formFields;
+  const heightInputs = useRef({ callId, height, canPersistHeight });
+  const measurementSeq = useRef(0);
+  useLayoutEffect(() => {
+    heightInputs.current = { callId, height, canPersistHeight };
+    return () => { measurementSeq.current++; };
+  }, [callId, height, canPersistHeight, cardSrcDoc]);
+
   const measureHeight = useCallback(() => {
+    const seq = ++measurementSeq.current;
+    const { callId, height, canPersistHeight } = heightInputs.current;
     const doc = iframeRef.current?.contentDocument;
     const body = doc?.body;
-    if (!doc || !body) return;
+    if (!doc || !body || (!body.hasChildNodes() && doc.URL === 'about:blank')) return;
     const rectHeight = body.getBoundingClientRect().height;
     const h = Math.ceil(rectHeight > 0 ? rectHeight : body.scrollHeight);
     if (h <= 0) return;
@@ -429,11 +509,15 @@ function GhostCardCanvas({
     }
     setMeasuredHeight(clamped);
     pendingSettleRef.current = true;
-    if (persistHeight && !formFields && Math.abs(clamped - height) > 2) {
+    if (!canPersistHeight || Math.abs(clamped - height) <= 2) return;
+    const entry = getGhostCardEntry(callId);
+    queueMicrotask(() => {
+      if (measurementSeq.current !== seq || iframeRef.current?.contentDocument !== doc
+        || getGhostCardEntry(callId) !== entry) return;
       noteCardMeasuredHeight(callId, clamped);
       if (!remoteRef.current) window.electronAPI?.ghosts?.reportCardHeight?.(callId, clamped)?.catch(() => {});
-    }
-  }, [callId, height, formFields, persistHeight]);
+    });
+  }, []);
 
   const bindAudioSlot = useCallback(
     (slot: HTMLElement, url: string) => {
@@ -810,7 +894,6 @@ function GhostCardCanvas({
   }, [measureHeight, callId, bindAudioSlot, allowExternalLinks, html, sessionId, fillPrStatus, t, beginLocalClick, endLocalClick, deliveredLocalClick, sendCardClick]);
   attachClickBridgeRef.current = attachClickBridge;
 
-  const cardSrcDoc = buildCardSrcDoc(renderedCardHtml, themeVars);
   const initialDocumentRef = useRef(cardSrcDoc);
   const appliedSrcDocRef = useRef<string | null>(null);
   const syncSettingsButton = useCallback((doc: Document) => {
@@ -845,6 +928,7 @@ function GhostCardCanvas({
     }
     syncSettingsButton(doc);
     attachClickBridge();
+    syncPendingSendCountdownRef.current?.();
     const current = busyRef.current;
     if (current) {
       applyGhostCardBusyVisual(doc, current);

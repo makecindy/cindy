@@ -49,7 +49,6 @@ import { SessionCard } from '@/features/cc-agent/sidebar/SessionCard';
 import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import {
   TaskInboxRowDetails,
-  TaskInboxSectionList,
   taskInboxSectionsClassName,
   useTaskInboxSectionExpansion,
 } from '@/features/cc-agent/sidebar/TaskInboxSectionList';
@@ -67,6 +66,7 @@ import {
   type BotGlanceTabState,
 } from '../../lib/openBotGlanceTab';
 import type { TabKindBodyProps } from '../../types';
+import { BotGlanceSectionList } from './BotGlanceSectionList';
 import {
   BotPanelAutomationsSection,
   BotPanelChannelsTab,
@@ -552,6 +552,7 @@ function BotGlanceTabBodyInner({
             key={liveBot.id}
             botId={liveBot.id}
             botName={liveBot.name}
+            canonicalSessionId={matchedLocalProfile?.canonicalSessionId ?? null}
             onOpenSettings={() => openSettingsPage('channels')}
           />
         ) : null}
@@ -697,7 +698,7 @@ function BotGlanceTabBodyInner({
 
         <div className={taskInboxSectionsClassName}>
           {glanceTaskSections.map(section => (
-            <TaskInboxSectionList
+            <BotGlanceSectionList
               key={section.id}
               id={section.id}
               testId={`bot-glance-section-${section.id}`}
@@ -743,7 +744,7 @@ function BotGlanceTabBodyInner({
           ) : null}
 
           {combinedOutputs.length > 0 ? (
-            <TaskInboxSectionList
+            <BotGlanceSectionList
               id="outputs"
               testId="bot-glance-section-outputs"
               label={t('bots.glance.outputs')}

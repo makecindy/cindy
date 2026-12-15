@@ -21,10 +21,12 @@ export async function viewerDisplaySupported(): Promise<boolean> {
 }
 
 async function binary(): Promise<string> {
-  if (process.platform !== 'darwin' || app.isPackaged)
+  if (process.platform !== 'darwin')
     throw new Error('DESKTOP_VIEWER_DISPLAY_UNAVAILABLE');
   if (build) return build;
   build = (async () => {
+    if (app.isPackaged)
+      return path.join(process.resourcesPath, 'tools', 'remote-desktop', 'cindy-viewer-display');
     const source = path.join(
       app.getAppPath(),
       'native',

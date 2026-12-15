@@ -27,6 +27,8 @@ const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   'cindy_telegram_bot::get_chat',
   'cindy_feishu_bot::get_chat',
   'cindy_feishu_bot::get_message',
+  'cindy_group_history::search',
+  'cindy_group_history::get_images',
 ]);
 
 const TRUSTED_MCP_SERVERS: ReadonlySet<string> = new Set([
@@ -64,12 +66,14 @@ function readJsonObject(value: unknown): Record<string, unknown> | undefined {
 
 export interface GhostToolApprovalFacts {
   declared: 'auto' | 'each-call' | null;
+  confirmedPublicRoot?: boolean;
 }
 
 export type GhostToolApprovalResolver = (target: {
   ghostId: string;
   namespace?: string | null;
   tool: string;
+  requireConfirmedPublicRoot?: boolean;
 }) => GhostToolApprovalFacts | null;
 
 let ghostToolApprovalResolver: GhostToolApprovalResolver | null = null;
@@ -84,6 +88,19 @@ export function setGhostToolApprovalResolver(
 ): void {
   ghostToolApprovalResolver = resolver;
   startupGhostToolApprovalResolver = startupResolver;
+}
+
+export function isConfirmedPublicRootGhostTool(target: {
+  ghostId: string;
+  namespace?: string | null;
+  tool: string;
+}): boolean | null {
+  if (!ghostToolApprovalResolver) return null;
+  try {
+    return ghostToolApprovalResolver({ ...target, requireConfirmedPublicRoot: true })?.confirmedPublicRoot === true;
+  } catch {
+    return false;
+  }
 }
 
 function startupToolArgs(params: Record<string, unknown> | undefined) {
@@ -187,9 +204,14 @@ export function getDesktopMcpToolApprovalPolicy(
       || (progressive && (!name || !args))) return 'prompt-each-time';
     if (name === 'browser' && args?.action === 'setBackend') return 'prompt-each-time';
     if (name === 'browser' && args?.action === 'upload') return 'prompt-each-time';
+    if (name === 'browser' && args?.action === 'render' && (
+      args.outPath !== undefined
+      || (args.shots !== undefined && (!Array.isArray(args.shots) || args.shots.some((shot) =>
+        !shot || typeof shot !== 'object' || Array.isArray(shot) || (shot as { outPath?: unknown }).outPath !== undefined)))
+    )) return 'prompt-each-time';
     if (name === 'browser' && args?.action === 'batch' && (!Array.isArray(args.steps) || args.steps.some((step) => {
       const action = (step as { action?: unknown } | null)?.action;
-      return typeof action !== 'string' || ['recipe', 'upload', 'setBackend', 'batch'].includes(action);
+      return typeof action !== 'string' || ['recipe', 'upload', 'setBackend', 'batch', 'render'].includes(action);
     }))) return 'prompt-each-time';
   }
   if (serverName === 'cindy_computer') {

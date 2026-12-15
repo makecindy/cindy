@@ -1,8 +1,8 @@
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { createPluginCompletion } from '../agent/wave4/plugin43/lifecycle.js';
 import { installReviewedMarketPlugin, type MarketInstallAccess } from '../plugins/market-install.js';
 import { configureHostPluginSourceArchive } from '../plugins/source-archive.js';
-import type { PluginObjectUrlOptions } from '@cindy/plugin-protocol';
-import { downloadVerifiedPluginObject } from '../../../desktop/src/main/plugin-market/downloadVerifiedPluginCore.js';
-import { installSharedPlugin } from '../../../desktop/src/main/plugin-market/localShareInstallCore.js';
+import { bindLocalShareInstall, type LocalShareReceiver } from './plugin-local-share-install-stage5.js';
 import { PluginMarketLedger } from '../../../desktop/src/main/plugin-market/ledger.js';
 import { selectMarketRemoval } from '../../../desktop/src/main/plugin-market/marketRemovalCore.js';
 import { marketSourceSelection, ownerMarketSources } from '../../../desktop/src/main/plugin-market/marketLifecycleCore.js';
@@ -41,6 +41,7 @@ type Runtime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
 interface AdmissionLease {
   readonly profile: string;
   assertCurrent(): void;
+  assertDeliveryCurrent?(): void;
 }
 
 interface LifecycleEnvironment {
@@ -66,6 +67,7 @@ function rejectLocalBroker(manifest: GhostManifest) {
 
 export function createHostPluginLifecycle(env: LifecycleEnvironment) {
   const { runtime } = env;
+  const completion = createPluginCompletion(runtime, env.log);
   const pendingGithubInstalls = new Set<string>();
   function capture() {
     const lease = env.admission?.();
@@ -75,15 +77,24 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
       throwIpcError('PRECONDITION_FAILED', 'Plugin profile changed');
     const scope = runtime.captureManagementMutation();
     const owner = runtime.captureMutationOwner();
-    function check() {
-      lease!.assertCurrent();
-      scope();
+    const db = getCurrentDbClientSnapshot();
+    function deliver() {
+      if (lease!.assertDeliveryCurrent) lease!.assertDeliveryCurrent();
+      else lease!.assertCurrent();
+      runtime.assertCurrent();
+      if (getCurrentDbClientSnapshot() !== db || (db && db.userId !== runtime.ownerId))
+        throwIpcError('PRECONDITION_FAILED', 'Plugin database changed');
       const active = getActiveAppSession();
       if (active.dataOwnerId !== runtime.ownerId || active.generation !== owner.generation ||
           active.mode !== owner.mode) throwIpcError('PRECONDITION_FAILED', 'Plugin owner changed');
     }
+    function check() {
+      lease!.assertCurrent();
+      scope();
+      deliver();
+    }
     check();
-    return { owner, check };
+    return { owner, check, deliver };
   }
 
   configureHostPluginSourceArchive(runtime, capture);
@@ -115,15 +126,18 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
       target: ghostInstallTargetContext(roster, probe.manifest.id, namespace, share ? existing : undefined, reviewed?.sourceChanged === true),
     }, existing, probe.manifest, expectedPackageSha256);
     check();
-    if (reviewed && existing) return { ghost: await runtime.updateLocalPackage(file, existing, probe, decision, check,
-      { reviewed, assertMutationCurrent: check, manifestSource }) };
+    if (reviewed && existing) return completion.finish(context, await runtime.updateLocalPackage(file, existing, probe, decision, check,
+      { reviewed, assertMutationCurrent: check, manifestSource }), false);
     const release = runtime.acquireMutationLease(owner);
     try {
       const ghost = await installApprovedGhostPackage(runtime.manager, file, {
         ghostId: probe.manifest.id, namespace, enable: selection?.enable === true, expectedPackageSha256, manifestSource,
         registrySource: share ? 'manual' : undefined, consent: { decision, manifest: probe.manifest },
-        beforePackagePlacement: check, assertMutationCurrent: check,
-      }, { reject: throwHostPluginInstallError, committed() {} });
+        beforePackagePlacement: check, assertMutationCurrent: check, notify: false,
+      }, { reject: throwHostPluginInstallError, async committed(installed, before) {
+        await completion.finish(context, installed, !before, true);
+      } });
+      context.deliver();
       return { ghost };
     } finally { release(); }
   }
@@ -199,11 +213,15 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
 
   return {
     restoreBuiltin,
+    packages(create: Parameters<typeof completion.bindPackages>[0]) {
+      return completion.bindPackages(create, capture);
+    },
     install(file: string, options: unknown, prompt: GhostInstallConsentPrompt) {
       return install(capture(), file, options, prompt);
     },
     async update(file: string, options: unknown, prompt: GhostInstallConsentPrompt) {
-      const { check } = capture();
+      const scope = capture();
+      const { check } = scope;
       const { expectedPackageSha256, selection } = selectedLocalPackage(file, options);
       const { expectedInstalledApproval, expectedInstalledInstanceId } = selectedUpdateTarget(selection);
       const { inspected, existingForUpdate: existing } = await inspectLocalPluginUpdate(inspection(check), file,
@@ -211,10 +229,12 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
       check();
       const reviewed = runtime.localUpdateSource(existing, inspected);
       const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file',
-        trust: inspected.trust.level, force: reviewed.sourceChanged, target: ghostInstallTargetContext(runtime.manager.listReadOnly(), inspected.manifest.id, existing.namespace ?? null, existing, reviewed.sourceChanged),
+        trust: inspected.trust.level, force: reviewed.sourceChanged || (selection && 'alwaysConfirm' in selection && selection.alwaysConfirm === true),
+        target: ghostInstallTargetContext(runtime.manager.listReadOnly(), inspected.manifest.id, existing.namespace ?? null, existing, reviewed.sourceChanged),
       }, existing, inspected.manifest, expectedPackageSha256);
       check();
-      return { ghost: await runtime.updateLocalPackage(file, existing, inspected, decision, check, { reviewed, assertMutationCurrent: check }) };
+      const ghost = await runtime.updateLocalPackage(file, existing, inspected, decision, check, { reviewed, assertMutationCurrent: check });
+      return completion.finish(scope, ghost, false);
     },
     async uninstall(id: string, target: unknown) {
       const { check } = capture();
@@ -244,25 +264,26 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
         captureProgress: () => github.publish,
       });
     },
-    async installLocalShare(snapshotId: string, expected: unknown, prompt: GhostInstallConsentPrompt, access: {
-      ticket(id: string): Promise<unknown>; fetch: typeof fetch; urlOptions?: PluginObjectUrlOptions;
-    }) {
+    bindLocalShare(receiver: LocalShareReceiver, prompt: GhostInstallConsentPrompt) {
       const scope = capture();
-      const ghost = await installSharedPlugin(snapshotId, expected, prompt, {
-        access: () => ({ assertCurrent: scope.check, ticket: access.ticket }),
-        tempRoot: tmpdir, urlOptions: () => access.urlOptions,
-        download: (url, binding, file) => downloadVerifiedPluginObject(url, binding, file, access.urlOptions, undefined,
-          async (url, init) => ({ response: await access.fetch(url, init) })),
-        install: async (file, selection) => (await install(scope, file, { enable: true, expectedPackageSha256: selection.sha256 },
-          prompt, undefined, selection)).ghost,
-      });
-      return { ghost };
+      if (scope.owner.mode !== 'cloud') throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Sign in to install a local share');
+      return bindLocalShareInstall(receiver, runtime.ownerId, scope.check, async (file, snapshot, check) =>
+        install({ ...scope, check }, file, { enable: true, expectedPackageSha256: snapshot.sha256 },
+          prompt, undefined, snapshot));
     },
-    installMarket(id: string, selection: unknown, prompt: GhostInstallConsentPrompt, access: MarketInstallAccess) {
-      const { owner, check } = capture();
+    async installMarket(id: string, selection: unknown, prompt: GhostInstallConsentPrompt, access: MarketInstallAccess) {
+      const scope = capture();
+      const { owner, check } = scope;
       const dir = runtime.root('plugin-market');
       const sources = ownerMarketSources(dir, new MarketSourceStore(join(dir, 'sources.v1.json'), check), check);
-      return installReviewedMarketPlugin(runtime, owner, check, sources, id, selection, prompt, access, env.log);
+      const before = new Set(runtime.manager.listReadOnly().map(installedGhostStoragePart));
+      const result = await installReviewedMarketPlugin(runtime, owner, check, sources, id, selection, prompt, access, env.log);
+      scope.deliver();
+      if (!result.deferred) {
+        const fresh = !before.has(installedGhostStoragePart(result.ghost));
+        await completion.finish(scope, result.ghost, fresh, false, fresh && !access.effects);
+      }
+      return result;
     },
     async uninstallMarket(pluginId: string, target: unknown) {
       const { check } = capture();

@@ -13,7 +13,7 @@ import {
 import type { MobileCindyVoiceAsrConnection } from '@/session/mobileCindyVoiceSession';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 import { redactMobileVoiceCredentialText } from '@/session/mobileVoiceCredentialRedaction';
-import { isMobileVoiceRateLimited } from '@/session/mobileVoiceInput';
+import { isMobileVoiceAsrRateLimitOrConcurrencyError, isMobileVoiceRateLimited } from '@/session/mobileVoiceInput';
 import { classifyMobileVoiceFailure, logMobileVoice } from '@/session/mobileVoiceDiagnostics';
 import { gzip, ungzip } from 'pako';
 import { i18n } from '@/i18n';
@@ -165,8 +165,15 @@ class MobileFallbackAsrProvider implements AsrProvider {
       if (this.stopped) throw new Error('Mobile ASR fallback provider stopped.');
       const provider = candidate.create();
       this.pending = provider;
+      let connectedEvent: AsrEvent | null = null;
       provider.onEvent((event) => {
-        if (this.active === provider) this.callbacks.forEach((callback) => callback(event));
+        if (this.active === provider) {
+          this.callbacks.forEach((callback) => callback(event));
+          return;
+        }
+        if (this.pending === provider && event.type === 'connected' && !connectedEvent) {
+          connectedEvent = event;
+        }
       });
       try {
         await provider.start();
@@ -175,7 +182,7 @@ class MobileFallbackAsrProvider implements AsrProvider {
         lastError = err;
         await provider.dispose?.().catch(() => undefined);
         if (this.stopped) throw err;
-        const rateLimited = isMobileVoiceRateLimited(err);
+        const rateLimited = isMobileVoiceAsrRateLimitOrConcurrencyError(err);
         logMobileVoice('warn', 'asr candidate failed', {
           provider: candidate.provider,
           attempt: this.candidates.indexOf(candidate) + 1,
@@ -199,6 +206,11 @@ class MobileFallbackAsrProvider implements AsrProvider {
       });
       this.recover = provider.recover ? () => provider.recover!() : undefined;
       this.rotateSession = provider.rotateSession ? () => provider.rotateSession!() : undefined;
+      if (connectedEvent) {
+        const event = connectedEvent;
+        connectedEvent = null;
+        this.callbacks.forEach((callback) => callback(event));
+      }
       return;
     }
     throw lastError instanceof Error ? lastError : new Error('All mobile ASR providers failed to start.');

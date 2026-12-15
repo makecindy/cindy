@@ -1,10 +1,12 @@
-import { isProviderAccessDeniedError, MetadataSnapshotExpiry } from '@cindy/device-link';
+import { isProviderAccessDeniedError, MetadataSnapshotExpiry, readProviderMetadataContinuity } from '@cindy/device-link';
 import { getColdStartValue, metadataDiskDeadline, putColdStartValue, subscribeColdStart } from './mobileColdStartCache';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 
 type CapabilityListener = (value: MobileAgentCapabilities | null) => void;
 
 const cache = new Map<string, MobileAgentCapabilities>();
+const freshKeys = new Set<string>();
+const accessRevisions = new Map<string, number>();
 const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const requestTimes = new WeakMap<object, { wall: number; mono: number }>();
 const deviceGen = new Map<string, number>();
@@ -34,6 +36,7 @@ export function fetchAgentCapabilities(
     return raw;
   }, (error: unknown) => {
     if (isAgentCapabilitiesGenerationCurrent(deviceId, generation) && isProviderAccessDeniedError(error)) {
+      accessRevisions.set(key, (accessRevisions.get(key) ?? 0) + 1);
       putColdStartValue('capabilities', key, null);
       retireSnapshot(key);
     }
@@ -52,6 +55,14 @@ export function buildAgentCapabilitiesCacheKey(deviceId: string, agentKind: stri
 
 export function getCachedAgentCapabilities(key: string): MobileAgentCapabilities | null {
   return expiry.valid(key) ? cache.get(key) ?? getColdStartValue('capabilities', key) : null;
+}
+
+export function isAgentCapabilitiesFresh(key: string): boolean {
+  return freshKeys.has(key) && expiry.valid(key) && cache.has(key);
+}
+
+export function getAgentCapabilitiesAccessRevision(key: string): number {
+  return accessRevisions.get(key) ?? 0;
 }
 
 export function getAgentCapabilitiesGeneration(deviceId: string): number {
@@ -86,6 +97,11 @@ export function hasAgentCapabilitiesConsumers(deviceId: string, agentKind: strin
   return listeners.has(buildAgentCapabilitiesCacheKey(deviceId, agentKind));
 }
 
+export function agentCapabilitiesRequestedAt(raw: unknown) {
+  return (raw && typeof raw === 'object' ? requestTimes.get(raw) : undefined)
+    ?? { wall: Date.now(), mono: performance.now() };
+}
+
 export function commitAgentCapabilities(
   deviceId: string,
   agentKind: string,
@@ -95,8 +111,7 @@ export function commitAgentCapabilities(
 ): boolean {
   if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)) return false;
   const key = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
-  const requestedAt = (raw && typeof raw === 'object' ? requestTimes.get(raw) : undefined)
-    ?? { wall: Date.now(), mono: performance.now() };
+  const requestedAt = agentCapabilitiesRequestedAt(raw);
   if (!expiry.remember(key, raw, requestedAt, () => retireSnapshot(key))) {
     putColdStartValue('capabilities', key, null);
     retireSnapshot(key);
@@ -104,12 +119,15 @@ export function commitAgentCapabilities(
   }
   putColdStartValue('capabilities', key, value, metadataDiskDeadline(raw, requestedAt));
   cache.set(key, value);
+  if (readProviderMetadataContinuity(raw)?.stale) freshKeys.delete(key);
+  else freshKeys.add(key);
   for (const listener of listeners.get(key) ?? []) listener(value);
   return true;
 }
 
 function retireSnapshot(key: string): void {
   expiry.forget(key);
+  freshKeys.delete(key);
   if (!cache.delete(key)) return;
   queueMicrotask(() => {
     if (cache.has(key)) return;
@@ -121,7 +139,10 @@ export function markAgentCapabilitiesStaleForDevice(deviceId: string): void {
   deviceGen.set(deviceId, getAgentCapabilitiesGeneration(deviceId) + 1);
   const prefix = `${deviceId} `;
   for (const key of cache.keys()) {
-    if (key.startsWith(prefix)) expiry.retain(key);
+    if (key.startsWith(prefix)) {
+      freshKeys.delete(key);
+      expiry.retain(key);
+    }
   }
 }
 
@@ -129,6 +150,12 @@ export function evictAgentCapabilitiesForDevice(deviceId: string): void {
   for (const agent of ['claude-code', 'codex', 'pi']) putColdStartValue('capabilities', buildAgentCapabilitiesCacheKey(deviceId, agent), null);
   const prefix = `${deviceId} `;
   deviceGen.set(deviceId, getAgentCapabilitiesGeneration(deviceId) + 1);
+  for (const key of accessRevisions.keys()) {
+    if (key.startsWith(prefix)) accessRevisions.delete(key);
+  }
+  for (const key of freshKeys) {
+    if (key.startsWith(prefix)) freshKeys.delete(key);
+  }
   for (const key of cache.keys()) {
     if (key.startsWith(prefix)) retireSnapshot(key);
   }
@@ -143,5 +170,7 @@ export function resetAgentCapabilitiesCache(): void {
   for (const deviceId of deviceIds) {
     deviceGen.set(deviceId, getAgentCapabilitiesGeneration(deviceId) + 1);
   }
+  accessRevisions.clear();
+  freshKeys.clear();
   for (const key of cache.keys()) retireSnapshot(key);
 }

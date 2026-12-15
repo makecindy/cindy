@@ -50,7 +50,7 @@ export interface TaskInboxSectionPreview {
   lessLabel?: string;
 }
 
-interface TaskInboxSectionListProps<T> extends TaskInboxSectionPreview {
+export interface TaskInboxSectionListProps<T> extends TaskInboxSectionPreview {
   id: string;
   label: string;
   items: readonly T[];
@@ -60,6 +60,7 @@ interface TaskInboxSectionListProps<T> extends TaskInboxSectionPreview {
   testId?: string;
   headerAction?: ReactNode;
   collapsedByDefault?: boolean;
+  collapse?: { collapsed: boolean; setCollapsed: (collapsed: boolean) => void };
   sessionVariant?: 'text' | 'list';
   strongerHierarchy?: boolean;
   empty?: ReactNode;
@@ -67,10 +68,12 @@ interface TaskInboxSectionListProps<T> extends TaskInboxSectionPreview {
 
 export function TaskInboxSectionList<T>({
   id, label, items, itemKey, renderItem, expansion, count = items.length, testId, headerAction,
-  collapsedByDefault = false, sessionVariant, strongerHierarchy = false, previewLimit = 20, moreLabel, lessLabel, empty,
+  collapsedByDefault = false, collapse, sessionVariant, strongerHierarchy = false, previewLimit = 20, moreLabel, lessLabel, empty,
 }: TaskInboxSectionListProps<T>) {
   const { t } = useTranslation();
-  const [collapsed, setCollapsed] = useState(collapsedByDefault);
+  const [localCollapsed, setLocalCollapsed] = useState(collapsedByDefault);
+  const collapsed = collapse?.collapsed ?? localCollapsed;
+  const setCollapsed = collapse?.setCollapsed ?? setLocalCollapsed;
   const expanded = expansion.expandedSections.has(id);
   const visible = expanded ? items : items.slice(0, previewLimit);
   const hasOverflow = items.length > previewLimit;
@@ -84,7 +87,7 @@ export function TaskInboxSectionList<T>({
         strongerHierarchy ? 'h-8 gap-1.5 pl-2' : 'h-6 gap-1 pl-3',
         sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
       )}
-      onClick={() => setCollapsed(previous => !previous)}
+      onClick={() => setCollapsed(!collapsed)}
     >
       {strongerHierarchy && (
         collapsed ? (
