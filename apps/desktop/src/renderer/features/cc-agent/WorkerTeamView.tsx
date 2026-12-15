@@ -28,7 +28,6 @@ import { TeamCreationSpinner, type WorkerTeamCreationProgress } from './OrcaTeam
 import { WorkerMemberField, WorkerRoleField, type SelectableCompanion } from './WorkerFormFields';
 import { OrcaTeamEngineMark, orcaTeamEngineName } from './OrcaTeamEngineMark';
 import { useWorkerTeamDeviceMotion } from './useWorkerTeamDeviceMotion';
-import { WorkerTeamCreationParticles } from './WorkerTeamCreationParticles';
 import type { WorkerTeamEditorProps, WorkerTeamTaskVoice } from './WorkerTeamMemberFields';
 import { FavoriteStar, TeamFavoriteRows, useWorkerTeamFavorites } from './WorkerTeamFavorites';
 import {
@@ -183,9 +182,8 @@ export function WorkerTeamView({
   const openerRef = useRef<HTMLElement | null>(null);
   const progressRef = useRef<HTMLElement | null>(null);
   const showingProgress = Boolean(progress);
-  const creatingTeam = progress?.running === true;
+  const creatingTeam = progress?.running ?? Boolean(activeCreationDeviceIds?.size);
   const creatingDevices = progress?.activeCreationDeviceIds ?? activeCreationDeviceIds;
-  const flowActive = open && (!progress || creatingTeam) && Boolean(creatingDevices?.size);
   const leadName = progress?.leadTitle ?? lead.name;
   useEffect(() => {
     if (showingProgress) progressRef.current?.focus({ preventScroll: true });
@@ -1015,7 +1013,6 @@ export function WorkerTeamView({
                     </div>
                     <svg aria-hidden width="2" height={TEAM_LEAD_CONNECTOR_HEIGHT} className="worker-team-lead-line" data-team-creating={creatingTeam || undefined}>
                       <path d={TEAM_LEAD_CONNECTOR_PATH} />
-                      {flowActive && <WorkerTeamCreationParticles path={TEAM_LEAD_CONNECTOR_PATH} />}
                     </svg>
                     <section
                       aria-label={t('orca.teamView.members')}

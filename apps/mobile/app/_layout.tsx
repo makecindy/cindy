@@ -87,6 +87,7 @@ import {
 } from '@/theme/statusBarSync';
 import { createNavigationTheme } from '@/theme/navigationTheme';
 import { MobileLoginHandoffStage } from '@/components/MobileLoginHandoffStage';
+import { MobileVoiceOverlayHost } from '@/session/MobileVoiceOverlayHost';
 import {
   StartupSplashOverlay,
   useStartupSplash,
@@ -598,6 +599,7 @@ function RootLayout() {
                 <ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>
                 <AndroidUpdateSheet />
                 <MobileUpdateNoticeSheet />
+                <MobileVoiceOverlayHost />
               </StartupSplashOverlay>
             </MobileLoginHandoffProvider>
           </LocaleProvider>
