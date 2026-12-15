@@ -3605,9 +3605,12 @@ function getTrackedControllerIds(): string[] {
     ...topicSubscriptionControllers,
     ...reportedControllerNameByDevice.keys(),
   ]);
-  for (const key of inFlightRemoteInvokeResults.keys()) {
+  for (const [key, entry] of inFlightRemoteInvokeResults) {
     const sep = key.indexOf('\u0000');
-    if (sep > 0) ids.add(key.slice(0, sep));
+    if (sep <= 0) continue;
+    const id = key.slice(0, sep);
+    if (entry.linkEpoch !== (remoteInvokeLinkEpoch.get(id) ?? 0)) continue;
+    ids.add(id);
   }
   for (const key of completedRemoteInvokeResults.keys()) {
     const sep = key.indexOf('\u0000');
@@ -3762,9 +3765,11 @@ function hasStaleVersionedInvokeState(
     }
     return controlVer < minControlVersion || deviceVer < minDeviceVersion;
   };
+  const currentLinkEpoch = remoteInvokeLinkEpoch.get(deviceId) ?? 0;
   for (const [key, entry] of inFlightRemoteInvokeResults) {
     if (
       key.startsWith(prefix)
+      && entry.linkEpoch === currentLinkEpoch
       && isEntryBefore(entry.admittedControlRevocationVersion, entry.admittedDeviceRevocationVersion)
     ) {
       return true;
@@ -3791,8 +3796,9 @@ function hasStaleVersionedInvokeState(
 
 function hasAnyVersionedInvokeState(deviceId: string): boolean {
   const prefix = `${deviceId}\u0000`;
-  for (const key of inFlightRemoteInvokeResults.keys()) {
-    if (key.startsWith(prefix)) return true;
+  const currentLinkEpoch = remoteInvokeLinkEpoch.get(deviceId) ?? 0;
+  for (const [key, entry] of inFlightRemoteInvokeResults) {
+    if (key.startsWith(prefix) && entry.linkEpoch === currentLinkEpoch) return true;
   }
   for (const key of completedRemoteInvokeResults.keys()) {
     if (key.startsWith(prefix)) return true;

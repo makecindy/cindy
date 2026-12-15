@@ -5461,6 +5461,131 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
+  it('excludes already-retired pre-revocation in-flight invokes when classifying a restored controller while still dropping their late replies', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-vd-retired-inflight-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
+      });
+      const storeWriter = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      });
+      const h = createHarness();
+      const handleRemoteHolder = createAiVirtualDisplayRemoteHandler({
+        service: h.service,
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        remoteControlAccessGeneration: accessHolder.remoteControlAccessGeneration,
+        deviceAccessGeneration: accessHolder.deviceAccessGeneration,
+        isControllerAccessAllowed: accessHolder.isControllerAccessAllowed,
+        noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+      });
+
+      let releasePreRevoke!: () => void;
+      const preRevokeGate = new Promise<void>((resolve) => {
+        releasePreRevoke = resolve;
+      });
+      let markPreRevokeEntered!: () => void;
+      const preRevokeEntered = new Promise<void>((resolve) => {
+        markPreRevokeEntered = resolve;
+      });
+      const { client, dispatch, poller, unwire } = createHolderDispatchAndPoller(
+        storeHolder,
+        accessHolder,
+        handleRemoteHolder,
+        {
+          dispatchLocalInvoke: async (channel, args) => {
+            if (channel === 'maker:send' && args[0] === 'pre-revoke-session') {
+              markPreRevokeEntered();
+              await preRevokeGate;
+              return { ok: true, sessionId: 'pre-revoke-session' };
+            }
+            if (channel === 'maker:send') {
+              return { ok: true, sessionId: args[0] };
+            }
+            return handleRemoteHolder(channel, args);
+          },
+        },
+      );
+
+      try {
+        poller.refreshBaseline();
+        client.emitFrame({
+          v: 1,
+          kind: 'link-open',
+          src: 'peer-restored-inflight',
+          id: 'open-1',
+          payload: { controllerName: 'RestoredPeer', capabilities: ['background-link-v1'] },
+        });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-restored-inflight',
+          id: 'req-pre-revoke',
+          payload: { channel: 'maker:send', args: ['pre-revoke-session'] },
+        });
+        await preRevokeEntered;
+
+        await storeWriter.updateDeviceLinkSetting('revokedControllers', (ids) => [
+          ...ids,
+          'peer-restored-inflight',
+        ]);
+        poller.poll();
+        expect(client.closeLink).toHaveBeenCalledWith('peer-restored-inflight', 'revoked', 'inbound');
+        expect(dispatch.getTrackedControllerIds()).not.toContain('peer-restored-inflight');
+
+        await storeWriter.updateDeviceLinkSetting('revokedControllers', (ids) =>
+          ids.filter((id) => id !== 'peer-restored-inflight'),
+        );
+        poller.poll();
+        client.closeLink.mockClear();
+        client.sendInvokeResult.mockClear();
+
+        client.emitFrame({
+          v: 1,
+          kind: 'link-open',
+          src: 'peer-restored-inflight',
+          id: 'open-2',
+          payload: { controllerName: 'RestoredPeer', capabilities: ['background-link-v1'] },
+        });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-restored-inflight',
+          id: 'req-post-restore',
+          payload: { channel: 'maker:send', args: ['post-restore-session'] },
+        });
+
+        await vi.waitFor(() => {
+          expect(client.sendInvokeResult).toHaveBeenCalledWith(
+            'peer-restored-inflight',
+            'req-post-restore',
+            { ok: true, result: { ok: true, sessionId: 'post-restore-session' } },
+          );
+        });
+        expect(client.closeLink).not.toHaveBeenCalled();
+
+        client.sendInvokeResult.mockClear();
+        releasePreRevoke();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(client.sendInvokeResult).not.toHaveBeenCalled();
+        expect(client.closeLink).not.toHaveBeenCalled();
+      } finally {
+        unwire();
+      }
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
+
   it('arms Xvfb parent-death guardian on create and disarms only after destroy finishes cleanup', async () => {
     const events: string[] = [];
     const child = Object.assign(new EventEmitter(), {
@@ -5519,6 +5644,14 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
   it('cleans up owned X11 lock and socket before disarming guardian when destroy falls back to SIGKILL and skips foreign lock owners', async () => {
     const events: string[] = [];
     const signals: string[] = [];
+    const socketDir = path.join(os.tmpdir(), 'cindy-test-sockets');
+    const lockDir = path.join(os.tmpdir(), 'cindy-test-locks');
+    const authDirOwned = path.join(os.tmpdir(), 'cindy-xvfb-sigkill-unit');
+    const authDirForeign = path.join(os.tmpdir(), 'cindy-xvfb-foreign-unit');
+    const lock99 = path.join(lockDir, '.X99-lock');
+    const socket99 = path.join(socketDir, 'X99');
+    const lock100 = path.join(lockDir, '.X100-lock');
+    const socket100 = path.join(socketDir, 'X100');
     const child = Object.assign(new EventEmitter(), {
       pid: 515151,
       stdin: { end: vi.fn(), on: vi.fn() },
@@ -5537,16 +5670,16 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       events.push('disarm-guardian');
     });
     const lockContents = new Map<string, string>([
-      ['/tmp/test-locks/.X99-lock', '    515151\n'],
-      ['/tmp/test-locks/.X100-lock', '    999999\n'],
+      [lock99, '    515151\n'],
+      [lock100, '    999999\n'],
     ]);
 
     const backend = new LinuxAiVirtualDisplayBackend({
       platform: 'linux',
       env: {},
       findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
-      exists: async (target) => target === '/tmp/test-sockets/X99' && events.includes('arm-guardian'),
-      mkdtemp: async () => '/tmp/cindy-xvfb-sigkill-unit',
+      exists: async (target) => target === socket99 && events.includes('arm-guardian'),
+      mkdtemp: async () => authDirOwned,
       readFile: async (target) => {
         const value = lockContents.get(target);
         if (value === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -5563,8 +5696,8 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       },
       verifyXvfbSocketOwner: async () => true,
       sleep: async () => undefined,
-      x11SocketDir: '/tmp/test-sockets',
-      x11LockDir: '/tmp/test-locks',
+      x11SocketDir: socketDir,
+      x11LockDir: lockDir,
     });
 
     await backend.create({ width: 1280, height: 800, label: 'AI Canvas' }, vi.fn());
@@ -5574,9 +5707,9 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     expect(events).toEqual([
       'arm-guardian',
       'sigkill-child',
-      'rm:/tmp/test-locks/.X99-lock',
-      'rm:/tmp/test-sockets/X99',
-      'rm:/tmp/cindy-xvfb-sigkill-unit',
+      `rm:${lock99}`,
+      `rm:${socket99}`,
+      `rm:${authDirOwned}`,
       'disarm-guardian',
     ]);
 
@@ -5596,8 +5729,8 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       platform: 'linux',
       env: {},
       findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
-      exists: async (target) => target === '/tmp/test-sockets/X100' && foreignEvents.includes('arm-guardian'),
-      mkdtemp: async () => '/tmp/cindy-xvfb-foreign-unit',
+      exists: async (target) => target === socket100 && foreignEvents.includes('arm-guardian'),
+      mkdtemp: async () => authDirForeign,
       readFile: async (target) => {
         const value = lockContents.get(target);
         if (value === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -5614,8 +5747,8 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       },
       verifyXvfbSocketOwner: async () => true,
       sleep: async () => undefined,
-      x11SocketDir: '/tmp/test-sockets',
-      x11LockDir: '/tmp/test-locks',
+      x11SocketDir: socketDir,
+      x11LockDir: lockDir,
     });
     const allocateDisplaySpy = vi
       .spyOn(foreignBackend as unknown as { allocateFreeX11DisplayNumber: () => Promise<number> }, 'allocateFreeX11DisplayNumber')
