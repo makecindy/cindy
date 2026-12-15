@@ -3,6 +3,7 @@ import { hostUiApprovalSubjects, isInlineComposerAction, isDynamicComposerContri
 import {
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
   GHOST_HARNESS_REMOTE_WORKSPACE_ARG,
+  GHOST_HARNESS_SESSION_SHARING_ARG,
   parseGhostHarnessAvailability,
 } from '../pluginHarnesses.js';
 import { ghostFileOpenerMatches, ghostFileOpenerWithinCap } from '../pluginFileOpener.js';
@@ -224,18 +225,19 @@ describe('Ghost manifest contract', () => {
     it('keeps guestWorkspace availability only alongside available and remoteWorkspace, and locks CLI flag literals', () => {
       expect(GHOST_HARNESS_REMOTE_WORKSPACE_ARG).toBe('--cindy-remote-workspace');
       expect(GHOST_HARNESS_GUEST_WORKSPACE_ARG).toBe('--cindy-guest-workspace');
+      expect(GHOST_HARNESS_SESSION_SHARING_ARG).toBe('--cindy-session-sharing');
       const parsed = parseGhostHarnessAvailability({
         harnesses: [
-          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
-          { id: 'remote-only', available: true, remoteWorkspace: true, guestWorkspace: 'yes', hostToolsOnly: 'yes' },
+          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true, sessionSharing: true },
+          { id: 'remote-only', available: true, remoteWorkspace: true, guestWorkspace: 'yes', hostToolsOnly: 'yes', sessionSharing: 'yes' },
           { id: 'guest-without-remote', available: true, guestWorkspace: true, hostToolsOnly: true },
-          { id: 'offline', available: false, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
+          { id: 'offline', available: false, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true, sessionSharing: true },
         ],
       }, ['both', 'remote-only', 'guest-without-remote', 'offline']);
       expect(parsed).toEqual({
         ok: true,
         harnesses: [
-          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
+          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true, sessionSharing: true },
           { id: 'remote-only', available: true, remoteWorkspace: true },
           { id: 'guest-without-remote', available: true },
           { id: 'offline', available: false },

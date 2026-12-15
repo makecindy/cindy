@@ -2,7 +2,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 
+import { isAntigravityPluginId } from '@cindy/maker-shared/branding';
+import { effectiveSubscriptionSessionSharing } from '../../shared/subscriptionAccounts.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
+import { readPluginEnginePools } from '../plugin-engine-accounts/store.js';
+import { readSubscriptionSessionSharing } from '../subscription-accounts/store.js';
 import { importExecution, importRuntime } from './sessionImportOwnership.js';
 
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
@@ -76,8 +80,33 @@ export function invalidateImportScan(): void {
   cached = null;
 }
 
-function scope(): string {
-  return JSON.stringify([activeOwnerScopeKey(), getCurrentDbClientUserId(), getCurrentDbClientSnapshot()?.clientEpoch]);
+function disabledInboundSources(): Set<ImportSourceId> {
+  const disabled = new Set<ImportSourceId>();
+  try {
+    if (readSubscriptionSessionSharing('openai').inbound === 'off') disabled.add('codex');
+  } catch { }
+  try {
+    if (readSubscriptionSessionSharing('anthropic').inbound === 'off') disabled.add('claude');
+  } catch { }
+  try {
+    for (const [engineKey, pool] of Object.entries(readPluginEnginePools())) {
+      const split = engineKey.indexOf(':');
+      const ghostId = split > 0 ? engineKey.slice(0, split) : engineKey;
+      if (isAntigravityPluginId(ghostId) && effectiveSubscriptionSessionSharing(pool.sessionSharing).inbound === 'off') {
+        disabled.add('antigravity');
+      }
+    }
+  } catch { }
+  return disabled;
+}
+
+function scope(includeDisabled = false): string {
+  return JSON.stringify([
+    activeOwnerScopeKey(),
+    getCurrentDbClientUserId(),
+    getCurrentDbClientSnapshot()?.clientEpoch,
+    includeDisabled ? [] : [...disabledInboundSources()].sort(),
+  ]);
 }
 
 export async function readExistingKeysFromDb(
@@ -297,13 +326,16 @@ export function mergeScannedSessions(params: {
   return { result, sessions, imported };
 }
 
-async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> {
+async function runScan(scopeKey: string, force: boolean, includeDisabled: boolean): Promise<ScanSnapshot> {
   const startedAt = Date.now();
   const paths = importRuntime().scanPaths();
   const env = defaultClassifyEnv({ appDataDir: paths.appData, dialogueRoots: paths.dialogues });
   const ctx = { homeDir: paths.homeDir ?? os.homedir(), cindyUserDataDir: paths.userData };
+  const disabled = includeDisabled ? new Set<ImportSourceId>() : disabledInboundSources();
+  const adapters = (importExecution.getStore()?.sources ?? SOURCE_ADAPTERS)
+    .filter((adapter) => !disabled.has(adapter.id));
   const [settled, existing] = await Promise.all([
-    Promise.all((importExecution.getStore()?.sources ?? SOURCE_ADAPTERS).map(async (adapter) => {
+    Promise.all(adapters.map(async (adapter) => {
       try {
         return { adapter, result: await adapter.list(ctx), error: null as string | null };
       } catch (err) {
@@ -323,22 +355,22 @@ async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> 
   return { scope: scopeKey, expiresAt: Date.now() + CACHE_TTL_MS, result, sessions, imported };
 }
 
-async function snapshot(force: boolean): Promise<ScanSnapshot> {
-  const s = scope();
+async function snapshot(force: boolean, includeDisabled = false): Promise<ScanSnapshot> {
+  const s = scope(includeDisabled);
   importExecution.getStore()?.preSend();
   if (!force && cached && cached.scope === s && cached.expiresAt > Date.now()) return cached;
   if (inFlight?.scope === s) {
     const active = inFlight;
     const snapshotResult = await active.promise;
-    if (force && !active.force && scope() === s && snapshotResult.result.candidates.some(c => c.missingDir === null)) {
-      return snapshot(true);
+    if (force && !active.force && scope(includeDisabled) === s && snapshotResult.result.candidates.some(c => c.missingDir === null)) {
+      return snapshot(true, includeDisabled);
     }
-    if (s !== scope()) throw Error('account changed during import scan');
+    if (s !== scope(includeDisabled)) throw Error('account changed during import scan');
     importExecution.getStore()?.preSend();
     return snapshotResult;
   }
-  const promise = runScan(s, force).then((snap) => {
-    if (scope() !== s) throw Error('account changed during import scan');
+  const promise = runScan(s, force, includeDisabled).then((snap) => {
+    if (scope(includeDisabled) !== s) throw Error('account changed during import scan');
     importExecution.getStore()?.preSend();
     cached = snap;
     return snap;
@@ -350,9 +382,9 @@ async function snapshot(force: boolean): Promise<ScanSnapshot> {
 }
 
 export async function scanImportSources(force = false): Promise<ImportScanResult> {
-  const owner = scope();
-  const snap = await snapshot(force);
-  if (scope() !== owner) throw Error('account changed during import scan');
+  const owner = scope(false);
+  const snap = await snapshot(force, false);
+  if (scope(false) !== owner) throw Error('account changed during import scan');
   importExecution.getStore()?.preSend();
   return snap.result;
 }
@@ -361,10 +393,11 @@ export async function resolveSourceSessions(
   keys: string[],
   options: { includeImported?: boolean } = {},
 ): Promise<Map<string, SourceSession>> {
+  const includeDisabled = options.includeImported === true;
   const usable = (snap: ScanSnapshot, k: string) =>
     snap.sessions.has(k) && (options.includeImported === true || !snap.imported.has(k));
-  let snap = await snapshot(false);
-  if (keys.some((k) => !usable(snap, k))) snap = await snapshot(true);
+  let snap = await snapshot(false, includeDisabled);
+  if (keys.some((k) => !usable(snap, k))) snap = await snapshot(true, includeDisabled);
   const out = new Map<string, SourceSession>();
   for (const k of keys) {
     const s = snap.sessions.get(k);

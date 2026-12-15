@@ -3,6 +3,7 @@ import { PluginEngineAccountModelUnavailableError } from './accountSelectionFail
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
+import { isAntigravityPluginId } from '@cindy/maker-shared/branding';
 import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
 import { hasResolvedPluginWindowModels, pluginWindowScopeAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
@@ -66,14 +67,18 @@ import {
 } from '../../shared/providerGroup.js';
 import { DEFAULT_ROUTE_STRATEGY, type RouteStrategy } from '../../shared/routeStrategy.js';
 import {
+  DEFAULT_SUBSCRIPTION_SESSION_SHARING,
   MAX_SUBSCRIPTION_ACCOUNTS,
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
+  effectiveSubscriptionSessionSharing,
   isPluginEngineProviderIdShape,
   parsePluginEngineSessionAccountView,
   type PluginEngineSessionAccountView,
   type SubscriptionAccountCommand,
   type SubscriptionAccountView,
+  type SubscriptionOutboundSessionSharing,
   type SubscriptionPoolView,
+  type SubscriptionSessionSharingView,
 } from '../../shared/subscriptionAccounts.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../shared/pluginEngines.js';
 import { isOrganizationPluginNamespace, parsePluginStoragePart } from '../../shared/pluginIdentity.js';
@@ -1017,6 +1022,7 @@ export async function refreshPluginEngineAccountForSend(engineKey: string, accou
 export interface PluginEngineAccountLease {
   accountId: string;
   accountDir: string | undefined;
+  sessionSharing?: SubscriptionOutboundSessionSharing;
   pinned: boolean;
   assertDispatchable(): void;
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
@@ -1277,6 +1283,10 @@ export async function acquirePluginEngineAccount(
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
   };
   const accountDir = dirOf(ref, selected);
+  const engine = liveEngine(engineKey);
+  const sessionSharing = engine?.sessionSharing === true
+    ? effectiveSubscriptionSessionSharing(effectivePluginEnginePool(engineKey).sessionSharing).outbound
+    : undefined;
   let quotaLogin = state.status.get(key)?.quotaLogin;
   const setRunning = (value: boolean, currentModel?: string) => {
     if (released) return;
@@ -1296,6 +1306,7 @@ export async function acquirePluginEngineAccount(
   return {
     accountId: selected,
     accountDir,
+    ...(sessionSharing ? { sessionSharing } : {}),
     pinned,
     assertDispatchable() {
       assertOwner(state);
@@ -1828,6 +1839,7 @@ export async function readPluginEnginePoolView(
   providerId: string,
   taskId?: string,
   refresh: boolean | { retryStatus?: true | string; refreshUsageAccountId?: string } = false,
+  includeSessionSharing = false,
 ): Promise<SubscriptionPoolView> {
   const ref = resolvePluginEngineProvider(providerId);
   const engine = ref && liveEngine(ref.engineKey);
@@ -1851,7 +1863,7 @@ export async function readPluginEnginePoolView(
     }));
   }
   assertOwner(state);
-  const view = projectPluginEnginePool(state, ref, engine.accounts, pool, accounts, taskId);
+  const view = projectPluginEnginePool(state, ref, engine, pool, accounts, taskId, false, includeSessionSharing);
   if (engine.reportsUsage && view.pluginEngine) {
     view.pluginEngine.canRefreshUsage = true;
     for (const row of view.accounts) {
@@ -1868,14 +1880,32 @@ export async function readPluginEnginePoolView(
   return view;
 }
 
+function pluginEngineSessionSharingView(
+  ref: PluginEngineProviderRef,
+  engine: PluginHarness,
+  pool: PluginEnginePoolConfig,
+): SubscriptionSessionSharingView {
+  const policy = effectiveSubscriptionSessionSharing(pool.sessionSharing);
+  const outboundSupported = engine.sessionSharing === true;
+  const inboundSupported = isAntigravityPluginId(ref.ghostId);
+  return {
+    outbound: policy.outbound,
+    inbound: policy.inbound,
+    outboundSupported,
+    inboundSupported,
+    ...(outboundSupported ? { effectiveOutbound: policy.outbound } : {}),
+  };
+}
+
 function projectPluginEnginePool(
   state: AccountViewState,
   ref: PluginEngineProviderRef,
-  engine: NonNullable<PluginHarness['accounts']>,
+  engine: PluginHarness,
   pool: PluginEnginePoolConfig,
   accounts: PluginEngineAccountConfig[],
   taskId: string | undefined,
   statusReadOnly = false,
+  includeSessionSharing = false,
 ): SubscriptionPoolView {
   const bound = taskId ? readPluginEngineBinding(ref.engineKey, `task:${taskId}`) : undefined;
   return {
@@ -1885,9 +1915,10 @@ function projectPluginEnginePool(
     ...(taskId !== undefined ? { boundAccountId: bound?.accountId ?? null } : {}),
     accounts: displayedPluginEngineAccounts(state, ref.engineKey, accounts, ref.suffix, bound?.accountId)
       .map(account => accountView(state, ref, account, !statusReadOnly)),
+    ...(includeSessionSharing ? { sessionSharing: pluginEngineSessionSharingView(ref, engine, pool) } : {}),
     pluginEngine: {
       engineKey: ref.engineKey,
-      methods: engine.methods.map(method => ({ ...method })),
+      methods: (engine.accounts?.methods ?? []).map(method => ({ ...method })),
       ...(ref.suffix ? { separate: true as const } : {}),
       ...(statusReadOnly ? { statusReadOnly: true as const } : {}),
     },
@@ -1908,7 +1939,11 @@ function cachedAccountRuntime(): AccountViewState {
   };
 }
 
-export function readPluginEnginePoolSnapshot(providerId: string, taskId?: string): SubscriptionPoolView {
+export function readPluginEnginePoolSnapshot(
+  providerId: string,
+  taskId?: string,
+  includeSessionSharing = false,
+): SubscriptionPoolView {
   const state = cachedAccountRuntime();
   const ref = resolvePluginEngineProvider(providerId);
   const engine = ref && readPublishedPluginHarness(ref.engineKey);
@@ -1917,7 +1952,7 @@ export function readPluginEnginePoolSnapshot(providerId: string, taskId?: string
   }
   const pool = effectivePluginEnginePool(ref.engineKey);
   const accounts = engine.accounts.methods.length ? providerAccounts(pool, ref.suffix) : [DEFAULT_PLUGIN_ENGINE_ACCOUNT];
-  return projectPluginEnginePool(state, ref, engine.accounts, pool, accounts, taskId, true);
+  return projectPluginEnginePool(state, ref, engine, pool, accounts, taskId, true, includeSessionSharing);
 }
 
 export function readPluginEngineSessionAccountSnapshot(
@@ -2047,6 +2082,7 @@ async function refreshUsageAfterLogin(state: RuntimeState, ref: PluginEngineProv
 
 export async function runPluginEngineAccountCommand(
   command: SubscriptionAccountCommand & { methodId?: string; secret?: string },
+  includeSessionSharing = false,
 ): Promise<SubscriptionPoolView> {
   const ref = parsePluginEngineProviderId(command.providerId);
   if (!ref) throw new Error('Account not found');
@@ -2054,6 +2090,11 @@ export async function runPluginEngineAccountCommand(
   const engine = liveEngine(ref.engineKey);
   if (!engine?.accounts) throw new Error('Account not found');
   const multi = engine.accounts.methods.length > 0;
+  const readView = (
+    id: string,
+    taskId?: string,
+    refresh: boolean | { retryStatus?: true | string; refreshUsageAccountId?: string } = false,
+  ) => readPluginEnginePoolView(id, taskId, refresh, includeSessionSharing);
   const methodFor = (id: string | undefined) => {
     const method = engine.accounts!.methods.find(entry => entry.id === id) ?? (id === undefined ? engine.accounts!.methods[0] : undefined);
     if (!method) throw new Error('login_failed');
@@ -2061,7 +2102,7 @@ export async function runPluginEngineAccountCommand(
   };
   switch (command.action) {
     case 'read':
-      return readPluginEnginePoolView(command.providerId, command.taskId, command);
+      return readView(command.providerId, command.taskId, command);
     case 'add': {
       if (!multi) throw new Error('Account not found');
       const pool = effectivePluginEnginePool(ref.engineKey);
@@ -2088,7 +2129,7 @@ export async function runPluginEngineAccountCommand(
       void clearPluginEngineAccountCooling(ref.engineKey, accountId);
       const retryStatus = ref.suffix === null && pool.accounts.length === 1 && pool.accounts[0]?.id === 'default'
         ? 'default' : undefined;
-      return readPluginEnginePoolView(command.providerId, undefined, { retryStatus });
+      return readView(command.providerId, undefined, { retryStatus });
     }
     case 'create': {
       if (!multi || ref.suffix !== null) throw new Error('Account not found');
@@ -2117,7 +2158,7 @@ export async function runPluginEngineAccountCommand(
         };
       });
       void clearPluginEngineAccountCooling(ref.engineKey, accountId);
-      return readPluginEnginePoolView(pluginEngineProviderId(ref.engineKey, createdSuffix));
+      return readView(pluginEngineProviderId(ref.engineKey, createdSuffix));
     }
     case 'login': {
       if (!multi) throw new Error('Account not found');
@@ -2148,7 +2189,7 @@ export async function runPluginEngineAccountCommand(
       state.cooling.delete(accountKey(ref.engineKey, account.id));
       state.coolingRecordedAt.delete(accountKey(ref.engineKey, account.id));
       void clearPluginEngineAccountCooling(ref.engineKey, account.id);
-      return readPluginEnginePoolView(command.providerId);
+      return readView(command.providerId);
     }
     case 'cancel': {
       const login = state.logins.get(`${ref.engineKey}|${command.loginKey}`);
@@ -2156,7 +2197,7 @@ export async function runPluginEngineAccountCommand(
         login.cancelled = true;
         if (login.started) await cancelPluginHarnessAccountLogin(ref.engineKey, login.dir).catch(() => {});
       }
-      return readPluginEnginePoolView(command.providerId);
+      return readView(command.providerId);
     }
     case 'remove': {
       const pool = effectivePluginEnginePool(ref.engineKey);
@@ -2174,7 +2215,7 @@ export async function runPluginEngineAccountCommand(
       state.cooling.delete(key);
       state.coolingRecordedAt.delete(key);
       void clearPluginEngineAccountCooling(ref.engineKey, command.accountId);
-      return readPluginEnginePoolView(command.providerId);
+      return readView(command.providerId);
     }
     case 'reorder': {
       const pool = effectivePluginEnginePool(ref.engineKey);
@@ -2186,7 +2227,7 @@ export async function runPluginEngineAccountCommand(
         let next = 0;
         return { ...current, accounts: current.accounts.map(entry => (moving.has(entry.id) ? byId.get(order[next++]!) ?? entry : entry)) };
       });
-      return readPluginEnginePoolView(command.providerId);
+      return readView(command.providerId);
     }
     case 'configure': {
       const pool = effectivePluginEnginePool(ref.engineKey);
@@ -2196,6 +2237,13 @@ export async function runPluginEngineAccountCommand(
         ...(command.strategy && ref.suffix === null ? { strategy: command.strategy } : {}),
         ...(command.strategy && ref.suffix !== null
           ? { providers: { ...current.providers, [ref.suffix]: { strategy: command.strategy } } } : {}),
+        ...(command.sessionSharing ? {
+          sessionSharing: {
+            ...DEFAULT_SUBSCRIPTION_SESSION_SHARING,
+            ...current.sessionSharing,
+            ...command.sessionSharing,
+          },
+        } : {}),
         accounts: current.accounts.map(entry => entry.id !== command.accountId ? entry : {
           ...entry,
           ...(command.paused !== undefined ? { paused: command.paused } : {}),
@@ -2204,7 +2252,7 @@ export async function runPluginEngineAccountCommand(
           ...(command.label !== undefined ? { label: command.label ?? undefined } : {}),
         }),
       }));
-      return readPluginEnginePoolView(command.providerId);
+      return readView(command.providerId);
     }
     case 'place': {
       const pool = effectivePluginEnginePool(ref.engineKey);
@@ -2224,8 +2272,8 @@ export async function runPluginEngineAccountCommand(
         else placement[command.accountId] = target.suffix;
         return { ...current, providers, placement };
       });
-      return readPluginEnginePoolView(createdSuffix ? pluginEngineProviderId(ref.engineKey, createdSuffix) : command.providerId)
-        .catch(() => readPluginEnginePoolView(pluginEngineProviderId(ref.engineKey)));
+      return readView(createdSuffix ? pluginEngineProviderId(ref.engineKey, createdSuffix) : command.providerId)
+        .catch(() => readView(pluginEngineProviderId(ref.engineKey)));
     }
     case 'merge': {
       const target = parsePluginEngineProviderId(command.target);
@@ -2240,7 +2288,7 @@ export async function runPluginEngineAccountCommand(
         }
         return { ...current, placement };
       });
-      return readPluginEnginePoolView(command.target);
+      return readView(command.target);
     }
     case 'remove-provider': {
       const pool = effectivePluginEnginePool(ref.engineKey);
@@ -2253,7 +2301,7 @@ export async function runPluginEngineAccountCommand(
         delete providers[ref.suffix!];
         return { ...current, accounts: current.accounts.filter(account => !ids.has(account.id)), placement, providers };
       });
-      return readPluginEnginePoolView(pluginEngineProviderId(ref.engineKey));
+      return readView(pluginEngineProviderId(ref.engineKey));
     }
     default:
       throw new Error('Account not found');

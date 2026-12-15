@@ -5,6 +5,7 @@ import type { ClaudeSubscriptionUsageSnapshot } from './claudeSubscriptionUsage.
 import type { OpenAiGroupAccount } from './openAiAccountGroup.js';
 
 export const SUBSCRIPTION_ACCOUNTS_CHANNEL = 'maker:subscription-accounts';
+export const SUBSCRIPTION_ACCOUNTS_V2_CHANNEL = 'maker:subscription-accounts:v2';
 export const pluginLoginErrorKeys = new Map([
   ['timeout', 'subscriptionAccounts.pluginLoginTimeout'],
   ['login_in_progress', 'subscriptionAccounts.pluginLoginBusy'],
@@ -14,6 +15,56 @@ export const pluginLoginErrorKeys = new Map([
 export const SUBSCRIPTION_ACCOUNTS_CHANGED = 'subscription-accounts:changed';
 export const DEFAULT_ACCOUNT_USAGE_SCOPE = 'default-subscription-account';
 export type SubscriptionProvider = 'anthropic' | 'openai';
+export const SUBSCRIPTION_OUTBOUND_SESSION_SHARING = ['isolated', 'shared'] as const;
+export type SubscriptionOutboundSessionSharing = (typeof SUBSCRIPTION_OUTBOUND_SESSION_SHARING)[number];
+export const SUBSCRIPTION_INBOUND_SESSION_SHARING = ['import', 'off'] as const;
+export type SubscriptionInboundSessionSharing = (typeof SUBSCRIPTION_INBOUND_SESSION_SHARING)[number];
+export interface SubscriptionSessionSharingPolicy {
+  outbound: SubscriptionOutboundSessionSharing;
+  inbound: SubscriptionInboundSessionSharing;
+}
+export const DEFAULT_SUBSCRIPTION_SESSION_SHARING: Readonly<SubscriptionSessionSharingPolicy> = {
+  outbound: 'isolated',
+  inbound: 'import',
+};
+export type SubscriptionSessionIsolationState = 'isolated' | 'shared' | 'fallback-shared';
+export interface SubscriptionSessionSharingView {
+  outbound: SubscriptionOutboundSessionSharing;
+  inbound: SubscriptionInboundSessionSharing;
+  outboundSupported: boolean;
+  inboundSupported: boolean;
+  effectiveOutbound?: SubscriptionSessionIsolationState;
+  fallbackReason?: 'keyring-credential-store' | 'credential-bridge-unavailable';
+}
+export function isSubscriptionOutboundSessionSharing(value: unknown): value is SubscriptionOutboundSessionSharing {
+  return value === 'isolated' || value === 'shared';
+}
+export function isSubscriptionInboundSessionSharing(value: unknown): value is SubscriptionInboundSessionSharing {
+  return value === 'import' || value === 'off';
+}
+export function normalizeSubscriptionSessionSharing(raw: unknown): SubscriptionSessionSharingPolicy | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  const hasOutbound = isSubscriptionOutboundSessionSharing(value.outbound);
+  const hasInbound = isSubscriptionInboundSessionSharing(value.inbound);
+  if (!hasOutbound && !hasInbound) return undefined;
+  return {
+    outbound: hasOutbound ? (value.outbound as SubscriptionOutboundSessionSharing) : DEFAULT_SUBSCRIPTION_SESSION_SHARING.outbound,
+    inbound: hasInbound ? (value.inbound as SubscriptionInboundSessionSharing) : DEFAULT_SUBSCRIPTION_SESSION_SHARING.inbound,
+  };
+}
+export function effectiveSubscriptionSessionSharing(
+  policy: Partial<SubscriptionSessionSharingPolicy> | undefined,
+): SubscriptionSessionSharingPolicy {
+  return {
+    outbound: isSubscriptionOutboundSessionSharing(policy?.outbound)
+      ? policy.outbound
+      : DEFAULT_SUBSCRIPTION_SESSION_SHARING.outbound,
+    inbound: isSubscriptionInboundSessionSharing(policy?.inbound)
+      ? policy.inbound
+      : DEFAULT_SUBSCRIPTION_SESSION_SHARING.inbound,
+  };
+}
 export interface SubscriptionPoolScheduling {
   version: 1;
   accounts: number;
@@ -95,6 +146,7 @@ export interface SubscriptionPoolConfig {
   disconnected?: boolean;
   legacyCodexDefault?: boolean;
   legacyCodexAccounts?: Record<string, string>;
+  sessionSharing?: SubscriptionSessionSharingPolicy;
   strategy: RouteStrategy;
   accounts: SubscriptionAccountConfig[];
 }
@@ -155,6 +207,7 @@ export interface SubscriptionPoolView {
   accounts: SubscriptionAccountView[];
   defaultAdded?: boolean;
   pluginEngine?: PluginEnginePoolInfo;
+  sessionSharing?: SubscriptionSessionSharingView;
 }
 export interface PluginEnginePoolInfo {
   engineKey: string;
@@ -187,6 +240,7 @@ export type SubscriptionAccountCommand =
       action: 'configure';
       providerId: string;
       strategy?: RouteStrategy;
+      sessionSharing?: Partial<SubscriptionSessionSharingPolicy>;
       accountId?: string;
       paused?: boolean;
       limit?: number | null;

@@ -52,19 +52,22 @@ export function refreshLinkedSubscriptionProvider(kind: SubscriptionProvider) {
 export async function executeSubscriptionAccountCommand(
   command: SubscriptionAccountCommand,
   assertCanMerge?: () => void,
+  includeSessionSharing = false,
 ) {
   const owner = activeOwnerScopeKey();
   const assertCurrent = () => {
     if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription accounts changed');
   };
-  if (isPluginEngineProviderIdShape(command.providerId)) return runPluginEngineAccountCommand(command);
+  if (isPluginEngineProviderIdShape(command.providerId)) {
+    return runPluginEngineAccountCommand(command, includeSessionSharing);
+  }
   if (command.action === 'merge' || command.action === 'place' || command.action === 'add') {
     await registerLegacyCodexConnection(command.action === 'place' ? null : command.providerId, assertCurrent);
     if (command.action !== 'add') await registerLegacyCodexConnection(command.target, assertCurrent);
     if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
       throw new Error('Subscription accounts changed');
   }
-  let result = await runSubscriptionAccountCommand(command, assertCanMerge);
+  let result = await runSubscriptionAccountCommand(command, assertCanMerge, undefined, includeSessionSharing);
   const kind = result.kind ?? resolveSubscriptionPoolProvider(command.providerId)?.kind;
   if (
     command.action === 'read' &&
@@ -90,7 +93,13 @@ export async function executeSubscriptionAccountCommand(
         ? readAccountBinding(`native:${meta.sdkSessionId}`, kind)?.accountId
         : undefined;
       if (result.boundAccountId && !result.accounts.some(account => account.id === result.boundAccountId)) {
-        result = await readSubscriptionPool(command.providerId, false, command.taskId, meta?.sdkSessionId);
+        result = await readSubscriptionPool(
+          command.providerId,
+          false,
+          command.taskId,
+          meta?.sdkSessionId,
+          includeSessionSharing,
+        );
         assertCurrent();
       }
     }

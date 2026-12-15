@@ -53,10 +53,14 @@ const OWNER_B = 'owner-batch5d-b';
 const SUBSCRIPTION_ENTRY = HOST_IPC_FAMILIES['maker-subscription-accounts'].find(
   entry => entry.channel === 'maker:subscription-accounts',
 );
+const SUBSCRIPTION_V2_ENTRY = HOST_IPC_FAMILIES['maker-subscription-accounts'].find(
+  entry => entry.channel === 'maker:subscription-accounts:v2',
+);
 const MEMORY_ENTRY = HOST_IPC_FAMILIES['maker-memory'].find(
   entry => entry.channel === 'maker:memory:get',
 );
 assert.ok(SUBSCRIPTION_ENTRY, 'maker:subscription-accounts must be registered');
+assert.ok(SUBSCRIPTION_V2_ENTRY, 'maker:subscription-accounts:v2 must be registered');
 assert.ok(MEMORY_ENTRY, 'maker:memory:get must be registered');
 
 function treeFingerprint(root) {
@@ -132,7 +136,7 @@ async function createHarness(t) {
     isOwnerBoundaryPending: () => boundaryPending,
     log: event => events.push(event),
     bindings,
-    entries: [MEMORY_ENTRY, SUBSCRIPTION_ENTRY],
+    entries: [MEMORY_ENTRY, SUBSCRIPTION_ENTRY, SUBSCRIPTION_V2_ENTRY],
   });
   const server = createHostServer({
     token: TOKEN,
@@ -723,4 +727,32 @@ test('boundary pending refuses before touching the Host store', { timeout: TEST_
     return true;
   });
   assert.deepEqual(h.fingerprint(), before);
+});
+
+test('maker:subscription-accounts keeps v1 shape unchanged and exposes sessionSharing only on v2', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  await seedSubscriptionStore(h.profileDir);
+  const v1 = await h.invokeSubscription({ action: 'read', providerId: 'anthropic' });
+  assert.equal('sessionSharing' in v1, false);
+
+  const v1Reject = await h.rawPost(
+    SUBSCRIPTION_ENTRY,
+    [{ action: 'configure', providerId: 'anthropic', sessionSharing: { inbound: 'off' } }],
+    getActiveDataOwnerPushStamp(),
+  );
+  assert.equal(v1Reject.status, 400);
+
+  const v2Response = await h.rawPost(
+    SUBSCRIPTION_V2_ENTRY,
+    [{ action: 'read', providerId: 'anthropic' }],
+    getActiveDataOwnerPushStamp(),
+  );
+  assert.equal(v2Response.status, 200);
+  const v2 = (await v2Response.json()).result;
+  assert.deepEqual(v2.sessionSharing, {
+    outbound: 'isolated',
+    inbound: 'import',
+    outboundSupported: false,
+    inboundSupported: true,
+  });
 });

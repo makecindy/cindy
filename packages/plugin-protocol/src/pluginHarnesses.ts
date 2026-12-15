@@ -152,6 +152,7 @@ export const GHOST_HARNESS_GUEST_WORKSPACE_ARG = '--cindy-guest-workspace';
 export const GHOST_HARNESS_HOST_TOOLS_ONLY_ARG = '--cindy-host-tools-only';
 
 export const GHOST_HARNESS_ACCOUNT_DIR_ARG = '--cindy-account-dir';
+export const GHOST_HARNESS_SESSION_SHARING_ARG = '--cindy-session-sharing';
 export const GHOST_HARNESS_MODEL_PROTOCOLS = [
   'openai-responses',
   'openai-chat',
@@ -198,6 +199,7 @@ export interface GhostHarnessAvailability {
   remoteWorkspace?: true;
   guestWorkspace?: true;
   hostToolsOnly?: true;
+  sessionSharing?: true;
   hostModelRouting?: GhostHarnessHostModelRouting;
   id: string;
   available: boolean;
@@ -437,6 +439,7 @@ export function parseGhostHarnessAvailability(
       ...(item.available && item.remoteWorkspace === true ? { remoteWorkspace: true } : {}),
       ...(item.available && item.remoteWorkspace === true && item.guestWorkspace === true ? { guestWorkspace: true } : {}),
       ...(item.available && item.remoteWorkspace === true && item.hostToolsOnly === true ? { hostToolsOnly: true } : {}),
+      ...(item.available && item.sessionSharing === true ? { sessionSharing: true } : {}),
       ...(item.available && hostModelRouting.routing ? { hostModelRouting: hostModelRouting.routing } : {}),
       available: item.available as boolean,
       ...(item.reason !== undefined ? { reason: item.reason as string } : {}),

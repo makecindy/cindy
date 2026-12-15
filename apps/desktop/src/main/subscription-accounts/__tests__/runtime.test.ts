@@ -11979,4 +11979,93 @@ describe('subscription bindings at smart route source changes', () => {
       vi.useRealTimers();
     }
   });
+
+  it('controls Codex historyDir isolation via sessionSharing policy and surfaces keyring and bridge fallbacks', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-codex-sharing-'));
+    try {
+      const externalHome = path.join(root, 'external-codex');
+      mkdirSync(externalHome, { recursive: true });
+      h.defaultAccountDir = externalHome;
+      h.pools.openai = {
+        strategy: 'order',
+        accounts: [account('default')],
+      };
+
+      const v1View = await readSubscriptionPool('openai');
+      expect(v1View.sessionSharing).toBeUndefined();
+
+      const isolatedView = await readSubscriptionPool('openai', false, undefined, undefined, true);
+      expect(isolatedView.sessionSharing).toEqual({
+        outbound: 'isolated',
+        inbound: 'import',
+        outboundSupported: true,
+        inboundSupported: true,
+        effectiveOutbound: 'isolated',
+      });
+      const isolatedLease = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+      expect(isolatedLease?.account?.historyDir).toBe('/existing-cindy/codex-home');
+      isolatedLease?.release();
+
+      h.tokens.mockResolvedValueOnce({ canDispatch: () => false });
+      const bridgeFailView = await readSubscriptionPool('openai', false, undefined, undefined, true);
+      expect(bridgeFailView.sessionSharing).toEqual({
+        outbound: 'isolated',
+        inbound: 'import',
+        outboundSupported: true,
+        inboundSupported: true,
+        effectiveOutbound: 'fallback-shared',
+        fallbackReason: 'credential-bridge-unavailable',
+      });
+      h.tokens.mockResolvedValueOnce({ canDispatch: () => false });
+      const bridgeFailLease = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+      expect(bridgeFailLease?.account?.historyDir).toBeUndefined();
+      bridgeFailLease?.release();
+
+      const sharedView = await runSubscriptionAccountCommand({
+        action: 'configure',
+        providerId: 'openai',
+        sessionSharing: { outbound: 'shared', inbound: 'off' },
+      }, undefined, undefined, true);
+      expect(sharedView.sessionSharing).toEqual({
+        outbound: 'shared',
+        inbound: 'off',
+        outboundSupported: true,
+        inboundSupported: true,
+        effectiveOutbound: 'shared',
+      });
+      const sharedLease = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+      expect(sharedLease?.account?.historyDir).toBeUndefined();
+      sharedLease?.release();
+
+      writeFileSync(path.join(externalHome, 'config.toml'), 'cli_auth_credentials_store = "keyring"\n');
+      const fallbackView = await runSubscriptionAccountCommand({
+        action: 'configure',
+        providerId: 'openai',
+        sessionSharing: { outbound: 'isolated' },
+      }, undefined, undefined, true);
+      expect(fallbackView.sessionSharing).toEqual({
+        outbound: 'isolated',
+        inbound: 'off',
+        outboundSupported: true,
+        inboundSupported: true,
+        effectiveOutbound: 'fallback-shared',
+        fallbackReason: 'keyring-credential-store',
+      });
+
+      h.pools.anthropic = { strategy: 'order', accounts: [account('default')] };
+      const claudeView = await runSubscriptionAccountCommand({
+        action: 'configure',
+        providerId: 'anthropic',
+        sessionSharing: { inbound: 'off' },
+      }, undefined, undefined, true);
+      expect(claudeView.sessionSharing).toEqual({
+        outbound: 'isolated',
+        inbound: 'off',
+        outboundSupported: false,
+        inboundSupported: true,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

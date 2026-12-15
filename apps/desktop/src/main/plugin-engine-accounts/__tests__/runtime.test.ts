@@ -2286,3 +2286,39 @@ it('clears model and claude cooldowns from all-empty models[] windows by group l
   await readPluginEnginePoolView(PROVIDER, undefined, true);
   expect(h.clearCooling).not.toHaveBeenCalled();
 });
+
+it('configures plugin-engine sessionSharing policy and forwards outbound mode on account lease when supported', async () => {
+  const agyEngine = 'cindy-antigravity-acp:agy';
+  const agyProvider = `acp-plugin:${agyEngine}`;
+  h.harnesses = [{ ...h.harnesses[0], key: agyEngine, ghostId: 'cindy-antigravity-acp', harnessId: 'agy', sessionSharing: true }];
+  h.status.set('default', { state: 'signed-in', identity: { email: 'user@example.test' } });
+  const v1 = await readPluginEnginePoolView(agyProvider);
+  expect(v1.sessionSharing).toBeUndefined();
+  const initial = await readPluginEnginePoolView(agyProvider, undefined, false, true);
+  expect(initial.sessionSharing).toEqual({
+    outbound: 'isolated',
+    inbound: 'import',
+    outboundSupported: true,
+    inboundSupported: true,
+    effectiveOutbound: 'isolated',
+  });
+  const leaseIsolated = await acquirePluginEngineAccount(agyProvider, undefined, []);
+  expect(leaseIsolated?.sessionSharing).toBe('isolated');
+  leaseIsolated?.release();
+
+  const updated = await runPluginEngineAccountCommand({
+    action: 'configure',
+    providerId: agyProvider,
+    sessionSharing: { outbound: 'shared', inbound: 'off' },
+  }, true);
+  expect(updated.sessionSharing).toEqual({
+    outbound: 'shared',
+    inbound: 'off',
+    outboundSupported: true,
+    inboundSupported: true,
+    effectiveOutbound: 'shared',
+  });
+  const leaseShared = await acquirePluginEngineAccount(agyProvider, undefined, []);
+  expect(leaseShared?.sessionSharing).toBe('shared');
+  leaseShared?.release();
+});

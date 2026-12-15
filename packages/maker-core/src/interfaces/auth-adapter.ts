@@ -21,6 +21,7 @@ export interface NativeSubscriptionAccount {
   readonly contextProviderId?: string;
   configDir: string;
   readonly historyDir?: string;
+  readonly sessionSharing?: 'isolated' | 'shared';
   defaultProfile?: boolean;
   assertCurrent(): void;
   readState(): Promise<AuthState>;

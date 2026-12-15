@@ -127,6 +127,7 @@ export interface AcpEndpointConnectOptions {
   guestWorkspace?: boolean;
   hostToolsOnly?: boolean;
   accountDir?: string;
+  sessionSharing?: 'isolated' | 'shared';
   hostModelRoute?: { providerId: string; model?: string; effort?: Effort };
   sessionId?: string;
 }
@@ -517,11 +518,13 @@ export class AcpAgent extends BaseAgent {
     const libraryRoot = reviewMode || hosted ? undefined : opts[LIBRARY_READ_ROOT];
     const account = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     const accountDir = account && !account.defaultProfile && account.configDir ? account.configDir : undefined;
+    const sessionSharing = account?.sessionSharing;
     const connectOptions: AcpEndpointConnectOptions = {
       ...(hosted ? { remoteWorkspace: true } : {}),
       ...(hosted?.guest ? { guestWorkspace: true } : {}),
       ...(application ? { hostToolsOnly: true } : {}),
       ...(accountDir ? { accountDir } : {}),
+      ...(sessionSharing ? { sessionSharing } : {}),
       ...(hostProviderId ? { hostModelRoute: {
         providerId: hostProviderId,
         ...(opts.model ? { model: opts.model } : {}),
@@ -534,7 +537,7 @@ export class AcpAgent extends BaseAgent {
       : opts.userPrompt?.trim();
     const contextSnapshot = !reviewMode && !application && !opts.botRuntimeProfile && opts.sessionId
       ? (() => {
-        const sessionScope = [opts.sessionId, harnessKey, accountDir, Boolean(hosted), hosted?.guest];
+        const sessionScope = [opts.sessionId, harnessKey, accountDir, sessionSharing, Boolean(hosted), hosted?.guest];
         const sessionKey = (nativeId: string) => JSON.stringify([...sessionScope, nativeId]);
         const snapshotKey = (nativeId: string) => JSON.stringify([
           ...sessionScope, nativeId, opts.workingDir, hosted?.workingDir,

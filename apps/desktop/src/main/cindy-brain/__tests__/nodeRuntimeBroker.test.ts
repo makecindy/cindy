@@ -4330,6 +4330,10 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       expect(spawned[2].args).toEqual([]);
       await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true, hostToolsOnly: true });
       expect(spawned[3].args).toEqual(['--cindy-remote-workspace', '--cindy-host-tools-only']);
+      await broker.spawnHarness('node-ghost', 'dsh', { sessionSharing: 'isolated' });
+      expect(spawned[4].args).toEqual(['--cindy-session-sharing', 'isolated']);
+      await broker.spawnHarness('node-ghost', 'dsh', { accountDir: '/tmp/acc', sessionSharing: 'shared' });
+      expect(spawned[5].args).toEqual(['--cindy-account-dir', '/tmp/acc', '--cindy-session-sharing', 'shared']);
     } finally { broker.destroyAll(); }
   });
 

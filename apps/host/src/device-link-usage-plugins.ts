@@ -31,6 +31,7 @@ import { GHOST_COMPOSER_LIST_CHANNEL } from '../../desktop/src/shared/ghostCompo
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngines.js';
 import {
   codexResetScope,
+  effectiveSubscriptionSessionSharing,
   isPluginEngineProviderIdShape,
   isSubscriptionProvider,
   pluginLoginErrorKeys,
@@ -425,8 +426,8 @@ function storedSubscriptionDisplayIdentity(account: SubscriptionAccountConfig, l
 
 export async function readDefaultSubscriptionPoolView(
   providerId: string,
-  { taskId, previewDefault = false, localView = false, readTask }: {
-    taskId?: string; previewDefault?: boolean; localView?: boolean;
+  { taskId, previewDefault = false, localView = false, includeSessionSharing = false, readTask }: {
+    taskId?: string; previewDefault?: boolean; localView?: boolean; includeSessionSharing?: boolean;
     readTask?: (id: string) => Promise<(Pick<SessionMeta, 'sdkSessionId' | 'agentDeviceId' | 'remoteHostId' | 'providerId'>
       & { agentKind: SessionMeta['agentKind'] | 'cc' }) | null | undefined> | undefined;
   } = {},
@@ -536,6 +537,16 @@ export async function readDefaultSubscriptionPoolView(
       });
     }
   }
+  const sessionSharing = includeSessionSharing ? (() => {
+    const policy = effectiveSubscriptionSessionSharing(effectivePool.sessionSharing);
+    return {
+      outbound: policy.outbound,
+      inbound: policy.inbound,
+      outboundSupported: ref.kind === 'openai',
+      inboundSupported: true,
+      ...(ref.kind === 'openai' && policy.outbound === 'shared' ? { effectiveOutbound: 'shared' as const } : {}),
+    };
+  })() : undefined;
   return {
     providerId: ref.providerId,
     kind: ref.kind,
@@ -546,6 +557,7 @@ export async function readDefaultSubscriptionPoolView(
       : (readProviderStrategy(ref.providerId) ?? effectivePool.strategy),
     ...(boundAccountId !== undefined ? { boundAccountId } : {}),
     accounts: apiKeyMembers.length ? poolDispatchOrder(ref.providerId, accounts) : accounts,
+    ...(sessionSharing ? { sessionSharing } : {}),
   };
 }
 

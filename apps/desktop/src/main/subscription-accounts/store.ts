@@ -12,10 +12,13 @@ import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import {
   DEFAULT_SUBSCRIPTION_ACCOUNT,
   MAX_SUBSCRIPTION_ACCOUNTS,
+  effectiveSubscriptionSessionSharing,
+  normalizeSubscriptionSessionSharing,
   type SubscriptionLongLivedTokenRecord,
   type LinkedLogin,
   type SubscriptionPoolConfig,
   type SubscriptionProvider,
+  type SubscriptionSessionSharingPolicy,
 } from '../../shared/subscriptionAccounts.js';
 import { DEFAULT_ROUTE_STRATEGY, routeStrategyOf } from '../../shared/routeStrategy.js';
 import { legacyCodexAccountHome } from '../maker-host/codex-account-path.js';
@@ -71,12 +74,14 @@ export function normalizePoolFile(raw: unknown): PoolFile {
     if (!pool || !Array.isArray(pool.accounts)) continue;
     const seen = new Set<string>();
     const legacyAccounts = provider === 'openai' ? normalizeLegacyAccounts(pool.legacyCodexAccounts) : undefined;
+    const sessionSharing = normalizeSubscriptionSessionSharing(pool.sessionSharing);
     pools[provider] = {
       ...(pool.disconnected === true ? { disconnected: true } : {}),
       ...(provider === 'openai' && pool.legacyCodexDefault === true
         ? { legacyCodexDefault: true }
         : {}),
       ...(legacyAccounts ? { legacyCodexAccounts: legacyAccounts } : {}),
+      ...(sessionSharing ? { sessionSharing } : {}),
       ...(provider === 'anthropic' && pool.removedClaudeHistoryDirectories ? {
         removedClaudeHistoryDirectories: Object.fromEntries(Object.entries(pool.removedClaudeHistoryDirectories)
           .filter(([id, dir]) => accountIdValid(id) && id !== 'default' && typeof dir === 'string' && path.isAbsolute(dir))),
@@ -161,6 +166,9 @@ export const loginIdentityKey = (login: LinkedLogin) =>
 export function readPool(provider: SubscriptionProvider): SubscriptionPoolConfig | null {
   store.invalidateIfChanged(60_000);
   return store.read().pools[provider] ?? null;
+}
+export function readSubscriptionSessionSharing(provider: SubscriptionProvider): SubscriptionSessionSharingPolicy {
+  return effectiveSubscriptionSessionSharing(readPool(provider)?.sessionSharing);
 }
 export function readOpenAiLegacyAccountsIfReadable(): Readonly<Record<string, string>> | null {
   store.invalidateIfChanged();
