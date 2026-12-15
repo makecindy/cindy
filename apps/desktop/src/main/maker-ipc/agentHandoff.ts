@@ -1118,7 +1118,7 @@ function isUserReplayRole(role: string): boolean {
 function replayBudgetClass(rawMeta: unknown, meta: Record<string, unknown> | undefined,
   input: string | Record<string, unknown>): ReplayBudgetClass | undefined {
   if ((rawMeta != null && !meta) || meta?.invalidHandoffMetadata === true) return;
-  if (meta?.autoResume === true || meta?.sharedTaskAuthor || meta?.inputNotice === 'oversized-input-skipped') return;
+  if (meta?.autoResume === true || meta?.channelGuestInput === true || meta?.sharedTaskAuthor || meta?.inputNotice === 'oversized-input-skipped') return;
   const sender = messageSourceSenderFromMeta(meta);
   if (meta?.sourcePlugin || sender?.kind === 'plugin' || meta?.botTaskCoordinationInput) return 'background';
   const receipt = meta?.autoReviewUserText;

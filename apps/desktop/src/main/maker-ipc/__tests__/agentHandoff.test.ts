@@ -122,6 +122,24 @@ describe('mixed-source companion replay budget', () => {
     }
   });
 
+  it.each(['original guest', 'guest retry', 'owner retry'])('protects the latest direct input: %s', source => {
+    const cancellation = 'a'.repeat(645) + ' CANCEL X ' + 'a'.repeat(645);
+    const answer = 'Answer: '.padEnd(2642, 'b');
+    const clientId = source === 'original guest' ? 'question-reply:answered:q1:digest' : 'b12e1840-5855-438d-82ed-bd2a4ed24619';
+    const agentMeta = source === 'owner retry' ? {} : { channelGuestInput: true };
+    const reports = Array.from({ length: 5 }, (_, index) =>
+      report('R' + index + ': ' + 'z'.repeat(2000), session('s-' + index, 'Worker ' + index)));
+    const history = [msg('user', cancellation), { ...msg('user', answer), clientId, agentMeta }, ...reports];
+    const { handoff } = buildHandoff(history.map((row, createdAt) => ({ ...row, createdAt })), {
+      ...options, targetContextWindow: 8000, maxUtf8Bytes: 6000,
+    });
+    const protectedText = source === 'owner retry' ? answer : cancellation;
+    expect(handoff).toContain('[User]\n' + protectedText);
+    expect(handoff.indexOf('session_id: s-4) 发送]\nR4')).toBeGreaterThan(handoff.indexOf(protectedText));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(6000);
+  });
+
   it('keeps the direct input and latest report when attachment markers exceed the byte budget', () => {
     const words = '校'.repeat(100);
     const reports = Array.from({ length: 20 }, (_, index) => ({
