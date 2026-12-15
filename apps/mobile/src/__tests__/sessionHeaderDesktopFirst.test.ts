@@ -226,7 +226,7 @@ describe('mobile session header desktop-first surface', () => {
     const hydration = source.slice(hydrationStart, hydrationEnd);
     expect(hydration).toContain('const immediateScope = readImmediateComposerDraftScope(sessionId, routeDraft);');
     expect(hydration).toContain('if (cancelled || appliedRouteDraftRef.current !== key) return;');
-    expect(hydration).toContain('if (!composerDocumentsEqual(composerDocumentRef.current, immediateDocumentSnapshot)) {');
+    expect(hydration).toContain('if (visibleDocument !== immediateDocumentSnapshot');
     const queueCleanupStart = source.indexOf('useEffect(() => () => {\n    const editing = queueEditingRef.current;');
     const queueCleanupEnd = source.indexOf(
       'useEffect(() => {\n    if (canUseRemoteSessionControls)',
