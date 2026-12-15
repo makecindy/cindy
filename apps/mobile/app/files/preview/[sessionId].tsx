@@ -42,7 +42,7 @@ import { adaptTextFilePreviewResult, fetchRemoteAbsFileToMedia, fetchRemoteAbsFi
 import { pdfPreviewsInline } from '@/session/pdfSystemOpen';
 import { formatByteSize, isHtmlFilePreviewCandidate } from '@/session/filePreview';
 import { joinRemotePath } from '@/session/htmlLocalResources';
-import { decodeGzipBase64Text, mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/fileBrowserActions';
+import { decodeGzipBase64Text, queueFileBrowserPath, shareMimeForFileName } from '@/session/fileBrowserActions';
 import { appendQuote, truncateQuoteText } from '@/session/chatQuoteStore';
 import { getCachedListingSync, storeCachedListing, getCachedPreviewText, storeCachedPreviewText } from '@/session/fileBrowserCache';
 import { exportRemoteFile, exportRemoteFileToUrl, type ExportedRemoteFile } from '@/session/fileBrowserExport';
@@ -595,17 +595,14 @@ function RemoteFilePreviewContent() {
   }, [showNotice, t]);
 
   const sendToSession = useCallback((item: FileBrowserGridItem) => {
-    const merged = mergePathIntoComposerDraft(sessionId, item.relPath);
     router.navigate({
       pathname: '/sessions/[sessionId]',
-      params: {
-        sessionId,
-        deviceId,
-        draft: merged,
-        focusComposerRequestKey: String(Date.now()),
-      },
+      params: queueFileBrowserPath(
+        { accountGeneration: auth.accountGeneration, sessionId, deviceId },
+        { relPath: item.relPath, type: 'file' },
+      ),
     });
-  }, [deviceId, router, sessionId]);
+  }, [auth.accountGeneration, deviceId, router, sessionId]);
 
   const lightboxImages = useMemo((): readonly MobileMessageGalleryImage[] => {
     if (!lightboxUrl || !current) return [];
