@@ -620,6 +620,9 @@ describe('isSessionHiddenBySidebarRules', () => {
       expect(sidebarContentFilterCount(filter)).toBe(1);
       expect(sidebarHideCount({ ...filter, groupBy: 'flat' })).toBe(0);
       expect(sidebarContentFilterCount({ ...filter, groupBy: 'flat' })).toBe(0);
+      expect(sidebarHideCount({ ...filter, groupBy: 'flat', manualPinnedOrder: ['task-id'] })).toBe(0);
+      expect(sidebarHideCount({ ...filter, groupBy: 'flat', manualPinnedOrder: ['project:local:/repo'] })).toBe(1);
+      expect(sidebarContentFilterCount({ ...filter, groupBy: 'flat' }, 'inbox')).toBe(1);
     } finally {
       Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: originalStorage });
     }

@@ -300,14 +300,12 @@ export function useSidebarFilter(
     setHideTaskCreatedState(hide);
     persistHideTaskCreated(hide, mode);
   });
-  const [tasksHideEmptyProjects, setTasksHideEmptyProjectsState] = useStoredFilter(
-    HIDE_EMPTY_PROJECTS_KEY,
-    loadHideEmptyProjects,
+  const [hideEmptyProjects, setHideEmptyProjectsState] = useModeFilterState(
+    mode, loadHideEmptyProjects, scope => sidebarModeKey(HIDE_EMPTY_PROJECTS_KEY, scope),
   );
-  const hideEmptyProjects = mode === 'inbox' ? false : tasksHideEmptyProjects;
   const setHideEmptyProjects = useStableCallback((hide: boolean) => {
-    setTasksHideEmptyProjectsState(hide);
-    persistHideEmptyProjects(hide);
+    setHideEmptyProjectsState(hide);
+    persistHideEmptyProjects(hide, mode);
   });
   const ownerId = initialSnapshot.dataOwnerId;
   const pluginSources = pluginSourceControls?.pluginSources ?? 'all';
