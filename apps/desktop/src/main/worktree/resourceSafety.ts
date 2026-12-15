@@ -180,8 +180,7 @@ export async function detectWorktreeGitLock(
     path.resolve(meta.baseRepo),
     ...expectedCommonDirs,
   ];
-  let baseDotGitPath: string | null = null;
-  let linkedCommonDirPath: string | null = null;
+  const additionalCommonDirs: string[] = [];
   try {
     const baseDotGit = path.join(meta.baseRepo, '.git');
     const baseDotGitStat = await fs.lstat(baseDotGit, { bigint: true });
@@ -190,34 +189,25 @@ export async function detectWorktreeGitLock(
       if (baseMatch) {
         const candidateBaseDotGitPath = path.resolve(meta.baseRepo, baseMatch[1]);
         if (!isOutsideTrustedUncRoots(candidateBaseDotGitPath, trustedRoots)) {
-          baseDotGitPath = candidateBaseDotGitPath;
-          expectedCommonDirPaths.push(candidateBaseDotGitPath);
+          additionalCommonDirs.push(candidateBaseDotGitPath);
           if (path.basename(path.dirname(candidateBaseDotGitPath)).toLowerCase() === 'worktrees') {
             const parent = path.dirname(path.dirname(candidateBaseDotGitPath));
             if (!isOutsideTrustedUncRoots(parent, trustedRoots)) {
-              linkedCommonDirPath = parent;
-              expectedCommonDirPaths.push(parent);
+              additionalCommonDirs.push(parent);
             }
           }
         }
       }
     }
-  } catch { }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
   const resolvedGitDir = path.resolve(meta.path, match[1]);
   if (isOutsideTrustedUncRoots(resolvedGitDir, trustedRoots)) return null;
-  if (baseDotGitPath) {
-    try {
-      const baseDotGitReal = await physicalWorktreeKey(baseDotGitPath);
-      expectedCommonDirs.push(baseDotGitReal);
-      expectedCommonDirPaths.push(baseDotGitReal);
-    } catch { }
-  }
-  if (linkedCommonDirPath) {
-    try {
-      const linkedCommonDirReal = await physicalWorktreeKey(linkedCommonDirPath);
-      expectedCommonDirs.push(linkedCommonDirReal);
-      expectedCommonDirPaths.push(linkedCommonDirReal);
-    } catch { }
+  for (const commonDir of additionalCommonDirs) {
+    const real = await physicalWorktreeKey(commonDir);
+    expectedCommonDirs.push(real);
+    expectedCommonDirPaths.push(commonDir, real);
   }
   if (!expectedCommonDirPaths.some(commonDir =>
     sameResolvedPath(path.dirname(resolvedGitDir), path.join(commonDir, 'worktrees')))) return null;

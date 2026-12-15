@@ -72,6 +72,32 @@ describe('detectWorktreeGitLock', () => {
     }
   });
 
+  it.each(['base', 'common'])('propagates unexpected %s directory resolution errors to maintenance', async (stage) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-linked-base-'));
+    const baseRepo = path.join(root, 'base');
+    const worktree = path.join(root, 'probe');
+    const common = path.join(root, 'common');
+    const baseAdmin = path.join(common, 'worktrees', 'base');
+    const target = stage === 'base' ? baseAdmin : common;
+    const failure = Object.assign(new Error('resolution failed'), { code: stage === 'base' ? 'EIO' : 'EACCES' });
+    const realpath = fs.realpath.bind(fs);
+    const spy = vi.spyOn(fs, 'realpath').mockImplementation(async (...args) => {
+      if (args[0] === target) throw failure;
+      return realpath(...args);
+    });
+    try {
+      await fs.mkdir(baseRepo);
+      await fs.mkdir(worktree);
+      await fs.mkdir(baseAdmin, { recursive: true });
+      await fs.writeFile(path.join(baseRepo, '.git'), `gitdir: ${baseAdmin}\n`);
+      await fs.writeFile(path.join(worktree, '.git'), `gitdir: ${path.join(common, 'worktrees', 'probe')}\n`);
+      await expect(detectWorktreeGitLock({ path: worktree, baseRepo })).rejects.toBe(failure);
+    } finally {
+      spy.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('recognizes a locked worktree under a canonical separate Git directory', async () => {
     const temporaryRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-alias-')));
     const repoPath = path.join(temporaryRoot, 'repo');
