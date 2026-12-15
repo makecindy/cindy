@@ -50,7 +50,7 @@ function pageCallback(name: string, bindings: Record<string, unknown>) {
 }
 
 const bridge = vi.hoisted(() => ({
-  onMessage: (_event: { nativeEvent: { data: string } }) => {},
+  onMessage: (_event: { nativeEvent: { data: string; target?: number } }) => {},
   onContentProcessDidTerminate: () => {},
   onRenderProcessGone: () => {},
   onTouchStart: () => {},
@@ -61,8 +61,12 @@ const bridge = vi.hoisted(() => ({
   clipboard: vi.fn<() => Promise<string>>(),
   inject: vi.fn(),
   requestFocus: vi.fn(),
+  showComposerKeyboard: vi.fn(async () => true),
   writeImage: vi.fn(),
   deleteImage: vi.fn(),
+}));
+vi.mock('expo-modules-core', () => ({
+  requireOptionalNativeModule: (name: string) => name === 'CindyHoldToTalk' ? { showComposerKeyboard: bridge.showComposerKeyboard } : null,
 }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' }, StyleSheet: { create: (styles: unknown) => styles },
@@ -114,6 +118,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 afterEach(() => {
   act(() => root?.unmount()); root = undefined; bridge.inject.mockReset();
+  bridge.showComposerKeyboard.mockClear();
   bridge.requestFocus.mockReset(); bridge.writeImage.mockReset(); bridge.deleteImage.mockReset(); bridge.state = 'active'; bridge.mounts = 0; bridge.clipboard.mockReset(); vi.useRealTimers();
   Platform.OS = 'ios';
   expect(bridge.listeners.size).toBe(0);
@@ -152,7 +157,7 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
     theme: { background: '#fff', border: '#aaa', chip: '#ddd', focus: '#555', placeholder: '#777', text: '#111', textSecondary: '#333' },
   })));
   renderDocument(page.document);
-  const send = (message: unknown) => act(() => bridge.onMessage({ nativeEvent: { data: JSON.stringify(message) } }));
+  const send = (message: unknown, target?: number) => act(() => bridge.onMessage({ nativeEvent: { data: JSON.stringify(message), target } }));
   const renderPasteHandlers = (next: typeof pasteHandlers) => {
     currentPasteHandlers = next;
     renderDocument(page.document);
@@ -506,6 +511,40 @@ it('does not probe slow initial loading or discard pending focus', () => {
   expect(page.focus).toHaveBeenCalledTimes(1);
   appState('background'); appState('active');
   expect(page.ping).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])('requests the Android keyboard once when a voice edit caret is confirmed (ready first: %s)', (readyFirst) => {
+  Platform.OS = 'android';
+  const { ref, page, send } = mount();
+  if (readyFirst) send({ type: 'ready' });
+  act(() => ref.current?.applyDocumentAndFocusSelection(textComposerDocument('voice suffix'), 5));
+  if (!readyFirst) send({ type: 'ready' });
+  const caret = { textLength: 5, atomCount: 0 };
+  const selection = { type: 'selection', documentId: page.id, before: caret, through: caret };
+  expect(bridge.requestFocus).toHaveBeenCalledOnce();
+  send({ ...selection, documentId: page.id - 1 }, 23);
+  expect(bridge.showComposerKeyboard).not.toHaveBeenCalled();
+  send(selection, 27);
+  send(selection, 27);
+  expect(bridge.showComposerKeyboard).toHaveBeenCalledExactlyOnceWith(27);
+  expect(ref.current?.getSelection('voice suffix')).toMatchObject({ start: 5, end: 5 });
+});
+
+it.each(['blur', 'web-blur', 'replaced', 'passive', 'ios', 'hidden', 'disabled', 'detached'])('does not reopen the Android keyboard for %s', (reason) => {
+  Platform.OS = reason === 'ios' ? 'ios' : 'android';
+  const { ref, page, send } = mount(reason === 'hidden', {}, reason !== 'disabled');
+  send({ type: 'ready' });
+  const document = textComposerDocument('voice suffix');
+  act(() => {
+    if (reason === 'passive') ref.current?.applyDocumentAndSetSelection(document, 5);
+    else ref.current?.applyDocumentAndFocusSelection(document, 5);
+  });
+  if (reason === 'blur') act(() => ref.current?.blur());
+  if (reason === 'web-blur') send({ type: 'blur' });
+  if (reason === 'replaced') act(() => ref.current?.applyDocumentAndSetSelection(document, 5));
+  const caret = { textLength: 5, atomCount: 0 };
+  send({ type: 'selection', documentId: page.id, before: caret, through: caret }, reason === 'detached' ? -1 : 27);
+  expect(bridge.showComposerKeyboard).not.toHaveBeenCalled();
 });
 
 it('requests native WebView focus on Android when the editor receives focus', () => {

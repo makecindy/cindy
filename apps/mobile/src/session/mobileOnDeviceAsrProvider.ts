@@ -19,6 +19,7 @@ export type NativeHoldToTalkModule = {
   pcmSpeechSupported?: boolean;
   externalOverlaySupported?: boolean;
   availability(locale: string): Promise<string>;
+  showComposerKeyboard?(tag: number): Promise<boolean>;
   prepareAssets?(locale: string): Promise<boolean>;
   startPcmTranscription?(
     sessionId: string,
@@ -54,6 +55,11 @@ function getNativeHoldToTalkModule(): NativeHoldToTalkModule | null {
     cachedNativeModule = null;
   }
   return cachedNativeModule;
+}
+
+export function showVoiceEditKeyboard(tag: unknown): void {
+  if (typeof tag !== 'number' || !Number.isSafeInteger(tag) || tag <= 0) return;
+  void getNativeHoldToTalkModule()?.showComposerKeyboard?.(tag).catch(() => false);
 }
 
 export function isNativeOnDevicePcmSpeechSupported(): boolean {

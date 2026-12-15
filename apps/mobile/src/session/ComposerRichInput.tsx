@@ -26,6 +26,7 @@ import {
 } from '@/session/composerRichInputProtocol';
 import { COMPOSER_PASTED_IMAGE_FILE_PREFIX } from '@/session/pastedImageAttachment';
 import { registerMobileMessageWebView } from '@/session/mobileMessageWebViewMetrics';
+import { showVoiceEditKeyboard } from '@/session/mobileOnDeviceAsrProvider';
 import { useComposerWebViewRecovery } from '@/session/useComposerWebViewRecovery';
 import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 
@@ -112,6 +113,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       caret?: { nodeIndex: number; offset: number };
     } | null>(null);
     const pendingFocusRef = useRef(false);
+    const keyboardDocumentRef = useRef<number | null>(null);
     const pendingNodeInsertionsRef = useRef<ComposerNode[]>([]);
     const pendingImagePastesRef = useRef(new Map<string, PendingImagePaste>());
     const pendingImagePasteOrderRef = useRef<string[]>([]);
@@ -164,6 +166,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       rejectSnapshot();
       readyRef.current = false;
       pendingFocusRef.current = false;
+      keyboardDocumentRef.current = null;
       if (pendingDocumentRef.current) pendingDocumentRef.current.focusAfter = false;
       const failedPastes = [...pendingImagePastesRef.current.values()];
       pendingImagePastesRef.current.clear();
@@ -206,6 +209,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         pendingDocumentRef.current = { document: value, focusAfter, caret };
         return;
       }
+      keyboardDocumentRef.current = Platform.OS === 'android' && focusAfter && caret ? documentId : null;
       inject(`window.cindyComposer.applyDocument(${JSON.stringify(value)}, ${focusAfter}, ${JSON.stringify(caret) ?? 'null'}, ${documentId});`);
       if (focusAfter && Platform.OS === 'android') webViewRef.current?.requestFocus();
     }, [inject, rejectSnapshot]);
@@ -218,8 +222,9 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       applyDocument(document);
     }, [applyDocument, document]);
     useEffect(() => {
+      if (hidden || !editable) keyboardDocumentRef.current = null;
       inject(`window.cindyComposer.setConfig(${JSON.stringify(runtimeConfig)});`);
-    }, [inject, runtimeConfig]);
+    }, [editable, hidden, inject, runtimeConfig]);
 
     useEffect(() => {
       if (!forwardedRef) return undefined;
@@ -256,6 +261,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           applyDocument(value, false, composerCaretPosition(value, offset));
         },
         blur: () => {
+          keyboardDocumentRef.current = null;
           pendingFocusRef.current = false;
           if (pendingDocumentRef.current?.focusAfter) {
             pendingDocumentRef.current = {
@@ -456,6 +462,10 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         if (start !== null && end !== null && start <= end && end <= current.draft.length) {
           selectionRef.current = { draft: current.draft, start, end,
             atomRange: { start: message.before.atomCount, end: message.through.atomCount } };
+          if (keyboardDocumentRef.current === current.id) {
+            keyboardDocumentRef.current = null;
+            if (editable && 'target' in event.nativeEvent) showVoiceEditKeyboard(event.nativeEvent.target);
+          }
         }
         return;
       }
@@ -467,7 +477,10 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       }
       if (message.type === 'scroll-edge') return onScrollEdgeChange?.({ atTop: message.atTop, atBottom: message.atBottom });
       if (message.type === 'focus') return onFocus?.();
-      if (message.type === 'blur') return onBlur?.();
+      if (message.type === 'blur') {
+        keyboardDocumentRef.current = null;
+        return onBlur?.();
+      }
       if (message.type === 'paste-text-request') {
         void commitPlainTextPaste(message);
         return;
@@ -503,7 +516,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
             }
           });
       }
-    }, [applyDocument, commitPlainTextPaste, focusEditor, hidden, inject, maxHeight, onBlur, onChangeDocument, onFocus, onHeightChange, onPasteImages, onPasteImagesLoadFailed, onPasteImagesLoading, onScrollEdgeChange, persistPastedImage, runtimeConfig, settlePastedImage, generation, currentGeneration, recovery.onPong, recovery.onReady, rejectSnapshot]);
+    }, [applyDocument, commitPlainTextPaste, editable, focusEditor, hidden, inject, maxHeight, onBlur, onChangeDocument, onFocus, onHeightChange, onPasteImages, onPasteImagesLoadFailed, onPasteImagesLoading, onScrollEdgeChange, persistPastedImage, runtimeConfig, settlePastedImage, generation, currentGeneration, recovery.onPong, recovery.onReady, rejectSnapshot]);
 
     const heightStyle = useAnimatedStyle(() => ({ height: animatedHeight?.value ?? height }));
     const touchGesture = useMemo(() => Gesture.Native().enabled(Platform.OS === 'android'), []);

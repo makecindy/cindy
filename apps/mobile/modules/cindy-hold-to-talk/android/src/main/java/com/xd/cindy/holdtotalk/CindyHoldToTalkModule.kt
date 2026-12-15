@@ -15,8 +15,12 @@ import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Base64
+import android.view.View
+import android.view.inputmethod.InputMethodManager
+import android.webkit.WebView
 import androidx.annotation.RequiresApi
 import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.OutputStream
@@ -49,6 +53,13 @@ class CindyHoldToTalkModule : Module() {
     Constant("externalOverlaySupported") { false }
     Constant("tapOverlaySupported") { false }
     Constant("pcmSpeechSupported") { isOnDevicePcmSupported() }
+
+    AsyncFunction("showComposerKeyboard") { tag: Int ->
+      val editor = appContext.findView<View>(tag)?.findFocus() as? WebView ?: return@AsyncFunction false
+      if (destroyed.get() || !editor.isAttachedToWindow || !editor.isShown || !editor.hasWindowFocus()
+        || !editor.onCheckIsTextEditor()) return@AsyncFunction false
+      editor.context.getSystemService(InputMethodManager::class.java)?.showSoftInput(editor, 0) == true
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("availability") { locale: String, promise: Promise ->
       val context = appContext.reactContext
