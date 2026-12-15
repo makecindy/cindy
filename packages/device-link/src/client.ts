@@ -825,6 +825,7 @@ export class DeviceLinkClient {
   private selfDeviceId: string | null = null;
 
   private readonly pending = new Map<string, PendingRequest>();
+  protected readonly retainedPendingRequests = new Map<string, Set<symbol>>();
   private readonly relayChallenges = new Map<string, RelayChallengeQueue>();
   private relayChallengeBytes = 0;
   private relayChallengeFrames = 0;
@@ -1393,11 +1394,23 @@ export class DeviceLinkClient {
   }
 
   hasPendingRequestsTo(dst: string): boolean {
-    if (this.invokeScheduler.hasQueued(dst)) return true;
+    if (this.retainedPendingRequests.has(dst) || this.invokeScheduler.hasQueued(dst)) return true;
     for (const request of this.pending.values()) {
       if (request.dst === dst && request.expectKind === 'invoke-result') return true;
     }
     return false;
+  }
+
+  retainPendingRequestTo(dst: string): () => void {
+    const token = Symbol();
+    const requests = this.retainedPendingRequests.get(dst) ?? new Set<symbol>();
+    this.retainedPendingRequests.set(dst, requests.add(token));
+    return () => {
+      if (!requests.delete(token) || requests.size > 0) return;
+      this.retainedPendingRequests.delete(dst);
+      this.maybeFinishSupersededInboundPeerRetirement(dst);
+      this.emitPeerSendProgress(dst);
+    };
   }
 
   isOutboundExplicitlyClosed(dst: string): boolean {

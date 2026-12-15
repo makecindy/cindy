@@ -20,7 +20,7 @@ const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts
 const declarations = source.statements.filter((node): node is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(node) && ['remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
     'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'onRemoteLinkClosed',
-    'notifyRemoteLinkClosed', 'canGuardProviderShareInvoke'].includes(node.name?.text ?? ''));
+    'notifyRemoteLinkClosed', 'retainGuardedProviderShareInvoke'].includes(node.name?.text ?? ''));
 const compiled = ts.transpileModule(declarations.map(node => node.getText(source).replace(/^export /, '')).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
@@ -34,7 +34,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     parseProviderSharePeer, providerShareHostPeer,
     isLiveShareCatalogRead,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
-    findReceivedShare: () => null, canCancelCrossRegionInvokeBeforeWrite: () => false,
+    findReceivedShare: () => null, retainGuardedCrossRegionInvoke: () => undefined,
     findReceivedShareForExecution: () => null,
     activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
     getRemoteLinkCloseEpoch: (id: string) => epochs.get(id) ?? 0,
@@ -71,7 +71,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     ...overrides,
     client: { invoke: vi.fn(), closeLink: vi.fn(), isLinkReady: () => true, needsLinkRecovery: () => false, ...(overrides.client as object) },
   };
-  return new Function(...Object.keys(dependencies), compiled + '; return { remoteInvoke, remoteBackgroundInvoke, closeRemoteLink, onRemoteLinkClosed, canGuardProviderShareInvoke };')(...Object.values(dependencies));
+  return new Function(...Object.keys(dependencies), compiled + '; return { remoteInvoke, remoteBackgroundInvoke, closeRemoteLink, onRemoteLinkClosed, retainGuardedProviderShareInvoke };')(...Object.values(dependencies));
 }
 
 const loadRemoteInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteInvoke;
@@ -187,14 +187,17 @@ const receivedShare = { shareId: 'share', hostDeviceId: 'host', status: 'active'
 
 it('queries write cancellation on the current share peer', () => {
   const cancelOnPeer = vi.fn(() => true);
-  const { canGuardProviderShareInvoke } = loadAdapters({
+  const release = vi.fn();
+  const retainPendingRequestTo = vi.fn(() => release);
+  const { retainGuardedProviderShareInvoke } = loadAdapters({
     findReceivedShare: () => receivedShare,
-    client: { canCancelInvokeBeforeWrite: cancelOnPeer },
+    client: { canCancelInvokeBeforeWrite: cancelOnPeer, retainPendingRequestTo },
   });
-  expect(canGuardProviderShareInvoke('share')).toBe(true);
+  expect(retainGuardedProviderShareInvoke('share')).toBe(release);
   expect(cancelOnPeer).toHaveBeenCalledExactlyOnceWith(sharePeer);
   cancelOnPeer.mockReturnValue(false);
-  expect(canGuardProviderShareInvoke('share')).toBe(false);
+  expect(retainGuardedProviderShareInvoke('share')).toBeUndefined();
+  expect(retainPendingRequestTo).toHaveBeenCalledExactlyOnceWith(sharePeer);
 });
 
 it('accepts a shared open reply after its write deadline has passed', async () => {

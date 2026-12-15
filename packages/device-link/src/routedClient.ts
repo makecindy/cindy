@@ -521,7 +521,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   }
 
   override hasPendingRequestsTo(dst: string): boolean {
-    return this.routed(dst)?.hasPendingRequestsTo(dst) ?? super.hasPendingRequestsTo(dst);
+    return this.retainedPendingRequests.has(dst) || (this.routed(dst)?.hasPendingRequestsTo(dst) ?? super.hasPendingRequestsTo(dst));
   }
 
   override isOutboundExplicitlyClosed(dst: string): boolean {

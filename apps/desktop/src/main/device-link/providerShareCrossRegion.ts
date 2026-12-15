@@ -859,10 +859,11 @@ export function isCrossRegionProviderShareTarget(peerKey: string): boolean {
   return peer?.role === 'host' && isCrossRegionShare(peer.shareId);
 }
 
-export function canCancelCrossRegionInvokeBeforeWrite(peerKey: string): boolean {
+export function retainGuardedCrossRegionInvoke(peerKey: string): (() => void) | undefined {
   const peer = parseProviderSharePeer(peerKey);
   const client = peer?.role === 'host' ? stateForShare(peer.shareId)?.client : null;
-  return !!client?.isLinkReady(peerKey) && !client.needsLinkRecovery(peerKey);
+  if (!client?.isLinkReady(peerKey) || client.needsLinkRecovery(peerKey)) return undefined;
+  return client.retainPendingRequestTo(peerKey);
 }
 
 export async function renewCrossRegionProviderShareLink(peerKey: string): Promise<void> {

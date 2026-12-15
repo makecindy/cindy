@@ -245,7 +245,7 @@ import { watchNetworkChanges } from '../device-link/networkChanges.js';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
-import { canGuardProviderShareInvoke, getControllerName, getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
+import { getControllerName, getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, retainGuardedProviderShareInvoke, setRemoteInputPeerReadyListener } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -14980,6 +14980,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const permissions = liveSharedNativeId(live) && (reopenQuota || !live.hasReclaimedSharedRun())
       ? watchSessionPermissionChanges(session.id) : undefined;
     const signal = permissions ? AbortSignal.any([recovery.signal, permissions.signal]) : recovery.signal;
+    let releasePendingRequest: (() => void) | undefined;
     let loggedRecoveryFailure: string | null = null;
     const logRecoveryFailure = (reason: string): void => {
       if (loggedRecoveryFailure === reason) return;
@@ -15002,12 +15003,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return true;
       },
       close: async () => await withRehydrateCloseSuppressed(session.id, async () => {
-        if (reopenQuota && !canGuardProviderShareInvoke(shareId)) {
-          logRecoveryFailure('unguarded-replacement-transport');
-          return false;
-        }
         if (live.model !== model || getSessionProvider(session.id) !== provider || live.agentKind !== agent
           || live.agentDeviceId !== device || live.sdkSessionId !== nativeId) {
+          return false;
+        }
+        if (reopenQuota && !(releasePendingRequest ??= retainGuardedProviderShareInvoke(shareId))) {
+          logRecoveryFailure('unguarded-replacement-transport');
           return false;
         }
         return (await maker.closeSessionIfCurrent(live, 'runtime-refresh', { onlyIfIdle: true })) === 'closed';
@@ -15016,8 +15017,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       captureOffer: (send, evidence, replacement) =>
         withSharedReconnectOfferCapture(session.id, send, evidence, replacement),
       dispose: () => {
-        permissions?.dispose();
-        recovery.dispose();
+        try {
+          permissions?.dispose();
+          recovery.dispose();
+        } finally {
+          releasePendingRequest?.();
+        }
       },
     };
   };

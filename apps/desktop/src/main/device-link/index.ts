@@ -285,7 +285,7 @@ import {
   createPeerRestartNoticeTracker,
   reconcileReceivedShareRestartState,
 } from './peerRestartNotice.js';
-import { canCancelCrossRegionInvokeBeforeWrite, crossRegionInvoke, isCrossRegionProviderShareTarget } from './providerShareCrossRegion.js';
+import { crossRegionInvoke, isCrossRegionProviderShareTarget, retainGuardedCrossRegionInvoke } from './providerShareCrossRegion.js';
 import { sharedTaskApi } from './sharedTaskApi.js';
 import {
   MobileNotifyDeduper,
@@ -1108,13 +1108,13 @@ function isDelegatedToLiveDaemon(): boolean {
   return delegatedToDaemon && isRemoteDesktopDelegatedToDaemon();
 }
 
-export function canGuardProviderShareInvoke(shareId: string): boolean {
+export function retainGuardedProviderShareInvoke(shareId: string): (() => void) | undefined {
   const share = findReceivedShare(shareId);
-  if (share?.status !== 'active') return false;
+  if (share?.status !== 'active') return undefined;
   const peer = providerShareHostPeer(shareId, share.hostDeviceId);
-  return isCrossRegionProviderShareTarget(peer)
-    ? canCancelCrossRegionInvokeBeforeWrite(peer)
-    : !isDelegatedToLiveDaemon() && client?.canCancelInvokeBeforeWrite?.(peer) === true;
+  if (isCrossRegionProviderShareTarget(peer)) return retainGuardedCrossRegionInvoke(peer);
+  if (isDelegatedToLiveDaemon() || !client?.canCancelInvokeBeforeWrite?.(peer)) return undefined;
+  return client.retainPendingRequestTo(peer);
 }
 
 const sendProcessPush = createProcessPushSender({
