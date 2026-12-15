@@ -26,7 +26,7 @@ interface Generation {
 }
 
 export interface ProductionOwnerInputs extends Generation, Pick<Native,
-  'regional' | 'recordRecycle' | 'commitSignedOut' | 'icons' | 'localRooms' | 'discovery' | 'onClaudeModels'> {
+  'regional' | 'recordFinalization' | 'recordRecycle' | 'commitSignedOut' | 'icons' | 'localRooms' | 'discovery' | 'onClaudeModels'> {
   current(): Generation | null;
   registerWave4OwnerPorts: Register;
   recordEffects?: RecordEffectSources;
@@ -120,7 +120,7 @@ export function createProductionOwnerPorts(inputs: ProductionOwnerInputs) {
       icons: inputs.icons, iconBinding: icons, commitSignedOut: inputs.commitSignedOut,
       regional, localRooms: inputs.localRooms, discovery: inputs.discovery, onClaudeModels: inputs.onClaudeModels,
       effects: effects || recordLifecycle ? { ...effects, ...recordLifecycle } : undefined,
-      recordRecycle,
+      recordRecycle, recordFinalization: inputs.recordFinalization,
       restoreWorkspace: graph && onCompensationError ? createRestoreWorkspace(onCompensationError) : undefined,
       binding: { assertCurrent: check, close },
     };

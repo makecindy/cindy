@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { flushSync } from 'react-dom';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
+import { holdProjectOrderForArchive, releaseProjectOrderHold } from '../lib/projectOrderHold';
 import { useSidebarNavigate } from '../sidebar/sidebarNavigation';
 import {
   focusAnnotationPreviewBeforeSessionRemoval,
@@ -114,12 +115,18 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
     (
       sessionId: string,
       deviceId: string,
+      holdOrder: () => void,
       leaveArchivedSession?: () => void,
     ): RemotePendingStatusToken => {
       const archivedRowStaysInList = listFilter === 'all';
-      if (archivedRowStaysInList) leaveArchivedSession?.();
+      const redirectFirst = archivedRowStaysInList && leaveArchivedSession;
+      if (redirectFirst) {
+        flushSync(holdOrder);
+        redirectFirst();
+      }
       let token!: RemotePendingStatusToken;
       flushSync(() => {
+        if (!redirectFirst) holdOrder();
         token = remoteProjectsStore.beginPendingStatus(deviceId, sessionId, 'archived');
       });
       if (!archivedRowStaysInList) leaveArchivedSession?.();
@@ -140,6 +147,11 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const statusWriteTarget = rowTarget ?? await sessionService.resolveStatusWriteTarget(sessionId);
       const isDeviceLinkSession = statusWriteTarget.kind === 'device-link';
       const deviceId = statusWriteTarget.kind === 'device-link' ? statusWriteTarget.deviceId : undefined;
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      let rollbackOrder: (() => void) | undefined;
+      const holdOrder = () => {
+        rollbackOrder = holdProjectOrderForArchive(sessionRowKey({ id: sessionId, deviceLinkDeviceId: deviceId }));
+      };
       const leaveArchivedSession = () => {
         if (isActiveArchiveRoute(sessionId, activeSessionId, rowTarget)) {
           navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new'), flushSync: true });
@@ -161,7 +173,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
 
       if (action === 'archive' && prepareArchive) {
         if (isDeviceLinkSession) {
-          remoteStatus = beginRemoteArchive(sessionId, statusWriteTarget.deviceId);
+          remoteStatus = beginRemoteArchive(sessionId, statusWriteTarget.deviceId, holdOrder);
         }
         try {
           const confirmation = normalizeTaskArchiveConfirmation(
@@ -170,13 +182,18 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
             ),
           );
           if (!confirmation.confirmed || !isDataOwnerGenerationCurrent(owner) || archiveBlockedByRunning(sessionId, deviceId) || blockedByPreview()) {
+            rollbackOrder?.();
             if (remoteStatus) remoteProjectsStore.rollbackPendingStatus(remoteStatus);
             return;
           }
           if (confirmation.discardWorktreeChanges) discardWorktreeChanges = true;
           schedulesToDelete = confirmation.deleteSchedules;
-          if (remoteStatus && !remoteProjectsStore.isPendingStatusCurrent(remoteStatus)) return;
+          if (remoteStatus && !remoteProjectsStore.isPendingStatusCurrent(remoteStatus)) {
+            rollbackOrder?.();
+            return;
+          }
         } catch (err) {
+          rollbackOrder?.();
           if (remoteStatus) remoteProjectsStore.rollbackPendingStatus(remoteStatus);
           log.error('[archive preparation]', err);
           toast.error(t('ccAgent.sidebar.archiveFailed'));
@@ -186,7 +203,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
 
       if (action === 'archive' && isDeviceLinkSession) {
         if (!remoteStatus) {
-          remoteStatus = beginRemoteArchive(sessionId, statusWriteTarget.deviceId, leaveArchivedSession);
+          remoteStatus = beginRemoteArchive(sessionId, statusWriteTarget.deviceId, holdOrder, leaveArchivedSession);
         } else {
           leaveArchivedSession();
         }
@@ -201,15 +218,22 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
           },
           (begin) => {
             if (archiveBlockedByRunning(sessionId, deviceId) || blockedByPreview()) return null;
-            if (archivedRowStaysInList) leaveArchivedSession();
+            if (archivedRowStaysInList) {
+              flushSync(holdOrder);
+              leaveArchivedSession();
+            }
             let transition: SessionStatusTransitionToken | null = null;
             flushSync(() => {
+              if (!archivedRowStaysInList) holdOrder();
               transition = begin();
             });
             return transition;
           },
         );
-        if (!statusTransition) return;
+        if (!statusTransition) {
+          rollbackOrder?.();
+          return;
+        }
         if (!archivedRowStaysInList) {
           leaveArchivedSession();
         }
@@ -244,6 +268,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         if (remoteStatus) remoteProjectsStore.completePendingStatus(remoteStatus, persisted);
       } catch (err) {
         log.error('[session action]', err);
+        rollbackOrder?.();
         if (statusTransition) sessionsStore.rollbackStatusTransition(statusTransition);
         if (remoteStatus) remoteProjectsStore.rollbackPendingStatus(remoteStatus);
         if (action === 'archive') {
@@ -359,6 +384,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
           makerChatStore.releaseRemoteArchivedTombstone(sessionId, remoteStatus.deviceId);
           remoteProjectsStore.completePendingStatus(remoteStatus, persisted);
         }
+        releaseProjectOrderHold(sessionRowKey({ id: sessionId, deviceLinkDeviceId: remoteStatus?.deviceId }));
       } catch (err) {
         log.error('[session unarchive]', err);
         if (statusTransition) sessionsStore.rollbackStatusTransition(statusTransition);
@@ -388,7 +414,9 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       if (pendingUndo) await pendingUndo.catch(() => {});
       if (!isDataOwnerGenerationCurrent(owner) || archiveBlockedByRunning(session.id, deviceId)) return false;
       if (focusAnnotationPreviewBeforeSessionRemoval([session.id], activeSessionId)) return false;
+      const rollbackOrder = holdProjectOrderForArchive(sessionRowKey(session));
       const result = await queueOfflineArchiveForSession(session);
+      if (result === 'automation' || result === 'failed') rollbackOrder();
       if (!isDataOwnerGenerationCurrent(owner)) return false;
       if (result === 'automation') {
         toast.warning(t('ccAgent.sidebar.offlineArchive.automationNeedsOnline'));

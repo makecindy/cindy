@@ -9,19 +9,27 @@ function monotonicNow(): number {
 
 export const JS_STALL_REPORT_THRESHOLD_MS = 2_000;
 
-export const JS_STALL_SUSPEND_SUSPECT_MS = 120_000;
+export const JS_STALL_SUSPEND_SUSPECT_MS = 45_000;
+
+export const JS_STALL_CLOCK_SKEW_SUSPECT_MS = 2_000;
 
 export function evaluateJsStallTick(prevTickAt: number, now: number): number | null {
   const stalledMs = now - prevTickAt - JS_STALL_TICK_MS;
   return stalledMs >= JS_STALL_REPORT_THRESHOLD_MS ? stalledMs : null;
 }
 
-export function classifyJsStallGap(stalledMs: number): 'stall' | 'suspend-suspect' {
-  return stalledMs >= JS_STALL_SUSPEND_SUSPECT_MS ? 'suspend-suspect' : 'stall';
+export function classifyJsStallGap(
+  stalledMs: number,
+  clockSkewMs = 0,
+): 'stall' | 'suspend-suspect' {
+  if (stalledMs >= JS_STALL_SUSPEND_SUSPECT_MS) return 'suspend-suspect';
+  if (clockSkewMs >= JS_STALL_CLOCK_SKEW_SUSPECT_MS) return 'suspend-suspect';
+  return 'stall';
 }
 
 export interface JsStallLifecycleDeps {
   now(): number;
+  wallNow?(): number;
   getAppState(): AppStateStatus;
   subscribeAppState(listener: (state: AppStateStatus) => void): { remove(): void };
   setInterval(callback: () => void, ms: number): unknown;
@@ -30,6 +38,7 @@ export interface JsStallLifecycleDeps {
 
 const defaultLifecycleDeps: JsStallLifecycleDeps = {
   now: monotonicNow,
+  wallNow: () => Date.now(),
   getAppState: getEffectiveAppState,
   subscribeAppState: subscribeAppForegroundState,
   setInterval: (callback, ms) => setInterval(callback, ms),
@@ -68,20 +77,26 @@ export function startJsStallWatchdog(
   deps: JsStallLifecycleDeps = defaultLifecycleDeps,
 ): () => void {
   if (!__DEV__) return () => {};
+  const wallNow = deps.wallNow ?? deps.now;
   let prevTickAt = deps.now();
+  let prevWallAt = wallNow();
   return tickWhileForeground(deps, {
     resetBaseline() {
       prevTickAt = deps.now();
+      prevWallAt = wallNow();
     },
     tick() {
       const now = deps.now();
+      const wall = wallNow();
       const stalledMs = deps.getAppState() === 'active'
         ? evaluateJsStallTick(prevTickAt, now)
         : null;
+      const clockSkewMs = (wall - prevWallAt) - (now - prevTickAt);
       prevTickAt = now;
+      prevWallAt = wall;
       if (stalledMs === null) return;
       const seconds = (stalledMs / 1000).toFixed(1);
-      report(classifyJsStallGap(stalledMs) === 'suspend-suspect'
+      report(classifyJsStallGap(stalledMs, clockSkewMs) === 'suspend-suspect'
         ? `[js-stall] suspicious ~${seconds}s gap (likely system/process suspend, not a JS stall)`
         : `[js-stall] JS thread stalled ~${seconds}s (event-loop tick gap)`);
     },
@@ -94,6 +109,7 @@ export const SEVERE_JS_STALL_COOLDOWN_MS = 60_000;
 
 export function createSevereJsStallMonitor(deps: {
   now(): number;
+  wallNow?(): number;
   isActive(): boolean;
   report(stalledMs: number): void;
   thresholdMs?: number;
@@ -101,18 +117,24 @@ export function createSevereJsStallMonitor(deps: {
 }) {
   const threshold = deps.thresholdMs ?? SEVERE_JS_STALL_THRESHOLD_MS;
   const cooldown = deps.cooldownMs ?? SEVERE_JS_STALL_COOLDOWN_MS;
+  const wallNow = deps.wallNow ?? deps.now;
   let prevTickAt = deps.now();
+  let prevWallAt = wallNow();
   let lastReportAt = -Infinity;
   return {
     resetBaseline(): void {
       prevTickAt = deps.now();
+      prevWallAt = wallNow();
     },
     tick(): void {
       const now = deps.now();
+      const wall = wallNow();
       const stalledMs = deps.isActive() ? evaluateJsStallTick(prevTickAt, now) : null;
+      const clockSkewMs = (wall - prevWallAt) - (now - prevTickAt);
       prevTickAt = now;
+      prevWallAt = wall;
       if (stalledMs === null || stalledMs < threshold) return;
-      if (classifyJsStallGap(stalledMs) === 'suspend-suspect') return;
+      if (classifyJsStallGap(stalledMs, clockSkewMs) === 'suspend-suspect') return;
       if (now - lastReportAt < cooldown) return;
       lastReportAt = now;
       deps.report(stalledMs);
@@ -126,6 +148,7 @@ export function startSevereJsStallMonitor(
 ): () => void {
   const monitor = createSevereJsStallMonitor({
     now: deps.now,
+    wallNow: deps.wallNow,
     isActive: () => deps.getAppState() === 'active',
     report,
   });

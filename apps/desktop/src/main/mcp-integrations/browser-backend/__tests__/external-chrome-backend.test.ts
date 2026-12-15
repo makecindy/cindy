@@ -7,6 +7,7 @@ import type {
   BrowserProxyRoute,
 } from '@cindy/browser-control-runtime';
 
+import { BrowserBackendController } from '../controller.js';
 import { ExternalChromeBackend } from '../external-chrome-backend.js';
 
 function fakeLogger() {
@@ -64,6 +65,68 @@ function createHarness(initialRunning = false) {
     failProxyAuth: () => failProxyAuth(),
   };
 }
+
+function switchingHarness() {
+  const harness = createHarness();
+  const controller = new BrowserBackendController({
+    initialKind: 'external',
+    externalBackend: harness.backend,
+    createRsbBackend: () => ({ kind: 'rsb-webview', ...fakeRuntime(), dispose: vi.fn(async () => {}) }),
+    logger: { info: vi.fn(), ...fakeLogger() },
+  });
+  return { ...harness, controller };
+}
+
+describe('managed browser target switching', () => {
+  it.each([false, true])('reopens the managed browser after switching back, initially used: %s', async (used) => {
+    const { controller, backend } = switchingHarness();
+    if (used) await expect(controller.call({ action: 'start' })).resolves.toMatchObject({ ok: true });
+
+    for (let n = 0; n < 2; n++) {
+      await controller.setKind('rsb-webview');
+      await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: false });
+      await controller.setKind('external');
+      await expect(backend.call({ action: 'status' })).resolves.toMatchObject({ ok: true, data: { running: false } });
+      await expect(controller.call({ action: 'start' })).resolves.toMatchObject({ ok: true });
+      await expect(controller.call({ action: 'status' })).resolves.toMatchObject({ ok: true, data: { running: true } });
+    }
+  });
+
+  it('keeps the managed browser inactive when saving the target fails', async () => {
+    const { controller, backend } = switchingHarness();
+    await controller.setKind('rsb-webview');
+    await expect(controller.setKind('external', async () => {
+      throw new Error('save failed');
+    })).rejects.toThrow('save failed');
+    expect(controller.kind).toBe('rsb-webview');
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: false });
+  });
+
+  it('does not revoke quit quiescence when a queued target switch completes', async () => {
+    const { controller, backend, created } = switchingHarness();
+    await controller.setKind('rsb-webview');
+    const pending = controller.setKind('external');
+    backend.beginQuiescence();
+    await pending;
+    await expect(controller.call({ action: 'start' })).resolves.toMatchObject({
+      ok: false, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    });
+    expect(created).toHaveLength(0);
+  });
+
+  it('keeps a failed stop blocked across target switches', async () => {
+    const { controller, created, auth } = switchingHarness();
+    await controller.call({ action: 'start', proxyServer: 'http://proxy.test:8080' });
+    created[0].runtime.call.mockRejectedValueOnce(new Error('stop failed'));
+    await controller.setKind('rsb-webview');
+    await controller.setKind('external');
+    await expect(controller.call({ action: 'start' })).resolves.toMatchObject({
+      ok: false, message: expect.stringContaining('stop it before retrying'),
+    });
+    expect(auth.dispose).not.toHaveBeenCalled();
+    expect(created).toHaveLength(1);
+  });
+});
 
 describe('Windows Chrome handoff routes', () => {
   it('does not register a responsive listener after an unsuccessful implicit open', async () => {

@@ -1,4 +1,4 @@
-import { extendSessionHistoryLocation, locateSessionHistoryHit, type SessionHistoryLocation } from './lib/sessionHistoryLocation';
+import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
 import { SessionHistorySearch } from './SessionHistorySearch';
 import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
@@ -233,7 +233,6 @@ import {
   RENDER_WINDOW_INITIAL_ITEMS,
   type InlinePlanVisibility,
 } from '@/components/chat/MessageStream';
-import { focusBlockingAnnotationPreview } from '@/components/chat/messageStreamAnnotationGuard';
 import {
   readSendFollowCancelGeneration,
   tryRequestFollowLatest,
@@ -402,16 +401,11 @@ import {
 } from '@/features/bots/botChatPresentation';
 import { isCurrentSubagentRunsChange } from '@/features/right-sidebar/plugins/subagents/subagentChangeFence';
 import { startSubagentTabDiscovery } from './subagentTabDiscovery';
-import {
-  hasChatTaskFocusTarget,
-  requestChatTaskFocus,
-  subscribeChatTaskFocus,
-} from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
+import { requestChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import { BotChatQuoteProvider, type BotChatQuoteValue } from '@/features/bots/botChatQuoteContext';
 import { BotChatQuoteComposerPreview } from '@/features/bots/BotChatQuoteViews';
 import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
-import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import {
   formatWorktreeCreationProgress,
@@ -1154,16 +1148,6 @@ function CCAgentSessionContent({
   const handoffFrom = useMemo(() => parseHandoffState(location.state), [location.state]);
   const locationSearchJump = useMemo(() => parseSearchJumpState(location.state), [location.state]);
   const searchJump = searchJumpProp !== undefined ? searchJumpProp : locationSearchJump;
-  const [focusedMessageTarget, setFocusedMessageTarget] = useState<{
-    clientId: string;
-    requestId: number;
-  } | null>(null);
-  const requestFocusMessage = useCallback((clientId: string) => {
-    setFocusedMessageTarget((current) => ({
-      clientId,
-      requestId: (current?.requestId ?? 0) + 1,
-    }));
-  }, []);
   const clearRouteIntent = useClearSessionRouteIntent();
   const clearSearchJumpState = useCallback(() => {
     if (searchJumpProp !== undefined) {
@@ -1175,7 +1159,6 @@ function CCAgentSessionContent({
   const [handoffPillDismissed, setHandoffPillDismissed] = useState(false);
   useEffect(() => {
     setHandoffPillDismissed(false);
-    setFocusedMessageTarget(null);
   }, [sessionId]);
   const isCompactRail = compact ?? location.pathname.startsWith('/cc-agent/files/');
   const isOrcaMode = orcaMode ?? location.pathname.startsWith('/cc-agent/orca/');
@@ -1528,6 +1511,14 @@ function CCAgentSessionContent({
   const { confirm: confirmSessionAction } = useConfirmDialog();
   const [workerRouteChecked, setWorkerRouteChecked] = useState<string | null>(null);
 
+  const sideChatCreatedAt = session?.source === 'side-chat' || session?.sideChatPromoted ? session.createdAt : undefined;
+  const searchBoundary = sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined;
+  const isBotSearch = Boolean(botChatIdentity);
+  const {
+    focusedMessageTarget, requestFocusMessage, readingLocation, resumeTimeline, jumpToSearchHit, previewStreamId,
+  } =
+    useSessionMessageNavigation(sessionId, session?.clearedAt, searchBoundary, isBotSearch);
+
   useEffect(() => {
     if (!sessionId || !searchJump) return;
     if (ownsWindowRoute && !session) return;
@@ -1540,48 +1531,7 @@ function CCAgentSessionContent({
       }
       return;
     }
-    let cancelled = false;
-    const currentState = makerChatStore.getSnapshot(sessionId);
-    if (canFocusWithoutJumpLoad(currentState, searchJump.messageClientId)) {
-      requestFocusMessage(searchJump.messageClientId);
-      clearSearchJumpState();
-      return;
-    }
-    const targetStillInWindow = (): boolean =>
-      makerChatStore
-        .getSnapshot(sessionId)
-        .messages.some((message) => message.clientId === searchJump.messageClientId);
-    const finishWithFallback = (): void => {
-      if (targetStillInWindow()) {
-        requestFocusMessage(searchJump.messageClientId);
-      } else {
-        toast.error(t('ccAgent.search.jumpFailed'));
-      }
-      clearSearchJumpState();
-    };
-    const loadAround =
-      searchJump.messageIdKind === 'clientId'
-        ? makerChatStore.loadAroundMessageClientId
-        : makerChatStore.loadAroundMessage;
-    void loadAround(sessionId, searchJump.messageId, { radius: 60 })
-      .then((message) => {
-        if (cancelled) return;
-        if (message) {
-          requestFocusMessage(message.clientId);
-          clearSearchJumpState();
-          return;
-        }
-        finishWithFallback();
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          log.warn('Failed to load search hit context:', err);
-          finishWithFallback();
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
+    return jumpToSearchHit(searchJump, clearSearchJumpState);
   }, [
     clearSearchJumpState,
     isOrcaLeadSessionView,
@@ -1589,104 +1539,12 @@ function CCAgentSessionContent({
     isCompactRail,
     location.key,
     ownsWindowRoute,
-    requestFocusMessage,
+    jumpToSearchHit,
     searchJump,
     session,
     sessionId,
-    t,
     workerRouteChecked,
   ]);
-
-  const sideChatCreatedAt = session?.source === 'side-chat' || session?.sideChatPromoted ? session.createdAt : undefined;
-  const searchBoundary = sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined;
-  const isBotSearch = Boolean(botChatIdentity);
-  const searchGeneration = useRef(0);
-  const previewStreamId = useId();
-  const [readingLocation, setReadingLocation] = useState<SessionHistoryLocation | null>(null);
-  const readingRef = useRef<SessionHistoryLocation | null>(null);
-  const changeReadingLocation = useCallback((next: SessionHistoryLocation | null) => {
-    const previous = readingRef.current;
-    if (previous === next) return true;
-    if (focusBlockingAnnotationPreview(true, previewStreamId)) {
-      if (next?.section !== previous?.section) next?.section.setActive(false);
-      return false;
-    }
-    previous?.section.setActive(false);
-    readingRef.current = next;
-    setReadingLocation(next);
-    return true;
-  }, [previewStreamId]);
-  useLayoutEffect(() => {
-    setReadingLocation(null);
-    return () => {
-      searchGeneration.current++;
-      readingRef.current?.section.setActive(false);
-      readingRef.current = null;
-    };
-  }, [sessionId, session?.clearedAt, searchBoundary, isBotSearch]);
-  const resumeTimeline = useCallback(async (anchor?: ChatMessage) => {
-    const reading = readingRef.current;
-    if (!reading) return;
-    const generation = ++searchGeneration.current;
-    const current = () => generation === searchGeneration.current && reading === readingRef.current;
-    if (anchor?.createdAt) {
-      const outcome = await extendSessionHistoryLocation(reading, anchor, current);
-      if (!current() || outcome === 'extended') return;
-      if (!outcome) throw new Error('History sections no longer overlap');
-    }
-    if (!changeReadingLocation(null)) return;
-    const target = anchor?.createdAt ? anchor : makerChatStore.getSnapshot(reading.sessionId).messages.at(-1);
-    if (target) requestFocusMessage(target.clientId);
-    else setFocusedMessageTarget(null);
-  }, [changeReadingLocation, requestFocusMessage]);
-  useEffect(() => {
-    if (!sessionId) return;
-    let cancelled = false;
-    const unsubscribe = subscribeChatTaskFocus((focusSessionId, clientId, source) => {
-      if (cancelled || focusSessionId !== sessionId) return;
-      const generation = ++searchGeneration.current;
-      const current = () => !cancelled && generation === searchGeneration.current;
-      if (source === 'history-search') {
-        void locateSessionHistoryHit(sessionId, clientId, searchBoundary, isBotSearch, readingRef.current, current)
-          .then(result => {
-            if (!current()) return;
-            if (!result) throw new Error('Search hit unavailable');
-            if (!changeReadingLocation(result.location)) return;
-            requestFocusMessage(clientId);
-          })
-          .catch(() => { if (current()) toast.error(t('ccAgent.search.jumpFailed')); });
-        return;
-      }
-      if (!changeReadingLocation(null)) return;
-      if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
-        requestFocusMessage(clientId);
-        return;
-      }
-      void makerChatStore
-        .loadAroundMessageClientId(sessionId, clientId, { radius: 60 })
-        .then((message) => {
-          if (!current()) return;
-          if (message || hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
-            requestFocusMessage(message?.clientId ?? clientId);
-            return;
-          }
-          toast.error(t('ccAgent.search.jumpFailed'));
-        })
-        .catch((err) => {
-          if (!current()) return;
-          if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
-            requestFocusMessage(clientId);
-            return;
-          }
-          log.warn('Failed to load chat task focus context:', err);
-          toast.error(t('ccAgent.search.jumpFailed'));
-        });
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [requestFocusMessage, sessionId, t, searchBoundary, isBotSearch, changeReadingLocation]);
 
   useEffect(() => {
     if (!ownsWindowRoute || !session || !sessionId || isOrcaMode || isCompactRail) return;

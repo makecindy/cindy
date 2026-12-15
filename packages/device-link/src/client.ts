@@ -666,6 +666,7 @@ interface PeerTransportState {
   outboundLinkConfirmationAck: OutboundLinkConfirmationAck | null;
   explicitlyClosed: boolean;
   linkAcceptedInbound: boolean;
+  inboundSessionToken?: symbol;
   linkOpenedOutbound: boolean;
   supportsGithubRead?: boolean;
   supportsViewPackages?: boolean;
@@ -759,6 +760,7 @@ export class DeviceLinkClient {
   private readonly stallDiagnostics = new StallDiagnostics(message => this.log.info(message));
   private readonly receivedDiagnosticBytes = new WeakMap<Envelope, number>();
   private readonly receivedReadExpiresAt = new WeakMap<Envelope, number>();
+  private readonly recentOutboundLinkOpens = new Map<string, Map<string, number>>();
   private readonly invokeScheduler = new InvokeScheduler((id) => {
     const peer = this.peerTransport.get(id);
     return (this.ws?.bufferedAmount ?? 0) > SOCKET_DATA_LOW_WATER_BYTES
@@ -1414,6 +1416,11 @@ export class DeviceLinkClient {
     return this.peerTransport.get(deviceId)?.linkGeneration ?? 0;
   }
 
+  getInboundSessionToken(deviceId: string): symbol | undefined {
+    const peer = this.peerTransport.get(deviceId);
+    return peer?.linkAcceptedInbound ? peer.inboundSessionToken : undefined;
+  }
+
   onPeerRouteStateChanged(
     cb: (change: DeviceLinkPeerRouteStateChanged) => void,
   ): () => void {
@@ -1853,6 +1860,7 @@ export class DeviceLinkClient {
     if (this.opts.backoffOfflineLinkOpen) this.admitPeerRequest(dst);
     const linkPayload = this.addLocalCapabilities(dst, payload);
     const id = createRequestId();
+    this.recordOutboundLinkOpen(dst, id);
     const attestation = this.opts.transportAttestation?.(dst, id);
     const env = await this.request(
       { v: PROTOCOL_VERSION, kind: 'link-open', id, dst, payload: attestation && isRecord(linkPayload) ? { ...linkPayload, transportAttestation: attestation } : linkPayload },
@@ -1895,6 +1903,7 @@ export class DeviceLinkClient {
         peer.linkAcceptedInbound = false;
       }
     } else {
+      this.recentOutboundLinkOpens.delete(dst);
       const localCloseError = new DeviceLinkError('LINK_NOT_OPEN', `control link closed locally (${reason})`);
       this.listingReadCoalescer.cancelPeer(dst, localCloseError);
       this.retiredReadInvokes.clear(dst);
@@ -2361,6 +2370,7 @@ export class DeviceLinkClient {
     }
     this.supersededInboundPeers.delete(dst);
     peer.linkAcceptedInbound = true;
+    peer.inboundSessionToken = Symbol();
     peer.duplicateOpenRepair = null;
     peer.acceptedInboundLinkOpen = { requestId, envelope: accept };
     if (peerSupportsReliable) {
@@ -3711,7 +3721,8 @@ export class DeviceLinkClient {
     if ((env.kind === 'link-open' || env.kind === 'link-accept') && env.src && env.id && this.opts.verifyTransportAttestation) {
       const pending = env.kind === 'link-accept' ? this.pending.get(env.id) : undefined;
       const matchesPendingAccept = pending?.expectKind === 'link-accept' && pending.dst === env.src;
-      if (env.kind === 'link-accept' && !matchesPendingAccept) return true;
+      const matchesRecentAccept = env.kind === 'link-accept' && this.isRecentOutboundLinkOpen(env.src, env.id);
+      if (env.kind === 'link-accept' && !matchesPendingAccept && !matchesRecentAccept) return true;
       const proof = (env.payload as { transportAttestation?: unknown } | null)?.transportAttestation;
       const logKey = `${env.src}\u0000${env.kind}`;
       if (!this.opts.verifyTransportAttestation(env.src, env.id, proof)) {
@@ -3912,6 +3923,26 @@ export class DeviceLinkClient {
           }
           p.resolve(env);
           return true;
+        }
+        if (!p && env.kind === 'link-accept' && env.src && env.id && this.isRecentOutboundLinkOpen(env.src, env.id)) {
+          const accepted = env.payload as LinkAcceptPayload | undefined;
+          const peer = this.peerTransport.get(env.src);
+          if (
+            peer
+            && !peer.outboundExplicitlyClosed
+            && peer.linkOpenedOutbound
+            && peer.reliable
+            && peer.receiveReady
+            && peer.remoteStreamId
+            && accepted?.transportStreamId === peer.remoteStreamId
+            && Array.isArray(accepted.capabilities)
+            && accepted.capabilities.includes(DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM)
+            && !this.opts.shouldCloseRevokedLinkAccept?.(accepted)
+          ) {
+            const stream = this.getReceiveStream(peer, peer.remoteStreamId, peer.remoteBaseSeq);
+            this.sendTransportAck(env.src, peer.remoteStreamId, stream.lastDeliveredSeq, env.id);
+            return true;
+          }
         }
         if (!p && env.kind === 'invoke-result') {
           this.log.debug(`device-link late invoke-result src=${shortDeviceRef(env.src)}`
@@ -7827,6 +7858,7 @@ export class DeviceLinkClient {
   }
 
   private clearPeerTransport(): void {
+    this.recentOutboundLinkOpens.clear();
     this.recoveryPresence.clear();
     for (const peer of this.peerTransport.values()) this.clearStalledPeerRecovery(peer);
     this.remoteControlDisabled.clear();
@@ -7851,6 +7883,30 @@ export class DeviceLinkClient {
     this.providerShareSignalRouteIds.clear();
     for (const timer of this.timeoutCloseNotifyTimers.values()) clearTimeout(timer);
     this.timeoutCloseNotifyTimers.clear();
+  }
+
+  private recordOutboundLinkOpen(dst: string, requestId: string): void {
+    let entries = this.recentOutboundLinkOpens.get(dst);
+    if (!entries) {
+      if (this.recentOutboundLinkOpens.size >= 256) {
+        const oldestPeer = this.recentOutboundLinkOpens.keys().next().value as string | undefined;
+        if (oldestPeer !== undefined) this.recentOutboundLinkOpens.delete(oldestPeer);
+      }
+      entries = new Map<string, number>();
+      this.recentOutboundLinkOpens.set(dst, entries);
+    }
+    entries.delete(requestId);
+    entries.set(requestId, this.connEpoch);
+    while (entries.size > 8) {
+      const oldestId = entries.keys().next().value as string | undefined;
+      if (oldestId === undefined) break;
+      entries.delete(oldestId);
+    }
+  }
+
+  private isRecentOutboundLinkOpen(dst: string, requestId: string): boolean {
+    const entries = this.recentOutboundLinkOpens.get(dst);
+    return entries?.get(requestId) === this.connEpoch;
   }
 
   private rememberInboundLinkOffer(src: string, offer: PendingInboundLinkOffer): void {

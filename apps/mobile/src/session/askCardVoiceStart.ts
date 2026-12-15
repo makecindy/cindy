@@ -1,4 +1,5 @@
 import { AppState } from 'react-native';
+import { getLocales } from 'expo-localization';
 
 import type { RetainedFailedVoiceAudio } from '@cindy/voice-input-core';
 
@@ -9,6 +10,15 @@ import {
   createMobileCindyVoiceCredential,
   MobileCindyVoiceRunContext,
 } from '@/session/mobileCindyVoiceSession';
+import {
+  createMobileOnDeviceAsrProvider,
+  warmOnDeviceSpeechAssets,
+} from '@/session/mobileOnDeviceAsrProvider';
+import {
+  hydrateMobileSpokenLocale,
+  recordObservedSpokenText,
+  resolveMobileOnDeviceSpeechLocale,
+} from '@/session/mobileSpokenLocaleStore';
 import {
   createMobileVoiceControllerSession,
   replayMobileVoiceAudio,
@@ -84,6 +94,13 @@ export async function startAskCardDictation(input: {
     input.signal?.removeEventListener('abort', forwardAbort);
   }
 
+  await hydrateMobileSpokenLocale();
+  const deviceLanguageTag = getLocales()[0]?.languageTag;
+  const onDeviceSpeechLocale = resolveMobileOnDeviceSpeechLocale({
+    appLanguage: i18n.language,
+    deviceLanguageTag,
+  });
+  warmOnDeviceSpeechAssets(onDeviceSpeechLocale);
   const credential = createMobileCindyVoiceCredential(input.deviceId);
   const voiceContext = new MobileCindyVoiceRunContext(
     input.getAccessToken,
@@ -98,6 +115,13 @@ export async function startAskCardDictation(input: {
     credential,
     audioGate,
     requestedAt,
+    onDeviceAsr: createMobileOnDeviceAsrProvider({
+      locale: onDeviceSpeechLocale,
+      sampleRate: credential.asr.pcmSampleRate ?? 16_000,
+    }),
+    onCloudTranscriptObserved: (text) => {
+      recordObservedSpokenText(text, { appLanguage: i18n.language, deviceLanguageTag });
+    },
     connectionProvider: (providerId) => voiceContext.createAsrConnection(providerId),
     refinerTargetProvider: (providerId, options) => voiceContext.createRefinerTarget(providerId, options),
     warmRefiner: (request) => voiceContext.warmRefiner(request),

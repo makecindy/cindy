@@ -1,3 +1,4 @@
+import { acpHarnessKeyFromProviderId } from '@cindy/maker-core';
 import {
   modelGroupAutoSwitchFor,
   modelGroupCandidateAccountId,
@@ -142,6 +143,17 @@ function isCandidateInExhaustedProviderGroup(
   return group.activeMemberKeys.has(providerGroupMemberKey(candidateDeviceId, candidate.providerId));
 }
 
+function isSamePolicyEngine(
+  a: { agentKind: string; providerId?: string | null },
+  b: { agentKind: string; providerId?: string | null },
+): boolean {
+  if (a.agentKind !== b.agentKind) return false;
+  if (a.agentKind !== 'acp') return true;
+  if (a.providerId === b.providerId) return true;
+  const keyA = acpHarnessKeyFromProviderId(a.providerId);
+  return keyA !== null && keyA === acpHarnessKeyFromProviderId(b.providerId);
+}
+
 export async function computeModelGroupSwitchOffer(
   deps: ModelGroupSwitchOfferDeps,
   sessionId: string,
@@ -236,7 +248,7 @@ export async function computeModelGroupSwitchOffer(
     candidates: route.candidates.map((candidate) => {
       const key = modelGroupCandidateKey(candidate);
       const sameLocation = (candidate.agentDeviceId || undefined) === currentLocation;
-      if (recovery?.turnPolicyUnsupported && !accountUnavailable && sameLocation && isSameEngine(candidate, current)) {
+      if (recovery?.turnPolicyUnsupported && !accountUnavailable && sameLocation && isSamePolicyEngine(candidate, current)) {
         return { ...candidate, off: true };
       }
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
