@@ -2669,6 +2669,7 @@ function UnifiedModelPickerSheetBody(
           else engines[key] = config.agent;
           await prefs.save({ ...prefs.value, engines }, reset ? { removeEngineKey: key } : undefined);
         }
+        const hostWrites: (void | Promise<void>)[] = [];
         if (reset) {
           for (const agent of resetAgents) {
             const capability = row.entry.capabilities[agent];
@@ -2686,16 +2687,20 @@ function UnifiedModelPickerSheetBody(
               if (p.modelMemory?.clearEffort)
                 p.modelMemory.clearEffort(agent, memoryTarget.providerId, memoryTarget.modelId);
               else if (effort)
-                p.modelMemory?.setEffort(
-                  agent,
-                  memoryTarget.providerId,
-                  memoryTarget.modelId,
-                  effort,
+                hostWrites.push(
+                  p.modelMemory?.setEffort(
+                    agent,
+                    memoryTarget.providerId,
+                    memoryTarget.modelId,
+                    effort,
+                  ),
                 );
               if (p.modelMemory?.clearFast)
                 p.modelMemory.clearFast(agent, memoryTarget.providerId, memoryTarget.modelId);
               else
-                p.modelMemory?.setFast(agent, memoryTarget.providerId, memoryTarget.modelId, false);
+                hostWrites.push(
+                  p.modelMemory?.setFast(agent, memoryTarget.providerId, memoryTarget.modelId, false),
+                );
             }
           }
         } else {
@@ -2709,21 +2714,34 @@ function UnifiedModelPickerSheetBody(
               }
             } else {
               if (config.effort)
-                p.modelMemory?.setEffort(
+                hostWrites.push(
+                  p.modelMemory?.setEffort(
+                    config.agent,
+                    memoryTarget.providerId,
+                    memoryTarget.modelId,
+                    config.effort,
+                  ),
+                );
+              hostWrites.push(
+                p.modelMemory?.setFast(
                   config.agent,
                   memoryTarget.providerId,
                   memoryTarget.modelId,
-                  config.effort,
-                );
-              p.modelMemory?.setFast(
-                config.agent,
-                memoryTarget.providerId,
-                memoryTarget.modelId,
-                config.fast,
+                  config.fast,
+                ),
               );
             }
           }
         }
+        const hostAccepted = await Promise.all(
+          hostWrites.map((write) =>
+            Promise.resolve(write).then(
+              () => true,
+              () => false,
+            ),
+          ),
+        );
+        if (hostAccepted.includes(false)) throw new Error("Model parameters not saved");
         if (!isCurrent() || !detail) return;
         if (target?.config) setTarget({ ...target, config });
         setNotice(
