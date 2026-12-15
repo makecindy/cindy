@@ -2158,6 +2158,103 @@ describe('composerDraftSyncBridge', () => {
   };
   const inlineImage = { ...droppedImage, base64: 'iVBORw0KGgoAAAAN' };
 
+  it.each(['in order', 'in reverse after RPC completion', 'in reverse after Host confirmation'])('keeps all four new-task images as paths arrive %s', async order => {
+    const files = Array.from({ length: 4 }, (_, i) => ({
+      ...inlineImage, id: 'png-' + i, name: i + '.png', path: 'C:\\CindyQA\\' + i + '.png',
+      base64: btoa('image-' + i),
+    }));
+    const hostConfirmed = order === 'in reverse after Host confirmation';
+    const stamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
+    if (hostConfirmed) {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+    }
+    const paths: ComposerDraftAttachment[] = [];
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op === 'addAttachment') {
+        const attachment = { ...mutation.attachment, addedAt: 1000 };
+        paths.push(attachment);
+        await pending;
+        if (hostConfirmed) return { applied: true, revision: 5 - paths.indexOf(attachment), draft: null, attachment };
+      }
+      return { applied: true, revision: 1, draft: null };
+    });
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const push = (revision: number, attachments: ComposerDraftAttachment[], op: 'addAttachment' | 'removeAttachment') =>
+      localPushCb?.({ sessionKey, op, revision, updatedAt: 1000,
+        draft: { sessionKey, revision, text: 'compare', updatedAt: 1000, attachments } }, stamp);
+    try {
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToComposerDocument('compare'), attachments: files });
+      await vi.waitFor(() => expect(paths).toHaveLength(4));
+      const echoed = [...paths];
+      if (order !== 'in order') {
+        finish();
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        echoed.reverse();
+      }
+      for (let i = 1; i <= files.length; i++) {
+        push(i + 1, echoed.slice(0, i), 'addAttachment');
+        expect(getDraft(NEW_MAKER_DRAFT_KEY)!.attachments.map(file => file.id)).toEqual(files.map(file => file.id));
+      }
+      if (hostConfirmed) push(6, echoed, 'addAttachment');
+      const restored = getDraft(NEW_MAKER_DRAFT_KEY)!.attachments;
+      expect(restored.map(file => file.base64)).toEqual(files.map(file => file.base64));
+      expect(buildUserMessageAttachmentPayload(restored).imageAttachments).toHaveLength(4);
+      push(7, echoed.filter(file => file.id !== files[0]!.id), 'removeAttachment');
+      expect(getDraft(NEW_MAKER_DRAFT_KEY)!.attachments.map(file => file.id)).toEqual(files.slice(1).map(file => file.id));
+    } finally {
+      finish();
+      clearDraft(NEW_MAKER_DRAFT_KEY);
+      setComposerDraftOwner(null);
+      resetComposerDraftSyncForTest();
+    }
+  });
+
+  it.each(['draft', 'attachment', 'different path', 'different size', 'unconfirmed'])(
+    'honors removal after an inline image add RPC precedes its Host push (%s)', async reply => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+      const stamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
+      const text = plainTextToComposerDocument('compare');
+      const { path, ...metadata } = droppedImage;
+      const image: ComposerDraftAttachment = { ...metadata, category: 'image', stagedPath: path, addedAt: 1000 };
+      const record = (revision: number, attachments: ComposerDraftAttachment[]) =>
+        ({ sessionKey, revision, text: 'compare', updatedAt: 1000, attachments });
+      const push = (op: 'addAttachment' | 'removeAttachment', draft: ReturnType<typeof record>) =>
+        localPushCb?.({ sessionKey, op, revision: draft.revision, updatedAt: 1000, draft }, stamp);
+      const confirmed = reply === 'draft' || reply === 'attachment';
+      const attachment = reply === 'different path' ? { ...image, stagedPath: path + '.other' }
+        : reply === 'different size' ? { ...image, size: image.size + 1 } : image;
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => mutation.op === 'addAttachment'
+        ? { applied: true, revision: 3, draft: reply === 'draft' ? record(3, [image]) : null,
+            ...(reply === 'unconfirmed' ? {} : { attachment }) }
+        : { applied: true, revision: 1, draft: null });
+      try {
+        setComposerDraftOwner(ownerId);
+        await waitForComposerDraftHydration();
+        saveDraft(NEW_MAKER_DRAFT_KEY, { text, attachments: [inlineImage] });
+        await vi.waitFor(() => expect(localMutate).toHaveBeenCalledWith(expect.objectContaining({ op: 'addAttachment' }), stamp));
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        push('addAttachment', record(3, [image]));
+        expect(getDraft(NEW_MAKER_DRAFT_KEY)?.attachments[0]?.base64).toBe(inlineImage.base64);
+        push('removeAttachment', record(4, []));
+        const remaining = getDraft(NEW_MAKER_DRAFT_KEY)!.attachments;
+        expect(remaining.map(file => file.id)).toEqual(confirmed ? [] : [image.id]);
+        saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToComposerDocument('edited'), attachments: remaining });
+        if (confirmed) expect(localMutate.mock.calls.filter(([m]) => m.op === 'addAttachment')).toHaveLength(1);
+      } finally {
+        clearDraft(NEW_MAKER_DRAFT_KEY);
+        setComposerDraftOwner(null);
+        resetComposerDraftSyncForTest();
+      }
+    },
+  );
+
   it('keeps the local inline image sendable after the host echoes its path-only draft record', () => {
     const files = mergeIncomingAttachments([inlineImage], [{ ...droppedImage, originalName: 'sample.png' }]);
 

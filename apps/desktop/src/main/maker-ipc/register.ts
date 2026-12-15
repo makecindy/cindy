@@ -11207,10 +11207,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function bootstrapSession(o: CreateOpts, assertAccess?: () => void, nativeHistoryResume = false,
     reconnect?: SharedReconnectRecovery, inheritDesktopPrompt = false): Promise<{
     session: Awaited<ReturnType<typeof maker.createSession>>;
+    didCreateSessionRow: boolean;
     didInjectOrcaInstructions: boolean;
     didInjectProjectContext: boolean;
   }> {
     let session: Awaited<ReturnType<typeof maker.createSession>> | undefined;
+    let insertedSession: Session | undefined;
+    const creationObserver = {
+      assertStartCurrent() { assertAccess?.(); },
+      onMetadataCreated(created: Session) { insertedSession = created; },
+    };
     let claimedReconnectToken: string | undefined;
     let reconnectHandoff: { commit(): Promise<void>; from: string; to?: string | null; published?: boolean } | undefined;
     const taskCreationSignal = o.id ? currentSessionCreationSignal(o.id) : undefined;
@@ -11385,7 +11391,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (o.agentKind === 'acp' && !o.agentDeviceId && !o.remoteHostId) {
             getPluginHarnessRegistry().list();
           }
-          return createSessionWithRuntimePlugins(o, creationSignal, assertAccess);
+          return createSessionWithRuntimePlugins(o, creationSignal, creationObserver);
         };
         if (reconnect) {
           if (o.resumeSessionId && o.agentDeviceId === reconnect.shareDeviceId && !o.remoteHostId) {
@@ -11723,7 +11729,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertAccess?.();
     startTimer.lap('finalize');
     startOutcome = 'started';
-    return { session, didInjectOrcaInstructions, didInjectProjectContext };
+    return { session, didCreateSessionRow: insertedSession === session, didInjectOrcaInstructions, didInjectProjectContext };
     } catch (error) {
       releaseDeferredGuestSwitch?.();
       if (reconnectHandoff?.to !== undefined && !reconnectHandoff.published && reconnectId) {
@@ -12587,6 +12593,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       remoteBackgroundInvoke(deviceId, channel, args, { preSend: assertOwner }),
   });
   makerSessionRegistry.handle(CONTROLLED_MODEL_CATALOG_CHANNEL, (_event, request) => readControlledCatalog(request));
+  const notifyPluginSessionCreated = (input: { sessionId: string; workdir?: string }) => notifyGhostSessionEvent('created', input);
   registerMakerSessionCreateHandler<Session>(makerSessionRegistry, {
     prepareSession: async (o) => {
       assertSessionCreationCurrent();
@@ -12614,7 +12621,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         resolveContextWindow: (session) => resolveSessionContextWindow(getActiveCatalog(), session),
         senderId: 0,
         userDataDir: app.getPath('userData'),
-        notifyPluginSessionCreated: (input) => notifyGhostSessionEvent('created', input),
+        notifyPluginSessionCreated,
       });
       assertSessionCreationCurrent();
       return {
@@ -12671,6 +12678,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
       );
     },
+    notifyPluginSessionCreated,
     broadcastSessionCreated,
     logCreateSession: (fields) => log.info('create-session invoked', fields),
     warnStderr: (agentKind, line) => log.warn(`[${agentKind}/stderr] ${line}`),
@@ -12770,7 +12778,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             resolveContextWindow: (session) => resolveSessionContextWindow(getActiveCatalog(), session),
             senderId: 0,
             userDataDir: app.getPath('userData'),
-            notifyPluginSessionCreated: (input) => notifyGhostSessionEvent('created', input),
+            notifyPluginSessionCreated,
           });
           assertOwnerCurrent();
           markKnownNonOrcaIfApplicable(row.id, o);
