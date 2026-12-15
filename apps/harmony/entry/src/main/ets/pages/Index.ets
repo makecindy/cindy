@@ -33,7 +33,7 @@ import { MessageFooter } from './MessageFooter';
 import { LoginBrand } from './LoginBrand';
 import { DeviceNamePage } from './DeviceNamePage';
 import { SettingsPage } from './SettingsPage';
-import { groupHomeRows, buddySidebarTime, HomeDisplay, readHomeDisplay, matchesHomeDisplay, compareHomePriority, orderHomeGroups, inboxGroups, HomeGroup, matchingCompanions, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from '../services/homeList';
+import { groupHomeRows, buddySidebarTime, HomeDisplay, readHomeDisplay, matchesHomeDisplay, sortHomeRows, orderHomeGroups, inboxGroups, HomeGroup, matchingCompanions, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from '../services/homeList';
 import { messageFileTarget } from '../services/taskModel';
 import { TaskActionPanel } from './TaskActionPanel';
 import { TaskSnoozeSheet, PiSessionTreePanel, TaskInfoPanel, RewindPreviewPanel } from './TaskMenuSubsheets';
@@ -1565,11 +1565,9 @@ struct Index {
     const project = page === 'project' ? this.projectList : undefined;
     const query = (sharing ? this.shareQuery : project ? '' : this.query).trim().toLowerCase();
     const now = Date.now();
-    return this.scopedRows(sharing).filter((r: Item) => page !== 'home' || matchesHomeDisplay(r, this.listOptions(), now)).filter((r: Item) => (!project || (r.host === project.host && r.project === project.project)) && (sharing || (this.statusFilter === 'all' || (page === 'home' && this.listOptions().inbox && this.statusFilter === 'active') || (r.status === 'archived') === (this.statusFilter === 'archived'))) &&
-      (r.title + ' ' + (r.project || '') + ' ' + (r.summary || '')).toLowerCase().includes(query))
-      .sort((a: Item, b: Item) => (!sharing && this.listOptions().priority ? compareHomePriority(a,b) : 0) || (!sharing && this.sortBy === 'created' ?
-        (Date.parse(b.created || b.updated || '') || 0) - (Date.parse(a.created || a.updated || '') || 0) :
-        (Date.parse(b.updated || '') || 0) - (Date.parse(a.updated || '') || 0)));
+    const rows = this.scopedRows(sharing).filter((r: Item) => page !== 'home' || matchesHomeDisplay(r, this.listOptions(), now)).filter((r: Item) => (!project || (r.host === project.host && r.project === project.project)) && (sharing || (this.statusFilter === 'all' || (page === 'home' && this.listOptions().inbox && this.statusFilter === 'active') || (r.status === 'archived') === (this.statusFilter === 'archived'))) &&
+      (r.title + ' ' + (r.project || '') + ' ' + (r.summary || '')).toLowerCase().includes(query));
+    return sortHomeRows(rows, !sharing && this.sortBy === 'created', !sharing && this.listOptions().priority);
   }
 
   private rowTime(item: Item): string {

@@ -112,7 +112,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private ownDelegation: Delegation | null = null;
   private knownV2 = new Set<string>();
   private peers = new Map<string, Peer>();
-  private drainingChannels = new Set<PeerChannel>();
+  private drainingChannels = new Map<PeerChannel, ReturnType<typeof setTimeout>>();
+  private openTimer?: ReturnType<typeof setTimeout>;
   private dialing = new Map<string, Promise<void>>();
   private readonly redials = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly redialSteps = new Map<string, number>();
@@ -247,7 +248,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
       socket.directoryRefresh = setInterval(() => { void socket.refreshDirectory().catch(() => undefined); }, 6 * 60 * 60_000);
       unrefTimer(socket.directoryRefresh);
-      setTimeout(() => { if (!socket.closed) socket.emit('open'); }, 0);
+      socket.openTimer = setTimeout(() => { if (!socket.closed) socket.emit('open'); }, 0);
       return socket;
     } catch (error) { socket.close(); throw error; }
   }
@@ -859,7 +860,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (/^[A-Z][A-Z0-9_]{2,80}$/.test(message)) return message;
     return 'RELAY_CONNECT_FAILED';
   }
+  protected connectUplink(client: SocketClient): Promise<SocketUplink> { return client.connect(); }
+  protected observeShutdown(_transport: Promise<void>, _dials: Iterable<Promise<void>>): void {}
   private async connectRelay(): Promise<void> {
+    if (this.closed) return;
     const generation = ++this.generation;
     const attempt = ++this.relayConnectAttempts;
     let finishConnecting!: () => void;
@@ -868,7 +872,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const connectStartedAt = performance.now();
     let uplink: SocketUplink;
     try {
-      try { uplink = await this.options.client.connect(); }
+      try { uplink = await this.connectUplink(this.options.client); }
       catch (error) {
         if (this.closed || generation !== this.generation) return;
         const message = error instanceof Error ? error.message : '';
@@ -902,6 +906,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
       uplink.onDatagram((id, data) => this.receive(id, data));
       uplink.on('directory', () => {
+        if (this.closed || this.uplink !== uplink) return;
         this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
         this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
       });
@@ -986,9 +991,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (queue.length === 0) this.pending.delete(id);
     }
     for (const peer of this.peers.values()) peer.channel.scrubPendingGuarded?.();
-    for (const channel of [...this.drainingChannels]) {
+    for (const [channel, timer] of this.drainingChannels) {
       channel.scrubPendingGuarded?.();
-      if ((channel.bufferedAmount ?? 0) === 0) this.drainingChannels.delete(channel);
+      if ((channel.bufferedAmount ?? 0) === 0) { clearTimeout(timer); this.drainingChannels.delete(channel); }
     }
   }
   private sendFrame(text: string, wireGuard?: WsWireGuard, handoffOnClose = false): void {
@@ -1125,8 +1130,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   }
   private trackDrainingChannel(channel: PeerChannel): void {
     if (this.closed || (channel.bufferedAmount ?? 0) === 0 || this.drainingChannels.has(channel)) return;
-    this.drainingChannels.add(channel);
     const dropDraining = setTimeout(() => { this.drainingChannels.delete(channel); }, 2_500);
+    this.drainingChannels.set(channel, dropDraining);
     unrefTimer(dropDraining);
   }
   private adopt(channel: PeerChannel, outbound: boolean): void {
@@ -1483,6 +1488,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private closeWithCode(code: number | Promise<number>): void {
     if (this.closed) return;
     this.closed = true; this.generation++;
+    clearTimeout(this.openTimer);
+    for (const timer of this.drainingChannels.values()) clearTimeout(timer);
     this.notificationAbort.abort(); this.notifyQueue = [];
     for (const timer of this.redials.values()) clearTimeout(timer);
     this.redials.clear();
@@ -1492,8 +1499,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.reconnect = null; this.relayConnectAttempts = 0; this.lastRelayConnectMs = null; this.uplink?.close(); this.uplink = null;
     for (const peer of this.peers.values()) { if (peer.presenceWait) clearTimeout(peer.presenceWait); peer.channel.close(); }
     this.peers.clear(); this.drainingChannels.clear(); this.pending.clear(); this.pendingRedialAttempts.clear(); this.pendingRecoveryPeers.clear(); this.initialDialFailures.clear(); this.pendingInitialRetryPeers.clear(); this.pendingBytes = 0; this.sentRequests.clear();
-    const transportClosed = this.transport?.close().catch(() => undefined) ?? Promise.resolve();
-    void Promise.all([transportClosed, code]).then(([, status]) => this.emit('close', status, ''));
+    const transportClosed = this.transport?.close() ?? Promise.resolve();
+    this.observeShutdown(transportClosed, this.dialing.values());
+    void Promise.all([transportClosed.catch(() => undefined), code]).then(([, status]) => this.emit('close', status, ''));
   }
   terminate(): void { this.close(1006); }
 }

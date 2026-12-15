@@ -1645,6 +1645,33 @@ describe('switching accounts between messages to balance quota', () => {
     return { ...h, usage };
   }
 
+  it('waits for the prompt cache to expire before suggesting a quota move', async () => {
+    const h = paced();
+    h.row.lastTurnEndedAt = h.deps.now() - 70_000;
+    expect(await h.service.rebalanceSuggestion('s1')).toBeNull();
+    h.row.lastTurnEndedAt = h.deps.now() - 5 * 60_000;
+    expect(await h.service.rebalanceSuggestion('s1')).toMatchObject({ kind: 'auto', memberKey: MINI.key });
+  });
+
+  it('discards an accepted quota move when a turn has just warmed the cache', async () => {
+    const h = paced();
+    expect(await h.service.rebalanceDecision('s1', MINI.key, false, 'message-a')).toBe(true);
+    h.row.lastTurnEndedAt = h.deps.now();
+    await h.service.beforeSend('s1', { clientId: 'message-a' });
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.writeBinding).not.toHaveBeenCalled();
+    expect(h.bindings.get('s1')?.memberKey).toBe(LOCAL.key);
+  });
+
+  it('still fails over from an exhausted account with a warm prompt cache', async () => {
+    const h = paced();
+    h.row.lastTurnEndedAt = h.deps.now() - 70_000;
+    h.usage.local.fiveHour = { utilization: 100, resetsAt: 3_000 };
+    await h.service.beforeSend('s1', { clientId: 'message-a' });
+    expect(h.row.agentDeviceId).toBe('mini');
+    expect(h.bindings.get('s1')?.memberKey).toBe(MINI.key);
+  });
+
   it('does not suggest moving for quota unless the group picks by expiring quota', async () => {
     const h = harness({ members: [LOCAL, MINI], usage: paceUsage(1_000_000), strategy: 'order' });
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1_000_000 });

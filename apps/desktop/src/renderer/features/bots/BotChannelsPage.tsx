@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AtSign,
   Briefcase,
@@ -14,7 +14,9 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
+import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { Button } from '@/components/ui/button';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   SETTINGS_DIVIDER,
   SettingsCard,
@@ -24,30 +26,46 @@ import {
 } from '@/components/ui/settings-rows';
 import { Spinner } from '@/components/ui/spinner';
 import { FeishuCardSetupLinks } from '@/components/settings/FeishuCardSetupLinks';
+import {
+  imEntrancePluginName,
+  imEntrancePluginSettingsRoute,
+  isImEntrancePlugin,
+} from '@/components/settings/ImPluginEntrances';
 import { WechatBotSection } from '@/components/settings/WechatBotSection';
+import { GhostPluginIcon } from '@/features/plugin/GhostPluginIcon';
 import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
 import type {
   BotImChannel,
   BotImConnectionView,
   BotImFeishuService,
+  BotImPluginConnectionView,
 } from '../../../shared/botImConnection';
 import type { ProviderHookView, SlackHookView } from '../../../shared/hookControlIpc';
+import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
+import { BotImPluginBindDialog } from './BotImPluginBindDialog';
+import { BotImPluginConnectionStatus } from './BotImPluginConnectionStatus';
 import { useBotTranslation } from './botPronounContext';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
 import { RemoteOfficialXCard } from './RemoteOfficialXCard';
 import type { BotProfile } from './botStore';
 import {
+  botImConnectionLanesSupported,
+  botImPluginBindingSupported,
   maskBotImContextId,
+  removeBotImConnection,
   useBotImConnections,
 } from './botImConnectionClient';
 import {
   BotIMessageFormDialog,
   BotImConnectionDialog,
   ChannelStatusValue,
+  ConnectionLanes,
   botImIdentityLabel,
   statusPresentation,
   type ChannelRowStatus,
 } from './BotImConnectionDialog';
+
+export { ConnectionLanes };
 
 type HandedOverApp = 'wechat' | 'feishu' | 'wecom' | 'dingtalk' | 'telegram' | 'slack' | 'discord' | 'x';
 type PersonalHandedOverApp = 'wechat' | 'feishu' | 'wecom' | 'dingtalk' | 'telegram' | 'discord';
@@ -454,21 +472,72 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
   const target = useBotSettingsTarget();
   const isLocal = target.kind === 'local';
   const { im, wechat, x: remoteX } = target.channels;
-  const { payload, loading, apply } = useBotImConnections(im, target);
+  const pluginBindingSupported = isLocal && botImPluginBindingSupported(im);
+  const installedPlugins = useInstalledGhosts(pluginBindingSupported);
+  const { payload, loading, apply } = useBotImConnections(im, target, installedPlugins);
+  const { confirm } = useConfirmDialog();
   const handover = useHandedOverSettingsApps(bot.id, isLocal);
   const [wechatExpanded, setWechatExpanded] = useState(false);
   const [dialogConnectionId, setDialogConnectionId] = useState<string | null>(null);
-  const [addingIMessage, setAddingIMessage] = useState(false);
+  const [addingLocal, setAddingLocal] = useState(false);
+  const [bindingPlugin, setBindingPlugin] = useState<{
+    botId: string;
+    id: string;
+    name: string;
+    editing?: BotImPluginConnectionView;
+  } | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const removing = useRef(false);
 
   useEffect(() => {
     setDialogConnectionId(null);
-    setAddingIMessage(false);
+    setAddingLocal(false);
+    setBindingPlugin(null);
   }, [bot.id]);
 
   const mine = (payload?.connections ?? []).filter((item) => item.botId === bot.id);
+  const pluginConnections = isLocal
+    ? (payload?.pluginConnections ?? []).filter((item) => item.botId === bot.id)
+    : [];
+  const pluginRoster = installedPlugins.map((plugin) => ({
+    id: installedGhostStoragePart(plugin),
+    plugin,
+  }));
+  const candidates = pluginBindingSupported
+    ? pluginRoster.filter(
+        ({ id, plugin }) =>
+          isImEntrancePlugin(plugin) && !pluginConnections.some((item) => item.pluginId === id),
+      )
+    : [];
   const dialogConnection = dialogConnectionId
     ? (mine.find((item) => item.id === dialogConnectionId) ?? null)
     : null;
+
+  const removePlugin = async (id: string, platform: string) => {
+    if (removing.current) return;
+    removing.current = true;
+    try {
+      const ok = await confirm({
+        title: t('bots.channels.removeConfirm.title', { platform }),
+        description: t('bots.channels.plugin.removeDescription', { name: bot.name }),
+        confirmText: t('bots.channels.removeConfirm.confirm'),
+        cancelText: t('bots.channels.removeConfirm.cancel'),
+        confirmVariant: 'destructive',
+      });
+      if (!ok) return;
+      setRemovingId(id);
+      apply(await removeBotImConnection(im, id));
+    } catch {
+      await confirm({
+        title: t('bots.channels.removeConfirm.failed'),
+        confirmText: t('bots.channels.removeConfirm.ok'),
+        showCancel: false,
+      });
+    } finally {
+      removing.current = false;
+      setRemovingId(null);
+    }
+  };
 
   const platformName = (view: Pick<BotImConnectionView, 'channel' | 'service'>) =>
     view.channel === 'feishu'
@@ -509,8 +578,10 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
     });
 
   const initialLoading = (loading && !payload) || !handover.ready;
-  const hasLocalPlatforms = handover.apps.length > 0 || mine.length > 0;
+  const hasBuiltInLocalPlatforms = handover.apps.length > 0 || mine.length > 0;
+  const hasLocalPlatforms = hasBuiltInLocalPlatforms || pluginConnections.length > 0;
   const canAddIMessage = isLocal && target.channels.canEnterCredentials && typeof im?.add === 'function';
+  const canAddLocal = canAddIMessage || candidates.length > 0;
   const hasRemoteExtra = Boolean(remoteX || wechat);
 
   return (
@@ -524,7 +595,7 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
           <>
             {isLocal ? (
               <>
-                {hasLocalPlatforms ? (
+                {hasBuiltInLocalPlatforms ? (
                   <SettingsCard>
                     {handover.apps.map((entry) => (
                       <div key={`settings-${entry.app}`} className={SETTINGS_DIVIDER}>
@@ -556,7 +627,105 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
                       onClick={() => navigate('/settings?tab=im-bot')}
                     />
                   </SettingsCard>
-                ) : (
+                ) : null}
+                {pluginConnections.length > 0 ? (
+                  <ul className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
+                    {pluginConnections.map((view) => {
+                      const plugin = pluginRoster.find(({ id }) => id === view.pluginId)?.plugin;
+                      const name = plugin ? imEntrancePluginName(plugin) : view.name;
+                      return (
+                        <li
+                          key={`plugin:${view.id}`}
+                          className="border-b border-[var(--border-default)] px-4 py-3 last:border-b-0"
+                        >
+                          <div className="flex min-h-8 flex-wrap items-center gap-2.5">
+                            <div className="flex min-w-0 flex-[1_1_140px] items-center gap-3">
+                              <GhostPluginIcon
+                                iconId={view.pluginId}
+                                iconName={name}
+                                iconDataUrl={plugin?.iconDataUrl}
+                                size="sm"
+                              />
+                              <div className="min-w-0">
+                                <p className="truncate text-14 text-[var(--text-primary)]" title={name}>
+                                  {name}
+                                </p>
+                                <BotImPluginConnectionStatus connection={view} />
+                                <p className="text-12 text-[var(--text-secondary)]">
+                                  {t(
+                                    view.ownerSenderId && view.ownerRouteKey
+                                      ? 'bots.channels.plugin.privateChatConfigured'
+                                      : 'bots.channels.plugin.privateChatUnconfigured',
+                                  )}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {view.availability === 'enabled' && pluginBindingSupported ? (
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  tone="quiet"
+                                  size="sm"
+                                  compact
+                                  aria-label={t('bots.channels.plugin.edit.title', { platform: name })}
+                                  onClick={() =>
+                                    setBindingPlugin({ botId: bot.id, id: view.pluginId, name, editing: view })
+                                  }
+                                >
+                                  {t('bots.channels.edit.button')}
+                                </Button>
+                              ) : null}
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                tone="quiet"
+                                size="sm"
+                                compact
+                                onClick={() =>
+                                  navigate(
+                                    view.availability === 'uninstalled'
+                                      ? '/plugins'
+                                      : imEntrancePluginSettingsRoute(view.pluginId),
+                                  )
+                                }
+                              >
+                                {t(
+                                  view.availability === 'uninstalled'
+                                    ? 'bots.channels.plugin.find'
+                                    : 'bots.channels.plugin.settings',
+                                )}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                tone="quiet"
+                                size="sm"
+                                compact
+                                loading={removingId === view.id}
+                                disabled={removingId !== null && removingId !== view.id}
+                                aria-label={t('bots.channels.removeAria', { platform: name })}
+                                onClick={() => void removePlugin(view.id, name)}
+                              >
+                                {t('bots.channels.remove')}
+                              </Button>
+                            </div>
+                          </div>
+                          {botImConnectionLanesSupported(im) ? (
+                            <ConnectionLanes
+                              api={im}
+                              connectionId={view.id}
+                              botName={bot.name}
+                              platform={name}
+                              pluginCanonicalSessionId={bot.canonicalSessionId ?? null}
+                            />
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+                {!hasLocalPlatforms ? (
                   <SettingsCard>
                     <SettingsRow
                       title={t('bots.channels.emptyTitle')}
@@ -566,8 +735,8 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
                       onClick={() => navigate('/settings?tab=im-bot')}
                     />
                   </SettingsCard>
-                )}
-                {canAddIMessage ? (
+                ) : null}
+                {canAddLocal ? (
                   <div>
                     <Button
                       type="button"
@@ -575,11 +744,10 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
                       tone="quiet"
                       size="sm"
                       compact
-                      aria-label={`${t('bots.channels.add.button')} ${t('bots.channels.platform.imessage')}`}
-                      onClick={() => setAddingIMessage(true)}
+                      onClick={() => setAddingLocal(true)}
                     >
                       <Plus size={14} aria-hidden />
-                      {t('bots.channels.platform.imessage')}
+                      {t('bots.channels.add.button')}
                     </Button>
                   </div>
                 ) : null}
@@ -627,13 +795,35 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
             onApplied={apply}
           />
         ) : null}
-        {addingIMessage ? (
+        {addingLocal ? (
           <BotIMessageFormDialog
             botId={bot.id}
             botName={bot.name}
             api={im}
+            canAddIMessage={canAddIMessage}
+            candidates={candidates}
+            onChoosePlugin={(id, name) => {
+              setAddingLocal(false);
+              setBindingPlugin({ botId: bot.id, id, name });
+            }}
             onApplied={apply}
-            onOpenChange={setAddingIMessage}
+            onOpenChange={setAddingLocal}
+          />
+        ) : null}
+        {bindingPlugin && bindingPlugin.botId === bot.id ? (
+          <BotImPluginBindDialog
+            api={im}
+            botId={bot.id}
+            botName={bot.name}
+            pluginId={bindingPlugin.id}
+            platform={bindingPlugin.name}
+            available={Boolean(
+              pluginRoster.find(({ id, plugin }) => id === bindingPlugin.id && isImEntrancePlugin(plugin)),
+            )}
+            editing={bindingPlugin.editing}
+            pairingCandidates={payload?.pluginPairingCandidates?.[bindingPlugin.id]}
+            onApplied={apply}
+            onClose={() => setBindingPlugin(null)}
           />
         ) : null}
       </section>

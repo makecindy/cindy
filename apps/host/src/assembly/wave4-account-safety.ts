@@ -12,7 +12,9 @@ declare module './family-ports.js' {
 const deletion = 'auth:account-deletion:get-availability';
 const contact = 'auth:contact-change:get-availability';
 const operations = [
-  'auth:account-deletion:request-challenge', 'auth:contact-change:cancel', 'auth:contact-change:confirm',
+  'auth:account-deletion:request-challenge', 'auth:account-deletion:confirm',
+  'auth:account-deletion:get-status', 'auth:account-deletion:clear-receipt',
+  'auth:contact-change:cancel', 'auth:contact-change:confirm',
   'auth:contact-change:request-current-code', 'auth:contact-change:request-new-code', 'auth:contact-change:verify-current-code',
   'auth:qr-handoff:create', 'auth:qr-handoff:decide', 'auth:qr-handoff:state',
 ] as const;
@@ -20,6 +22,15 @@ export type AccountSafetyOperation = typeof operations[number];
 const code = { success: 'required', code: 'required' } as const;
 const retry = { success: 'required', code: 'required', retryAt: 'optional' } as const;
 const outcome = { success: 'required', value: 'required' } as const;
+
+const deletionResult = {
+  'result|0': outcome,
+  'result|0.value': {
+    status: 'required', requestedAt: 'required', deleteAfter: 'required',
+    processingAt: 'optional', completedAt: 'optional', cancelledAt: 'optional',
+  },
+  'result|1': code,
+} as const;
 
 export const wave4AccountSafetyFamily = {
   family: 'wave4-account-safety',
@@ -39,6 +50,8 @@ export const wave4AccountSafetyFamily = {
       'result|0.value': { challengeId: 'required', channel: 'required', maskedTarget: 'required', expiresAt: 'required' },
       'result|1': code,
     },
+    'auth:account-deletion:confirm': deletionResult,
+    'auth:account-deletion:get-status': deletionResult,
     'auth:contact-change:confirm': {
       'result|0': outcome, 'result|0.value': { type: 'required', maskedValue: 'required' }, 'result|1': retry,
     },

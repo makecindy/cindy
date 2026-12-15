@@ -168,7 +168,25 @@ export function TaskInbox({
     }
   }, [settleMarkedRead]);
   const expansion = useTaskInboxSectionExpansion();
-  const sortedSessions = useMemo(() => sortSessionsForMainList(sessions, 'recency'), [sessions]);
+  const runningRecencyContext = useMemo<MainListPriorityContext | undefined>(() => {
+    if (!inboxContext.runningActivityAtByRow?.size) return undefined;
+    return {
+      runningSessionIds: inboxContext.runningSessionIds,
+      remoteRunningRows: inboxContext.remoteRunningRows,
+      remotePriorityByRow: inboxContext.remotePriorityByRow,
+      runningActivityAtByRow: inboxContext.runningActivityAtByRow,
+      attentionSessionIds: new Set<string>(),
+    };
+  }, [
+    inboxContext.runningSessionIds,
+    inboxContext.remoteRunningRows,
+    inboxContext.remotePriorityByRow,
+    inboxContext.runningActivityAtByRow,
+  ]);
+  const sortedSessions = useMemo(
+    () => sortSessionsForMainList(sessions, 'recency', runningRecencyContext),
+    [sessions, runningRecencyContext],
+  );
   const { groups, workingByRow } = useMemo(() => {
     const result = new Map<TaskInboxSection, Session[]>(TASK_INBOX_SECTIONS.map((key) => [key, []]));
     const workingByRow = new Map<string, boolean>();

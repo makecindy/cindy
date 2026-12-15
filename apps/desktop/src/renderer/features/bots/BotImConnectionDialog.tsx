@@ -26,10 +26,13 @@ import { Spinner } from '@/components/ui/spinner';
 import { DiscordChannelAccessSection } from '@/components/settings/DiscordChannelAccessSection';
 import { FeishuCardSetupLinks } from '@/components/settings/FeishuCardSetupLinks';
 import { FeishuReplyRows } from '@/components/settings/FeishuReplySettings';
+import { imEntrancePluginName } from '@/components/settings/ImPluginEntrances';
+import { GhostPluginIcon } from '@/features/plugin/GhostPluginIcon';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import { formatRelative } from '@/hooks/useRelativeTime';
+import type { InstalledGhost } from '../../../shared/ghost';
 import {
   BOT_IM_CONNECT_TIMEOUT_REASON,
   type BotIMessageConfig,
@@ -495,12 +498,14 @@ const LANE_KIND_KEY: Record<BotImConnectionLane['kind'], string> = {
   'guest-dm': 'guestDm',
 };
 
-function ConnectionLanes(props: {
+export function ConnectionLanes(props: {
   api: BotImConnectionApi | null;
   connectionId: string;
   botName: string;
   platform: string;
   deviceId?: string;
+  pluginCanonicalSessionId?: string | null;
+  defaultExpanded?: boolean;
 }) {
   const inRouter = useInRouterContext();
   return inRouter ? <ConnectionLanesWithRouter {...props} /> : <ConnectionLanesBody {...props} />;
@@ -512,6 +517,8 @@ function ConnectionLanesWithRouter(props: {
   botName: string;
   platform: string;
   deviceId?: string;
+  pluginCanonicalSessionId?: string | null;
+  defaultExpanded?: boolean;
 }) {
   const navigate = useNavigate();
   return <ConnectionLanesBody {...props} onOpenSession={(route) => navigate(route)} />;
@@ -523,6 +530,8 @@ function ConnectionLanesBody({
   botName,
   platform,
   deviceId,
+  pluginCanonicalSessionId,
+  defaultExpanded = false,
   onOpenSession,
 }: {
   api: BotImConnectionApi | null;
@@ -530,11 +539,13 @@ function ConnectionLanesBody({
   botName: string;
   platform: string;
   deviceId?: string;
+  pluginCanonicalSessionId?: string | null;
+  defaultExpanded?: boolean;
   onOpenSession?: (route: string) => void;
 }) {
   const { t } = useBotTranslation();
   const { confirm } = useConfirmDialog();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const contentId = useId();
   const [archivePendingId, setArchivePendingId] = useState<string | null>(null);
   const archiveConfirmRef = useRef<HTMLButtonElement>(null);
@@ -609,7 +620,8 @@ function ConnectionLanesBody({
         const ok = await confirm({
           title: t('bots.channels.lanes.resetConfirm.title', { lane: name }),
           description: t(
-            lane.kind === 'owner-dm'
+            lane.kind === 'owner-dm' &&
+              (pluginCanonicalSessionId === undefined || lane.sessionId === pluginCanonicalSessionId)
               ? 'bots.channels.lanes.resetConfirm.ownerDescription'
               : 'bots.channels.lanes.resetConfirm.description',
             { name: botName },
@@ -685,10 +697,15 @@ function ConnectionLanesBody({
         ) : null}
         {(lanes ?? []).map((lane) => {
           const name = laneName(lane);
+          const canonicalPluginLane = lane.sessionId === pluginCanonicalSessionId;
+          const laneKind =
+            lane.kind === 'owner-dm' && pluginCanonicalSessionId !== undefined && !canonicalPluginLane
+              ? 'guest-dm'
+              : lane.kind;
           const meta = [
             lane.kind === 'topic' && lane.threadId
               ? `${t('bots.channels.lanes.kind.topic')} ${lane.threadId.slice(-6)}`
-              : t(`bots.channels.lanes.kind.${LANE_KIND_KEY[lane.kind]}`),
+              : t(`bots.channels.lanes.kind.${LANE_KIND_KEY[laneKind]}`),
             lane.state === 'running'
               ? t('bots.channels.lanes.state.running')
               : lane.state === 'failed'
@@ -721,50 +738,52 @@ function ConnectionLanesBody({
                 </span>
                 <span className="block text-11 leading-[1.5] text-[var(--text-tertiary)]">{meta.join(' · ')}</span>
               </button>
-              <div className="flex shrink-0 items-center gap-1">
-                {botImConnectionLaneArchiveSupported(api) ? (
-                  <div className="relative flex h-7 w-7 shrink-0 items-center justify-end">
-                    {archivePendingId === lane.sessionId ? (
-                      <Button
-                        ref={archiveConfirmRef}
-                        type="button"
-                        variant="secondary"
-                        tone="danger-surface"
-                        size="xs"
-                        compact
-                        className="absolute right-0 top-1/2 w-max min-w-14 -translate-y-1/2 whitespace-nowrap"
-                        aria-label={t('ccAgent.sidebar.sessionMenu.archived')}
-                        disabled={archivingId !== null || resettingId !== null}
-                        onClick={() => void mutate(lane, 'archive')}
-                      >
-                        {t('ccAgent.sidebar.sessionMenu.archived')}
-                      </Button>
-                    ) : (
-                      <ChromeIconButton
-                        className="shrink-0 text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                        aria-label={t('bots.channels.lanes.archiveAria', { lane: name })}
-                        tooltip={t('ccAgent.sidebar.sessionMenu.archived')}
-                        disabled={archivingId !== null || resettingId !== null}
-                        onClick={() => setArchivePendingId(lane.sessionId)}
-                      >
-                        <Archive size={14} strokeWidth={2} aria-hidden />
-                      </ChromeIconButton>
-                    )}
-                  </div>
-                ) : null}
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="md"
-                  compact
-                  loading={resettingId === lane.sessionId}
-                  disabled={archivingId !== null || (resettingId !== null && resettingId !== lane.sessionId)}
-                  aria-label={t('bots.channels.lanes.resetAria', { lane: name })}
-                  onClick={() => void mutate(lane, 'reset')}
-                >
-                  {t('bots.channels.lanes.reset')}
-                </Button>
-              </div>
+              {!canonicalPluginLane ? (
+                <div className="flex shrink-0 items-center gap-1">
+                  {botImConnectionLaneArchiveSupported(api) ? (
+                    <div className="relative flex h-7 w-7 shrink-0 items-center justify-end">
+                      {archivePendingId === lane.sessionId ? (
+                        <Button
+                          ref={archiveConfirmRef}
+                          type="button"
+                          variant="secondary"
+                          tone="danger-surface"
+                          size="xs"
+                          compact
+                          className="absolute right-0 top-1/2 w-max min-w-14 -translate-y-1/2 whitespace-nowrap"
+                          aria-label={t('ccAgent.sidebar.sessionMenu.archived')}
+                          disabled={archivingId !== null || resettingId !== null}
+                          onClick={() => void mutate(lane, 'archive')}
+                        >
+                          {t('ccAgent.sidebar.sessionMenu.archived')}
+                        </Button>
+                      ) : (
+                        <ChromeIconButton
+                          className="shrink-0 text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                          aria-label={t('bots.channels.lanes.archiveAria', { lane: name })}
+                          tooltip={t('ccAgent.sidebar.sessionMenu.archived')}
+                          disabled={archivingId !== null || resettingId !== null}
+                          onClick={() => setArchivePendingId(lane.sessionId)}
+                        >
+                          <Archive size={14} strokeWidth={2} aria-hidden />
+                        </ChromeIconButton>
+                      )}
+                    </div>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    compact
+                    loading={resettingId === lane.sessionId}
+                    disabled={archivingId !== null || (resettingId !== null && resettingId !== lane.sessionId)}
+                    aria-label={t('bots.channels.lanes.resetAria', { lane: name })}
+                    onClick={() => void mutate(lane, 'reset')}
+                  >
+                    {t('bots.channels.lanes.reset')}
+                  </Button>
+                </div>
+              ) : null}
             </div>
           );
         })}
@@ -794,6 +813,9 @@ export function BotIMessageFormDialog({
   botName,
   api,
   editing,
+  canAddIMessage = true,
+  candidates,
+  onChoosePlugin,
   onApplied,
   onOpenChange,
 }: {
@@ -801,10 +823,14 @@ export function BotIMessageFormDialog({
   botName: string;
   api: BotImConnectionApi | null;
   editing?: { id: string; config: BotIMessageConfig };
+  canAddIMessage?: boolean;
+  candidates?: readonly { id: string; plugin: InstalledGhost }[];
+  onChoosePlugin?: (id: string, name: string) => void;
   onApplied: (next: BotImConnectionListPayload) => void;
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useBotTranslation();
+  const showIMessageForm = Boolean(editing) || canAddIMessage;
   const [imessage, setIMessage] = useState({
     serverUrl: editing?.config.serverUrl ?? '',
     password: '',
@@ -896,28 +922,62 @@ export function BotIMessageFormDialog({
               {editing ? t('bots.channels.edit.description') : t('bots.channels.add.description')}
             </Dialog.Description>
             <div className="-mx-1 -mb-1 mt-3 flex min-h-48 flex-col gap-3 overflow-x-hidden overflow-y-auto px-1 pb-1 pt-1">
-              <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t('bots.channels.add.imessage.hint')}</p>
-              {(Object.keys(imessage) as Array<keyof typeof imessage>).map((key) => (
-                <FormField key={key} label={t(`bots.channels.add.imessage.${key}Label`)}>
-                  {(control) => (
-                    <Input
-                      {...control}
-                      mono
-                      secret={key === 'password'}
-                      value={imessage[key]}
-                      onChange={(value) => setIMessage((previous) => ({ ...previous, [key]: value }))}
-                      placeholder={
-                        key === 'password' && editing
-                          ? t('bots.channels.edit.keepPassword')
-                          : t(`bots.channels.add.imessage.${key}Placeholder`)
-                      }
-                      autoComplete="off"
-                      spellCheck={false}
-                      disabled={busy}
-                    />
-                  )}
-                </FormField>
-              ))}
+              {!editing && candidates?.length && onChoosePlugin ? (
+                <section aria-label={t('bots.channels.plugin.platforms')} className="flex flex-col gap-2">
+                  <h3 className="text-12 font-medium text-[var(--text-secondary)]">
+                    {t('bots.channels.plugin.platforms')}
+                  </h3>
+                  <div className="grid grid-cols-2 gap-2 min-[400px]:grid-cols-3">
+                    {candidates.map(({ id, plugin }) => {
+                      const name = imEntrancePluginName(plugin);
+                      return (
+                        <Button
+                          key={id}
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={busy}
+                          className="min-w-0 justify-start"
+                          onClick={() => onChoosePlugin(id, name)}
+                        >
+                          <GhostPluginIcon iconId={id} iconName={name} iconDataUrl={plugin.iconDataUrl} size="menu" />
+                          <span className="truncate" title={name}>
+                            {name}
+                          </span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
+              {showIMessageForm ? (
+                <>
+                  <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
+                    {t('bots.channels.add.imessage.hint')}
+                  </p>
+                  {(Object.keys(imessage) as Array<keyof typeof imessage>).map((key) => (
+                    <FormField key={key} label={t(`bots.channels.add.imessage.${key}Label`)}>
+                      {(control) => (
+                        <Input
+                          {...control}
+                          mono
+                          secret={key === 'password'}
+                          value={imessage[key]}
+                          onChange={(value) => setIMessage((previous) => ({ ...previous, [key]: value }))}
+                          placeholder={
+                            key === 'password' && editing
+                              ? t('bots.channels.edit.keepPassword')
+                              : t(`bots.channels.add.imessage.${key}Placeholder`)
+                          }
+                          autoComplete="off"
+                          spellCheck={false}
+                          disabled={busy}
+                        />
+                      )}
+                    </FormField>
+                  ))}
+                </>
+              ) : null}
             </div>
             {error ? (
               <p role="alert" className="mt-3 text-12 text-[var(--error-fg)]">
@@ -930,20 +990,22 @@ export function BotIMessageFormDialog({
                   {t('bots.cancel')}
                 </Button>
               </Dialog.Close>
-              <Button
-                type="submit"
-                variant="cta"
-                palette="confirmation"
-                size="lg"
-                loading={busy}
-                disabled={!canSubmit || busy}
-              >
-                {busy
-                  ? t('bots.channels.add.connecting')
-                  : editing
-                    ? t('bots.channels.edit.save')
-                    : t('bots.channels.add.confirm')}
-              </Button>
+              {showIMessageForm ? (
+                <Button
+                  type="submit"
+                  variant="cta"
+                  palette="confirmation"
+                  size="lg"
+                  loading={busy}
+                  disabled={!canSubmit || busy}
+                >
+                  {busy
+                    ? t('bots.channels.add.connecting')
+                    : editing
+                      ? t('bots.channels.edit.save')
+                      : t('bots.channels.add.confirm')}
+                </Button>
+              ) : null}
             </div>
           </form>
         </Dialog.Content>

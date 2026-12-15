@@ -38,7 +38,11 @@ import {
 } from '../../../desktop/src/main/worktree/recycleRecordCore.js';
 import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
 import { getWorktreeRestoreMutation } from '../../../desktop/src/main/worktree/restoreLock.js';
-import { parseManagedWorktreePath } from '../../../desktop/src/main/worktree/restorePlanCore.js';
+import {
+  parseManagedWorktreePath,
+  resolveUnownedManagedWorktreeReadiness,
+  type UnownedWorktreeStatState,
+} from '../../../desktop/src/main/worktree/restorePlanCore.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import type { AttachedWorktreeReadiness } from '../../../desktop/src/main/maker-ipc/workingDirectoryPreflight.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
@@ -277,7 +281,24 @@ export function createHostWorktreeLifecycle(profileDir: string) {
             ownerSessionId = matching.find((candidate) => candidate.status === 'active')?.id ?? matching[0]?.id ?? null;
           }
         }
-        if (!ownerSessionId) return dirExists ? 'ready' : 'retry';
+        if (!ownerSessionId) {
+          return resolveUnownedManagedWorktreeReadiness(worktreeRoot, workingDir, {
+            statPath: async (targetPath): Promise<UnownedWorktreeStatState> => {
+              try {
+                return await runBoundedWorkdirOperation(targetPath, Symbol('host-unowned-worktree-stat'), 5000, async () => {
+                  try {
+                    return (await fsPromises.stat(targetPath)).isDirectory() ? 'directory' : 'other';
+                  } catch (error) {
+                    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'enoent' : 'other';
+                  }
+                });
+              } catch {
+                return 'other';
+              }
+            },
+            isRecycleTransitioning: async () => currentTransitioning,
+          });
+        }
 
         const result = await restoreHostWorktree(
           profileDir,

@@ -206,6 +206,7 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   detectProvider?(spec: ProviderModelsFetchSpec, signal: AbortSignal): Promise<DeploymentDetectionResult>;
   refreshBuiltinModels: ProviderModelRefreshPorts['refreshBuiltinModels'];
   requestModelsAutoRefresh: ProviderModelRefreshPorts['requestModelsAutoRefresh'];
+  requestByokPickerRefresh?(): void;
   rediscoverModels: ProviderModelRefreshPorts['rediscoverModels'];
   assertTrustedSender?(event: unknown): void;
   isTrustedSender?(event: unknown): boolean;
@@ -596,7 +597,10 @@ export function registerProviderHandlers(
   });
   registry.handle(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, async (event, trigger: unknown) => {
     const remote = deps.isRemoteContextRead?.() === true;
-    if (!remote) assertTrustedProviderMutationSender(event);
+    if (!remote) {
+      assertTrustedProviderMutationSender(event);
+      if (trigger === 'model-selector-open' && deps.isTrustedSender?.(event)) deps.requestByokPickerRefresh?.();
+    }
     return modelRefresh.autoRefresh(trigger, { remote });
   });
 
