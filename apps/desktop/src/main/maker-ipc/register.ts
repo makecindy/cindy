@@ -14117,7 +14117,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     hostRunningProviders: remoteAgentHostRunningProviders,
     applicationRunningProviders: () => getProviderGroupApplicationLoad().runningProviders(),
   };
-  setProviderGroupLocalLoad(() => countProviderRunningTurns({ ...localTurnSources, resolveImplicitProvider: resolveProviderGroupImplicitProvider }));
+  setProviderGroupLocalLoad(() => {
+    let cachedProviders: ReturnType<ReturnType<typeof getDesktopProviderService>['listProviders']> | null = null;
+    return countProviderRunningTurns({
+      ...localTurnSources,
+      resolveImplicitProvider: async (agentKind, model) => {
+        cachedProviders ??= getDesktopProviderService().listProviders({
+          allowSideEffects: false,
+          catalog: getActiveCatalog(),
+        });
+        return effectiveSourceIdForModel(await cachedProviders, null, model, agentKind);
+      },
+    });
+  });
   configureLocalMachineActivity(() => countMachineRunningTasks(localTurnSources));
   providerGroupLeaseReporter?.dispose();
   providerGroupLeaseReporter = createProviderGroupLeaseReporter({

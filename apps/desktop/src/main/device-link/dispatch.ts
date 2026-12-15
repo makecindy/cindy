@@ -1417,6 +1417,7 @@ const BACKGROUND_REMOTE_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
   'maker:get-capabilities',
   'maker:provider:list',
   'maker:git-safety:get',
+  'maker:schedule:list',
   'maker:schedule:list-sidebar-index-runs',
   'maker:usage:device-rows',
   'git-context:pr-refs:list-all',
@@ -4454,17 +4455,21 @@ async function handleInvoke(
     return;
   }
   if (payload && isSubscriptionChannel(payload.channel)) {
+    const postSubscribeTasks: Array<() => void> = [];
     const dispatch = dispatchSubscriptionInvoke(
       src,
       payload,
       () => (remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch,
       client,
+      (task) => {
+        postSubscribeTasks.push(task);
+      },
     );
     const result = dispatch instanceof Promise ? await dispatch : dispatch;
     if (!result) return;
     const isDirectAdmissionDenial =
       !result.ok && (result.error.code === 'REMOTE_DISABLED' || result.error.code === 'ACCESS_REVOKED');
-    const sent = isDirectAdmissionDenial
+    const sent = isDirectAdmissionDenial || !hasRemoteBotSessionLookup()
       ? sendInvokeResultSafe(
         client,
         src,
@@ -4485,6 +4490,9 @@ async function handleInvoke(
       );
     if (!sent) {
       throw new DeviceLinkError('BACKPRESSURE', 'subscription invoke-result could not be queued');
+    }
+    if ((remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch) {
+      for (const task of postSubscribeTasks) task();
     }
     return;
   }
@@ -6218,14 +6226,15 @@ function dispatchSubscriptionInvoke(
   payload: InvokePayload,
   isCurrent: () => boolean,
   client?: PeerLinks,
+  afterAck?: (fn: () => void) => void,
 ): InvokeResultPayload | null | Promise<InvokeResultPayload | null> {
   if (!isCurrent()) return null;
   const admitting = admitSharedTaskSubscription(src, payload);
-  if (!admitting) return handleSubscriptionFrame(src, payload, undefined, client);
+  if (!admitting) return handleSubscriptionFrame(src, payload, undefined, client, afterAck);
   return admitting.then((settle) => {
     if (!isCurrent()) return null;
     const admission = settle();
-    return handleSubscriptionFrame(src, admission.payload, admission.verifiedFsWatchTopics, client);
+    return handleSubscriptionFrame(src, admission.payload, admission.verifiedFsWatchTopics, client, afterAck);
   });
 }
 
@@ -6274,6 +6283,7 @@ function handleSubscriptionFrame(
   payload: InvokePayload,
   verifiedFsWatchTopics: ReadonlySet<string> = new Set(),
   client?: PeerLinks | null,
+  afterAck?: (fn: () => void) => void,
 ): InvokeResultPayload {
   if (isProviderSharePeer(src)) return PROVIDER_SHARE_ACCESS_FAILURE;
   if (isSharedTaskPeer(src)) {
@@ -6321,17 +6331,23 @@ function handleSubscriptionFrame(
     }
   }
   syncForwarding();
-  if (isSub && topics.includes('sessions')) {
-    notifySessionsSubscribed(src);
-  }
-  if (isSub && topics.length > 0) {
-    flushMakerEventBatchesFor(src);
-    drainOfflinePushQueueTo(src, topics);
-    if (isSharedTaskPeer(src)) {
-      for (const topic of topics) {
-        if (topic.startsWith('session:')) notifySessionsSubscribed(src, topic.slice('session:'.length));
+  const flushPostSubscribe = () => {
+    if (isSub && topics.includes('sessions')) {
+      notifySessionsSubscribed(src);
+    }
+    if (isSub && topics.length > 0) {
+      flushMakerEventBatchesFor(src);
+      drainOfflinePushQueueTo(src, topics);
+      if (isSharedTaskPeer(src)) {
+        for (const topic of topics) {
+          if (topic.startsWith('session:')) notifySessionsSubscribed(src, topic.slice('session:'.length));
+        }
       }
     }
+  };
+  if (afterAck) afterAck(flushPostSubscribe);
+  else flushPostSubscribe();
+  if (isSub && topics.length > 0) {
     if (subscriptions.controllerSupports(src, CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1)) {
       for (const topic of topics) {
         if (!topic.startsWith('session:')) continue;
@@ -7908,7 +7924,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       ));
     const ownList = payload.channel === 'maker:provider:list' && isSameAccountController(src);
     const decorated = ownList && providerGroupRemoteHandler
-      ? await providerGroupRemoteHandler.decorateProviderList(projected)
+      ? await timing.measure('decorate', () => Promise.resolve(providerGroupRemoteHandler!.decorateProviderList(projected)))
       : projected;
     if (ports.mobileBoundByok && ownList && mobileBoundByokList
         && mobileBoundByokController() && decorated && typeof decorated === 'object'

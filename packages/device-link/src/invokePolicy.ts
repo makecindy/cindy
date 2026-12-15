@@ -47,6 +47,7 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'git-context:mr-status',
   'maker:remote-resources:manifest',
   'maker:remote-resources:list',
+  'maker:schedule:list',
   'maker:schedule:list-sidebar-index-runs',
   'maker:usage:device-rows',
   'maker:usage:zhipu-coding-plan',
@@ -86,6 +87,8 @@ export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): 
 }
 
 const INTERACTIVE_INVOKE_CHANNELS = new Set([
+  'device-link:subscribe',
+  'device-link:unsubscribe',
   'maker:create-session',
   CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   'maker:send',
