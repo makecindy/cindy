@@ -134,6 +134,9 @@ import { withRehydrateCloseSuppressed } from '../../desktop/src/main/maker-host/
 import { getManagedWorktreeBasePath } from '../../desktop/src/shared/managedWorktreePaths.js';
 import { getWorktreeAutoCleanupPolicy } from '../../desktop/src/main/worktree/autoCleanupPolicyCore.js';
 import { startIdleWorktreeMaintenance } from '../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
+import { startBotCanonicalRotationMaintenance } from '../../desktop/src/main/localDb/ipc/botCanonicalRotationCore.js';
+import { createBotCanonicalSessionCore } from '../../desktop/src/main/localDb/ipc/botCanonicalSessionCore.js';
+import { reconcileBotProfileFolderCore } from '../../desktop/src/main/localDb/ipc/botProfileFromFolderCore.js';
 import { hasActiveHookBinding } from '../../desktop/src/main/hook-control/inboxBinding.js';
 import { worktreeMaintenancePolicyStore } from './agent/maintenance/worktreeMaintenanceCore.js';
 import { createHibernateTaskWorktreeService, type HibernateTaskWorktreePorts } from '../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
@@ -146,7 +149,7 @@ import { DEFAULT_APPEARANCE_SETTINGS } from '../../desktop/src/shared/appearance
 import { createDefaultLayout } from '../../desktop/src/shared/layoutTree.ts';
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { hostRuntimeLayout, hostSavedTeamsToolsEnabled } from './runtime-layout.mjs';
+import { hasAgentNetRuntimeAssets, hostRuntimeLayout, hostSavedTeamsToolsEnabled } from './runtime-layout.mjs';
 import { createHostServerApi, requestAccountDeviceDirectory, type DeviceDirectoryReadGuard } from './server-api.js';
 import { createHostEnterpriseQuotaReader, HOST_USAGE_CLAUDE_ACCOUNT_CHANGED } from './agent/enterprise-quota.js';
 import {
@@ -232,7 +235,7 @@ import { createMaintenanceServices, type ReceiverPorts } from './assembly/mainte
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
 import { createWave4RuntimeOwners } from './agent/wave4/runtimeOwners.js';
-import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
+import { batchAccount, batchOneSources, createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
 import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
@@ -711,7 +714,13 @@ configureWindowsAtomicRename({
   sourceFile: hostRuntimeLayout().atomicRenameSource ?? undefined,
   cacheDir: path.join(profileDir, 'windows-atomic-rename'),
 });
-const cutoverStartup = await captureCutoverStartup(profileDir, process.argv.includes('--handover-to-host'));
+const managedPhase = process.argv.some(arg => arg.startsWith('--managed-handover='))
+  ? await (await import('../../desktop/src/main/profileHandoverLauncher.js')).managedServe(hostRuntimeLayout(),
+    resolveHostAppDataDir(), resolveHostRegion(), profileDir, (await import('./agent/retirement-coordinator.js')).localWriterBoot)
+  : undefined;
+const cutoverStartup = managedPhase && process.platform === 'win32'
+  ? await captureCutoverStartup(profileDir, true, { enabled: true })
+  : await captureCutoverStartup(profileDir, process.argv.includes('--handover-to-host'));
 mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 const serviceLease = acquireHostServiceLease(profileDir);
 if (!serviceLease.held) throw new Error(`Cindy Host profile is busy (${serviceLease.reason}). Use status or stop for this profile.`);
@@ -721,7 +730,16 @@ let cutoverSignal: AbortSignal | undefined;
 const isHostProfileHeldSync = (): boolean =>
   cutoverSignal?.aborted === true || queueHeldForDesktop?.() === true || (runtime.state === 'blocked' && runtime.coexistence?.state === 'desktop-running');
 const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
-  process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release);
+  process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release).catch((error: unknown) => {
+    if (managedPhase === 'preflight' && error instanceof Error && 'code' in error && error.code === 'WRITER_RESTART_REQUIRED')
+      process.exit(75);
+    throw error;
+  });
+if (managedPhase === 'preflight') {
+  profileOccupancy.release();
+  serviceLease.release();
+  process.exit(1);
+}
 cutoverSignal = profileOccupancy.signal;
 initLogger({ userDataDir: profileDir, isPackaged: true, logDir: path.join(profileDir, 'logs') });
 setCcDebugTailingEnabled(process.env.XDT_CC_DEBUG_NET === '1');
@@ -1624,7 +1642,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ...(reportClientId ? { reportClientId } : {}),
       ...(senderMessageClientId ? { senderMessageClientId } : {}),
       onReportRejected }));
-  const confirmations = createHostConfirmations({ current: toolOwnerCurrent });
+  const confirmations = wave4.bindConfirmations(createHostConfirmations({ current: toolOwnerCurrent }));
   hostConfirmations = confirmations;
   const readLocalHostPluginDiagnostics = (pluginId?: string) => readPluginRuntimeDiagnostics({
     runtime: 'host',
@@ -2333,6 +2351,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   if (agentGraph && toolOwnerCurrent()) {
     void ownerOrca.restoreReportQueues();
     stopIdleImMaintenance?.();
+    stopBotCanonicalRotation?.();
     const originalPlugins = plugins;
     currentProtection = id => !originalPlugins || originalPlugins !== plugins || projectWorktreeProtected(id);
     const cleanupPolicy = worktreeMaintenancePolicyStore(dataDir);
@@ -2352,15 +2371,46 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         policy: () => getWorktreeAutoCleanupPolicy(cleanupPolicy),
       };
     });
+    stopBotCanonicalRotation = startBotCanonicalRotationMaintenance(() => {
+      const snapshot = getCurrentDbClientSnapshot();
+      if (!snapshot || !toolOwnerCurrent()) return null;
+      const assertCurrent = () => {
+        if (!toolOwnerCurrent() || getCurrentDbClientSnapshot() !== snapshot) throw new Error('Account changed');
+        assertHostIpcWritable();
+      };
+      const owner = { client: snapshot.client, userDataDir: ownerScopedUserDataPath(), assertCurrent, assertWritable: assertCurrent };
+      const createCanonical = createBotCanonicalSessionCore({
+        captureOwner: () => owner,
+        async readPrimaryRoute(config) { return (await companionProfilePorts.readEffectiveBotModelChain(config))[0] ?? null; },
+        reconcileProfileFolder: (botId, assertFolderCurrent) =>
+          reconcileBotProfileFolderCore(botId, { ...owner, assertCurrent: assertFolderCurrent }, profileDir, companionProfilePorts.log.warn),
+        closeSession: companionProfilePorts.closeSession,
+        onChanged: botId => publishCompanionProfileChanged(botId, 'updated'),
+        warn: companionProfilePorts.log.warn,
+      });
+      return {
+        client: snapshot.client,
+        assertCurrent,
+        hasDraft: async id => (await getHostComposerDraft(id)).draft !== null,
+        rotate: input => createCanonical(input, undefined, { allowMissingModel: true }),
+        log: companionProfilePorts.log,
+      };
+    }, { log: companionProfilePorts.log });
   }
   const accountEpoch = getActiveDataOwnerPushStamp().ownerGeneration;
   const accountRealm = account.realm;
   const originalRuntimeCurrent = () => isHostRuntimeLivenessOpen({ localOwner, authClosed, shuttingDown }) && toolOwnerCurrent()
     && runtime.state === 'ready' && activeOwner === ownerId && !!originalDatabase && originalDatabase.userId === ownerId
     && originalDatabase.client === client && originalDatabase === getCurrentDbClientSnapshot();
+  const wave4Current = () => originalRuntimeCurrent() && account.realm === accountRealm && ownerDatabaseEpoch === databaseEpoch
+    && modelAccess === originalModelAccess;
   completeWave4Startup({
-    current: () => originalRuntimeCurrent() && account.realm === accountRealm && ownerDatabaseEpoch === databaseEpoch
-      && modelAccess === originalModelAccess,
+    current: wave4Current,
+    batch: batchOneSources(hostWiringServices, {
+      current: wave4Current, account: wave4Account(credentials), modelAccess: originalModelAccess, config: providerConfig,
+      modelGroups: hostModelGroups, fallback: runtimeSelection.maybeApplySessionRuntimeFallback,
+      observeControl: runtimeSelection.broadcastBindingProjection, invalidateBot: publishCompanionProfileChanged,
+    }),
     rotate(scope) {
       const assertBeforeCommit = () => {
         scope.assertBeforeCommit();
@@ -2601,10 +2651,18 @@ const hostModelGroups = createHostModelGroups({
     reference: usagePricing.readReferenceModelPricing(),
   }),
   createDbMessage: (sessionId, body) => insertSessionMessage(sessionId, body),
+  hasLiveSession: id => !!agentGraph?.maker.getSession(id),
+  rebuildForAccountChange: async (id, assertCurrent) => {
+    const recovery = inputQueue.contextRecoveryRollover();
+    if (!recovery || inputQueue.isTurnRunning(id)) throwIpcError('PRECONDITION_FAILED', 'Session recovery is unavailable');
+    await recovery.prepareNativeSessionRecovery(id, 'retain-route', assertCurrent, undefined,
+      { accountSelection: true, replay: inputQueue.accountSelectionReplay(id) });
+  },
   readPendingSessionTarget: (sessionId) => runtimeSelection.readPendingTarget(sessionId),
   markPendingModelGroupPick: (sessionId, pickedKey) => runtimeSelection.markPendingModelGroupPick(sessionId, pickedKey),
   onBindingChanged: (sessionId) => runtimeSelection.broadcastBindingProjection(sessionId),
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
+  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
 });
 let hostWorktreeLifecycle: HostWorktreeLifecycle | null = null;
 let hostWorktreeProvisioning: HandoffProvisioningService | null = null;
@@ -2689,9 +2747,7 @@ const inputQueue = createInputQueue({
           ...opts, awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed,
         }),
       }),
-      discard: (directory, check) => lifecycle().discardPrecreatedWorktree(id, directory, {
-        canRemove: async () => { check(); return true; },
-      }),
+      discard: (directory, guards) => lifecycle().discardPrecreatedWorktree(id, directory, guards),
       activated: patch => {
         inputQueue.updateQueuedWorkingDir(id, patch.workingDir);
         eventHub.publish({ type: 'session_changed', action: 'update', sessionId: id, patch });
@@ -3619,7 +3675,22 @@ function captureOfficialIm() {
   const lease = sessionControlAdmission?.current();
   return lease && telegram ? telegram.captureOfficialConnection(lease) : null;
 }
+function wave4Account(store: Awaited<ReturnType<typeof createCredentialStore>>) {
+  return batchAccount(hostWiringServices, store, () => currentDeviceId ?? getOrCreateHostDeviceId(profileDir), {
+    withRefreshFlight(_original, renew) {
+      if (!authRefreshFlight) authRefreshFlight = renew().finally(() => { authRefreshFlight = null; });
+      return authRefreshFlight;
+    },
+    publishAccessToken(_original, token) { currentSessionToken = token; },
+    profile: { dispatchProjection: () => hostProfile.dispatchProjection(),
+      publish: (original, me, sequence) => adoptAuthenticatedAccount({
+        ...mapMembershipToAuthUser(me.membership, me.passportId), orgSlug: accountUser?.orgSlug ?? null,
+      }, sequence, original.realm, 'auth') },
+  });
+}
 const wave4 = createWave4RuntimeOwners({
+  signedOut: async () => wave4Account(await createCredentialStore({ userDataDir: profileDir,
+    keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined })),
   ...taskWriteAdmission, profileDir, instanceId,
   admission: () => profileOccupancy.admission,
   heldReason: hostWriteRefusal,
@@ -3636,6 +3707,8 @@ const releaseMaintenanceOwner = onAppSessionInvalidated(() => { liveRuntime.reti
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
+  registerWave4OwnerPorts: wave4.registerOwnerPorts,
+  registerWave4Window: wave4.registerSessionWindow, bindWave4SignedOutRequest: wave4.bindSignedOutRequest,
   captureOfficialIm, captureWave4: wave4.capture, registerWave4Media: wave4.registerMedia,
   captureMaintenance: wiredMaintenance.capture,
   get pluginSkillProjection() {
@@ -4656,6 +4729,7 @@ function projectAuthState() {
 }
 
 let stopIdleImMaintenance: (() => void) | undefined;
+let stopBotCanonicalRotation: (() => void) | undefined;
 
 async function disposeOwnerRuntime(): Promise<void> {
   liveRuntime.retire();
@@ -4663,6 +4737,8 @@ async function disposeOwnerRuntime(): Promise<void> {
   currentProtection = null;
   stopIdleImMaintenance?.();
   stopIdleImMaintenance = undefined;
+  stopBotCanonicalRotation?.();
+  stopBotCanonicalRotation = undefined;
   projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
   ghostsIpcService.onOwnerChanged();
@@ -5094,11 +5170,15 @@ function hostAgentNetPorts(): Parameters<typeof createHostDeviceLink>[0]['agentN
   const realm = account.realm === 'cn' ? 'cn' : 'global';
   const base = readAuthEndpoints(realm).agentNetApiBaseUrl ?? null;
   if (!base) return undefined;
+  const agentNetLog = createLogger('agent-net');
+  if (!hasAgentNetRuntimeAssets(layout)) {
+    agentNetLog.warn('agent-net runtime assets missing in source checkout; run "pnpm --filter @cindy/agent-net prepare-core" to enable agent-net; falling back to Device Link');
+    return undefined;
+  }
   let store: Promise<Awaited<ReturnType<typeof createCredentialStore>>> | null = null;
   const credentials = () => (store ??= createCredentialStore({ userDataDir: resolveHostDataDir(),
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined }).catch((error: unknown) => { store = null; throw error; }));
   let core: Promise<WebAssembly.Module> | null = null;
-  const agentNetLog = createLogger('agent-net');
   const fixedUdpPort = parseAgentNetUdpPort(process.env[AGENT_NET_UDP_PORT_ENV], agentNetLog);
   return {
     base: () => base,

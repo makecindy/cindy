@@ -82,6 +82,7 @@ function preparedAppHtml(document: McpAppDocument): string {
 }
 
 type McpAppThemeContext = {
+  cindy?: { composerPet?: boolean };
   theme?: unknown;
   styles?: { variables?: Record<string, unknown> };
 };
@@ -92,7 +93,7 @@ const themeScript = (context: McpAppThemeContext): string => {
     variables: Object.fromEntries(Object.entries(context.styles?.variables ?? {})
       .filter(([name, value]) => name.startsWith('--color-') && /^--[a-zA-Z0-9_-]+$/.test(name) && typeof value === 'string')),
   }).replace(/</g, '\\u003c');
-  return `<script data-cindy-theme>\n(()=>{\nconst initial=${encoded};\nconst root=document.documentElement;\nconst both=()=>{\n const scheme=getComputedStyle(root).colorScheme.toLowerCase().split(/\\s+/);\n if(scheme.includes('light')&&scheme.includes('dark'))return true;\n return [...document.querySelectorAll('meta[name="color-scheme"]')].some(meta=>\n  meta.getAttribute('content')?.toLowerCase().split(/\\s+/).includes('light')&&\n  meta.getAttribute('content')?.toLowerCase().split(/\\s+/).includes('dark'));\n};\nconst supportsBoth=both();\nconst colorName=/^--color-[a-zA-Z0-9_-]+$/;\nconst written=new Set();\nconst apply=context=>{\n if(!supportsBoth||(context?.theme!=='light'&&context?.theme!=='dark'))return;\n root.style.colorScheme=context.theme;\n for(const [name,value] of Object.entries(context.variables||{})){\n  if(!name.startsWith('--color-')||!colorName.test(name)||typeof value!=='string')continue;\n  if(!written.has(name)&&getComputedStyle(root).getPropertyValue(name).trim()!=='')continue;\n  root.style.setProperty(name,value);\n  written.add(name);\n }\n};\nconst context={theme:initial.theme,variables:initial.variables};\napply(context);\naddEventListener('message',event=>{\n if(event.source!==parent)return;\n const message=event.data;\n if(message?.jsonrpc==='2.0'&&message.method==='ui/notifications/host-context-changed'&&message.params){\n  if(message.params.theme!==undefined)context.theme=message.params.theme;\n  if(message.params.styles?.variables)Object.assign(context.variables,message.params.styles.variables);\n  apply(context);\n }\n});\n})();\n</script>`;
+  return `<script data-cindy-theme>\n(()=>{\nconst initial=${encoded};\nconst root=document.documentElement;\nconst both=()=>{\n const scheme=getComputedStyle(root).colorScheme.toLowerCase().split(/\\s+/);\n if(scheme.includes('light')&&scheme.includes('dark'))return true;\n return [...document.querySelectorAll('meta[name="color-scheme"]')].some(meta=>\n  meta.getAttribute('content')?.toLowerCase().split(/\\s+/).includes('light')&&\n  meta.getAttribute('content')?.toLowerCase().split(/\\s+/).includes('dark'));\n};\nconst supportsBoth=${context.cindy?.composerPet === true ? 'true' : 'both()'};\nconst colorName=/^--color-[a-zA-Z0-9_-]+$/;\nconst written=new Set();\nconst apply=context=>{\n if(!supportsBoth||(context?.theme!=='light'&&context?.theme!=='dark'))return;\n root.style.colorScheme=context.theme;\n for(const [name,value] of Object.entries(context.variables||{})){\n  if(!name.startsWith('--color-')||!colorName.test(name)||typeof value!=='string')continue;\n  if(!written.has(name)&&getComputedStyle(root).getPropertyValue(name).trim()!=='')continue;\n  root.style.setProperty(name,value);\n  written.add(name);\n }\n};\nconst context={theme:initial.theme,variables:initial.variables};\napply(context);\naddEventListener('message',event=>{\n if(event.source!==parent)return;\n const message=event.data;\n if(message?.jsonrpc==='2.0'&&message.method==='ui/notifications/host-context-changed'&&message.params){\n  if(message.params.theme!==undefined)context.theme=message.params.theme;\n  if(message.params.styles?.variables)Object.assign(context.variables,message.params.styles.variables);\n  apply(context);\n }\n});\n})();\n</script>`;
 };
 
 export function withMcpAppTheme(html: string, context: McpAppThemeContext, reportDocumentLoad = false, reportInteraction = false): string {
@@ -116,7 +117,7 @@ export function withMcpAppTheme(html: string, context: McpAppThemeContext, repor
     for (const value of content.toLowerCase().split(/\s+/))
       if (value === 'light' || value === 'dark') declared.add(value);
   }
-  return html.replace(headEndMarker, () => resourceScript + (declared.size === 1 ? '' : themeScript(context)));
+  return html.replace(headEndMarker, () => resourceScript + (declared.size === 1 && !context.cindy?.composerPet ? '' : themeScript(context)));
 }
 function isDisposedFrameError(error: unknown): boolean {
   return error instanceof Error && error.message.includes('Render frame was disposed');
