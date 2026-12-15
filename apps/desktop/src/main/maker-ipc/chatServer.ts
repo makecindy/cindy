@@ -17,7 +17,7 @@ import {
 } from './chatServerGroupCore.js';
 import { hostname } from 'node:os';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
-import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupExecutionThreadScope, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupExecutionThreadScope, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, normalizeBotGroupSlowmodeSeconds, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
 import { extractPlainText } from './agentHandoff.js';
 import { isRelevantBotGroupInteraction, isUnreadGroupMentionForSelf, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
@@ -38,7 +38,7 @@ import { existsSync, readFileSync, promises as fsp } from 'node:fs';
 import { MIRROR_ATTACHMENT_MAX_BYTES } from '../companion-cloud/mirror.js';
 import { isTransientGetTransportReset, performChatHttpRequest } from './chatServerTransport.js';
 import { migrateLocalGroups, type ChatContentBlock } from './chatServerMigration.js';
-import { CHAT_AUTH_RETRY_MS, CHAT_REFRESHABLE_ERROR_CODES, ChatResponseError, LOCAL_FILE_REFUSALS, chatErrorDiagnostic, chatGroupFailure, chatRequestCaller, chatRetryDeadline, chatRouteNonIds, detailsDiagnostic, missingGroupCode, rateLimitDeadline, retryableResponse } from './chatServerErrors.js';
+import { CHAT_AUTH_RETRY_MS, CHAT_REFRESHABLE_ERROR_CODES, ChatResponseError, LOCAL_FILE_REFUSALS, chatErrorDiagnostic, chatGroupFailure, chatRequestCaller, chatRetryDeadline, chatRouteNonIds, detailsDiagnostic, isSlowmodeLimitedError, missingGroupCode, rateLimitDeadline, retryableResponse } from './chatServerErrors.js';
 import { chatInviteShareBase, createChatInviteShare, notifyChatInviteRevoked, resolveChatInviteShare } from './chatInviteShares.js';
 import { createChatMedia } from './chatServerMedia.js';
 import { chatServerAutoContinueRooms, chatServerWorkspaces } from './chatServerWorkspaces.js';
@@ -452,6 +452,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let supportsBotReplyInThread = false;
   let supportsTopicMode = false;
   let supportsMessageDelete = false;
+  let supportsSlowmode = false;
+  let supportsTopicLock = false;
   let supportsPublicAddress = false;
   let supportsMessageSearch = false;
   const personalList = createConversationListState();
@@ -589,6 +591,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     selfId: () => selfId, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistantActorId,
     canChooseAssistantComputer: () => boundAssistantDevice,
     supportsMessageDelete: () => supportsMessageDelete,
+    supportsTopicLock: () => supportsTopicLock,
+    roomChatMode: roomId => (history()?.committedSnapshot<Snapshot>(roomId) ?? snapshots.get(roomId)?.value)?.room.chat_mode,
     botId: actor => localBot(actor)?.id,
     localBot, actorHome: actor => actors.find(candidate => candidate.id === actor)?.homeDeviceId,
     attachmentName,
@@ -600,7 +604,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     supportsMemberAvatar, supportsGroupAvatar, supportsMessageReaders, supportsNotificationSettings,
     supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory,
     groupAssistant: assistantActorId !== null, supportsPublicAddress, supportsGroupThreadIndex,
-    supportsBotReplyInThread, supportsTopicMode, supportsMessageDelete,
+    supportsBotReplyInThread, supportsTopicMode, supportsMessageDelete, supportsSlowmode, supportsTopicLock,
   });
   const projectFolders = createGroupProjectFolders({
     chosen: roomId => {
@@ -795,8 +799,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     generations.set(roomId, generation(roomId) + 1);
     snapshots.delete(roomId);
     summaries.delete(roomId);
-    pendingSummaries.clear();
-    pendingListGroups.clear();
+    if (roomId) {
+      pendingSummaries.delete(roomId);
+    } else {
+      pendingSummaries.clear();
+      pendingListGroups.clear();
+    }
   };
   const pendingChanges = new Map<string, ReturnType<typeof setTimeout>>();
   const notificationBaselines = new Map<string, bigint>();
@@ -970,8 +978,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       if (method === 'GET' && !transportRetried && current() && isTransientGetTransportReset(error)) {
         return request<T>(route, method, data, actorId, retried, successStatus, gate, true, guard);
       }
-      gate?.observe(error);
-      if (error instanceof ChatResponseError && error.status === 429) backgroundGate.observe(error);
+      if (!isSlowmodeLimitedError(error)) gate?.observe(error);
+      if (error instanceof ChatResponseError && error.status === 429 && !isSlowmodeLimitedError(error)) backgroundGate.observe(error);
       if (error instanceof WorkRequestDeferred) throw error;
       const routeTemplate = route.split('?')[0].split('/').map(part =>
         CHAT_ROUTE_WORDS.includes(part) || !part ? part : ':id').join('/');
@@ -1330,6 +1338,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       supportsBotReplyInThread = groupCaps.supportsBotReplyInThread === true;
       supportsTopicMode = groupCaps.supportsTopicMode === true;
       supportsMessageDelete = groupCaps.supportsMessageDelete === true;
+      supportsSlowmode = groupCaps.supportsSlowmode === true;
+      supportsTopicLock = groupCaps.supportsTopicLock === true;
       supportsPublicAddress = groupCaps.supportsPublicAddress;
       supportsMessageSearch = (me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1;
       groupDiscussionParity = me.capabilities?.groupDiscussionParity === 1;
@@ -2216,6 +2226,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           : replies.length;
       const summary: BotGroupThreadSummary = {
         rootId, rootAuthorName, rootAuthorBotId,
+        ...(root?.locked || (!root && cached?.summary.locked) ? { locked: true } : {}),
         rootText: root ? (rootPlainText || rootFallback?.text || '') : (cached?.summary.rootText ?? ''),
         ...(rootKind ? { rootKind } : {}),
         ...(rootCreatedAt !== undefined && Number.isFinite(rootCreatedAt) ? { rootCreatedAt } : {}),
@@ -3517,8 +3528,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         supportsTopicMode: true,
         chatMode: room.chat_mode ?? 'standard',
         topicPostPermission: room.topic_post_permission ?? 'all',
+        ...(room.chat_mode_changed_seq ? { chatModeChangedSeq: room.chat_mode_changed_seq } : {}),
       } : {}),
       ...(supportsMessageDelete ? { supportsMessageDelete: true } : {}),
+      ...(supportsSlowmode ? {
+        supportsSlowmode: true,
+        slowmodeSeconds: normalizeBotGroupSlowmodeSeconds(room.slowmode_seconds),
+        topicPostSlowmodeSeconds: normalizeBotGroupSlowmodeSeconds(room.topic_post_slowmode_seconds),
+      } : {}),
+      ...(supportsTopicLock ? { supportsTopicLock: true } : {}),
       dissolvedAt: room.dissolved_at ?? null,
       archived: room.archived || Boolean(room.dissolved_at),
       selfActorId: selfId,

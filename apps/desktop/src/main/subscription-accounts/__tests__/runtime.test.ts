@@ -8210,6 +8210,181 @@ describe('native account assignment on the executing computer', () => {
   });
 });
 
+describe('forced OpenAI subscription pause', () => {
+  const options = { sessionId: 'task-pause', providerId: 'openai', model: 'gpt-6.1-sol', workingDir: '.' };
+  function makeAgent(home?: string, close = async () => {}) {
+    const send = vi.fn(async () => {});
+    const steer = vi.fn(async () => {});
+    const abort = vi.fn(async () => {});
+    let admit: (() => AbortSignal | undefined) | undefined;
+    const start = vi.fn(async (_opts: StartSessionOptions) => ({
+      id: 'native-pause', send, steer, abort, close, detach: close,
+      setSubscriptionTurnGuard(fn: () => AbortSignal | undefined) { admit = fn; },
+    }));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent, {
+      getState: h.legacyRead, resolveDefaultProvider: async () => 'openai', resolveCodexHistoryHome: async () => home,
+    });
+    return { agent, send, steer, abort, start, signal: () => admit?.() };
+  }
+  const pause = (paused = true, accountId = 'default') =>
+    runSubscriptionAccountCommand({ action: 'configure', providerId: 'openai', accountId, paused });
+  const message = { type: 'user', content: 'offline' } as const;
+
+  it.each(['default', 'pool'] as const)('interrupts %s and invalidates pending dispatches across re-enable', async mode => {
+    if (mode === 'pool') h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const mock = makeAgent();
+    const handle = await mock.agent.startSession(options);
+    await handle.send(message);
+    const signal = mock.signal();
+    if (mode === 'pool') await pause(true, 'second');
+    expect(mock.abort).not.toHaveBeenCalled();
+    await pause();
+    expect(mock.abort).toHaveBeenCalledOnce();
+    expect(signal?.aborted).toBe(true);
+    await expect(handle.send(message)).rejects.toThrow('disabled');
+    await expect(handle.steer(message)).rejects.toThrow('disabled');
+    expect(mock.send).toHaveBeenCalledOnce();
+    expect(mock.steer).not.toHaveBeenCalled();
+    await pause(false);
+    expect(signal?.aborted).toBe(true);
+    await handle.send(message);
+    expect(mock.signal()?.aborted).toBe(false);
+    await handle.close();
+    await pause();
+    expect(mock.abort).toHaveBeenCalledOnce();
+  });
+
+  it('does not revive a send waiting for linked login verification after re-enable', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [
+      { ...account('second'), linkedLogin: { directory: '/fixture', identity: 'original' } },
+    ] };
+    const login = { authenticated: true, identity: 'original' };
+    h.read.mockResolvedValue(login);
+    const mock = makeAgent();
+    const handle = await mock.agent.startSession(options);
+    const verifying = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    h.read.mockImplementationOnce(async () => {
+      verifying.resolve();
+      await resume.promise;
+      return login;
+    });
+    try {
+      const pending = handle.send(message, { signal: new AbortController().signal });
+      await verifying.promise;
+      await pause(true, 'second');
+      await pause(false, 'second');
+      resume.resolve();
+      await expect(pending).rejects.toThrow('disabled');
+      expect(mock.send).not.toHaveBeenCalled();
+      await handle.send(message);
+      expect(mock.send).toHaveBeenCalledOnce();
+    } finally {
+      resume.resolve();
+      await handle.close();
+    }
+  });
+
+  it.each([true, false])('blocks unbound history without an eligible default (implicit=%s)', async implicit => {
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    const mock = makeAgent(implicit ? h.codexHome : undefined);
+    const startup = mock.agent.startSession({ ...options, providerId: implicit ? undefined : 'openai',
+      resumeSessionId: 'legacy' });
+    await expect(startup).rejects.toBeInstanceOf(AgentStartupStoppedError);
+    await expect(startup).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(mock.start).not.toHaveBeenCalled();
+  });
+
+  it('preserves unknown startup errors once the default runtime has been invoked', async () => {
+    const mock = makeAgent();
+    const failure = new Error('runtime may still be running');
+    mock.start.mockRejectedValueOnce(failure);
+    await expect(mock.agent.startSession(options)).rejects.toBe(failure);
+    expect(mock.start).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('refuses a new task after first pause (implicit=%s)', async implicit => {
+    const mock = makeAgent();
+    await pause();
+    await expect(mock.agent.startSession({ ...options, providerId: implicit ? undefined : 'openai' })).rejects.toThrow();
+    expect(mock.start).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'legacy'])('does not fall back to an unbound default on ambiguous auth (%s)', async resumeSessionId => {
+    const mock = makeAgent();
+    await pause();
+    h.legacyRead.mockResolvedValue({ authenticated: false, errorReason: 'oauth_not_bound' });
+    await expect(mock.agent.startSession({ ...options, providerId: undefined, resumeSessionId }))
+      .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(mock.start).not.toHaveBeenCalled();
+  });
+
+  it.each(['close', 'detach'] as const)('releases the pause listener after a failed %s', async operation => {
+    const mock = makeAgent(undefined, async () => { throw new Error('teardown failed'); });
+    const handle = await mock.agent.startSession(options);
+    await handle.send(message);
+    const pending = mock.signal();
+    await expect(handle[operation]!()).rejects.toThrow('teardown failed');
+    expect(pending?.aborted).toBe(true);
+    expect(mock.abort).toHaveBeenCalledOnce();
+    await pause();
+    expect(mock.abort).toHaveBeenCalledOnce();
+    expect(mock.signal).toThrow('disabled');
+  });
+
+  it('interrupts active OpenAI pool work on disconnect', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    const mock = makeAgent();
+    const handle = await mock.agent.startSession(options);
+    await handle.send(message);
+    const signal = mock.signal();
+    await disconnectSubscriptionPool('openai');
+    expect(signal?.aborted).toBe(true);
+    expect(mock.abort).toHaveBeenCalledOnce();
+    await expect(handle.send(message)).rejects.toThrow('disabled');
+    expect(mock.send).toHaveBeenCalledOnce();
+    await handle.close();
+  });
+
+  it('revokes default subscription access for titles and summaries even when another account is available', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const write = vi.fn();
+    const oneShot: BaseAgent['oneShot'] = async (_prompt, options) => {
+      const signal = options?.admitDefaultSubscription?.();
+      write();
+      await pause();
+      expect(signal?.aborted).toBe(true);
+      return 'title';
+    };
+    const agent = withSubscriptionAccounts({ kind: 'codex', oneShot } as BaseAgent);
+    await agent.oneShot('title', { providerId: 'openai' });
+    await expect(agent.oneShot('summary')).rejects.toThrow('disabled');
+    expect(write).toHaveBeenCalledOnce();
+  });
+
+  it('blocks an already prepared OpenAI bridge request when its account is paused', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    const lease = await acquireSubscriptionAccount('openai', options.model, [], false, { resuming: false });
+    const prepared = await lease!.account.readCodexTokens!();
+    expect(prepared.canDispatch!()).toBe(true);
+    await pause();
+    expect(prepared.canDispatch!()).toBe(false);
+    lease!.release();
+  });
+
+  it('places new work on the other account and leaves it running', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    await pause();
+    const mock = makeAgent();
+    const handle = await mock.agent.startSession(options);
+    await handle.send(message);
+    await pause();
+    expect(mock.start.mock.calls[0][0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/second');
+    expect(mock.abort).not.toHaveBeenCalled();
+    await handle.close();
+  });
+});
+
 describe('unbound Codex history account recovery', () => {
   function fixture() {
     h.pools.openai = { strategy: 'order', accounts: [account('second')],
@@ -10853,6 +11028,67 @@ describe('pooled Claude shared quota throttling and live-window retention', () =
       cleanMulti();
       cleanMixed();
       cleanHosted();
+    }
+  });
+});
+
+describe('pooled OpenAI passive quota snapshots', () => {
+  it('reuses fresh passive snapshots without changing active or forced refresh behavior', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second')] };
+      h.usage.mockResolvedValue({ codexUsage: { appServerBuckets: { codex: { used: 1, limit: 10 } } } });
+
+      await readSubscriptionPoolAccountUsages('openai');
+      expect(h.read).toHaveBeenCalledTimes(2);
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      now += 45_000;
+      await readSubscriptionPoolAccountUsages('openai');
+      expect(h.read).toHaveBeenCalledTimes(2);
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      await readSubscriptionPool('openai');
+      expect(h.read).toHaveBeenCalledTimes(4);
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      await readSubscriptionPoolUsage('openai', { fresh: true });
+      expect(h.read).toHaveBeenCalledTimes(6);
+      expect(h.usage).toHaveBeenCalledTimes(4);
+
+      now += 45_000;
+      resetDefaultSubscriptionCodexDiscovery(true);
+      await readSubscriptionPoolAccountUsages('openai');
+      expect(h.read).toHaveBeenCalledTimes(7);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('does not passively refresh paused accounts', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second')] };
+      h.usage.mockResolvedValue({ codexUsage: { appServerBuckets: { codex: { used: 1, limit: 10 } } } });
+      await readSubscriptionPoolAccountUsages('openai');
+      expect(h.read).toHaveBeenCalledTimes(2);
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      h.pools.openai.accounts[0]!.paused = true;
+      now += 45_000;
+      const result = await readSubscriptionPoolAccountUsages('openai');
+      expect(result).toHaveLength(1);
+      expect(h.read).toHaveBeenCalledTimes(2);
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      await readSubscriptionPoolUsage('openai', { fresh: true });
+      expect(h.read).toHaveBeenCalledTimes(3);
+      expect(h.usage).toHaveBeenCalledTimes(3);
+      expect(h.read.mock.calls.slice(2).map(([, directory]) => directory)).toEqual(['openai/second']);
+    } finally {
+      clock.mockRestore();
     }
   });
 });

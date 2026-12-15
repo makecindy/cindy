@@ -10,7 +10,9 @@ import { removeAppendedDraftMembers, workerTeamAppendDraftScope } from './worker
 import type { TFunction } from 'i18next';
 import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
-import { formatWorkerModelName } from './workerModelName';
+import { formatWorkerModelName, selectedWorkerModelId } from './workerModelName';
+import type { WorkerInfo } from './hooks/workerProjectionStore';
+import { createTeamSubmissionRecorder } from './workerSubmissionMemory';
 
 export interface TeamEnableMember extends OrcaQueuedMember {
   readonly displayName: string;
@@ -19,7 +21,8 @@ export interface TeamEnableMember extends OrcaQueuedMember {
   readonly pluginEngineName?: string;
 }
 
-export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCreationQueueSnapshot, t: TFunction) {
+export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCreationQueueSnapshot, t: TFunction, workers: readonly WorkerInfo[]) {
+  const workersById = new Map(workers.map(worker => [worker.workerId, worker]));
   const createdWorkers = new Set<string>();
   const planned = run.members.map(({ id, form, botName }, index) => {
     const { label, progress } = snapshot.members[index];
@@ -42,16 +45,28 @@ export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCre
     ?? run.appendTeam?.occupiedLabels ?? [];
   const { names, existingNames } = planWorkerTeamNames(planned, existing, occupiedLabels, t);
   return {
-    members: run.members.map(({ form, modelLabel }, index) => ({
-      name: names[index],
-      model: formatWorkerModelName(form.model, modelLabel),
-    })),
+    members: run.members.map(({ form, modelLabel }, index) => {
+      const { progress } = snapshot.members[index];
+      const worker = form.modelGroup && progress.status === 'created' ? workersById.get(progress.workerId) : undefined;
+      const selectedModelId = selectedWorkerModelId(form.model, form.modelGroup);
+      const modelId = worker?.model || selectedModelId;
+      return {
+        name: names[index],
+        model: formatWorkerModelName({
+          modelId,
+          modelName: modelId === selectedModelId && selectedModelId ? modelLabel : undefined,
+          pluginModelName: form.agent === 'acp' ? form.model : undefined,
+          routeName: worker?.modelGroupRouteName ?? modelLabel,
+        }),
+      };
+    }),
     existingNames,
   };
 }
 
 type TeamRunInput = OrcaMemberCreationQueueInput & {
   readonly members: readonly TeamEnableMember[];
+  readonly translate: (key: string) => string;
 };
 
 type TeamEndEvent = {
@@ -202,6 +217,9 @@ export const orcaTeamEnableRuns = {
       ? new Map(draft.members.map(member => [member.id, JSON.stringify(member.values)]))
       : null;
     const deviceId = createsCompanionLead ? undefined : (input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId));
+    const rememberMember = input.single ? undefined : createTeamSubmissionRecorder(owner, input.translate, deviceId);
+    const valuesByMember = new Map(draft.members.map(({ id, values }) => [id, values]));
+    const rememberedMemberIds = new Set<string>();
     const queue = createOrcaMemberCreationQueue(input);
     const run = {
       id: crypto.randomUUID(), sourceSessionId: input.leadSessionId, single: input.single,
@@ -259,6 +277,17 @@ export const orcaTeamEnableRuns = {
       const previous = observed;
       const changed = current.leadSessionId !== previous.leadSessionId || current.status !== previous.status;
       observed = current;
+      const reconciled = current.reconciliation !== previous.reconciliation
+        ? new Set(current.reconciliation?.map(({ memberId }) => memberId))
+        : undefined;
+      if (rememberMember) {
+        for (const [index, { id, progress }] of current.members.entries()) {
+          if (!rememberedMemberIds.has(id) && (progress.status === 'created' || reconciled?.has(id))) {
+            rememberedMemberIds.add(id);
+            rememberMember(input.members[index].form, valuesByMember.get(id));
+          }
+        }
+      }
       if (appendDraftScope && submittedAppendMembers && current.status === 'finished' && (previous.status !== 'finished'
         || current.reconciliation !== previous.reconciliation)) {
         const reconciled = new Set(current.reconciliation?.map(({ memberId }) => memberId));

@@ -27,7 +27,7 @@ import {
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DL_HISTORY_MESSAGES_CHANNEL, DL_HISTORY_QUERY_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, MACHINE_STATUS_CHANNEL,
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, ORCA_REMOTE_WORKER_CAPS_CHANNEL, ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite,
-  ORCA_EXECUTION_DEVICES_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
+  ORCA_EXECUTION_DEVICES_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
   WOL_WAKE_CHANNEL,
   readWolPeerLinkIdentity,
   readInputDeliveryClientIds,
@@ -206,11 +206,13 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   captureMemberAccess: 'service-gate',
   sameAccountCapabilities: 'read',
   allowBotGroupViewTopics: 'read',
+  supportsOwnedWorkerWorktree: 'refused-at-entry',
   readUsageWidgetSnapshot: 'unbound',
   configureStandbyGuestCleanup: 'unbound',
   prepareShareAvailability: 'unbound',
   readZhipuCodingPlanAccountUsage: 'unbound',
   isRemoteProviderInvocationAllowed: 'unbound',
+  mobileBoundByok: 'unbound',
   readKimiCodingAccountUsage: 'unbound',
   readOpenCodeGoAccountUsage: 'unbound',
   executeTaskTags: 'service-gate',
@@ -225,6 +227,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   app: 'read',
   remoteDesktop: 'unbound',
   requestRemoteDesktop: 'unbound',
+  requestAiVirtualDisplay: 'unbound',
   remoteCredentialHost: 'unbound',
   readDeviceLinkSettings: 'read',
   noteControllerAccessAllowed: 'read',
@@ -358,6 +361,7 @@ export interface HostDeviceLinkPorts {
     { readModels: NonNullable<OrcaRemoteWorkerHostDeps['readModels']> };
   mcpApps?: {
     invoke(caller: string, sessionId: string, input: unknown): Promise<unknown>;
+    deviceAnswer?: import('./agent/wave4/plugin43/deviceAnswer.js').DeviceAnswerPort;
     answerPluginCall?(caller: string, sessionId: string, raw: unknown): Promise<unknown>;
     releaseCaller(caller: string): Promise<void>;
   };
@@ -1268,6 +1272,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       });
     },
   });
+  registry.register(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, async () => {
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'This execution host does not support remote Worker worktrees');
+  });
   registry.register(ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, async ([raw]) => {
     const caller = getDeviceLinkInvokeContext();
     if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId))
@@ -1791,6 +1798,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let packagePeer: ReturnType<typeof createHostPackageFilePeer> | undefined;
   const dispatchPorts = explicitPorts<InboundDispatchPorts>({
     allowBotGroupViewTopics: !!groupEntry,
+    supportsOwnedWorkerWorktree: false,
     ...(unboundPorts as Record<UnboundDispatchPort, undefined>),
     captureMemberAccess: (peer, write) => {
       const generation = deps.getOrca?.();
@@ -2165,6 +2173,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     composerPlugins: deps.composerPlugins,
     pluginList: deps.pluginList,
     answerPluginCall: deps.mcpApps?.answerPluginCall,
+    deviceAnswer: deps.mcpApps && 'deviceAnswer' in deps.mcpApps ? {
+      port: deps.mcpApps.deviceAnswer,
+      client: () => client,
+      captureLink: capturePluginLink,
+      onAccessChanged: access.onRemoteControlAccessChanged,
+      captureAccess: peer => captureSameAccountDeviceAccess(peer, true, true),
+    } : undefined,
     setRemoteSubscriptionUsageReaders: ({ claude, xai }) => {
       dispatch.setRemoteClaudeSubscriptionUsageReader(claude);
       dispatch.setRemoteXaiSubscriptionUsageReader(xai);

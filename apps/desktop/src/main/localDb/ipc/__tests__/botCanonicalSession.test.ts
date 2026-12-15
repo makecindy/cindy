@@ -624,6 +624,21 @@ beforeEach(async () => {
   });
 });
 
+it('rejects an incomplete config sync list through the registered skill IPC without changing display reads', async () => {
+  const list = h.handlers.get('local-db:bots:skills:list')!;
+  const syncList = h.handlers.get('local-db:bots:skills:list-for-sync')!;
+  const dir = appSessionState.ownerScopedUserDataPath('bots', 'bot-1', 'disabled-skills');
+  const readdir = fsPromises.readdir;
+  const fault = vi.spyOn(fsPromises, 'readdir').mockImplementation(async (directory, options) => {
+    if (directory === dir) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return readdir(directory, options);
+  });
+  try {
+    await expect(list({}, 'bot-1')).resolves.toEqual([]);
+    await expect(syncList({}, 'bot-1')).rejects.toThrow('Could not list personal skills');
+  } finally { fault.mockRestore(); }
+});
+
 describe('Bot project ownership IPC', () => {
   const workspace = () => join(h.userDataDir, 'owners', testSha256(h.ownerScopeKey), 'bots', 'bot-1', 'workspace');
 

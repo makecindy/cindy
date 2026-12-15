@@ -140,6 +140,7 @@ import { resetComposerPaletteCache } from '@/session/composerPaletteCache';
 import { clearMobileMarkdownDocumentCache } from '@/session/messageMarkdown';
 import { clearPluginResultCardCache, hydratePluginResultCardCache } from '@/session/pluginResultCardCache';
 import { clearRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { clearCloudComputerEntryCache } from '@/device-link/cloudComputerEntry';
 import { isSelfHostedRelayBaseUrl, getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { clearCachedHomeListSnapshot } from '@/session/mobileHomeListCache';
 import { clearProjectIconDiskCache } from '@/session/projectIconDiskCacheExpo';
@@ -893,6 +894,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearAllMobileOfflineInboxIntents().catch(() => undefined),
       clearHomeSessionPrCache().catch(() => undefined),
       clearPluginResultCardCache().catch(() => undefined),
+      clearCloudComputerEntryCache().catch(() => undefined),
     ]);
     resetComposerPaletteCache();
     resetAgentCapabilitiesCache();
@@ -3186,6 +3188,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearAllMobileOfflineInboxIntents().catch(() => undefined),
         clearHomeSessionPrCache().catch(() => undefined),
         clearPluginResultCardCache().catch(() => undefined),
+        clearCloudComputerEntryCache().catch(() => undefined),
         clearCanaryChannel().catch(() => undefined),
         analyticsCleanup,
       ]);

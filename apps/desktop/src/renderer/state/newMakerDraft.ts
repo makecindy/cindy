@@ -888,7 +888,12 @@ function scheduleWrite(
     const teamKey = ownerStorageKey(TEAM_STORAGE_KEY);
     if (options.persistTeam && !team) window.localStorage.removeItem(teamKey);
     writeLegacyDraft({ ...persistedDraft, vendor: persistedDraftVendor(activeDataOwnerId, currentDraft.vendor) });
-    if (options.persistTeam && team) window.localStorage.setItem(teamKey, JSON.stringify({ enabled, team }));
+    if (options.persistTeam && team) {
+      const members = team.draft.members.map(({ values: { modelSettingsEdited: _edited, pendingModelMemoryEdits: _pending, ...values }, ...member }) => ({
+        ...member, values,
+      }));
+      window.localStorage.setItem(teamKey, JSON.stringify({ enabled, team: { ...team, draft: { ...team.draft, members } } }));
+    }
     preferenceSyncFallback = null;
   } catch {
     preferenceSyncFallback = 'full-draft';

@@ -7,6 +7,8 @@ import {
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
   ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS,
   ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
   ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
   InterruptedTurnAutoResumeGuard,
@@ -235,6 +237,17 @@ describe('Bot candidate recovery', () => {
     for (const reason of ['context_overflow', 'user_denied', 'tool_use_loop_detected']) {
       expect(isBotCandidateUnavailable({ sdkError, reason, errorStatus: 503 })).toBe(false);
     }
+  });
+
+  it.each([true, false])('does not retry a Claude session sign-in mismatch (companion: %s)', bot => {
+    const h = harness(bot);
+    const signals = { reason: 'claude-session-login-mismatch', sdkError: 'invalid_request' };
+    expect(modelGroupFailureScope(signals)).toBeNull();
+    expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(false);
+    expect(h.onResumableTurnError('s', signals, h.item)).toBeNull();
+    expect(h.guard).not.toHaveBeenCalled();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
   });
 
   it.each([undefined, 'unknown'])('recovers a text-only session limit with SDK tag %s', async (sdkError) => {
@@ -509,6 +522,8 @@ it.each([
   [{ reason: 'acp-request-failed', errorStatus: 400, providerId: 'acp-plugin:_root__other:dsh', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, false],
   [{ reason: 'acp-request-failed', errorStatus: 400, message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Invalid value at contents[0]' }, false],
   [{ reason: 'acp-request-failed', sdkError: 'invalid_request', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, false],
+  [{ reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED' }, true],
+  [{ reason: 'acp-request-failed', providerId: 'acp-plugin:_root__other:dsh', message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED' }, false],
   [{ reason: 'acp-request-failed', message: 'User denied permission' }, false],
   [{ reason: 'acp-request-failed', message: 'Prompt too long for context window' }, false],
 ] as const)('classifies plugin engine failure %j for companion candidate fallback = %s', async (signals, expected) => {
@@ -524,6 +539,9 @@ it.each([
   ['the Antigravity upstream transient 400',
     { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' },
     ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON, 1],
+  ['the Antigravity executor missing-tool-step error',
+    { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED' },
+    ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON, 1],
   ['an ACP gateway 503',
     { reason: 'acp-request-failed', errorStatus: 503, message: 'ACP session/prompt failed (-32603): 503 Service Unavailable' },
     'acp-request-failed', undefined],
@@ -1241,6 +1259,12 @@ describe('model group failure handling', () => {
       'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
       ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
       ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
+    ],
+    [
+      'executor missing-tool-step errors',
+      'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
+      ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS,
     ],
   ])('rebuilds broken Antigravity ACP runtime and stops after 2 consecutive %s', async (_label, transientMsg, expectedReason, expectedMaxAttempts) => {
     const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';

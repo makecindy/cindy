@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { revokeOpenAiAccounts } from './openAiPause.js';
 import { parse as parseToml } from 'smol-toml';
 import { hasSamePoolReplacement } from './sessionAccountReplacement.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -905,7 +906,7 @@ function defaultAccountBound(provider: SubscriptionProvider): boolean {
       isNativeProviderAuthSharedSystemCredential(provider))
   );
 }
-function disconnectedFor(
+export function disconnectedFor(
   pool: { disconnected?: boolean } | null | undefined,
   provider: SubscriptionProvider,
   accountId: string,
@@ -1187,7 +1188,11 @@ async function snapshot(
   assertOwner(state);
   const key = keyOf(provider, id);
   const cached = state.cache.get(key);
-  const ttl = cached?.unavailable ? cached.retryDelayMs ?? ACCOUNT_SNAPSHOT_FAILURE_TTL_MS : ACCOUNT_SNAPSHOT_TTL_MS;
+  const passiveOpenAiUsageFresh = passiveUsage && provider === 'openai' && cached?.auth.authenticated === true
+    && !cached.unavailable && !cached.quotaPending && cached.usageAt !== undefined
+    && Date.now() - cached.usageAt < SUBSCRIPTION_USAGE_TTL_MS;
+  const ttl = cached?.unavailable ? cached.retryDelayMs ?? ACCOUNT_SNAPSHOT_FAILURE_TTL_MS
+    : passiveOpenAiUsageFresh ? SUBSCRIPTION_USAGE_TTL_MS : ACCOUNT_SNAPSHOT_TTL_MS;
   if (!force && cached && Date.now() - cached.at < ttl
     && (!cached.quotaPending || selectionMayUseSnapshot(cached, quota, Date.now()))
     && (id !== 'default' || defaultAccountBound(provider))) return cached;
@@ -2263,6 +2268,10 @@ export async function disconnectSubscriptionPool(provider: SubscriptionProvider)
   for (const [key, login] of state.logins) if (key.startsWith(provider + ':')) login.abort.abort();
   await updatePool(provider, (pool) => ({ ...pool, disconnected: true }));
   assertOwner(state);
+  if (provider === 'openai') {
+    const members = providerAccounts(provider, readPool(provider)?.accounts ?? [], provider);
+    revokeOpenAiAccounts(state.owner, new Set(members.map(account => account.id)));
+  }
   changed(provider);
 }
 export function refreshSubscriptionPool(
@@ -3848,6 +3857,7 @@ export async function acquireSubscriptionAccount(
                 canDispatch: () => {
                   try {
                     assertCurrent();
+                    if (readPool(provider)?.accounts.find(a => a.id === selected)?.paused) return false;
                     return (
                       (!state.invalidated.has(key) ||
                         state.invalidated.get(key)?.token !== tokens.accessToken) &&
@@ -4048,6 +4058,7 @@ export async function runSubscriptionAccountCommand(
     }));
     assertOwner(state);
     if (provider === 'openai' && command.paused !== undefined) {
+      if (command.paused) revokeOpenAiAccounts(state.owner, managed);
       const imported = new Set([...managed].flatMap(id => {
         const connection = readLegacyCodexProviderId(id);
         return connection ? [connection] : [];
@@ -4071,6 +4082,7 @@ export async function runSubscriptionAccountCommand(
       accounts: pool.accounts.filter((a) => !managed.has(a.id)),
     }));
     assertOwner(state);
+    if (provider === 'openai') revokeOpenAiAccounts(state.owner, managed);
     for (const removedId of managed) clearSlotCapacity(provider, removedId, 'account-removed');
     await writeSubscriptionAccountName(provider, [...managed], null).catch((error: unknown) => {
       log.warn('failed to clear removed subscription account names', {

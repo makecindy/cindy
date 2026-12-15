@@ -18,6 +18,7 @@ import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ip
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
+import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-integrations/companionCloudHistory.js';
 import { runSubscriptionUsageRequest, type SubscriptionUsageAction } from '../../../desktop/src/main/mcp-integrations/subscriptionUsageRemote.js';
 import { readDefaultSubscriptionUsage } from '../device-link-usage-plugins.js';
 import type { ProviderAccountQuotaResult } from '../../../desktop/src/shared/providerAccountQuota.js';
@@ -73,6 +74,7 @@ interface Options {
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
+  companionHistory?: Pick<CompanionCloudHistoryDeps, 'getRuntime' | 'isCallerBlocked' | 'authorizeGroupOwner'>;
   readProviderAccountUsage(providerId?: string): Promise<ProviderAccountQuotaResult>;
   invokeRemoteSubscriptionUsage?(device: string, channel: string, args: unknown[], preSend: () => void): ReturnType<ChatHistoryReaderDeps['invokeRemote']>;
   orca?: OrcaMcpDeps;
@@ -316,6 +318,13 @@ export function createHostToolService(options: Options) {
       history: createHistoryToolCallbacks({
         authorizeCall,
         invokeRemote: options.invokeRemote ?? (async () => { throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable'); }),
+        ...(options.companionHistory ? {
+          companionCloud: {
+            ...options.companionHistory,
+            getDb: () => current() ? tryGetDbClient() : null,
+            isScopeCurrent: db => current() && db === tryGetDbClient(),
+          },
+        } : {}),
         taskInbox: {
           createActivityReader: (persisted, rows) => {
             const terminalErrors = new Map(rows.map((row) => [row.id, row.terminalErrorAt]));

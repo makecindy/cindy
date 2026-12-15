@@ -97,6 +97,10 @@ describe('remote-daemon paths and install boundaries', () => {
       nodeExecutable: 'C:\\Program Files\\nodejs\\node.exe',
     });
     expect(win.content).toContain('Register-ScheduledTask');
+    expect(win.content).toContain("New-ScheduledTaskAction -Execute 'C:\\Users\\O''Connor\\AppData\\Local\\CindyGlobal\\remote-daemon\\state\\cindy-remote-launcher.exe'");
+    expect(win.content).toContain('-Argument \'"C:\\Program Files\\nodejs\\node.exe" ');
+    expect(win.content).toContain('-LogonType Interactive -RunLevel Limited');
+    expect(win.content).toContain('-RestartCount 999');
     expect(win.content).toContain("O''Connor");
     expect(win.content).toContain('state\\supervisor.mjs" supervise');
     expect(win.content).toContain('--root "C:\\Users\\O\'\'Connor\\AppData\\Local\\CindyGlobal\\remote-daemon"');

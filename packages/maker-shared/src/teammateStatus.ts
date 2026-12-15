@@ -80,11 +80,12 @@ export function mergeTeammateTaskStatus(
   kind: 'bot' | 'group' = 'bot',
 ): TeammateStatus {
   if (!summary?.sidebarTasks.length) return base;
+  if (kind === 'group') return base;
   const statuses: TeammateStatus[] = [base];
-  if (kind === 'bot' && summary.errorCount > 0) statuses.push('error');
+  if (summary.errorCount > 0) statuses.push('error');
   if (summary.awaitingCount > 0) statuses.push('awaiting');
-  if (kind === 'bot' && summary.workingCount > 0) statuses.push('running');
-  if (kind === 'bot' && summary.unreadDoneCount > 0) statuses.push('done');
+  if (summary.workingCount > 0) statuses.push('running');
+  if (summary.unreadDoneCount > 0) statuses.push('done');
   return aggregateTeammateStatus(statuses);
 }
 

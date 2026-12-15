@@ -155,7 +155,15 @@ try {
     }
     if (entry.documentScope === 'connection') {
       const requestsBefore = sent.length;
-      await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'PERMISSION_DENIED' }, entry.channel);
+      if (entry.channel === 'maker:composer-draft:mutate') {
+        await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'OWNER_CHANGED' }, entry.channel);
+        currentOwner = desktopOwner;
+        try {
+          await assert.rejects(pinnedProxy.invoke(entry, [desktopOwner]), { code: 'PERMISSION_DENIED' }, entry.channel);
+        } finally { currentOwner = signedOut(); }
+      } else {
+        await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'PERMISSION_DENIED' }, entry.channel);
+      }
       assert.deepEqual(sent.slice(requestsBefore).filter(request => request.path !== HOST_IPC_MANIFEST_PATH), [], entry.channel);
       const denied = await post(hostIpcPath(entry.channel), {
         'x-cindy-host-instance': endpoint.instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),

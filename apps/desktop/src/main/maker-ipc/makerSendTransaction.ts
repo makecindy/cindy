@@ -11,7 +11,11 @@ import { CodexAccountReadDeferred } from '../subscription-accounts/accountServic
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
-import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
+import {
+  isIndependentSchedulerOrigin,
+  TRUSTED_DESKTOP_QUEUE_ORIGIN,
+  type TrustedDesktopQueueOriginReceipt,
+} from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
@@ -21,6 +25,8 @@ import {
   AcpConnectionClosedError,
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
+  AgentStartupResourcesReleasedError,
+  codexThreadStartupRejection,
   TurnDispatchUnconfirmedError,
   PI_CACHE_RECOVERY_EXPECTATION,
   MODEL_REQUEST_CONTROL,
@@ -123,7 +129,14 @@ import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js'
 import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy, withImTurnPermissions } from './telegramQuestionReply.js';
 import { channelReplyRequestFor, scheduledChannelReplyRequest, HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
 import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
+import {
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
+  AUTO_REVIEW_INTERRUPTED_CONTINUATION,
+  restoreAutoReviewUserIntent,
+  restoreDelegatedAutoReviewIntent,
+  restoreInterruptedContinuationScope,
+  type AutoReviewHistory,
+} from './autoReviewUserIntent.js';
 import type { McpAppModelContext } from '../mcp-apps/host.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { runTaskActionRequest } from './taskActionAuthorization.js';
@@ -185,6 +198,7 @@ type MakerSendOptions = {
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+  channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
@@ -206,6 +220,7 @@ type MakerSendOptions = {
   readonly [PI_CACHE_RECOVERY_EXPECTATION]?: import('@cindy/maker-core').SendOptions[typeof PI_CACHE_RECOVERY_EXPECTATION];
   readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
+  readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
@@ -220,6 +235,7 @@ type MakerSendOptions = {
   turnAttemptToken?: number;
   ackInterruptedTurnOnDispatch?: boolean;
   signal?: AbortSignal;
+  onSchedulerRetryDispatching?: (turn: { sessionInstanceId: string; turnGeneration: number }) => (() => void) | undefined;
   onVendorTurnReserved?: (generation: number) => void;
   origin?: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string };
   fromMobileClient?: boolean;
@@ -744,7 +760,12 @@ function startupFailureMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-function stoppedSubscriptionAdmission(error: unknown) {
+function startupAdmissionForError(error: unknown) {
+  if (error instanceof AgentStartupCleanupPendingError) return 'no-automatic-replay';
+  const cause = error instanceof AgentStartupStoppedError || error instanceof AgentStartupResourcesReleasedError ? error.cause : error;
+  const rejection = codexThreadStartupRejection(cause);
+  if (rejection) return rejection === 'model-not-found' && error instanceof AgentStartupStoppedError
+    ? 'model-not-found' : 'no-automatic-replay';
   if (!(error instanceof AgentStartupStoppedError) || !(error.cause instanceof Error)) return;
   if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) return 'subscription-account-limited';
   if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) return 'subscription-account-unavailable';
@@ -1019,7 +1040,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createHostSendFailure('REHYDRATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
         ) };
       }
-      const admission = stoppedSubscriptionAdmission(startupError);
+      const admission = startupAdmissionForError(startupError);
       if (admission && err instanceof Error) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
           createHostSendFailure('REHYDRATE_FAILED', err.message, { startupAdmission: admission }),
@@ -1159,7 +1180,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createHostSendFailure('LAZY_CREATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
         ) };
       }
-      const admission = stoppedSubscriptionAdmission(startupError);
+      const admission = startupAdmissionForError(startupError);
       if (admission && err instanceof Error) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
           createHostSendFailure('LAZY_CREATE_FAILED', err.message, { startupAdmission: admission }),
@@ -1648,6 +1669,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (sess.isTurnRunning()) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
       }
+      if (requestedSendOpts.toolsDisabled && sess.agentKind === 'acp'
+        && sess.capabilities?.turnPermissionPolicy?.supported.supported !== true) {
+        return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', 'The ACP engine cannot enforce a tool-free turn.'));
+      }
       if (
         requestedSendOpts.ackInterruptedTurnOnDispatch !== undefined &&
         typeof requestedSendOpts.ackInterruptedTurnOnDispatch !== 'boolean'
@@ -1689,6 +1714,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
       let userMessagePersisted = !!recovery || alreadyPersistedUserMessage;
       let providerDispatchStarted = false;
+      let reservedRetryGeneration: number | undefined;
+      let undoSchedulerRetryDispatch: (() => void) | undefined;
       let sendAccepted = false;
       let cancelCardReply: (() => void) | undefined;
       let cancelQuestionReply: (() => void) | undefined;
@@ -2006,7 +2033,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         : mainOwnedSendContext?.origin.kind === 'desktop' ? mainOwnedSendContext.rawChannelText : undefined;
       const autoReviewSourceContent = so[AUTO_REVIEW_SOURCE_CONTENT]
         ?? (typeof normalized === 'string' ? normalized : normalized.content) as UserMessage['content'];
-      let restoredAutoReviewIntent = so[AUTO_REVIEW_USER_INTENT];
+      let restoredAutoReviewIntent = persistUserMessage?.sharedTaskAuthor ? '' : so[AUTO_REVIEW_USER_INTENT];
       const plannedModes = createOpts as Partial<CreateOpts> | undefined;
       const scheduledOrigin = so.origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(so.origin) ? so.origin : undefined;
       const expectedScheduledModes = scheduledOrigin ? routinePermissionSnapshot(undefined, {
@@ -2038,10 +2065,31 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         return routineIntent ?? restoreAutoReviewUserIntent(history);
       } : undefined;
       if (resolveScheduledIntent) restoredAutoReviewIntent = undefined;
+      const forwardedReceipt = persistUserMessage?.[FORWARDED_REQUEST_RECEIPT];
+      const hasInterruptedReceipt =
+        so[AUTO_REVIEW_INTERRUPTED_CONTINUATION] === true
+        || (typeof forwardedReceipt === 'object'
+          && forwardedReceipt !== null
+          && forwardedReceipt.kind === 'delegated-continuation'
+          && forwardedReceipt.interrupted === true);
+      const interruptedTurnContinuation = !so.origin
+        && !so.feishuGuestScope
+        && !so.channelGuestInput
+        && !persistUserMessage?.sourcePlugin
+        && !persistUserMessage?.sharedTaskAuthor
+        && !persistUserMessage?.botTaskCoordination
+        && hasInterruptedReceipt;
+      let applyInterruptedScope = false;
       if (!resolveScheduledIntent && restoredAutoReviewIntent === undefined && so[AUTO_REVIEW_DELEGATED_CONTINUATION]
         && (!mainOwnedSendContext || mainOwnedSendContext.origin.kind === 'desktop')) {
         const history = await deps.readAutoReviewHistory?.(sessionId) ?? [];
-        restoredAutoReviewIntent = restoreAutoReviewUserIntent(history);
+        if (interruptedTurnContinuation) {
+          const restored = restoreInterruptedContinuationScope(history);
+          restoredAutoReviewIntent = restored.intent;
+          applyInterruptedScope = Boolean(deps.readAutoReviewHistory) && (restored.intent === '' || restored.scoped);
+        } else {
+          restoredAutoReviewIntent = restoreDelegatedAutoReviewIntent(history);
+        }
       }
       if (!resolveScheduledIntent && restoredAutoReviewIntent === undefined && isOrdinaryUserTurn && trustedUserText !== undefined
         && (!mainOwnedSendContext || mainOwnedSendContext.origin.kind === 'desktop')) {
@@ -2271,7 +2319,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 return intent;
               } } : {}),
           [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent,
-          ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } : {}),
+          ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !applyInterruptedScope && !resolveScheduledIntent
+            ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const }
+            : {}),
           ...(so[INHERITED_CAPABILITY_SELECTION] !== undefined
             ? { [INHERITED_CAPABILITY_SELECTION]: so[INHERITED_CAPABILITY_SELECTION] }
             : {}),
@@ -2299,7 +2349,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           onTurnReserved: channelTurnReservation(sess, so[HOST_WAKE_ROUTE] ?? channelTurnSourceFor(
             persistUserMessage?.origin,
             persistUserMessage?.botTaskCoordination !== undefined,
-          ), so.onVendorTurnReserved, channelReplyRequestFor(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]) ?? scheduledChannelReplyRequest(persistUserMessage?.origin)),
+          ), so.onSchedulerRetryDispatching ? generation => {
+            reservedRetryGeneration = generation;
+            so.onVendorTurnReserved?.(generation);
+          } : so.onVendorTurnReserved, channelReplyRequestFor(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]) ?? scheduledChannelReplyRequest(persistUserMessage?.origin)),
           origin: so.origin ?? so[TELEGRAM_QUESTION_ORIGIN],
           ...(mainOwnedSendContext
             ? { [MAIN_OWNED_SEND_CONTEXT]: mainOwnedSendContext }
@@ -2372,6 +2425,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(dispatchRoute ? { dispatchRoute } : {}),
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
+                        ...(so.feishuGuestScope && !additionalPersistRows.includes(row) ? { feishuGuestScope: so.feishuGuestScope } : {}),
+                        ...(so.channelGuestInput && !additionalPersistRows.includes(row) ? { channelGuestInput: true } : {}),
                         ...(persistUserMessage.silentInput ? { silentInput: true } : {}),
                         ...(allowsEnvironmentNotes && persistUserMessage.voiceDictation === true
                           ? { voiceDictation: true }
@@ -2380,13 +2435,23 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(persistUserMessage.sourcePlugin ? { sourcePlugin: persistUserMessage.sourcePlugin } : {}),
                         ...(additionalPersistRows.includes(row) ? {} : { uuid: so.messageUuid }),
                         ...(additionalPersistRows.length ? { queuedBatchHeadClientId: headBatchClientId } : {}),
-                        ...(persistUserMessage[FORWARDED_REQUEST_RECEIPT]
-                          ? { autoReviewUserText: persistUserMessage[FORWARDED_REQUEST_RECEIPT] }
-                          : scheduledOrigin
+                        ...(scheduledOrigin
                           ? { autoReviewUserText: { kind: 'scheduled-continuation' } }
-                          : so[AUTO_REVIEW_DELEGATED_CONTINUATION]
-                            ? { autoReviewUserText: { kind: 'delegated-continuation' } }
-                          : rowAuthoredText !== undefined ? { autoReviewUserText: rowAuthoredText } : {}),
+                          : persistUserMessage[FORWARDED_REQUEST_RECEIPT]
+                            ? {
+                                autoReviewUserText: interruptedTurnContinuation
+                                  && typeof persistUserMessage[FORWARDED_REQUEST_RECEIPT] === 'object'
+                                  && persistUserMessage[FORWARDED_REQUEST_RECEIPT].kind === 'delegated-continuation'
+                                  ? { ...persistUserMessage[FORWARDED_REQUEST_RECEIPT], interrupted: true }
+                                  : persistUserMessage[FORWARDED_REQUEST_RECEIPT],
+                              }
+                            : so[AUTO_REVIEW_DELEGATED_CONTINUATION]
+                              ? {
+                                  autoReviewUserText: interruptedTurnContinuation
+                                    ? { kind: 'delegated-continuation', interrupted: true }
+                                    : { kind: 'delegated-continuation' },
+                                }
+                            : rowAuthoredText !== undefined ? { autoReviewUserText: rowAuthoredText } : {}),
                         sdkSessionId: persistUserMessage.sdkSessionId,
                         ...(persistUserMessage.delivery
                           ? { delivery: persistUserMessage.delivery }
@@ -2474,6 +2539,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             }
             if (userPromptPreviewSessionId) {
               for (const clientId of userPromptPreviewClientIds) deps.dispatchUserPromptPreview?.(userPromptPreviewSessionId, clientId);
+            }
+            if (reservedRetryGeneration !== undefined) {
+              undoSchedulerRetryDispatch = so.onSchedulerRetryDispatching?.({
+                sessionInstanceId: sess.instanceId, turnGeneration: reservedRetryGeneration,
+              });
             }
             providerDispatchStarted = true;
           },
@@ -2788,6 +2858,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       } finally {
         try {
           if (!sendAccepted) {
+            undoSchedulerRetryDispatch?.();
             try { cancelCardReply?.(); } finally { cancelQuestionReply?.(); }
           }
         } finally {

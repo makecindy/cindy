@@ -281,7 +281,7 @@ vi.mock('react-i18next', async (importOriginal) => {
 vi.mock('expo-crypto', () => ({ randomUUID: () => `uuid-${++h.uuid}` }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
   ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Info', 'Sparkles', 'Folder', 'Camera', 'Image',
-    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2']
+    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2', 'Lock', 'Unlock']
     .map((name) => [name, () => null]),
 ));
 vi.mock('@/theme', async () => {
@@ -7140,6 +7140,50 @@ describe('Topic Mode interactive UI flows', () => {
     await render(topicGroup, 'ready', undefined, '');
     expect(byId('botGroup.settings.topicPostPermission')).not.toBeNull();
     expect(byId('botGroup.settings.botReplyInThread')).toBeNull();
+  });
+
+  it('renders legacy boundary divider, locked topic read-only unlock bar, and slowmode controls on Mobile', async () => {
+    h.chat.server = true;
+    const mixedGroup = group({
+      serverBacked: true,
+      chatMode: 'topic',
+      chatModeChangedSeq: '2',
+      supportsTopicMode: true,
+      supportsSlowmode: true,
+      supportsTopicLock: true,
+      slowmodeSeconds: 30,
+      topicPostSlowmodeSeconds: 300,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'admin', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human', role: 'member', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('old-1', 1, { serverSequence: '1', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', content: '切换前普通消息' }),
+        message('root-locked', 2, { serverSequence: '2', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', title: '已结案话题', content: '锁定内容', locked: true, canLock: true, replyCount: 1 }),
+        message('reply-1', 3, { serverSequence: '3', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', threadRootId: 'root-locked', content: '已有回复' }),
+      ],
+    });
+    await render(mixedGroup, 'ready', undefined, '');
+
+    expect(byId('botGroup.chatModeDivider')).not.toBeNull();
+    expect(byId('botGroup.topicCard.lockedBadge')).not.toBeNull();
+    expect(all('botGroup.topicCard')).toHaveLength(1);
+
+    await render(mixedGroup, 'ready', 'root-locked', '');
+    expect(byId('botGroup.topicRootLocked')).not.toBeNull();
+    expect(byId('botGroup.composer')).toBeNull();
+    await click('botGroup.topicRootLocked.unlock');
+    expect(h.chat.act).toHaveBeenCalledWith('lockTopic', { messageId: 'root-locked', locked: false });
+
+    const memberGroup = {
+      ...mixedGroup,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human' as const, role: 'member' as const, isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' as const },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human' as const, role: 'owner' as const, name: 'Leo', avatar: '', avatarColor: '', status: 'active' as const },
+      ],
+    };
+    await render(memberGroup, 'ready', undefined, '');
+    expect(byId('botGroup.composer.slowmode')).not.toBeNull();
   });
 
   it('shows self tag and @mention/unread badges on topic cards in topic mode', async () => {

@@ -1054,7 +1054,7 @@ describe('local-db:messages:list cursor', () => {
         'l-guest',
         'lead-1',
         'Guest unverified message',
-        JSON.stringify({ sharedTaskAuthor: { userId: 'guest-1' }, delivery: 'turn' }),
+        JSON.stringify({ sharedTaskAuthor: { memberId: 'guest-1' }, autoReviewUserText: 'Guest unverified message', delivery: 'turn' }),
         150,
       );
       const guestPage = await readAutoReviewHistoryPage('worker-1');

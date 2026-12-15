@@ -11,6 +11,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { readHostCollaborationSettings } from '../../maker-host/collaborationSettingsCore.js';
 import { resolveAgentCredentialMode, type AgentKind } from '@cindy/maker-core';
+import { beginComputerDriverMaintenance, pauseComputerDriverMaintenanceForClientUpgrade } from '../../host-platform/computer-maintenance-lease';
 import { describe, expect, it, vi } from 'vitest';
 import { remoteWorkerProjectFailure } from '../../../renderer/features/cc-agent/collaborationErrors';
 import { throwOrcaServiceFailure } from '../orcaServiceFailure';
@@ -238,6 +239,47 @@ describe('Worker running on another device (execution device)', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
     expect(deps.openRemoteWorker).not.toHaveBeenCalled();
+  });
+
+  it('refuses a remote Worker worktree before reserving a slot while desktop maintenance is paused', async () => {
+    const { deps, service } = remoteDeps({
+      admitRemoteWorktreeCreation: beginComputerDriverMaintenance,
+      findPendingOwnedWorker: async () => undefined,
+    });
+    const paused = pauseComputerDriverMaintenanceForClientUpgrade();
+    expect(paused).not.toBeNull();
+    try {
+      const result = await service.createWorker({
+        leadSessionId: 'lead-1', role: 'dev', label: 'a', agent: 'codex', executionDeviceId: 'office',
+        workingDir: '/remote/project', worktree: { sourceBranch: 'main' },
+      });
+      expect(result).toMatchObject({ ok: false, message: expect.stringContaining('Driver maintenance is paused') });
+      expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
+      expect(deps.openRemoteWorker).not.toHaveBeenCalled();
+    } finally {
+      paused?.release();
+    }
+  });
+
+  it('lets a tool retry an attached Worktree Worker through the existing label admission', async () => {
+    const { deps, service } = remoteDeps({
+      findPendingOwnedWorker: async () => ({ workerId: 'committed-worker', attached: true }),
+      admitRemoteWorktreeCreation: () => () => {},
+      listWorkersByLead: vi.fn(async () => [{ id: 'committed-worker', label: 'tester', status: 'idle' as const }]),
+      openRemoteWorker: vi.fn(async () => ({
+        ok: true as const, proxySessionId: 'committed-proxy', remoteSessionId: 'committed-remote',
+        proxySession: { title: 'Tester', agentKind: 'codex', model: 'test-model', effort: null, permissionMode: 'auto', fastMode: false } as const,
+        agent: 'codex' as const, model: 'test-model', workingDir: '/remote/checkout', worktree: { branch: 'cindy/checkout', path: '/remote/checkout' },
+      })),
+      recordRemoteWorker: vi.fn(async () => ({ recovered: true as const })),
+    });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1', role: 'tester', label: 'tester', agent: 'codex', executionDeviceId: 'office',
+      workingDir: '/remote/project', worktree: {}, useCreationPrefs: true,
+    });
+    expect(result).toMatchObject({ ok: true, workerId: 'committed-worker', recovered: true });
+    expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
+    expect(deps.openRemoteWorker).toHaveBeenCalledWith(expect.objectContaining({ workerId: 'committed-worker' }));
   });
 
   it('keeps SSH execution on its original SSH host', async () => {

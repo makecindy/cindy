@@ -9,6 +9,7 @@ import type { Effort } from '@/lib/userPreferences.types';
 import { MemoryRouter } from 'react-router-dom';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { CreateWorkerPopover } from '@/features/cc-agent/CreateWorkerPopover';
+import { deferWorkerModelMemory, workerModelMemoryFor, type WorkerModelMemoryEdit } from '@/features/cc-agent/workerModelMemory';
 import { useTransientModelPickerPreferences } from '@/components/new-chat/modelPickerPreferences';
 import { PluginModelPickerDialog } from '@/cindy-brain/PluginModelPickerViews';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
@@ -540,6 +541,31 @@ describe('MiMo thinking switch in the actual unified picker', () => {
     expect(within(flyout).queryByText('恢复推荐')).toBeNull();
     expect(onThinkingChange).not.toHaveBeenCalled();
     expect(onProviderChange).not.toHaveBeenCalled();
+  });
+
+  it('shows and edits the remote Pi thinking preference in a team draft', async () => {
+    const device = 'team-picker-thinking-device';
+    const key = ['pi', 'mimo-fixture', 'mimo-v2.6-pro'] as const;
+    const original = workerModelMemoryFor(device);
+    original.setThinking!(...key, false);
+    const edits: WorkerModelMemoryEdit[] = [];
+    const memory = deferWorkerModelMemory(device, () => edits, edit => edits.push(edit));
+    renderPanel({ vendorKey: 'pi', unifiedAgents: ['pi'], modelId: 'other-model',
+      currentProviderId: 'mimo-fixture', modelMemory: memory });
+    const flyout = await openRowFlyout('MiMo V2.6 Pro');
+    const toggle = await within(flyout).findByRole<HTMLButtonElement>('switch', { name: 'newChat.modelSelector.thinking' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.disabled).toBe(false);
+    await act(async () => fireEvent.click(toggle));
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(memory.getThinking!(...key)).toBe(true);
+    expect(original.getThinking!(...key)).toBe(false);
+    await act(async () => fireEvent.click(toggle));
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    await act(async () => fireEvent.click(within(flyout).getByText('恢复推荐')));
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(memory.getThinking!(...key)).toBeUndefined();
+    expect(original.getThinking!(...key)).toBe(false);
   });
 
   it.each(['draft', 'session'] as const)('restores live thinking only after an accepted %s write', async kind => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Bell, BellRing, ChevronRight, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react';
+import { ArrowUpRight, Bell, BellRing, ChevronRight, CircleDot, GitPullRequest, Lock, MessagesSquare, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { prStatusKey, prStatusQuery, type PrIdentity } from '@cindy/maker-shared';
 import {
@@ -221,6 +221,7 @@ function ThreadIndexRow({
             {rootTitle}
           </span>
           {thread.following ? <BellRing size={11} aria-label={t(key('following'))} className="shrink-0 text-[var(--text-tertiary)]" /> : null}
+          {thread.locked ? <Lock size={11} aria-label={t('bots.groupChat.topicCard.lockedBadge')} className="shrink-0 text-[var(--text-tertiary)]" /> : null}
           {actionable ? (
             <span
               data-thread-index-unread={thread.unread.count}

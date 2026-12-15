@@ -30,7 +30,15 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext } from './context.ts';
 import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from './manifest.ts';
 import { hostAssemblySources } from './wiring/index.ts';
-import { createSessionControlAdmission } from './wiring/services.ts';
+import { createHostModelAccess } from '../agent/model-access.ts';
+import { createProviderCatalog } from '../agent/providers.mjs';
+import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.ts';
+import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
+import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.ts';
+import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sessionFieldPersistence.ts';
+import { createHandleSetModel } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts';
+import { createSessionRuntimeFallback } from '../../../desktop/src/main/maker-ipc/sessionRuntimeFallback.ts';
+import { batchOneSources, createSessionControlAdmission } from './wiring/services.ts';
 
 const family = 'wave4-model-providers';
 const entries = HOST_IPC_FAMILIES[family];
@@ -44,6 +52,41 @@ const detect = 'maker:provider:detect';
 const list = 'maker:provider:models-fetch';
 const probe = 'maker:provider:test-connection';
 const snapshot = effort => ({ 'pi:*': { effortByModel: { m: effort }, fastByModel: {} } });
+
+const rotate = 'model-access:rotate';
+const refresh = 'maker:provider:models-refresh';
+const rediscover = 'maker:provider:models-rediscover';
+const auto = 'maker:provider:models-auto-refresh';
+const apply = 'model-groups:apply-switch-offer';
+const sessionId = 'session';
+const providerId = 'acp-plugin:test:harness';
+const offer = { agentKind: 'acp', model: 'new', providerId, groupName: 'g', crossEngine: false,
+  modelName: 'New', sourceName: 'Plugin', fromLabel: 'Old · Plugin', selection: { type: 'route', id: 'g' } };
+const commands = [[rotate, []], [refresh, ['xd']], [rediscover, ['xd']], [auto, ['providers-open']],
+  [apply, [{ sessionId, offer }]]];
+
+function sessionSwitch(db, control) {
+  db.prepare('INSERT INTO sessions(id,created_at,updated_at,status,model,provider_id,agent_kind) VALUES (?,1,1,?,?,?,?)')
+    .run(sessionId, 'active', 'old', providerId, 'acp');
+  const effective = { agentKind: 'acp', model: 'old', providerId, effort: null, fastMode: false };
+  const setModel = createHandleSetModel(() => ({
+    agentSwitchPending: {}, maker: { getSession: () => undefined }, canApplyAutomaticRuntimeSelection: () => true,
+    captureSharedTaskSettingGuard: () => Object.assign(() => {}, { admit() {} }), assertReviewSettingsUnlocked: async () => {},
+    agentSwitchDeps: { admitPluginEngineTarget: () => ({ model: offer.model, effort: '' }) },
+    persistSessionFields: (id, patch, options) => persistSessionFieldsWith({
+      captureOwnerScope: () => null, isOwnerScopeCurrent: () => true, applyContextWindowBudget: () => undefined,
+      broadcastSessionPatched: () => { control.patches++; },
+    }, id, patch, options),
+  }));
+  return createSessionRuntimeFallback({
+    readSessionRuntimeProfiles: async () => ({ effective, control: { pending: null, generation: 0, visitedRoutes: [], fallbackHop: 0 } }),
+    canApplyAutomaticRuntimeSelection: () => true, readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+    readModelGroupFallbackCandidate: async () => ({ candidate: { ...effective, model: offer.model } }),
+    maker: { getSession: () => undefined },
+    applySessionRuntimeSelection: (sid, model, pid, sel, opts) => setModel(sid, model, pid, undefined, sel, opts),
+    runtimeSelectionRequiresModelWindowConfirmation: () => false, log: { info() {}, warn() {} },
+  });
+}
 
 async function listen(t, server) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -60,11 +103,14 @@ async function fixture(context) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const source = path.join(root, 'source');
   fs.mkdirSync(source);
-  for (const key of ['CINDY_HOST_APP_DATA_DIR', 'HOME', 'USERPROFILE', 'APPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) {
+  for (const key of ['XDT_MODELS_PATH', 'XDT_DISABLE_MODELS_FETCH', 'CINDY_HOST_APP_DATA_DIR', 'HOME', 'USERPROFILE', 'APPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) {
     const original = process.env[key];
     process.env[key] = key === 'CINDY_HOST_APP_DATA_DIR' ? root : source;
     t.after(() => { if (original === undefined) delete process.env[key]; else process.env[key] = original; });
   }
+  process.env.XDT_DISABLE_MODELS_FETCH = '1';
+  process.env.XDT_MODELS_PATH = path.join(root, 'catalog.json');
+  fs.writeFileSync(process.env.XDT_MODELS_PATH, JSON.stringify(getActiveCatalog()));
   const profile = path.join(root, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
   const retired = path.join(root, 'retired');
   fs.mkdirSync(profile, { recursive: true });
@@ -105,11 +151,67 @@ async function fixture(context) {
     assertHostIpcWritable: assertWritable, inputQueue: { profileHoldGeneration }, hostSessionStop: { ipc: {} },
     generatedImages: {}, interactionBroker: {}, profileHolds: {}, ownerBoundary: {},
     hostAuxiliaryModels: { ipc: {} }, hostLog: console };
+  const token = randomUUID(), instanceId = randomUUID();
+  const control = { posts: 0, patches: 0, fetches: 0, catalogs: [], observed: [], async before() {}, after() {} };
+  const model = createHostModelAccess({
+    ownerId: 'fixture', region: 'global', readKey: () => providerConfig.builtinStore.get('xd'),
+    writeKey: () => assert.fail('unscoped writer'), isProfileHeld: () => held, profileHoldGeneration,
+    publish: status => control.after('rotate', status), onKeyChanged() {},
+    async request(route, method, signal) {
+      assert.equal(route, '/api/model-access/credentials/rotate');
+      assert.equal(method, 'POST');
+      control.posts++;
+      await control.before('rotate', signal);
+      return { apiKey: 'synthetic-' + control.posts, endpoint: 'https://fixture.invalid' };
+    },
+  });
+  t.after(model.close);
+  const writer = providerConfig.builtinApiKeyWriter('fixture');
+  const listProviders = createProviderCatalog({
+    readProviders: async () => [{ id: 'xd', connected: true, source: 'builtin' }],
+    fetchModels: async (gateway, signal) => {
+      assert.equal(gateway.credential, providerConfig.builtinStore.get('xd'));
+      control.fetches++;
+      await control.before('fetch', signal);
+      return [{ id: 'model-' + control.fetches }];
+    },
+    readModels: () => [], readHoldGeneration: profileHoldGeneration, isProfileHeld: () => held,
+    applyModels(models) { control.catalogs.push(models); control.after('catalog'); },
+  });
+  const current = () => {
+    const now = getActiveDataOwnerPushStamp();
+    return now.ownerGeneration === owner.ownerGeneration && now.dataOwnerId === owner.dataOwnerId;
+  };
+  const owners = createWave4RuntimeOwners({
+    ...taskWriteAdmission, profileDir: profile, instanceId, admission: () => gate.admission,
+    heldReason: () => held ? 'held' : null, maker: () => null, orca: () => null,
+    captureDocument: (req, lease) => controllers.captureDocument(req, getActiveDataOwnerPushStamp, lease),
+  });
+  const controllers = owners.bindConfirmations(createHostConfirmations({ current }));
+  Object.assign(services, { captureWave4: owners.capture, listProviders, layout: { ...layout, configDir: root },
+    agentGraph: { maker: { refreshAgentLocalModels: () => assert.fail('unexpected external model request') } } });
+  const batch = batchOneSources(services, {
+    current, config: providerConfig, modelAccess: model, fallback: sessionSwitch(opened.db, control),
+    observeControl: id => control.observed.push(id),
+    modelGroups: { projectBinding: () => null, handlers: { async switchOffer(input, check) {
+      assert.equal(input.sessionId, sessionId);
+      check();
+      await control.before('switch');
+      return offer;
+    } } },
+  });
+  (await owners.beginStartup())({ current, batch, im: { official: () => null },
+    rotate: scope => model.rotateForOwner(scope, writer) });
+  t.after(owners.retire);
   const ctx = createHostAssemblyContext(hostAssemblySources(services));
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY.filter(entry => entry.family === family), ctx)[family];
-  const controllers = createHostConfirmations({ current: () => true });
-  const token = randomUUID(), instanceId = randomUUID();
-  const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable });
+  const mismatches = [];
+  t.after(() => assert.deepEqual(mismatches, []));
+  const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
+    log: record => {
+      if (record.outcome === 'result_mismatch') mismatches.push(record);
+      control.onReply?.(record);
+    } });
   const base = await listen(t, createHostServer({ instanceId, token, ipcRoute: route, events,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: () => true,
     connectController(caller, send) {
@@ -127,24 +229,26 @@ async function fixture(context) {
     onState(state) { if (state.status === 'connected') ready.resolve(); }, onError: ready.reject, onEvent() {} });
   t.after(() => stream.stop());
   await ready.promise;
-  async function post(document, channel, body) {
+  async function post(document, channel, body, options = {}) {
     const entry = entries.find(e => e.channel === channel);
-    const res = await fetch(base + '/api/ipc/' + encodeURIComponent(channel), { method: 'POST',
-      headers: { ...headers, 'content-type': 'application/json', 'x-cindy-ipc-document': document,
+    const res = await fetch(base + '/api/ipc/' + encodeURIComponent(channel), { method: 'POST', signal: options.signal,
+      headers: { ...headers, ...(options.offline && { 'x-cindy-model-connection': randomUUID() }), 'content-type': 'application/json', 'x-cindy-ipc-document': document,
         ...(entry && { 'x-cindy-ipc-contract': hostIpcFingerprint(entry) }) }, body: JSON.stringify({ owner, ...body }) });
     return { status: res.status, ...await res.json() };
   }
   async function open(document) {
     const response = await post(document, DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
     assert.equal(response.status, 200, JSON.stringify(response));
-    const call = (channel, args, name = document) => post(name, channel, { args, documentTicket: response.result });
+    const call = (channel, args, name = document, options) => post(name, channel, { args, documentTicket: response.result }, options);
     return { call, async run(channel, args) {
       const reply = await call(channel, args);
       assert.equal(reply.ok, true, channel + ' ' + JSON.stringify(reply.error));
       return reply.result;
     }, retire: () => post(document, DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket: response.result }) };
   }
-  return { t, owner, source, login, open, pushes, bindings, hold(value) { held = value; generation++; },
+  return { t, owner, control, release: gate.release, owners, key: () => providerConfig.builtinStore.get('xd'),
+    model: () => opened.db.prepare('SELECT model FROM sessions WHERE id=?').pluck().get(sessionId),
+    source, login, open, pushes, bindings, hold(value) { held = value; generation++; },
     observe(fn) { onPush = fn; } };
 }
 
@@ -196,11 +300,28 @@ test('native provider documents isolate draft tickets, outbound probes and commi
   assert.equal(f.pushes.length, 1);
   assert.deepEqual(f.pushes[0].ownerStamp, f.owner);
   const cases = [[scan, []], [edit, [id, changes]], [preview, [id]], [cancel, [id]], [probe, [connection]],
-    [list, [spec]], [detect, [detection]], [memory, [snapshot('low')]], [note, [f.owner, 'shared', 'lost']]];
-  assert.equal(cases.length, entries.length);
+    [list, [spec]], [detect, [detection]], [memory, [snapshot('low')]], [note, [f.owner, 'shared', 'lost']], ...commands];
+  for (const entry of entries) {
+    assert.equal(entry.nativeOnly, true);
+    assert.equal(entry.documentScope, 'connection');
+    assert.deepEqual(entry.audience, ['local']);
+  }
+  assert.deepEqual(cases.map(([name]) => name).sort(), entries.map(e => e.channel).sort());
+  assert.deepEqual(entries.filter(e => e.ipcKind === 'event').map(e => e.channel), [memory]);
+  for (const [key, input] of cases) {
+    assert.equal((await a.call(key, input, undefined, { offline: true })).status, 403, key);
+  }
   for (const [key, input] of cases) assert.notEqual((await a.call(key, input)).status, 200, key);
   f.hold(false);
   for (const [key, input] of cases) assert.equal((await a.call(key, input, 'second')).status, 403, key);
+  for (const [key, input] of cases) {
+    const actual = f.bindings[key];
+    f.bindings[key] = (...args) => runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: key }, () => actual(...args));
+    try { assert.notEqual((await a.call(key, input)).status, 200, key); } finally { f.bindings[key] = actual; }
+  }
+  assert.equal(f.control.posts, 0);
+  assert.equal(f.control.catalogs.length, 0);
+  assert.equal(f.model(), 'old');
   assert.equal(requests.length, sent);
   assert.equal((await providerShareReceivedNotes.readStrict()).shared, 'kept');
   assert.equal(f.pushes.length, 1);
@@ -235,4 +356,101 @@ test('native provider documents isolate draft tickets, outbound probes and commi
   f.login('other');
   assert.notEqual((await b.call(note, args)).status, 200);
   assert.equal(f.pushes.length, 3);
+});
+
+test('rotation, automatic and manual catalogs, rediscovery and switch use the original writer and settle across hold', async context => {
+  const f = await fixture(context);
+  const a = await f.open('catalog'), b = await f.open('chat');
+  const c = f.control;
+  c.after = step => { if (step === 'rotate') f.hold(true); };
+  assert.equal((await a.call(rotate, ['invalid'])).status, 400);
+  assert.equal((await b.call(auto, ['startup'])).status, 400);
+  assert.equal((await b.call(apply, [{ sessionId, offer: { ...offer, model: '' } }])).status, 400);
+  const receipt = await a.run(rotate, []);
+  assert.equal(receipt.state, 'ok');
+  assert.ok(!JSON.stringify(receipt).includes('synthetic'));
+  assert.equal(f.key(), 'synthetic-1');
+  assert.equal(c.posts, 1);
+  f.hold(false);
+  c.after = step => { if (step === 'catalog') f.hold(true); };
+  assert.deepEqual(await b.run(auto, ['providers-open']), { ok: true });
+  assert.deepEqual(c.catalogs, [[{ id: 'model-1' }]]);
+  f.hold(false);
+  assert.deepEqual(await a.run(refresh, ['xd']), { ok: true, providerId: 'xd' });
+  assert.deepEqual(c.catalogs.at(-1), [{ id: 'model-2' }]);
+  f.hold(false);
+  assert.deepEqual(await b.run(rediscover, ['xd']), { ok: true });
+  assert.deepEqual(c.catalogs.at(-1), [{ id: 'model-3' }]);
+  f.hold(false);
+  assert.equal(c.fetches, 3);
+  assert.notEqual((await b.call(refresh, ['anthropic'])).status, 200);
+  assert.equal(await a.run(apply, [{ sessionId, offer: { ...offer, model: 'replaced' } }]), 'stale');
+  assert.equal(f.model(), 'old');
+  c.before = async step => { if (step === 'switch') f.hold(true); };
+  assert.notEqual((await a.call(apply, [{ sessionId, offer }])).status, 200);
+  assert.equal(f.model(), 'old');
+  assert.equal(c.patches, 0);
+  f.hold(false);
+  c.before = async () => {};
+  f.observe(event => { if (event.type === 'session_changed') f.hold(true); });
+  assert.equal(await b.run(apply, [{ sessionId, offer }]), 'switched');
+  assert.equal(f.model(), 'new');
+  assert.equal(c.patches, 1);
+  assert.deepEqual(c.observed, [sessionId]);
+  assert.equal(f.pushes.filter(event => event.type === 'session_changed').length, 1);
+  assert.notEqual((await b.call(rotate, [])).status, 200);
+  assert.equal(c.posts, 1);
+});
+
+test('in-flight rotation cannot commit through a hold cycle, navigation, aborted HTTP request or lost lease', async context => {
+  const f = await fixture(context);
+  const a = await f.open('departing'), b = await f.open('live');
+  const c = f.control;
+  c.before = async () => { f.hold(true); f.hold(false); };
+  assert.notEqual((await a.call(rotate, [])).status, 200);
+  c.before = async () => { assert.equal((await a.retire()).status, 200); };
+  assert.notEqual((await a.call(rotate, [])).status, 200);
+  assert.notEqual((await a.call(rotate, [])).status, 200);
+  assert.equal(c.posts, 2);
+  const controller = new AbortController();
+  const aborted = Promise.withResolvers();
+  const deadline = AbortSignal.timeout(15000);
+  c.before = async (_, signal) => {
+    signal.addEventListener('abort', aborted.resolve, { once: true });
+    deadline.addEventListener('abort', () => aborted.reject(deadline.reason), { once: true, signal });
+    controller.abort();
+    await aborted.promise;
+  };
+  await assert.rejects(b.call(rotate, [], undefined, { signal: controller.signal }), { name: 'AbortError' });
+  await aborted.promise;
+  assert.equal(c.posts, 3);
+  assert.ok(!f.key());
+  c.before = async () => f.release();
+  assert.notEqual((await b.call(rotate, [])).status, 200);
+  assert.equal(c.posts, 4);
+  assert.ok(!f.key());
+});
+
+test('losing the original runtime at final HTTP delivery suppresses the receipt without replaying the committed rotation', async context => {
+  const f = await fixture(context);
+  const a = await f.open('account');
+  let retired;
+  f.control.onReply = event => {
+    if (event.channel === rotate && event.outcome === 'ok') retired = f.owners.retire();
+  };
+  const response = await a.call(rotate, []);
+  await retired;
+  assert.equal(response.status, 409);
+  assert.equal(f.key(), 'synthetic-1');
+  assert.equal(f.control.posts, 1);
+});
+
+test('switching account during a model request leaves the original projection unchanged', async context => {
+  const f = await fixture(context);
+  const a = await f.open('original');
+  await a.run(rotate, []);
+  f.control.before = async stage => { if (stage === 'fetch') f.login('other'); };
+  assert.notEqual((await a.call(refresh, ['xd'])).status, 200);
+  assert.equal(f.control.fetches, 1);
+  assert.deepEqual(f.control.catalogs, []);
 });

@@ -78,7 +78,7 @@ export interface PluginTaskSessionRouteRow {
 
 export interface PluginTaskRuntimeProfileSnapshot {
   effective: SessionRuntimeProfile;
-  pendingMutation: { profile: SessionRuntimeProfile } | null;
+  pendingMutation: { profile: import('@cindy/mcps').SessionRuntimeProfile<import('@cindy/maker-core').EngineKind> } | null;
 }
 
 export function resolvePluginTaskReadRoute(input: {
@@ -186,7 +186,7 @@ export interface PluginTaskModelRouteWriterDeps {
         runtime: {
           runtimeGeneration: number;
           effectiveProfile: SessionRuntimeProfile;
-          pendingMutation: { profile: SessionRuntimeProfile } | null;
+          pendingMutation: { profile: import('@cindy/mcps').SessionRuntimeProfile<import('@cindy/maker-core').EngineKind> } | null;
         };
       }
     | { ok: false; message: string }

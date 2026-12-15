@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleInvoke, type DeviceLinkIpcDeps } from '../../main/device-link/ipc';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { extractIpcError } from '../../shared/ipcError';
 import { GHOST_SETUP_MAX_INTERACTION_STEPS, GHOST_SETUP_MAX_STEPS } from '../../shared/ghost';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
@@ -6123,6 +6124,123 @@ describe('makerChatStore text delta batching', () => {
     });
     expect(setRemoteOptimisticAttachmentUrls).toHaveBeenLastCalledWith([]);
     expect(restore).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    ['sendMessage', 'maker:input:enqueue'],
+    ['steerMessage', 'maker:input:steer'],
+  ] as const)('%s companion image history', (send, channel) => {
+    it.each([
+      'local rebind', 'remote migration', 'reconnect', 'cached PNG', 'unknown clear boundary', 'scoped peer',
+    ] as const)('uses the expected image reference and delivery guard for %s', async (scenario) => {
+      const deviceId = scenario === 'scoped peer'
+        ? sharedTaskHostPeer('test-share', 'companion-host')
+        : 'companion-host';
+      const session = {
+        id: SESSION_ID,
+        title: 'Companion chat',
+        status: 'active',
+        source: 'bot',
+        agentKind: 'acp',
+        ...(scenario === 'unknown clear boundary' ? {} : { clearedAt: null }),
+      } as unknown as Session;
+      remoteProjectsStore.setDeviceSessions(deviceId, 'Companion host', [session]);
+      remoteProjectsStore.markCompanionSessionOrigin(deviceId, SESSION_ID);
+      if (send === 'steerMessage') {
+        makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+          sessionId: SESSION_ID,
+          status: 'running',
+          tokenUsage: 0,
+          contextTokens: 0,
+          contextWindow: 0,
+          isRunning: true,
+        });
+      }
+      const cachedUrl = 'cindy-media://blobs/cached.png';
+      const stagedUrl = 'cindy-media://blobs/staged.png';
+      const png: AttachedFile = {
+        id: 'pasted-companion-image',
+        name: 'clipboard.png',
+        path: 'clipboard://paste-123',
+        ext: '.png',
+        size: 67,
+        category: 'image',
+        mimeType: 'image/png',
+        ...(scenario === 'remote migration' ? {
+          url: cachedUrl, remoteTargetDeviceId: deviceId, remoteMediaUrl: stagedUrl,
+        } : scenario === 'cached PNG' ? {
+          url: cachedUrl,
+        } : {
+          base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNIAAAAYgBhsZh58gAAAABJRU5ErkJggg==',
+        }),
+      };
+      let queued: AgentInputQueuedMessage | undefined;
+      deviceLinkInvoke.mockImplementation(async (_, name, args) => {
+        if (name === channel) {
+          queued = args[1] as AgentInputQueuedMessage;
+          return name === 'maker:input:steer' || projection(SESSION_ID, { pendingQueue: [queued] });
+        }
+        if (name === 'maker:input:get-projection') return projection(SESSION_ID);
+        throw new Error(`unexpected remote channel: ${name}`);
+      });
+
+      const onRemoteOptimisticFailure = vi.fn();
+      const release = makerChatStore.beginRemoteOptimisticComposerTransition(
+        SESSION_ID, [png], onRemoteOptimisticFailure,
+      );
+      let online = true;
+      try {
+        if (scenario === 'remote migration') {
+          expect(remoteProjectsStore.rebindCompanionSessionOrigin('new-host', 'New host', session)).toBe(true);
+          expect(remoteProjectsStore.getSessionDeviceId(SESSION_ID)).toBe('new-host');
+        } else if (scenario === 'reconnect') {
+          online = false;
+          remoteProjectsStore.markDeviceDisconnected(deviceId);
+          remoteProjectsStore.claimLocalCompanionSessionOrigin(SESSION_ID);
+        } else {
+          remoteProjectsStore.claimLocalCompanionSessionOrigin(SESSION_ID);
+          expect(remoteProjectsStore.getSessionDeviceId(SESSION_ID)).toBeUndefined();
+        }
+
+        const beforeEnqueue = async () => {
+          if (!online) throw new Error('[DEVICE_LINK_NOT_CONNECTED] preflight deferred');
+          return true;
+        };
+        await expect(makerChatStore[send](
+          SESSION_ID, 'Pasted PNG', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR,
+          [png], undefined, { onRemoteOptimisticFailure, beforeEnqueue },
+        )).resolves.toBe(true);
+        await flushPromises();
+
+        if (scenario === 'unknown clear boundary') {
+          expect(deviceLinkInvoke).toHaveBeenCalledWith(deviceId, 'maker:input:get-projection', [SESSION_ID]);
+          expect(deviceLinkInvoke.mock.calls.some(([, name]) => name === channel)).toBe(false);
+          return;
+        }
+        if (scenario === 'reconnect') {
+          expect(queued).toBeUndefined();
+          online = true;
+          onPresenceChanged?.({ deviceId, online: true });
+          await flushPromises();
+        }
+        expect(deviceLinkInvoke.mock.calls.filter(([, name]) => name === channel)).toEqual([
+          [deviceId, channel, expect.arrayContaining([SESSION_ID, expect.any(Object)])],
+        ]);
+        const expectedRef = scenario === 'remote migration' ? stagedUrl : png.url ?? `clipboard://${png.id}`;
+        expect(queued?.files).toMatchObject([{
+          id: png.id,
+          ...(png.url ? { url: expectedRef } : {
+            base64: png.base64,
+            path: scenario === 'scoped peer' ? png.path : expectedRef,
+          }),
+        }]);
+        expect(JSON.parse(queued!.persistedContent).images).toEqual(
+          scenario === 'scoped peer' ? [] : [{ url: expectedRef, mimeType: png.mimeType, originalName: png.name }],
+        );
+      } finally {
+        release();
+      }
+    });
   });
 
   it.each(['send', 'steer'] as const)(
