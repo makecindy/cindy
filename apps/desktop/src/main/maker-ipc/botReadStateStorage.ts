@@ -14,7 +14,7 @@ import {
   type BotReadStateChanged,
   type BotReadStateResult,
 } from '../../shared/botReadStateStorage.js';
-import { atomicWriteFileSync, isAtomicBackupUnrecoverable, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { AtomicBackupUnrecoverableError, atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { createLogger } from '../logger.js';
 import { describeErrorChain } from '../utils/errorChain.js';
@@ -67,7 +67,7 @@ function decodePosition(raw: string | null, name: string): BotReadPosition | nul
 function readFailureReason(error: unknown): string {
   if (error instanceof SyntaxError) return describeErrorChain(error);
   if (error instanceof z.ZodError) return 'INVALID_SCHEMA';
-  if (isAtomicBackupUnrecoverable(error)) return error.code;
+  if (error instanceof AtomicBackupUnrecoverableError) return error.code;
   if (!(error instanceof Error)) return 'UNKNOWN';
   const { errno, message } = error as NodeJS.ErrnoException;
   if (typeof errno === 'number') return getSystemErrorMap().get(errno)?.[0] ?? 'UNKNOWN';
