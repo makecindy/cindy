@@ -184,7 +184,13 @@ async function fixture(t: TestContext) {
       const pending = bridge.request({ id: first.id, send(value) { prompts++; requestId = value.requestId; return true; },
         dismiss() {} }, payload, { signal: scope.signal });
       assert.equal(bridge.resolve(second.id, requestId, true), false);
-      await hooks.approve?.(staged);
+      try {
+        await hooks.approve?.(staged);
+      } catch (error) {
+        bridge.resolve(first.id, requestId, false);
+        await pending.catch(() => {});
+        throw error;
+      }
       bridge.resolve(first.id, requestId, true);
       return pending;
     },
@@ -237,16 +243,64 @@ for (const mismatch of ['version', 'sha', 'release', 'expired']) {
   });
 }
 
+type InjectionStage = 'rename' | 'symlink' | 'writeFile' | 'verify';
+type InjectionFailure = { stage: InjectionStage; error: unknown };
+
+function formatInjectionFailure(replacement: string, failure: InjectionFailure) {
+  const err = failure.error instanceof Error ? failure.error : undefined;
+  const errno = failure.error as NodeJS.ErrnoException | null | undefined;
+  const type = err ? err.name : typeof failure.error;
+  const code = typeof errno?.code === 'string' ? errno.code : 'NONE';
+  const syscall = typeof errno?.syscall === 'string' ? ` syscall=${errno.syscall}` : '';
+  const detail = err ? err.message : String(failure.error);
+  return new Error(
+    `approve hook injection failed (${replacement}) at ${failure.stage} [type=${type} code=${code}${syscall}]: ${detail}`,
+    { cause: failure.error },
+  );
+}
+
 for (const replacement of ['file', 'symlink', 'identical']) {
   test('preserve successor ' + replacement + ' at the download path', async t => {
     const f = await fixture(t);
+    let injected = false;
+    let injectionFailure: InjectionFailure | undefined;
+    async function runInjectionStep<T>(stage: InjectionStage, step: () => Promise<T>): Promise<T> {
+      try {
+        return await step();
+      } catch (error) {
+        injectionFailure = { stage, error };
+        throw error;
+      }
+    }
     f.hooks.approve = async file => {
       t.after(() => fs.rm(path.dirname(file), { recursive: true, force: true }));
-      await fs.rename(file, file + '.saved');
-      if (replacement === 'symlink') await fs.symlink(file + '.saved', file);
-      else await fs.writeFile(file, replacement === 'file' ? 'successor' : f.bytes);
+      await runInjectionStep('rename', () => fs.rename(file, file + '.saved'));
+      if (replacement === 'symlink') await runInjectionStep('symlink', () => fs.symlink(file + '.saved', file));
+      else await runInjectionStep('writeFile', () => fs.writeFile(file, replacement === 'file' ? 'successor' : f.bytes));
+      const stat = await runInjectionStep('verify', () => fs.lstat(file));
+      if (stat.isSymbolicLink() !== (replacement === 'symlink')) {
+        const error = new assert.AssertionError({
+          message: `expected ${replacement} replacement at ${file}`,
+          actual: stat.isSymbolicLink(),
+          expected: replacement === 'symlink',
+        });
+        injectionFailure = { stage: 'verify', error };
+        throw error;
+      }
+      injected = true;
     };
-    await assert.rejects(f.run());
+    let runError: unknown;
+    let rejected = false;
+    try {
+      await f.run();
+    } catch (error) {
+      rejected = true;
+      runError = error;
+    }
+    if (injectionFailure) throw formatInjectionFailure(replacement, injectionFailure);
+    if (!injected) throw new Error(`expected ${replacement} replacement injection to complete before run settled`, { cause: runError });
+    assert.equal(rejected, true, `expected run to reject after ${replacement} replacement`);
+    assert.ok(runError instanceof Error);
     assert.equal((await fs.lstat(f.staged())).isSymbolicLink(), replacement === 'symlink');
     assert.deepEqual(await fs.readFile(f.staged()), replacement === 'file' ? Buffer.from('successor') : f.bytes);
     assert.ok(!f.record());
@@ -313,11 +367,30 @@ test('a hold after exclusive open prevents the first byte of the package', async
 test('in-place edits after inspection cannot change the approved package', async t => {
   const f = await fixture(t);
   const modified = Buffer.alloc(f.bytes.length);
+  let injected = false;
+  let injectionFailure: InjectionFailure | undefined;
   f.hooks.approve = async file => {
     t.after(() => fs.rm(path.dirname(file), { recursive: true, force: true }));
-    await fs.writeFile(file, modified);
+    try {
+      await fs.writeFile(file, modified);
+    } catch (error) {
+      injectionFailure = { stage: 'writeFile', error };
+      throw error;
+    }
+    injected = true;
   };
-  await assert.rejects(f.run());
+  let runError: unknown;
+  let rejected = false;
+  try {
+    await f.run();
+  } catch (error) {
+    rejected = true;
+    runError = error;
+  }
+  if (injectionFailure) throw formatInjectionFailure('in-place', injectionFailure);
+  if (!injected) throw new Error('expected in-place edit injection to complete before run settled', { cause: runError });
+  assert.equal(rejected, true);
+  assert.ok(runError instanceof Error);
   assert.deepEqual(await fs.readFile(f.staged()), modified);
   assert.deepEqual(f.counts(), { prompts: 1, commits: 0 });
   assert.ok(!f.record());
