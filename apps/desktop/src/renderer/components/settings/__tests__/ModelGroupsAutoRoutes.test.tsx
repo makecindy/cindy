@@ -920,6 +920,35 @@ it.each([true, false])('shows the pool credits note only while an account has cr
   expect(Boolean(screen.queryByText('modelGroups.settings.poolCreditsNote'))).toBe(hasCredits);
 });
 
+it.each([
+  { used: 34, balance: '29000', left: 66, tone: '--status-success' },
+  { used: 70, balance: null, left: 30, tone: '--quota-bar-warn' },
+  { used: 90, balance: '0', left: 10, tone: '--quota-bar-crit' },
+])('colors the subscription percentage by quota at $left%', ({ used, balance, left, tone }) => {
+  const source = { providerId: 'openai' };
+  const options: SourceOption[] = [{
+    ...source, key: modelGroupSourceKey(source), label: 'OpenAI', usable: true,
+    pool: { providerId: 'openai', kind: 'openai', configured: true, strategy: 'order', accounts: [
+      { id: 'sub', status: 'ready', weight: 1, limit: 1, paused: false, running: 0, directory: '',
+        usage: { codex: {
+          buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: Date.now(),
+            primary: { usedPercent: used, resetsAt: null, windowMinutes: 300 },
+            secondary: { usedPercent: 20, resetsAt: null, windowMinutes: 10_080 } } },
+          credits: balance === null ? null : { hasCredits: true, unlimited: false, balance },
+        } } },
+    ] },
+  }];
+  const { container } = render(<SourceRouteDetail config={{ routes: [] }}
+    route={{ id: 'auto:openai', name: 'OpenAI', strategy: 'order', sources: [source] }}
+    options={options} save={async () => true} onBack={() => {}} />);
+  const percent = screen.getByText(`${left}%`);
+  expect(percent.className).toContain(tone);
+  const credits = container.querySelector('[data-source-credits-balance]');
+  if (left === 66) expect(credits?.className).toContain('--text-secondary');
+  else expect(credits).toBeNull();
+  expect(!!screen.queryByRole('checkbox')).toBe(left === 66);
+});
+
 it('shows the quota reset until the subscription recovers', () => {
   const source = { providerId: 'pool', accountId: 'sub' };
   const ready = { providerId: 'other' };

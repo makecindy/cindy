@@ -27,7 +27,7 @@ export default {
     'credits-disabled-narrow': { about: 'The full disabled credits balance on a narrow routing map', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true }, viewport: { width: 560, height: 1080 } },
     'credits-single-disabled': { about: 'A single implicit account shows that credits are not enabled', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsSingle: true, creditsDisabled: true }, viewport: { width: 1024, height: 1080 } },
     'credits-single-enabled': { about: 'Opting in still works when the single account ID is implicit', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsSingle: true }, viewport: { width: 1024, height: 1080 } },
-    'credits-quota-ready': { about: 'Credits do not change the map when subscription quota is available', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true, creditsQuotaReady: true }, viewport: { width: 1024, height: 1080 } },
+    'credits-quota-ready': { about: 'Healthy subscription quota and credits use separate colors', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true, creditsQuotaReady: true }, viewport: { width: 1024, height: 1080 } },
     exhausted: { about: 'Combined subscription route with a spent weekly window and a ready account', data: { sourceStatus: true, exhausted: true }, viewport: { width: 1024, height: 1080 } },
     'standalone-billing': { about: 'Billing hold on a local key with no pool membership', data: { sourceStatus: true, standalone: true }, viewport: { width: 1024, height: 1080 } },
     'standalone-custom': { about: 'Standalone billing hold in a weighted custom route', data: { sourceStatus: true, standalone: true, customBilling: true }, viewport: { width: 1024, height: 1080 } },
@@ -81,7 +81,11 @@ export default {
       const credits = new Intl.NumberFormat(ui.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(33804.31);
       const key = disabled ? 'modelGroups.overview.balance.creditsDisabled' : 'modelGroups.overview.balance.creditsLeft';
       assert.equal(await balance.textContent(), await ui.t(key, { left: 0, credits }));
-      assert.match(await balance.getAttribute('class'), disabled ? /quota-bar-crit/ : /quota-bar-warn/);
+      if (ui.role === 'before') assert.match(await balance.getAttribute('class'), /quota-bar-warn/);
+      else {
+        assert.match(await balance.locator('[data-source-quota-percent]').getAttribute('class'), /quota-bar-crit/);
+        assert.match(await balance.locator('[data-source-credits-balance]').getAttribute('class'), disabled ? /text-secondary/ : /quota-bar-warn/);
+      }
       await balance.hover();
       const card = page.locator('[data-smart-routing-quota-tooltip]:visible').getByTestId('quota-hover-card').first();
       await card.waitFor();
@@ -97,8 +101,13 @@ export default {
       if (ui.data.creditsQuotaReady) {
         const left = spent.locator('[data-model-group-node-left]');
         await spent.getByText('75%', { exact: true }).waitFor();
-        assert.match(await left.getAttribute('class'), /quota-bar-warn/);
-        assert.equal(await spent.locator('[data-model-group-node-credits]').count(), 0);
+        if (ui.role === 'before') {
+          assert.match(await left.getAttribute('class'), /quota-bar-warn/);
+          assert.equal(await spent.locator('[data-model-group-node-credits]').count(), 0);
+        } else {
+          assert.match(await left.locator('[data-source-quota-percent]').getAttribute('class'), /status-success/);
+          assert.match(await left.locator('[data-source-credits-balance]').getAttribute('class'), /text-secondary/);
+        }
         await ui.capture('subscription-quota-ready');
         return;
       }
@@ -107,7 +116,11 @@ export default {
         await left.waitFor();
         assert.match(await left.textContent(), /^0% · \S/);
         const disabled = ui.data.creditsDisabled && ui.role !== 'before';
-        assert.match(await left.getAttribute('class'), disabled ? /quota-bar-crit/ : /quota-bar-warn/);
+        if (ui.role === 'before') assert.match(await left.getAttribute('class'), /quota-bar-warn/);
+        else {
+          assert.match(await left.locator('[data-source-quota-percent]').getAttribute('class'), /quota-bar-crit/);
+          assert.match(await left.locator('[data-source-credits-balance]').getAttribute('class'), disabled ? /text-secondary/ : /quota-bar-warn/);
+        }
         const balanceText = disabled
           ? await ui.t('modelGroups.overview.balance.creditsDisabled', { left: 0, credits: new Intl.NumberFormat(ui.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(33804.31) })
           : await ui.t('modelGroups.overview.balance.creditsLeft', { left: 0, credits: new Intl.NumberFormat(ui.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(33804.31) });

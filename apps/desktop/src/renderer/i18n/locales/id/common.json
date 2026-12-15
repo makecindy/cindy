@@ -27883,9 +27883,12 @@
         "off": "Tidak dipakai",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} kredit",
+        "creditsAmount": "{{credits}} kredit",
         "creditsDisabled": "{{left}}% · {{credits}} credits belum diaktifkan",
+        "creditsAmountDisabled": "{{credits}} credits belum diaktifkan",
         "creditsDisabledHint": "Perutean pintar tidak akan menggunakan credits ini. Aktifkan di pengaturan rute.",
-        "creditsUnlimited": "{{left}}% · kredit tanpa batas"
+        "creditsUnlimited": "{{left}}% · kredit tanpa batas",
+        "creditsAmountUnlimited": "kredit tanpa batas"
       },
       "recentTitle": "Pilihan terakhir",
       "recentEmpty": "Belum ada tugas yang memakai mode.",

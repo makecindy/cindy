@@ -251,40 +251,45 @@ export function sourceUsesPoolCredits(options: readonly SourceOption[], source: 
   return !!accounts && accounts.length > 1 && accounts.some(account => creditsBackupOf(account) !== null);
 }
 
-function creditsStatusOf(
-  account: SubscriptionAccountView | undefined, model?: string,
-): { credits: CreditsBackup; left: number | null; exhausted: boolean } | null {
+export function codexSourceQuota(
+  account: SubscriptionAccountView | undefined, model?: string | null, now = Date.now(),
+): { credits: CreditsBackup | null; left: number | null; exhausted: boolean } | null {
   const credits = creditsBackupOf(account);
-  if (!credits) return null;
-  const now = Date.now();
-  const bucket = matchCodexBucketForModel(account?.usage?.codex?.buckets, model, now);
+  const bucket = matchCodexBucketForModel(account?.usage?.codex?.buckets, model ?? undefined, now);
   const windows = [bucket?.primary, bucket?.secondary].flatMap(window =>
     window && typeof window.usedPercent === 'number' && Number.isFinite(window.usedPercent)
       ? [{ usedPercent: window.usedPercent, resetsAtSec: window.resetsAt }] : []);
   const left = windows.length === 0 ? null : Math.round(Math.min(...windows.map(window =>
     window.resetsAtSec != null && window.resetsAtSec * 1000 <= now
       ? 100 : Math.max(0, Math.min(100, 100 - window.usedPercent)))));
+  if (left === null && !credits) return null;
   const exhausted = accountUsageLimitFromWindows(windows, now).limited
     || (windows.length === 0 && account?.status === 'limited');
   return { credits, left, exhausted };
 }
 
-export function sourceCreditsStatus(
+export function sourceQuotaStatus(
   options: readonly SourceOption[], source: ModelGroupSource, model?: string,
-): { credits: CreditsBackup; left: number | null; blocked: boolean } | null {
+): { credits: CreditsBackup | null; left: number | null; blocked: boolean; usingCredits: boolean } | null {
   if (source.agentDeviceId) return null;
-  const status = creditsStatusOf(poolAccountOf(options, source).account, model);
+  const status = codexSourceQuota(poolAccountOf(options, source).account, model);
   if (!status) return null;
-  return { credits: status.credits, left: status.left, blocked: source.allowCredits !== true && status.exhausted };
+  return {
+    credits: status.credits,
+    left: status.left,
+    blocked: !!status.credits && source.allowCredits !== true && status.exhausted,
+    usingCredits: !!status.credits && source.allowCredits === true && status.exhausted,
+  };
 }
 
-export function remoteSourceCreditsStatus(
+export function remoteSourceQuotaStatus(
   options: readonly SourceOption[], source: ModelGroupSource, model?: string,
-): { credits: CreditsBackup; left: number | null } | null {
+): { credits: CreditsBackup | null; left: number | null; usingCredits: boolean } | null {
   if (!source.agentDeviceId || source.accountId) return null;
   const option = options.find(item => item.key === modelGroupSourceKey(source));
   if (!option || !isSameAccountRemoteOpenAiSubscription(source.agentDeviceId, option.provider)) return null;
-  return creditsStatusOf(singleRemoteCreditsAccount(option.provider, option.remotePool), model);
+  const status = codexSourceQuota(singleRemoteCreditsAccount(option.provider, option.remotePool), model);
+  return status && { credits: status.credits, left: status.left, usingCredits: !!status.credits && status.exhausted };
 }
 
 function isAntigravityOption(

@@ -27764,9 +27764,12 @@
         "off": "使用していません",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsAmount": "{{credits}} credits",
         "creditsDisabled": "{{left}}% · {{credits}} credits（無効）",
+        "creditsAmountDisabled": "{{credits}} credits（無効）",
         "creditsDisabledHint": "スマートルーティングではこの credits を使用しません。ルート設定で有効にできます。",
-        "creditsUnlimited": "{{left}}% · credits 無制限"
+        "creditsUnlimited": "{{left}}% · credits 無制限",
+        "creditsAmountUnlimited": "credits 無制限"
       },
       "recentTitle": "最近の選択",
       "recentEmpty": "ルートを使ったタスクはまだありません。",

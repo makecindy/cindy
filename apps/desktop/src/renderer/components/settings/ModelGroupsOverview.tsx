@@ -11,8 +11,10 @@ import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/se
 import { Tooltip } from '@/components/ui/tooltip';
 import { modelGroupWhyText } from '@/features/model-groups/modelGroupsClient';
 import { useModelGroupsTarget } from '@/features/model-groups/modelGroupsTarget';
-import { creditsBackupText, creditsBalanceText, type CreditsBackup } from '@/features/model-groups/creditsBackup';
-import { sourceQuotaTone } from '@/features/model-groups/sourceQuotaTone';
+import type { CreditsBackup } from '@/features/model-groups/creditsBackup';
+import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
+import { remainingQuotaLevel } from '@/lib/quotaHeadline';
+import { SourceQuotaBalance } from './ModelGroupRowControls';
 import {
   type ShareQuotaView,
 } from '@/features/model-groups/providerAccountPools';
@@ -149,18 +151,16 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
   register(id: string, element: HTMLElement | null): void;
   providers: CandidateNames;
 }) {
-  const { t, i18n } = useTranslation();
-  const locale = i18n?.resolvedLanguage ?? i18n?.language;
+  const { t } = useTranslation();
   const names = node.candidate ? providers(node.candidate) : null;
   const remoteCredits = node.remoteCredits;
-  const backup = remoteCredits ?? (left != null && left <= 0 ? credits : null);
+  const backup = remoteCredits ?? node.subscriptionQuota?.credits ?? node.credits ?? (left != null && left <= 0 ? credits : null);
   const showCredits = !!backup && node.kind !== 'route';
   const creditsDisabled = showCredits && !remoteCredits && creditsUnapproved && !creditsManagedByPool && !off;
   const creditsHint = creditsDisabled ? t('modelGroups.overview.balance.creditsDisabledHint')
     : showCredits && !remoteCredits && creditsManagedByPool && !off ? t('modelGroups.settings.poolCreditsNote') : undefined;
-  const leftText = remoteCredits ? creditsBalanceText(remoteCredits, left ?? null, t, locale)
-    : left == null ? '' : backup && showCredits
-      ? creditsBackupText(backup, left, t, locale, creditsDisabled) : `${left}%`;
+  const sourceBalance = node.kind !== 'route' && (!!node.subscriptionQuota || showCredits);
+  const balanceClassName = 'shrink-0 text-12 font-normal tabular-nums leading-[1.33]';
   const cell = useRef<HTMLElement | null>(null);
   const [tip, setTip] = useState<TipPlace>({ side: 'bottom', align: 'center' });
   const kind = node.kind;
@@ -209,10 +209,15 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
       <span className="flex min-w-0 flex-1 flex-col">
         <span className={cn('flex min-w-0', showCredits ? 'flex-col items-start' : 'items-center gap-2')}>
           <span className={cn('min-w-0 truncate', showCredits ? 'max-w-full' : 'flex-1')}>{node.name}</span>
-          {left != null || remoteCredits ? (
-            <span data-model-group-node-left data-model-group-node-credits={backup ? '' : undefined}
-              className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]',
-                showCredits && 'max-w-full whitespace-normal [overflow-wrap:anywhere]', sourceQuotaTone(left ?? null, creditsDisabled ? null : remoteCredits ?? credits))}>{leftText}</span>
+          {sourceBalance ? (
+            <span data-model-group-node-left data-model-group-node-credits={showCredits ? '' : undefined}
+              className={cn(balanceClassName, showCredits && 'max-w-full whitespace-normal [overflow-wrap:anywhere]')}>
+              <SourceQuotaBalance left={left ?? null} credits={backup ?? null} creditsDisabled={creditsDisabled}
+                usingCredits={showCredits && (node.subscriptionQuota?.exhausted ?? left === 0) && !off && !reason && !creditsDisabled} />
+            </span>
+          ) : left != null ? (
+            <span data-model-group-node-left className={cn(balanceClassName,
+              QUOTA_TEXT_COLOR_CLASSES[credits && left <= 0 ? 'warn' : remainingQuotaLevel(left)] ?? 'text-[var(--text-tertiary)]')}>{left}%</span>
           ) : node.payg && (
             <span data-model-group-node-payg className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--text-tertiary)]">{paygLabel}</span>
           )}
@@ -481,7 +486,7 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
           <MapNodeButton
             key={node.id}
             node={displayNode(node)}
-            left={scoped?.has(node.id) ? scoped.get(node.id) : node.left}
+            left={scoped?.has(node.id) ? scoped.get(node.id) : node.subscriptionQuota?.left ?? node.left}
             credits={creditsAt(node.id)}
             creditsManagedByPool={poolCreditAccounts.has(node.id)}
             creditsUnapproved={node.kind === 'account' ? !!node.credits && creditsUnapproved.has(node.id)

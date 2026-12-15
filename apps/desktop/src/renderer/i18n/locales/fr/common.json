@@ -28266,9 +28266,12 @@
         "off": "Non utilisé",
         "memberNote": "{{name}} : {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} crédits",
+        "creditsAmount": "{{credits}} crédits",
         "creditsDisabled": "{{left}} % · {{credits}} credits désactivés",
+        "creditsAmountDisabled": "{{credits}} credits désactivés",
         "creditsDisabledHint": "Le routage intelligent n’utilisera pas ces credits. Tu peux les activer dans les paramètres de la route.",
-        "creditsUnlimited": "{{left}}% · crédits illimités"
+        "creditsUnlimited": "{{left}}% · crédits illimités",
+        "creditsAmountUnlimited": "crédits illimités"
       },
       "recentTitle": "Choix récents",
       "recentEmpty": "Aucune tâche n'a encore utilisé de route.",
