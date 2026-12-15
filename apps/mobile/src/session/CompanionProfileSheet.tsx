@@ -291,14 +291,16 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     if (!editor) { await openEditor(editorResourceId); return; }
     const started = binding;
     const sequence = ++generation.current;
+    const ownsRead = () => current.current === started && generation.current === sequence
+      && draftScope.current.page === 'editor' && draftScope.current.base === editor;
     try {
       await openLink(deviceId);
       const next = await loadCompanionProfile(invoke, deviceId, editor.resource.ref, i18n.language);
-      if (current.current !== started || generation.current !== sequence) return;
-      if (dirty && next.resource.revision !== editor.resource.revision) {
+      if (!ownsRead()) return;
+      if (draftScope.current.dirty && next.resource.revision !== editor.resource.revision) {
         setConflict({ page: 'editor', next }); setError(false);
       } else { setEditor(next); setError(false); }
-    } catch { if (current.current === started && generation.current === sequence) setError(true); }
+    } catch { if (ownsRead()) setError(true); }
   };
   const settleDraft = async (proceed: () => void | Promise<void>) => {
     if (!dirty || !panel) { await proceed(); return; }
@@ -345,7 +347,12 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
 
   const memoryPage = <CompanionMemoryPage memory={memory} online={online} botName={name} memoryEnabled={actionPanel('memory')?.values.memory !== false} />;
   const modelValues = editing ? values : panel?.values ?? {};
-  const changeValues = (next: ProfileValues) => { if (!editing) draftBase.current = panel?.values ?? {}; setValues(next); setEditing(true); };
+  const changeValues = (next: ProfileValues) => {
+    if (!editing) draftBase.current = panel?.values ?? {};
+    if (page === 'editor' && draftScope.current.page === page && draftScope.current.base === editor)
+      draftScope.current.dirty = modelSelection || profileFormDirty(panel ? { ...panel, values: draftBase.current } : undefined, next);
+    setValues(next); setEditing(true);
+  };
   const pickModel = (index: number) => {
     setModelIndex(index); setModelStage('closing-profile');
   };
