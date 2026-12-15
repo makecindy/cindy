@@ -371,7 +371,6 @@ export function TaskTagsPanel({
   const dragScroll = useSharedValue(0);
   const { height: windowHeight, width: windowWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  // Android can keep a tag drag alive while its app window changes in split view.
   const androidDragViewport = Platform.OS === 'android'
     ? `${windowWidth}:${windowHeight}:${insets.top}:${insets.bottom}`
     : null;
