@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import { GhostPipeDispatcher, toolNotFoundMessage, type PipeDispatcherDeps } from '../pipeDispatcher';
+import { isSharedGuestTurnActive, markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { ghostInstallApprovalToken, type GhostPipeToolCall, type InstalledGhost } from '../../../shared/ghost';
 import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { findFeatureRetirement } from '../../../shared/featureRetirements';
@@ -1179,6 +1180,37 @@ describe('asynchronous sandbox delivery', () => {
     expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
     expect(h.dispatcher.hasPendingSharedGuestCallFor('art', sid => sid === 'sess-2')).toBe(false);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
+  });
+
+  it('captures shared-guest provenance at admission and keeps it after the guest turn clears', async () => {
+    const spawnGate = deferred();
+    const h = makeHarness({ state: 'off' });
+    h.deps.spawn.mockImplementationOnce(async () => {
+      await spawnGate.promise;
+      h.deps.runtimeStateOf.mockReturnValue('running');
+      return { ok: true as const };
+    });
+
+    const releaseGuestTurn = markSharedGuestSteer({ id: 'guest-agent-sess', instanceId: 'inst-guest-1' });
+    const sourceAbort = new AbortController();
+    const pending = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'guest-agent-sess', signal: sourceAbort.signal });
+    releaseGuestTurn();
+    expect(isSharedGuestTurnActive('guest-agent-sess')).toBe(false);
+    spawnGate.resolve();
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+
+    const callId = h.sent[0]!.callId;
+    expect(h.dispatcher.pendingCallInfoFor('art', callId)).toEqual({ sessionId: 'guest-agent-sess', sharedGuest: true });
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(true);
+
+    sourceAbort.abort();
+    expect(h.dispatcher.pendingCallInfoFor('art', callId)).toBeNull();
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+    h.dispatcher.handleToolResult('art', { callId, ok: true, result: 'done' });
+    await expect(pending).resolves.toMatchObject({ ok: true, result: 'done' });
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
   });
 });
 

@@ -13,6 +13,7 @@ import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
 import { normalizeGhostModelImages } from './ghostModelImages.js';
+import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import type { PluginUsageOutcome } from '../../shared/pluginUsage.js';
 
 export interface GhostCallUsageObserver {
@@ -184,13 +185,19 @@ export class GhostPipeDispatcher {
     request.signal?.addEventListener('abort', abort, { once: true });
     if (request.signal?.aborted) abort();
     const sessionId = request.sessionId;
+    const sharedGuest = request.sharedGuest === true
+      || (sessionId ? isSharedGuestTurnActive(sessionId) : false);
     if (sessionId) {
       const calls = this.sessionCalls.get(sessionId) ?? new Set<AbortController>();
       calls.add(controller);
       this.sessionCalls.set(sessionId, calls);
     }
     try {
-      return await this.dispatchCall({ ...request, signal: controller.signal });
+      return await this.dispatchCall({
+        ...request,
+        ...(sharedGuest ? { sharedGuest: true } : {}),
+        signal: controller.signal,
+      });
     } finally {
       request.signal?.removeEventListener('abort', abort);
       if (sessionId) {
@@ -274,9 +281,11 @@ export class GhostPipeDispatcher {
     return new Promise<GhostToolCallResult>((resolve) => {
       const startedAt = Date.now();
       const baseTimeoutMs = this.baseTimeoutMs(request.timeoutMs);
+      const sharedGuest = request.sharedGuest === true
+        || (request.sessionId ? isSharedGuestTurnActive(request.sessionId) : false);
       const entry: PendingCall = {
         sessionId: request.sessionId,
-        ...(request.sharedGuest ? { sharedGuest: true } : {}),
+        ...(sharedGuest ? { sharedGuest: true } : {}),
         ghostId: storagePart,
         tool,
         ownerScopeSnapshot,

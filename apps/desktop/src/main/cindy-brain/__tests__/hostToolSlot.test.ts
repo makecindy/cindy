@@ -39,6 +39,7 @@ import { Scheduler, type Schedule } from '@cindy/maker-scheduler';
 import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
 import { GhostRuntime, type SandboxHandle } from '../runtime/GhostRuntime.js';
 import { GhostPipeDispatcher } from '../pipeDispatcher.js';
+import { isSharedGuestTurnActive, markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { GhostSessionActivityTracker } from '../ghostSessionActivity.js';
 import { GhostErrandSlot } from '../errandSlot.js';
 import { isValidPluginInstallRelId, pluginInstallStoragePart } from '../../../shared/pluginIdentity.js';
@@ -565,7 +566,12 @@ it('retains shared-guest group write restrictions when an unbound page call is a
     isSharedGuestCaller: () => {
       const plugin = getPluginHostToolCaller();
       if (!plugin) return false;
-      return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, dispatcher, sid => guestSessions.has(sid));
+      return isPluginHostToolSharedGuestCaller(
+        plugin.caller.pluginId,
+        plugin.callId,
+        dispatcher,
+        sid => guestSessions.has(sid) || isSharedGuestTurnActive(sid),
+      );
     },
   });
   const ports: PluginHostToolPorts = { ...f.ports, createRuntime: (_server, caller) => {
@@ -591,18 +597,25 @@ it('retains shared-guest group write restrictions when an unbound page call is a
   expect(payload(await invokeUnbound('after settle'))).toMatchObject({ ok: true, group_id: ROOM_ID });
   expect(posted).toHaveLength(1);
 
-  guestSessions.add('guest-agent-session');
+  const releaseGuestTurn = markSharedGuestSteer({ id: 'guest-agent-session', instanceId: 'inst-guest-agent' });
   const sessionAbort = new AbortController();
-  const sessionCall = dispatcher.callGhostTool({
-    ghostId: 'dashboard', tool: 'page_action', args: {}, sessionId: 'guest-agent-session', signal: sessionAbort.signal,
-  });
-  await Promise.resolve();
-  expect(code(await invokeUnbound('guest session before abort'))).toBe('PERMISSION_DENIED');
+  let sessionCall: ReturnType<typeof dispatcher.callGhostTool>;
+  try {
+    sessionCall = dispatcher.callGhostTool({
+      ghostId: 'dashboard', tool: 'page_action', args: {}, sessionId: 'guest-agent-session', signal: sessionAbort.signal,
+    });
+    await Promise.resolve();
+    expect(code(await invokeUnbound('guest session before release'))).toBe('PERMISSION_DENIED');
+  } finally {
+    releaseGuestTurn();
+  }
+  expect(isSharedGuestTurnActive('guest-agent-session')).toBe(false);
+  expect(code(await invokeUnbound('guest session after turn cleared'))).toBe('PERMISSION_DENIED');
   sessionAbort.abort();
   expect(code(await invokeUnbound('guest session after abort while unbound pending'))).toBe('PERMISSION_DENIED');
   expect(posted).toHaveLength(1);
   dispatcher.handleToolResult('dashboard', { callId: sentCallIds[1]!, ok: true, result: 'done' });
-  await sessionCall;
+  await sessionCall!;
   expect(payload(await invokeUnbound('guest session after settle'))).toMatchObject({ ok: true, group_id: ROOM_ID });
   expect(posted).toHaveLength(2);
 });

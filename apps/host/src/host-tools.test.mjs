@@ -756,6 +756,27 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
       await unboundCall;
       assert.equal(body(await callUnbound('after settle')).ok, true);
       assert.equal(writes.length, 3);
+
+      const releaseAgentGuest = markSharedGuestSteer({ id: 'agent-guest-unbound', instanceId: 'inst-agent-guest' });
+      const agentAbort = new AbortController();
+      let agentUnboundCall;
+      try {
+        agentUnboundCall = dispatcher.callGhostTool({
+          ghostId: 'tavern', tool: 'page_action', args: {}, sessionId: 'agent-guest-unbound', signal: agentAbort.signal,
+        });
+        await Promise.resolve();
+        assert.equal(body(await callUnbound('agent guest active')).errorCode, 'PERMISSION_DENIED');
+      } finally {
+        releaseAgentGuest();
+      }
+      assert.equal(body(await callUnbound('agent guest after turn cleared')).errorCode, 'PERMISSION_DENIED');
+      agentAbort.abort();
+      assert.equal(body(await callUnbound('agent guest after abort')).errorCode, 'PERMISSION_DENIED');
+      assert.equal(writes.length, 3);
+      dispatcher.handleToolResult('tavern', { callId: liveCallIds[1], ok: true, result: 'done' });
+      await agentUnboundCall;
+      assert.equal(body(await callUnbound('agent guest after settle')).ok, true);
+      assert.equal(writes.length, 4);
     } finally {
       dispatcherService.close();
     }
