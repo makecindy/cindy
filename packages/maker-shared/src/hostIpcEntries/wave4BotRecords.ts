@@ -20,9 +20,20 @@ export const WAVE4_BOT_RECORDS_IPC: readonly HostIpcEntry[] = [
   { ...settings, channel: 'local-db:bots:memory:update', params: [{ type: 'object', properties: { ...identity, title: text, body: text } }], result: detail },
   { ...settings, channel: 'maker:collaboration-settings:reset', params: [] },
   { ...settings, channel: 'maker:collaboration-settings:set', params: [{
-    type: 'object', properties: {
-      key: { type: 'string', enum: ['workerSoftLimit', 'workerHardLimit', 'workerIdleReleaseMinutes'] },
-      value: { type: 'number', integer: true },
-    },
+    type: 'oneOf', variants: [
+      { type: 'object', properties: {
+        key: { type: 'string', enum: ['workerSoftLimit', 'workerHardLimit', 'workerIdleReleaseMinutes'] },
+        value: { type: 'number', integer: true },
+      } },
+      { type: 'object', properties: {
+        key: { type: 'string', enum: ['remoteWorkerModel'] },
+        value: { type: 'object', nullable: true, properties: {
+          agent: { type: 'string', enum: ['codex', 'claude-code', 'pi', 'acp'] },
+          model: { type: 'string', nonBlank: true, maxLength: 512 },
+          providerId: { type: 'string', optional: true, maxLength: 512 },
+          effort: { type: 'string', optional: true, maxLength: 32 },
+        } },
+      } },
+    ],
   }] },
 ];

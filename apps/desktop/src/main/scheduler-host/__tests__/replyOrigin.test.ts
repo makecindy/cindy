@@ -30,7 +30,7 @@ describe('scheduled reply provenance', () => {
     const read = vi.spyOn(scheduleReplyOrigins, 'read').mockResolvedValue(null);
     try {
       expect(await scheduledReplyRequest({ id: 'old', targetSessionId: 'task' })).toBeUndefined();
-      expect(read).toHaveBeenCalledWith('old', 'task');
+      expect(read).toHaveBeenCalledWith('old', 'task', undefined);
       read.mockRejectedValueOnce(new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE'));
       await expect(scheduledReplyRequest({ id: 'interrupted', targetSessionId: 'task' }))
         .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
