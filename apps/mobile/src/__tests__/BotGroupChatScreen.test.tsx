@@ -356,6 +356,7 @@ vi.mock('@/session/CompanionSheet', () => ({
     useEffect(() => { if (was.current && !visible) onClosed?.(); was.current = visible; }, [visible]);
     return visible ? el('div', { 'data-testid': testID, 'data-prevent-dismiss': String(!!preventDismiss) },
       el('button', { 'data-testid': `${testID}.close`, onClick: onClose }, 'Close'),
+      testID === 'botGroup.mask.catchup' ? el('button', { 'data-testid': `${testID}.requestClose`, onClick: onBack ?? onClose }) : null,
       onBack ? el('button', { 'data-testid': `${testID}.back`, onClick: onBack }) : null,
       trailingAction ? el('button', { 'data-testid': trailingAction.testID, disabled: trailingAction.disabled || trailingAction.busy, onClick: trailingAction.onPress }, trailingAction.label) : null,
       children, footer) : null;
@@ -3176,6 +3177,48 @@ describe('group settings', () => {
     expect(byId('botGroup.highlight.' + item.id)).toBeNull();
     expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
     expect(h.row.value).toBe('保留草稿');
+  });
+
+
+  it.each(['nativeBack', 'dismiss'] as const)('preserves mention history only for detail Back (%s)', async action => {
+    h.platform.OS = 'android';
+    const data = group({ hasMoreBefore: true, serverBacked: true, supportsPersonalMask: true, supportsPersonalMentionHistory: true });
+    data.members[0] = { ...data.members[0], actorId: 'reader', actorKind: 'human', isSelf: true };
+    h.chat.act.mockImplementation(async (_action: string, input?: { history?: boolean; originalId?: string; before?: string }) => ({
+      result: input?.originalId === 'older'
+        ? { original: { messageId: 'older', authorName: 'Nana', text: 'Older original', deleted: false } }
+        : { hasMore: input?.history && !input.before, mentions: input?.history
+          ? input.before ? [{ messageId: 'older', sequence: '4', authorName: 'Nana', text: 'Older page' }]
+            : [{ messageId: 'recent', sequence: '5', authorName: 'Nana', text: 'First page' }]
+          : [] },
+    }));
+    await openSettings(data);
+    await click('botGroup.settings.mentions');
+    const sheet = () => byId('botGroup.mask.catchup');
+    const loadMore = sheet()!.querySelector<HTMLButtonElement>('[aria-label="groupChat.server.loadOlder"]')!;
+    await act(async () => loadMore.click());
+    expect(byId('botGroup.mention.older')).not.toBeNull();
+    await click('botGroup.mention.older');
+    expect(byId('botGroup.mention.original')?.textContent).toContain('Older original');
+    const historyCalls = () => h.chat.act.mock.calls.filter((args: unknown[]) => (args[1] as { history?: boolean } | undefined)?.history).length;
+    expect(historyCalls()).toBe(2);
+    if (action === 'nativeBack') {
+      await click('botGroup.mask.catchup.requestClose');
+      expect(sheet()).not.toBeNull();
+      expect(byId('botGroup.mention.original')).toBeNull();
+      expect(byId('botGroup.mention.older')).not.toBeNull();
+      expect(historyCalls()).toBe(2);
+      await click('botGroup.mask.catchup.requestClose');
+    } else {
+      await click('botGroup.mask.catchup.close');
+    }
+    expect(sheet()).toBeNull();
+    await openSettings(data);
+    await click('botGroup.settings.mentions');
+    expect(byId('botGroup.mention.recent')).not.toBeNull();
+    expect(byId('botGroup.mention.older')).toBeNull();
+    expect(byId('botGroup.mention.original')).toBeNull();
+    expect(historyCalls()).toBe(3);
   });
 
   it('reads the original of an old acknowledged mention by ID from group settings', async () => {
