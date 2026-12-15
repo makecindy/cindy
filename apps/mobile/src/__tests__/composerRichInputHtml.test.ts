@@ -382,6 +382,86 @@ describe('mobile composer rich input HTML', () => {
     }
   });
 
+  it.each(['late-change', 'active-composition', 'settle-before-capture', 'next-composition', 'cleared-continuation'] as const)(
+    'captures the original send and preserves the newest editor state for %s', (scenario) => {
+      const first = textComposerDocument('甲');
+      const html = buildComposerRichInputHtml({ ...config, platform: 'ios', document: first });
+      const frame = document.createElement('iframe');
+      document.body.appendChild(frame);
+      const window = frame.contentWindow! as Window & typeof globalThis;
+      window.document.documentElement.innerHTML = html;
+      const messages: Array<{ requestId?: number; document?: unknown; sendDocument?: unknown; sendRevision?: number; pendingPaste?: boolean }> = [];
+      const tasks: Array<() => void> = [];
+      let now = 100;
+      Object.assign(window, { ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) } });
+      try {
+        runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+          window, document: window.document, Node: window.Node, Date: { now: () => now },
+          ResizeObserver: class { observe() {} },
+          setTimeout: (callback: () => void, delay: number) => { if (delay === 0) tasks.push(callback); },
+        });
+        const root = window.document.getElementById('editor')!;
+        const composer = (window as unknown as { cindyComposer: {
+          captureDraftForSend?(id: number, clickedAt: number): void;
+          detachDraftAfterEdits(id: number, expected: unknown, documentId: number, revision: number, clickedAt: number): void;
+        } }).cindyComposer;
+        root.tabIndex = 0;
+        root.focus();
+        const edit = (value: string, offset: number, inputType = 'insertText') => {
+          window.getSelection()!.collapse(root.firstChild!, offset);
+          root.dispatchEvent(new window.InputEvent('beforeinput', { inputType }));
+          root.firstChild!.nodeValue = value;
+          root.dispatchEvent(new window.InputEvent('input', { inputType }));
+        };
+        const tick = () => tasks.splice(0).forEach(task => task());
+        const composition = (part: 'start' | 'end') => root.dispatchEvent(new window.Event('composition' + part));
+        root.addEventListener('blur', () => {
+          if (scenario !== 'active-composition') return;
+          composition('end');
+          edit('甲你好', 1, 'insertCompositionText');
+        });
+        if (scenario === 'active-composition' || scenario === 'settle-before-capture') {
+          composition('start');
+          edit('甲nihao', 1, 'insertCompositionText');
+        } else {
+          edit('甲末', 1);
+        }
+        const clickTime = ++now;
+        if (scenario === 'settle-before-capture') {
+          ++now;
+          composition('end');
+          edit('甲你好', 1, 'insertCompositionText');
+          tick();
+        }
+        if (scenario === 'next-composition' || scenario === 'cleared-continuation') {
+          ++now;
+          window.getSelection()!.collapse(root.firstChild!, 2);
+          composition('start');
+          edit('甲末ni', 2, 'insertCompositionText');
+        }
+        composer.captureDraftForSend?.(33, clickTime);
+        tick();
+        const captured = messages.find(message => message.requestId === 33);
+        const sent = captured?.sendDocument ?? first;
+        const boundaryRevision = captured?.sendRevision ?? 0;
+        composer.detachDraftAfterEdits(34, sent, 0, boundaryRevision, clickTime);
+        if (scenario === 'next-composition' || scenario === 'cleared-continuation') {
+          expect(root.textContent).toBe('甲末ni');
+          root.firstChild!.nodeValue = scenario === 'next-composition' ? '甲末你' : '甲末';
+          composition('end');
+          tick();
+        }
+        const detached = messages.find(message => message.requestId === 34);
+        expect(detached).toMatchObject({ pendingPaste: false,
+          document: textComposerDocument(scenario === 'next-composition' ? '你' : '') });
+        expect(sent).toEqual(textComposerDocument(scenario === 'active-composition' || scenario === 'settle-before-capture' ? '甲你好' : '甲末'));
+        expect(messages.filter(message => message.requestId === 34)).toHaveLength(1);
+      } finally {
+        frame.remove();
+      }
+    },
+  );
+
   it('initializes on the Android WebView 85 API baseline', () => {
     const legacyHtml = buildComposerRichInputHtml({
       accessibilityLabel: '输入消息',

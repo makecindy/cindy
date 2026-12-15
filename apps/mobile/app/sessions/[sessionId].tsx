@@ -7317,7 +7317,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     let visibleDocument: ComposerDocument | undefined;
     const inputAtSend = composerInputRef.current;
-    const draftAtClick = inputAtSend?.captureDraftDetachForSend && composerDocumentRef.current;
+    const draftAtClick = (inputAtSend?.captureDraftForSend || inputAtSend?.captureDraftDetachForSend)
+      && composerDocumentRef.current;
     const freezePlainTeammateDraft = draftAtClick && resourceRefAtSend?.collectionId === 'teammates' && Platform.OS === 'ios'
       && !independent && !options.messageEditResend && !options.voiceDictation
       && options.documentOverride === undefined && options.draftOverride === undefined
@@ -7328,7 +7329,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       && !readRouteParam(params.resourceThreadRootSessionId) && !readRouteParam(params.resourceThreadRootClientId)
       && draftAtClick.nodes.every(node => node.type === 'text' && !node.slashCommand);
     const plainTextAtClick = freezePlainTeammateDraft && draftAtClick ? composerDocumentProjectedText(draftAtClick).trim() : '';
-    const detachDraftAtClick = draftAtClick && plainTextAtClick && !plainTextAtClick.startsWith('/')
+    const captureWebDraft = freezePlainTeammateDraft && !plainTextAtClick.startsWith('/')
+      ? inputAtSend?.captureDraftForSend : undefined;
+    let detachDraftAtClick = !captureWebDraft && draftAtClick && plainTextAtClick && !plainTextAtClick.startsWith('/')
       ? inputAtSend?.captureDraftDetachForSend?.(draftAtClick, clickedAt)
       : undefined;
     if (!independent && options.documentOverride === undefined && options.draftOverride === undefined && !inputAtSend) {
@@ -7346,14 +7349,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     if (detachDraftAtClick) {
       visibleDocument = draftAtClick;
-    } else if (!independent && options.documentOverride === undefined && options.draftOverride === undefined && inputAtSend?.flushDocument) {
+    } else if (!independent && options.documentOverride === undefined && options.draftOverride === undefined
+      && (captureWebDraft || inputAtSend?.flushDocument)) {
       const queueEditAtFlush = queueEditingRef.current;
       const flushScopeAlive = () => isMobileAuthOwnerCurrent(ownerAtSend)
         && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId
         && !cancellationPending()
         && composerInputRef.current === inputAtSend && queueEditingRef.current === queueEditAtFlush;
       try {
-        visibleDocument = await inputAtSend.flushDocument(flushScopeAlive);
+        if (captureWebDraft) {
+          const captured = await captureWebDraft(clickedAt, flushScopeAlive);
+          visibleDocument = captured.document;
+          detachDraftAtClick = captured.detach;
+        } else {
+          visibleDocument = await inputAtSend?.flushDocument?.(flushScopeAlive);
+        }
       } catch {
         keepScreenForFeedback = true;
         if (flushScopeAlive()) Alert.alert(t('session.screen.operationFailed'), t('session.screen.inputSyncFailed'));

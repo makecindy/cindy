@@ -7,7 +7,7 @@ export type ComposerWebMessage =
   | { type: 'scroll-edge'; atTop: boolean; atBottom: boolean }
   | { type: 'change'; document: unknown; documentId?: number; editRevision?: number }
   | { type: 'hidden-snapshot'; capturedAt: number; documentId: number; document: unknown; pendingPaste: boolean }
-  | { type: 'snapshot'; requestId: number; documentId: number; document: unknown; pendingPaste: boolean; editRevision?: number }
+  | { type: 'snapshot'; requestId: number; documentId: number; document: unknown; pendingPaste: boolean; editRevision?: number; sendDocument?: unknown; sendRevision?: number }
   | { type: 'selection'; documentId: number; before: ComposerSelectionPrefix; through: ComposerSelectionPrefix }
   | { type: 'paste-text-request'; requestId: string; text?: string }
   | { type: 'paste-images-start'; requestId: string; count: number }
@@ -68,7 +68,8 @@ export function parseComposerWebMessage(raw: string): ComposerWebMessage | null 
       if (!isOffset(message.requestId) || !isOffset(message.documentId) || typeof message.pendingPaste !== 'boolean') return null;
       return { type: 'snapshot', requestId: message.requestId, documentId: message.documentId,
         document: message.document, pendingPaste: message.pendingPaste,
-        ...(isOffset(message.editRevision) ? { editRevision: message.editRevision } : {}) };
+        ...(isOffset(message.editRevision) ? { editRevision: message.editRevision } : {}),
+        ...(isOffset(message.sendRevision) ? { sendDocument: message.sendDocument, sendRevision: message.sendRevision } : {}) };
     }
     if (message.type === 'selection') {
       if (!isOffset(message.documentId) || !isPrefix(message.before) || !isPrefix(message.through)) return null;

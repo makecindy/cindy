@@ -3,6 +3,7 @@ import {
   MAX_PASTED_IMAGE_BASE64_CHARS,
   MAX_PASTED_IMAGE_COUNT,
   MAX_PASTED_IMAGE_NAME_CHARS,
+  MAX_PASTED_TEXT_CHARS,
   SUPPORTED_PASTED_IMAGE_MIME_TYPES,
 } from '@/session/composerRichInputProtocol';
 import {
@@ -120,8 +121,13 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   let editRevision = 0;
   let nextEditStart = null;
   let pendingDraftDetach = null;
+  let pendingSendCapture = null;
   const editStarts = [];
+  let retainedEditDocumentChars = 0;
   let composing = false;
+  let compositionStartedAt = 0;
+  let compositionStartOffset = 0;
+  let compositionSettling = false;
   let lastSignature = '';
   let lastSelection = null;
   let pasteRequestSequence = 0;
@@ -192,6 +198,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     // Programmatic DOM replace (inserting a directory chip, applying a draft)
     // can drop compositionend. Clear its selection guard for the new document.
     composing = false;
+    compositionSettling = false;
     applying = true;
     reportUserSelection = false;
     lastSelection = null;
@@ -336,17 +343,26 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     post({ type: 'scroll-edge', atTop, atBottom });
   };
   root.addEventListener('scroll', reportScrollEdge, { passive: true });
-  const notify = () => {
+  const notify = (compositionAt) => {
     // Preedit is visible draft content too. Native acknowledges these documents
     // without rendering them back into this DOM, preserving the IME and caret.
     if (applying) return;
     const value = readDocument();
     const signature = JSON.stringify(value);
     if (signature !== lastSignature) {
-      lastSignature = signature;
       editRevision++;
-      if (editStarts.length === 64) editStarts.shift();
-      editStarts.push(nextEditStart || { start: 0, at: Date.now() });
+      if (editStarts.length === 64) retainedEditDocumentChars -= editStarts.shift().before?.length ?? 0;
+      const before = config.platform === 'ios' ? lastSignature : null;
+      retainedEditDocumentChars += before?.length ?? 0;
+      const budget = Math.max(${MAX_PASTED_TEXT_CHARS}, before?.length ?? 0);
+      for (const edit of editStarts) {
+        if (retainedEditDocumentChars <= budget) break;
+        retainedEditDocumentChars -= edit.before?.length ?? 0;
+        edit.before = null;
+      }
+      const start = nextEditStart?.start ?? (compositionAt === undefined ? 0 : compositionStartOffset);
+      editStarts.push({ start, at: compositionAt ?? nextEditStart?.at ?? Date.now(), before });
+      lastSignature = signature;
       post(Object.assign({ type: 'change', document: value },
         config.platform === 'ios' ? { editRevision } : {}, documentId ? { documentId } : {}));
     }
@@ -542,17 +558,37 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   root.addEventListener('beforeinput', (event) => {
     const selection = window.getSelection();
     const ranges = event.getTargetRanges ? event.getTargetRanges() : [];
-    const range = ranges[0] || (String(event.inputType || '').startsWith('insert') && selection && selection.rangeCount && selection.getRangeAt(0));
-    nextEditStart = range && root.contains(range.startContainer)
-      ? { start: prefixAt(range.startContainer, range.startOffset).textLength, at: Date.now() }
-      : null;
+    const inputType = String(event.inputType || '');
+    const range = ranges[0] || (selection && selection.rangeCount && selection.getRangeAt(0));
+    let start = range && root.contains(range.startContainer)
+      ? prefixAt(range.startContainer, range.startOffset).textLength : 0;
+    if (!ranges[0] && range?.collapsed && inputType === 'deleteContentBackward') start = Math.max(0, start - 1);
+    if (!ranges[0] && inputType.startsWith('delete') && !/^deleteContent(Backward|Forward)$/.test(inputType)) start = 0;
+    nextEditStart = { start, at: Date.now() };
   });
-  root.addEventListener('input', notify);
-  root.addEventListener('compositionstart', () => { composing = true; });
+  const isCompositionInput = (event) => event?.isComposing || event?.inputType === 'insertCompositionText'
+    || event?.inputType === 'insertFromComposition' || event?.inputType === 'deleteCompositionText';
+  root.addEventListener('input', (event) => notify(composing || (compositionSettling && isCompositionInput(event))
+    ? compositionStartedAt : undefined));
+  root.addEventListener('compositionstart', () => {
+    composing = true;
+    compositionStartedAt = Date.now();
+    const selection = window.getSelection();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    compositionStartOffset = range && root.contains(range.startContainer)
+      ? prefixAt(range.startContainer, range.startOffset).textLength : 0;
+  });
   const finishComposition = () => {
     composing = false;
-    notify();
-    if (pendingDraftDetach) setTimeout(pendingDraftDetach, 0);
+    compositionSettling = config.platform === 'ios';
+    notify(compositionStartedAt);
+    const capture = pendingSendCapture;
+    const detach = pendingDraftDetach;
+    if (compositionSettling || capture || detach) setTimeout(() => {
+      compositionSettling = false;
+      capture?.();
+      detach?.();
+    }, 0);
   };
   root.addEventListener('compositionend', finishComposition);
   root.addEventListener('compositioncancel', finishComposition);
@@ -562,7 +598,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   // deleted its selection; let commitPaste publish the completed replacement.
   root.addEventListener('blur', () => {
     const pendingPaste = Array.from(pasteMarkers.values()).some(({ marker }) => root.contains(marker));
-    if (!pendingPaste) notify();
+    if (!pendingPaste) notify(composing || compositionSettling ? compositionStartedAt : undefined);
     post({ type: 'blur' });
   });
   root.addEventListener('keydown', (event) => {
@@ -639,17 +675,45 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     placeCaretAroundAtom(atom, touch.clientX);
   }, { passive: false });
 
+  const hasPendingPaste = () => Array.from(pasteMarkers.values()).some(({ marker }) => root.contains(marker));
   window.cindyComposer = {
     ping(id) { post({ type: 'pong', id }); },
     snapshot(requestId) {
       // A read barrier, not a blur/DOM replacement: Send must await this reply,
       // even if the last input/change event is still crossing the native bridge.
-      const pendingPaste = Array.from(pasteMarkers.values()).some(({ marker }) => root.contains(marker));
+      const pendingPaste = hasPendingPaste();
       post({ type: 'snapshot', requestId, documentId, document: readDocument(), pendingPaste, editRevision });
+    },
+    captureDraftForSend(requestId, clickedAt) {
+      const captureDocumentId = documentId;
+      const settleComposition = composing && compositionStartedAt <= clickedAt;
+      const refocus = settleComposition && document.activeElement === root;
+      const finish = (timedOut = false) => {
+        if (pendingSendCapture !== finish || documentId !== captureDocumentId) return;
+        if (settleComposition && composing && !timedOut) return;
+        pendingSendCapture = null;
+        const currentDocument = readDocument();
+        const firstLaterEdit = editStarts.findIndex(edit => edit.at > clickedAt);
+        const savedBoundary = editStarts[firstLaterEdit]?.before;
+        const sendDocument = firstLaterEdit < 0 ? currentDocument : savedBoundary && JSON.parse(savedBoundary);
+        const sendRevision = firstLaterEdit < 0 ? editRevision : editRevision - editStarts.length + firstLaterEdit;
+        const truncated = firstLaterEdit === 0 && sendRevision !== 0;
+        post({ type: 'snapshot', requestId, documentId, document: currentDocument, editRevision,
+          pendingPaste: hasPendingPaste() || !sendDocument || truncated || (settleComposition && composing),
+          sendDocument, sendRevision });
+        if (refocus && !document.hidden) root.focus();
+      };
+      pendingSendCapture = finish;
+      if (!settleComposition) {
+        finish();
+        return;
+      }
+      if (refocus) root.blur();
+      setTimeout(() => finish(true), 2200);
     },
     detachDraftForSend(requestId, expected) {
       const document = readDocument();
-      const blocked = composing || Array.from(pasteMarkers.values()).some(({ marker }) => root.contains(marker))
+      const blocked = composing || hasPendingPaste()
         || JSON.stringify(expected) !== JSON.stringify(document);
       if (!blocked) render({ version: 1, nodes: [] }, false);
       post({ type: 'snapshot', requestId, documentId, document: readDocument(), pendingPaste: blocked, editRevision });
@@ -669,7 +733,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
           && editStarts.slice(-count).every((edit) => edit.start >= prefix.length && edit.at >= clickedAt);
         if (documentId !== expectedDocumentId || !prefix || (!exact && !suffix)
           || [...expected.nodes, ...current.nodes].some((node) => node.type !== 'text' || node.slashCommand)
-          || Array.from(pasteMarkers.values()).some(({ marker }) => root.contains(marker))) {
+          || hasPendingPaste()) {
           pendingDraftDetach = null;
           respond(true);
           return;
@@ -680,6 +744,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
         render({ version: 1, nodes: rest ? [{ type: 'text', text: rest }] : [] }, document.activeElement === root);
         editRevision++;
         editStarts.length = 0;
+        retainedEditDocumentChars = 0;
         respond(false);
       };
       pendingDraftDetach = finish;
@@ -695,7 +760,9 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
         documentId = nextDocumentId;
         editRevision = 0;
         editStarts.length = 0;
+        retainedEditDocumentChars = 0;
         pendingDraftDetach = null;
+        pendingSendCapture = null;
       }
       render(value, focusAfter === true && !caret);
       if (!caret) return;

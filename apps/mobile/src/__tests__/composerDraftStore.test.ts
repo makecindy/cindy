@@ -382,6 +382,77 @@ describe('composerDraftStore', () => {
     expect(await drafts.readComposerDocumentDraft('s1')).toEqual(before);
   }, 20_000);
 
+  it.each([
+    ['primary', 'autosave'],
+    ['primary', 'leave'],
+    ['primary', 'clear'],
+    ['backup', 'leave'],
+    ['backup', 'clear'],
+  ] as const)('preserves an unread %s recovery and latest draft during startup %s', async (location, action) => {
+    const drafts = await import('@/session/composerDraftStore');
+    const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');
+    const { createDurableOutbox } = await import('@/session/durableOutbox');
+    const { buildOutboxItem } = await import('@/session/sessionOutbox');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const session = 's1';
+    const account = 'account-a';
+    const device = 'device-a';
+    const failed: DurableOutboxRecord = {
+      version: 1, accountId: account, deviceId: device, createdAt: 1, state: 'queued', uploads: [],
+      item: buildOutboxItem({
+        clientId: 'send-a', sessionId: session, text: 'message A', permissionModeAtSend: 'ask',
+        readyAttachments: [], readyPreviews: [], claimedUploads: [],
+      }),
+      draftHandoff: { before: textComposerDocument('message A'), after: emptyComposerDocument(), detached: true },
+    };
+    const primaryKey = drafts.__testing.documentStorageKeyForSession(session);
+    const recoveryKey = location === 'primary' ? primaryKey : 'xdt.mobileComposerDetachedDraft.v1.s1';
+    const oldDraft = textComposerDocument('previous B');
+    const updated = action === 'clear' ? emptyComposerDocument() : textComposerDocument('latest B');
+    store.set(recoveryKey, JSON.stringify({ ...oldDraft, pendingSend: { clientId: 'send-a', recovery: failed } }));
+    store.set(drafts.__testing.storageKeyForSession(session), 'previous B');
+    const outbox = createDurableOutbox(storage, (record, guard) =>
+      drafts.reconcileCommittedComposerDraft(session, record.draftHandoff!, guard, record.item.clientId));
+    let allowActivation!: () => void;
+    const activationGate = new Promise<void>((resolve) => { allowActivation = resolve; });
+    vi.mocked(storage.getAllKeys).mockImplementationOnce(async () => {
+      await activationGate;
+      return [...store.keys()];
+    });
+    const startup = (async () => {
+      await outbox.activate(account);
+      await outbox.reconcileDrafts(session);
+      const recovery = await drafts.readDetachedComposerSend(session, account, device);
+      if (recovery) outbox.restoreLocalSave(recovery, 'disk busy');
+    })();
+    try {
+      vi.useFakeTimers();
+      drafts.saveComposerDocumentDraft(session, updated);
+      drafts.saveComposerDraft(session, action === 'clear' ? '' : 'latest B');
+      if (action === 'autosave') await vi.advanceTimersByTimeAsync(drafts.__testing.persistDebounceMs);
+      else await drafts.flushComposerDraftWrites(session);
+    } finally {
+      vi.useRealTimers();
+      allowActivation();
+      await startup;
+    }
+    expect(outbox.getLocalSaves().map(({ record }) => record.item.clientId)).toEqual(['send-a']);
+    expect(await drafts.readComposerDocumentDraft(session)).toEqual(updated);
+    expect(JSON.parse(store.get(recoveryKey)!)).toMatchObject({
+      ...updated, pendingSend: { clientId: 'send-a', recovery: failed },
+    });
+    expect(store.get(drafts.__testing.storageKeyForSession(session))).toBe(action === 'clear' ? undefined : 'latest B');
+    expect(await drafts.readDetachedComposerSend(session, 'other-account', device)).toBeUndefined();
+    expect(await drafts.readDetachedComposerSend(session, account, 'other-device')).toBeUndefined();
+    const localSave = outbox.getLocalSaves()[0]!;
+    await outbox.retryLocalSave(localSave, drafts.persistDetachedComposerSend);
+    await outbox.retryLocalSave(localSave, drafts.persistDetachedComposerSend);
+    expect(outbox.getLocalSaves()).toEqual([]);
+    expect(outbox.getSnapshot().map(({ item }) => [item.clientId, item.text])).toEqual([['send-a', 'message A']]);
+    expect(await drafts.readComposerDocumentDraft(session)).toEqual(updated);
+    expect(JSON.parse(store.get(primaryKey)!)).toMatchObject(updated);
+  });
+
   beforeEach(async () => {
     vi.useRealTimers();
     vi.clearAllMocks();

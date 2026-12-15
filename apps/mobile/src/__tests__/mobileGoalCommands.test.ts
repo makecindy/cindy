@@ -535,6 +535,35 @@ describe('existing task /goal send boundary', () => {
       .toEqual(['message A', 'message B']);
   });
 
+  it.each(['最新 B', ''])('queues the captured WebView message once and keeps its continuation (%j)', async (continuation) => {
+    const h = existingHarness();
+    h.bindings.Platform.OS = 'ios';
+    h.bindings.params = { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' };
+    h.bindings.composerDocumentRef.current = textComposerDocument('少一');
+    h.bindings.outboxDispatchBlockedNow = () => true;
+    const first = textComposerDocument('少一字');
+    const next = textComposerDocument(continuation);
+    const detach = vi.fn(async () => {
+      h.bindings.composerDocumentRef.current = next;
+      return true;
+    });
+    const captureDraftForSend = vi.fn(async (_clickedAt: number, isCurrent: () => boolean) => {
+      expect(isCurrent()).toBe(true);
+      return { document: first, detach };
+    });
+    const flushDocument = vi.fn();
+    Object.assign(h.bindings.composerInputRef.current, { captureDraftForSend, flushDocument });
+    await expect(h.run()).resolves.toBe(true);
+    expect(captureDraftForSend).toHaveBeenCalledOnce();
+    expect(flushDocument).not.toHaveBeenCalled();
+    expect(h.bindings.persistComposerDraftBeforeDetach).toHaveBeenCalledExactlyOnceWith('existing-task', first, expect.any(Function));
+    expect(detach).toHaveBeenCalledOnce();
+    expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: '少一字', clientId: 'ordinary-message' }),
+    }));
+    expect(h.bindings.composerDocumentRef.current).toEqual(next);
+  });
+
   it('captures the iOS draft boundary before rebalance so edits before detachment belong to the next message', async () => {
     const h = existingHarness();
     h.bindings.Platform.OS = 'ios';

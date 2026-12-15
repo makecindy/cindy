@@ -160,6 +160,31 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
   return { ref, page, send, onChangeDocument, onHeightChange, onPasteImagesLoadFailed, renderDocument, renderPasteHandlers };
 }
 
+it('uses the WebView send capture for A and acknowledges only the current editor document', async () => {
+  const { ref, page, send, onChangeDocument } = mount();
+  send({ type: 'ready' });
+  const sent = textComposerDocument('完整的 A');
+  const current = textComposerDocument('完整的 A正在输入 B');
+  const latest = textComposerDocument('B 最新');
+  const captureDraftForSend = vi.fn((requestId: number) => {
+    send({ type: 'snapshot', requestId, documentId: page.id, document: current, editRevision: 2,
+      sendDocument: sent, sendRevision: 1, pendingPaste: false });
+  });
+  const detachDraftAfterEdits = vi.fn((requestId: number) => {
+    send({ type: 'snapshot', requestId, documentId: page.id, document: latest, editRevision: 4, pendingPaste: false });
+  });
+  Object.assign(page, { captureDraftForSend, detachDraftAfterEdits });
+  const captured = await ref.current!.captureDraftForSend!(123, () => true);
+  expect(captured.document).toEqual(sent);
+  expect(captureDraftForSend).toHaveBeenCalledExactlyOnceWith(expect.any(Number), 123);
+  expect(onChangeDocument).toHaveBeenLastCalledWith(current);
+  await expect(captured.detach()).resolves.toBe(true);
+  expect(detachDraftAfterEdits).toHaveBeenCalledExactlyOnceWith(expect.any(Number), sent, page.id, 1, 123);
+  expect(onChangeDocument).toHaveBeenLastCalledWith(latest);
+  send({ type: 'change', documentId: page.id, document: current, editRevision: 3 });
+  expect(onChangeDocument).toHaveBeenLastCalledWith(latest);
+});
+
 it('reads the visible send snapshot and acknowledges it without replacing the editor', async () => {
   const { ref, page, send, onChangeDocument, renderDocument } = mount();
   send({ type: 'ready' });

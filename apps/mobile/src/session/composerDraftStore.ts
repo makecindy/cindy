@@ -20,6 +20,7 @@ let mutationCounter = 0;
 let mutationEpochFloor = 0;
 const draftDetachCheckpoints = new Map<string, symbol>();
 const detachedDraftBackups = new Set<string>();
+const checkedDraftsWithoutRecovery = new Set<string>();
 type ComposerDraftSend = {
   clientId: string;
   before?: ComposerDocument;
@@ -97,7 +98,11 @@ export async function readDetachedComposerSend(
       throw new Error('COMPOSER_DRAFT_RECOVERY_READ_FAILED', { cause });
     });
     guard();
-    if (!stored?.pendingSend) return;
+    if (!stored?.pendingSend) {
+      checkedDraftsWithoutRecovery.add(id);
+      trimSetCache(checkedDraftsWithoutRecovery);
+      return;
+    }
     const pending = stored.pendingSend;
     const saved = pending.recovery;
     if (saved && (saved.accountId !== accountId || saved.deviceId !== deviceId || saved.item.sessionId !== id)) return;
@@ -233,15 +238,17 @@ export function saveComposerDraft(sessionId: string, text: string | null | undef
 export function saveComposerDocumentDraft(sessionId: string, document: ComposerDocument): void {
   const normalizedSessionId = normalizeSessionId(sessionId);
   if (!normalizedSessionId) return;
-  const key = documentStorageKeyForSession(normalizedSessionId);
-  bumpMutationEpoch(documentEpochKey(normalizedSessionId));
+  const epochKey = documentEpochKey(normalizedSessionId);
+  bumpMutationEpoch(epochKey);
   const detaching = draftDetachCheckpoints.has(normalizedSessionId);
   if (document.nodes.length === 0 && !draftSends.has(normalizedSessionId) && !detaching) {
     cancelPendingDocumentPersist(normalizedSessionId);
     documentDrafts.delete(normalizedSessionId);
     clearedDocumentDrafts.add(normalizedSessionId);
     trimSetCache(clearedDocumentDrafts);
-    enqueueStorageOperation(normalizedSessionId, () => AsyncStorage.removeItem(key));
+    const epoch = readMutationEpoch(epochKey);
+    const isCurrent = () => readMutationEpoch(epochKey) === epoch;
+    void enqueueStorageOperation(normalizedSessionId, () => persistDraftDocument(normalizedSessionId, document, isCurrent));
     return;
   }
   documentDrafts.delete(normalizedSessionId);
@@ -335,6 +342,7 @@ export function clearComposerDraft(sessionId: string): void {
   draftDetachCheckpoints.delete(normalizedSessionId);
   draftSends.delete(normalizedSessionId);
   detachedDraftBackups.delete(normalizedSessionId);
+  checkedDraftsWithoutRecovery.delete(normalizedSessionId);
   enqueueStorageOperation(normalizedSessionId, () => AsyncStorage.multiRemove([
     storageKeyForSession(normalizedSessionId),
     documentStorageKeyForSession(normalizedSessionId),
@@ -350,6 +358,7 @@ export async function clearComposerDrafts(): Promise<void> {
   draftDetachCheckpoints.clear();
   draftSends.clear();
   detachedDraftBackups.clear();
+  checkedDraftsWithoutRecovery.clear();
   clearedDrafts.clear();
   clearedDocumentDrafts.clear();
   mutationEpochs.clear();
@@ -547,13 +556,36 @@ async function persistDocumentIfCurrent(
   normalizedSessionId: string,
   document: ComposerDocument,
 ): Promise<void> {
-  await enqueueStorageOperation(normalizedSessionId, async () => {
-    if (documentDrafts.get(normalizedSessionId) !== document || draftDetachCheckpoints.has(normalizedSessionId)) return;
-    const key = detachedDraftBackups.has(normalizedSessionId)
-      ? detachedDraftBackupKey(normalizedSessionId)
-      : documentStorageKeyForSession(normalizedSessionId);
-    await AsyncStorage.setItem(key, serializeDraftDocument(normalizedSessionId, document));
-  });
+  const isCurrent = () => documentDrafts.get(normalizedSessionId) === document
+    && !draftDetachCheckpoints.has(normalizedSessionId);
+  await enqueueStorageOperation(normalizedSessionId, () => persistDraftDocument(normalizedSessionId, document, isCurrent));
+}
+
+async function persistDraftDocument(id: string, document: ComposerDocument, isCurrent: () => boolean): Promise<void> {
+  if (!isCurrent()) return;
+  let pending = draftSends.get(id);
+  let backup = detachedDraftBackups.has(id);
+  if (!pending && !checkedDraftsWithoutRecovery.has(id)) {
+    const stored = await readStoredDraftDocument(id);
+    if (!isCurrent()) return;
+    backup = !!stored?.backup;
+    if (backup || stored?.pendingSend?.recovery) pending = stored?.pendingSend;
+  }
+
+  const key = backup ? detachedDraftBackupKey(id) : documentStorageKeyForSession(id);
+  if (pending || document.nodes.length > 0) {
+    await AsyncStorage.setItem(key, JSON.stringify(pending ? { ...document, pendingSend: pending } : document));
+    if (pending && document.nodes.length === 0 && isCurrent() && clearedDocumentDrafts.delete(id)) {
+      documentDrafts.set(id, document);
+      trimMapCache(documentDrafts, pendingDocumentPersistTimers);
+    }
+  } else {
+    await AsyncStorage.removeItem(key);
+  }
+  if (!pending && isCurrent()) {
+    checkedDraftsWithoutRecovery.add(id);
+    trimSetCache(checkedDraftsWithoutRecovery);
+  }
 }
 
 function enqueueStorageOperation(
