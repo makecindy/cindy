@@ -150,8 +150,12 @@ function sameResolvedPath(left: string, right: string): boolean {
     : resolvedLeft === resolvedRight;
 }
 
-function isUncPath(value: string): boolean {
-  return process.platform === 'win32' && path.win32.normalize(value).startsWith('\\\\');
+function isOutsideTrustedUncRoots(value: string, roots: readonly string[]): boolean {
+  if (path.sep !== '\\' || !value.startsWith('\\\\')) return false;
+  return !roots.some(root => {
+    const relative = path.relative(root, value);
+    return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
+  });
 }
 
 export async function detectWorktreeGitLock(
@@ -169,6 +173,7 @@ export async function detectWorktreeGitLock(
   const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(link, 'utf8'));
   if (!match) return null;
   const realBaseRepo = await physicalWorktreeKey(meta.baseRepo);
+  const trustedRoots = [path.resolve(meta.baseRepo), realBaseRepo];
   const expectedCommonDirs = [path.join(realBaseRepo, '.git'), realBaseRepo];
   const expectedCommonDirPaths = [
     path.join(path.resolve(meta.baseRepo), '.git'),
@@ -184,19 +189,22 @@ export async function detectWorktreeGitLock(
       const baseMatch = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(baseDotGit, 'utf8'));
       if (baseMatch) {
         const candidateBaseDotGitPath = path.resolve(meta.baseRepo, baseMatch[1]);
-        if (!isUncPath(candidateBaseDotGitPath)) {
+        if (!isOutsideTrustedUncRoots(candidateBaseDotGitPath, trustedRoots)) {
           baseDotGitPath = candidateBaseDotGitPath;
           expectedCommonDirPaths.push(candidateBaseDotGitPath);
           if (path.basename(path.dirname(candidateBaseDotGitPath)).toLowerCase() === 'worktrees') {
-            linkedCommonDirPath = path.dirname(path.dirname(candidateBaseDotGitPath));
-            expectedCommonDirPaths.push(linkedCommonDirPath);
+            const parent = path.dirname(path.dirname(candidateBaseDotGitPath));
+            if (!isOutsideTrustedUncRoots(parent, trustedRoots)) {
+              linkedCommonDirPath = parent;
+              expectedCommonDirPaths.push(parent);
+            }
           }
         }
       }
     }
   } catch { }
   const resolvedGitDir = path.resolve(meta.path, match[1]);
-  if (isUncPath(resolvedGitDir)) return null;
+  if (isOutsideTrustedUncRoots(resolvedGitDir, trustedRoots)) return null;
   if (baseDotGitPath) {
     try {
       const baseDotGitReal = await physicalWorktreeKey(baseDotGitPath);
@@ -204,7 +212,7 @@ export async function detectWorktreeGitLock(
       expectedCommonDirPaths.push(baseDotGitReal);
     } catch { }
   }
-  if (linkedCommonDirPath && !isUncPath(linkedCommonDirPath)) {
+  if (linkedCommonDirPath) {
     try {
       const linkedCommonDirReal = await physicalWorktreeKey(linkedCommonDirPath);
       expectedCommonDirs.push(linkedCommonDirReal);
@@ -234,7 +242,7 @@ export async function detectWorktreeGitLock(
   }
   if (!commonDirRaw) return null;
   const resolvedCommonDir = path.resolve(resolvedGitDir, commonDirRaw);
-  if (isUncPath(resolvedCommonDir)
+  if (isOutsideTrustedUncRoots(resolvedCommonDir, trustedRoots)
     || !expectedCommonDirPaths.some(commonDir => sameResolvedPath(resolvedCommonDir, commonDir))) return null;
   const realCommonDir = await physicalWorktreeKey(resolvedCommonDir);
   if (path.dirname(realGitDir) !== path.join(realCommonDir, 'worktrees')) return null;
@@ -250,8 +258,8 @@ export async function detectWorktreeGitLock(
   }
   if (!backLinkRaw) return null;
   const resolvedBackLink = path.resolve(resolvedGitDir, backLinkRaw);
-  if (isUncPath(resolvedBackLink)) return null;
   const realWorktree = await physicalWorktreeKey(meta.path);
+  if (isOutsideTrustedUncRoots(resolvedBackLink, [path.resolve(meta.path), realWorktree])) return null;
   const expectedBackLink = path.join(realWorktree, '.git');
   if (![path.join(path.resolve(meta.path), '.git'), expectedBackLink].some(backLink =>
     sameResolvedPath(resolvedBackLink, backLink))) return null;
