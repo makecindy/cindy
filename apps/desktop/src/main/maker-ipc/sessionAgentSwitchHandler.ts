@@ -53,11 +53,9 @@ import {
   type DbEngineKind,
 } from '../../shared/agentKindConversion.js';
 import {
-  getSessionRuntimeControlSnapshot,
+  captureSessionRuntimeOverrideCleanup,
   recordSessionRuntimeRouteChange,
-  recordUserSessionRuntimeMutation,
   sanitizeRouteChangeReason,
-  sessionRuntimeGenerationMatches,
   type SessionRuntimeRouteChangeActor,
   type SessionRuntimeRouteChangeAttribution,
 } from './sessionRuntimeControl.js';
@@ -1056,8 +1054,8 @@ export async function performSessionAgentSwitch(
   throwIfAgentSwitchAborted(signal);
   const { sessionId, targetAgentKind, model, providerId, confirmedContextWindow, builtinTarget, agentDeviceId } =
     validateAgentSwitchRequest(params);
-  const deferredAccountRuntime = params.modelChoiceCommit?.binding && params.localSubscriptionAccount?.changes
-    ? getSessionRuntimeControlSnapshot(sessionId) : null;
+  const clearPreviousOverride = params.modelChoiceCommit?.binding && params.localSubscriptionAccount?.changes
+    ? captureSessionRuntimeOverrideCleanup(sessionId) : undefined;
   if (!params.applyNow || params.supersedePendingSelection) await deps.pendingSwitches?.restore?.(sessionId);
   const supersededSelection = params.supersedePendingSelection ? deps.pendingSwitches?.get(sessionId) : undefined;
   let requestedAgentDeviceId = agentDeviceId;
@@ -1817,11 +1815,7 @@ export async function performSessionAgentSwitch(
       throw error;
     }
     assertSwitchCurrent();
-    if (deferredAccountRuntime?.effectiveOverride && !deferredAccountRuntime.pending
-      && deps.readOwnerGeneration?.() === ownerGeneration
-      && sessionRuntimeGenerationMatches(sessionId, deferredAccountRuntime.generation)) {
-      recordUserSessionRuntimeMutation(sessionId);
-    }
+    if (clearPreviousOverride && deps.readOwnerGeneration?.() === ownerGeneration) clearPreviousOverride();
     if (params.supersedePendingSelection && deps.pendingSwitches) {
       if (deps.pendingSwitches.get(sessionId) === supersededSelection) {
         deps.pendingSwitches.forget?.(sessionId);

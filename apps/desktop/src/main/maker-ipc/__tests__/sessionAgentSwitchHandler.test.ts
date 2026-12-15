@@ -407,7 +407,7 @@ it.each([
   expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
 });
 
-it.each(['applied', 'write-failed', 'newer-selection'] as const)(
+it.each(['applied', 'guarded', 'pending', 'write-failed', 'newer-selection'] as const)(
   'uses the committed Claude source on the next send after a deferred local account switch (%s)',
   async outcome => {
     const {
@@ -435,9 +435,18 @@ it.each(['applied', 'write-failed', 'newer-selection'] as const)(
       acceptSessionRuntimeMutation({ sessionId, source: 'fallback', profile, deferred: false });
       recordUserSessionRuntimeMutation(sessionId, { preserveEffective: true });
       expect(getSessionRuntimeControlSnapshot(sessionId).effectiveOverride).toEqual(profile);
+      if (outcome === 'pending') {
+        acceptSessionRuntimeMutation({ sessionId, source: 'agent', profile: newer, deferred: true });
+      }
+      const { generation } = getSessionRuntimeControlSnapshot(sessionId);
+      const commit = vi.fn(async () => {});
       const switching = performSessionAgentSwitch(deps, {
         sessionId, targetAgentKind: agentKind, model, providerId, applyNow: true, skipBootstrap: true,
-        configStaged: true, preserveModelGroupBinding: true, localSubscriptionAccount: { changes: true, commit: async () => {} },
+        configStaged: outcome !== 'guarded', preserveModelGroupBinding: true, localSubscriptionAccount: { changes: true, commit },
+        supersedePendingSelection: outcome === 'guarded' ? true : undefined,
+        assertSelectionCurrent: outcome === 'guarded' ? () => {
+          if (getSessionRuntimeControlSnapshot(sessionId).generation !== generation) throw new Error('runtime generation changed');
+        } : undefined,
         routeChangeAttribution: { by: 'user', reason: 'explicit' },
         modelChoiceCommit: {
           expected: 'saved-choice',
@@ -446,14 +455,23 @@ it.each(['applied', 'write-failed', 'newer-selection'] as const)(
       });
       if (outcome === 'write-failed') {
         await expect(switching).rejects.toThrow('route write failed');
+        expect(commit).not.toHaveBeenCalled();
         expect(getSessionRuntimeControlSnapshot(sessionId).effectiveOverride).toEqual(profile);
         return;
       }
       await expect(switching).resolves.toMatchObject({ switched: true });
+      expect(commit).toHaveBeenCalledTimes(1);
+      if (outcome === 'pending') {
+        expect(getSessionRuntimeControlSnapshot(sessionId)).toMatchObject({
+          generation, pending: { profile: newer }, effectiveOverride: profile,
+        });
+      }
+      if (outcome === 'guarded') expect(getSessionRuntimeControlSnapshot(sessionId).generation).toBe(generation);
       expect(row.providerId).toBe(providerId);
       const target = { id: sessionId, agentKind, model, providerId: row.providerId, agentDeviceId: null };
       applySessionRuntimeOverrideForStart(target, false);
-      expect(target.providerId).toBe(outcome === 'newer-selection' ? newer.providerId : providerId);
+      const expectedProvider = outcome === 'pending' ? profile.providerId : providerId;
+      expect(target.providerId).toBe(outcome === 'newer-selection' ? newer.providerId : expectedProvider);
       expect(getSessionRuntimeControlSnapshot(sessionId).lastRouteChange).toMatchObject({ by: 'user', to: { providerId } });
     } finally {
       clearSessionRuntimeControlState(sessionId);
