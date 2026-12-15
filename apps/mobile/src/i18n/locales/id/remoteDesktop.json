@@ -20,6 +20,7 @@
   "privacyScreenHint": "Menutup layar komputer ini selama kontrol jarak jauh. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
   "privacyActive": "Penutup layar aktif. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
   "privacyFailed": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat.",
+  "privacyPermissionRequired": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat. Jika komputer yang dikendalikan adalah Mac, periksa izin kontrol untuk aplikasi Cindy yang sedang berjalan di Mac tersebut.",
   "clipboardSync": "Sinkronisasi clipboard",
   "clipboardSyncHint": "Saat aplikasi di depan, teks, gambar, dan teks berformat disinkronkan dua arah. Izinkan akses tempel jika iPhone memintanya.",
   "clipboardSyncConflict": "Clipboard di kedua sisi berubah dan keduanya disimpan. Salin lagi di salah satu perangkat untuk menyinkronkan.",

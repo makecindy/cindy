@@ -385,6 +385,7 @@ export interface BotGroupTimelineItemProps {
   shareScope: string;
   sharing: boolean;
   clampLongText?: boolean;
+  ownBubble?: boolean;
   showActions?: boolean;
   reactionGroupId?: string;
   attachmentGroupId?: string;
@@ -665,6 +666,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const hasText = message.content.trim().length > 0;
   const hasAttachments = (message.attachments?.length ?? 0) > 0;
   const self = message.authorKind === 'user' && message.isSelf !== false;
+  const ownBubble = self && props.ownBubble !== false;
   const hasReadMark = hasBotGroupReadMark(message);
   const readReceiptMessageId = props.readReceiptMessageId ?? (hasReadMark ? message.id : undefined);
   const readReceiptRead = props.readReceiptMessageId !== undefined ? props.readReceiptRead : (hasReadMark ? message.readByOthers : undefined);
@@ -856,6 +858,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                   <BotGroupMessageEditBox
                     edit={inlineEdit}
                     quote={quote}
+                    ownBubble={ownBubble}
                     attachments={hasAttachments ? <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} /> : undefined}
                   />
                 </div>
@@ -863,7 +866,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
               {!share && !inlineEdit && (hasText || hasAttachments || taskEntries) ? (
                 <div className={cn("flex min-w-0 max-w-full flex-col", outerThreadPreview ? "w-full" : "w-fit")}>
                   <div className="relative min-w-0 max-w-full">
-                    <ChatBubble ref={mentionTarget} data-group-locate-part="" speaker="user"
+                    <ChatBubble ref={mentionTarget} data-group-locate-part="" speaker="user" own={ownBubble}
                       data-testid="bot-group-self-bubble"
                       className={cn('flex flex-col', threadInBubble && threadPreview ? 'gap-0' : 'gap-2')}
                     >
@@ -1094,6 +1097,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                             sharing={sharing}
                             authorKind={message.authorKind}
                             readableLinks={!self}
+                            clampLongText={props.clampLongText}
                             messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
                             onRichSend={!props.readOnly && !sharing ? props.onRichSend : undefined}
                             content={message.content}

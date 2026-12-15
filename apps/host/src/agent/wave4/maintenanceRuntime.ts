@@ -15,6 +15,7 @@ import { captureDbWorkspaceMaintenance, captureMaintenanceRequest } from '../mai
 import { createHostMaintenanceLeafCommands } from '../maintenance/m3-electron-decoupled-sources.js';
 import { createWorktreeMaintenanceSources } from '../maintenance/worktree-maintenance-sources.js';
 import { worktreeMaintenancePolicyStore } from '../maintenance/worktreeMaintenanceCore.js';
+import { createWorktreeRecycleRuntime, type WorktreeRecycleRuntimePorts } from '../maintenance/worktreeRecycleRuntimeCore.js';
 import { holdError, type createHostWriteAdmission } from '../profile-hold.js';
 import type { HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
 
@@ -157,6 +158,9 @@ export interface DbWorkspaceMaintenancePorts {
   queueBusy(sessionId: string): boolean;
   homes(): CompanionHomeRegistry | null;
   documentRole(documentId: string): string | null;
+  recycleCredentials?: WorktreeRecycleRuntimePorts['credentials'];
+  recycleMaintenance?: WorktreeRecycleRuntimePorts['maintenance'];
+  publishWorktreeChanged?: WorktreeRecycleRuntimePorts['onRecycleChanged'];
 }
 
 export function createDbWorkspaceMaintenancePorts(ports: DbWorkspaceMaintenancePorts) {
@@ -195,6 +199,27 @@ export function createDbWorkspaceMaintenancePorts(ports: DbWorkspaceMaintenanceP
     async cleanupIdle(request: HostIpcHandlerContext, input: unknown) {
       const capture = captureMaintenanceRequest(...original(request));
       return createWorktreeMaintenanceSources(capture, ports.getMaker, ports.queueBusy).cleanupIdle(input);
+    },
+    async recycleList(request: HostIpcHandlerContext) {
+      const [dir, view, taskWriteAdmission, caller] = original(request);
+      return createWorktreeRecycleRuntime({
+        profileDir: dir,
+        lease: () => view,
+        taskWriteAdmission,
+        credentials: ports.recycleCredentials,
+        maintenance: ports.recycleMaintenance,
+      }).list(caller);
+    },
+    async recycleControl(request: HostIpcHandlerContext, input: unknown) {
+      const [dir, view, taskWriteAdmission, caller] = original(request);
+      return createWorktreeRecycleRuntime({
+        profileDir: dir,
+        lease: () => view,
+        taskWriteAdmission,
+        credentials: ports.recycleCredentials,
+        maintenance: ports.recycleMaintenance,
+        onRecycleChanged: ports.publishWorktreeChanged,
+      }).control(caller, input);
     },
     async cancel(request: HostIpcHandlerContext, botId: unknown) {
       const capture = captureDbWorkspaceMaintenance(...original(request));
