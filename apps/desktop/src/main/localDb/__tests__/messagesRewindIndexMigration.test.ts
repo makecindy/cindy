@@ -33,6 +33,10 @@ function explainDetails(db: Database.Database, sqlText: string, params: unknown[
   return rows.map((row) => row.detail);
 }
 
+function forceRewindAtIndex(sqlText: string): string {
+  return sqlText.replace(/FROM messages( m)? /, 'FROM messages$1 INDEXED BY idx_messages_rewind_at ');
+}
+
 function seedSkewedStats(db: Database.Database, rewindIndexStat: string): void {
   db.exec('ANALYZE');
   const hasStat4 = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat4'").get() !== undefined;
@@ -87,28 +91,16 @@ describeWithDb('0180 partial idx_messages_rewind_at migration', () => {
       const priorUserRoundSql =
         "SELECT created_at, rowid, agent_meta FROM messages WHERE session_id = ? AND role = 'user' AND rewind_at IS NULL AND (created_at < ? OR (created_at = ? AND rowid < ?)) ORDER BY created_at DESC, rowid DESC";
 
-      const beforeStatements: Array<{ sql: string; params: unknown[] }> = [];
-      await selectOrdinarySessionListRows(
-        drizzle(db, { schema, logger: { logQuery: (sqlText, params) => beforeStatements.push({ sql: sqlText, params }) } }),
-        { cap: 10, statusFilter: 'active' },
+      const forcedLegacyIndexQueries = [messageViewSql, cursorViewSql, historyJoinSql, rewindScanSql, priorUserRoundSql].map(
+        forceRewindAtIndex,
       );
-      const beforeListPlans = beforeStatements.flatMap(({ sql: sqlText, params }) => explainDetails(db, sqlText, params));
-      const sqliteVersion = (db.prepare('SELECT sqlite_version() AS v').get() as { v: string }).v;
-      const describePlan = (label: string, plan: string[]) => `${label} (sqlite ${sqliteVersion}):\n${plan.join('\n')}`;
-      expect(
-        beforeListPlans.some((d) => d.includes('idx_messages_rewind_at')),
-        describePlan('session list', beforeListPlans),
-      ).toBe(true);
-      const beforeHistoryPlan = explainDetails(db, historyJoinSql, ['s1', 's2']);
-      expect(
-        beforeHistoryPlan.some((d) => d.includes('idx_messages_rewind_at')),
-        describePlan('history join', beforeHistoryPlan),
-      ).toBe(true);
-      const beforeRewindScanPlan = explainDetails(db, rewindScanSql, ['s1']);
-      expect(
-        beforeRewindScanPlan.some((d) => d.includes('idx_messages_rewind_at')),
-        describePlan('rewind scan', beforeRewindScanPlan),
-      ).toBe(true);
+      const legacyIndexRow = db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_rewind_at'")
+        .get() as { sql: string } | undefined;
+      expect(legacyIndexRow?.sql).not.toMatch(/\bWHERE\b/i);
+      for (const forced of forcedLegacyIndexQueries) {
+        expect(() => db.prepare(forced)).not.toThrow();
+      }
 
       runMigrationReplay(db, {
         drizzleDir,
@@ -120,6 +112,10 @@ describeWithDb('0180 partial idx_messages_rewind_at migration', () => {
         .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_rewind_at'")
         .get() as { sql: string } | undefined;
       expect(indexRow?.sql).toMatch(/WHERE[\s\S]*rewind_at[\s\S]*IS NOT NULL/i);
+
+      for (const forced of forcedLegacyIndexQueries) {
+        expect(() => db.prepare(forced)).toThrow(/no query solution/);
+      }
 
       const remainingStat = db
         .prepare("SELECT stat FROM sqlite_stat1 WHERE tbl = 'messages' AND idx = 'idx_messages_rewind_at'")
