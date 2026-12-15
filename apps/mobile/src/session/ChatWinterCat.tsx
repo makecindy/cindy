@@ -1,21 +1,29 @@
 import { useIsFocused } from 'expo-router';
 import { useEffect, useImperativeHandle, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Animated, Platform, Pressable, StyleSheet, View, type GestureResponderEvent } from 'react-native';
+import { Animated, Easing, Platform, StyleSheet, View, type NativeTouchEvent } from 'react-native';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useTheme } from '@/theme';
 import { useChatSnowActive } from '@/theme/chatSnowPreference';
-import { ChatWinterCatArt, winterCatSize } from './ChatWinterCatArt';
+import {
+  ChatWinterCatArt,
+  hitsWinterCatFace,
+  winterCatPerchHeight,
+  winterCatSize,
+  type WinterCatExpression,
+  type WinterCatGaze,
+} from './ChatWinterCatArt';
 
 type Point = { x: number; y: number };
-type Expression = 'open' | 'asleep' | 'smile' | 'yawn';
-type Timer = ReturnType<typeof setTimeout>;
-export type ChatWinterCatHandle = { lookAtCaret: (point: Point, typing: boolean) => void };
+export type WinterCatTouchPhase = 'start' | 'move' | 'end' | 'cancel';
+export type ChatWinterCatHandle = {
+  lookAtCaret: (point: Point, typing: boolean) => void;
+  observeTouch: (phase: WinterCatTouchPhase, event: NativeTouchEvent) => void;
+};
 
-const center: Point = { x: 0, y: 0 };
-const napDelay = 8_000;
-const time = (value: Animated.Value, toValue: number, duration: number) =>
-  Animated.timing(value, { toValue, duration, useNativeDriver: true, isInteraction: false });
+const center: WinterCatGaze = { x: 0, y: 0, turn: 0 };
+const time = (value: Animated.Value, toValue: number, duration: number, easing = Easing.inOut(Easing.ease)) =>
+  Animated.timing(value, { toValue, duration, easing, useNativeDriver: true, isInteraction: false });
 
 export function useChatWinterCatVisible() {
   const snow = useChatSnowActive();
@@ -28,24 +36,28 @@ export function ChatWinterCat({ ref }: { ref: Ref<ChatWinterCatHandle> }) {
   const { mode } = useTheme();
   const animating = useLoopingAnimation();
   const anchor = useRef<ComponentRef<typeof View>>(null);
-  const [eyes, setEyes] = useState<Expression>('open');
+  const [eyes, setEyes] = useState<WinterCatExpression>('open');
   const [gaze, setGaze] = useState(center);
   const [motion] = useState(() => ({
     doze: new Animated.Value(0),
     headSnow: new Animated.Value(0),
+    headSnowSize: new Animated.Value(0),
     backSnow: new Animated.Value(0),
+    backSnowSize: new Animated.Value(0),
     shake: new Animated.Value(0),
     stretch: new Animated.Value(0),
+    breath: new Animated.Value(0),
+    tailSway: new Animated.Value(0),
     leftEar: new Animated.Value(0),
     rightEar: new Animated.Value(0),
-    paw: new Animated.Value(0),
+    pawTap: new Animated.Value(0),
     powder: new Animated.Value(0),
   }));
-  const interaction = useRef<{
-    look: ChatWinterCatHandle['lookAtCaret'];
-    pet: (event: GestureResponderEvent) => void;
-  } | null>(null);
-  useImperativeHandle(ref, () => ({ lookAtCaret: (point, typing) => interaction.current?.look(point, typing) }), []);
+  const interaction = useRef<(ChatWinterCatHandle & { pet: (face?: Point) => void }) | null>(null);
+  useImperativeHandle(ref, () => ({
+    lookAtCaret: (point, typing) => interaction.current?.lookAtCaret(point, typing),
+    observeTouch: (phase, event) => interaction.current?.observeTouch(phase, event),
+  }), []);
 
   useEffect(() => {
     if (!animating) {
@@ -54,59 +66,89 @@ export function ChatWinterCat({ ref }: { ref: Ref<ChatWinterCatHandle> }) {
       return;
     }
 
-    let resting: Expression = 'open';
+    let resting: WinterCatExpression = 'open';
     let hasSnow = false;
-    let earlierPet = -Infinity;
+    let active = true;
     let earlierTyping = -Infinity;
     let lastPosition = 0;
-    let gazeTimer: Timer | undefined;
-    let smileTimer: Timer | undefined;
-    const napTimers: Timer[] = [];
+    let gazeTimer: ReturnType<typeof setTimeout> | undefined;
+    let smileTimer: ReturnType<typeof setTimeout> | undefined;
+    let sleepingMotion: Animated.CompositeAnimation | undefined;
+    let touch: { id: number; at: number; x: number; y: number } | null = null;
+    const napTimers: Array<ReturnType<typeof setTimeout>> = [];
 
     function clearNap() {
       napTimers.forEach(clearTimeout);
       napTimers.length = 0;
     }
 
-    function showEyes(next: Expression) {
+    function showEyes(next: WinterCatExpression) {
       resting = next;
       setEyes(next);
     }
 
+    function settleSnow(opacity: Animated.Value, size: Animated.Value) {
+      hasSnow = true;
+      time(opacity, 1, 2_000, Easing.out(Easing.ease)).start();
+      time(size, 1, 16_000, Easing.linear).start();
+    }
+
+    function fallAsleep() {
+      showEyes('asleep');
+      time(motion.doze, 1, 2_700, Easing.bezier(0.38, 0, 0.24, 1)).start();
+      sleepingMotion = Animated.parallel([
+        Animated.loop(Animated.sequence([time(motion.breath, 1, 1_800), time(motion.breath, 0, 1_800)])),
+        Animated.loop(Animated.sequence([
+          Animated.delay(9_900), time(motion.tailSway, 5, 950), time(motion.tailSway, 0, 1_250), Animated.delay(3_900),
+        ])),
+      ]);
+      sleepingMotion.start();
+      napTimers.push(
+        setTimeout(() => settleSnow(motion.headSnow, motion.headSnowSize), 3_000),
+        setTimeout(() => settleSnow(motion.backSnow, motion.backSnowSize), 4_500),
+      );
+    }
+
     function sleepAfterIdle() {
       clearNap();
-      napTimers.push(setTimeout(() => {
-        showEyes('yawn');
-        napTimers.push(setTimeout(() => {
-          showEyes('asleep');
-          time(motion.doze, 1, 570).start();
-          napTimers.push(
-            setTimeout(() => {
-              hasSnow = true;
-              time(motion.headSnow, 1, 620).start();
-            }, 1_050),
-            setTimeout(() => time(motion.backSnow, 1, 800).start(), 2_550),
-          );
-        }, 600));
-      }, napDelay));
+      napTimers.push(
+        setTimeout(() => showEyes('bored'), 4_800),
+        setTimeout(() => {
+          showEyes('yawn');
+          time(motion.shake, -4, 350).start();
+          napTimers.push(setTimeout(() => {
+            time(motion.shake, 0, 300).start();
+            fallAsleep();
+          }, 420));
+        }, 12_000),
+      );
     }
 
     function wake() {
       clearTimeout(smileTimer);
       if (resting === 'asleep') {
+        sleepingMotion?.stop();
+        time(motion.breath, 0, 260).start();
         time(motion.doze, 0, 320).start();
-        Animated.sequence([time(motion.stretch, 1, 350), time(motion.stretch, 0, 580)]).start();
+        motion.stretch.setValue(0);
+        time(motion.stretch, 1, 1_120, Easing.bezier(0.2, 0.8, 0.3, 1)).start();
+        Animated.sequence([time(motion.tailSway, 8, 440), time(motion.tailSway, -3, 350), time(motion.tailSway, 0, 330)]).start();
       }
       if (hasSnow) {
         hasSnow = false;
-        Animated.parallel([time(motion.headSnow, 0, 210), time(motion.backSnow, 0, 240)]).start();
+        Animated.parallel([
+          time(motion.headSnow, 0, 130),
+          time(motion.backSnow, 0, 130),
+          time(motion.headSnowSize, 0, 160),
+          time(motion.backSnowSize, 0, 160),
+        ]).start();
         motion.powder.setValue(0);
         time(motion.powder, 1, 970).start();
         Animated.sequence([
-          time(motion.shake, -2, 65),
-          time(motion.shake, 2, 120),
-          time(motion.shake, -1.6, 105),
-          time(motion.shake, 0, 170),
+          time(motion.shake, -4, 65),
+          time(motion.shake, 3, 95),
+          time(motion.shake, -2, 100),
+          time(motion.shake, 0, 80),
         ]).start();
       }
       if (resting !== 'open') showEyes('open');
@@ -114,54 +156,79 @@ export function ChatWinterCat({ ref }: { ref: Ref<ChatWinterCatHandle> }) {
     }
 
     function flick(ear: Animated.Value, direction: number) {
-      Animated.sequence([time(ear, direction * 2.1, 80), time(ear, 0, 200)]).start();
+      Animated.sequence([time(ear, direction * 8, 198), time(ear, direction * -2, 211), time(ear, 0, 211)]).start();
+    }
+
+    function pet(face?: Point) {
+      const wasAsleep = resting === 'asleep';
+      wake();
+      if (wasAsleep) return;
+      if (face && face.y < 13) {
+        if (face.x < winterCatSize.width * 0.43) flick(motion.leftEar, -1);
+        else flick(motion.rightEar, 1);
+        return;
+      }
+      showEyes('smile');
+      Animated.sequence([time(motion.shake, 2.6, 190), time(motion.shake, 0, 390)]).start();
+      smileTimer = setTimeout(() => showEyes('open'), 800);
     }
 
     interaction.current = {
-      look(point, typing) {
+      lookAtCaret(point, typing) {
         wake();
         if (typing && Date.now() - earlierTyping > 230) {
           earlierTyping = Date.now();
           flick(motion.leftEar, -1);
           flick(motion.rightEar, 1);
-          Animated.sequence([time(motion.paw, -3.4, 95), time(motion.paw, 0, 145)]).start();
+          Animated.sequence([time(motion.pawTap, 1, 260), time(motion.pawTap, 0, 162)]).start();
         }
 
         const position = ++lastPosition;
         anchor.current?.measureInWindow((left, top, width, height) => {
           if (position !== lastPosition || width === 0 || height === 0) return;
-          setGaze({
-            x: 3.15 * Math.tanh((point.x - left - width * 0.44) / 74),
-            y: 1.55 * Math.tanh((point.y - top - height * 0.43) / 52),
-          });
+          const dx = point.x - left - width * 0.42;
+          const dy = point.y - top - height * 0.35;
+          const x = Math.tanh(dx / 60);
+          const y = Math.tanh(dy / 85);
+          const length = Math.max(1, Math.hypot(x, y));
+          setGaze({ x: 1.65 * x / length, y: 0.92 * y / length, turn: Math.tanh(dx / 110) });
           clearTimeout(gazeTimer);
           gazeTimer = setTimeout(() => setGaze(center), 950);
         });
       },
-      pet({ nativeEvent: { locationX, locationY } }) {
-        if (Date.now() - earlierPet < 280 || locationX < 0 || locationX > winterCatSize.width || locationY < 0 || locationY > winterCatSize.height) return;
-        earlierPet = Date.now();
-        const wasAsleep = resting === 'asleep';
-        wake();
-        if (wasAsleep) return;
-        if (locationY > 1 && locationY < 16) {
-          if (locationX < winterCatSize.width * 0.43) flick(motion.leftEar, -1);
-          else flick(motion.rightEar, 1);
+      observeTouch(phase, event) {
+        if (phase === 'start') {
+          touch = event.touches.length === 1
+            ? { id: event.identifier, x: event.pageX, y: event.pageY, at: Date.now() }
+            : null;
           return;
         }
-        showEyes('smile');
-        Animated.sequence([time(motion.shake, 1.3, 190), time(motion.shake, 0, 390)]).start();
-        smileTimer = setTimeout(() => showEyes('open'), 800);
+        if (!touch) return;
+        if (phase === 'cancel' || touch.id !== event.identifier || Math.hypot(event.pageX - touch.x, event.pageY - touch.y) > 6) {
+          touch = null;
+          return;
+        }
+        if (phase !== 'end') return;
+        const { x, y, at } = touch;
+        touch = null;
+        if (Date.now() - at > 420 || event.touches.length) return;
+        anchor.current?.measureInWindow((left, top, width, height) => {
+          const face = { x: x - left, y: y - top };
+          if (active && width > 0 && height > 0 && hitsWinterCatFace(face.x, face.y)) pet(face);
+        });
       },
+      pet,
     };
 
     sleepAfterIdle();
     return () => {
+      active = false;
       interaction.current = null;
       lastPosition += 1;
       clearNap();
       clearTimeout(gazeTimer);
       clearTimeout(smileTimer);
+      sleepingMotion?.stop();
       for (const value of Object.values(motion)) {
         value.stopAnimation();
         value.setValue(0);
@@ -170,25 +237,31 @@ export function ChatWinterCat({ ref }: { ref: Ref<ChatWinterCatHandle> }) {
   }, [animating, motion]);
 
   return (
-    <View pointerEvents="box-none" style={styles.perch}>
-      <View ref={anchor} collapsable={false} pointerEvents="box-none" style={styles.cat}>
+    <View pointerEvents="none" style={styles.perch}>
+      <View
+        ref={anchor}
+        collapsable={false}
+        pointerEvents="none"
+        accessible={animating}
+        accessibilityLabel={t('settings.appearance.appIcon.options.cat')}
+        accessibilityRole="button"
+        onAccessibilityTap={() => interaction.current?.pet()}
+        style={styles.cat}
+        testID="session.winterCat"
+      >
         <ChatWinterCatArt mode={mode} gaze={gaze} eyes={eyes} {...motion} />
-        {animating && (
-          <Pressable
-            accessibilityLabel={t('settings.appearance.appIcon.options.cat')}
-            accessibilityRole="button"
-            onPress={(event) => interaction.current?.pet(event)}
-            onPressMove={(event) => interaction.current?.pet(event)}
-            style={StyleSheet.absoluteFill}
-            testID="session.winterCat"
-          />
-        )}
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  perch: { height: winterCatSize.height, alignItems: 'center', justifyContent: 'flex-end' },
+  perch: {
+    height: winterCatSize.height,
+    marginBottom: winterCatPerchHeight - winterCatSize.height,
+    alignItems: 'center',
+    overflow: 'visible',
+    zIndex: 1,
+  },
   cat: winterCatSize,
 });

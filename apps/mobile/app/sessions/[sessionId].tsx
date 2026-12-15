@@ -2202,6 +2202,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const voiceStopAfterStartRef = useRef(false);
   const finishVoiceRecordingRef = useRef<((options?: { focusInput?: boolean }) => void) | null>(null);
   const composerInputRef = useRef<ComposerRichInputHandle | null>(null);
+  const winterCatRef = useRef<ChatWinterCatHandle>(null);
+  const winterCatVisible = useChatWinterCatVisible();
   const voiceControllerSessionRef = useRef<MobileVoiceControllerSession | null>(null);
   const voiceDictionaryLearningTrackerRef = useRef<MobileVoiceDictionaryLearningTracker | null>(null);
   const sendLatestRef = useRef<
@@ -13685,7 +13687,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             onClose={() => setComposerPreviewAttachmentId(null)}
           />
           {composerAnnotations.host}
-        <View style={styles.sessionMainLayer} testID="session.mainLayer">
+        <View
+          style={styles.sessionMainLayer}
+          onTouchStart={winterCatVisible ? (event) => winterCatRef.current?.observeTouch('start', event.nativeEvent) : undefined}
+          onTouchMove={winterCatVisible ? (event) => winterCatRef.current?.observeTouch('move', event.nativeEvent) : undefined}
+          onTouchEnd={winterCatVisible ? (event) => winterCatRef.current?.observeTouch('end', event.nativeEvent) : undefined}
+          onTouchCancel={winterCatVisible ? (event) => winterCatRef.current?.observeTouch('cancel', event.nativeEvent) : undefined}
+          testID="session.mainLayer"
+        >
           <ChatSnowfall />
           {isSharedTaskAccessRevoked ? (
             <ScrollView contentContainerStyle={{ paddingTop: messageListTopOverlayHeight + spacing.lg, paddingHorizontal: spacing.lg }}>
@@ -14595,6 +14604,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 source={composerDraftSource}
                 sessionId={sessionId}
                 composerInputRef={composerInputRef}
+                winterCatRef={winterCatRef}
+                winterCatVisible={winterCatVisible}
                 canUseComposer={canUseComposer}
                 canStopComposer={canStopComposer}
                 canUseRemoteSessionControls={canUseRemoteSessionControls}
@@ -15513,6 +15524,8 @@ interface SessionComposerInputProps {
   source: ComposerDraftSource;
   sessionId: string;
   composerInputRef: RefObject<ComposerRichInputHandle | null>;
+  winterCatRef: RefObject<ChatWinterCatHandle | null>;
+  winterCatVisible: boolean;
   canUseComposer: boolean;
   canStopComposer: boolean;
   canUseRemoteSessionControls: boolean;
@@ -15560,7 +15573,7 @@ function SessionComposerInput({
   dictationBlockedByVoiceCall = false,
   promptRecommendation,
   onDismissPromptRecommendation,
-  source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
+  source, sessionId, composerInputRef, winterCatRef, winterCatVisible, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
   onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkAction, onHoldToTalkActiveChange,
 }: SessionComposerInputProps) {
@@ -15572,8 +15585,7 @@ function SessionComposerInput({
   const windowDimensions = useAdaptiveWindow();
   const composerDock = useComposerDock();
   const [composerFocused, setComposerFocused] = useState(false);
-  const showWinterCat = useChatWinterCatVisible() && canUseComposer;
-  const winterCatRef = useRef<ChatWinterCatHandle>(null);
+  const showWinterCat = winterCatVisible && canUseComposer;
   const lookAtComposerCaret = useCallback((point: { x: number; y: number }, typing: boolean) => {
     winterCatRef.current?.lookAtCaret(point, typing);
   }, []);
@@ -15913,6 +15925,7 @@ function SessionComposerInput({
                     paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
                   },
                 ]}
+                pointerEvents="box-none"
                 testID="session.composer"
               >
                 {voiceStatusVisible ? (
