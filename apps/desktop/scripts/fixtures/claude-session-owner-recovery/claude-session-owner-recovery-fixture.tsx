@@ -49,7 +49,7 @@ function Fixture({ kind }: { kind: string }) {
 void mountPage({
   route: '/cc-agent/fixture-task',
   host: (ctx) => ({
-    localDb: { messages: { list: async (_id: string, opts?: { before?: string }) =>
+    localDb: { sessions: { get: async () => session }, messages: { list: async (_id: string, opts?: { before?: string }) =>
       ctx.case === 'copy-only' || opts?.before ? [] : [boundary] } },
     deviceLink: {
       listDevices: async () => [], getState: async () => ({ remoteControlEnabled: false, linkStatus: 'stopped' }),
