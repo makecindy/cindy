@@ -117,7 +117,7 @@ export function sortProjectsForSidebar(
   }
 
   if (
-    sortBy === 'recency' &&
+    (sortBy === 'recency' || sortBy === 'manual') &&
     priorityContext &&
     withSortedSessions.some((project) => hasRunningRecencyBoost(project.sessions, priorityContext))
   ) {

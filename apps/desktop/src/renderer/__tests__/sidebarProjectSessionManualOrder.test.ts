@@ -316,6 +316,18 @@ describe('retainStoredSessionKeys hidden subsequence', () => {
   });
 });
 
+describe('reconcileManualSessionOrder first manual order', () => {
+  it('keeps hidden rows in fallback order when the first reorder was filtered', () => {
+    expect(reconcileManualSessionOrder(['b', 'a', 'c'], ['a', 'x', 'b', 'y', 'c'])).toEqual([
+      'b',
+      'a',
+      'x',
+      'y',
+      'c',
+    ]);
+  });
+});
+
 describe('reconcileManualSessionOrder automation groups', () => {
   it('places a new group member next to its existing group instead of the fallback slot', () => {
     const groups: Record<string, string> = { g1: 'g', g2: 'g', g3: 'g' };

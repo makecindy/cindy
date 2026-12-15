@@ -1106,6 +1106,13 @@ export function reconcileManualSessionOrder(
 ): string[] {
   const result = filterManualSessionOrder(stored, fallbackOrderedKeys);
   const placed = new Set(result);
+  let lastInsertedIndex = -1;
+  const place = (index: number, key: string) => {
+    const insertAt = lastInsertedIndex >= 0 && index <= lastInsertedIndex ? lastInsertedIndex + 1 : index;
+    result.splice(insertAt, 0, key);
+    placed.add(key);
+    lastInsertedIndex = insertAt;
+  };
   fallbackOrderedKeys.forEach((key, index) => {
     if (placed.has(key)) return;
     const groupKey = groupKeyOf?.(key) ?? null;
@@ -1118,8 +1125,7 @@ export function reconcileManualSessionOrder(
         }
       }
       if (groupAnchor >= 0) {
-        result.splice(groupAnchor + 1, 0, key);
-        placed.add(key);
+        place(groupAnchor + 1, key);
         return;
       }
     }
@@ -1131,8 +1137,7 @@ export function reconcileManualSessionOrder(
         break;
       }
     }
-    result.splice(insertAt, 0, key);
-    placed.add(key);
+    place(insertAt, key);
   });
   return result;
 }
