@@ -51,6 +51,7 @@ export type CreationPreview = {
   handedOff?: boolean;
   dispatching?: boolean;
   editAfterFailure?: () => void;
+  failureMessage?: string;
 };
 const creationPreviews = new Map<string, CreationPreview>();
 const shards = new Map<string, DeviceShard>();

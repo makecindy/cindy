@@ -93,3 +93,7 @@ export function hostRuntimeLayout() {
     harnessRoot: release ? resource('harnesses') : path.join(root, 'apps'),
   };
 }
+
+export function hasAgentNetRuntimeAssets(layout, fileExists = fs.existsSync) {
+  return Boolean(layout.packaged) || (fileExists(layout.agentNetWorker) && fileExists(layout.agentNetCore));
+}

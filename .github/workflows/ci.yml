@@ -245,13 +245,13 @@ jobs:
             pnpm-workspace.yaml
 
       - name: Select Linux x64 runner dependencies
-        run: pnpm config set --location=project --json supportedArchitectures '{"os":["linux"],"cpu":["x64"],"libc":["glibc"]}'
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
 
       - name: Restore pnpm lockfile verification
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         env:
@@ -326,13 +326,13 @@ jobs:
             pnpm-workspace.yaml
 
       - name: Select Linux x64 runner dependencies
-        run: pnpm config set --location=project --json supportedArchitectures '{"os":["linux"],"cpu":["x64"],"libc":["glibc"]}'
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
 
       - name: Restore pnpm lockfile verification
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         env:
@@ -375,13 +375,13 @@ jobs:
             pnpm-workspace.yaml
 
       - name: Select Linux x64 runner dependencies
-        run: pnpm config set --location=project --json supportedArchitectures '{"os":["linux"],"cpu":["x64"],"libc":["glibc"]}'
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
 
       - name: Restore pnpm lockfile verification
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         env:
@@ -420,13 +420,13 @@ jobs:
             pnpm-workspace.yaml
 
       - name: Select Linux x64 runner dependencies
-        run: pnpm config set --location=project --json supportedArchitectures '{"os":["linux"],"cpu":["x64"],"libc":["glibc"]}'
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
 
       - name: Restore pnpm lockfile verification
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         env:
@@ -475,14 +475,14 @@ jobs:
             pnpm-workspace.yaml
 
       - name: Select Linux x64 unit-test dependencies
-        run: pnpm config set --location=project --json supportedArchitectures '{"os":["linux"],"cpu":["x64"],"libc":["glibc"]}'
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
 
       - name: Restore pnpm lockfile verification
         id: pnpm-verification
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         env:
@@ -505,7 +505,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/ripgrep-bin
-          key: ripgrep-bin-${{ runner.os }}-${{ hashFiles('tools/ripgrep/latest.json') }}
+          key: ripgrep-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ripgrep/latest.json') }}
 
       - name: Install bundled ripgrep
         env:
@@ -598,13 +598,13 @@ jobs:
             pnpm-workspace.yaml
 
       - name: Select Linux x64 unit-test dependencies
-        run: pnpm config set --location=project --json supportedArchitectures '{"os":["linux"],"cpu":["x64"],"libc":["glibc"]}'
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
 
       - name: Restore pnpm lockfile verification
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         env:
@@ -615,7 +615,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/ripgrep-bin
-          key: ripgrep-bin-${{ runner.os }}-${{ hashFiles('tools/ripgrep/latest.json') }}
+          key: ripgrep-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ripgrep/latest.json') }}
 
       - name: Install bundled ripgrep
         env:
@@ -677,13 +677,13 @@ jobs:
             pnpm-workspace.yaml
 
       - name: Select Linux x64 unit-test dependencies
-        run: pnpm config set --location=project --json supportedArchitectures '{"os":["linux"],"cpu":["x64"],"libc":["glibc"]}'
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
 
       - name: Restore pnpm lockfile verification
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         env:
@@ -719,13 +719,13 @@ jobs:
             pnpm-workspace.yaml
 
       - name: Select Linux x64 unit-test dependencies
-        run: pnpm config set --location=project --json supportedArchitectures '{"os":["linux"],"cpu":["x64"],"libc":["glibc"]}'
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
 
       - name: Restore pnpm lockfile verification
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         env:
@@ -737,7 +737,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/ripgrep-bin
-          key: ripgrep-bin-${{ runner.os }}-${{ hashFiles('tools/ripgrep/latest.json') }}
+          key: ripgrep-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ripgrep/latest.json') }}
 
       - name: Install bundled ripgrep
         env:
@@ -820,13 +820,15 @@ jobs:
       - name: Select native Host dependencies (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: pnpm.cmd config set --location=project --json supportedArchitectures '{\"os\":[\"win32\"],\"cpu\":[\"x64\"],\"libc\":[\"glibc\"]}'
+        run: |
+          $arch = (node -p "process.arch").Trim()
+          pnpm.cmd config set --location=project --json supportedArchitectures ('{\"os\":[\"win32\"],\"cpu\":[\"' + $arch + '\"],\"libc\":[\"glibc\"]}')
       - name: Restore pnpm lockfile verification
         id: pnpm-verification
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
       - name: Install dependencies
         env:
           pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
@@ -1055,9 +1057,11 @@ jobs:
       # Only this x64 unit-test job needs the runner's native dependencies.
       # Set the checkout's config so later pnpm run commands keep the same
       # selection instead of automatically reinstalling the packaging matrix.
-      - name: Select Windows x64 unit-test dependencies
+      - name: Select Windows native unit-test dependencies
         shell: pwsh
-        run: pnpm.cmd config set --location=project --json supportedArchitectures '{\"os\":[\"win32\"],\"cpu\":[\"x64\"],\"libc\":[\"glibc\"]}'
+        run: |
+          $arch = (node -p "process.arch").Trim()
+          pnpm.cmd config set --location=project --json supportedArchitectures ('{\"os\":[\"win32\"],\"cpu\":[\"' + $arch + '\"],\"libc\":[\"glibc\"]}')
 
       # setup-node restores the package store. pnpm keeps its lockfile verification
       # result separately and checks the lockfile and active policies on reuse.
@@ -1066,7 +1070,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         id: install
@@ -1097,7 +1101,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/ripgrep-bin
-          key: ripgrep-bin-${{ runner.os }}-${{ hashFiles('tools/ripgrep/latest.json') }}
+          key: ripgrep-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ripgrep/latest.json') }}
 
       - name: Install bundled ripgrep
         env:
@@ -1167,15 +1171,17 @@ jobs:
             pnpm-lock.yaml
             pnpm-workspace.yaml
 
-      - name: Select Windows x64 unit-test dependencies
+      - name: Select Windows native unit-test dependencies
         shell: pwsh
-        run: pnpm.cmd config set --location=project --json supportedArchitectures '{\"os\":[\"win32\"],\"cpu\":[\"x64\"],\"libc\":[\"glibc\"]}'
+        run: |
+          $arch = (node -p "process.arch").Trim()
+          pnpm.cmd config set --location=project --json supportedArchitectures ('{\"os\":[\"win32\"],\"cpu\":[\"' + $arch + '\"],\"libc\":[\"glibc\"]}')
 
       - name: Restore pnpm lockfile verification
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         env:
@@ -1187,7 +1193,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/ripgrep-bin
-          key: ripgrep-bin-${{ runner.os }}-${{ hashFiles('tools/ripgrep/latest.json') }}
+          key: ripgrep-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ripgrep/latest.json') }}
 
       - name: Install bundled ripgrep
         env:
@@ -1244,15 +1250,17 @@ jobs:
             pnpm-lock.yaml
             pnpm-workspace.yaml
 
-      - name: Select Windows x64 unit-test dependencies
+      - name: Select Windows native unit-test dependencies
         shell: pwsh
-        run: pnpm.cmd config set --location=project --json supportedArchitectures '{\"os\":[\"win32\"],\"cpu\":[\"x64\"],\"libc\":[\"glibc\"]}'
+        run: |
+          $arch = (node -p "process.arch").Trim()
+          pnpm.cmd config set --location=project --json supportedArchitectures ('{\"os\":[\"win32\"],\"cpu\":[\"' + $arch + '\"],\"libc\":[\"glibc\"]}')
 
       - name: Restore pnpm lockfile verification
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         env:
@@ -1297,15 +1305,17 @@ jobs:
             pnpm-lock.yaml
             pnpm-workspace.yaml
 
-      - name: Select Windows x64 unit-test dependencies
+      - name: Select Windows native unit-test dependencies
         shell: pwsh
-        run: pnpm.cmd config set --location=project --json supportedArchitectures '{\"os\":[\"win32\"],\"cpu\":[\"x64\"],\"libc\":[\"glibc\"]}'
+        run: |
+          $arch = (node -p "process.arch").Trim()
+          pnpm.cmd config set --location=project --json supportedArchitectures ('{\"os\":[\"win32\"],\"cpu\":[\"' + $arch + '\"],\"libc\":[\"glibc\"]}')
 
       - name: Restore pnpm lockfile verification
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         env:
@@ -1375,7 +1385,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         env:
@@ -1389,7 +1399,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/ripgrep-bin
-          key: ripgrep-bin-${{ runner.os }}-${{ hashFiles('tools/ripgrep/latest.json') }}
+          key: ripgrep-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ripgrep/latest.json') }}
 
       - name: Install bundled ripgrep
         if: needs.changes.outputs.desktop_companion_db == 'true' || needs.changes.outputs.windows_git_checks == 'true' || needs.changes.outputs.database_maybe == 'true'
@@ -1507,13 +1517,13 @@ jobs:
             pnpm-workspace.yaml
 
       - name: Select Linux x64 runner dependencies
-        run: pnpm config set --location=project --json supportedArchitectures '{"os":["linux"],"cpu":["x64"],"libc":["glibc"]}'
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
 
       - name: Restore pnpm lockfile verification
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
       - name: Install dependencies
         env:
@@ -1526,7 +1536,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/ripgrep-bin
-          key: ripgrep-bin-${{ runner.os }}-${{ hashFiles('tools/ripgrep/latest.json') }}
+          key: ripgrep-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ripgrep/latest.json') }}
 
       - name: Install bundled ripgrep
         env:

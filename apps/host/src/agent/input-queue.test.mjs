@@ -62,6 +62,8 @@ import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
   ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS,
   ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
   ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
   ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
@@ -7701,6 +7703,110 @@ test('auto-resume Antigravity stale model catalog with model-group routing: Host
       await settle();
     }
     assert.equal(repeated.h.maker.sessions.get('r'), thirdSession, 'a third stale catalog in a row must not auto-rebuild again');
+    assert.equal(repeated.response.writableEnded, true);
+    const last = repeated.streamed().filter(e => e.type === 'error').at(-1);
+    assert.equal(last.autoResumePending, undefined);
+    assert.equal(repeated.errorRows().length, 1);
+
+    await repeated.h.queue.retryLastError('r');
+    const manualRebuiltSession = await waitForRebuild(repeated, thirdSession);
+    assert.ok(manualRebuiltSession && manualRebuiltSession !== thirdSession, 'manual retryLastError must close and rebuild the poisoned agy process');
+    manualRebuiltSession.emit({ type: 'text', data: { text: 'recovered on manual retry', isFinal: true } });
+    manualRebuiltSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(repeated.h.queue.projection('r').error, null);
+  } finally {
+    t.mock.timers.reset();
+    await repeated.h.queue.dispose();
+  }
+});
+
+test('auto-resume Antigravity executor missing-tool-step failure: Host rebuilds after progress, caps consecutive rebuilds at 2, and rebuilds poisoned runtime on manual retry', async t => {
+  const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const AGY_EXECUTOR_STEP_ERROR = {
+    reason: 'acp-request-failed',
+    message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+    isTerminal: true,
+  };
+  const agyOverrides = {
+    readSession: async sessionId => ({
+      id: sessionId,
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir: os.tmpdir(),
+      providerId: AGY_PROVIDER,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+  };
+  const assertContinuationOnly = session => {
+    const resumedInput = String(session.sent.at(-1));
+    assert.notEqual(resumedInput, 'long job', 'the original message must not be sent again');
+    assert.match(resumedInput, /continue from where it left off/);
+  };
+  const waitForRebuild = async (r, previous) => {
+    for (let i = 0; i < 100; i += 1) {
+      const current = r.h.maker.sessions.get('r');
+      if (current && current !== previous && current.sent.length >= 1) return current;
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    return r.h.maker.sessions.get('r');
+  };
+  const emitExecutorStepError = session => {
+    const token = session.sendOptions.at(-1)?.turnAttemptToken;
+    session.emit({
+      type: 'error',
+      data: AGY_EXECUTOR_STEP_ERROR,
+      ...(typeof token === 'number' ? { turnAttemptToken: token } : {}),
+    });
+  };
+
+  const fresh = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = fresh.session;
+    emitExecutorStepError(firstSession);
+    await settle();
+    assert.equal(fresh.response.writableEnded, true, 'fresh turn without observed progress must not auto-continue');
+    assert.equal(fresh.errorRows().length, 1);
+  } finally {
+    t.mock.timers.reset();
+    await fresh.h.queue.dispose();
+  }
+
+  const repeated = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = repeated.session;
+    firstSession.emit({ type: 'tool_use', data: { id: 'tool-1', name: 'run_command', input: { command: 'ls' } } });
+    emitExecutorStepError(firstSession);
+    await settle();
+    assert.equal(repeated.response.writableEnded, false, 'executor step error after tool_use must auto-rebuild and continue');
+    const pending = repeated.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS);
+
+    const secondSession = await waitForRebuild(repeated, firstSession);
+    assert.ok(secondSession && secondSession !== firstSession, 'poisoned agy runtime must be closed and rebuilt');
+    assert.equal(getSessionProvider('r'), AGY_PROVIDER, 'closeRuntime rebuild must keep session provider');
+    assertContinuationOnly(secondSession);
+
+    secondSession.resumedFromNativeSession = true;
+    emitExecutorStepError(secondSession);
+    await settle();
+    const thirdSession = await waitForRebuild(repeated, secondSession);
+    assert.ok(thirdSession && thirdSession !== secondSession, 'second consecutive executor step error must rebuild once more');
+    assertContinuationOnly(thirdSession);
+
+    thirdSession.resumedFromNativeSession = true;
+    emitExecutorStepError(thirdSession);
+    await settle();
+    for (let i = 0; i < 30; i += 1) {
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    assert.equal(repeated.h.maker.sessions.get('r'), thirdSession, 'a third executor step error in a row must stop auto-rebuilding');
     assert.equal(repeated.response.writableEnded, true);
     const last = repeated.streamed().filter(e => e.type === 'error').at(-1);
     assert.equal(last.autoResumePending, undefined);
