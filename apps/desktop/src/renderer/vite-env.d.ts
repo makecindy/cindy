@@ -7241,6 +7241,7 @@ interface ElectronAPI {
     scanAtResources: (
       agentKind: 'claude-code' | 'codex' | 'pi',
       params: { workingDir: string; cap?: number; query?: string },
+      requestSource?: string,
     ) => Promise<{
       success: boolean;
       error?: string;
