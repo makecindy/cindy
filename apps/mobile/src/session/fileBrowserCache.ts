@@ -19,6 +19,20 @@ const persistListing = createCacheWriter(LISTING_PREFIX, LISTING_MAX_PERSISTED);
 const persistSnippet = createCacheWriter(SNIPPET_PREFIX, SNIPPET_MAX_PERSISTED);
 
 const PREVIEW_TEXT_MAX_ENTRIES = 15;
+const LISTING_MEMORY_MAX_ENTRIES = 150;
+const SNIPPET_MEMORY_MAX_ENTRIES = 240;
+const EXPORT_URL_MAX_ENTRIES = 128;
+const ALL_FILES_MAX_ENTRIES = 32;
+
+function setBoundedLru<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 const listingMemory = new Map<string, FileBrowserRemoteOpEntry[]>();
 
@@ -54,7 +68,7 @@ export async function readCachedListing(
   try {
     const parsed = JSON.parse(raw) as { entries?: FileBrowserRemoteOpEntry[] };
     if (!Array.isArray(parsed.entries)) return null;
-    listingMemory.set(listingKey(workdir, relPath), parsed.entries);
+    setBoundedLru(listingMemory, listingKey(workdir, relPath), parsed.entries, LISTING_MEMORY_MAX_ENTRIES);
     return parsed.entries;
   } catch {
     return null;
@@ -68,7 +82,7 @@ export function storeCachedListing(
   entries: FileBrowserRemoteOpEntry[],
 ): void {
   workdir = JSON.stringify([scope, workdir]);
-  listingMemory.set(listingKey(workdir, relPath), entries);
+  setBoundedLru(listingMemory, listingKey(workdir, relPath), entries, LISTING_MEMORY_MAX_ENTRIES);
   allFilesMemory.delete(workdir);
   const scan = allFilesInflight.get(workdir);
   if (scan) scan.invalidated = true;
@@ -135,13 +149,13 @@ export function loadDocSnippet(
 
   const task = (async (): Promise<string | null> => {
     if (sizeBytes > DOC_SNIPPET_MAX_FILE_BYTES) {
-      snippetMemory.set(key, null);
+      setBoundedLru(snippetMemory, key, null, SNIPPET_MEMORY_MAX_ENTRIES);
       return null;
     }
     const storageKey = snippetStorageKey(cacheWorkdir, relPath, mtimeMs);
     const persisted = await AsyncStorage.getItem(storageKey).catch(() => null);
     if (persisted !== null) {
-      snippetMemory.set(key, persisted);
+      setBoundedLru(snippetMemory, key, persisted, SNIPPET_MEMORY_MAX_ENTRIES);
       return persisted;
     }
     const snippet = await withSnippetSlot(async () => {
@@ -155,7 +169,7 @@ export function loadDocSnippet(
           : res.data.content;
       return content.slice(0, DOC_SNIPPET_MAX_CHARS);
     });
-    snippetMemory.set(key, snippet);
+    setBoundedLru(snippetMemory, key, snippet, SNIPPET_MEMORY_MAX_ENTRIES);
     if (snippet !== null) persistSnippet(storageKey, snippet);
     return snippet;
   })()
@@ -328,12 +342,12 @@ export function storeCachedExportUrl(
 ): void {
   const expiresAtMs = expiresAt ? Date.parse(expiresAt) : NaN;
   if (!Number.isFinite(expiresAtMs)) return;
-  exportUrlMemory.set(exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat), {
+  setBoundedLru(exportUrlMemory, exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat), {
     url,
     ...(mimeType ? { mimeType } : {}),
     ...(expiresAt ? { expiresAt } : {}),
     expiresAtMs,
-  });
+  }, EXPORT_URL_MAX_ENTRIES);
 }
 
 export function getCachedExportUpload(
@@ -425,7 +439,7 @@ export function loadAllFilesIndex(
       if (error) throw new Error(error);
       const result = { files: files ?? [], truncated: truncated === true };
       if (!scan.invalidated) {
-        allFilesMemory.set(key, { cap, result, expiresAt: Date.now() + ALL_FILES_TTL_MS });
+        setBoundedLru(allFilesMemory, key, { cap, result, expiresAt: Date.now() + ALL_FILES_TTL_MS }, ALL_FILES_MAX_ENTRIES);
       }
       return result;
     }).finally(() => {

@@ -451,4 +451,31 @@ describe('host task cards on Mobile', () => {
     expect(h.manifest).toHaveBeenCalledTimes(manifestsBefore);
     expect(h.get).toHaveBeenCalledTimes(getsBefore);
   });
+  it('backs off repeated manifest failures and slows healthy fallback polling to 60s', async () => {
+    h.manifest.mockRejectedValue(new Error('offline'));
+    await render();
+    expect(h.manifest).toHaveBeenCalledTimes(1);
+    await advance(5_200);
+    expect(h.manifest).toHaveBeenCalledTimes(2);
+    await advance(5_200);
+    expect(h.manifest).toHaveBeenCalledTimes(2);
+    await advance(5_200);
+    expect(h.manifest).toHaveBeenCalledTimes(3);
+
+    h.manifest.mockResolvedValue({
+      collections: [
+        {
+          id: 'workflow',
+          resourceKind: 'session',
+          placement: 'session:host-feature',
+        },
+      ],
+    });
+    await advance(20_500);
+    expect(h.get).toHaveBeenCalledTimes(1);
+    await advance(30_000);
+    expect(h.get).toHaveBeenCalledTimes(1);
+    await advance(31_000);
+    expect(h.get).toHaveBeenCalledTimes(2);
+  });
 });

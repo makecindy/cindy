@@ -78,6 +78,7 @@ const MAX_PUSH_SEQ_ENTRIES = 1_000;
 const MAX_CARD_SYNC_ENTRIES = 300;
 const DEVICE_PR_REFS_ALL_CHANNEL = 'git-context:pr-refs:list-all';
 const DEVICE_PR_REFS_ALL_CACHE_MS = 10_000;
+const DEVICE_PR_REFS_ALL_TRUNCATED_CACHE_MS = 5 * 60_000;
 const DEVICE_PR_REFS_ALL_LIMIT = 2_000;
 const MAX_DEVICE_PR_REFS_CACHE = 32;
 const MAX_CONCURRENT_PR_STATUS_PER_DEVICE = 2;
@@ -747,9 +748,10 @@ async function loadDevicePrRefsForSession(
     return invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
   }
   const now = Date.now();
+  const cacheTtlMs = entry?.truncated ? DEVICE_PR_REFS_ALL_TRUNCATED_CACHE_MS : DEVICE_PR_REFS_ALL_CACHE_MS;
   if (entry?.promise) {
     entry = await entry.promise;
-  } else if (!entry || !entry.bySession || now - entry.fetchedAt >= DEVICE_PR_REFS_ALL_CACHE_MS) {
+  } else if (!entry || !entry.bySession || now - entry.fetchedAt >= cacheTtlMs) {
     const next: DevicePrRefsAllEntry = {
       deviceId,
       fetchedAt: now,
