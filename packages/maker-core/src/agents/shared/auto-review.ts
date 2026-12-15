@@ -4975,6 +4975,32 @@ const FFMPEG_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '-threads', '-skip_frame', '-fps_mode', '-vsync', '-update',
 ]);
 
+const FFMPEG_FILTER_FLAGS: ReadonlySet<string> = new Set([
+  '-vf', '-af', '-filter:v', '-filter:a', '-filter_complex',
+]);
+
+const FFMPEG_SAFE_FILTER_NAMES: ReadonlySet<string> = new Set([
+  'scale', 'fps', 'select', 'crop', 'thumbnail', 'format', 'trim', 'atrim', 'setpts', 'asetpts',
+  'transpose', 'hflip', 'vflip', 'rotate', 'eq', 'yadif', 'tile', 'pad', 'setsar', 'null',
+  'anull', 'aresample', 'volume', 'atempo',
+]);
+
+function isSafeFfmpegFilterGraph(value: string): boolean {
+  if (!/^[\w=:.,;+\-*/()<>'"\[\] ]+$/.test(value)) return false;
+  for (const part of value.split(/[,;]/)) {
+    const stripped = part.replace(/\[[^\]]*\]/g, '').trim();
+    if (!stripped) continue;
+    const name = /^([a-z0-9_]+)(?:[=:]|$)/i.exec(stripped)?.[1]?.toLowerCase();
+    if (!name || !FFMPEG_SAFE_FILTER_NAMES.has(name)) return false;
+    if (/\b(?:file|filename|f|textfile|path)\s*=/i.test(stripped)) return false;
+  }
+  return true;
+}
+
+function isSafeFfmpegScalarValue(value: string): boolean {
+  return /^[\w.:+\-]+$/.test(value);
+}
+
 function isReadOnlyAttachmentInspection(
   bin: string,
   tokens: readonly string[],
@@ -5050,6 +5076,9 @@ function isReadOnlyAttachmentInspection(
           const value = args[i + 1];
           if (value === undefined) return false;
           if (t === '-i') inputs.push(value);
+          else if (FFMPEG_FILTER_FLAGS.has(t)) {
+            if (!isSafeFfmpegFilterGraph(value)) return false;
+          } else if (!isSafeFfmpegScalarValue(value)) return false;
           if (t === '-f' && value.toLowerCase() === 'tee') return false;
           i += 1;
           continue;
