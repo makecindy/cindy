@@ -872,7 +872,8 @@ test('MR status reads the configured GitLab host without forwarding GitHub crede
         check?.();
         const url = new URL(String(input));
         assert.equal(url.origin, 'https://git.fixture.invalid');
-        assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer fixture-glab-token');
+        assert.equal(new Headers(init?.headers).get('Authorization'), null);
+        assert.equal(new Headers(init?.headers).get('PRIVATE-TOKEN'), 'fixture-glab-token');
         assert.equal(init?.redirect, 'manual');
         paths.push(url.pathname);
         if (url.pathname === '/api/graphql') return Response.json({ data: {} });
@@ -1358,7 +1359,7 @@ test('held MR reads preserve the plugin registry and reject a retired connection
       captureGitlabCredentialReader: runtime.captureGitlabCredentialReader,
       outbound: { ...emptyInstallations, async outboundFetch(url, init, gate) {
         gate?.();
-        tokens.push(new Headers(init?.headers).get('authorization')!);
+        tokens.push(new Headers(init?.headers).get('PRIVATE-TOKEN')!);
         const pathname = new URL(String(url)).pathname;
         return Response.json(pathname === '/api/graphql' ? { data: {} }
           : { iid: Number(pathname.split('/').at(-1)), title: 'Fixture MR', state: 'opened', source_branch: 'topic' });
@@ -1414,7 +1415,7 @@ test('held MR reads preserve the plugin registry and reject a retired connection
   assert.equal((await read()).status, 409);
   beforeReply = async () => {};
   assert.equal((await read()).result[0].ok, true);
-  assert.deepEqual(tokens.slice(-2), ['Bearer fixture-replaced', 'Bearer fixture-replaced']);
+  assert.deepEqual(tokens.slice(-2), ['fixture-replaced', 'fixture-replaced']);
   beforeReply = async () => { await fs.writeFile(path.join(ghost.dir, '.disabled'), ''); };
   assert.equal((await read()).status, 409);
 });
@@ -1448,6 +1449,7 @@ test('GitLab reads fall back to glab when the optional plugin credential source 
           readToken: async () => ({ ok: false, reason: 'gh-not-logged-in' }),
           fetchGithub: async () => assert.fail('unexpected GitHub fetch'),
           fetchGitlab: () => async (url, init) => {
+            assert.equal(new Headers(init?.headers).get('PRIVATE-TOKEN'), null);
             authHeaders.push(new Headers(init?.headers).get('authorization'));
             const pathname = new URL(String(url)).pathname;
             return Response.json(pathname === '/api/graphql' ? { data: {} }
@@ -1477,8 +1479,8 @@ test('GitLab 401 backs off unchanged plugin token and recovers immediately on ro
         async outboundFetch(url, init, gate) {
           gate?.();
           upstreamCalls++;
-          const auth = new Headers(init?.headers).get('authorization');
-          if (auth !== `Bearer ${acceptedToken}`) {
+          const auth = new Headers(init?.headers).get('PRIVATE-TOKEN');
+          if (auth !== acceptedToken) {
             return new Response('Unauthorized', { status: 401 });
           }
           const pathname = new URL(String(url)).pathname;
