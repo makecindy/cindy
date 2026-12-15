@@ -19,7 +19,8 @@ vi.mock('react-native', async () => {
       if (testID === 'settings.wallpaper.visibility') h.slider = events as SliderEvents;
       return el('div', { 'data-testid': testID, 'data-fill': Object.assign({}, ...[style].flat()).backgroundColor }, children);
     },
-    ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
+    ScrollView: ({ children, testID, keyboardShouldPersistTaps }: { children?: React.ReactNode; testID?: string; keyboardShouldPersistTaps?: string }) =>
+      el('div', { 'data-testid': testID, 'data-keyboard-taps': keyboardShouldPersistTaps }, children),
   };
 });
 vi.mock('react-native-safe-area-context', async () => {
@@ -28,7 +29,10 @@ vi.mock('react-native-safe-area-context', async () => {
 });
 vi.mock('@/components/AppText', async () => {
   const { createElement: el } = await import('react');
-  return { Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children) };
+  return {
+    Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children),
+    TextInput: ({ testID, value }: { testID: string; value: string }) => el('input', { 'data-testid': testID, value, readOnly: true }),
+  };
 });
 vi.mock('@/platform/chrome', async () => {
   const chrome = await import('@/platform/chrome/SimpleStackHeader');
@@ -37,7 +41,7 @@ vi.mock('@/platform/chrome', async () => {
     return <chrome.SimpleStackHeader {...props} />;
   } };
 });
-vi.mock('lucide-react-native', () => ({ ChevronLeft: () => null, ImagePlus: () => null }));
+vi.mock('lucide-react-native', () => ({ ChevronLeft: () => null, ImagePlus: () => null, X: () => null }));
 vi.mock('@/components/QuietSyncIndicator', () => ({ QuietSyncIndicator: () => null }));
 vi.mock('@/hooks/useLoopingAnimation', () => ({ useLoopingAnimation: () => {} }));
 vi.mock('@/platform/chrome/NativeChromeBackButton', async () => {
@@ -68,7 +72,12 @@ vi.mock('@/theme/wallpaper', async importOriginal => ({
 vi.mock('@/theme/useFocusedCompanionWallpaper', () => ({ useFocusedCompanionWallpaper: () => {} }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: vi.fn() }));
 vi.mock('@/voice-call/mobileVoiceCallStore', () => ({ useMobileVoiceFloatingTopInset: () => 0 }));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({}) }));
+vi.mock('@/session/settingsDeviceDirectory', () => ({ useSettingsDeviceDirectory: () => ({ selfDeviceName: 'Tablet' }) }));
+vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: String }));
+vi.mock('expo-router/react-navigation', () => ({ usePreventRemove: () => {} }));
 vi.mock('expo-router', () => ({
+  useNavigation: () => ({}),
   useRouter: () => ({}),
   Stack: {
     Screen: ({ options }: { options: { headerTransparent: boolean; headerStyle: { backgroundColor: string }; headerBlurEffect?: string; headerTitle(): React.ReactNode } }) =>
@@ -102,6 +111,20 @@ const page = (
     <p data-testid="body" />
   </SettingsSubpage>
 );
+
+it.each(['android', 'ios'])('keeps device name actions in the scrollable form below the fixed header on %s', async os => {
+  const { default: RenameSelfDeviceScreen } = await import('../../app/settings/device-name');
+  h.os = os;
+  act(() => root.render(<RenameSelfDeviceScreen />));
+  const scroll = byTestID('settings.renameSelfDevice.scroll');
+  expect(scroll?.getAttribute('data-keyboard-taps')).toBe('handled');
+  for (const control of ['input', 'clear', 'save', 'reset']) {
+    expect(scroll?.contains(byTestID(`settings.renameSelfDevice.${control}`))).toBe(true);
+  }
+  const header = os === 'android' ? byTestID('settings.renameSelfDevice.backButton') : host.querySelector('header');
+  expect(header).not.toBeNull();
+  expect(scroll?.contains(header)).toBe(false);
+});
 
 describe('SettingsSubpage', () => {
   it.each(['dark', 'light'] as const)('keeps Android settings navigation readable in %s mode', async mode => {

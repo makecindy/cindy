@@ -2,7 +2,7 @@ import Constants from 'expo-constants';
 import { useNavigation, useRouter } from 'expo-router';
 import { usePreventRemove } from 'expo-router/react-navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -136,7 +136,13 @@ export default function RenameSelfDeviceScreen() {
         onBack={back}
         title={t('settings.deviceNameEditor.screenTitle')}
       />
-      <View style={styles.content}>
+      <ScrollView
+        automaticallyAdjustKeyboardInsets
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        style={styles.scroll}
+        testID="settings.renameSelfDevice.scroll"
+      >
         <View style={styles.inputRow}>
           <TextInput
             autoFocus
@@ -196,15 +202,17 @@ export default function RenameSelfDeviceScreen() {
           }]}
           testID="settings.renameSelfDevice.actions"
         />
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   safeArea: { backgroundColor: colors.surface, flex: 1 },
+  scroll: { flex: 1 },
   content: {
     gap: spacing.md,
+    paddingBottom: spacing.xl,
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.xl,
   },
