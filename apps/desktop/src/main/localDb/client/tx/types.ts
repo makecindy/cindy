@@ -686,7 +686,15 @@ export interface BotsReplaceCanonicalSessionResult {
   archivedCanonicalSessionId: string | null;
 }
 
+export interface CanonicalScheduleOrigin {
+  scheduleId: string;
+  previousSessionId: string;
+  digest: string;
+  clientId: string | null;
+}
+
 export interface BotsRestoreRotatedCanonicalSessionArgs {
+  scheduleOrigins?: CanonicalScheduleOrigin[];
   botId: string;
   currentCanonicalSessionId: string;
   targetCanonicalSessionId: string;

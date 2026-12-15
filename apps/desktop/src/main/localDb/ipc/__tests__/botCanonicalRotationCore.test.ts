@@ -1,3 +1,6 @@
+import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../../../scheduler-host/replyOrigin.js';
+import * as grants from '../../../scheduler-host/feishuDeliveryStore.js';
+import { scheduleReplyOrigins } from '../../../scheduler-host/replyOriginFilesCore.js';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -30,6 +33,7 @@ import { bindingStore, SqliteBindingStore } from '../../../im/binding.js';
 function createFixtureDb(): { sqlite: Database.Database; client: DbClient } {
   const sqlite = new Database(':memory:');
   sqlite.exec(`
+    CREATE TABLE schedules (id TEXT PRIMARY KEY, status TEXT, target_session_id TEXT, updated_at INTEGER);
     CREATE TABLE bot_profiles (
       id TEXT PRIMARY KEY,
       display_name TEXT NOT NULL,
@@ -452,6 +456,75 @@ describe('rotateOversizedBotCanonicalSessions', () => {
 });
 
 describe('restoreRotatedBotCanonicalSessions', () => {
+  it('retries only confirmed reply origins after interruption and preserves newer bindings and cancellations', async () => {
+    const { sqlite, client } = createFixtureDb();
+    const records = new Map<string, string>();
+    const open = () => new ScheduleReplyOrigins(() => ({
+      assertCurrent() {},
+      async read(id) { return records.get(id) ?? null; },
+      async write(id, value) { records.set(id, value); },
+    }));
+    const origins = open();
+    const save = (id: string, targetSessionId: string, clientId?: string) =>
+      withScheduleReplyOrigin({
+        targetSessionId, request: clientId ? { sessionId: targetSessionId, clientId } : undefined,
+      }, async () => { await (await origins.prepare(id, targetSessionId))(); });
+    const onScheduleChanged = vi.fn();
+    const ports = { client, assertCurrent() {}, closeSession: async () => {}, onScheduleChanged, getScheduleReplyOrigins: () => origins };
+    try {
+      vi.spyOn(grants, 'retargetScheduleGrants').mockResolvedValue(0);
+      seedCompanion(sqlite, { botId: 'bot', sessionId: 'new', createdAt: 2, lastActivityAt: 3, messageCount: 1 });
+      sqlite.exec(`
+        INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('old', 'archived', 1, 2);
+        INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('history', 'bot', 'old', 'history', 1);
+        INSERT INTO bot_lifecycle_events VALUES ('event', 'bot', 'new', 'canonical-rotated', '{"previousCanonicalSessionId":"old"}', 2);
+        UPDATE messages SET agent_meta = '{"imSource":{"im":"feishu"}}';
+      `);
+      const insert = sqlite.prepare('INSERT INTO schedules VALUES (?, ?, ?, 3)');
+      for (const id of ['local', 'paused', 'rebound', 'cancelled', 'changed', 'missing', 'wrong', 'expired', 'unrelated', 'legacy']) {
+        insert.run(id, id === 'paused' ? 'paused' : id === 'expired' ? 'expired' : 'active', id === 'unrelated' ? 'old' : 'new');
+        if (id !== 'legacy') await save(id, id === 'wrong' ? 'other' : 'new',
+          id === 'missing' ? 'gone' : id === 'local' ? undefined : 'new:c0');
+      }
+      const before = new Map(records);
+      vi.spyOn(origins, 'restoreCanonicalTarget').mockRejectedValue(new Error('write interrupted'));
+      await expect(restoreRotatedBotCanonicalSessions(ports)).resolves.toHaveLength(1);
+      expect(records).toEqual(before);
+      expect(onScheduleChanged.mock.calls.flat().sort()).toEqual(
+        ['cancelled', 'changed', 'legacy', 'local', 'missing', 'paused', 'rebound', 'wrong'],
+      );
+      await expect(origins.read('local', 'old')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      await save('rebound', 'other');
+      await save('changed', 'new');
+      sqlite.exec(`
+        UPDATE schedules SET target_session_id = 'other' WHERE id = 'rebound';
+        DELETE FROM schedules WHERE id = 'cancelled';
+      `);
+      const reopened = open();
+      const restarted = { ...ports, client: { ...client }, getScheduleReplyOrigins: () => reopened };
+      await expect(restoreRotatedBotCanonicalSessions(restarted)).resolves.toEqual([]);
+      expect(await reopened.read('local', 'old')).toBeNull();
+      expect(await reopened.read('paused', 'old')).toEqual({ sessionId: 'old', clientId: 'new:c0' });
+      expect(await reopened.read('rebound', 'other')).toBeNull();
+      expect(await reopened.read('changed', 'new')).toBeNull();
+      expect(records.has('legacy')).toBe(false);
+      for (const id of ['wrong', 'missing', 'cancelled', 'expired', 'unrelated']) {
+        expect(records.get(id)).toBe(before.get(id));
+        await expect(reopened.read(id, 'old')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      }
+      const recovered = new Map(records);
+      await restoreRotatedBotCanonicalSessions({ ...ports, client: { ...client }, getScheduleReplyOrigins: open });
+      expect(records).toEqual(recovered);
+      sqlite.exec(`UPDATE bot_lifecycle_events SET payload_json = '{"retargetedScheduleCount":1,"restoredFromSessionIds":["new"]}'
+                    WHERE event_type = 'canonical-rotation-reverted'`);
+      records.set('local', before.get('local')!);
+      await restoreRotatedBotCanonicalSessions({ ...ports, client: { ...client }, getScheduleReplyOrigins: open });
+      await expect(reopened.read('local', 'old')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('automatically restores multi-hop legacy canonical rotations and merges post-rotation messages back', async () => {
     const { sqlite, client } = createFixtureDb();
     try {
@@ -505,6 +578,8 @@ describe('restoreRotatedBotCanonicalSessions', () => {
       const onBotProfileChanged = vi.fn();
 
       const restored = await restoreRotatedBotCanonicalSessions({
+        onScheduleChanged: vi.fn(),
+        getScheduleReplyOrigins: () => scheduleReplyOrigins,
         client,
         assertCurrent: () => {},
         closeSession,
@@ -535,6 +610,8 @@ describe('restoreRotatedBotCanonicalSessions', () => {
       expect(onBotProfileChanged).toHaveBeenCalledWith('bot-legacy');
 
       const secondPass = await restoreRotatedBotCanonicalSessions({
+        onScheduleChanged: vi.fn(),
+        getScheduleReplyOrigins: () => scheduleReplyOrigins,
         client,
         assertCurrent: () => {},
         closeSession,
@@ -553,6 +630,8 @@ describe('startBotCanonicalRotationMaintenance', () => {
     const { sqlite, client } = createFixtureDb();
     try {
       const read = vi.fn(() => ({
+        onScheduleChanged: vi.fn(),
+        getScheduleReplyOrigins: () => scheduleReplyOrigins,
         client,
         assertCurrent: () => {},
         closeSession: vi.fn(async () => {}),

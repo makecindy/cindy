@@ -2,6 +2,7 @@ import { createId } from '@paralleldrive/cuid2';
 import { and, eq, inArray } from 'drizzle-orm';
 import { extractIpcError } from '../../../shared/ipcError.js';
 import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
+import { captureScheduleOrigins, replayScheduleOriginMoves, type ScheduleOriginRestorePorts } from './botScheduleOriginRestoreCore.js';
 import type { DbClient } from '../client/DbClient.js';
 import type {
   BotsRestoreRotatedCanonicalSessionResult,
@@ -257,7 +258,7 @@ async function resolveRestoreChain(
 }
 
 export async function restoreRotatedBotCanonicalSessions(
-  ports: BotCanonicalRotationPorts,
+  ports: BotCanonicalRotationPorts & ScheduleOriginRestorePorts,
 ): Promise<BotCanonicalRestoreOutcome[]> {
   ports.assertCurrent();
   const now = (ports.now ?? Date.now)();
@@ -288,6 +289,7 @@ export async function restoreRotatedBotCanonicalSessions(
 
   const seenBots = new Set<string>();
   const restored: BotCanonicalRestoreOutcome[] = [];
+  const changedSchedules = new Set<string>();
 
   for (const candidate of candidates) {
     if (seenBots.has(candidate.botId)) continue;
@@ -346,6 +348,8 @@ export async function restoreRotatedBotCanonicalSessions(
           }
           ports.assertCurrent();
 
+          const scheduleOrigins = await captureScheduleOrigins(ports, chain.transientSessionIds);
+          ports.assertCurrent();
           for (const sessionIdToClose of [...chain.transientSessionIds, chain.targetSessionId]) {
             await ports.closeSession(sessionIdToClose).catch(() => undefined);
           }
@@ -358,6 +362,7 @@ export async function restoreRotatedBotCanonicalSessions(
               currentCanonicalSessionId: candidate.currentSessionId,
               targetCanonicalSessionId: chain.targetSessionId,
               transientSessionIds: chain.transientSessionIds,
+              scheduleOrigins,
               handoffMarker,
               now,
             },
@@ -365,6 +370,7 @@ export async function restoreRotatedBotCanonicalSessions(
             ports.assertWritable,
           );
           if (!txResult.restored || !txResult.canonicalSessionId) return null;
+          for (const id of txResult.retargetedScheduleIds ?? []) changedSchedules.add(id);
 
           ports.assertCurrent();
           await syncPostCanonicalRotationRuntime({
@@ -423,6 +429,7 @@ export async function restoreRotatedBotCanonicalSessions(
     }
   }
 
+  await replayScheduleOriginMoves(ports, changedSchedules);
   return restored;
 }
 
@@ -623,7 +630,7 @@ export async function rotateOversizedBotCanonicalSessions(
 }
 
 export function startBotCanonicalRotationMaintenance(
-  read: () => BotCanonicalRotationPorts | null,
+  read: () => (BotCanonicalRotationPorts & ScheduleOriginRestorePorts) | null,
   options?: {
     restoreInitialDelayMs?: number;
     initialDelayMs?: number;
@@ -639,7 +646,7 @@ export function startBotCanonicalRotationMaintenance(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let restoreTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const guardedPorts = (): BotCanonicalRotationPorts | null => {
+  const guardedPorts = () => {
     const ports = read();
     if (!ports || stopped) return null;
     return {
