@@ -40,7 +40,11 @@ function unmaterializedPaths(root: string, deleted: string, stats: string): stri
   return stats ? [] : files;
 }
 
-export async function restoreMissingLongPaths(meta: WorktreeMeta, options: GitExecOpts): Promise<boolean> {
+export async function restoreMissingLongPaths(
+  meta: WorktreeMeta,
+  options: GitExecOpts,
+  recordRecovery: (head: string) => Promise<void>,
+): Promise<boolean> {
   const root = await physicalWorktreeKey(meta.path);
   const base = await physicalWorktreeKey(meta.baseRepo);
   const expected = path.join(base, MANAGED_WORKTREE_DIR_NAME, meta.name);
@@ -82,13 +86,16 @@ export async function restoreMissingLongPaths(meta: WorktreeMeta, options: GitEx
   };
   const head = await verify();
   if (!head) return false;
+  const recovery = meta.longPathRecovery;
+  if (recovery && (recovery.generation !== meta.generation || recovery.head !== head)) return false;
   const deleted = () => git(['diff-files', '--no-renames', '--raw', '--diff-filter=D', '--ignore-submodules=none', '-z', '--']);
   const missing = await deleted();
   const stats = await git(['ls-files', '--deleted', '--debug', '-z', '--']);
   if (missing || stats) {
     const paths = unmaterializedPaths(meta.path, missing, stats);
     if (!paths.length) return false;
+    if (!recovery) await recordRecovery(head);
     await git(['checkout-index', '--index', '--stdin', '-z'], meta.path, paths.join('\0') + '\0');
-  }
+  } else if (!recovery) return false;
   return (await deleted()) === '' && await verify() === head;
 }

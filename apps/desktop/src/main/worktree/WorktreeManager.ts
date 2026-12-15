@@ -1307,22 +1307,25 @@ async function retryLongPathCheckout(
     if (!latest || latest.generation !== meta.generation || latest.path !== meta.path || latest.branch !== meta.branch
       || latest.baseRepo !== meta.baseRepo || latest.ownerStamp?.dataOwnerId !== meta.ownerStamp?.dataOwnerId) return false;
     if (!latest.backgroundCheckoutPending) return true;
-    if (!canRetryLongPathCheckout(latest, getBackgroundCheckoutFailure(meta.sessionId))) return false;
+    const generation = latest.generation;
+    if (!generation || !canRetryLongPathCheckout(latest, getBackgroundCheckoutFailure(meta.sessionId))) return false;
     assertGitDirectoryReady(meta.path);
     const lease = await acquireWorktreeRuntimeLease('checkout:' + meta.sessionId, meta.path, assertCurrent);
     if (!lease) return false;
     let release = true;
     try {
+      const publish = (next: WorktreeMeta) => store.set(meta.sessionId, next, assertCurrent, {
+        owner, expectedGeneration: generation, syncDb: false, assertWriteAllowed: assertCurrent,
+      });
       const restored = await withCheckoutQueue(() => restoreMissingLongPaths(latest, {
         signal, assertBeforeSpawn: assertCurrent, onSpawn: pid => recordWorktreeRuntimeLeaseChild(lease, pid),
-      }), signal);
+      }, head => publish({ ...latest, longPathRecovery: { generation, head } })), signal);
       if (!restored) return false;
       assertCurrent();
       const next = { ...latest };
       delete next.backgroundCheckoutPending;
-      await store.set(meta.sessionId, next, assertCurrent, {
-        owner, expectedGeneration: meta.generation, syncDb: false, assertWriteAllowed: assertCurrent,
-      });
+      delete next.longPathRecovery;
+      await publish(next);
       clearBackgroundCheckoutFailure(meta.sessionId);
       return true;
     } catch (error) {

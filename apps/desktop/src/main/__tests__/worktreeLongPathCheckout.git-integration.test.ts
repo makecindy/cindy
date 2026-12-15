@@ -93,6 +93,21 @@ it.each(['cached', 'restart'])('repairs only never-written long files after %s f
   await expect(ensureBackgroundCheckoutReady(id)).resolves.toBeUndefined();
 });
 
+it('preserves a failed post-checkout hook after restart even when all long paths are present', async () => {
+  const hooks = path.join(root, 'custom hooks');
+  await fs.mkdir(hooks);
+  await git(root, 'config', 'core.hooksPath', hooks);
+  await fs.writeFile(path.join(hooks, 'post-checkout'), '#!/bin/sh\nprintf ran >> hook-ran\nexit 1\n', { mode: 0o755 });
+  await expect(git(tree, 'checkout', '--no-recurse-submodules', 'HEAD', '--', '.', ':(exclude).claude', ':(exclude).sivi'))
+    .rejects.toMatchObject({ code: 1 });
+  expect(await fs.readFile(path.join(tree, longFile), 'utf8')).toBe('missing contents');
+  expect(await fs.readFile(path.join(tree, secondLongFile), 'utf8')).toBe('second missing contents');
+  _resetInMemoryBackgroundCheckoutStateForTests();
+  await expect(ensureBackgroundCheckoutReady(id)).rejects.toThrow(/did not complete/);
+  expect(registry.get(id)?.backgroundCheckoutPending).toBe(true);
+  expect(await fs.readFile(path.join(tree, 'hook-ran'), 'utf8')).toBe('ran');
+});
+
 it('keeps the lease and blocks another checkout when cleanup is unconfirmed', async () => {
   recordBackgroundCheckoutFailure(id, checkoutFailure('error: unable to create file ' + longFile + ': Filename too long'));
   const failure = new gitCommands.GitExecError({ args: ['checkout-index'], exitCode: null, stdout: '', stderr: '', cleanupUnconfirmed: true });
@@ -113,6 +128,24 @@ it('keeps the lease and blocks another checkout when cleanup is unconfirmed', as
   expect(registry.get(id)?.backgroundCheckoutPending).toBe(true);
 });
 
+it('does not write long paths before recording which checkout is being recovered', async () => {
+  vi.spyOn(store, 'set').mockRejectedValueOnce(new Error('registry unavailable'));
+  await expect(ensureBackgroundCheckoutReady(id)).rejects.toThrow('registry unavailable');
+  expect(registry.get(id)?.backgroundCheckoutPending).toBe(true);
+  expect(registry.get(id)).not.toHaveProperty('longPathRecovery');
+  await expect(fs.stat(path.join(tree, longFile))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(fs.stat(path.join(tree, secondLongFile))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it.each(['generation', 'head'])('leaves a complete tree pending with a different recovery %s', async mismatch => {
+  await git(tree, 'checkout-index', '-u', '--', longFile, secondLongFile);
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  const longPathRecovery = { generation: 'first', head, [mismatch]: 'other' };
+  registry.set(id, { ...registry.get(id)!, longPathRecovery });
+  await expect(ensureBackgroundCheckoutReady(id)).rejects.toThrow(/did not complete/);
+  expect(registry.get(id)).toMatchObject({ backgroundCheckoutPending: true, longPathRecovery });
+});
+
 it.each(['cancelled', 'store failure'])('finishes an already restored checkout after %s without writing files again', async (reason) => {
   const controller = new AbortController();
   const run = gitCommands.gitExec;
@@ -121,14 +154,19 @@ it.each(['cancelled', 'store failure'])('finishes an already restored checkout a
     if (args.includes('checkout-index') && reason === 'cancelled') controller.abort(new Error(reason));
     return result;
   });
-  if (reason === 'store failure') vi.spyOn(store, 'set').mockRejectedValueOnce(new Error(reason));
+  if (reason === 'store failure') {
+    const write = store.set;
+    vi.spyOn(store, 'set').mockImplementationOnce(write).mockRejectedValueOnce(new Error(reason));
+  }
   await expect(ensureBackgroundCheckoutReady(id, controller.signal)).rejects.toThrow(reason);
   expect(registry.get(id)?.backgroundCheckoutPending).toBe(true);
+  expect(registry.get(id)?.longPathRecovery).toEqual({ generation: 'first', head: (await git(tree, 'rev-parse', 'HEAD')).stdout.trim() });
   expect(await fs.readFile(path.join(tree, longFile), 'utf8')).toBe('missing contents');
   _resetInMemoryBackgroundCheckoutStateForTests();
   await ensureBackgroundCheckoutReady(id);
   expect(commands.mock.calls.filter(([args]) => args.includes('checkout-index'))).toHaveLength(1);
   expect(registry.get(id)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(registry.get(id)).not.toHaveProperty('longPathRecovery');
   expect(await fs.readFile(path.join(tree, 'short.txt'), 'utf8')).toBe('my edits');
   expect(await fs.readFile(path.join(tree, 'notes.txt'), 'utf8')).toBe('untracked notes');
 });
@@ -136,8 +174,16 @@ it.each(['cancelled', 'store failure'])('finishes an already restored checkout a
 it.each(['missing', 'restored'])('retries after an interrupted index update when the other long file is %s', async state => {
   await git(tree, 'config', 'diff.autoRefreshIndex', 'false');
   await fs.writeFile(path.join(tree, '.gitattributes'), '*.txt -diff\n');
-  await git(tree, 'checkout-index', '--', longFile);
-  if (state === 'restored') await git(tree, 'checkout-index', '--', secondLongFile);
+  const run = gitCommands.gitExec;
+  const interrupted = vi.spyOn(gitCommands, 'gitExec').mockImplementation(async (args, cwd, opts) => {
+    if (!args.includes('checkout-index')) return run(args, cwd, opts);
+    await git(tree, 'checkout-index', '--', longFile);
+    if (state === 'restored') await git(tree, 'checkout-index', '--', secondLongFile);
+    throw new Error('index update interrupted');
+  });
+  await expect(ensureBackgroundCheckoutReady(id)).rejects.toThrow('index update interrupted');
+  interrupted.mockRestore();
+  _resetInMemoryBackgroundCheckoutStateForTests();
   expect((await git(tree, 'diff-files', '--name-only', '-z', '--', longFile)).stdout).toBe(longFile + '\0');
   const commands = vi.spyOn(gitCommands, 'gitExec');
   await ensureBackgroundCheckoutReady(id);
