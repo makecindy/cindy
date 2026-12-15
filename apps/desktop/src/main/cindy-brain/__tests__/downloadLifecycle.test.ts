@@ -23,6 +23,9 @@ import { obtainGhostInstallConsent } from '../ghostInstallConsent.js';
 import { createDesktopGhostPackageInstaller } from '../ghostPackageInstall.desktop.js';
 import { createDesktopGhostUninstallDataCleanup } from '../ghostUninstallData.desktop.js';
 import { createGhostUninstallDataCleanup } from '../ghostUninstallDataCore.js';
+import {
+  connectPluginImBinding, readPluginImBindings, revokeUninstalledPluginImBindings, updatePluginImBinding,
+} from '../../im/shared/pluginImConnectionStoreCore.js';
 import { GhostHandoffStore } from '../handoffStore.js';
 import { projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginOrganizationAdopted, projectPluginPublishingSource } from '../pluginPublishingSource.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
@@ -153,7 +156,9 @@ it.each([{ failed: false, market: false }, { failed: true, market: false },
   const gate = new PluginRetirement({ identity: () => ({ owner: 'owner', revision: 'r1' }),
     invalidate: retirementStarted, revoke: async () => {} });
   const old = gate.begin('fixture');
+  const clearCandidates = vi.fn();
   const { uninstallGhostAndCleanupLocked } = createUninstall({
+    clearPluginImPairingCandidates: clearCandidates,
     pluginRetirement: gate,
     beginGhostMutation: () => noop, requireGhostAvailableForActiveSession: noop,
     withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
@@ -179,6 +184,7 @@ it.each([{ failed: false, market: false }, { failed: true, market: false },
   const work = uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true }, withLedger);
   const result = failed ? expect(work).rejects.toThrow('stop failed') : expect(work).resolves.toBeUndefined();
   await retiring;
+  expect(clearCandidates).toHaveBeenCalledExactlyOnceWith('fixture');
   expect(events).toEqual([]);
   expect(old.current()).toBe(false);
   expect(fs.existsSync(privateDir)).toBe(true);
@@ -197,9 +203,11 @@ it('releases a timed-out uninstall and hands off only after the Node worker exit
   const noop = () => {};
   const ghost = { manifest: { id: 'fixture', name: 'Fixture' }, dir: '/plugins/fixture' };
   const onNodeStopSettledLate = vi.fn();
+  const clearCandidates = vi.fn();
   const remove = vi.fn();
   const { promise: exited, resolve: exit } = Promise.withResolvers<void>();
   const { uninstallGhostAndCleanupLocked } = createUninstall({
+    clearPluginImPairingCandidates: clearCandidates,
     beginGhostMutation: () => noop, requireGhostAvailableForActiveSession: noop,
     findGhostForInstanceId: () => ghost, captureManagedPluginOperation: noop,
     getBotAuthorizationService: () => null,
@@ -219,6 +227,7 @@ it('releases a timed-out uninstall and hands off only after the Node worker exit
     }),
   });
   await expect(uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true, onNodeStopSettledLate })).rejects.toThrow('Node stop timed out');
+  expect(clearCandidates).toHaveBeenCalledExactlyOnceWith('fixture');
   expect(remove).not.toHaveBeenCalled();
   expect(onNodeStopSettledLate).not.toHaveBeenCalled();
   exit();
@@ -272,6 +281,8 @@ it.each([
   const uninstallTasks = vi.fn(async (_id: string, run: () => Promise<void>) => run());
   const boot = () => {
     const desktop = createDesktopUninstall({
+      clearPluginImPairingCandidates: noop,
+      revokeUninstalledPluginImBindings,
       GhostManager: class extends GhostManager {
         constructor(options: GhostManagerOptions) {
           super({ ...options, mutateSnapshot: ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir) });
@@ -319,6 +330,10 @@ it.each([
   const part = installedGhostStoragePart(ghost);
   const relId = installedGhostPhysicalRelId(ghost);
   const receipts = new GhostInstallReceiptStore(() => desktop.manager.approvalStateRoot());
+  const imPair = { channel: 'plugin', botId: 'fixture-buddy', pluginId: part,
+    ownerSenderId: 'fixture-sender', ownerRouteKey: 'fixture-route' } as const;
+  const originalBinding = await connectPluginImBinding(imPair, 'Fixture');
+  const imBinding = () => readPluginImBindings().find(binding => binding.pluginId === part);
 
   if (scenario.startsWith('corrupt-') || scenario === 'legacy-confirmation') {
     const receipt = path.join(desktop.manager.approvalStateRoot(), relId + '.json');
@@ -368,11 +383,15 @@ it.each([
         expect(receipts.readPendingMutationSync(relId).state).toBe('missing');
       }
     }
+    expect(imBinding()?.generation).toBe(scenario === 'corrupt-unchanged' ? undefined : originalBinding.generation);
     return;
   }
 
   const neighbor = await desktop.manager.install(packageFile, { namespace: 'neighbor' });
   if (!('ghost' in neighbor)) throw new Error('Neighbor fixture install failed');
+  const neighborBinding = await connectPluginImBinding({
+    ...imPair, pluginId: installedGhostStoragePart(neighbor.ghost),
+  }, 'Neighbor');
   const kv = ownerScopedUserDataPath('ghost-kv', `${part}.json`);
   const secret = path.join(profile, 'safe-storage', `owner_${dataOwnerStorageKey(owner)}_${ghostSecretStorageKey(part, 'sample')}.enc`);
   const blocked = scenario === 'restart-credential' ? secret : kv;
@@ -386,6 +405,14 @@ it.each([
     ownerScopedUserDataPath('ghost-kv', `${installedGhostStoragePart(neighbor.ghost)}.json`),
     ownerScopedUserDataPath('ghost-mail-records', `${installedGhostStoragePart(neighbor.ghost)}.json`),
   ];
+  const history = ownerScopedUserDataPath('fixture-history', 'fixture-dm.txt');
+  await updatePluginImBinding(originalBinding, binding => {
+    binding.lanes.push({
+      botId: imPair.botId, target: 'channel', chatType: 'direct', isOwnerLane: true,
+      routeKey: imPair.ownerRouteKey, title: 'Fixture DM', sessionId: 'fixture-dm', revision: 1,
+    });
+  }, noop);
+  retained.push(history);
   for (const file of [kv, secret, ...privateFiles, ...retained]) {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     if (file === blocked) await fs.promises.mkdir(file);
@@ -420,6 +447,8 @@ it.each([
     expect(fs.existsSync(ghost.dir)).toBe(false);
     expect(fs.existsSync(secret)).toBe(false);
     expect(privateFiles.every(file => !fs.existsSync(file))).toBe(true);
+    expect(imBinding()).toBeUndefined();
+    await expect(updatePluginImBinding(originalBinding, vi.fn(), noop)).rejects.toThrow('IM_BINDING_REQUIRED');
   } else {
     await expect(removal).rejects.toMatchObject({ code: 'INTERNAL', message: expect.stringContaining('Plugin credential removal failed') });
     expect(warnings).not.toContainEqual(expect.objectContaining({
@@ -427,6 +456,7 @@ it.each([
     }));
     expect(fs.existsSync(ghost.dir)).toBe(true);
     expect(fs.existsSync(kv)).toBe(true);
+    expect(imBinding()?.generation).toBe(originalBinding.generation);
     await fs.promises.rmdir(secret);
     await fs.promises.writeFile(secret, 'fixture');
     await expect(installFixture()).rejects.toMatchObject({
@@ -461,8 +491,13 @@ it.each([
       expect(receipts.readPendingMutationSync(relId)).toEqual({ state: 'missing' });
       expect(fs.existsSync(kv)).toBe(false);
       expect(fs.existsSync(path.join(ghost.dir, 'ghost.json'))).toBe(true);
+      expect(imBinding()).toBeUndefined();
+      const rebound = await connectPluginImBinding(imPair, 'Replacement');
+      expect(rebound.id).not.toBe(originalBinding.id);
+      expect(rebound.lanes).toEqual([]);
     }
     expect(prompt).toHaveBeenCalledOnce();
+    expect(readPluginImBindings()).toContainEqual(neighborBinding);
     for (const file of retained) expect(await fs.promises.readFile(file, 'utf8')).toBe('fixture');
     expect(desktop.manager.findInstalledInstance(installedGhostStoragePart(neighbor.ghost)))
       .toMatchObject({ approval: neighbor.ghost.approval, enabled: true });
@@ -478,6 +513,8 @@ it.each([
   await restarted.retryInterruptedMutationsAfterDbReady();
   expect(receipts.readPendingMutationSync(relId)).toEqual({ state: 'missing' });
   expect(restarted.findInstalledInstance(part)).toBeUndefined();
+  expect(imBinding()).toBeUndefined();
+  expect(readPluginImBindings()).toContainEqual(neighborBinding);
   expect([ghost.dir, kv, secret, ...privateFiles].every(file => !fs.existsSync(file))).toBe(true);
   for (const file of retained) expect(await fs.promises.readFile(file, 'utf8')).toBe('fixture');
   expect(restarted.findInstalledInstance(installedGhostStoragePart(neighbor.ghost)))

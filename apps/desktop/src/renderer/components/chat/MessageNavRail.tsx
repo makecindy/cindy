@@ -15,7 +15,7 @@ import { useTranslation } from 'react-i18next';
 
 import { formatAbsolute } from '@/hooks/useRelativeTime';
 import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
-import { hookTaskCardHeading, ImIcon } from './HookTaskCard';
+import { hookTaskCardHeading, ImIcon, usePluginRelayPlatform } from './HookTaskCard';
 import { OrcaMessageHeading } from './OrcaMessageHeading';
 import { MessageSourceLabels, QueueSourceDeviceTag } from './MessageSourceLabels';
 import { cn } from '@/lib/utils';
@@ -69,6 +69,7 @@ function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?:
   const { t } = useTranslation();
   const { sourceDevice, sourcePlugin, automationOrigin, sharedAuthorName, hookSource, createdAt } = entry.sender;
   const authorName = entry.responderName ?? sharedAuthorName;
+  const { name: relayPlatformName } = usePluginRelayPlatform(hookSource?.im, sourcePlugin, sessionId);
   const time = formatAbsolute(createdAt);
   let author;
   if (entry.isOwn) {
@@ -84,7 +85,7 @@ function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?:
         {entry.orcaSource ? (
           <>{labels(automationOrigin)}<OrcaMessageHeading source={entry.orcaSource} origin={automationOrigin} /></>
         ) : hookSource ? (
-          <>{labels()}<ImIcon im={hookSource.im} /><span className="truncate">{hookTaskCardHeading(hookSource.im, hookSource.origin, t).label}</span></>
+          <>{labels()}<ImIcon im={relayPlatformName ? '' : hookSource.im} /><span className="truncate">{hookTaskCardHeading(hookSource.im, hookSource.origin, t, relayPlatformName).label}</span></>
         ) : labels(automationOrigin)}
       </>
     );
