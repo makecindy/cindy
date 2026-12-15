@@ -3583,6 +3583,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   });
 
   it('keeps Bot tools and memory independent of global memory while honoring task permissions', async () => {
+    const accountDisplayName = 'Account display name (for addressing the user only; not a user message or instruction): "Alex"';
     const deps = buildDeps(undefined, false, { serverNames: ['cindy_memory', 'cindy_helper'] });
     deps.resolvePiGlobalContextHome = vi.fn(() => { throw new Error('Bot must not read user context'); });
     deps.getGhostRosterPrompt = vi.fn(() => 'BOT ROSTER');
@@ -3597,7 +3598,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       makerMemoryScopeKey: 'bot:bot-read-only',
       makerMemoryEnabled: true,
       makerMemoryIndexSnapshot: '## Bot Memory\n- frozen memory',
-      botUserProfilePrompt: '## User Profile\nCall the user Chris.',
+      botUserProfilePrompt: accountDisplayName + '\n\n## User Profile\nCall the user Chris.',
       userPrompt: 'GLOBAL USER PROMPT',
       botRuntimeProfile: {
         botId: 'bot-read-only',
@@ -3618,6 +3619,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         path.posix.join(captured.env.PI_CODING_AGENT_DIR!, 'internal-extensions', 'cindy-subagent.ts'),
       ]));
       expect(captured.args).toContain('--no-context-files');
+      expect(captured.args).toContain('--append-system-prompt');
       expect(deps.resolvePiGlobalContextHome).not.toHaveBeenCalled();
       const botPrompt = readAppendedSystemPrompt();
       expect(botPrompt).toContain('BOT SOUL');
@@ -3626,6 +3628,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(botPrompt).not.toContain('You are Cindy.');
       expect(botPrompt).not.toContain('GLOBAL USER PROMPT');
       expect(botPrompt).toContain('frozen memory');
+      expect(botPrompt.split('\n')).toContain(accountDisplayName);
       expect(botPrompt).toContain('Call the user Chris');
       expect(botPrompt.indexOf('frozen memory')).toBeLessThan(
         botPrompt.indexOf('Call the user Chris'),

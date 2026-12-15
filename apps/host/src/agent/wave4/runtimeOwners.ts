@@ -1,3 +1,16 @@
+import { z } from 'zod';
+import { visibilityAudienceSchema } from '../../../../desktop/src/shared/pluginAuthor.js';
+import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
+import { ChatOperationReceipts, createChatRoomOperations, type ChatRoomPorts } from '../../../../desktop/src/main/maker-ipc/chatRoomOperationsCore.js';
+import { createWave4MaintenanceRuntime, type MaintenanceRuntimePorts } from './maintenanceRuntime.js';
+import { createHostSessionImportRuntime } from './sessionImportRuntime.js';
+import { createChatServerReadsRuntime, type ChatReadsIdentity, type ChatServerReadsPorts } from './chatServerReadsRuntime.js';
+import { createGroupRoomsExecutionRuntime } from './groupRoomsExecutionRuntime.js';
+import { createHostPluginContribRuntime, type HostPluginContribPorts } from './pluginContribRuntime.js';
+import { createHelpAskRuntime } from './helpAskRuntime.js';
+import { createUserIssuesRuntime } from './userIssuesRuntime.js';
+import { createSshPendingRuntime } from './sshPendingRuntime.js';
+import { createProjectOperationRuntime, type ProjectOperationPorts } from './projectOperationRuntime.js';
 import { dataOwnerStorageKey } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { createOfficialBindingControl, type OfficialBindingManager } from '../../../../desktop/src/main/hook-control/officialBindingControlCore.js';
@@ -95,7 +108,7 @@ export interface Wave4Scope extends RequestDocumentScope {
   assertBeforeCommit(): void;
 }
 
-type ExternalArea = 'im' | 'deviceOps' | 'workerLifecycle' | 'records' | 'accountMarket' | 'chatRooms' | 'sessionTools' | 'plugins' | 'cloudSsh' | 'credentials' | 'models' | 'wallpaper';
+type ExternalArea = 'maintenance' | 'im' | 'deviceOps' | 'workerLifecycle' | 'records' | 'accountMarket' | 'chatRooms' | 'sessionTools' | 'plugins' | 'cloudSsh' | 'credentials' | 'models' | 'wallpaper';
 type RequestOperation = (payload: unknown) => Promise<unknown>;
 type CaptureOperation = (operation: string, request: Request, scope: Wave4Scope) => RequestOperation | null;
 
@@ -105,6 +118,7 @@ export interface Wave4OwnerSources {
   im: ImOwnerPorts;
   batch?: BatchOnePorts;
   second?: BatchTwoPorts;
+  third?: BatchThreePorts;
   extensions?: Partial<Record<ExternalArea, CaptureOperation>>;
 }
 
@@ -132,6 +146,8 @@ export interface DeletionRetirement {
 type AccountInputs = Omit<AccountRuntimePorts, 'profileDir' | 'nativeInstance' | 'registeredDocument' |
   'signedOutDocument' | 'admission' | 'profileHoldGeneration' | 'assertWritable'> & { deletion?: DeletionRetirement };
 interface WindowBinding {
+  send?(channel: string, payload: unknown): void;
+  captureRoom?: Rooms['capture'];
   role: 'main' | 'secondary';
   progress?(document: string, event: Parameters<WallpaperRuntimePorts['progress']>[1], downloadId: string): void;
   openProviderAction?(check: Check, ...args: Parameters<OfficialBindingManager['openProviderAction']>): Promise<boolean>;
@@ -609,6 +625,7 @@ export interface BatchTwoPorts {
   assertImOwner(): void;
 }
 type BatchTwoNative = {
+  localRooms?: Rooms['local'];
   regional?: RegionalInputs;
   effects?: RecordEffects;
   restoreWorkspace?: NonNullable<ReturnType<BatchTwoPorts['engine']>>['restoreWorkspace'];
@@ -881,6 +898,340 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   } };
 }
 
+type Rooms = Params<typeof createGroupRoomsExecutionRuntime>;
+type Imports = Params<typeof createHostSessionImportRuntime>;
+type Project = Omit<ProjectOperationPorts, keyof LocalRuntimePorts>;
+type Publisher = ReturnType<typeof createHostPluginContribRuntime>;
+type RoomAction = Parameters<ReturnType<typeof createGroupRoomsExecutionRuntime>>[0];
+
+export interface BatchThreePorts {
+  captureMaintenance(): { assertCurrent(): void; deliver(): void } | null;
+  maintenance: Omit<MaintenanceRuntimePorts, 'profile' | 'lease' | 'documentRole'>;
+  imports: Omit<Imports, 'admission'>;
+  project: Project;
+  help: Omit<Params<typeof createHelpAskRuntime>, 'admission' | 'holdGeneration'>;
+  issues: Omit<Params<typeof createUserIssuesRuntime>, 'admission' | 'holdGeneration'>;
+  ssh: Params<typeof createSshPendingRuntime>;
+  plugin: (life: AbortSignal) => HostPluginContribPorts;
+  groupEntry: Rooms['groupEntry'];
+  reads: Pick<ChatServerReadsPorts, 'request' | 'shares' | 'log' | 'untitledAttachment'>;
+  readIdentity(check: Check, signal: AbortSignal): Promise<ChatReadsIdentity>;
+}
+
+const roomCommands: readonly RoomAction[] = [
+  'maker:bot-group:continue', 'maker:bot-group:create', 'maker:bot-group:delete',
+  'maker:bot-group:plan-continue', 'maker:bot-group:plan-dismiss', 'maker:bot-group:plan-edit',
+  'maker:bot-group:plan-retry', 'maker:bot-group:plan-start', 'maker:bot-group:set-members',
+  'maker:bot-group:stop', 'maker:bot-group:update', 'maker:chat-server:followThread',
+  'maker:chat-server:reply', 'maker:chat-server:shareToMain',
+];
+const reads = ['thread', 'listThreads', 'previewInvite', 'readers', 'reactors'] as const;
+const projectActions = new Map<string, Exclude<keyof ReturnType<typeof createProjectOperationRuntime>, 'retire'>>([
+  ['worktree:checkout', 'checkout'], ['worktree:sync-branch', 'syncBranch'],
+  ['maker:project-automation:pending-imports', 'pendingImports'], ['maker:project-automation:reconcile', 'reconcile'],
+  ['maker:project-automation:upsert-schedule', 'upsertSchedule'], ['maker:project-automation:remove-schedule', 'removeSchedule'],
+]);
+
+const id = z.string().min(1).max(256);
+const installed = z.object({ instanceId: id, expected: z.object({
+  directory: z.string().min(1).max(4096), approvalToken: id,
+}).strict().optional() }).strict();
+const pluginPage = z.object({ pluginId: id, cursor: z.string().max(4096).optional() }).strict();
+
+function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope,
+  requester: () => PublisherRequester, prepared: Map<string, DocumentRegistration>): RequestOperation | null {
+  const scope = { assertCurrent: grant.assertBeforeCommit, assertDeliveryCurrent: grant.assertCurrent };
+  function owned(value: unknown) {
+    const key = id.parse(value);
+    if (prepared.get(key) !== grant.registration) retired();
+    return key;
+  }
+  switch (name) {
+    case 'plugin-contributions:prepare': return async raw => {
+      const { instanceId, expected } = installed.parse(raw);
+      const result = await get().contributions.prepareContribution(instanceId, 'manual', expected, scope);
+      grant.assertCurrent();
+      const { registration } = grant;
+      prepared.set(result.preparedId, registration);
+      registration.signal.addEventListener('abort', () => {
+        if (prepared.get(result.preparedId) === registration) prepared.delete(result.preparedId);
+      }, { once: true });
+      return result;
+    };
+    case 'plugin-contributions:submit': return raw => get().contributions.submitContribution(owned(raw), undefined, scope);
+    case 'plugin-contributions:discard': return async raw => {
+      const key = owned(raw);
+      await get().contributions.discardContribution(key, scope);
+      prepared.delete(key);
+    };
+    case 'plugin-contributions:cancel-review': return raw => {
+      const { pluginId, release } = z.object({ pluginId: id, release: z.object({
+        releaseId: id, sha256: z.string().regex(/^[a-f0-9]{64}$/), revision: z.string().datetime(),
+      }).strict() }).strict().parse(raw);
+      return get().contributions.cancelPluginReview(pluginId, release, undefined, scope);
+    };
+    case 'plugin-contributions:list': return raw => get().contributions.listMyPlugins(z.object({
+      query: z.string().max(200), filter: z.enum(['all', 'pending', 'needs_action', 'published']),
+      cursor: z.string().max(4096).optional(),
+    }).strict().parse(raw), scope);
+    case 'plugin-contributions:detail':
+    case 'plugin-contributions:releases': return raw => {
+      const { pluginId, cursor } = pluginPage.parse(raw);
+      return get().contributions[name === 'plugin-contributions:detail' ? 'myPluginDetail' : 'myPluginReleases'](pluginId, cursor, scope);
+    };
+    case 'plugin-contributions:submission': return raw => {
+      const { pluginId, submissionId } = z.object({ pluginId: id, submissionId: id }).strict().parse(raw);
+      return get().contributions.myPluginSubmission(pluginId, submissionId, scope);
+    };
+    case 'plugin-contributions:mark-review-read': return raw => {
+      const { pluginId, key } = z.object({ pluginId: id, key: z.string().min(1).max(1024) }).strict().parse(raw);
+      return get().reviews.markReviewRead(pluginId, key, scope);
+    };
+    case 'plugin-contributions:review-updates': return raw => {
+      z.undefined().parse(raw);
+      return get().reviews.reviewUpdates(scope);
+    };
+    case 'plugin-publisher:start-installed': return raw => {
+      const { instanceId, expected } = installed.parse(raw);
+      return get().publisher.startInstalledPluginPublish(instanceId, expected, requester(), scope);
+    };
+    case 'plugin-publisher:resolve-confirm': return async raw => {
+      const payload = z.object({ requestId: z.string().min(1).max(128), confirmed: z.boolean(),
+        visibilityAudience: visibilityAudienceSchema.optional() }).parse(raw);
+      const sender = requester();
+      const { publisher } = get();
+      publisher.trackPublisherConfirmRequester(sender);
+      grant.assertBeforeCommit();
+      return { handled: publisher.confirmBridge.resolve(sender.id, payload.requestId, payload.confirmed, payload.visibilityAudience) };
+    };
+    default: return null;
+  }
+}
+
+function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
+  roles: WeakMap<DocumentRegistration, WindowBinding>, verify: Check, life: AbortSignal, native: BatchTwoNative) {
+  const profile = ports.profileDir;
+  const admission = () => { verify(); return lease; };
+  const holdGeneration = ports.profileHoldGeneration;
+  const identity = { admission, holdGeneration };
+  const help = createHelpAskRuntime({ ...identity, ...input.help });
+  const dismiss = createSshPendingRuntime(input.ssh);
+  let issues: ReturnType<typeof createUserIssuesRuntime> | undefined;
+  let imports: ReturnType<typeof createHostSessionImportRuntime> | undefined;
+  let project: ReturnType<typeof createProjectOperationRuntime> | undefined;
+  let plugin: Publisher | undefined;
+  let maintenance: ReturnType<typeof createWave4MaintenanceRuntime> | undefined;
+  const windows = new WeakMap<DocumentRegistration, PublisherRequester>();
+  const prepared = new Map<string, DocumentRegistration>();
+  const roomCalls = new AsyncLocalStorage<{ grant: Wave4Scope; identity?: ChatReadsIdentity }>();
+  const registrations = new Map<string, DocumentRegistration>();
+  function window(grant: Wave4Scope) {
+    grant.assertCurrent();
+    return roles.get(grant.registration) ?? retired();
+  }
+  function requester(grant: Wave4Scope, req: Request): PublisherRequester {
+    const { registration, document } = grant;
+    const send = window(grant).send ?? retired();
+    const original = windows.get(registration);
+    const token = getHostDocumentLifetime(req);
+    if (original) {
+      if (!original.isLive() || original.documentToken() !== token) retired();
+      return original;
+    }
+    const signal = AbortSignal.any([token, document.signal]);
+    const sender = {
+      id: document.generation,
+      isLive() { try { signal.throwIfAborted(); document.assertCurrent(); return roles.get(registration)?.send === send; } catch { return false; } },
+      documentToken: () => token,
+      send(channel: string, payload: unknown) { signal.throwIfAborted(); document.assertCurrent(); send(channel, payload); },
+      watchGone(cancel: Check) { signal.addEventListener('abort', cancel, { once: true }); },
+    };
+    windows.set(registration, sender);
+    return sender;
+  }
+  function maintain() {
+    if (maintenance) return maintenance;
+    const instance = createWave4MaintenanceRuntime({ ...input.maintenance, profile, lease: admission,
+      documentRole(key) {
+        const registration = registrations.get(key);
+        return registration && !registration.signal.aborted ? roles.get(registration)?.role ?? null : null;
+      },
+    });
+    maintenance = instance;
+    return instance;
+  }
+  let scheduled = false;
+  function schedule() {
+    if (!scheduled && input.maintenance.idleMaintenance() && input.maintenance.tidy.inspectModel && !ports.heldReason()) {
+      const service = input.captureMaintenance();
+      if (!service) return;
+      service.assertCurrent();
+      maintain().startTidy();
+      scheduled = true;
+    }
+  }
+  const projectRequests = new WeakMap<Request, Wave4Scope>();
+  function projects() {
+    return project ??= createProjectOperationRuntime({ ...input.project, profile, admission,
+      profileHoldGeneration: holdGeneration, assertWritable: ports.assertWritable,
+      captureDocument(ctx, read, guard) {
+        const scope = projectRequests.get(ctx);
+        if (!scope || !guard) return null;
+        const check = () => {
+          scope.assertCurrent();
+          const stamp = read();
+          if (stamp?.dataOwnerId !== ctx.owner.dataOwnerId || stamp?.ownerGeneration !== ctx.owner.ownerGeneration) retired();
+          guard.assertCurrent();
+        };
+        check();
+        ctx.registerReplyCheck!(() => { try { check(); return true; } catch { return false; } });
+        return { ...scope, assertCurrent: check };
+      },
+    });
+  }
+  const sessions = () => imports ??= createHostSessionImportRuntime({ ...input.imports, admission });
+  const rooms = () => {
+    const grant = roomCalls.getStore()?.grant ?? retired();
+    grant.assertCurrent();
+    return grant;
+  };
+  const captureRoom: Rooms['capture'] = (ctx, room) => {
+    const grant = rooms();
+    const proof = (window(grant).captureRoom ?? retired())(ctx, room);
+    const check = () => { grant.assertCurrent(); proof.assertGrantCurrent(); };
+    check();
+    return { ...proof, assertGrantCurrent: check, authority: { ...proof.authority,
+      assertReadable(id) { check(); proof.authority.assertReadable(id); },
+      assertWritable(id) { grant.assertBeforeCommit(); check(); proof.authority.assertWritable(id); },
+    } };
+  };
+  let execute: ReturnType<typeof createGroupRoomsExecutionRuntime> | undefined;
+  const commands = () => execute ??= createGroupRoomsExecutionRuntime({
+    profile, lease: admission, profileHeld: () => !!ports.heldReason(), holdGeneration, assertWritable: ports.assertWritable,
+    groupEntry: input.groupEntry, capture: captureRoom, local: check => (native.localRooms ?? retired())(check),
+  });
+  const queries = createChatServerReadsRuntime({
+    ...input.reads, identity: () => roomCalls.getStore()?.identity ?? null,
+    session() {
+      const connection = input.groupEntry()?.captureConnectionLifetime();
+      if (!connection) return null;
+      connection.assertCurrent();
+      return { owner: ports.readOwnerStamp().dataOwnerId ?? retired(), lease: admission(),
+        connection: connection.identity, signal: connection.signal };
+    },
+  });
+  const receipts = new ChatOperationReceipts();
+  async function readChat(method: typeof reads[number], ctx: Request, raw: unknown) {
+    const grant = rooms();
+    const request = z.object({ groupId: z.string().min(1).optional() }).passthrough().parse(raw);
+    const room = method === 'previewInvite' ? undefined : request.groupId ?? retired();
+    const { authority, assertGrantCurrent } = captureRoom(ctx, room);
+    const original = input.groupEntry() ?? retired();
+    const connection = original.captureConnectionLifetime() ?? retired();
+    const check = () => {
+      assertGrantCurrent();
+      if (input.groupEntry() !== original || connection.signal !== authority.receiptLifetime) retired();
+      connection.assertCurrent();
+      authority.assertReadable(room);
+    };
+    check();
+    ctx.registerReplyCheck!(() => { try { check(); return true; } catch { return false; } });
+    const state = roomCalls.getStore() ?? retired();
+    state.identity = await input.readIdentity(() => { check(); grant.assertBeforeCommit(); }, grant.signal);
+    check();
+    const api = createChatRoomOperations(queries as ChatRoomPorts, authority, receipts);
+    const query = api[method] as (input: unknown) => Promise<object>;
+    const result = await query(request);
+    check();
+    return { ok: true, ...result };
+  }
+  function bind(area: ExternalArea, name: string, req: Request, grant: Wave4Scope): RequestOperation | null {
+    const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
+    if (area === 'chatRooms') {
+      const channel = roomCommands.find(key => key === name);
+      if (channel) return payload => roomCalls.run({ grant }, () => commands()(channel, Array.isArray(payload) ? payload : [payload], ctx));
+      const method = reads.find(key => name === 'maker:chat-server:' + key);
+      if (method) return payload => roomCalls.run({ grant }, () => readChat(method, ctx, payload));
+    }
+    if (area === 'plugins') return bindContribution(() => plugin ??= createHostPluginContribRuntime(input.plugin(life)),
+      name, grant, () => requester(grant, req), prepared);
+    if (area === 'sessionTools') {
+      const action = projectActions.get(name);
+      if (action) return value => {
+        projectRequests.set(req, grant);
+        return projects()[action](req, value);
+      };
+      if (name === 'maker:help:ask') return value => (help(name, req, grant) ?? retired())(value);
+      if (name === 'maker:issues:list-mine') return value =>
+        ((issues ??= createUserIssuesRuntime({ ...identity, ...input.issues }))(name, req, grant) ?? retired())(value);
+    }
+    if (area === 'cloudSsh' && name === 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade')
+      return value => (dismiss(name, req, grant) ?? retired())(value);
+    if (area === 'records') {
+      const job = z.object({ requestId: z.string().optional() }).nullish();
+      switch (name) {
+        case 'local-db:session-import:status': return raw => sessions().status(req, job.parse(raw)?.requestId);
+        case 'local-db:session-import:scan': return raw => sessions().scan(req, z.object({ force: z.boolean().optional() }).nullish().parse(raw)?.force);
+        case 'local-db:session-import:cancel': return raw => sessions().cancel(req, z.object({ requestId: z.string() }).parse(raw).requestId);
+        case 'local-db:session-import:start': return raw => sessions().start(req, z.object({ keys: z.array(z.string()) }).parse(raw).keys);
+        case 'local-db:session-import:relocate': return raw => {
+          const { sessionId, workingDir } = z.object({ sessionId: z.string(), workingDir: z.string() }).parse(raw);
+          return sessions().relocate(req, sessionId, workingDir);
+        };
+      }
+    }
+    if (area === 'maintenance') {
+      const call = () => {
+        const service = input.captureMaintenance() ?? retired();
+        service.assertCurrent();
+        req.registerReplyCheck!(() => { try { service.deliver(); return true; } catch { return false; } });
+        const { registration } = grant;
+        window(grant);
+        if (registrations.get(registration.document) !== registration) {
+          registrations.set(registration.document, registration);
+          registration.signal.addEventListener('abort', () => {
+            if (registrations.get(registration.document) === registration) registrations.delete(registration.document);
+          }, { once: true });
+        }
+        schedule();
+        return maintain().forCall(ctx);
+      };
+      switch (name) {
+        case 'worktree:get-auto-cleanup-policy': return async () => call().getPolicy();
+        case 'worktree:set-auto-cleanup-policy': return raw => call().setPolicy(raw);
+        case 'maker:memory:tidy-status': return () => call().tidyStatus();
+        case 'maker:memory:tidy-set-cadence': return raw => call().tidyCadence(raw);
+        case 'maker:turn-change-set:apply': return raw => {
+          call();
+          return maintain().handlers[name](Array.isArray(raw) ? raw : [raw], ctx);
+        };
+      }
+    }
+    return null;
+  }
+  function originalDocument(area: ExternalArea, name: string, req: Request, scope: Wave4Scope) {
+    const current = () => {
+      scope.assertCurrent();
+      getHostDocumentLifetime(req).throwIfAborted();
+    };
+    const action = bind(area, name, req, { ...scope, assertCurrent: current,
+      assertBeforeCommit() { current(); scope.assertBeforeCommit(); } });
+    if (!action) return null;
+    return async (value: unknown) => {
+      current();
+      req.registerReplyCheck!(() => { try { current(); return true; } catch { return false; } });
+      const result = await action(value);
+      current();
+      return result;
+    };
+  }
+  return { bind: originalDocument, schedule, async close() {
+    maintenance?.retire();
+    const done = await Promise.allSettled([project?.retire(), imports?.drain(), plugin?.dispose()]);
+    for (const result of done) if (result.status === 'rejected') throw result.reason;
+  } };
+}
+
 export function createWave4RuntimeOwners(ports: OwnerPorts) {
   const signedOut: Receipts = { committed: new WeakMap(), connections: new WeakMap() };
   let next = 0;
@@ -909,12 +1260,14 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     const im = sources && createOfficialAndTeammateRuntime(sources.im, verify);
     let inputs = sources?.batch;
     let batch: ReturnType<typeof batchOne> | undefined;
-    let extraPorts: BatchTwoNative = {};
+    const extraPorts: BatchTwoNative = {};
     let second: ReturnType<typeof batchTwo> | undefined;
     function mounted() {
       if (!sources?.second) return;
       return second ??= batchTwo(sources.second, extraPorts, ports, originalLease, requests, verify, life.signal, sources.im.official, grant => roles.get(grant.registration));
     }
+    const third = sources?.third && batchThree(sources.third, ports, originalLease, roles, verify, life.signal, extraPorts);
+    third?.schedule();
     let supplied = false;
     function registerOwnerPorts(owner: Owner, lease: Lease, extra: NativeSources) {
       verify();
@@ -928,7 +1281,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         models: models && { ...models, discovery: { ...models.discovery, ...discovery },
           onClaudeModels: extra.onClaudeModels ?? models.onClaudeModels },
       };
-      extraPorts = { regional: extra.regional, effects: extra.effects, restoreWorkspace: extra.restoreWorkspace };
+      Object.assign(extraPorts, { regional: extra.regional, effects: extra.effects, restoreWorkspace: extra.restoreWorkspace, localRooms: extra.localRooms });
       supplied = true;
     }
     let receipts: Promise<ReturnType<typeof accountOwner>> | undefined;
@@ -1084,7 +1437,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
             });
           }
           if (origin && (area !== 'records' || name !== historyChannel)) return null;
-          const operation = mounted()?.bind(area, name, req, grant, !!origin);
+          const operation = (!origin && third?.bind(area, name, req, grant)) || mounted()?.bind(area, name, req, grant, !!origin);
           if (operation) return (payload: unknown) => run(() => operation(payload));
           if (origin) return null;
           if (inputs) {
@@ -1103,10 +1456,10 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     }
     return { capture, registerOwnerPorts, async close() {
       life.abort();
-      const results = await Promise.allSettled([review?.drain(), im?.close(), second?.close(), ...calls]);
+      const results = await Promise.allSettled([review?.drain(), im?.close(), second?.close(), third?.close(), ...calls]);
       batch?.close();
       (await receipts?.catch(() => undefined))?.close();
-      for (const result of results.slice(0, 3)) if (result.status === 'rejected') throw result.reason;
+      for (const result of results.slice(0, 4)) if (result.status === 'rejected') throw result.reason;
     } };
   }
   function retire() {

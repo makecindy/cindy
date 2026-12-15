@@ -24439,6 +24439,7 @@
         },
         "blank": "Tim kosong",
         "modified": "Belum disimpan",
+        "adjustedForThisRun": "Hanya kali ini",
         "restore": "Pulihkan tim tersimpan",
         "removeConfirmTitle": "Hapus tim tersimpan?",
         "removeConfirmBody": "“{{name}}” akan dihapus dari daftar tim tersimpan. Tim dan anggota yang sudah dibuat tidak akan terpengaruh.",
