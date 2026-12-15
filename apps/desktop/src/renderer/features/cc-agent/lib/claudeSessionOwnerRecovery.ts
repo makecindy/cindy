@@ -5,7 +5,7 @@ import { buildRewindDraftAttachments } from '@/lib/rewindDraftAttachments';
 import type { AttachedFile } from '@/lib/fileTypes';
 import type { Message } from '@/lib/ccAgent.types';
 import type { ChatMessage } from '@/lib/makerChatStore';
-import { listMessagesFor } from '@/lib/makerTransport';
+import { getSessionFor, listMessagesFor } from '@/lib/makerTransport';
 import {
   hasEmbeddedImPrompt,
   parseOrcaCommunicationContent,
@@ -24,6 +24,7 @@ type HistoryRow = Pick<Message, 'role' | 'content' | 'createdAt' | 'agentKind' |
 
 interface OriginTrace {
   origin: ClaudeHistoryOrigin | null;
+  nativeSessionId: string | null;
   settled: boolean;
 }
 
@@ -31,26 +32,32 @@ export function traceClaudeHistoryOrigin(
   newestFirst: readonly HistoryRow[],
   from: ClaudeHistoryOrigin,
   startedAtMs = 0,
+  currentNativeSessionId: string | null = null,
 ): OriginTrace {
   let origin = from;
+  let nativeSessionId = currentNativeSessionId;
   for (const row of newestFirst) {
-    if (Date.parse(row.createdAt) < startedAtMs) return { origin, settled: true };
-    if (row.agentMeta?.contextRebuild && (row.agentKind ?? 'cc') === 'cc') return { origin, settled: true };
+    if (Date.parse(row.createdAt) < startedAtMs) return { origin, nativeSessionId, settled: true };
+    if (row.agentMeta?.contextRebuild && (row.agentKind ?? 'cc') === 'cc') return { origin, nativeSessionId, settled: true };
     if (row.role !== 'agent_switch') continue;
     const boundary = (row.content && typeof row.content === 'object' ? row.content : {}) as Record<string, unknown>;
     if (boundary.modelOnly === true || boundary.toAgentKind !== 'cc') continue;
     if (boundary.nativeHistory === 'restored') {
-      const { fromAgentDeviceId, fromProviderId } = boundary;
-      if (fromAgentDeviceId !== null && typeof fromAgentDeviceId !== 'string') return { origin: null, settled: true };
+      const { fromAgentDeviceId, fromProviderId, fromSdkSessionId, toSdkSessionId } = boundary;
+      if (nativeSessionId && typeof toSdkSessionId === 'string' && toSdkSessionId !== nativeSessionId) {
+        return { origin, nativeSessionId, settled: true };
+      }
+      if (fromAgentDeviceId !== null && typeof fromAgentDeviceId !== 'string') return { origin: null, nativeSessionId, settled: true };
       origin = {
         agentDeviceId: fromAgentDeviceId,
         providerId: typeof fromProviderId === 'string' ? fromProviderId : null,
       };
+      nativeSessionId = typeof fromSdkSessionId === 'string' ? fromSdkSessionId : null;
     } else if (boundary.resumed !== true) {
-      return { origin, settled: true };
+      return { origin, nativeSessionId, settled: true };
     }
   }
-  return { origin, settled: false };
+  return { origin, nativeSessionId, settled: false };
 }
 
 export async function findClaudeHistoryOrigin(
@@ -59,15 +66,17 @@ export async function findClaudeHistoryOrigin(
   startedAtMs = 0,
 ): Promise<ClaudeHistoryOrigin | null> {
   let origin: ClaudeHistoryOrigin = { agentDeviceId: currentAgentDeviceId, providerId: null };
+  let nativeSessionId = await getSessionFor(sessionId).then((session) => session.sdkSessionId ?? null, () => null);
   let before: string | undefined;
   for (let page = 0; page < HISTORY_MAX_PAGES; page += 1) {
     const rows = await listMessagesFor(sessionId, { limit: HISTORY_PAGE_ROWS, ...(before ? { before } : {}) });
-    const trace = traceClaudeHistoryOrigin(rows, origin, startedAtMs);
+    const trace = traceClaudeHistoryOrigin(rows, origin, startedAtMs, nativeSessionId);
     if (!trace.origin) return null;
     if (trace.settled || rows.length === 0) {
       return trace.origin.agentDeviceId === currentAgentDeviceId ? null : trace.origin;
     }
     origin = trace.origin;
+    nativeSessionId = trace.nativeSessionId;
     before = rows[rows.length - 1]!.id;
   }
   return null;

@@ -182,6 +182,7 @@ export interface AgentSwitchBoundaryContent {
   fromProviderId?: string | null;
   toProviderId?: string | null;
   fromSdkSessionId: string | null;
+  toSdkSessionId?: string;
   fromContextTokens?: number | null;
   fromNativeResumeSupported?: boolean;
   parkedReplayWatermark?: { sdkSessionId: string; createdAt: number; rowid: number; contextTokens?: number | null };
@@ -831,6 +832,7 @@ export async function relocateForFreshStart(
     } : {}),
     resumed: !!nativeId,
     nativeHistory: nativeId ? 'restored' : 'fallback',
+    ...(nativeId ? { toSdkSessionId: nativeId } : {}),
     consumed: handoff.length === 0,
     fromAgentDeviceId,
     toAgentDeviceId: agentDeviceId,
@@ -922,6 +924,7 @@ export async function relocateForFreshStart(
       consumed: full.handoff.length === 0,
       resumed: false,
       nativeHistory: 'fallback',
+      toSdkSessionId: undefined,
     });
     deps.setPendingHandoff(sessionId, full.handoff, handoffGeneration);
   } } : {}) };
@@ -1957,6 +1960,7 @@ export async function performSessionAgentSwitch(
       ...(parkedDowngradedToFresh ? { parkedDowngradedToFresh: true } : {}),
       resumed: !!(relocatedNativeId || parked),
       ...(relocating && fromDbKind === toDbKind ? { nativeHistory: relocatedNativeId ? 'restored' as const : 'fallback' as const } : {}),
+      ...(relocatedNativeId ? { toSdkSessionId: relocatedNativeId } : {}),
       consumed: handoff.length === 0,
       fromAgentDeviceId: currentAgentDeviceId,
       ...(relocating
@@ -2035,7 +2039,7 @@ export async function performSessionAgentSwitch(
             consumed: full.handoff.length === 0,
             resumed: false,
             parkedReplayWatermark: undefined,
-            ...(relocatedNativeId ? { nativeHistory: 'fallback' as const } : {}),
+            ...(relocatedNativeId ? { nativeHistory: 'fallback' as const, toSdkSessionId: undefined } : {}),
           };
           let fallbackCommitted = false;
           if (boundaryClientId) {

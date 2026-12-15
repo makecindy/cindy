@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '@/lib/ccAgent.types';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
-const mocks = vi.hoisted(() => ({ list: vi.fn() }));
+const mocks = vi.hoisted(() => ({ list: vi.fn(), session: vi.fn() }));
 
-vi.mock('@/lib/makerTransport', () => ({ listMessagesFor: mocks.list }));
+vi.mock('@/lib/makerTransport', () => ({ listMessagesFor: mocks.list, getSessionFor: mocks.session }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: {} }));
 
 import {
@@ -49,6 +49,7 @@ function serve(oldestFirst: Message[]): void {
 beforeEach(() => {
   clock = 0;
   mocks.list.mockReset();
+  mocks.session.mockReset().mockResolvedValue({ sdkSessionId: null });
 });
 
 describe('findClaudeHistoryOrigin', () => {
@@ -95,6 +96,42 @@ describe('findClaudeHistoryOrigin', () => {
       row('agent_switch', { fromAgentKind: 'codex', toAgentKind: 'cc', fromAgentDeviceId: 'office', resumed: true }),
     ]);
     await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toMatchObject({ agentDeviceId: 'mini' });
+  });
+
+  describe('with the Claude session that each move carried', () => {
+    const first = () => moved('mini', 'studio', { fromSdkSessionId: 'on-mini', toSdkSessionId: 'on-studio' });
+    const second = (fromSdkSessionId: string) =>
+      moved('studio', 'office', { fromSdkSessionId, toSdkSessionId: 'on-office' });
+
+    it('follows the same session through every move', async () => {
+      mocks.session.mockResolvedValue({ sdkSessionId: 'on-office' });
+      serve([row('assistant'), first(), row('user'), row('assistant'), second('on-studio'), row('user')]);
+      await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toMatchObject({ agentDeviceId: 'mini' });
+    });
+
+    it('starts over where a new session replaced the moved one without a visible card', async () => {
+      mocks.session.mockResolvedValue({ sdkSessionId: 'on-office' });
+      serve([row('assistant'), first(), row('user'), row('assistant'), second('after-a-deleted-message'), row('user')]);
+      await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toMatchObject({ agentDeviceId: 'studio' });
+    });
+
+    it('keeps the carried session across history pages', async () => {
+      mocks.session.mockResolvedValue({ sdkSessionId: 'on-office' });
+      serve([row('assistant'), first(), ...Array.from({ length: 150 }, () => row('assistant')), second('after-a-deleted-message')]);
+      await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toMatchObject({ agentDeviceId: 'studio' });
+    });
+
+    it('offers no computer when a new session replaced it on the computer in use', async () => {
+      mocks.session.mockResolvedValue({ sdkSessionId: 'after-a-deleted-message' });
+      serve([row('assistant'), first(), row('user')]);
+      await expect(findClaudeHistoryOrigin('task', 'studio')).resolves.toBeNull();
+    });
+
+    it('still finds the computer when the task cannot be read again', async () => {
+      mocks.session.mockRejectedValue(new Error('offline'));
+      serve([row('assistant'), first(), row('user')]);
+      await expect(findClaudeHistoryOrigin('task', 'studio')).resolves.toMatchObject({ agentDeviceId: 'mini' });
+    });
   });
 
   it('reads past model-only changes and a Claude session resumed after another engine', async () => {
