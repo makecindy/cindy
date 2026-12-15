@@ -5,6 +5,7 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { count, eq } from 'drizzle-orm';
 
 import { createDbClient } from '../DbClient.js';
+import { patchMessageAgentMetaWithResultRow } from '../../messageMutations.js';
 import { messages, sessions } from '../../schema.js';
 import * as schema from '../../schema.js';
 
@@ -94,6 +95,25 @@ const DRIZZLE_PROXY_SCHEMA = [
 ];
 
 describe('drizzle proxy', () => {
+  it('merges simultaneous completion and cost updates through the worker', async () => {
+    const client = await createDbClient({ useInlineWorker: true });
+    try {
+      await applyDrizzleProxySchema(client);
+      await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+        VALUES ('msg', 'c1', 's1', 'assistant', 'reply', '{"model":"m1"}', 1)`);
+      const changes = await Promise.all([
+        patchMessageAgentMetaWithResultRow(client, 's1', 'c1', { turnCompleted: true }),
+        patchMessageAgentMetaWithResultRow(client, 's1', 'c1', { turnCostUsd: 0.25 }),
+      ]);
+
+      const row = await client.queryOne<{ agent_meta: string }>('SELECT agent_meta FROM messages WHERE id = ?', ['msg']);
+      expect(JSON.parse(row!.agent_meta)).toEqual({ model: 'm1', turnCompleted: true, turnCostUsd: 0.25 });
+      expect(changes.map(change => Object.keys(change!.previous).length).sort()).toEqual([1, 2]);
+    } finally {
+      await client.dispose();
+    }
+  });
+
   it('preserves speed when the inline worker forks a session', async () => {
     const client = await createDbClient({ useInlineWorker: true });
     try {

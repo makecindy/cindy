@@ -48,6 +48,12 @@ export function mobileVoiceRealtimeAudioUnavailableError(): string {
 export function isMobileVoiceRateLimited(error: unknown): boolean {
   return error instanceof ApiError && error.code === 'RATE_LIMITED' && error.status === 429;
 }
+export function isMobileVoiceAsrRateLimitOrConcurrencyError(error: unknown): boolean {
+  if (isMobileVoiceRateLimited(error)) return true;
+  if (error instanceof ApiError) return false;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /(?:\bhttp(?:\/\d(?:\.\d)?)?\s+429\b|\b(?:status|response)(?:\s+code)?[^0-9]{0,24}429\b|\bcode\s*[:=]?\s*429\b|\berror\s*[:=]?\s*429\b|too many requests|rate.?limit|concurrency|concurrent)/i.test(message);
+}
 export function mobileVoiceRateLimitMessage(error: unknown): string | undefined {
   return isMobileVoiceRateLimited(error) ? i18n.t('composer.voice.rateLimited') : undefined;
 }

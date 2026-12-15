@@ -23,6 +23,7 @@ const OWNER_KEYS = [
   'surface:hidden',
   'surface:focus',
   'surface:throttle',
+  'surface:lux',
   'surface:pointer',
   'cloud:cindy',
   'cloud:cindy#session:chat-a',
@@ -30,6 +31,7 @@ const OWNER_KEYS = [
 ];
 
 function installManualRaf() {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
   let nextId = 1;
   const callbacks = new Map<number, FrameRequestCallback>();
   const requestSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
@@ -45,6 +47,7 @@ function installManualRaf() {
     requestCount: () => requestSpy.mock.calls.length,
     cancelCount: () => cancelSpy.mock.calls.length,
     step(now: number) {
+      vi.advanceTimersByTime(Math.ceil(now) - performance.now());
       const entries = Array.from(callbacks.entries());
       callbacks.clear();
       for (const [, cb] of entries) cb(now);
@@ -65,8 +68,10 @@ function referencesIn(node: Element): string[] {
 
 afterEach(() => {
   for (const ownerKey of OWNER_KEYS) releaseCompanionPortraitHub(ownerKey);
-  vi.restoreAllMocks();
   document.body.replaceChildren();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('companion portrait hub leases', () => {
@@ -291,6 +296,45 @@ describe('companion portrait hub leases', () => {
     handle.unmount();
   });
 
+  it('animates Lux stars across idle, thinking and done', async () => {
+    const raf = installManualRaf();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const sdk = await loadCompanionPortraitSdk();
+    const partnerId = portraitPartnerId(sdk, 16);
+    if (partnerId !== 'lux') throw new Error('missing Lux portrait');
+
+    const hub = acquireCompanionPortraitHub(sdk, 'surface:lux');
+    const host = document.createElement('span');
+    document.body.append(host);
+    const handle = hub.mount(host, partnerId, { mode: 'live' });
+    const background = host.querySelectorAll('[class^="lux-bgs-"]');
+    const foreground = host.querySelectorAll('[class^="lux-fgs-"]');
+    expect(background).toHaveLength(5);
+    expect(foreground).toHaveLength(5);
+    const backgroundTransforms = () => Array.from(background, (star) => star.getAttribute('transform'));
+
+    const initialIdle = backgroundTransforms();
+    raf.step(100);
+    raf.step(200);
+    expect(backgroundTransforms().map((transform, index) => transform !== initialIdle[index])).toEqual(Array(5).fill(true));
+
+    hub.setState(partnerId, 'thinking', { poke: false });
+    const foregroundOpacities = Array.from(foreground, () => new Set<string | null>());
+    for (let time = 250; time <= 3500; time += 50) {
+      raf.step(time);
+      foreground.forEach((star, index) => foregroundOpacities[index].add(star.getAttribute('opacity')));
+    }
+    for (const opacities of foregroundOpacities) expect(opacities).toEqual(new Set(['0', '1']));
+
+    hub.setState(partnerId, 'done', { poke: false });
+    raf.step(3550);
+    const initialDone = backgroundTransforms();
+    raf.step(3650);
+    expect(backgroundTransforms().map((transform, index) => transform !== initialDone[index])).toEqual(Array(5).fill(true));
+    expect(Array.from(foreground, (star) => star.getAttribute('opacity'))).toEqual(Array(5).fill('0'));
+    handle.unmount();
+  });
+
   it('attaches no pointermove listener when parallax is disabled and toggles on setParallax', async () => {
     const addSpy = vi.spyOn(window, 'addEventListener');
     const removeSpy = vi.spyOn(window, 'removeEventListener');
@@ -305,4 +349,97 @@ describe('companion portrait hub leases', () => {
     hub.setParallax(false);
     expect(removeSpy.mock.calls.filter(([event]) => event === 'pointermove')).toHaveLength(1);
   });
+});
+
+function mockDisplay() {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frames.set(++id, callback);
+    return id;
+  });
+  vi.stubGlobal('cancelAnimationFrame', (handle: number) => frames.delete(handle));
+  return {
+    frames,
+    advanceTo(now: number) {
+      vi.advanceTimersByTime(Math.ceil(now) - performance.now());
+      const callbacks = [...frames.values()];
+      frames.clear();
+      for (const callback of callbacks) callback(now);
+      return callbacks.length;
+    },
+  };
+}
+
+it.each([60, 90, 120, 144])('keeps portrait speed and drawing cost stable at %i Hz', async (hz) => {
+  const sdk = await loadCompanionPortraitSdk();
+  const display = mockDisplay();
+  const draw = vi.spyOn(sdk.PARTNER_MAP.cindy, 'updatePuppet');
+  const hub = acquireCompanionPortraitHub(sdk, 'surface:first');
+  const host = document.body.appendChild(document.createElement('span'));
+  const avatar = hub.mount(host, 'cindy');
+  expect(draw).toHaveBeenCalledTimes(1);
+
+  let frame = 0;
+  for (const [state, expectedDraws] of [['idle', 10], ['coding', 20]] as const) {
+    avatar.setState(state);
+    expect(display.advanceTo(frame * 1000 / hz)).toBe(1);
+    draw.mockClear();
+    let callbacks = 0;
+    for (let i = 0; i < hz; i++) callbacks += display.advanceTo(++frame * 1000 / hz);
+    expect(draw).toHaveBeenCalledTimes(expectedDraws);
+    expect(draw.mock.calls.reduce((elapsed, [, , dt]) => elapsed + dt, 0)).toBeCloseTo(1);
+    if (hz >= 120) expect(callbacks).toBeLessThan(hz / 2);
+  }
+});
+
+it('shares one display callback across owners and cancels the last pending wakeup', async () => {
+  const sdk = await loadCompanionPortraitSdk();
+  const display = mockDisplay();
+  const avatars = ['surface:first', 'surface:second'].map(key => {
+    const host = document.body.appendChild(document.createElement('span'));
+    return acquireCompanionPortraitHub(sdk, key).mount(host, 'cindy');
+  });
+  expect(display.advanceTo(0)).toBe(1);
+  expect(vi.getTimerCount()).toBe(1);
+  expect(display.advanceTo(16)).toBe(0);
+  expect(display.advanceTo(50)).toBe(0);
+  avatars[0].setState('coding');
+  const draw = vi.spyOn(sdk.PARTNER_MAP.cindy, 'updatePuppet');
+  expect(display.advanceTo(67)).toBe(1);
+  expect(draw).toHaveBeenCalledTimes(1);
+  expect(draw.mock.calls[0][0].state).toBe('coding');
+  expect(display.advanceTo(100)).toBe(1);
+  expect(draw).toHaveBeenCalledTimes(2);
+  expect(draw.mock.calls[1][0].state).toBe('idle');
+  expect(display.advanceTo(117)).toBe(1);
+  expect(draw).toHaveBeenCalledTimes(3);
+  avatars.forEach(avatar => avatar.unmount());
+  expect(display.frames.size).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('reuses the same effect nodes until the animation changes shape', async () => {
+  const sdk = await loadCompanionPortraitSdk();
+  const display = mockDisplay();
+  const host = document.body.appendChild(document.createElement('span'));
+  const hub = acquireCompanionPortraitHub(sdk, 'surface:first');
+  const avatar = hub.mount(host, 'cat');
+  const fx = sdk.PARTNER_MAP.cat.bindRig(host).fx!;
+  avatar.setState('thinking');
+  display.advanceTo(16);
+  const circle = fx.querySelector('circle')!;
+  const y = circle.getAttribute('cy');
+  display.advanceTo(67);
+  expect(fx.querySelector('circle')).toBe(circle);
+  expect(circle.getAttribute('cy')).not.toBe(y);
+  avatar.setState('done');
+  display.advanceTo(100);
+  expect(fx.contains(circle)).toBe(false);
+  expect(fx.querySelector('path')).not.toBeNull();
+  avatar.setState('idle');
+  display.advanceTo(150);
+  expect(fx.childElementCount).toBe(0);
 });

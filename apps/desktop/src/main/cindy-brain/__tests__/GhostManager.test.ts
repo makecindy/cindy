@@ -4168,6 +4168,12 @@ describe('GhostManager · uninstall', () => {
     const owner = {};
     const release = vi.fn(() => { held = false; });
     const revoke = vi.fn(async () => { expect(held).toBe(true); expect(sourceHeld).toBe(false); });
+    const revokeImBindings = vi.fn(async (_id: string, assertCurrent: () => void) => {
+      expect(held).toBe(true);
+      expect(sourceHeld).toBe(false);
+      assertCurrent();
+    });
+    const clearCandidates = vi.fn();
     productionManager({
       GhostManager: class {
         constructor(options: GhostManagerOptions) { cleanup = options.onUninstallSourceState!; }
@@ -4184,12 +4190,15 @@ describe('GhostManager · uninstall', () => {
         try { await gate; return run(); } finally { sourceHeld = false; }
       },
       relocateGhostAccountReuseReferences: revoke,
+      revokeUninstalledPluginImBindings: revokeImBindings, clearPluginImPairingCandidates: clearCandidates,
     }).getGhostManager();
     const pending = cleanup('source', { cleanupPrivateState: false, assertCurrent() {} });
     try { await entered; expect(held).toBe(true); }
     finally { finish(); await pending.catch(() => {}); }
     await pending;
     expect(revoke).toHaveBeenCalledExactlyOnceWith('source', null);
+    expect(revokeImBindings).toHaveBeenCalledExactlyOnceWith('source', expect.any(Function));
+    expect(clearCandidates).toHaveBeenCalledExactlyOnceWith('source');
     expect(release).toHaveBeenCalledOnce();
     expect(held).toBe(false);
   });

@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { stopRuntimeForUpdate, trackUpdateRelease } from './pluginUpdateRecoveryCore.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from './pluginRetirement.js';
+import { clearPluginImPairingCandidates } from '../im/shared/pluginImPairingCandidates.js';
+import { relocatePluginImBindings, revokeUninstalledPluginImBindings } from '../im/shared/pluginImConnectionStoreCore.js';
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { notifyHostRosterChanged } from './hostRosterNotifications.js';
@@ -450,12 +452,14 @@ export async function requestPluginUiApproval(id: string, sender?: WebContents, 
 
 import { getPluginHostUi, isValidPluginNamespace, supportsCindyVersion, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, pluginHasToolUi, storedGhostHarnessAvailability } from '@cindy/plugin-protocol';
 import { buildGhostRecommendationSnapshot } from './ghostRecommendationSnapshot.js';
+import { readGhostComposerOrderHints, readMarketGhostUpdatedAtById } from './ghostOrderMetadata.js';
 import { readGhostReadmeFromDir } from './ghostReadme.js';
 import {
   readGhostRecommendationEntries,
   replaceGhostRecommendations,
   markGhostRecommendationInstalled,
   recordGhostAdded,
+  recordGhostUpdated,
   consumeGhostRecommendationPriority,
   forgetGhostRecommendations,
   relocateGhostRecommendations,
@@ -1824,6 +1828,7 @@ export async function interruptGhostCallsForAccountBoundary(): Promise<void> {
     fsSlotSingleton?.disposeAll();
     await networkSlotSingleton?.disposeAll();
     resetNodeRuntimeBrokerForAccountBoundary();
+    liveScreenHostSingleton?.clearAll();
     pluginDeviceSync.reset();
     pluginLiveScreenViews.endAll();
     await getGhostLibrarySlot().disposeAll();
@@ -2121,6 +2126,12 @@ async function relocateIdleGhostUserData(
     await relocateGhostUserDataResources(fromPart, toPart, {
       userDataPath: ownerScopedUserDataPath,
       assertCurrent,
+      imBindings: (from, to) => {
+        const restore = isValidGhostSourceStateArchiveId(from);
+        const pluginId = restore ? to : from;
+        clearPluginImPairingCandidates(pluginId);
+        return relocatePluginImBindings(pluginId, restore ? from : to, restore, assertCurrent);
+      },
       tasks: (from, to) => {
         if (!pluginTaskRelocator) throw new Error('Plugin task storage is not ready for source archival');
         return pluginTaskRelocator(from, to);
@@ -2581,7 +2592,11 @@ export function getGhostManager(): GhostManager {
           assertCurrent();
           await relocateGhostAccountReuseReferences(fromPart, null);
           assertCurrent();
-          if (context.cleanupPrivateState) return await cleanupUninstalledGhostData(fromPart, assertCurrent);
+          const complete = !context.cleanupPrivateState || await cleanupUninstalledGhostData(fromPart, assertCurrent);
+          assertCurrent();
+          await revokeUninstalledPluginImBindings(fromPart, assertCurrent);
+          clearPluginImPairingCandidates(fromPart);
+          return complete;
         } finally { releaseMutation(); }
       },
       isTrustedBundledSource,
@@ -2848,14 +2863,19 @@ const pluginRetirement = new PluginRetirement({
   },
 });
 
-function disposePluginRuntimeHostServices(id: string): void {
+function disposePluginRuntimeHostServices(
+  id: string,
+  options?: { preserveLiveScreenListBackoff?: boolean },
+): void {
   getGhostGrantConfirmBridge()?.invalidate(id);
   getGhostConfirmDialogBridge()?.invalidate(id);
   getGhostFormDialogBridge()?.invalidate(id);
   mobilePluginPages?.invalidateConfirmations(id);
   networkSlotSingleton?.disposeGhost(id);
   fsSlotSingleton?.disposePlugin(id);
-  liveScreenHostSingleton?.clearPlugin(id);
+  liveScreenHostSingleton?.clearPlugin(id, {
+    preserveListBackoff: options?.preserveLiveScreenListBackoff,
+  });
   getDesktopHostTerminalService(false)?.disposePlugin(id);
   disposePluginHostTools(id);
 }
@@ -2902,7 +2922,9 @@ export function getGhostRuntime(): GhostRuntime {
         }
         getGhostPipeDispatcher().onRuntimeState(storagePart, state);
         if (state !== 'running') {
-          if (state !== 'starting') disposePluginRuntimeHostServices(storagePart);
+          if (state !== 'starting') {
+            disposePluginRuntimeHostServices(storagePart, { preserveLiveScreenListBackoff: true });
+          }
           modelPickerSingleton?.cancel(storagePart);
           pluginInvocations.invalidate(storagePart);
           invocationRuntimeGenerations.set(storagePart, (invocationRuntimeGenerations.get(storagePart) ?? 0) + 1);
@@ -3133,6 +3155,7 @@ export function noteGhostInteractiveActivity(ghostId: string, at = Date.now()): 
   noteGhostRuntimeActivity(ghostId, at);
   const prev = ghostLastInteractiveActivityAt.get(ghostId) ?? 0;
   if (at >= prev) ghostLastInteractiveActivityAt.set(ghostId, at);
+  liveScreenHostSingleton?.resetListBackoff(ghostId);
 }
 
 export function noteGhostAutonomousActivity(ghostId: string, at = Date.now()): void {
@@ -3441,7 +3464,7 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
       authenticatedFetch: (ghostId, request, authorization, assertCurrent, signal) =>
         getGhostNetworkSlot().handleAuthenticatedNodeFetch(ghostId, request, authorization, assertCurrent, signal),
       hostToolRequest: requestPluginHostToolCall,
-      onStopped: disposePluginRuntimeHostServices,
+      onStopped: (id) => disposePluginRuntimeHostServices(id),
       networkRequest: (id, request) => request.op === 'fetch'
         ? getGhostNetworkSlot().handleFetchRequest(id, request)
         : getGhostNetworkSlot().handleNetworkRequest(id, request),
@@ -3481,7 +3504,7 @@ let liveScreenHostSingleton: LiveScreenHost | null = null;
 export function getLiveScreenHost(): LiveScreenHost {
   liveScreenHostSingleton ??= new LiveScreenHost({
     plugins: availableGhosts,
-    request: (instanceId, method, params, timeoutMs) =>
+    request: (instanceId, method, params, timeoutMs, options) =>
       getGhostNodeRuntimeBroker().handleRequest(
         instanceId,
         {
@@ -3490,9 +3513,10 @@ export function getLiveScreenHost(): LiveScreenHost {
           params,
           timeoutMs,
         },
-        { recordActivity: method !== 'liveScreen.list' },
+        options,
       ),
     locale: () => (currentGhostAppContext().context.locale === 'zh-CN' ? 'zh-CN' : 'en'),
+    warn: (message, meta) => log.warn(message, meta),
   });
   return liveScreenHostSingleton;
 }
@@ -8491,6 +8515,7 @@ export const installAndDock = createDesktopGhostPackageInstaller({
   },
   reject: rejection => throwInstallError(rejection),
   rememberAddition: instanceKey => recordGhostAdded(instanceKey),
+  rememberUpdate: instanceKey => recordGhostUpdated(instanceKey),
   startIfResident: ghost => spawnIfResident(ghost),
   bindUsage: ghost => bindPluginUsage(ghost),
   warn: message => log.warn(message),
@@ -8710,6 +8735,8 @@ async function updateLocalGhostPackageLocked(
       throwInstallError(result.rejection);
     }
     notifyHostRosterChanged('update', [instanceId], mutationOwner.dataOwnerId);
+    try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); }
+    catch { log.warn('ghost update history unavailable'); }
     runtime.resetFuse(instanceId);
     if (result.ghost.namespaceState === 'unconfirmed') {
       recheckOwner();
@@ -9297,6 +9324,8 @@ async function installOrUpdateMarketGhostPackageLocked(
       throwInstallError(result.rejection);
     }
     notifyHostRosterChanged('update', [installedGhostStoragePart(result.ghost)], mutationOwner.dataOwnerId);
+    try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); }
+    catch { log.warn('ghost update history unavailable'); }
     runtime.resetFuse(installedGhostStoragePart(result.ghost));
     let resumedAfterCommit = false;
     let clearedStaleActivity = false;
@@ -9437,6 +9466,7 @@ async function uninstallGhostAndCleanupLocked(
         getBotAuthorizationService()?.invalidatePlugin(storagePart);
         releaseSync = pluginDeviceSync.beginMutation(storagePart);
         releaseAdmission = pluginRetirement.holdAdmission(storagePart);
+        clearPluginImPairingCandidates(storagePart);
         runtime.stop(storagePart);
         await pluginRetirement.retire(storagePart);
         await stopPluginAppInstance(storagePart);
@@ -9624,6 +9654,7 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       },
       stop: async storagePart => {
         pluginDownloads.revokeConfirmations(storagePart);
+        clearPluginImPairingCandidates(storagePart);
         modelPickerSingleton?.cancel(storagePart);
         getGhostRuntime().stop(storagePart);
         getGhostNodeRuntimeBroker().stop(storagePart);
@@ -11199,6 +11230,7 @@ export function registerGhostIpc(
   ipcMain.handle(GHOST_COMPOSER_LIST_CHANNEL, withGhostComposerHostRead(createGhostComposerListHandler({
     list: availableGhosts,
     disabledIds: listDisabledGhostIdsForWorkdir,
+    order: readGhostComposerOrderHints,
   }), getHostComposerRead));
   ipcMain.on('ghosts:recommendations', (event) => {
     const empty = { ownerId: null, sources: [], recentIds: [], newlyInstalledId: null };
@@ -11207,11 +11239,13 @@ export function registerGhostIpc(
       return;
     }
     try {
+      const ghosts = availableGhosts();
       event.returnValue = buildGhostRecommendationSnapshot(
         getActiveAppSession().dataOwnerId,
-        availableGhosts(),
+        ghosts,
         readGhostRecommendationEntries(),
         loadGhostRecentIds(),
+        readMarketGhostUpdatedAtById(ghosts),
       );
     } catch {
       log.warn('ghost recommendation snapshot unavailable');

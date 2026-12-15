@@ -1,15 +1,16 @@
 import path from 'node:path';
 import { open, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { FILE_INLINE_MAX_BYTES, FILE_PEER_MAX_BYTES } from '@cindy/device-link';
+import { FILE_INLINE_MAX_BYTES, FILE_PEER_MAX_BYTES, isScopedPeer, validFileVersion, type DeviceFileResult, type MediaFileExportRequest } from '@cindy/device-link';
 
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
 import * as videoCacheStore from '../videoCacheStore.js';
 import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop.js';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from '../filePathPolicy.js';
+import { resolveRealpathWithPercentFallback } from '../percentEncodedPathCore.js';
 import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
 import { getSessionFsSnapshot } from '../localDb/ipc/sessions.js';
-import { mimeOf, uploadLocalFile } from './mediaTransfer.desktop.js';
+import { mimeOf, removeRemote, uploadLocalFile } from './mediaTransfer.desktop.js';
 import { createLogger } from '../logger.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { sharedTaskMediaId, withSharedTaskMedia } from './sharedTaskMediaContext.js';
@@ -18,7 +19,9 @@ import { readFileVersion } from './fileVersion.js';
 import { resolveCompatMp4ForFile } from './videoCompatCacheCore.js';
 import { createSingleFlightMap } from '../file-browser/exportUploadCacheCore.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
-import { agentNetMediaCacheScope } from './agentNetMediaRouting.js';
+import { mediaFileExport, startMediaFileExport } from './mediaFileExportCore.js';
+import { onRemoteControlAccessChanged, deviceAccessGeneration, remoteControlAccessGeneration, isControllerAccessAllowed } from './remoteControlAccess.js';
+import { agentNetMediaCacheScope, agentNetMediaDestination, captureAgentNetMediaGuard } from './agentNetMediaRouting.js';
 import {
   THUMB_INPUT_MAX_BYTES,
   THUMB_RENDER_TIMEOUT_MS,
@@ -47,13 +50,9 @@ interface UploadCacheEntry {
 const uploadCache = new Map<string, UploadCacheEntry>();
 const inFlightUploads = createSingleFlightMap<{ key: string; size: number; contentType: string }>();
 
-export interface MediaFetchResult {
-  ossKey: string;
-  mimeType: string;
-  size: number;
-  inlineBase64?: string;
-  transferRequired?: boolean;
-  version?: string;
+export interface MediaFetchResult extends DeviceFileResult {
+  transferId?: string;
+  uploaded?: number;
 }
 
 const THUMB_INLINE_MAX_BYTES = 700 * 1024;
@@ -250,23 +249,29 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
   let uploadExtHint: string | undefined;
 
   if (isPathMedia && !sshOrigin) {
-    if (!isPathAllowedAgainst(absPath, getSensitiveMediaBlocklist())) {
-      log.warn(`media:fetch blocked sensitive path ${url.slice(0, 60)}`);
-      throw new Error('该路径位于敏感目录,已阻止远程取件');
-    }
-    let real: string;
-    try {
-      real = await realpath(absPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');
+    const blocklist = getSensitiveMediaBlocklist();
+    const resolvedTarget = await resolveRealpathWithPercentFallback(absPath, {
+      isAllowed: (candidate) => isPathAllowedAgainst(candidate, blocklist),
+      realpathFn: realpath,
+    });
+    if (!resolvedTarget.ok) {
+      if (resolvedTarget.reason === 'denied') {
+        log.warn(`media:fetch blocked sensitive path ${url.slice(0, 60)}`);
+        throw new Error('该路径位于敏感目录,已阻止远程取件');
+      }
+      if ((resolvedTarget.error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        throw new Error('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');
+      }
       throw new Error('媒体文件不存在或不可读');
     }
+    absPath = resolvedTarget.absPath;
+    const real = resolvedTarget.realPath;
     if (sharedRoot && (typeof sharedRoot === 'string'
       ? !isInsideRealDir(real, sharedRoot)
       : path.relative(sharedRoot.file, real) !== '')) {
       throw new Error('[PERMISSION_DENIED] Media left the shared task file scope');
     }
-    if (!isPathAllowedAgainst(real, getSensitiveMediaBlocklist())) {
+    if (!isPathAllowedAgainst(real, blocklist)) {
       log.warn(`media:fetch blocked sensitive realpath ${url.slice(0, 60)}`);
       throw new Error('该路径位于敏感目录,已阻止远程取件');
     }
@@ -319,8 +324,31 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
           metadataOnly?: unknown;
           videoCompat?: unknown;
           reusable?: unknown;
+          fileExport?: MediaFileExportRequest;
         })
       : {};
+  const request = record.fileExport;
+  const peer = agentNetMediaDestination();
+  const canExport = peer && !isScopedPeer(peer) && !getDeviceLinkInvokeContext()?.sharedTask && !sharedTaskMediaId();
+  if (request !== undefined) {
+    if (!canExport || !request || typeof request !== 'object') throw new Error('FILE_EXPORT_UNAVAILABLE');
+    if (request.action !== 'start') {
+      const job = mediaFileExport(peer, request.transferId);
+      const empty = { ossKey: '', size: 0, mimeType: '' };
+      if (request.action === 'status') return { ...empty, ...await job.poll() };
+      if (request.action === 'accept') await job.accept();
+      else if (request.action === 'cancel') job.cancel();
+      else throw new Error('FILE_EXPORT_UNAVAILABLE');
+      return empty;
+    }
+    if (!validFileVersion(request.version) || record.thumbnail || record.prepareOnly || record.videoCompat)
+      throw new Error('FILE_EXPORT_UNAVAILABLE');
+  }
+  const localFile = canExport && typeof record.url === 'string' && /^xdt-file:\/\/open\?path=[^&#]+$/.test(record.url);
+  if (request && !localFile) throw new Error('FILE_EXPORT_UNAVAILABLE');
+  const generation = request && peer
+    ? { global: remoteControlAccessGeneration(), device: deviceAccessGeneration(peer) }
+    : null;
   const authorized = await resolveAuthorizedMedia(arg);
   assertCurrent();
   let { absPath, mimeType, uploadExtHint, sourceVersion, maxBytes } = authorized;
@@ -374,7 +402,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
       };
       if (record.metadataOnly === true || before.size > FILE_INLINE_MAX_BYTES) {
         log.debug(`media:fetch prepare → transfer size=${before.size} mime=${result.mimeType}`);
-        return { ...result, transferRequired: true };
+        return { ...result, transferRequired: true, ...(localFile && !videoCompat && before.size > FILE_INLINE_MAX_BYTES ? { supportsFileExport: true } : {}) };
       }
       const bytes = identity.bytes ?? Buffer.alloc(before.size);
       let offset = identity.bytes ? bytes.length : 0;
@@ -392,6 +420,31 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
       await file.close();
     }
   };
+  if (request && peer && generation) {
+    const owner = captureAgentNetMediaGuard(assertCurrent);
+    const check = () => {
+      owner();
+      if (generation.global !== remoteControlAccessGeneration() || generation.device !== deviceAccessGeneration(peer)
+        || !isControllerAccessAllowed(peer) || transportScope !== agentNetMediaCacheScope()) throw new Error('ACCESS_REVOKED');
+    };
+    const metadata = await prepareLocalFile();
+    if (!metadata.supportsFileExport || metadata.version !== request.version) throw new Error('FILE_PEER_CHANGED');
+    return { ...metadata, ...startMediaFileExport({
+      peer, metadata, assertCurrent: check,
+      onRevoke: cancel => onRemoteControlAccessChanged(scope => {
+        if (scope === 'all' || scope.deviceId === peer) cancel();
+      }),
+      upload: (signal, onProgress) => uploadLocalFile(absPath, {
+        assertCurrent: owner, signal, onProgress, maxBytes: metadata.size, extHint: uploadExtHint,
+      }),
+      verify: async () => {
+        const current = await resolveAuthorizedMedia({ url });
+        if (absPath !== current.absPath || (await prepareLocalFile()).version !== metadata.version)
+          throw new Error('FILE_PEER_CHANGED');
+      },
+      discard: key => { void removeRemote(key, owner); },
+    }) };
+  }
   if (record.prepareOnly === true && record.thumbnail !== true) {
     return prepareLocalFile();
   }

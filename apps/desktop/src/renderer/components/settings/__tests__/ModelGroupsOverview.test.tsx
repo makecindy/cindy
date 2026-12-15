@@ -958,7 +958,8 @@ describe('ModelGroupsSection route edits', () => {
       const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
       const exhausted = sparkUsed === 100;
       const source = () => view.container.querySelector('[data-model-group-kind="model"] [data-model-group-column="sources"] [data-model-group-node]');
-      await waitFor(() => expect(source()?.querySelector('[data-model-group-node-left]')?.textContent).toContain(`${100 - sparkUsed}%`));
+      await waitFor(() => expect(source()?.querySelector('[data-model-group-node-left]')?.textContent)
+        .toMatch(exhausted ? /modelGroups\.settings\.quotaReset/ : `${100 - sparkUsed}%`));
       const edge = view.container.querySelector('svg path[d^="M10 0 C"]')!;
       expect(edge).not.toBeNull();
       expect(edge.getAttribute('stroke-dasharray')).toBe(exhausted ? '3 3' : null);
@@ -1087,10 +1088,11 @@ describe('local subscription accounts that ran out of quota', () => {
   it('keeps the source usable and shows the remaining credits in the warning tone', async () => {
     const { cell, cleanup } = await renderSpent({ hasCredits: true, unlimited: false, balance: '33804.31' }, { routes: optedInRoutes });
     try {
-      await waitFor(() => expect(cell().querySelector('[data-model-group-node-credits]')?.textContent).toBe('modelGroups.overview.balance.creditsLeft'));
+      await waitFor(() => expect(cell().querySelector('[data-model-group-node-credits]')?.textContent).toBe('0% · modelGroups.overview.balance.creditsAmount'));
       expect(cell().className).not.toContain('opacity-60');
       expect(cell().getAttribute('aria-label')).not.toMatch(/quotaReset/);
-      expect(cell().querySelector('[data-model-group-node-left]')!.className).toContain('--quota-bar-warn');
+      expect(cell().querySelector('[data-source-quota-percent]')!.className).toContain('--quota-bar-crit');
+      expect(cell().querySelector('[data-source-credits-balance]')!.className).toContain('--quota-bar-warn');
       expect(screen.getByTestId('model-groups-map').querySelector('path[stroke-dasharray]')).toBeNull();
       const route = screen.getByTestId('model-groups-map').querySelector('[data-model-group-node^="route:"] [data-model-group-node-left]')!;
       expect(route.textContent).toBe('0%');
@@ -1116,12 +1118,13 @@ describe('local subscription accounts that ran out of quota', () => {
       await waitFor(() => {
         const badge = cell().querySelector('[data-model-group-node-credits]');
         expect(badge?.textContent).toBe(mode === 'unapproved'
-          ? 'modelGroups.overview.balance.creditsDisabled' : 'modelGroups.overview.balance.creditsLeft');
-        expect(badge?.className).toContain(mode === 'unapproved' ? '--quota-bar-crit' : '--quota-bar-warn');
+          ? '0% · modelGroups.overview.balance.creditsAmountDisabled' : '0% · modelGroups.overview.balance.creditsAmount');
+        expect(badge?.querySelector('[data-source-quota-percent]')?.className).toContain('--quota-bar-crit');
+        expect(badge?.querySelector('[data-source-credits-balance]')?.className).toContain(mode === 'unapproved' ? '--text-secondary' : '--quota-bar-warn');
         if (mode === 'pool') {
           const accountBadge = screen.getByText('sub@example.com').closest('button')?.querySelector('[data-model-group-node-credits]');
-          expect(accountBadge?.textContent).toBe('modelGroups.overview.balance.creditsLeft');
-          expect(accountBadge?.className).toContain('--quota-bar-warn');
+          expect(accountBadge?.textContent).toBe('0% · modelGroups.overview.balance.creditsAmount');
+          expect(accountBadge?.querySelector('[data-source-credits-balance]')?.className).toContain('--quota-bar-warn');
         }
       });
     } finally {
@@ -1137,7 +1140,7 @@ describe('local subscription accounts that ran out of quota', () => {
         expect(balance).not.toBeNull();
         return balance!;
       });
-      const tone = [...mapBalance.classList].find(className => className.includes('--quota-bar-'));
+      const tone = [...mapBalance.querySelector('[data-source-credits-balance]')!.classList].find(className => className.includes('--quota-bar-'));
       expect(tone).toContain('--quota-bar-warn');
       fireEvent.click(screen.getByTestId('model-groups-map').querySelector('button[data-model-group-node^="route:"]')!);
       await waitFor(() => {
@@ -1155,7 +1158,8 @@ describe('local subscription accounts that ran out of quota', () => {
       await waitFor(() => expect(cell().getAttribute('aria-label')).toMatch(/quotaReset/));
       expect(cell().className).toContain('opacity-60');
       expect(cell().querySelector('[data-model-group-node-credits]')).toBeNull();
-      expect(cell().querySelector('[data-model-group-node-left]')!.className).toContain('--quota-bar-crit');
+      expect(cell().querySelector('[data-source-quota-percent]')).toBeNull();
+      expect(cell().querySelector('[data-model-group-node-left]')?.textContent).toMatch(/quotaReset/);
     } finally {
       cleanup();
     }

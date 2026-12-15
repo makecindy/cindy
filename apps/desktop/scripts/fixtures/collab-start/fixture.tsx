@@ -135,7 +135,7 @@ function TeamChat({ viewId }: { viewId: string }) {
   </OrcaTeamProgressViewContext.Provider>;
 }
 
-function makeV5ComparisonRun(scenario: string, viewId: string) {
+function makeV5ComparisonRun(scenario: string, viewId: string, translate: (key: string) => string) {
   const leadSessionId = 'fixture-lead';
   const singleDevice = scenario === 'single-progress';
   const longTitle = scenario === 'v5-new-progress-long-title';
@@ -203,6 +203,7 @@ function makeV5ComparisonRun(scenario: string, viewId: string) {
       return { status: 'created', leadSessionId, label, workerId, workerSessionId, dispatched: false } as const;
     };
     const run = orcaTeamEnableRuns.start({
+      translate,
       leadSessionId, members,
       readActiveTeamState: async () => ({ teamId: workers.length ? 'motion-team' : null, workers, hardLimit: 8 }),
       enableFirst: showCreation, append: showCreation,
@@ -212,6 +213,7 @@ function makeV5ComparisonRun(scenario: string, viewId: string) {
   }
   const pausedFixture = Promise.withResolvers<null>();
   const run = orcaTeamEnableRuns.start({
+    translate,
     leadSessionId, members, readActiveTeamState: () => pausedFixture.promise,
     enableFirst: forbid('v5 fixture enable'), append: forbid('v5 fixture append'),
   }, draft, () => {}, { canvas, leadTitle: title, viewId: newTask ? undefined : viewId });
@@ -249,14 +251,14 @@ function V5ComparisonFixture({ scenario }: { scenario: string }) {
   const { t } = useTranslation();
   const viewId = 'v5-comparison';
   const motion = scenario === 'progress-motion' || scenario === 'progress-motion-reduced';
-  const [title, setTitle] = useState(() => motion ? '' : makeV5ComparisonRun(scenario, viewId));
+  const [title, setTitle] = useState(() => motion ? '' : makeV5ComparisonRun(scenario, viewId, t));
   const [enableFirst] = useState(createOrcaEnableRequest);
   const isSummary = scenario === 'v5-summary';
   return <div className="min-h-screen">
     {motion && !title ? (
       <div className="grid min-h-screen place-items-center">
         <button type="button" data-ui-page-control className="rounded-lg border border-[var(--border-default)] px-4 py-2"
-          onClick={() => setTitle(makeV5ComparisonRun(scenario, viewId))}>开始创建团队</button>
+          onClick={() => setTitle(makeV5ComparisonRun(scenario, viewId, t))}>开始创建团队</button>
       </div>
     ) : <span data-ui-page-control className="absolute size-px" />}
     {isSummary && <div className="mx-auto grid w-full max-w-[880px] gap-3 px-5 pt-16">
@@ -332,7 +334,7 @@ function NewTaskTeamFixture() {
       leadModel={leadModel}
       teamEnable={{
         leadName: t('ccAgent.common.newSession'),
-        newTask: { draftKey },
+        newTask: { draftKey, onCancel: () => setTeam(undefined) },
         editDraft: team?.draft,
         onSubmit: (members, draft, canvas) => {
           const next = readNewTaskTeamDraft({ version: 1, members, draft, canvas });
@@ -486,6 +488,7 @@ void mountPage({
     const workerNames = ctx.case === 'worker-role-names';
     const teamEntry = ctx.page === 'orca-team-enable' || workerNames;
     const draftProjects = ctx.page === 'orca-new-task-worker-project';
+    const newTask = ctx.case === 'new-task' || ctx.case === 'new-task-cancel';
     const appendEntry = workerNames || (teamEntry && ctx.case.startsWith('append-'));
     if (appendEntry && (!ctx.case.startsWith('append-composer') || ctx.case === 'append-composer-open')) {
       const url = new URL(window.location.href);
@@ -508,13 +511,16 @@ void mountPage({
         deviceId: 'studio', remoteSessionId: 'studio-developer', deviceName: 'Mac Studio',
         reachable: false, workingDir: '/projects/cindy',
       },
-    }, appendExistingWorkers[1]] : [...appendExistingWorkers];
+    }, appendExistingWorkers[1]] : appendExistingWorkers.map(member =>
+      ctx.case === 'append-composer-archive' && member.executionDevice
+        ? { ...member, worktreeBranch: 'cindy/fixture-researcher' }
+        : member);
     const pausedAppend = Promise.withResolvers<void>();
     let rejectReviewer = teamEntry && (ctx.case === 'partial' || ctx.case.startsWith('append-partial'));
     let rejectDeveloper = ctx.case === 'append-permission-retry';
     const permissionDefault = ctx.case === 'permission-default' || ctx.case === 'permission-default-unavailable';
     const remoteWindowUnavailable = ctx.case === 'permission-remote-window-unavailable';
-    if (permissionDefault || remoteWindowUnavailable || ctx.case === 'reopen-draft' || ctx.case === 'new-task' || appendEntry) {
+    if (permissionDefault || remoteWindowUnavailable || ctx.case === 'reopen-draft' || newTask || appendEntry) {
       setDataOwnerGeneration('fixture-owner');
     }
     const owner = getDataOwnerGeneration();
@@ -557,7 +563,7 @@ void mountPage({
       } : {}),
       maker: {
         ...(draftProjects ? { plugins: { getState: async () => ({ effectiveEnabled: true }) } } : {}),
-        getCapabilities: async () => ctx.case === 'new-task' || appendEntry
+        getCapabilities: async () => newTask || appendEntry
           ? { ...capabilities, supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: true }
           : capabilities,
         listAvailableAgents: async () => ['codex'],
@@ -578,7 +584,7 @@ void mountPage({
             }
           : forbid('maker.enableOrca'),
       },
-      ...(workerNames || ctx.case === 'new-task' || ctx.case.startsWith('append-composer') ? { voiceInput: {
+      ...(workerNames || newTask || ctx.case.startsWith('append-composer') ? { voiceInput: {
         getDataSnapshot: () => ({ settings: { ...getDefaultVoiceInputSettings('darwin'), playInteractionSound: false } }),
         onDataChanged: subscription('voice'),
         onEvent: subscription('voiceSession'),
@@ -587,7 +593,7 @@ void mountPage({
       } } : {}),
       ghosts: { listSync: () => ({ ghosts: [] }) },
       deviceLink: {
-        ...(ctx.case === 'new-task' ? {
+        ...(newTask ? {
           getState: async () => ({ linkStatus: 'online' }),
           listDevices: () => newTaskDeviceDirectory.promise,
         } : {}),
@@ -725,7 +731,7 @@ void mountPage({
       });
     }
     const draftScenario = ctx.page === 'orca-new-task-worker-project' ? 'new-task-worker-project' : ctx.case;
-    return ctx.page === 'orca-team-enable' && ctx.case === 'new-task'
+    return ctx.page === 'orca-team-enable' && (ctx.case === 'new-task' || ctx.case === 'new-task-cancel')
       ? <NewTaskTeamFixture />
       : <Fixture scenario={ctx.page === 'orca-team-enable' ? 'team-enable' : draftScenario} />;
   },

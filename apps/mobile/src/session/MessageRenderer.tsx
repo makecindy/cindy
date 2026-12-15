@@ -1,3 +1,5 @@
+import type { MobilePluginEngine } from './pluginEngines';
+import { useBoundByokLoginMessage } from './boundByokLogin';
 import { formatTurnModelChange, type TurnModelProvider } from '@cindy/maker-shared/model-route';
 import { NativePreviewModal } from "./NativePreviewModal";
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
@@ -665,6 +667,7 @@ interface CompanionQuoteActions extends CompanionQuoteOptions {
 }
 
 interface MessageActions {
+  boundByokLoginEngine?: MobilePluginEngine | null;
   onOpenSubagent?: (provider: SubagentDetailTarget['provider'], runIdOrAlias: string) => void;
   onRetryImageDelivery?: (imageId: string) => Promise<void>;
   companion?: boolean;
@@ -739,6 +742,7 @@ function sameMapEntries<V>(
 }
 
 export function MessageRenderer({
+  boundByokLoginEngine,
   modelProviders,
   modelCatalogDeviceId,
   sessionId,
@@ -817,6 +821,7 @@ export function MessageRenderer({
   focusedRequestKey,
   queueFooter,
   hasPendingInteraction = false,
+  onUserScrollBegin,
   scrollResetKey,
   isReadingPositionActive,
   onCompanionReadThrough,
@@ -827,6 +832,7 @@ export function MessageRenderer({
 }: {
   modelProviders?: readonly TurnModelProvider[];
   modelCatalogDeviceId?: string | null;
+  boundByokLoginEngine?: MobilePluginEngine | null;
   sessionId?: string;
   parentIsPi?: boolean;
   companion?: boolean;
@@ -857,6 +863,7 @@ export function MessageRenderer({
   emptyMessage?: string;
   queueFooter?: ReactNode;
   hasPendingInteraction?: boolean;
+  onUserScrollBegin?: () => void;
   scrollResetKey?: string;
   syncingWhileEmpty?: boolean;
   testID?: string;
@@ -1951,6 +1958,7 @@ export function MessageRenderer({
     [companion, companionAttentionLabel, companionWorkingLabel],
   );
   const actions: MessageActions & { firstUserMessageClientId?: string } = useMemo(() => ({
+    boundByokLoginEngine,
     onOpenSubagent: subagentOpenAction,
     companion,
     companionQuoteActions,
@@ -2007,6 +2015,7 @@ export function MessageRenderer({
     isSessionStreaming,
     screenWidth: viewportLayout.contentWidth,
   }), [
+    boundByokLoginEngine,
     subagentOpenAction,
     companion,
     companionQuoteActions,
@@ -2966,7 +2975,11 @@ export function MessageRenderer({
     runStickToLatestVerify();
   }, [reconcileDisclosureViewportShrink, runStickToLatestVerify, scheduleHistoryPrependUserHandoffSettle, scheduleQueuedLoadEarlierFlush]);
 
+  const onUserScrollBeginRef = useRef(onUserScrollBegin);
+  onUserScrollBeginRef.current = onUserScrollBegin;
+
   const handleScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    onUserScrollBeginRef.current?.();
     if (!historyPositioningRef.current) return;
     disclosureResizePendingRef.current.clear();
     disclosureFollowSuspendedRef.current = false;
@@ -4483,6 +4496,9 @@ function MessageBubble({
   const measuredBodyLines =
     measuredBody && measuredBody.body === displayBubbleBody ? measuredBody.lines : null;
   const [longMessageExpanded, setLongMessageExpanded] = useRecyclingState(false);
+  const pluginLoginMessage = useBoundByokLoginMessage(
+    actions.boundByokLoginEngine, item.message.errorReason, item.message.rawError, item.message.errorProviderId,
+  );
   const inspectViewport = useContext(ProcessDisclosureViewport);
   const [collapseLatchBody, setCollapseLatchBody] = useRecyclingState<string | null>(null);
   const collapseLatched = collapseLatchBody === displayBubbleBody;
@@ -4736,14 +4752,14 @@ function MessageBubble({
     >
       {hookSource ? (
         <View style={styles.hookSourceHeader} testID="message.hookSource">
-          {hookSource.im === 'telegram'
+          {hookSource.im === 'telegram' && !hookSource.platformName
             ? (
             <Send color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
           ) : (
             <MessageSquare color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
           )}
           <Text numberOfLines={1} style={styles.hookSourceTitle}>
-            {imSourceHeaderTitle(hookSource.im)}
+            {imSourceHeaderTitle(hookSource.im, hookSource)}
           </Text>
           {hookSource.channelName ? (
             <Text numberOfLines={1} style={styles.hookSourceChannel}>
@@ -5173,13 +5189,13 @@ function MessageBubble({
       {dispatchRouteNotice}
       {item.message.failedSamplingAttempt ? <FailedSamplingNotice /> : null}
       {item.message.role === 'error' ? (
-        <ErrorNotice message={showErrorRetry && item.message.rawError
+        <ErrorNotice message={pluginLoginMessage ?? (showErrorRetry && item.message.rawError
           ? localizeAgentError(item.message.errorReason, null, item.message.rawError, undefined, undefined, {
               providerId: item.message.errorProviderId,
               retry: true,
             }) ?? displayBubbleBody
-          : displayBubbleBody}>
-          {item.message.rawError ? (() => {
+          : displayBubbleBody)}>
+          {!pluginLoginMessage && item.message.rawError ? (() => {
             const explain = resolveMobileErrorExplain(
               {
                 message: item.message.rawError,

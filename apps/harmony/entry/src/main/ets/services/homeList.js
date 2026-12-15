@@ -7,6 +7,41 @@ const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const PROJECT_PREVIEW_LIMIT = 5;
 
+export function homeTaskKey(task) {
+  return JSON.stringify(['task', task.host, task.automationGroup?.key || task.id]);
+}
+
+export function homeDirectoryState(state, previous, visible = true) {
+  const sameAccount = previous && previous.account === state.account;
+  if (sameAccount && !visible) return previous;
+  const tasks = sameAccount && previous.homeIndex === state.homeIndex ? previous.tasks : new Map();
+  if (tasks !== previous?.tasks) {
+    for (const row of state.homeIndex || []) tasks.set(homeTaskKey(row), row);
+  }
+  const liveHosts = state.liveHosts || [];
+  const next = {
+    account: state.account, devices: state.devices, device: state.device, relay: state.relay, linked: state.linked,
+    homeDisplay: state.homeDisplay, homeIndex: state.homeIndex, tasks, companions: state.companions,
+    companionsCollapsed: state.companionsCollapsed, showCollapsedCompanionAvatars: state.showCollapsedCompanionAvatars,
+    companionError: state.companionError, networkUnavailable: state.networkUnavailable, connectionIssue: state.connectionIssue,
+    manualUnsyncedHosts: state.manualUnsyncedHosts,
+    sharing: !!state.shareLabel, canCreateBuddy: !!state.creationHosts?.length,
+    liveHosts: sameAccount && previous.liveHosts.length === liveHosts.length &&
+      liveHosts.every((id, index) => previous.liveHosts[index] === id) ? previous.liveHosts : liveHosts };
+  return sameAccount && Object.keys(next).every(key => previous[key] === next[key]) ? previous : next;
+}
+
+export function homeTaskAccessible(item, state) {
+  return !!item.host && state.relay === 'online' && (item.host !== state.device || state.linked) &&
+    state.devices.some(device => device.id === item.host && !device.offline);
+}
+
+export function homeTaskSwipe(item, directory, pickingShareTarget) {
+  if (item.automationGroup || pickingShareTarget || !homeTaskAccessible(item, directory)) return undefined;
+  const archived = item.status === 'archived';
+  return { leading: item.pinnedAt ? 'unpin' : archived ? '' : 'pin', trailing: archived ? 'restore' : 'archive' };
+}
+
 export function formatDeviceLabel(item, devices, locale) {
   if (item?.displayName) return item.displayName;
   const unnamed = managementText(locale, 'unnamed') || 'Unnamed Computer';
@@ -246,7 +281,7 @@ export function groupHomeRows(rows, groupProjects, flat, searching, deviceOrder 
     : regular;
   for (const row of sourceRows) {
     if (flat || !groupProjects || !row.project) {
-      groups.push({ key: JSON.stringify(['task', row.host, row.automationGroup?.key || row.id]), kind: 'task', head: row, rows: [row], total: row.automationGroup?.total || 1, hiddenCount: 0 });
+      groups.push({ key: homeTaskKey(row), kind: 'task', head: row, rows: [row], total: row.automationGroup?.total || 1, hiddenCount: 0 });
       continue;
     }
     const key = JSON.stringify(['project', row.host, row.project]);
@@ -322,7 +357,14 @@ export function matchesHomeDisplay(row, options, now) {
 const waiting = row => row.interrupted || row.rightStatus === 'awaiting' || row.rightStatus === 'error' || row.scheduleHasUnreadFailedRun === true;
 const unread = row => row.rightStatus === 'done' || (row.scheduleUnreadCount || 0) > 0;
 const rank = row => liveTaskPriorityRank({ waiting: waiting(row), unread: unread(row), running: row.running === true });
-export function compareHomePriority(a, b) { return rank(a) - rank(b); }
+export function sortHomeRows(rows, byCreated, byPriority) {
+  if (rows.length < 2) return rows;
+  return rows.map(row => ({
+    row,
+    priority: byPriority ? rank(row) : 0,
+    time: Date.parse((byCreated ? row.created || row.updated : row.updated) || '') || 0,
+  })).sort((a, b) => a.priority - b.priority || b.time - a.time).map(entry => entry.row);
+}
 const archivedActivity = row => getSessionArchivedActivityAt({
   archivedAt: row.archivedAt,
   lastActivityAt: row.lastActivityAt,

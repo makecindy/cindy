@@ -511,6 +511,7 @@ export function createInputQueue(deps) {
       },
       maybeApplySessionRuntimeFallback: deps.maybeApplySessionRuntimeFallback,
       pendingSessionRuntimeFallbackRebuilds: deps.pendingSessionRuntimeFallbackRebuilds,
+      rearmScheduledModelPreparation: (id, item) => scheduleBridge.rearmModelPreparation(id, item),
       readModelGroupInputMode: deps.readModelGroupAutoSwitchMode ? (createOpts => modelGroupInputs.get(createOpts)) : undefined,
       isProfileHeld: () => profileHold !== null,
       log,
@@ -714,9 +715,9 @@ export function createInputQueue(deps) {
           model: createOpts.model, workingDir: createOpts.workingDir,
           effort: createOpts.effort ?? '', permissionMode: createOpts.permissionMode ?? 'ask',
           chatMessage: { clientId: req.clientId, role: 'user', content: req.persistedContent } };
-        acceptedCallbacks.register(req.clientId, () => req.onAccepted({
-          permissionMode: createOpts.permissionMode, planMode: createOpts.planMode,
-        }), req.onAcceptedRollback);
+        const permissions = { permissionMode: createOpts.permissionMode, planMode: createOpts.planMode };
+        req.onQueuedPermissions?.(permissions);
+        acceptedCallbacks.register(req.clientId, () => req.onAccepted(permissions), req.onAcceptedRollback);
         const pausedBeforeWrite = pauseForWrite(id);
         try {
           coordinator.enqueue(id, item);
@@ -1191,6 +1192,7 @@ export function createInputQueue(deps) {
       isTurnRunning: executor.isRunning,
       isTurnSettling: executor.isSettling,
       isLiveTurnRunning: coordinatorDeps.isLiveTurnRunning,
+      drainHistory: id => executor.drainHistory(id),
       drainHistories: () => executor.drainHistories(),
       isTurnRecovering: executor.isRecovering,
       isTurnContinuationPending: id => executor.isRecovering(id) || isAutoResumeHeld(id),
@@ -1415,6 +1417,7 @@ export function createInputQueue(deps) {
       enqueueDurableWrite: (id, label, fn) => command(id, () => executor.enqueueDurableWrite(id, label, fn)),
       readErrorBinding: (id, instance) => isCurrent() && !states.get(id)?.persistenceError
         ? executor.readErrorBinding(id, instance) : undefined,
+      accountSelectionReplay: (id, clientId) => coordinator.accountSelectionReplay(id, clientId),
       projection: id => project(coordinator.getProjection(id)),
       async getProjection(id) {
         if (closing && profileHold && !ownerStopping && states.has(id)) {
@@ -1724,6 +1727,7 @@ export function createInputQueue(deps) {
               prepared.item.createOpts.planMode = Boolean(stored.planModeEnabled);
             }
             markManualSchedulerContinuation(prepared.item);
+            schedulerContinuation.onQueuedPermissions?.(prepared.item.createOpts);
             acceptedCallbacks.register(item.clientId, () => schedulerContinuation.onAccepted({
               permissionMode: prepared.item.createOpts.permissionMode,
               planMode: prepared.item.createOpts.planMode,
@@ -2334,7 +2338,7 @@ export function createInputQueue(deps) {
           assertControlBoundary(id, boundary);
           checkWriter?.();
           if (request) return changeDocumentLock(id, 'edit', clientId, locked, request.lifetime);
-          return project(coordinator.setEditLock(id, clientId, locked));
+          return project(coordinator.setEditLock(id, clientId, locked, opts));
         });
       },
       clearSession(id, clearedAt, request = undefined) {
@@ -2552,6 +2556,7 @@ export function createInputQueue(deps) {
             origin: req.origin,
             createOpts: { ...item.createOpts, ...(stored ? { planMode: stored.planModeEnabled === true } : {}) },
           });
+          req.onQueuedPermissions?.(continuation.createOpts);
           scheduleBridge.trackPrompt(continuation.clientId, req);
           const removeAccepted = acceptedCallbacks.registerOwned(continuation.clientId, () => req.onAccepted({
             permissionMode: continuation.createOpts.permissionMode,

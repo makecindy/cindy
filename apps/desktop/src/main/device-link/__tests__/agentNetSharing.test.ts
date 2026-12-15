@@ -85,7 +85,8 @@ import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProvider
 import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
 import { onProviderShareAuthorityObservation } from '../providerShareListContinuity.js';
-import { getReceivedShares, refreshReceivedShares, refreshReceivedSharesAfterCurrent, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest.js';
+import { installSleepAware, type SleepAwareDeps } from '../../sleepAware.js';
+import { findReceivedShareForExecution, getReceivedShares, refreshReceivedShares, refreshReceivedSharesAfterCurrent, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest.js';
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
 import { remoteAgentLinkError } from '../../remote-agent/controller/runClient.js';
 import { createInboundDispatch } from '../dispatch.js';
@@ -934,6 +935,145 @@ it('backs off received-list failures and resets only after fresh confirmation', 
   expect((await providerShareApi.listReceived()).authorityIncomplete).toBeUndefined();
   state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
   expect((await providerShareApi.listReceived()).retryAfterMs).toBe(5_000);
+});
+
+function installShareTestSleep(platform: NodeJS.Platform) {
+  const events = new EventEmitter();
+  const subscribe: SleepAwareDeps['subscribe'] = (event, listener) => {
+    events.on(event, listener);
+    return () => { events.off(event, listener); };
+  };
+  const dispose = installSleepAware({
+    platform, subscribe, now: Date.now, getSystemIdleTime: () => Infinity, log: vi.fn(),
+    startSampling(sample, interval) {
+      const timer = setInterval(sample, interval);
+      return () => clearInterval(timer);
+    },
+  });
+  return { events, dispose };
+}
+
+it.each(['none', 'short', 'long'])('routes a healthy share after %s sleep', async sleep => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const tracker = installShareTestSleep('darwin');
+  const share = { shareId: 'wake-healthy', memberId: 'guest-member', providerId: 'openai', providerLabel: 'OpenAI',
+    hostDeviceId: 'remote-host', deviceName: 'Host', owner: { displayName: 'Host', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: true, hostCapable: true };
+  state.allowLegacy = true;
+  state.agentNetEnabled = false;
+  state.card.mockResolvedValue({ shares: [share] });
+  try {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    const reads = state.card.mock.calls.length;
+    if (sleep !== 'none') {
+      tracker.events.emit('suspend');
+      if (sleep === 'long') {
+        state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
+      }
+      await vi.advanceTimersByTimeAsync(sleep === 'short' ? 30_000 : 125_000);
+      tracker.events.emit('resume');
+    }
+    if (sleep === 'long') {
+      state.card.mockResolvedValue({ shares: [share] });
+      expect(findReceivedShareForExecution(share.shareId)).toBeNull();
+      await expect(resolveRemoteAgentTargetWhenReady('share:wake-healthy')).rejects.toThrow('shared provider service is unavailable');
+      await expect(resolveRemoteAgentTargetWhenReady('share:wake-healthy', { retryDirectory: true }))
+        .resolves.toBe(providerShareHostPeer(share.shareId, share.hostDeviceId));
+    }
+    expect(findReceivedShareForExecution(share.shareId)).toEqual(share);
+    await expect(resolveRemoteAgentTargetWhenReady('share:wake-healthy'))
+      .resolves.toBe(providerShareHostPeer(share.shareId, share.hostDeviceId));
+    if (sleep !== 'long') expect(state.card).toHaveBeenCalledTimes(reads);
+  } finally {
+    tracker.dispose();
+    stopProviderShareGuest();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(['darwin', 'linux'] as const)('keeps one received-list budget across suspend on %s', async (platform) => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const share = { shareId: 'wake-share', memberId: 'guest-member', providerId: 'openai', providerLabel: 'OpenAI',
+    hostDeviceId: 'remote-host', deviceName: 'Host', owner: { displayName: 'Host', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: true, hostCapable: true };
+  state.allowLegacy = true;
+  state.agentNetEnabled = false;
+  state.card.mockResolvedValue({ shares: [share] });
+  const tracker = installShareTestSleep(platform);
+  try {
+    const changed = vi.fn();
+    startProviderShareGuest({ changed, settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    expect(getReceivedShares()).toEqual([share]);
+    await vi.advanceTimersByTimeAsync(15_000);
+    tracker.events.emit('suspend');
+    state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
+    await vi.advanceTimersByTimeAsync(180_000);
+    tracker.events.emit('resume');
+    const authority = await providerShareApi.listReceived();
+    const expected = platform === 'darwin' ? 105_000 : 0;
+    expect(authority.shareBudgets).toEqual([{ shareId: share.shareId, remainingMs: expected }]);
+    expect(getReceivedShares()).toEqual(platform === 'darwin' ? [share] : []);
+    expect(() => resolveRemoteAgentTarget('share:wake-share')).toThrow();
+    if (expected) {
+      vi.setSystemTime(Date.now() - 10_000);
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(getReceivedShares()).toEqual([share]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(getReceivedShares()).toEqual([]);
+    }
+    tracker.events.emit('suspend');
+    await vi.advanceTimersByTimeAsync(180_000);
+    tracker.events.emit('resume');
+    expect((await providerShareApi.listReceived()).shareBudgets).toEqual([{ shareId: share.shareId, remainingMs: 0 }]);
+    expect(getReceivedShares()).toEqual([]);
+
+    state.card.mockResolvedValue({ shares: [share] });
+    await refreshReceivedShares('network-recovered');
+    expect(getReceivedShares()).toEqual([share]);
+    expect(resolveRemoteAgentTarget('share:wake-share')).toBe(providerShareHostPeer('wake-share', 'remote-host'));
+    expect(changed).toHaveBeenLastCalledWith([share], true);
+  } finally {
+    tracker.dispose();
+    stopProviderShareGuest();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([403, 'paused', 'removed'])('applies %s immediately after a transport failure on wake', async outcome => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const share = { shareId: 'wake-denial', memberId: 'guest-member', providerId: 'openai', providerLabel: 'OpenAI',
+    hostDeviceId: 'remote-host', deviceName: 'Host', owner: { displayName: 'Host', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: true, hostCapable: true };
+  state.allowLegacy = true;
+  state.agentNetEnabled = false;
+  state.card.mockResolvedValue({ shares: [share] });
+  const tracker = installShareTestSleep('darwin');
+  try {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    expect(resolveRemoteAgentTarget('share:wake-denial')).toBe(providerShareHostPeer('wake-denial', 'remote-host'));
+    tracker.events.emit('suspend');
+    await vi.advanceTimersByTimeAsync(125_000);
+    tracker.events.emit('resume');
+    state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
+    await refreshReceivedShares('offline');
+    expect(getReceivedShares()).toEqual([share]);
+
+    if (typeof outcome === 'number') state.card.mockRejectedValue({ status: outcome });
+    else state.card.mockResolvedValue({ shares: outcome === 'paused' ? [{ ...share, status: outcome }] : [] });
+    await refreshReceivedShares('authoritative-response');
+    expect(() => resolveRemoteAgentTarget('share:wake-denial')).toThrow();
+    expect(getReceivedShares()).toEqual(outcome === 'paused' ? [{ ...share, status: 'paused' }] : []);
+  } finally {
+    tracker.dispose();
+    stopProviderShareGuest();
+    vi.unstubAllGlobals();
+  }
 });
 
 it.each([401, 403])('retains an HTTP408 snapshot only to its deadline and obeys later%s', async status => {
@@ -2773,6 +2913,77 @@ it('backs off guest sharing/transport 404s exponentially and wakes on state chan
     wakeAgentNetSharing();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(transportCalls()).toBe(3);
+  } finally {
+    primary?.stop();
+    stop?.();
+    vi.useRealTimers();
+  }
+});
+
+it('parks guest sharing/transport after 3 consecutive 404s or paused status until listReceived confirms active again', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const admitted = await admitPrivateGuest('parked-404-provider');
+    primary = admitted.primary;
+    stop = admitted.stop;
+    const transportCalls = () => state.http.mock.calls.filter(([url]) => String(url).endsWith('/sharing/transport')).length;
+
+    state.http.mockClear();
+    primary.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(transportCalls()).toBe(2);
+
+    wakeAgentNetSharing();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(3);
+
+    wakeAgentNetSharing();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(transportCalls()).toBe(3);
+
+    admitted.guest.status = 'paused';
+    await providerShareApi.listReceived();
+    wakeAgentNetSharing();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(3);
+
+    admitted.guest.status = 'active';
+    await providerShareApi.listReceived();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(4);
+  } finally {
+    primary?.stop();
+    stop?.();
+    vi.useRealTimers();
+  }
+});
+
+it('wakes a backed-off guest transport as soon as a paused share is listed active again', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const admitted = await admitPrivateGuest('paused-resume-provider');
+    primary = admitted.primary;
+    stop = admitted.stop;
+    const transportCalls = () => state.http.mock.calls.filter(([url]) => String(url).endsWith('/sharing/transport')).length;
+
+    state.http.mockClear();
+    primary.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(1);
+
+    admitted.guest.status = 'paused';
+    await providerShareApi.listReceived();
+    admitted.guest.status = 'active';
+    await providerShareApi.listReceived();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(2);
   } finally {
     primary?.stop();
     stop?.();
