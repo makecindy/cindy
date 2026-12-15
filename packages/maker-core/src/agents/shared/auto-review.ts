@@ -2854,10 +2854,6 @@ function isSafeReadonlySed(tokens: string[]): boolean {
   );
 }
 
-// Deliberately conservative: awk is a full language, so instead of parsing strings or
-// regex literals we reject any `>`/`|` after a print/printf anywhere in the script (a `;`
-// inside a string cannot hide a redirection) and any `@` (gawk indirect calls such as
-// `@f(...)`, `@include`, `@load`, `@namespace`). False positives just go to model review.
 const AWK_SCRIPT_SIDE_EFFECT =
   /\\\r?\n|\b(?:print|printf)\b[\s\S]*[>|]|\b(?:PROCINFO|SYMTAB|FUNCTAB)\b|@|\/dev\/(?:tcp|udp|inet|fd|pid)\b/i;
 
@@ -3192,7 +3188,6 @@ function gitBranchOrTagIsReadOnly(sub: 'branch' | 'tag', args: readonly string[]
           explicitList = true;
           continue;
         }
-        // Git accepts unambiguous abbreviations of --no-list; the last list-mode flag wins.
         if (name.length >= 6 && '--no-list'.startsWith(name)) {
           explicitList = false;
           continue;
